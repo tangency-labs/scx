@@ -889,7 +889,8 @@ impl<'a> Flats<'a> {
             _ => {}
         }
         let from = d.dot(seat.origin - Point3::ORIGIN);
-        let over = face_range_along(f, d).map_err(|e| BetweenError::clearance(e.into(), f.id()))?;
+        let over =
+            face_range_along(f, d).map_err(|e| BetweenError::clearance(&e.into(), f.id()))?;
         Ok([over.lo - from, over.hi - from])
     }
 
@@ -979,7 +980,7 @@ impl<'a> Flats<'a> {
         let near = faces_contact(of.0, of.1, self.body, others, aim, budget, cx.stop);
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
-        let near = near.map_err(|e| BetweenError::clearance(e, first))?;
+        let near = near.map_err(|e| BetweenError::clearance(&e, first))?;
         let clear = near.gap.exceeds(LEAST_ZONES * zone) == Some(true);
         let at = |f: &&FaceId| {
             let on = near.witness.map(|w| w.b.entity);
@@ -1013,7 +1014,7 @@ impl<'a> Flats<'a> {
         let near = faces_contact(self.body, a, self.body, b, aim, budget, cx.stop);
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
-        let near = near.map_err(|e| BetweenError::clearance(e, first))?;
+        let near = near.map_err(|e| BetweenError::clearance(&e, first))?;
         let far = |rims: &BTreeMap<FaceId, Vec<Rim>>| {
             let all = rims.values().flatten().map(|r| r.over[1]);
             all.fold(f64::NEG_INFINITY, f64::max)
@@ -1188,7 +1189,7 @@ impl<'a> Flats<'a> {
             rounds = still;
             rounds.push(made);
             warnings.extend(done.report.warnings);
-            let step = of_the_body(done.changes, &mut work)?;
+            let step = of_the_body(done.changes, [&body, &done.body], &mut work)?;
             changes = Some(match changes {
                 None => step,
                 Some(before) => then(before, step, &done.body, &mut work)?,
@@ -1341,7 +1342,7 @@ impl<'a> Flats<'a> {
             let lump = match classify_point_under(whole, inside, proofs, budget, cx.stop) {
                 Ok(PointClass::In(lump)) => lump,
                 Ok(_) => return Err(refused(at)),
-                Err(e) => return Err(BetweenError::clearance(e.into(), refused_face(at)?)),
+                Err(e) => return Err(BetweenError::clearance(&e.into(), refused_face(at)?)),
             };
             let part = whole.part(&[lump], cx.doc);
             body = part.map_err(|_| refused(at))?.0;
@@ -1539,8 +1540,16 @@ impl<'a> Flats<'a> {
             if self.turned {
                 feet.reverse();
             }
-            let blend = definition(self.body, seat, &ball, feet, over, self.wedge.open, cx)
-                .ok_or(BetweenError::Definition)?;
+            let blend = definition(
+                self.body,
+                seat,
+                (&ball, Section::Circle),
+                feet,
+                over,
+                self.wedge.open,
+                cx,
+            )
+            .ok_or(BetweenError::Definition)?;
             made.push(MadeBetween {
                 face,
                 between: feet.map(|(on, _)| on),
@@ -1571,7 +1580,7 @@ impl<'a> Flats<'a> {
             match classify_point_under(&body, p, proofs, work.budget, work.stop) {
                 Ok(PointClass::On(_)) => {}
                 Ok(_) => return Err(BetweenError::InTheWay { face }),
-                Err(e) => return Err(BetweenError::clearance(e.into(), face)),
+                Err(e) => return Err(BetweenError::clearance(&e.into(), face)),
             }
         }
         Ok(Filled {

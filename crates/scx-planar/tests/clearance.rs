@@ -421,3 +421,29 @@ fn where_lines_share_an_end_does_not_turn_on_their_order() {
     ];
     holds(&whole, &at_corner, true);
 }
+
+/// The point that the ends of one name are held at is the same whichever of their zeros are -0. Of
+/// three ends, two on the line x = 0, the lower of these is the least and has the others within the
+/// resolution, which the upper has not; of three in a string on that line the lowest has not.
+#[test]
+fn where_lines_share_an_end_does_not_turn_on_the_signs_of_zeros() {
+    let r = res().zone().mm();
+    let whole = region(square(-5.0, -5.0, 10.0), vec![]);
+    let line = |x: f64, y: f64, tip: (f64, f64), name: u32| InnerLine {
+        ends: [p(x, y), p(tip.0, tip.1)],
+        names: [1, name],
+        on_loop: [false; 2],
+        spread: 0.0,
+    };
+    for signs in 0..16_u32 {
+        let z = |k: u32| if (signs >> k) & 1 == 1 { -0.0 } else { 0.0 };
+        let low = line(z(0), z(1), (-3.0, 1.0), 2);
+        let up = line(z(2), 0.9 * r, (1.0, 3.0), 3);
+        let beside = line(0.1 * r, -0.9 * r, (2.0, -2.0), 4);
+        let held = [low, up, beside];
+        assert!(whole.holds_lines(&held), "{held:?}");
+        let higher = line(z(3), 1.8 * r, (2.0, -2.0), 4);
+        let string = [low, up, higher];
+        assert!(!whole.holds_lines(&string), "{string:?}");
+    }
+}

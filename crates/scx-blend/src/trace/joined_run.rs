@@ -22,7 +22,7 @@ use scx_num::cert::{Basis, Debts, Owed};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_surface::blend::{
-    Blend, Piece, RailSpan, RolledOff, Section, Spine, Support, rail_curve_closed,
+    Blend, NetJoint, Piece, RailSpan, RolledOff, Section, Spine, Support, rail_curve_closed,
 };
 use scx_surface::one_to_one::Halted;
 use scx_surface::{Definition, Surface};
@@ -484,20 +484,35 @@ fn march_joined(
         .map(|l| l.owes)
         .chain(seam.map(Basis::debts))
         .fold(first.joined, Debts::with);
+    // a sampled march has a joint only where a support turns across a line, a certified one at each
+    // line it crosses. The net cuts a support at the last joint on a line, so a first link traced
+    // certified keeps, before a sampled leg, only the joints its support turns at: at one more,
+    // the leg's part of the net is on the wrong side of it (0.49 off the rails, issue 3391). At those
+    // left out the net keeps its exact row, uncut ([`Run::stations`]): the support is less smooth across a
+    // knot line it doesn't turn at, and a span over one stood farther off (a drum's rim round of 2 on nets
+    // lost 3.5e-4 of its volume for 2.1e-4)
+    let certified = run.sampled.is_none() && !run.blend.held_along();
+    // perf: one turn test per joint of the first link, only where the leg is sampled and it is not
+    let turning;
+    let mut passed = Vec::new();
+    let own_joints = if certified && tracer.sampled() {
+        (turning, passed) = turning_joints(&tracer.blend, &run.joints, tol, budget, stop)?;
+        turning.iter()
+    } else {
+        run.joints.iter()
+    };
     let (spans, joints): (Vec<RailSpan>, Vec<_>) = if end == 0 {
         (
             leg.spans.iter().rev().chain(&run.spans).copied().collect(),
-            leg.joints
-                .iter()
-                .rev()
-                .chain(&run.joints)
+            (leg.joints.iter().rev())
+                .chain(own_joints)
                 .copied()
                 .collect(),
         )
     } else {
         (
             run.spans.iter().chain(&leg.spans).copied().collect(),
-            run.joints.iter().chain(&leg.joints).copied().collect(),
+            own_joints.chain(&leg.joints).copied().collect(),
         )
     };
     let own = tracer.blend.supports();
@@ -581,8 +596,9 @@ fn march_joined(
         // the first link may keep its edge's curve where a later one runs on its faces' meeting
         rim: tracer.rim,
         unrolled,
-        // row PF2811: a run's stations are on its own spine, not the joined one
-        stations: Vec::new(),
+        // row PF2811: a run's stations are on its own spine, not the joined one; the first link's joints
+        // left out are on both
+        stations: passed,
         contacts: Vec::new(),
         valleys: valleys_on(run, &leg, end),
         wedge_unkept,
@@ -590,6 +606,46 @@ fn march_joined(
     };
     Ok(Some(out))
 }
+
+/// Those of `joints` at which `blend`'s support turns ([`Blend::turns_at_joint`]), and the spine
+/// parameters of the others. A unit each before
+/// it is asked, and one for each [`ITEMS`] items read of a blend's own net (its spans, and the points
+/// of its sides where a span turns), counted over all the joints together. The stop is asked at each
+/// joint and each time the reading is told of; the points of one turning span are read without it.
+fn turning_joints(
+    blend: &Blend,
+    joints: &[NetJoint],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<NetJoint>, Vec<f64>), TraceError> {
+    let mut pay = |units: u64| {
+        if stop.is_set() {
+            return Err(TraceError::Stopped);
+        }
+        budget.charge(units).map_err(TraceError::Exhausted)
+    };
+    let (mut kept, mut passed) = (Vec::new(), Vec::new());
+    let mut read = 0;
+    for j in joints {
+        pay(1)?;
+        let told = |n: usize| {
+            read += n;
+            let units = read / ITEMS;
+            read %= ITEMS;
+            pay(units as u64)
+        };
+        if blend.turns_at_joint(j, tol, told)? {
+            kept.push(*j);
+        } else {
+            passed.push(j.t());
+        }
+    }
+    Ok((kept, passed))
+}
+
+/// The items of a net read for a unit of work ([`turning_joints`]).
+const ITEMS: usize = 64;
 
 /// A later link's map onto the joined spine ([`JoinedRun`]) and its support's leads.
 type Later<'a> = ((f64, f64, f64), &'a [RolledOff]);
@@ -1121,5 +1177,107 @@ mod tests {
             }
         }
         assert_eq!(from, [true; 2]);
+    }
+
+    /// The joints of a proved link on a wall of many smooth lines are read for a unit each, however many
+    /// lines there are, and none is kept. On a blend's own net each 64 spans read cost a unit more, one
+    /// joint's or many joints' together. A grant one short is exhausted, and a stop ends the reading.
+    #[test]
+    fn the_turn_tests_of_a_link_s_joints_are_paid() {
+        use scx_num::interval::Ivl;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::blend::{KnotLine, Side};
+        let blend = |net: NurbsSurface<3>, marked: bool| {
+            let rail = placeholder(Point2::ORIGIN).unwrap();
+            let wall = Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(net))),
+                Side::Front,
+                rail.clone(),
+            );
+            let wall = if marked { wall.of_blend_net() } else { wall };
+            let floor = Surface::Plane(Plane::new(Frame::WORLD));
+            let line = Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            Blend::new(
+                [wall, Support::new(Arc::new(floor), Side::Front, rail)],
+                Spine::from(Curve::Line(line)),
+                scx_surface::blend::Size::Constant(scx_num::units::Length::from_mm(0.5)),
+                Section::Circle,
+            )
+            .unwrap()
+        };
+        let joint = |axis: ParamAxis, knot: f64, over: [f64; 2]| {
+            let line = KnotLine {
+                support: 0,
+                axis,
+                knot,
+            };
+            let (on, other) = (Ivl::from(knot), Ivl::new(over[0], over[1]));
+            let [u, v] = if axis == ParamAxis::U {
+                [on, other]
+            } else {
+                [other, on]
+            };
+            let zero = Ivl::from(0.0);
+            NetJoint::new(0.0, line, true, zero, [u, v, zero, zero]).unwrap()
+        };
+        let kept = |b: &Blend, joints: &[NetJoint], grant: Option<u64>, stop: &Stop| {
+            let mut budget = grant.map_or_else(Budget::unlimited, Budget::new);
+            let kept = turning_joints(b, joints, 1e-5, &mut budget, stop);
+            let told = kept.map(|(k, passed)| {
+                assert_eq!(k.len() + passed.len(), joints.len());
+                k.len()
+            });
+            (told, budget.used())
+        };
+        let go = Stop::new();
+        let stopped = Stop::new();
+        stopped.set();
+        let check = |b: &Blend, joints: &[NetJoint], units: u64| {
+            let (n, used) = kept(b, joints, None, &go);
+            assert_eq!((n.unwrap(), used), (0, units));
+            assert_eq!(kept(b, joints, Some(units), &go).0.unwrap(), 0);
+            let short = kept(b, joints, Some(units - 1), &go).0;
+            assert!(matches!(short, Err(TraceError::Exhausted(_))), "{short:?}");
+            let (ended, used) = kept(b, joints, None, &stopped);
+            assert!(matches!(ended, Err(TraceError::Stopped)), "{ended:?}");
+            assert_eq!(used, 0);
+        };
+        for n in [256_u32, 4096] {
+            let at = |k: u32| f64::from(k) / f64::from(n);
+            let mut knots = vec![0.0; 3];
+            knots.extend((1..n).map(at));
+            knots.extend([1.0; 3]);
+            let points = (0..n + 2)
+                .map(f64::from)
+                .flat_map(|x| [[x, 0.0, 0.01 * x * x], [x, 1.0, 0.01 * x * x]])
+                .collect();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(n as usize + 2, 2, points).unwrap();
+            let net = NurbsSurface::new(KnotVector::new(2, knots).unwrap(), across, net, None);
+            let joints: Vec<_> = (1..n)
+                .map(|k| joint(ParamAxis::U, at(k), [0.5, 0.5]))
+                .collect();
+            check(&blend(net.unwrap(), false), &joints, u64::from(n) - 1);
+
+            // a flat net, its line down the section
+            let mut knots = vec![0.0];
+            knots.extend((0..=n).map(at));
+            knots.push(1.0);
+            let points = (0..=n)
+                .flat_map(|k| [-1.0, 0.0, 1.0].map(|x| [x, at(k), 0.0]))
+                .collect();
+            let across = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(n as usize + 1, 3, points).unwrap();
+            let net = NurbsSurface::new(KnotVector::new(1, knots).unwrap(), across, net, None);
+            let b = blend(net.unwrap(), true);
+            let narrow = joint(ParamAxis::V, 0.0, [0.4, 0.4]);
+            check(&b, &[narrow; 5], 5);
+            // a span each: the 64th joint's makes up the unit
+            check(&b, &[narrow; 63], 63);
+            check(&b, &[narrow; 64], 65);
+            let wide = joint(ParamAxis::V, 0.0, [0.0, 1.0]);
+            check(&b, &[wide; 3], 3 * (1 + u64::from(n) / 64));
+        }
     }
 }

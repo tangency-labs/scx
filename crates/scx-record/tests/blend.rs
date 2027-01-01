@@ -3759,3 +3759,7 @@ fn smooth_rounds_written_before_the_lead_in_read_back_the_same() {
     same_body(include_str!("data/body_v37_smooth_unimodal.txt"));
     same_body(include_str!("data/body_v38_smooth_equal_area.txt"));
 }
+
+/// Faces of rounds held on an edge (format version 41).
+#[path = "blend/held.rs"]
+mod held;

@@ -30,6 +30,7 @@
 use scx_algo::krawczyk::{Invert, ProvedRoot, contraction, k_operator, krawczyk_region, newton};
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::{Ivl, round_up};
+use scx_num::interval_box::{grow, meets, within};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
@@ -468,14 +469,6 @@ fn rows<const N: usize>(columns: &[[Ivl; N]; N]) -> [[Ivl; N]; N] {
     out
 }
 
-/// `x` grown by an eighth of each side and a little more, so a root on a face is inside.
-fn grow<const N: usize>(x: &[Ivl; N]) -> [Ivl; N] {
-    x.map(|i| {
-        let pad = 0.125 * (i.hi - i.lo) + 1e-15 * (1.0 + i.lo.abs().max(i.hi.abs()));
-        (Ivl::from(i.lo) - Ivl::from(pad)).hull(Ivl::from(i.hi) + Ivl::from(pad))
-    })
-}
-
 /// The two halves of `x` across the side whose image is widest: the side's width times the
 /// largest magnitude in its column. `None` when that side cannot be split in `f64`.
 fn halve<const N: usize>(x: &[Ivl; N], columns: &[[Ivl; N]; N]) -> Option<[[Ivl; N]; 2]> {
@@ -518,16 +511,6 @@ pub(crate) fn halve_by<const N: usize>(
     *lo.get_mut(best)? = Ivl::new(a, m);
     *hi.get_mut(best)? = Ivl::new(m, b);
     Some([lo, hi])
-}
-
-/// Whether `x` lies in `y`.
-fn within<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
-    x.iter().zip(y).all(|(a, b)| a.lo >= b.lo && a.hi <= b.hi)
-}
-
-/// Whether `x` and `y` meet.
-pub(crate) fn meets<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
-    x.iter().zip(y).all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi)
 }
 
 #[cfg(test)]

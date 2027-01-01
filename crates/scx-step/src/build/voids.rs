@@ -24,6 +24,7 @@ use std::rc::Rc;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_p21::part42::geom as file;
 use scx_p21::part42::read::{MAX_GEOM_DEPTH, Reader};
@@ -79,6 +80,8 @@ pub(super) struct Voids<'a> {
     reader: Reader<'a>,
     /// What the reader was given of the locally refined curves.
     locals: geom::refined::Locals,
+    /// Whether the body is built by the rules of 0.8.0.
+    as_in_0_8: bool,
     /// The body's allowance: how far a point may be off a plane, or past the outer shell's
     /// box, and still be within it (the pin's tolerance of the file).
     tol: f64,
@@ -155,6 +158,7 @@ impl<'a> Voids<'a> {
             ex,
             reader: Reader::new(ex, body.context.units),
             locals: geom::refined::Locals::default(),
+            as_in_0_8: body.source.is_as_in_0_8(),
             tol,
             planes: BTreeMap::new(),
             outlines: BTreeMap::new(),
@@ -499,7 +503,9 @@ impl<'a> Voids<'a> {
     fn triangle(&mut self, plan: &FacePlan) -> Result<Option<[Point3; 3]>> {
         self.charge(1)?;
         // A `FACE` of polygons lies on the plane of its corners.
-        if !is_own_plane(self.ex, plan) && self.plane(plan.surface).is_none() {
+        // It was none to 0.8.0.
+        let own = !self.as_in_0_8 && is_own_plane(self.ex, plan);
+        if !own && self.plane(plan.surface).is_none() {
             return Ok(None);
         }
         let Some([bound]) = self.bounds(plan.entity) else {
@@ -815,7 +821,7 @@ fn made_from(e: &Instance) -> impl Iterator<Item = u64> + '_ {
 
 /// The key of a triangle with corners `p` ([`TriangleKey`]).
 fn triangle_key(p: [Point3; 3]) -> TriangleKey {
-    let mut key = p.map(|q| q.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() }));
+    let mut key = p.map(|q| q.to_array().map(key_bits));
     key.sort_unstable();
     key
 }

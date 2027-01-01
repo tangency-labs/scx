@@ -1068,6 +1068,23 @@ fn placed_jet<T>(
         return None;
     };
     let t = if axis == ParamAxis::U { u } else { v };
+    let (jets, _) = generator_jets(&n, t)?;
+    place(jets, axis)
+}
+
+/// A generator's point and first two derivatives over a range.
+type GeneratorJets = [Vec3<Ivl>; 3];
+
+/// The middle of a range of a generator, with the point and first derivative there.
+type GeneratorMiddle = (f64, [Vec3<Ivl>; 2]);
+
+/// The point and first two derivatives of a generator over `t`, each derivative centred
+/// ([`placed_jet`]), and the middle with the point and first derivative there. `None` over an inside
+/// knot.
+pub(crate) fn generator_jets(
+    n: &scx_nurbs::NurbsCurve<3>,
+    t: Ivl,
+) -> Option<(GeneratorJets, GeneratorMiddle)> {
     let (lo, hi) = (t.lo, t.hi);
     if !(lo <= hi && lo.is_finite() && hi.is_finite())
         || n.knots().iter().any(|&k| lo < k && k < hi)
@@ -1083,7 +1100,7 @@ fn placed_jet<T>(
     } else {
         Approach::Above
     };
-    let (_, [m1, m2, _]) = n.jet_over::<Ivl, 3>(Ivl::from(m), side);
+    let (m0, [m1, m2, _]) = n.jet_over::<Ivl, 3>(Ivl::from(m), side);
     let dt = t - Ivl::from(m);
     let meet = |wide: [Ivl; 3], mid: [Ivl; 3], next: [Ivl; 3]| {
         Vec3::from_array(core::array::from_fn(|i| {
@@ -1096,7 +1113,7 @@ fn placed_jet<T>(
         }))
     };
     let jets = [Vec3::from_array(g), meet(g1, m1, g2), meet(g2, m2, g3)];
-    place(jets, axis)
+    Some((jets, (m, [m0, m1].map(Vec3::from_array))))
 }
 
 fn at3(x: [Ivl; 3], i: usize) -> Ivl {

@@ -33,6 +33,7 @@
 
 use std::collections::BTreeSet;
 
+use scx_base::union_find::Sets;
 use scx_brep::{EdgeId, VertexId};
 use scx_surface::blend::Section;
 
@@ -121,51 +122,27 @@ fn chain_of(plan: &Plan, e: EdgeId) -> Option<usize> {
 /// each decided from its own corners (module docs).
 pub(crate) fn groups(plan: &Plan) -> Vec<Vec<EdgeId>> {
     let n = plan.chains().len();
-    let mut sets = Sets::new(n);
+    let mut sets: Sets<usize> = (0..n).collect();
     for corner in plan.corners() {
         let chains: Vec<usize> = (corner.blended().iter())
             .filter_map(|&e| chain_of(plan, e))
             .collect();
-        sets.join_all(&chains);
+        join_all(&mut sets, &chains);
     }
     let mut out = vec![Vec::new(); n];
     for (i, c) in plan.chains().iter().enumerate() {
-        if let Some(edges) = out.get_mut(sets.of(i)) {
+        if let Some(edges) = out.get_mut(sets.root(i)) {
             edges.extend(c.chain().links().iter().flat_map(|l| l.pieces().iter()));
         }
     }
     out
 }
 
-/// Sets of `0..n`, each named by its least member.
-pub(crate) struct Sets(Vec<usize>);
-
-impl Sets {
-    pub(crate) fn new(n: usize) -> Self {
-        Self((0..n).collect())
-    }
-
-    pub(crate) fn of(&self, mut i: usize) -> usize {
-        while let Some(&up) = self.0.get(i)
-            && up != i
-        {
-            i = up;
-        }
-        i
-    }
-
-    pub(crate) fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.of(a), self.of(b));
-        if let Some(slot) = self.0.get_mut(a.max(b)) {
-            *slot = a.min(b);
-        }
-    }
-
-    fn join_all(&mut self, all: &[usize]) {
-        for w in all.windows(2) {
-            if let [a, b] = w {
-                self.join(*a, *b);
-            }
+/// Makes the sets of `all` one.
+fn join_all(sets: &mut Sets<usize>, all: &[usize]) {
+    for w in all.windows(2) {
+        if let [a, b] = w {
+            sets.join(*a, *b);
         }
     }
 }
@@ -189,7 +166,7 @@ pub(crate) fn order(
     routes: &[(VertexId, CornerRoute)],
 ) -> Result<Order, VertexId> {
     let n = plan.chains().len();
-    let mut groups = Sets::new(n);
+    let mut groups: Sets<usize> = (0..n).collect();
     let met: Vec<Met<'_>> = plan
         .corners()
         .iter()
@@ -202,7 +179,7 @@ pub(crate) fn order(
                 .collect();
             chains.sort_unstable();
             chains.dedup();
-            groups.join_all(&chains);
+            join_all(&mut groups, &chains);
             let way = (*route == CornerRoute::Built(CornerEvent::Mixed))
                 .then(|| way_of(plan, asks, corner));
             Met {
@@ -217,16 +194,16 @@ pub(crate) fn order(
         .map(|b| b.flanks.iter().filter_map(|&e| chain_of(plan, e)).collect())
         .collect();
     for flanks in &bridged {
-        groups.join_all(flanks);
+        join_all(&mut groups, flanks);
     }
     let bends: Vec<Bend> = plan.chains().iter().map(crate::Planned::bend).collect();
     let mut pass: Vec<Option<usize>> = vec![None; n];
     let mut filled = Vec::new();
-    for root in (0..n).filter(|&c| groups.of(c) == c) {
-        let members: Vec<usize> = (0..n).filter(|&c| groups.of(c) == root).collect();
+    for root in (0..n).filter(|&c| groups.root(c) == c) {
+        let members: Vec<usize> = (0..n).filter(|&c| groups.root(c) == root).collect();
         let here: Vec<&Met<'_>> = met
             .iter()
-            .filter(|m| m.chains.first().is_some_and(|&c| groups.of(c) == root))
+            .filter(|m| m.chains.first().is_some_and(|&c| groups.root(c) == root))
             .collect();
         let mixed: Vec<&&Met<'_>> = here.iter().filter(|m| m.way.is_some()).collect();
         // rows PF2421 and PF2424: the pin's one call for the whole group, where every Mixed corner of it can be filled
@@ -354,9 +331,9 @@ fn by_parts(
     bends: &[Bend],
     bridged: &[Vec<usize>],
 ) -> Option<Vec<(usize, usize)>> {
-    let mut parts = Sets::new(n);
+    let mut parts: Sets<usize> = (0..n).collect();
     for flanks in bridged {
-        parts.join_all(flanks);
+        join_all(&mut parts, flanks);
     }
     let mut before: Vec<(usize, usize)> = Vec::new();
     for m in here {
@@ -366,13 +343,13 @@ fn by_parts(
                 m.chains.iter().copied().filter(on).collect()
             };
             let (concave, convex) = (bent(Bend::Concave), bent(Bend::Convex));
-            parts.join_all(&concave);
-            parts.join_all(&convex);
+            join_all(&mut parts, &concave);
+            join_all(&mut parts, &convex);
             if let (Some(&a), Some(&b)) = (concave.first(), convex.first()) {
                 before.push((a, b));
             }
         } else {
-            parts.join_all(&m.chains);
+            join_all(&mut parts, &m.chains);
         }
     }
     let mut level = vec![0_usize; n];
@@ -380,7 +357,7 @@ fn by_parts(
     for _ in 0..=members.len() {
         let mut moved = false;
         for &(a, b) in &before {
-            let (a, b) = (parts.of(a), parts.of(b));
+            let (a, b) = (parts.root(a), parts.root(b));
             let least = level.get(a)? + 1;
             let at = level.get_mut(b)?;
             if *at < least {
@@ -391,7 +368,7 @@ fn by_parts(
         if !moved {
             return members
                 .iter()
-                .map(|&c| Some((c, *level.get(parts.of(c))?)))
+                .map(|&c| Some((c, *level.get(parts.root(c))?)))
                 .collect();
         }
     }

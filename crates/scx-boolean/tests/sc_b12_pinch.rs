@@ -9,6 +9,7 @@
 use core::f64::consts::PI;
 use scx_num::fmath;
 
+use scx_base::union_find;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
@@ -250,13 +251,6 @@ fn tangent_holes_pinch_alike_in_twelve_faces() {
 /// The faces of `b` with faces on one surface that share an edge counted once (the pin's
 /// `merged_topology` face count, by exact surfaces, not its mesh).
 fn merged_faces(b: &Brep) -> usize {
-    fn find(root: &mut [usize], mut i: usize) -> usize {
-        while root[i] != i {
-            root[i] = root[root[i]];
-            i = root[i];
-        }
-        i
-    }
     let ids: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
     let mut root: Vec<usize> = (0..ids.len()).collect();
     let at = |f| ids.iter().position(|&g| g == f).unwrap();
@@ -266,11 +260,12 @@ fn merged_faces(b: &Brep) -> usize {
             for &y in &fs[i + 1..] {
                 let same = b.face(x).unwrap().surface() == b.face(y).unwrap().surface();
                 if same {
-                    let (rx, ry) = (find(&mut root, at(x)), find(&mut root, at(y)));
-                    root[rx] = ry;
+                    union_find::join(&mut root, at(x), at(y));
                 }
             }
         }
     }
-    (0..ids.len()).filter(|&i| find(&mut root, i) == i).count()
+    (0..ids.len())
+        .filter(|&i| union_find::root(&mut root, i) == i)
+        .count()
 }

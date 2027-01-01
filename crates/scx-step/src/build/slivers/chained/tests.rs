@@ -14,6 +14,7 @@ use scx_p21::part42::read::Reader;
 use super::super::file_faces;
 use super::{Asked, Lie};
 use crate::ReadOptions;
+use crate::build::old::copied;
 use crate::build::{Assembler, Joins, Reading};
 use crate::import::BuildError;
 use crate::read::read;
@@ -52,6 +53,12 @@ fn parsed(text: &str) -> Exchange {
 
 /// The file of [`sheet`]. The spline's control points are its first entities.
 fn text(pieces: usize, poles: usize) -> (String, [u64; 3]) {
+    bowed(pieces, poles, 0.0)
+}
+
+/// The file of [`sheet`], the one edge of the lower rectangle on a parabola of its own, `off` from the
+/// line at its middle; on the spline where `off` is nothing.
+fn bowed(pieces: usize, poles: usize, off: f64) -> (String, [u64; 3]) {
     let mut w = Text::default();
     let place = |k: usize, n: usize| 100.0 * k as f64 / n as f64;
     let point =
@@ -83,7 +90,19 @@ fn text(pieces: usize, poles: usize) -> (String, [u64; 3]) {
     let (first, last) = (on[0], on[pieces]);
     let along =
         |w: &mut Text, a: u64, z: u64| w.add(&format!("EDGE_CURVE('',#{a},#{z},#{spline},.T.)"));
-    let whole = along(&mut w, first.0, last.0);
+    let whole = if off == 0.0 {
+        along(&mut w, first.0, last.0)
+    } else {
+        let net = [(0.0, 0.0), (50.0, -2.0 * off), (100.0, 0.0)].map(|(x, y)| point(&mut w, x, y));
+        let bow = w.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            list(&net)
+        ));
+        w.add(&format!(
+            "EDGE_CURVE('',#{},#{},#{bow},.T.)",
+            first.0, last.0
+        ))
+    };
     let parts: Vec<u64> = on
         .windows(2)
         .map(|p| along(&mut w, p[0].0, p[1].0))
@@ -333,5 +352,86 @@ fn a_curve_is_paid_for_before_it_is_first_read() {
                 assert_eq!(asked(of, u64::MAX, &stop), (None, 0, 0), "{of:?}");
             }
         });
+    }
+}
+
+/// The passes that leave a narrow face out, in the order a body is read, on `limit` units: how they end,
+/// the faces they leave out and what they charged.
+fn passes(ex: &Exchange, limit: u64, stop: &Stop) -> (Result<(), BuildError>, Vec<u64>, u64) {
+    reading(ex, |b| {
+        let faces = file_faces(ex, b.body);
+        let (mut budget, wrong) = (Budget::new(limit), BTreeMap::new());
+        b.slivers(&faces, &wrong, ZONE, &mut budget, stop);
+        // Within twice nothing: only what is narrower than the zone is asked about here.
+        b.lenses(&faces, 0.0, ZONE, &mut budget, stop);
+        let made = b.chained_slivers(&faces, ZONE, &mut budget, stop);
+        let gone = b.joins.dropped.iter().copied().collect();
+        (made, gone, budget.used())
+    })
+}
+
+/// A face between a line and a parabola goes where it is a hundredth narrower than the zone and stays
+/// where it is a hundredth wider, whether the line is one edge or three. On any fewer units than that
+/// takes the reading says that the budget ran out, and on a set stop that it was stopped: a face is not
+/// kept because a search was ended.
+#[test]
+fn a_narrow_face_is_kept_by_its_width_and_not_by_the_budget() {
+    for pieces in [1, 3] {
+        for (share, goes) in [(0.99, true), (1.01, false)] {
+            let (text, [_, narrow, _]) = bowed(pieces, 2, share * ZONE);
+            let ex = parsed(&text);
+            let want = if goes { vec![narrow] } else { vec![] };
+            let (made, gone, took) = passes(&ex, u64::MAX, &Stop::new());
+            assert!(made.is_ok(), "{made:?}");
+            assert_eq!(gone, want, "{pieces} {share}");
+            let (made, gone, _) = passes(&ex, took, &Stop::new());
+            assert!(made.is_ok() && gone == want, "{made:?} {gone:?}");
+            let few = took.min(64);
+            for short in (0..few).chain([took / 4, took / 2]).chain(took - few..took) {
+                let (made, _, _) = passes(&ex, short, &Stop::new());
+                let spent = matches!(made, Err(BuildError::Exhausted(_)));
+                assert!(spent, "{pieces} {share}, {short} of {took}: {made:?}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let (made, _, _) = passes(&ex, u64::MAX, &stop);
+            assert!(matches!(made, Err(BuildError::Cancelled)), "{made:?}");
+        }
+    }
+}
+
+/// The joins of a body read by the rules of 0.8.0, which do not ask for a face beside a chain, say
+/// themselves that the budget or the stop ended the question of a narrow face. With enough the face
+/// goes where it is narrower than the zone and stays at three times the zone: the file states no
+/// uncertainty, so a face goes up to twice the zone ([`Reading::lenses`]).
+#[test]
+fn a_narrow_face_read_as_in_0_8_is_kept_by_its_width_and_not_by_the_budget() {
+    let joins = |ex: &Exchange, limit: u64, stop: &Stop| {
+        reading(ex, |b| {
+            let old = copied(b.body, &mut Budget::new(u64::MAX), &Stop::new()).unwrap();
+            let mut budget = Budget::new(limit);
+            let made = b.joins(&old, ZONE, &mut budget, stop);
+            let gone: Vec<u64> = b.joins.dropped.iter().copied().collect();
+            (made, gone, budget.used())
+        })
+    };
+    for (share, goes) in [(0.99, true), (3.0, false)] {
+        let (text, [_, narrow, _]) = bowed(1, 2, share * ZONE);
+        let ex = parsed(&text);
+        let want = if goes { vec![narrow] } else { vec![] };
+        let (made, gone, took) = joins(&ex, u64::MAX, &Stop::new());
+        assert!(made.is_ok() && gone == want, "{made:?} {gone:?}");
+        let (made, gone, _) = joins(&ex, took, &Stop::new());
+        assert!(made.is_ok() && gone == want, "{made:?} {gone:?}");
+        assert!(took > 0);
+        for short in [0, took / 4, took / 2, took - 1] {
+            let (made, _, _) = joins(&ex, short, &Stop::new());
+            let spent = matches!(made, Err(BuildError::Exhausted(_)));
+            assert!(spent, "{share}, {short} of {took}: {made:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (made, _, _) = joins(&ex, u64::MAX, &stop);
+        assert!(matches!(made, Err(BuildError::Cancelled)), "{made:?}");
     }
 }

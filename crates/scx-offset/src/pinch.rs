@@ -364,7 +364,8 @@ fn folds(edge: EdgeId, rho: f64, tol: f64) -> OffsetError {
 /// The rounded outset of solid `body` by `distance` where it has round holes ([`holes`]) or
 /// round corners whose rim tubes pinch at their axes (the pin's `offset_with_pinched_rims`):
 /// `Err` [`OffsetError::TubeFolds`] where one is blocked (a hole first), [`Pinched::No`] where
-/// there is none, [`Pinched::FellBack`] where the build does not come off, else the outset.
+/// there is none, [`Pinched::FellBack`] where the build does not come off, else the outset; a stop or
+/// a spent budget of a step is returned.
 /// The holes are filled and the corners made sharp in one deletion, `outset` (the plain
 /// outset of a solid) moves that body, and the dimples and corners are then cut into it.
 pub(crate) fn with_pinched_rims(
@@ -408,12 +409,13 @@ pub(crate) fn with_pinched_rims(
         .collect();
     let sharp = match scx_local::delete_picks_alone(body, &walls, cx) {
         Ok(done) => done,
-        Err(scx_local::LocalError::Stopped) => return Err(OffsetError::Stopped),
-        Err(_) => return Ok(Pinched::FellBack),
+        Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(Pinched::FellBack), Err),
     };
     let moved = match outset(&sharp.body, cx) {
         Ok(done) => done,
-        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+        Err(e) if e.out_of_work() => {
+            return Err(OffsetError::of_spent(e.kind()).unwrap_or(e));
+        }
         Err(_) => return Ok(Pinched::FellBack),
     };
     let mut done = sharp.kind().then(moved);
@@ -765,4 +767,47 @@ fn cornered(
         }
     }
     draft.finish(&doc).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use scx_brep::op::PlainCx;
+    use scx_check::Why;
+    use scx_num::frame::Frame;
+
+    /// A plate with a round hole of radius 2, grown by 3, its plain outset ended by faces left undecided: for
+    /// want of the caller's budget that is the answer, for a limit of the search's own the route falls back.
+    #[test]
+    fn an_outset_left_undecided_for_want_of_budget_is_no_fallback() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let plate = scx_make::block(
+            &Frame::WORLD,
+            [40.0, 30.0, 10.0].map(mm),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let at = Frame::new(Point3::new(20.0, 15.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let pin = scx_make::cylinder(&at, mm(2.0), mm(12.0), &mut PlainCx::new().cx(&doc)).unwrap();
+        let op = scx_boolean::BooleanOp::Subtract;
+        let holed =
+            scx_boolean::boolean(&plate.body, &pin.body, op, &mut PlainCx::new().cx(&doc)).unwrap();
+        let grown = |why: Why| {
+            let mut asked = 0;
+            let mut outset = |filled: &Brep, _: &mut Cx<'_>| {
+                asked += 1;
+                let mut faces = filled.faces().map(scx_brep::Face::id);
+                let (a, b) = (faces.next().unwrap(), faces.next().unwrap());
+                Err(OffsetError::FacesUndecided { a, b, why })
+            };
+            let mut own = PlainCx::new();
+            let made = with_pinched_rims(&holed.body, mm(3.0), &mut outset, &mut own.cx(&doc));
+            assert_eq!(asked, 1);
+            made
+        };
+        assert!(matches!(grown(Why::Exhausted), Err(OffsetError::Exhausted)));
+        assert!(matches!(grown(Why::Ceiling), Ok(Pinched::FellBack)));
+    }
 }

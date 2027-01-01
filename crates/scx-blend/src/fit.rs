@@ -1150,6 +1150,7 @@ pub(crate) fn largest_size_on_its_faces(
             let site = FitSite {
                 face,
                 at: Some(at(s)),
+                from: None,
             };
             on_walled.push((e.id(), least));
             walled.point(least, site, unresolved);
@@ -1510,6 +1511,7 @@ pub(crate) fn largest_reaching_face(
             let site = FitSite {
                 face,
                 at: Some(at(s)),
+                from: None,
             };
             found = Some((rho, site));
         }
@@ -1645,7 +1647,16 @@ pub(crate) fn corner_leaves_face(
     if unknown {
         return Ok(None);
     }
-    Ok(found.map(|(rho, q)| (rho, FitSite { face, at: Some(q) })))
+    Ok(found.map(|(rho, q)| {
+        (
+            rho,
+            FitSite {
+                face,
+                at: Some(q),
+                from: None,
+            },
+        )
+    }))
 }
 
 /// The least mean radius at which the two balls of [`corner_leaves_face`] are one along one
@@ -1995,7 +2006,14 @@ pub(crate) fn bend_fit(
             && let Some((d, at)) = rests(s, budget)?
         {
             let at = Some(at);
-            found = Some((d, FitSite { face, at }));
+            found = Some((
+                d,
+                FitSite {
+                    face,
+                    at,
+                    from: None,
+                },
+            ));
         }
     }
     Ok(found)

@@ -1862,25 +1862,15 @@ mod tests {
     use scx_planar::{Region, Segment};
     use scx_surface::blend::{LawRound, Measure, Section as Kind};
 
-    use super::super::tests::{fail_after, shapes};
+    use super::super::tests::{fail_after, fails_here, shapes};
     use super::*;
 
-    /// The stop (by address) set at a payment of this route, and how many payments go first.
-    static STOPS: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
-
-    fn key(stop: &Stop) -> usize {
-        core::ptr::from_ref(stop).addr()
-    }
+    /// The kind of step at which a test sets a call's stop: a payment of this route.
+    const STOP: &str = "stop past a side";
 
     pub(super) fn sets_the_stop(stop: &Stop) {
-        let mut at = STOPS.lock().unwrap();
-        match &mut *at {
-            Some((k, 0)) if *k == key(stop) => {
-                stop.set();
-                *at = None;
-            }
-            Some((k, left)) if *k == key(stop) => *left -= 1,
-            _ => {}
+        if fails_here(stop, STOP) {
+            stop.set();
         }
     }
 
@@ -2039,9 +2029,7 @@ mod tests {
             let settings = Settings::new();
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            if let Some(k) = stop_after {
-                *STOPS.lock().unwrap() = Some((key(&stop), k));
-            }
+            let _stops = stop_after.map(|k| fail_after(&stop, (STOP, k)));
             let (mut budget, mut stars) = (Budget::new(limit), Stars::default());
             let first = stars.around(body, v, &cx, &mut budget);
             let once = budget.used();
@@ -2130,9 +2118,7 @@ mod tests {
             let settings = Settings::new();
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            if let Some(k) = stop_after {
-                *STOPS.lock().unwrap() = Some((key(&stop), k));
-            }
+            let _stops = stop_after.map(|k| fail_after(&stop, (STOP, k)));
             let mut budget = Budget::new(limit);
             let ends = BTreeMap::new();
             let got = pass_over(
@@ -2174,9 +2160,7 @@ mod tests {
         let read = |uses: usize, limit: u64, stop_after: Option<usize>| {
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            if let Some(k) = stop_after {
-                *STOPS.lock().unwrap() = Some((key(&stop), k));
-            }
+            let _stops = stop_after.map(|k| fail_after(&stop, (STOP, k)));
             let mut budget = Budget::new(limit);
             let got = uses_paid(std::iter::repeat_n(face, uses), || pay(&mut budget, 1, &cx));
             (got.map(|f| f.len()), budget.used())
@@ -2231,9 +2215,7 @@ mod tests {
                 .with_proofs(Proofs::Sample)
                 .with_budget(limit);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            if let Some(k) = stop_after {
-                *STOPS.lock().unwrap() = Some((key(&stop), k));
-            }
+            let _stops = stop_after.map(|k| fail_after(&stop, (STOP, k)));
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let mut m = Meter::new(&cx, 0, true, None).unwrap();
             let columns = std::slice::from_ref(&slab);
@@ -2294,9 +2276,7 @@ mod tests {
         let tol = Length::from_mm(doc.resolution().approx().mm());
         let mut free = Budget::unlimited();
         let plan = crate::plan::plan(&cut.body, &cut.asks, tol, &mut free, &stop).unwrap();
-        if let Some(k) = stop_after {
-            *STOPS.lock().unwrap() = Some((key(&stop), k));
-        }
+        let _stops = stop_after.map(|k| fail_after(&stop, (STOP, k)));
         let mut budget = Budget::new(limit);
         let got = found(&cut.body, &plan, &cut.asks, &cx, &mut budget);
         let passes = got.map(|f| f.map_or(0, |f| f.passes.len()));
@@ -2466,7 +2446,7 @@ mod tests {
         let e = look(&clear, &[], u64::MAX, &stop).0.unwrap_err();
         assert!(matches!(e, InsertError::Stopped), "{e:?}");
         let stop = Stop::new();
-        *STOPS.lock().unwrap() = Some((key(&stop), 3));
+        let _stops = fail_after(&stop, (STOP, 3));
         let (got, used) = look(&clear, &[], u64::MAX, &stop);
         assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled);
         assert!(used < work, "{used} of {work}");

@@ -690,7 +690,15 @@ fn tube_within(
     let stop = cx.stop;
     let net = network(s, doc, budget, stop)?;
     let accuracy = super::accuracy_of(net.us.iter().chain(&net.vs), doc)?;
-    let (made, fit) = surface_face(&net, accuracy, None, cx, budget, stop)?;
+    let (made, fit) = surface_face(
+        &net,
+        accuracy,
+        None,
+        super::Turned::Refused,
+        cx,
+        budget,
+        stop,
+    )?;
     let (face, us, mut vs) = made.faces;
     // the seam curve's second bound
     vs.truncate(s.across.len());

@@ -196,8 +196,7 @@ fn loft_seams_round_the_four_corner_seams_only() {
     let on = sample(CASE, &at(&[("side", Value::Num(2.0))]));
     assert!(on.not_made.is_none(), "{on:?}");
     assert_eq!(on.counts.map(|c| c[0]), Some(14), "{on:?}");
-    // each taking 30.392442119, found the same way, from the split loft
-    let truth = 5_158.620_948_095 - 4.0 * 30.392_442_119;
+    // of the same loft: a side drawn in two is one curve (issue 1497)
     assert!((volume(&on) - truth).abs() <= 6.3e-4, "{on:?}");
 }
 

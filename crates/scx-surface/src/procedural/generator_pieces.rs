@@ -317,6 +317,56 @@ impl Sweep {
     }
 }
 
+/// The Taylor coefficients of a screw's turn over a range of its `u`
+/// ([`Sweep::turn_over_piece`]).
+#[derive(Debug, Clone)]
+pub struct TurnSeries {
+    /// Those of `(cos theta, sin theta)`.
+    pub cos_sin: Vec<(Ivl, Ivl)>,
+    /// Those of the angle `theta` itself.
+    pub theta: Vec<Ivl>,
+}
+
+impl Sweep {
+    /// The Taylor coefficients to order `n` over `u` of the angle a screw with no radial law
+    /// turns the generator by, on the piece `along` of [`Procedural::pieces`] (or a stretch of
+    /// one), its formula continued past the piece where `u` reaches out of it. With them and
+    /// [`Sweep::generator_over_piece`]'s a point of the sweep is
+    /// `o + k (k . w + pitch theta / tau) + cos theta r + sin theta (k x r)`, `w = P - o`,
+    /// `r = w - k (k . w)`, on the axis `o`, `k` as stored.
+    ///
+    /// `None` along a path, with a radial law, for a generator that is a fit of its section
+    /// ([`Sweep::section_bound`]), and for a stretch across a station.
+    #[must_use]
+    pub fn turn_over_piece(&self, along: (f64, f64), u: Ivl, n: usize) -> Option<TurnSeries> {
+        let Motion::Screw(screw) = &self.motion else {
+            return None;
+        };
+        if screw.law().is_some() || matches!(self.profile.shape, Shape::Meridian(_)) {
+            return None;
+        }
+        let span = screw.span_of(along.0, Approach::Above);
+        if span != screw.span_of(along.1, Approach::Below) {
+            return None;
+        }
+        let (cos_sin, theta) = screw.span(span).turn_series(u, n);
+        Some(TurnSeries { cos_sin, theta })
+    }
+
+    /// The Taylor coefficients over `v` of the generator, to order `K` (`V = K + 1`), on the
+    /// piece `across` of [`Procedural::pieces`] (or a stretch of one), its formula continued
+    /// past the piece where `v` reaches out of it. `None` for a stretch the formula changes
+    /// inside of.
+    #[must_use]
+    pub fn generator_over_piece<const V: usize, const K: usize>(
+        &self,
+        across: (f64, f64),
+        v: Ivl,
+    ) -> Option<Vec<Vec3<Ivl>>> {
+        self.profile.series::<V, K>(across, v)
+    }
+}
+
 impl Procedural {
     /// The lines of constant `u` and of constant `v` the definition's formula changes at, each
     /// increasing, two neighbours bounding one analytic piece, the first and last infinite

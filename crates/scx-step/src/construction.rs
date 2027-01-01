@@ -13,11 +13,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_num::key_bits;
 use scx_num::math::Affine;
 use scx_p21::error::Limit;
 use scx_p21::product::{
     BodyKind, Item, ItemKind, Link, MAX_ASSEMBLY_DEPTH, MAX_VISITS, ProductStructure,
-    Transformation, body_kind,
+    Transformation, body_of,
 };
 use scx_p21::{Exchange, P21Error};
 
@@ -64,7 +65,7 @@ impl ConstructionKind {
             return Self::Other;
         };
         let is = |of: &dyn Fn(&str) -> bool| e.records().iter().any(|r| of(&r.name));
-        if let Some(body) = body_kind(e.name()) {
+        if let Some(body) = body_of(e) {
             Self::Body(body)
         } else if is(&tessellated::is_name) {
             Self::Tessellated
@@ -265,7 +266,7 @@ fn place(world: &World) -> Place {
     let numbers = columns.iter().flat_map(|v| [v.x, v.y, v.z]);
     for (key, n) in key.iter_mut().zip(numbers) {
         // `-0.0` is `0.0`.
-        *key = (n + 0.0).to_bits();
+        *key = key_bits(n);
     }
     Some(key)
 }

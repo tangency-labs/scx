@@ -46,6 +46,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::BetweenError;
+use super::profile::Free;
 use super::section::{Ball, Shape};
 use super::wall::{Read, Rim, Seat, Strip, between, enclosed, material, turn};
 use crate::asked_rail::ivl_dot;
@@ -190,6 +191,22 @@ impl Arc {
                 length: over,
             },
         }
+    }
+
+    /// The free side beside `ball`: its arc, or the chord. A curve between the feet stands there as
+    /// its chord: it lies on the filling's side of that, and an end that is not square is refused
+    /// beside it.
+    fn of_free(ball: &Ball, free: &Free) -> Option<Self> {
+        let [from, to] = ball.feet;
+        if matches!(free, Free::Arc) {
+            return Some(Self::of_ball(ball));
+        }
+        let (length, along) = (to - from).length_and_unit()?;
+        Some(Self::Straight {
+            from,
+            along: along.as_vec(),
+            length,
+        })
     }
 
     /// The part of `ball` between its feet that faces the gap: the shorter arc.
@@ -343,11 +360,15 @@ pub(super) struct Ground {
 }
 
 impl Ground {
-    pub(super) fn new(strips: &[Strip; 2], balls: &[Ball; 2]) -> Option<Self> {
+    pub(super) fn new(strips: &[Strip; 2], balls: &[Ball; 2], frees: &[Free; 2]) -> Option<Self> {
         let [front, behind] = balls;
+        let [on_front, on_behind] = frees;
         let outline = [
             strips.each_ref().map(Arc::of_strip),
-            balls.each_ref().map(Arc::of_ball),
+            [
+                Arc::of_free(front, on_front)?,
+                Arc::of_free(behind, on_behind)?,
+            ],
         ];
         let corners = strips.iter().flat_map(|s| match s.shape {
             Shape::Round(radius) => {
@@ -370,6 +391,14 @@ impl Ground {
             let free = strips.iter().all(|s| s.before(at) > 0.0);
             (free && front.faces(across) && behind.faces(-across)).then_some(at)
         });
+        // beside another section than two arcs, halfway between the middles of the two
+        let waist = if frees.iter().all(|f| matches!(f, Free::Arc)) {
+            waist
+        } else {
+            let (f, b) = (on_front.middle(front), on_behind.middle(behind));
+            let at = f + (b - f) * 0.5;
+            strips.iter().all(|s| s.before(at) > 0.0).then_some(at)
+        };
         let middle = waist.unwrap_or_else(|| {
             // out from the middle of the first wall, halfway to what is nearest
             let at = wall.at(wall.over() / 2.0);
@@ -1317,7 +1346,12 @@ mod tests {
             apart: 40.0,
         };
         let balls = [false, true].map(|behind| pair.ball(10.0, behind).unwrap());
-        let ground = Ground::new(&strips(pair.shapes, 40.0, &balls), &balls).unwrap();
+        let ground = Ground::new(
+            &strips(pair.shapes, 40.0, &balls),
+            &balls,
+            &[Free::Arc, Free::Arc],
+        )
+        .unwrap();
         [(0.0, 1.0), (40.0, -1.0)].map(|(at, way)| {
             let seat = Seat {
                 origin: Point3::new(at, 0.0, 0.0),

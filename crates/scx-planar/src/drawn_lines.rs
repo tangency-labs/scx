@@ -16,6 +16,7 @@ use scx_base::union_find::{join, root};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::fmath::atan2;
 use scx_num::interval::Ivl;
+use scx_num::key_bits;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
@@ -202,8 +203,8 @@ impl Region {
 
         // Every joint is a node, by the side that starts there, and then every place inside. At a
         // pinch several start: a line is at the one whose part of the region it runs into.
-        // (adding 0.0 makes the two zeros one)
-        let bits = |p: Point2| ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits());
+        // (the two zeros are one place)
+        let bits = |p: Point2| (key_bits(p.x), key_bits(p.y));
         let mut joints: BTreeMap<_, Vec<usize>> = BTreeMap::new();
         for (i, s) in sides.iter().enumerate() {
             pace.step(pay)?;

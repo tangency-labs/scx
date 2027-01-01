@@ -131,6 +131,64 @@ fn rounded_rectangles_whose_top_wall_turns_round_are_refused() {
     sound(&loft([43.0; 3]));
 }
 
+/// `section` with each of its lines and arcs drawn in two.
+fn in_halves(section: &Section) -> Section {
+    let halves = |s: &Segment| {
+        let mid = |a: Point2, b: Point2| Point2::ORIGIN + ((a - b) * 0.5 + (b - Point2::ORIGIN));
+        match *s {
+            Segment::Line { start, end } => {
+                let m = mid(start, end);
+                [Segment::line(start, m), Segment::line(m, end)]
+            }
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => {
+                let way = (mid(start, end) - centre).normalized().unwrap();
+                let m = centre + *way * start.distance(centre);
+                let arc = |a, b| Segment::arc(centre, a, b, sense);
+                [arc(start, m), arc(m, end)]
+            }
+            _ => panic!("{s:?}"),
+        }
+    };
+    let all = section.segments.iter().flat_map(halves).collect();
+    Section::new(section.frame, all)
+}
+
+/// Where a side is drawn in two the walls have no rail, but they cross all the same: refused in the
+/// words of the loft of the whole sides, capped and alone (issue 1497).
+#[test]
+fn crossing_walls_drawn_in_halves_are_refused_as_the_whole_ones() {
+    let doc = Document::default();
+    let plain = Loft::new(LoftRules::as_saved().with_whole_curves(true));
+    for whole in [
+        [
+            (70.0, 97.6, 43.0),
+            (120.0, 182.6, 67.0),
+            (200.0, 357.6, 67.0),
+        ]
+        .map(|(x, top, r)| rounded(x, top, r)),
+        [(0.0, 8.0, 5.0), (30.0, 0.2, 3.0), (60.0, 0.2, 5.0)].map(|(x, w, h)| slot(x, w, h)),
+    ] {
+        let halves: [Section; 3] = [0, 1, 2].map(|k| in_halves(&whole[k]));
+        let [a, b] = [&whole, &halves].map(|s| {
+            let cx = &mut PlainCx::new();
+            loft(s, &plain, &mut cx.cx(&doc)).unwrap_err().to_string()
+        });
+        assert_eq!(a, b);
+        assert!(a.contains("loft walls cross"), "{a}");
+        let alone = |s: &[Section]| {
+            loft_uncapped(s, &plain, &mut PlainCx::new().cx(&doc))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(alone(&whole), alone(&halves));
+    }
+}
+
 /// A slot 8, 1 and 8 wide: its middle control width is -6, but it is nowhere narrower than 1. The
 /// end sections are alike, so the middle one is at a half and every measure goes as
 /// `s = 4 t (1 - t)`, whose mean is 2/3 and whose square's is 8/15. The slot takes

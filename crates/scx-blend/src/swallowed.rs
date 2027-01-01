@@ -33,6 +33,7 @@
 //! chain joins; several strips in a row ([`crate::flat_corner::each_alone`]); a strip whose picks
 //! run on into others; and a line with three spans or more, some not picked.
 
+use scx_base::union_find::{join, root};
 use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_num::budget::Budget;
@@ -419,7 +420,11 @@ fn ridges(
                 } else {
                     (fits - crate::plan::FIT_MARGIN * accuracy).max(0.0)
                 };
-                let site = crate::FitSite { face, at: None };
+                let site = crate::FitSite {
+                    face,
+                    at: None,
+                    from: None,
+                };
                 lost = Some((part, InsertError::too_large_at(edge, named, Some(site))));
             }
             out.push((i, j, face));
@@ -777,19 +782,12 @@ fn chains(wedges: &[Wedge]) -> Vec<usize> {
     let mut chain: Vec<usize> = (0..wedges.len()).collect();
     for (i, a) in wedges.iter().enumerate() {
         for (j, c) in wedges.iter().enumerate().skip(i + 1) {
-            if !a.vertices.iter().any(|v| c.vertices.contains(v)) {
-                continue;
-            }
-            if let (Some(&x), Some(&y)) = (chain.get(i), chain.get(j)) {
-                for k in &mut chain {
-                    if *k == x.max(y) {
-                        *k = x.min(y);
-                    }
-                }
+            if a.vertices.iter().any(|v| c.vertices.contains(v)) {
+                join(&mut chain, i, j);
             }
         }
     }
-    chain
+    (0..wedges.len()).map(|i| root(&mut chain, i)).collect()
 }
 
 /// The convex corner the faces past a strip make (the pin's `BeyondCorner`).

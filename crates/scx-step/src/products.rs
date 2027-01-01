@@ -42,7 +42,7 @@ use scx_p21::product::{
 use scx_p21::units::UnitsFault;
 use scx_p21::{Exchange, Instance as Record, P21Error};
 
-use crate::complete::{self, Bringing, Kinds};
+use crate::complete::{self, Bringing, Kinds, Later};
 use crate::construction::{self, ConstructionItem};
 use crate::curves::PlacedCurves;
 use crate::error::StepError;
@@ -240,8 +240,10 @@ pub struct PlacedBody {
     /// ([`ProductTree::old_places`]). Those of a `FACE_BASED_SURFACE_MODEL`, which was not read
     /// once, come after all others, and after them those that came to be read later: of a solid by
     /// construction (`BLOCK`, ...), of the solid of a tree (`CSG_SOLID`), of a copy of a solid
-    /// (`SOLID_REPLICA`), and last of a swept disc (`SWEPT_DISK_SOLID`). So no two of a file have the
-    /// same.
+    /// (`SOLID_REPLICA`), of a swept disc (`SWEPT_DISK_SOLID`), and last of a body written as several
+    /// types whose first is no body's (`GEOMETRIC_REPRESENTATION_ITEM`, ...). One whose first type is
+    /// a body's always had a place among those of that kind, though it was not read. So no two of a
+    /// file have the same.
     pub number: usize,
 }
 
@@ -483,6 +485,8 @@ pub(crate) struct Lengths {
     /// Of those that list a set of curves or a body not read once alone: a shape without
     /// a unit borrows none of these ([`borrowed`]), so what was read before they were stays.
     pub(crate) others: LengthOf,
+    /// Which bodies those are, where their kind does not tell.
+    pub(crate) later: Later,
 }
 
 impl Lengths {
@@ -604,7 +608,7 @@ fn tree_within<'a>(
         lacks_body: [None; 2],
         dangling: None,
         cut: complete::NONE,
-        places: [true, true, false, false, false, false, false],
+        places: [true, true, false, false, false, false, false, false],
         meshes_cut: None,
         path: Vec::new(),
         turned: Turned::NONE,
@@ -622,8 +626,9 @@ fn tree_within<'a>(
     // Sets of curves and bodies not read once are read in a representation too, and are none of the
     // bodies this walk places.
     let listed = || ps.representations.iter().flat_map(|r| &r.items);
-    let any_body = listed().any(|i| matches!(i.kind, ItemKind::Body(_)) && !is_new_body(i));
-    let any_of = |turn: u8| !once && listed().any(|i| turn_of(i) == turn);
+    let later = &lengths.later;
+    let any_body = listed().any(|i| matches!(i.kind, ItemKind::Body(_)) && !later.is_new(i));
+    let any_of = |turn: u8| !once && listed().any(|i| later.turn_of(i) == turn);
     reach.no_bodies = [false, alternatives.is_empty()].map(|none| none || !any_body);
     let constructs = |rep: usize| ps.construction.binary_search(&rep).is_ok();
     // Any other item is read in the first representation that lists it, the products' own before
@@ -642,7 +647,7 @@ fn tree_within<'a>(
         }
     }
     let walked = |item: &&Item| match item.kind {
-        ItemKind::Body(_) => !is_new_body(item),
+        ItemKind::Body(_) => !later.is_new(item),
         ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
         _ => meshes.contains_key(&item.entity),
     };
@@ -664,7 +669,7 @@ fn tree_within<'a>(
         // Only the places of the bodies are asked for.
         Bringing::NONE
     } else {
-        Bringing::new(ex, ps, related, &apart)
+        Bringing::new(ex, ps, related, &apart, later)
     };
     let mut walk = Walk {
         alternatives,
@@ -835,7 +840,7 @@ fn tree_within<'a>(
         let items = |items: &'a [Item]| {
             let mut seen = BTreeSet::new();
             let walked = items.iter().filter(|i| {
-                turn_of(i) == turn
+                later.turn_of(i) == turn
                     || matches!(i.kind, ItemKind::Mapped { .. } | ItemKind::Unread(_))
             });
             walked.filter(|item| seen.insert(item.entity)).collect()
@@ -907,14 +912,14 @@ fn tree_within<'a>(
         .chain(&mut new_bodies.main)
         .chain(&mut new_bodies.others);
     let mut all: Vec<_> = all.map(|(p, _)| p).collect();
-    all.sort_by_key(|p| complete::turn(p.kind));
+    all.sort_by_key(|p| later.turn(p.body, p.kind));
     for (number, p) in all.into_iter().enumerate() {
         p.number = number;
     }
     main.append(&mut new_bodies.main);
     others.append(&mut new_bodies.others);
     for (mut list, own) in [(main, &mut placed), (others, &mut alternatives)] {
-        list.sort_by_key(|(p, _)| (p.instance, complete::turn(p.kind)));
+        list.sort_by_key(|(p, _)| (p.instance, later.turn(p.body, p.kind)));
         for (p, sketched) in list {
             if sketched {
                 placed_construction.push(p);
@@ -1436,7 +1441,8 @@ pub(crate) fn number_as(
     let bodies = tree.placed.iter_mut().chain(&mut tree.alternatives);
     let bodies = bodies.chain(&mut tree.placed_construction);
     // Those not read then had none, and stand after all others in their own order.
-    let (mut new, others): (Vec<_>, Vec<_>) = bodies.partition(|p| complete::is_new(p.kind));
+    let later = &lengths.later;
+    let (mut new, others): (Vec<_>, Vec<_>) = bodies.partition(|p| later.turn(p.body, p.kind) > 0);
     new.sort_by_key(|p| p.number);
     for p in others.into_iter().chain(new) {
         p.number = match before.entry((p.instance, p.body, p.mapped_by.clone())) {
@@ -1485,20 +1491,6 @@ pub(crate) fn number_as(
         });
     }
     tree.placed_layers = left;
-}
-
-/// Whether `item` is a body of a kind that was not read once ([`complete::is_new`]).
-pub(crate) const fn is_new_body(item: &Item) -> bool {
-    turn_of(item) > 0
-}
-
-/// The turn in which bodies of the kind of `item` came to be read ([`complete::turn`]), 0 also for
-/// an item that is none.
-const fn turn_of(item: &Item) -> u8 {
-    match item.kind {
-        ItemKind::Body(kind) => complete::turn(kind),
-        _ => 0,
-    }
 }
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
@@ -2238,7 +2230,7 @@ impl Walk<'_> {
                 }
                 for item in &r.items {
                     match &item.kind {
-                        ItemKind::Body(_) if !is_new_body(item) => {
+                        ItemKind::Body(_) if !self.lengths.later.is_new(item) => {
                             bodies += 1;
                             if bodies > MAX_VISITS {
                                 return None;
@@ -2568,7 +2560,7 @@ impl Walk<'_> {
                 ItemKind::Body(kind)
                     if reach.no_more_bodies() && self.ps.construction.is_empty() =>
                 {
-                    let kinds = complete::is(*kind);
+                    let kinds = self.lengths.later.kinds(item.entity, *kind);
                     if !reach.has_cut(kinds)
                         && !reach.bodies.contains_key(&placed_as(via, item.entity))
                     {
@@ -2579,6 +2571,7 @@ impl Walk<'_> {
                     if reach.ended.is_none() && out.len() + reach.again >= MAX_PLACED {
                         reach.ended = Some(out.len());
                     }
+                    let kinds = self.lengths.later.kinds(item.entity, *kind);
                     let key = placed_as(via, item.entity);
                     reach.again += usize::from(reach.bodies.contains_key(&key));
                     let first = reach.bodies.get(&key).copied();
@@ -2589,11 +2582,11 @@ impl Walk<'_> {
                     }
                     if by_sketch.is_none() {
                         if reach.no_more_bodies() {
-                            reach.cut(sketched, complete::is(*kind));
+                            reach.cut(sketched, kinds);
                             continue;
                         }
                         if out.len() >= MAX_PLACED {
-                            reach.cut(sketched, complete::is(*kind));
+                            reach.cut(sketched, kinds);
                             reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
                             // The main shapes, the alternatives and the meshes have a limit each.
                             let [main, others] = &mut reach.no_bodies;
@@ -3132,6 +3125,7 @@ FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;
             bodies: LengthOf::new(),
             meshes: LengthOf::new(),
             others: LengthOf::new(),
+            later: Later::NONE,
         };
         static NO_MESHES: BTreeMap<u64, u64> = BTreeMap::new();
         static NO_ALTERNATIVES: Alternatives = Alternatives::new();

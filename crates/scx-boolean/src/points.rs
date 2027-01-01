@@ -42,6 +42,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Stage, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::cert::EdgeEnd;
@@ -62,6 +63,7 @@ use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side, recorded, surface_foot};
 use crate::given::Given;
 use crate::one_crossing::one_crossing;
+use crate::rim_touch::seam_of;
 
 /// One merged point: where the operands meet, as one place.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,19 +146,6 @@ impl Point {
     }
 }
 
-/// A union-find over contact indices; the root of a set is its lowest index.
-struct Sets(Vec<usize>);
-
-impl Sets {
-    fn find(&mut self, i: usize) -> usize {
-        scx_base::union_find::root(&mut self.0, i)
-    }
-
-    fn join(&mut self, i: usize, j: usize) {
-        scx_base::union_find::join(&mut self.0, i, j);
-    }
-}
-
 /// Whether `c` and `d` are two places however near: one is on a seam, or at its end, that is
 /// apart from a wall of the other side (PF6253, [`crate::own_crossing::OwnCrossings`]), and the other
 /// on what bounds that wall. Two seams inside the lens of two crossing walls stand nearer
@@ -210,7 +199,7 @@ fn components(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Vec<usize>>, BooleanError> {
-    let mut sets = Sets((0..contacts.len()).collect());
+    let mut sets: Vec<usize> = (0..contacts.len()).collect();
     // Shared vertices, each member read as step 1 reads it ([`as_vertex`]): a contact on an
     // edge within coincidence of its end is on that vertex, and a vertex holds every point
     // within its own reach, however far the contacts' midpoints stand apart (the pin's
@@ -222,7 +211,7 @@ fn components(
         for side in Side::BOTH {
             if let Some(v) = as_vertex(ops, side, c) {
                 match first.get(&(side, v)) {
-                    Some(&j) => sets.join(i, j),
+                    Some(&j) => union_find::join(&mut sets, i, j),
                     None => {
                         first.insert((side, v), i);
                     }
@@ -253,7 +242,7 @@ fn components(
                 break;
             }
             if pi.distance(*pj) <= ci.reach.max(cj.reach) && !seams_apart(ops, touched, ci, cj) {
-                sets.join(i, j);
+                union_find::join(&mut sets, i, j);
             }
         }
     }
@@ -285,7 +274,7 @@ fn components(
                 };
                 let d = member(ci, *side).point.distance(member(cj, *side).point);
                 if d <= ci.reach.max(cj.reach) {
-                    sets.join(i, j);
+                    union_find::join(&mut sets, i, j);
                 }
             }
         }
@@ -298,18 +287,17 @@ fn components(
         }
         for (j, d) in contacts.iter().enumerate() {
             if i != j
-                && sets.find(i) != sets.find(j)
+                && union_find::root(&mut sets, i) != union_find::root(&mut sets, j)
                 && one_touch(ops, contacts, c, d, budget, stop)?
             {
-                sets.join(i, j);
+                union_find::join(&mut sets, i, j);
             }
         }
     }
-    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..contacts.len() {
-        groups.entry(sets.find(i)).or_default().push(i);
-    }
-    Ok(groups.into_values().collect())
+    Ok(union_find::groups(
+        &mut sets,
+        (0..contacts.len()).map(|i| (i, i)),
+    ))
 }
 
 /// Whether the tangent contact `c` of two edges and the contact `d` are one touch: `d` holds
@@ -700,8 +688,8 @@ pub(crate) struct Merged {
 /// corner through the point within their coincidence, and the section of the two faces ends at
 /// that corner, so the point is no crossing of theirs, only a place along that stretch, as
 /// [`touch_of_vertex`] reads for two edges: a second point there would cut a sliver no body
-/// holds (12-12 sub-resolution ruling). A vertex held on `f`'s inside only is no corner of the
-/// section: the section crosses the rim at the crossing itself, wherever the vertex lies (a
+/// holds (12-12 sub-resolution ruling). A vertex held on `f`'s inside only, a seam of `f` among it, is no
+/// corner of the section: the section crosses the rim at the crossing itself, wherever the vertex lies (a
 /// screw a few zones off its hole: the hole's rim crosses the shank's wall `1.5e-5` from the
 /// rim's seam vertex, which lies within the wall's coincidence, and the crescent ends at the
 /// crossing). That reading, not the edge's angle to the face, separates the two (the
@@ -1282,7 +1270,11 @@ fn piece_touches_face(
             && match member(k, other).on {
                 // on the face's inside only: no corner of the section
                 On::Face { .. } => false,
-                On::Edge { edge, .. } => parts.edges.contains(&edge),
+                // nor on its seam: the section runs on through that (#3604)
+                On::Edge { edge, .. } => {
+                    parts.edges.contains(&edge)
+                        && (ops.of(other).edge(edge)).and_then(seam_of) != Some(f)
+                }
                 On::Vertex(u) => parts.vertices.contains(&u),
             }
     });

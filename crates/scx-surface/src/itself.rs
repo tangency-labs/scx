@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 
 use scx_algo::krawczyk::{inverse3, krawczyk};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
@@ -22,7 +23,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::Surface;
-use crate::one_to_one::{Halted, injective, injective_over, paid};
+use crate::one_to_one::{Halted, injective, injective_across, paid};
 
 /// Cells and pairs of cells looked at for one face at most.
 const PIECES: usize = 1 << 14;
@@ -38,6 +39,9 @@ const STEPS: usize = 16;
 
 /// Halvings of a cell's side at most in finding where to cut it ([`Grown::cut`]).
 const HALVINGS: usize = 24;
+
+/// Parts a closed direction is cut in before the surface is asked about itself ([`cut_round`]).
+const ROUND: u32 = 8;
 
 /// The vector of no length.
 const NIL: Vec3 = Vec3::new(0.0, 0.0, 0.0);
@@ -134,6 +138,12 @@ impl<'a> Itself<'a> {
         Ok(Self { s, to, joins, zone })
     }
 
+    /// `cells` as [`verdict`](Self::verdict) settles them where the surface joins itself ([`cut_round`]).
+    #[must_use]
+    pub fn cut_round(&self, cells: &[Extent2d]) -> Vec<Extent2d> {
+        cut_round(cells, self.joins)
+    }
+
     /// Whether the surface meets itself over `cells`, which cover the box of parameters asked, where
     /// `parts` counts it. At most `1 << 14` cells and pairs of cells are looked at, `cells` and their
     /// pairs first; no more than three times as many are held at once, however many `cells` there are.
@@ -203,11 +213,10 @@ impl<'a> Itself<'a> {
                         }
                     }
                     // Touching both ways round a closed surface, no one box holds all they share.
-                    if let [parts] = touching.as_slice() {
-                        let at = parts.first().map_or_else(|| a.mid(), Extent2d::mid);
-                        if injective_over(self.s, parts.clone(), at, TOGETHER, budget, stop)? {
-                            continue;
-                        }
+                    if let [parts] = touching.as_slice()
+                        && injective_across(self.s, parts, TOGETHER, budget, stop)?
+                    {
+                        continue;
                     }
                     asks.extend(self.parted(a, b)?);
                 }
@@ -449,6 +458,33 @@ impl<'a> Itself<'a> {
         let ((p, a, b), (q, c, d)) = (at(pu, pv)?, at(qu, qv)?);
         Some((p - q, [a, b, -c, -d]))
     }
+}
+
+/// `cells` cut in 8 along each direction the surface is `closed` in: no proof holds over a whole
+/// turn, and a pair of cells a turn long is cut along its thin side over and over instead. The parts
+/// cover each cell: one whose length is past the largest number is left whole along that direction.
+#[must_use]
+pub fn cut_round(cells: &[Extent2d], closed: [bool; 2]) -> Vec<Extent2d> {
+    let cut = |e: Extent1d, closed: bool| -> Vec<Extent1d> {
+        let n = if closed { ROUND } else { 1 };
+        let at = |i: u32| match i {
+            0 => e.min(),
+            i if i == n => e.max(),
+            // divided first: seven lengths may be past the largest number where one is not
+            i => e.min() + e.length() / f64::from(n) * f64::from(i),
+        };
+        let all: Option<Vec<_>> = (0..n).map(|i| Extent1d::new(at(i), at(i + 1))).collect();
+        all.unwrap_or_else(|| vec![e])
+    };
+    let [u, v] = closed;
+    let parts = |c: &Extent2d| {
+        let (us, vs) = (cut(c.x_interval(), u), cut(c.y_interval(), v));
+        us.into_iter().flat_map(move |u| {
+            let all = vs.clone().into_iter();
+            all.map(move |v| Extent2d::from_intervals(u, v))
+        })
+    };
+    cells.iter().flat_map(parts).collect()
 }
 
 /// The ends of `c` along `axis`.

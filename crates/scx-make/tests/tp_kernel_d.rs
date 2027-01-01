@@ -46,10 +46,10 @@ fn polygon(pts: &[Point2]) -> Vec<Segment> {
         .collect()
 }
 
-fn volume_of(sections: &[Section]) -> f64 {
+fn volume_of(sections: &[Section], rule: LoftRules) -> f64 {
     let made = loft(
         sections,
-        &Loft::new(LoftRules::as_saved()),
+        &Loft::new(rule),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -77,10 +77,12 @@ fn two_5000_gons_ten_apart_loft_to_their_prism() {
             .collect();
         polygon(&pts)
     };
-    let got = volume_of(&[
+    let sections = [
         Section::new(level(0.0), gon(10.0)),
         Section::new(level(10.0), gon(10.0)),
-    ]);
+    ];
+    // Its vertices are 7.9e-6 off the lines past them, within the resolution, and corners still.
+    let got = volume_of(&sections, LoftRules::as_saved().with_whole_curves(true));
     let area = f64::from(n) / 2.0 * 100.0 * (TAU / f64::from(n)).sin();
     assert!(
         (got - area * 10.0).abs() <= 1e-9 * area * 10.0,
@@ -104,12 +106,18 @@ fn two_strips_cut_a_hundred_times_at_different_places_loft_to_their_prism() {
     };
     let left: Vec<usize> = (0..100).map(|i| 50 + 80 * i).collect();
     let right: Vec<usize> = left.iter().map(|k| k + 30).collect();
-    let got = volume_of(&[
+    let sections = [
         Section::new(level(0.0), strip(&left)),
         Section::new(level(10.0), strip(&right)),
-    ]);
-    let want = 40.0 * 0.001 * 10.0;
-    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+    ];
+    for rule in [
+        LoftRules::as_saved().with_whole_curves(true),
+        LoftRules::as_saved(),
+    ] {
+        let got = volume_of(&sections, rule);
+        let want = 40.0 * 0.001 * 10.0;
+        assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+    }
 }
 
 #[test]

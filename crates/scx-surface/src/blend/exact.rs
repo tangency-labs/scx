@@ -145,6 +145,9 @@ impl Blend {
 
     /// [`Blend::exact`], held setbacks read as `held` says.
     fn exact_as(&self, held: Held) -> Option<ExactRound> {
+        if !self.two_sided() {
+            return None;
+        }
         match self.section {
             Section::Circle | Section::Chord => {}
             _ => return None,
@@ -190,7 +193,7 @@ impl Blend {
         let (Section::Circle, &Size::Constant(r)) = (self.section, &self.size) else {
             return None;
         };
-        if on_spindle(self) {
+        if on_spindle(self) || !self.two_sided() {
             return None;
         }
         let (reads, tol) = reads(self)?;
@@ -1930,7 +1933,7 @@ pub(super) struct Conic {
 pub(super) fn revolved(blend: &Blend) -> Option<Revolved> {
     // a record holds no spindle reading ([`Support::on_spindle`]), so a net made from one would
     // not be the net its record is read back as
-    if on_spindle(blend) {
+    if on_spindle(blend) || !blend.two_sided() {
         return None;
     }
     let conic = match (blend.section, &blend.size) {

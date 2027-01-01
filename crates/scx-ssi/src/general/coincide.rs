@@ -32,7 +32,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use super::field::{bounds, grow, leans, slack, within};
+use super::field::{bounds, leans, slack, within};
 use super::implicit::Implicit;
 use super::net::Net;
 use super::pieces::breaks;
@@ -224,7 +224,7 @@ fn hull_within(ns: &Surface, ne: &Extent2d, form: &Implicit, tol: f64) -> bool {
     else {
         return false;
     };
-    let Some(wide) = grow(&bbox, 4.0 * tol) else {
+    let Some(wide) = bbox.grown(4.0 * tol) else {
         return false;
     };
     let Some((_, m)) = form.gradient(&wide, Some(hull)) else {

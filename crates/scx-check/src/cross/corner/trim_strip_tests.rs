@@ -262,7 +262,14 @@ fn kept_directions_are_read_only_under_their_whole_ball() {
     for e in body.edges() {
         let (id, at) = (e.start().id(), e.start().point());
         let mut memo = KeptCorners::default();
-        let Some(fresh) = memo.directions(e, id, true, at, 0.1) else {
+        let Some(fresh) = memo.directions(
+            &mut Walk::new(&body, &mut Budget::unlimited(), &Stop::new()),
+            e,
+            id,
+            true,
+            at,
+            0.1,
+        ) else {
             continue;
         };
         if memo.ends.is_empty() {
@@ -272,14 +279,22 @@ fn kept_directions_are_read_only_under_their_whole_ball() {
         let mut kept = |k: Option<usize>| {
             for d in memo.ends.values_mut() {
                 d.ball = [at.x, at.y, at.z, 0.1].map(f64::to_bits);
-                d.directions.clear();
+                d.directions.0.clear();
                 if let Some(k) = k {
                     d.ball[k] ^= 1;
                 }
             }
-            memo.directions(e, id, true, at, 0.1).unwrap()
+            memo.directions(
+                &mut Walk::new(&body, &mut Budget::unlimited(), &Stop::new()),
+                e,
+                id,
+                true,
+                at,
+                0.1,
+            )
+            .unwrap()
         };
-        assert!(kept(None).is_empty());
+        assert!(kept(None).0.is_empty());
         for k in 0..4 {
             assert_eq!(kept(Some(k)), fresh, "part {k} of the ball");
         }

@@ -1682,7 +1682,7 @@ fn joined(
 }
 
 #[cfg(test)]
-pub(super) use tests::tick;
+pub(super) use tests::{Side, stopping_after, tick, walled};
 
 #[cfg(test)]
 mod tests {
@@ -1764,6 +1764,19 @@ mod tests {
     /// [`Reading::walk`] takes at it before it is set.
     static LOOKS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
+    /// Runs `f` with a stop that is set once it was looked at `looks` times.
+    pub(in crate::seam) fn stopping_after<T>(
+        looks: Option<usize>,
+        f: impl FnOnce(&Stop) -> T,
+    ) -> T {
+        let stop = Stop::new();
+        let key = std::ptr::from_ref(&stop) as usize;
+        LOOKS.lock().unwrap().extend(looks.map(|n| (key, n)));
+        let made = f(&stop);
+        LOOKS.lock().unwrap().retain(|r| r.0 != key);
+        made
+    }
+
     /// Sets `stop` once as many looks as [`LOOKS`] says were taken.
     pub(in crate::seam) fn tick(stop: &Stop) {
         let key = std::ptr::from_ref(stop) as usize;
@@ -1782,13 +1795,13 @@ mod tests {
     /// An edge of a window: from its corner to the next, straight in the chart, or by these poles
     /// between; and the sampled gap recorded, `None` for one known to the zone.
     #[derive(Clone, Default)]
-    struct Side {
-        by: Vec<[f64; 2]>,
-        sampled: Option<f64>,
+    pub(in crate::seam) struct Side {
+        pub(in crate::seam) by: Vec<[f64; 2]>,
+        pub(in crate::seam) sampled: Option<f64>,
         /// The curve goes by these instead of by the pcurve's poles.
-        curve: Option<Vec<[f64; 2]>>,
+        pub(in crate::seam) curve: Option<Vec<[f64; 2]>>,
         /// How many chords the curve has from each pole to the next; `None` for 512.
-        chords: Option<u32>,
+        pub(in crate::seam) chords: Option<u32>,
     }
 
     fn sampled(gap: f64) -> Side {
@@ -1838,7 +1851,7 @@ mod tests {
     }
 
     /// The wall of [`window`].
-    fn walled(
+    pub(in crate::seam) fn walled(
         corners: &[[f64; 2]],
         sides: &[Side],
         shared: Option<usize>,

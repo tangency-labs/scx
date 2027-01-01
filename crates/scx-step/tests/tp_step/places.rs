@@ -261,6 +261,42 @@ fn a_body_that_is_not_read_leaves_its_number_unused() {
     }
 }
 
+/// A body of several types was numbered by its first alone, with one number, or with none where that is
+/// no body's. The bodies after it keep theirs, and what it needs more comes after them all: no two of
+/// the bodies of one model share a number.
+#[test]
+fn a_body_of_several_types_moves_no_other() {
+    let mut w = W::default();
+    let cubes = [0.0, 10.0, 20.0, 30.0, 40.0].map(|x| cube_at(&mut w, [x, 0.0, 0.0]));
+    let first = solid(&mut w, &cubes[0]);
+    let closed = closed_shell(&mut w, &cubes[1]);
+    let open = w.add(format!("OPEN_SHELL('',({}))", list(&cubes[2][..5])));
+    let several = w.add(format!(
+        "(GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') \
+         SHELL_BASED_SURFACE_MODEL((#{closed},#{open})))"
+    ));
+    let sets = [&cubes[3][..2], &cubes[3][3..4]]
+        .map(|f| w.add(format!("CONNECTED_FACE_SET('',({}))", list(f))));
+    let faces = w.add(format!(
+        "(FACE_BASED_SURFACE_MODEL(({})) GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM(''))",
+        list(&sets)
+    ));
+    let last = solid(&mut w, &cubes[4]);
+    let ex = w.file(&[first, several, faces, last]);
+    let got = imported(&ex, &ReadOptions::default());
+    assert!(got.read.skipped.is_empty(), "{:?}", got.read.skipped);
+    let bodies = got.read.bodies.iter();
+    let numbers: Vec<_> = bodies.map(|b| (b.entity, b.source.numbers())).collect();
+    let want: [(u64, &[usize]); 5] = [
+        (first, &[0]),
+        (last, &[2]),
+        (several, &[3]),
+        (several, &[4]),
+        (faces, &[5, 6]),
+    ];
+    assert_eq!(numbers, want);
+}
+
 /// A face that does not read leaves its number unused in the sheet of the others, wherever it is
 /// listed, so that reading it one day moves none: each other face has the number it has where that
 /// one reads.

@@ -454,7 +454,7 @@ pub(crate) fn knots_joined(s: &geom::Surface, accuracy: Accuracy) -> Option<Knot
 /// domain, as the pin reads them (`assembly::spline_surface`), so its boundary is its end lines
 /// and a closed one's are one. Breaks join exactly only ([`nurbs_joined`]).
 /// A side that is one point to rounding is marked so ([`marked`]).
-fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
+pub(crate) fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
     Ok(marked(nurbs_joined(b, None)?.0))
 }
 
@@ -753,6 +753,42 @@ pub struct Recognize<'a> {
     pub stop: &'a Stop,
 }
 
+/// Within which accuracy the parent of a scaled `SURFACE_REPLICA` is read ([`replica_surface`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Replicas {
+    /// The one stated for the replica, in the parent's units.
+    InTheirUnits,
+    /// The one stated for the replica, as the number it is: the rule of 0.8.0.
+    AsStated,
+}
+
+/// Whether `s` is a `SURFACE_REPLICA`, or lies on one, that is scaled, so that the
+/// [`Replicas`] rule has a part in how it is read.
+pub(crate) fn on_scaled_replica(mut s: &geom::Surface) -> bool {
+    loop {
+        s = match s {
+            geom::Surface::RectangularTrimmed { basis, .. }
+            | geom::Surface::Offset { basis, .. } => basis,
+            geom::Surface::Replica {
+                parent,
+                transformation,
+            } => {
+                let map = crate::products::operator(transformation);
+                if map.is_some_and(|a| stretch(&a).to_bits() != 1.0_f64.to_bits()) {
+                    return true;
+                }
+                parent
+            }
+            _ => return false,
+        };
+    }
+}
+
+/// The largest stretch of the map `a`.
+fn stretch(a: &scx_num::math::Affine) -> f64 {
+    a.axis_lengths().into_iter().fold(0.0, f64::max)
+}
+
 /// The surface a face names, and where it is not the kind the file wrote, the proved deviation
 /// of the surface from the file's.
 pub(crate) fn surface(
@@ -775,9 +811,10 @@ pub(crate) fn face_surface<'b>(
     rec: &mut Recognize<'_>,
     corners: &[Point3],
     reach: Option<&Extent3d>,
+    replicas: Replicas,
     bound: impl FnOnce(&Frame) -> round_cone::FaceBound<'b>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
-    let (surf, dev) = cornered(s, rec, corners, reach)?;
+    let (surf, dev) = cornered_by(s, rec, corners, reach, replicas)?;
     let (Surface::Cone(cone), Some(datum)) = (&surf, cone_datum(s)) else {
         return Ok((surf, dev));
     };
@@ -850,6 +887,24 @@ fn on_corners_nappe(
     }
 }
 
+/// Whether `s` is a cone, whatever composes on it, that a face with these `corners` has on the
+/// nappe past the written one's apex ([`on_corners_nappe`]).
+pub(crate) fn on_other_nappe(
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+    replicas: Replicas,
+) -> bool {
+    if cone_datum(s).is_none() {
+        return false;
+    }
+    let mut axis = |corners: &[Point3]| match cornered_by(s, rec, corners, None, replicas) {
+        Ok((Surface::Cone(c), _)) => Some(c.frame().z()),
+        _ => None,
+    };
+    (axis(&[]).zip(axis(corners))).is_some_and(|(a, b)| a.as_vec().dot(b.as_vec()) < 0.0)
+}
+
 /// [`surface`] for a face whose vertices are `corners`: a spline side within the accuracy of
 /// one of them is made a pole there ([`poles_within`]). `reach` is a box certified to hold the
 /// face, where the caller has one ([`reaches`]): a swept surface unbounded along a direction
@@ -859,6 +914,17 @@ pub(crate) fn cornered(
     rec: &mut Recognize<'_>,
     corners: &[Point3],
     reach: Option<&Extent3d>,
+) -> Result<(Surface, Option<Length>), NotMade> {
+    cornered_by(s, rec, corners, reach, Replicas::InTheirUnits)
+}
+
+/// [`cornered`], the parent of a scaled replica read by the rule `replicas`.
+pub(crate) fn cornered_by(
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+    reach: Option<&Extent3d>,
+    replicas: Replicas,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let mm = Length::from_mm;
     let exact = |s| Ok((s, None));
@@ -988,7 +1054,7 @@ pub(crate) fn cornered(
             // Along the basis's normal, which a trim beneath may have turned.
             let (basis, turned) = untrimmed(basis);
             let distance = if turned { -distance } else { *distance };
-            offset(basis, distance, rec, reach)
+            offset(basis, distance, rec, reach, replicas)
         }
         // The horn torus: the outer part of a degenerate torus whose radii are equal, the
         // surface the writer gives a horn torus.
@@ -1025,11 +1091,13 @@ pub(crate) fn cornered(
         }
         // The basis surface (the pin's `map_surface_in`): the trim is the face's loops. A face
         // on it is built through [`untrimmed`], which also turns its normal by the senses.
-        geom::Surface::RectangularTrimmed { basis, .. } => cornered(basis, rec, corners, reach),
+        geom::Surface::RectangularTrimmed { basis, .. } => {
+            cornered_by(basis, rec, corners, reach, replicas)
+        }
         geom::Surface::Replica {
             parent,
             transformation,
-        } => replica_surface(parent, transformation, rec, corners, reach),
+        } => replica_surface(parent, transformation, rec, corners, reach, replicas),
         _ => Err(NotMade::Waits(Waits::OtherSurface)),
     }
 }
@@ -1070,6 +1138,7 @@ fn replica_surface(
     rec: &mut Recognize<'_>,
     corners: &[Point3],
     reach: Option<&Extent3d>,
+    replicas: Replicas,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let a = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
     let back = a.inverse().ok_or(NotMade::Bad(GeomCause::Placement))?;
@@ -1085,10 +1154,13 @@ fn replica_surface(
             ))
         }))
     });
-    let stretch = a.axis_lengths().into_iter().fold(0.0, f64::max);
+    let stretch = stretch(&a);
     let stated = rec.accuracy;
-    rec.accuracy = Accuracy::new(Length::from_mm(stated.length().mm() / stretch)).unwrap_or(stated);
-    let made = cornered(parent, rec, &local, local_reach.as_ref());
+    if replicas == Replicas::InTheirUnits {
+        rec.accuracy =
+            Accuracy::new(Length::from_mm(stated.length().mm() / stretch)).unwrap_or(stated);
+    }
+    let made = cornered_by(parent, rec, &local, local_reach.as_ref(), replicas);
     rec.accuracy = stated;
     let (s, deviation) = made?;
     let (image, _) = s.transformed(&a).map_err(surface_err)?;
@@ -1295,6 +1367,7 @@ fn offset(
     distance: f64,
     rec: &mut Recognize<'_>,
     reach: Option<&Extent3d>,
+    replicas: Replicas,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let (base, dev) = if let geom::Surface::BSpline(b) = basis {
         (
@@ -1303,7 +1376,7 @@ fn offset(
         )
     } else {
         let grown = reach.and_then(|bx| bx.expanded(distance.abs()));
-        let (base, dev) = cornered(basis, rec, &[], grown.as_ref())?;
+        let (base, dev) = cornered_by(basis, rec, &[], grown.as_ref(), replicas)?;
         let exact = dev.is_none_or(|d| d.mm() == 0.0);
         let swept = matches!(base, Surface::Nurbs(_) | Surface::Procedural(_));
         if !exact || (swept && !reaches(basis)) {

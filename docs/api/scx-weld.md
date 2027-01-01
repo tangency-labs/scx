@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3).
 
-**Layer:** 11 · **Path:** `scx_weld` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 103 (103 with a doc comment)
+**Layer:** 11 · **Path:** `scx_weld` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 103 (103 with a doc comment)
 
 ### Entry-point functions
 

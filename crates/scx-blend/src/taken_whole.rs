@@ -104,6 +104,7 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::polygon::convex_hull;
 use scx_num::predicates::orient2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -2516,7 +2517,7 @@ pub(crate) fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<Point2>)> {
         let q = Point2::new(v[0], v[1]);
         if v[2] > 0.0 && v[2] >= least && !in_hull(&hull, q) && feasible(lines, v) {
             hull.push(q);
-            hull = hull_of(core::mem::take(&mut hull));
+            hull = convex_hull(core::mem::take(&mut hull), |p| p);
         }
         Ok::<(), Infallible>(())
     });
@@ -2597,37 +2598,6 @@ fn in_hull(hull: &[Point2], q: Point2) -> bool {
         hull.iter().any(|p| c(p) <= c(&q)) && hull.iter().any(|p| c(p) >= c(&q))
     };
     hull.len() > 2 || (spans(|p| p.x) && spans(|p| p.y))
-}
-
-/// The corners of the convex hull of `points`, counter-clockwise. Exact.
-fn hull_of(mut points: Vec<Point2>) -> Vec<Point2> {
-    // `+ 0.0`: the two zeros are one
-    points.sort_by(|a, b| {
-        let [ax, ay, bx, by] = [a.x, a.y, b.x, b.y].map(|c| c + 0.0);
-        ax.total_cmp(&bx).then(ay.total_cmp(&by))
-    });
-    points.dedup();
-    if points.len() < 3 {
-        return points;
-    }
-    // the corners from the first point to the last, the hull on the left
-    let side = |way: &mut dyn Iterator<Item = Point2>| {
-        let mut kept: Vec<Point2> = Vec::new();
-        for p in way {
-            while let [.., a, b] = kept.as_slice()
-                && orient2d(*a, *b, p) != Ordering::Greater
-            {
-                kept.pop();
-            }
-            kept.push(p);
-        }
-        // the other side starts there
-        kept.pop();
-        kept
-    };
-    let mut hull = side(&mut points.iter().copied());
-    hull.extend(side(&mut points.iter().rev().copied()));
-    hull
 }
 
 #[cfg(test)]
@@ -2743,7 +2713,7 @@ mod tests {
         all.extend(square);
         for _ in 0..all.len() {
             all.rotate_left(1);
-            assert_eq!(hull_of(all.clone()), square);
+            assert_eq!(convex_hull(all.clone(), |p| p), square);
         }
         for (q, inside) in [
             (p(1.0, 1.0), true),
@@ -2756,7 +2726,10 @@ mod tests {
         }
         // a segment and a point
         let ends = [p(0.0, 0.0), p(2.0, 2.0)];
-        assert_eq!(hull_of(vec![ends[1], p(1.0, 1.0), ends[0], ends[1]]), ends);
+        assert_eq!(
+            convex_hull([ends[1], p(1.0, 1.0), ends[0], ends[1]], |p| p),
+            ends
+        );
         assert!(in_hull(&ends, p(1.0, 1.0)) && in_hull(&ends, ends[1]));
         assert!(!in_hull(&ends, p(3.0, 3.0)) && !in_hull(&ends, p(1.0, 1.5)));
         assert!(in_hull(&ends[..1], ends[0]) && !in_hull(&ends[..1], ends[1]));

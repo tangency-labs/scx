@@ -5,7 +5,7 @@
 
 **Purpose:** The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4).
 
-**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 151 (151 with a doc comment)
+**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 152 (152 with a doc comment)
 
 ### Entry-point functions
 
@@ -128,7 +128,8 @@
 | `Rule::with` | `const fn with(op: BooleanOp, faces: Faces<'static>) -> Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The Boolean's cells with `faces` kept. |
 | `scx_boolean::SectionRefusal` | `enum SectionRefusal` | [section.rs](../../crates/scx-boolean/src/section.rs) | Why a section is refused. |
 | `scx_boolean::SectionUnsupported` | `enum SectionUnsupported` | [section.rs](../../crates/scx-boolean/src/section.rs) | Why a section is not answered yet. |
-| `scx_boolean::Sides` | `struct Sides` | [split.rs](../../crates/scx-boolean/src/split.rs) | A body split in two: one body holding both sides, each side's regions listed. |
+| `scx_boolean::Sides` | `struct Sides` | [split.rs](../../crates/scx-boolean/src/split.rs) | A body split in two: one body holding both sides, each side's regions listed, and the regions a sheet left as they were. Every solid region of the body is in one of the three lists. |
+| `Sides::all_on_a_side` | `const fn all_on_a_side(&self) -> Result<(), BooleanError>` | [split.rs](../../crates/scx-boolean/src/split.rs) | For a caller that needs every part of the body in front of the tool or behind it. |
 | `scx_boolean::Source` | `struct Source` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | One curve of the input: chain `chain`, curve `curve` of it, both by index. |
 | `scx_boolean::SplitRefusal` | `enum SplitRefusal` | [split.rs](../../crates/scx-boolean/src/split.rs) | Why a split is refused. |
 | `scx_boolean::SplitUnsupported` | `enum SplitUnsupported` | [split.rs](../../crates/scx-boolean/src/split.rs) | Why a split is not answered yet. |

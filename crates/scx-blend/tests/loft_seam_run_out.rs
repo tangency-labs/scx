@@ -15,10 +15,12 @@
 //! poles, each collapsed onto a vertex the body already has. No edge with a curve is short.
 //!
 //! **Volume.** The seams lie far apart, so the four rounds take away four times what one
-//! takes (to `1e-6`). The loft holds its angles all along both ends and is 5158.620948095, and the
-//! ball takes 30.392442119 at a seam, both integrated apart from the kernel, so the design is
-//! 5037.051179619 (PF8131). The pin's loft does not hold them, and its design is 5033.215147. The
-//! rule of before gave 4974.191033 (`LeaveRule::ControlPoints`).
+//! takes (to `1e-6`). The loft holds its angles all along both ends and is that of the whole arcs
+//! (issue 1497), 5177.184734411, and the ball takes 30.285762960 at a seam, both integrated apart
+//! from the kernel, so the design is 5056.041682571. One saved before 2026-12-30
+//! (`LoftRules::as_saved`) is 5158.620948095 less 30.392442119 a seam, 5037.051179619 (PF8131).
+//! The pin's loft does not hold them, and its design is 5033.215147. The rule before that gave
+//! 4974.191033 (`LeaveRule::ControlPoints`).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)] // test
 
@@ -86,6 +88,10 @@ fn square() -> Vec<Segment> {
 }
 
 fn lofted() -> Brep {
+    lofted_by(LoftRules::as_saved().with_whole_curves(true))
+}
+
+fn lofted_by(rule: LoftRules) -> Brep {
     let sections = [
         Profile::new(level(0.0), square()),
         Profile::new(
@@ -99,7 +105,7 @@ fn lofted() -> Brep {
             strength: 1.0,
         })
     };
-    let how = Loft::new(LoftRules::as_saved()).with_ends(leave(15.0), leave(30.0));
+    let how = Loft::new(rule).with_ends(leave(15.0), leave(30.0));
     cx_run(|cx| loft(&sections, &how, cx)).unwrap().body
 }
 
@@ -192,15 +198,25 @@ fn each_seam_round_closes_at_one_pole_edge() {
 /// loft's less what the ball takes at each seam.
 #[test]
 fn seam_rounds_add_up() {
-    let loft = lofted();
-    let whole = vol(&loft);
-    let s = seams(&loft);
-    let four = whole - vol(&rounded(&loft, s.clone()));
-    let one = whole - vol(&rounded(&loft, vec![s[0]]));
-    assert!((four - 4.0 * one).abs() < 1e-6 * four, "{four} {one}");
-    // The loft holds its angles all along both ends, 5158.620948095, and the ball takes
-    // 30.392442119 at a seam, the area between the wall and its path integrated over the height
-    // from the wall's net alone. The pin's loft does not hold them: 5033.215147.
-    let design = whole - four;
-    assert!((design - 5037.051179619).abs() < 1e-4, "{design}");
+    // The loft holds its angles all along both ends, and the ball takes at a seam the area between
+    // the wall and its path integrated over the height from the wall's net alone. The pin's loft
+    // does not hold them: 5033.215147.
+    for (rule, lofted, seam) in [
+        (
+            LoftRules::as_saved().with_whole_curves(true),
+            5_177.184_734_411,
+            30.285_762_960,
+        ),
+        (LoftRules::as_saved(), 5_158.620_948_095, 30.392_442_119),
+    ] {
+        let loft = lofted_by(rule);
+        let whole = vol(&loft);
+        let s = seams(&loft);
+        let four = whole - vol(&rounded(&loft, s.clone()));
+        let one = whole - vol(&rounded(&loft, vec![s[0]]));
+        assert!((four - 4.0 * one).abs() < 1e-6 * four, "{four} {one}");
+        let design = whole - four;
+        let want = lofted - 4.0 * seam;
+        assert!((design - want).abs() < 1e-4, "{rule:?}: {design} {want}");
+    }
 }

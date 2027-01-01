@@ -1130,6 +1130,32 @@ fn a_piece_leaves_an_edge_at_its_vertex_only_where_it_leaves_the_face_too() {
     }
 }
 
+/// `PF12695`: the last place within the distance read of an edge that ends at `z = -2`, where the vertex
+/// is a rounding above it: one double past that distance from the vertex, and still at it. 1e-11 past it
+/// is not, at either end of the edge.
+#[test]
+fn a_piece_leaves_an_edge_at_its_vertex_a_rounding_off_the_edge() {
+    use crate::faceface::leaves_at_vertex;
+
+    const R: f64 = 1.000_000_014_210_858_4e-5;
+    let at = |z: f64| pt([24.0, 32.0, z]);
+    let (vertex, far) = (at((-2.0_f64).next_up().next_up()), pt([20.0, 35.0, -2.0]));
+    let mut last = -2.0 - R;
+    while -2.0 - last > R {
+        last = last.next_up();
+    }
+    while -2.0 - last.next_down() <= R {
+        last = last.next_down();
+    }
+    assert!(vertex.distance(at(last)) > R);
+    let ends = |z: f64| {
+        [[vertex, far], [far, vertex]]
+            .map(|v| leaves_at_vertex(v, [at(z), at(z - 2e-14)], [R, R, 2.0 * R]))
+    };
+    assert_eq!(ends(last), [true; 2]);
+    assert_eq!(ends(last - 1e-11), [false; 2]);
+}
+
 /// `PF8602`: where a piece that leaves an edge still ends on it, the pin's `ends_on_edge`. The
 /// edge is the `x` axis from 0 to 10; the piece starts on it at `x = 3` and ends at a height and
 /// an angle worked out here.

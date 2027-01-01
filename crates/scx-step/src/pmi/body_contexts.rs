@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::Param;
-use scx_p21::product::{body_kind, representation_params};
+use scx_p21::product::{body_of, representation_params};
 
 use super::Reader;
 
@@ -103,7 +103,7 @@ pub(super) fn body_contexts(r: &Reader<'_>) -> BTreeMap<u64, u64> {
             for item in items.iter().filter_map(Param::as_ref_id) {
                 let Some(e) = r.find(item) else { continue };
                 mapped |= e.has("MAPPED_ITEM");
-                if body_kind(e.name()).is_some() {
+                if body_of(e).is_some() {
                     bodies.push(item);
                     let listed = all.listings.entry(item).or_insert(context);
                     if *listed != context {

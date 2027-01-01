@@ -271,12 +271,23 @@ fn try_welds_as(
     along: &BeadRun,
     outside: OutsideCorner,
 ) -> Result<Vec<Weld>, BeadsError> {
+    try_welds_in(part, edges, h, along, outside, &Settings::new())
+}
+
+/// [`try_welds_as`] under `settings`.
+fn try_welds_in(
+    part: &Brep,
+    edges: &[(EdgeId, f64)],
+    h: f64,
+    along: &BeadRun,
+    outside: OutsideCorner,
+    settings: &Settings,
+) -> Result<Vec<Weld>, BeadsError> {
     let before = scx_record::encode(part).unwrap();
     let d = doc();
-    let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&d, settings, &mut scratch, &stop, &NoTrace);
     let joints: Vec<BeadJoint> = edges
         .iter()
         .map(|&(edge, l)| BeadJoint::Edge {
@@ -481,6 +492,40 @@ fn different_beads_round_an_outside_corner_blend_their_sections() {
     let beads = 0.5 * (L * L + 16.0) * WALL;
     let wrap = volume(w.body()) - beads;
     assert!(wrap > lo.min(hi) && wrap < lo.max(hi), "{lo} {wrap} {hi}");
+}
+
+/// Unlike beads weld round a corner wherever the part stands, in either order of the beads,
+/// for no more than a set work: two edges of its corner piece are two fits of one curve, and the search for
+/// their distance had no end from 1,500 mm on (#4074).
+#[test]
+fn different_beads_round_a_corner_weld_far_from_the_origin() {
+    let part = outside(90.0);
+    let e = joints(&part, 90.0, false);
+    let settings = Settings::new().with_budget(2_000_000);
+    for off in [0.0, 1e3, 1e4, 1e6] {
+        let mut edit = part.edit();
+        let by = Vec3::new(off, -0.7 * off, 0.4 * off);
+        let by = scx_num::math::Affine::translation(by);
+        edit.transform(&by, &doc()).unwrap();
+        let put = edit.finish(&doc()).unwrap().0;
+        for beads in [[(e[0], L), (e[1], 4.0)], [(e[1], 4.0), (e[0], L)]] {
+            let whole = BeadRun::whole();
+            let r = try_welds_in(&put, &beads, 0.0, &whole, OutsideCorner::Wrap, &settings);
+            let ws = r.unwrap_or_else(|e| panic!("{off}: {e:?}"));
+            let [w] = &ws[..] else {
+                panic!("{off}: {} welds", ws.len())
+            };
+            assert_eq!(class(w.body()), Class::Solid, "{off}");
+            // the beads and, between them, a corner piece that is more than the smaller bead's
+            // quarter turn and less than the larger one's
+            let q = PI / 2.0;
+            let wrap = volume(w.body()) - 0.5 * (L * L + 16.0) * WALL;
+            assert!(
+                wrap > q * 64.0 / 6.0 && wrap < q * L * L * L / 6.0,
+                "{off}: {wrap}"
+            );
+        }
+    }
 }
 
 /// The flat welds of `edges` (legs `L`) of `part` over `spans` with `ends`: one weld, every

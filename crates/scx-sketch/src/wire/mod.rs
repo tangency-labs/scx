@@ -117,7 +117,7 @@ pub struct WireReport {
     /// join, where its points go back with their group) may not hold either and is not always
     /// among them. None is named for a group that is [`WireReport::oversized`], for what was
     /// left when the work ran out, nor for a moved curve that is drawn through a point that is
-    /// no number.
+    /// no number. The order says nothing of which matters more, and may change between versions.
     pub failing: Vec<usize>,
     /// The largest group too large to solve.
     pub oversized: Option<Oversized>,

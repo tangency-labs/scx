@@ -18,6 +18,8 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::frame::Sense;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_surface::blend::Section;
 
@@ -28,12 +30,16 @@ const G: f64 = 1.5;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn round(b: &Brep, at: [f64; 3], proofs: Proofs) -> Result<Brep, InsertError> {
+    round_by(b, at, R, proofs)
+}
+
+fn round_by(b: &Brep, at: [f64; 3], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
     let settings = Settings::new().with_proofs(proofs);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let ask = BlendAsk {
         edges: vec![edge_at(b, at)],
-        size: Size::Radius(mm(R)),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
     blend(b, &[ask], &mut cx).map(|d| d.done.body)
@@ -179,4 +185,204 @@ fn a_foot_on_a_rounded_ledge_is_clear_of_the_floor_under_it() {
     for x in [4.95, 5.1] {
         told("a pad past the ball", foot, &pad(x), Some(fill), &[]);
     }
+}
+
+/// A boss of radius 1.3 and 0.6 high on a disc of radius 17, its foot rounded by 3.6: the ball rests on the rim and
+/// reaches over the axis and back. Upright or leaning the round is the same one, and a mast on the boss is in its way.
+///
+/// The ball's middle is 3.6 over the disc and `m = 1.3 + sqrt(3.6² - 3²)` = 3.289975 off the axis. The fill is turned
+/// about the axis, `3.6 - sqrt(3.6² - (m - x)²)` high at `x` from it.
+#[test]
+fn a_boss_thinner_than_its_foot_s_ball_takes_it_however_it_stands() {
+    let (ball, wide, high): (f64, f64, f64) = (3.6, 1.3, 0.6);
+    let m = wide + (ball * ball - (ball - high) * (ball - high)).sqrt();
+    let n = 20_000;
+    let fill: f64 = (0..n)
+        .map(|i| {
+            let x = wide + (m - wide) * (f64::from(i) + 0.5) / f64::from(n);
+            let height = ball - (ball * ball - (m - x) * (m - x)).sqrt();
+            TAU * x * height * (m - wide) / f64::from(n)
+        })
+        .sum();
+    for up in [UP, [0.48, -0.36, 0.8]] {
+        // `far` along `up`, and `out` square to it
+        let at = |far: f64, out: f64| {
+            let side = (up[0] * up[0] + up[2] * up[2]).sqrt();
+            [
+                up[0] * far + up[2] / side * out,
+                up[1] * far,
+                up[2] * far - up[0] / side * out,
+            ]
+        };
+        let part = union(
+            &cylinder(at(-4.0, 0.0), up, 17.0, 4.0),
+            &cylinder(at(-2.0, 0.0), up, wide, 2.0 + high),
+        );
+        let mast = union(&part, &cylinder(at(-1.0, 0.0), up, 0.5, 8.0));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let foot = at(0.0, wide);
+            let done = round_by(&part, foot, ball, proofs)
+                .unwrap_or_else(|e| panic!("{up:?}, {proofs:?}: {e}"));
+            let off = vol(&done) - vol(&part) - fill;
+            assert!(off.abs() < 1e-4, "{up:?}, {proofs:?}: off {off:e}");
+            sound("a thin boss", &done);
+            let held = round_by(&mast, foot, ball, proofs).map(|d| vol(&d) - vol(&mast));
+            assert!(held.is_err(), "{up:?}, {proofs:?}: {held:?}");
+        }
+    }
+}
+
+/// The foot's fill of a boss of radius `wide` and `high`, by the ball of `r`, as a whole turn.
+fn thin_fill(r: f64, wide: f64, high: f64) -> f64 {
+    let s = (r * r - (r - high) * (r - high)).sqrt();
+    let n = 20_000;
+    (0..n)
+        .map(|i| {
+            let x = s * (f64::from(i) + 0.5) / f64::from(n);
+            TAU * (wide + x) * (r - (r * r - (s - x) * (s - x)).sqrt()) * s / f64::from(n)
+        })
+        .sum()
+}
+
+/// `b` turned about a level line through the origin by `lean`, and where `p` goes.
+fn leaning(b: &Brep, p: [f64; 3], lean: f64) -> (Brep, [f64; 3]) {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.6, 0.8, 0.0), lean).unwrap();
+    let (doc, mut draft) = (Document::default(), b.clone().into_draft());
+    draft.transform(&turn, &doc).unwrap();
+    let p = turn.apply(Point3::new(p[0], p[1], p[2]));
+    let b = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    (b, [p.x, p.y, p.z])
+}
+
+/// `clear` gains `fill` by the ball of `r` at `at` and each of `held` is refused, upright and leaning, in both modes,
+/// and as nets up to a lean of `nets_to`.
+fn told_leaning(
+    r: f64,
+    at: [f64; 3],
+    clear: &[(&str, Brep)],
+    fill: f64,
+    held: &[(&str, Brep)],
+    nets_to: f64,
+) {
+    for lean in [0.0, 0.35, 0.8] {
+        for (nets, proofs) in [
+            (false, Proofs::Prove),
+            (false, Proofs::Sample),
+            (true, Proofs::Sample),
+        ] {
+            if nets && lean > nets_to {
+                continue;
+            }
+            let stood = |b: &Brep| {
+                let (b, p) = leaning(b, at, lean);
+                if nets {
+                    (scx_bodyq::nurbs_twin(&b, &[]).unwrap().body, p)
+                } else {
+                    (b, p)
+                }
+            };
+            for (what, b) in clear {
+                let what = format!("{what}, {lean}, nets {nets}, {proofs:?}");
+                let (b, p) = stood(b);
+                let done = round_by(&b, p, r, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let off = vol(&done) - vol(&b) - fill;
+                assert!(off.abs() < 1e-4, "{what}: off {off:e}");
+                sound(&what, &done);
+            }
+            for (what, b) in held {
+                let (b, p) = stood(b);
+                let e = round_by(&b, p, r, proofs).map(|d| vol(&d) - vol(&b));
+                assert!(e.is_err(), "{what}, {lean}, nets {nets}, {proofs:?}: {e:?}");
+            }
+        }
+    }
+}
+
+/// A boss of radius 0.5 and 0.1 high, its foot rounded by 3.6. The ball's middle is `0.5 + sqrt(3.6² - 3.5²)` =
+/// 1.342615 off the axis, so it reaches 2.257385 past it, far over the boss's other side: a bar level with its
+/// middle is in its way 1.4 from the axis and clear of it 2.6 from there.
+#[test]
+fn a_bar_beside_a_thin_boss_is_in_the_way_as_far_as_the_ball_reaches_past_the_axis() {
+    let part = |to: f64| {
+        let b = union(
+            &cylinder([0.0, 0.0, -4.0], UP, 17.0, 4.0),
+            &cylinder([0.0, 0.0, -1.0], UP, 0.5, 1.1),
+        );
+        let b = union(&b, &block([-12.0, -0.5, -1.0], [1.0, 1.0, 5.0]));
+        union(&b, &block([-11.5, -0.2, 3.3], [11.5 - to, 0.4, 0.6]))
+    };
+    let fill = thin_fill(3.6, 0.5, 0.1);
+    let clear = [("a bar clear of the ball", part(2.6))];
+    let held = [("a bar in its way", part(1.4))];
+    told_leaning(3.6, [0.0, 0.5, 0.0], &clear, fill, &held, 1.0);
+}
+
+/// A thin boss on a plate's corner, or on the corner of a notch in it, so that its foot is a quarter or three quarters
+/// of a turn. The ball beside the foot's middle is over the boss's other side, where there is no foot.
+#[test]
+fn a_mast_across_the_axis_from_an_open_foot_is_in_the_ball_s_way() {
+    let quarter = block([-17.0, -17.0, -4.0], [17.0, 17.0, 4.0]);
+    let three = cut(
+        &block([-17.0, -17.0, -4.0], [34.0, 34.0, 4.0]),
+        &block([0.0, 0.0, -5.0], [18.0, 18.0, 6.0]),
+    );
+    for (plate, turn) in [(quarter, 0.25), (three, 0.75)] {
+        let part = union(&plate, &cylinder([0.0; 3], UP, 1.3, 0.6));
+        let mast = |x: f64| union(&part, &cylinder([x, x, 0.3], UP, 0.03, 7.0));
+        // the ball reaches 0.310025 past the axis
+        let clear = [("alone", part.clone()), ("a mast past it", mast(0.3))];
+        let held = [("a mast in its way", mast(0.1))];
+        let s = -1.3 * 0.5_f64.sqrt();
+        let fill = turn * thin_fill(3.6, 1.3, 0.6);
+        // a leaning mast of nets takes seconds to compare
+        told_leaning(3.6, [s, s, 0.0], &clear, fill, &held, 0.0);
+    }
+    // three quarters of a boss thinner still: a post across the axis from the notch, where no part of the ball is that
+    // reaches past the axis
+    let three = cut(
+        &block([-17.0, -17.0, -4.0], [34.0, 34.0, 4.0]),
+        &block([0.0, 0.0, -5.0], [18.0, 18.0, 6.0]),
+    );
+    let part = union(&three, &cylinder([0.0; 3], UP, 0.5, 0.1));
+    let post = |x: f64, y: f64| union(&part, &cylinder([x, y, -1.0], UP, 0.2, 9.0));
+    let s = -0.5 * 0.5_f64.sqrt();
+    let clear = [("a post across from the notch", post(-1.35, -1.35))];
+    let held = [("a post across from the foot", post(-1.9, 0.6))];
+    let fill = 0.75 * thin_fill(3.6, 0.5, 0.1);
+    told_leaning(3.6, [s, s, 0.0], &clear, fill, &held, 1.0);
+}
+
+/// Too small a budget ends the round as a spent one, and a stop as a stop, also where the ball's part past the axis is
+/// compared by itself.
+#[test]
+fn a_thin_boss_s_foot_ends_by_its_budget_or_its_stop() {
+    let part = union(
+        &block([-17.0, -17.0, -4.0], [17.0, 17.0, 4.0]),
+        &cylinder([0.0; 3], UP, 1.3, 0.6),
+    );
+    let part = union(&part, &cylinder([0.3, 0.3, 0.3], UP, 0.03, 7.0));
+    let s = -1.3 * 0.5_f64.sqrt();
+    let run = |grant: u64, stopped: bool| {
+        let settings = Settings::new().with_budget(grant);
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&part, [s, s, 0.0])],
+            size: Size::Radius(mm(3.6)),
+            section: Section::Circle,
+        };
+        blend(&part, &[ask], &mut cx).map(|d| d.done.body.faces().len())
+    };
+    let said = format!("{:?}", run(u64::MAX, true));
+    assert!(said.contains("Stopped"), "{said}");
+    let mut grant = 1_u64;
+    while let Err(e) = run(grant, false) {
+        let said = format!("{e:?}");
+        assert!(said.contains("Exhausted"), "{grant}: {said}");
+        grant += grant.div_ceil(9);
+    }
+    assert!(grant > 1000, "{grant}");
 }

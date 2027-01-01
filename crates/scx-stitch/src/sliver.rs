@@ -339,11 +339,5 @@ fn pieces(sheet: &Brep, faces: &[FaceId]) -> Vec<Vec<FaceId>> {
             }
         }
     }
-    let mut sets: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
-    for (i, &f) in faces.iter().enumerate() {
-        sets.entry(union_find::root(&mut parent, i))
-            .or_default()
-            .push(f);
-    }
-    sets.into_values().collect()
+    union_find::groups(&mut parent, faces.iter().copied().enumerate())
 }

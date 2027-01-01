@@ -40,6 +40,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Cone, Cylinder, NormalSide, Offset, Plane, Procedural, Sphere, Surface, Torus};
@@ -251,7 +252,7 @@ pub(crate) fn edge_curve(e: &record::Edge, allowance: f64) -> Result<EdgeCurve, 
 /// The angles of the samples about `fr` (`atan2(y / ry, x / rx)`), unwrapped; the interval from
 /// the first to the first plus the turn they make. Counter-clockwise, at most once round.
 fn turn(points: &[Point3], fr: &Frame, rx: f64, ry: f64) -> Result<Extent1d, B> {
-    use core::f64::consts::{PI, TAU};
+    use core::f64::consts::TAU;
     let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
     let angle = |p: Point3| {
         let d = p - fr.origin();
@@ -265,13 +266,8 @@ fn turn(points: &[Point3], fr: &Frame, rx: f64, ry: f64) -> Result<Extent1d, B> 
     let mut sweep = 0.0;
     for &p in rest {
         let a = angle(p);
-        let mut d = a - prev;
-        // Into (-pi, pi]: the samples are close enough that a step is under a half turn.
-        if d > PI {
-            d -= TAU;
-        } else if d <= -PI {
-            d += TAU;
-        }
+        // the samples are close enough that a step is under a half turn
+        let d = wrap_angle(a - prev);
         // A step back is a form that turns the wrong way (rounding aside).
         if d < -1e-9 {
             return Err(B::FormDirection);

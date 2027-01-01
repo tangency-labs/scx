@@ -136,6 +136,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::interval_box::{grow, meets, within};
 use scx_num::jet::SurfaceJet;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::Resolution;
@@ -1918,30 +1919,12 @@ fn excludes_zero(x: Ivl) -> bool {
     x.lo > 0.0 || x.hi < 0.0
 }
 
-/// Whether `x` lies in `y`.
-fn within<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
-    x.iter().zip(y).all(|(a, b)| a.lo >= b.lo && a.hi <= b.hi)
-}
-
 /// `k` met with `y`, or `None` where they do not meet: a box proved over a box wider than
 /// `y` answers only for the part in `y` ([`Search::foot_at`]).
 fn held_in(k: [Ivl; 2], y: [Ivl; 2]) -> Option<[Ivl; 2]> {
     let [ku, kv] = k;
     let [yu, yv] = y;
     Some([ku.meet(yu)?, kv.meet(yv)?])
-}
-
-/// Whether `x` and `y` meet.
-fn meets<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
-    x.iter().zip(y).all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi)
-}
-
-/// `x` grown by an eighth of each side and a little more, so a root on a face is inside.
-fn grow<const N: usize>(x: &[Ivl; N]) -> [Ivl; N] {
-    x.map(|i| {
-        let pad = 0.125 * width(i) + 1e-15 * (1.0 + i.lo.abs().max(i.hi.abs()));
-        (Ivl::from(i.lo) - Ivl::from(pad)).hull(Ivl::from(i.hi) + Ivl::from(pad))
-    })
 }
 
 fn mids<const N: usize>(columns: &[[Ivl; N]; N]) -> [[f64; N]; N] {

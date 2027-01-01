@@ -240,6 +240,7 @@ pub fn find_profiles(
         res,
         &|segs, faces, breaks| exact_loop(segs, faces, &origins, zone, breaks),
         &pinched,
+        &mut |units| crate::boolean::paid(units, budget, stop),
     )
     .map_err(|e| match e {
         RegionBooleanError::Undecided if apart(&pinched) => RegionBooleanError::Pinched,
@@ -1113,6 +1114,13 @@ fn with_end(p: Segment, q: Point2) -> Segment {
 /// Newton steps a crossing takes at most.
 const NEWTON_STEPS: usize = 50;
 
+/// `least`, or how near a point about `p` can be told to lie on a curve where that is more: far
+/// from the origin the doubles are too coarse for `least`, and a crossing at a low angle would
+/// never settle to it, leaving the cut where the chord crossed.
+fn as_near_as_stored(p: Point2, least: f64) -> f64 {
+    least.max(scx_num::certified::gamma(4) * (p.x.abs() + p.y.abs()))
+}
+
 /// The parameter near `s` where `seg` meets the line or circle `p` lies on: Newton on the
 /// signed distance.
 /// `None` where it does not settle within `[0, 1]`.
@@ -1149,7 +1157,7 @@ fn on_carrier(seg: &Segment, mut s: f64, p: &Segment) -> Option<f64> {
         if !s.is_finite() {
             return None;
         }
-        if step.abs() <= 1e-15 || f.abs() <= 1e-13 {
+        if step.abs() <= 1e-15 || f.abs() <= as_near_as_stored(c, 1e-13) {
             return (-PARAM_EPS..=1.0 + PARAM_EPS)
                 .contains(&s)
                 .then(|| snap(s.clamp(0.0, 1.0)));
@@ -1164,7 +1172,7 @@ fn on_carrier(seg: &Segment, mut s: f64, p: &Segment) -> Option<f64> {
 fn crossing(a: &Segment, mut ta: f64, b: &Segment, mut tb: f64) -> Option<(f64, f64)> {
     for _ in 0..NEWTON_STEPS {
         let f = a.point_at(ta) - b.point_at(tb);
-        if f.length() < 1e-11 {
+        if f.length() < as_near_as_stored(a.point_at(ta), 1e-11) {
             let inside = |t: f64| (-PARAM_EPS..=1.0 + PARAM_EPS).contains(&t);
             return (inside(ta) && inside(tb))
                 .then(|| (snap(ta.clamp(0.0, 1.0)), snap(tb.clamp(0.0, 1.0))));

@@ -147,7 +147,7 @@ fn chord_at(
             let cut = FINER * limit;
             let (Ok(chord), Some(se), Some(fine), Some(along)) = (
                 Line::through(p, q),
-                wall.uv_box().and_then(|b| crate::closed::padded(&b)),
+                wall.uv_box().and_then(|b| crate::geom::padded(&b)),
                 Resolution::new(Length::from_mm(cut)),
                 Extent1d::new(-(bound + cut) / long, 1.0),
             ) else {

@@ -5,6 +5,7 @@ use core::fmt;
 
 use scx_brep::op::Cx;
 use scx_num::error::ErrorKind;
+use scx_num::key_bits;
 use scx_num::vector3d::Point3;
 use scx_p21::Writer;
 use scx_p21::exchange::{FileName, Instance, Param};
@@ -150,8 +151,8 @@ fn fits(
     running: &dyn Fn() -> Result<(), WriteError>,
 ) -> Result<(), WriteError> {
     let refused = |cause| Err(WriteError::Cubic(cause));
-    // Each point's place: the least index of a point there. Adding 0 makes -0 one with 0.
-    let bits = |p: &Point3| p.to_array().map(|x| (x + 0.0).to_bits());
+    // Each point's place: the least index of a point there. -0 is one with 0.
+    let bits = |p: &Point3| p.to_array().map(key_bits);
     let mut by_place: Vec<_> = points.iter().map(bits).zip(0_u32..).collect();
     by_place.sort_unstable();
     running()?;

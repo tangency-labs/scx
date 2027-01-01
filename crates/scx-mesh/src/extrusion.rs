@@ -56,6 +56,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{atan2, cos};
 use scx_num::frame::{Frame, Sense};
 use scx_num::line::nearest_on_segment_2d;
+use scx_num::polygon::convex_hull;
 use scx_num::predicates::orient2d;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -836,7 +837,7 @@ fn along(
         Err(MakeError::Unsupported(Unsupported::Profile(e))) => {
             return not(NotExtrusion::Profile(e));
         }
-        Err(e) => return Err(MeshError::Make(Box::new(e))),
+        Err(e) => return Err(MeshError::of_maker(e)),
     };
     Ok(Recognised::Found(Swept {
         made,
@@ -1414,33 +1415,9 @@ fn within(
     Ok(true)
 }
 
-/// The corners of the convex hull of `parts`' points (Andrew's monotone chain, exact turns
-/// by `orient2d`, points on a side dropped): a straight run's hull is its two ends.
+/// The corners of the convex hull of `parts`' points: a straight run's hull is its two ends.
 fn hull_of(parts: &[&[Point2]]) -> Vec<Point2> {
-    let mut points: Vec<Point2> = parts.iter().flat_map(|p| p.iter().copied()).collect();
-    points.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
-    points.dedup();
-    if points.len() <= 2 {
-        return points;
-    }
-    let chain = |points: &mut dyn Iterator<Item = Point2>| {
-        let mut h: Vec<Point2> = Vec::new();
-        for p in points {
-            while let [.., o, a] = h[..] {
-                if orient2d(o, a, p) == Ordering::Greater {
-                    break;
-                }
-                h.pop();
-            }
-            h.push(p);
-        }
-        h.pop();
-        h
-    };
-    let mut lower = chain(&mut points.iter().copied());
-    let upper = chain(&mut points.iter().rev().copied());
-    lower.extend(upper);
-    lower
+    convex_hull(parts.iter().flat_map(|p| p.iter().copied()), |p| p)
 }
 
 /// The arc through a run's first and last points, its centre on their bisector, when

@@ -135,15 +135,6 @@ enum Lm {
     OutOfTime,
 }
 
-fn union(parent: &mut [usize], a: usize, b: usize) {
-    let (ra, rb) = (union_find::root(parent, a), union_find::root(parent, b));
-    if ra != rb
-        && let Some(s) = parent.get_mut(rb)
-    {
-        *s = ra;
-    }
-}
-
 pub(super) fn dist(a: Point3, b: Point3) -> f64 {
     let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
     (dx * dx + dy * dy + dz * dz).sqrt()
@@ -233,7 +224,7 @@ pub(super) fn solve_in(
         if let (WireKind::Coincident, [Operand::Moving(a), Operand::Moving(b)]) =
             (k, pts.as_slice())
         {
-            union(&mut parent, *a, *b);
+            union_find::join(&mut parent, *a, *b);
         }
     }
     let class: Vec<usize> = (0..n_pts)
@@ -347,7 +338,7 @@ pub(super) fn solve_in(
             .collect();
         for w in free.windows(2) {
             if let [a, b] = w {
-                union(&mut gparent, *a, *b);
+                union_find::join(&mut gparent, *a, *b);
             }
         }
     }

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use scx_p21::product::{Definition, ItemKind, ProductStructure};
 use scx_p21::{Exchange, Param};
 
-use crate::complete::is_new;
+use crate::complete::Later;
 use crate::products::{ProductTree, Related};
 
 /// What the `NAME_ATTRIBUTE` of an alternative says.
@@ -87,6 +87,7 @@ pub(crate) fn kept_apart(
     ps: &ProductStructure,
     related: &Related,
     marked: Alternatives,
+    later: &Later,
 ) -> Alternatives {
     let mut alternatives = marked;
     if alternatives.is_empty() {
@@ -101,8 +102,8 @@ pub(crate) fn kept_apart(
     for (rep, r) in ps.representations.iter().enumerate() {
         for item in &r.items {
             match item.kind {
-                // One of a kind that was not read once changes no shape's place.
-                ItemKind::Body(kind) if is_new(kind) => {}
+                // One that was not read once changes no shape's place.
+                ItemKind::Body(_) if later.is_new(item) => {}
                 ItemKind::Body(_) => todo.push(rep),
                 ItemKind::Mapped { map, .. } => {
                     let of = ps.maps.get(map).map(|m| m.representation);

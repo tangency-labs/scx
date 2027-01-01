@@ -16,7 +16,7 @@
 // The integral the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_mass::{MassSpec, RelAccuracy};
@@ -26,6 +26,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::{net_lid, net_tube};
 
 /// The solid under parabolas along `x`, each `z` of a pair `[v, z]` its middle control point, ruled
@@ -375,4 +376,149 @@ fn a_slanted_or_a_round_cut_over_a_crease_is_named_for_the_crease_alone() {
             }
         }
     }
+}
+
+/// The top of #3219: parabolas along `x` ruled over `n` rows, `h` their middle control height where
+/// highest, a sine to six decimals.
+fn sine_top(n: u16, h: f64, stand: &Frame) -> (Brep, Vec<f64>) {
+    let turn = core::f64::consts::PI / f64::from(n);
+    let heights: Vec<f64> = (0..=n)
+        .map(|j| (1e6 * h * (turn * f64::from(j)).sin()).round() / 1e6)
+        .collect();
+    let lines: Vec<[f64; 2]> = (0..=n)
+        .zip(&heights)
+        .map(|(j, &z)| [f64::from(j) / f64::from(n), z])
+        .collect();
+    (ruled(&lines, stand), heights)
+}
+
+/// What such a top holds above the height `c`, and below it. Between two rows the parabola's middle
+/// control height `h` is straight in `y`; above `c` it holds `10/3 h s^3`, `s = sqrt(1 - 2 c / h)`,
+/// summed by Simpson's rule over 2000 strips a row, cut where `h` reaches `2 c`.
+fn above_and_below(heights: &[f64], c: f64) -> [f64; 2] {
+    let wide = 10.0 / (heights.len() - 1) as f64;
+    let held = |h: f64| {
+        let s = (1.0 - 2.0 * c / h).max(0.0).sqrt();
+        10.0 / 3.0 * h * s.powi(3)
+    };
+    let (mut above, mut whole) = (0.0, 0.0);
+    for w in heights.windows(2) {
+        let (low, high) = (w[0].min(w[1]), w[0].max(w[1]));
+        whole += 10.0 / 3.0 * (low + high) / 2.0 * wide;
+        let from = low.max(2.0 * c);
+        if from < high {
+            let n = 2000;
+            let step = (high - from) / f64::from(n);
+            let at = |i: i32| held(from + step * f64::from(i));
+            let mid: f64 = (1..n).map(|i| at(i) * f64::from(2 + 2 * (i % 2))).sum();
+            above += (at(0) + mid + at(n)) * step / 3.0 * wide / (high - low);
+        }
+    }
+    [above, whole - above]
+}
+
+/// A flat cut across the slight creases of a spline top (#3219): the rim turns by up to 10.7 degrees at
+/// creases of less than one, which no check of the top lists. Each piece holds what the areas under
+/// the rows say, and its full check, and the check as an edit, list nothing.
+#[test]
+fn a_flat_cut_across_slight_creases_is_clean() {
+    let far = Frame::new(
+        Point3::new(1e3, -2e3, 5e2),
+        Vec3::new(1.0, 2.0, 3.0),
+        Vec3::X,
+    )
+    .unwrap();
+    for (stand, rows, h, c, proofs) in [
+        (Frame::WORLD, 10, 0.3, 0.075, Proofs::Prove),
+        (Frame::WORLD, 10, 0.3, 0.075, Proofs::Sample),
+        (far, 10, 0.3, 0.03, Proofs::Prove),
+        (Frame::WORLD, 100, 2.0, 0.5, Proofs::Prove),
+    ] {
+        let (body, heights) = sine_top(rows, h, &stand);
+        let at = stand.to_world(Point3::new(0.0, 0.0, c));
+        let plane = Frame::new(at, *stand.z(), *stand.x()).unwrap();
+        let plane = Surface::Plane(Plane::new(plane));
+        let want = above_and_below(&heights, c);
+        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = split(&body, &Tool::Surface(&plane), &mut cx).unwrap();
+        let whole = made.done.body;
+        for (side, want) in [&made.front, &made.back].into_iter().zip(want) {
+            let piece = whole.part(side, &doc).unwrap().0;
+            let v = volume(&piece);
+            assert!((v - want).abs() < 2e-6, "{rows} {c} {proofs:?}: {v} {want}");
+            let full = scx_check::check(&piece, &mut cx, scx_check::Scope::Full);
+            assert_eq!(listed(full.unwrap()), (0, vec![]), "{rows} {c} {proofs:?}");
+            let edited = scx_check::Scope::Feature;
+            let since = scx_check::check_edit(&piece, &body, &mut cx, edited);
+            assert_eq!(listed(since.unwrap()), (0, vec![]), "{rows} {c} {proofs:?}");
+        }
+    }
+}
+
+/// A top of flat-sided cells, `4 x 4` of them, creased both ways, cut at the very height of the four
+/// inner corners `(1, 1)`, `(1, 3)`, `(3, 1)` and `(3, 3)`: the rim turns where two creases meet.
+#[test]
+fn a_rim_through_the_meeting_of_two_creases_is_clean() {
+    let shape = [0.0, 0.7, 1.0, 0.7, 0.0];
+    let high = 0.1;
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+    let mut rows = Vec::new();
+    for (i, a) in shape.iter().enumerate() {
+        for (j, b) in shape.iter().enumerate() {
+            rows.push([2.5 * i as f64, 2.5 * j as f64, high * a * b]);
+        }
+    }
+    let net = NurbsSurface::new(line(), line(), Net::new(5, 5, rows).unwrap(), None).unwrap();
+    let whole = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let floor = Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Z, Vec3::X).unwrap();
+    let doc = Document::default();
+    let (draft, _) = net_lid(&net, &whole, Some(floor), &doc).unwrap();
+    let body = draft.finish(&doc).unwrap().0;
+    let c = high * 0.49;
+    // above `c` at one `x`: the heights are straight between the lines, so triangles and trapezes
+    let over = |scale: f64| {
+        let part = |w: &[f64]| {
+            let (p, q) = (scale * w[0] - c, scale * w[1] - c);
+            let (low, up) = (p.min(q), p.max(q));
+            if up <= 0.0 {
+                0.0
+            } else if low >= 0.0 {
+                2.5 * (low + up) / 2.0
+            } else {
+                2.5 * up * up / (2.0 * (up - low))
+            }
+        };
+        shape.windows(2).map(part).sum::<f64>()
+    };
+    let n = 20_000;
+    let strip = |w: &[f64]| {
+        let at = |i: i32| over(high * (w[0] + (w[1] - w[0]) * f64::from(i) / f64::from(n)));
+        let mid: f64 = (1..n).map(|i| at(i) * f64::from(2 + 2 * (i % 2))).sum();
+        (at(0) + mid + at(n)) * 2.5 / f64::from(n) / 3.0
+    };
+    let want: f64 = shape.windows(2).map(strip).sum();
+    let plane = Frame::new(Point3::new(0.0, 0.0, c), Vec3::Z, Vec3::X).unwrap();
+    let plane = Surface::Plane(Plane::new(plane));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = split(&body, &Tool::Surface(&plane), &mut cx).unwrap();
+        for (side, want) in [(&made.front, want), (&made.back, volume(&body) - want)] {
+            let piece = made.done.body.part(side, &doc).unwrap().0;
+            let v = volume(&piece);
+            assert!((v - want).abs() < 2e-6, "{proofs:?}: {v} {want}");
+            assert_eq!(full(&piece, proofs).1, vec![], "{proofs:?}");
+        }
+    }
+}
+
+/// What the full check of `body` lists ([`listed`]).
+fn full(body: &Brep, proofs: Proofs) -> (usize, Vec<scx_check::Finding>) {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    listed(scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap())
 }

@@ -277,20 +277,6 @@ const FLOOR_CUT_DEPTH: u32 = 8;
 /// ([`zeros_miss`]). A work cap only: past it the zeros are not proved off.
 const MISS_PARTS: u32 = 4096;
 
-/// A box grown by `r` on every side, rounded outward.
-pub(super) fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
-    let dn = |x: f64| (Ivl::from(x) - Ivl::from(r)).lo;
-    let upp = |x: f64| (Ivl::from(x) + Ivl::from(r)).hi;
-    Extent3d::from_bounds(
-        dn(b.x_min()),
-        dn(b.y_min()),
-        dn(b.z_min()),
-        upp(b.x_max()),
-        upp(b.y_max()),
-        upp(b.z_max()),
-    )
-}
-
 fn unresolved(b: &Extent3d) -> SsiError {
     SsiError::Unresolved {
         at: b.mid(),
@@ -380,7 +366,7 @@ pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, net: &Net, tol: f64) -> O
 /// proof's room.
 fn reached(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<(Extent3d, f64, f64)> {
     let pre = up(tol + delta);
-    let wide = grow(bbox, 4.0 * pre)?;
+    let wide = bbox.grown(4.0 * pre)?;
     let shift = form.shift(form.reach(&wide));
     (shift <= pre).then(|| (wide, shift, up(pre + shift)))
 }
@@ -582,7 +568,10 @@ pub(super) fn leans(
         return false;
     };
     let least = PARALLEL_ANGLE_RAD + half;
-    let Some(wide) = grow(bbox, tol).filter(|_| least < core::f64::consts::FRAC_PI_2) else {
+    let Some(wide) = bbox
+        .grown(tol)
+        .filter(|_| least < core::f64::consts::FRAC_PI_2)
+    else {
         return false;
     };
     let grad = form.grad(Vec3::new(
@@ -1763,7 +1752,8 @@ impl FieldRules<'_> {
         let reach = (rho * k).hi;
         let p = self.ns.point(to_uv(y));
         let zeros = |r: f64| {
-            grow(&Extent3d::from_corners(p, p)?, up(r + self.tol * ROUNDING))
+            Extent3d::from_corners(p, p)?
+                .grown(up(r + self.tol * ROUNDING))
                 .and_then(|z| z.intersect(*bbox))
         };
         // A strictly signed derivative puts the least point outside the square, so halving
@@ -2038,11 +2028,9 @@ impl FieldRules<'_> {
             let p = self.ns.point(at);
             let zeros = (!empty)
                 .then(|| {
-                    grow(
-                        &Extent3d::from_corners(p, p)?,
-                        up(reach + self.tol * ROUNDING),
-                    )
-                    .and_then(|z| z.intersect(*bbox))
+                    Extent3d::from_corners(p, p)?
+                        .grown(up(reach + self.tol * ROUNDING))
+                        .and_then(|z| z.intersect(*bbox))
                 })
                 .flatten();
             let near = |wide| Near {
@@ -2144,11 +2132,9 @@ impl FieldRules<'_> {
                 lerp(uv.y_min(), uv.y_max(), y[1]),
             );
             let p = self.ns.point(at);
-            let zeros = grow(
-                &Extent3d::from_corners(p, p)?,
-                up(reach + self.tol * ROUNDING),
-            )
-            .and_then(|z| z.intersect(*bbox));
+            let zeros = Extent3d::from_corners(p, p)?
+                .grown(up(reach + self.tol * ROUNDING))
+                .and_then(|z| z.intersect(*bbox));
             let near = |wide| Near {
                 claim: Claim::Contact,
                 rect: *uv,

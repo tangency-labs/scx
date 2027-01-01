@@ -421,3 +421,27 @@ fn a_closed_loop_simplifies_alike_from_every_start() {
         }
     }
 }
+
+/// A square of 4 with a node in its left side: the node goes and the four corners stay, whichever
+/// of the zeros are -0, and a corner keeps the signs it was given with.
+#[test]
+fn a_closed_loop_simplifies_alike_whatever_the_signs_of_its_zeros() {
+    let want = polyline(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0), (0.0, 0.0)]);
+    for signs in 0..32_u32 {
+        let z = |k: u32| if (signs >> k) & 1 == 1 { -0.0 } else { 0.0 };
+        let nodes = [
+            (z(0), z(1)),
+            (4.0, z(2)),
+            (4.0, 4.0),
+            (z(3), 4.0),
+            (z(4), 2.0),
+        ];
+        let given: Vec<Segment> = (0..5).map(|i| line(nodes[i], nodes[(i + 1) % 5])).collect();
+        let s = simplify(&given, Length::from_mm(0.01), true);
+        assert!(s.complete);
+        assert_eq!(s.segments, want, "{nodes:?}");
+        let corner = s.segments[0].start();
+        let bits = [corner.x, corner.y].map(f64::to_bits);
+        assert_eq!(bits, [z(0), z(1)].map(f64::to_bits), "{nodes:?}");
+    }
+}

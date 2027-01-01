@@ -2510,6 +2510,44 @@ fn all_turn_first(
     Ok(Some(by_ball))
 }
 
+/// Row `PF12587`: whether the smooth crossing `l` of a rail of `run`, at `v` where the chain ends (no
+/// other run's edge meets `v`), ends the rail there: both supports run on into faces that go on tangent and bend away
+/// from the ball ([`crate::free_cap::FallsAway`]), the crossing is onto one of them, and the End is
+/// the cap on the two side lines, so nothing rolls on. A chamfer by the rule before D166, or asked to run on, has no such cap.
+/// Between planes and between their nets alike.
+fn ends_on_side_lines(
+    body: &Brep,
+    runs: &[Run],
+    run: &Run,
+    (l, v): (&Leave, VertexId),
+    (bend_of, stops_at): (&BTreeMap<EdgeId, Bend>, &dyn Fn(EdgeId, VertexId) -> bool),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let e = run.at_vertex(body, v);
+    let Some(&bend) = bend_of.get(&e) else {
+        return Ok(false);
+    };
+    let runs_on = run.blend().section() == Section::Chord && !stops_at(e, v);
+    if runs_on || !face_holds(body, l.onto(), v) || run.faces().contains(&l.onto()) {
+        return Ok(false);
+    }
+    for other in runs {
+        stop.check().map_err(|_| PlanError::Stopped)?;
+        budget.charge(1).map_err(PlanError::Exhausted)?;
+        if !other.covers(e) && stretch_ends(body, other.pieces())?.contains(&v) {
+            return Ok(false);
+        }
+    }
+    let sized = |wedge| crate::free_cap::set_back(run.blend(), wedge);
+    let at = crate::free_cap::FallsAway::at(body, (v, e, bend), run.faces(), sized, budget, stop)
+        .map_err(|halt| match halt {
+        Halt::Exhausted(x) => PlanError::Exhausted(x),
+        Halt::Stopped => PlanError::Stopped,
+    })?;
+    Ok(at.is_some())
+}
+
 /// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at
 /// `v` where the chain ends (no other run's edge meets `v`), is cut by the end faces there:
 /// no edge continues the round's edge at `v` along a crease ([`unasked_run_on`]: only smooth
@@ -3615,7 +3653,7 @@ struct Rest {
     /// [`Earlier::cut`].
     cut: CutEdges,
     /// [`Earlier::rims`].
-    rims: Option<RimPair>,
+    rims: Option<RimChamfers>,
     /// [`Earlier::beside`].
     beside: Option<RimBesideEdge>,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
@@ -3664,32 +3702,37 @@ pub(crate) struct Earlier<'a> {
     /// The edges an earlier pass cut short (row `PF11647`), by either rule for the ends.
     pub(crate) cut: &'a CutEdges,
     /// The two rims' chamfers let past the contact of their bands (#649): no pass of others has them.
-    pub(crate) rims: Option<RimPair>,
+    pub(crate) rims: Option<&'a RimChamfers>,
     /// The hole's rim and the straight edge beside it asked together (issue 3356): no pass of others
     /// has them.
     pub(crate) beside: Option<RimBesideEdge>,
+    /// Whether the blend is of some of the picks, made for another to be compared with
+    /// ([`crate::past_opening::standing`], row `PF13296`): it isn't compared itself.
+    pub(crate) compared: bool,
 }
 
-/// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
-/// the plan by [`crate::crease::chamfer_rims_meet`]: only this pair goes past the bands' contact, and
-/// `first`, where they touch, is what a trim that refuses it answers.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct RimPair {
-    /// The two rims.
-    pub(crate) edges: [EdgeId; 2],
-    /// The one distance both are cut at.
+/// Equal chamfers of whole rims, two of a flat overlapping, that may be cut all the same (#649), decided
+/// before the plan by [`crate::crease::chamfer_rims_meet`]: only these go past the bands' contact, and
+/// `first`, where two of them touch, is what a trim that refuses them answers.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RimChamfers {
+    /// The rims: a pair that overlaps, and those asked with it.
+    pub(crate) edges: Vec<EdgeId>,
+    /// The one distance all are cut at.
     pub(crate) size: Length,
     /// The size at which the bands first touch, the edge it is named on, and where.
     pub(crate) first: (f64, EdgeId, crate::insert::FitSite),
 }
 
-impl RimPair {
-    /// Whether `asks` are this pair and nothing else.
+impl RimChamfers {
+    /// Whether `asks` are these rims and nothing else.
     pub(crate) fn asked(&self, asks: &[BlendAsk]) -> bool {
-        let [a, b] = self.edges;
-        let mut edges = asks.iter().flat_map(|x| x.edges.iter().copied());
-        let two = [edges.next(), edges.next(), edges.next()];
-        (two == [Some(a), Some(b), None] || two == [Some(b), Some(a), None])
+        // (a handful, as `chamfer_rims_meet` lets through)
+        asks.iter().map(|x| x.edges.len()).sum::<usize>() == self.edges.len()
+            && self
+                .edges
+                .iter()
+                .all(|e| asks.iter().any(|x| x.edges.contains(e)))
             && asks.iter().all(|x| {
                 x.section == Section::Chord
                     && matches!(x.size, Size::Chamfer(crate::Chamfer::Equal(d)) if d == self.size)
@@ -3716,6 +3759,7 @@ impl<'a> Earlier<'a> {
             cut: CutEdges::none(),
             rims: None,
             beside: None,
+            compared: false,
         }
     }
 
@@ -3948,7 +3992,7 @@ impl Plan {
     fn earlier(&self) -> Earlier<'_> {
         if !self.rest.stops {
             return Earlier {
-                rims: self.rest.rims,
+                rims: self.rest.rims.as_ref(),
                 beside: self.rest.beside,
                 ..Earlier::default().cutting(&self.rest.cut)
             };
@@ -3958,13 +4002,14 @@ impl Plan {
             ends: &self.rest.meets,
             stops: true,
             cut: &self.rest.cut,
-            rims: self.rest.rims,
+            rims: self.rest.rims.as_ref(),
             beside: self.rest.beside,
+            compared: false,
         }
     }
 
     /// The two rims' chamfers let past the contact of their bands ([`Earlier::rims`]).
-    pub(crate) fn rims(&self) -> Option<&RimPair> {
+    pub(crate) fn rims(&self) -> Option<&RimChamfers> {
         self.rest.rims.as_ref()
     }
 
@@ -5917,6 +5962,15 @@ fn plan_body(
                                             || (earlier.stops
                                                 && rims.rolls_to_end(run.at_vertex(body, v), v)
                                                 && on_the_cap(body, run, v, l))
+                                            || ends_on_side_lines(
+                                                body,
+                                                t.runs(),
+                                                run,
+                                                (l, v),
+                                                (&bend_of, &stops_at),
+                                                budget,
+                                                stop,
+                                            )?
                                             || cut_by_end_faces(
                                                 body,
                                                 t.runs(),
@@ -6374,7 +6428,7 @@ fn plan_body(
         rests_on_ball: false,
         pinched: pinched.to_vec(),
         past_firsts,
-        rims: earlier.rims,
+        rims: earlier.rims.cloned(),
         beside: earlier.beside,
         ends_owed,
         touch_owed,

@@ -48,7 +48,10 @@
 //! there (docs/12 `shell-notch-wall-ends-at-step`); the split carries it up to the opening.
 //! A hollow round (a cylinder with its material outside) tangent to a notch's wall is of the
 //! notch too (row `PF6814`): the round end of a slot, or a fillet at its floor. The tangent
-//! edge is smooth in `B` as in the body, and both offsets keep it so. A notch joined so whose
+//! edge is smooth in `B` as in the body, and both offsets keep it so. So is a round on a net (row
+//! `PF13495`), where a flat face it is tangent to shows it hollow ([`hollow_net`]): the round of a tunnel
+//! that climbs. Two faces of a notch may meet in a convex edge too, as the halves of a tunnel do where it
+//! starts to climb: that is a concave edge of `B`, and both offsets meet there. A notch joined so whose
 //! deletion refuses is not split off, as a pocket is not.
 //!
 //! **Caps** (rows `PF9004`, `PF10155`). A lump's faces are the pockets' own walls and its caps,
@@ -520,9 +523,42 @@ pub(crate) fn full_round(face: Face<'_>) -> bool {
         && !hollow_round(face)
 }
 
+/// Whether `face`, on a net, is a hollow round beside `flat`, a flat face it is tangent to: its control
+/// points, and so the surface, lie on the open side of that plane, and not all in it. The net's points
+/// are charged before they are read.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn hollow_net(
+    body: &Brep,
+    face: Face<'_>,
+    flat: Face<'_>,
+    work: &mut CapWork<'_>,
+) -> Result<bool, OffsetError> {
+    let Surface::Nurbs(net) = face.surface() else {
+        return Ok(false);
+    };
+    let Some((o, n)) = crate::between::outward_flat(flat, work.budget, work.stop)? else {
+        return Ok(false);
+    };
+    let points = net.points().points();
+    pay(work, count(points.len()))?;
+    let zone = body.resolution().zone().mm();
+    let mut most = 0.0_f64;
+    for &[x, y, z] in points {
+        let out = (Point3::new(x, y, z) - o).dot(n);
+        if out.is_nan() || out < -zone {
+            return Ok(false);
+        }
+        most = most.max(out);
+    }
+    Ok(most > zone)
+}
+
 /// The notches of `body` among faces no pocket took (module docs, **Notches**): each set of
 /// two or more faces joined by edges concave along their whole length, or tangent along it to a
-/// hollow round, every edge it shares
+/// hollow round ([`hollow_round`], [`hollow_net`]), every edge it shares
 /// with the rest of the body convex along its whole length, with something of the body left
 /// beside it. Each is a feature that leaves the body across several faces, so one
 /// whose deletion refuses stays in `A` (as a through feature does).
@@ -565,8 +601,15 @@ fn notches(
                         continue;
                     }
                     let turns = along(e.id(), work)?;
-                    let tangent = turns == Some(ConvexAlong::Tangent)
-                        && (hollow_round(gf) || body.face(x.face).is_some_and(hollow_round));
+                    let tangent = match body.face(x.face) {
+                        Some(h) if turns == Some(ConvexAlong::Tangent) => {
+                            hollow_round(gf)
+                                || hollow_round(h)
+                                || hollow_net(body, gf, h, work)?
+                                || hollow_net(body, h, gf, work)?
+                        }
+                        _ => false,
+                    };
                     if tangent || turns == Some(ConvexAlong::Concave) {
                         smooth |= tangent;
                         piece.insert(x.face);
@@ -3418,6 +3461,88 @@ mod tests {
         let at = Frame::new(Point3::new(6.5, 6.5, 10.0), Vec3::Z, Vec3::X).unwrap();
         let hole = scx_make::cylinder(&at, mm(5.0), mm(20.0), cx).unwrap().body;
         boolean(&blk, &hole, BooleanOp::Subtract, cx).unwrap().body
+    }
+
+    /// Rows PF6814 and PF13495: a round on a net is hollow beside the flat it is tangent to where its
+    /// control points lie on the open side, and not where they lie behind it. Its points are paid for
+    /// first: one unit short of what the answer takes, and a stop, come out as themselves.
+    #[test]
+    fn a_round_on_a_net_is_hollow_on_the_open_side_of_its_flat() {
+        let p = Point2::new;
+        let prism = |cut: Vec<Segment>, cx: &mut Cx<'_>| {
+            let mut outline = vec![
+                Segment::line(p(0.0, 4.0), p(0.0, 0.0)),
+                Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+            ];
+            outline.extend(cut);
+            let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+            let span = Span::new(mm(0.0), mm(5.0));
+            let body = extrude(&region, &Frame::WORLD, span, cx).unwrap().body;
+            let all: Vec<FaceId> = body.faces().map(Face::id).collect();
+            scx_bodyq::nurbs_twin_of(&body, &all).unwrap().body
+        };
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let about = p(3.0, 3.0);
+        let notch = prism(
+            vec![
+                Segment::line(p(4.0, 0.0), p(4.0, 2.0)),
+                Segment::line(p(4.0, 2.0), p(3.0, 2.0)),
+                Segment::arc(about, p(3.0, 2.0), p(2.0, 3.0), Sense::Reversed),
+                Segment::line(p(2.0, 3.0), p(2.0, 4.0)),
+                Segment::line(p(2.0, 4.0), p(0.0, 4.0)),
+            ],
+            cx,
+        );
+        let corner = prism(
+            vec![
+                Segment::line(p(4.0, 0.0), p(4.0, 3.0)),
+                Segment::arc(about, p(4.0, 3.0), p(3.0, 4.0), Sense::Forward),
+                Segment::line(p(3.0, 4.0), p(0.0, 4.0)),
+            ],
+            cx,
+        );
+        for (body, hollow) in [(notch, true), (corner, false)] {
+            let flat = |f: Face<'_>| f.outward_flat();
+            let round = body.faces().find(|f| flat(*f).is_none()).unwrap();
+            let mut walls = 0;
+            for u in round.uses() {
+                let other = u.edge().fins().map(|x| x.face).find(|&g| g != round.id());
+                let wall = body.face(other.unwrap()).unwrap();
+                if flat(wall).unwrap().1.z.abs() > 0.5 {
+                    continue;
+                }
+                walls += 1;
+                let ask = |budget: &mut Budget, stop: &Stop| {
+                    hollow_net(&body, round, wall, &mut CapWork { budget, stop })
+                };
+                let mut all = Budget::unlimited();
+                assert_eq!(ask(&mut all, &Stop::new()).unwrap(), hollow);
+                let took = all.used();
+                assert_eq!(ask(&mut Budget::new(took), &Stop::new()).unwrap(), hollow);
+                let short = ask(&mut Budget::new(took - 1), &Stop::new());
+                assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+                let stop = Stop::new();
+                stop.set();
+                let stopped = ask(&mut Budget::unlimited(), &stop);
+                assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
+                // a flat face is no round, whichever way it is asked
+                assert!(
+                    !hollow_net(
+                        &body,
+                        wall,
+                        round,
+                        &mut CapWork {
+                            budget: &mut Budget::unlimited(),
+                            stop: &Stop::new(),
+                        },
+                    )
+                    .unwrap()
+                );
+            }
+            assert_eq!(walls, 2);
+        }
     }
 
     /// Row PF5346: a step's geometric refusal or unsupported case declines the split; a stop,

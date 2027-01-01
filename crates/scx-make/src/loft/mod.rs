@@ -39,6 +39,7 @@ mod mixed;
 mod nurbs;
 mod pair;
 mod parted;
+mod parts;
 mod passes;
 mod pierce;
 mod points;
@@ -51,6 +52,7 @@ mod runs;
 mod scale;
 mod section;
 mod sheet;
+mod sides;
 mod slab;
 mod slices;
 mod space;
@@ -68,7 +70,7 @@ mod winding;
 
 pub use build::{
     DRAFT_MOST_ANGLE, Loft, LoftCertificate, LoftEnd, LoftFaces, Motion, RailHeld, RailSpan,
-    SQUARE_MOST_ORDER, loft, loft_piecewise, loft_to_point, loft_uncapped,
+    SQUARE_MOST_ORDER, loft, loft_piecewise, loft_to_point, loft_to_point_by, loft_uncapped,
 };
 pub use centerline::{
     Centerline, CenterlinePiece, CenterlinePlane, centerline_crossings, loft_centerline,

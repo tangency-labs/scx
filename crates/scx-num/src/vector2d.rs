@@ -14,6 +14,7 @@
 // are: `new`, `map`, `Neg`, `Add`, `Sub`, `Mul<T>` and point ± vector for any ring, so a 2-D
 // curve evaluates in intervals (research 63 §3); everything else stays `f64`. `UnitVec2::perp`,
 // `UnitVec2::X` and `UnitVec2::Y` are new (a 2-D frame's axes).
+// Then `Point2::value_cmp` is new.
 //! Two-dimensional vectors and points ([`Vec2`] / [`Point2`]), usually surface
 //! parameters `(u, v)`: arithmetic, lengths, distances, unitizing, rotation and angles.
 //!
@@ -527,6 +528,14 @@ impl Point2 {
     #[must_use]
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
+    }
+
+    /// The order of places: by `x`, then by `y`, each by [`value_cmp`](crate::value_cmp), so equal
+    /// points are level whatever the signs of their zeros. Not upstream.
+    #[must_use]
+    #[inline]
+    pub fn value_cmp(self, o: Self) -> core::cmp::Ordering {
+        crate::value_cmp(self.x, o.x).then_with(|| crate::value_cmp(self.y, o.y))
     }
 
     /// Upstream's tolerant equality (`operator==`) on points, as [`Vec2::approx_eq`].

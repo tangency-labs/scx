@@ -27,6 +27,7 @@ pub(crate) use geometry::{dog_legs, jumps, one_use, past_a_period};
 
 use std::collections::BTreeSet;
 
+use scx_base::union_find;
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -102,6 +103,7 @@ pub(crate) fn run_touched(
     res: Resolution,
     touched: &Touched,
     oriented: bool,
+    schedule: Option<&Schedule<'_>>,
 ) -> Result<(Vec<FaceId>, Option<Owed>), FinishCause> {
     if let Some(&edge) = pending.first() {
         return Err(FinishCause::MissingCurve { edge });
@@ -163,7 +165,12 @@ pub(crate) fn run_touched(
     }
     regions(t).map_err(s)?;
     let (edges, faces) = touched.geometry(t, &plan);
-    geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces)).map_err(FinishCause::Geometry)?;
+    if let Some(schedule) = schedule.filter(|_| edges.len().saturating_add(faces.len()) >= 64) {
+        geometry::grouped(t, res, &edges, &faces, schedule).map_err(FinishCause::Geometry)?;
+    } else {
+        geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces))
+            .map_err(FinishCause::Geometry)?;
+    }
     // The radial order reads an edge's curve and fins and its faces' surfaces and uses:
     // a write to any of them marks the edge (research 63 §6.15).
     let owed = radial::check(t, res, Sel::Only(&plan.edges)).map_err(FinishCause::Geometry)?;
@@ -519,41 +526,23 @@ fn faces(t: &Tables, id: FaceId, face: &FaceRecord) -> Result<(), StructureCause
     Ok(())
 }
 
-/// Disjoint sets over slots, with path halving.
-pub(crate) struct Sets(Vec<u32>);
+/// Disjoint sets over slots: a [`union_find`] list.
+pub(crate) struct Sets(Vec<usize>);
 
 impl Sets {
     pub(crate) fn new(n: usize) -> Self {
-        Self(
-            (0..n)
-                .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
-                .collect(),
-        )
+        Self((0..n).collect())
     }
 
-    pub(crate) fn root(&mut self, mut i: usize) -> usize {
-        while let Some(&p) = self.0.get(i) {
-            let p = p as usize;
-            if p == i {
-                break;
-            }
-            let gp = self.0.get(p).copied().unwrap_or(u32::MAX);
-            if let Some(slot) = self.0.get_mut(i) {
-                *slot = gp;
-            }
-            i = gp as usize;
-        }
-        i
+    pub(crate) fn root(&mut self, i: usize) -> usize {
+        union_find::root(&mut self.0, i)
     }
 
     /// Joins the sets of `a` and `b`; whether they were two.
     pub(crate) fn join(&mut self, a: usize, b: usize) -> bool {
-        let (ra, rb) = (self.root(a), self.root(b));
-        let (lo, hi) = (ra.min(rb), ra.max(rb));
-        if let Some(slot) = self.0.get_mut(hi) {
-            *slot = u32::try_from(lo).unwrap_or(u32::MAX);
-        }
-        lo != hi
+        let (a, b) = (self.root(a), self.root(b));
+        union_find::join(&mut self.0, a, b);
+        a != b
     }
 }
 
@@ -682,3 +671,6 @@ fn regions(t: &Tables) -> Result<(), StructureCause> {
         None => Ok(()),
     }
 }
+
+/// Caller-provided scope for independent geometry checks.
+pub type Schedule<'a> = dyn Fn(usize, &(dyn Fn(usize) + Sync)) + 'a;

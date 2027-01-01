@@ -43,9 +43,13 @@ use common::{
     procedural_sheet, rel, round_blend, total_area, with_cx,
 };
 use scx_brep::Brep;
-use scx_brep::op::{Done, PlainCx};
-use scx_local::{ExtendRefusal, Extended, LocalError, LocalRefusal, mate_sheet_edge};
+use scx_brep::op::{Cx, Done, Event, NoTrace, PlainCx, Scratch, Settings, Trace};
+use scx_local::{
+    ExtendRefusal, Extended, LocalError, LocalRefusal, mate_sheet_edge, mate_sheet_edges,
+};
 use scx_make::sheet;
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -438,4 +442,119 @@ fn a_blend_sheet_s_end_mates_with_a_plane() {
     assert_eq!(class(&made.body), scx_check::Class::Sheet);
     let got = total_area(&made.body);
     assert!(rel(got, core::f64::consts::PI * 5.5) < 1e-6, "{got}");
+}
+
+/// Edges of one sheet moved at once ([`mate_sheet_edges`]): three sides of the square with a corner
+/// between each two, and the two arcs of a disc onto a wider cylinder, which run on into each
+/// other. Truth: closed form.
+#[test]
+fn edges_that_share_corners_move_together() {
+    let b = square();
+    let (right, top, left) = (
+        edge_through(&b, [10.0, 5.0, 0.0]),
+        edge_through(&b, [5.0, 10.0, 0.0]),
+        edge_through(&b, [0.0, 5.0, 0.0]),
+    );
+    let onto = [
+        (right, &plane([13.0, 0.0, 0.0], [1.0, 0.0, 0.0])),
+        (top, &plane([0.0, 8.0, 0.0], [0.0, 1.0, 0.0])),
+        (left, &plane([-2.0, 0.0, 0.0], [1.0, 0.0, 0.0])),
+    ];
+    let made = with_cx(|cx| mate_sheet_edges(&b, &onto, cx)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(rel(total_area(&made.body), 15.0 * 8.0) < 1e-12);
+
+    let p = Point2::new;
+    let half = |a, b| Segment::arc(p(0.0, 0.0), a, b, Sense::Forward);
+    let (e, w) = (p(5.0, 0.0), p(-5.0, 0.0));
+    let r = Region::new(vec![half(e, w), half(w, e)], Vec::new(), doc().resolution()).unwrap();
+    let disc = sheet(&[r], &plain(), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let arcs = [[0.0, 5.0, 0.0], [0.0, -5.0, 0.0]].map(|at| edge_through(&disc, at));
+    let wide = Surface::Cylinder(Cylinder::new(plain(), mm(7.0), Sense::Forward).unwrap());
+    let both = arcs.map(|e| (e, &wide));
+    let made = with_cx(|cx| mate_sheet_edges(&disc, &both, cx)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(rel(total_area(&made.body), 49.0 * core::f64::consts::PI) < 1e-12);
+    assert_eq!(class(&made.body), scx_check::Class::Sheet);
+
+    // A stop set before the call ends it before an edge is read, and each edge is paid for first.
+    let document = doc();
+    let on = |grant: u64, stopped: bool| {
+        let (settings, stop) = (Settings::new().with_budget(grant), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&document, &settings, &mut scratch, &stop, &NoTrace);
+        let made = mate_sheet_edges(&b, &onto, &mut cx);
+        let kind = made.as_ref().err().map(LocalError::kind);
+        let work = made.map_or(0, |m| m.report.work);
+        (kind, work, scratch.unreported())
+    };
+    assert_eq!(on(u64::MAX, true), (Some(ErrorKind::Cancelled), 0, 0));
+    let (_, work, _) = on(u64::MAX, false);
+    assert_eq!(on(work, false), (None, work, 0));
+    for grant in [2, work - 1] {
+        let (kind, _, lost) = on(grant, false);
+        assert_eq!(kind, Some(ErrorKind::Exhausted), "{grant}");
+        assert!(lost > grant, "{lost} of {grant}");
+    }
+
+    let none = with_cx(|cx| mate_sheet_edges(&b, &[], cx)).err();
+    let none_named = LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::NoEdges));
+    assert_eq!(none, Some(none_named));
+    let twice = with_cx(|cx| mate_sheet_edges(&b, &[onto[0], onto[0]], cx)).err();
+    let twice_named = LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::Repeated(right)));
+    assert_eq!(twice, Some(twice_named));
+}
+
+/// Sets the stop when a moved face's pcurves are about to be fitted.
+struct StopAtFit<'a>(&'a Stop);
+
+impl Trace for StopAtFit<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("extend: fit") {
+            self.0.set();
+        }
+    }
+}
+
+/// The top of the parabola sheet moved up to a level plane and to a leaning one: the fit of the face's
+/// pcurves, most of the work, is on the call's one budget. What the report states is enough and one unit
+/// less isn't; a stop as the fit begins ends the call with only the plan paid for.
+#[test]
+fn a_fitted_face_is_paid_from_the_mates_own_budget() {
+    let b = parabola_sheet_to(1.0);
+    let top = edge_through(&b, [0.5, 0.25, 1.0]);
+    let document = doc();
+    for onto in [
+        plane([0.0, 0.0, 1.5], [0.0, 0.0, 1.0]),
+        plane([0.0, 0.0, 1.2], [-0.2, 0.0, 1.0]),
+    ] {
+        let on = |grant: u64, at_fit: bool| {
+            let (settings, stop) = (Settings::new().with_budget(grant), Stop::new());
+            let (watch, mut scratch) = (StopAtFit(&stop), Scratch::new());
+            let trace: &dyn Trace = if at_fit { &watch } else { &NoTrace };
+            let mut cx = Cx::new(&document, &settings, &mut scratch, &stop, trace);
+            let made = mate_sheet_edges(&b, &[(top, &onto)], &mut cx);
+            let kind = made.as_ref().err().map(LocalError::kind);
+            (
+                kind,
+                made.map_or(0, |m| m.report.work),
+                scratch.unreported(),
+            )
+        };
+        let (kind, work, lost) = on(u64::MAX, false);
+        assert_eq!((kind, lost), (None, 0));
+        let (kind, _, plan) = on(u64::MAX, true);
+        assert_eq!(kind, Some(ErrorKind::Cancelled));
+        assert!(0 < plan && 2 * plan < work, "{plan} of {work}");
+        assert_eq!(on(work, false), (None, work, 0));
+        // the plan's share alone, and what the fit alone took, were once enough to be told or to build
+        for grant in [plan, work - plan, work - 1] {
+            let (kind, _, lost) = on(grant, false);
+            assert_eq!(kind, Some(ErrorKind::Exhausted), "{grant} of {work}");
+            assert!(lost > grant, "{lost} of {grant}");
+        }
+    }
 }

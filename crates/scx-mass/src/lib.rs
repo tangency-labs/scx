@@ -40,7 +40,8 @@
 //! - **Certified volumes.** [`enclose_volume`] and [`enclose_shell`] enclose a volume in
 //!   proved bounds (interval Taylor series over each face's uv, strips over the gaps
 //!   between trims and edges); [`volume_sign`] is a shell's certified sign and [`outward`]
-//!   checks every shell against its region. See the `enclose` module.
+//!   checks every shell against its region. [`outer_shell`] tells a region's outer shell from
+//!   the linings of its voids by those signs. See the `enclose` module.
 //! - **The guard.** [`volume`] and [`mass`] keep the region sign, and read their estimate
 //!   per shell: a shell whose sum contradicts its region by more than its error calls
 //!   [`outward`], which refuses the body ([`MassRefusal::NotOutward`]) or, when it is
@@ -90,6 +91,7 @@ mod patch;
 mod placed;
 mod rechart;
 mod rounding;
+mod screwed;
 mod sign_memo;
 mod spec;
 mod tseries;
@@ -100,7 +102,8 @@ pub use edge::edge_length;
 pub use enclose::{
     CELL_BUDGET, ORDER, Settle, Sign, SignedVolume, VolumeEnclosure, enclose_net_volume,
     enclose_shell, enclose_volume, net_volume_certified, net_volume_sign, net_volume_signed,
-    net_volume_since, outward, resolved_sign, shell_closed, solid_sign, volume_sign, volume_signed,
+    net_volume_since, outer_shell, outward, resolved_sign, shell_closed, solid_sign, volume_sign,
+    volume_signed,
 };
 pub use error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 pub use faceted::faceted_volume;

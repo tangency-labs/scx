@@ -135,7 +135,7 @@ impl Blend {
         tolerance: f64,
         writer: Writer,
     ) -> Result<Option<BlendNet>, NetError> {
-        super::check(along, tolerance, NetFit::Exact)?;
+        super::check(self, along, tolerance, NetFit::Exact)?;
         let Some((rev, layout, section)) = self.revolution(along) else {
             return Ok(None);
         };

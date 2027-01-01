@@ -85,6 +85,18 @@ fn infeasible_rows_are_proven_and_an_indefinite_g_refused() {
     assert_eq!(compare(&[0.0], &[0.0], &rows), QpOutcome::NotDefinite);
 }
 
+/// An infinite pivot is refused, in the first row and after it. Its unknown came out as 0.
+#[test]
+fn a_g_with_an_infinite_pivot_is_refused() {
+    let rows = SparseRows {
+        dense: vec![(vec![1.0, 0.0], -1.0)],
+    };
+    let inf = f64::INFINITY;
+    for gm in [[inf, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, inf]] {
+        assert_eq!(compare(&gm, &[1.0, 1.0], &rows), QpOutcome::NotDefinite);
+    }
+}
+
 /// A row that `y = 1e15` meets is `proven` infeasible: the outcome's doc says so.
 #[test]
 fn a_row_of_a_very_small_coefficient_is_proven_only_near_the_origin() {

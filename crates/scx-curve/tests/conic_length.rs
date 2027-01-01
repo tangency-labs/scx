@@ -392,3 +392,45 @@ fn an_ellipse_too_far_from_0_for_its_quarters_is_refused_and_a_stop_is_asked_fir
     assert!(matches!(spent, Err(CurveError::Exhausted(_))), "{spent:?}");
     assert_eq!(ask(0.0, used, &stop), (Err(CurveError::Stopped), 0));
 }
+
+/// Whether a length is at most a limit, each piece charged: the answer of the same question asked for
+/// nothing, for every kind of curve, with the exact grant; one short and a set stop end it by name.
+#[test]
+fn a_length_at_most_a_limit_is_charged_and_answers_the_same() {
+    let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ellipse = Curve::Ellipse(Ellipse::new(world, mm(3.0), mm(1.0), Sense::Forward).unwrap());
+    let over = Extent1d::new(0.0, 2.0).unwrap();
+    let spline = Curve::Nurbs(ellipse.nurbs_form(over).unwrap().curve);
+    let line = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let (go, stop) = (Stop::new(), Stop::new());
+    stop.set();
+    for curve in [line, ellipse, spline] {
+        let over = match curve.domain() {
+            scx_num::domain::ParamDomain::Bounded(whole) => whole,
+            _ => over,
+        };
+        let truth = curve.length_bracket(over, 1e-9).unwrap();
+        for part in [0.5, 1.0 - 1e-3, 1.0 + 1e-3, 2.0] {
+            let limit = part * truth.upper;
+            let ask = |allowed: u64, stop: &Stop| {
+                let mut budget = Budget::new(allowed);
+                let got = curve.length_at_most_paid(over, limit, 64, &mut budget, stop);
+                (got, budget.used())
+            };
+            let free = curve.length_at_most(over, limit, 64);
+            let (got, used) = ask(u64::MAX, &go);
+            assert_eq!(got, free, "{curve:?}, {limit}");
+            // near the length the pieces may leave it open, and never say the wrong thing
+            let told = got.unwrap();
+            assert_ne!(told, Some(part < 1.0), "{curve:?}, {limit}");
+            let far = part == 0.5 || part == 2.0;
+            assert!(told.is_some() || !far, "{curve:?}, {limit}");
+            // the spline's double knot is charged as the two it is
+            assert!((1..=65).contains(&used), "{curve:?}, {limit}: {used}");
+            assert_eq!(ask(used, &go).0, free, "{curve:?}, {limit}");
+            let short = ask(used - 1, &go).0;
+            assert!(matches!(short, Err(CurveError::Exhausted(_))), "{short:?}");
+            assert_eq!(ask(used, &stop), (Err(CurveError::Stopped), 0));
+        }
+    }
+}

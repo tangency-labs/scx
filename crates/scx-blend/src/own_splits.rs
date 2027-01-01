@@ -59,7 +59,8 @@
 //! to be kept and it ends as one that keeps them does ([`crate::outline::ends_as_one_kept`]): any
 //! other rolls past the same in its pieces, and a whole arc that runs on into straight sides may be
 //! refused, or come out unsound, where its pieces build. A chamfer keeps no outer edge, so its
-//! pieces stay there. A vertex that a setback, a corner's style or a turn's rule names is the
+//! pieces stay there. A straight run that reaches none itself but stands across a face from a pick that
+//! does is made one edge too ([`across_from_one`], row `PF13149`). A vertex that a setback, a corner's style or a turn's rule names is the
 //! caller's, and stays; a setback on a piece at its other end goes on with the edge the piece goes
 //! into. Elsewhere the body is left to the rules above.
 //!
@@ -84,6 +85,7 @@ use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
+use scx_surface::blend::Section;
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{Surface, SurfaceError};
 
@@ -297,13 +299,17 @@ pub(crate) fn at_far_edges(
         if !whole {
             continue;
         }
-        for (e, i) in run.pieces {
+        let mut reaches = false;
+        for &(e, i) in &run.pieces {
             if let Some(ask) = asks.get(i)
                 && crate::outline::reaches_far_edge(body, ask, e, budget, cx.stop)?
             {
-                at.extend(run.at);
+                reaches = true;
                 break;
             }
+        }
+        if reaches || across_from_one(body, asks, &run, budget, cx)? {
+            at.extend(run.at);
         }
     }
     if at.is_empty() {
@@ -336,6 +342,76 @@ pub(crate) fn at_far_edges(
             }
             c
         }))
+}
+
+/// Whether a straight run of a round stands across a face from another round's parallel pick, and the
+/// larger of the two comes to a far edge beside either (row `PF13149`): the two may be one corner
+/// ([`crate::flat_corner::over_far_edge`]), which is read on whole edges.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF13149: only for a run in pieces that comes to no far edge itself: the edges of its two faces, the
+// asked edges, and the lines of those of them that are rounds on those faces, a spline by its poles
+fn across_from_one(
+    body: &Brep,
+    asks: &[BlendAsk],
+    run: &Run,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    use crate::flat_corner::{line_paid, two_faces};
+    let tol = cx.doc.resolution().approx().mm();
+    let round = |a: &BlendAsk| match (&a.size, a.section) {
+        (Size::Radius(r), Section::Circle) => Some(r.mm()),
+        _ => None,
+    };
+    let Some(&(e, place)) = run.pieces.first() else {
+        return Ok(false);
+    };
+    let Some((own, r)) = asks.get(place).and_then(|a| Some((a, round(a)?))) else {
+        return Ok(false);
+    };
+    let mut walk = crate::kept_first::Walk::new(budget, cx.stop);
+    let Some((_, t, long)) = line_paid(body, e, tol, || walk.step())? else {
+        return Ok(false);
+    };
+    let piece = |o: EdgeId| (run.pieces.range((o, 0)..).next()).is_some_and(|p| p.0 == o);
+    let mut beside: BTreeSet<EdgeId> = BTreeSet::new();
+    for f in two_faces(body, e).into_iter().flatten() {
+        for l in body.face(f).into_iter().flat_map(Face::loops) {
+            for u in l.uses() {
+                walk.step()?;
+                let o = u.edge().id();
+                if !piece(o) {
+                    beside.insert(o);
+                }
+            }
+        }
+    }
+    let mut across: Vec<(EdgeId, &BlendAsk)> = Vec::new();
+    for ask in asks {
+        for &o in &ask.edges {
+            walk.step()?;
+            let Some(s) = round(ask).filter(|_| beside.contains(&o)) else {
+                continue;
+            };
+            let parallel = line_paid(body, o, tol, || walk.step())?
+                .is_some_and(|(_, u, far)| t.cross(u).length() * long.max(far) <= tol);
+            if parallel {
+                // the corner's round has the larger radius, and may pass the far edge of either side
+                across.push((o, if s > r { ask } else { own }));
+            }
+        }
+    }
+    for (o, larger) in across {
+        for x in [e, o] {
+            if crate::outline::reaches_far_edge(body, larger, x, budget, cx.stop)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The pieces of one line or circle picked one after another.

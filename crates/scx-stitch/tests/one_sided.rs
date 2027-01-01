@@ -29,6 +29,9 @@ use scx_stitch::{
     stitch, stitch_along, stitch_within,
 };
 use scx_surface::Surface;
+use scx_testkit::bodies::made;
+
+use common::{explode, regions};
 
 type Rung = [Point3; 2];
 
@@ -489,12 +492,12 @@ fn a_one_sided_body_is_there_for_who_asks_for_it() {
     }
 }
 
-/// A Klein bottle of 6 by 8 sheets: it has no open edge, and is no solid's boundary. With
-/// [`Want::Closed`] it is refused as ever, sewn whole where that is asked for, and otherwise left
-/// open along joints that leave it two-sided.
-#[test]
-fn a_closed_one_sided_set_is_no_solid() {
-    let (n, m) = (8usize, 6usize);
+/// How many patches the closed one-sided set has each way round.
+const BOTTLE: (usize, usize) = (8, 6);
+
+/// The sheets of a closed one-sided set.
+fn bottle() -> Vec<Brep> {
+    let (n, m) = BOTTLE;
     let point = |i: usize, j: usize| {
         let (u, v) = (
             2.0 * PI * i as f64 / n as f64,
@@ -506,7 +509,7 @@ fn a_closed_one_sided_set_is_no_solid() {
         let (su, cu) = fmath::sin_cos(u);
         Point3::new(r * cu, r * su, 4.0 * (sh * s + ch * s2))
     };
-    let all: Vec<Brep> = (0..n * m)
+    (0..n * m)
         .map(|k| {
             let (i, j) = (k / m, k % m);
             patch(
@@ -514,7 +517,16 @@ fn a_closed_one_sided_set_is_no_solid() {
                 [point(i + 1, j), point(i + 1, j + 1)],
             )
         })
-        .collect();
+        .collect()
+}
+
+/// A Klein bottle of 6 by 8 sheets: it has no open edge, and is no solid's boundary. With
+/// [`Want::Closed`] it is refused as ever, sewn whole where that is asked for, and otherwise left
+/// open along joints that leave it two-sided.
+#[test]
+fn a_closed_one_sided_set_is_no_solid() {
+    let (n, m) = BOTTLE;
+    let all = bottle();
     assert_eq!(run(&all, Want::Closed).unwrap_err().name(), "not_solid");
 
     let s = run(&all, Want::Closed.one_sided(OneSided::Sew)).unwrap();
@@ -530,6 +542,47 @@ fn a_closed_one_sided_set_is_no_solid() {
     assert_eq!(open_edges(&s.done.body).len(), 2 * s.report.left.len());
     let again = with_cx(|cx| stitch(&[&s.done.body], OPEN, cx)).unwrap();
     assert_eq!(again.report.left.len(), s.report.left.len());
+}
+
+/// Two boxes that stand flush, taken apart into their faces, come back as two solids whatever is asked of a
+/// ring. Beside a closed one-sided set the joints that close it stay open as without the boxes, and the line
+/// the boxes share stays open with them, as it does beside any open edge.
+#[test]
+fn flush_boxes_come_back_whatever_is_asked_of_a_ring() {
+    let doc = Document::default();
+    let boxes: Vec<Brep> = [(100.0, 20.0), (110.0, 10.0)]
+        .into_iter()
+        .flat_map(|(z, side)| {
+            let frame = Frame::new(Point3::new(100.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let size = [side, side, 10.0].map(Length::from_mm);
+            explode(&made::block(&frame, size, &doc).unwrap().body, |_| false)
+        })
+        .collect();
+    for ask in [OneSided::AsBefore, OneSided::LeaveOpen, OneSided::Sew] {
+        let s = run(&boxes, Want::Closed.one_sided(ask)).unwrap();
+        assert_eq!(regions(&s.done.body), (2, 0), "{ask:?}");
+        assert!(open_edges(&s.done.body).is_empty(), "{ask:?}");
+        assert!(
+            s.report.left.is_empty() && s.report.flush.is_none(),
+            "{ask:?}"
+        );
+    }
+
+    let open = Want::Closed.one_sided(OneSided::LeaveOpen);
+    let ring = run(&bottle(), open).unwrap();
+    let sheets: Vec<Brep> = boxes.into_iter().chain(bottle()).collect();
+    let s = run(&sheets, open).unwrap();
+    let closers = |s: &Stitched| {
+        let all = s.report.left.iter();
+        all.filter(|l| matches!(l, Left::OneSided { .. })).count()
+    };
+    assert!(closers(&ring) > 0);
+    assert_eq!(closers(&s), closers(&ring));
+    let line = s.report.left.iter();
+    assert_eq!(
+        line.filter(|l| matches!(l, Left::Ambiguous { .. })).count(),
+        8
+    );
 }
 
 /// The work of both passes is charged: what the stitch used is enough, and with less it ends out of

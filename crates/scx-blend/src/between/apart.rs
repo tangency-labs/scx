@@ -18,7 +18,8 @@
 //! **Over a stretch of heights.** With `S` and `d` the sum and the difference of the centre's
 //! distances from the axes, `D` apart, `4 D^2 y^2 = (S - D)(S + D)(D - d)(D + d)`. Both are linear
 //! in `h`, so the logarithm is concave where the ball is there, and `y` is least at an end of the
-//! stretch. The point's own height below its centre is at least the higher contact's: the arc
+//! stretch. Beside a flat wall `y^2 = (S - D)(D + d)`, or `D - d` where that is side A's, and the
+//! same holds. The point's own height below its centre is at least the higher contact's: the arc
 //! between the contacts is less than half a turn and turned downwards, for walls whose falls sum
 //! to no less than zero, as a gap's seat has them.
 
@@ -26,7 +27,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 
 use super::BetweenError;
-use super::track::Track;
+use super::track::{Flank, Track};
 
 /// The most stretches of heights one bound of the nearest ball is read over.
 const STRETCHES: usize = 400;
@@ -66,7 +67,8 @@ pub(super) fn meet(
         }
         Ok((Ivl::from(near) + Ivl::from(other)).lo)
     };
-    let mut open = vec![(Ivl::new(0.0, front.apart), Ivl::new(low, high))];
+    let whole = Ivl::new(low, high);
+    let mut open = vec![(between(front, whole), whole)];
     while let Some((x, z)) = open.pop() {
         // only what lies between the contacts of both rounds
         let ([a, b], [c, d]) = (contacts(front, z), contacts(behind, z));
@@ -94,6 +96,19 @@ pub(super) fn meet(
     Ok(None)
 }
 
+/// The places across between the axes over the heights `h`: from the wall itself where it is flat.
+fn between(t: &Track, h: Ivl) -> Ivl {
+    let ([a, b], apart) = (t.flanks, Ivl::from(t.apart));
+    let at = |radius: f64, fall: f64| Ivl::from(radius) - Ivl::from(fall) * h;
+    let from = if a.flat { at(a.radius, a.fall).lo } else { 0.0 };
+    let to = if b.flat {
+        (apart - at(b.radius, b.fall)).hi
+    } else {
+        t.apart
+    };
+    Ivl::new(from.min(to), to)
+}
+
 /// The sum and the difference of the centre's distances from the axes over the heights `h`.
 fn reaches(t: &Track, h: Ivl) -> [Ivl; 2] {
     let slant = |fall: f64| (Ivl::from(1.0) + Ivl::from(fall).square()).sqrt();
@@ -109,25 +124,42 @@ fn reaches(t: &Track, h: Ivl) -> [Ivl; 2] {
 /// The centre's place between the axes, from A's, over the heights `h`.
 fn centre(t: &Track, h: Ivl) -> Ivl {
     let ([sum, dif], apart) = (reaches(t, h), Ivl::from(t.apart));
-    apart * Ivl::from(0.5) + (sum * dif).div_ulp(Ivl::from(2.0) * apart)
+    let half = Ivl::from(0.5);
+    match t.flat() {
+        Some(0) => (sum + dif) * half,
+        Some(_) => apart - (sum - dif) * half,
+        None => apart * half + (sum * dif).div_ulp(Ivl::from(2.0) * apart),
+    }
 }
 
 /// No more than the centre's distance from the plane through both axes over the heights
 /// `[a, b]`; `None` where no ball touches both walls at any of them.
 fn off_plane(t: &Track, [a, b]: [f64; 2]) -> Option<f64> {
     let apart = Ivl::from(t.apart);
-    // `4 D^2 y^2`, `None` where a ball is not proved to be there
+    let flat = t.flat();
+    // `4 D^2 y^2`, or `y^2` beside a flat wall; `None` where a ball is not proved to be there
     let square = |h: f64| {
         let [sum, dif] = reaches(t, Ivl::from(h));
-        let (over, room) = (sum - apart, apart.square() - dif.square());
-        (over.lo >= 0.0 && room.lo >= 0.0).then(|| (over * (sum + apart) * room).lo.max(0.0))
+        let over = sum - apart;
+        let (room, wide) = match flat {
+            Some(0) => (apart - dif, Ivl::from(1.0)),
+            Some(_) => (apart + dif, Ivl::from(1.0)),
+            None => (apart.square() - dif.square(), sum + apart),
+        };
+        (over.lo >= 0.0 && room.lo >= 0.0).then(|| (over * wide * room).lo.max(0.0))
     };
     if let (Some(p), Some(q)) = (square(a), square(b)) {
         let y = Ivl::from(p.min(q)).sqrt();
-        return Some(y.div_ulp(Ivl::from(2.0) * apart).lo);
+        return Some(match flat {
+            Some(_) => y.lo,
+            None => y.div_ulp(Ivl::from(2.0) * apart).lo,
+        });
     }
     let [sum, dif] = reaches(t, Ivl::new(a, b));
-    let none = sum.hi < t.apart || dif.lo > t.apart || dif.hi < -t.apart;
+    // a flat wall has no far side for the ball to stand on
+    let none = sum.hi < t.apart
+        || (flat != Some(1) && dif.lo > t.apart)
+        || (flat != Some(0) && dif.hi < -t.apart);
     (!none).then_some(0.0)
 }
 
@@ -174,6 +206,7 @@ fn nearest(t: &Track, [x, z]: [Ivl; 2], enough: f64, aim: f64) -> (f64, u64) {
 fn contacts(t: &Track, z: Ivl) -> [f64; 2] {
     let ([a, b], r, apart) = (t.flanks, Ivl::from(t.size), Ivl::from(t.apart));
     let half = Ivl::from(0.5);
+    let flat = |f: Flank| f.flat.then(|| Ivl::from(f.radius) - Ivl::from(f.fall) * z);
     let share = |sine: f64, radius: f64, fall: f64, first: bool| {
         let sine = Ivl::new(sine - 4.0 * f64::EPSILON, sine + 4.0 * f64::EPSILON);
         let h = z + r * sine;
@@ -182,17 +215,25 @@ fn contacts(t: &Track, z: Ivl) -> [f64; 2] {
         let wall = Ivl::from(radius) - Ivl::from(fall) * z;
         (centre(t, h), wall.div_ulp(reach))
     };
-    let (at, part) = share(a.sine(), a.radius, a.fall, true);
-    let from = (at * part).lo;
-    let (at, part) = share(b.sine(), b.radius, b.fall, false);
-    [from, (apart - (apart - at) * part).hi]
+    let from = flat(a).unwrap_or_else(|| {
+        let (at, part) = share(a.sine(), a.radius, a.fall, true);
+        at * part
+    });
+    let to = if let Some(off) = flat(b) {
+        // a side's own radius is told from its axis, and B's lies `apart` from A's
+        apart - off
+    } else {
+        let (at, part) = share(b.sine(), b.radius, b.fall, false);
+        apart - (apart - at) * part
+    };
+    [from.lo, to.hi]
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::super::track::{Flank, Run};
+    use super::super::track::Run;
     use super::*;
 
     const ZONE: f64 = 1e-5;
@@ -200,7 +241,11 @@ mod tests {
     fn track(walls: [[f64; 2]; 2], apart: f64, size: f64) -> Track<'static> {
         Track {
             law: None,
-            flanks: walls.map(|[radius, fall]| Flank { radius, fall }),
+            flanks: walls.map(|[radius, fall]| Flank {
+                radius,
+                fall,
+                flat: false,
+            }),
             apart,
             size,
         }
@@ -225,6 +270,37 @@ mod tests {
             assert_eq!(told(&tracks, high - 0.01, 100_000).unwrap(), None);
             let [_, z] = told(&tracks, high + 0.01, 100_000).unwrap().unwrap();
             assert!((z - high).abs() < 0.02, "{z}");
+        }
+    }
+
+    /// Beside a flat wall that leans away, named first or second: two rounds of 8 between a boss
+    /// of 15 and a wall 27 from its axis meet at 11.4331, under the low point of the round over the
+    /// saddle at 12.792 (both worked out apart from this code, from the balls themselves).
+    #[test]
+    fn rounds_beside_a_flat_wall_up_to_where_they_meet() {
+        let boss = Flank {
+            radius: 15.0,
+            fall: 0.0,
+            flat: false,
+        };
+        let wall = Flank {
+            radius: 0.0,
+            fall: 0.2,
+            flat: true,
+        };
+        let high = 11.433_057;
+        for flanks in [[boss, wall], [wall, boss]] {
+            let tracks = [8.0; 2].map(|size| Track {
+                law: None,
+                flanks,
+                apart: 27.0,
+                size,
+            });
+            assert_eq!(told(&tracks, high - 0.01, 100_000).unwrap(), None);
+            for over in [0.01, 0.567, 1.3] {
+                let [_, z] = told(&tracks, high + over, 100_000).unwrap().unwrap();
+                assert!(z > high - 0.02 && z <= high + over, "{z}");
+            }
         }
     }
 

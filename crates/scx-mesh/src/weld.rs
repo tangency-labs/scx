@@ -32,8 +32,10 @@
 //!   crowd closer than the distance.
 
 use scx_algo::box_tree::BoxTree;
+use scx_base::union_find;
 use scx_brep::Document;
 use scx_num::extent3d::Extent3d;
+use scx_num::key_bits;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
@@ -117,7 +119,7 @@ pub(crate) fn indexed(
         if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
             return Err(MeshError::Refused(MeshRefusal::NotFinite { at: corner(i) }));
         }
-        by_point.push(([p.x + 0.0, p.y + 0.0, p.z + 0.0].map(f64::to_bits), i));
+        by_point.push(([p.x, p.y, p.z].map(key_bits), i));
     }
     by_point.sort_unstable();
     // The distinct points ("sites"): each its first corner; each corner its site.
@@ -204,11 +206,11 @@ fn join(points: &[Point3], d: f64) -> Vec<u32> {
         if let (Some(p), Some(q)) = (points.get(a), points.get(b))
             && near(*p, *q, d)
         {
-            union(&mut parent, a as u32, b as u32);
+            union_find::join(&mut parent, a as u32, b as u32);
         }
     }
     (0..points.len() as u32)
-        .map(|s| find(&mut parent, s))
+        .map(|s| union_find::root(&mut parent, s))
         .collect()
 }
 
@@ -280,32 +282,4 @@ fn too_wide(members: &[Point3], w: f64) -> bool {
         .iter()
         .enumerate()
         .any(|(i, &p)| members.iter().skip(i + 1).any(|&q| !near(p, q, w)))
-}
-
-fn find(parent: &mut [u32], mut s: u32) -> u32 {
-    let mut root = s;
-    while let Some(&p) = parent.get(root as usize) {
-        if p == root {
-            break;
-        }
-        root = p;
-    }
-    while let Some(slot) = parent.get_mut(s as usize) {
-        if *slot == root {
-            break;
-        }
-        let next = *slot;
-        *slot = root;
-        s = next;
-    }
-    root
-}
-
-/// Joins the classes of `a` and `b`, the lower root kept.
-fn union(parent: &mut [u32], a: u32, b: u32) {
-    let (ra, rb) = (find(parent, a), find(parent, b));
-    let (lo, hi) = (ra.min(rb), ra.max(rb));
-    if let Some(slot) = parent.get_mut(hi as usize) {
-        *slot = lo;
-    }
 }

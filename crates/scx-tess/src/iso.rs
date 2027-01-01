@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use scx_brep::{Brep, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::key_bits;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
@@ -175,7 +176,7 @@ struct Nodes {
 impl Nodes {
     fn of(written: &[&Written]) -> Self {
         // By value: -0.0 and 0.0 are one parameter.
-        let key = |q: &Point2| [(q.x + 0.0).to_bits(), (q.y + 0.0).to_bits()];
+        let key = |q: &Point2| [q.x, q.y].map(key_bits);
         let mut index: HashMap<[u64; 2], u32> = HashMap::new();
         let mut out = Self {
             uv: Vec::new(),

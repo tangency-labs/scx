@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! Certify an exact polynomial ruled surface against a cylinder. Test the
-//! radial defect on its trim with Bernstein coefficients.
+//! Certify a polynomial ruled surface against a ring (`ring`, by the
+//! distance to the middle circle) or a cylinder (by the radial defect
+//! on its trim with Bernstein coefficients).
 //!
-//! **The proof.** Write `O` and `Z` for the cylinder's origin and axis and `R` for its radial
+//! **The cylinder proof.** Write `O` and `Z` for the cylinder's origin and axis and `R` for its radial
 //! width (`radial_width`): a point `P` is on the whole cylinder only if `|(P-O) x Z| = R`. The
 //! cylinder's own trim is never read, so what holds here holds for any part of it.
 //!
@@ -31,7 +32,7 @@ use scx_num::{
 use scx_nurbs_surface::ParamAxis::{U, V};
 use scx_surface::Surface;
 // Use the same capped scan for every grant. The calculation
-// uses the whole cylinder. Only the spline trim needs to be read.
+// uses the whole cylinder or ring. For a ring read both trims too.
 const WORK: u64 = 1 << 14;
 pub(in crate::cross) fn prove(
     a: Face<'_>,
@@ -58,8 +59,8 @@ fn separate(
     stop: &Stop,
 ) -> Option<()> {
     let (w, f, n) = match (a.surface(), b.surface()) {
-        (Surface::Cylinder(_), Surface::Nurbs(n)) => (a, b, n),
-        (Surface::Nurbs(n), Surface::Cylinder(_)) => (b, a, n),
+        (Surface::Cylinder(_) | Surface::Torus(_), Surface::Nurbs(n)) => (a, b, n),
+        (Surface::Nurbs(n), Surface::Cylinder(_) | Surface::Torus(_)) => (b, a, n),
         _ => return None,
     };
     if !(n.degree(V) == 1 || (n.degree(U) == 1 && n.degree(V) == 3)) {
@@ -86,7 +87,9 @@ fn separate(
             {
                 return None;
             }
-            if n.degree(V) == 1 {
+            if matches!(w.surface(), Surface::Torus(_)) {
+                ring(w, f, allowed, budget, stop, id)
+            } else if n.degree(V) == 1 {
                 shared(w, f, allowed, budget, stop, id).map(|_| ())
             } else {
                 super::trace_strip::prove(w, f, allowed, budget, stop, id).map(|_| ())
@@ -95,6 +98,196 @@ fn separate(
         _ => None,
     }
 }
+
+/// A step beside a ring's axis (#3663). For every point of the ruled
+/// face the same u on its rim leads to the shared edge and, there, to
+/// a point of the torus. Measure both gaps on that entire interval.
+/// Neither a shared edge nor its recorded accuracy proves this by itself.
+fn ring(
+    w: Face<'_>,
+    f: Face<'_>,
+    allowed: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    id: scx_brep::EdgeId,
+) -> Option<()> {
+    use scx_brep::UseGeom;
+    use scx_curve::Curve2;
+    let (Surface::Torus(t), Surface::Nurbs(n)) = (w.surface(), f.surface()) else {
+        return None;
+    };
+    let dom = n.domain();
+    let uv = f.uv_whole()?;
+    if !std::ptr::eq(n.as_ref(), n.formula())
+        || n.period(U).is_some()
+        || n.period(V).is_some()
+        || n.degree(V) != 1
+        || n.points().ncols() != 2
+        || n.knots(V) != [dom.y_min(), dom.y_min(), dom.y_max(), dom.y_max()]
+        || !uv.is_contained_by(&dom, 0.)
+        || n.weights()
+            .is_some_and(|p| p.points().iter().any(|&v| v != 1.))
+        || n.weighted_points().is_some_and(|p| p != n.points())
+    {
+        return None;
+    }
+    let rim = f.uses().find(|u| u.edge().id() == id)?;
+    let EdgeShape::Curve {
+        curve: curve @ Curve::Nurbs(edge),
+        interval,
+    } = rim.edge().shape()
+    else {
+        return None;
+    };
+    let UseGeom::Pcurve {
+        curve: pc @ Curve2::Line(line),
+        interval: on,
+    } = rim.geom()
+    else {
+        return None;
+    };
+    if on != interval
+        || on.min() > uv.x_min()
+        || on.max() < uv.x_max()
+        || line.origin().x != 0.
+        || line.direction().x != 1.
+        || line.direction().y != 0.
+        || ![dom.y_min(), dom.y_max()].contains(&line.origin().y)
+    {
+        return None;
+    }
+    let other = rim
+        .edge()
+        .uses_on(|face| face.id() == w.id())
+        .next()?
+        .geom();
+    let UseGeom::Pcurve {
+        curve: trim,
+        interval: over,
+    } = other
+    else {
+        return None;
+    };
+    if over != interval {
+        return None;
+    }
+    {
+        let mut pay = super::paid(budget, stop);
+        pay(edge.knots().len() as u64)?;
+        super::trims_read(std::iter::once(other), &mut pay)?;
+    }
+    let width = allowed / 16.;
+    if width == 0. {
+        return None;
+    }
+    let aim = scx_surface::Aim::Bound {
+        allowance: allowed,
+        width,
+    };
+    let rail = scx_surface::pcurve_edge_gap(f.surface(), pc, curve, on, aim, budget, stop)
+        .ok()?
+        .upper();
+    if !rail.is_finite() || rail >= allowed {
+        return None;
+    }
+    let rail = iv(rail);
+
+    // Work in the torus's own coordinates. The stored frame need not
+    // be exactly orthogonal. Bound the inverse's operator norm by
+    // the square root of the largest absolute row sum of its Gram matrix.
+    let frame = t.frame();
+    let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(|v| v.as_vec().map(iv));
+    let det = x.dot(y.cross(z));
+    if !det.is_finite() || det.mig() == 0. {
+        return None;
+    }
+    let dual = [y.cross(z), z.cross(x), x.cross(y)].map(|v| v / det);
+    let local = |v: X| scx_num::vector3d::Vec3::from_array(dual.map(|row| row.dot(v)));
+    let stretch = dual
+        .map(|v| dual.into_iter().fold(iv(0.), |s, w| s + iv(v.dot(w).mag())))
+        .into_iter()
+        .reduce(I::hull)?
+        .sqrt();
+
+    // h = hypot(rho - R, z) is distance to the middle circle, so
+    // 1-Lipschitz in these coordinates. The rounded arc rotations
+    // scale the meridian and the radial direction once each.
+    let big = iv(t.major().mm());
+    let scale = super::arc_scale_for_arcs(scx_curve::arcs::Arcs::turn(1.))?.sqrt();
+    let tube = iv(t.minor().mm()) * scale;
+    if !tube.is_finite() || tube.hi >= big.lo {
+        return None;
+    }
+    let pad = ((big + tube) * (scale - iv(1.))).mag();
+    let height = tube + I::new(-pad, pad);
+    let origin = frame.origin().to_vec().map(iv);
+    let degree = n.degree(U);
+    let mut factor = 0.0_f64;
+    for (i, &[lo, hi]) in n
+        .knots(U)
+        .array_windows::<2>()
+        .enumerate()
+        .take(n.points().nrows())
+        .skip(degree)
+    {
+        if lo == hi || lo > uv.x_max() || hi < uv.x_min() {
+            continue;
+        }
+        super::paid(budget, stop)(degree as u64 + 1)?;
+        // Both endpoints and the ruling vector use the same nonnegative
+        // basis. Their control hulls cover every ruling in this span.
+        let (p, d) = super::controls::reduce(
+            i - degree..=i,
+            |j| {
+                let a = vec(*n.points().get(j, 0)?) - origin;
+                let b = vec(*n.points().get(j, 1)?) - origin;
+                Some((hull(a, b), b - a))
+            },
+            |(p, d), (q, e)| (hull(p, q), hull(d, e)),
+        )?;
+        let (p, v) = (local(p), local(d));
+        let rho = (p.x.square() + p.y.square()).sqrt();
+        if !rho.is_finite() || rho.lo <= 0. {
+            return None;
+        }
+        // Along A + s D the derivative of h^2/2 must stay away
+        // from zero, including at the far end of every ruling.
+        let slope = (rho - big) * (p.x * v.x + p.y * v.y) / rho + p.z * v.z;
+        if !slope.is_finite() || slope.mig() <= 0. {
+            return None;
+        }
+        // By the mean value theorem, distance along a ruling is at
+        // most this factor times the change of h^2/2, from either end.
+        let rate = d.norm() / iv(slope.mig());
+        if !rate.is_finite() {
+            return None;
+        }
+        factor = factor.max(rate.hi);
+    }
+    if factor <= 0. || !height.is_finite() || !stretch.is_finite() {
+        return None;
+    }
+
+    // At a common point P and its rim point A, |h(P) - h(A)| is at
+    // most the width of height plus stretch times the two trim gaps.
+    // Their sum also bounds how far A is from a point on the torus.
+    // Bound (h(P) + h(A))/2 assuming the second gap at most allowed.
+    // Solve for the gap that still puts P within allowed of the edge.
+    // Asking for a narrower bracket can spend the whole pair grant.
+    let mean = iv(height.hi) + stretch * (rail + iv(allowed)) * iv(0.5);
+    let spread = iv(height.hi) - iv(height.lo);
+    let room = (iv(allowed) - rail) / iv(factor) / mean;
+    let limit = ((room - spread) / stretch - rail).lo.min(allowed);
+    if !limit.is_finite() || limit <= 0. {
+        return None;
+    }
+    let aim = scx_surface::Aim::Against(limit);
+    let gap = scx_surface::pcurve_edge_gap(w.surface(), trim, curve, on, aim, budget, stop)
+        .ok()?
+        .upper();
+    (gap <= limit).then_some(())
+}
+
 fn mid(a: X, b: X) -> X {
     (a + b) * iv(0.5)
 }

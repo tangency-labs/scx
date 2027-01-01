@@ -13,9 +13,9 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 [dependencies]
 # scx-num's points, vectors, extents, affine maps, the circle through three points and the
 # platform-independent transcendentals; scx-algo's segment distance and polygon area.
-scx-algo = { path = "../scx-algo", version = "=0.10.0" }
-scx-base = { path = "../scx-base", version = "=0.10.0" }
-scx-num = { path = "../scx-num", version = "=0.10.0" }
+scx-algo = { path = "../scx-algo", version = "=0.11.0" }
+scx-base = { path = "../scx-base", version = "=0.11.0" }
+scx-num = { path = "../scx-num", version = "=0.11.0" }
 
 [lints]
 workspace = true

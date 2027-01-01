@@ -5591,7 +5591,58 @@ impl March<'_, '_> {
             sided: false,
             limited: None,
         };
-        Some((v, at))
+        Some((self.arriving_on_its_side(st, t, &at, v), at))
+    }
+
+    /// The vertex `v` of an arc that arrives at the stated end `t` from `st`, inside the end's proved
+    /// disc or on the way into it, as the last span may arrive there.
+    ///
+    /// A line of a surface's parameters no span runs across (a periodic seam, a side of the extent, a knot line spans
+    /// are cut at: [`Self::cell`]) may pass through the end, and the curve, which the nets' gap turns
+    /// aside from the end, may stand on the other side of it than the arm it belongs to. A span
+    /// along that arm would come to the line from beyond, and no vertex can cut it there: the span
+    /// stands for the section over the disc and the curve does not follow it. Over the disc the two
+    /// surfaces are within the resolution of each other, so any way there is as good: the span then
+    /// arrives along the line itself, of all the ways that stay on its own side the one nearest the
+    /// arm (row PF13366). `v` as it is where the arm's own way stays, or no line's does.
+    fn arriving_on_its_side(&self, st: &State, t: &TouchEnd, at: &State, v: Vert) -> Vert {
+        if t.held <= 0.0 {
+            return v;
+        }
+        let third = (v.p - st.p).length() / 3.0;
+        // whether the span's last control point is in the cell its ends are in
+        let stays = |v: &Vert, k: usize, axis: usize| {
+            let end = coord(&v.uv, k, axis);
+            let (lo, hi) = self.cell(k, axis, coord(&st.uv, k, axis), end);
+            let before = end - certify::comp(v, k, axis) * third;
+            (lo..=hi).contains(&before)
+        };
+        let sides = [(0, 0), (0, 1), (1, 0), (1, 1)];
+        let along = |&(k, axis): &(usize, usize)| {
+            if stays(&v, k, axis) {
+                return None;
+            }
+            let j = at.j.get(k)?;
+            let line = if axis == 0 { j.sv } else { j.su }.normalized()?.as_vec();
+            let line = if line.dot(v.t) < 0.0 { -line } else { line };
+            let [ja, jb] = at.j;
+            let mut vel = [ja.velocity(line)?, jb.velocity(line)?];
+            // none across the line, to the bit
+            let across = vel.get_mut(k)?;
+            if axis == 0 {
+                across.x = 0.0;
+            } else {
+                across.y = 0.0;
+            }
+            let on = Vert { t: line, vel, ..v };
+            sides
+                .iter()
+                .all(|&(k, axis)| stays(&on, k, axis))
+                .then_some(on)
+        };
+        (sides.iter().filter_map(along))
+            .max_by(|x, y| x.t.dot(v.t).total_cmp(&y.t.dot(v.t)))
+            .unwrap_or(v)
     }
 
     /// Whether a seed lies beside the last span of an arc from `st` along `d0` into touch end
@@ -5808,7 +5859,16 @@ impl March<'_, '_> {
                     let (v, at) = self
                         .touch_vert(&st, &t, d)
                         .ok_or_else(|| stalled(st.p, h))?;
-                    if self.touch_beside(&st, dir, &t, &v) || self.strays(&st, &v, &t) {
+                    // Beside a seam that runs through a stated end the curve may be on its way over to
+                    // the other side, too steep for the last span to turn back within its cell: the
+                    // cut of its velocities that keeps it there ([`Self::limit`]) takes the end's too,
+                    // and the span leaves the surfaces (row PF13366: 2e-5 off, 7.2e-3 from the end of
+                    // a curve that crosses the seam at 6.6e-3). The walk goes on, over the seam, and
+                    // the end is joined from the other side. A line that lies between the
+                    // two is no such case: the span is cut there.
+                    let over =
+                        t.held > 0.0 && (verts.last()).is_some_and(|from| !self.keeps_in(from, &v));
+                    if over || self.touch_beside(&st, dir, &t, &v) || self.strays(&st, &v, &t) {
                         h = h.min(halfway);
                     } else {
                         let n = self.made_node(&at, NodeKind::Crossing);

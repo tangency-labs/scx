@@ -15,6 +15,7 @@ use scx_num::interval::Ivl;
 use scx_nurbs::Approach;
 
 use crate::enclose::ders_basis;
+use crate::surface::line_on;
 use crate::{NurbsSurface, ParamAxis};
 
 impl NurbsSurface<3> {
@@ -22,7 +23,8 @@ impl NurbsSurface<3> {
     /// `axis` parameter), on the span of the line holding `at`, the other parameter (module
     /// docs). A turn is certified: `true` only where the determinant's enclosure holds no
     /// zero at a sample, or the line parts the net (a knot past the degree, or a row the net
-    /// lacks). The pin's `knot_line_turns`.
+    /// lacks). The pin's `knot_line_turns`. The knots are searched, not walked: a net of many knots
+    /// is asked at each line a trace crosses.
     #[must_use]
     pub fn turns_across(&self, axis: ParamAxis, knot: f64, at: f64) -> bool {
         let other = match axis {
@@ -34,8 +36,8 @@ impl NurbsSurface<3> {
         // (row PF7502): there the last row is the first of the next copy
         let own = match self.period(axis) {
             None => knot,
-            Some(_) => match self.knot_lines(axis, knot.next_down(), knot.next_up()) {
-                Some(mut lines) => lines.find(|l| l.at == knot).map_or(knot, |l| l.own),
+            Some(p) => match self.own_knot(axis, p, knot) {
+                Some(own) => own,
                 // which knot it is a copy of cannot be told: no turn is certified
                 None => return false,
             },
@@ -44,7 +46,8 @@ impl NurbsSurface<3> {
             && self.knot_vector(axis).is_clamped()
             && own == self.knot_vector(axis).ends().1;
         let knot = own;
-        let m = kv.iter().filter(|&&x| x == knot).count();
+        let first = before(kv, |x| x < knot);
+        let m = before(kv, |x| x <= knot) - first;
         if m < p {
             return false;
         }
@@ -52,11 +55,7 @@ impl NurbsSurface<3> {
             return true;
         }
         let count = kv.len().saturating_sub(p + 1);
-        let Some(i) = kv
-            .iter()
-            .position(|&x| x == knot)
-            .and_then(|f| f.checked_sub(1))
-        else {
+        let Some(i) = first.checked_sub(1).filter(|_| m > 0) else {
             return true;
         };
         if i == 0 || (i + 1 >= count && !cut) || count < 3 {
@@ -122,6 +121,35 @@ impl NurbsSurface<3> {
         }
         false
     }
+
+    /// The net's own knot whose line on some copy of the surface is at `at`, along `axis` of period `p`,
+    /// as [`NurbsSurface::knot_lines`] writes the lines; `at` itself where none is. `None` where the
+    /// copy cannot be told ([`NurbsSurface::copies_met`]).
+    fn own_knot(&self, axis: ParamAxis, p: f64, at: f64) -> Option<f64> {
+        let (a, b) = self.knot_vector(axis).ends();
+        let kv = self.knots(axis);
+        let inner = kv
+            .get(before(kv, |k| k <= a)..before(kv, |k| k < b))
+            .unwrap_or_default();
+        let own = self
+            .copies_met(axis, at.next_down(), at.next_up())?
+            .find_map(|m| {
+                let line = |k: f64| line_on([a, b], p, k, m as f64);
+                let next = inner.get(before(inner, |k| line(k) < at)).copied();
+                // the place the copy meets the next is rounded another way, so it is asked by itself
+                next.into_iter().chain([b]).find(|&k| line(k) == at)
+            });
+        Some(own.unwrap_or(at))
+    }
+}
+
+/// How many of the ordered `knots` come before the first that is not `under`, by halving.
+fn before(knots: &[f64], under: impl Fn(f64) -> bool) -> usize {
+    knots.partition_point(|&k| {
+        #[cfg(test)]
+        tests::read_one();
+        under(k)
+    })
 }
 
 /// `a - b`, by components.
@@ -155,6 +183,67 @@ mod tests {
     use super::*;
     use crate::Net;
     use scx_nurbs::KnotVector;
+    use std::sync::{Mutex, PoisonError};
+    use std::thread::{ThreadId, current};
+
+    /// The knots [`before`] has read on the thread that counts them.
+    static READ: Mutex<Option<(ThreadId, usize)>> = Mutex::new(None);
+
+    /// A knot is read.
+    pub(super) fn read_one() {
+        let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, n)) = read.as_mut().filter(|r| r.0 == current().id()) {
+            *n += 1;
+        }
+    }
+
+    /// The knots read since the last call on this thread, counted from now on here.
+    fn read_since() -> usize {
+        let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+        read.replace((current().id(), 0)).map_or(0, |r| r.1)
+    }
+
+    /// A line of a net of many knots is found by halving, on the net's own copy and on others: 16 times
+    /// the knots read four more at each of the few searches, and every simple line answers as a short
+    /// net's does.
+    #[test]
+    fn a_line_among_many_knots_is_found_by_halving() {
+        let net = |n: usize, closed: bool| {
+            let mut knots = vec![0.0; 3];
+            knots.extend((1..n).map(|k| k as f64 / n as f64));
+            knots.extend([1.0; 3]);
+            let rows = (0..n + 2).map(|k| {
+                let x = if closed && k == n + 1 { 0.0 } else { k as f64 };
+                vec![[x, 0.0, 0.01 * x * x, 1.0], [x, 1.0, 0.01 * x * x, 1.0]]
+            });
+            let s = surface(rows.collect(), 2, knots);
+            if closed {
+                s.with_period(ParamAxis::U).unwrap()
+            } else {
+                s
+            }
+        };
+        let most = |n: usize, closed: bool| {
+            let s = net(n, closed);
+            let laps: &[f64] = if closed { &[0.0, 1.0, -2.0] } else { &[0.0] };
+            let mut most = 0;
+            for lap in laps {
+                for k in 1..n {
+                    read_since();
+                    assert!(!s.turns_across(ParamAxis::U, k as f64 / n as f64 + lap, 0.5));
+                    most = most.max(read_since());
+                }
+            }
+            most
+        };
+        for (closed, searches) in [(false, 2), (true, 10)] {
+            let (few, many) = (most(256, closed), most(4096, closed));
+            assert!(
+                few > 0 && many <= few + 5 * searches,
+                "{closed}: {few}, {many}"
+            );
+        }
+    }
 
     fn surface(rows: Vec<Vec<[f64; 4]>>, degree: usize, knots: Vec<f64>) -> NurbsSurface<3> {
         let (nr, nc) = (rows.len(), rows.first().map_or(0, Vec::len));

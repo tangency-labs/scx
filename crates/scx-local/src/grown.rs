@@ -21,6 +21,7 @@ use scx_base::union_find;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom, VertexId};
 use scx_num::budget::Budget;
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -96,7 +97,7 @@ fn open_direction_paid<E>(
             };
             let v = v.as_vec() * by;
             // the two zeros are one
-            let bits = [v.x, v.y, v.z].map(|c| (c + 0.0).to_bits());
+            let bits = [v.x, v.y, v.z].map(key_bits);
             if seen.insert((axis, bits)) {
                 let to = if axis { &mut axes } else { &mut normals };
                 to.push(v);

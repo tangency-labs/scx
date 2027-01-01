@@ -242,6 +242,7 @@ fn meets(
             res,
             Touches::Decided,
             &|_, _| None,
+            &|_, _| false,
             budget,
             stop,
         )?;

@@ -58,7 +58,7 @@ use scx_brep::{
     PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked, UseProof, VertexId, VertexRecord,
     Written, pcurve,
 };
-use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_curve::{Curve, Curve2, CurveError, Line, Line2};
 use scx_mass::{Sign, resolved_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
@@ -494,6 +494,23 @@ pub struct Assembled {
     /// Which of the faces given each face of the body came of: one for each it has a share of. A
     /// piece or wall is told from the face itself, which [`faces`](Self::faces) does not say.
     pub origins: Vec<FaceOrigin>,
+    /// Whether a rule that came after 0.8.0 had a part in the body
+    /// ([`Assembler::read_since_0_8`], or an edge of [`Self::kept_wide`]).
+    pub(crate) read_since_0_8: bool,
+    /// Whether a curve or surface asked for was nested past the reader's limit: the caller's to say.
+    pub(crate) met_nesting_limit: bool,
+}
+
+/// Which version's rules a body is assembled by.
+///
+/// A rule that changes which faces, edges or vertices a body has is asked of [`Rules::Current`]
+/// alone, and where it has a part in a body says so ([`Assembler::read_since_0_8`]). What
+/// `build/old.rs` says of it holds here too.
+#[derive(Clone, Copy, PartialEq)]
+enum Rules {
+    Current,
+    /// Those of 0.8.0 ([`Assembler::by_rules_of_0_8`]).
+    Of0_8,
 }
 
 /// An edge as the build holds it.
@@ -562,6 +579,8 @@ pub struct Assembler<'a> {
     /// Whether the body is a surface model's whose closed shells may be hollows of each other
     /// ([`hollows`]).
     of_model: bool,
+    /// The voids that the source lists again the other way round ([`Self::facing_both_ways`]).
+    both_ways: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -588,6 +607,11 @@ pub struct Assembler<'a> {
     /// the vertices made for the face being read.
     join: Option<f64>,
     local: Vec<(VertexId, Point3)>,
+    /// The vertices, by key, that no face makes one: for each the others, with the first
+    /// `EDGE_CURVE` between the two ([`Self::keep_apart`]).
+    apart: BTreeMap<u64, BTreeMap<u64, u64>>,
+    /// The pairs of [`Self::apart`] noted.
+    kept_apart: BTreeSet<[u64; 2]>,
     /// Each face's edges proved near its surface by the gaps, by index in `faces`.
     near: BTreeMap<usize, Vec<OnSurface>>,
     /// What the pcurve writer proved of the uses it wrote.
@@ -623,6 +647,10 @@ pub struct Assembler<'a> {
     unused_numbers: Vec<usize>,
     /// How many faces were given.
     given: usize,
+    /// The rules it is read by ([`Self::by_rules_of_0_8`]).
+    rules: Rules,
+    /// [`Assembled::read_since_0_8`].
+    read_since_0_8: bool,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -694,6 +722,7 @@ impl<'a> Assembler<'a> {
             turned_over: BTreeSet::new(),
             seated: BTreeMap::new(),
             of_model: false,
+            both_ways: BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -711,6 +740,8 @@ impl<'a> Assembler<'a> {
             raised: Vec::new(),
             join,
             local: Vec::new(),
+            apart: BTreeMap::new(),
+            kept_apart: BTreeSet::new(),
             near: BTreeMap::new(),
             proofs: Vec::new(),
             held: None,
@@ -720,11 +751,23 @@ impl<'a> Assembler<'a> {
             turned_rims: BTreeSet::new(),
             unused_numbers: Vec::new(),
             given: 0,
+            rules: Rules::Current,
+            read_since_0_8: false,
             kept_past: None,
             kept_on_one: Vec::new(),
             kept_wide: Vec::new(),
             split: Vec::new(),
             body: None,
+        }
+    }
+
+    /// This assembly with the voids `shells`, by their places among its shells, given once though the
+    /// source lists each again with its faces the other way round: which way such a void faces is not
+    /// said, and nothing is left out for lying in it.
+    pub(crate) fn facing_both_ways(self, shells: BTreeSet<usize>) -> Self {
+        Self {
+            both_ways: shells,
+            ..self
         }
     }
 
@@ -780,6 +823,22 @@ impl<'a> Assembler<'a> {
         self
     }
 
+    /// This assembly by the rules of 0.8.0: an edge with a wide gap ([`wide`]) refuses the body, one
+    /// over the gap of its curve is the whole curve ([`Self::over_the_gap`]), a piece of a closed curve
+    /// that takes next to nothing of its range has no length ([`Self::is_rounding`]), two vertices by the
+    /// closing point are taken to it ([`Self::short_across`]), and a void outside
+    /// its solid or in another void stays ([`Self::idle_voids`]).
+    #[must_use]
+    pub(crate) const fn by_rules_of_0_8(mut self) -> Self {
+        self.rules = Rules::Of0_8;
+        self
+    }
+
+    /// Says that a rule that came after 0.8.0 had a part in how the faces given were read.
+    pub(crate) const fn read_since_0_8(&mut self) {
+        self.read_since_0_8 = true;
+    }
+
     /// Whether a face of the body is a spline's or a procedural surface's (where
     /// [`Self::under`] Defer and Sample leaves an edge's gap to the fit, row PF5824). It asks the
     /// kinds of the faces alone. Whether a gap was left so is [`Assembled::left_to_fit`], which only
@@ -831,10 +890,7 @@ impl<'a> Assembler<'a> {
             return Ok(c);
         }
         if let Some(join) = self.join
-            && let Some(&near) = self
-                .local
-                .iter()
-                .find(|(_, p)| (*p - point).length() <= join)
+            && let Some(near) = self.near_corner(key, point, join)
         {
             // Closing gaps: this face's other vertex within the allowance stands for it.
             self.vertex_at.insert(key, near);
@@ -848,6 +904,53 @@ impl<'a> Assembler<'a> {
         self.vertex_at.insert(key, (v, point));
         self.local.push((v, point));
         Ok(Corner { id: v, point })
+    }
+
+    /// The first vertex of this face within `join` of `point` that the vertex `key` is not kept apart
+    /// from; those passed over are noted.
+    fn near_corner(&mut self, key: u64, point: Point3, join: f64) -> Option<(VertexId, Point3)> {
+        let mut apart = BTreeMap::new();
+        for (&other, &edge) in self.apart.get(&key).into_iter().flatten() {
+            if let Some(&(v, _)) = self.vertex_at.get(&other) {
+                apart.entry(v).or_insert((other, edge));
+            }
+        }
+        for &(v, p) in &self.local {
+            if (p - point).length() > join {
+                continue;
+            }
+            let Some(&(other, edge)) = apart.get(&v) else {
+                return Some((v, p));
+            };
+            let vertices = [other.min(key), other.max(key)];
+            if self.kept_apart.insert(vertices) {
+                self.notes.push(Note::EndsKeptApart {
+                    edge,
+                    vertices,
+                    apart: (p - point).length(),
+                });
+            }
+        }
+        None
+    }
+
+    /// From how many others the vertex `key` is kept apart: what [`Self::add_vertex`] reads for it.
+    pub(crate) fn kept_from(&self, key: u64) -> usize {
+        self.apart.get(&key).map_or(0, BTreeMap::len)
+    }
+
+    /// Keeps the two `vertices` of `edge` two in every face, however near each other they are, each
+    /// pair noted once where a face would have made them one ([`Note::EndsKeptApart`]).
+    pub(crate) fn keep_apart(&mut self, edge: u64, [a, z]: [u64; 2]) {
+        for (one, other) in [(a, z), (z, a)] {
+            let first = self.apart.entry(one).or_default().entry(other);
+            first.and_modify(|e| *e = edge.min(*e)).or_insert(edge);
+        }
+    }
+
+    /// Whether a face's own vertices within the allowance are made one (face by face).
+    pub(crate) fn joins_near(&self) -> bool {
+        self.join.is_some()
     }
 
     /// The edge already made for `key`, and whether it runs the source's way
@@ -919,35 +1022,233 @@ impl<'a> Assembler<'a> {
             })
     }
 
+    /// Whether `curve` from `lo` to `hi` is only a rounding: next to nothing of its range, and proved no
+    /// longer than the zone. The range alone does not tell: a side of any length may take as little of it.
+    /// 0.8.0 asked the range alone, and where the length says no an edge was read since.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn is_rounding(
+        &mut self,
+        curve: &Curve,
+        [lo, hi]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        if hi <= lo {
+            return Ok(true);
+        }
+        let ParamDomain::Bounded(whole) = curve.domain() else {
+            return Ok(false);
+        };
+        if hi - lo > 1e-9 * whole.length() {
+            return Ok(false);
+        }
+        if self.rules == Rules::Of0_8 {
+            return Ok(true);
+        }
+        let zone = self.resolution().zone().mm();
+        let short = Self::no_longer(curve, [lo, hi], zone, budget, stop)?;
+        self.read_since_0_8 |= !short;
+        Ok(short)
+    }
+
+    /// The rule of 0.8.0 for two vertices near the closing point of `curve`: whether the pieces of the
+    /// edge on either side of that point, from `t0` to the end and from the start to `t1`, are each
+    /// proved at most twice the allowance long, one that takes next to nothing of the range taken as so.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Pending`] where a length is left open, as 0.8.0 refused the edge `id`;
+    /// [`BuildError::Geometry`] where it cannot be read; [`BuildError::Exhausted`] and
+    /// [`BuildError::Cancelled`].
+    fn short_across(
+        &self,
+        curve: &Curve,
+        whole: Extent1d,
+        [t0, t1]: [f64; 2],
+        id: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let limit = 2.0 * self.allowance();
+        let mut all = true;
+        for (lo, hi) in [(t0, whole.max()), (whole.min(), t1)] {
+            let Some(piece) = Extent1d::new(lo, hi).filter(|_| hi - lo > 1e-9 * whole.length())
+            else {
+                continue;
+            };
+            match curve.length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop) {
+                Ok(Some(short)) => all &= short,
+                Ok(None) => {
+                    return Err(BuildError::Pending {
+                        entity: id,
+                        waits: Waits::BSplineCurve,
+                    });
+                }
+                Err(CurveError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+                Err(CurveError::Stopped) => return Err(BuildError::Cancelled),
+                Err(e) => {
+                    return Err(BuildError::Geometry {
+                        entity: id,
+                        cause: GeomCause::Curve(e),
+                    });
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// The rule of 0.8.0 for [`Self::knot_at`]: of every knot that takes next to nothing of the range
+    /// from `t0` and whose point is the vertex `p` within the allowance, the nearest.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn knot_at_0_8(
+        &self,
+        curve: &Curve,
+        knots: &[f64],
+        t0: f64,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>> {
+        let ParamDomain::Bounded(whole) = curve.domain() else {
+            return Ok(None);
+        };
+        let eps = 1e-9 * whole.length();
+        let from = knots.partition_point(|&k| t0 - k > eps);
+        let to = knots.partition_point(|&k| k - t0 <= eps);
+        let near = knots.get(from..to).unwrap_or_default();
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        (budget.charge(near.len() as u64)).map_err(BuildError::Exhausted)?;
+        let mut best: Option<f64> = None;
+        for (i, &k) in near.iter().enumerate() {
+            crate::geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+            if best.is_none_or(|b| (k - t0).abs() < (b - t0).abs())
+                && (curve.point(k) - p).length() <= self.allowance()
+            {
+                best = Some(k);
+            }
+        }
+        Ok(best)
+    }
+
+    /// Whether `curve` from `lo` to `hi` is proved no longer than `limit`, each piece of it charged
+    /// before it is made; not where that is left open.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`] where the question was cut short.
+    fn no_longer(
+        curve: &Curve,
+        [lo, hi]: [f64; 2],
+        limit: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let Some(piece) = Extent1d::new(lo, hi) else {
+            return Ok(false);
+        };
+        match curve.length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop) {
+            Ok(short) => Ok(short == Some(true)),
+            Err(CurveError::Exhausted(e)) => Err(BuildError::Exhausted(e)),
+            Err(CurveError::Stopped) => Err(BuildError::Cancelled),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// The knot of a spline that the vertex `p`, its foot at `t0`, stands at: the nearest on either
+    /// side of `t0` that is only a rounding away and whose point is the vertex within the allowance,
+    /// the nearer of two. `None` where there is none, and where `t0` is a knot itself.
+    ///
+    /// Only the next knot on each side is asked about. One beyond it is farther along the curve, so it
+    /// is no rounding where the next is none; where the next is one and its point is not the vertex,
+    /// the vertex is at no knot.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn knot_at(
+        &mut self,
+        curve: &Curve,
+        t0: f64,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>> {
+        let Curve::Nurbs(n) = curve else {
+            return Ok(None);
+        };
+        if self.rules == Rules::Of0_8 {
+            return self.knot_at_0_8(curve, n.knots(), t0, p, budget, stop);
+        }
+        let knots = n.knots();
+        let (before, from) = knots.split_at(knots.partition_point(|&k| k < t0));
+        let (below, above) = (before.last().copied(), from.first().copied());
+        if above == Some(t0) {
+            return Ok(None);
+        }
+        let mut next = [below, above];
+        if let [Some(x), Some(y)] = next
+            && y - t0 < t0 - x
+        {
+            next.reverse();
+        }
+        for k in next.into_iter().flatten() {
+            if self.is_rounding(curve, [k.min(t0), k.max(t0)], budget, stop)? {
+                if (curve.point(k) - p).length() <= self.allowance() {
+                    return Ok(Some(k));
+                }
+                // 0.8.0 looked on.
+                self.read_since_0_8 = true;
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether an edge from `ends[0]`, its foot at `t0`, to `ends[1]`, its foot at `t1`, is the gap
     /// a bounded `curve` that closes within the allowance leaves between its end and its start,
     /// and not the curve: the feet are within the zone of those two ends, along the curve. Where
     /// the ends meet but for a rounding, a foot there may be at either of them and tells nothing,
     /// so the two points must also be no farther apart than twice the gap. Two points closer than
     /// that are read as the gap, as the file says, even where the gap is only a rounding.
+    ///
+    /// 0.8.0 did not ask: by its rules none is, and one that is now was read since.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
     pub(crate) fn over_the_gap(
-        &self,
+        &mut self,
         curve: &Curve,
         [t0, t1]: [f64; 2],
         ends: [Point3; 2],
-    ) -> bool {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
         let Some(whole) = self.gap_between(curve, ends).filter(|_| t1 < t0) else {
-            return false;
+            return Ok(false);
         };
         let zone = self.resolution().zone().mm();
-        let beside = |lo: f64, hi: f64| {
-            hi - lo <= 1e-9 * whole.length()
-                || Extent1d::new(lo, hi).is_some_and(|piece| {
-                    let short = curve.length_at_most(piece, zone, SEAM_PIECE_PIECES);
-                    matches!(short, Ok(Some(true)))
-                })
-        };
-        beside(t0, whole.max()) && beside(whole.min(), t1)
+        for [lo, hi] in [[t0, whole.max()], [whole.min(), t1]] {
+            if hi > lo && !Self::no_longer(curve, [lo, hi], zone, budget, stop)? {
+                return Ok(false);
+            }
+        }
+        self.read_since_0_8 = true;
+        Ok(true)
     }
 
     /// The domain of a bounded `curve` that closes within the allowance, where the two points are no
-    /// farther apart than twice the gap it leaves ([`Self::over_the_gap`]).
+    /// farther apart than twice the gap it leaves ([`Self::over_the_gap`]); `None` by the rules of
+    /// 0.8.0.
     fn gap_between(&self, curve: &Curve, ends: [Point3; 2]) -> Option<Extent1d> {
+        if self.rules == Rules::Of0_8 {
+            return None;
+        }
         let ParamDomain::Bounded(whole) = curve.domain() else {
             return None;
         };
@@ -956,21 +1257,22 @@ impl<'a> Assembler<'a> {
     }
 
     /// [`Self::over_the_gap`] of an edge from `ends[0]` to `ends[1]`, its feet charged to
-    /// `budget`: none is asked for where the curve or the two points already say no.
+    /// `budget`: none is asked for where the curve or the two points already say no. `None` where a
+    /// foot is not found or the question was cut short.
     pub(crate) fn is_over_the_gap(
-        &self,
+        &mut self,
         curve: &Curve,
         ends: [Point3; 2],
         curve_entity: u64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> bool {
+    ) -> Option<bool> {
         if self.gap_between(curve, ends).is_none() {
-            return false;
+            return Some(false);
         }
         let mut foot = |p| Self::foot(curve, p, curve_entity, budget, stop).ok();
-        let feet = foot(ends[0]).zip(foot(ends[1]));
-        feet.is_some_and(|(a, b)| self.over_the_gap(curve, [a, b], ends))
+        let feet = [foot(ends[0])?, foot(ends[1])?];
+        self.over_the_gap(curve, feet, ends, budget, stop).ok()
     }
 
     /// The edge `edge` is the whole of its curve, though it is written from the curve's end to its
@@ -986,9 +1288,9 @@ impl<'a> Assembler<'a> {
 
     /// Whether `curve` from the foot of `ends[0]` to that of `ends[1]` (forward round a
     /// period; either way on an open curve) is certified no longer than `limit` (mm): the
-    /// feet charged to `budget`, the length settled within the pin's `SEAM_PIECE_PIECES`
-    /// pieces. `None` where a foot or the length is not settled. `curve_entity` names the
-    /// curve to a foot's error.
+    /// feet and the pieces of the length charged to `budget`, the length settled within the pin's
+    /// `SEAM_PIECE_PIECES` pieces, or those its knots cut where they are more. `None` where a foot or
+    /// the length is not settled. `curve_entity` names the curve to a foot's error.
     pub fn length_at_most(
         curve: &Curve,
         ends: [Point3; 2],
@@ -1004,7 +1306,7 @@ impl<'a> Assembler<'a> {
         }
         let piece = Extent1d::new(t0.min(t1), t0.max(t1))?;
         curve
-            .length_at_most(piece, limit, SEAM_PIECE_PIECES)
+            .length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop)
             .ok()
             .flatten()
     }
@@ -1111,21 +1413,12 @@ impl<'a> Assembler<'a> {
                 // A vertex at a knot (where the file's curve joins its pieces) starts the curve at
                 // the knot, not a rounding beside it, whose span would be a rounding long: only a
                 // knot whose point is the vertex within the allowance (the pin's rule).
-                let eps = 1e-9 * whole.length();
-                if let Curve::Nurbs(n) = &curve
-                    && let Some(k) = n
-                        .knots()
-                        .iter()
-                        .copied()
-                        .filter(|&k| (k - t0).abs() <= eps)
-                        .filter(|&k| (curve.point(k) - s.1).length() <= self.allowance())
-                        .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))
-                {
+                if let Some(k) = self.knot_at(&curve, t0, s.1, budget, stop)? {
                     t0 = k;
                 }
                 if off
-                    && t0 - whole.min() > eps
-                    && whole.max() - t0 > eps
+                    && !self.is_rounding(&curve, [whole.min(), t0], budget, stop)?
+                    && !self.is_rounding(&curve, [t0, whole.max()], budget, stop)?
                     && let Curve::Nurbs(n) = &curve
                     && let Some(r) = restarted(n, t0, self.allowance())
                 {
@@ -1141,7 +1434,9 @@ impl<'a> Assembler<'a> {
                 // two passes through the vertex (the pin's `loop_on_open_curve`).
                 (t0, t1) = self.loop_on_open_curve(&curve, whole, s.1, [id, g], budget, stop)?;
             }
-        } else if !self.is_whole(id) && self.over_the_gap(&curve, [t0, t1], [s.1, t.1]) {
+        } else if !self.is_whole(id)
+            && self.over_the_gap(&curve, [t0, t1], [s.1, t.1], budget, stop)?
+        {
             // From the end of a curve that closes only within the allowance to its start: the
             // edge is the gap between them, which the curve does not run over.
             curve = Curve::Line(Line::through(s.1, t.1).map_err(|e| BuildError::Geometry {
@@ -1157,70 +1452,58 @@ impl<'a> Assembler<'a> {
             // A piece of a closed curve with no period (a loft's section spline) through
             // its closing point: a vertex there stands at both ends of the domain, and the
             // piece runs forward from `t0` to the end or from the start to `t1`.
-            let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= self.allowance();
-            let eps = 1e-9 * whole.length();
-            let (start_at_end, end_at_start) = (whole.max() - t0 <= eps, t1 - whole.min() <= eps);
+            let near = self.allowance();
+            let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= near;
+            let start_at_end = self.is_rounding(&curve, [t0, whole.max()], budget, stop)?;
+            let end_at_start = self.is_rounding(&curve, [whole.min(), t1], budget, stop)?;
             let (start_near, end_near) =
                 (start_at_end || at_close(s.1), end_at_start || at_close(t.1));
-            // Two vertices at the closing point cut the curve into the few µm between them and
-            // the rest of it, and the edge is the one of the two it runs through: the rest (a
-            // rim written from a vertex a hair before the closing point round to another a
-            // hair before that one) is the curve from the one round to the other (below); the
-            // few µm across it are those few µm, on the curve restarted. Which, is
-            // read from the certified lengths of the edge's two pieces either side of the
-            // closing point, not from the parameter range a knot span of any length may take:
-            // both at most twice the allowance is the few µm (the pin's `open_or_closed`). A
-            // length the enclosures do not settle waits.
-            let short = start_near && end_near && {
-                let mut all = true;
-                for (lo, hi) in [(t0, whole.max()), (whole.min(), t1)] {
-                    let Some(piece) = Extent1d::new(lo, hi).filter(|_| hi - lo > eps) else {
-                        continue;
-                    };
-                    match curve
-                        .length_at_most(piece, 2.0 * self.allowance(), SEAM_PIECE_PIECES)
-                        .map_err(|e| BuildError::Geometry {
-                            entity: id,
-                            cause: GeomCause::Curve(e),
-                        })? {
-                        Some(true) => {}
-                        Some(false) => all = false,
-                        None => {
-                            return Err(BuildError::Pending {
-                                entity: id,
-                                waits: Waits::BSplineCurve,
-                            });
-                        }
-                    }
+            // Two vertices near each other, one of them near the closing point and neither at its
+            // parameter: whether the edge is the few µm between them or the rest of the curve (a rim
+            // written from a vertex a hair before the closing point round to another a hair before
+            // that one), it is the curve restarted at the start's foot, running round to the end's.
+            // So both vertices stay on the edge, as far apart as the file has them. The pin takes
+            // both ends of the rest to the closing point (the whole curve), which leaves each vertex
+            // its gap to it as its accuracy, so that the larger ball holds the other vertex and the
+            // check refuses the two as one (`VerticesWithinCoincidence`); here no gap is made (truth
+            // over pin, PF94 #25024's `cylinder_rim_two_edges_at_spline_seam`). Decided from the
+            // vertices alone.
+            let (at_start, at_end) = match self.rules {
+                // Where one of the two stands at the closing point, the other stays where it is.
+                Rules::Current => (!end_at_start, !start_at_end),
+                Rules::Of0_8 => {
+                    let short = start_near
+                        && end_near
+                        && self.short_across(&curve, whole, [t0, t1], id, budget, stop)?;
+                    (!short, !short)
                 }
-                all
             };
-            // Both vertices near the closing point, neither at its parameter, and the edge the
-            // rest of the curve between them (not the few µm): the curve restarted at the
-            // start's foot, running round to the end's, so both vertices stay on the edge, as
-            // far apart as the file has them. The pin takes both to the closing point (the
-            // whole curve), which leaves each vertex its gap to it as its accuracy, so that the
-            // larger ball holds the other vertex and the check refuses the two as one
-            // (`VerticesWithinCoincidence`); here no gap is made (truth over pin, PF94 #25024's
-            // `cylinder_rim_two_edges_at_spline_seam`). Decided from the vertices alone.
-            let rest_between = start_near
-                && end_near
-                && !short
-                && !start_at_end
+            let beside = !start_at_end
                 && !end_at_start
-                && matches!(curve, Curve::Nurbs(_));
-            if rest_between && let Curve::Nurbs(n) = &curve {
+                && match self.rules {
+                    Rules::Current => {
+                        (start_near || end_near) && (s.1 - t.1).length() <= 2.0 * self.allowance()
+                    }
+                    Rules::Of0_8 => start_near && end_near && at_start,
+                };
+            // Where one alone is near, 0.8.0 took it to the closing point; where both are, it may have,
+            // or refused the edge.
+            self.read_since_0_8 |=
+                beside || (start_near && end_near && start_at_end != end_at_start);
+            if beside && let Curve::Nurbs(n) = &curve {
                 let r = restarted(n, t0, self.allowance()).ok_or(BuildError::Pending {
                     entity: id,
                     waits: Waits::BSplineCurve,
                 })?;
                 t1 += whole.length();
                 curve = Curve::Nurbs(Arc::new(r));
-            } else if start_at_end || (start_near && !short) {
-                t0 = whole.min();
-            }
-            if !rest_between && (end_at_start || (end_near && !short)) {
-                t1 = whole.max();
+            } else {
+                if start_at_end || (start_near && at_start) {
+                    t0 = whole.min();
+                }
+                if end_at_start || (end_near && at_end) {
+                    t1 = whole.max();
+                }
             }
             if t1 <= t0 {
                 if let Curve::Nurbs(n) = &curve
@@ -1571,6 +1854,8 @@ impl<'a> Assembler<'a> {
             })
             .collect();
         let parts = Assembled {
+            read_since_0_8: self.read_since_0_8 || !self.kept_wide.is_empty(),
+            met_nesting_limit: false,
             recognized: self.recognized,
             raised: self.raised,
             notes: self.notes,
@@ -1928,6 +2213,7 @@ impl<'a> Assembler<'a> {
                 {
                     self.kept_on_one.push(past);
                 } else if gap > allowance
+                    && self.rules == Rules::Current
                     && self.keeps_wide(
                         &per,
                         (&curve, interval),
@@ -1990,7 +2276,7 @@ impl<'a> Assembler<'a> {
                 edge.accuracy = rec;
             }
         }
-        self.collapse_within_accuracy(&recorded);
+        self.collapse_within_accuracy(&recorded, budget, stop)?;
         // Each vertex's entity and point, and each edge end at it.
         let at: BTreeMap<VertexId, (u64, Point3)> =
             self.vertices.iter().map(|&(s, v, p)| (v, (s, p))).collect();
@@ -2157,7 +2443,16 @@ impl<'a> Assembler<'a> {
     /// vertex pass that follows ([`Note::CollapsedWithinAccuracy`], row PF2030). An edge
     /// whose length is not settled, a closed one, or one a loop holds nothing but is left as
     /// it is: the finish names it.
-    fn collapse_within_accuracy(&mut self, recorded: &[(EdgeId, f64)]) {
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn collapse_within_accuracy(
+        &mut self,
+        recorded: &[(EdgeId, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
         for &(id, acc) in recorded {
             let Some(k) = self
                 .edges
@@ -2170,12 +2465,8 @@ impl<'a> Assembler<'a> {
                 continue;
             };
             let [a, z] = e.ends;
-            if a == z
-                || !matches!(
-                    e.curve.length_at_most(e.interval, acc, SEAM_PIECE_PIECES),
-                    Ok(Some(true))
-                )
-            {
+            let over = [e.interval.min(), e.interval.max()];
+            if a == z || !Self::no_longer(&e.curve, over, acc, budget, stop)? {
                 continue;
             }
             let alone = self
@@ -2247,6 +2538,7 @@ impl<'a> Assembler<'a> {
                 accuracy: acc,
             });
         }
+        Ok(())
     }
 
     /// The shells of the body's regions, one pair per plan shell.
@@ -3378,6 +3670,7 @@ impl<'a> Assembler<'a> {
                     plan,
                     pair,
                     inward: turn.binary_search(&plan).is_ok(),
+                    both: false,
                 })
                 .collect()
         } else {
@@ -3401,13 +3694,13 @@ impl<'a> Assembler<'a> {
             }
         }
         self.notes.extend(within);
-        let outside = self.outside_voids(&body, shells, &turn, budget, cx)?;
-        turn.retain(|k| !hollow.contains(k) && !outside.contains(k));
-        if turn.is_empty() && hollow.is_empty() && outside.is_empty() {
+        let idle = self.idle_voids(&body, shells, &turn, budget, cx)?;
+        turn.retain(|k| !hollow.contains(k) && !idle.contains(k));
+        if turn.is_empty() && hollow.is_empty() && idle.is_empty() {
             return Ok(body);
         }
         let mut draft = body.into_draft();
-        self.leave_out(&mut draft, shells, &outside, budget, stop)?;
+        self.leave_out(&mut draft, shells, &idle, budget, stop)?;
         for &k in &turn {
             for f in self.faces.iter().filter(|f| f.shell == k) {
                 if let Some(r) = f.id.and_then(|id| draft.face_mut(id)) {
@@ -3442,10 +3735,13 @@ impl<'a> Assembler<'a> {
         Ok(body)
     }
 
-    /// The plan shells of a solid's voids that lie wholly outside it ([`hollows::voids`]), each with
-    /// its note, and a note for each void that is kept in doubt. `turn` has the shells whose faces
-    /// are the other way round than their role asks, ascending.
-    fn outside_voids(
+    /// The plan shells of a solid's voids that take nothing from it ([`hollows::voids`]): those wholly
+    /// outside it, in another void or listed again. Each has its note, and so has each void, and each
+    /// two of them, kept in doubt. `turn` has the shells whose faces
+    /// are the other way round than their role asks, ascending. By the rules of 0.8.0 there are none
+    /// to leave out. The body is not marked as [read since](Self::read_since_0_8): 0.8.0 read it with
+    /// the void's faces, whose numbers stay unused.
+    fn idle_voids(
         &mut self,
         body: &Brep,
         shells: &[ShellPair],
@@ -3454,7 +3750,7 @@ impl<'a> Assembler<'a> {
         cx: &mut Cx<'_>,
     ) -> Result<BTreeSet<usize>> {
         // Read as a sheet, the shells of a solid enclose nothing.
-        if self.kind == SolidOrSheet::Sheet {
+        if self.kind == SolidOrSheet::Sheet || self.rules == Rules::Of0_8 {
             return Ok(BTreeSet::new());
         }
         let (mut outer, mut voids) = (Vec::new(), Vec::new());
@@ -3465,38 +3761,28 @@ impl<'a> Assembler<'a> {
                 ShellRole::Outer => (&mut outer, turned),
                 _ => continue,
             };
-            list.push(hollows::Closed { plan, pair, inward });
-        }
-        let lie = hollows::voids(body, &outer, &voids, budget, cx)?;
-        let mut outside = BTreeSet::new();
-        let mut unasked = 0;
-        for (v, lie) in voids.iter().zip(lie) {
-            let shell = self.shell_entity(v.plan);
-            match lie {
-                hollows::Void::Kept => {}
-                hollows::Void::Unasked => unasked += 1,
-                hollows::Void::Outside => {
-                    outside.insert(v.plan);
-                    self.notes.push(Note::OutsideVoidLeftOut { shell });
-                }
-                hollows::Void::Doubt(k, why) => {
-                    if let Some(o) = outer.get(k) {
-                        let outer = self.shell_entity(o.plan);
-                        self.notes.push(Note::VoidNotInside { shell, outer, why });
-                    }
-                }
-            }
-        }
-        if let Some(o) = outer.first().filter(|_| unasked > 0) {
-            self.notes.push(Note::VoidsNotPlaced {
-                outer: self.shell_entity(o.plan),
-                voids: unasked,
+            let both = self.both_ways.contains(&plan);
+            list.push(hollows::Closed {
+                plan,
+                pair,
+                inward,
+                both,
             });
         }
-        Ok(outside)
+        let told = hollows::voids(body, &outer, &voids, budget, cx)?;
+        let entities = |of: &[hollows::Closed]| -> Vec<u64> {
+            of.iter().map(|s| self.shell_entity(s.plan)).collect()
+        };
+        let stop = cx.stop;
+        let poll = &mut || stop.check().map_err(|_| BuildError::Cancelled);
+        let (notes, gone) = told.notes(&entities(&outer), &entities(&voids), poll)?;
+        let plan = |k: usize| voids.get(k).map(|v| v.plan);
+        let idle = gone.into_iter().filter_map(plan).collect();
+        self.notes.extend(notes);
+        Ok(idle)
     }
 
-    /// Takes the plan shells `gone`, voids clear of the solid, out of `draft` and out of what is
+    /// Takes the plan shells `gone`, voids that take nothing from the solid, out of `draft` and out of what is
     /// told of the body: their faces, the edges and vertices only those use, and the space each
     /// encloses. The number of each such face stays unused ([`Self::number_unused`]).
     ///
@@ -4083,7 +4369,7 @@ fn one_surface(a: &Surface, b: &Surface) -> bool {
 }
 
 /// A box certified to hold `curve` over `interval`. `None` for one that is not finite.
-fn box_over(curve: &Curve, interval: Extent1d) -> Option<Extent3d> {
+pub(crate) fn box_over(curve: &Curve, interval: Extent1d) -> Option<Extent3d> {
     let (a, b) = (interval.min(), interval.max());
     if a >= b {
         return Extent3d::from_point(curve.point(a));

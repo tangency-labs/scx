@@ -220,6 +220,58 @@ fn alternatives_around_the_main_shape_keep_their_places() {
     as_once(&around(), old, &[61, 99, 137], "APA", "");
 }
 
+/// A body of several types in the shape of a layer, which 0.8.0 took for none, moves none of the
+/// others: neither their places nor their numbers by the rule of 0.8.0.
+#[test]
+fn a_body_of_several_types_in_a_layer_moves_no_other() {
+    let file = |listed: bool| {
+        let mut p = plate("PLY_LAMINATE", &FOUR[..2], 0.0);
+        let f = &mut p.file;
+        let [a, b, c] = f.sheets();
+        // The shell of a sheet is the record before it.
+        let several = f.add(format!(
+            "(GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('')\
+             SHELL_BASED_SURFACE_MODEL((#{})))",
+            c - 1
+        ));
+        let items = if listed {
+            format!("#{several},#{c}")
+        } else {
+            format!("#{c}")
+        };
+        let laid = f.add(format!(
+            "(COMPOSITE_SHEET_REPRESENTATION()MANIFOLD_SURFACE_SHAPE_REPRESENTATION()\
+             REPRESENTATION('',({items}),#4)SHAPE_REPRESENTATION())"
+        ));
+        let own = f.rep(&[b], 4);
+        let last = f.rep(&[a], 4);
+        f.shape(p.part, own);
+        f.aspect(p.plies[0], "cutouts", laid);
+        f.same(own, laid);
+        f.alternative(p.part, last);
+        (p.file.imported_as_0_8(), several)
+    };
+    let (now, several) = file(true);
+    let (was, _) = file(false);
+    let places = |read: &Imported| -> Vec<_> {
+        let all = entries(read).into_iter();
+        let all = all.filter(|(_, p)| p.body != several);
+        all.map(|(list, p)| (list, p.body, p.number)).collect()
+    };
+    assert_eq!(places(&now), places(&was));
+    assert_eq!(now.products.old_places, was.products.old_places);
+    let bodies = |read: &Imported| -> Vec<_> {
+        let all = read.bodies.iter().chain(&read.layers);
+        let mut all: Vec<_> = all.map(|b| (b.number, b.entity)).collect();
+        all.sort_unstable();
+        all
+    };
+    let mut want = bodies(&was);
+    assert_eq!(want.last().map(|b| b.0), Some(5));
+    want.push((6, several));
+    assert_eq!(bodies(&now), want);
+}
+
 /// The mapped bodies of both shapes: their own representation is the same in each, so the old
 /// order is not that of the representations they are listed by.
 #[test]

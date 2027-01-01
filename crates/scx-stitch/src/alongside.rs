@@ -82,6 +82,10 @@ impl Run {
 /// within `tol` of the piece of `b` between its ends' feet, both ways ([`curve_curve_gap`]).
 /// A piece whose proof fails is halved, at most [`ORDER_HALVINGS`] times, its middle matched
 /// the same way; a piece out of order or still not proved keeps the face.
+///
+/// `false` also where `budget` or `stop` ended a search, and then says nothing of the pair. Both
+/// stay as they are then, a budget spent and a stop set, so the caller asks them (a charge of no
+/// units and a check) before it goes by a `false`.
 #[must_use]
 pub fn alongside(
     a: &Run,
