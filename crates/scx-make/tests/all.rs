@@ -309,6 +309,7 @@ mod sweep_corner_faces;
 mod sweep_corner_near_tangent;
 mod sweep_crosses;
 mod sweep_envelope;
+mod sweep_flat_walls;
 mod sweep_general;
 mod sweep_horn;
 mod sweep_joined;
