@@ -59,7 +59,7 @@ use super::cornered::{Part, unite};
 use super::ends::turned;
 use super::mitred;
 use super::ring::{Flat, Ring};
-use super::walls::crossing::Asks;
+use super::walls::crossing::{self, Asks};
 use super::walls::{SweepFaces, reach};
 use super::within::{Within, part};
 use crate::Made;
@@ -2489,6 +2489,31 @@ pub(super) fn plain(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
+    // A section whose plane faces back along the path (round a closed path the other way, or drawn
+    // from behind) is the same points mirrored in the plane turned over, as the walls take it
+    // (`walls::built`): [`carried`] lays the section's y axis by a turn from its x axis, which
+    // holds only for one facing on. Laid so, one facing back was turned round its bends upside
+    // down, its legs the right way up.
+    if plane.z().as_vec().dot(station(path, 0.0)?.tangent.as_vec()) < 0.0 {
+        let count: usize = core::iter::once(profile.outer())
+            .chain(profile.holes())
+            .map(|l| l.segments().len())
+            .sum();
+        let mut budget = cx.budget();
+        let paid = crossing::charge(&mut Asks::new(&mut budget), count as u64, cx.stop);
+        cx.scratch.note_charged(budget.used().min(budget.limit()));
+        paid?;
+        let mirror = super::placed::mirrored(profile, res, |at| {
+            MakeError::Unsupported(Unsupported::Segment(at))
+        })
+        .map_err(|e| crate::pieces::error_of_held(e, profile))?;
+        let back = super::placed::turned_over(plane)?;
+        let stored = super::walls::Profile::Region(profile).stored_joins(joins);
+        let mut made = plain(&mirror, &stored, &back, path, buried, cx)
+            .map_err(|e| crate::pieces::error_as_held(e, &mirror, profile))?;
+        crate::pieces::sweep_as_held(&mirror, profile, &mut made.faces);
+        return Ok(made);
+    }
     let closed = path.is_closed(res);
     let (bends, _) = bends_reached(profile, plane, path, zone, closed)?;
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
