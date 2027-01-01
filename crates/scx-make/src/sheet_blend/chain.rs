@@ -33,6 +33,10 @@ use super::frames::{Leave, Station, Walk, across, frame_and_sides, frame_at};
 use super::uses::{READ, Uses, Work, unpaid};
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
+/// How many of a spline's knots a unit of the budget looks over: each is a few comparisons, some
+/// nanoseconds against a unit's microsecond ([`Budget`]).
+const KNOTS_A_UNIT: u64 = 64;
+
 /// A point of a chain: where it lies along it and the point there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChainPoint {
@@ -478,6 +482,100 @@ impl<'b> ChainLine<'b> {
         Ok(Some([ends, at.station()]))
     }
 
+    /// The joints of the chain's edges, in its order.
+    fn joints(&self) -> Result<Vec<ChainPoint>, SheetBlendError> {
+        let start = self.closed.then(|| self.start());
+        let inner = (0..self.walk.runs.len() - 1).map(|before| self.joint(before));
+        start.into_iter().chain(inner).collect()
+    }
+
+    /// The places where the chain runs on smoothly and its curvature jumps, in its order: joints
+    /// of its edges that are no corner ([`ChainLine::corners`]), as where a line runs into an
+    /// arc, and knots inside an edge's spline curve where its second derivative may jump. A jump
+    /// too small to take a curve past the zone over the chain's whole length is none.
+    ///
+    /// # Errors
+    ///
+    /// [`SheetBlendError::Surface`] where `budget` runs out or `stop` is asked, each place paid
+    /// for before it is read.
+    pub fn jumps(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<ChainPoint>, SheetBlendError> {
+        let mut work = Work::new(budget, stop);
+        // the unit tangent and the curvature vector on one side of a place, either way along it
+        let read = |run: usize, t: f64, side: Approach| -> Result<_, SheetBlendError> {
+            let r = self.walk.runs.get(run).ok_or(why("a place's run"))?;
+            let [d1, d2] = r.curve.jet::<2>(t, side).d;
+            let Some(u) = d1.normalized() else {
+                return Ok(None);
+            };
+            let bend = (d2 - u.as_vec() * d2.dot(u.as_vec())) / d1.dot(d1);
+            let way = if r.backwards { -d1 } else { d1 };
+            Ok(way.normalized().map(|u| (u, bend)))
+        };
+        // curves that leave one point along one tangent part by half the difference of their
+        // curvatures times the length squared; half the chain is the farthest a place can be
+        // from both ends of a stretch that crosses it
+        let reach = self.length() * self.length() / 8.0;
+        let jumps = |a: Option<(UnitVec3, Vec3)>, b: Option<(UnitVec3, Vec3)>| {
+            let (Some((u, j)), Some((w, k))) = (a, b) else {
+                return false;
+            };
+            is_smooth_joint(u, w, self.length(), self.res) && (k - j).length() * reach > self.zone
+        };
+        let mut out = Vec::new();
+        work.charge(self.walk.runs.len() as u64)?;
+        for at in self.joints()? {
+            let Some([a, b]) = self.sides(&at)? else {
+                continue;
+            };
+            work.charge(1)?;
+            let inside = |s: &Station, ends: bool| {
+                let against = self.walk.runs.get(s.run).is_some_and(|r| r.backwards);
+                if ends == against {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                }
+            };
+            if jumps(
+                read(a.run, a.t, inside(&a, true))?,
+                read(b.run, b.t, inside(&b, false))?,
+            ) {
+                out.push(at);
+            }
+        }
+        for (run, r) in self.walk.runs.iter().enumerate() {
+            let Curve::Nurbs(c) = &r.curve else {
+                continue;
+            };
+            work.charge(1 + c.knots().len() as u64 / KNOTS_A_UNIT)?;
+            let within = |t: f64| t > r.interval.min() && t < r.interval.max();
+            for (t, times) in c.knot_vector().interior_breakpoints() {
+                if times + 2 <= c.degree() || !within(t) {
+                    continue;
+                }
+                work.charge(READ)?;
+                if jumps(
+                    read(run, t, Approach::Below)?,
+                    read(run, t, Approach::Above)?,
+                ) {
+                    out.push(ChainPoint {
+                        along: self.starts.get(run).copied().unwrap_or(0.0) + r.length_to(t),
+                        run,
+                        t,
+                        p: r.curve.point(t),
+                        joint: None,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.along.total_cmp(&b.along));
+        Ok(out)
+    }
+
     /// The corners the chain turns, in its order: joints of its edges whose tangents are not
     /// one direction. An edge with an end of no tangent is read as smooth there; so is a corner
     /// inside one edge's curve, which is no joint.
@@ -487,15 +585,7 @@ impl<'b> ChainLine<'b> {
     /// None but a bug's.
     pub fn corners(&self) -> Result<Vec<ChainPoint>, SheetBlendError> {
         let mut out = Vec::new();
-        let last = self.walk.runs.len() - 1;
-        let mut joints: Vec<ChainPoint> = Vec::new();
-        if self.closed {
-            joints.push(self.start()?);
-        }
-        for before in 0..last {
-            joints.push(self.joint(before)?);
-        }
-        for at in joints {
+        for at in self.joints()? {
             let Some([a, b]) = self.sides(&at)? else {
                 continue;
             };
@@ -751,12 +841,84 @@ impl<'b> ChainLine<'b> {
         unpaid(|work| self.frames_paid([from, to], backwards, count, corners, work))
     }
 
+    /// [`ChainLine::frames`] at stations the given `shares` of the way from `from` to `to`,
+    /// rising: the first is `from` and the last `to`, whatever their shares say.
+    ///
+    /// # Errors
+    ///
+    /// As [`section_frames`](crate::section_frames).
+    pub fn frames_at(
+        &self,
+        from: &ChainPoint,
+        to: &ChainPoint,
+        backwards: bool,
+        shares: &[f64],
+        corners: [Option<&CornerLeave>; 2],
+    ) -> Result<Vec<SectionFrame>, SheetBlendError> {
+        let (count, share) = (shares.len(), |i: usize| {
+            shares.get(i).copied().unwrap_or(1.0)
+        });
+        unpaid(|work| self.frames_read([from, to], backwards, count, &share, corners, work))
+    }
+
+    /// The chain's derivatives by the share of the way from `from` to `to` at the given
+    /// `shares`, rising: the way's length along its tangent. At `from` and `to` the tangent is
+    /// that of the edge the way runs on there, also at a corner.
+    ///
+    /// # Errors
+    ///
+    /// [`SheetBlendRefusal::NoSupport`] where the chain has no tangent.
+    pub fn slopes(
+        &self,
+        from: &ChainPoint,
+        to: &ChainPoint,
+        backwards: bool,
+        shares: &[f64],
+    ) -> Result<Vec<Vec3>, SheetBlendError> {
+        let way = self.between(from, to, backwards) * if backwards { -1.0 } else { 1.0 };
+        // a joint's own station is on the edge after it
+        let end = |at: &ChainPoint, before: bool| -> Result<Station, SheetBlendError> {
+            Ok(match self.sides(at)? {
+                Some([a, _]) if before => a,
+                _ => at.station(),
+            })
+        };
+        let last = shares.len().saturating_sub(1);
+        (shares.iter().enumerate())
+            .map(|(i, share)| {
+                let s = if i == 0 {
+                    end(from, backwards)?
+                } else if i == last {
+                    end(to, !backwards)?
+                } else {
+                    self.exactly(from.along + way * share)?.station()
+                };
+                Ok(unit(self.tangent(&s)?)? * way)
+            })
+            .collect()
+    }
+
     /// [`ChainLine::frames`], each station paid for before it is read.
     pub(super) fn frames_paid(
+        &self,
+        ends: [&ChainPoint; 2],
+        backwards: bool,
+        count: usize,
+        corners: [Option<&CornerLeave>; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Vec<SectionFrame>, SheetBlendError> {
+        #[allow(clippy::cast_precision_loss)] // a count of stations
+        let share = |i: usize| i as f64 / (count - 1) as f64;
+        self.frames_read(ends, backwards, count, &share, corners, work)
+    }
+
+    /// The frames at `count` stations, the `i`-th the `share(i)` of the way.
+    fn frames_read(
         &self,
         [from, to]: [&ChainPoint; 2],
         backwards: bool,
         count: usize,
+        share: &dyn Fn(usize) -> f64,
         corners: [Option<&CornerLeave>; 2],
         work: &mut Work<'_>,
     ) -> Result<Vec<SectionFrame>, SheetBlendError> {
@@ -771,8 +933,6 @@ impl<'b> ChainLine<'b> {
         } else {
             (first, last)
         };
-        #[allow(clippy::cast_precision_loss)] // a count of stations
-        let share = |i: usize| i as f64 / (count - 1) as f64;
         (0..count)
             .map(|i| {
                 work.charge(READ)?;

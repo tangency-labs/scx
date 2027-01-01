@@ -44,8 +44,9 @@ use scx_curve::plane_of::plane_of;
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_make::{
     AcrossFace, BlendError, Blended, ChainLine, ChainPoint, ChainWay as Way, CornerLeave, EndOrder,
-    Leave, LoopJoins, Made, MakeError, PatchError, PatchRefusal, PatchSide, SectionFrame,
-    SheetBlendError, nurbs_sheet, rings_run_against, section_blend, section_blend_closed,
+    HeldStations, Leave, LoopJoins, Made, MakeError, PatchError, PatchRefusal, PatchSide,
+    SectionFrame, SheetBlendError, nurbs_sheet, rings_run_against, section_blend,
+    section_blend_closed, section_blend_held,
 };
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -67,7 +68,7 @@ use scx_planar::{
 use scx_stitch::{StitchError, Want, gather, sew_within, stitch};
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
-    Aim, Bracket, Flaw, GapError, Surface, curve_curve_gap, nurbs_health, partials_flat,
+    Aim, Bracket, Flaw, GapError, Short, Surface, curve_curve_gap, nurbs_health, partials_flat,
 };
 
 use crate::drawn_past::{Drawn, drawn_past, failed, nearest_apart};
@@ -1416,7 +1417,11 @@ fn between_pairs(
 /// bound): their spacing is divided by the fourth root of the gap over the zone, rounded up,
 /// since a cubic fit through even stations strays as the fourth power of their spacing; each
 /// step is decided by the certified gap of the blend it read, up to [`BETWEEN_STATIONS`]'s most
-/// (row PF3068). A gap still past the zone there, or undecided at it, is given back in
+/// (row PF3068). Where a chain's curvature jumps inside a run ([`ChainLine::jumps`]: a line runs
+/// smoothly into an arc, #2637), that place is a station of both sides, the surface has a double
+/// knot there ([`scx_make::section_blend_held`]), and the stretches between such places have
+/// their own even stations, each refined where its own border is past the zone; a run without one
+/// keeps the stations it had. A gap still past the zone there, or undecided at it, is given back in
 /// [`Between::gap`] with the blend, as the pin gives its blend at its count; [`stitch_blend`]
 /// refuses to sew it. The pin keeps its count and sews within the gap it samples.
 ///
@@ -1448,6 +1453,11 @@ pub fn blend_between(
     settle(lines, &mut cuts)?;
     once_round(lines, backwards, &cuts, cx.doc.resolution().zone().mm())?;
     let round = closed && cuts.iter().all(|c| c.corner == [false; 2]);
+    let mut budget = cx.budget();
+    let jumps = [
+        line_a.jumps(&mut budget, cx.stop)?,
+        line_b.jumps(&mut budget, cx.stop)?,
+    ];
     let leaves = cuts
         .iter()
         .map(|c| corner_leaves(lines, sides, c, cx))
@@ -1482,6 +1492,7 @@ pub fn blend_between(
                 [l0[1].as_ref(), l1[1].as_ref()],
             ],
             round,
+            jumps: [&jumps[0], &jumps[1]],
         };
         let ends = [[end(c0, 0), end(c1, 0)], [end(c0, 1), end(c1, 1)]];
         faces.push(run.face([a.order, b.order], crown, samples, ends, cx)?);
@@ -1592,9 +1603,130 @@ struct Run<'r, 'b> {
     leaves: [[Option<&'r CornerLeave>; 2]; 2],
     /// Whether the run is the whole of two rings that turn no corner.
     round: bool,
+    /// Each chain's places where its curvature jumps.
+    jumps: [&'r [ChainPoint]; 2],
+}
+
+/// The spans every stretch between two jumps of curvature starts with at least: a quarter turn in
+/// four spans strays from its arc by about a millionth of the radius.
+const STRETCH_SPANS: usize = 4;
+
+/// The stations of a run in stretches between the places where a chain's curvature jumps.
+struct Stretches {
+    /// The places, as shares of the run: 0, those inside, and 1.
+    ends: Vec<f64>,
+    /// The spans each stretch asks for.
+    want: Vec<usize>,
+    /// The spans each has: what it asks for, the largest cut to one size where they are more
+    /// than `most` together.
+    spans: Vec<usize>,
+    most: usize,
+}
+
+impl Stretches {
+    /// `None` where there are more stretches than spans to give.
+    fn new(ends: Vec<f64>, spans: usize, most: usize) -> Option<Self> {
+        let count = ends.len().checked_sub(1)?;
+        let least = STRETCH_SPANS.min(most.checked_div(count)?);
+        if least == 0 {
+            return None;
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let want = ends
+            .windows(2)
+            .map(|w| match w {
+                [a, b] => (((b - a) * spans as f64).round() as usize).max(least),
+                _ => least,
+            })
+            .collect();
+        let mut out = Self {
+            ends,
+            want,
+            spans: Vec::new(),
+            most,
+        };
+        out.share_out();
+        Some(out)
+    }
+
+    fn share_out(&mut self) {
+        let mut cap = self.want.iter().copied().max().unwrap_or(1).min(self.most);
+        let at = |cap: usize| self.want.iter().map(move |&w| w.min(cap));
+        while cap > 1 && at(cap).sum::<usize>() > self.most {
+            cap -= 1;
+        }
+        self.spans = at(cap).collect();
+    }
+
+    /// Asks for `split` times the spans in the stretches that hold one of `past`, or in all where
+    /// it is empty: whether any stretch gets more.
+    fn refine(&mut self, past: &[f64], split: usize) -> bool {
+        let before = self.spans.clone();
+        for (w, want) in self.ends.windows(2).zip(&mut self.want) {
+            let holds = |v: &f64| matches!(w, [a, b] if a <= v && v <= b);
+            if past.is_empty() || past.iter().any(holds) {
+                *want = want.saturating_mul(split).min(self.most);
+            }
+        }
+        self.share_out();
+        self.spans.iter().zip(&before).any(|(now, was)| now > was)
+    }
+
+    /// The stations' shares of the run, and the numbers of those at the stretches' ends.
+    fn stations(&self) -> (Vec<f64>, Vec<usize>) {
+        let (mut at, mut held) = (vec![0.0], vec![0]);
+        for (w, &spans) in self.ends.windows(2).zip(&self.spans) {
+            let &[a, b] = w else { continue };
+            #[allow(clippy::cast_precision_loss)] // a count of spans
+            at.extend((1..spans).map(|k| a + (b - a) * (k as f64 / spans as f64)));
+            at.push(b);
+            held.push(at.len() - 1);
+        }
+        (at, held)
+    }
 }
 
 impl Run<'_, '_> {
+    /// The places where either chain's curvature jumps, as shares of the run with its two ends, or
+    /// `None` where there are none. Places the two chains have within the zone of each other are
+    /// one, half way between them: no station can lie between.
+    fn stretches(&self, zone: f64) -> Option<Vec<f64>> {
+        let (mut inside, mut any, mut longest) = (Vec::new(), false, 0.0_f64);
+        for i in 0..2 {
+            let (line, from) = (*of(&self.lines, i), of(&self.from, i));
+            let backwards = *of(&self.backwards, i);
+            let length = line.between(from, of(&self.to, i), backwards);
+            longest = longest.max(length);
+            for at in *of(&self.jumps, i) {
+                let way = line.between(from, at, backwards);
+                if way > zone && way < length - zone {
+                    inside.push(way / length);
+                } else {
+                    // at the ends of a run its faces' edges stand, or round a ring its seam
+                    any |= self.round;
+                }
+            }
+        }
+        if inside.is_empty() && !any {
+            return None;
+        }
+        inside.sort_by(f64::total_cmp);
+        let mut out = vec![0.0];
+        let mut left = inside.as_slice();
+        while let Some(&first) = left.first() {
+            let count = left.partition_point(|&s| (s - first) * longest <= zone);
+            let (one, rest) = left.split_at(count);
+            out.push(0.5 * (first + one.last().copied().unwrap_or(first)));
+            left = rest;
+        }
+        out.push(1.0);
+        Some(out)
+    }
+
     /// The blend over this run, its stations refined until its certified gap is not past the
     /// zone.
     fn face(
@@ -1627,27 +1759,77 @@ impl Run<'_, '_> {
                 .map(|&(_, c, over)| (c, over))
                 .collect()
         });
+        let places = of(&self.jumps, 0).len() + of(&self.jumps, 1).len();
+        cx.stop.check()?;
+        cx.budget().charge(1 + (places / PAIRS_A_UNIT) as u64)?;
+        let mut stretches =
+            (self.stretches(zone)).and_then(|ends| Stretches::new(ends, stations - 1, most - 1));
         loop {
+            let held = stretches.as_ref().map(Stretches::stations);
             let read = |i: usize| {
-                of(&self.lines, i).frames(
-                    of(&self.from, i),
-                    of(&self.to, i),
-                    *of(&self.backwards, i),
-                    stations,
-                    *of(&self.leaves, i),
-                )
+                let (line, from, to) = (of(&self.lines, i), of(&self.from, i), of(&self.to, i));
+                let (backwards, leaves) = (*of(&self.backwards, i), *of(&self.leaves, i));
+                match &held {
+                    Some((at, _)) => line.frames_at(from, to, backwards, at, leaves),
+                    None => line.frames(from, to, backwards, stations, leaves),
+                }
             };
             let sections = [read(0)?, read(1)?];
-            let blended = if self.round {
+            let blended = if let Some((at, held)) = &held {
+                stations = at.len();
+                let places: Vec<f64> = held.iter().filter_map(|&k| at.get(k).copied()).collect();
+                let slopes = [self.slopes(0, &places)?, self.slopes(1, &places)?];
+                let along = HeldStations {
+                    at,
+                    held,
+                    slopes: &slopes,
+                    ring: self.round,
+                };
+                section_blend_held(&sections, orders, crown, along)?
+            } else if self.round {
                 section_blend_closed(&sections, orders, crown)?
             } else {
                 section_blend(&sections, orders, crown)?
             };
-            let gap = rows_gap(&runs, &blended.surface, cx)?;
+            let (gap, past) = rows_gap(&runs, &blended.surface, cx)?;
             // decided within the zone; or past it at the most stations, or within `NEAR` of the
             // zone undecided: the blend as it stands, its gap recorded ([`stitch_blend`]
             // refuses to sew it)
-            if gap.exceeds(zone) != Some(true) || stations >= most {
+            let more = if gap.exceeds(zone) == Some(true) {
+                // perf: a blend refined past its stations is fitted and its gap read again (SD393)
+                // A fit of degree p through even stations strays as the (p + 1)th power of their
+                // spacing, so the spacing is divided by the (p + 1)th root of how far past the zone
+                // the gap is at least, rounded up. The gap is decided past the zone, so the root is
+                // past 1 and its ceiling at least 2, except where it rounds to 1 for a gap within an
+                // ulp or so of the zone: at least halved, so every step takes more stations.
+                let p = blended.surface.degree(ParamAxis::V);
+                #[allow(clippy::cast_precision_loss)]
+                let root = scx_num::fmath::powf(gap.lower() / zone, 1.0 / (p + 1) as f64);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_precision_loss
+                )]
+                let split = root.ceil().clamp(2.0, most as f64) as usize;
+                // a run's stations stay where they were, more between them; at the most the
+                // count is clamped and they move (each blend is fitted afresh)
+                match &mut stretches {
+                    Some(s) => s.refine(&past, split),
+                    None if stations >= most => false,
+                    None => {
+                        stations = ((stations - 1) * split + 1).min(most);
+                        true
+                    }
+                }
+            } else {
+                false
+            };
+            if !more {
+                let gap = if gap.exceeds(zone) == Some(true) {
+                    stated_gap(&runs, &blended.surface, gap, cx)?
+                } else {
+                    gap
+                };
                 let edges = [0, 1].map(|i| {
                     let mut out: Vec<EdgeId> = Vec::new();
                     for &(e, ..) in of(&pieces, i) {
@@ -1665,25 +1847,23 @@ impl Run<'_, '_> {
                     ends,
                 });
             }
-            // perf: a blend refined past its stations is fitted and its gap read again (SD393)
-            // A fit of degree p through even stations strays as the (p + 1)th power of their
-            // spacing, so the spacing is divided by the (p + 1)th root of how far past the zone
-            // the gap is at least, rounded up. The gap is decided past the zone, so the root is
-            // past 1 and its ceiling at least 2, except where it rounds to 1 for a gap within an
-            // ulp or so of the zone: at least halved, so every step takes more stations.
-            let p = blended.surface.degree(ParamAxis::V);
-            #[allow(clippy::cast_precision_loss)]
-            let root = scx_num::fmath::powf(gap.lower() / zone, 1.0 / (p + 1) as f64);
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                clippy::cast_precision_loss
-            )]
-            let split = root.ceil().clamp(2.0, most as f64) as usize;
-            // a run's stations stay where they were, more between them; at the most the
-            // count is clamped and they move (each blend is fitted afresh)
-            stations = ((stations - 1) * split + 1).min(most);
         }
+    }
+}
+
+impl Run<'_, '_> {
+    /// Chain `i`'s derivatives by the share of the run at `places`; round a ring the first and the
+    /// last are one.
+    fn slopes(&self, i: usize, places: &[f64]) -> Result<Vec<Vec3>, BridgeError> {
+        let (from, to) = (of(&self.from, i), of(&self.to, i));
+        let mut out = of(&self.lines, i).slopes(from, to, *of(&self.backwards, i), places)?;
+        if self.round
+            && let [first, .., last] = out.as_mut_slice()
+        {
+            let mean = (*first + *last) * 0.5;
+            (*first, *last) = (mean, mean);
+        }
+        Ok(out)
     }
 }
 
@@ -1814,21 +1994,24 @@ pub fn boundary_gap(
     };
     let chains = [read(a)?, read(b)?];
     let runs = [0, 1].map(|i| of(&chains, i).iter().map(|(c, over)| (c, *over)).collect());
-    rows_gap(&runs, surface, cx)
+    Ok(rows_gap(&runs, surface, cx)?.0)
 }
 
-/// [`boundary_gap`] to a run of each chain, as pieces of its edges' curves.
+/// [`boundary_gap`] to a run of each chain, as pieces of its edges' curves, and the places along
+/// the rows, one in each part of them, that are not decided within the zone of a chain of several
+/// pieces.
 fn rows_gap(
     runs: &[Vec<(&Curve, Extent1d)>; 2],
     surface: &NurbsSurface<3>,
     cx: &mut Cx<'_>,
-) -> Result<Bracket, BridgeError> {
+) -> Result<(Bracket, Vec<f64>), BridgeError> {
     let zone = cx.doc.resolution().zone().mm();
     let aim = Aim::near(zone);
     let mut budget = cx.budget();
     let stop = cx.stop;
     let (lo, hi) = surface.knot_vector(ParamAxis::U).ends();
     let mut worst = [0.0_f64; 2];
+    let mut past = Vec::new();
     for (edges, u) in runs.iter().zip([lo, hi]) {
         let row = surface.iso(ParamAxis::U, u).map_err(BridgeError::Row)?;
         let knots = row.knots().to_vec();
@@ -1872,19 +2055,86 @@ fn rows_gap(
         cuts.push(row_over.max());
         for (&lo, &hi) in cuts.iter().zip(cuts.iter().skip(1)) {
             let span = Extent1d::new(lo, hi).ok_or(BridgeError::Coincide)?;
-            let mut least = f64::INFINITY;
+            let (mut least, mut within) = (f64::INFINITY, false);
             for &(c, ref over) in edges {
                 let g = gap(&row, &span, c, over)?;
                 least = least.min(g.upper());
                 // decided within against one edge: within against their union
-                if g.exceeds(zone) == Some(false) {
+                within = g.exceeds(zone) == Some(false);
+                if within {
                     break;
                 }
             }
             worst[1] = worst[1].max(least);
+            if !within {
+                past.push(0.5 * (lo + hi));
+            }
         }
     }
-    Bracket::new(worst[0], worst[1]).ok_or(BridgeError::Coincide)
+    let gap = Bracket::new(worst[0], worst[1]).ok_or(BridgeError::Coincide)?;
+    Ok((gap, past))
+}
+
+/// `gap`, decided past the zone, as it is to be stated: the search that decided it stops there,
+/// its upper bound as far as the whole curves are apart (1.99 mm for a gap of 7.5e-5). Each
+/// chain's pieces are read against their row again, to a width of the gap's lower bound, and each
+/// part of a row against the piece it is nearest.
+fn stated_gap(
+    runs: &[Vec<(&Curve, Extent1d)>; 2],
+    surface: &NurbsSurface<3>,
+    gap: Bracket,
+    cx: &mut Cx<'_>,
+) -> Result<Bracket, BridgeError> {
+    // perf: about as long again as the searches that decided the gap, on a blend that is not sewn;
+    // a width of half or a quarter took two to three times that
+    let width = gap.lower();
+    let mut budget = cx.budget();
+    let stop = cx.stop;
+    // a bracket the arithmetic cannot narrow further is a bound all the same
+    let mut read = |c: &Curve, over: &Extent1d, to: &Curve, to_over: &Extent1d, aim: Aim| {
+        match curve_curve_gap(c, over, to, to_over, aim, &mut budget, stop) {
+            Err(GapError::Undecided {
+                reached,
+                why: Short::Precision,
+            }) => Ok(reached),
+            other => other.map_err(BridgeError::Gap),
+        }
+    };
+    let (lo, hi) = surface.knot_vector(ParamAxis::U).ends();
+    let mut worst = [gap.lower(), 0.0_f64];
+    for (edges, u) in runs.iter().zip([lo, hi]) {
+        let row = surface.iso(ParamAxis::U, u).map_err(BridgeError::Row)?;
+        let row_over = row.domain();
+        let mut cuts = vec![row_over.min()];
+        cuts.extend(row.knot_vector().interior_breakpoints().map(|(k, _)| k));
+        cuts.push(row_over.max());
+        let row = Curve::Nurbs(std::sync::Arc::new(row));
+        for &(c, ref over) in edges {
+            let g = read(c, over, &row, &row_over, Aim::Width(width))?;
+            worst = [worst[0].max(g.lower()), worst[1].max(g.upper())];
+        }
+        for (&lo, &hi) in cuts.iter().zip(cuts.iter().skip(1)) {
+            let span = Extent1d::new(lo, hi).ok_or(BridgeError::Coincide)?;
+            let allowance = worst[1];
+            let mut nearest: Option<(f64, usize)> = None;
+            for (k, &(c, ref over)) in edges.iter().enumerate() {
+                let g = read(&row, &span, c, over, Aim::Decide { allowance, width })?;
+                if g.upper() <= allowance + width {
+                    nearest = None;
+                    worst[1] = worst[1].max(g.upper());
+                    break;
+                }
+                if nearest.is_none_or(|(d, _)| g.lower() < d) {
+                    nearest = Some((g.lower(), k));
+                }
+            }
+            if let Some(&(c, ref over)) = nearest.and_then(|(_, k)| edges.get(k)) {
+                let g = read(&row, &span, c, over, Aim::Width(width))?;
+                worst[1] = worst[1].max(g.upper());
+            }
+        }
+    }
+    Bracket::new(worst[0], worst[1].min(gap.upper())).ok_or(BridgeError::Coincide)
 }
 
 /// Where a curve of a boundary surface comes from.
@@ -3708,6 +3958,27 @@ mod tests {
     /// grant: it ends as the flat face or as exhausted, never as another refusal, and one unit
     /// less than the least grant that is enough is not enough. A stop is told as a stop, though
     /// the patch is there.
+    #[test]
+    fn stretches_share_their_spans_and_refine_where_asked() {
+        let ends = vec![0.0, 0.5, 0.505, 1.0];
+        let mut s = Stretches::new(ends.clone(), 40, 400).unwrap();
+        assert_eq!(s.spans, [20, 4, 20]);
+        let (at, held) = s.stations();
+        assert_eq!((at.len(), held), (45, vec![0, 20, 24, 44]));
+        assert_eq!((at[20], at[24], at[44]), (0.5, 0.505, 1.0));
+        // only the stretch that holds the place
+        assert!(s.refine(&[0.502], 3));
+        assert_eq!(s.spans, [20, 12, 20]);
+        // everywhere, and then no more than there are: the largest give way
+        assert!(s.refine(&[], 5));
+        assert_eq!(s.spans, [100, 60, 100]);
+        assert!(s.refine(&[], 4));
+        assert_eq!(s.spans, [133; 3]);
+        assert!(!s.refine(&[], 4));
+        // more stretches than spans
+        assert!(Stretches::new(ends, 40, 2).is_none());
+    }
+
     #[test]
     fn a_patch_is_asked_within_the_budget_and_the_stop() {
         let line = |a: [f64; 2], b: [f64; 2]| {
