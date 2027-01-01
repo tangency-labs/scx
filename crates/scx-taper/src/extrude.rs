@@ -1632,6 +1632,11 @@ impl Build<'_> {
                     return Err(TaperError::Defect(TaperDefect::Plan));
                 };
                 self.conic([p, q], [sa, sb], [b, t])?
+            } else if kind == Joint::Smooth {
+                let (Some(from), Some(&to)) = (p.end, ring.tops.get(j)) else {
+                    return Err(TaperError::Defect(TaperDefect::Plan));
+                };
+                self.ruling([b, t], [from.at, to])?
             } else {
                 self.w.line(b, t)?
             };
@@ -1719,6 +1724,27 @@ impl Build<'_> {
             record(k, f, p.base.is_none(), p.source);
         }
         Ok((bottom, upper))
+    }
+
+    /// The seam up a joint of two walls that touch there, from `own[0]` at the start to `own[1]`
+    /// at the top, where its ends are `ends`. It is a ruling of both walls, so where a vertex
+    /// stands for another joint within the resolution too it runs by that vertex, not through
+    /// it: between the vertices it would leave a cone.
+    fn ruling(
+        &mut self,
+        ends: [VertexId; 2],
+        own: [Point2; 2],
+    ) -> Result<(EdgeId, Sense), TaperError> {
+        let through = [
+            self.place.at(own[0], 0.0),
+            self.place.at(own[1], self.h_top),
+        ];
+        for (v, p) in ends.iter().zip(through) {
+            if (self.w.point(*v)? - p).length() > self.tol {
+                return self.w.line(ends[0], ends[1]);
+            }
+        }
+        self.w.line_through(ends, through)
     }
 
     /// The vertex at height 0 of a joint at `at`: the event `below`'s, or the one of the
