@@ -6239,11 +6239,28 @@ fn join_edges(
     }
     let mut ends: BTreeMap<VertexId, Vec<EdgeId>> =
         joinable.iter().map(|&v| (v, Vec::new())).collect();
+    // how many pieces of a seam and how many other edges come to a vertex
+    let mut come: BTreeMap<VertexId, [usize; 2]> = BTreeMap::new();
     for e in m.draft.edges() {
+        let kind = usize::from(crate::rim_touch::seam_of(e).is_none());
         for v in e.ends() {
             if let Some(es) = ends.get_mut(&v) {
                 es.push(e.id());
+                if let Some(n) = come.entry(v).or_default().get_mut(kind) {
+                    *n += 1;
+                }
             }
+        }
+    }
+    let zone = ops.a.resolution().zone().mm();
+    let mut passed = BTreeSet::new();
+    for (v, _) in come.into_iter().filter(|(_, n)| n.iter().all(|&n| n > 1)) {
+        let Some(es) = ends.get_mut(&v) else {
+            continue;
+        };
+        if let Some(seam) = passing_seam(&m.draft, zone, es, budget, stop)? {
+            *es = seam.to_vec();
+            passed.insert(v);
         }
     }
     let mut uses = BTreeMap::new();
@@ -6257,7 +6274,7 @@ fn join_edges(
                 continue;
             }
             if let Some(plan) = join_plan(ops, m, v, e0, e1) {
-                if apply_join(m, v, &plan, doc, &mut uses)? {
+                if apply_join(m, (v, passed.contains(&v)), &plan, doc, &mut uses)? {
                     joined = Some((v, plan));
                     break;
                 }
@@ -6279,6 +6296,94 @@ fn join_edges(
             }
         }
     }
+}
+
+/// Of the edges `es` at a vertex, the two pieces of a face's own seam that only passes there (#4242): no other
+/// edge at the vertex bounds that face, one of them runs from it to a corner of the face within the
+/// resolution of the face's surface all the way, and another leaves it. That edge and the face open a flat wedge from
+/// the corner. The vertex stands in the wedge, over the face, and no nearer to it than the edge is before and
+/// after; where the seam passes says nothing about the solid. Held to the vertex, the seam joined the faces
+/// on both sides of the wedge at that one point.
+///
+/// A corner that touches the face there alone keeps its vertex: no edge of it runs along the face to a corner. Nor is
+/// the point where two seams of a closed face cross a corner of it. And where every edge there runs on to a corner, the film between
+/// the two is closed all round, and the vertex is where they touch (a ring on a plate split beside the circle they meet
+/// along).
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+// perf: only at a vertex two pieces of a seam and two other edges come to, a unit for each full 16 of its edges and
+// of the face's loops and uses, so none for the few of an ordinary one; one curve-surface gap search per edge from
+// there to a corner of the face, until one runs along it and one leaves.
+fn passing_seam(
+    draft: &Draft,
+    zone: f64,
+    es: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[EdgeId; 2]>, BooleanError> {
+    stop.check()?;
+    let units = |n: usize| u64::try_from(n / 16).unwrap_or(u64::MAX);
+    budget.charge(units(es.len()))?;
+    let bounds =
+        |e: EdgeId, f: FaceId| draft.edge(e).is_some_and(|v| v.fins().any(|x| x.face == f));
+    let seam_of = |e: EdgeId| crate::rim_touch::seam_of(draft.edge(e)?);
+    let Some((e0, f)) = es.iter().find_map(|&e| Some((e, seam_of(e)?))) else {
+        return Ok(None);
+    };
+    let own: Vec<EdgeId> = es.iter().copied().filter(|&e| bounds(e, f)).collect();
+    let &[a, b] = own.as_slice() else {
+        return Ok(None);
+    };
+    let other = if a == e0 { b } else { a };
+    if a == b || seam_of(other) != Some(f) {
+        return Ok(None);
+    }
+    let Some(face) = draft.face(f) else {
+        return Ok(None);
+    };
+    let loops = &face.record().loops;
+    budget.charge(units(loops.len()))?;
+    budget.charge(units(loops.iter().map(|l| l.uses.len()).sum()))?;
+    stop.check()?;
+    let uses = || loops.iter().flat_map(|l| &l.uses);
+    // where a seam alone ends the face goes on
+    let corners: BTreeSet<VertexId> = uses()
+        .filter_map(|u| draft.edge(u.edge))
+        .filter(|e| crate::rim_touch::seam_of(*e).is_none())
+        .flat_map(scx_brep::Edge::ends)
+        .collect();
+    let (mut runs, mut leaves) = (false, false);
+    for e in es.iter().filter(|e| !own.contains(e)) {
+        let Some(edge) = draft.edge(*e) else {
+            continue;
+        };
+        let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+            continue;
+        };
+        if edge.ends().iter().any(|v| corners.contains(v)) {
+            match crate::faceface::window_within(
+                curve,
+                *interval,
+                [0.0; 2],
+                face.surface(),
+                zone,
+                budget,
+                stop,
+            ) {
+                Ok(true) => runs = true,
+                Ok(false) => leaves = true,
+                Err(e) => crate::returning::unproved(&e)?,
+            }
+        } else {
+            leaves = true;
+        }
+        if runs && leaves {
+            return Ok(Some([a, b]));
+        }
+    }
+    Ok(None)
 }
 
 /// A closed curve's period.
@@ -6923,7 +7028,8 @@ fn joined_accuracy(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Rec
     }
 }
 
-/// Joins `j` at `v`, or leaves both edges (`false`) when a face has no exact pcurve for
+/// Joins `j` at `v`, which `stays` where other edges end there ([`passing_seam`]), or leaves both edges
+/// (`false`) when a face has no exact pcurve for
 /// the joined curve (BO24: two pieces of a traced section, each with its own pcurve, can
 /// join into a curve neither the closed forms nor the fitter take). It leaves them too, before
 /// touching either, when the joined curve turns round a face's surface further than a
@@ -6931,7 +7037,7 @@ fn joined_accuracy(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Rec
 /// turn, would run on across it). The pieces keep their pcurves then.
 fn apply_join(
     m: &mut Imprint,
-    v: VertexId,
+    (v, stays): (VertexId, bool),
     j: &Join,
     doc: Document,
     uses: &mut BTreeMap<FaceId, KeptUses>,
@@ -7045,7 +7151,9 @@ fn apply_join(
             })
             .ok_or_else(defect)?;
     }
-    m.draft.remove_vertex(v);
+    if !stays {
+        m.draft.remove_vertex(v);
+    }
     Ok(true)
 }
 
@@ -7297,6 +7405,10 @@ pub(crate) fn unused(m: &mut Imprint, claimed: &BTreeSet<ShellId>) {
         m.draft.remove_region(r);
     }
 }
+
+#[cfg(test)]
+#[path = "passing_seam_tests.rs"]
+mod passing_seam_tests;
 
 #[cfg(test)]
 mod unanswered_tests {

@@ -5266,6 +5266,79 @@ fn end_on_one_edge(p: &Point, q: &Point) -> bool {
         })
 }
 
+/// Whether the curve passes by the point of `cut`, which cuts it only through its gap. The gap is how far
+/// the point's members are from each other, two seams' ends say, and a place within the reach and the gap of the
+/// point can be farther than the reach from each of them. It is so here, and an edge that ends at the
+/// point crosses the curve at a point of its own, one of `cuts`, within the reach of where this one would:
+/// the curve meets that edge there and not at its end (#4242: a disc's seam starts 7e-6 from the bore's
+/// and 1.14e-5 from the ridge of their two rounds, and crosses the ridge 1.18e-5 on).
+///
+/// Only at a touch of the two faces, whose place along the curve is loose: where the point is a proper crossing it is the
+/// curve's own, as the rim of a hole is that stands within the gap of another layer's.
+///
+/// The point stays one of its own, joined by its edges. A member on a face alone says nothing of its own here:
+/// its foot is the point's, and the cut stands.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop: the cuts beside it and the point's members are paid for before they
+/// are read.
+#[allow(clippy::too_many_arguments)]
+fn ends_short_of(
+    ops: Operands<'_>,
+    points: [&[Point]; 2],
+    curve: &Curve,
+    on_curve: &Cuts<'_>,
+    (t, i): (f64, usize),
+    cuts: &[(f64, usize)],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    stop.check()?;
+    let Some(p) = merged(points, i).filter(|p| p.tangent) else {
+        return Ok(false);
+    };
+    // A member is no farther from the curve than its point is, and the gap.
+    if curve.point(t).distance(p.at) + p.gap <= reach {
+        return Ok(false);
+    }
+    let members: usize = p.on.iter().map(Vec::len).sum();
+    budget.charge(u64::try_from(cuts.len().saturating_add(members)).unwrap_or(u64::MAX))?;
+    let sides = || [Side::A, Side::B].into_iter().zip(&p.on);
+    let at = curve.point(t);
+    let crossed = cuts.iter().any(|&(u, j)| {
+        merged(points, j).is_some_and(|q| {
+            !q.tangent
+                && curve.point(u).distance(at) <= reach
+                && sides().zip(&q.on).any(|((side, ps), qs)| {
+                    qs.iter().any(|o| {
+                        matches!(*o, On::Edge { edge, .. }
+                        if ops.of(side).edge(edge).is_some_and(|ed| {
+                            ps.iter().any(|a| matches!(*a, On::Vertex(v) if ed.ends().contains(&v)))
+                        }))
+                    })
+                })
+        })
+    });
+    Ok(crossed
+        && sides().all(|(side, on)| {
+            on.iter().all(|o| {
+                let member = match *o {
+                    On::Vertex(v) => ops.of(side).vertex(v).map(scx_brep::Vertex::point),
+                    On::Edge { edge, t } => {
+                        ops.of(side).edge(edge).and_then(|ed| match ed.shape() {
+                            EdgeShape::Curve { curve, .. } => Some(curve.point(t)),
+                            EdgeShape::Collapsed => None,
+                        })
+                    }
+                    On::Face { .. } => return true,
+                };
+                member.is_some_and(|m| on_curve.at(m, reach).is_none())
+            })
+        }))
+}
+
 /// Whether `p` stands beside `q`'s cut: [`end_on_one_edge`], or `p` lies on an edge `q` lies
 /// on, as an end of it, or (where `line`) as any point of it: beside where `q` meets that
 /// edge, `p` bounds the strip there. On a line where two
@@ -12465,7 +12538,19 @@ fn sections(
     // crosses the seam, held with the meridian's foot 8.1e-6 from it, cut the section circle
     // at the crossing too, and the closed circle ran from the crossing's point to the vertex's).
     // perf: one curve point per near merged point, and the beside test per widened cut.
+    // Nor does a point cut it at all whose every member is farther than the reach from it, beside where an
+    // edge that ends at the point crosses it ([`ends_short_of`]).
+    // perf: for a widened cut with such a crossing beside it only, one foot on the curve per member.
     widened.retain(|&cut| !stands_beside(cut, &cuts));
+    let mut held = Vec::with_capacity(widened.len());
+    for cut in widened {
+        if !ends_short_of(
+            ops, points, &c.curve, &on_curve, cut, &cuts, reach, budget, stop,
+        )? {
+            held.push(cut);
+        }
+    }
+    let widened = held;
     cuts.extend(widened);
     // An oblique cut at a tangent point whose dip the curve crosses is not where the curve
     // meets the point's edge: the edge dips across the other face and the curve meets it at
@@ -17721,6 +17806,19 @@ fn drop_loose(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
+    // A wall's own seam that stands for no section ([`beside_its_section`]): out before the corners are read.
+    let mut kept = Vec::with_capacity(stretches.len());
+    for l in stretches.drain(..) {
+        let wall = (ops.of(l.side).edge(l.edge)).and_then(rim_touch::seam_of);
+        if let Some(wall) = wall
+            && let Some([at, to]) = beside_its_section(sections, &l, wall, points, budget, stop)?
+            && no_film(ops, touched, readings, &l, [at, to], budget, stop)?
+        {
+            continue;
+        }
+        kept.push(l);
+    }
+    *stretches = kept;
     let key = |l: &Lying| (l.side, l.edge, l.face, l.ends);
     loop {
         // The place where a stretch dangles, if it does, and its other end.
@@ -17770,6 +17868,82 @@ fn drop_loose(
     }
 }
 
+/// Whether `l`, a piece of the own seam of `wall`, crosses the face it lies on at an end of it, where the section
+/// of the wall and the face goes on both ways, where none of that section comes to its other end (#4242: two rounds a
+/// few 1e-9 mm apart between the crossing of their rails and the curve they share, where the seam of the one
+/// crosses that curve and then passes 7.4e-6 from the corner the other's rail has at its own seam). The section
+/// is there whole, so the piece stands for none of it, and a seam parts nothing on its own wall. Kept, it cut off
+/// a corner of the face that lies all over within the resolution of the wall, on no side of it that could be told.
+/// The places of the crossing and of the other end, for [`no_film`]: a rod's seam under a block's top meets the section
+/// so too where it comes out of the top, and there it stands for the film between the two.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+// perf: four looks at every section's numbers at most, for a seam's piece that crosses the face at an end; a unit for
+// each full 16 of them.
+fn beside_its_section(
+    sections: &[Section],
+    l: &Lying,
+    wall: FaceId,
+    points: [&[Point]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point3; 2]>, BooleanError> {
+    stop.check()?;
+    let [low, high] = l.ends;
+    let crossings = [[low, high], [high, low]].map(|[i, other]| {
+        merged(points, i)
+            .filter(|q| crosses_there(l, q))
+            .map(|q| (q.at, i, other))
+    });
+    if crossings.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    budget.charge(u64::try_from(sections.len() / 16).unwrap_or(u64::MAX))?;
+    let faces = match l.side {
+        Side::A => [wall, l.face],
+        Side::B => [l.face, wall],
+    };
+    // how many ends of the section are at the point
+    let met = |i: usize| -> usize {
+        let of = sections.iter().filter(|s| s.faces == faces);
+        of.filter_map(|s| s.ends)
+            .map(|e| e.iter().filter(|&&k| k == i).count())
+            .sum()
+    };
+    Ok(crossings.into_iter().flatten().find_map(|(at, i, other)| {
+        let end = merged(points, other)?;
+        (met(i) > 1 && met(other) == 0).then_some([at, end.at])
+    }))
+}
+
+/// Whether the walls of the edge of `l` are near the face it lies on, from the crossing `at` to the piece's
+/// other end `to`, only as they cross it there ([`short_of_a_film`](crate::contact::short_of_a_film)).
+///
+/// # Errors
+///
+/// Those of the readings.
+fn no_film(
+    ops: Operands<'_>,
+    touched: &Touched,
+    readings: &mut Readings,
+    l: &Lying,
+    [at, to]: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some((walls, (other, gap), reach)) = walls_beside(ops, touched, readings, l, budget, stop)?
+    else {
+        return Ok(false);
+    };
+    Ok(!walls.is_empty()
+        && walls.iter().all(|(w, own)| {
+            let reads = (reach, gap + own);
+            crate::contact::short_of_a_film(w, &other, (to, at), reads, budget, stop)
+        }))
+}
+
 /// Whether the edge of `l` crosses the face it lies on at `q`, inside both.
 fn crosses_there(l: &Lying, q: &Point) -> bool {
     let k = usize::from(l.side == Side::B);
@@ -17785,6 +17959,49 @@ fn crosses_there(l: &Lying, q: &Point) -> bool {
         )
 }
 
+/// The walls of the edge of `l` and the face it lies on, each as it is read ([`Readings`]) with how far that stands
+/// from it, and the reach the piece was read within; `None` where the edge or the face is not there.
+///
+/// # Errors
+///
+/// Those of the readings.
+#[allow(clippy::type_complexity)]
+fn walls_beside(
+    ops: Operands<'_>,
+    touched: &Touched,
+    readings: &mut Readings,
+    l: &Lying,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Vec<(Surface, f64)>, (Surface, f64), f64)>, BooleanError> {
+    let (Some(ed), Some(face)) = (
+        ops.of(l.side).edge(l.edge),
+        ops.of(l.side.other()).face(l.face),
+    ) else {
+        return Ok(None);
+    };
+    let mut surface = |side: Side, f: Face<'_>| -> Result<(Surface, f64), BooleanError> {
+        Ok(readings.of(ops, side, f, budget, stop)?.map_or_else(
+            || (f.surface().clone(), 0.0),
+            |r| (r.surface().clone(), r.gap),
+        ))
+    };
+    let other = surface(l.side.other(), face)?;
+    let mut walls = Vec::new();
+    for f in ed.fins().filter_map(|x| ops.of(l.side).face(x.face)) {
+        walls.push(surface(l.side, f)?);
+    }
+    let Some(parts) = touched.parts(l.side.other(), l.face) else {
+        return Ok(None);
+    };
+    // The reach the piece was read within ([`lying`]).
+    let face_acc =
+        crate::contact::face_accuracy_by_place(ops, parts, l.side.other(), l.edge, budget, stop)?
+            .widest();
+    let reach = ops.coincidence(recorded(ed.accuracy()), face_acc);
+    Ok(Some((walls, other, reach)))
+}
+
 /// Whether a wall of the edge of `l` is proved to pass the face it lies on beside `at`, a point
 /// of the edge ([`passes_beside`](crate::contact::passes_beside)), or, where the edge `crosses` the
 /// face at the piece's other end, every wall to be near it only beside that crossing
@@ -17798,31 +18015,10 @@ fn wall_passes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let (Some(ed), Some(face)) = (
-        ops.of(l.side).edge(l.edge),
-        ops.of(l.side.other()).face(l.face),
-    ) else {
+    let Some((walls, (other, gap), reach)) = walls_beside(ops, touched, readings, l, budget, stop)?
+    else {
         return Ok(false);
     };
-    let mut surface = |side: Side, f: Face<'_>| -> Result<(Surface, f64), BooleanError> {
-        Ok(readings.of(ops, side, f, budget, stop)?.map_or_else(
-            || (f.surface().clone(), 0.0),
-            |r| (r.surface().clone(), r.gap),
-        ))
-    };
-    let (other, gap) = surface(l.side.other(), face)?;
-    let mut walls = Vec::new();
-    for f in ed.fins().filter_map(|x| ops.of(l.side).face(x.face)) {
-        walls.push(surface(l.side, f)?);
-    }
-    let Some(parts) = touched.parts(l.side.other(), l.face) else {
-        return Ok(false);
-    };
-    // The reach the piece was read within ([`lying`]).
-    let face_acc =
-        crate::contact::face_accuracy_by_place(ops, parts, l.side.other(), l.edge, budget, stop)?
-            .widest();
-    let reach = ops.coincidence(recorded(ed.accuracy()), face_acc);
     let passes = walls.iter().any(|(w, own)| {
         crate::contact::passes_beside(w, &other, at, (reach, gap + own), budget, stop)
     });
@@ -19447,6 +19643,10 @@ fn lying(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "beside_seam_tests.rs"]
+mod beside_seam_tests;
 
 #[cfg(test)]
 mod circle_bulge_tests {
