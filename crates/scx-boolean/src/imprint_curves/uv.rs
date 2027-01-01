@@ -75,6 +75,7 @@ use scx_surface::{
 use super::{Cut, CutRefusal, CutUnsupported, Imprinted, Piece, coincidence, imprint_kept};
 use crate::contact::On;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
+use crate::faceface::curve_failed;
 use crate::geom::recorded;
 use crate::points::Point;
 
@@ -206,7 +207,9 @@ pub(super) fn imprint_uv(
     for (i, c) in cuts.iter().enumerate() {
         let before = kept.len();
         let mut ms = on.get(i).cloned().unwrap_or_default();
-        landed(body, c, view, &rims, &mut marks, coin, &mut ms);
+        landed(
+            body, c, view, &rims, &mut marks, coin, &mut ms, budget, stop,
+        )?;
         pieces(i, c, ms, view, surface, &mut marks, coin, &mut kept)?;
         if kept.len() == before {
             return Err(refuse(CutRefusal::Misses(i)));
@@ -251,7 +254,10 @@ fn at_home(surface: &Surface) -> Option<Surface> {
 /// of the two (row PF7665). The piece keeps the curve in space, so the curve's own end must
 /// reach the edge there, and its image on the surface too: the image stands up to the zone off
 /// the curve, and may be within the coincidence of an edge the curve is farther from. An end
-/// already at a mark, or past the face, is left.
+/// already at a mark, or past the face, is left. The foot on an edge of a NURBS curve is a
+/// search under `budget` ([`Curve::invert_within`]), and one that fails is no answer that the
+/// end is off that edge ([`curve_failed`]).
+#[expect(clippy::too_many_arguments, reason = "the call's read-only context")]
 fn landed(
     body: &Brep,
     c: &Read,
@@ -260,9 +266,11 @@ fn landed(
     marks: &mut Vec<Mark>,
     coin: f64,
     ms: &mut Vec<(f64, usize)>,
-) {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
     if c.closed || c.turn {
-        return;
+        return Ok(());
     }
     let met = |m: &(f64, usize)| m.0;
     let first = ms.iter().map(met).reduce(f64::min);
@@ -276,21 +284,23 @@ fn landed(
         if !hangs {
             continue;
         }
-        let foot = |r: &Rim| -> Option<(f64, EdgeId, f64)> {
-            let EdgeShape::Curve { curve, .. } = body.edge(r.edge)?.shape() else {
-                return None;
+        let mut near: Option<(f64, EdgeId, f64)> = None;
+        for r in rims {
+            let Some(EdgeShape::Curve { curve, .. }) = body.edge(r.edge).map(scx_brep::Edge::shape)
+            else {
+                continue;
             };
-            let t = curve.invert(own, Some(&r.t)).ok()?.foot().at;
-            let t = t.clamp(r.t.min(), r.t.max());
+            let found = curve
+                .invert_within(own, Some(&r.t), budget, stop)
+                .map_err(|e| curve_failed(e, r.edge, crate::geom::Side::A))?;
+            let t = found.foot().at.clamp(r.t.min(), r.t.max());
             let on = curve.point(t);
             let d = on.distance(own).max(on.distance(at));
-            (d <= coin).then_some((d, r.edge, t))
-        };
-        let Some((_, edge, t)) = rims
-            .iter()
-            .filter_map(foot)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-        else {
+            if d <= coin && near.is_none_or(|n| d < n.0) {
+                near = Some((d, r.edge, t));
+            }
+        }
+        let Some((_, edge, t)) = near else {
             continue;
         };
         marks.push(Mark {
@@ -300,6 +310,7 @@ fn landed(
         });
         ms.push((end, marks.len() - 1));
     }
+    Ok(())
 }
 
 /// Each curve's span and pcurve on the face's surface.

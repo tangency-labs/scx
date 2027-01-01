@@ -471,6 +471,138 @@ fn a_spline_that_stops_a_hair_short_of_an_edge_ends_on_it() {
     }
 }
 
+/// A line that comes to a spline edge at a small slope and stops short of it by no more than the
+/// coincidence ends on it, as on a straight edge. No foot was looked for on a spline of degree 2
+/// or more, so the line hung where the two meet further along than the zone (refused `Dangles`,
+/// #4492). The edge is the parabola `y = 5 + k x (10 - x)`, on a plane and on the plane as a
+/// spline surface. Two lines go from its end at `x = 10` by the place `g` under it at `10 - w` to
+/// the place `d` under it at `10 - 2 w`: between them and it lie `k w^3 / 3 + g w + d w / 2`, and
+/// `50 + 500 k / 3` under all of it. One that stops 2e-5 short, twice the coincidence, hangs
+/// still. Each written either way.
+#[test]
+fn a_line_that_stops_a_hair_short_of_a_spline_edge_ends_on_it() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    for (name, body, face) in bowed_tops() {
+        for (w, slope) in [1.0, 0.1, 0.01]
+            .into_iter()
+            .flat_map(|w| [0.1, 0.01, 0.003].map(|slope| (w, slope)))
+        {
+            for back in [false, true] {
+                for d in [0.0, 1e-9, 1e-7, 9e-7, 5e-6, 9e-6] {
+                    let what = format!("{name}, {w} at {slope}, {d} short, back {back}");
+                    let r = run(&body, face, &to_the_bow(w, slope * w, d, back))
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let cut = BOW * w * w * w / 3.0 + slope * w * w + 0.5 * d * w;
+                    let got = areas(&r);
+                    assert_eq!(got.len(), 2, "{what}: {got:?}");
+                    // each corner may move by the coincidence
+                    assert!(
+                        (got[0] - cut).abs() <= 1e-5 * w,
+                        "{what}: {got:?} for {cut}"
+                    );
+                    let rest = 50.0 + 500.0 * BOW / 3.0 - cut;
+                    assert!((got[1] - rest).abs() <= 1e-5, "{what}: {got:?}");
+                    assert!((volume(&r.done.body) - 1000.0).abs() <= 1e-5, "{what}");
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
+                        .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+                }
+            }
+        }
+        for back in [false, true] {
+            let got = run(&body, face, &to_the_bow(1.0, 0.01, 2e-5, back)).map(|r| areas(&r));
+            let hangs = usize::from(!back);
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(BooleanRefusal::Cut(
+                        CutRefusal::Dangles(i)
+                    ))) if i == hangs
+                ),
+                "{name}, {back}: {got:?}"
+            );
+        }
+    }
+}
+
+/// The search for the foot on a spline edge runs under the operation's budget: with less than the
+/// whole imprint takes, however little is missing, the answer is the spent budget and never that
+/// the line hangs (#4492).
+#[test]
+fn a_spent_budget_is_not_read_as_an_end_that_hangs() {
+    let doc = Document::default();
+    for (name, body, face) in bowed_tops() {
+        let cuts = to_the_bow(1.0, 0.01, 9e-7, false);
+        let under = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            imprint_curves(&body, face, &cuts, &mut cx).map(|r| r.regions.len())
+        };
+        // the least that is enough
+        let (mut less, mut enough) = (0, 1 << 24);
+        assert_eq!(under(enough), Ok(2), "{name}");
+        while enough - less > 1 {
+            let mid = less.midpoint(enough);
+            *(if under(mid).is_ok() {
+                &mut enough
+            } else {
+                &mut less
+            }) = mid;
+        }
+        let near = enough.saturating_sub(300)..enough;
+        for limit in (0..64).map(|i| i * enough / 64).chain(near) {
+            let got = under(limit);
+            assert!(
+                matches!(got, Err(BooleanError::Exhausted { .. })),
+                "{name}, {limit} of {enough}: {got:?}"
+            );
+        }
+    }
+}
+
+/// How far a [`bowed_tops`] edge bows: `k` in `y = 5 + k x (10 - x)`.
+const BOW: f64 = 0.01;
+
+/// The top of a cube of 10, under the parabola `y = 5 + k x (10 - x)`: on its plane, and on the
+/// plane as a spline surface.
+fn bowed_tops() -> [(&'static str, Brep, FaceId); 2] {
+    let doc = Document::default();
+    let made = block(&frame([0.0; 3]), [10.0; 3].map(Length::from_mm), &doc).unwrap();
+    let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let hull = vec![
+        [0.0, 5.0, 10.0],
+        [5.0, 5.0 + 50.0 * BOW, 10.0],
+        [10.0, 5.0, 10.0],
+    ];
+    let bow = scx_nurbs::NurbsCurve::new(knots, hull, None).unwrap();
+    let cut = Cut::whole(Curve::Nurbs(Arc::new(bow)));
+    let parted = run(&made.body, made.faces.top, &[cut]).unwrap();
+    let under = 50.0 + 500.0 * BOW / 3.0;
+    assert_areas(&parted, &[100.0 - under, under]);
+    let body = parted.done.body;
+    let mut faces = parted.regions.iter().map(|g| g.face);
+    let face = faces
+        .find(|f| (area(&body, *f) - under).abs() <= 1e-6)
+        .unwrap();
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    [("plane", body, face), ("spline surface", twin, face)]
+}
+
+/// Two lines on [`bowed_tops`]: from the bow's end at `x = 10` by the place `g` under it at
+/// `10 - w` to the place `d` under it at `10 - 2 w`.
+fn to_the_bow(w: f64, g: f64, d: f64, back: bool) -> [Cut; 2] {
+    let at = |x: f64, under: f64| Point3::new(x, 5.0 + BOW * x * (10.0 - x) - under, 10.0);
+    let mut by = [at(10.0, 0.0), at(10.0 - w, g), at(10.0 - 2.0 * w, d)];
+    if back {
+        by.reverse();
+    }
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    [[by[0], by[1]], [by[1], by[2]]]
+        .map(|[a, b]| Cut::over(Curve::Line(Line::through(a, b).unwrap()), over))
+}
+
 /// A closed spline round the wall of a mirrored cylinder, just each side of the coincidence
 /// (1e-5) under its rim: 1.1e-5 under, it parts a band that tall from the wall; 0.9e-5 under, it
 /// is on the rim all round, which is no cut.
