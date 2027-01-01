@@ -299,6 +299,8 @@ struct Known<'a> {
     runs: BTreeMap<EdgeId, Option<Arc<Run<'a>>>>,
     /// By the edge and the face beside the strip.
     rails: BTreeMap<(EdgeId, FaceId), Option<Rail<'a>>>,
+    /// By the first of the faces asked, which are all pieces of one.
+    beside: BTreeMap<FaceId, Arc<[Side<'a>]>>,
     /// By the name of the face that is cut back, and the face behind its edge.
     cuts: BTreeMap<(FaceId, FaceId), Cut>,
 }
@@ -458,7 +460,7 @@ fn crossing(a: &Side<'_>, b: &Side<'_>) -> bool {
 impl<'a> Work<'a, '_> {
     fn shape(&mut self, face: FaceId) -> Result<StripShape, BodyqError> {
         let strip = self.joined(face)?;
-        let sides = self.beside(&strip, &BTreeSet::new())?;
+        let sides = self.beside(&strip)?;
         let mut fits: Vec<(usize, usize, Fit)> = Vec::new();
         for (i, a) in sides.iter().enumerate() {
             self.pay(sides.len() - i)?;
@@ -574,18 +576,24 @@ impl<'a> Work<'a, '_> {
         Ok(out)
     }
 
-    /// The faces beside `strip`, each joined with its pieces, without those of `but`.
-    fn beside(
-        &mut self,
-        strip: &[FaceId],
-        but: &BTreeSet<FaceId>,
-    ) -> Result<Vec<Side<'a>>, BodyqError> {
+    /// The faces beside `strip`, each joined with its pieces.
+    fn beside(&mut self, strip: &[FaceId]) -> Result<Arc<[Side<'a>]>, BodyqError> {
+        self.pay(1)?;
+        let Some(&first) = strip.first() else {
+            return Ok(Arc::new([]));
+        };
+        if let Some(known) = self.known.beside.get(&first) {
+            return Ok(Arc::clone(known));
+        }
+        let sides: Arc<[Side<'a>]> = self.beside_read(strip)?.into();
+        self.known.beside.insert(first, Arc::clone(&sides));
+        Ok(sides)
+    }
+
+    fn beside_read(&mut self, strip: &[FaceId]) -> Result<Vec<Side<'a>>, BodyqError> {
         let mut sides: Vec<Side<'a>> = Vec::new();
         let mut known: BTreeMap<FaceId, usize> = BTreeMap::new();
         for (edge, from, other) in self.outline(strip)? {
-            if but.contains(&other) {
-                continue;
-            }
             let Some(rail) = self.rail(edge, [from, other], 0)? else {
                 continue;
             };
@@ -1244,7 +1252,7 @@ impl<'a> Work<'a, '_> {
 
     fn cut_back_read(&mut self, side: &Side<'_>, behind: FaceId) -> Result<Cut, BodyqError> {
         let faces = self.joined(behind)?;
-        let beside = self.beside(&faces, &BTreeSet::new())?;
+        let beside = self.beside(&faces)?;
         self.pay(beside.len())?;
         let Some(own) = beside.iter().position(|s| side.faces.contains(&s.name)) else {
             return Ok(Cut::NONE);
@@ -1311,7 +1319,7 @@ impl<'a> Work<'a, '_> {
         let Some(&face) = near.faces.first() else {
             return Ok(false);
         };
-        let beside = self.beside(&near.faces, &BTreeSet::new())?;
+        let beside = self.beside(&near.faces)?;
         self.pay(beside.len() * strip.len())?;
         let at = beside.iter().position(|s| strip.contains(&s.name));
         for (i, behind) in beside.iter().enumerate() {
