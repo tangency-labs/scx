@@ -994,12 +994,12 @@ fn line_off(b: &Brep, e: EdgeId, y: f64, z: f64) -> Brep {
 }
 
 /// The edge where a round of 15.015 runs out into a wall 30 high, written 3e-6 and 2e-5 off along the wall, both ways, as a line
-/// and as a spline, in three sizes. A round counts to the wall up to half of it, 15.015 with the 1 in 1000: one
+/// and as a spline, in five sizes, on the exact part and on its spline copy. A round counts to the wall up to half of it, 15.015 with the 1 in 1000: one
 /// 1e-6 smaller does, one 1e-6 bigger does not. The answer for the bevel above is that of the faces, or uncertain.
 #[test]
 fn a_round_ends_where_it_runs_into_the_face_and_not_where_its_edge_is_written() {
     let (mut wrong, mut open) = (Vec::new(), 0);
-    for scale in [1.0, 0.1, 0.01] {
+    for scale in [1.0, 0.1, 0.01, 1e-3, 1e-4] {
         for (a, past, right) in [
             (8.0, -1e-6, EQUAL_OR_NOT),
             (8.0, 1e-6, "other"),
@@ -1016,27 +1016,31 @@ fn a_round_ends_where_it_runs_into_the_face_and_not_where_its_edge_is_written() 
                 [2.0 * h, h],
             ]);
             let b = fillet(&bar, &[[20.0, 0.0, 0.0]], r);
-            let strip = face_at(&b, [20.0, 0.5 * a, h - 0.5 * a]);
-            let wall = face_at(&b, [20.0, 0.0, 0.5 * (r + h - a)]);
-            let s = r * (1.0 - 0.5f64.sqrt());
-            let e = between(&b, wall, face_at(&b, [20.0, s, s]));
-            for off in [0.0, 3e-6, -3e-6, 2e-5, -2e-5] {
-                for (how, b) in [
-                    ("line", line_off(&b, e, 0.0, off)),
-                    ("spline", written_off(&b, e, 0.0, off)),
-                ] {
-                    let [got, _] = asked(&b, [strip, wall]);
-                    open += usize::from(got == "uncertain");
-                    if got != right && (off == 0.0 || got != "uncertain") {
-                        wrong.push(format!("{scale} {a} {past:e} {off:e} {how}: {got}"));
+            let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            for (kind, b) in [("exact", b), ("net", net)] {
+                let strip = face_at(&b, [20.0, 0.5 * a, h - 0.5 * a]);
+                let wall = face_at(&b, [20.0, 0.0, 0.5 * (r + h - a)]);
+                let s = r * (1.0 - 0.5f64.sqrt());
+                let e = between(&b, wall, face_at(&b, [20.0, s, s]));
+                for off in [0.0, 3e-6, -3e-6, 2e-5, -2e-5] {
+                    for (how, b) in [
+                        ("line", line_off(&b, e, 0.0, off)),
+                        ("spline", written_off(&b, e, 0.0, off)),
+                    ] {
+                        let [got, _] = asked(&b, [strip, wall]);
+                        open += usize::from(got == "uncertain");
+                        if got != right && (off == 0.0 || got != "uncertain") {
+                            wrong.push(format!("{scale} {a} {past:e} {off:e} {kind} {how}: {got}"));
+                        }
                     }
                 }
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // where the round could be on either side of the limit
-    assert!(open >= 24, "{open}");
+    // of 400, those where the round could be on either side of the limit
+    println!("uncertain: {open}");
+    assert!(open >= 80, "{open}");
 }
 
 /// A plate 10 thick whose end is one half round: its side runs out into the round 18 from the top, and there is no
