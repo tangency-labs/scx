@@ -273,6 +273,11 @@ fn imprinted_on(
     let reach = reach_of(&boundary);
     let cuts = read(body, view, curves, &frame, reach, res, budget, stop)?;
     let coin = coincidence(body, res);
+    let uses = view.loops().flat_map(scx_brep::Loop::uses);
+    let corners: Vec<Point3> = uses
+        .flat_map(|u| u.edge().ends())
+        .filter_map(|v| body.vertex(v).map(scx_brep::Vertex::point))
+        .collect();
     let mut pts: Vec<Point2> = Vec::new();
     let mut marks: Vec<Vec<(usize, Point2)>> = vec![Vec::new(); cuts.len()];
     // Two circles touching meet at their touch, a closed form: each is parted there, as the
@@ -297,6 +302,18 @@ fn imprinted_on(
                 for at in meets(p, q, res, budget, stop, &mut 0.0)? {
                     note(&mut marks, &mut pts, i, at, coin);
                 }
+            }
+        }
+        // An end at a corner may be a rounding short of both the edges that meet there, and so
+        // between the ends of neither: no meet tells it.
+        for t in [c.span.min(), c.span.max()] {
+            let end = c.curve.point(t);
+            let at = local(&frame, end).0;
+            let told = marks
+                .get(i)
+                .is_some_and(|m| m.iter().any(|(_, q)| dist(*q, at) <= coin));
+            if !c.closed && !told && corners.iter().any(|q| q.distance(end) <= coin) {
+                note(&mut marks, &mut pts, i, at, coin);
             }
         }
         for (j, d) in cuts.iter().enumerate().skip(i + 1) {

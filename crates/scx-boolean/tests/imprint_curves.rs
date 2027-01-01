@@ -1503,3 +1503,84 @@ fn lines_and_arcs_drawn_end_to_end_cut_the_shape_they_close() {
         assert_areas(&run(&body, top, &cuts).unwrap(), &[inside, 1.0 - inside]);
     }
 }
+
+/// A line to a face's inner corner cuts the face there wherever its end lies round the corner,
+/// within the coincidence of it. An end short of both edges that meet at the corner is between
+/// the ends of neither, and no edge told it (refused `Dangles`, #4489). The face is the unit
+/// square less what lies at `x > 1/2` under the line from the corner `(1/2, 1/2)` to `(1, s)`:
+/// square to the other edge, blunter and sharper. A line from `(0, y)` to the corner leaves
+/// `(y + 1/2) / 4` under it; two of them, their ends apart round the corner, leave a triangle of
+/// `1/8` between them. One that stops 2e-5 short, twice the coincidence, hangs still.
+#[test]
+fn a_line_to_an_inner_corner_ends_on_it_from_every_side() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let (cube, top) = cube();
+    let segment = |a: [f64; 2], b: [f64; 2], back: bool| {
+        let (a, b) = if back { (b, a) } else { (a, b) };
+        let line = Line::through(Point3::new(a[0], a[1], 1.0), Point3::new(b[0], b[1], 1.0));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        Cut::over(Curve::Line(line.unwrap()), over)
+    };
+    let corner = [0.5, 0.5];
+    let round = [-1.0, 0.0, 1.0].map(|x| [-1.0, 0.0, 1.0].map(|y| [x, y]));
+    for s in [0.5, 0.8, 0.1] {
+        let out = [
+            segment([0.5, 0.0], corner, false),
+            segment(corner, [1.0, s], false),
+        ];
+        let parted = run(&cube, top, &out).unwrap();
+        let left = 1.0 - 0.25 * (0.5 + s);
+        let body = &parted.done.body;
+        let is_left = |f: &FaceId| (area(body, *f) - left).abs() <= 1e-9;
+        let mut faces = parted.regions.iter().map(|g| g.face);
+        let face = faces.find(is_left).unwrap();
+        let mut holds = |cuts: &[Cut], want: &mut [f64], what: &str| {
+            let r = run(body, face, cuts).unwrap_or_else(|e| panic!("{s}, {what}: {e:?}"));
+            want.sort_by(f64::total_cmp);
+            let got = areas(&r);
+            assert_eq!(got.len(), want.len(), "{s}, {what}: {got:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!((*g - *w).abs() <= 1e-6, "{s}, {what}: {got:?}");
+            }
+            assert!((volume(&r.done.body) - 1.0).abs() <= 1e-6, "{s}, {what}");
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
+                .unwrap_or_else(|e| panic!("{s}, {what}: contract {e:?}"));
+        };
+        for back in [false, true] {
+            for d in [1e-14, 1e-9, 1e-6] {
+                for [x, y] in round.into_iter().flatten() {
+                    let at = [0.5 + x * d, 0.5 + y * d];
+                    let across = [0.5 - x * d, 0.5 - y * d];
+                    let what = format!("{x} {y} times {d}, back {back}");
+                    // level: where the other edge is level too, the line runs beside it
+                    let level = segment([0.0, at[1]], at, back);
+                    holds(&[level], &mut [0.25, left - 0.25], &what);
+                    let high = segment([0.0, 0.8], at, back);
+                    holds(
+                        std::slice::from_ref(&high),
+                        &mut [0.325, left - 0.325],
+                        &what,
+                    );
+                    let low = segment([0.0, 0.3], across, !back);
+                    holds(&[high, low], &mut [0.125, 0.2, left - 0.325], &what);
+                }
+            }
+            for y in [0.5, 0.8] {
+                let short = 2e-5 / fmath::hypot(y - 0.5, 0.5);
+                let at = [0.5 - 0.5 * short, 0.5 + (y - 0.5) * short];
+                let got = run(body, face, &[segment([0.0, y], at, back)]).map(|r| areas(&r));
+                assert!(
+                    matches!(
+                        got,
+                        Err(BooleanError::Refused(BooleanRefusal::Cut(
+                            CutRefusal::Dangles(0)
+                        )))
+                    ),
+                    "{s}, {y} {back}: {got:?}"
+                );
+            }
+        }
+    }
+}
