@@ -3,6 +3,7 @@
 //! no budget (a face's boundary, its seam's lines, a draft's checks).
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_surface::Surface;
 
 /// How many stored poles, uses or whole polynomial spans one unit reads, a unit being one enclosure
 /// of a single span.
@@ -10,6 +11,16 @@ pub(crate) const READ_PER_UNIT: usize = 16;
 /// The most units of one step: past it the reading ends with no answer, since nothing is asked and no
 /// stop is seen within a step.
 pub(crate) const MOST_AT_ONCE: usize = 1 << 16;
+
+/// The points `surface`'s net stores, which a compare with another or a search for a collapsed line goes
+/// through, and of a procedural surface the numbers of its definition; at least one.
+pub(crate) fn net(surface: &Surface) -> usize {
+    match surface {
+        Surface::Nurbs(n) => 1 + n.points().points().len(),
+        Surface::Procedural(p) => 1 + p.reads() + p.net().points().points().len(),
+        _ => 1,
+    }
+}
 
 /// The budget and the stop of a caller that has them, or nobody's: one way through the same work for
 /// both. What a step takes is reckoned only where somebody pays.

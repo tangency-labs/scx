@@ -51,7 +51,7 @@ use crate::finish::{FinishCause, Unfinished};
 use crate::id::{EdgeId, Entity, EntityKind, FaceId, RegionId, ShellId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
-use crate::paying::{Purse, READ_PER_UNIT};
+use crate::paying::{Purse, READ_PER_UNIT, net};
 use crate::record::{
     CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, MadeOver, RegionRecord,
     ShellRecord, UseGeom, VertexRecord,
@@ -129,16 +129,6 @@ struct After {
 /// The passes the history makes over the tables and its own entries for the three kinds together: each
 /// kind's origins, new entities, merges and pieces, and the touches of the kept ones.
 const HISTORY_PASSES: usize = 8;
-
-/// The points and numbers a compare of `surface` with another reads, at least one: of a procedural
-/// surface those of its definition too.
-fn net(surface: &Surface) -> usize {
-    match surface {
-        Surface::Nurbs(n) => 1 + n.points().points().len(),
-        Surface::Procedural(p) => 1 + p.reads() + p.net().points().points().len(),
-        _ => 1,
-    }
-}
 
 /// The points a compare of an edge's shape with another reads, at least one.
 fn poles(edge: &EdgeGeom) -> usize {
@@ -497,13 +487,17 @@ impl Draft {
     /// - the structure checks: a unit for each record they read, and one for each 16 of its uses, fins,
     ///   wires and lone vertices, or of the entries of a pass over them all, where an id of a removed
     ///   record counts as one that is there;
+    /// - the geometry checks: a unit for each point evaluated of a curve or a surface with stored poles, and
+    ///   one for a row of an edge's or a use's samples on any other; one for each enclosure of a curve's
+    ///   span or of a piece of a surface, and for each 16 of the samples, sides or stored poles a pass
+    ///   goes over;
     /// - the radial order: a unit for each face read at a sample of an edge with more than two fins, and before
     ///   that the edges and the uses of their fins' faces, as the records above;
     /// - what follows the checks, the same way: the history of the edit, the boxes its faces keep, and the
     ///   contacts of the features left out. All of it is read before the body is written, so that the
     ///   draft stays whole.
     ///
-    /// Not paid for yet, nor ended by `stop`: the geometry checks and the orientation.
+    /// Not paid for yet, nor ended by `stop`: the orientation.
     ///
     /// Three things are asked first, for nothing, in this order: whether `stop` is set, whether an edge is
     /// still without its curve, and whether the outside region is there and void. So a stop that was set

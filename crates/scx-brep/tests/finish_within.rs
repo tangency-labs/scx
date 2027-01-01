@@ -360,7 +360,7 @@ fn deleted_slots_are_paid_for() {
     }
 }
 
-/// The loops of a face are gone through to count its uses, and paid for before.
+/// The loops of a face are gone through to count its uses, and paid for before, each a unit at least.
 #[test]
 fn empty_loops_are_paid_for() {
     const LOOPS: usize = 64 * 1024;
@@ -372,7 +372,7 @@ fn empty_loops_are_paid_for() {
     let empty = StructureCause::EmptyLoop { face: f, lp: 1 };
     assert_eq!(cause, FinishCause::Structure(empty));
     let used = units(&d);
-    assert!(used >= LOOPS as u64 / 16, "{used}");
+    assert!(used >= LOOPS as u64, "{used}");
 }
 
 /// A face written back with a copy of its boundary is compared with what it was, every point of the
@@ -431,7 +431,7 @@ fn the_units_grow_with_the_body() {
         println!("{} {small:?} {large:?}", kind.name());
         assert!(large.0 <= small.0 * (ratio + 1), "{}", kind.name());
         if !large.2 {
-            assert!(large.0 <= 12 * large.1, "{}", kind.name());
+            assert!(large.0 <= 50 * large.1, "{}", kind.name());
         }
     }
 }

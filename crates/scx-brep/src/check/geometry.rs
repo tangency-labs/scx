@@ -44,8 +44,11 @@ use scx_nurbs_surface::{Collapse, CollapseCause, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Definition, Pole, Surface};
 
 use super::{Sel, each};
+use crate::boundary::{Boundary, part_work};
+use crate::content::Pay;
 use crate::finish::GeometryCause;
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::paying::{READ_PER_UNIT, net};
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
@@ -68,6 +71,39 @@ const PROBES: usize = 10;
 /// The slack, relative to the period, on the span of a face's loops in a closed direction:
 /// the rounding of a pcurve's ends at a seam, not a distance.
 const WRAP_SLACK: f64 = 1e-9;
+
+/// What [`near_domain`] evaluates at most for one point, its net's lines apart: points, speeds and a
+/// displacement.
+const NEAR_POINTS: usize = 8;
+
+/// What [`closure`] evaluates at most for one joint open by more than its speed tells, as
+/// [`NEAR_POINTS`].
+const JOINT_POINTS: usize = 8;
+
+/// What a row of an edge's or a use's samples comes to: a unit for each point of a curve or a surface
+/// that `stores` poles, and one for each [`READ_PER_UNIT`] begun of any other, whose points take
+/// some hundredths of a microsecond each.
+const fn row(stores: bool) -> usize {
+    let points = SEGMENTS + 1;
+    if stores {
+        points
+    } else {
+        points.div_ceil(READ_PER_UNIT)
+    }
+}
+
+/// [`row`] on `edge`; nothing on a collapsed one, which has no curve.
+const fn edge_row(edge: &EdgeGeom) -> usize {
+    match &edge.shape {
+        EdgeShape::Curve { curve, .. } => row(matches!(curve, scx_curve::Curve::Nurbs(_))),
+        EdgeShape::Collapsed => 0,
+    }
+}
+
+/// Pays for a pass over `entries`: a unit for each [`READ_PER_UNIT`] begun.
+fn pass<E>(entries: usize, pay: &mut Pay<'_, E>) -> Result<(), E> {
+    pay(entries.div_ceil(READ_PER_UNIT))
+}
 
 /// How far an entity may stand from what it stands for.
 pub(super) fn reach(recorded: Option<&Arc<Recorded>>, res: Resolution) -> f64 {
@@ -372,27 +408,34 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
     !at_line && joint_by(&net, uv, nearest, budget, true)
 }
 
-/// Every check on the selected edges, then the selected faces.
-pub(super) fn check(
+/// Every check on the selected edges, then the selected faces. `pay` is told of each step before it is
+/// taken: a unit for each point of a curve or a surface evaluated, those of the samples as [`row`]
+/// says, and for each enclosure of one span of a curve, and one for each [`READ_PER_UNIT`] entries of
+/// a pass over samples, sides or poles.
+pub(super) fn check<E: From<GeometryCause>>(
     t: &Tables,
     res: Resolution,
     edges: Sel<'_, EdgeId>,
     faces: Sel<'_, FaceId>,
-) -> Result<(), GeometryCause> {
+    pay: &mut Pay<'_, E>,
+) -> Result<(), E> {
     // perf: a pass over the vertices, once a check, and only where an edge is about the resolution long.
     let at = OnceLock::new();
     // Touched edits walk the same immutable rows as the scheduled
     // path. Share only exact NURBS intervals, in the original order.
     let cache = match edges {
-        Sel::Only(ids) => Some(Rows::new(t, ids)),
+        Sel::Only(ids) => {
+            pass(ids.len(), pay)?;
+            Some(Rows::new(t, ids))
+        }
         Sel::All => None,
     };
     let rows = cache.as_ref().filter(|c| !c.slots.is_empty());
     each(&t.edges, edges, |id, edge| {
-        edge_check(rows, t, res, id, edge, &at)
+        edge_check(rows, t, res, id, edge, &at, pay)
     })?;
     each(&t.faces, faces, |id, face| {
-        face_from(rows, t, res, id, face, None)
+        face_from(rows, t, res, id, face, None, pay)
     })
 }
 
@@ -644,17 +687,19 @@ impl Rows {
     }
 }
 
-fn edge_check(
+fn edge_check<E: From<GeometryCause>>(
     rows: Option<&Rows>,
     t: &Tables,
     res: Resolution,
     id: EdgeId,
     edge: &EdgeGeom,
     at: &OnceLock<[f64; 3]>,
-) -> Result<(), GeometryCause> {
+    pay: &mut Pay<'_, E>,
+) -> Result<(), E> {
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
         return Ok(());
     };
+    pay(edge_row(edge))?;
     let re = reach(edge.accuracy.as_ref(), res);
     let mut local;
     let points = if let Some(row) = rows.and_then(|m| m.get(id, edge, *interval)) {
@@ -669,6 +714,9 @@ fn edge_check(
     if length > re {
         return Ok(());
     }
+    if at.get().is_none() {
+        pass(t.vertices.slots(), pay)?;
+    }
     let at = at.get_or_init(|| farthest_vertex(t));
     let allowed = short_of(points, re, res, *at, rounding_at(t, edge, res));
     if is_short(length, allowed) {
@@ -676,7 +724,8 @@ fn edge_check(
             edge: id,
             length: Length::from_mm(length),
             allowed: Length::from_mm(allowed),
-        });
+        }
+        .into());
     }
     Ok(())
 }
@@ -692,14 +741,15 @@ struct Joint {
     start_vertex: Option<Corner>,
 }
 
-fn face_from(
+fn face_from<E: From<GeometryCause>>(
     rows: Option<&Rows>,
     t: &Tables,
     res: Resolution,
     id: FaceId,
     face: &FaceRecord,
     mut seed: Option<ChainPart>,
-) -> Result<(), GeometryCause> {
+    pay: &mut Pay<'_, E>,
+) -> Result<(), E> {
     let surface = &face.surface;
     let dom = surface.domain();
     // The hull of every sample, per closed direction.
@@ -717,15 +767,16 @@ fn face_from(
             has_area,
         } = match seed.take() {
             Some(part) => part,
-            None => read_chain(rows, t, res, id, face, lp, &l.uses)?,
+            None => read_chain(rows, t, res, id, face, lp, &l.uses, pay)?,
         };
+        pass(2 * (joints.len() + ring.len()), pay)?;
         for joint in &joints {
             grow(joint.start);
         }
         for p in &ring {
             grow(*p);
         }
-        closure(surface, id, lp, &joints)?;
+        closure(surface, id, lp, &joints, pay)?;
         if has_area {
             let area = shoelace(&ring);
             // The first loop may run clockwise only on a surface with a direction without
@@ -749,16 +800,18 @@ fn face_from(
             // has one loop (a cell, filled on first read), else the loop's alone. A valid
             // body whose polygons agree does no more work.
             if !ok {
+                pass(4 * l.uses.len(), pay)?;
                 let outer = if face.loops.len() == 1 {
-                    face.is_bounded_region()
+                    let b = Boundary::of_by(face, &mut *pay)?;
+                    b.is_decided().then(|| b.is_bounded_region())
                 } else {
-                    l.is_outer(surface)
+                    l.is_outer_paid(surface, &mut *pay)?
                 };
                 ok = outer.is_some_and(ok_for);
             }
             // Asked only where the area's sign refused it, so a valid body does no more work.
-            if !ok && !self_reverse(l) {
-                return Err(GeometryCause::LoopOrientation { face: id, lp });
+            if !ok && !self_reverse(l, pay)? {
+                return Err(GeometryCause::LoopOrientation { face: id, lp }.into());
             }
         }
         rings.push(ring);
@@ -766,35 +819,37 @@ fn face_from(
     // Where the sampled polygons cover a place twice, the loops themselves decide (PF5100): a
     // valid body whose polygons do not does no more work.
     let zone = res.zone().mm();
-    let wraps = |k: &usize| {
-        wrapped_along(surface, hull, &rings, *k, res) && !held_to_one_place(face, *k, zone)
-    };
-    match [0, 1].into_iter().find(wraps) {
-        Some(direction) => Err(GeometryCause::FaceWraps {
-            face: id,
-            direction,
-        }),
-        None => Ok(()),
+    for direction in [0, 1] {
+        if wrapped_along(surface, hull, &rings, direction, res, pay)?
+            && !held_to_one_place(face, direction, zone, pay)?
+        {
+            return Err(GeometryCause::FaceWraps {
+                face: id,
+                direction,
+            }
+            .into());
+        }
     }
+    Ok(())
 }
 
 /// Whether the face of `surface` with the samples `rings`, spanning `hull`, covers a place
 /// twice by more than the zone along the direction `k` (`0` for `u`), which is closed.
-fn wrapped_along(
+fn wrapped_along<E>(
     surface: &Surface,
     hull: [Option<(f64, f64)>; 2],
     rings: &[Vec<Point2>],
     k: usize,
     res: Resolution,
-) -> bool {
-    let Some(period) = period_of(surface, k) else {
-        return false;
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    let (Some(period), Some(h)) = (period_of(surface, k), hull.get(k).copied()) else {
+        return Ok(false);
     };
-    hull.get(k)
-        .copied()
-        .flatten()
-        .and_then(|h| covered_twice(period, h, rings, k))
-        .is_some_and(|cover| !one_place(surface, rings, k, period, &cover, res))
+    match covered_twice(period, h, rings, k, pay)? {
+        Some(cover) => Ok(!one_place(surface, rings, k, period, &cover, res, pay)?),
+        None => Ok(false),
+    }
 }
 
 /// The period of `surface` along `k` (`0` for `u`), where it is closed there.
@@ -843,12 +898,17 @@ const FOLLOWED_PAIRS: usize = 1 << 22;
 /// helix two walls touch along, the strip of the wall between two of its turns), is read by its
 /// chord on both. Each side moved outward on its own would read the strip as wider than the period
 /// by twice the image's own bow, along rows it slants little across.
-fn held_to_one_place(face: &FaceRecord, k: usize, zone: f64) -> bool {
+fn held_to_one_place<E>(
+    face: &FaceRecord,
+    k: usize,
+    zone: f64,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
     let Some(period) = period_of(&face.surface, k) else {
-        return false;
+        return Ok(false);
     };
-    let Some(mut pieces) = pieces_of(face, k, period) else {
-        return false;
+    let Some(mut pieces) = pieces_of(face, k, period, pay)? else {
+        return Ok(false);
     };
     let read = Followed {
         surface: &face.surface,
@@ -857,26 +917,26 @@ fn held_to_one_place(face: &FaceRecord, k: usize, zone: f64) -> bool {
         zone,
         grain: 0.0,
     };
-    while let Some(cut) = read.read(&pieces) {
+    while let Some(cut) = read.read(&pieces, pay)? {
         if !cut.contains(&true) {
-            return true;
+            return Ok(true);
         }
         let mut halved = Vec::with_capacity(2 * pieces.len());
         for (piece, cut) in pieces.iter().zip(cut) {
             if !cut {
                 halved.push(*piece);
-            } else if let Some(halves) = piece.halves() {
+            } else if let Some(halves) = piece.halves(pay)? {
                 halved.extend(halves);
             } else {
-                return false;
+                return Ok(false);
             }
             if halved.len() > FOLLOWED_PIECES {
-                return false;
+                return Ok(false);
             }
         }
         pieces = halved;
     }
-    false
+    Ok(false)
 }
 
 /// A piece of a loop with the chord that stands for it.
@@ -927,22 +987,25 @@ impl<'a> Piece<'a> {
     }
 
     /// Its two halves, in the loop's direction; `None` where no parameter parts them.
-    fn halves(&self) -> Option<[Self; 2]> {
-        let (curve, against, [a, b]) = self.of?;
+    fn halves<E>(&self, pay: &mut Pay<'_, E>) -> Result<Option<[Self; 2]>, E> {
+        let Some((curve, against, [a, b])) = self.of else {
+            return Ok(None);
+        };
         let mid = a + 0.5 * (b - a);
         if !(a < mid && mid < b) {
-            return None;
+            return Ok(None);
         }
+        pay(1 + 2 * part_work(curve, a, b))?;
         let [p, q] = self.ends;
         let (pa, pb) = if against { (q, p) } else { (p, q) };
         let pm = curve.point(mid);
         let first = Self::new((curve, against), (a, pa), (mid, pm));
         let last = Self::new((curve, against), (mid, pm), (b, pb));
-        Some(if against {
+        Ok(Some(if against {
             [last, first]
         } else {
             [first, last]
-        })
+        }))
     }
 }
 
@@ -983,7 +1046,14 @@ fn mated(a: &UseGeom, b: &UseGeom, k: usize, period: f64) -> bool {
 ///   where a slit slants little across the rows (a coil's helix on the rod it touches, row PF7888),
 ///   moving it by a zone moves it many zones along a row.
 /// - A use and its mate, the edge's only other one ([`mated`]), are a chord each.
-fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>> {
+fn pieces_of<'a, E>(
+    face: &'a FaceRecord,
+    k: usize,
+    period: f64,
+    pay: &mut Pay<'_, E>,
+) -> Result<Option<Vec<Piece<'a>>>, E> {
+    let all: usize = face.loops.iter().map(|l| l.uses.len()).sum();
+    pass(4 * all, pay)?;
     let undone: Vec<Vec<usize>> = face.loops.iter().map(LoopRecord::undone).collect();
     let kept = || {
         let loops = face.loops.iter().zip(&undone);
@@ -999,7 +1069,7 @@ fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>>
             _ => false,
         }
     };
-    let mut pieces: Vec<Piece<'_>> = Vec::new();
+    let mut pieces: Vec<Piece<'a>> = Vec::new();
     for (l, undone) in face.loops.iter().zip(&undone) {
         // Where each piece of the loop starts and ends, those left out with them.
         let mut ring: Vec<[Point2; 2]> = Vec::with_capacity(l.uses.len());
@@ -1010,6 +1080,9 @@ fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>>
                 UseGeom::Pcurve { curve, interval } => {
                     let against = u.sense == Sense::Reversed;
                     let gone = undone.binary_search(&i).is_ok();
+                    // Its mate is looked for among all the uses, and held to it all along.
+                    pass(all, pay)?;
+                    pay(2 + part_work(curve, interval.min(), interval.max()))?;
                     if gone || has_mate(u) {
                         let at = |t: f64, side| curve.jet::<0>(t, side).point;
                         let p = at(interval.min(), Approach::Above);
@@ -1021,17 +1094,19 @@ fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>>
                         }
                         pieces.push(Piece::step(p, q));
                     } else {
-                        broken((curve, against), *interval, &mut pieces)?;
-                        if against {
-                            pieces.get_mut(from..)?.reverse();
+                        if broken((curve, against), *interval, &mut pieces, pay)?.is_none() {
+                            return Ok(None);
+                        }
+                        if against && let Some(run) = pieces.get_mut(from..) {
+                            run.reverse();
                         }
                     }
                 }
             }
             if pieces.len() > FOLLOWED_PIECES {
-                return None;
+                return Ok(None);
             }
-            ring.extend(pieces.get(from..)?.iter().map(|p| p.ends));
+            ring.extend(pieces.iter().skip(from).map(|p| p.ends));
         }
         let next = ring.iter().cycle().skip(1);
         pieces.extend(
@@ -1041,35 +1116,38 @@ fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>>
                 .map(|(a, b)| Piece::step(a[1], b[0])),
         );
     }
-    (pieces.len() <= FOLLOWED_PIECES).then_some(pieces)
+    Ok((pieces.len() <= FOLLOWED_PIECES).then_some(pieces))
 }
 
 /// The pieces of `curve` over `interval` between its knots, along it, into `pieces`. `None` once
 /// those are more than [`FOLLOWED_PIECES`]: the knots left are not read.
-fn broken<'a>(
+fn broken<'a, E>(
     (curve, against): (&'a Curve2, bool),
     interval: Extent1d,
     pieces: &mut Vec<Piece<'a>>,
-) -> Option<()> {
+    pay: &mut Pay<'_, E>,
+) -> Result<Option<()>, E> {
     let (lo, hi) = (interval.min(), interval.max());
     let knots = match curve {
         Curve2::Nurbs(n) => n.knots(),
         _ => &[],
     };
     let at = |t: f64, side| curve.jet::<0>(t, side).point;
+    pass(knots.len(), pay)?;
     let mut a = lo;
     for &b in knots.iter().chain([&hi]) {
         if !(a < b && b <= hi) {
             continue;
         }
         if pieces.len() >= FOLLOWED_PIECES {
-            return None;
+            return Ok(None);
         }
+        pay(2 + part_work(curve, a, b))?;
         let ends = (at(a, Approach::Above), at(b, Approach::Below));
         pieces.push(Piece::new((curve, against), (a, ends.0), (b, ends.1)));
         a = b;
     }
-    Some(())
+    Ok(Some(()))
 }
 
 /// Where a piece crosses the rows, a row being one value of the direction across the closed one.
@@ -1306,13 +1384,14 @@ impl Stretch<'_> {
 impl Followed<'_> {
     /// Which of `pieces` to halve, none where every stretch covered twice is held to the zone.
     /// `None` where one is not and halving cannot help, or the work is past its caps.
-    fn read(&self, pieces: &[Piece<'_>]) -> Option<Vec<bool>> {
+    fn read<E>(&self, pieces: &[Piece<'_>], pay: &mut Pay<'_, E>) -> Result<Option<Vec<bool>>, E> {
+        pass(4 * pieces.len(), pay)?;
         let mut cut: Vec<bool> = pieces
             .iter()
             .map(|piece| !piece.off.iter().all(|x| x.is_finite()))
             .collect();
         if cut.contains(&true) {
-            return Some(cut);
+            return Ok(Some(cut));
         }
         // The largest place and row of the pieces. A lane moved along its rows moves by less
         // than half of its run more, so no side stands past twice the first.
@@ -1329,7 +1408,7 @@ impl Followed<'_> {
             (most[1], most[0])
         };
         if !(place.is_finite() && row.is_finite()) {
-            return None;
+            return Ok(None);
         }
         let read = Self {
             grain: PLACE_GRAIN * (2.0 * place + self.period),
@@ -1338,21 +1417,28 @@ impl Followed<'_> {
         let mut left = [CROSSINGS, FOLLOWED_PAIRS];
         // The count either way round: a clockwise face, or one read along `v`, counts down.
         for back in [false, true] {
-            read.one_way(pieces, back, PLACE_GRAIN * row, &mut left, &mut cut)?;
+            let grain = PLACE_GRAIN * row;
+            let held = read.one_way(pieces, back, grain, &mut left, &mut cut, pay)?;
+            if held.is_none() {
+                return Ok(None);
+            }
         }
-        Some(cut)
+        Ok(Some(cut))
     }
 
     /// [`Followed::read`] for the face lying one way of its sides ([`Lane::of`]'s `back`),
     /// marking in `cut`, with the crossings and pairs `left` to read.
-    fn one_way(
+    fn one_way<E>(
         &self,
         pieces: &[Piece<'_>],
         back: bool,
         row_grain: f64,
         [left, pairs]: &mut [usize; 2],
         cut: &mut [bool],
-    ) -> Option<()> {
+        pay: &mut Pay<'_, E>,
+    ) -> Result<Option<()>, E> {
+        // Up to three lanes a piece, sorted, and their rows.
+        pass(12 * pieces.len(), pay)?;
         let mut lanes: Vec<(usize, Lane)> = Vec::with_capacity(pieces.len());
         for (i, piece) in pieces.iter().enumerate() {
             let of = Lane::of(piece, self.k, back, row_grain);
@@ -1360,7 +1446,7 @@ impl Followed<'_> {
         }
         let mut rows: Vec<f64> = lanes.iter().flat_map(|(_, l)| l.rows).collect();
         if !rows.iter().all(|r| r.is_finite()) {
-            return None;
+            return Ok(None);
         }
         rows.sort_by(f64::total_cmp);
         rows.dedup();
@@ -1369,6 +1455,7 @@ impl Followed<'_> {
         let mut across: Vec<&(usize, Lane)> = Vec::new();
         for w in rows.windows(2) {
             let &[lo, hi] = w else { continue };
+            pass(2 * across.len(), pay)?;
             across.retain(|(_, l)| l.rows[1] >= hi);
             while let Some(next) = coming.next_if(|(_, l)| l.rows[0] <= lo) {
                 if next.1.rows[1] >= hi {
@@ -1381,27 +1468,44 @@ impl Followed<'_> {
                 .collect();
             let mut reads = vec![0.0, 1.0];
             for (i, a) in edges.iter().enumerate() {
-                for b in edges.iter().skip(i + 1) {
-                    *pairs = pairs.checked_sub(1)?;
+                let others = edges.iter().skip(i + 1);
+                pass(others.len(), pay)?;
+                for b in others {
+                    let Some(rest) = pairs.checked_sub(1) else {
+                        return Ok(None);
+                    };
+                    *pairs = rest;
                     if !crossings(&a.side, &b.side, self.period, &mut reads, left) {
-                        return None;
+                        return Ok(None);
                     }
                 }
             }
+            pass(reads.len(), pay)?;
             reads.sort_by(f64::total_cmp);
             reads.dedup();
             for w in reads.windows(2) {
                 let &[s, e] = w else { continue };
-                self.hold(&edges, [lo, hi], [s, e], cut)?;
+                let held = self.hold(&edges, [lo, hi], [s, e], cut, pay)?;
+                if held.is_none() {
+                    return Ok(None);
+                }
             }
         }
-        Some(())
+        Ok(Some(()))
     }
 
     /// Holds each stretch `edges` cover twice between the fractions `part` of the gap `rows`,
     /// where no two of them cross but by rounding ([`PLACE_GRAIN`]), to the zone, marking in `cut` the pieces to halve for one
     /// that is not. `None` where its pieces are followed already.
-    fn hold(&self, edges: &[Edge], rows: [f64; 2], part: [f64; 2], cut: &mut [bool]) -> Option<()> {
+    fn hold<E>(
+        &self,
+        edges: &[Edge],
+        rows: [f64; 2],
+        part: [f64; 2],
+        cut: &mut [bool],
+        pay: &mut Pay<'_, E>,
+    ) -> Result<Option<()>, E> {
+        pass(4 * edges.len(), pay)?;
         let mid = 0.5 * (part[0] + part[1]);
         // Each edge with its place round the period and the whole periods before that.
         let mut round: Vec<(f64, f64, &Edge)> = edges
@@ -1425,10 +1529,10 @@ impl Followed<'_> {
             })
             .collect();
         if !twice.contains(&true) {
-            return Some(());
+            return Ok(Some(()));
         }
         let Some(once) = twice.iter().position(|t| !t) else {
-            return loosen(round.iter().map(|x| x.2), self.period, cut);
+            return Ok(loosen(round.iter().map(|x| x.2), self.period, cut));
         };
         // From a place covered once round to itself, past the period's end.
         let ring = || {
@@ -1455,32 +1559,42 @@ impl Followed<'_> {
                         to: &edge.2.side,
                         on: first.1 - edge.1 + wrap,
                     };
-                    if !self.within(&stretch, rows, part, STRETCH_DEPTH) {
+                    if !self.within(&stretch, rows, part, STRETCH_DEPTH, pay)? {
                         let width = stretch.width(part[0]).max(stretch.width(part[1]));
                         let sides = ring().skip(j).take(i - j + 1).map(|(x, _)| x.2);
-                        loosen(sides, width, cut)?;
+                        if loosen(sides, width, cut).is_none() {
+                            return Ok(None);
+                        }
                     }
                     open = None;
                 }
                 _ => {}
             }
         }
-        Some(())
+        Ok(Some(()))
     }
 
     /// Whether the places of `stretch` over the fractions `part` of the gap `rows` stand within
     /// the zone of each other, row by row: its width by the most the surface steps along a row
     /// over the box that holds it, the part halved where that is too much. A stretch of half
     /// the period is a wrap whatever its length, as in [`one_place`].
-    fn within(&self, stretch: &Stretch<'_>, rows: [f64; 2], part: [f64; 2], depth: u32) -> bool {
+    fn within<E>(
+        &self,
+        stretch: &Stretch<'_>,
+        rows: [f64; 2],
+        part: [f64; 2],
+        depth: u32,
+        pay: &mut Pay<'_, E>,
+    ) -> Result<bool, E> {
         let [s, e] = part;
         let width = stretch.width(s).max(stretch.width(e)) + 2.0 * self.grain;
         if width <= 0.0 {
-            return true;
+            return Ok(true);
         }
         if width.is_nan() || width >= 0.5 * self.period {
-            return false;
+            return Ok(false);
         }
+        pay(1)?;
         let length = || {
             let row = |s: f64| {
                 Ivl::from(rows[0]) + Ivl::from(s) * (Ivl::from(rows[1]) - Ivl::from(rows[0]))
@@ -1500,12 +1614,12 @@ impl Followed<'_> {
             Some((rate.norm() * Ivl::from(width)).hi)
         };
         if length().is_some_and(|l| l <= self.zone) {
-            return true;
+            return Ok(true);
         }
         let mid = 0.5 * (s + e);
-        depth > 0
-            && self.within(stretch, rows, [s, mid], depth - 1)
-            && self.within(stretch, rows, [mid, e], depth - 1)
+        Ok(depth > 0
+            && self.within(stretch, rows, [s, mid], depth - 1, pay)?
+            && self.within(stretch, rows, [mid, e], depth - 1, pay)?)
     }
 }
 
@@ -1551,14 +1665,15 @@ fn loosen<'a>(edges: impl Iterator<Item = &'a Edge>, width: f64, cut: &mut [bool
 /// round a cylinder spans several periods and covers each place once, and where its two sides
 /// meet across a seam a hair over a period apart, that hair is how far the places are apart
 /// (PF940). The zone is the resolution's, the same for every face.
-fn one_place(
+fn one_place<E>(
     surface: &Surface,
     rings: &[Vec<Point2>],
     k: usize,
     period: f64,
     cover: &Overlaps,
     res: Resolution,
-) -> bool {
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
     let zone = res.zone().mm();
     let place = |along: f64, row: f64| {
         if k == 0 {
@@ -1570,12 +1685,13 @@ fn one_place(
     let split = |p: &Point2| if k == 0 { (p.x, p.y) } else { (p.y, p.x) };
     // A place `along` in `row` inside the stretch `t` stands within the zone of the place its
     // width back.
-    let held = |t: &Twice, along: f64, row: f64| {
-        (along - t.from).rem_euclid(period) > t.width
-            || dist(
-                surface.point(place(along, row)),
-                surface.point(place(along - t.width, row)),
-            ) <= zone
+    let held = |t: &Twice, along: f64, row: f64, pay: &mut Pay<'_, E>| {
+        if (along - t.from).rem_euclid(period) > t.width {
+            return Ok(true);
+        }
+        pay(2)?;
+        let at = |along: f64| surface.point(place(along, row));
+        Ok(dist(at(along), at(along - t.width)) <= zone)
     };
     let reads = &cover.reads;
     // The reads in the row `row`: `reads` is sorted by row.
@@ -1584,31 +1700,53 @@ fn one_place(
         let hi = reads.partition_point(|t| t.row <= row + cover.tol);
         reads.get(lo..hi).unwrap_or_default()
     };
-    cover.widest.width < 0.5 * period
-        && reads.iter().all(|t| held(t, t.from + t.width, t.row))
-        && rings.iter().flatten().all(|p| {
+    let widest = cover.widest.width;
+    if widest.is_nan() || widest >= 0.5 * period {
+        return Ok(false);
+    }
+    pass(reads.len(), pay)?;
+    for t in reads {
+        if !held(t, t.from + t.width, t.row, pay)? {
+            return Ok(false);
+        }
+    }
+    for ring in rings {
+        pass(ring.len(), pay)?;
+        for p in ring {
             let (along, row) = split(p);
-            in_row(row).iter().all(|t| held(t, along, row))
-        })
+            let here = in_row(row);
+            pass(here.len(), pay)?;
+            for t in here {
+                if !held(t, along, row, pay)? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The widest stretch the face covers more than once along the closed direction `k` of period
 /// `period`, its loops' samples in `rings` spanning `(lo, hi)`: `None` where that is rounding.
 /// A face spanning no more than a period covers no place twice, and its rows are not read.
-fn covered_twice(
+fn covered_twice<E>(
     period: f64,
-    (lo, hi): (f64, f64),
+    h: Option<(f64, f64)>,
     rings: &[Vec<Point2>],
     k: usize,
-) -> Option<Overlaps> {
+    pay: &mut Pay<'_, E>,
+) -> Result<Option<Overlaps>, E> {
     let slack = period * WRAP_SLACK;
-    (hi - lo > period + slack)
-        .then(|| overlaps(rings, k, period))
-        .filter(|cover| cover.widest.width > slack)
-        .map(|mut cover| {
-            cover.reads.retain(|t| t.width > slack);
-            cover
-        })
+    if !h.is_some_and(|(lo, hi)| hi - lo > period + slack) {
+        return Ok(None);
+    }
+    let mut cover = overlaps(rings, k, period, pay)?;
+    let widest = cover.widest.width;
+    if widest.is_nan() || widest <= slack {
+        return Ok(None);
+    }
+    cover.reads.retain(|t| t.width > slack);
+    Ok(Some(cover))
 }
 
 /// The stretches a face covers more than once along a closed direction, row by row
@@ -1671,13 +1809,14 @@ const JUMP_SAMPLES: usize = 1 << 14;
 /// `Ok(true)` (a jump) for a piece whose ends still stand that far apart after [`JUMP_DEPTH`]
 /// halvings (the curve moves most of a period in no parameter: a break at a full knot), or a
 /// step needing more than [`JUMP_SAMPLES`] samples.
-fn followed(
+fn followed<E>(
     domain: UvDomain,
     curve: &Curve2,
     (a, b): (f64, f64),
     (pa, pb): (Point2, Point2),
-    on_edge: &mut dyn FnMut(f64, Point2) -> Result<(), GeometryCause>,
-) -> Result<bool, GeometryCause> {
+    on_edge: impl Fn(f64, Point2, &mut Pay<'_, E>) -> Result<(), E>,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
     let far = |d: &ParamDomain, delta: f64| !d.period().is_none_or(|p| delta.abs() < JUMP * p);
     let apart = |p: Point2, q: Point2| far(&domain.u, q.x - p.x) || far(&domain.v, q.y - p.y);
     // Most steps are not flagged: decided before anything is allocated.
@@ -1695,8 +1834,10 @@ fn followed(
         if depth >= JUMP_DEPTH || samples > JUMP_SAMPLES || !(lo < mid && mid < hi) {
             return Ok(true);
         }
+        // The sample, its lift and the edge's point.
+        pay(3)?;
         let pm = curve.point(mid);
-        on_edge(mid, pm)?;
+        on_edge(mid, pm, pay)?;
         stack.push((mid, pm, hi, phi, depth + 1));
         stack.push((lo, plo, mid, pm, depth + 1));
     }
@@ -1746,7 +1887,14 @@ pub(crate) fn past_a_period(domain: UvDomain, loops: &[LoopRecord]) -> [bool; 2]
 ///
 /// With it, every stretch at every row read (each gap's ends and the crossings inside it),
 /// for [`one_place`] to hold each to its own width.
-fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
+fn overlaps<E>(
+    rings: &[Vec<Point2>],
+    k: usize,
+    period: f64,
+    pay: &mut Pay<'_, E>,
+) -> Result<Overlaps, E> {
+    // The samples' rows in order, the sides between them, and where each is taken up and put down.
+    pass(8 * rings.iter().map(Vec::len).sum::<usize>(), pay)?;
     let split = |p: &Point2| if k == 0 { (p.x, p.y) } else { (p.y, p.x) };
     let mut rows: Vec<f64> = rings.iter().flatten().map(|p| split(p).1).collect();
     rows.sort_by(f64::total_cmp);
@@ -1771,8 +1919,9 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
     for (gap, w) in rows.windows(2).enumerate() {
         let &[lo, hi] = w else { continue };
         // The sides across the gap, at its ends, and whether the face starts there.
-        let across: Vec<Side> = sweep
-            .across(gap)
+        let over = sweep.across(gap);
+        pass(over.len(), pay)?;
+        let across: Vec<Side> = over
             .filter_map(|i| sides.get(i))
             .map(|&((pa, pb), (qa, qb))| {
                 #[cfg(test)]
@@ -1786,9 +1935,9 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
             .collect();
         let mut reads = vec![0.0, 1.0];
         let read = across.iter().flat_map(|s| s.at).all(f64::is_finite)
-            && all_crossings(&across, period, &mut reads, &mut left);
+            && all_crossings(&across, period, &mut reads, &mut left, pay)?;
         if !read {
-            return Overlaps {
+            return Ok(Overlaps {
                 widest: Twice {
                     width: f64::INFINITY,
                     from: 0.0,
@@ -1796,9 +1945,10 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
                 },
                 reads: Vec::new(),
                 tol,
-            };
+            });
         }
         for s in reads {
+            pass(2 * across.len(), pay)?;
             let row = lo + s * (hi - lo);
             for (width, from) in overlap_at(&across, s, period) {
                 let read = Twice { width, from, row };
@@ -1809,12 +1959,13 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
             }
         }
     }
+    pass(every.len(), pay)?;
     every.sort_by(|a, b| a.row.total_cmp(&b.row));
-    Overlaps {
+    Ok(Overlaps {
         widest,
         reads: every,
         tol,
-    }
+    })
 }
 
 /// The sides across each gap between two rows, the gaps asked in order.
@@ -1867,7 +2018,7 @@ impl Sweep {
     }
 
     /// The sides across `gap`, in their own order.
-    fn across(&mut self, gap: usize) -> impl Iterator<Item = usize> + '_ {
+    fn across(&mut self, gap: usize) -> impl ExactSizeIterator<Item = usize> + '_ {
         while let Some((_, i)) = self.up.pop_if(|(at, _)| *at <= gap) {
             self.across.insert(i);
         }
@@ -1880,17 +2031,29 @@ impl Sweep {
 
 /// [`crossings`] of every two of `sides`, in order; `false` at the first that is.
 /// perf: only the pairs of [`may_cross`] are asked, or every two where those are too many to hold.
-fn all_crossings(sides: &[Side], period: f64, out: &mut Vec<f64>, left: &mut usize) -> bool {
+fn all_crossings<E>(
+    sides: &[Side],
+    period: f64,
+    out: &mut Vec<f64>,
+    left: &mut usize,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
     let mut near = Vec::new();
-    if !may_cross(sides, period, PAIRS, &mut near) {
-        return sides.iter().enumerate().all(|(i, a)| {
+    if !may_cross(sides, period, PAIRS, &mut near, pay)? {
+        for (i, a) in sides.iter().enumerate() {
             let mut rest = sides.iter().skip(i + 1);
-            rest.all(|b| crossings(a, b, period, out, left))
-        });
+            pass(rest.len(), pay)?;
+            if !rest.all(|b| crossings(a, b, period, out, left)) {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
     }
-    near.into_iter()
+    pass(near.len(), pay)?;
+    Ok(near
+        .into_iter()
         .filter_map(|(i, j)| sides.get(i).zip(sides.get(j)))
-        .all(|(a, b)| crossings(a, b, period, out, left))
+        .all(|(a, b)| crossings(a, b, period, out, left)))
 }
 
 /// The most pairs [`may_cross`] holds: 16 MiB of them, and as they grow into that the 8 MiB they
@@ -1904,7 +2067,16 @@ const PAIRS: usize = 1 << 20;
 /// perf: a side stays between its places at the gap's two rows, so two whose spans round the period
 /// are apart cross nowhere. A row through many holes asked each of its sides about every other
 /// (#2478).
-fn may_cross(sides: &[Side], period: f64, most: usize, out: &mut Vec<(usize, usize)>) -> bool {
+///
+/// `pay` is told of the pairs as they are found, a span's at a time.
+fn may_cross<E>(
+    sides: &[Side],
+    period: f64,
+    most: usize,
+    out: &mut Vec<(usize, usize)>,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    pass(2 * sides.len(), pay)?;
     // Each span as its start in the period and its length, grown by far more than the rounding of
     // the places and of the turns between them.
     let mut spans: Vec<(f64, f64, usize)> = sides
@@ -1925,16 +2097,18 @@ fn may_cross(sides: &[Side], period: f64, most: usize, out: &mut Vec<(usize, usi
         // A span that is no number is asked about every other.
         let near = (ahead.chain(round))
             .take_while(|(at, _)| at.partial_cmp(&(start + length)) != Some(Ordering::Greater));
+        let from = out.len();
         for (_, j) in near {
             if out.len() == most {
-                return false;
+                return Ok(false);
             }
             out.push((i.min(j), i.max(j)));
         }
+        pay((out.len() - from) / READ_PER_UNIT)?;
     }
     out.sort_unstable();
     out.dedup();
-    true
+    Ok(true)
 }
 
 /// How much a span of [`may_cross`] is grown by, as a share of its place and the period: 2^-40,
@@ -2061,12 +2235,13 @@ fn shoelace(ring: &[Point2]) -> f64 {
 /// backwards, such a loop is the same uses, so it has no way to turn; its area is zero in
 /// exact arithmetic and its computed sign is rounding. A seam's two uses have different
 /// pcurves, so a loop up a seam and back is not one: it encloses a period's strip.
-fn self_reverse(l: &LoopRecord) -> bool {
+fn self_reverse<E>(l: &LoopRecord, pay: &mut Pay<'_, E>) -> Result<bool, E> {
     let mut paired = vec![false; l.uses.len()];
     for (i, u) in l.uses.iter().enumerate() {
         if paired.get(i) == Some(&true) {
             continue;
         }
+        pass(l.uses.len() - i, pay)?;
         let partner = l.uses.iter().enumerate().skip(i + 1).find(|(j, w)| {
             paired.get(*j) == Some(&false)
                 && w.edge == u.edge
@@ -2074,7 +2249,7 @@ fn self_reverse(l: &LoopRecord) -> bool {
                 && w.geom == u.geom
         });
         let Some((j, _)) = partner else {
-            return false;
+            return Ok(false);
         };
         for k in [i, j] {
             if let Some(p) = paired.get_mut(k) {
@@ -2082,7 +2257,7 @@ fn self_reverse(l: &LoopRecord) -> bool {
             }
         }
     }
-    !l.uses.is_empty()
+    Ok(!l.uses.is_empty())
 }
 
 /// Each use ends where the next starts in uv, within the budgets of the two ends that meet
@@ -2090,12 +2265,13 @@ fn self_reverse(l: &LoopRecord) -> bool {
 /// larger speed there: the tighter of the two, so a pole's line is crossed only by a
 /// pcurve along it. Away from a pole, [`joint_off_pole`]'s per-direction reading holds too,
 /// and beside one [`joint_beside_pole`]'s.
-fn closure(
+fn closure<E: From<GeometryCause>>(
     surface: &Surface,
     id: FaceId,
     lp: usize,
     joints: &[Joint],
-) -> Result<(), GeometryCause> {
+    pay: &mut Pay<'_, E>,
+) -> Result<(), E> {
     let n = joints.len();
     for (i, a) in joints.iter().enumerate() {
         let Some(b) = joints.get((i + 1) % n) else {
@@ -2105,6 +2281,7 @@ fn closure(
         if gap == 0.0 {
             continue;
         }
+        pay(1)?;
         let (su, sv) = speeds(surface, a.end);
         let speed = su.max(sv);
         let allowed = if speed > 0.0 {
@@ -2123,8 +2300,12 @@ fn closure(
             let s = crate::pcurve::turn_rounded(surface, a.end, b.start);
             (a.end.x - s.x).abs().max((a.end.y - s.y).abs()) <= allowed
         };
+        let past = gap > allowed;
+        if past {
+            pay(JOINT_POINTS + net(surface) / READ_PER_UNIT)?;
+        }
         if gap.is_nan()
-            || (gap > allowed
+            || (past
                 && !joint_off_pole(surface, a.end, b.start, budget)
                 && !rounded()
                 && !joint_beside_pole(surface, a.end, b.start, budget, corner()))
@@ -2135,7 +2316,8 @@ fn closure(
                 at: i,
                 gap,
                 allowed,
-            });
+            }
+            .into());
         }
     }
     Ok(())
@@ -2153,13 +2335,25 @@ pub(crate) fn one_use(
     edge: &EdgeGeom,
 ) -> Result<(), GeometryCause> {
     let mut ring = Vec::with_capacity(SEGMENTS);
-    use_check(None, t, res, id, face, u, edge, None, &mut ring).map(|_| ())
+    use_check::<GeometryCause>(
+        None,
+        t,
+        res,
+        id,
+        face,
+        u,
+        edge,
+        None,
+        &mut ring,
+        &mut |_| Ok(()),
+    )
+    .map(|_| ())
 }
 
 /// One use's checks; pushes its samples onto `ring` and gives its joint. `around` is a box that holds
 /// the use's lift, where one is known ([`pole_checks`]).
 #[allow(clippy::too_many_arguments)]
-fn use_check(
+fn use_check<E: From<GeometryCause>>(
     rows: Option<&Rows>,
     t: &Tables,
     res: Resolution,
@@ -2169,7 +2363,8 @@ fn use_check(
     edge: &EdgeGeom,
     around: Option<Extent3d>,
     ring: &mut Vec<Point2>,
-) -> Result<Joint, GeometryCause> {
+    pay: &mut Pay<'_, E>,
+) -> Result<Joint, E> {
     let surface = &face.surface;
     let dom = surface.domain();
     let rb = reach(u.bound.as_ref(), res);
@@ -2181,8 +2376,11 @@ fn use_check(
             .map(|r| (r.point, reach(r.accuracy.as_ref(), res)))
     };
     let cause = |at: f64| (id, u.edge, u.sense, at);
-    let off_domain = |uv: Point2, at: f64| -> Result<(), GeometryCause> {
+    let off_domain = |uv: Point2, at: f64, pay: &mut Pay<'_, E>| -> Result<(), E> {
         let off = outside(&dom.u, uv.x).max(outside(&dom.v, uv.y));
+        if off > 0.0 {
+            pay(NEAR_POINTS + net(surface) / READ_PER_UNIT)?;
+        }
         if off > 0.0 && !near_domain(surface, uv, rb) {
             let (face, edge, sense, at) = cause(at);
             return Err(GeometryCause::OutsideDomain {
@@ -2190,7 +2388,8 @@ fn use_check(
                 edge,
                 sense,
                 at,
-            });
+            }
+            .into());
         }
         Ok(())
     };
@@ -2221,7 +2420,8 @@ fn use_check(
     };
     let (curve, interval) = match &u.geom {
         UseGeom::Point(p) => {
-            off_domain(*p, 0.0)?;
+            pay(1)?;
+            off_domain(*p, 0.0, pay)?;
             let lift = surface.point(*p);
             let start_budget = end_off(lift, first, 0.0)?;
             let end_budget = end_off(lift, last, 0.0)?;
@@ -2237,6 +2437,10 @@ fn use_check(
         UseGeom::Pcurve { curve, interval } => (curve, *interval),
     };
     let ts = params(interval);
+    // Each sample, its lift and, on an edge with a curve, the edge's point.
+    let curved = matches!(edge.shape, EdgeShape::Curve { .. });
+    let on_poles = matches!(curve, Curve2::Nurbs(_) | Curve2::OnChart(_));
+    pay(row(on_poles) + row(net(surface) > 1) + edge_row(edge))?;
     // Lift the whole row once. The endpoint checks read the very same
     // samples as the checks against the edge, in the use's direction.
     let mut uvs = [Point2::ORIGIN; SEGMENTS + 1];
@@ -2251,43 +2455,47 @@ fn use_check(
     };
     let start_budget = end_off(start, first, a)?;
     let end_budget = end_off(end, last, b)?;
-    let check =
-        |s: f64, uv: Point2, lift: Point3, known: Option<Point3>| -> Result<(), GeometryCause> {
-            off_domain(uv, s)?;
-            let (target, allowed) = match &edge.shape {
-                EdgeShape::Curve { curve: c, .. } => {
-                    (Some(known.unwrap_or_else(|| c.point(s))), rb)
-                }
-                EdgeShape::Collapsed => match vertex(first) {
-                    Some((p, rv)) => (Some(p), rb + re + rv),
-                    None => (None, 0.0),
-                },
-            };
-            if let Some(target) = target {
-                let gap = dist(lift, target);
-                if gap.is_nan() || gap > allowed {
-                    let (face, edge, sense, at) = cause(s);
-                    return Err(GeometryCause::PcurveOffEdge {
-                        face,
-                        edge,
-                        sense,
-                        at,
-                        gap: Length::from_mm(gap),
-                        allowed: Length::from_mm(allowed),
-                    });
-                }
-            }
-            Ok(())
+    let check = |s: f64,
+                 uv: Point2,
+                 lift: Point3,
+                 known: Option<Point3>,
+                 pay: &mut Pay<'_, E>|
+     -> Result<(), E> {
+        off_domain(uv, s, pay)?;
+        let (target, allowed) = match &edge.shape {
+            EdgeShape::Curve { curve: c, .. } => (Some(known.unwrap_or_else(|| c.point(s))), rb),
+            EdgeShape::Collapsed => match vertex(first) {
+                Some((p, rv)) => (Some(p), rb + re + rv),
+                None => (None, 0.0),
+            },
         };
+        if let Some(target) = target {
+            let gap = dist(lift, target);
+            if gap.is_nan() || gap > allowed {
+                let (face, edge, sense, at) = cause(s);
+                return Err(GeometryCause::PcurveOffEdge {
+                    face,
+                    edge,
+                    sense,
+                    at,
+                    gap: Length::from_mm(gap),
+                    allowed: Length::from_mm(allowed),
+                }
+                .into());
+            }
+        }
+        Ok(())
+    };
     let row = rows.and_then(|m| m.get(u.edge, edge, interval));
     for (i, ((&s, &uv), &p)) in ts.iter().zip(&uvs).zip(&lifts).enumerate() {
-        check(s, uv, p, row.and_then(|v| v.get(i).copied()))?;
+        check(s, uv, p, row.and_then(|v| v.get(i).copied()), pay)?;
     }
-    let mut on_edge = |s, uv| check(s, uv, surface.point(uv), None);
+    let on_edge =
+        |s: f64, uv: Point2, pay: &mut Pay<'_, E>| check(s, uv, surface.point(uv), None, pay);
     let mut broken = None;
     for (k, (t, uv)) in ts.windows(2).zip(uvs.windows(2)).enumerate() {
         if let ([a, b], [pa, pb]) = (t, uv)
-            && followed(dom, curve, (*a, *b), (*pa, *pb), &mut on_edge)?
+            && followed(dom, curve, (*a, *b), (*pa, *pb), on_edge, pay)?
         {
             broken = Some(k + 1);
             break;
@@ -2300,16 +2508,17 @@ fn use_check(
             edge,
             sense,
             at,
-        });
+        }
+        .into());
     }
-    if matches!(edge.shape, EdgeShape::Curve { .. }) {
+    if curved {
         let within = (rb + re, res.zone().mm());
         let (lo, hi) = match u.sense {
             Sense::Forward => (first, last),
             Sense::Reversed => (last, first),
         };
         let held = [vertex(lo), vertex(hi)];
-        pole_checks(surface, around, within, held, curve, &ts, &uvs, cause)?;
+        pole_checks(surface, around, within, held, curve, &ts, &uvs, cause, pay)?;
     }
     match u.sense {
         Sense::Forward => ring.extend(uvs.iter().take(SEGMENTS)),
@@ -2349,7 +2558,7 @@ pub(crate) fn dog_legs(
         if !ends.into_iter().any(at) {
             return false;
         }
-        let r = pole_check(
+        let r = pole_check::<GeometryCause>(
             surface,
             p,
             tol,
@@ -2360,6 +2569,7 @@ pub(crate) fn dog_legs(
             &uvs,
             &OnceCell::new(),
             |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at),
+            &mut |_| Ok(()),
         );
         matches!(r, Err(GeometryCause::DogLeg { .. }))
     })
@@ -2368,7 +2578,8 @@ pub(crate) fn dog_legs(
 /// [`pole_check`] of a use at each pole of `surface`, but one farther from `around`, a box that holds
 /// the use's lift, than either tolerance: no sample is at that pole and the use passes it nowhere,
 /// so the rules hold.
-fn pole_checks(
+#[allow(clippy::too_many_arguments)]
+fn pole_checks<E: From<GeometryCause>>(
     surface: &Surface,
     around: Option<Extent3d>,
     (tol, zone): (f64, f64),
@@ -2377,14 +2588,17 @@ fn pole_checks(
     ts: &[f64; SEGMENTS + 1],
     uvs: &[Point2; SEGMENTS + 1],
     cause: impl Fn(f64) -> (FaceId, EdgeId, Sense, f64),
-) -> Result<(), GeometryCause> {
+    pay: &mut Pay<'_, E>,
+) -> Result<(), E> {
     // One whole-arcs box of the use, for every pole it is asked against (PF4907).
     let whole = OnceCell::new();
     for p in poles(surface).into_iter().flatten() {
         if around.is_some_and(|b| clear_of(&b, p.point, tol.max(zone))) {
             continue;
         }
-        pole_check(surface, p, tol, zone, held, curve, ts, uvs, &whole, &cause)?;
+        pole_check(
+            surface, p, tol, zone, held, curve, ts, uvs, &whole, &cause, pay,
+        )?;
     }
     Ok(())
 }
@@ -2410,7 +2624,7 @@ fn pole_checks(
 /// vertices it is held to the rule.
 // perf: a whole turn with its ends between `zone` and `tol` of a pole is asked as a pass is.
 #[allow(clippy::too_many_arguments)]
-fn pole_check(
+fn pole_check<E: From<GeometryCause>>(
     surface: &Surface,
     p: Pole,
     tol: f64,
@@ -2421,7 +2635,10 @@ fn pole_check(
     uvs: &[Point2; SEGMENTS + 1],
     whole: &OnceCell<Option<Extent3d>>,
     cause: impl Fn(f64) -> (FaceId, EdgeId, Sense, f64),
-) -> Result<(), GeometryCause> {
+    pay: &mut Pay<'_, E>,
+) -> Result<(), E> {
+    // The ends' lifts.
+    pay(2)?;
     let at_pole = |uv: Point2| dist(surface.point(uv), p.point) <= tol;
     let ends = [(0, ts[0], uvs[0]), (SEGMENTS, ts[SEGMENTS], uvs[SEGMENTS])];
     let on: [bool; 2] = ends.map(|(_, _, uv)| at_pole(uv));
@@ -2435,7 +2652,8 @@ fn pole_check(
         return Ok(());
     }
     if parallel || on == [false, false] {
-        return match pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole) {
+        let over = [ts[0], ts[SEGMENTS]];
+        return match pole_pass(surface, p.point, zone, curve, over, whole, pay)? {
             Some(s) => {
                 let (face, edge, sense, at) = cause(s);
                 Err(GeometryCause::PoleNotVertex {
@@ -2443,7 +2661,8 @@ fn pole_check(
                     edge,
                     sense,
                     at,
-                })
+                }
+                .into())
             }
             None => Ok(()),
         };
@@ -2456,22 +2675,34 @@ fn pole_check(
     };
     if apart
         && whole_turn()
-        && pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole).is_none()
+        && pole_pass(
+            surface,
+            p.point,
+            zone,
+            curve,
+            [ts[0], ts[SEGMENTS]],
+            whole,
+            pay,
+        )?
+        .is_none()
     {
         return Ok(());
     }
-    let goes_by = || {
-        apart
+    let goes_by = |pay: &mut Pay<'_, E>| -> Result<bool, E> {
+        let off = apart
             && held
                 .iter()
-                .all(|v| v.is_some_and(|(v, reach)| dist(v, p.point) > reach.max(zone)))
-            && pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole).is_none()
+                .all(|v| v.is_some_and(|(v, reach)| dist(v, p.point) > reach.max(zone)));
+        let over = [ts[0], ts[SEGMENTS]];
+        Ok(off && pole_pass(surface, p.point, zone, curve, over, whole, pay)?.is_none())
     };
     let span = ts[SEGMENTS] - ts[0];
     for (side, &(k_end, t_end, uv_end)) in ends.iter().enumerate() {
         if !on.get(side).copied().unwrap_or(false) {
             continue;
         }
+        // The speed there, the samples' lifts, and the probes and theirs.
+        pay(1 + SEGMENTS / 2 + 1 + 2 * PROBES)?;
         let (_, sv) = speeds(surface, Point2::new(uv_end.x, p.v));
         let tol_u = if sv > 0.0 { tol / sv } else { 0.0 };
         let toward = if side == 0 { 1.0 } else { -1.0 };
@@ -2491,7 +2722,7 @@ fn pole_check(
         for (s, uv) in half.chain(probes) {
             let du = (uv.x - uv_end.x).abs();
             if at_pole(uv) && (du.is_nan() || du > tol_u) {
-                if !du.is_nan() && goes_by() {
+                if !du.is_nan() && goes_by(pay)? {
                     return Ok(());
                 }
                 let (face, edge, sense, at) = cause(s);
@@ -2500,7 +2731,8 @@ fn pole_check(
                     edge,
                     sense,
                     at,
-                });
+                }
+                .into());
             }
         }
     }
@@ -2559,15 +2791,15 @@ fn clear_of(bx: &Extent3d, p: Point3, by: f64) -> bool {
 // centred form) before it is halved. On an analytic kind each piece first tries the box with
 // each arc whole (one evaluation per arc a piece meets); where it does not clear, that is
 // added to the finer box's parts (PF4907).
-fn pole_pass(
+fn pole_pass<E>(
     surface: &Surface,
     pole: Point3,
     zone: f64,
     curve: &Curve2,
-    a: f64,
-    b: f64,
+    [a, b]: [f64; 2],
     whole: &OnceCell<Option<Extent3d>>,
-) -> Option<f64> {
+    pay: &mut Pay<'_, E>,
+) -> Result<Option<f64>, E> {
     #[cfg(test)]
     tests::search();
     let near = |t: f64| dist(surface.point(curve.point(t)), pole) <= zone;
@@ -2592,8 +2824,10 @@ fn pole_pass(
         pieces += 1;
         if pieces > POLE_PIECES {
             // Not proved off the pole within the cap: refused here, never taken as clear.
-            return Some(mid);
+            return Ok(Some(mid));
         }
+        // The pcurve's enclosures, plain and of its derivative, and the surface's three boxes.
+        pay(3 + 2 * part_work(curve, lo, hi))?;
         let uv = curve.enclose_over(lo, hi);
         let uv = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi);
         // An analytic kind's box with each arc whole first: the pole is mostly far off, and
@@ -2622,22 +2856,22 @@ fn pole_pass(
             let m = curve.point(mid);
             let here = Extent2d::from_bounds(m.x, m.y, m.x, m.y);
             if here.and_then(|uv| surface.box_over(uv)).is_none() {
-                return Some(mid);
+                return Ok(Some(mid));
             }
         }
         if !(lo < mid && mid < hi) {
             if let Some(t) = [lo, hi].into_iter().find(|&t| near(t)) {
-                return Some(t);
+                return Ok(Some(t));
             }
             continue;
         }
         if near(mid) {
-            return Some(mid);
+            return Ok(Some(mid));
         }
         todo.push((mid, hi));
         todo.push((lo, mid));
     }
-    None
+    Ok(None)
 }
 
 struct ChainPart {
@@ -2661,7 +2895,8 @@ impl ChainPart {
     }
 }
 
-fn read_chain(
+#[allow(clippy::too_many_arguments)]
+fn read_chain<E: From<GeometryCause>>(
     rows: Option<&Rows>,
     t: &Tables,
     res: Resolution,
@@ -2669,12 +2904,14 @@ fn read_chain(
     face: &FaceRecord,
     lp: usize,
     uses: &[EdgeUse],
-) -> Result<ChainPart, GeometryCause> {
+    pay: &mut Pay<'_, E>,
+) -> Result<ChainPart, E> {
     // Where the whole loop lies, if the face's cells tell: off a pole, none of its uses is
     // asked about that pole ([`use_check`]).
     // perf: a box of the surface for each loop an edit kept, in place of a search along each of
     // its uses; none on a surface with no pole (#2478).
     let surface = &face.surface;
+    pass(uses.len(), pay)?;
     let around = (poles(surface).iter().any(Option::is_some))
         .then(|| surface.box_over_whole_arcs(face.cells.loop_box(lp)?))
         .flatten();
@@ -2683,7 +2920,7 @@ fn read_chain(
         let Some(edge) = t.edges.get(u.edge) else {
             continue;
         };
-        let joint = use_check(rows, t, res, id, face, u, edge, around, &mut part.ring)?;
+        let joint = use_check(rows, t, res, id, face, u, edge, around, &mut part.ring, pay)?;
         part.has_area |= matches!(edge.shape, EdgeShape::Curve { .. });
         part.joints.push(joint);
     }
@@ -2693,7 +2930,8 @@ fn read_chain(
 /// Use the same geometry predicates as the serial walk. A single expensive
 /// rim can own more spline evaluations than all its short neighbors combined.
 /// Partition that rim over the host scheduler, restoring the original
-/// sample order for the closure, orientation and wrapping predicates.
+/// sample order for the closure, orientation and wrapping predicates. Nobody pays here: a caller with
+/// a budget takes the serial walk ([`check`]).
 pub(super) fn grouped(
     t: &Tables,
     res: Resolution,
@@ -2724,13 +2962,16 @@ pub(super) fn grouped(
     let cache = Rows::new(t, edges);
     let rows = (!cache.slots.is_empty()).then_some(&cache);
     let at = OnceLock::new();
+    let free = |_: usize| Ok::<(), GeometryCause>(());
     let calculate = |job| match job {
         Job::Edges(e) => each(&t.edges, Sel::Only(e), |id, edge| {
-            edge_check(rows, t, res, id, edge, &at)
+            edge_check(rows, t, res, id, edge, &at, &mut { free })
         })
         .map(|()| None),
-        Job::Face(id, f) => face_from(rows, t, res, id, f, None).map(|()| None),
-        Job::Part(id, f, uses, _) => read_chain(rows, t, res, id, f, 0, uses).map(Some),
+        Job::Face(id, f) => face_from(rows, t, res, id, f, None, &mut { free }).map(|()| None),
+        Job::Part(id, f, uses, _) => {
+            read_chain(rows, t, res, id, f, 0, uses, &mut { free }).map(Some)
+        }
     };
     let mut order: Vec<_> = (0..jobs.len()).collect();
     order.sort_by_key(|&i| {
@@ -2759,7 +3000,7 @@ pub(super) fn grouped(
                 })
                 .extend(part);
             if last {
-                face_from(rows, t, res, id, rec, chain.take())?;
+                face_from(rows, t, res, id, rec, chain.take(), &mut { free })?;
             }
         }
     }
@@ -2776,6 +3017,88 @@ mod tests {
     use scx_num::vector2d::Vec2;
     use scx_surface::Sphere;
     use scx_testkit::topology::{dog_leg, passes_pole};
+
+    // The checks as nobody pays for them.
+    #[allow(clippy::unnecessary_wraps)] // it stands in for a payment that can fail
+    fn free(_: usize) -> Result<(), GeometryCause> {
+        Ok(())
+    }
+
+    /// What `read` gives where it is paid for: the same with exactly the units it takes, and no answer
+    /// with one less.
+    fn paid<T: PartialEq + core::fmt::Debug>(
+        read: impl Fn(&mut Pay<'_, usize>) -> Result<T, usize>,
+    ) -> T {
+        let within = |limit: usize| {
+            let mut used = 0_usize;
+            let got = read(&mut |units| {
+                used = used.saturating_add(units);
+                if used > limit { Err(used) } else { Ok(()) }
+            });
+            (got, used)
+        };
+        let (got, used) = within(usize::MAX);
+        assert_eq!(within(used).0, got);
+        if used > 0 {
+            assert!(within(used - 1).0.is_err() && within(used / 2).0.is_err());
+        }
+        got.unwrap()
+    }
+
+    fn wrapped_along(
+        surface: &Surface,
+        hull: [Option<(f64, f64)>; 2],
+        rings: &[Vec<Point2>],
+        k: usize,
+        res: Resolution,
+    ) -> bool {
+        paid(|pay| super::wrapped_along(surface, hull, rings, k, res, pay))
+    }
+
+    fn held_to_one_place(face: &FaceRecord, k: usize, zone: f64) -> bool {
+        paid(|pay| super::held_to_one_place(face, k, zone, pay))
+    }
+
+    fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>> {
+        super::pieces_of(face, k, period, &mut free).unwrap()
+    }
+
+    fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
+        super::overlaps(rings, k, period, &mut free).unwrap()
+    }
+
+    fn all_crossings(sides: &[Side], period: f64, out: &mut Vec<f64>, left: &mut usize) -> bool {
+        super::all_crossings(sides, period, out, left, &mut free).unwrap()
+    }
+
+    fn may_cross(sides: &[Side], period: f64, most: usize, out: &mut Vec<(usize, usize)>) -> bool {
+        super::may_cross(sides, period, most, out, &mut free).unwrap()
+    }
+
+    fn self_reverse(l: &LoopRecord) -> bool {
+        super::self_reverse(l, &mut free).unwrap()
+    }
+
+    fn closure(
+        surface: &Surface,
+        id: FaceId,
+        lp: usize,
+        joints: &[Joint],
+    ) -> Result<(), GeometryCause> {
+        super::closure(surface, id, lp, joints, &mut free)
+    }
+
+    fn pole_pass(
+        surface: &Surface,
+        pole: Point3,
+        zone: f64,
+        curve: &Curve2,
+        a: f64,
+        b: f64,
+        whole: &OnceCell<Option<Extent3d>>,
+    ) -> Option<f64> {
+        super::pole_pass(surface, pole, zone, curve, [a, b], whole, &mut free).unwrap()
+    }
 
     /// The first closed direction in which [`wrapped_along`] holds.
     fn wrapped(
@@ -2862,7 +3185,18 @@ mod tests {
                 let ts = params(*interval);
                 let uvs = ts.map(|t| curve.point(t));
                 let cause = |at| (FaceId::from_raw(0), u.edge, u.sense, at);
-                pole_checks(&s, around, (2e-5, 1e-5), [None; 2], curve, &ts, &uvs, cause).unwrap();
+                pole_checks(
+                    &s,
+                    around,
+                    (2e-5, 1e-5),
+                    [None; 2],
+                    curve,
+                    &ts,
+                    &uvs,
+                    cause,
+                    &mut free,
+                )
+                .unwrap();
             }
             searched() - before
         };
@@ -2896,6 +3230,7 @@ mod tests {
                 &uvs,
                 &OnceCell::new(),
                 cause,
+                &mut free,
             )?;
         }
         Ok(())
@@ -3111,6 +3446,7 @@ mod tests {
                 &uvs,
                 &OnceCell::new(),
                 cause,
+                &mut free,
             )
         };
         assert!(goes(1.6e-5, 1.2e-5, Some(1e-5)).is_ok());
@@ -3258,7 +3594,7 @@ mod tests {
         for p in poles(&cone).into_iter().flatten() {
             let whole = OnceCell::new();
             pole_check(
-                &cone, p, 2e-5, 1e-5, [None; 2], &curve, &ts, &uvs, &whole, cause,
+                &cone, p, 2e-5, 1e-5, [None; 2], &curve, &ts, &uvs, &whole, cause, &mut free,
             )?;
         }
         Ok(())
@@ -4667,7 +5003,9 @@ mod tests {
                 (&curve, false),
                 Extent1d::new(0.0, 1.0).unwrap(),
                 &mut pieces,
-            );
+                &mut free,
+            )
+            .unwrap();
             (all.is_some(), pieces.len())
         };
         assert_eq!(of(4096), (true, FOLLOWED_PIECES));
