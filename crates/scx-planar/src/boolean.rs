@@ -321,7 +321,101 @@ enum Ask {
     Sources,
 }
 
+/// [`arrange_in_order`] with the operands in an order of their own where the operation has none.
+///
+/// Where a vertex of each operand, or a curve of each, are within the resolution of each other
+/// they are one in the answer, and it is the first operand's that stays. For a union, a common
+/// part, an exclusive or and a merge the two operands are alike, so the one that goes first is
+/// chosen by the shapes ([`goes_second`]) and not by the caller's order; the answer names the
+/// operands as the caller gave them. The order of the regions in one operand still counts.
 fn arrange_boolean(
+    a: &[&Region],
+    b: &[&Region],
+    op: RegionOp,
+    scales: (Resolution, Option<Resolution>),
+    budget: &mut Budget,
+    stop: &Stop,
+    ask: Ask,
+) -> Result<Vec<RegionPiece>, RegionBooleanError> {
+    let alike = op != RegionOp::Subtract && !a.is_empty() && !b.is_empty();
+    if !alike || !goes_second(a, b, op, budget, stop)? {
+        return arrange_in_order(a, b, op, scales, budget, stop, ask);
+    }
+    let mut out = arrange_in_order(b, a, op, scales, budget, stop, ask)?;
+    for piece in &mut out {
+        piece.left.reverse();
+        let Some(sources) = &mut piece.sources else {
+            continue;
+        };
+        for of in sources
+            .outer
+            .iter_mut()
+            .chain(sources.holes.iter_mut().flatten())
+        {
+            for s in of.iter_mut() {
+                s.operand = match s.operand {
+                    Which::A => Which::B,
+                    Which::B => Which::A,
+                };
+            }
+            of.sort();
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `b` goes before `a` in an operation that treats them alike: the larger one goes
+/// first, as the union of two discs on one centre is the larger, or in a common part the
+/// smaller. Where their areas are the same number, the one with the lesser corners does, both
+/// sets sorted; where those are the same too, either may, as no corner can move.
+///
+/// A unit for each segment and a look at the stop, before any is read.
+fn goes_second(
+    a: &[&Region],
+    b: &[&Region],
+    op: RegionOp,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, RegionBooleanError> {
+    let segments = |rs: &[&Region]| -> usize {
+        rs.iter()
+            .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
+            .map(|l| l.segments().len())
+            .sum()
+    };
+    paid(segments(a) + segments(b), budget, stop)?;
+    let area = |rs: &[&Region]| rs.iter().map(|r| r.area()).sum::<f64>();
+    let by_area = match op {
+        RegionOp::Intersect => area(a).total_cmp(&area(b)),
+        _ => area(b).total_cmp(&area(a)),
+    };
+    if by_area.is_ne() {
+        return Ok(by_area.is_gt());
+    }
+    let corners = |rs: &[&Region]| {
+        let mut of: Vec<Point2> = rs
+            .iter()
+            .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
+            .flat_map(|l| l.segments().iter().map(Segment::start))
+            .collect();
+        of.sort_by(by_place);
+        of
+    };
+    let (ca, cb) = (corners(a), corners(b));
+    let first = ca.iter().zip(&cb).map(|(p, q)| by_place(p, q));
+    Ok(first
+        .reduce(core::cmp::Ordering::then)
+        .is_some_and(core::cmp::Ordering::is_gt))
+}
+
+/// The order of two points by `x`, then `y`, the two zeros alike.
+fn by_place(p: &Point2, q: &Point2) -> core::cmp::Ordering {
+    (p.x + 0.0)
+        .total_cmp(&(q.x + 0.0))
+        .then((p.y + 0.0).total_cmp(&(q.y + 0.0)))
+}
+
+fn arrange_in_order(
     a: &[&Region],
     b: &[&Region],
     op: RegionOp,
@@ -1278,9 +1372,7 @@ fn near_segment(p: Point2, s: &Segment, zone: f64) -> bool {
     let far = s
         .bounds()
         .and_then(|b| b.expanded(2.0 * zone))
-        .is_some_and(|b| {
-            p.x < b.x_min() || p.x > b.x_max() || p.y < b.y_min() || p.y > b.y_max()
-        });
+        .is_some_and(|b| p.x < b.x_min() || p.x > b.x_max() || p.y < b.y_min() || p.y > b.y_max());
     !far && !point_clear(p, &Shape::new(s), zone)
 }
 
