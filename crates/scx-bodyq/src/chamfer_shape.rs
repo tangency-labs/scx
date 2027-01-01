@@ -37,6 +37,9 @@
 //! Analytic faces and their spline copies are read alike: a net that is proved to be an analytic surface
 //! is read as that one ([`FaceSurface::recognized`](crate::FaceSurface::recognized)), any other is carried
 //! on by its own continuation, and a procedural surface is read on its net.
+//! An edge written as a spline is read at a limited number of its parameters. Where nearly all of its length lies in a sliver
+//! of them (a straight edge with end weights 1 and 1e16) a hole or a slot there can be missed, and the answer can
+//! differ from the plain edge's.
 //!
 //! **Constant** is a setback whose least and greatest reading differ by at most 1 in 1000 of it, or by at most
 //! the body's resolution where that is more. Nothing else widens that. A place is known as well as its edge lies on the
