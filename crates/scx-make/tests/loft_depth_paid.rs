@@ -307,6 +307,17 @@ fn conditioned_ends_spaced_by_the_curves_are_paid_for() {
     assert!(held > least + 16, "{held} {least}");
     let refused = paid("too sharp", &|cx| by(&out, square, new, cx));
     assert!(refused > 0, "{refused}");
+    // one made again by the heights, its first wall found out by the walls' crossing, and by its way back
+    // through the first circle
+    for (weight, circles) in [
+        (1.0, [[20.0, 0.0], [6.0, 144.0], [18.0, 160.0]]),
+        (2.5, [[20.0, 0.0], [12.0, 10.0], [20.0, 40.0]]),
+    ] {
+        let (sections, order) = (circles.map(circle), 1);
+        let end = LoftEnd::Square { weight, order };
+        let again = paid("made again", &|cx| by(&sections, end, new, cx));
+        assert!(again > held, "{again} {held}");
+    }
     let mut cx = PlainCx::new();
     let cx = &mut cx.cx(&doc);
     cx.stop.set();
