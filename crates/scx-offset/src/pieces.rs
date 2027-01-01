@@ -21,11 +21,11 @@
 //! perf: one shell and one union for each piece, and outward one difference for each piece
 //! that a wall of another comes near.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use scx_boolean::{BooleanOp, boolean, uncontacted};
-use scx_brep::op::{Cx, Done, NoItems, NotHonoured, Report, Warning, WarningKind, carried};
-use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin, PartError, RegionId};
+use scx_boolean::{BooleanOp, NoItems, boolean, uncontacted};
+use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, carried};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Operand, Origin, PartError, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -111,7 +111,12 @@ pub(crate) fn shelled(
             })?
         };
         boxes.push((piece.solid.bounding_box(), done.body.bounding_box()));
-        let changes = piece.cut.clone().then(done.changes, &done.body, |o| o);
+        let changes = (piece.cut.clone()).then_by(
+            done.changes,
+            &done.body,
+            |o| o,
+            |n| read(budget, n, cx.stop),
+        )?;
         let next = Done::new(done.body, changes, done.report);
         made = Some(match made {
             None => next,
@@ -177,9 +182,9 @@ fn solid_of(body: &Brep, s: scx_brep::ShellId) -> Option<RegionId> {
 fn part_error(e: PartError) -> OffsetError {
     match e {
         PartError::Unfinished(un) => OffsetError::Defect(OffsetDefect::Finish(un.cause)),
-        PartError::NotLump { .. } | PartError::Uncontained { .. } | PartError::TableFull(_) | _ => {
-            OffsetError::NotSolid
-        }
+        PartError::TableFull(e) => OffsetError::Defect(OffsetDefect::Table(e)),
+        // no space lies round a piece that fills another's hollow: the two share a face
+        _ => OffsetError::NotSolid,
     }
 }
 
@@ -219,13 +224,23 @@ fn united(
         // what is said of a pick, or of a piece left solid, is said of the body given
         let (given, found): (Vec<_>, Vec<_>) =
             (said.warnings.iter().copied()).partition(|w| of_the_body(w.kind));
+        // the history is gone over for each
+        let size = 1 + done.body.faces().len() + done.body.edges().len();
+        read(budget, found.len().saturating_mul(size), cx.stop)?;
         report.warnings.extend(given);
         (report.warnings).extend(carried(&found, from, &done.changes, &done.body));
     }
     report.extend(done.report.kind());
-    let mut union = done.changes;
-    union.map_operand_origins(|_, x| origins_of(&next.changes, x));
-    let changes = made.changes.then(union, &done.body, |o| o);
+    // put together first: an id of the body's that the first piece has not would count as gone
+    let of_next = |x| origins_of(&next.changes, x);
+    let changes = history(
+        made.changes,
+        done.changes,
+        &done.body,
+        of_next,
+        budget,
+        cx.stop,
+    )?;
     Ok(Done::new(done.body, changes, report))
 }
 
@@ -247,11 +262,31 @@ fn without(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let done = combined(&made.body, piece, BooleanOp::Subtract, budget, cx)?;
-    let mut less = done.changes;
-    less.map_operand_origins(|_, x| Origin::of(x).into_iter().collect());
-    let changes = made.changes.then(less, &done.body, |o| o);
+    let own = |x| Origin::of(x).into_iter().collect();
+    let changes = history(made.changes, done.changes, &done.body, own, budget, cx.stop)?;
     let report = made.report.then(done.report.kind());
     Ok(Done::new(done.body, changes, report))
+}
+
+/// The changes `first` and then those of a Boolean with the result `made`, whose tool's entities come
+/// from what `of` says.
+fn history(
+    first: Changes,
+    next: Changes,
+    made: &Brep,
+    of: impl Fn(Entity) -> Vec<Origin>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Changes, OffsetError> {
+    let both = first.then_by(next, made, |o| o, |n| read(budget, n, stop))?;
+    both.map_operand_origins_by(
+        |_, x, pay| {
+            let from = of(x);
+            pay(from.len())?;
+            Ok(from)
+        },
+        |n| read(budget, n, stop),
+    )
 }
 
 /// The Boolean of two bodies on `budget`, refused where it opened a line they touch along.
@@ -393,8 +428,8 @@ fn thickness_along(
     };
     for e in solid.edges() {
         read(budget, 1, stop)?;
-        match e.shape() {
-            scx_brep::EdgeShape::Curve { curve, .. } => match curve {
+        if let EdgeShape::Curve { curve, .. } = e.shape() {
+            match curve {
                 Curve::Line(_) => {}
                 Curve::Circle(c) => {
                     let across = Vec3::from(c.frame().z()).cross(n).length();
@@ -409,8 +444,7 @@ fn thickness_along(
                     Some((at, by)) => take(at, by),
                     None => return Ok(None),
                 },
-            },
-            _ => {}
+            }
         }
     }
     for f in solid.faces() {

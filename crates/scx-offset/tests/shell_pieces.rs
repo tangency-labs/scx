@@ -361,12 +361,13 @@ fn look() {
 /// closed; outward 24 x 24 x 22 or 24^3 less the 8000.
 #[test]
 fn two_boxes_apart() {
-    for (open, inward, outward) in [
+    let rows: [([&[Side]; 2], f64, f64); 4] = [
         ([&[TOP][..], &[TOP][..]], 6784.0, 9344.0),
         ([&[TOP], &[]], 7296.0, 10_496.0),
         ([&[], &[TOP]], 7296.0, 10_496.0),
         ([&[], &[]], 7808.0, 11_648.0),
-    ] {
+    ];
+    for (open, inward, outward) in rows {
         for (wall, want) in [(-2.0, inward), (2.0, outward)] {
             let case = Case::of(&[(A, open[0]), (beside(10.0), open[1])], wall);
             assert!((case.volume() - want).abs() < 1e-9);
