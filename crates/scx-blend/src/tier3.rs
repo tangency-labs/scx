@@ -32,7 +32,10 @@ use scx_brep::op::Cx;
 use crate::{BlendAsk, InsertError};
 
 pub use footprint::FootprintRange;
-pub use gear1::{Gear1Flag, Gear1Verdict, SelectedEdgeInfo, UnreadReason, check_gear1};
+pub use gear1::{
+    EdgeEndExtension, Gear1Flag, Gear1Verdict, SelectedEdgeInfo, SingleEndExtension, UnreadReason,
+    check_gear1,
+};
 pub use refine::{
     CliffHoldLineEvent, CollapsedFaceEvent, CollidingRibEvent, ForeignObstructionEvent,
     HoldLineStation, LowStepPairEvent, PlanVerdict, RefinedPlan, SmoothSliverEvent,

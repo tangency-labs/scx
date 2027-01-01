@@ -34,8 +34,8 @@ use scx_surface::Surface;
 use crate::InsertError;
 
 use super::gear1::{
-    SMOOTH_G1_ANGLE_RAD, SelectedEdgeInfo, face_uses_any_vertex, is_smooth_seam,
-    point_to_segment_distance,
+    SMOOTH_G1_ANGLE_RAD, SelectedEdgeInfo, extended_edge_bounding_box, face_uses_any_vertex,
+    is_smooth_seam, point_to_segment_distance,
 };
 
 /// UV grid resolution per axis for chord-bounded proxy triangulation of NURBS/procedural faces.
@@ -129,7 +129,7 @@ pub fn build_tier3_scene(
             for v in e_view.ends() {
                 *vert_valence.entry(v).or_insert(0) += 1;
             }
-            if let Some(eb) = e_view.bounding_box()
+            if let Some(eb) = extended_edge_bounding_box(body, info)
                 && let Some(grown) = eb.expanded(band_radius)
             {
                 let lo = grown.min();

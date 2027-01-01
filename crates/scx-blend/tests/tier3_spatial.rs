@@ -2211,3 +2211,269 @@ fn review_pass3_pt3_leaning_triangular_slab_no_empty_air_obstruction() {
         }
     }
 }
+
+/// Pass-4 Must-Fix #1 & #2: Outward-leaning ends (`45°` and `3:1`) on both ends (`p0` and `p1`),
+/// with rounds AND chamfers, blind shafts AND top posts, axis-aligned AND double-turned, in both
+/// `Proofs::Prove` and `Proofs::Sample`:
+/// - Plain square block keeps `ext_start == 0.0`, `ext_end == 0.0`, `!unbounded`, and `Clear`.
+/// - Repro 1 (`45°` oblique end `x = 50 + y`, `r = 6`, blind shaft `x = 50.4..51.2, y = 1.5..2.7, z <= 9.5`):
+///   must NOT answer `Clear` / `ProvedClear` (for both round and chamfer).
+/// - Repro 2 (`3:1` oblique end `x = 50 + 3y`, `r = 6`):
+///   - blind shaft `x = 57.2..58.0, y = 3.0..3.6, z <= 9.7` -> NOT `Clear` / NOT `ProvedClear`,
+///   - top post `x = 57.2..58.0, y = 3.0..3.6, z = 10..20` -> NOT `Clear` / NOT `ProvedClear`,
+///   - plain `3:1` oblique plate without shaft/post -> still `Clear` / `ProvedClear`.
+/// - Mirrored `start` end (`x = 0 - 3y`, blind shaft `x = -8.0..-7.2, y = 3.0..3.6, z <= 9.7`) ->
+///   NOT `Clear` / NOT `ProvedClear` (verifies symmetry on `p0` as well as `p1`).
+#[test]
+fn review_pass4_pt1_and_pt2_outward_leaning_ends_shaft_post_both_ends_and_chamfer() {
+    let rot = double_turn();
+
+    // 0. Plain square-ended block: ext_start == 0.0, ext_end == 0.0, Clear.
+    let plain_block = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(50.0),
+                Length::from_mm(30.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let plain_edge = edge_near(&plain_block, Point3::new(25.0, 0.0, 10.0), 0.2);
+    let plain_asks = vec![BlendAsk {
+        edges: vec![plain_edge],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let plain_selected = under(Proofs::Prove, |cx| {
+        let mut budget = cx.budget();
+        scx_blend::tier3::gear1::collect_selected_edges(
+            &plain_block,
+            &plain_asks,
+            &mut budget,
+            cx.stop,
+        )
+    })
+    .unwrap();
+    assert_eq!(plain_selected.len(), 1);
+    assert_eq!(plain_selected[0].end_extension.start.run_on, 0.0);
+    assert_eq!(plain_selected[0].end_extension.end.run_on, 0.0);
+    assert!(!plain_selected[0].end_extension.is_unbounded());
+    let plain_diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&plain_block, &plain_asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(plain_diag.gear1.is_clear());
+    assert_eq!(plain_diag.refined.verdict, PlanVerdict::ProvedClear);
+
+    // Helper to extrude a 2D CCW polygon outline from z = 0..10.
+    let make_plate = |pts: &[(f64, f64)]| -> Brep {
+        under(Proofs::Prove, |cx| {
+            let mut segs = Vec::with_capacity(pts.len());
+            for i in 0..pts.len() {
+                let (x0, y0) = pts[i];
+                let (x1, y1) = pts[(i + 1) % pts.len()];
+                segs.push(Segment::line(Point2::new(x0, y0), Point2::new(x1, y1)));
+            }
+            let reg = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+            extrude(
+                &reg,
+                &Frame::WORLD,
+                Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+                cx,
+            )
+            .unwrap()
+            .body
+        })
+    };
+
+    // 1. Repro 1: 45-deg outward end `(0,0),(50,0),(80,30),(0,30)`, blind shaft from below
+    //    `x = 50.4..51.2, y = 1.5..2.7, z <= 9.5`.
+    let repro1_base = make_plate(&[(0.0, 0.0), (50.0, 0.0), (80.0, 30.0), (0.0, 30.0)]);
+    let repro1_shaft = under(Proofs::Prove, |cx| {
+        let sf = Frame::from_axes(Point3::new(50.4, 1.5, -2.0), Vec3::X, Vec3::Z).unwrap();
+        let shaft = block(
+            &sf,
+            [
+                Length::from_mm(0.8),
+                Length::from_mm(1.2),
+                Length::from_mm(11.5),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&repro1_base, &shaft, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+
+    // 2. Repro 2: 3:1 outward end `(0,0),(50,0),(80,10),(80,30),(0,30)`
+    //    (a) blind shaft `x = 57.2..58.0, y = 3.0..3.6, z <= 9.7`
+    //    (b) top post `x = 57.2..58.0, y = 3.0..3.6, z = 10..20`
+    //    (c) plain plate without shaft/post (must stay Clear!)
+    let repro2_plain = make_plate(&[
+        (0.0, 0.0),
+        (50.0, 0.0),
+        (80.0, 10.0),
+        (80.0, 30.0),
+        (0.0, 30.0),
+    ]);
+    let repro2_shaft = under(Proofs::Prove, |cx| {
+        let sf = Frame::from_axes(Point3::new(57.2, 3.0, -2.0), Vec3::X, Vec3::Z).unwrap();
+        let shaft = block(
+            &sf,
+            [
+                Length::from_mm(0.8),
+                Length::from_mm(0.6),
+                Length::from_mm(11.7),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&repro2_plain, &shaft, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let repro2_post = under(Proofs::Prove, |cx| {
+        let pf = Frame::from_axes(Point3::new(57.2, 3.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let post = block(
+            &pf,
+            [
+                Length::from_mm(0.8),
+                Length::from_mm(0.6),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&repro2_plain, &post, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+
+    // 3. Mirrored start end (`x = 0` leans 3:1 outward to `(-30, 10)`), blind shaft
+    //    `x = -8.0..-7.2, y = 3.0..3.6, z <= 9.7`.
+    let mirror_base = make_plate(&[
+        (0.0, 0.0),
+        (50.0, 0.0),
+        (50.0, 30.0),
+        (-30.0, 30.0),
+        (-30.0, 10.0),
+    ]);
+    let mirror_shaft = under(Proofs::Prove, |cx| {
+        let sf = Frame::from_axes(Point3::new(-8.0, 3.0, -2.0), Vec3::X, Vec3::Z).unwrap();
+        let shaft = block(
+            &sf,
+            [
+                Length::from_mm(0.8),
+                Length::from_mm(0.6),
+                Length::from_mm(11.7),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&mirror_base, &shaft, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+
+    // Verify plain 3:1 oblique plate (no shaft/post) still clears Gear 1 (axis + double-turned).
+    let repro2_plain_turned = transform_body(&repro2_plain, &rot);
+    for (label, b, pt) in [
+        (
+            "axis_plain_3to1",
+            &repro2_plain,
+            Point3::new(25.0, 0.0, 10.0),
+        ),
+        (
+            "turned_plain_3to1",
+            &repro2_plain_turned,
+            rot.apply(Point3::new(25.0, 0.0, 10.0)),
+        ),
+    ] {
+        let edge = edge_near(b, pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(6.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            diag.gear1.is_clear(),
+            "{label}: plain 3:1 oblique plate without obstacles should clear Gear 1, got {:?}",
+            diag.gear1
+        );
+        assert_eq!(diag.refined.verdict, PlanVerdict::ProvedClear);
+    }
+
+    // Verify all 4 obstructed outward-leaning bodies (Repro 1, Repro 2 shaft, Repro 2 post,
+    // mirrored start-end shaft) across round & chamfer, axis & double-turned, Prove & Sample!
+    let cases = [
+        ("repro1_45deg_shaft", &repro1_shaft),
+        ("repro2_3to1_shaft", &repro2_shaft),
+        ("repro2_3to1_post", &repro2_post),
+        ("mirror_start_3to1_shaft", &mirror_shaft),
+    ];
+    for (case_name, body_axis) in cases {
+        let body_turned = transform_body(body_axis, &rot);
+        for (frame_label, b, pt) in [
+            ("axis", body_axis, Point3::new(25.0, 0.0, 10.0)),
+            (
+                "turned",
+                &body_turned,
+                rot.apply(Point3::new(25.0, 0.0, 10.0)),
+            ),
+        ] {
+            let edge = edge_near(b, pt, 0.2);
+            let ask_variants = [
+                (
+                    "round_r6",
+                    vec![BlendAsk {
+                        edges: vec![edge],
+                        size: Size::Radius(Length::from_mm(6.0)),
+                        section: Section::Circle,
+                    }],
+                ),
+                (
+                    "chamfer_6",
+                    vec![BlendAsk {
+                        edges: vec![edge],
+                        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(6.0))),
+                        section: Section::Circle,
+                    }],
+                ),
+            ];
+            for (kind_label, asks) in ask_variants {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let diag = under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx))
+                        .unwrap();
+                    assert!(
+                        !diag.gear1.is_clear(),
+                        "{case_name}/{frame_label}/{kind_label}/{proofs:?}: obstacle past outward-leaning end must NOT clear Gear 1"
+                    );
+                    assert_ne!(
+                        diag.refined.verdict,
+                        PlanVerdict::ProvedClear,
+                        "{case_name}/{frame_label}/{kind_label}/{proofs:?}: obstacle past outward-leaning end must NOT return ProvedClear, got {:?}",
+                        diag.refined
+                    );
+                    assert!(
+                        !diag.refined.foreign_obstructions.is_empty(),
+                        "{case_name}/{frame_label}/{kind_label}/{proofs:?}: expected confirmed ForeignObstructionEvent in extended end stretch, got {:?}",
+                        diag.refined
+                    );
+                }
+            }
+        }
+    }
+}
