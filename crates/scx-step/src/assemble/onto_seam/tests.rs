@@ -324,6 +324,7 @@ fn a_tilt_comes_back_as_one_group() {
         Seated {
             moved: Vec::new(),
             tilts: vec![vec![1, 3]],
+            late: Vec::new(),
         }
     );
 }

@@ -3116,15 +3116,17 @@ impl<'a> Assembler<'a> {
             // file's allowance it is reported as a raise, as the pin warns of its raised edge
             // (PF4265).
             let zone = self.doc.resolution().zone().mm();
-            let moved = onto_seam::onto_seam(
+            let (moved, since) = onto_seam::onto_seam(
                 &self.draft,
                 &f.surface,
                 &mut records,
                 zone,
                 &entity,
+                fit.rules == Rules::Of0_8,
                 fit.budget,
                 fit.stop,
             )?;
+            fit.since_0_8 |= since;
             for m in moved {
                 let edge = entity.get(&m.edge).copied().unwrap_or(0);
                 self.notes.push(Note::OntoSeam {

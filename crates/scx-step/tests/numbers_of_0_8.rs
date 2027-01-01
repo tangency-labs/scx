@@ -29,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 14] = [
+const FILES: [Known; 15] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
@@ -88,6 +88,18 @@ const FILES: [Known; 14] = [
         gone: &[],
         kind: SolidOrSheet::Solid,
         faces: 4,
+    },
+    // A rod whose spline rim starts 0.008 past the seam of its wall (#346) and ends 0.0003 short of
+    // that start. 0.8.0 left the wall out.
+    Known {
+        name: "rim_off_its_seam",
+        text: include_str!("numbers_of_0_8/rim_off_its_seam.step"),
+        shells: &[&[337, 346, 352]],
+        had: &[337, 352],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 3,
     },
     // A box with one void beside it (#291 to #399) and one inside. 0.8.0 kept both. The top lies on
     // a scaled replica, so the box is built by the rules of 0.8.0 again, and as a solid.

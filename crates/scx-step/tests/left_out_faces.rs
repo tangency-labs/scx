@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Solids of which a reading left faces out that it can take (issue #2738): a face on a net that
-//! narrows to a point, whose sides stop a little short of that point, and a ball or a cone whose
-//! seam or sides do.
+//! narrows to a point, whose sides stop a little short of that point, a ball or a cone whose seam or
+//! sides do, and a cylinder's wall whose rim, a spline, starts a little off the wall's seam.
 
 #![allow(
     missing_docs,
@@ -682,6 +682,146 @@ fn a_seam_that_ends_on_a_small_rim_round_the_pole_stays() {
                 let want = 2.0 / 3.0 * core::f64::consts::PI * CUBE;
                 let less = core::f64::consts::PI * (rim * rim * rim * rim) / ROUND;
                 assert!((volume_of(&b) - want).abs() < less + 1e-6, "{rim}");
+            }
+        }
+    }
+}
+
+/// A rod of radius 3 under the sheet z = 6 + 0.1 x^2 + `slope` y. Its upper rim is three splines, the
+/// first vertex `off` round from the seam of the wall, where the last of them ends `split` short of the
+/// first's start. `back`: the splines run clockwise.
+fn saddle(off: f64, split: f64, slope: f64, back: bool) -> String {
+    let mut w = Text::default();
+    let (r, tau) = (3.0, core::f64::consts::TAU);
+    let on = |a: f64| {
+        let (x, y) = (r * cos(a), r * sin(a));
+        [x, y, 6.0 + 0.1 * x * x + slope * y]
+    };
+    let speed = |a: f64| {
+        let (x, y) = (r * cos(a), r * sin(a));
+        [-y, x, -0.2 * x * y + slope * x]
+    };
+    let from = off / r;
+    let at = [from, from + tau / 3.0, from + 2.0 * tau / 3.0, from + tau];
+    let low = w.vertex([r, 0.0, 0.0]);
+    let top: Vec<u64> = (0..3).map(|k| w.vertex(on(at[k]))).collect();
+    let (o, z, x) = ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let p = w.frame(o, z, x);
+    let ring = w.add(format!("CIRCLE('',#{p},{r:?})"));
+    let foot = w.add(format!("EDGE_CURVE('',#{low},#{low},#{ring},.T.)"));
+    let seam = w.line([low, top[0]], [r, 0.0, 0.0], [r, 0.0, 1.0]);
+    // Cubic pieces with the rim's own points and directions: within 1e-6 of it.
+    let n = 32;
+    let mut rims = Vec::new();
+    for k in 0..3 {
+        let (mut a, mut b) = (at[k], at[k + 1]);
+        if k == 2 {
+            b -= split / r;
+        }
+        let (mut va, mut vb) = (top[k], top[(k + 1) % 3]);
+        if back {
+            (a, b, va, vb) = (b, a, vb, va);
+        }
+        let step = (b - a) / f64::from(n);
+        let mut poles = vec![on(a)];
+        for i in 0..n {
+            let (s, t) = (a + step * f64::from(i), a + step * f64::from(i + 1));
+            let (p, q, dp, dq) = (on(s), on(t), speed(s), speed(t));
+            poles.push([0, 1, 2].map(|i| p[i] + step / 3.0 * dp[i]));
+            poles.push([0, 1, 2].map(|i| q[i] - step / 3.0 * dq[i]));
+            poles.push(q);
+        }
+        let poles = w.points(&poles);
+        let inner = ",3".repeat(n as usize - 1);
+        let knots: Vec<String> = (0..=n).map(|i| format!("{i}.")).collect();
+        let c = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',3,{poles},.UNSPECIFIED.,.F.,.F.,(4{inner},4),({}),.UNSPECIFIED.)",
+            knots.join(",")
+        ));
+        rims.push(w.add(format!("EDGE_CURVE('',#{va},#{vb},#{c},.T.)")));
+    }
+    let floor = w.plane(o, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let p = w.frame(o, z, x);
+    let wall = w.add(format!("CYLINDRICAL_SURFACE('',#{p},{r:?})"));
+    let rows = [(-4.0, 1.6), (0.0, -1.6), (4.0, 1.6)]
+        .map(|(x, up)| w.points(&[-4.0, 4.0].map(|y| [x, y, 6.0 + up + slope * y])));
+    let sheet = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',2,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    let uses = [
+        (foot, true),
+        (seam, true),
+        (rims[2], back),
+        (rims[1], back),
+        (rims[0], back),
+        (seam, false),
+    ];
+    let faces = [
+        w.face(&[(foot, false)], floor),
+        w.face(&uses, wall),
+        w.face(&[0, 1, 2].map(|k| (rims[k], !back)), sheet),
+    ];
+    w.file(&faces)
+}
+
+/// Under the sheet the rod is pi 9 (6 + 0.1 9 / 4) large: the slope takes as much from one side as it
+/// gives the other.
+#[test]
+fn a_wall_whose_spline_rim_starts_off_its_seam_is_read() {
+    let want = core::f64::consts::PI * 9.0 * 6.225;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for opts in ways() {
+            for off in [0.0, 1e-6, 2e-4, 0.002, 0.008, -2e-4, -0.002, -0.008] {
+                for (slope, split) in [
+                    (0.0, 0.0),
+                    (0.3, 0.0),
+                    (-0.3, 0.0),
+                    (0.3, 3e-4),
+                    (0.3, -3e-4),
+                ] {
+                    for back in [false, true] {
+                        let what = format!("{proofs:?} {off} {split} {slope} {back}");
+                        let r = read(&saddle(off, split, slope, back), &opts, proofs);
+                        assert!(r.unbuilt.is_empty(), "{what}: {:?}", r.unbuilt);
+                        let b = one(r);
+                        assert!(b.surfaces.is_none(), "{what}: {:?}", b.surfaces);
+                        assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
+                        sound(&b);
+                        assert_eq!(b.body.faces().len(), 3, "{what}");
+                        let v = volume_of(&b);
+                        assert!((v - want).abs() < 1e-4, "{what}: {v} for {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A rim whose two ends are farther apart than the file states is no closed rim: the rod is refused, or
+/// comes out with a finding or with the volume it has but for the gap, never silently with another.
+#[test]
+fn a_rim_that_does_not_close_gives_no_other_body() {
+    let want = core::f64::consts::PI * 9.0 * 6.225;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for opts in ways() {
+            for off in [0.0, 0.008, -0.008, 0.05] {
+                for split in [0.02, -0.02, 0.05, 0.3, -0.3] {
+                    for back in [false, true] {
+                        let what = format!("{proofs:?} {off} {split} {back}");
+                        let r = read(&saddle(off, split, 0.3, back), &opts, proofs);
+                        for b in r.built {
+                            if b.kind != SolidOrSheet::Solid || !b.findings.list.is_empty() {
+                                continue;
+                            }
+                            let v = volume_of(&b);
+                            // Across the gap the rim may go straight: a sliver as long as it is and
+                            // no higher than it climbs there.
+                            let less = 0.3 * split * split;
+                            assert!((v - want).abs() < less + 1e-4, "{what}: {v} for {want}");
+                        }
+                    }
+                }
             }
         }
     }
