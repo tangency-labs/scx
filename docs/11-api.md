@@ -277,7 +277,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-ssi`](api/scx-ssi.md) | 4 | solidcorex layer 4: surface-surface intersection (research 63 §5, research 73). | 265 |
 | [`scx-teeth`](api/scx-teeth.md) | 4 | solidcorex layer 4: involute spline teeth. | 261 |
 | [`scx-tess-model`](api/scx-tess-model.md) | 4 | A body's display plan and mesh as data (PF1667): the types scx-tess's tessellator fills, on scx's base crates only, so a kernel that is not scx can build a `TessPlan` and its `Mesh`, and the code that draws them never links scx-brep. | 119 |
-| [`scx-bodyq`](api/scx-bodyq.md) | 5 | Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2). | 613 |
+| [`scx-bodyq`](api/scx-bodyq.md) | 5 | Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2). | 623 |
 | [`scx-deform`](api/scx-deform.md) | 5 | Deformations of bodies by closed-form maps (research 75 §5.5, 77 §5.1-§5.2): `deform` moves a whole body by a `VolumeMap` (a bend, twist, unbend or a chain of them) where every face and edge has an exact image by rule, and refuses by name where one has not. | 29 |
 | [`scx-record`](api/scx-record.md) | 5 | solidcorex layer 6: the record format (research 63 §7), bytes and text, no files. | 109 |
 | [`scx-tess`](api/scx-tess.md) | 5 | Tessellation of a body (research 72 §6): a mesh whose shared edges are sampled once, as a pure function of the edge, so a closed body gives a closed mesh, with a proved chord bound rather than a target. | 48 |
