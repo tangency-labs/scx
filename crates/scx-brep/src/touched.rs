@@ -280,6 +280,31 @@ impl Touched {
 
     // What `finish` runs.
 
+    /// What one pass over the edit goes through: the records it wrote, made and removed, and every
+    /// edge's ends where it wrote or removed a vertex or an edge ([`Touched::star`] may read them all).
+    pub(crate) fn reads(&self, t: &Tables) -> usize {
+        let Some(b) = self.0.as_deref() else {
+            return t.faces.slots() + t.edges.slots();
+        };
+        let new = |slots: usize, start: usize| slots.saturating_sub(start);
+        let listed = b.faces.len()
+            + b.faces_was.len()
+            + b.edges.len()
+            + b.ends_was.len()
+            + b.adj_was.len()
+            + b.shells_was.len()
+            + b.vertices.len()
+            + b.removed_vertices.len()
+            + new(t.faces.slots(), b.start.faces)
+            + new(t.edges.slots(), b.start.edges)
+            + new(t.vertices.slots(), b.start.vertices)
+            + new(t.shells.slots(), b.start.shells);
+        if listed == 0 {
+            return 0;
+        }
+        listed + t.edges.slots()
+    }
+
     /// The structure instances to run.
     pub(crate) fn plan(&self, t: &Tables) -> Plan {
         let Some(b) = self.0.as_deref() else {

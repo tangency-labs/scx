@@ -2401,18 +2401,19 @@ fn a_body_ends_on_a_spent_budget_and_on_a_stop() {
     };
     let (body, used) = read(u64::MAX, &Stop::new());
     assert_eq!(scx_record::write_text(&body.unwrap()).unwrap(), written);
-    assert_eq!(used, 1);
-    assert!(read(1, &Stop::new()).0.is_ok());
-    let e = read(0, &Stop::new()).0.unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+    assert!(read(used, &Stop::new()).0.is_ok());
+    for limit in 0..used {
+        let e = read(limit, &Stop::new()).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+    }
     let stop = Stop::new();
     stop.set();
     let e = read(u64::MAX, &stop).0.unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 
-    // Written today the body has its net, which is not built again.
+    // Written today the body has its net, which is not built again: the finish alone is paid for.
     let bytes = scx_record::encode(&whole).unwrap();
-    let mut budget = Budget::new(0);
+    let mut budget = Budget::new(used - 1);
     let body = scx_record::decode_within(&bytes, &doc, limits, &mut budget, &Stop::new());
     assert_eq!(scx_record::write_text(&body.unwrap()).unwrap(), written);
 }

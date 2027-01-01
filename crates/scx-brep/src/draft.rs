@@ -33,26 +33,28 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_surface::Surface;
 
-use crate::body::BodyCells;
+use crate::body::{BodyCells, Seed};
 use crate::brep::Brep;
 use crate::cells::FaceCells;
 use crate::changes::{Changes, LineageError, Log, Operand, Origin, Tracked};
 use crate::check;
 use crate::document::Document;
 use crate::error::{Absent, TableFull};
-use crate::finish::Unfinished;
+use crate::finish::{FinishCause, Unfinished};
 use crate::id::{EdgeId, Entity, EntityKind, FaceId, RegionId, ShellId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
+use crate::paying::{Purse, READ_PER_UNIT};
 use crate::record::{
-    CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, RegionRecord, ShellRecord,
-    VertexRecord,
+    CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, MadeOver, RegionRecord,
+    ShellRecord, VertexRecord,
 };
 use crate::tables::{Along, Tables, surfaces_at};
 use crate::touched::Touched;
@@ -112,31 +114,111 @@ impl Default for Draft {
     }
 }
 
-/// Reads the contacts the features left out were collapsed into on the finished body's edges
+/// What a finish reads once the checks have passed, before it writes any of it: a draft whose budget
+/// or stop ends here is still whole.
+struct After {
+    /// Whether the edit left a feature's bound behind ([`outgrown`]).
+    outgrown: bool,
+    changes: Changes,
+    /// The boxes the written faces and their pieces keep ([`made::kept`]).
+    made: BTreeMap<FaceId, Arc<MadeOver>>,
+    /// The contacts as [`settled`] found them, where there are any.
+    along: Option<Vec<Along>>,
+}
+
+/// The passes the history makes over the tables and its own entries for the three kinds together: each
+/// kind's origins, new entities, merges and pieces, and the touches of the kept ones.
+const HISTORY_PASSES: usize = 8;
+
+/// The points a compare of `surface` with another reads, at least one.
+fn net(surface: &Surface) -> usize {
+    match surface {
+        Surface::Nurbs(n) => 1 + n.points().points().len(),
+        Surface::Procedural(p) => 1 + p.net().points().points().len(),
+        _ => 1,
+    }
+}
+
+/// The points a compare of an edge's shape with another reads, at least one.
+fn poles(edge: &EdgeGeom) -> usize {
+    match &edge.shape {
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } => 1 + n.points().len(),
+        _ => 1,
+    }
+}
+
+impl After {
+    /// `reach` is the resolution's zone. `purse` pays for each step before it is taken.
+    fn read(t: &Tables, log: &Log, reach: f64, purse: &mut Purse<'_>) -> Result<Self, FinishCause> {
+        let mut left = false;
+        for x in t.along() {
+            purse.record::<FinishCause>(|| {
+                if let Some(stood) = &x.stood {
+                    let faces = stood.faces.iter().map(|(_, was)| net(was));
+                    return x.edges.len() * (stood.lengths.len() + log.merges())
+                        + faces.sum::<usize>();
+                }
+                let faces = log.faces_were().iter();
+                let faces =
+                    faces.map(|(_, was)| net(&was.surface) + x.edges.len() * check::uses_in(was));
+                x.edges.len() * (log.edges_were().len() + log.merges()) + faces.sum::<usize>()
+            })?;
+            if outgrown(x, t, log, reach) {
+                left = true;
+                break;
+            }
+        }
+        purse.pass::<FinishCause>(|| {
+            let faces = log.faces_were().iter().map(|(_, was)| net(&was.surface));
+            let edges = log.edges_were().iter().map(|(_, was)| poles(was));
+            let passes = HISTORY_PASSES * (check::stored(t) + log.entries());
+            passes + faces.chain(edges).sum::<usize>()
+        })?;
+        // The entries read one by one, a unit for each [`READ_PER_UNIT`].
+        let mut entries = 0;
+        let changes = log.changes(t, &mut |read| {
+            entries += read;
+            let units = entries / READ_PER_UNIT;
+            entries %= READ_PER_UNIT;
+            purse.units::<FinishCause>(|| units)
+        })?;
+        Ok(Self {
+            outgrown: left,
+            made: crate::made::kept(t, log.faces_were(), &changes, purse)?,
+            along: settled(t, &changes, reach, purse)?,
+            changes,
+        })
+    }
+}
+
+/// The contacts the features left out were collapsed into, read on the finished body's edges
 /// ([`Brep::removed_along`]): an edge still there is itself, one merged is its survivor, one
 /// cut or built anew is its pieces, and of these the edges that share a part of the contact
 /// within `reach`, both its walls still at them, are its. `carried` are operands' edges
 /// ([`Draft::carry_operand`]). A contact whose walls the edit took apart, or gave another
 /// surface, is dropped: its feature stays, of no known place.
 ///
-/// perf: nothing for a body no feature of which names a contact; else, for each edge named, a
-/// pass over the edges' changes.
-fn settle_along(t: &mut Tables, changes: &Changes, reach: f64) {
-    let Some(left) = &mut t.left_out else {
-        return;
+/// perf: `None` for a body no feature of which names a contact; else, for each edge named, a
+/// pass over the edges' changes, which `purse` pays for before it is made.
+///
+/// # Errors
+///
+/// Of the budget and the stop of `purse`.
+fn settled(
+    t: &Tables,
+    changes: &Changes,
+    reach: f64,
+    purse: &mut Purse<'_>,
+) -> Result<Option<Vec<Along>>, FinishCause> {
+    let Some(left) = &t.left_out else {
+        return Ok(None);
     };
-    let carried = core::mem::take(&mut left.carried);
-    if left.along().is_empty() && carried.is_empty() {
-        return;
+    if left.along().is_empty() && left.carried.is_empty() {
+        return Ok(None);
     }
-    let became = |e: EdgeId| {
-        let own = Origin::Edge(e);
-        let made = changes.edges.created.iter();
-        let made = made.filter(move |(_, o)| o.contains(own));
-        let merged = changes.edges.merged.iter();
-        let merged = merged.filter(move |m| m.taken.contains(&own) || m.absorbed.contains(&e));
-        made.map(|x| x.0).chain(merged.map(|m| m.survivor))
-    };
     let (edges, faces, adjacency) = (&t.edges, &t.faces, &t.adjacency);
     let on = |x: &Along, e: EdgeId| match edges.get(e).map(|g| &g.shape) {
         Some(EdgeShape::Curve { curve, interval }) => {
@@ -145,37 +227,53 @@ fn settle_along(t: &mut Tables, changes: &Changes, reach: f64) {
         }
         _ => false,
     };
-    let read = |x: &Along, now: &dyn Fn(EdgeId) -> Vec<EdgeId>| Along {
-        feature: x.feature,
-        piece: x.piece,
-        edges: (x.edges.iter().flat_map(|&e| now(e)))
-            .filter(|&e| on(x, e))
-            .collect(),
-        walls: x.walls.clone(),
-        stood: None,
+    // The points of the nets that surfaces at the edge are compared by, each with every other.
+    let compared = |e: EdgeId| {
+        let fins = adjacency.get(e).map_or(&[][..], |a| &a.fins);
+        let points = |f: &Fin| faces.get(f.face).map_or(1, |r| net(&r.surface));
+        (fins.len() + 2) * fins.iter().map(points).sum::<usize>()
     };
-    let own = left
-        .along()
-        .iter()
-        .map(|x| read(x, &|e| core::iter::once(e).chain(became(e)).collect()));
-    let theirs = carried.iter().map(|(k, x)| {
-        read(x, &|e| {
+    let searched = changes.edges.searched();
+    let mut read = |x: &Along, now: &dyn Fn(EdgeId) -> Vec<EdgeId>| {
+        let mut all = Vec::new();
+        for &e in &x.edges {
+            purse.record::<FinishCause>(|| searched)?;
+            for e in now(e) {
+                purse.record::<FinishCause>(|| compared(e))?;
+                if on(x, e) {
+                    all.push(e);
+                }
+            }
+        }
+        Ok::<_, FinishCause>(Along {
+            feature: x.feature,
+            piece: x.piece,
+            edges: all,
+            walls: x.walls.clone(),
+            stood: None,
+        })
+    };
+    let mut all = Vec::new();
+    for x in left.along() {
+        all.push(read(x, &|e| {
+            let own = Origin::Edge(e);
+            let made = changes.edges.created.iter();
+            let made = made.filter(|(_, o)| o.contains(own));
+            let merged = changes.edges.merged.iter();
+            let merged = merged.filter(|m| m.taken.contains(&own) || m.absorbed.contains(&e));
+            let became = made.map(|x| x.0).chain(merged.map(|m| m.survivor));
+            core::iter::once(e).chain(became).collect()
+        })?);
+    }
+    for (k, x) in &left.carried {
+        all.push(read(x, &|e| {
             let onto = changes.edges.coincident.iter();
             let onto = onto.filter(|c| c.operand == *k && c.entity == e);
             let now = changes.edges.from_operand(*k, e);
             onto.map(|c| c.onto).chain(now).collect()
-        })
-    });
-    let all = own.chain(theirs).collect();
-    left.set_along(all);
-}
-
-/// Notes that the body owes a feature's figure ([`Owed::LensBound`]) where the edit left its
-/// bound behind ([`outgrown`]).
-fn owe_outgrown(t: &mut Tables, log: &Log, reach: f64) {
-    if t.along().iter().any(|x| outgrown(x, t, log, reach)) {
-        t.note(LENS_OWED);
+        })?);
     }
+    Ok(Some(all))
 }
 
 /// Whether the edit left the bound of the feature at contact `x` behind: a bound is of the walls it
@@ -221,7 +319,7 @@ fn length(g: &EdgeGeom) -> Option<f64> {
     }
 }
 
-/// What a body owes whose edit left a feature's bound behind ([`owe_outgrown`]).
+/// What a body owes whose edit left a feature's bound behind ([`outgrown`]).
 const LENS_OWED: Basis = Basis::Sampled {
     owed: Owed::LensBound,
 };
@@ -323,7 +421,35 @@ impl Draft {
     ///
     /// [`Unfinished`], holding the draft unchanged and the [`FinishCause`](crate::FinishCause).
     pub fn finish(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>> {
-        self.finish_with(doc.resolution(), Sides::Checked)
+        self.finish_active(doc.resolution(), Sides::Checked, None, &mut Purse::free())
+    }
+
+    /// [`finish`](Self::finish) within `budget`, until `stop` is set: the same checks in the same order,
+    /// with the same first failure where neither ends them. Each step is paid for before it is taken:
+    ///
+    /// - the structure checks: a unit for each record they read, and one for each 16 of its uses, fins,
+    ///   wires and lone vertices, or of the entries of a pass over them all;
+    /// - the radial order: a unit for each face read at a sample of an edge with more than two fins, and before
+    ///   that the edges and the uses of their fins' faces, as the records above;
+    /// - what follows the checks, the same way: the history of the edit, the boxes its faces keep, and the
+    ///   contacts of the features left out. All of it is read before the body is written, so that the
+    ///   draft stays whole.
+    ///
+    /// Not paid for yet, nor ended by `stop`: the geometry checks and the orientation.
+    ///
+    /// # Errors
+    ///
+    /// As [`finish`](Self::finish), and [`FinishCause::Exhausted`](crate::FinishCause::Exhausted) where
+    /// the budget runs out, [`FinishCause::Stopped`](crate::FinishCause::Stopped) where `stop` is set.
+    /// Neither says anything of the draft, which is unchanged and can be finished again.
+    pub fn finish_within(
+        self,
+        doc: &Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
+        let purse = &mut Purse::new(budget, stop);
+        self.finish_active(doc.resolution(), Sides::Checked, None, purse)
     }
 
     /// [`finish`](Self::finish) for an operation whose closed shells take their sides from
@@ -344,15 +470,12 @@ impl Draft {
         from: &[&Brep],
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
         let held = from.iter().all(|b| b.sides_hold());
-        self.finish_with(doc.resolution(), Sides::Carried { held })
-    }
-
-    fn finish_with(
-        self,
-        res: Resolution,
-        sides: Sides,
-    ) -> Result<(Brep, Changes), Box<Unfinished>> {
-        self.finish_active(res, sides, None)
+        self.finish_active(
+            doc.resolution(),
+            Sides::Carried { held },
+            None,
+            &mut Purse::free(),
+        )
     }
 
     /// Check a touched edit with independent geometry groups. The caller
@@ -366,7 +489,12 @@ impl Draft {
         doc: &Document,
         schedule: &check::Schedule<'_>,
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
-        self.finish_active(doc.resolution(), Sides::Checked, Some(schedule))
+        self.finish_active(
+            doc.resolution(),
+            Sides::Checked,
+            Some(schedule),
+            &mut Purse::free(),
+        )
     }
 
     fn finish_active(
@@ -374,26 +502,47 @@ impl Draft {
         res: Resolution,
         sides: Sides,
         schedule: Option<&check::Schedule<'_>>,
+        purse: &mut Purse<'_>,
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
         if !self.touched.applies(res) {
-            return self.finish_whole(res, sides);
+            return self.finish_whole(res, sides, purse);
         }
         let check = matches!(sides, Sides::Checked);
-        match check::run_touched(&self.t, &self.pending, res, &self.touched, check, schedule) {
+        let (t, pending, touched) = (&self.t, &self.pending, &self.touched);
+        match check::run_touched(t, pending, res, touched, check, schedule, purse) {
             Ok((dirty, owed)) => {
                 let seed = self.touched.seed(dirty);
-                let written = self.log.written_faces();
-                let mut t = self.t;
-                owe_outgrown(&mut t, &self.log, res.zone().mm());
-                let changes = self.log.changes(&t);
-                note_owed(&mut t, owed);
-                crate::made::carry(&mut t, &written, &changes);
-                settle_along(&mut t, &changes, res.zone().mm());
-                let held = sides.hold();
-                Ok((Brep::from_tables_seeded(t, res, seed, held), changes))
+                self.concluded(res, sides, owed, seed, purse)
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
+    }
+
+    /// The body of a draft whose checks have passed, with the proof `owed` and the boxes to start from.
+    fn concluded(
+        self,
+        res: Resolution,
+        sides: Sides,
+        owed: Option<Owed>,
+        seed: Option<Seed>,
+        purse: &mut Purse<'_>,
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
+        let after = match After::read(&self.t, &self.log, res.zone().mm(), purse) {
+            Ok(after) => after,
+            Err(cause) => return Err(Box::new(Unfinished { draft: self, cause })),
+        };
+        let mut t = self.t;
+        if after.outgrown {
+            t.note(LENS_OWED);
+        }
+        note_owed(&mut t, owed);
+        crate::made::carry(&mut t, after.made);
+        if let (Some(left), Some(along)) = (&mut t.left_out, after.along) {
+            left.carried = Vec::new();
+            left.set_along(along);
+        }
+        let body = Brep::from_tables_seeded(t, res, seed, sides.hold());
+        Ok((body, after.changes))
     }
 
     /// [`finish`](Self::finish) checking the whole body, however the draft was made: what
@@ -404,7 +553,7 @@ impl Draft {
     /// As [`finish`](Self::finish).
     #[doc(hidden)]
     pub fn finish_checking_all(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>> {
-        self.finish_whole(doc.resolution(), Sides::Checked)
+        self.finish_whole(doc.resolution(), Sides::Checked, &mut Purse::free())
     }
 
     /// [`finish`](Self::finish) without the orientation check of closed shells
@@ -419,26 +568,38 @@ impl Draft {
     ///
     /// As [`finish`](Self::finish), but never an orientation cause.
     pub fn finish_unoriented(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>> {
-        self.finish_whole(doc.resolution(), Sides::Carried { held: false })
+        self.finish_whole(
+            doc.resolution(),
+            Sides::Carried { held: false },
+            &mut Purse::free(),
+        )
+    }
+
+    /// [`finish_unoriented`](Self::finish_unoriented) within `budget`, until `stop` is set, paid for as
+    /// [`finish_within`](Self::finish_within) says.
+    ///
+    /// # Errors
+    ///
+    /// As [`finish_within`](Self::finish_within), but never an orientation cause.
+    pub fn finish_unoriented_within(
+        self,
+        doc: &Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
+        let purse = &mut Purse::new(budget, stop);
+        self.finish_whole(doc.resolution(), Sides::Carried { held: false }, purse)
     }
 
     fn finish_whole(
         self,
         res: Resolution,
         sides: Sides,
+        purse: &mut Purse<'_>,
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
         let check = matches!(sides, Sides::Checked);
-        match check::run(&self.t, &self.pending, res, check) {
-            Ok(owed) => {
-                let written = self.log.written_faces();
-                let mut t = self.t;
-                owe_outgrown(&mut t, &self.log, res.zone().mm());
-                let changes = self.log.changes(&t);
-                note_owed(&mut t, owed);
-                crate::made::carry(&mut t, &written, &changes);
-                settle_along(&mut t, &changes, res.zone().mm());
-                Ok((Brep::from_tables(t, res, sides.hold()), changes))
-            }
+        match check::run(&self.t, &self.pending, res, check, purse) {
+            Ok(owed) => self.concluded(res, sides, owed, None, purse),
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
     }
@@ -451,17 +612,17 @@ impl Draft {
         doc: Document,
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
         let checked = match self.pending.first() {
-            Some(&edge) => Err(crate::FinishCause::MissingCurve { edge }),
-            None => check::references(&self.t).map_err(crate::FinishCause::Structure),
+            Some(&edge) => Err(FinishCause::MissingCurve { edge }),
+            None => check::references(&self.t, &mut Purse::free()),
         };
         match checked {
-            Ok(()) => {
-                let mut t = self.t;
-                owe_outgrown(&mut t, &self.log, doc.resolution().zone().mm());
-                let changes = self.log.changes(&t);
-                settle_along(&mut t, &changes, doc.resolution().zone().mm());
-                Ok((Brep::from_tables(t, doc.resolution(), true), changes))
-            }
+            Ok(()) => self.concluded(
+                doc.resolution(),
+                Sides::Checked,
+                None,
+                None,
+                &mut Purse::free(),
+            ),
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
     }

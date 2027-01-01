@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Work a caller with a budget pays for before each step of it, in readings that otherwise look at
-//! no budget (a face's boundary, its seam's lines).
+//! no budget (a face's boundary, its seam's lines, a draft's checks).
+
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 
 /// How many stored poles, uses or whole polynomial spans one unit reads, a unit being one enclosure
 /// of a single span.
@@ -8,6 +10,67 @@ pub(crate) const READ_PER_UNIT: usize = 16;
 /// The most units of one step: past it the reading ends with no answer, since nothing is asked and no
 /// stop is seen within a step.
 pub(crate) const MOST_AT_ONCE: usize = 1 << 16;
+
+/// The budget and the stop of a caller that has them, or nobody's: one way through the same work for
+/// both. What a step takes is reckoned only where somebody pays.
+pub(crate) struct Purse<'a>(Option<(&'a mut Budget, &'a Stop)>);
+
+impl<'a> Purse<'a> {
+    /// Nobody pays and nothing ends the work.
+    pub(crate) const fn free() -> Self {
+        Self(None)
+    }
+
+    pub(crate) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self(Some((budget, stop)))
+    }
+
+    /// The budget and the stop, for work that takes them itself.
+    pub(crate) fn both(&mut self) -> Option<(&mut Budget, &Stop)> {
+        self.0.as_mut().map(|(budget, stop)| (&mut **budget, *stop))
+    }
+
+    /// Pays `units` before they are worked.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`](scx_num::budget::Stopped) where the stop is set, else
+    /// [`Exhausted`](scx_num::budget::Exhausted) where the budget has less.
+    pub(crate) fn units<E: From<Exhausted> + From<Stopped>>(
+        &mut self,
+        units: impl FnOnce() -> usize,
+    ) -> Result<(), E> {
+        if let Some((budget, stop)) = self.both() {
+            stop.check()?;
+            budget.charge(units() as u64)?;
+        }
+        Ok(())
+    }
+
+    /// Pays for a pass over `entries` of what is stored, a unit for each [`READ_PER_UNIT`] begun.
+    ///
+    /// # Errors
+    ///
+    /// As [`Purse::units`].
+    pub(crate) fn pass<E: From<Exhausted> + From<Stopped>>(
+        &mut self,
+        entries: impl FnOnce() -> usize,
+    ) -> Result<(), E> {
+        self.units(|| entries().div_ceil(READ_PER_UNIT))
+    }
+
+    /// Pays for a record and a pass over the `entries` it holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Purse::units`].
+    pub(crate) fn record<E: From<Exhausted> + From<Stopped>>(
+        &mut self,
+        entries: impl FnOnce() -> usize,
+    ) -> Result<(), E> {
+        self.units(|| 1 + entries() / READ_PER_UNIT)
+    }
+}
 
 /// Asked before each step for what it takes; the reading ends, with no answer, where it says `false`.
 pub(crate) trait Payer {

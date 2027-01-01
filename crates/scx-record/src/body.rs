@@ -144,10 +144,11 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 }
 
 /// [`decode`] whose proofs and fits charge `budget` and end when `stop` is set: a record states
-/// surfaces that are proved, or built, again as they are read. Not yet within the budget nor ended
-/// by `stop`: path sweeps, canals, tapered walls, the check of a stored blend net
-/// ([`scx_surface::blend::BlendNet::from_parts`]) and the body's own finish. Reading the numbers
-/// themselves charges nothing and does not look at `stop`.
+/// surfaces that are proved, or built, again as they are read, and the body is finished within the same
+/// budget ([`scx_brep::Draft::finish_within`]). Not yet within the budget nor ended by `stop`: path
+/// sweeps, canals, tapered walls, the check of a stored blend net
+/// ([`scx_surface::blend::BlendNet::from_parts`]), and the finish's checks of the body's geometry and
+/// orientation. Reading the numbers themselves charges nothing and does not look at `stop`.
 ///
 /// # Errors
 ///
@@ -816,10 +817,11 @@ fn take_body<R: Source + Clone>(
     }
     // A claim that the sides hold is proved here, as by any `finish`; a body that makes none
     // is checked for everything else and keeps making none.
+    let (budget, stop) = r.work();
     let finished = if sides_hold {
-        d.finish(&doc)
+        d.finish_within(&doc, budget, stop)
     } else {
-        d.finish_unoriented(&doc)
+        d.finish_unoriented_within(&doc, budget, stop)
     };
     match finished {
         Ok((body, _)) => Ok(body),
