@@ -920,11 +920,17 @@ struct Candidate {
     /// too (row `PF7198`), or under a curved or leaning face, which [`rolled`] or the one pass's
     /// wrapped round takes (row `PF8191`). Taken only with another saddle corner on its odd edge.
     companion: bool,
-    /// The odd round's radius, and whether its edge stands square to the pair's and the three rounds
-    /// bend one way.
-    odd_radius: f64,
-    square: bool,
-    one_bend: bool,
+    /// The odd round where its edge stands square to the pair's (row `PF14138`).
+    upright: Option<Upright>,
+}
+
+/// An odd round whose edge stands square to its pair's.
+#[derive(Debug, Clone, Copy)]
+enum Upright {
+    /// It bends as the pair does, at this radius.
+    OneBend(f64),
+    /// It bends the other way.
+    BothBends,
 }
 
 /// What the pair's rounds leave of an odd edge (row `PF14138`, module docs).
@@ -1032,7 +1038,7 @@ pub(crate) fn saddle(
     for c in &candidates {
         let (reach, square) = spent.entry(c.corner.odd).or_insert((0.0, true));
         *reach += c.corner.radius;
-        *square &= c.square;
+        *square &= c.upright.is_some();
     }
     let spent: BTreeMap<EdgeId, LeftOf> = spent
         .into_iter()
@@ -1125,7 +1131,11 @@ pub(crate) fn saddle(
             // a corner's share of `len`: all of it for one, half for each of two equal ones
             let share = |len: f64| len * (c.corner.radius / reach);
             // the pair's ball turns about the odd round only where that is no tighter
-            let turns = |r: f64| !c.one_bend || c.odd_radius > r - body.resolution().zone().mm();
+            let turns = |r: f64| match c.upright {
+                Some(Upright::OneBend(odd)) => odd > r - body.resolution().zone().mm(),
+                Some(Upright::BothBends) => true,
+                None => false,
+            };
             let refused = match left(c) {
                 LeftOf::Nothing(len) if turns(share(len)) => {
                     at_limit.insert(c.corner.vertex, share(len));
@@ -1271,10 +1281,12 @@ fn limits(candidates: &[Candidate], at: &BTreeMap<VertexId, f64>, zone: f64) -> 
     }
     let odd: Vec<[f64; 2]> = candidates
         .iter()
-        .filter(|c| c.one_bend)
         .filter_map(|c| {
+            let Some(Upright::OneBend(odd)) = c.upright else {
+                return None;
+            };
             let [_, built] = *out.iter().find(|l| same_radius(l[0], c.corner.radius))?;
-            ((c.odd_radius - built).abs() < zone).then_some([c.odd_radius, built])
+            ((odd - built).abs() < zone).then_some([odd, built])
         })
         .collect();
     for l in odd {
@@ -1509,9 +1521,11 @@ fn candidate(
         overflows,
         unlike: !mixed && !overflows,
         companion,
-        odd_radius: big_r,
-        square,
-        one_bend: !mixed,
+        upright: square.then_some(if mixed {
+            Upright::BothBends
+        } else {
+            Upright::OneBend(big_r)
+        }),
     })
 }
 
@@ -1571,9 +1585,7 @@ fn companion(
         overflows: false,
         unlike: false,
         companion: true,
-        odd_radius: 0.0,
-        square: false,
-        one_bend: false,
+        upright: None,
     }))
 }
 
