@@ -129,7 +129,7 @@ pub(crate) fn shelled(
         let mut rest = row.into_iter();
         while let Some(made) = rest.next() {
             joined.push(match rest.next() {
-                Some(next) => united(made, next, budget, cx)?,
+                Some(next) => united(made, &next, budget, cx)?,
                 None => made,
             });
         }
@@ -232,7 +232,7 @@ fn left_solid(piece: &Piece) -> Done<Shelled> {
 /// The union of the shells `made` and `next` of two pieces, both with their changes from the body.
 fn united(
     made: Done<Shelled>,
-    next: Done<Shelled>,
+    next: &Done<Shelled>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
@@ -470,8 +470,9 @@ fn thickness_along(
                 }
                 Curve::Nurbs(c) => {
                     read(budget, c.points().len(), stop)?;
-                    let held = c.points().iter();
-                    held.for_each(|&[x, y, z]| take(of(Point3::new(x, y, z)), 0.0));
+                    for &[x, y, z] in c.points() {
+                        take(of(Point3::new(x, y, z)), 0.0);
+                    }
                 }
                 _ => match boxed(e.curve_box()) {
                     Some((at, by)) => take(at, by),
@@ -487,7 +488,9 @@ fn thickness_along(
             Surface::Nurbs(s) => {
                 let held = s.points().points();
                 read(budget, held.len(), stop)?;
-                (held.iter()).for_each(|&[x, y, z]| take(of(Point3::new(x, y, z)), 0.0));
+                for &[x, y, z] in held {
+                    take(of(Point3::new(x, y, z)), 0.0);
+                }
             }
             _ => match boxed(f.surface_box()) {
                 Some((at, by)) => take(at, by),

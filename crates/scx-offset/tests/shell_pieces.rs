@@ -557,7 +557,6 @@ fn a_row_of_boxes() {
         assert!((vol(&made.body) - want).abs() < 1e-7 * want);
         made.work
     });
-    println!("@ work {work:?}");
     assert!(work[1] < 10 * work[0], "{work:?}");
 }
 
