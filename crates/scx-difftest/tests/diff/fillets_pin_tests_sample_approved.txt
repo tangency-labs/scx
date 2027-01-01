@@ -513,7 +513,7 @@ pt-517744d3ec031894#0 built - pin=built -
 pt-517d5d3d22b3292f#0 built - pin=refused -
 pt-5238a5ea4d6255f6#0 built - pin=built -
 pt-523b8a86bcd114ce#0 built - pin=built -
-pt-5247452163f763ee#0 refused - pin=refused blend_setback_fill
+pt-5247452163f763ee#0 refused - pin=refused blend_too_large
 pt-52616139208163b6#0 built - pin=built -
 pt-528aa3eb2fb572ca#0 refused - pin=input blend_too_large
 pt-52942b8decc258f8#0 built sampled pin=built owed=RibTangentEnd
