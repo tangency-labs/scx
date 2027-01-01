@@ -342,6 +342,58 @@ fn refusal(r: Result<Brep, MakeError>) -> LoftRefusal {
     }
 }
 
+/// Spaced by their curves the walls of these run through their own axis or back through the first circle.
+/// They are made of cubics at the planes' heights instead, their ends still held, and have the volume
+/// by hand: in parts, from other seams, upside down, last first, and as walls alone.
+#[test]
+fn a_square_or_drafted_wall_that_runs_through_itself_is_made_by_the_heights() {
+    let doc = Document::default();
+    let late: [&[f64]; 2] = [&[20.0, 6.0, 18.0], &[0.0, 144.0, 160.0]];
+    let wide: [&[f64]; 2] = [&[10.0, 14.0, 20.0], &[0.0, 36.0, 40.0]];
+    let back: [&[f64]; 2] = [&[20.0, 12.0, 20.0], &[0.0, 10.0, 40.0]];
+    for ([r, z], [start, end], expected) in [
+        (late, [square(1.0, 1), FREE], 93_578.919_333),
+        (wide, [square(1.0, 1); 2], 18_621.418_147),
+        (back, [square(2.5, 1), FREE], 32_162.393_756),
+    ] {
+        for (arcs, from) in [(1, 0.0), (1, 0.6131), (2, 1.226), (3, 1.9), (4, TAU / 4.0)] {
+            let got = volume_of(&solid(&stack(r, z, arcs, from), [start, end], NEW).unwrap());
+            is(got, expected, &format!("{r:?} {arcs} {from}"));
+        }
+        let back: Vec<f64> = r.iter().rev().copied().collect();
+        let low: Vec<f64> = z.iter().rev().map(|h| z[2] - h).collect();
+        let got = volume_of(&solid(&stack(&back, &low, 1, 0.0), [end, start], NEW).unwrap());
+        is(got, expected, &format!("{r:?} upside down"));
+        let mut turned = stack(r, z, 1, 0.0);
+        turned.reverse();
+        let got = volume_of(&solid(&turned, [end, start], NEW).unwrap());
+        is(got, expected, &format!("{r:?} last first"));
+
+        // the walls alone are the same ones
+        let sections = stack(r, z, 1, 0.0);
+        let how = Loft::new(NEW).with_ends(start, end);
+        let walls = loft_uncapped(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+        let body = made(&sections, &how).unwrap();
+        let nets = |body: &Brep| -> Vec<_> {
+            let net = |f: scx_brep::Face<'_>| match f.surface() {
+                scx_surface::Surface::Nurbs(n) => Some(n.points().clone()),
+                _ => None,
+            };
+            body.faces().filter_map(net).collect()
+        };
+        assert!(!nets(&body).is_empty());
+        assert_eq!(nets(&body), nets(&walls.body));
+        // and they leave the first circle straight up
+        for net in nets(&body) {
+            let rows: Vec<_> = net.rows().take(2).collect();
+            for (p, q) in rows[0].iter().zip(rows[1]) {
+                let aside = fmath::hypot(q[0] - p[0], q[1] - p[1]);
+                assert!(aside < 1e-9 && q[2] > p[2], "{p:?} {q:?}");
+            }
+        }
+    }
+}
+
 /// Spaced by their curves the walls of these fold, come back through an end, run through their axis or
 /// turn on a radius too small for an edge: each is refused, says at which end or where, and what to
 /// change. By the control points the first three are built.
