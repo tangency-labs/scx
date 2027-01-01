@@ -438,6 +438,8 @@ pub(crate) struct Parting {
     pub(crate) smooth: bool,
     /// An upper bound of how far they part over the edge.
     pub(crate) widest: f64,
+    /// Where they part most of the points read.
+    pub(crate) at: f64,
     /// Every point's moves are proved within the pin's tangent sector
     /// ([`crate::smooth::near_tangent`]).
     pub(crate) sector: bool,
@@ -471,7 +473,7 @@ pub(crate) fn parting(
     stop: &Stop,
 ) -> Result<Option<Parting>, OffsetError> {
     let (lo, hi) = (interval.min(), interval.max());
-    let breaks = moved_breaks(curve, faces, interval);
+    let breaks = moved_breaks(curve, faces, interval, budget, stop)?;
     let cuts: Vec<f64> = core::iter::once(lo).chain(breaks).chain([hi]).collect();
     // Both moves are `reach` long, so the sector test is their difference against the chord
     // of the sector's angle, or the zone.
@@ -480,8 +482,10 @@ pub(crate) fn parting(
     let mut out = Parting {
         smooth: true,
         widest: 0.0,
+        at: lo,
         sector: true,
     };
+    let mut most = 0.0;
     // Breadth first, so a crease is met at the coarsest pieces before any is refined deep.
     let mut queue: std::collections::VecDeque<(f64, f64, u32)> = cuts
         .windows(2)
@@ -516,6 +520,9 @@ pub(crate) fn parting(
             continue;
         };
         let (top, past) = (over.norm().hi, mid.norm().lo);
+        if past > most {
+            (most, out.at) = (past, m);
+        }
         if top <= limit {
             out.widest = out.widest.max(top);
             continue;
@@ -618,7 +625,8 @@ fn normal_along(
 /// their edge, as a fitted side may be, have offsets that cross `g / a` beside it: 0.36 mm for 4.9e-6
 /// at 1.35e-5. The point on both moved tangent planes stands over the edge instead, off the offsets only
 /// by their bend over `h a / 2` and that hair. Where it is read on both offsets to the approximation
-/// tolerance, at every break of the edge and every middle between two, all stations are laid so.
+/// tolerance, at every break of the edge, at every middle between two and at `widest_at`, where the
+/// faces were read to part most ([`Parting::at`]), all stations are laid so.
 /// Decided for the edge as one, before anything is solved: the two ways of laying a station may stand
 /// apart along it. Read at those points only, not bounded between them (`Owed::CreaseStations`).
 ///
@@ -635,50 +643,38 @@ pub(crate) fn near_tangent_meet(
     bound: f64,
     (curve, interval): (&Curve, Extent1d),
     faces: [(&Surface, &scx_curve::Curve2); 2],
-    h: f64,
+    (h, widest_at): (f64, f64),
     (from, to): (Point3, Point3),
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Stations>, OffsetError> {
     let tol = res.zone().mm();
-    let breaks = moved_breaks(curve, faces, interval);
+    let breaks = moved_breaks(curve, faces, interval, budget, stop)?;
     let (lo, hi) = (interval.min(), interval.max());
-    let cuts: Vec<f64> = core::iter::once(lo)
-        .chain(breaks.iter().copied())
-        .chain([hi])
-        .collect();
-    let middles = cuts.windows(2).filter_map(|w| match *w {
-        [a, b] => Some(0.5 * (a + b)),
-        _ => None,
-    });
-    let read: Vec<f64> = cuts.iter().copied().chain(middles).collect();
+    let reads = || breaks_and_middles(&breaks, (lo, hi));
     // the edge as the two faces have it, halfway between their own curves
     let between = |t: f64| {
         let [p, q] = faces.map(|(s, on)| s.point(on.point(t)));
         p.lerp(q, 0.5)
     };
-    // perf: two inversions at each break and span middle the faces part at, onto the exact offsets
+    // perf: two inversions at each break and span middle, onto the exact offsets
     let mut on_both = true;
-    for &t in &read {
+    for t in reads().chain([widest_at]) {
         stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
         let Some(moves) = faces_moved(faces, h, t) else {
             on_both = false;
             break;
         };
-        if (moves.0 - moves.1).length() <= tol {
-            continue;
-        }
         let Some((p, _)) = carried_station(between(t), moves, [h; 2], tol) else {
             on_both = false;
             break;
         };
         for s in [sa, sb] {
-            let Some(i) = inverted(s.invert(p, None, None, budget, stop))? else {
-                return Ok(None);
-            };
-            on_both &= i.foot().distance <= res.approx().mm();
+            // a foot not found shows nothing either
+            let foot = inverted(s.invert(p, None, None, budget, stop))?;
+            on_both &= foot.is_some_and(|i| i.foot().distance <= res.approx().mm());
         }
         if !on_both {
             break;
@@ -712,7 +708,7 @@ pub(crate) fn near_tangent_meet(
     };
     // perf: two inversions at each break and span middle, onto the faces' nets
     let mut off = made.record.acc.length().mm();
-    for t in read {
+    for t in reads() {
         let p = made.curve.point(t);
         for s in [na, nb] {
             let Some(i) = inverted(s.invert(p, None, None, budget, stop))? else {
@@ -1693,7 +1689,7 @@ pub(crate) fn creases(
                 moves: &run_moves,
                 cross: [cross_back, cross_ahead].map(|met| met.then_some(&cross as &RunCross<'_>)),
             };
-            let breaks = moved_breaks(curve, [(oa, pa), (ob, pb)], *interval);
+            let breaks = moved_breaks(curve, [(oa, pa), (ob, pb)], *interval, budget, stop)?;
             let image = smooth_image(
                 (curve, *interval),
                 &breaks,
@@ -1788,7 +1784,7 @@ pub(crate) fn creases(
                 };
                 (t0, curve.point(t0) + a, None)
             } else {
-                let breaks = moved_breaks(curve, faces, *interval);
+                let breaks = moved_breaks(curve, faces, *interval, budget, stop)?;
                 joints.extend(breaks.iter().copied().chain([lo, hi]));
                 let Some(t0) = tangent_start(*interval, &breaks, &|t| carry(t).is_some()) else {
                     continue;
@@ -2369,23 +2365,46 @@ fn smooth_image(
 /// face's surface is only C2 its normal is only C1, and the moved edge's curvature jumps. A
 /// curved pcurve's crossings are not found: its fit converges more slowly across them and may
 /// refuse, as before.
+///
+/// Every knot walked is paid for before it is read, those that are no break too, and the stop
+/// asked each [`KNOTS_A_READ`] of them.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 pub(crate) fn moved_breaks(
     curve: &Curve,
     faces: [(&Surface, &scx_curve::Curve2); 2],
     interval: Extent1d,
-) -> Vec<f64> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, OffsetError> {
     use scx_curve::Curve2;
     use scx_nurbs_surface::ParamAxis;
     let (lo, hi) = (interval.min(), interval.max());
-    let mut out: Vec<f64> = match curve {
-        Curve::Nurbs(n) => n.knots().to_vec(),
-        _ => Vec::new(),
+    let mut out: Vec<f64> = Vec::new();
+    let mut walk = |knots: &[f64], at: &dyn Fn(f64) -> Option<f64>| {
+        for part in knots.chunks(KNOTS_A_READ) {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget
+                .charge(part.len() as u64)
+                .map_err(|_| OffsetError::Exhausted)?;
+            out.extend(
+                part.iter()
+                    .filter_map(|&k| at(k))
+                    .filter(|&t| lo < t && t < hi),
+            );
+        }
+        Ok::<(), OffsetError>(())
     };
+    if let Curve::Nurbs(n) = curve {
+        walk(n.knots(), &Some)?;
+    }
     for (surface, pcurve) in faces {
         let straight = match pcurve {
             Curve2::Line(_) => true,
             Curve2::Nurbs(n) => {
-                out.extend_from_slice(n.knots());
+                walk(n.knots(), &Some)?;
                 n.degree() == 1 && n.points().len() == 2
             }
             _ => false,
@@ -2408,15 +2427,17 @@ pub(crate) fn moved_breaks(
                 continue;
             };
             let (k0, k1) = (x0.min(x1), x0.max(x1));
-            out.extend(
-                knots
-                    .iter()
-                    .filter(|&&k| first < k && k < last && k0 < k && k < k1)
-                    .map(|&k| lo + (hi - lo) * (k - x0) / (x1 - x0)),
-            );
+            walk(knots, &|k| {
+                (first < k && k < last && k0 < k && k < k1)
+                    .then(|| lo + (hi - lo) * (k - x0) / (x1 - x0))
+            })?;
         }
     }
-    distinct_breaks(out, (lo, hi))
+    // the sort and the pass over what is kept: at most seven runs, each in order already
+    budget
+        .charge(out.len() as u64)
+        .map_err(|_| OffsetError::Exhausted)?;
+    Ok(distinct_breaks(out, (lo, hi)))
 }
 
 /// The indices into `cuts` the meet's pieces end at (each joint, and the last cut), with a
@@ -2472,6 +2493,23 @@ fn distinct_breaks(mut breaks: Vec<f64>, (lo, hi): (f64, f64)) -> Vec<f64> {
         }
     }
     kept
+}
+
+/// The knots [`moved_breaks`] pays for at once.
+const KNOTS_A_READ: usize = 64;
+
+/// The points an edge from `lo` to `hi` is read at, in order: its ends, its `breaks` and the
+/// middle between each two of them.
+pub(crate) fn breaks_and_middles(
+    breaks: &[f64],
+    (lo, hi): (f64, f64),
+) -> impl Iterator<Item = f64> + '_ {
+    let mut last = lo;
+    core::iter::once(lo).chain(breaks.iter().copied().chain([hi]).flat_map(move |t| {
+        let middle = 0.5 * (last + t);
+        last = t;
+        [middle, t]
+    }))
 }
 
 /// How close, as a share of the edge's parameter span, two of [`moved_breaks`]' cuts are the
@@ -2574,7 +2612,7 @@ pub(crate) fn gaps(
         if !(agree(moves(lo, Approach::Above)) && agree(moves(hi, Approach::Below))) {
             continue;
         }
-        let breaks = moved_breaks(curve, [(oa, pa), (ob, pb)], *interval);
+        let breaks = moved_breaks(curve, [(oa, pa), (ob, pb)], *interval, budget, stop)?;
         let moved = |t: f64, _: &mut Budget| {
             Ok(moves(t, Approach::Above)
                 .and_then(|m| carried_station(curve.point(t), m, [da, db], tol)))
@@ -3006,6 +3044,52 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(got.smooth && got.sector && got.widest <= 1.0e-5, "{got:?}");
+    }
+
+    /// A short edge across a long net: every knot of the net is paid for, those outside the
+    /// edge too, before it is read, and the stop ends the walk.
+    #[test]
+    fn a_walk_over_knots_outside_the_edge_is_paid_for() {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let net = |spans: u32| {
+            let n = f64::from(spans);
+            let mut knots = vec![0.0];
+            knots.extend((0..=spans).map(|i| f64::from(i) / n));
+            knots.push(1.0);
+            let points = (0..=spans)
+                .flat_map(|i| [0.0, 1.0].map(|y| [f64::from(i) / n, y, 0.0]))
+                .collect();
+            let along = KnotVector::new(1, knots).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(spans as usize + 1, 2, points).unwrap();
+            Surface::from(NurbsSurface::new(along, across, net, None).unwrap())
+        };
+        let edge =
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let on = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let short = Extent1d::new(0.0, 1.6e-3).unwrap();
+        for spans in [1000, 8000] {
+            let s = net(spans);
+            let walk = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                moved_breaks(&edge, [(&s, &on); 2], short, &mut budget, stop)
+            };
+            let knots = 2 * (u64::from(spans) + 3);
+            let inside = 2 * u64::from(spans / 1000 * 8 / 5);
+            let whole = knots + inside;
+            let got = walk(whole, &Stop::new()).unwrap();
+            assert_eq!(2 * got.len() as u64, inside, "{spans}");
+            assert!(matches!(
+                walk(whole - 1, &Stop::new()),
+                Err(OffsetError::Exhausted)
+            ));
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(walk(whole, &stop), Err(OffsetError::Stopped)));
+        }
     }
 
     /// A crossing a rounding below the edge's end (the spline prism's round, PF2950's CI)

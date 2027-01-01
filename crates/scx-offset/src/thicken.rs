@@ -110,7 +110,10 @@ use crate::error::{
 use crate::join::{Join, gate, gate_except};
 use crate::sheets::{certified_image, fitted_on as sheets_fitted_on, rail_image};
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
-use crate::stations::{Far, Parting, near_tangent_meet, parting, sampled_record, station_meet};
+use crate::stations::{
+    Far, Parting, breaks_and_middles, moved_breaks, near_tangent_meet, parting, sampled_record,
+    station_meet,
+};
 use crate::surface::{Apex, clamped, fold_on, offset_with};
 use crate::sweep::{self, Sweeps};
 use crate::thick_tip::{self, Tip};
@@ -1040,7 +1043,7 @@ struct Read {
     /// middles, parting between them within the pin's tangent sector; met with their tangent
     /// stations carried ([`near_tangent_meet`]), each with a bound of the widest its faces'
     /// offsets part across it.
-    near: BTreeMap<EdgeId, f64>,
+    near: BTreeMap<EdgeId, Parting>,
     /// The edges whose kind, smooth or a near-G1 crease, the sampled parting read decided
     /// (`DecisionSite::PartingSamples`, under Sample), with the fork's mark: each owes
     /// [`Owed::PartingSamples`] on the result.
@@ -1670,10 +1673,11 @@ fn near_g1(
 /// The decision site `PartingSamples` for the edge `e` (row `PF4188`): under Sample its
 /// parting read at the stations (`crate::sampled::parting`, owed), otherwise proved over the
 /// whole edge ([`near_g1`]); an edge without two pcurves takes the proved arm, which reads
-/// nothing.
+/// nothing. So does one whose normals don't agree at its middle (`agreed`): it parts there, and
+/// reads that find it within the zone say nothing of a wider place between them.
 fn parting_site(
     proofs: Proofs,
-    e: scx_brep::Edge<'_>,
+    (e, agreed): (scx_brep::Edge<'_>, bool),
     span: (&Curve, Extent1d),
     (reach, zone): (f64, f64),
     budget: &mut Budget,
@@ -1685,9 +1689,9 @@ fn parting_site(
             DecisionSite::PartingSamples,
             budget,
             (),
-            |_, ()| Ok(faces.is_some()),
+            |_, ()| Ok(agreed && faces.is_some()),
             |b, ()| Ok(near_g1(e, span, reach, zone, b, stop)),
-            |_, lic, ()| crate::sampled::parting(lic, span, faces, reach, zone),
+            |b, lic, ()| crate::sampled::parting(lic, span, faces, (reach, zone), b, stop),
         )
         .unwrap_or_else(|never: core::convert::Infallible| match never {})
 }
@@ -1710,17 +1714,13 @@ fn smooth_within(
     let Some(faces @ [(Surface::Nurbs(_), _), (Surface::Nurbs(_), _)]) = edge_faces(e) else {
         return Ok(zone);
     };
-    let breaks = crate::stations::moved_breaks(curve, faces, over);
+    let breaks = moved_breaks(curve, faces, over, budget, stop)?;
     let mut own = 0.0_f64;
-    let mut last = over.min();
-    for t in core::iter::once(last).chain(breaks).chain([over.max()]) {
+    for t in breaks_and_middles(&breaks, (over.min(), over.max())) {
         stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-        for t in [0.5 * (last + t), t] {
-            let [p, q] = faces.map(|(s, on)| s.point(on.point(t)));
-            own = own.max(p.distance(q));
-        }
-        last = t;
+        let [p, q] = faces.map(|(s, on)| s.point(on.point(t)));
+        own = own.max(p.distance(q));
     }
     // an edge recorded wider than the zone is read as before
     Ok(if own < zone { 0.5 * (zone - own) } else { zone })
@@ -1921,6 +1921,7 @@ impl Read {
                                     Some(Parting {
                                         smooth: widest <= zone,
                                         widest,
+                                        at: interval.mid(),
                                         sector: crate::smooth::near_tangent(ma, mb, zone),
                                     })
                                 } else {
@@ -1931,7 +1932,7 @@ impl Read {
                                         smooth_within(e, (curve, *interval), zone, budget, stop)?;
                                     let decided = parting_site(
                                         proofs,
-                                        e,
+                                        (e, agree[1]),
                                         (curve, *interval),
                                         (reach, limit),
                                         budget,
@@ -1946,7 +1947,7 @@ impl Read {
                                     Some(p) if p.smooth => Kind::Smooth(a.face),
                                     Some(p) => {
                                         if p.sector {
-                                            near.insert(id, p.widest);
+                                            near.insert(id, p);
                                         }
                                         Kind::Crease([a.face, b.face])
                                     }
@@ -2373,7 +2374,7 @@ impl Read {
     /// small angle between the normals), so this is twice what it needs.
     fn extension(&self, e: EdgeId, h: f64) -> f64 {
         match self.near.get(&e) {
-            Some(&wide) if self.reach > 0.0 => wide * h.abs() / self.reach,
+            Some(p) if self.reach > 0.0 => p.widest * h.abs() / self.reach,
             _ => h.abs(),
         }
     }
@@ -3168,7 +3169,7 @@ impl Read {
                         let (Some(xf), Some(xg)) = (exact.get(&f), exact.get(&g)) else {
                             return Err(defect());
                         };
-                        let r = if self.near.contains_key(&id) {
+                        let r = if let Some(parting) = self.near.get(&id) {
                             let uses: Vec<_> = e.uses().collect();
                             let pcurve = |k: FaceId| {
                                 uses.iter().find(|u| u.face().id() == k).and_then(|u| {
@@ -3189,7 +3190,7 @@ impl Read {
                                 aim,
                                 (curve, *interval),
                                 [pf, pg],
-                                h,
+                                (h, parting.at),
                                 (hint, hint_b),
                                 body.resolution(),
                                 budget,
