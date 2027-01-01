@@ -36,6 +36,8 @@ struct Bar {
     wide: f64,
     rise: f64,
     widen: f64,
+    /// How far its bottom's far corner at x = 0 is lifted: with the edge level, no plane.
+    twist: f64,
     /// Turned about a leaning axis and moved off the origin.
     turned: bool,
 }
@@ -52,6 +54,7 @@ impl Bar {
             wide,
             rise,
             widen,
+            twist: 0.0,
             turned: false,
         }
     }
@@ -76,13 +79,14 @@ impl Bar {
         let section = |x: f64| {
             let s = (x - KINK).max(0.0);
             let (n, u) = (-s * out, s * up);
+            let far = u + self.twist * (1.0 - x / KINK).max(0.0);
             LoftSection::new(
                 frame(
                     self.place([x, 0.0, 0.0]),
                     self.way([1.0, 0.0, 0.0]),
                     self.way([0.0, 1.0, 0.0]),
                 ),
-                polygon(&[[n, u], [self.wide, u], [self.wide, HEIGHT], [n, HEIGHT]]),
+                polygon(&[[n, u], [self.wide, far], [self.wide, HEIGHT], [n, HEIGHT]]),
             )
         };
         let piece = |a: f64, b: f64| {
@@ -271,6 +275,35 @@ fn an_uneven_chamfer_across_a_bend_is_the_same_on_splines() {
                 let want = *want.get_or_insert(v);
                 assert!((v - want).abs() < 1e-6, "{case}: {v}, {want}");
             }
+        }
+    }
+}
+
+/// On a bottom twisted a little, neither a plane nor swept along its rulings, the blend is the flat
+/// one's but for what the twist itself takes: no more than twice the twist over the straight
+/// part's bottom. The wrong bodies had 0.5 to 114 too much.
+#[test]
+fn a_blend_across_a_bend_of_a_twisted_bar_is_near_the_flat_ones() {
+    for (wide, twist, by) in [
+        (20.0, 1e-4, By::Chamfer(14.9)),
+        (5.0, 1e-4, By::Chamfer(9.0)),
+        (5.0, 1e-4, By::Chamfer(14.9)),
+        (5.0, 1e-4, By::Round(9.0)),
+        (5.0, 1e-3, By::Round(14.9)),
+        (20.0, 0.01, By::Chamfer(14.9)),
+    ] {
+        let bar = Bar {
+            twist,
+            ..Bar::new(wide, 45.0, 45.0)
+        };
+        let want = bar.left(by);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let case = format!("{bar:?} {by:?} {proofs:?}");
+            let got = blended(&bar.body(), bar.edge(), size(by), proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            let v = clean(&case, &got, 9, proofs);
+            let room = 2.0 * twist * wide * KINK;
+            assert!((v - want).abs() < room, "{case}: {v}, {want}");
         }
     }
 }

@@ -102,22 +102,28 @@ const PROOF_ROOM: f64 = 1.25;
 const CURVED: f64 = 1.0 / 1024.0;
 
 /// The net `s` carried on `past` (3D) beyond its sides where it is proved a plane there
-/// ([`flat_past`]), or else along its rulings where it is proved swept along them ([`swept_past`]),
-/// or else where it is proved free of folds ([`smooth_past`]).
+/// ([`flat_past`]), or else where it is proved swept along its rulings ([`swept_past`]), past the
+/// sides across them too if it can be. Where no one wedge is asked of it (`pair` false), else
+/// where it is proved free of folds ([`smooth_past`]).
+// perf: at most four proofs, each at a march come to the end of a wall
 pub(crate) fn carried_past(
     s: &Surface,
     past: f64,
+    pair: bool,
     sizes: (f64, f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<CarriedPast>, Halted> {
-    Ok(match flat_past(s, past, sizes, budget, stop)? {
-        Some(flat) => Some(flat),
-        None => match swept_past(s, past, sizes, budget, stop)? {
-            Some(swept) => Some(swept),
-            None => smooth_past(s, past, budget, stop)?,
-        },
-    })
+    if let Some(flat) = flat_past(s, past, sizes, budget, stop)? {
+        return Ok(Some(flat));
+    }
+    if let Some(swept) = swept_past(s, past, true, sizes, budget, stop)? {
+        return Ok(Some(swept));
+    }
+    if !pair && let Some(smooth) = smooth_past(s, past, budget, stop)? {
+        return Ok(Some(smooth));
+    }
+    swept_past(s, past, false, sizes, budget, stop)
 }
 
 /// Whether the two walls meet at one angle wherever a run along their edge goes, to what moves no
@@ -164,7 +170,7 @@ pub(crate) fn one_wedge(
 /// The net `s` of one row of rulings carried on `past` (3D) beyond both their ends, where it is
 /// proved to keep its section there: no normal turns along a ruling by as much as moves a foot at
 /// the offset `reach` by `tol / 2` beside a wall at an angle of sine `sine` ([`CURVED`]). Across the rulings it
-/// keeps its own domain. A cylinder is its own continuation; its spline copy is that along its
+/// goes as far too where `across`, and keeps its own domain else. A cylinder is its own continuation; its spline copy is that along its
 /// axis.
 ///
 /// The point at `t` along the sweep and `h` along the ruling is `C(t) + h D(t)`, the normal
@@ -174,6 +180,7 @@ pub(crate) fn one_wedge(
 fn swept_past(
     s: &Surface,
     past: f64,
+    across: bool,
     (reach, sine, tol): (f64, f64, f64),
     budget: &mut Budget,
     stop: &Stop,
@@ -194,15 +201,26 @@ fn swept_past(
         return Ok(None);
     };
     let long = length(at_home.along).lo;
+    let sideways = if across && net.period(at_home.axis).is_none() {
+        let Some(grows) = Grows::of(s, net, past, 0.5) else {
+            return Ok(None);
+        };
+        grows.by
+    } else if across {
+        return Ok(None);
+    } else {
+        [0.0; 2]
+    };
     let grown = |room: f64| {
         let [u, v] = own;
         let wide = |[a, b]: [f64; 2]| {
             let by = room * (b - a) * (past / long).max(1.0);
             [a - by, b + by]
         };
+        let [x, y] = sideways.map(|x| room * x);
         match at_home.axis {
-            ParamAxis::U => [u, wide(v)],
-            ParamAxis::V => [wide(u), v],
+            ParamAxis::U => [[u[0] - x, u[1] + x], wide(v)],
+            ParamAxis::V => [wide(u), [v[0] - y, v[1] + y]],
         }
     };
     let (run, proved) = (grown(1.0), grown(PROOF_ROOM));
@@ -1186,6 +1204,153 @@ mod tests {
         // the same on the other support
         let [f, w] = boxed(limit);
         assert!(!inside([cells], [w, f]));
+    }
+
+    /// [`carried_past`] of `s` by 30, beside a wall at a right angle, with no budget to run out of.
+    fn carried(s: &Surface, pair: bool) -> Option<CarriedPast> {
+        let mut budget = Budget::unlimited();
+        carried_past(s, 30.0, pair, (5.0, 1.0, 1e-5), &mut budget, &Stop::new()).unwrap()
+    }
+
+    /// A net of straight rulings from `rows`, each way round and with its two axes turned.
+    fn ways(rows: Vec<[Point3; 2]>, weights: Option<Vec<f64>>) -> [Surface; 3] {
+        let degree = rows.len() - 1;
+        let u = KnotVector::new(
+            degree,
+            [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat(),
+        );
+        let s = net(u.unwrap(), rows, weights);
+        let Surface::Nurbs(n) = &s else {
+            panic!("a net")
+        };
+        let turned = |x| Surface::Nurbs(Arc::new(n.reversed(x)));
+        let (a, b) = (turned(ParamAxis::U), turned(ParamAxis::V));
+        [s, a, b]
+    }
+
+    fn flat_wall(end: f64, lift: f64) -> Vec<[Point3; 2]> {
+        vec![
+            [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 5.0, 0.0)],
+            [
+                Point3::new(20.0, 2.5 - end, 0.0),
+                Point3::new(20.0, 2.5 + end, lift),
+            ],
+        ]
+    }
+
+    /// Row PF13931: what each wall is proved to be past its sides, and that it is carried on as
+    /// far as asked: 30 over a wall 20 by 5.
+    #[test]
+    fn a_wall_is_carried_on_by_what_is_proved_of_it() {
+        let arc = || {
+            vec![
+                [Point3::new(9.0, 0.0, 0.0), Point3::new(9.0, 0.0, 10.0)],
+                [Point3::new(9.0, 9.0, 0.0), Point3::new(9.0, 9.0, 10.0)],
+                [Point3::new(0.0, 9.0, 0.0), Point3::new(0.0, 9.0, 10.0)],
+            ]
+        };
+        for s in ways(flat_wall(2.5, 0.0), None) {
+            let got = carried(&s, true).unwrap();
+            assert!(matches!(got.keeps, Keeps::Normal(_)), "{got:?}");
+            let [u, v] = got.run;
+            assert!(
+                u[0] <= -1.5 && u[1] >= 2.5 && v[0] <= -6.0 && v[1] >= 7.0,
+                "{got:?}"
+            );
+        }
+        for s in ways(arc(), Some(vec![1.0, 0.5_f64.sqrt(), 1.0])) {
+            let got = carried(&s, true).unwrap();
+            assert!(matches!(got.keeps, Keeps::Along(_)), "{got:?}");
+            let [u, v] = got.run;
+            assert!(
+                u[0] < 0.0 && u[1] > 1.0 && v[0] <= -3.0 && v[1] >= 4.0,
+                "{got:?}"
+            );
+        }
+        for s in ways(flat_wall(2.5, 0.01), None) {
+            assert!(carried(&s, true).is_none_or(|x| matches!(x.keeps, Keeps::Side)));
+            let got = carried(&s, false).unwrap();
+            assert!(matches!(got.keeps, Keeps::Side), "{got:?}");
+        }
+    }
+
+    /// A flat wall that narrows to a point 5 past its end goes on at its other sides alone: no side
+    /// it is carried past holds the point.
+    #[test]
+    fn a_wall_is_not_carried_past_the_point_it_narrows_to() {
+        for s in ways(flat_wall(0.5, 0.0), None) {
+            let Surface::Nurbs(n) = &s else {
+                panic!("a net")
+            };
+            let got = carried(&s, true).unwrap();
+            assert!(matches!(got.keeps, Keeps::Normal(_)), "{got:?}");
+            let narrow = n.domain().max().x.max(1.0);
+            let [u, _] = got.run;
+            let ends = [u[0] < 0.0, u[1] > narrow];
+            assert!(ends[0] != ends[1], "{got:?}");
+        }
+    }
+
+    /// A ripple a hundredth high in a wall is no plane, whatever its corners say.
+    #[test]
+    fn a_rippled_wall_is_no_plane() {
+        let s = plateau(|x, b| [Point3::new(x, 0.0, 0.01 * b), Point3::new(x, 5.0, 0.0)]);
+        let got = carried(&s, true);
+        assert!(got.is_none(), "{got:?}");
+    }
+
+    /// Rulings that lean from the other wall by what an angle alone would allow are not one wedge
+    /// over a long run: the section drifts sideways by the lean times the run.
+    #[test]
+    fn a_curved_wall_that_drifts_from_the_other_is_not_one_wedge() {
+        let floor = |lean: f64| {
+            let n = Vec3::new(1.0, 0.0, lean);
+            let x = Vec3::new(0.0, 1.0, 0.0);
+            let at = Frame::new(Point3::ORIGIN, n, x).unwrap();
+            Surface::Plane(scx_surface::Plane::new(at))
+        };
+        let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let wall = Surface::Cylinder(
+            scx_surface::Cylinder::new(world, Length::from_mm(9.0), Sense::Forward).unwrap(),
+        );
+        let one = |lean: f64, run: f64| {
+            let f = floor(lean);
+            [[&f, &wall], [&wall, &f]].map(|w| one_wedge(w, [None; 2], run, (5.0, 1.0, 1e-5)))
+        };
+        assert_eq!(one(0.0, 100.0), [true; 2]);
+        assert_eq!(one(1e-10, 0.1), [true; 2]);
+        assert_eq!(one(1e-10, 100.0), [false; 2]);
+        assert_eq!(one(1e-7, 1.0), [false; 2]);
+    }
+
+    /// The proofs take the work they count and not a step more: with all of it they answer, with
+    /// one less they end as spent, and a stop ends them before the first pole is read.
+    #[test]
+    fn a_wall_is_proved_on_its_exact_grant() {
+        for (lift, pair) in [(0.0, true), (0.01, true), (0.01, false)] {
+            let [s, ..] = ways(flat_wall(2.5, lift), None);
+            let ask = |budget: &mut Budget, stop: &Stop| {
+                carried_past(&s, 30.0, pair, (5.0, 1.0, 1e-5), budget, stop)
+            };
+            let mut all = Budget::unlimited();
+            let want = ask(&mut all, &Stop::new()).unwrap().map(|x| x.run);
+            let took = all.used();
+            assert!(took > 0);
+            let got = ask(&mut Budget::new(took), &Stop::new()).unwrap();
+            assert_eq!(got.map(|x| x.run), want);
+            for short in [0, took / 2, took - 1] {
+                let got = ask(&mut Budget::new(short), &Stop::new());
+                assert!(
+                    matches!(got, Err(Halted::Exhausted(_))),
+                    "{short} of {took}: {got:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let mut none = Budget::unlimited();
+            assert!(matches!(ask(&mut none, &stop), Err(Halted::Stopped)));
+            assert_eq!(none.used(), 0);
+        }
     }
 
     /// Row PF6877 (t2 1262W): a rail that leaves the box between two stations inside it.

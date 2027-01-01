@@ -5876,12 +5876,12 @@ impl Carries {
         let mut past = [None; 2];
         let by = RUN_ROOM * by + self.room;
         for (slot, s) in past.iter_mut().zip(on) {
-            *slot = crate::square_run::carried_past(s.surface(), by, sizes, budget, stop).map_err(
-                |x| match x {
-                    crate::square_run::Halted::Exhausted(x) => TraceError::Exhausted(x),
-                    crate::square_run::Halted::Stopped => TraceError::Stopped,
-                },
-            )?;
+            *slot =
+                crate::square_run::carried_past(s.surface(), by, self.by_pair, sizes, budget, stop)
+                    .map_err(|x| match x {
+                        crate::square_run::Halted::Exhausted(x) => TraceError::Exhausted(x),
+                        crate::square_run::Halted::Stopped => TraceError::Stopped,
+                    })?;
         }
         let walls = on.each_ref().map(Support::surface);
         if past.iter().all(Option::is_none)
