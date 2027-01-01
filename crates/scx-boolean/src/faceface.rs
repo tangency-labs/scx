@@ -1661,77 +1661,20 @@ fn judge(
             )? {
                 return Ok(v);
             }
-            // The samples read the piece along the edge; the certificate proves it (the pin's
-            // `classify_edge_interval`). Where it does not close, the pin classifies the
-            // piece by its midpoint against the face, which reads it on the boundary too: the
-            // verdict stands, owing the proof. A stage-2 span placed by its feet on a revolved
-            // face is proved by its feet, where the kinds give the closed form (PF2549,
-            // [`foot_runs_along`]); the route is chosen from the kinds and the placement before
-            // either proof is tried, so neither stands in for the other.
-            let proof = match read
-                .and_then(|_| foot_runs_along(ops, faces, side, nearest, curve, t, acc))
-            {
-                Some(proof) => proof,
-                None => runs_along(
-                    ops, &ix.arcs, side, nearest, curve, t, ends, from, acc, ix.proofs, budget,
-                    stop,
-                )?,
-            };
-            // A piece proved to leave the edge, of a pair with a face of the other side: where
-            // it stands is decided once every pair's coincidence is known (PF2911). It owes
-            // nothing yet; it owes the run's proof only where it is placed along the edge.
-            if proof == RunProof::Apart && faces.iter().any(|o| o.side != side) {
-                return Ok(Verdict::Beside(side, nearest));
-            }
-            // PF3832: a section's piece (`read` none) whose samples alone put it along the
-            // edge is the edge's place only where the edge's stretch between the piece's ends
-            // lies on the other side's face. The samples stop at eighths of the piece and may
-            // all fall where the edge is within the reach while it stands past it between them:
-            // a pin's cap tilted 1e-4 into a block's bottom, its rim's top 1.01e-5 into the
-            // block between two samples, the wall's section with the block's face read along
-            // the rim, so the wall's sliver under the rim was dropped and the rim, past the
-            // reach of the face, bounded the face's piece (a pcurve it cannot write,
-            // `OffSurface`). Where the stretch is proved to leave the face the piece is kept as
-            // it runs, as where a sample leaves it (the rim's top a hair higher). The midpoint
-            // the pin classifies by puts it on the edge: truth over pin.
-            // perf: one curve-surface gap search, only for a section's piece the run's
-            // certificate left unproved with both ends at points.
-            if proof == RunProof::Unproved
-                && read.is_none()
-                && let [Some(p), Some(q)] = ends
-                && stretch_leaves(
-                    ops,
-                    faces,
-                    side,
-                    nearest,
-                    curve,
-                    t,
-                    [p, q],
-                    acc,
-                    budget,
-                    stop,
-                )?
-            {
-                return Ok(Verdict::Keep);
-            }
-            let owing = match proof {
-                RunProof::Proved => None,
-                RunProof::Coincided(mark) => {
-                    ix.coincided
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert((side, nearest), mark.site().basis());
-                    None
-                }
-                RunProof::Retried => Some(&ix.retried),
-                RunProof::Unproved | RunProof::Apart => Some(&ix.runs),
-            };
-            if let Some(set) = owing {
-                set.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert((side, nearest));
-            }
-            Ok(Verdict::Along(side, nearest))
+            certify_along(
+                ops,
+                ix,
+                faces,
+                (side, nearest),
+                curve,
+                t,
+                ends,
+                read,
+                from,
+                acc,
+                budget,
+                stop,
+            )
         }
         (Some(of), _) => Err(undecided(of)),
         (None, None) => faces
@@ -2046,6 +1989,97 @@ fn check_bulge(
         }
     }
     Ok(ControlFlow::Continue(()))
+}
+
+/// [`judge`] of a piece whose samples and ends are all on `side`'s edge `nearest`: along it, with the
+/// proof or what it owes recorded in `ix`, or the verdict where it is proved to leave the edge.
+///
+/// # Errors
+///
+/// [`runs_along`]'s and [`stretch_leaves`]'s.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn certify_along(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    (side, nearest): (Side, EdgeId),
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<&Point>; 2],
+    read: Option<f64>,
+    from: Option<Source<'_>>,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Verdict, BooleanError> {
+    // The samples read the piece along the edge; the certificate proves it (the pin's
+    // `classify_edge_interval`). Where it does not close, the pin classifies the
+    // piece by its midpoint against the face, which reads it on the boundary too: the
+    // verdict stands, owing the proof. A stage-2 span placed by its feet on a revolved
+    // face is proved by its feet, where the kinds give the closed form (PF2549,
+    // [`foot_runs_along`]); the route is chosen from the kinds and the placement before
+    // either proof is tried, so neither stands in for the other.
+    let proof = match read.and_then(|_| foot_runs_along(ops, faces, side, nearest, curve, t, acc)) {
+        Some(proof) => proof,
+        None => runs_along(
+            ops, &ix.arcs, side, nearest, curve, t, ends, from, acc, ix.proofs, budget, stop,
+        )?,
+    };
+    // A piece proved to leave the edge, of a pair with a face of the other side: where
+    // it stands is decided once every pair's coincidence is known (PF2911). It owes
+    // nothing yet; it owes the run's proof only where it is placed along the edge.
+    if proof == RunProof::Apart && faces.iter().any(|o| o.side != side) {
+        return Ok(Verdict::Beside(side, nearest));
+    }
+    // PF3832: a section's piece (`read` none) whose samples alone put it along the
+    // edge is the edge's place only where the edge's stretch between the piece's ends
+    // lies on the other side's face. The samples stop at eighths of the piece and may
+    // all fall where the edge is within the reach while it stands past it between them:
+    // a pin's cap tilted 1e-4 into a block's bottom, its rim's top 1.01e-5 into the
+    // block between two samples, the wall's section with the block's face read along
+    // the rim, so the wall's sliver under the rim was dropped and the rim, past the
+    // reach of the face, bounded the face's piece (a pcurve it cannot write,
+    // `OffSurface`). Where the stretch is proved to leave the face the piece is kept as
+    // it runs, as where a sample leaves it (the rim's top a hair higher). The midpoint
+    // the pin classifies by puts it on the edge: truth over pin.
+    // perf: one curve-surface gap search, only for a section's piece the run's
+    // certificate left unproved with both ends at points.
+    if proof == RunProof::Unproved
+        && read.is_none()
+        && let [Some(p), Some(q)] = ends
+        && stretch_leaves(
+            ops,
+            faces,
+            side,
+            nearest,
+            curve,
+            t,
+            [p, q],
+            acc,
+            budget,
+            stop,
+        )?
+    {
+        return Ok(Verdict::Keep);
+    }
+    let owing = match proof {
+        RunProof::Proved => None,
+        RunProof::Coincided(mark) => {
+            ix.coincided
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((side, nearest), mark.site().basis());
+            None
+        }
+        RunProof::Retried => Some(&ix.retried),
+        RunProof::Unproved | RunProof::Apart => Some(&ix.runs),
+    };
+    if let Some(set) = owing {
+        set.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((side, nearest));
+    }
+    Ok(Verdict::Along(side, nearest))
 }
 
 /// One more point within the piece of `curve` over `t` to place, where it and `side`'s edge `e`
