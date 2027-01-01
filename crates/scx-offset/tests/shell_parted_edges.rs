@@ -21,8 +21,16 @@ use crate::sc_b11::{block, cylinder, shelled, sphere, torus, union, vol, with_cx
 
 /// `b` with every face on the net of its surface, every id kept.
 fn on_nets(b: &Brep) -> Brep {
+    some_on_nets(b, |_| true)
+}
+
+/// `b` with the faces whose surface is `picked` on its net, every id kept.
+fn some_on_nets(b: &Brep, picked: impl Fn(&Surface) -> bool) -> Brep {
     let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
-    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    let faces: Vec<FaceId> = (b.faces())
+        .filter(|f| picked(f.surface()))
+        .map(scx_brep::Face::id)
+        .collect();
     let mut d = b.edit();
     for &f in &faces {
         let face = b.face(f).unwrap();
@@ -108,6 +116,36 @@ fn two_balls_have_one_hollow() {
     holds("balls on a slant", &b, &rows[1..3]);
 }
 
+/// At 3.9 the rounding about the circle where the balls meet, of radius 3.855, crosses their axis: what is left
+/// of each ball is a hollow of its own, both rounded towards the other. The same however the axis lies.
+#[test]
+fn two_unlike_balls_are_rounded_wherever_their_axis_lies() {
+    let rows = [
+        (3.0, 2_903.145_184),
+        (3.8, 3_353.053_112),
+        (3.9, 3_401.166_033),
+    ];
+    let d = 106.0_f64.sqrt();
+    let big = sphere([0.0; 3], 10.0);
+    for c in [
+        [0.0, 0.0, d],
+        [0.0, 0.0, -d],
+        [d, 0.0, 0.0],
+        [0.0, -d, 0.0],
+        [9.0, 0.0, 5.0],
+        [-9.0, 0.0, 5.0],
+        [4.0, 9.0, 3.0],
+    ] {
+        let small = sphere(c, 4.0);
+        holds(&format!("{c:?}"), &union(&big, &small), &rows);
+        holds(
+            &format!("{c:?}, the small one first"),
+            &union(&small, &big),
+            &rows[2..],
+        );
+    }
+}
+
 #[test]
 fn parts_of_two_sizes_have_one_hollow() {
     let b = union(&sphere([0.0; 3], 10.0), &sphere([0.0, 0.0, 12.0], 6.0));
@@ -146,6 +184,58 @@ fn a_ring_and_a_ball_on_a_plate_have_one_hollow_with_it() {
     let rows = [(2.0, 18_095.386_283), (3.0, 25_590.225_389)];
     let ball = on_plate(&sphere([0.0, 0.0, 5.0], 8.0));
     holds("a ball on a plate", &ball, &rows);
+}
+
+/// A ball of radius 4 whose centre stands `over` the top of a block 60 x 40 x 25.
+fn domed(over: f64) -> Brep {
+    union(
+        &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+        &sphere([0.0, 0.0, 25.0 + over], 4.0),
+    )
+}
+
+/// At 1.5 the ball moved by the wall only touches the moved top. The closed shell of a half ball on a
+/// flat face alone keeps two hollows (`pin_move_pm1_3a`); with the bottom open it has one as well.
+#[test]
+fn a_dome_has_one_hollow_with_its_block() {
+    let higher = [(1.5, 13_699.044_308), (2.4, 20_885.928_093)];
+    holds("a dome over its half", &domed(1.0), &higher);
+    let lower = [(2.5, 21_553.113_368), (3.0, 25_175.518_649)];
+    holds("a cap", &domed(-1.0), &lower);
+    let open = [
+        (1.0, 2.4, 16_222.632_093),
+        (0.0, 2.0, 13_710.956_836),
+        (0.0, 2.4, 16_176.866_412),
+        (-1.0, 3.0, 19_667.518_649),
+    ];
+    for (over, wall, want) in open {
+        let made = shelled(&domed(over), &[[20.0, 10.0, 0.0]], wall).unwrap();
+        let got = vol(&made);
+        assert!(
+            (got - want).abs() < 1e-6 * want,
+            "{over} {wall}: {got} for {want}"
+        );
+    }
+}
+
+/// The same with the block's flat faces on splines, the half ball's two hollows too.
+#[test]
+fn a_dome_on_a_block_of_splines_is_as_on_the_plain_one() {
+    for (over, want) in [(1.0, 20_885.928_093), (0.0, 20_867.476_002)] {
+        let plain = domed(over);
+        holds("a dome", &plain, &[(2.4, want)]);
+        let nets = some_on_nets(&plain, |s| matches!(s, Surface::Plane(_)));
+        holds("a dome on a block of nets", &nets, &[(2.4, want)]);
+    }
+}
+
+/// A post thinner than the wall beside the dome stays solid; the hollow under the dome is no other for it.
+#[test]
+fn a_thin_post_beside_a_dome_changes_nothing_under_it() {
+    let post = cylinder([20.0, 0.0, 25.0], [0.0, 0.0, 1.0], 1.0, 6.0);
+    let b = union(&domed(1.0), &post);
+    let want = 20_885.928_093 + 6.0 * core::f64::consts::PI;
+    holds("a dome and a thin post", &b, &[(2.4, want)]);
 }
 
 /// The area of the posts' section at least 2 from its outline.

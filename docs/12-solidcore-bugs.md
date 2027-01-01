@@ -11196,8 +11196,19 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: two balls of radius 10, centres 14 apart, shelled closed by 3.5 and by 5.
 - Truth, by an integral over the section: 5465.850079 and 6734.126348, one hollow, rounded about the circle where the balls meet.
 - solidcore (pin ad0b97bd24): `OffsetRefused` for both; by 2, where the moved balls still meet, it builds 3627.492317.
-- scx (PF13967): right at 3.1, 3.5, 5 and 8 within 1e-6 of the volume.
+- Nor does it build balls of radius 10 and 4, centres (0, 0, 0) and (9, 0, 5), by 3.9: 3401.166033, each ball with a hollow rounded about that circle.
+- scx (PF13967): right at 3.1, 3.5, 5 and 8, and for the second pair, within 1e-6 of the volume. Up to 0.11.0 the first pair gave 5567.949 and 6821.445, the second 3406.201.
 - Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`.
+
+### `closed-shell-under-a-cap-keeps-two-hollows`
+
+**A closed shell of a block with a cap of a ball on top leaves solid between two hollows that is thicker than the wall; with a face open it builds the one hollow.**
+
+- Input: a block 60 x 40 x 25 and a ball of radius 4 whose centre lies 1 under the top, shelled closed by 3. And the same block with the centre 1 over the top, shelled closed by 1.5, where the moved ball only touches the moved top.
+- Truth, by an integral over the section: 25175.518649 and 13699.044308, the hollow being every point at least the wall from the surface beside the rim.
+- solidcore (pin ad0b97bd24): 25196.634211 for the first, valid, with two hollows; with the bottom open 19667.518649, one hollow and right. It refuses the second; by 2.4 it builds that body right, 20885.928092.
+- scx (PF13967): right in all of them within 1e-6 of the volume. Up to 0.11.0 the first gave 25196.634211 and the second was refused.
+- Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`. A half ball, its centre in the top, keeps its two hollows in a closed shell in both (solidcraft#22788).
 
 ### `seam-a-hair-beside-an-edge-refused`
 

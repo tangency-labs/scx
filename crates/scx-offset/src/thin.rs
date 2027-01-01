@@ -65,9 +65,10 @@
 //! from `p`. The pin takes such a single face whose rim is all creases where its inset
 //! collapses; the radius is that collapse, certified.
 //!
-//! **A dome's own void** (the pin's `dome_void`, solidcraft#22788): a dome whose radius is
-//! past the wall but whose inset ball misses the insets of the planes it stands on keeps that
-//! ball as a void of its own; the offset of its sphere face builds it so. Where the ball
+//! **A dome's own void** (the pin's `dome_void`, solidcraft#22788): a half ball on a flat face, its
+//! radius past the wall, whose inset ball misses the inset of that plane keeps that
+//! ball as a void of its own; the offset of its sphere face builds it so. Any other parted edge has
+//! one hollow, rounded about it (issue #4671, `crate::terms`). Where the ball
 //! touches one of those insets at one point the two voids would meet there, and the shell is
 //! refused by name before any offset ([`voids_touch`], [`OffsetError::VoidsTouch`]).
 //!
@@ -712,11 +713,12 @@ pub(crate) fn shell_without_pins(
     }
     let in_bands = banded.is_some();
     let kept = |e: OffsetError| if in_bands { Err(e) } else { kept(e) };
+    // `None`: the offset changes the topology of what is left.
     let other = if let Some(other) = banded {
-        other
+        Some(other)
     } else if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
         match crate::features::cavity(&base.body, opened, thickness, Join::Extend, look, cx) {
-            Ok(Some(o)) => o,
+            Ok(Some(o)) => Some(o),
             Ok(None) => return Ok(None),
             Err(e) => return kept(e),
         }
@@ -729,19 +731,38 @@ pub(crate) fn shell_without_pins(
             .map(|f| (f, thickness))
             .collect();
         let other = match offset_body_by(&base.body, &asks, Join::Extend, cx) {
-            Ok(o) => o,
+            Ok(o) => Some(o),
+            Err(e) if crate::shell::reshapes(&e) => None,
             Err(e) => return kept(e),
         };
         // The kept source's cone apexes take the ball about them, as on the shell's direct
         // route (the pin's extended offset caps every apex: `crate::apex`). The route is the
         // shell's once its offset is made, so a cap refused is the shell's refusal, not a route
         // missed.
-        crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
-            .map_err(|e| crate::shell::wall(e, thickness, body))?
+        let capped = other.map(|other| {
+            crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
+                .map_err(|e| crate::shell::wall(e, thickness, body))
+        });
+        capped.transpose()?
     };
-    let mut done = match by_boolean(outer, &other, thickness.mm(), base.report.kind(), cx) {
-        Ok(done) => done,
-        Err(e) => return kept(e),
+    let mut done = if let Some(other) = other {
+        match by_boolean(outer, &other, thickness.mm(), base.report.kind(), cx) {
+            Ok(done) => done,
+            Err(e) => return kept(e),
+        }
+    } else {
+        // perf: what is left is read as a union of terms where its offset is refused, as the shell of
+        // a body without pins is (`crate::terms`).
+        let t = thickness.mm();
+        let made = crate::terms::by_terms(&base.body, opened, outer, t, &mut 0, cx)?;
+        let Some(done) = made else {
+            return Ok(None);
+        };
+        Done::new(
+            done.body,
+            done.changes,
+            base.report.kind().then(done.report),
+        )
     };
     for (dome, frame, radius) in domes {
         // O(1) per dome: one sphere and one Boolean, as the pin.
@@ -796,7 +817,7 @@ fn dome_voids(body: &Brep, t: Length) -> Vec<(FaceId, Frame, f64)> {
 /// [`OffsetError::VoidsTouch`], before any offset). `None` where there is none.
 ///
 /// A dome is a sphere face holding its material inside ([`holds_inside`]), radius `r > |t|`,
-/// standing only on planes (every face across its edges). Its inset ball, radius `r - |t|`
+/// standing only on planes through its centre ([`half_ball_on`]). Its inset ball, radius `r - |t|`
 /// about the centre, against each plane's inset (the plane `|t|` inside along its outward
 /// normal): the centre's distance `s` from it decides, exactly from the definitions, within the
 /// body's crossing resolution. Below `r - |t|` the ball crosses the inset and runs into the main
@@ -816,6 +837,25 @@ pub(crate) fn voids_touch(body: &Brep, t: Length) -> Option<(FaceId, Point3)> {
             DomeInset::Touches(at) => Some((face.id(), at)),
             DomeInset::Void(..) => None,
         })
+}
+
+/// Whether a dome about `centre` stands on the plane through `o` with the normal `n` as a half ball. Such a
+/// dome alone keeps a hollow of its own beside the main one (solidcraft#22788); where a ball's centre
+/// stands over or under the plane the two are one hollow, rounded about the rim (issue #4671). This
+/// is the one place that tells them apart: with `false` here a half ball gets the rounded hollow
+/// too, also where the two would touch.
+fn half_ball_on(centre: Point3, (o, n): (Point3, Vec3), tol: f64) -> bool {
+    n.dot(centre - o).abs() <= tol
+}
+
+/// The sphere faces of `body` that keep a hollow of their own in a shell by the inward wall
+/// `wall > 0`, or whose hollow would touch the main one ([`half_ball_on`]). Reads every face and edge
+/// for each sphere face.
+pub(crate) fn own_hollows(body: &Brep, wall: f64) -> BTreeSet<FaceId> {
+    (body.faces())
+        .filter(|f| dome_inset(body, *f, wall).is_some())
+        .map(Face::id)
+        .collect()
 }
 
 /// The inset ball of `face` for the wall `wall > 0` ([`voids_touch`]'s dome, the pin's
@@ -846,6 +886,9 @@ fn dome_inset(body: &Brep, face: Face<'_>, wall: f64) -> Option<DomeInset> {
                 continue;
             }
             let (o, n) = outward_plane(body.face(g)?)?;
+            if !half_ball_on(centre, (o, n), tol) {
+                return None;
+            }
             // The inset plane lies `wall` inside along -n: the centre's distance from it.
             let d = n.dot(centre - o) + wall;
             if d.abs() < inner - tol {

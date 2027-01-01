@@ -23,9 +23,11 @@
 //! circle and no line. It is told from how many pieces the two sides have in common before the move
 //! and after ([`lost`]), and the reading is given up: the shell is refused.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_boolean::BooleanOp;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape};
+use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
@@ -34,8 +36,9 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionOp, Segment};
+use scx_surface::Surface;
 
-use super::{Piece, Purse, Reading, Side, along, empty, frame_along, side_solid, term};
+use super::{Piece, Purse, Reading, Side, along, empty, frame_along, rounding, side_solid, term};
 use crate::error::OffsetError;
 use crate::regions::{planar_err, ring, unpinched};
 
@@ -328,7 +331,128 @@ pub(super) fn lost(
     Ok(before.is_some_and(|n| after < n))
 }
 
+/// The sides, which of them each face lies on, and the concave pairs.
+type Read<'a> = (
+    &'a [Side],
+    &'a BTreeMap<FaceId, usize>,
+    &'a [(usize, usize)],
+);
+
+/// The concave pairs of a reading's closed sides that have a [`Section`].
+#[derive(Debug, Default)]
+pub(super) struct Found {
+    /// Those whose moved sides part: the cavity needs the way between them.
+    pub(super) necks: Vec<(usize, usize, Section)>,
+    /// All of them.
+    pub(super) sections: BTreeSet<(usize, usize)>,
+}
+
+/// What [`Found`] tells of the concave `pairs` of `sides`, the faces' sides by `of_face`, for the wall
+/// `w > 0` with `opened` open. Where no face is open a half ball on a flat face keeps a hollow of its
+/// own ([`crate::thin::own_hollows`]), so its pair is none of the necks.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`].
+pub(super) fn find(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    (sides, of_face, pairs): Read<'_>,
+    w: f64,
+    purse: &mut Purse<'_>,
+    cx: &Cx<'_>,
+) -> Result<Found, OffsetError> {
+    let least = body.resolution().zone().mm();
+    let fine = rounding(body);
+    purse.pay(cx.stop, opened.len())?;
+    let open: BTreeSet<usize> = (opened.iter())
+        .filter_map(|f| of_face.get(f).copied())
+        .collect();
+    let mut found = Found::default();
+    for &(a, b) in pairs {
+        purse.pay(cx.stop, 1)?;
+        let (Some(p), Some(q)) = (sides.get(a), sides.get(b)) else {
+            continue;
+        };
+        if open.contains(&a) || open.contains(&b) {
+            continue;
+        }
+        if let Some(section) = Section::of(p, q, fine) {
+            found.sections.insert((a, b));
+            if section.parts(w, least - fine) {
+                found.necks.push((a, b, section));
+            }
+        }
+    }
+    let ball = |i: &usize| matches!(sides.get(*i), Some(Side::Ball { .. }));
+    if opened.is_empty() && found.necks.iter().any(|(a, b, _)| ball(a) || ball(b)) {
+        let each = body.faces().len() + body.edges().len();
+        purse.pay(cx.stop, body.faces().len())?;
+        let balls = (body.faces()).filter(|f| matches!(f.surface(), Surface::Sphere(_)));
+        purse.pay(cx.stop, balls.count().saturating_mul(each))?;
+        let own: BTreeSet<usize> = (crate::thin::own_hollows(body, w).iter())
+            .filter_map(|f| of_face.get(f).copied())
+            .collect();
+        (found.necks).retain(|(a, b, _)| !own.contains(a) && !own.contains(b));
+    }
+    Ok(found)
+}
+
 impl Reading {
+    /// The sides `at` with each ball that has a way about an axis turned to have its poles on it, as the way
+    /// has: the two then meet in the same curves however the body lies.
+    fn on_their_axes(&self, at: &[Option<Side>]) -> Vec<Option<Side>> {
+        let mut at = at.to_vec();
+        for &(a, b, section) in self.necks.iter().rev() {
+            let f = section.frame;
+            for i in [a, b] {
+                if let Some(Some(Side::Ball { o, own, .. })) = at.get_mut(i)
+                    && section.turned
+                {
+                    *own = Frame::new(*o, f.y().as_vec(), f.x().as_vec());
+                }
+            }
+        }
+        at
+    }
+
+    /// The union of the kept terms, their sides standing as `at` has them, with the ways of [`Self::ways`]. These come before the later
+    /// terms: two terms that only touch meet inside one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ways`].
+    pub(super) fn with_necks(
+        &self,
+        body: &Brep,
+        at: &[Option<Side>],
+        purse: &mut Purse<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Brep>, OffsetError> {
+        let mut acc: Option<Brep> = None;
+        purse.pay(cx.stop, at.len().saturating_add(self.necks.len()))?;
+        let at = self.on_their_axes(at);
+        let mut joined = false;
+        for ids in &self.kept {
+            let Some(solid) = term(&self.drawn(ids, &at), &self.bx, self.big, purse, cx)? else {
+                continue;
+            };
+            let mut all = match acc {
+                None => solid,
+                Some(prev) => purse.boolean(&prev, &solid, BooleanOp::Union, cx)?.0,
+            };
+            if !joined {
+                let Some(with) = self.ways(all, body, &at, purse, cx)? else {
+                    return Ok(None);
+                };
+                all = with;
+                joined = true;
+            }
+            acc = Some(all);
+        }
+        Ok(acc)
+    }
+
     /// `cavity` with the way round each concave edge in `necks`, where the moved sides part. `None`
     /// where one is not built: an edge point that no edge of the body holds, a region that is not
     /// inside `body`, or a planar Boolean without an answer.
@@ -336,7 +460,7 @@ impl Reading {
     /// # Errors
     ///
     /// As [`term`] and the Booleans'.
-    pub(super) fn with_necks(
+    fn ways(
         &self,
         mut cavity: Brep,
         body: &Brep,
@@ -435,5 +559,107 @@ impl Reading {
             }
         }
         Ok(Some(cavity))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::super::{Reach, Samples, payments, read};
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::{Budget, Stop};
+
+    /// What `f` needs on one budget: with one unit less it is `Exhausted`, and a stop set at its first
+    /// payment or half way through them is seen.
+    fn on_exactly_its_need(
+        name: &str,
+        f: &dyn Fn(&mut Purse<'_>, &mut Cx<'_>) -> Result<bool, OffsetError>,
+    ) {
+        let doc = Document::default();
+        let run = |grant: u64, stop: &Stop| {
+            let mut p = PlainCx::new();
+            let mut budget = Budget::new(grant);
+            let made = f(
+                &mut Purse::new(&mut budget, true),
+                &mut p.cx_stopping(&doc, stop),
+            );
+            (made, budget.used())
+        };
+        let (made, need) = run(u64::MAX, &Stop::new());
+        assert!(made.unwrap(), "{name}");
+        assert!(run(need, &Stop::new()).0.unwrap(), "{name}: {need}");
+        for grant in [need - 1, need / 2, 0] {
+            let short = run(grant, &Stop::new()).0;
+            assert!(
+                matches!(short, Err(OffsetError::Exhausted)),
+                "{name}: {grant} of {need}: {short:?}"
+            );
+        }
+        // the payments of this module and of the terms, by trying
+        let halts = |left: u64| payments::stopped_after(left, |stop| run(u64::MAX, stop).0);
+        let mut last = 0;
+        while matches!(halts(last), Err(OffsetError::Stopped)) {
+            last += 1;
+        }
+        assert!(last > 3, "{name}: {last}");
+        assert!(halts(last).unwrap(), "{name}");
+    }
+
+    /// Two balls whose moved sides part, on the steps of this module one by one.
+    #[test]
+    fn the_steps_are_paid_to_the_unit_and_stop_on_the_way() {
+        let doc = Document::default();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx(&doc);
+        let mut ball = |z: f64| {
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, z),
+                scx_num::vector3d::Vec3::Z,
+                scx_num::vector3d::Vec3::X,
+            );
+            scx_make::sphere(&f.unwrap(), Length::from_mm(10.0), &mut cx)
+                .unwrap()
+                .body
+        };
+        let (a, b) = (ball(0.0), ball(14.0));
+        let body = scx_boolean::boolean(&a, &b, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let none = BTreeSet::new();
+        let wall = 3.5;
+        let mut budget = Budget::unlimited();
+        let mut purse = Purse::new(&mut budget, true);
+        let reading = read(
+            &body,
+            &none,
+            (-wall, Reach::Few),
+            Samples::of,
+            &mut purse,
+            &mut cx,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(reading.necks.len(), 1);
+        on_exactly_its_need("find", &|purse, cx| {
+            let of = (
+                reading.sides.as_slice(),
+                &reading.of_face,
+                reading.pairs.as_slice(),
+            );
+            find(&body, &none, of, wall, purse, cx).map(|f| f.necks.len() == 1)
+        });
+        let at = reading.standing(-wall);
+        // one piece, as a ball is
+        let one = a.shells().len();
+        on_exactly_its_need("with_necks", &|purse, cx| {
+            let made = reading.with_necks(&body, &at, purse, cx)?;
+            Ok(made.is_some_and(|b| b.shells().len() == one))
+        });
+        let [p, q] = [reading.sides[0], reading.sides[1]];
+        on_exactly_its_need("lost", &|purse, cx| {
+            lost(p, q, wall, &reading.bx, reading.big, purse, cx)
+        });
     }
 }

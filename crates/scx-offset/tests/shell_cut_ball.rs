@@ -384,24 +384,6 @@ fn two_holes_beside_the_rim() {
     hold("two holes", shelled(&body, &[], w), want);
 }
 
-/// Two balls joined: the wall is just short of the small one's radius, and what is left of
-/// it is a void of its own beside the large one's.
-#[test]
-fn two_joined_balls_keep_a_void_each() {
-    let (a, b, w): (f64, f64, f64) = (10.0, 4.0, 3.9);
-    let d = 106.0_f64.sqrt();
-    let body = op(
-        &ball([0.0; 3], a, 0.0),
-        &ball([9.0, 0.0, 5.0], b, 0.0),
-        BooleanOp::Union,
-    );
-    let full = |r: f64| 4.0 / 3.0 * PI * r * r * r;
-    let s = a + b - d;
-    let lens = PI * s * s * (d * d + 2.0 * d * (a + b) - 3.0 * (a - b) * (a - b)) / (12.0 * d);
-    let want = full(a) + full(b) - lens - full(a - w) - full(b - w);
-    hold("two balls", shelled(&body, &[], w), want);
-}
-
 /// The pin's `a_cut_sphere_notched_beside_its_meridian_shells_like_a_rotated_notch` (#25653,
 /// #25577): the ball r 20 cut at z = 12 with a notch r 2 about the vertical line 16 from its
 /// axis, from the equator up through the rim, shelled 0.8 open at its top. The pin turned the

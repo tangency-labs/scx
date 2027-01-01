@@ -264,7 +264,7 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// the hollow goes on from part to part and is rounded about the edge, so the wall is as thick as
 /// asked for (issue #4671). As long as the moved walls meet, their corner is sharp. This is built where the
 /// edge is a circle about an axis both faces share, or a line along posts. Any other such edge (crossing
-/// cylinders) is refused.
+/// cylinders) is refused. A half ball on a flat face keeps two hollows in a shell with no face open.
 ///
 /// A solid with closed cavities shelled inward (no open face on a cavity's wall) is shelled
 /// shell by shell: the outer shell's solid shelled alone, a skin of the wall round each
@@ -4689,13 +4689,13 @@ fn by_features(
 }
 
 /// Whether the offset's refusal is a change of topology the plane reading may settle.
-fn reshapes(e: &OffsetError) -> bool {
+pub(crate) fn reshapes(e: &OffsetError) -> bool {
     matches!(
         e,
         OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
             | OffsetError::WallsTouch { .. }
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
-                ReplaceRefusal::ConePastApex { .. }
+                ReplaceRefusal::ConePastApex { .. } | ReplaceRefusal::ClosesBand { .. }
             )))
     )
 }

@@ -1944,23 +1944,11 @@ impl Reading {
         let made = if self.necks.is_empty() {
             union_of(moved, &self.bx, self.big, purse, cx)?
         } else {
-            // The ways come before the later terms: two terms that only touch meet inside one.
-            let mut acc = None;
-            for (i, sides) in moved.iter().enumerate() {
-                if let Some(solid) = term(sides, &self.bx, self.big, purse, cx)? {
-                    acc = Some(match acc {
-                        None => solid,
-                        Some(prev) => purse.boolean(&prev, &solid, BooleanOp::Union, cx)?.0,
-                    });
-                }
-                if let (0, Some(first)) = (i, &acc) {
-                    let Some(with) = self.with_necks(first.clone(), body, at, purse, cx)? else {
-                        return Ok(None);
-                    };
-                    acc = Some(with);
-                }
+            let made = purse.on_the_rest(cx, |purse, cx| self.with_necks(body, at, purse, cx))?;
+            if made.is_none() {
+                return Ok(None);
             }
-            acc
+            made
         };
         if self.pairs.is_empty() {
             return Ok(made);
@@ -2343,24 +2331,13 @@ fn read(
     // Where both sides are closed and have a section in common, the way between them can be built, and
     // the pair is kept (`neck`). That is read for the few terms of a shell alone. Faces that overlap by
     // less than the resolution have parted there.
-    let fine = rounding(body);
-    let mut necks: Vec<(usize, usize, neck::Section)> = Vec::new();
-    let mut sections: BTreeSet<(usize, usize)> = BTreeSet::new();
-    if !more {
-        let closed = |i: &usize| opened.iter().all(|f| of_face.get(f) != Some(i));
-        purse.pay(cx.stop, pairs.len().saturating_mul(1 + opened.len()))?;
-        for &(a, b) in pairs.iter().filter(|(a, b)| closed(a) && closed(b)) {
-            let (Some(p), Some(q)) = (sides.get(a), sides.get(b)) else {
-                continue;
-            };
-            if let Some(section) = neck::Section::of(p, q, fine) {
-                sections.insert((a, b));
-                if section.parts(-t, tol - fine) {
-                    necks.push((a, b, section));
-                }
-            }
-        }
-    }
+    let neck::Found { necks, sections } = if more {
+        neck::Found::default()
+    } else {
+        purse.on_the_rest(cx, |purse, cx| {
+            neck::find(body, opened, (&sides, &of_face, &pairs), -t, purse, cx)
+        })?
+    };
     let at = |i: usize| sides.get(i).map(|s| s.moved(-t));
     let touch = if more { rounding(body) - tol } else { tol };
     let unread = || pairs.iter().filter(|pair| !sections.contains(pair));
@@ -2471,7 +2448,9 @@ fn read(
             if matches!((p, q), (Side::Plane { .. }, Side::Plane { .. })) {
                 continue;
             }
-            let lost = purse.try_to(|purse| neck::lost(p, q, -t, &bx, big, purse, cx))?;
+            let lost = purse.try_to(|purse| {
+                purse.on_the_rest(cx, |purse, cx| neck::lost(p, q, -t, &bx, big, purse, cx))
+            })?;
             if lost != Some(false) {
                 return Ok(None);
             }
