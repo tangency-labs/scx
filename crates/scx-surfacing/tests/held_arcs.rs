@@ -9,7 +9,7 @@ use std::sync::Arc;
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, Line};
 use scx_make::{AcrossFace, Bound, EndOrder, PatchSide, loft_curves_across};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
@@ -406,6 +406,50 @@ fn a_pipe_carried_on_through_lines_is_the_pipe() {
                     );
                 }
                 runs_on_from_the_pipe(&u, &v, &what);
+            }
+        }
+    }
+}
+
+/// A pipe carried on through five lines is the pipe, `10 (2 half) 15`, with no span a rounding
+/// wide: the middle knot across the lines is a mean of their places, the arcs' own knot there is
+/// the middle itself, and the two were a rounding apart (#4400). The full check called that span
+/// a crease or a kink.
+#[test]
+fn a_pipe_carried_on_through_five_lines_has_each_knot_once() {
+    for half in [0.35, 1.25, 2.0] {
+        for order in [EndOrder::G1, EndOrder::G2] {
+            let what = format!("half {half}, {order:?}");
+            let v = [-1.0, -0.5, 0.0, 0.5, 1.0].map(|x| {
+                let (s, c) = f64::sin_cos(half * x);
+                let foot = Point3::new(R * c, R * s, 0.0);
+                free(
+                    Curve::Line(Line::new(foot, Vec3::Z).unwrap()),
+                    extent(0.0, UP),
+                )
+            });
+            let c = Circle::new(frame(UP), Length::from_mm(R), Sense::Forward).unwrap();
+            let u = [
+                rim(half, order),
+                free(Curve::Circle(c), extent(-half, half)),
+            ];
+            let got = clean_area(&u, &v, &what);
+            let want = R * 2.0 * half * UP;
+            assert!(
+                (got - want).abs() < 1e-5 * want,
+                "{what}: {got}, not {want}"
+            );
+            let made =
+                boundary_surface(&u, &v, &mut PlainCx::new().cx(&Document::default())).unwrap();
+            let Surface::Nurbs(n) = made.body.face(made.faces.face).unwrap().surface() else {
+                panic!("{what}: a spline surface");
+            };
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let at: Vec<f64> = n.knot_vector(axis).breakpoints().map(|b| b.0).collect();
+                assert!(
+                    at.windows(2).all(|w| w[1] - w[0] > 1e-9),
+                    "{what}, {axis:?}: {at:?}"
+                );
             }
         }
     }

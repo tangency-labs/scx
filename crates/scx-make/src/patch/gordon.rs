@@ -147,6 +147,10 @@ const REFIT_FIRST: usize = 8;
 const MAX_LEAVES: usize = 4096;
 /// The relative agreement of the weights' ratios on the exact path.
 const WEIGHT_AGREEMENT: f64 = 1e-10;
+/// Knots of two parts this close are one ([`knots_met`]): 16 roundings of a parameter near 1. A
+/// knot is a curve's own or a mean of common parameters, themselves means of the curves'
+/// crossings, so two ways to one knot differ by a few roundings. No distance is bounded by it.
+const KNOT_ROUNDING: f64 = 16.0 * f64::EPSILON;
 /// The samples a curve's points are taken at for the network's size, less one.
 const SIZE_SAMPLES: usize = 16;
 /// The most Gauss-Newton steps of a closest pair.
@@ -2497,10 +2501,65 @@ fn skin_round(points: &[H], along: &KnotVector, at: &[f64]) -> Result<NurbsSurfa
     NurbsSurface::new(knots, along.clone(), net, None).map_err(PatchError::Surface)
 }
 
+/// `parts` with the inner knots along `axis` that lie within [`KNOT_ROUNDING`] of one another
+/// made the least of them. One part's own knots stay apart: a part that would lose one keeps all
+/// of its knots.
+///
+/// The parts' knots are the curves' own and means of the common parameters, so one knot can come
+/// a rounding apart from two parts. United as two, they leave a span no wider than that rounding,
+/// whose normals mean nothing.
+fn knots_met(
+    parts: &[NurbsSurface<4>],
+    axis: ParamAxis,
+) -> Result<Vec<NurbsSurface<4>>, PatchError> {
+    let mut all: Vec<f64> = parts
+        .iter()
+        .flat_map(|s| s.knot_vector(axis).interior_breakpoints().map(|(k, _)| k))
+        .collect();
+    all.sort_by(f64::total_cmp);
+    all.dedup();
+    let mut firsts: Vec<f64> = Vec::new();
+    for x in all {
+        if firsts.last().is_none_or(|f| x - f > KNOT_ROUNDING) {
+            firsts.push(x);
+        }
+    }
+    let met = |k: f64| {
+        let first = firsts.partition_point(|f| *f <= k).checked_sub(1);
+        match first.and_then(|i| firsts.get(i)) {
+            Some(&f) if k < 1.0 && k - f <= KNOT_ROUNDING => f,
+            _ => k,
+        }
+    };
+    parts
+        .iter()
+        .map(|s| {
+            let own = s.knot_vector(axis);
+            let knots: Vec<f64> = own.knots().iter().map(|&k| met(k)).collect();
+            let kept = own
+                .knots()
+                .windows(2)
+                .zip(knots.windows(2))
+                .all(|(a, b)| matches!((a, b), ([a, c], [b, d]) if a == c || b < d));
+            if !kept || knots == own.knots() {
+                return Ok(s.clone());
+            }
+            let knots = KnotVector::new(own.degree(), knots).map_err(PatchError::Compatible)?;
+            let (u, v) = match axis {
+                ParamAxis::U => (knots, s.knot_vector(ParamAxis::V).clone()),
+                ParamAxis::V => (s.knot_vector(ParamAxis::U).clone(), knots),
+            };
+            NurbsSurface::new(u, v, s.points().clone(), s.weights().cloned())
+                .map_err(PatchError::Surface)
+        })
+        .collect()
+}
+
 /// `parts[0] + parts[1] - parts[2] + parts[3..]`, homogeneous and polynomial, made compatible
 /// both ways: the rational surface of their sum.
 fn summed(parts: &[NurbsSurface<4>]) -> Result<NurbsSurface<3>, PatchError> {
-    let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, parts)
+    let parts = knots_met(&knots_met(parts, ParamAxis::U)?, ParamAxis::V)?;
+    let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, &parts)
         .map_err(PatchError::Surface)?
         .into_surfaces();
     let all = CompatibleSurfaces::from_surfaces(ParamAxis::V, &all)
@@ -3690,8 +3749,9 @@ fn refitted_round(placed: &Placed<'_>, sites: &[f64]) -> Result<NurbsCurve<4>, P
 mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-    use super::{crossings, samples};
+    use super::{KNOT_ROUNDING, crossings, samples, summed};
 
     /// The Bezier curve of `points`.
     fn bezier(points: &[[f64; 3]]) -> NurbsCurve<3> {
@@ -3735,6 +3795,57 @@ mod tests {
         let b = bezier(&[[0.5, 0.0, 0.0], [1.5, 0.0, 0.0]]);
         let got = crossings(&a, &b, 1e-6, &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert!(got.is_none());
+    }
+
+    /// A flat cubic by line patch whose cubic way has the inner `knots`.
+    fn part(knots: &[f64]) -> NurbsSurface<4> {
+        let ku = [&[0.0; 4], knots, &[1.0; 4]].concat();
+        let ku = KnotVector::new(3, ku).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = ku.point_count();
+        let points = ku
+            .knots()
+            .windows(3)
+            .skip(1)
+            .take(n)
+            .flat_map(|w| {
+                let x = w.iter().sum::<f64>() / 3.0;
+                [[x, 0.0, 0.0, 1.0], [x, 1.0, 0.0, 1.0]]
+            })
+            .collect();
+        NurbsSurface::new(ku, kv, Net::new(n, 2, points).unwrap(), None).unwrap()
+    }
+
+    /// The inner knots of the sum of `parts` and how often each is there.
+    fn inner(parts: &[NurbsSurface<4>]) -> Vec<(f64, usize)> {
+        let s = summed(parts).unwrap();
+        s.knot_vector(ParamAxis::U).interior_breakpoints().collect()
+    }
+
+    /// One knot that comes a rounding apart from two parts is one, as often as the part that has
+    /// it most often has it.
+    #[test]
+    fn a_knot_a_rounding_apart_in_two_parts_is_one() {
+        let half = 0.5_f64;
+        let parts = [
+            part(&[half.next_up()]),
+            part(&[half, half]),
+            part(&[half.next_down()]),
+        ];
+        assert_eq!(inner(&parts), [(half.next_down(), 2)]);
+    }
+
+    /// Two knots of one part stay two however close, and so do knots of two parts that are close
+    /// but further apart than roundings.
+    #[test]
+    fn close_knots_that_are_two_stay_two() {
+        let half = 0.5_f64;
+        let own = part(&[half, half.next_up()]);
+        let line = part(&[]);
+        assert_eq!(inner(&[own, line.clone(), line.clone()]).len(), 2);
+        let near = half + 4.0 * KNOT_ROUNDING;
+        let parts = [part(&[half]), part(&[near]), line];
+        assert_eq!(inner(&parts), [(half, 1), (near, 1)]);
     }
 
     #[test]
