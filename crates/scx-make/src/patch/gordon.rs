@@ -117,7 +117,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
-use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate, interpolate_rows};
+use scx_nurbs_surface::fit::{
+    Edge, SurfaceFitError, interpolate_on, interpolate_rows, interpolate_rows_on,
+};
 use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 use std::sync::Arc;
@@ -155,6 +157,11 @@ const REFIT_FIRST: usize = 8;
 const MAX_LEAVES: usize = 4096;
 /// The relative agreement of the weights' ratios on the exact path.
 const WEIGHT_AGREEMENT: f64 = 1e-10;
+/// An operator's own knot this close beside a curve's is put on it ([`knots_beside`]). In a span
+/// thinner than about 1e-10 the rounding of the control points shows as a wrong curvature (#4463);
+/// the rest is room for larger coordinates. The surface goes through the curves either way.
+const KNOT_BESIDE: f64 = 1e-7;
+
 /// Knots of two parts this close are one ([`knots_met`]): 16 roundings of a parameter near 1. A
 /// knot is a curve's own or a mean of common parameters, themselves means of the curves'
 /// crossings, so two ways to one knot differ by a few roundings. No distance is bounded by it.
@@ -2467,12 +2474,14 @@ fn blend(
     } else {
         let p = CROSS_DEGREE.min(n - 1);
         let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
-        let l2 = interpolate_rows(&cols, u_at, p, &Edge::Point, &Edge::Point)
+        let ku = knots_beside(u_at, p, [0, 0], us, budget, stop)?;
+        let l2 = interpolate_rows_on(&cols, &ku, u_at, &Edge::Point, &Edge::Point)
             .map_err(PatchError::Fit)?
             .swapped();
         let q = CROSS_DEGREE.min(m - 1);
         let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
-        let l1 = interpolate_rows(&rows, v_at, q, &Edge::Point, &Edge::Point)
+        let kv = knots_beside(v_at, q, [0, 0], vs, budget, stop)?;
+        let l1 = interpolate_rows_on(&rows, &kv, v_at, &Edge::Point, &Edge::Point)
             .map_err(PatchError::Fit)?;
         // The tensor grid: row l along u, column k along v.
         let mut tensor = Vec::with_capacity(m * n);
@@ -2486,7 +2495,7 @@ fn blend(
             }
         }
         let tensor = Net::new(n, m, tensor).map_err(PatchError::Surface)?;
-        let t = interpolate(&tensor, u_at, v_at, (p, q)).map_err(PatchError::Fit)?;
+        let t = interpolate_on(&tensor, &ku, &kv, u_at, v_at).map_err(PatchError::Fit)?;
         (l1, l2, t, None)
     };
     // L1 + L2 - T (+ E, the weighted residuals held both ways), in one space.
@@ -2747,13 +2756,65 @@ fn across_knots(at: &[f64], degree: usize, ends: [usize; 2]) -> Result<KnotVecto
     })
 }
 
-/// `curves` skinned across `at` at `degree`, the derivative curves `fields[e]` held at end `e`
-/// (all made compatible with the curves first).
+/// [`across_knots`], an inner knot within [`KNOT_BESIDE`] of an inner knot of the curves `along`
+/// moved onto the nearest of those: the curves cross the surface in the same direction, and
+/// beside one of theirs the operator's knot is free. Left where it is if two would become one.
+/// The knots of `along` are paid for before they are read.
+pub(super) fn knots_beside<'c>(
+    at: &[f64],
+    degree: usize,
+    ends: [usize; 2],
+    along: impl IntoIterator<Item = &'c NurbsCurve<4>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<KnotVector, PatchError> {
+    let own = across_knots(at, degree, ends)?;
+    if own.interior_breakpoints().next().is_none() {
+        return Ok(own);
+    }
+    let along: Vec<_> = along.into_iter().collect();
+    let count = along.iter().map(|c| c.knot_vector().knots().len()).sum();
+    pace::pay(budget, stop, count)?;
+    let mut theirs: Vec<f64> = along
+        .into_iter()
+        .flat_map(|c| c.knot_vector().interior_breakpoints().map(|(k, _)| k))
+        .collect();
+    theirs.sort_by(f64::total_cmp);
+    let (lo, hi) = (own.domain().min(), own.domain().max());
+    let moved: Vec<f64> = own
+        .knots()
+        .iter()
+        .map(|&k| {
+            if k <= lo || k >= hi {
+                return k;
+            }
+            let i = theirs.partition_point(|t| *t < k);
+            let near = [i.checked_sub(1), Some(i)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| theirs.get(i).copied())
+                .min_by(|a, b| (a - k).abs().total_cmp(&(b - k).abs()));
+            near.filter(|t| (t - k).abs() <= KNOT_BESIDE).unwrap_or(k)
+        })
+        .collect();
+    let apart = own
+        .knots()
+        .windows(2)
+        .zip(moved.windows(2))
+        .all(|(a, b)| matches!((a, b), ([a, c], [b, d]) if a == c || b < d));
+    if !apart || moved == own.knots() {
+        return Ok(own);
+    }
+    KnotVector::new(degree, moved).map_err(PatchError::Compatible)
+}
+
+/// `curves` skinned across `at` on the operator's knots `kv`, the derivative curves `fields[e]`
+/// held at end `e` (all made compatible with the curves first).
 fn skin(
     curves: &[NurbsCurve<4>],
     fields: &[Option<Vec<NurbsCurve<4>>>; 2],
     at: &[f64],
-    degree: usize,
+    kv: &KnotVector,
 ) -> Result<NurbsSurface<4>, PatchError> {
     let count = curves.len();
     let mut all = curves.to_vec();
@@ -2779,11 +2840,11 @@ fn skin(
     .map_err(PatchError::Compatible)?;
     let (edges, _) = held_edges(&points, per, held)?;
     let [start, end] = &edges;
-    rows_across(&rows, at, degree, start, end)
+    rows_across(&rows, at, kv, start, end)
 }
 
-/// `rows` interpolated across `at` at `degree` with the `start` and `end` edges held
-/// (`interpolate_rows`). Across one held curve (`at` is `[0]`, the pin's `Across::new` of one
+/// `rows` interpolated across `at` on `kv` with the `start` and `end` edges held
+/// (`interpolate_rows_on`). Across one held curve (`at` is `[0]`, the pin's `Across::new` of one
 /// curve and its derivatives, whose lowest interpolant is their Taylor polynomial) it is the
 /// polynomial of `degree` on `[0, 1]` with each control point's value and held derivatives at
 /// 0: one Bezier span with `P1 = P0 + d1` (G1), or `P1 = P0 + d1 / 2`, `P2 = P0 + d1 + d2 / 2`
@@ -2791,13 +2852,14 @@ fn skin(
 fn rows_across(
     rows: &CompatibleCurves<4>,
     at: &[f64],
-    degree: usize,
+    kv: &KnotVector,
     start: &Edge<4>,
     end: &Edge<4>,
 ) -> Result<NurbsSurface<4>, PatchError> {
     let [_] = at else {
-        return interpolate_rows(rows, at, degree, start, end).map_err(PatchError::Fit);
+        return interpolate_rows_on(rows, kv, at, start, end).map_err(PatchError::Fit);
     };
+    let degree = kv.degree();
     let per = rows.knot_vector().point_count();
     // One curve held nowhere (a family of one curve across one held curve): the curve,
     // constant across, at degree 1.
@@ -2958,8 +3020,12 @@ fn held_parts(
     // across one curve held nowhere, constant: degree 1 with its two rows the same
     let p = CROSS_DEGREE.min(n - 1 + ov.iter().sum::<usize>()).max(1);
     let q = CROSS_DEGREE.min(m - 1 + ou.iter().sum::<usize>());
-    let ku = across_knots(u_at, p, ov)?;
-    let kv = across_knots(v_at, q, ou)?;
+    let fields = |f: &Fields| -> Vec<NurbsCurve<4>> {
+        let held = f.iter().flatten();
+        held.flat_map(|(f, _)| f.iter().cloned()).collect()
+    };
+    let ku = knots_beside(u_at, p, ov, us.iter().chain(&fields(&fu)), budget, stop)?;
+    let kv = knots_beside(v_at, q, ou, vs.iter().chain(&fields(&fv)), budget, stop)?;
     // The twist at each corner both ways: the mean of the two fields' derivatives there.
     let mut twist = [[None::<H>; 2]; 2];
     if both {
@@ -3015,8 +3081,8 @@ fn held_parts(
     };
     let cu = coarse(&fu, &ku, u_at, true)?;
     let cv = coarse(&fv, &kv, v_at, false)?;
-    let l1 = skin(us, &cu, v_at, q)?;
-    let l2 = skin(vs, &cv, u_at, p)?.swapped();
+    let l1 = skin(us, &cu, v_at, &kv)?;
+    let l2 = skin(vs, &cv, u_at, &ku)?.swapped();
     // T: Pi_u of each grid row with the v-fields' derivatives at its v held, then of each
     // u-field's values at the crossings with the twists held.
     let ends_at = |y: f64| -> Result<[Vec<H>; 2], PatchError> {
@@ -3060,7 +3126,7 @@ fn held_parts(
     .map_err(PatchError::Compatible)?;
     let (t_edges, _) = held_edges(&points, per, held)?;
     let [start, end] = &t_edges;
-    let t = rows_across(&t_rows, v_at, q, start, end)?;
+    let t = rows_across(&t_rows, v_at, &kv, start, end)?;
     if !both {
         return Ok(((l1, l2, t, None), tols));
     }
@@ -3864,7 +3930,10 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-    use super::{KNOT_ROUNDING, PatchError, crossings, samples, summed};
+    use super::{
+        KNOT_BESIDE, KNOT_ROUNDING, PatchError, across_knots, crossings, knots_beside, samples,
+        summed,
+    };
 
     /// The Bezier curve of `points`.
     fn bezier(points: &[[f64; 3]]) -> NurbsCurve<3> {
@@ -3872,6 +3941,35 @@ mod tests {
         let mut knots = vec![0.0; p + 1];
         knots.extend(vec![1.0; p + 1]);
         NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points.to_vec(), None).unwrap()
+    }
+
+    /// An operator's knot goes onto a curve's within the limit and stays, to the last bit, past it
+    /// and where two would become one.
+    #[test]
+    fn a_knot_beside_a_curves_own_is_put_on_it() {
+        let with_knot = |k: f64| {
+            let kv = KnotVector::new(1, vec![0.0, 0.0, k, 1.0, 1.0]).unwrap();
+            NurbsCurve::new(kv, vec![[0.0, 0.0, 0.0, 1.0]; 3], None).unwrap()
+        };
+        let beside = |at: &[f64], along: &[NurbsCurve<4>]| {
+            knots_beside(at, 3, [0, 0], along, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        let even = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let own = across_knots(&even, 3, [0, 0]).unwrap();
+        for (off, moves) in [(0.99 * KNOT_BESIDE, true), (1.01 * KNOT_BESIDE, false)] {
+            for k in [0.5 - off, 0.5 + off] {
+                let got = beside(&even, &[with_knot(0.25), with_knot(k)]);
+                let mut want = own.knots().to_vec();
+                if moves {
+                    want[4] = k;
+                }
+                assert_eq!(got.knots(), want);
+            }
+        }
+        let close = [0.0, 0.5, 0.5 + 1e-7, 0.5 + 2e-7, 0.5 + 2.4e-7, 1.0];
+        let own = across_knots(&close, 3, [0, 0]).unwrap();
+        let got = beside(&close, &[with_knot(0.5 + 1.4e-7)]);
+        assert_eq!(got.knots(), own.knots());
     }
 
     #[test]
