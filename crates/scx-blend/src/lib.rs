@@ -168,6 +168,7 @@ mod full;
 pub mod full_exact;
 pub mod full_trace;
 mod gap_under;
+pub mod general_hole;
 mod geom;
 mod graze;
 mod groove_net;
@@ -342,7 +343,10 @@ pub use ends::{
 };
 pub use ends_shown::{EndsShown, Kept, ends_shown};
 pub use error::{PlanError, TraceError};
-pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scale, setback_fill};
+pub use fill::{
+    FillError, FillMade, GeneralHoleMade, GraphMade, SetbackFill, TooShortWhy,
+    blend_with_general_hole, g1_scale, general_hole_fill, setback_fill,
+};
 pub use fill_past_rim::{FillPastRim, FillPastRimError, RimBound, Unplanned, fill_past_rim};
 pub use fit::FIT_BASIS;
 pub use flat_end::{
