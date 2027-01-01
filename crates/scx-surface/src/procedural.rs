@@ -2416,7 +2416,8 @@ impl Procedural {
     }
 
     /// [`Self::new`] with the fit of a drafted wall's or a path sweep's net within `budget`, one
-    /// unit for each evaluation of the definition, until `stop`. The other definitions take
+    /// unit for each evaluation of the definition, or for a polynomial curve's wall one for each
+    /// piece tried and each control point of a joined row, until `stop`. The other definitions take
     /// neither: an in-volume surface's net is fitted under its own cap, as by [`Self::new`].
     ///
     /// # Errors
