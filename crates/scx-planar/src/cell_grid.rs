@@ -50,7 +50,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::line::segment_point_distance_2d;
-use scx_num::polygon::signed_area;
+use scx_num::polygon::{convex_hull, signed_area};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -420,39 +420,6 @@ fn clear_along(d: &[Point2], u: (f64, f64), web: f64, hi: f64) -> f64 {
     hi
 }
 
-/// The convex hull of `pts`, counter-clockwise (Andrew's monotone chain).
-fn hull(mut pts: Vec<Point2>) -> Vec<Point2> {
-    pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    let turn =
-        |o: Point2, a: Point2, b: Point2| cross((a.x - o.x, a.y - o.y), (b.x - o.x, b.y - o.y));
-    let mut lower: Vec<Point2> = Vec::new();
-    for &p in &pts {
-        while let [.., o, a] = lower[..] {
-            if turn(o, a, p) <= 0.0 {
-                lower.pop();
-            } else {
-                break;
-            }
-        }
-        lower.push(p);
-    }
-    let mut upper: Vec<Point2> = Vec::new();
-    for &p in pts.iter().rev() {
-        while let [.., o, a] = upper[..] {
-            if turn(o, a, p) <= 0.0 {
-                upper.pop();
-            } else {
-                break;
-            }
-        }
-        upper.push(p);
-    }
-    lower.pop();
-    upper.pop();
-    lower.extend(upper);
-    lower
-}
-
 /// The lattice vectors, in pitches, of a dot grid that can be a polygon's nearest
 /// neighbours: every one shorter than 2.5 pitches, one of each opposite pair.
 fn grid_vectors(grid: DotGrid) -> Vec<(f64, f64)> {
@@ -479,9 +446,8 @@ fn grid_vectors(grid: DotGrid) -> Vec<(f64, f64)> {
 fn polygon_pitch(poly: &[Point2], grid: DotGrid, web: f64) -> f64 {
     let diffs = poly
         .iter()
-        .flat_map(|a| poly.iter().map(move |b| Point2::new(a.x - b.x, a.y - b.y)))
-        .collect();
-    let d = hull(diffs);
+        .flat_map(|a| poly.iter().map(move |b| Point2::new(a.x - b.x, a.y - b.y)));
+    let d = convex_hull(diffs, |p| p);
     let reach = d.iter().map(|q| fmath::hypot(q.x, q.y)).fold(0.0, f64::max);
     grid_vectors(grid)
         .into_iter()

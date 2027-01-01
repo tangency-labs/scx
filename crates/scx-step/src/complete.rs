@@ -7,12 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_p21::product::{
     BodyKind, Definition, Item, ItemKind, MAX_ASSEMBLY_DEPTH, Node, Occurrence, ProductStructure,
-    representation_params,
+    body_kind, body_of, representation_params,
 };
+use scx_p21::{Exchange, Instance};
 
 use crate::products::related::Related;
 use crate::products::{LackingUses, LeftOutUse, UseFault};
@@ -20,23 +20,28 @@ use crate::shapes::{Alternatives, given};
 use crate::validation::is_occurrence;
 
 /// Something of the solids and of the shell-based surface models; then of the face-based ones, of
-/// the solids by construction, of the solids of trees, of the copies of solids and of the swept
-/// discs, each of which are placed by a walk of their own ([`TURNS`]).
-pub(crate) type Kinds<T> = [T; 7];
+/// the solids by construction, of the solids of trees, of the copies of solids, of the swept
+/// discs and of the bodies of several types ([`Later`]), each of which are placed by a walk of their
+/// own ([`TURNS`]).
+pub(crate) type Kinds<T> = [T; 8];
 
 /// None of them.
-pub(crate) const NONE: Kinds<bool> = [false; 7];
+pub(crate) const NONE: Kinds<bool> = [false; 8];
 
 /// All of them.
-pub(crate) const ALL: Kinds<bool> = [true; 7];
+pub(crate) const ALL: Kinds<bool> = [true; 8];
 
 /// The turns after the first ([`turn`]), and which kinds of body each has.
-pub(crate) const TURNS: [(u8, Kinds<bool>); 5] = [
-    (1, [false, false, true, false, false, false, false]),
-    (2, [false, false, false, true, false, false, false]),
-    (3, [false, false, false, false, true, false, false]),
-    (5, [false, false, false, false, false, true, false]),
-    (6, [false, false, false, false, false, false, true]),
+pub(crate) const TURNS: [(u8, Kinds<bool>); 6] = [
+    (1, [false, false, true, false, false, false, false, false]),
+    (2, [false, false, false, true, false, false, false, false]),
+    (3, [false, false, false, false, true, false, false, false]),
+    (5, [false, false, false, false, false, true, false, false]),
+    (6, [false, false, false, false, false, false, true, false]),
+    (
+        SEVERAL_TYPES,
+        [false, false, false, false, false, false, false, true],
+    ),
 ];
 
 /// The turn in which bodies of `kind` came to be read, 0 for those read from the start. What was
@@ -61,29 +66,107 @@ pub(crate) const WITH_OPERATION: u8 = 4;
 /// numbered too: they were skipped before.
 pub(crate) const WITH_DISC: u8 = 6;
 
+/// The turn of the bodies written as several types, which were skipped before, whatever their kind.
+/// By the count of the bodies read it is also that of a solid by construction that was skipped for one
+/// of these in its tree, or in one before it, where that put what is read again past its limit; it had
+/// its places all the same.
+pub(crate) const SEVERAL_TYPES: u8 = 7;
+
+/// The turn in which `e` came to be listed as a body ([`turn`]); `None` for anything else. One of
+/// several types was known by its first alone: where that is a body's it had a place, read or not,
+/// in the turn of that kind.
+pub(crate) fn turn_of(e: &Instance) -> Option<u8> {
+    let kind = body_of(e)?;
+    if !e.is_complex() || kind.is_constructed() {
+        return Some(turn(kind));
+    }
+    Some(body_kind(e.name()).map_or(SEVERAL_TYPES, turn))
+}
+
+/// The bodies of a file whose turn is not told by their kind, by entity: those of several types
+/// ([`turn_of`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Later(BTreeMap<u64, u8>);
+
+impl Later {
+    /// None: the turn of every body is that of its kind.
+    pub(crate) const NONE: Self = Self(BTreeMap::new());
+
+    /// Those that the representations of `ps`, read from `ex`, list.
+    pub(crate) fn of(ex: &Exchange, ps: &ProductStructure) -> Self {
+        let mut later = BTreeMap::new();
+        for item in ps.representations.iter().flat_map(|r| &r.items) {
+            if matches!(item.kind, ItemKind::Body(_))
+                && !later.contains_key(&item.entity)
+                && let Some(e) = ex.get(item.entity).filter(|e| e.is_complex())
+                && let Some(turn) = turn_of(e)
+            {
+                later.insert(item.entity, turn);
+            }
+        }
+        Self(later)
+    }
+
+    /// The turn of body `#id`, of `kind`.
+    pub(crate) fn turn(&self, id: u64, kind: BodyKind) -> u8 {
+        self.0.get(&id).copied().unwrap_or_else(|| turn(kind))
+    }
+
+    /// The turn of `item`, 0 also for one that is no body.
+    pub(crate) fn turn_of(&self, item: &Item) -> u8 {
+        match item.kind {
+            ItemKind::Body(kind) => self.turn(item.entity, kind),
+            _ => 0,
+        }
+    }
+
+    /// Whether `item` is a body that was not read from the start.
+    pub(crate) fn is_new(&self, item: &Item) -> bool {
+        self.turn_of(item) > 0
+    }
+
+    /// Which of them body `#id`, of `kind`, is.
+    pub(crate) fn kinds(&self, id: u64, kind: BodyKind) -> Kinds<bool> {
+        if self.turn(id, kind) == SEVERAL_TYPES {
+            return [false, false, false, false, false, false, false, true];
+        }
+        is(kind)
+    }
+}
+
 /// Whether a body of `kind` was not read from the start.
 pub(crate) const fn is_new(kind: BodyKind) -> bool {
     turn(kind) > 0
 }
 
 /// Which of them a body of `kind` is.
-pub(crate) const fn is(kind: BodyKind) -> Kinds<bool> {
+const fn is(kind: BodyKind) -> Kinds<bool> {
     match kind {
-        BodyKind::ShellBasedSurfaceModel => [false, true, false, false, false, false, false],
-        BodyKind::FaceBasedSurfaceModel => [false, false, true, false, false, false, false],
-        BodyKind::CsgSolid => [false, false, false, false, true, false, false],
-        BodyKind::SolidReplica => [false, false, false, false, false, true, false],
-        BodyKind::SweptDiskSolid => [false, false, false, false, false, false, true],
-        kind if kind.is_constructed() => [false, false, false, true, false, false, false],
-        _ => [true, false, false, false, false, false, false],
+        BodyKind::ShellBasedSurfaceModel => [false, true, false, false, false, false, false, false],
+        BodyKind::FaceBasedSurfaceModel => [false, false, true, false, false, false, false, false],
+        BodyKind::CsgSolid => [false, false, false, false, true, false, false, false],
+        BodyKind::SolidReplica => [false, false, false, false, false, true, false, false],
+        BodyKind::SweptDiskSolid => [false, false, false, false, false, false, true, false],
+        kind if kind.is_constructed() => [false, false, false, true, false, false, false, false],
+        _ => [true, false, false, false, false, false, false, false],
     }
 }
 
-/// Whether `kinds` has solids, and surface models, of either sort.
+/// Whether `kinds` has solids, and surface models, of either sort. A body of several types may be
+/// either.
 pub(crate) const fn either(kinds: Kinds<bool>) -> [bool; 2] {
-    let [solids, shells, faces, constructed, trees, copies, discs] = kinds;
+    let [
+        solids,
+        shells,
+        faces,
+        constructed,
+        trees,
+        copies,
+        discs,
+        several,
+    ] = kinds;
     let solids = solids || constructed || trees || copies || discs;
-    [solids, shells || faces]
+    [solids || several, shells || faces || several]
 }
 
 /// Which representations of a file bring a body: they list one, or a mapped item that copies one
@@ -100,6 +183,7 @@ pub(crate) struct Bringing {
     copies: BTreeMap<u64, usize>,
     /// The first item of a representation that is not in the file.
     absent: BTreeMap<usize, u64>,
+    later: Later,
 }
 
 impl Bringing {
@@ -110,15 +194,17 @@ impl Bringing {
         representations: Vec::new(),
         copies: BTreeMap::new(),
         absent: BTreeMap::new(),
+        later: Later::NONE,
     };
 
     /// `related` has the representations that are one shape, and `apart` tells the alternatives
-    /// among them ([`crate::shapes::apart`]).
+    /// among them ([`crate::shapes::apart`]); `later` has the turns of its bodies.
     pub(crate) fn new(
         ex: &Exchange,
         ps: &ProductStructure,
         related: &Related,
         apart: &[usize],
+        later: &Later,
     ) -> Self {
         let mut numbers: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         let mut shape = Vec::with_capacity(ps.representations.len());
@@ -133,6 +219,7 @@ impl Bringing {
             representations: vec![NONE; ps.representations.len()],
             copies: BTreeMap::new(),
             absent: BTreeMap::new(),
+            later: later.clone(),
         };
         // The representations that list a mapped item of each shape.
         let mut listing: Vec<Vec<usize>> = vec![Vec::new(); out.shapes.len()];
@@ -197,7 +284,7 @@ impl Bringing {
 
     fn has(&self, ps: &ProductStructure, item: &Item) -> Has {
         let copied = match item.kind {
-            ItemKind::Body(kind) => return Has::Body(is(kind)),
+            ItemKind::Body(kind) => return Has::Body(self.later.kinds(item.entity, kind)),
             ItemKind::Mapped { map, .. } => ps.maps.get(map).map(|m| m.representation),
             ItemKind::Unread(_) => self.copies.get(&item.entity).copied(),
             _ => return Has::Body(NONE),

@@ -25,6 +25,7 @@ use core::cmp::Ordering;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use scx_curve::Curve2;
 use scx_num::cert::{Basis, Recorded};
@@ -290,11 +291,20 @@ pub(super) fn check(
     faces: Sel<'_, FaceId>,
 ) -> Result<(), GeometryCause> {
     // perf: a pass over the vertices, once a check, and only where an edge is about the resolution long.
-    let at = OnceCell::new();
+    let at = OnceLock::new();
+    // Touched edits walk the same immutable rows as the scheduled
+    // path. Share only exact NURBS intervals, in the original order.
+    let cache = match edges {
+        Sel::Only(ids) => Some(Rows::new(t, ids)),
+        Sel::All => None,
+    };
+    let rows = cache.as_ref().filter(|c| !c.slots.is_empty());
     each(&t.edges, edges, |id, edge| {
-        edge_check(t, res, id, edge, &at)
+        edge_check(rows, t, res, id, edge, &at)
     })?;
-    each(&t.faces, faces, |id, face| face_check(t, res, id, face))
+    each(&t.faces, faces, |id, face| {
+        face_from(rows, t, res, id, face, None)
+    })
 }
 
 /// The first end of `edge` (start, then end) whose curve point stands off its vertex past
@@ -493,26 +503,85 @@ pub(crate) fn edge_short(
     )
 }
 
+// Scoped to one read-only walk of a single Tables. Both fins and the
+// edge check ask for exactly the same nine 3D points on an ordinary
+// spline edge. Never substitute a reversed, shortened or shifted row.
+type Row = [Point3; SEGMENTS + 1];
+struct Rows {
+    slots: Vec<(EdgeId, OnceLock<Row>)>,
+}
+impl Rows {
+    fn new(t: &Tables, edges: &[EdgeId]) -> Self {
+        let mut slots: Vec<_> = edges
+            .iter()
+            .copied()
+            .filter(|&id| {
+                t.edges.get(id).is_some_and(|e| {
+                    matches!(
+                        &e.shape,
+                        EdgeShape::Curve {
+                            curve: scx_curve::Curve::Nurbs(_),
+                            ..
+                        }
+                    )
+                })
+            })
+            .map(|id| (id, OnceLock::new()))
+            .collect();
+        if !slots.is_sorted_by_key(|r| r.0) {
+            slots.sort_unstable_by_key(|r| r.0);
+        }
+        Self { slots }
+    }
+    fn get(&self, id: EdgeId, edge: &EdgeGeom, over: Extent1d) -> Option<&Row> {
+        let EdgeShape::Curve {
+            curve: curve @ scx_curve::Curve::Nurbs(_),
+            interval,
+        } = &edge.shape
+        else {
+            return None;
+        };
+        if over.min().to_bits() != interval.min().to_bits()
+            || over.max().to_bits() != interval.max().to_bits()
+        {
+            return None;
+        }
+        let i = self.slots.binary_search_by_key(&id, |x| x.0).ok()?;
+        Some(self.slots.get(i)?.1.get_or_init(|| {
+            let mut out = [Point3::ORIGIN; SEGMENTS + 1];
+            curve.eval_many(&params(*interval), &mut out);
+            out
+        }))
+    }
+}
+
 fn edge_check(
+    rows: Option<&Rows>,
     t: &Tables,
     res: Resolution,
     id: EdgeId,
     edge: &EdgeGeom,
-    at: &OnceCell<[f64; 3]>,
+    at: &OnceLock<[f64; 3]>,
 ) -> Result<(), GeometryCause> {
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
         return Ok(());
     };
     let re = reach(edge.accuracy.as_ref(), res);
-    let mut points = [Point3::ORIGIN; SEGMENTS + 1];
-    curve.eval_many(&params(*interval), &mut points);
+    let mut local;
+    let points = if let Some(row) = rows.and_then(|m| m.get(id, edge, *interval)) {
+        row
+    } else {
+        local = [Point3::ORIGIN; SEGMENTS + 1];
+        curve.eval_many(&params(*interval), &mut local);
+        &local
+    };
     check_ends(t, res, id, edge, [points[0], points[SEGMENTS]])?;
-    let length = polygon_length(&points);
+    let length = polygon_length(points);
     if length > re {
         return Ok(());
     }
     let at = at.get_or_init(|| farthest_vertex(t));
-    let allowed = short_of(&points, re, res, *at, rounding_at(t, edge, res));
+    let allowed = short_of(points, re, res, *at, rounding_at(t, edge, res));
     if is_short(length, allowed) {
         return Err(GeometryCause::EdgeTooShort {
             edge: id,
@@ -532,11 +601,13 @@ struct Joint {
     end_budget: f64,
 }
 
-fn face_check(
+fn face_from(
+    rows: Option<&Rows>,
     t: &Tables,
     res: Resolution,
     id: FaceId,
     face: &FaceRecord,
+    mut seed: Option<ChainPart>,
 ) -> Result<(), GeometryCause> {
     let surface = &face.surface;
     let dom = surface.domain();
@@ -548,27 +619,17 @@ fn face_check(
         }
     };
     let mut rings: Vec<Vec<Point2>> = Vec::with_capacity(face.loops.len());
-    let has_pole = poles(surface).iter().any(Option::is_some);
     for (lp, l) in face.loops.iter().enumerate() {
-        // Where the whole loop lies, if the face's cells tell: off a pole, none of its uses is
-        // asked about that pole ([`use_check`]).
-        // perf: a box of the surface for each loop an edit kept, in place of a search along each of
-        // its uses; none on a surface with no pole (#2478).
-        let around = has_pole
-            .then(|| surface.box_over_whole_arcs(face.cells.loop_box(lp)?))
-            .flatten();
-        let mut joints: Vec<Joint> = Vec::with_capacity(l.uses.len());
-        // The loop's samples in its own direction, each use's last left to the next.
-        let mut ring: Vec<Point2> = Vec::with_capacity(l.uses.len() * SEGMENTS);
-        let mut has_area = false;
-        for u in &l.uses {
-            let Some(edge) = t.edges.get(u.edge) else {
-                continue;
-            };
-            let joint = use_check(t, res, id, face, u, edge, around, &mut ring)?;
-            has_area |= matches!(edge.shape, EdgeShape::Curve { .. });
+        let ChainPart {
+            ring,
+            joints,
+            has_area,
+        } = match seed.take() {
+            Some(part) => part,
+            None => read_chain(rows, t, res, id, face, lp, &l.uses)?,
+        };
+        for joint in &joints {
             grow(joint.start);
-            joints.push(joint);
         }
         for p in &ring {
             grow(*p);
@@ -1993,13 +2054,14 @@ pub(crate) fn one_use(
     edge: &EdgeGeom,
 ) -> Result<(), GeometryCause> {
     let mut ring = Vec::with_capacity(SEGMENTS);
-    use_check(t, res, id, face, u, edge, None, &mut ring).map(|_| ())
+    use_check(None, t, res, id, face, u, edge, None, &mut ring).map(|_| ())
 }
 
 /// One use's checks; pushes its samples onto `ring` and gives its joint. `around` is a box that holds
 /// the use's lift, where one is known ([`pole_checks`]).
 #[allow(clippy::too_many_arguments)]
 fn use_check(
+    rows: Option<&Rows>,
     t: &Tables,
     res: Resolution,
     id: FaceId,
@@ -2083,35 +2145,39 @@ fn use_check(
     };
     let start_budget = end_off(start, first, a)?;
     let end_budget = end_off(end, last, b)?;
-    let check = |s: f64, uv: Point2, lift: Point3| -> Result<(), GeometryCause> {
-        off_domain(uv, s)?;
-        let (target, allowed) = match &edge.shape {
-            EdgeShape::Curve { curve: c, .. } => (Some(c.point(s)), rb),
-            EdgeShape::Collapsed => match vertex(first) {
-                Some((p, rv)) => (Some(p), rb + re + rv),
-                None => (None, 0.0),
-            },
-        };
-        if let Some(target) = target {
-            let gap = dist(lift, target);
-            if gap.is_nan() || gap > allowed {
-                let (face, edge, sense, at) = cause(s);
-                return Err(GeometryCause::PcurveOffEdge {
-                    face,
-                    edge,
-                    sense,
-                    at,
-                    gap: Length::from_mm(gap),
-                    allowed: Length::from_mm(allowed),
-                });
+    let check =
+        |s: f64, uv: Point2, lift: Point3, known: Option<Point3>| -> Result<(), GeometryCause> {
+            off_domain(uv, s)?;
+            let (target, allowed) = match &edge.shape {
+                EdgeShape::Curve { curve: c, .. } => {
+                    (Some(known.unwrap_or_else(|| c.point(s))), rb)
+                }
+                EdgeShape::Collapsed => match vertex(first) {
+                    Some((p, rv)) => (Some(p), rb + re + rv),
+                    None => (None, 0.0),
+                },
+            };
+            if let Some(target) = target {
+                let gap = dist(lift, target);
+                if gap.is_nan() || gap > allowed {
+                    let (face, edge, sense, at) = cause(s);
+                    return Err(GeometryCause::PcurveOffEdge {
+                        face,
+                        edge,
+                        sense,
+                        at,
+                        gap: Length::from_mm(gap),
+                        allowed: Length::from_mm(allowed),
+                    });
+                }
             }
-        }
-        Ok(())
-    };
-    for ((&s, &uv), &p) in ts.iter().zip(&uvs).zip(&lifts) {
-        check(s, uv, p)?;
+            Ok(())
+        };
+    let row = rows.and_then(|m| m.get(u.edge, edge, interval));
+    for (i, ((&s, &uv), &p)) in ts.iter().zip(&uvs).zip(&lifts).enumerate() {
+        check(s, uv, p, row.and_then(|v| v.get(i).copied()))?;
     }
-    let mut on_edge = |s, uv| check(s, uv, surface.point(uv));
+    let mut on_edge = |s, uv| check(s, uv, surface.point(uv), None);
     let mut broken = None;
     for (k, (t, uv)) in ts.windows(2).zip(uvs.windows(2)).enumerate() {
         if let ([a, b], [pa, pb]) = (t, uv)
@@ -2442,6 +2508,132 @@ fn pole_pass(
         todo.push((lo, mid));
     }
     None
+}
+
+struct ChainPart {
+    ring: Vec<Point2>,
+    joints: Vec<Joint>,
+    has_area: bool,
+}
+impl ChainPart {
+    fn new(n: usize) -> Self {
+        Self {
+            ring: Vec::with_capacity(n * SEGMENTS),
+            joints: Vec::with_capacity(n),
+            has_area: false,
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.ring.extend(other.ring);
+        self.joints.extend(other.joints);
+        self.has_area |= other.has_area;
+    }
+}
+
+fn read_chain(
+    rows: Option<&Rows>,
+    t: &Tables,
+    res: Resolution,
+    id: FaceId,
+    face: &FaceRecord,
+    lp: usize,
+    uses: &[EdgeUse],
+) -> Result<ChainPart, GeometryCause> {
+    // Where the whole loop lies, if the face's cells tell: off a pole, none of its uses is
+    // asked about that pole ([`use_check`]).
+    // perf: a box of the surface for each loop an edit kept, in place of a search along each of
+    // its uses; none on a surface with no pole (#2478).
+    let surface = &face.surface;
+    let around = (poles(surface).iter().any(Option::is_some))
+        .then(|| surface.box_over_whole_arcs(face.cells.loop_box(lp)?))
+        .flatten();
+    let mut part = ChainPart::new(uses.len());
+    for u in uses {
+        let Some(edge) = t.edges.get(u.edge) else {
+            continue;
+        };
+        let joint = use_check(rows, t, res, id, face, u, edge, around, &mut part.ring)?;
+        part.has_area |= matches!(edge.shape, EdgeShape::Curve { .. });
+        part.joints.push(joint);
+    }
+    Ok(part)
+}
+
+/// Use the same geometry predicates as the serial walk. A single expensive
+/// rim can own more spline evaluations than all its short neighbors combined.
+/// Partition that rim over the host scheduler, restoring the original
+/// sample order for the closure, orientation and wrapping predicates.
+pub(super) fn grouped(
+    t: &Tables,
+    res: Resolution,
+    edges: &[EdgeId],
+    faces: &[FaceId],
+    schedule: &crate::check::Schedule<'_>,
+) -> Result<(), GeometryCause> {
+    #[derive(Copy, Clone)]
+    enum Job<'a> {
+        Edges(&'a [EdgeId]),
+        Face(FaceId, &'a FaceRecord),
+        Part(FaceId, &'a FaceRecord, &'a [EdgeUse], bool),
+    }
+    let mut jobs: Vec<_> = edges.chunks(16).map(Job::Edges).collect();
+    for &id in faces {
+        let Some(rec) = t.faces.get(id) else { continue };
+        if let [lp] = &rec.loops[..]
+            && lp.uses.len() >= 32
+        {
+            let mut chunks = lp.uses.chunks(12).peekable();
+            while let Some(uses) = chunks.next() {
+                jobs.push(Job::Part(id, rec, uses, chunks.peek().is_none()));
+            }
+        } else {
+            jobs.push(Job::Face(id, rec));
+        }
+    }
+    let cache = Rows::new(t, edges);
+    let rows = (!cache.slots.is_empty()).then_some(&cache);
+    let at = OnceLock::new();
+    let calculate = |job| match job {
+        Job::Edges(e) => each(&t.edges, Sel::Only(e), |id, edge| {
+            edge_check(rows, t, res, id, edge, &at)
+        })
+        .map(|()| None),
+        Job::Face(id, f) => face_from(rows, t, res, id, f, None).map(|()| None),
+        Job::Part(id, f, uses, _) => read_chain(rows, t, res, id, f, 0, uses).map(Some),
+    };
+    let mut order: Vec<_> = (0..jobs.len()).collect();
+    order.sort_by_key(|&i| {
+        std::cmp::Reverse(match jobs.get(i).copied() {
+            None => 0,
+            Some(Job::Edges(e)) => e.len(),
+            Some(Job::Face(_, f)) => f.loops.iter().map(|lp| lp.uses.len() * 3).sum(),
+            Some(Job::Part(_, _, u, _)) => u.len() * 3,
+        })
+    });
+    let slots: Vec<_> = jobs.iter().map(|_| OnceLock::new()).collect();
+    schedule(jobs.len(), &|i| {
+        if let Some(&j) = order.get(i)
+            && let (Some(slot), Some(&job)) = (slots.get(j), jobs.get(j))
+        {
+            let _ = slot.get_or_init(|| calculate(job));
+        }
+    });
+    let mut chain: Option<ChainPart> = None;
+    for (job, slot) in jobs.into_iter().zip(slots) {
+        let result = slot.into_inner().unwrap_or_else(|| calculate(job))?;
+        if let (Job::Part(id, rec, _, last), Some(part)) = (job, result) {
+            chain
+                .get_or_insert_with(|| {
+                    ChainPart::new(rec.loops.first().map_or(0, |lp| lp.uses.len()))
+                })
+                .extend(part);
+            if last {
+                face_from(rows, t, res, id, rec, chain.take())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

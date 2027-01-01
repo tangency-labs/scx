@@ -695,6 +695,7 @@ impl WholeRim {
         let site = Some(FitSite {
             face: self.slant,
             at: Some(at),
+            from: None,
         });
         Some(InsertError::too_large_at(edge, fits, site))
     }

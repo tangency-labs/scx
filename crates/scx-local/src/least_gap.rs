@@ -274,7 +274,13 @@ mod tests {
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
         let faces = body.faces().map(Face::id).collect();
-        let read = loops_hold_read(body, body, &faces, &BTreeMap::new(), &mut cx);
+        let read = loops_hold_read(
+            body,
+            body,
+            &faces,
+            (&BTreeMap::new(), &BTreeMap::new()),
+            &mut cx,
+        );
         let told = read.map(|f| f.into_iter().map(FaceId::index).collect());
         (told, scratch.charged())
     }

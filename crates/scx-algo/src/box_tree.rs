@@ -817,9 +817,114 @@ impl<B: Bounds> BoxTree<B> {
     pub fn self_pairs_until<E>(
         &self,
         tol: f64,
+        go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<(usize, usize)>, E> {
+        self.listed(None, tol, go_on)
+    }
+
+    /// [`self_pairs_until`](Self::self_pairs_until)'s pairs of two items in different groups,
+    /// `group[i]` being item `i`'s (an item past its end is in a group of its own).
+    ///
+    /// Two nodes whose items are all in one group are not descended, so a group whose boxes
+    /// all meet (the chords of one curve seen edge on) costs no more steps than one whose
+    /// boxes lie apart.
+    ///
+    /// # Errors
+    ///
+    /// What `go_on` fails with.
+    pub fn self_pairs_across_until<E>(
+        &self,
+        group: &[usize],
+        tol: f64,
+        go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<(usize, usize)>, E> {
+        self.listed(Some(group), tol, go_on)
+    }
+
+    /// [`self_pairs_across_until`](Self::self_pairs_across_until)'s pairs, each given to `step`
+    /// as it is found and none kept, until `step` breaks; returns its break. `step` is called
+    /// with `None` before each step of the join. Between boxes the tree has placed, a step tests
+    /// no more pairs than two leaves hold.
+    ///
+    /// Two parts are not bounded so. The items' groups are gone through once, in time linear in
+    /// their number, before the first call of `step`. And an item whose box could not be placed
+    /// (one with a bound that is not a number) is a step of its own, which tests it against
+    /// every placed item and every unplaced one after it; a pair that is apart or in one group gives
+    /// no call.
+    ///
+    /// The pairs come in an order that depends only on the boxes the tree was built over: for a
+    /// question whose answer does not depend on the order, where the boxes may lie so close that
+    /// a list of their pairs would not fit in memory.
+    pub fn visit_self_pairs_across<T>(
+        &self,
+        group: &[usize],
+        tol: f64,
+        step: impl FnMut(Option<(usize, usize)>) -> ControlFlow<T>,
+    ) -> ControlFlow<T> {
+        self.self_join(Some(group), tol, step)
+    }
+
+    /// The self-join's pairs in a list, ascending.
+    fn listed<E>(
+        &self,
+        group: Option<&[usize]>,
+        tol: f64,
         mut go_on: impl FnMut() -> Result<(), E>,
     ) -> Result<Vec<(usize, usize)>, E> {
         let mut out = Vec::new();
+        let ended = self.self_join(group, tol, |pair| match go_on() {
+            Ok(()) => {
+                out.extend(pair);
+                ControlFlow::Continue(())
+            }
+            Err(why) => ControlFlow::Break(why),
+        });
+        if let ControlFlow::Break(why) = ended {
+            return Err(why);
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    /// The group every item of each node is in, or `None` where they are in several.
+    fn node_groups(&self, group: &[usize]) -> Vec<Option<usize>> {
+        let mut one = vec![None; self.nodes.len()];
+        // a node's children come after it, so their groups are known first
+        for (k, n) in self.nodes.iter().enumerate().rev() {
+            let g = if let Some((a, b)) = n.children {
+                let of = |c: usize| one.get(c).copied().flatten();
+                of(a).filter(|&g| of(b) == Some(g))
+            } else {
+                let mut items = self.items(n).iter().map(|&i| group.get(i).copied());
+                items
+                    .next()
+                    .flatten()
+                    .filter(|&g| items.all(|x| x == Some(g)))
+            };
+            if let Some(slot) = one.get_mut(k) {
+                *slot = g;
+            }
+        }
+        one
+    }
+
+    /// The one self-join behind [`self_pairs_until`](Self::self_pairs_until),
+    /// [`self_pairs_across_until`](Self::self_pairs_across_until) and
+    /// [`visit_self_pairs_across`](Self::visit_self_pairs_across), of which the last two give the
+    /// groups: `step` with `None` before each step, and with each pair found.
+    fn self_join<T>(
+        &self,
+        group: Option<&[usize]>,
+        tol: f64,
+        mut step: impl FnMut(Option<(usize, usize)>) -> ControlFlow<T>,
+    ) -> ControlFlow<T> {
+        let nodes_in = group.map(|g| self.node_groups(g));
+        let together = |ka: usize, kb: usize| {
+            nodes_in.as_ref().is_some_and(|one| {
+                let of = |k: usize| one.get(k).copied().flatten();
+                of(ka).is_some_and(|g| of(kb) == Some(g))
+            })
+        };
         // `(k, k)` is node `k` against itself; `(ka, kb)` with `ka != kb`, two disjoint sets.
         let mut stack: Vec<(usize, usize)> = if self.nodes.is_empty() {
             Vec::new()
@@ -827,7 +932,10 @@ impl<B: Bounds> BoxTree<B> {
             vec![(0, 0)]
         };
         while let Some((ka, kb)) = stack.pop() {
-            go_on()?;
+            step(None)?;
+            if together(ka, kb) {
+                continue;
+            }
             let (Some(na), Some(nb)) = (self.nodes.get(ka), self.nodes.get(kb)) else {
                 continue;
             };
@@ -845,7 +953,7 @@ impl<B: Bounds> BoxTree<B> {
                     let items = self.items(na);
                     for (p, &i) in items.iter().enumerate() {
                         for &j in items.get(p + 1..).unwrap_or(&[]) {
-                            self.push_self_pair(&mut out, i, j, tol, &mut go_on)?;
+                            self.offer_self_pair(i, j, group, tol, &mut step)?;
                         }
                     }
                 }
@@ -860,7 +968,7 @@ impl<B: Bounds> BoxTree<B> {
                 (None, None) => {
                     for &i in self.items(na) {
                         for &j in self.items(nb) {
-                            self.push_self_pair(&mut out, i, j, tol, &mut go_on)?;
+                            self.offer_self_pair(i, j, group, tol, &mut step)?;
                         }
                     }
                     continue;
@@ -882,16 +990,15 @@ impl<B: Bounds> BoxTree<B> {
         }
         // Pairs with an unplaced item, one by one.
         for (p, &u) in self.unplaced.iter().enumerate() {
-            go_on()?;
+            step(None)?;
             for &j in &self.order {
-                self.push_self_pair(&mut out, u, j, tol, &mut go_on)?;
+                self.offer_self_pair(u, j, group, tol, &mut step)?;
             }
             for &v in self.unplaced.get(p + 1..).unwrap_or(&[]) {
-                self.push_self_pair(&mut out, u, v, tol, &mut go_on)?;
+                self.offer_self_pair(u, v, group, tol, &mut step)?;
             }
         }
-        out.sort_unstable();
-        Ok(out)
+        ControlFlow::Continue(())
     }
 
     /// The groups of items joined by chains of the pairs [`BoxTree::self_pairs`] reports
@@ -1050,21 +1157,26 @@ impl<B: Bounds> BoxTree<B> {
     }
 
     /// Pushes the distinct items `i` and `j` as `(lower, higher)` if the lower's box is not
-    /// disjoint from the higher's, `go_on` asked first.
-    fn push_self_pair<E>(
+    /// disjoint from the higher's and `group` does not hold both in one, `go_on` asked first.
+    fn offer_self_pair<T>(
         &self,
-        out: &mut Vec<(usize, usize)>,
         i: usize,
         j: usize,
+        group: Option<&[usize]>,
         tol: f64,
-        go_on: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<(), E> {
+        step: &mut impl FnMut(Option<(usize, usize)>) -> ControlFlow<T>,
+    ) -> ControlFlow<T> {
         let (i, j) = if i < j { (i, j) } else { (j, i) };
-        if self.boxes.get(i).is_some_and(|bi| self.met_by(j, bi, tol)) {
-            go_on()?;
-            out.push((i, j));
+        if let Some(g) = group
+            && let (Some(a), Some(b)) = (g.get(i), g.get(j))
+            && a == b
+        {
+            return ControlFlow::Continue(());
         }
-        Ok(())
+        if self.boxes.get(i).is_some_and(|bi| self.met_by(j, bi, tol)) {
+            step(Some((i, j)))?;
+        }
+        ControlFlow::Continue(())
     }
 }
 
@@ -1326,6 +1438,65 @@ mod tests {
         assert_eq!(pairs, few.pairs(&few, 0.0));
         assert_eq!(pairs.len(), 1600);
         assert!(asked > 1600, "{asked}");
+    }
+
+    /// The pairs across groups are the self-join's pairs of two items in different groups,
+    /// whatever the groups, and a group whose boxes all meet costs one step.
+    #[test]
+    fn pairs_across_groups_leave_out_each_groups_own() {
+        let mut rng = Rng::new(7);
+        let mut at = |n: f64| n * rng.next_f64();
+        let boxes: Vec<_> = (0..400)
+            .map(|_| {
+                let p = Point3::new(at(20.0), at(20.0), at(3.0));
+                Extent3d::hull([p, p + Vec3::new(at(2.0), at(2.0), at(2.0))]).unwrap()
+            })
+            .collect();
+        let tree = BoxTree::new(&boxes);
+        let never = || Ok::<(), core::convert::Infallible>(());
+        for groups in [1, 2, 7, 400] {
+            for blocks in [false, true] {
+                let of: Vec<usize> = (0..400)
+                    .map(|i| if blocks { i * groups / 400 } else { i % groups })
+                    .collect();
+                let want: Vec<_> = tree
+                    .self_pairs(0.1)
+                    .into_iter()
+                    .filter(|&(i, j)| of.get(i) != of.get(j))
+                    .collect();
+                let got = tree.self_pairs_across_until(&of, 0.1, never).unwrap();
+                assert_eq!(got, want, "{groups} {blocks}");
+                let mut visited = Vec::new();
+                let whole = tree.visit_self_pairs_across(&of, 0.1, |pair| {
+                    visited.extend(pair);
+                    ControlFlow::<()>::Continue(())
+                });
+                visited.sort_unstable();
+                assert_eq!((whole, visited), (ControlFlow::Continue(()), want));
+            }
+        }
+        let same = vec![Extent3d::from_point(Point3::ORIGIN).unwrap(); 500];
+        let mut steps = 0;
+        let none = BoxTree::new(&same).self_pairs_across_until(&[3; 500], 0.0, || {
+            steps += 1;
+            Ok::<(), core::convert::Infallible>(())
+        });
+        assert_eq!((none.unwrap(), steps), (Vec::new(), 1));
+    }
+
+    /// Boxes that all meet have 499,500 pairs. The visit ends at the first one it is told to end
+    /// at, after no more steps than lead down to one leaf.
+    #[test]
+    fn a_visit_of_pairs_ends_before_the_others_are_looked_for() {
+        let same = vec![Extent3d::from_point(Point3::ORIGIN).unwrap(); 1000];
+        let own: Vec<usize> = (0..1000).collect();
+        let mut steps = 0;
+        let ended = BoxTree::new(&same).visit_self_pairs_across(&own, 0.0, |pair| {
+            steps += 1;
+            pair.map_or(ControlFlow::Continue(()), ControlFlow::Break)
+        });
+        assert!(matches!(ended, ControlFlow::Break((i, j)) if i < j));
+        assert!(steps < 20, "{steps}");
     }
 
     /// The groups by a union over every pair `self_pairs` lists.

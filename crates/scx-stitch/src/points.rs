@@ -25,6 +25,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::{Operand, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
@@ -86,18 +87,8 @@ pub(crate) fn identify_pairs(
             },
         ));
     }
-    let mut sets = Sets::new(items.len());
-    for &(i, j) in pairs {
-        sets.join(i, j);
-    }
-    let mut comps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..items.len() {
-        if sets.size(i) > 1 {
-            comps.entry(sets.root(i)).or_default().push(i);
-        }
-    }
     let mut out = Vec::new();
-    for members in comps.into_values() {
+    for members in linked(items.len(), pairs.iter().copied()) {
         stop.check()?;
         settle(items, members, &mut out)?;
     }
@@ -117,18 +108,9 @@ pub(crate) fn identify_own(
     stop: &Stop,
 ) -> Result<Vec<Group>, StitchError> {
     let pairs = pairs(items, budget, stop)?;
-    let mut sets = Sets::new(items.len());
-    for &(i, j) in pairs.iter().filter(|&&(i, j)| of(i, j)) {
-        sets.join(i, j);
-    }
-    let mut comps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..items.len() {
-        if sets.size(i) > 1 {
-            comps.entry(sets.root(i)).or_default().push(i);
-        }
-    }
+    let read = pairs.into_iter().filter(|&(i, j)| of(i, j));
     let mut out = Vec::new();
-    for members in comps.into_values() {
+    for members in linked(items.len(), read) {
         stop.check()?;
         let kept = members
             .iter()
@@ -138,6 +120,25 @@ pub(crate) fn identify_own(
         out.push(Group { members, kept });
     }
     Ok(out)
+}
+
+/// The components of the `n` items with two or more members, by their lowest member, each in
+/// index order: what `pairs`, each of two items, link.
+fn linked(n: usize, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    // Only these are in a component of two: most vertices are in no pair. Marked, not listed:
+    // vertices crowded in one place are in many pairs each.
+    let mut paired = vec![false; n];
+    for (i, j) in pairs {
+        union_find::join(&mut parent, i, j);
+        for k in [i, j] {
+            if let Some(mark) = paired.get_mut(k) {
+                *mark = true;
+            }
+        }
+    }
+    let marked = paired.iter().enumerate().filter(|(_, mark)| **mark);
+    union_find::groups(&mut parent, marked.map(|(i, _)| (i, i)))
 }
 
 /// [`StitchUnsupported::Chain`] for an own group (of [`identify_own`]) with a member beyond
@@ -293,9 +294,7 @@ fn keep_order(items: &[Item], i: usize, j: usize) -> core::cmp::Ordering {
         (Some(a), Some(b)) => a
             .reach
             .total_cmp(&b.reach)
-            .then(a.point.x.total_cmp(&b.point.x))
-            .then(a.point.y.total_cmp(&b.point.y))
-            .then(a.point.z.total_cmp(&b.point.z))
+            .then_with(|| a.point.value_cmp(b.point))
             .then(i.cmp(&j)),
         _ => i.cmp(&j),
     }
@@ -317,48 +316,6 @@ fn chain(items: &[Item], operand: Operand, of: &[usize]) -> StitchError {
         operand,
         vertices: [v, w],
     })
-}
-
-/// Disjoint sets with path compression; a set's root is its lowest member, so components
-/// are numbered by their lowest member (sheet, then id).
-struct Sets {
-    parent: Vec<usize>,
-    size: Vec<usize>,
-}
-
-impl Sets {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-            size: vec![1; n],
-        }
-    }
-
-    fn root(&mut self, i: usize) -> usize {
-        scx_base::union_find::root(&mut self.parent, i)
-    }
-
-    fn size(&mut self, i: usize) -> usize {
-        let r = self.root(i);
-        self.size.get(r).copied().unwrap_or(1)
-    }
-
-    fn join(&mut self, i: usize, j: usize) {
-        let (a, b) = (self.root(i), self.root(j));
-        if a == b {
-            return;
-        }
-        // The lower index is the root: the root is the component's lowest member.
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        let total =
-            self.size.get(lo).copied().unwrap_or(1) + self.size.get(hi).copied().unwrap_or(1);
-        if let Some(p) = self.parent.get_mut(hi) {
-            *p = lo;
-        }
-        if let Some(s) = self.size.get_mut(lo) {
-            *s = total;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -432,6 +389,17 @@ mod tests {
         );
     }
 
+    /// The components by their lowest member, each in index order, whatever order the pairs come
+    /// in; an item in no pair is in none.
+    #[test]
+    fn what_pairs_link_comes_by_its_lowest_member() {
+        let pairs = [(5, 7), (1, 6), (3, 5), (1, 2), (2, 6)];
+        let expected = [vec![1, 2, 6], vec![3, 5, 7]];
+        assert_eq!(linked(9, pairs.into_iter()), expected);
+        assert_eq!(linked(9, pairs.into_iter().rev()), expected);
+        assert!(linked(3, [].into_iter()).is_empty());
+    }
+
     #[test]
     fn a_pair_of_one_sheet_is_refused_lowest_first() {
         let items = [
@@ -457,5 +425,44 @@ mod tests {
         assert_eq!(g[0].kept, 1, "the lower point");
         let g = run(&[b, a]).unwrap();
         assert_eq!(g[0].kept, 0, "the same point, whatever the order");
+    }
+
+    /// Of three vertices, two on the line x = 0, the lower of these is the lowest and has the others
+    /// within coincidence, which the upper has not; of three in a string on that line the lowest has
+    /// not. Both whichever of the zeros are -0.
+    #[test]
+    fn the_kept_vertex_does_not_turn_on_the_signs_of_zeros() {
+        let own = |items: &[Item]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            identify_own(items, |_, _| true, &mut budget, &stop).unwrap()
+        };
+        let all = vec![Group {
+            members: vec![0, 1, 2],
+            kept: 0,
+        }];
+        for signs in 0..16_u32 {
+            let z = |k: u32| if (signs >> k) & 1 == 1 { -0.0 } else { 0.0 };
+            // each a sheet of its own, or all of one
+            let on = |sheets: [u32; 3], third: (f64, f64)| {
+                [
+                    item(sheets[0], 0, z(0), z(1), 1.0),
+                    item(sheets[1], 1, z(2), 0.9, 1.0),
+                    item(sheets[2], 2, third.0, third.1, 1.0),
+                ]
+            };
+            let near = (0.1, -0.9);
+            assert_eq!(run(&on([0, 1, 2], near)).unwrap(), all, "{signs:04b}");
+            let one = on([0; 3], near);
+            assert_eq!(own(&one), all, "{signs:04b}");
+            assert_eq!(chained_own(&one, &all), Ok(()), "{signs:04b}");
+            let string = on([0; 3], (z(3), 1.8));
+            let groups = own(&string);
+            assert_eq!(groups, all, "{signs:04b}");
+            let e = chained_own(&string, &groups).unwrap_err();
+            assert!(
+                matches!(e, StitchError::Unsupported(StitchUnsupported::Chain { .. })),
+                "{signs:04b}: {e:?}"
+            );
+        }
     }
 }

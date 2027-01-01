@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
+use scx_base::union_find;
 use scx_num::error::ErrorKind;
 
 use crate::changes::Changes;
@@ -308,7 +309,7 @@ impl Brep {
             }
         }
         // The space sides joined across their edges into shells, one region each.
-        let mut sets = UnionFind::new(space_sides.len());
+        let mut parent: Vec<usize> = (0..space_sides.len()).collect();
         let mut at_edge: BTreeMap<(EdgeId, RegionId), usize> = BTreeMap::new();
         for (i, &(f, _, n)) in space_sides.iter().enumerate() {
             let Some(rec) = self.tables().faces.get(f) else {
@@ -316,17 +317,14 @@ impl Brep {
             };
             for u in rec.loops.iter().flat_map(|l| &l.uses) {
                 match at_edge.get(&(u.edge, n)) {
-                    Some(&j) => sets.union(i, j),
+                    Some(&j) => union_find::join(&mut parent, i, j),
                     None => {
                         at_edge.insert((u.edge, n), i);
                     }
                 }
             }
         }
-        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for i in 0..space_sides.len() {
-            groups.entry(sets.find(i)).or_default().push(i);
-        }
+        let groups = union_find::groups(&mut parent, (0..space_sides.len()).map(|i| (i, i)));
         // Each group's shell: the old one where it is the group's alone and whole, else a new
         // one. Every other shell of a space or removed region goes.
         let old_side = |f: FaceId, side: FaceSide| self.tables().faces.get(f).map(|r| r.side(side));
@@ -337,7 +335,7 @@ impl Brep {
             }
         }
         let mut reused: BTreeSet<ShellId> = BTreeSet::new();
-        for members in groups.values() {
+        for members in &groups {
             let Some(&(_, _, n)) = members.first().and_then(|&i| space_sides.get(i)) else {
                 continue;
             };
@@ -648,23 +646,6 @@ impl Nesting {
             Some((region, _)) => Err(PartError::Uncontained { region }),
             None => Ok(fate),
         }
-    }
-}
-
-/// Disjoint sets over `0..n`.
-struct UnionFind(Vec<usize>);
-
-impl UnionFind {
-    fn new(n: usize) -> Self {
-        Self((0..n).collect())
-    }
-
-    fn find(&mut self, i: usize) -> usize {
-        scx_base::union_find::root(&mut self.0, i)
-    }
-
-    fn union(&mut self, a: usize, b: usize) {
-        scx_base::union_find::join(&mut self.0, a, b);
     }
 }
 

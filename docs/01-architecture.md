@@ -400,6 +400,8 @@ and for the crate split of 11-27.
   one crate would rebuild solidcore's 38 cross-references.
 - Change if: a new coupling appears in a port. The shared piece then moves down a layer. Two
   families are never merged.
+- The same holds for a helper that two crates need: it moves down as far as it makes sense, and no
+  further ([AGENTS.md](../AGENTS.md#shared-helpers)).
 
 ### 1.6 Outside crates
 
@@ -1113,6 +1115,17 @@ impl Document {
   stored after its vertex table from format version 15 (PF2820), so a saved and reloaded body
   keeps the volume bound its mass report and certificate read. A record of version 14 or older
   has no list and reads with none.
+- A blend face whose round is held on an edge (`HoldLine`) is written as the record kind
+  `blend_hold_line` (format version 41): the blend, which support is kept, the edge's curve, its run
+  and the least radius along it, then the net with its run and tolerance, the placing, and the part
+  of the section the face is over. Reading asks of it all that building it does, and pays for that
+  from the reader's budget: the ball at each of 65 stations has its centre in the plane square to
+  the edge, the least radius is the least of theirs, and samples on each span of the net lie within
+  its tolerance of the sections there. A section is the ball's great arc between its two contacts;
+  where the radius varies along the edge that is not the envelope of the rolling balls. Nothing is
+  proved between the samples, and nothing is said of the clearance from the faces that meet at the
+  edge. An older header with that kind in it is refused. A held blend that is
+  not a face's has no record.
 
 **C9. Session or no session.**
 

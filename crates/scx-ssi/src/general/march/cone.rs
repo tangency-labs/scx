@@ -22,6 +22,8 @@
 //! `F*` is 0 where the surfaces touch, and in floating point their rounding: the graph is shown
 //! from the `x` on where it no longer matters. The part before stands for the node.
 
+use scx_num::interval_box::within;
+
 use super::{Ivl, March, Point2, Point3, State, Vec3, certify, coord, iv, up};
 
 /// The widest cone about an arm.
@@ -75,11 +77,8 @@ impl Cone {
     fn owns(&self, at: &Boxes, x: f64, y: Ivl) -> bool {
         let [cx, cy] = self.c;
         let x = iv(x) - cx;
-        let within = at.iter().zip(&self.over).all(|(a, b)| {
-            let mut pairs = a.iter().zip(b);
-            pairs.all(|(a, b)| a.lo >= b.lo && a.hi <= b.hi)
-        });
-        within && x.lo >= self.from && x.hi <= self.to && (y - cy).mag() <= self.w * x.lo
+        let held = at.iter().zip(&self.over).all(|(a, b)| within(a, b));
+        held && x.lo >= self.from && x.hi <= self.to && (y - cy).mag() <= self.w * x.lo
     }
 }
 

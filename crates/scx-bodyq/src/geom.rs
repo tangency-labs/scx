@@ -8,7 +8,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
-use scx_num::interval::{round_down, round_up};
+use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -368,14 +368,8 @@ pub(crate) fn may_reach(
         }
         scanned += 1;
         let SpanBox { lo, hi } = span_box(n, s);
-        let bx = Extent3d::from_bounds(
-            round_down(lo[0] - grow),
-            round_down(lo[1] - grow),
-            round_down(lo[2] - grow),
-            round_up(hi[0] + grow),
-            round_up(hi[1] + grow),
-            round_up(hi[2] + grow),
-        );
+        let bx = Extent3d::from_bounds(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
+            .and_then(|b| b.grown(grow));
         if bx.is_none_or(|b| near(&b)) {
             hit = true;
             break;

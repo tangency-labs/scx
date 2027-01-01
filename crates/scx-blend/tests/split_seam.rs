@@ -844,6 +844,88 @@ fn a_seam_beside_the_ring_s_round_keeps_its_place() {
     }
 }
 
+/// A post with a ring below, cut by a cylinder of radius 10 through its top and below that by one of 40,
+/// down to a floor at -5, the edges of both cuts and of the floor rounded 2, its seam `off` along the wall
+/// from 95 degrees. Four slots below hold the seam. The long cut's round comes to the seam's ruling at
+/// 95 degrees, 2 up, and turns back there. The seam's foot goes with the upper cut's corner.
+/// The body is checked in full, in the mode it is made in.
+fn long_cut_beside_the_seam(turn: f64, off: f64, proofs: Proofs) -> Result<Brep, String> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let (s, c) = fmath::sin_cos(turn.to_radians() + off / 10.0);
+    let post = Frame::new(Point3::new(0.0, 0.0, -20.0), Vec3::Z, Vec3::new(c, s, 0.0));
+    let mut b = scx_make::cylinder(&post.unwrap(), mm(10.0), mm(40.0), cx)
+        .unwrap()
+        .body;
+    for (k, z) in [(0_i32, -19.6), (1, -18.6), (2, -19.6), (3, -18.6)] {
+        let (s, c) = fmath::sin_cos((56.0 + 90.0 * f64::from(k)).to_radians());
+        let out = Vec3::new(c, s, 0.0);
+        let from = Point3::new(0.0, 0.0, z) + out * 7.01 - Vec3::Z.cross(out) * 12.0;
+        let at = Frame::new(from, Vec3::Z, out).unwrap();
+        let slot = scx_make::block(&at, [mm(10.0), mm(24.0), mm(0.6)], cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &slot, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    let long = 42.0 + 8.0 * fmath::cos(95.0_f64.to_radians());
+    for (x, z, r) in [(10.0, 15.0, 10.0), (long, 2.0, 40.0)] {
+        let at = Frame::new(Point3::new(x, -15.0, z), Vec3::Y, Vec3::X).unwrap();
+        let tool = scx_make::cylinder(&at, mm(r), mm(30.0), cx).unwrap().body;
+        let at = Frame::new(Point3::new(-50.0, -20.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+        let above = scx_make::block(&at, [mm(100.0), mm(40.0), mm(40.0)], cx)
+            .unwrap()
+            .body;
+        let tool = boolean(&tool, &above, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    let floor = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(p) if (p.frame().origin().z + 5.0).abs() < 1e-9);
+    let mut edges = cut_edges(&b);
+    edges.extend(b.faces().filter(floor).flat_map(|f| {
+        f.loops()
+            .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    }));
+    edges.sort_unstable();
+    edges.dedup();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    let out = blend_with(&b, &[ask], &BlendOptions::default(), cx)
+        .map_err(|e| format!("{e:?}"))?
+        .done
+        .body;
+    let report = scx_check::check(&out, cx, Scope::Full).unwrap();
+    assert!(report.is_clean(), "{turn} {off}: {report:?}");
+    Ok(out)
+}
+
+/// The long cut's rail stands within micrometres of the seam, its pcurve on one side: within its gap it
+/// could touch the seam or pass over it. A sampled rail's miss is taken, and owes for it
+/// (`insert/seam_foot.rs`), so the seam ends at the upper cut's rail, where it does with the long one
+/// clear of it by 0.01.
+#[test]
+fn a_seam_ends_at_one_rail_with_another_beside_it() {
+    let far = vol(&long_cut_beside_the_seam(5.0, 0.0, Proofs::Sample).unwrap());
+    for off in [0.0, 1e-7, 1e-6, 3e-6, 1e-2] {
+        let out = long_cut_beside_the_seam(95.0, off, Proofs::Sample);
+        let out = out.unwrap_or_else(|e| panic!("{off}: {e}"));
+        let v = vol(&out);
+        assert!((v - far).abs() <= 2e-5, "{off}: {v}, {far}");
+        let end = 15.0 - rail_over(95.0 + (off / 10.0).to_degrees(), 2.0);
+        let got = heights_of(&out);
+        assert!(
+            (got.last().unwrap()[1] - end).abs() < 1e-4,
+            "{off}: {got:?}"
+        );
+    }
+}
+
 /// The seam ends on the cut's own edge, and the cut has taken the seam's short end above it: the
 /// vertex that end stood on parts the edge and has no other edge (row `PF7705`). The two pieces are
 /// one edge to the round, so the piece beside the corner, 0.25 long at 83 degrees, needs no section of

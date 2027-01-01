@@ -1396,7 +1396,7 @@ fn moved_in(
 /// The march's touch ends for a pair left undecided at the square of middle `at` and size `size`, where
 /// the caller tells of touches of the pair ([`RimCrossing::Touch`]): those of them proved at the
 /// resolution `res` with all four arms in the extents and a disc wider than that resolution
-/// ([`touch_end::stated_node`]), all of them, since
+/// ([`touch_end::stated_touch`]), all of them, since
 /// the march meets them all. `None` where none of them is near the square: the pair is then read
 /// as if none were stated. Decided before any walk, which is the only one.
 ///
@@ -1422,8 +1422,17 @@ fn told_beside(
     // Nor is one whose proved disc is no wider than the resolution: a point of a walk is known to
     // that alone and no step is shorter, so none can be put inside the rim or on an arm across it
     // (4.4e-6 about the corners of a round 0.8 wide on a notch's mouth, at a resolution of 1e-5).
+    // perf: one pass over the crossings stated, for a pair left undecided.
+    budget.charge(crossings.len() as u64)?;
+    stop.check()?;
+    let places: Vec<Point3> = (crossings.iter())
+        .filter_map(|c| match *c {
+            RimCrossing::Node { at } | RimCrossing::Touch { at } => Some(at),
+            _ => None,
+        })
+        .collect();
     let whole = |at: Point3, budget: &mut Budget| -> Result<Option<TouchEnd>, SsiError> {
-        let Some(t) = touch_end::stated_node(s, e, at, res, budget, stop)? else {
+        let Some(t) = touch_end::stated_touch(s, e, at, res, &places, budget, stop)? else {
             return Ok(None);
         };
         let through = t.held > res && march::crossed_through(s, e, &t, res, budget, stop)?;

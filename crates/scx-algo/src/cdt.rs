@@ -68,7 +68,8 @@ pub enum CdtError {
         /// The point's index.
         point: u32,
     },
-    /// More points than a triangulation indexes (`u32::MAX - 4` at most).
+    /// More points than a triangulation holds: `2^31 - 1` at most, and on a 32-bit target
+    /// `2^25 - 1`, where the table of triangles is as large as an allocation can be.
     TooLarge {
         /// The points given.
         points: usize,
@@ -128,7 +129,7 @@ impl fmt::Display for CdtError {
         match *self {
             Self::NotFinite { point } => write!(f, "point {point}: a coordinate is not finite"),
             Self::TooLarge { points } => {
-                write!(f, "{points} points: more than a triangulation indexes")
+                write!(f, "{points} points: more than a triangulation holds")
             }
             Self::NoSuchPoint { segment } => {
                 write!(f, "segment {segment}: names a point not given")
@@ -163,6 +164,8 @@ impl From<Exhausted> for CdtError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// perf: a triangle fills half a cache line, so it never lies across two.
+#[repr(align(32))]
 struct Tri {
     /// Corners, counter-clockwise.
     v: [u32; 3],
@@ -172,17 +175,17 @@ struct Tri {
     c: [u8; 3],
 }
 
-/// `a` turned so that its entry `k` (taken mod 3) comes first.
+/// `a` turned so that its entry `k` (0, 1 or 2) comes first.
 fn turn<T: Copy>(a: [T; 3], k: usize) -> [T; 3] {
     let [x, y, z] = a;
-    match k % 3 {
+    match k {
         0 => [x, y, z],
         1 => [y, z, x],
         _ => [z, x, y],
     }
 }
 
-/// Entry `k` (mod 3) of `a`.
+/// Entry `k` (0, 1 or 2) of `a`.
 fn nth<T: Copy>(a: [T; 3], k: usize) -> T {
     let [x, ..] = turn(a, k);
     x
@@ -357,6 +360,7 @@ impl Triangulation {
                 });
             }
         }
+        t.make_room(order.len(), budget);
         if let Some(cache) = cache {
             cache.build(&mut t, &order, budget)?;
         } else {
@@ -455,6 +459,7 @@ impl Triangulation {
         }
         self.t.grow(points)?;
         let order = hilbert_order(self.t.p.get(slot(n)..slot(n + k)).ok_or(CdtError::Lost)?);
+        self.t.make_room(order.len(), budget);
         let mut todo = Vec::new();
         for i in order {
             budget.charge(1)?;
@@ -591,6 +596,7 @@ impl Triangulation {
             // Reuse the emptied cavity stack for the insertion's flips.
             check_size(q as usize + 1)?;
             self.t.grow(&[centre])?;
+            self.t.make_room(1, budget);
             budget.charge(1)?;
             self.t.insert(q, &mut todo, budget)?;
             added += 1;
@@ -606,11 +612,34 @@ impl Triangulation {
     }
 }
 
+/// Refuses more points than a table of triangles can hold, so that no insertion grows it past
+/// what one allocation or the triangles' numbers allow.
 fn check_size(total: usize) -> Result<(), CdtError> {
-    if total >= (NONE - 3) as usize {
+    if total > most_points(isize::MAX as usize) {
         return Err(CdtError::TooLarge { points: total });
     }
     Ok(())
+}
+
+/// The most triangles in a table of at most `bytes` bytes, each with a number below [`NONE`].
+const fn most_triangles(bytes: usize) -> usize {
+    let fit = bytes / size_of::<Tri>();
+    if fit < NONE as usize {
+        fit
+    } else {
+        NONE as usize
+    }
+}
+
+/// The most points whose triangles are in such a table: each adds two to the first one.
+const fn most_points(bytes: usize) -> usize {
+    most_triangles(bytes).saturating_sub(1) / 2
+}
+
+/// The room a table with room for `held` triangles gets when it has to hold `need`: twice what
+/// it had, so that adding points one by one stays cheap, but no more than `most` unless needed.
+fn table_room(need: usize, held: usize, most: usize) -> usize {
+    need.max(held.saturating_mul(2).min(most))
 }
 
 /// What [`Triangulation::refine_kept`] aims for and how far it may go.
@@ -649,18 +678,21 @@ fn encroaches(a: Point2, b: Point2, q: Point2) -> bool {
 /// The indices of `p` along a Hilbert curve over their box, ties in `(x, y)` order (equal
 /// points side by side).
 fn hilbert_order(p: &[Point2]) -> Vec<u32> {
-    let mut keyed: Vec<(u32, Point2, u32)> = hilbert_keys(p)
-        .into_iter()
-        .zip(p.iter().copied())
-        .zip(0..)
-        .map(|((k, p), i)| (k, p, i))
+    // The key above the index: most points are alone in their cell, so sorting these numbers
+    // is most of the work.
+    let mut keyed: Vec<u64> = (0..)
+        .zip(hilbert_keys(p))
+        .map(|(i, k): (u64, u32)| u64::from(k) << 32 | i)
         .collect();
-    keyed.sort_by(|(ka, a, _), (kb, b, _)| {
-        ka.cmp(kb)
-            .then(a.x.total_cmp(&b.x))
-            .then(a.y.total_cmp(&b.y))
-    });
-    keyed.into_iter().map(|(_, _, i)| i).collect()
+    keyed.sort_unstable();
+    let at = |v: u64| p.get(v as u32 as usize).map_or((0.0, 0.0), |q| (q.x, q.y));
+    for cell in keyed.chunk_by_mut(|a, b| a >> 32 == b >> 32) {
+        cell.sort_by(|&a, &b| {
+            let ((ax, ay), (bx, by)) = (at(a), at(b));
+            ax.total_cmp(&bx).then(ay.total_cmp(&by))
+        });
+    }
+    keyed.into_iter().map(|v| v as u32).collect()
 }
 
 /// Each point's place on a Hilbert curve of order 16 over the points' bounding box.
@@ -682,27 +714,23 @@ fn hilbert_keys(p: &[Point2]) -> Vec<u32> {
             0
         }
     };
-    p.iter()
-        .map(|q| {
-            let (mut x, mut y) = (cell(q.x, lo.x, hi.x), cell(q.y, lo.y, hi.y));
-            let mut d = 0_u32;
-            let mut s = SIDE / 2;
-            while s > 0 {
-                let (rx, ry) = (u32::from(x & s > 0), u32::from(y & s > 0));
-                d += s * s * ((3 * rx) ^ ry);
-                // Rotate the quadrant.
-                if ry == 0 {
-                    if rx == 1 {
-                        x = SIDE - 1 - x;
-                        y = SIDE - 1 - y;
-                    }
-                    core::mem::swap(&mut x, &mut y);
-                }
-                s /= 2;
-            }
-            d
-        })
-        .collect()
+    let mut x: Vec<u32> = p.iter().map(|q| cell(q.x, lo.x, hi.x)).collect();
+    let mut y: Vec<u32> = p.iter().map(|q| cell(q.y, lo.y, hi.y)).collect();
+    let mut d = vec![0_u32; p.len()];
+    // perf: all points one level of the curve down, then the next level, with no branch: the
+    // compiler takes four points at a time.
+    for level in (0..SIDE.ilog2()).rev() {
+        for ((x, y), d) in x.iter_mut().zip(&mut y).zip(&mut d) {
+            let (rx, ry) = (*x >> level & 1, *y >> level & 1);
+            *d = *d << 2 | ((3 * rx) ^ ry);
+            // Rotate the quadrant: half a turn in the last one, then the axes swapped, in it
+            // and in the first.
+            let turn = if (rx, ry) == (1, 0) { SIDE - 1 } else { 0 };
+            let (a, b) = (*x ^ turn, *y ^ turn);
+            (*x, *y) = if ry == 0 { (b, a) } else { (a, b) };
+        }
+    }
+    d
 }
 
 #[derive(Clone)]
@@ -774,14 +802,15 @@ impl Cdt {
         let mut at = Vec::with_capacity(p.len());
         at.extend([0; 3]);
         at.resize(p.len(), NONE);
+        let tris = vec![Tri {
+            v: OUTER,
+            n: [NONE; 3],
+            c: [0; 3],
+        }];
         Ok(Self {
             p,
             n,
-            tris: vec![Tri {
-                v: OUTER,
-                n: [NONE; 3],
-                c: [0; 3],
-            }],
+            tris,
             at,
             last: 0,
         })
@@ -795,6 +824,18 @@ impl Cdt {
         self.n += k;
         self.at.resize(self.p.len(), NONE);
         Ok(())
+    }
+
+    /// Makes room for the triangles of those of the next `points` insertions that `budget` can
+    /// pay for, one unit each at the least.
+    fn make_room(&mut self, points: usize, budget: &Budget) {
+        let paid = usize::try_from(budget.remaining()).unwrap_or(usize::MAX);
+        let (len, held) = (self.tris.len(), self.tris.capacity());
+        let need = len.saturating_add(points.min(paid).saturating_mul(2));
+        if need > held {
+            let room = table_room(need, held, most_triangles(isize::MAX as usize));
+            self.tris.reserve_exact(room.saturating_sub(len));
+        }
     }
 
     fn pt(&self, v: u32) -> Result<Point2, CdtError> {
@@ -839,21 +880,20 @@ impl Cdt {
         Ok(())
     }
 
-    fn set(&mut self, t: u32, tri: Tri, watch: &mut impl Watch) -> Result<(), CdtError> {
-        *self.tri_mut(t)? = tri;
-        for v in tri.v {
+    /// Makes `t` the triangle at the point `v`, for each `(v, t)` of `at` in turn. The next walk
+    /// starts at `last`.
+    fn anchor<const N: usize>(
+        &mut self,
+        at: [(u32, u32); N],
+        last: u32,
+        watch: &mut impl Watch,
+    ) -> Result<(), CdtError> {
+        for (v, t) in at {
             watch.write(v);
             *self.at.get_mut(slot(v)).ok_or(CdtError::Lost)? = t;
         }
-        self.last = t;
+        self.last = last;
         Ok(())
-    }
-
-    fn push(&mut self, tri: Tri, watch: &mut impl Watch) -> Result<u32, CdtError> {
-        let t = self.next_id(0)?;
-        self.tris.push(tri);
-        self.set(t, tri, watch)?;
-        Ok(t)
     }
 
     /// The index the triangle made `ahead` after the next will have.
@@ -942,31 +982,22 @@ impl Cdt {
                     c: [ca, cb, cc],
                 } = self.tri(t)?;
                 let (t1, t2) = (self.next_id(0)?, self.next_id(1)?);
-                self.set(
-                    t,
-                    Tri {
-                        v: [q, b, c],
-                        n: [na, t1, t2],
-                        c: [ca, 0, 0],
-                    },
-                    watch,
-                )?;
-                self.push(
-                    Tri {
-                        v: [q, c, a],
-                        n: [nb, t2, t],
-                        c: [cb, 0, 0],
-                    },
-                    watch,
-                )?;
-                self.push(
-                    Tri {
-                        v: [q, a, b],
-                        n: [nc, t, t1],
-                        c: [cc, 0, 0],
-                    },
-                    watch,
-                )?;
+                *self.tri_mut(t)? = Tri {
+                    v: [q, b, c],
+                    n: [na, t1, t2],
+                    c: [ca, 0, 0],
+                };
+                self.tris.push(Tri {
+                    v: [q, c, a],
+                    n: [nb, t2, t],
+                    c: [cb, 0, 0],
+                });
+                self.tris.push(Tri {
+                    v: [q, a, b],
+                    n: [nc, t, t1],
+                    c: [cc, 0, 0],
+                });
+                self.anchor([(c, t1), (q, t2), (a, t2), (b, t2)], t2, watch)?;
                 self.repoint(nb, t, t1, watch)?;
                 self.repoint(nc, t, t2, watch)?;
                 todo.extend([(t, 0), (t1, 0), (t2, 0)]);
@@ -1000,40 +1031,27 @@ impl Cdt {
                     c: [_, uc, ub],
                 } = self.facing(t, u)?.0;
                 let (t1, u1) = (self.next_id(0)?, self.next_id(1)?);
-                self.set(
-                    t,
-                    Tri {
-                        v: [a, b, q],
-                        n: [u1, t1, nc],
-                        c: [m, 0, cc],
-                    },
-                    watch,
-                )?;
-                self.push(
-                    Tri {
-                        v: [a, q, c],
-                        n: [u, nb, t],
-                        c: [m, cb, 0],
-                    },
-                    watch,
-                )?;
-                self.set(
-                    u,
-                    Tri {
-                        v: [d, c, q],
-                        n: [t1, u1, mb],
-                        c: [m, 0, ub],
-                    },
-                    watch,
-                )?;
-                self.push(
-                    Tri {
-                        v: [d, q, b],
-                        n: [t, mc, u],
-                        c: [m, uc, 0],
-                    },
-                    watch,
-                )?;
+                *self.tri_mut(t)? = Tri {
+                    v: [a, b, q],
+                    n: [u1, t1, nc],
+                    c: [m, 0, cc],
+                };
+                self.tris.push(Tri {
+                    v: [a, q, c],
+                    n: [u, nb, t],
+                    c: [m, cb, 0],
+                });
+                *self.tri_mut(u)? = Tri {
+                    v: [d, c, q],
+                    n: [t1, u1, mb],
+                    c: [m, 0, ub],
+                };
+                self.tris.push(Tri {
+                    v: [d, q, b],
+                    n: [t, mc, u],
+                    c: [m, uc, 0],
+                });
+                self.anchor([(a, t1), (c, u), (d, u1), (q, u1), (b, u1)], u1, watch)?;
                 self.repoint(nb, t, t1, watch)?;
                 self.repoint(mc, u, u1, watch)?;
                 todo.extend([(t, 2), (t1, 1), (u, 2), (u1, 1)]);
@@ -1065,24 +1083,17 @@ impl Cdt {
             n: [_, mc, mb],
             c: [_, uc, ub],
         } = self.facing(t, u)?.0;
-        self.set(
-            t,
-            Tri {
-                v: [a, b, d],
-                n: [mc, u, nc],
-                c: [uc, 0, cc],
-            },
-            watch,
-        )?;
-        self.set(
-            u,
-            Tri {
-                v: [a, d, c],
-                n: [mb, nb, t],
-                c: [ub, cb, 0],
-            },
-            watch,
-        )?;
+        *self.tri_mut(t)? = Tri {
+            v: [a, b, d],
+            n: [mc, u, nc],
+            c: [uc, 0, cc],
+        };
+        *self.tri_mut(u)? = Tri {
+            v: [a, d, c],
+            n: [mb, nb, t],
+            c: [ub, cb, 0],
+        };
+        self.anchor([(b, t), (a, u), (d, u), (c, u)], u, watch)?;
         self.repoint(mc, u, t, watch)?;
         self.repoint(nb, t, u, watch)?;
         Ok(u)
@@ -1135,7 +1146,7 @@ impl Cdt {
                 v: turn(tri.v, i),
             });
             // Across the side (v, tri.v[i + 2]): the next triangle counter-clockwise.
-            t = nth(tri.n, i + 1);
+            t = nth(tri.n, (i + 1) % 3);
             if t == start {
                 return Ok(());
             }
@@ -2036,6 +2047,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The size of the table of triangles, without allocating one.
+    #[test]
+    fn the_table_of_triangles_has_a_size_that_can_be_allocated() {
+        // A 32-bit target: 2^25 - 1 points fit in an allocation, one more does not.
+        let small = i32::MAX as usize;
+        assert_eq!(most_points(small), (1 << 25) - 1);
+        let bytes = |points: usize| (2 * points + 1) * size_of::<Tri>();
+        // An allocation's size, rounded up to its alignment, is at most `isize::MAX`.
+        let largest = small - (align_of::<Tri>() - 1);
+        assert!(bytes(most_points(small)) <= largest);
+        assert!(bytes(most_points(small) + 1) > largest);
+        // A 64-bit one: the triangles' numbers end first.
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(most_points(isize::MAX as usize), (1 << 31) - 1);
+            let points = 1_usize << 31;
+            assert_eq!(check_size(points), Err(CdtError::TooLarge { points }));
+            assert_eq!(check_size(points - 1), Ok(()));
+        }
+        assert_eq!((most_triangles(0), most_points(0)), (0, 0));
+        // Doubled while that fits, then what there is, and never less than needed.
+        assert_eq!(table_room(5, 4, 100), 8);
+        assert_eq!(table_room(61, 60, 100), 100);
+        assert_eq!(table_room(99, 4, 100), 99);
+    }
+
+    /// Room is made for the points the budget can pay for, and only after equal points are
+    /// looked for, which are refused before a budget that is used up.
+    #[test]
+    fn room_is_made_for_points_that_can_be_paid_for() {
+        let pts: Vec<Point2> = (0..1000_u32)
+            .map(|i| p(f64::from(i % 37), f64::from(i)))
+            .collect();
+        let held = |grant: u64| {
+            let mut t = Cdt::new(&pts).unwrap();
+            assert!(t.tris.capacity() < 8);
+            t.make_room(pts.len(), &Budget::new(grant));
+            t.tris.capacity()
+        };
+        assert!(held(0) < 8);
+        assert!((21..32).contains(&held(10)));
+        assert!((2001..2010).contains(&held(1000)));
+        assert!((2001..2010).contains(&held(u64::MAX)));
+        // Enough for the whole run: the table is not moved again.
+        let whole = Triangulation::new(&pts, &[], Lenient::No, &mut Budget::unlimited()).unwrap();
+        assert_eq!(whole.t.tris.len(), 2001);
+        assert!(whole.t.tris.capacity() < 2010);
+
+        let equal = Err(CdtError::Duplicate {
+            first: 0,
+            second: 1,
+        });
+        let twice = [p(1.0, 2.0); 2];
+        assert_eq!(triangulate(&twice, &[], &mut Budget::new(0)), equal);
+        let mut cache = InsertionCache::default();
+        let none = &mut Budget::new(0);
+        let cached = Triangulation::new_cached(&twice, &[], Lenient::No, none, &mut cache);
+        assert_eq!(cached.map(|t| t.len()), equal.map(|_| 0));
+        assert!(matches!(
+            triangulate(&pts, &[], &mut Budget::new(0)),
+            Err(CdtError::Exhausted(_))
+        ));
     }
 
     #[test]

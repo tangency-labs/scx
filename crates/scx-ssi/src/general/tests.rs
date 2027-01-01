@@ -1169,6 +1169,7 @@ mod border_node;
 mod bowed_side;
 mod corner_clip;
 mod corner_graze;
+mod crossed_on_seam;
 mod curve_kind;
 mod extrusion_corner;
 mod far_net;

@@ -566,6 +566,31 @@ fn a_rim_blend_on_nets_is_cut_off_by_a_pockets_side_a_boss_and_two_walls() {
     }
 }
 
+/// The pocket with a hole of 4 whose rim touches its side, rounded by 2.6. The hole's seam ends on the
+/// round, and its last place beside it was a rounding past the coincidence from the round's corner: refused
+/// under exact proofs in 0.10.0 (`UndecidedSpan`), as were 8 more of 72 answers, 36 such pockets in both
+/// modes.
+#[test]
+fn a_rim_round_on_nets_beside_a_pocket_does_not_hang_on_a_rounding() {
+    let pocket = cut(
+        &block([0.0, 0.0, -10.0], [40.0, 40.0, 20.0]),
+        &block([5.0, 5.0, 0.0], [30.0, 30.0, 10.0]),
+    );
+    let c = [20.0, 31.0];
+    let b = cut(
+        &pocket,
+        &cylinder([c[0], c[1], -5.0], [0.0, 0.0, 1.0], 4.0, 5.0),
+    );
+    let want = taken(4.0, 2.6, true);
+    nets_leave(
+        "hole of 4",
+        &b,
+        on_circle(c, 4.0),
+        (true, 2.6),
+        (want, 1e-4),
+    );
+}
+
 /// Beside a round boss of radius 6, its foot 0.5 off the rim and touching it: the wall is a
 /// cylinder's net, carried on along itself alone.
 #[test]

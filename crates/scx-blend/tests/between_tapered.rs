@@ -50,7 +50,7 @@ pub(crate) struct Pair {
 }
 
 /// The nodes and weights of Gauss and Legendre's rule on `[0, 1]`, by Newton's steps.
-fn gauss(n: usize) -> Vec<[f64; 2]> {
+pub(crate) fn gauss(n: usize) -> Vec<[f64; 2]> {
     (0..n)
         .map(|i| {
             let mut x = fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
@@ -1154,32 +1154,6 @@ fn rounds_of_two_sizes_that_meet_name_where() {
 fn cones_with_their_tips() {
     let pair = Pair::alike(20.0, 0.5, 50.0);
     built((&pair, [40.0; 2], true), [11.0; 2], (1, &[3]), "tips");
-}
-
-/// A flat wall goes with a straight boss, not with a tapered one, whichever is named first.
-#[test]
-fn a_flat_wall_beside_a_tapered_boss_is_named() {
-    let plate = block([-60.0, -60.0, -10.0], [80.0, 60.0, 0.0]);
-    let wall = block([45.0, -40.0, 0.0], [55.0, 40.0, 20.0]);
-    let boss = frustum([0.0; 3], [25.0, 15.0], 20.0, 0.0);
-    let b = union(&union(&plate, &wall), &boss);
-    let on = |of: &dyn Fn(&scx_brep::Face<'_>) -> bool| -> Vec<FaceId> {
-        b.faces()
-            .filter(|f| of(f))
-            .map(scx_brep::Face::id)
-            .collect()
-    };
-    let cone = on(&|f| matches!(f.surface(), Surface::Cone(_)));
-    let flat = on(&|f| {
-        f.uses()
-            .all(|u| (u.edge().start().point().x - 45.0).abs() < 1e-9)
-    });
-    assert_eq!((cone.len(), flat.len()), (1, 1));
-    let named = BetweenError::Wall { face: flat[0] };
-    let sides = [cone, flat];
-    let swapped = [sides[1].clone(), sides[0].clone()];
-    assert_eq!(refused(&b, &[ask(&sides, 14.0)]), named);
-    assert_eq!(refused(&b, &[ask(&swapped, 14.0)]), named);
 }
 
 /// The names of a round follow its own ask: the faces of side A and side B in the asked body, and

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use scx_base::hash::Rng;
+use scx_num::budget::Stop;
 use scx_p21::Exchange;
 
 use super::{FileFaces, Left, Sets, Use, file_faces, made_one};
@@ -373,4 +374,69 @@ fn an_edge_closed_on_its_vertex_asks_nothing() {
     assert!(sets.keys().eq([3, 5, 7]));
     assert_eq!(joined, [[3, 7], [3, 5]]);
     assert_eq!([3, 5, 7, 9].map(|v| sets.root(v)), [3, 3, 3, 9]);
+}
+
+/// Whether the faces joined to one leave no border reads each of their loops, bounds and uses once and
+/// is asked before each, with four times the holes too, and ends where the asking ends it, in the
+/// middle of a face's bounds as well.
+#[test]
+fn the_faces_joined_to_one_are_walked_once() {
+    // Two faces on both sides of a rim of two edges, the first with `n` holes of one edge each; a cap
+    // on every hole where `capped`.
+    let sheet = |n: u64, capped: bool| {
+        let mut sheet = Sheet {
+            edges: vec![[0, 1], [1, 0]],
+            loops: vec![vec![(0, true), (1, true)], vec![(1, false), (0, false)]],
+            faces: vec![vec![0], vec![1]],
+            ..Sheet::default()
+        };
+        for k in 0..n {
+            sheet.edges.push([2 + k, 2 + k]);
+            let hole = sheet.loops.len() as u64;
+            sheet.loops.push(vec![(2 + k, false)]);
+            sheet.faces[0].push(hole);
+            if capped {
+                sheet.loops.push(vec![(2 + k, true)]);
+                sheet.faces.push(vec![hole + 1]);
+            }
+        }
+        sheet.listed = (0..sheet.faces.len() as u64).collect();
+        sheet
+    };
+    for n in [100, 400] {
+        for capped in [false, true] {
+            let (ex, body) = sheet(n, capped).read();
+            let faces = file_faces(&ex, &body);
+            // Loops, bounds and uses: two, two and four, and one of each for a hole and for a cap.
+            let all = 8 + if capped { 6 * n } else { 3 * n };
+            let start = faces.faces[1].loops[0];
+            let mut asked = 0;
+            let walk = faces.joined(start, &mut || {
+                asked += 1;
+                Some(())
+            });
+            let (met, closed) = walk.unwrap();
+            assert_eq!((asked, closed), (all, capped), "{n}");
+            assert_eq!(met.len(), faces.loops.len(), "{n}");
+            // From the second face: its loop, bound and uses, the rim's loop, then the bounds.
+            for last in [0, 1, 4, 5 + n / 2, all - 1] {
+                let (stop, mut asked) = (Stop::new(), 0);
+                let walk = faces.joined(start, &mut || {
+                    stop.check().ok()?;
+                    asked += 1;
+                    if asked > last {
+                        stop.set();
+                    }
+                    Some(())
+                });
+                let ended = if last + 1 == all {
+                    walk.is_some()
+                } else {
+                    walk.is_none()
+                };
+                assert!(ended, "{n}, {last}");
+                assert_eq!(asked, last + 1, "{n}");
+            }
+        }
+    }
 }

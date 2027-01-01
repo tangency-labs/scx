@@ -55,6 +55,11 @@ pub enum EndStyle {
     /// ([`EndsNow`] tells which). Where only a support's seam parts the edge, the
     /// edge picked is all of it, over the seam.
     ///
+    /// At 10 degrees the two change over, that angle itself still square, so what the blend takes makes a jump
+    /// there. Where the chamfer of an upright edge picked with it parts two picks (row `PF13019`), each new
+    /// end is read so on the part with the upright cut, by itself; the short edge between two square ends stays
+    /// sharp, and the blend says so ([`WarningKind::BlendLeftLand`]).
+    ///
     /// A wall across the end holds the blend on its whole plane, at every angle and also past where the
     /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
     /// fades in past the shelf's end, over the stations the shelf's plane is still within it, where
@@ -141,6 +146,17 @@ pub struct BlendEnd {
     pub(crate) piece: EdgeId,
     /// Whether the edge ends on a level top that rises beside it ([`crate::crease::rising`]).
     pub(crate) rises: bool,
+    /// The first of the faces a chamfer asked to run on goes on over there ([`End::over_foot`]).
+    pub(crate) foot: Option<Foot>,
+}
+
+/// Where a chamfer asked to run on goes on over faces that carry both its own on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Foot {
+    /// The first of those faces.
+    pub(crate) face: FaceId,
+    /// The unit normal, out along the edge, of the plane through its end that a blend which stops ends on.
+    pub(crate) normal: Vec3,
 }
 
 impl BlendEnd {
@@ -675,6 +691,20 @@ fn ends_of(
                 (false, false) => OldRule::Unknown,
             };
         }
+        // a chamfer may go on over rounds that carry both its faces on past the end
+        let mut foot = None;
+        if place.read
+            && !opened
+            && !rises
+            && said.1 == EndChoice::None(NoChoice::EndsOnFace)
+            && let Some(over) = end
+                .over_foot(place.faces, budget, stop)
+                .map_err(InsertError::Plan)?
+        {
+            foot = Some(over);
+            said.1 = EndChoice::Offered;
+            said.2 = OldRule::Is(EndStyle::RunOn);
+        }
         let (default, choice, old_rule) = said;
         out.push(BlendEnd {
             edge: place.picked,
@@ -687,6 +717,7 @@ fn ends_of(
             old_rule,
             piece: e,
             rises,
+            foot,
         });
     }
     Ok(out)
@@ -893,6 +924,76 @@ struct End<'a> {
 }
 
 impl End<'_> {
+    /// Where a chamfer ends on faces that carry both its own on, tangent, and bend away from it
+    /// ([`crate::free_cap::FallsAway`]: the rounds at the foot of a leaning post, or at a pocket's rim): the
+    /// first of them. The two meet in one edge at the end, and the rule before D166 ran on over them (row
+    /// `PF12587`). A round ends there by every style. Where a corner's face lies between the two, as at the foot
+    /// of a post whose walls are upright, a run-on would have to take that face whole, which is not built: there
+    /// a chamfer ends flat by every style too, as before.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    // perf: PF12587: a chamfer's end where four edges meet alone; each face's foot at one vertex
+    fn over_foot(
+        &self,
+        faces: [FaceId; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Foot>, PlanError> {
+        let (body, e, v) = (self.body, self.e, self.v);
+        if self.ask.section != Section::Chord || matches!(self.ask.size, Size::Law(_)) {
+            return Ok(None);
+        }
+        // the upright, its faces' two side edges and the one the faces beyond meet in
+        let mut pay = || -> Result<(), PlanError> {
+            stop.check().map_err(|_| PlanError::Stopped)?;
+            budget.charge(1).map_err(PlanError::Exhausted)
+        };
+        let mut around = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+        let (mut star, mut beyond) = (0, None::<FaceId>);
+        loop {
+            pay()?;
+            let Some(o) = around.next() else {
+                break;
+            };
+            star += 1;
+            if star > 4 {
+                return Ok(None);
+            }
+            if o.id() == e {
+                continue;
+            }
+            for fin in o.fins() {
+                pay()?;
+                if !faces.contains(&fin.face) {
+                    beyond = Some(beyond.map_or(fin.face, |f| f.min(fin.face)));
+                }
+            }
+        }
+        let (4, Some(face)) = (star, beyond) else {
+            return Ok(None);
+        };
+        let size = self.ask.size.scale().mm();
+        let Character::Sharp(bend) = crate::plan::character(body, e, size, budget, stop)? else {
+            return Ok(None);
+        };
+        let sized = |wedge| {
+            let at = self.ask.size.at_wedge(e, faces, wedge, self.ask.section);
+            at.ok().map(|w| w.setbacks)
+        };
+        let at = crate::free_cap::FallsAway::at(body, (v, e, bend), faces, sized, budget, stop)
+            .map_err(|halt| match halt {
+                Halt::Exhausted(x) => PlanError::Exhausted(x),
+                Halt::Stopped => PlanError::Stopped,
+            })?;
+        // over side edges that curve the cut on over the rounds is not built (row `PF13441`)
+        Ok(at.filter(|at| !at.bent).map(|at| Foot {
+            face,
+            normal: at.normal(),
+        }))
+    }
+
     fn read(
         &self,
         boxes: &mut Boxes,

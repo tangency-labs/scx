@@ -57,6 +57,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::{EdgeId, EdgeShape, FaceId, FaceRecord, VertexId};
 use scx_curve::Curve;
 use scx_curve::Line;
@@ -295,23 +296,17 @@ impl Cover {
                 match work.surface_of(n)? {
                     Surface::Plane(_) => {}
                     Surface::Cylinder(_) => {
-                        let (a, b) = (
-                            *nth(&group, *curved.entry(n).or_insert(i))?,
-                            *nth(&group, i)?,
-                        );
-                        for g in &mut group {
-                            if *g == b {
-                                *g = a;
-                            }
-                        }
+                        union_find::join(&mut group, *curved.entry(n).or_insert(i), i);
                     }
                     _ => return Ok(None),
                 }
             }
         }
         let mut out: BTreeMap<usize, Extent3d> = BTreeMap::new();
-        for (g, b) in group.into_iter().zip(boxes) {
-            out.entry(g).and_modify(|x| *x = x.union(b)).or_insert(b);
+        for (i, b) in boxes.into_iter().enumerate() {
+            out.entry(union_find::root(&mut group, i))
+                .and_modify(|x| *x = x.union(b))
+                .or_insert(b);
         }
         Ok(Some(out.into_values().collect()))
     }

@@ -65,6 +65,18 @@ fn along(a: &Brep, b: &Brep, x_t: f64) -> RunProof {
 }
 
 fn along_under(proofs: Proofs, a: &Brep, b: &Brep, curve: &Curve, t: Extent1d) -> RunProof {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    along_within(proofs, [a, b], curve, t, &mut budget, &stop).unwrap()
+}
+
+fn along_within(
+    proofs: Proofs,
+    [a, b]: [&Brep; 2],
+    curve: &Curve,
+    t: Extent1d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<RunProof, BooleanError> {
     runs_along(
         Operands { a, b },
         &EdgeArcs::default(),
@@ -76,10 +88,9 @@ fn along_under(proofs: Proofs, a: &Brep, b: &Brep, curve: &Curve, t: Extent1d) -
         None,
         None,
         proofs,
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        budget,
+        stop,
     )
-    .unwrap()
 }
 
 /// The cube's corner `(0, 0, 1)` records an accuracy of 1e-3; the arc tangent at
@@ -98,6 +109,38 @@ fn an_arc_leaving_an_edge_inside_its_corners_ball_runs_along_it() {
     assert_eq!(along(&loose, &b, x_t), RunProof::Retried);
     // proved 4.5e-4 off the edge at the corner, past the coincidence (PF2895)
     assert_eq!(along(&unit(doc), &b, x_t), RunProof::Apart);
+}
+
+/// An arc whose end stands a hundredth under the edge's reach off it is proved along it, and one a
+/// hundredth over is proved to leave it. On any fewer units than that takes the budget has run out, and
+/// on a set stop the search was stopped: neither reads as a piece nothing is proved of.
+#[test]
+fn a_budget_or_a_stop_that_ends_the_proof_is_told() {
+    let doc = Document::default();
+    let (a, b) = (unit(doc), unit(doc));
+    for (share, want) in [(0.99, RunProof::Proved), (1.01, RunProof::Apart)] {
+        let sag = share * doc.resolution().zone().mm();
+        let (curve, t, _) = tail((2.0 * R * sag - sag * sag).sqrt());
+        let ask = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = along_within(Proofs::Prove, [&a, &b], &curve, t, &mut budget, stop);
+            (got, budget.used())
+        };
+        let (got, took) = ask(u64::MAX, &Stop::new());
+        assert_eq!(got.unwrap(), want, "{share}");
+        assert_eq!(ask(took, &Stop::new()).0.unwrap(), want, "{share}");
+        // the arc nearer than the reach is proved along it in closed form, on no units
+        assert!(took > 0 || want == RunProof::Proved, "{share}");
+        for limit in 0..took {
+            let (got, _) = ask(limit, &Stop::new());
+            let spent = matches!(got, Err(BooleanError::Exhausted { .. }));
+            assert!(spent, "{share}, {limit} of {took}: {got:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (got, _) = ask(u64::MAX, &stop);
+        assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+    }
 }
 
 /// The arc tangent at `x = 0.05` stands 1.25e-3 off the edge at the corner, past the

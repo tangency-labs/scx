@@ -129,6 +129,54 @@ pub(crate) fn beside(seg: &Segment, o: &Segment, zone: f64, left: &mut usize) ->
     at
 }
 
+/// The most the gap of `seg` to the line or circle `o` is a piece of can be about its stationary
+/// parameter `t` ([`beside`]), whichever side of it: a bound over a stretch about `t` at whose
+/// ends the gap is proved to rise and to fall, so that the extreme itself is in it. `None` where
+/// no such stretch up to a millionth of the curve is found: nothing is proved then.
+pub(crate) fn most_gap(seg: &Segment, o: &Segment, t: f64) -> Option<f64> {
+    let kind = Other::of(o)?;
+    let par = Param::of(seg);
+    let at = par.enclose(t, t);
+    let mut half = 4.0 * f64::EPSILON;
+    while half < 1e-6 {
+        let (s0, s1) = (t - half, t + half);
+        if s0 <= 0.0 || s1 >= 1.0 {
+            return None;
+        }
+        let rate = |s: f64| {
+            let s = Iv(Ivl::new(s, s));
+            kind.rate_enclosed(&par.enclose(s.0.lo, s.0.hi), &par.deriv(s))
+                .0
+        };
+        let (r0, r1) = (rate(s0), rate(s1));
+        if (r0.hi < 0.0 && r1.lo > 0.0) || (r0.lo > 0.0 && r1.hi < 0.0) {
+            let over = Iv(Ivl::new(s0, s1));
+            let (stretch, d) = (par.enclose(s0, s1), par.deriv(over));
+            // By the mean value: the gap at `t`, and its rate over the stretch times the way.
+            let gap = match kind {
+                Other::Line { a, .. } => {
+                    let along = IP::exact(o.end()).sub(IP::exact(a));
+                    let len = along.norm2().sqrt();
+                    let way = along.cross(d).div(len) * (over - Iv::exact(t));
+                    along.cross(at.sub(IP::exact(a))).div(len) + way
+                }
+                Other::Round { c } => {
+                    let r = match *o {
+                        Segment::Circle { radius, .. } => Iv::exact(radius),
+                        _ => IP::exact(o.start()).sub(IP::exact(c)).norm2().sqrt(),
+                    };
+                    let away = stretch.sub(IP::exact(c));
+                    let way = away.dot(d).div(away.norm2().sqrt()) * (over - Iv::exact(t));
+                    at.sub(IP::exact(c)).norm2().sqrt() - r + way
+                }
+            };
+            return Some(gap.0.mag());
+        }
+        half *= 8.0;
+    }
+    None
+}
+
 /// The stationary points of the gap of `seg` to the carrier of `o` (its line or circle) in
 /// `(0, 1)` on pieces not proved farther than `zone` from it, each where the float rate
 /// changes sign across a piece, narrowed by bisection on that sign. Each piece looked at is taken from `left`; the search stops where that is used up.

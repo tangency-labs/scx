@@ -100,7 +100,7 @@ impl Contexts {
                 .or_insert_with(|| refs(e.params().get(2)).collect());
             return on.contains(&styled) || on.contains(&item);
         }
-        if product::body_kind(e.name()).is_some() {
+        if product::body_of(e).is_some() {
             let below = &mut self.below;
             return self
                 .members
@@ -428,7 +428,7 @@ impl Paths {
         for e in wanted.iter().filter_map(|&id| ex.get(id)) {
             if tessellated::is_item(e) {
                 meshes = true;
-            } else if product::body_kind(e.name()).is_none() && !shape(e) {
+            } else if product::body_of(e).is_none() && !shape(e) {
                 bodies = true;
                 below_faces |= !is_face(ex, e);
             }
@@ -447,8 +447,7 @@ impl Paths {
                 if wanted.contains(&item) {
                     self.items.entry(item).or_default().insert(group);
                 }
-                if (bodies && product::body_kind(e.name()).is_some())
-                    || (meshes && tessellated::is_item(e))
+                if (bodies && product::body_of(e).is_some()) || (meshes && tessellated::is_item(e))
                 {
                     roots.entry(group).or_default().push(item);
                 }

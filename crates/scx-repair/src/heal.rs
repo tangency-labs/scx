@@ -292,15 +292,8 @@ fn clusters(body: &Brep) -> Vec<Cluster> {
         }
         union_find::join(&mut parent, ia, ib);
     }
-    let mut groups: BTreeMap<usize, Vec<VertexId>> = BTreeMap::new();
-    for (i, &v) in ids.iter().enumerate() {
-        groups
-            .entry(union_find::root(&mut parent, i))
-            .or_default()
-            .push(v);
-    }
-    groups
-        .into_values()
+    union_find::groups(&mut parent, ids.into_iter().enumerate())
+        .into_iter()
         .filter(|g| g.len() >= 2)
         .filter_map(|g| cluster(body, g, res))
         .collect()

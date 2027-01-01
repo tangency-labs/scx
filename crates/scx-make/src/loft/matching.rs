@@ -38,7 +38,9 @@ pub struct MatchedSection {
     /// section knows its runs ([`Section::with_joins`]).
     pub joins: Vec<bool>,
     /// For each segment, the section's segments as given that it runs over, increasing (the pin's
-    /// `MatchedSection::from`): one, and with it any given segment of no length that comes after.
+    /// `MatchedSection::from`): one, or the parts an arc was drawn in
+    /// ([`LoftRules::whole_curves`](super::LoftRules::whole_curves)), and any given segment of no length that comes
+    /// after.
     pub sources: Vec<Vec<usize>>,
 }
 

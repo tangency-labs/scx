@@ -14,6 +14,7 @@
 
 use core::cmp::Ordering;
 
+use scx_num::polygon::convex_hull;
 use scx_num::predicates::orient2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -63,7 +64,8 @@ pub(super) fn hull_gap(p: &[Point3], q: &[Point3], n: Vec3) -> Option<f64> {
         return None;
     }
     let seen = Seen::along(n);
-    let (p, q) = (hull(p, seen), hull(q, seen));
+    let hull = |of: &[Point3]| convex_hull(of.iter().copied(), |x| seen.at(x));
+    let (p, q) = (hull(p), hull(q));
     if p.iter().any(|&x| holds(&q, x, seen)) || q.iter().any(|&x| holds(&p, x, seen)) {
         return Some(0.0);
     }
@@ -82,38 +84,6 @@ pub(super) fn hull_gap(p: &[Point3], q: &[Point3], n: Vec3) -> Option<f64> {
         }
     }
     least.is_finite().then_some(least)
-}
-
-/// `points`' hull seen as `seen`: its corners counterclockwise, no three on a line; the two
-/// ends where all are on one line, the one point where they are one (Andrew's chain).
-fn hull(points: &[Point3], seen: Seen) -> Vec<Point3> {
-    let order = |a: &Point3, b: &Point3| {
-        let (a, b) = (seen.at(*a), seen.at(*b));
-        a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
-    };
-    let mut sorted = points.to_vec();
-    sorted.sort_by(order);
-    sorted.dedup_by(|a, b| seen.at(*a) == seen.at(*b));
-    if sorted.len() < 3 {
-        return sorted;
-    }
-    let chain = |points: &mut dyn Iterator<Item = &Point3>| {
-        let mut half: Vec<Point3> = Vec::new();
-        for &x in points {
-            while let [.., a, b] = half.as_slice()
-                && seen.turn(*a, *b, x) != Ordering::Greater
-            {
-                half.pop();
-            }
-            half.push(x);
-        }
-        // its last point is the other half's first
-        half.pop();
-        half
-    };
-    let mut out = chain(&mut sorted.iter());
-    out.extend(chain(&mut sorted.iter().rev()));
-    out
 }
 
 /// The hull's sides: none missing for a segment (its one side, twice) or a point (the point).
@@ -177,6 +147,15 @@ mod tests {
         let t = z0([[1.0, 1.0], [2.0, 1.0], [1.0, 2.0]]);
         let u = z0([[0.0, 0.0], [5.0, 0.0], [0.0, 5.0]]);
         assert_eq!(gap(&t, &u), 0.0);
+    }
+
+    /// `-0` and `+0` are one coordinate: what touches the end (0, -2) of a segment whose other end
+    /// is (-0, 2) has no gap (#2962).
+    #[test]
+    fn a_touch_beside_a_negative_zero_is_no_gap() {
+        let p = z0([[0.0, -2.0], [-0.0, 2.0], [0.0, -1.0]]);
+        let below = z0([[0.0, -2.0], [1.0, -3.0], [-1.0, -3.0]]);
+        assert_eq!(gap(&p, &below), 0.0);
     }
 
     /// A cubic's middle (0.5, 0.75) lies outside both triangles of its chord and one inner

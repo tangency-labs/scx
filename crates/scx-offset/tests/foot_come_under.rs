@@ -16,8 +16,8 @@ use scx_stitch::{Want, stitch};
 use scx_surface::{Plane, Surface};
 
 use crate::sc_b12::{
-    block, chamfer, common, cut, cylinder, extrude_in, face_at, fillet, frame, mm, patch_in,
-    polygon, rel, sound, union, vol, with_cx,
+    block, chamfer, common, cut, cylinder, extrude_in, extrude_xy, face_at, fillet, frame, mm,
+    patch_in, polygon, rel, sound, union, vol, with_cx,
 };
 
 /// The boss's axis.
@@ -234,7 +234,16 @@ const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 /// The three ways to move the side at x = 30 of `part`, each with the face its refusal names.
 fn three_ways(part: &Brep, d: f64, proofs: Proofs) -> [Result<Brep, Option<FaceId>>; 3] {
-    let side = face_at(part, [30.0, 0.0, 3.0]);
+    three_ways_of(part, face_at(part, [30.0, 0.0, 3.0]), d, proofs)
+}
+
+/// The same for the face `side`.
+fn three_ways_of(
+    part: &Brep,
+    side: FaceId,
+    d: f64,
+    proofs: Proofs,
+) -> [Result<Brep, Option<FaceId>>; 3] {
     let by = Motion::Offset(mm(d));
     let named = |e: OffsetError| match e {
         OffsetError::Unsupported(OffsetUnsupported::Blend {
@@ -476,4 +485,196 @@ fn looking_for_a_hanging_foot_is_paid_for() {
     };
     let (few, many) = (cost(10), cost(40));
     assert!(many < 5 * few, "{few} {many}");
+}
+
+/// The section (x, z) along y from -40 to 40.
+fn along_y(section: &[[f64; 2]]) -> Brep {
+    let on = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    extrude_in(&on, polygon(section), Vec::new(), -40.0, 40.0)
+}
+
+/// A 40 x 40 x 48 block with a closed hollow of flat faces: from above the polygon (-12, 0), (10, 0), (10, 6.4),
+/// (4, 7), (0, 8), (-12, 8), from z = 0 up to `ceiling`, a line (x, z).
+fn hollow(ceiling: &[[f64; 2]]) -> Brep {
+    let mut under = vec![[-40.0, -9.0], [40.0, -9.0]];
+    under.extend(ceiling);
+    let plan = polygon(&[
+        [-12.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 6.4],
+        [4.0, 7.0],
+        [0.0, 8.0],
+        [-12.0, 8.0],
+    ]);
+    let bar = common(&extrude_xy(plan, 0.0, 60.0), &along_y(&under));
+    cut(&block([-20.0, -20.0, -3.0], [40.0, 40.0, 48.0]), &bar)
+}
+
+/// Level at z = 10, then falling from x = 1.2 to 9.64 at x = 3 and by 0.3 a millimetre from there.
+const FALLING: [[f64; 2]; 4] = [[40.0, -1.46], [3.0, 9.64], [1.2, 10.0], [-40.0, 10.0]];
+
+/// The wall at y = 8 of a flat hollow comes in past the fold at (4, 7), and stops on the plane of the slanted wall
+/// beside it, a flat lip left between there and the fold (row `PF13598`). The ceiling leans over that slanted wall and
+/// ends at the far one, as a foot does, but it meets the lip from behind: nothing hangs. Volumes by hand: the block, less the hollow with the
+/// wall run through, less the triangle behind the lip by the ceiling's height over its centre. A bevel along
+/// an edge of the hollow's floor, 0.5 mm2 in section, is a blend: it stays, and takes nothing from the lip.
+/// The face offset of the planes lets the wall run on to the far slanted wall instead, the first one used up and no
+/// lip left (issue #4255): more by the triangle. On spline copies it leaves the lip as the others do.
+#[test]
+fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
+    // a ledge of the ceiling, 2 lower from x = -5 on: 7 x 6.5 x 2 less hollow
+    let [low, fold, brow, _] = FALLING;
+    let ledge = [low, fold, brow, [-5.0, 10.0], [-5.0, 8.0], [-40.0, 8.0]];
+    let falling = hollow(&FALLING);
+    let end = chamfer(&falling, &[[-12.0, 4.0, 0.0]], 1.0);
+    let far = chamfer(&falling, &[[-1.0, 0.0, 0.0]], 1.0);
+    let mut wrong = Vec::new();
+    for (name, whole, d, want, behind) in [
+        ("falling", &falling, 1.5, 75_430.163, 6.48),
+        ("falling", &falling, 1.2, 75_378.584, 1.0872),
+        ("ledge", &hollow(&ledge), 1.5, 75_521.163, 6.48),
+        ("bevel that ends at the wall", &end, 1.5, 75_433.413, 6.48),
+        ("bevel across from the wall", &far, 1.5, 75_441.163, 6.48),
+    ] {
+        let nets = scx_bodyq::nurbs_twin(whole, &[]).unwrap().body;
+        for (kind, part) in [("part", whole), ("nets", &nets)] {
+            let wall = face_at(part, [-6.0, 8.0, 5.0]);
+            let by = Motion::Offset(mm(d));
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let direct = under(proofs, |cx| direct::move_faces(part, &[wall], by, cx));
+                let local = under(proofs, |cx| scx_local::move_faces(part, &[wall], by, cx));
+                let asks = [(wall, mm(d))];
+                let offset = under(proofs, |cx| offset_faces(part, &asks, Join::Extend, cx));
+                let run_on = if kind == "part" { want + behind } else { want };
+                for (how, want, made) in [
+                    (
+                        "offset",
+                        run_on,
+                        offset.map(|m| m.body).map_err(|e| format!("{e:?}")),
+                    ),
+                    (
+                        "direct",
+                        want,
+                        direct.map(|m| m.body).map_err(|e| format!("{e:?}")),
+                    ),
+                    (
+                        "local",
+                        want,
+                        local.map(|m| m.body).map_err(|e| format!("{e:?}")),
+                    ),
+                ] {
+                    let case = format!("{name} {d} {kind} {proofs:?} {how}");
+                    match made {
+                        Ok(b) if rel(vol(&b), want) < 1e-9 => sound(&case, &b),
+                        other => wrong.push(format!("{case}: {:?}", other.map(|b| vol(&b)))),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// An L-shaped hollow with a ceiling level at z = 60 that rises by half of x + y - 19 past the line x + y = 19, which
+/// cuts the level part in two at the inside corner. Both are raised at once by a face offset, past the corners
+/// (0, 20) and (40, -20), 1 beyond the line, and the move says that they run on there. By hand: the plan's 1200 mm2 by
+/// the level height; half the integral of what x + y is over the fold, from the corners' cubes; and at each of the
+/// two corners the lip's hollow, a tetrahedron of legs 2d - 1, 2d - 1 and half of that (row `PF13598`).
+#[test]
+fn two_flat_ceilings_raised_at_once_leave_no_foot_hanging() {
+    let ell = polygon(&[
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, -20.0],
+        [40.0, -20.0],
+        [40.0, 20.0],
+        [0.0, 20.0],
+    ]);
+    let r = 2f64.sqrt();
+    let on = frame([0.0; 3], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0]);
+    let line = [
+        [-200.0 / r, 60.0],
+        [19.0 / r, 60.0],
+        [200.0 / r, 150.5],
+        [200.0 / r, 900.0],
+        [-200.0 / r, 900.0],
+    ];
+    let over = extrude_in(&on, polygon(&line), Vec::new(), -300.0, 300.0);
+    let inner = cut(&extrude_xy(ell, 0.0, 300.0), &over);
+    let part = cut(&block([-10.0, -30.0, -10.0], [60.0, 60.0, 130.0]), &inner);
+    let cube = |x: f64| x.max(0.0) * x.max(0.0) * x.max(0.0);
+    let mut wrong = Vec::new();
+    for d in [1.0, 2.0, 3.0] {
+        let k = 19.0 + 2.0 * d;
+        let want = 468_000.0
+            - 1200.0 * (60.0 + d)
+            - (cube(60.0 - k) - 3.0 * cube(20.0 - k)) / 12.0
+            - 2.0 * cube(2.0 * d - 1.0) / 12.0;
+        let faces = [[7.0, 7.0, 60.0], [30.0, -15.0, 60.0]].map(|q| face_at(&part, q));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for [a, b] in [faces, [faces[1], faces[0]]] {
+                let asks = [(a, mm(-d)), (b, mm(-d))];
+                let made = under(proofs, |cx| offset_faces(&part, &asks, Join::Extend, cx));
+                let case = format!("{d} {proofs:?} {a:?} first");
+                match made {
+                    Ok(m) if rel(vol(&m.body), want) < 1e-9 => sound(&case, &m.body),
+                    other => {
+                        wrong.push(format!("{case}: {:?}, {want}", other.map(|m| vol(&m.body))));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The floor of a square pocket with a bevel along all four of its edges, which meet in hollow edges, and a square
+/// hole through the floor. The hole's wall comes out under the right bevel, which is no even strip: it is cut by
+/// x + `skew` y = 11 + z, so its edges with the floor and with the wall do not run side by side. However it is
+/// skewed it goes on round the floor in the others: it is a foot, and named. 7 out the wall is short of it, and the
+/// part is right.
+#[test]
+fn a_bevel_round_a_pockets_floor_is_a_foot() {
+    let plate = block([-30.0, -25.0, 0.0], [60.0, 50.0, 10.0]);
+    let pocket = block([-15.0, -15.0, 2.0], [30.0, 30.0, 9.0]);
+    let hole = block([-5.0, -5.0, -1.0], [10.0, 10.0, 4.0]);
+    let mut wrong = Vec::new();
+    for skew in [
+        0.0, 0.000_707, -0.000_707, 0.000_708, -0.000_708, 0.002, -0.01, 0.1, -0.15,
+    ] {
+        // the half spaces outside the four bevels, each a slab 60 thick off its plane
+        let mut tool = pocket.clone();
+        for n in [
+            [1.0, skew, -1.0],
+            [-1.0, 0.0, -1.0],
+            [0.0, 1.0, -1.0],
+            [0.0, -1.0, -1.0],
+        ] {
+            let off = frame([0.0, 0.0, -11.0], n, [n[1], -n[0], 0.0]);
+            let square = polygon(&[[-90.0, -90.0], [90.0, -90.0], [90.0, 90.0], [-90.0, 90.0]]);
+            tool = cut(&tool, &extrude_in(&off, square, Vec::new(), 0.0, 60.0));
+        }
+        let whole = cut(&cut(&plate, &tool), &hole);
+        let nets = scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body;
+        for (kind, part) in [("part", &whole), ("nets", &nets)] {
+            let wall = face_at(part, [5.0, 0.0, 1.0]);
+            let foot = face_at(part, [14.0, 0.0, 3.0]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for d in [-9.0, -7.0] {
+                    for (way, made) in three_ways_of(part, wall, d, proofs).into_iter().enumerate()
+                    {
+                        let right = match &made {
+                            Ok(b) => d > -8.0 && rel(vol(b), vol(part) + d * 20.0) < 1e-9,
+                            Err(named) => d < -8.0 && *named == Some(foot),
+                        };
+                        if !right {
+                            let made = made.map(|b| vol(&b));
+                            wrong.push(format!("{skew} {kind} {proofs:?} {d} way {way}: {made:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }

@@ -257,7 +257,7 @@ pub use iso::IsoCurve;
 pub use kept_side::{KeptSide, Leaving, NoSide};
 pub use match_side::{MatchSideError, match_side};
 pub use meet::{Meet, MeetError, points_meet};
-pub use meet_curvature::meet_curvature;
+pub use meet_curvature::{meet_curvature, meet_curvature_on};
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, PaidTrim, Trim};
@@ -282,8 +282,8 @@ pub use procedural::{
     Offset, OffsetProof, OffsetWritten, OverRadii, PathMotion, Place, Procedural, ProceduralError,
     REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail, RailPiece, Revolution, RevolutionTwin,
     RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine, ScrewedError, ScrewedOffset,
-    SectionFault, Separator, Smoothness, Sweep, ThreadGroove, Turning, WholeBox, as_screw,
-    as_screw_within, climb, collapses_everywhere, continued_along_meridian,
+    SectionFault, Separator, Smoothness, Sweep, ThreadGroove, TurnSeries, Turning, WholeBox,
+    as_screw, as_screw_within, climb, collapses_everywhere, continued_along_meridian,
     continued_along_profile, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
     net_revolution_proved, net_screw, net_screw_within, offset_revolved, offset_revolved_rimmed,
     offset_screwed, revolution_axis, revolution_twin, same_revolution, screw_line, turning,

@@ -31,21 +31,27 @@
 //! overlap, each set taken as a solid of its own ([`scx_bodyq::contact`]). Two that overlap are
 //! one in the other or through each other, and through each other is told by a face of one that
 //! goes through a face of the other, or by a point on the wrong side, a vertex or one inside a face
-//! that meets the other's. Where nothing of that is found and the search settles nothing, two curved
+//! that meets the other's. Two faces that lie on each other are known by the closed forms of their
+//! surfaces, a net's among them ([`Met::on_one_surface`]); where that is not told, two that don't
+//! stand at an angle where they meet are refused as not settled. Where nothing of that is found and the search settles nothing, two curved
 //! bodies that touch, the sets are taken as they were given ([`Lies::open`]).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::box_tree::BoxTree;
-use scx_bodyq::{BodyqError, ContactError, Interiors, PointClass, classify_point, contact};
+use scx_bodyq::{
+    BodyqError, ContactError, Interiors, PointClass, classify_point, contact, face_uv,
+};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity, Face, FaceId, RegionId, VertexId};
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
-use scx_num::units::{Length, Resolution};
-use scx_surface::{Aim, Short, same_surface};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector3d::{Point3, UnitVec3};
+use scx_nurbs::Approach;
+use scx_surface::{Aim, CREASE, Short, Surface, SurfaceError, recognize, same_surface};
 
 use super::loose::side_of;
 use super::standing::Lumps;
@@ -262,19 +268,22 @@ impl Build<'_> {
         budget: &mut Budget,
     ) -> Result<bool, StitchError> {
         // A face that lies on the other's, from inside, is one surface with it; any other that goes
-        // into both goes through.
+        // into both goes through. Where it is not told whether two are one surface, they go through
+        // each other if they stand at an angle where they meet; if not, that is not settled.
         let mut through = None;
         let mut open = None;
         for m in met {
             pay(1, budget, cx.stop)?;
-            let known = match m.how {
-                How::Cross => &mut through,
-                How::Open => &mut open,
-                How::Touch => continue,
-            };
-            if known.is_none() && !m.on_one_surface(body, read, budget, cx.stop)? {
-                *known = Some(m);
+            if m.how == How::Touch || (through.is_some() && open.is_some()) {
+                continue;
             }
+            let known = match (m.how, m.on_one_surface(body, read, budget, cx.stop)?) {
+                (_, Some(true)) => continue,
+                (How::Cross, Some(false)) => &mut through,
+                (How::Cross, None) if m.lean(body, budget, cx.stop)? => &mut through,
+                _ => &mut open,
+            };
+            known.get_or_insert(m);
         }
         let mut overlap = told == Interiors::Overlap;
         // Through each other along edges alone, no two faces cross. A set with a point in the other
@@ -418,10 +427,17 @@ fn sides(
     Ok([within, past])
 }
 
+/// A surface with a closed form, and how far from it the face's own may lie.
+type Plain = (Surface, Length);
+
 /// The boxes of a body's faces, each paid for and read once: a face's box is grown by the records of
-/// its whole outline, which is read again whenever it is asked.
+/// its whole outline, which is read again whenever it is asked. With them the closed forms the nets
+/// of its faces are.
 #[derive(Default)]
-pub(super) struct FaceBoxes(BTreeMap<FaceId, Option<Extent3d>>);
+pub(super) struct FaceBoxes {
+    boxes: BTreeMap<FaceId, Option<Extent3d>>,
+    plain: BTreeMap<FaceId, Option<Plain>>,
+}
 
 impl FaceBoxes {
     /// The box of `f`, always of one body.
@@ -432,12 +448,46 @@ impl FaceBoxes {
         stop: &Stop,
     ) -> Result<Option<Extent3d>, StitchError> {
         pay(1, budget, stop)?;
-        if let Some(&bx) = self.0.get(&f.id()) {
+        if let Some(&bx) = self.boxes.get(&f.id()) {
             return Ok(bx);
         }
         let bx = paid_box(f, budget, stop)?;
-        self.0.insert(f.id(), bx);
+        self.boxes.insert(f.id(), bx);
         Ok(bx)
+    }
+
+    // perf: each net of a pair that meets is read for its closed form once (issue 3991)
+    /// The closed form of `f`'s surface where the face lies: its own, or the one its net is proved to
+    /// lie within the zone of. `None` where there is none.
+    fn plain(
+        &mut self,
+        body: &Brep,
+        f: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Plain>, StitchError> {
+        pay(1, budget, stop)?;
+        if !matches!(f.surface(), Surface::Nurbs(_)) {
+            return Ok(Some((f.surface().clone(), Length::ZERO)));
+        }
+        if let Some(known) = self.plain.get(&f.id()) {
+            return Ok(known.clone());
+        }
+        pay_face(f.record(), budget, stop)?;
+        let within = Accuracy::new(body.resolution().zone());
+        let read = match f.uv_box().zip(within) {
+            Some((uv, within)) => match recognize(f.surface(), &uv, within, budget, stop) {
+                Ok(r) => r.map(|r| (r.surface, r.deviation)),
+                Err(SurfaceError::Exhausted(x)) => {
+                    return Err(StitchError::Exhausted { limit: x.limit });
+                }
+                Err(SurfaceError::Stopped) => return Err(StitchError::Cancelled),
+                Err(_) => None,
+            },
+            None => None,
+        };
+        self.plain.insert(f.id(), read.clone());
+        Ok(read)
     }
 }
 
@@ -458,17 +508,21 @@ pub(super) struct Met {
     pub(super) b: FaceId,
     pub(super) how: How,
     pub(super) allowed: Length,
+    /// A point of the crossing.
+    at: Option<Point3>,
 }
 
 impl Met {
-    /// Whether the two lie on one surface where both are, within the allowance.
+    /// Whether the two lie on one surface where both are, within the allowance, by the closed forms
+    /// their surfaces have; the same whichever is `a`. `None` where that is not told: a net or a
+    /// swept surface that has none, or two that differ by about as much as they are known to.
     pub(super) fn on_one_surface(
         &self,
         body: &Brep,
         read: &mut FaceBoxes,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, StitchError> {
+    ) -> Result<Option<bool>, StitchError> {
         let [Some(a), Some(b)] = [self.a, self.b].map(|f| body.face(f)) else {
             return Err(lost());
         };
@@ -478,9 +532,57 @@ impl Met {
         };
         // two nets are compared point by point
         pay(poles(a.surface()).min(poles(b.surface())), budget, stop)?;
-        let within = Resolution::new(self.allowed).unwrap_or_else(|| body.resolution());
+        if a.surface() == b.surface() {
+            return Ok(Some(true));
+        }
+        let [Some((one, da)), Some((other, db))] = [
+            read.plain(body, a, budget, stop)?,
+            read.plain(body, b, budget, stop)?,
+        ] else {
+            return Ok(None);
+        };
         let over = at.intersect(bt).unwrap_or(at);
-        Ok(same_surface(a.surface(), b.surface(), &over, within))
+        let same = |mm: f64| {
+            Resolution::new(Length::from_mm(mm)).map(|within| {
+                same_surface(&one, &other, &over, within)
+                    || same_surface(&other, &one, &over, within)
+            })
+        };
+        let (allowed, off) = (self.allowed.mm(), da.mm() + db.mm());
+        // two swept records may be one surface written in two ways
+        let swept = [&one, &other]
+            .iter()
+            .any(|s| matches!(s, Surface::Procedural(_)));
+        Ok(match (same(allowed - off), same(allowed + off)) {
+            (Some(true), _) => Some(true),
+            (_, Some(false)) if !swept => Some(false),
+            _ => None,
+        })
+    }
+
+    /// Whether the surfaces of two that cross stand at an angle ([`CREASE`]) at the point of the
+    /// crossing that was found; not where one has no foot or no normal there.
+    fn lean(&self, body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, StitchError> {
+        let Some(p) = self.at else {
+            return Ok(false);
+        };
+        let mut normals = [None; 2];
+        for (n, f) in normals.iter_mut().zip([self.a, self.b]) {
+            let face = body.face(f).ok_or_else(lost)?;
+            pay_face(face.record(), budget, stop)?;
+            *n = match face_uv(body, f, p, budget, stop) {
+                Ok(uv) => face.surface().normal(uv.uv, [Approach::Above; 2]),
+                Err(BodyqError::Exhausted { limit }) => {
+                    return Err(StitchError::Exhausted { limit });
+                }
+                Err(BodyqError::Cancelled) => return Err(StitchError::Cancelled),
+                Err(_) => None,
+            };
+        }
+        let [Some(n), Some(m)] = normals.map(|n| n.map(UnitVec3::as_vec)) else {
+            return Ok(false);
+        };
+        Ok(n.cross(m).length() > CREASE)
     }
 }
 
@@ -503,23 +605,35 @@ fn answers(
         return Err(StitchError::Exhausted { limit });
     }
     let found = found.iter().map(|f| match *f {
-        Finding::FacesCross { a, b, allowed, .. } => Some((a, b, How::Cross, allowed)),
-        Finding::ShellsTouch { a, b, allowed, .. } => Some((a, b, How::Touch, allowed)),
+        Finding::FacesCross {
+            a,
+            b,
+            allowed,
+            witness,
+            ..
+        } => Some((a, b, How::Cross, allowed, Some(witness))),
+        Finding::ShellsTouch { a, b, allowed, .. } => Some((a, b, How::Touch, allowed, None)),
         _ => None,
     });
     let open = open.iter().map(|u| match *u {
         Undecided::FacesCross { a, b, .. }
         | Undecided::SsiRefused { a, b, .. }
         | Undecided::FacesTangent { a, b, .. }
-        | Undecided::ShellsTouch { a, b, .. } => Some((a, b, How::Open, zone)),
+        | Undecided::ShellsTouch { a, b, .. } => Some((a, b, How::Open, zone, None)),
         _ => None,
     });
     found
         .chain(open)
         .map(|m| {
             // the pairs' tests leave nothing else
-            let (a, b, how, allowed) = m.ok_or_else(lost)?;
-            Ok(Met { a, b, how, allowed })
+            let (a, b, how, allowed, at) = m.ok_or_else(lost)?;
+            Ok(Met {
+                a,
+                b,
+                how,
+                allowed,
+                at,
+            })
         })
         .collect()
 }
@@ -527,9 +641,10 @@ fn answers(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use scx_brep::Document;
+    use scx_bodyq::nurbs_twin;
+    use scx_brep::{Document, compound};
     use scx_num::frame::Frame;
-    use scx_num::vector3d::{Point3, Vec3};
+    use scx_num::vector3d::Vec3;
     use scx_testkit::bodies::made::block;
 
     use super::*;
@@ -566,6 +681,103 @@ mod tests {
                         matches!(got, Err(StitchError::Exhausted { limit: l }) if l == limit),
                         "{o:?}, {limit} of {work}"
                     );
+                }
+            }
+        }
+    }
+
+    /// Of two blocks of nets that touch the planes of the nets are paid for before they are read, and a
+    /// stop is seen among them.
+    #[test]
+    fn a_search_of_nets_cut_short_is_no_answer() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone();
+        let [big, small] = [([0.0; 3], 10.0), ([3.0, 3.0, 10.0], 3.0)].map(|(o, size)| {
+            let f = Frame::new(Point3::from_array(o), Vec3::Z, Vec3::X).unwrap();
+            let made = block(&f, [Length::from_mm(size); 3], &doc).unwrap().body;
+            nurbs_twin(&made, &[]).unwrap().body
+        });
+        for [a, b] in [[&big, &small], [&small, &big]] {
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = insides(a, b, zone, &mut budget, stop);
+                (got, budget.used())
+            };
+            let (got, work) = ask(u64::MAX, &Stop::new());
+            assert_eq!(got.unwrap().told, Interiors::Disjoint);
+            assert!(ask(work, &Stop::new()).0.is_ok());
+            // the planes are read last
+            for limit in [0, work / 2].into_iter().chain(work - 60..work) {
+                let got = ask(limit, &Stop::new()).0;
+                assert!(matches!(got, Err(StitchError::Exhausted { limit: l }) if l == limit));
+            }
+            let stop = Stop::new();
+            stop.set();
+            let got = ask(u64::MAX, &stop).0;
+            assert!(matches!(got, Err(StitchError::Cancelled)));
+        }
+    }
+
+    /// Whether two faces lie on one surface is told of nets as of planes, the same from both sides,
+    /// and is paid for before it is read: a unit short, with nothing, and stopped, it says so.
+    #[test]
+    fn one_surface_is_told_of_nets_and_paid_for() {
+        let doc = Document::default();
+        let made = |z: f64, h: f64| {
+            let f = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let size = [10.0, 10.0, h].map(Length::from_mm);
+            block(&f, size, &doc).unwrap().body
+        };
+        let zone = doc.resolution().zone();
+        for (off, want) in [
+            (0.0, Some(true)),
+            (0.5, Some(true)),
+            (3.0, Some(false)),
+            (-3.0, Some(false)),
+        ] {
+            let both = [made(0.0, 10.0), made(10.0 + off * zone.mm(), 5.0)];
+            let nets = both.each_ref().map(|b| nurbs_twin(b, &[]).unwrap().body);
+            for bodies in [&both, &nets] {
+                let bodies: Vec<&Brep> = bodies.iter().collect();
+                let body = compound(&bodies, &doc).unwrap().0;
+                // the top of the lower and the bottom of the upper
+                let at = |z: f64| {
+                    let flat = |f: &Face<'_>| {
+                        let b = f.bounding_box().unwrap();
+                        (b.min().z - z).abs() < 0.1 && (b.max().z - z).abs() < 0.1
+                    };
+                    body.faces().filter(flat).map(Face::id).collect::<Vec<_>>()
+                };
+                let [f, g] = at(10.0)[..] else {
+                    panic!("two faces at the height the boxes meet at")
+                };
+                for (a, b) in [(f, g), (g, f)] {
+                    let met = Met {
+                        a,
+                        b,
+                        how: How::Cross,
+                        allowed: zone,
+                        at: None,
+                    };
+                    let ask = |limit: u64, stopped: bool| {
+                        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                        if stopped {
+                            stop.set();
+                        }
+                        let mut read = FaceBoxes::default();
+                        let got = met.on_one_surface(&body, &mut read, &mut budget, &stop);
+                        (got, budget.used())
+                    };
+                    let (got, work) = ask(u64::MAX, false);
+                    assert_eq!(got.unwrap(), want, "{off}");
+                    assert_eq!(ask(work, false).0.unwrap(), want, "{off}");
+                    for limit in [0, work / 2, work - 1] {
+                        assert!(matches!(
+                            ask(limit, false).0,
+                            Err(StitchError::Exhausted { .. })
+                        ));
+                    }
+                    assert!(matches!(ask(u64::MAX, true).0, Err(StitchError::Cancelled)));
                 }
             }
         }

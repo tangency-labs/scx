@@ -486,14 +486,17 @@ fn a_gap_a_closed_path_has_only_as_restated_names_the_piece_after_it() {
             line(p(-10.0, 10.0), p(10.0, 0.0)),
             arc(p(0.0, 0.0), p(10.0, 0.0)),
         ];
-        let e = loose(0.2, &path, 1e-5, Vec3::Z, &plain).unwrap_err();
+        // (closed to within the resolution as restated, it is swept)
+        let Err(e) = loose(0.2, &path, 1e-5, Vec3::Z, &plain) else {
+            assert!(d < 5e-6, "{d}");
+            continue;
+        };
         match &e {
             MakeError::Defect(Defect::Station(f)) if d > 5e-6 => {
                 assert_gap(f, 1, 2.0 * d);
                 let told = e.to_string();
                 assert!(told.contains("as the sweep restates it"), "{told}");
             }
-            MakeError::Unsupported(Unsupported::CornerOnArc { corner: 0 }) if d < 5e-6 => {}
             other => panic!("{d}: {other:?}"),
         }
     }

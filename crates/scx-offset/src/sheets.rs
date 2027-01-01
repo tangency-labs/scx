@@ -31,12 +31,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
-use scx_brep::op::{Cx, Done, Outcome};
+use scx_base::union_find;
+use scx_brep::op::{Cx, Done, Event, Outcome, marked, note_owed};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
     FaceRecord, FinishCause, Given, LoopRecord, Operand, Origin, PcurveWriteError, RegionId,
-    ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
+    ShellRecord, SplitError, TableFull, UseGeom, VertexId, VertexRecord,
 };
+use scx_check::CheckError;
 use scx_curve::{Circle, Curve, Curve2, Line, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -61,9 +63,11 @@ use crate::faces::{FaceOffset, surfaces_with};
 use crate::surface::{Apex, Route};
 
 mod apex_rim;
+mod corner;
 mod rail;
 
 use apex_rim::{Rim, RimEdge};
+pub use corner::{NotJoined, SheetCorners};
 pub use rail::Rail;
 
 /// How closely a curve must keep to the structure the image proof needs (parallel to the
@@ -193,6 +197,28 @@ pub enum OffsetSheetsError {
         /// The two parameters on its offset surface that meet.
         at: [[f64; 2]; 2],
     },
+    /// Under [`SheetCorners::Extended`], two faces that share the sharp edge `edge` of the body
+    /// can't be brought to meet there.
+    Corner {
+        /// The body's edge.
+        edge: EdgeId,
+        /// The two faces.
+        faces: [FaceId; 2],
+        /// Why.
+        why: Box<NotJoined>,
+    },
+    /// Under [`SheetCorners::Extended`], two moved faces pass through each other, or it couldn't be
+    /// decided whether they do. The sheet would run through itself; each face moved on its own
+    /// ([`SheetCorners::Apart`]) still builds.
+    FacesCross {
+        /// The two faces of the body.
+        faces: [FaceId; 2],
+        /// A point where they cross; `None` where it couldn't be decided.
+        at: Option<Point3>,
+    },
+    /// Under [`SheetCorners::Extended`], joining the offsets or the look for crossing faces did not
+    /// finish: the budget ran out, or the caller stopped it.
+    Check(CheckError),
     /// The stitch refused or could not finish.
     Stitch(Box<StitchError>),
     /// The sheet's draft did not finish, a table ran out of ids, or the stitch lost a face:
@@ -206,6 +232,8 @@ pub enum OffsetSheetsError {
 pub enum DefectCause {
     /// A sheet's draft did not finish.
     Finish(FinishCause),
+    /// An edge two sheets share a part of could not be cut there.
+    Cut(SplitError),
     /// A table ran out of ids.
     Full,
     /// A source record is missing an entity it names.
@@ -225,7 +253,8 @@ impl OffsetSheetsError {
             Self::NoFaces
             | Self::NotAim { .. }
             | Self::Pcurves { .. }
-            | Self::SidesCross { .. } => ErrorKind::Refused,
+            | Self::SidesCross { .. }
+            | Self::FacesCross { at: Some(_), .. } => ErrorKind::Refused,
             Self::Faces(e) => e.kind(),
             Self::Edge {
                 why: EdgeImage::Rail(Rail::Fit(FitError::Exhausted(_))),
@@ -235,7 +264,11 @@ impl OffsetSheetsError {
                 why: EdgeImage::Rail(Rail::Fit(FitError::Stopped(_))),
                 ..
             } => ErrorKind::Cancelled,
-            Self::NeedsEdgeCurves { .. } | Self::Edge { .. } => ErrorKind::Unsupported,
+            Self::NeedsEdgeCurves { .. }
+            | Self::Edge { .. }
+            | Self::FacesCross { at: None, .. } => ErrorKind::Unsupported,
+            Self::Corner { why, .. } => why.kind(),
+            Self::Check(e) => e.kind(),
             Self::Stitch(e) => stitch_kind(e),
             Self::Defect(_) => ErrorKind::Defect,
         }
@@ -252,6 +285,9 @@ impl OffsetSheetsError {
             Self::Edge { .. } => "offset_sheets_edge_image",
             Self::Pcurves { .. } => "offset_sheets_pcurves",
             Self::SidesCross { .. } => "offset_sheets_sides_cross",
+            Self::Corner { .. } => "offset_sheets_corner",
+            Self::FacesCross { .. } => "offset_sheets_faces_cross",
+            Self::Check(_) => "offset_sheets_check",
             Self::Stitch(_) => "offset_sheets_stitch",
             Self::Defect(_) => "offset_sheets_defect",
         }
@@ -272,6 +308,7 @@ impl fmt::Display for DefectCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Finish(c) => write!(f, "a sheet's draft did not finish: {c}"),
+            Self::Cut(c) => write!(f, "an edge could not be cut where the other ends: {c}"),
             Self::Full => f.write_str("a table ran out of ids"),
             Self::Absent => f.write_str("a source record is missing an entity it names"),
             Self::FaceLost { .. } => f.write_str("a result face of the stitch is lost for a sheet"),
@@ -330,6 +367,29 @@ impl fmt::Display for OffsetSheetsError {
                 "the two sides of a face's seam cross each other when it is moved, farther \
                  apart than the tolerance joins",
             ),
+            Self::Corner { edge, faces, why } => write!(
+                f,
+                "the offsets of faces {} and {} can't be made to meet at edge {}: {why}",
+                faces[0].index(),
+                faces[1].index(),
+                edge.index()
+            ),
+            Self::FacesCross { faces: [a, b], at } => {
+                let (a, b) = (a.index(), b.index());
+                match at {
+                    Some(p) => write!(
+                        f,
+                        "the offsets of faces {a} and {b} pass through each other at ({}, {}, {})",
+                        p.x, p.y, p.z
+                    ),
+                    None => write!(
+                        f,
+                        "whether the offsets of faces {a} and {b} pass through each other could \
+                         not be decided"
+                    ),
+                }
+            }
+            Self::Check(e) => write!(f, "joining the offsets did not finish: {e}"),
             Self::Stitch(_) => f.write_str("the offset faces could not be stitched"),
             Self::Defect(c) => write!(f, "offset_sheets defect: {c}"),
         }
@@ -341,6 +401,8 @@ impl std::error::Error for OffsetSheetsError {
         match self {
             Self::Faces(e) => Some(e),
             Self::Pcurves { cause, .. } => Some(cause),
+            Self::Corner { why, .. } => Some(&**why),
+            Self::Check(e) => Some(e),
             Self::Stitch(e) => Some(&**e),
             _ => None,
         }
@@ -401,13 +463,69 @@ pub fn offset_sheets(
     aim: f64,
     cx: &mut Cx<'_>,
 ) -> Result<OffsetSheets, OffsetSheetsError> {
+    offset_sheets_with(body, asks, SheetCorners::Apart, aim, cx)
+}
+
+/// [`offset_sheets`], with what becomes of the sharp edges two asked faces share: left open, or
+/// the two offsets brought to meet there ([`SheetCorners`]).
+///
+/// Only faces that share an edge are brought to meet. Others aren't cut where their offsets cross:
+/// two walls that lean together, moved far enough, are refused under [`SheetCorners::Extended`]. Each
+/// face takes a distance of its own, zero and below zero included.
+///
+/// Under [`SheetCorners::Extended`] a face on a spline that is a plane, cylinder or cone is moved as
+/// that surface, where the document lets geometry be promoted. Every edge two asked faces share is one
+/// edge of the result, smooth ones too, or the call is refused: no sheet comes back half joined.
+///
+/// # Errors
+///
+/// As [`offset_sheets`], and [`OffsetSheetsError::Corner`] for a sharp edge the two offsets can't
+/// be brought to meet at, [`OffsetSheetsError::FacesCross`] for two offsets that pass through each
+/// other or that can't be told apart, [`OffsetSheetsError::Check`] where the look for those did not
+/// finish. A pair the check takes without a proof is noted as owed on the result.
+pub fn offset_sheets_with(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    corners: SheetCorners,
+    aim: f64,
+    cx: &mut Cx<'_>,
+) -> Result<OffsetSheets, OffsetSheetsError> {
     if asks.is_empty() {
         return Err(OffsetSheetsError::NoFaces);
     }
     if !(aim.is_finite() && aim > 0.0) {
         return Err(OffsetSheetsError::NotAim { aim });
     }
-    let mut budget = cx.budget();
+    if corners == SheetCorners::Apart {
+        return offset_on(body, asks, corners, aim, &mut cx.budget(), cx);
+    }
+    // One balance for the whole call: each step made of an operation of its own starts on what is left
+    // ([`corner::on_balance`]). The report and the scratch both state all of it, once.
+    cx.counted(|cx| {
+        let mut budget = cx.budget();
+        let mut made = offset_on(body, asks, corners, aim, &mut budget, cx);
+        if let Ok(made) = &mut made {
+            let report = &mut made.done.report;
+            report.work = budget.used();
+        }
+        (made, budget.used())
+    })
+}
+
+/// [`offset_sheets_with`] on `budget`.
+fn offset_on(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    corners: SheetCorners,
+    aim: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<OffsetSheets, OffsetSheetsError> {
+    let joining = corners == SheetCorners::Extended;
+    // The debts of every step from here on are the result's.
+    let began = cx.scratch.owed_mark();
+    let read_as = corner::read_as(body, corners, budget, cx)?;
+    let body = read_as.as_ref().unwrap_or(body);
     // The pin stitches the offsets at the caller's tolerance, the body's own at least
     // (SolidCraft's `kernel-solidcore surfaces::offset_faces`: `stitched_offsets(..,
     // tolerance.max(brep.tolerance))`, `StitchFaces` at that tolerance), and undoes what that
@@ -416,7 +534,7 @@ pub fn offset_sheets(
     let sew = Length::from_mm(aim);
     let aim = aim.min(body.resolution().approx().mm());
     let zone = body.resolution().zone().mm();
-    let made = surfaces_with(body, asks, Apex::Rim(zone), aim, &mut budget, cx.stop)
+    let made = surfaces_with(body, asks, Apex::Rim(zone), aim, budget, cx.stop)
         .map_err(OffsetSheetsError::Faces)?;
     let mut sheets = Vec::with_capacity(made.len());
     let mut sheet_faces = Vec::with_capacity(made.len());
@@ -425,17 +543,26 @@ pub fn offset_sheets(
     for (k, m) in made.iter().enumerate() {
         // The first sheet answers for the features `body` left out; the stitch carries them
         // to the result (PF2821).
-        let written = sheet_of(body, m, aim, k == 0, *cx.doc, &mut budget, cx.stop)?;
+        let written = sheet_of(body, m, aim, k == 0, *cx.doc, budget, cx.stop)?;
         for (source, image) in written.images {
             images.entry(source).or_default().push((k, image));
         }
         sheets.push(written.sheet);
         sheet_faces.push((written.face, written.caps));
     }
+    let meetings = match corners {
+        SheetCorners::Apart => corner::Meetings::default(),
+        SheetCorners::Extended => {
+            corner::meet(body, &mut sheets, &made, &mut images, sew.mm(), budget, cx)?
+        }
+    };
     // The images of one edge on the faces it joined, and nothing else, are sewn: a moved edge
     // or corner that comes to lie on another face's is an accident of the distance (#33587).
     let mut seams = Vec::new();
     for on in images.values() {
+        if joining {
+            corner::pay(budget, cx.stop, on.len() * on.len())?;
+        }
         for (n, &(i, a)) in on.iter().enumerate() {
             seams.extend(on.iter().skip(n + 1).map(|&(j, b)| Seam {
                 sheets: [i, j],
@@ -443,19 +570,39 @@ pub fn offset_sheets(
             }));
         }
     }
+    seams.extend(meetings.halves);
     let refs: Vec<&Brep> = sheets.iter().collect();
-    let (stitched, closed) = match stitch_along(&refs, &seams, sew, Want::Solid, cx) {
-        Ok(s) => (s, true),
+    let mut stitch = |want| {
+        if joining {
+            cx.trace.event(Event::Phase(corner::STITCH));
+            corner::on_balance(
+                budget,
+                cx,
+                |cx| stitch_along(&refs, &seams, sew, want, cx),
+                |made| made.as_ref().ok().map(|s| &s.done.report),
+            )
+        } else {
+            Ok(stitch_along(&refs, &seams, sew, want, cx))
+        }
+    };
+    let (stitched, closed) = match stitch(Want::Solid)? {
         Err(StitchError::Refused(StitchRefusal::NotSolid {
             why: SolidFault::Open,
             ..
-        })) => (
-            stitch_along(&refs, &seams, sew, Want::Sheets, cx)
-                .map_err(|e| OffsetSheetsError::Stitch(Box::new(e)))?,
-            false,
-        ),
-        Err(e) => return Err(OffsetSheetsError::Stitch(Box::new(e))),
+        })) => (stitch(Want::Sheets)?, false),
+        made => (made, true),
     };
+    let stitched = stitched.map_err(|e| {
+        let spent = joining.then(|| corner::unfinished(stitch_kind(&e), budget.limit()));
+        spent
+            .flatten()
+            .unwrap_or_else(|| OffsetSheetsError::Stitch(Box::new(e)))
+    })?;
+    if joining {
+        // perf: each sheet's face is looked for among the faces made
+        let looks = made.len() * (stitched.done.changes.faces.created.len() + 1);
+        corner::pay(budget, cx.stop, looks)?;
+    }
     let mut faces = Vec::with_capacity(made.len());
     for (i, (offset, (sheet_face, caps))) in made.into_iter().zip(&sheet_faces).enumerate() {
         let made_of = |f: &FaceId| {
@@ -469,6 +616,16 @@ pub fn offset_sheets(
         faces.push(SheetFace { offset, face, caps });
     }
     let mut done = stitched.done;
+    if joining {
+        corner::all_joined(&meetings.met, &faces, &done.body, sew.mm(), budget, cx.stop)?;
+        corner::said(meetings.said, &mut done, budget, cx.stop)?;
+        for owed in corner::none_cross(&faces, &done.body, budget, cx)? {
+            cx.scratch.owe(owed, None);
+        }
+        let mut warnings = std::mem::take(&mut done.report.warnings);
+        warnings.extend(note_owed(&mut done.body, cx.scratch, began).unwrap_or_default());
+        done.report.warnings = marked(warnings, &done.body);
+    }
     done.rest_on_poles_of(body, asks.iter().map(|a| a.0));
     Ok(OffsetSheets {
         done,
@@ -717,15 +874,6 @@ fn corners(
         return Ok(vec![[0; 2]; ends.len()]);
     }
     let mut group: Vec<usize> = (0..ends.len()).collect();
-    let mut join = |a: usize, b: usize| {
-        if let (Some(&x), Some(&y)) = (group.get(a), group.get(b)) {
-            for g in &mut group {
-                if *g == x.max(y) {
-                    *g = x.min(y);
-                }
-            }
-        }
-    };
     let mut seen: BTreeMap<EdgeId, [usize; 2]> = BTreeMap::new();
     let mut opened: BTreeSet<VertexId> = BTreeSet::new();
     let mut at = Vec::with_capacity(ends.len());
@@ -737,16 +885,19 @@ fn corners(
             continue;
         }
         if matches!(geom.shape, EdgeShape::Collapsed) {
-            join(a, b);
+            union_find::join(&mut group, a, b);
         }
         if let Some([c, d]) = seen.insert(u.edge, [a, b]) {
-            join(a, c);
-            join(b, d);
+            union_find::join(&mut group, a, c);
+            union_find::join(&mut group, b, d);
         }
     }
-    let named = |v: VertexId, corner: usize| match group.get(corner) {
-        Some(g) if opened.contains(&v) => g + 1,
-        _ => 0,
+    let mut named = |v: VertexId, corner: usize| {
+        if opened.contains(&v) {
+            union_find::root(&mut group, corner) + 1
+        } else {
+            0
+        }
     };
     Ok(ends
         .iter()
@@ -1268,7 +1419,13 @@ pub(crate) fn certified_image(
         Curve::Circle(c) => circle_image(surface, c, start, moved_start)
             .ok_or_else(|| off(sname, "circle"))
             .map(Curve::Circle)?,
-        _ => return similar_image(surface, curve, start, moved_start).map(|c| (c, interval)),
+        _ => {
+            let (image, shift) = similar_image(surface, curve, start, moved_start)?;
+            let interval = shift
+                .extent(interval)
+                .ok_or_else(|| off(sname, "ellipse"))?;
+            return Ok((image, interval));
+        }
     };
     Ok((image, interval))
 }
@@ -1282,14 +1439,17 @@ pub(crate) fn certified_image(
 /// `(x - a) / R`, so `x + d n(x) = a + (x - a)(R + d) / R`, the axial part kept; row
 /// `PF2760`, the weld sheets on a tube). The curve mapped by it is the exact image at the same
 /// parameter (row `PF1466`): a NURBS curve's control points are mapped, its knots and weights
-/// kept ([`Curve::transformed`]). Every other surface is [`EdgeImage::Kind`]: its offset bends
+/// kept ([`Curve::transformed`]). An ellipse's image is told from its own longer axis, which the
+/// rounding of its frame can turn a little against the image of the old one, and the rounder the
+/// ellipse the more: the shift of its angle is given with it, for the caller to move the interval by.
+/// Any other curve whose parameter would shift is refused. Every other surface is [`EdgeImage::Kind`]: its offset bends
 /// the curve, so the image is fitted elsewhere or refused.
 fn similar_image(
     surface: &Surface,
     curve: &Curve,
     start: Point3,
     moved: Point3,
-) -> Result<Curve, EdgeImage> {
+) -> Result<(Curve, ParamShift), EdgeImage> {
     let kind = match curve {
         Curve::Ellipse(_) => "ellipse",
         Curve::Parabola(_) => "parabola",
@@ -1338,8 +1498,10 @@ fn similar_image(
         _ => return Err(refuse()),
     };
     match curve.transformed(&map) {
-        // The image keeps the parameter: every point goes to its own image.
-        Ok((image, shift)) if shift == ParamShift::NONE => Ok(image),
+        // Every point goes to its own image: at its own parameter, or an ellipse's at the shifted one.
+        Ok((image, shift)) if shift == ParamShift::NONE || matches!(curve, Curve::Ellipse(_)) => {
+            Ok((image, shift))
+        }
         _ => Err(refuse()),
     }
 }
@@ -1453,7 +1615,7 @@ impl scx_brep::Located for DefectCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Finish(c0) => c0.loci(),
-            Self::Full | Self::Absent | Self::FaceLost { .. } => Vec::new(),
+            Self::Cut(_) | Self::Full | Self::Absent | Self::FaceLost { .. } => Vec::new(),
         }
     }
 }
@@ -1465,9 +1627,17 @@ impl scx_brep::Located for OffsetSheetsError {
             Self::NeedsEdgeCurves { face, .. } | Self::SidesCross { face, .. } => face.loci(),
             Self::Edge { face, edge, .. } => [face.loci(), edge.loci()].concat(),
             Self::Pcurves { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Corner { edge, faces, why } => {
+                [edge.loci(), faces[0].loci(), faces[1].loci(), why.loci()].concat()
+            }
+            Self::FacesCross { faces, at } => {
+                let mut on = [faces[0].loci(), faces[1].loci()].concat();
+                on.extend(at.iter().flat_map(scx_brep::Located::loci));
+                on
+            }
             Self::Stitch(c0) => c0.loci(),
             Self::Defect(c0) => c0.loci(),
-            Self::NoFaces | Self::NotAim { .. } => Vec::new(),
+            Self::NoFaces | Self::NotAim { .. } | Self::Check(_) => Vec::new(),
         }
     }
 }
@@ -1477,6 +1647,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+    use scx_curve::Ellipse;
     use scx_num::fmath;
     use scx_surface::{Sphere, Torus};
 
@@ -1562,6 +1733,36 @@ mod tests {
                 curve: "circle"
             }
         );
+    }
+
+    /// The section of a cylinder of radius 100 m that leans by 0.0003, nearly round: an arc of it moved
+    /// out by a tenth starts and ends where the arc's own ends go. Told from its principal axes it keeps
+    /// its angles. Told from axes turned by 0.001 in its plane, a curve within 4.5e-6 mm of the cylinder,
+    /// its image is told from other axes, and the ends are right only at the shifted angles.
+    #[test]
+    fn an_ellipses_arc_keeps_its_ends_where_its_image_is_told_from_turned_axes() {
+        use scx_surface::Cylinder;
+        let (r, lean) = (1e5, 3e-4);
+        let (s, c) = fmath::sin_cos(0.12);
+        let normal = Vec3::new(-lean * c, -lean * s, 1.0);
+        let long = mm(r * (1.0 + lean * lean).sqrt());
+        let wall = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+        let out = |p: Point3| Point3::new(p.x * 1.1, p.y * 1.1, p.z);
+        for turn in [0.0, 1e-3] {
+            let (sn, cs) = fmath::sin_cos(turn);
+            let x = Vec3::new(c, s, lean) * cs + Vec3::new(-s, c, 0.0) * sn;
+            let frame = Frame::new(Point3::ORIGIN, normal, x).unwrap();
+            let rim = Curve::Ellipse(Ellipse::new(frame, long, mm(r), Sense::Forward).unwrap());
+            for (a, b) in [(0.0, 1.0), (1.3, 4.0), (0.0, core::f64::consts::TAU)] {
+                let over = Extent1d::new(a, b).unwrap();
+                let (image, iv) = certified_image(&wall, &rim, over, out(rim.point(a))).unwrap();
+                assert_eq!(iv == over, turn == 0.0, "turn {turn}: {iv:?}");
+                for (at, from) in [(iv.min(), a), (iv.mid(), over.mid()), (iv.max(), b)] {
+                    let miss = (image.point(at) - out(rim.point(from))).length();
+                    assert!(miss < 1e-9, "{turn}, {a} to {b} at {from}: {miss:e}");
+                }
+            }
+        }
     }
 
     /// The revolution of the segment `a b` about the axis along z stored at the height `z`, and

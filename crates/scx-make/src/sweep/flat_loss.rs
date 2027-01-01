@@ -57,6 +57,7 @@ use scx_num::budget::{Stop, Stopped};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Vec2;
+use scx_num::wrap_angle;
 use scx_planar::{Region, Segment};
 
 use super::locus::{Corner, Cut, Locus, Round, Step};
@@ -1184,12 +1185,7 @@ impl Band {
         }
         let turned = fmath::atan2(u.cross(v), u.dot(v)) * r.turn.signum();
         let (mid, half) = (0.5 * (from + to) / r.radius, 0.5 * (to - from) / r.radius);
-        let mut t = (turned - mid) % TAU;
-        if t > PI {
-            t -= TAU;
-        } else if t <= -PI {
-            t += TAU;
-        }
+        let t = wrap_angle(turned - mid);
         Some([t, fmath::asin(e / far), half])
     }
 

@@ -50,12 +50,16 @@
 //! a third where they do. Decided from the geometry before anything is
 //! built: topology, one tangent per edge end, and each asked edge's convexity.
 
+use std::collections::BTreeSet;
+
+use scx_base::union_find::{join, root};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use crate::plan::{BlendAsk, Character};
 use crate::runout::{leaving, outward};
@@ -114,6 +118,16 @@ fn pick(body: &Brep, edge: EdgeId, size: f64) -> Option<Pick> {
         ends,
         faces,
     })
+}
+
+/// How far back from its edge a round of radius `pick.size` touches either plane.
+fn round_back(body: &Brep, pick: &Pick) -> Option<f64> {
+    let [a, b] = pick.faces;
+    let (a, b) = (outward(body, a)?, outward(body, b)?);
+    // the outward normals stand as far apart as the edge turns the walls into each other
+    let half = 0.5 * scx_num::fmath::atan2(a.cross(b).length(), a.dot(b));
+    let back = pick.size * scx_num::fmath::tan(half);
+    (back.is_finite() && back > 0.0).then_some(back)
 }
 
 /// The pick's face other than `face`.
@@ -256,8 +270,9 @@ pub(crate) struct Passes {
     pub(crate) turns: Vec<Vec<BlendAsk>>,
     /// The ends of the picks that meet another pick, each the edge asked and its vertex.
     pub(crate) meets: Vec<(EdgeId, VertexId)>,
-    /// A pick whose edge the bands it meets cover whole, to within the body's resolution: the
-    /// passes are then built apart and intersected, not one on what another left.
+    /// A pick whose edge the bands it meets cover whole, to within the body's resolution, or one with
+    /// a square end beside another that ends on the face across: the passes are then built apart and
+    /// intersected, not one on what another left.
     pub(crate) covered: Option<EdgeId>,
 }
 
@@ -268,6 +283,13 @@ pub(crate) struct Passes {
 /// as [`ChamferCorner::Facet`](crate::ChamferCorner::Facet)) a pick ending at a corner whose
 /// every edge is asked stays in its run, so the joint construction builds that facet.
 ///
+/// `stops` is `None` under the rule before D166 ([`crate::EndStyle::AsBefore`]). Else a pick that `e`
+/// goes on from within the fillet tangency ends square at its vertex (row `PF13019`), as it does picked
+/// alone, and meets nothing there: two such ends are no meeting. Where only one of the two is square the
+/// other ends on the face across, and the two are built apart and intersected, each as if picked alone:
+/// the square one is no half-space, so the order of two passes would tell. Rounds are split for that pair
+/// alone. The ends listed in `stops` keep the rule before.
+///
 /// # Errors
 ///
 /// A spent budget or a stop while reading a convexity, and a convexity that cannot be
@@ -276,21 +298,36 @@ pub(crate) fn passes(
     body: &Brep,
     asks: &[BlendAsk],
     facet: bool,
+    stops: Option<&[(EdgeId, VertexId)]>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Passes>, PlanError> {
     let mut picks: Vec<Pick> = Vec::new();
+    let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut rounds = false;
     for a in asks {
-        let Size::Chamfer(Chamfer::Equal(d)) = a.size else {
-            return Ok(None);
+        // (a round only where its square ends count: two of them ending on the faces across meet as before)
+        let (d, round) = match a.size {
+            Size::Chamfer(Chamfer::Equal(d)) => (d, false),
+            Size::Radius(r) if stops.is_some() && a.section == Section::Circle => (r, true),
+            _ => return Ok(None),
         };
+        rounds |= round;
         for &e in &a.edges {
-            if picks.iter().any(|p| p.edge == e) {
+            stop.check()?;
+            budget.charge(1)?;
+            if !seen.insert(e) {
                 return Ok(None);
             }
-            let Some(p) = pick(body, e, d.mm()) else {
+            let Some(mut p) = pick(body, e, d.mm()) else {
                 return Ok(None);
             };
+            if round {
+                let Some(back) = round_back(body, &p) else {
+                    return Ok(None);
+                };
+                p.size = back;
+            }
             picks.push(p);
         }
     }
@@ -300,6 +337,10 @@ pub(crate) fn passes(
     }
     let mut candidates = Vec::new();
     for i in 0..count {
+        if stops.is_some() {
+            stop.check()?;
+            budget.charge(i as u64)?;
+        }
         for j in 0..i {
             candidates_of(body, &picks, i, j, &mut candidates);
         }
@@ -318,10 +359,35 @@ pub(crate) fn passes(
     let mut meetings: Vec<[usize; 2]> = Vec::new();
     // each end that meets another pick, with the most of its edge a band there takes
     let mut met: Vec<(usize, VertexId, f64)> = Vec::new();
+    // a pick with a square end beside another that ends on the face across
+    let mut apart = None;
     for c in &candidates {
         let Some(takes) = meeting(body, &picks, c, roundoff) else {
             continue;
         };
+        let square = |k: usize, v: VertexId| {
+            stops.is_some_and(|old| {
+                picks.get(k).is_some_and(|p| {
+                    !old.contains(&(p.edge, v)) && crate::plan::continues_at(body, p.edge, c.e, v)
+                })
+            })
+        };
+        let [i, j] = c.picks;
+        let [vi, vj] = c.at;
+        match (square(i, vi), square(j, vj)) {
+            (true, true) => continue,
+            (false, false) if rounds => continue,
+            (false, false) => {}
+            (one, _) => {
+                // (the least by id, whatever the order of the picks)
+                let e = picks.get(if one { i } else { j }).map(|p| p.edge);
+                apart = apart.into_iter().chain(e).min();
+                if !meetings.contains(&c.picks) {
+                    meetings.push(c.picks);
+                }
+                continue;
+            }
+        }
         for ((&k, v), took) in c.picks.iter().zip(c.at).zip(takes) {
             match met.iter_mut().find(|(i, w, _)| (*i, *w) == (k, v)) {
                 Some((_, _, most)) => *most = most.max(took),
@@ -525,7 +591,7 @@ pub(crate) fn passes(
     Ok(Some(Passes {
         turns,
         meets,
-        covered,
+        covered: covered.or(apart),
     }))
 }
 
@@ -537,18 +603,7 @@ fn components(count: usize, adjacent: &[[usize; 2]], detached: &[bool]) -> Vec<u
         if detached.get(i) != Some(&false) || detached.get(j) != Some(&false) {
             continue;
         }
-        let (Some(&ci), Some(&cj)) = (component.get(i), component.get(j)) else {
-            continue;
-        };
-        if ci == cj {
-            continue;
-        }
-        let (keep, merge) = (ci.min(cj), ci.max(cj));
-        for c in &mut component {
-            if *c == merge {
-                *c = keep;
-            }
-        }
+        join(&mut component, i, j);
     }
-    component
+    (0..count).map(|i| root(&mut component, i)).collect()
 }

@@ -555,3 +555,96 @@ fn a_bend_not_read_joins_nothing() {
     set.set();
     assert_eq!(ask(both, 1_000_000, &set), Err(crate::InsertError::Stopped));
 }
+
+/// Row `PF13149`: a round's pick in many pieces, across a narrow flat from another, is one edge with them, read
+/// at a price that grows as the pieces do; a long spline among the picks is paid for by its poles, and what
+/// ends the read is told as itself.
+#[test]
+fn a_pick_in_many_pieces_is_read_at_the_price_of_its_pieces() {
+    let doc = Document::default();
+    let corners = [
+        [3.6, 0.0],
+        [25.0, 0.0],
+        [25.0, 25.0],
+        [0.0, 25.0],
+        [0.0, 3.5],
+        [1.1, 0.9],
+        [2.3, 0.3],
+    ];
+    let sides = (0..7).map(|i| {
+        let [a, b] = [corners[i], corners[(i + 1) % 7]];
+        let at = |p: [f64; 2]| scx_num::vector2d::Point2::new(p[0], p[1]);
+        scx_planar::Segment::line(at(a), at(b))
+    });
+    let region = scx_planar::Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(20.0));
+    let whole = with_cx(|cx| scx_make::extrude(&region, &Frame::WORLD, span, cx))
+        .unwrap()
+        .body;
+    let used = [16_u32, 64].map(|n| {
+        let mut body = whole.clone();
+        for i in 1..n {
+            let z = 20.0 * f64::from(i) / f64::from(n);
+            let e = near(&body, [0.0, 3.5, 0.5 * (z + 20.0)]);
+            let t = {
+                let edge = body.edge(e).unwrap();
+                let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                    unreachable!()
+                };
+                let (a, b) = (edge.start().point().z, edge.end().point().z);
+                interval.min() + (z - a) / (b - a) * (interval.max() - interval.min())
+            };
+            body = with_cx(|cx| scx_local::split_edge(&body, e, t, cx))
+                .unwrap()
+                .done
+                .body;
+        }
+        let pieces: std::collections::BTreeSet<_> = (0..n)
+            .map(|i| {
+                near(
+                    &body,
+                    [0.0, 3.5, 20.0 * (f64::from(i) + 0.5) / f64::from(n)],
+                )
+            })
+            .collect();
+        assert_eq!(pieces.len(), n as usize);
+        let edges = pieces
+            .iter()
+            .copied()
+            .chain([near(&body, [1.1, 0.9, 10.0])]);
+        let asks = [BlendAsk {
+            edges: edges.collect(),
+            size: radius(6.0),
+            section: Section::Circle,
+        }];
+        let run = super::Run {
+            pieces: pieces.iter().map(|&e| (e, 0)).collect(),
+            at: std::collections::BTreeSet::new(),
+            ends: None,
+        };
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let settings = scx_brep::op::Settings::new();
+            let mut scratch = scx_brep::op::Scratch::new();
+            let cx =
+                scx_brep::op::Cx::new(&doc, &settings, &mut scratch, stop, &scx_brep::op::NoTrace);
+            let got = super::across_from_one(&body, &asks, &run, &mut budget, &cx);
+            (got.map_err(|e| e.kind()), budget.used())
+        };
+        let (got, used) = read(u64::MAX, &Stop::new());
+        assert_eq!(got, Ok(true));
+        assert_eq!(read(used, &Stop::new()).0, Ok(true));
+        assert_eq!(
+            read(used - 1, &Stop::new()).0,
+            Err(scx_num::error::ErrorKind::Exhausted)
+        );
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(
+            read(u64::MAX, &stop).0,
+            Err(scx_num::error::ErrorKind::Cancelled)
+        );
+        used
+    });
+    assert!(used[1] > used[0] && used[1] <= 4 * used[0], "{used:?}");
+}

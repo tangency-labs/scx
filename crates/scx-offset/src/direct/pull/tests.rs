@@ -428,3 +428,54 @@ fn a_top_closed_between_nets_tells_the_work_of_the_nets() {
     let stopped = super::super::bare(&nets, &[top], request, &mut cx);
     assert!(matches!(stopped, Err(OffsetError::Stopped)));
 }
+
+/// A ring on one net, and a ring cut beside its axis into nets of their own, are rings in pieces, and a lone
+/// patch is none. All that is read is paid for: with less the look runs out, and a stop ends it.
+#[test]
+fn the_look_for_a_ring_on_nets_is_paid_for() {
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let [r, tube] = [10.0, 3.0].map(Length::from_mm);
+    let ring = scx_make::torus(&Frame::WORLD, r, tube, &mut own.cx(&doc));
+    let ring = ring.unwrap().body;
+    let all = |b: &Brep| -> Vec<FaceId> { b.faces().map(Face::id).collect() };
+    let beside = Frame::new(Point3::new(2.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let beside = Surface::Plane(scx_surface::Plane::new(beside));
+    let tool = [scx_boolean::Tool::Surface(&beside)];
+    let cut = scx_boolean::split_faces(&ring, &all(&ring), &tool, &mut own.cx(&doc));
+    let cut = cut.unwrap().body;
+    assert!(cut.faces().len() > 1);
+    for b in [&ring, &cut] {
+        let b = scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        let asks: Vec<_> = (all(&b).into_iter())
+            .map(|f| (f, Length::from_mm(0.5)))
+            .collect();
+        let look = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let is = in_pieces(&b, &asks, &mut Meter::new(&mut budget, stop));
+            (budget.used(), is)
+        };
+        let (used, is) = look(u64::MAX, &Stop::new());
+        assert!(is.unwrap() && used > 0);
+        for part in 0..16 {
+            let (_, short) = look(used * part / 16, &Stop::new());
+            assert!(short.is_err_and(|e| e.kind() == ErrorKind::Exhausted));
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (_, stopped) = look(u64::MAX, &stop);
+        assert!(stopped.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
+    }
+    let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]].map(|[x, y]| Point2::new(x, y));
+    let sides = corners.iter().zip(corners.iter().cycle().skip(1));
+    let sides = sides.map(|(&start, &end)| Segment::Line { start, end });
+    let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let patch = scx_make::sheet(&[region], &Frame::WORLD, &mut own.cx(&doc));
+    let patch = scx_bodyq::nurbs_twin(&patch.unwrap().body, &[])
+        .unwrap()
+        .body;
+    let asks = [(all(&patch)[0], Length::from_mm(0.5))];
+    let mut budget = Budget::unlimited();
+    let lone = in_pieces(&patch, &asks, &mut Meter::new(&mut budget, &Stop::new()));
+    assert!(!lone.unwrap());
+}

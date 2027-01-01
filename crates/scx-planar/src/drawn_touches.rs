@@ -37,7 +37,7 @@
 //!   taken as given, so a touch in it is refused as one.
 
 use scx_algo::box_tree::BoxTree;
-use scx_base::union_find::{join, root};
+use scx_base::union_find::{groups, join};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::{Point2, Vec2};
@@ -430,12 +430,8 @@ fn places(loops: &[Pending], touches: &[Touch], rooms: &[Room], zone: f64) -> Ve
             cells.entry((x, y)).or_insert(k);
         }
     }
-    let mut groups: BTreeMap<usize, Vec<&Touch>> = BTreeMap::new();
-    for (k, t) in touches.iter().enumerate() {
-        groups.entry(root(&mut parent, k)).or_default().push(t);
-    }
-    groups
-        .into_values()
+    groups(&mut parent, touches.iter().enumerate())
+        .into_iter()
         .filter_map(|here| {
             let mut through: Vec<At> = here.iter().flat_map(|t| t.at).collect();
             through.sort_unstable();
@@ -454,7 +450,7 @@ fn places(loops: &[Pending], touches: &[Touch], rooms: &[Room], zone: f64) -> Ve
                 .collect();
             let least = |of: &[Point2]| {
                 let of = of.iter().copied();
-                of.min_by(|a, b| crate::pinch::in_order(*a, *b))
+                of.min_by(|a, b| a.value_cmp(*b))
             };
             // a point found on one circle can be a bit off another, which then cannot start there
             let starts = |p: &Point2| {

@@ -983,6 +983,189 @@ fn a_block_that_leans_out_of_the_mouth_under_the_fill_is_no_low_boss() {
     }
 }
 
+/// An arm high over the fill holds the boss to the wall, so that its faces run on into the part's: the blind hole
+/// beside it is kept open as without the arm. A bore down such a boss is refused by name, and so is a pocket
+/// in its side that the fill reaches.
+#[test]
+fn a_round_goes_round_a_boss_with_an_arm_to_the_wall() {
+    let holed = cut(&step(), &post([30.0, -3.0], 1.0, [-4.0, 1.0], 35.0));
+    let arm = block([30.6, -3.4, 8.0], [31.3, 1.0, 9.0]);
+    let boss = union(&holed, &post([31.0, -3.0], 1.0, [0.0, 10.0], 35.0));
+    let part = union(&boss, &arm);
+    let hole = |y: f64| [30.0 - half(y, -3.0, 1.0), 30.0 + half(y, -3.0, 1.0)];
+    let foot = |y: f64| [31.0 - half(y, -3.0, 1.0), 31.0 + half(y, -3.0, 1.0)];
+    let takes = vol(&part) - vol(&boss);
+    let pocket = block([31.2, -2.7, 0.1], [31.6, -1.5, 0.35]);
+    let bore = post([31.4, -3.4], 0.2, [0.5, 30.0], 35.0);
+    for r in [2.5, 3.4, 4.0, 6.0] {
+        let what = format!("an arm, round {r}");
+        right(&part, r, want(r, 10.0, 4.0, hole, foot) + takes, &what);
+        let made = fillet(&cut(&part, &pocket), &[p3(2.0, 0.0, 0.0)], r);
+        // the fill is lower than the pocket where it meets the boss
+        if r < 3.0 {
+            let whole = fillet(&part, &[p3(2.0, 0.0, 0.0)], r).unwrap();
+            let less = vol(&part) - vol(&cut(&part, &pocket));
+            close(vol(&made.unwrap()), vol(&whole) - less, 2e-9, &what);
+        } else {
+            let e = made.map(|b| vol(&b)).expect_err(&what);
+            assert!(sealed(&e), "{what}: {e}");
+        }
+        let e = fillet(&cut(&part, &bore), &[p3(2.0, 0.0, 0.0)], r).expect_err(&what);
+        assert_eq!(e.kind(), ErrorKind::Refused, "{what}: {e}");
+    }
+}
+
+/// A square hole, a whole side of it under the boss: blind it is kept open beside the boss, and the walls of the hole
+/// that only the boss's underside meets are no hole in the boss.
+#[test]
+fn a_round_goes_round_a_boss_over_a_whole_side_of_a_square_hole() {
+    let holed = cut(&step(), &block([29.0, -4.0, -4.0], [31.0, -2.0, 1.0]));
+    let hole = |y: f64| {
+        if (-4.0..=-2.0).contains(&y) {
+            [29.0, 31.0]
+        } else {
+            [0.0, 0.0]
+        }
+    };
+    let foot = |y: f64| {
+        if (-4.5..=-1.5).contains(&y) {
+            [30.5, 32.0]
+        } else {
+            [0.0, 0.0]
+        }
+    };
+    for top in [0.5, 5.0] {
+        let b = union(&holed, &block([30.5, -4.5, 0.0], [32.0, -1.5, top]));
+        for r in [2.5, 6.0] {
+            let what = format!("square, {top} high, round {r}");
+            right(&b, r, want(r, top, 4.0, hole, foot), &what);
+        }
+    }
+}
+
+/// A bridge on two feet in the band stays on the body, and a blind bore down it that ends higher than the fill
+/// stays open: it was filled with no word of it.
+#[test]
+fn a_bore_over_the_fill_in_a_boss_on_two_feet_stays_open() {
+    let bridge = cut(
+        &block([28.0, -3.0, 0.0], [34.0, -1.0, 6.0]),
+        &block([29.5, -5.0, -1.0], [32.5, 1.0, 4.0]),
+    );
+    let whole = union(&step(), &bridge);
+    for floor in [1.0, 2.5, 4.0, 5.0] {
+        let down = post([28.8, -2.0], 0.3, [floor, 9.0], 35.0);
+        for r in [3.0] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("floor {floor}, round {r}, {proofs:?}");
+                let want = vol(&cut(&rounded(&whole, r, proofs).unwrap(), &down));
+                let made = rounded(&cut(&whole, &down), r, proofs);
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&made, &what);
+                close(vol(&made), want, 1e-9, &what);
+            }
+        }
+    }
+}
+
+/// A boss 1.2 wide about `(30, -4.4)` across the mouth of a hole about `(30, -6)`, the near end of that mouth 5 from
+/// the wall: a round under 5 is clear of the mouth and stands against the boss, 3.2 from the wall.
+fn past_the_mouth(top: f64) -> Brep {
+    let holed = cut(&step(), &post([30.0, -6.0], 1.0, [-30.0, 1.0], 35.0));
+    union(&holed, &post([30.0, -4.4], 1.2, [0.0, top], 35.0))
+}
+
+/// The fill is clear of the hole's mouth but not of the boss across it: a pocket in the boss's side to the wall was
+/// filled with no word of it. It is refused by name, also where the boss runs on into the part, by an arm to the
+/// wall or a bore through the plate, and where the fill is lower than the pocket it is built.
+#[test]
+fn a_round_clear_of_the_mouth_does_not_fill_a_pocket_in_the_boss() {
+    let low = block([29.7, -3.8, 0.05], [30.3, -2.0, 0.2]);
+    let round = {
+        let at = frame(p3(30.0, -3.7, 0.13), Vec3::Y, Vec3::X);
+        with_cx(|cx| scx_make::cylinder(&at, mm(0.1), mm(1.4), cx))
+            .unwrap()
+            .body
+    };
+    let high = block([29.7, -3.8, 0.5], [30.3, -2.0, 0.8]);
+    let arm = union(
+        &past_the_mouth(10.0),
+        &block([29.6, -4.8, 8.0], [30.3, 1.0, 9.0]),
+    );
+    let through = cut(
+        &past_the_mouth(4.0),
+        &post([30.0, -4.6], 0.2, [-40.0, 9.0], 35.0),
+    );
+    let parts = [
+        ("low", past_the_mouth(1.0)),
+        ("high", past_the_mouth(4.0)),
+        ("with an arm", arm),
+        ("bored through", through),
+    ];
+    for (name, whole) in &parts {
+        for (pocket, tool) in [
+            ("square", &low),
+            ("round", &round),
+            ("over the fill", &high),
+        ] {
+            let part = cut(whole, tool);
+            let what = format!("{name}, {pocket} pocket");
+            full_clean(&part, &what);
+            let takes = vol(whole) - vol(&part);
+            // at 3.4 the fill is lower than every pocket, but sampled the round one is refused
+            let least = if pocket == "round" { 4.1 } else { 3.4 };
+            for r in [least, 4.5, 4.9] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{what}, round {r}, {proofs:?}");
+                    let made = rounded(&part, r, proofs);
+                    // these may be refused as too large a size, before the pocket is looked at
+                    let too_large = *name == "bored through"
+                        || proofs == Proofs::Sample
+                            && (*name == "with an arm" || pocket == "round");
+                    // the boss is 3.2 from the wall
+                    let floor = match pocket {
+                        "square" => 0.05,
+                        "round" => 0.03,
+                        _ => 0.5,
+                    };
+                    if fill(-3.2, r) > floor {
+                        let e = made.map(|b| vol(&b)).expect_err(&what);
+                        let named = sealed(&e) || too_large && e.kind() == ErrorKind::Refused;
+                        assert!(named, "{what}: {e}");
+                    } else if let (true, Err(e)) = (too_large, &made) {
+                        assert_eq!(e.kind(), ErrorKind::Refused, "{what}: {e}");
+                    } else {
+                        let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                        full_clean(&made, &what);
+                        let plain = rounded(whole, r, proofs).unwrap();
+                        close(vol(&made), vol(&plain) - takes, 2e-9, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// And a blind bore down that boss stays open below the fill's height, where 0.0014 of it was filled at 4.9, and
+/// where it ends higher than the fill.
+#[test]
+fn a_round_clear_of_the_mouth_keeps_a_bore_in_the_boss_open() {
+    for (top, floor) in [(0.3, 0.1), (4.0, 0.1), (4.0, 2.0), (6.0, 5.0)] {
+        let down = post([30.0, -3.9], 0.2, [floor, 9.0], 70.0);
+        let whole = past_the_mouth(top);
+        let part = cut(&whole, &down);
+        for r in [3.4, 4.1, 4.9] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{top} high from {floor}, round {r}, {proofs:?}");
+                let want = vol(&cut(&rounded(&whole, r, proofs).unwrap(), &down));
+                let made = rounded(&part, r, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&made, &what);
+                assert_eq!(shells(&made), 1, "{what}");
+                close(vol(&made), want, 1e-9, &what);
+            }
+        }
+    }
+}
+
 /// With a bore through its side, which the fill would run into.
 #[test]
 fn a_boss_bored_through_its_side_across_a_hole_is_refused_by_name() {

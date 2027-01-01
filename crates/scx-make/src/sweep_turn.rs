@@ -269,7 +269,23 @@ pub(crate) fn turned(
     let mut budget = cx.budget();
     let out = scx_planar::boolean(&refs, &[], RegionOp::Union, res, &mut budget, cx.stop)
         .map_err(SweepSolidError::Planar)?;
-    Ok(out.into_iter().map(|p| p.region).collect())
+    unpinched(out)
+}
+
+/// The regions of `pieces`, none of which touches itself at a point: its sweep would touch itself
+/// along a curve, and bound no solid.
+///
+/// # Errors
+/// [`SweepSolidError::Planar`] of [`scx_planar::RegionBooleanError::Pinched`].
+pub(crate) fn unpinched(
+    pieces: Vec<scx_planar::RegionPiece>,
+) -> Result<Vec<Region>, SweepSolidError> {
+    if pieces.iter().any(|p| !p.region.pinches().is_empty()) {
+        return Err(SweepSolidError::Planar(
+            scx_planar::RegionBooleanError::Pinched,
+        ));
+    }
+    Ok(pieces.into_iter().map(|p| p.region).collect())
 }
 
 /// A circular segment read as its centre, radius, start angle and signed sweep

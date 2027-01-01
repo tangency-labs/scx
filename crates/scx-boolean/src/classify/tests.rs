@@ -572,10 +572,12 @@ fn joins_keep_the_lowest_member_across_gaps() {
     assert_eq!(set.root(d), b);
     assert_eq!(set.root(outside), outside);
     assert_eq!(set.root(a), a);
+    assert_eq!(set.groups(), [vec![a], vec![b, c, d]]);
     set.join(d, a);
     for f in [d, a, c, b] {
         assert_eq!(set.root(f), a);
     }
+    assert_eq!(set.groups(), [[a, b, c, d]]);
 }
 
 #[test]

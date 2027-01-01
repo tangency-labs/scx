@@ -778,31 +778,62 @@ fn the_angle_holds_with_smooth_vertices_and_away_from_the_origin() {
     }
 }
 
-/// PF6127 (`bug:loft-changes-at-a-smooth-split`): a smooth vertex in the middle of a
-/// section's side changes the loft. The concave square (sag 2) lofted to a circle r 5 at z 20,
-/// the four sides whole or each cut at its middle. Left free: the pin's 3539.690248 whole (the
-/// ruled skin of the exact arcs, integrated apart from both kernels to 3539.690247847) and
-/// 3548.631142 cut. Leaving at 15° and arriving at 30°, the wall that holds both angles at every
-/// point of its ends, integrated apart from the kernel: whole 5177.184734, cut 5158.620948 (from
-/// the points of the free loft). The pin's, turned at the control points, are 5278.116014 and
-/// 5105.367867, up to 7.5° and 1.1° off the angle.
+/// Issue 1497 (`bug:loft-changes-at-a-smooth-split`): a smooth vertex in the middle of a
+/// section's side is where a face ends and nothing of the shape. The concave square (sag 2) lofted
+/// to a circle r 5 at z 20, the four sides whole or each cut at its middle. Left free: the ruled
+/// skin of the exact arcs, integrated apart from both kernels to 3539.690247847. Leaving at 15° and
+/// arriving at 30°, the wall that holds both angles at every point of its ends, integrated apart
+/// from the kernel: 5177.184734. A loft saved before keeps its shape by `LoftRules::as_saved`
+/// (PF6127): cut, the pin's 3548.631142 left free, and 5158.620948 at the angles (integrated apart
+/// too, from the points of that free loft).
 #[test]
-fn a_smooth_split_in_a_section_changes_the_loft() {
+fn a_smooth_split_in_a_section_keeps_the_loft() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
-    for (split, faces, pin_free, held) in [
-        (false, 6, 3_539.690_248, 5_177.184_734_411),
-        (true, 10, 3_548.631_142, 5_158.620_948),
+    let whole = [3_539.690_247_847, 5_177.184_734_411];
+    let cut = [3_548.631_142, 5_158.620_948];
+    for (split, faces, rule, [left_free, held]) in [
+        (
+            false,
+            6,
+            LoftRules::as_saved().with_whole_curves(true),
+            whole,
+        ),
+        (
+            true,
+            10,
+            LoftRules::as_saved().with_whole_curves(true),
+            whole,
+        ),
+        (false, 6, LoftRules::as_saved(), whole),
+        (true, 10, LoftRules::as_saved(), cut),
     ] {
         let sections = [concave_square_cut(0.0, 2.0, split), circle(20.0, 5.0)];
-        assert_near(vol(&free(&sections)), pin_free, "left free");
-        let b = leaving(&sections, ends).unwrap().body;
-        assert_eq!(b.faces().count(), faces, "split {split}");
-        assert_valid(&b);
-        let v = vol(&b);
-        assert!(
-            (v - held).abs() <= 1e-9 * held,
-            "split {split}: {v} vs {held}"
-        );
+        for (how, want) in [
+            (
+                Loft::new(LoftRules::as_saved().with_whole_curves(true)),
+                left_free,
+            ),
+            (
+                Loft::new(LoftRules::as_saved().with_whole_curves(true))
+                    .with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1])),
+                held,
+            ),
+        ] {
+            let how = how.with_rules(rule);
+            let b = loft(
+                &sections,
+                &how,
+                &mut PlainCx::new().cx(&Document::default()),
+            );
+            let b = b.unwrap().body;
+            assert_eq!(b.faces().count(), faces, "split {split}");
+            assert_valid(&b);
+            let v = vol(&b);
+            assert!(
+                (v - want).abs() <= 1e-9 * want,
+                "split {split}, {rule:?}: {v} vs {want}"
+            );
+        }
     }
 }
 
@@ -1318,9 +1349,9 @@ fn kept() -> Vec<Kept> {
     ]
 }
 
-/// Under [`LeaveRule::ControlPoints`] a loft is the one built before the angle was held along
-/// the whole end, bit for bit, solid and sheet, and nothing is said of its angle; without it the
-/// loft is another one, or refused.
+/// Under [`LeaveRule::ControlPoints`] and `LoftRules::as_saved` a loft is the one built before the
+/// angle was held along the whole end, bit for bit, solid and sheet, and nothing is said of its
+/// angle; without them the loft is another one, or refused.
 #[test]
 fn the_rule_of_before_gives_the_lofts_of_before() {
     let doc = Document::default();
@@ -1330,7 +1361,7 @@ fn the_rule_of_before_gives_the_lofts_of_before() {
         if limited {
             how = how.with_limited_swell();
         }
-        let old = how.clone().with_leave_rule(LeaveRule::ControlPoints);
+        let old = (how.clone()).with_leave_rule(LeaveRule::ControlPoints);
         let old = loft(&sections, &old, &mut PlainCx::new().cx(&doc)).unwrap();
         assert_valid(&old.body);
         assert_near(vol(&old.body), volume, what);

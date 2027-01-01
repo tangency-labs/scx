@@ -10,14 +10,14 @@ use scx_p21::product::{self, ItemKind};
 use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, P21Error, Param, protocol};
 
-use crate::complete::{WITH_DISC, WITH_OPERATION, is_new, turn};
+use crate::complete::{self, Later, SEVERAL_TYPES, WITH_DISC, WITH_OPERATION};
 use crate::composite;
 use crate::construction::ConstructionKind;
 use crate::curves::{self, CurveSetKind, ImportedCurves};
 use crate::error::StepError;
 use crate::external;
 use crate::places::{BodyPlaces, BodySource, Numbering};
-use crate::products::{self, Lengths, ProductTree, Related, is_new_body};
+use crate::products::{self, Lengths, ProductTree, Related};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
@@ -40,6 +40,7 @@ pub struct ReadOptions {
     /// allowance (its stated uncertainty, never below the document's zone). Only
     /// [`import`](crate::import), [`build_body`](crate::build_body) and
     /// [`build_closing_gaps`](crate::build_closing_gaps) act on it; a body that closes as written is built as written.
+    /// The voids of a solid so closed do not get the check of the others ([`Note::VoidsNotHeld`](crate::Note)).
     pub close_gaps: bool,
     /// Heal a built body the import check faults (PT29, the pin's import-time heal):
     /// `scx_repair::heal` with failing items skipped, kept only when the check then finds
@@ -212,7 +213,8 @@ pub struct ImportedBody {
     /// of several shells of a model has the number of each ([`BodySource::numbers`]), and this is
     /// the first. A body of the file's unlisted topology comes after all of these. Under
     /// [`Numbering::V0_8`] it is the body's place among those that were read, in the order in which
-    /// their kinds came to be.
+    /// their kinds came to be; one that 0.8.0 read by the first of its types, and that is left out
+    /// since they are not one body, leaves its number unused.
     ///
     /// Closed shells of one surface model that touch are one body for [`read`](crate::read), and
     /// for [`import`](crate::import) a body each ([`build_bodies`](crate::build_bodies)), each with
@@ -316,6 +318,9 @@ pub(crate) struct Whole {
     pub taken: unused::Taken,
     /// The file's product structure, the layers of composite parts among its definitions.
     pub structure: product::ProductStructure,
+    /// Under [`Numbering::V0_8`] the first number past those 0.8.0 gave to what it read
+    /// ([`number_by_turn`]).
+    pub past: Option<usize>,
 }
 
 /// [`read`], and what it is made from. Of the tessellated solids, shells, wires and sets that
@@ -459,11 +464,15 @@ pub(crate) fn read_with(
     // place), or its fault into `skipped`, that of its units first.
     let mut skips_a_part = false;
     let mut apart = Vec::new();
+    // The numbers of 0.8.0 that bodies left out since had, by entity: `once` is how many a body has
+    // that is not planned.
+    let mut unused = Vec::new();
     let mut plan = |entity: u64,
                     name: &str,
                     representation: Option<u64>,
                     context: Result<Resolved, P21Error>,
                     planned,
+                    once: usize,
                     of| {
         let list = match of {
             Of::Part => &mut bodies,
@@ -500,6 +509,10 @@ pub(crate) fn read_with(
             }
             Err(e) => {
                 skips_a_part |= matches!(of, Of::Part);
+                for _ in 0..once {
+                    unused.push((entity, number));
+                    number += 1;
+                }
                 skipped.push(Skipped {
                     entity,
                     why: SkipReason::Malformed(Box::new(e)),
@@ -510,13 +523,14 @@ pub(crate) fn read_with(
     // Whether a representation the products reach lists something read as a body: a body,
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
-    // A body of a kind that was not read once (`complete::is_new`) does not count: what was read
-    // of a file then is still read.
+    // A body that was not read once (`Later::is_new`) does not count: what was read of a file then
+    // is still read.
+    let later = Later::of(ex, &whole);
     let mut lists_any = false;
     let mut read_with: BTreeMap<usize, Result<Resolved, UnitsFault>> = BTreeMap::new();
     for (r, rep) in products.representations.iter().enumerate() {
         // Nor do the units of such a body refuse a file: it is skipped for them.
-        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r) && !is_new_body(i);
+        let lists = |i: &product::Item| own.get(&i.entity) == Some(&r) && !later.is_new(i);
         if rep.items.iter().any(lists) {
             let context = resolve(Some(rep.entity), rep.context)
                 .map_err(|fault| refused(Some(rep.entity), rep.context, fault))?;
@@ -529,10 +543,10 @@ pub(crate) fn read_with(
         Numbering::V0_8 => BodyPlaces::default(),
     };
     let mut turns = BTreeMap::new();
-    let mut met = solids::Met::default();
+    let mut trees = solids::Trees::default();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
-            ItemKind::Body(k) => !is_new(*k),
+            ItemKind::Body(_) => !later.is_new(i),
             // A scan beside a body no representation lists leaves that body to be read.
             ItemKind::Other(name) => {
                 tessellated::is_name(name) && !ex.get(i.entity).is_some_and(tessellated::is_scan)
@@ -548,10 +562,12 @@ pub(crate) fn read_with(
             })
             .collect();
         for (item, kind) in listed {
-            if solids::has_operation(ex, item.entity) {
+            if ex.get(item.entity).is_some_and(skeleton::is_apart) {
+                turns.insert(item.entity, SEVERAL_TYPES);
+            } else if solids::has_operation(ex, item.entity) {
                 turns.insert(item.entity, WITH_OPERATION);
-            } else if is_new(kind) {
-                turns.insert(item.entity, turn(kind));
+            } else if later.is_new(item) {
+                turns.insert(item.entity, later.turn(item.entity, kind));
             }
             let (own, layer) = (own.get(&item.entity), layered.get(&item.entity));
             let (r, of) = match (own, layer) {
@@ -570,17 +586,37 @@ pub(crate) fn read_with(
                 .or_insert_with(|| resolve(representation, by.context));
             let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
             let context = context.map_err(units);
-            let planned = match &context {
-                Ok(c) if kind.is_constructed() => {
-                    let read = solids::plan(ex, item.entity, c, &mut met);
+            let (planned, once) = match &context {
+                Ok(c) => trees.plan(ex, (item.entity, kind), c, opts.numbering),
+                Err(_) => (None, None),
+            };
+            let planned = planned.map_or_else(
+                || skeleton::body(ex, item.entity, kind, opts.closed_models),
+                |read| {
                     read.map(|(planned, has_disc)| {
                         if has_disc {
                             turns.insert(item.entity, WITH_DISC);
                         }
+                        // One that reads only since all types of a solid in a tree are asked, its own
+                        // or one before it, was skipped.
+                        if once.is_none() && opts.numbering == Numbering::V0_8 {
+                            turns.insert(item.entity, SEVERAL_TYPES);
+                        }
                         planned
                     })
+                },
+            );
+            let once = match (&planned, once) {
+                (Err(_), Some(has_disc)) => {
+                    if has_disc {
+                        turns.insert(item.entity, WITH_DISC);
+                    }
+                    1
                 }
-                _ => skeleton::body(ex, item.entity, kind, opts.closed_models),
+                (Err(_), None) if context.is_ok() && opts.numbering == Numbering::V0_8 => {
+                    skeleton::once_read(ex, item.entity, opts.closed_models)
+                }
+                _ => 0,
             };
             plan(
                 item.entity,
@@ -588,6 +624,7 @@ pub(crate) fn read_with(
                 representation,
                 context,
                 planned,
+                once,
                 of,
             );
         }
@@ -614,9 +651,12 @@ pub(crate) fn read_with(
             }
             let context = contexts.first().copied();
             let context = resolve(None, context).map_err(|fault| refused(None, context, fault))?;
+            if opts.numbering == Numbering::File {
+                places.add_all(ex, roots.iter().map(|root| root.0));
+            }
             for (id, kind) in roots {
-                if opts.numbering == Numbering::File {
-                    places.add(ex, id);
+                if ex.get(id).is_some_and(skeleton::is_apart) {
+                    turns.insert(id, SEVERAL_TYPES);
                 }
                 let name = ex
                     .get(id)
@@ -625,7 +665,12 @@ pub(crate) fn read_with(
                     .unwrap_or_default()
                     .to_owned();
                 let planned = skeleton::unlisted_body(ex, id, kind, opts.closed_models);
-                plan(id, &name, None, Ok(context), planned, Of::Part);
+                let once = if planned.is_err() && opts.numbering == Numbering::V0_8 {
+                    skeleton::once_read(ex, id, opts.closed_models)
+                } else {
+                    0
+                };
+                plan(id, &name, None, Ok(context), planned, once, Of::Part);
             }
         }
     }
@@ -660,13 +705,21 @@ pub(crate) fn read_with(
             }
         }
     }
-    match opts.numbering {
-        Numbering::File => places.number(ex, [&mut bodies, &mut layers, &mut construction]),
-        Numbering::V0_8 => {
-            number_by_turn([&mut bodies, &mut layers, &mut construction], &turns);
-            BodyPlaces::as_counted([&mut bodies, &mut layers, &mut construction]);
+    let past = match opts.numbering {
+        Numbering::File => {
+            places.number(ex, [&mut bodies, &mut layers, &mut construction]);
+            None
         }
-    }
+        Numbering::V0_8 => {
+            let past = number_by_turn(
+                [&mut bodies, &mut layers, &mut construction],
+                &turns,
+                unused,
+            );
+            BodyPlaces::as_counted([&mut bodies, &mut layers, &mut construction]);
+            Some(past)
+        }
+    };
     of_units.sort_by_key(|(representation, _)| *representation);
     warnings.extend(of_units.into_iter().map(|(_, w)| w));
     warnings.extend(apart);
@@ -676,7 +729,10 @@ pub(crate) fn read_with(
         .iter()
         .map(|m| (m.entity, m.representation))
         .collect();
-    let mut lengths = Lengths::default();
+    let mut lengths = Lengths {
+        later: later.clone(),
+        ..Lengths::default()
+    };
     let mut placing = Vec::new();
     for m in &meshes {
         let length = contexts.length(m.context);
@@ -688,8 +744,8 @@ pub(crate) fn read_with(
     // is said.
     let origins: BTreeSet<usize> = whole.maps.iter().map(|m| m.representation).collect();
     let of_parts: BTreeSet<usize> = products.maps.iter().map(|m| m.representation).collect();
-    let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_)) && !is_new_body(i);
-    let other = |i: &product::Item| set_by.contains_key(&i.entity) || is_new_body(i);
+    let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_)) && !later.is_new(i);
+    let other = |i: &product::Item| set_by.contains_key(&i.entity) || later.is_new(i);
     let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
     let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
     let both = whole.representations.iter().zip(&products.representations);
@@ -753,7 +809,7 @@ pub(crate) fn read_with(
     }
     let (marked, marks) = shapes::alternatives(ex, products);
     let related = Related::new(|e| ex.get(e), products);
-    let alternatives = shapes::kept_apart(products, &related, marked);
+    let alternatives = shapes::kept_apart(products, &related, marked, &later);
     let entity = |(&body, &r): (&u64, &usize)| Some((body, whole.representations.get(r)?.entity));
     let by_sketch = sketched.iter().chain(&set_by);
     let by_sketch = by_sketch.map(|(item, by)| (item, &by.0));
@@ -921,24 +977,50 @@ pub(crate) fn read_with(
         holding,
         taken,
         structure: whole,
+        past,
     })
 }
 
-/// Numbers the bodies in all of `lists` by the turn in which their kind came to be read ([`turn`]),
-/// and puts each list in the order of the numbers, so that those of earlier turns keep theirs.
-/// `turns` has the entities whose turn is not the first.
-fn number_by_turn(mut lists: [&mut Vec<ImportedBody>; 3], turns: &BTreeMap<u64, u8>) {
+/// Numbers the bodies in all of `lists` by the turn in which they came to be read
+/// ([`complete::turn`]), and puts each list in the order of the numbers, so that those of earlier
+/// turns keep theirs. `turns` has the entities whose turn is not the first, `unused` the entities
+/// and numbers of bodies left out that 0.8.0 read: they are counted in their turn, and no other
+/// gets their numbers.
+///
+/// Gives the first number past them all but the bodies of several types, and the trees that 0.8.0
+/// refused for one ([`SEVERAL_TYPES`]). From there it numbered the shells of models whose shells touch
+/// ([`skeleton::touching`]), which only the import tells: those bodies come after as many numbers as
+/// that can take.
+fn number_by_turn(
+    mut lists: [&mut Vec<ImportedBody>; 3],
+    turns: &BTreeMap<u64, u8>,
+    mut unused: Vec<(u64, usize)>,
+) -> usize {
     if turns.is_empty() {
-        return;
+        return lists.iter().map(|l| l.len()).sum::<usize>() + unused.len();
     }
-    let mut all: Vec<&mut ImportedBody> = lists.iter_mut().flat_map(|l| l.iter_mut()).collect();
-    all.sort_by_key(|b| (turns.get(&b.entity).copied().unwrap_or_default(), b.number));
-    for (number, b) in all.into_iter().enumerate() {
-        b.number = number;
+    let several = |id: &u64| turns.get(id) == Some(&SEVERAL_TYPES);
+    let (mut past, mut shells) = (unused.len(), 0);
+    for b in lists.iter().flat_map(|l| l.iter()) {
+        if !several(&b.entity) {
+            past += 1;
+            if skeleton::closed_together(b) {
+                shells += b.shells.len() - 1;
+            }
+        }
+    }
+    let read = lists.iter_mut().flat_map(|l| l.iter_mut());
+    let read = read.map(|b| (b.entity, &mut b.number));
+    let left_out = unused.iter_mut().map(|(id, number)| (*id, number));
+    let mut all: Vec<(u64, &mut usize)> = read.chain(left_out).collect();
+    all.sort_by_key(|(id, number)| (turns.get(id).copied().unwrap_or_default(), **number));
+    for (at, (_, number)) in all.into_iter().enumerate() {
+        *number = if at < past { at } else { at + shells };
     }
     for list in lists {
         list.sort_by_key(|b| b.number);
     }
+    past
 }
 
 /// Why the file is refused for the units of `context`, that of the representation
@@ -1011,7 +1093,7 @@ fn any_representation_lists_a_body(ex: &Exchange) -> bool {
             .is_some_and(|items| {
                 items.iter().filter_map(Param::as_ref_id).any(|i| {
                     ex.get(i).is_some_and(|ie| {
-                        product::body_kind(ie.name()).is_some_and(|k| !is_new(k))
+                        complete::turn_of(ie) == Some(0)
                             || (tessellated::is_item(ie) && !tessellated::is_scan(ie))
                     })
                 })

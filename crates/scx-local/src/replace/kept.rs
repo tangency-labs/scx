@@ -74,6 +74,11 @@ pub(crate) struct Picks<'a> {
 }
 
 impl<'a> Picks<'a> {
+    /// Whether no piece is on a curve with a period.
+    pub(super) fn all_open(self) -> bool {
+        (self.pieces.iter()).all(|p| p.curve.domain().period().is_none())
+    }
+
     /// Pieces all certified.
     pub(super) fn sure(pieces: &'a [IntersectionCurve]) -> Self {
         Self {

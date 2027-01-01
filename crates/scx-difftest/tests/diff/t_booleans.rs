@@ -38,6 +38,9 @@
 //! The truth is `expected.volume_mm3` of a case whose one result body is the call's output
 //! (the rig's rule; a case with several results or none gets none). Where the pin disagrees
 //! with a met truth the line says `built truth` alone and the write-up (81 §59) lists it.
+//! Where scx is the one to change, the row is named here: PF13701 for
+//! `3012-filleted-boxes-1e-4-apart-cut` both ways round, whose two flat strips 1e-4 wide
+//! scx drops and the pin keeps.
 //!
 //! **The gate.** This is a progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `booleans_count.txt` records, lands another way at the same rank (a

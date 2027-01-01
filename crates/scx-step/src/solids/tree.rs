@@ -14,16 +14,16 @@
 //! A half space has no end, so no body is made of it: a solid is cut at its surface ([`split`]) and
 //! the one side of it kept.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::sync::Arc;
 
 use scx_boolean::{
     BooleanDefect, BooleanError, BooleanOp, NoItems, Tool, boolean, boolean_all, split,
 };
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeShape};
+use scx_brep::{Brep, Document, EdgeShape, TransformError};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -32,7 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, InvalidValue, Limit, Unsupported};
 use scx_p21::part42::geom::{self, BoxDomain, Solid, SolidOperator};
 use scx_p21::part42::read::Reader;
-use scx_p21::product::{BodyKind, body_kind};
+use scx_p21::product::{BodyKind, body_kind, body_of};
 use scx_p21::{Exchange, P21Error, Param};
 use scx_surface::Surface;
 
@@ -114,12 +114,58 @@ impl What {
 }
 
 /// The nodes read of a file's trees so far: what a further tree has of them is read again for it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Met {
-    nodes: BTreeSet<u64>,
-    /// The lists that solids were made of, by the entity that has each.
-    lists: BTreeSet<u64>,
+    /// The nodes, each with the number of the tree that had it first.
+    nodes: BTreeMap<u64, usize>,
+    /// The lists that solids were made of, by the entity that has each, in the same way.
+    lists: BTreeMap<u64, usize>,
     again: usize,
+    /// The number of the last tree, and what `again` was before it.
+    tree: usize,
+    before: usize,
+    /// Whether the last tree came to a node that 0.8.0 may have read otherwise ([`shells`]).
+    several_types: bool,
+}
+
+impl Met {
+    /// Goes on to the next tree of the file.
+    const fn next(&mut self) {
+        self.tree += 1;
+        self.before = self.again;
+        self.several_types = false;
+    }
+
+    /// Whether the last tree came to a node of several types that [`Count::of_first`] reads
+    /// otherwise. Without one the two counts take the same steps.
+    pub(super) const fn has_several_types(&self) -> bool {
+        self.several_types
+    }
+
+    /// What it was before the last tree, however far that was read.
+    pub(super) fn before_last(&self) -> Self {
+        let before = |met: &BTreeMap<u64, usize>| {
+            let of = met.iter().filter(|(_, tree)| **tree < self.tree);
+            of.map(|(id, tree)| (*id, *tree)).collect()
+        };
+        Self {
+            nodes: before(&self.nodes),
+            lists: before(&self.lists),
+            again: self.before,
+            ..Self::default()
+        }
+    }
+}
+
+/// Puts `#id` in `met` for the tree of that number, and gives whether it is new there.
+fn is_first(met: &mut BTreeMap<u64, usize>, id: u64, tree: usize) -> bool {
+    match met.entry(id) {
+        Entry::Vacant(free) => {
+            free.insert(tree);
+            true
+        }
+        Entry::Occupied(_) => false,
+    }
 }
 
 /// How many entries of lists, or nodes gone through again, are one unit of a build's work.
@@ -144,13 +190,33 @@ pub(super) struct Count<'a> {
     of: u64,
     /// None where a file is read, which has limits of its own and no budget.
     build: Option<Again<'a>>,
+    /// Whether each node is read by its first type alone, as 0.8.0 did.
+    by_first: bool,
 }
 
 impl<'a> Count<'a> {
     /// The count of the solid `#of` where its file is read.
     pub(super) const fn of_file(of: u64, met: &'a mut Met) -> Self {
-        let build = None;
-        Self { met, of, build }
+        met.next();
+        Self {
+            met,
+            of,
+            build: None,
+            by_first: false,
+        }
+    }
+
+    /// The count of the solid `#of` where only what 0.8.0 read it as is asked: a node of several types
+    /// by its first, whatever the others list. It has the limits of a file's read, and as that no
+    /// budget and no stop.
+    pub(super) const fn of_first(of: u64, met: &'a mut Met) -> Self {
+        met.next();
+        Self {
+            met,
+            of,
+            build: None,
+            by_first: true,
+        }
     }
 
     /// Read a tree or a single sweep with the caller's budget and stop.
@@ -169,6 +235,7 @@ impl<'a> Count<'a> {
                 ahead: 0,
                 ended: None,
             }),
+            by_first: false,
         }
     }
 
@@ -205,7 +272,7 @@ impl<'a> Count<'a> {
     /// Counts the node `#id`, before it is read. It is a unit of a build's work.
     fn node(&mut self, id: u64) -> Result<(), P21Error> {
         self.charge(ENTRIES)?;
-        let first = self.met.nodes.insert(id);
+        let first = is_first(&mut self.met.nodes, id, self.met.tree);
         self.add(usize::from(!first))
     }
 
@@ -215,7 +282,7 @@ impl<'a> Count<'a> {
     /// A build is charged for it each time.
     pub(super) fn list(&mut self, id: u64, length: usize) -> Result<(), P21Error> {
         self.charge(length)?;
-        let first = self.met.lists.insert(id);
+        let first = is_first(&mut self.met.lists, id, self.met.tree);
         self.add(if first { 0 } else { length })
     }
 
@@ -435,11 +502,25 @@ fn shells(
 ) -> Result<Option<Vec<ShellPlan>>, P21Error> {
     let e = ex.get(id);
     let name = e.map_or("", |e| e.name());
-    match body_kind(name) {
+    let (first, all) = (body_kind(name), e.and_then(body_of));
+    let by_faces = all.is_some_and(|k| !k.is_constructed());
+    if e.is_some_and(scx_p21::Instance::is_complex) && (by_faces || first != all) {
+        count.met.several_types = true;
+    }
+    let kind = if count.by_first { first } else { all };
+    match kind {
         Some(
             kind @ (BodyKind::ManifoldSolidBrep | BodyKind::BrepWithVoids | BodyKind::FacetedBrep),
         ) => {
-            for (shell, faces) in e.into_iter().flat_map(|e| skeleton::listed(ex, e)) {
+            let listed = |e| {
+                if count.by_first {
+                    Ok(skeleton::listed_by_first(ex, e))
+                } else {
+                    skeleton::listed(ex, id, e)
+                }
+            };
+            let listed = e.map(listed).transpose()?;
+            for (shell, faces) in listed.into_iter().flatten() {
                 // And the shell itself.
                 count.list(shell, faces.len() + 1)?;
                 for id in faces.iter().filter_map(Param::as_ref_id) {
@@ -449,8 +530,12 @@ fn shells(
                     }
                 }
             }
-            let each = &mut || count.go_on();
-            let read = skeleton::body_while(ex, id, kind, ClosedModels::Solids, each)?;
+            let body = if count.by_first {
+                skeleton::first_while
+            } else {
+                skeleton::body_while
+            };
+            let read = body(ex, id, kind, ClosedModels::Solids, &mut || count.go_on())?;
             Ok(Some(read.1))
         }
         Some(BodyKind::ShellBasedSurfaceModel | BodyKind::FaceBasedSurfaceModel) => {
@@ -684,7 +769,11 @@ pub(super) fn build(
                 Some(Space::Body(body)) => {
                     left.charge_copy(body)
                         .map_err(|e| of_boolean(entity, e.into()))?;
-                    let made = copy(body, &by, *cx.doc);
+                    let made = copy(body, &by, *cx.doc, cx.stop);
+                    // Where the stop came while it was made, the copy isn't handed on.
+                    if cx.stop.is_set() {
+                        return Err(BuildError::Cancelled);
+                    }
                     Some(Space::Body(
                         made.map_err(|why| BuildError::tree(entity, why))?,
                     ))
@@ -800,10 +889,17 @@ fn own_points(body: &Brep) -> u64 {
     faces.chain(edges).fold(0, u64::saturating_add)
 }
 
-/// `body` moved by `by`, which may mirror and scale it.
-fn copy(body: &Brep, by: &Affine, doc: Document) -> Result<Brep, TreeFault> {
+/// `body` moved by `by`, which may mirror and scale it. Once `stop` is set the move ends
+/// ([`TransformError::Stopped`]), and one that is whole by then isn't finished. The finish itself
+/// doesn't ask `stop`.
+fn copy(body: &Brep, by: &Affine, doc: Document, stop: &Stop) -> Result<Brep, TreeFault> {
     let mut draft = body.edit();
-    draft.transform(by, &doc).map_err(TreeFault::Copy)?;
+    draft
+        .transform_until(by, &doc, stop)
+        .map_err(TreeFault::Copy)?;
+    if stop.is_set() {
+        return Err(TreeFault::Copy(TransformError::Stopped));
+    }
     let made = draft.finish(&doc);
     made.map(|(body, _)| body)
         .map_err(|why| TreeFault::Unfinished(why.cause))
@@ -914,8 +1010,12 @@ fn side_of(
 ) -> Result<Done, BooleanError> {
     let doc = *cx.doc;
     let sides = split(body, &Tool::Surface(surface), cx)?;
-    let kept = if behind { sides.back } else { sides.front };
     let work = sides.done.report.work;
+    if let Err(e) = sides.all_on_a_side() {
+        cx.scratch.note_unreported(work);
+        return Err(e);
+    }
+    let kept = if behind { sides.back } else { sides.front };
     if kept.is_empty() {
         return Ok((None, work));
     }
@@ -1240,6 +1340,25 @@ mod tests {
         assert_eq!(charged(whole, counted), (true, counted));
         assert!(!charged(whole - 1, counted).0);
         assert!(!charged(whole, counted - 1).0);
+    }
+
+    /// A copy is not made once the build is stopped.
+    #[test]
+    fn a_stopped_copy_is_not_made() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (text, of) = block();
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let body = crate::build(&ex, &of, &mut cx).unwrap().body;
+        let by = Affine::translation(Vec3::new(20.0, 0.0, 0.0));
+        assert_eq!(copy(&body, &by, doc, &stop).unwrap().faces().len(), 6);
+        stop.set();
+        let why = copy(&body, &by, doc, &stop).unwrap_err();
+        assert!(
+            matches!(why, TreeFault::Copy(TransformError::Stopped)),
+            "{why:?}"
+        );
     }
 
     /// A file of one block, and the block read of it.

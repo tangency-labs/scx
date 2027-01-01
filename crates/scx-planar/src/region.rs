@@ -171,10 +171,7 @@ pub(crate) fn held_ends<E>(
                 left = rest;
             }
             pay(cluster.len() as u64 / NEAR_UNIT)?;
-            let least = |a: Point2, b: Point2| {
-                let order = a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
-                if order.is_gt() { b } else { a }
-            };
+            let least = |a: Point2, b: Point2| if a.value_cmp(b).is_gt() { b } else { a };
             let mut joints = cluster.iter().filter_map(|o| o.1);
             let at = match joints.next() {
                 Some(j) if joints.all(|k| k == j) => j,

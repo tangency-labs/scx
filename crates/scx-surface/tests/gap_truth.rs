@@ -946,12 +946,13 @@ fn a_gap_past_its_allowance_far_out_is_still_found_past_it() {
 
 /// PF10652: where rounding keeps the points straddling the allowance the pair stays undecided,
 /// and says so for little more work than the search does by itself. A stop set before is a stop.
+/// The circle is as large as it is far, so no move to the origin takes its rounding away.
 #[test]
 fn a_gap_rounding_cannot_decide_ends_undecided_soon() {
-    let f = leaning(1e7);
+    let f = leaning(0.0);
     let (allowance, width) = (1e-5, 1e-12);
     let aim = Aim::Decide { allowance, width };
-    let (got, used) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &Stop::new());
+    let (got, used) = line_over_circle(&f, [1e7, 5e-4, 1e-5], aim, 1_000_000, &Stop::new());
     let why = |g| match g {
         Err(GapError::Undecided { why, .. }) => why,
         g => panic!("{g:?}"),
@@ -960,8 +961,23 @@ fn a_gap_rounding_cannot_decide_ends_undecided_soon() {
     assert!(used < 20_000, "{used}");
     let stop = Stop::new();
     stop.set();
-    let (got, _) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &stop);
+    let (got, _) = line_over_circle(&f, [1e7, 5e-4, 1e-5], aim, 1_000_000, &stop);
     assert_eq!(why(got), Short::Stopped);
+}
+
+/// #4074: a small pair 10,000,000 mm out is decided as it is stored. Its height is 5.8e-11 under the
+/// allowance and the line's far end 2.5e-7 outside the circle: 1.000305602337e-5 apart, by the
+/// stored numbers in 50 digits.
+#[test]
+fn a_small_pair_far_out_is_decided_as_stored() {
+    let (allowance, width) = (1e-5, 1e-12);
+    let aim = Aim::Decide { allowance, width };
+    let f = leaning(1e7);
+    let (got, used) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 20_000, &Stop::new());
+    let b = got.unwrap_or_else(|e| panic!("{used}: {e:?}"));
+    assert_eq!(b.exceeds(allowance), Some(true), "{b:?}");
+    let truth = 1.000_305_602_337e-5;
+    assert!(b.lower() <= truth && truth <= b.upper(), "{b:?}");
 }
 
 /// PF10652: the search keeps a bracket as narrow as asked while it looks for a lower end past

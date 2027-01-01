@@ -63,8 +63,8 @@ fn square(split: bool, e: f64) -> Vec<Segment> {
         .collect()
 }
 
-/// The loft from the square (z 0) to the circle of radius 5 (z 20), its control points leaving at
-/// 15 and 30 degrees.
+/// The loft from the square (z 0) to the circle of radius 5 (z 20) as a design saved before
+/// 2026-12-24 has it: its control points leaving at 15 and 30 degrees, a split side two curves.
 fn lofted(split: bool) -> Brep {
     let level = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let circle = Segment::circle(p2(0.0, 0.0), 5.0, Sense::Forward);

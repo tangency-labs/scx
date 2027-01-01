@@ -130,7 +130,7 @@ fn proved(
             EdgeShape::Curve { curve, interval } => {
                 rim = rim.max(acc);
                 let at_v = e.start().id() == vertex || e.end().id() == vertex;
-                if shared.is_none() && at_v && e.uses().any(|w| w.face().id() == fb.id()) {
+                if shared.is_none() && at_v && e.fins().any(|fin| fin.face == fb.id()) {
                     shared = Some((curve, *interval));
                 }
             }

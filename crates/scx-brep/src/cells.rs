@@ -43,7 +43,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
@@ -529,22 +529,6 @@ pub(crate) fn point_box(p: Point3<Ivl>) -> Option<Extent3d> {
     Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
 }
 
-/// `bx` with every side moved out by `d` (at least 0), rounded outward so the grown box
-/// still holds every point within `d` of `bx`.
-pub(crate) fn grown(bx: Extent3d, d: f64) -> Option<Extent3d> {
-    let (lo, hi) = (bx.min(), bx.max());
-    let down = |x: f64| round_down(x - d);
-    let up = |x: f64| round_up(x + d);
-    Extent3d::from_bounds(
-        down(lo.x),
-        down(lo.y),
-        down(lo.z),
-        up(hi.x),
-        up(hi.y),
-        up(hi.z),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,13 +541,6 @@ mod tests {
         assert_eq!(p.last().map(|x| x.1), Some(1.0));
         assert!(p.iter().zip(p.iter().skip(1)).all(|(a, b)| a.1 == b.0));
         assert_eq!(parts(2.0, 2.0, 8).collect::<Vec<_>>(), [(2.0, 2.0)]);
-    }
-
-    #[test]
-    fn growing_rounds_outward() {
-        let b = Extent3d::from_bounds(0.1, 0.2, 0.3, 0.4, 0.5, 0.6);
-        let g = b.and_then(|b| grown(b, 0.1));
-        assert!(g.is_some_and(|g| g.min().x <= 0.1 - 0.1 && g.max().z >= 0.6 + 0.1));
     }
 }
 

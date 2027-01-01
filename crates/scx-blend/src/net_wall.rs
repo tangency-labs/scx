@@ -1227,8 +1227,8 @@ impl Part {
     }
 }
 
-/// What of `body` is on the `side` of `by`. `None` where `by` does not divide it, or the split or
-/// the part is refused.
+/// What of `body` is on the `side` of `by`. `None` where `by` does not divide it or does not reach
+/// a part of it, or the split or the part is refused.
 ///
 /// # Errors
 ///
@@ -1247,6 +1247,10 @@ fn side_of(
     let Some(sides) = step(sides, at, cx)? else {
         return Ok(None);
     };
+    // a part `by` does not reach is on neither side: it would be lost
+    if sides.all_on_a_side().is_err() {
+        return Ok(None);
+    }
     let keep = match side {
         FaceSide::Front => &sides.front,
         FaceSide::Back => &sides.back,
@@ -1277,12 +1281,13 @@ fn side_of(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use scx_boolean::{BooleanDefect, BooleanError, BooleanRefusal};
     use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings, WarningKind};
     use scx_brep::{Document, Origins};
     use scx_num::budget::Stop;
+    use scx_num::vector2d::Point2;
 
     use super::*;
 
@@ -1438,6 +1443,51 @@ mod tests {
             cx.scratch.note_charged(before);
             blend_beside_net_walls(&b, asks, &BlendOptions::default(), route, 0, cx)
         })
+    }
+
+    /// A flat net at x = 4 cuts a block 10 x 10 x 10, and the side asked for is 400 or 600. With a
+    /// second block clear of the net there is no such side: that block is on neither, and is not dropped.
+    #[test]
+    fn a_part_the_net_does_not_reach_gives_the_route_up() {
+        let mm = Length::from_mm;
+        let frame = |x: f64, z| Frame::new(Point3::new(x, -1.0, -1.0), z, Vec3::Y).unwrap();
+        let over = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(12.0, 12.0)).unwrap();
+        let flat = scx_surface::Plane::new(frame(4.0, Vec3::X));
+        let net = Surface::Nurbs(Arc::new(flat.to_nurbs(&over).unwrap()));
+        let stop = Stop::new();
+        for (far, side, volume) in [
+            (false, FaceSide::Front, Some(600.0)),
+            (false, FaceSide::Back, Some(400.0)),
+            (true, FaceSide::Front, None),
+            (true, FaceSide::Back, None),
+        ] {
+            let (kept, _) = with(u64::MAX, &stop, |cx| {
+                let block = |x: f64, cx: &mut Cx<'_>| {
+                    let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+                    scx_make::block(&at, [mm(10.0); 3], cx).unwrap().body
+                };
+                let mut body = block(0.0, cx);
+                if far {
+                    let clear = block(30.0, cx);
+                    body = boolean(&body, &clear, BooleanOp::Union, cx).unwrap().body;
+                }
+                let at = body.edges().next().unwrap().id();
+                let left = &mut Budget::unlimited();
+                side_of(&body, (&net, side), at, left, cx)
+            });
+            let size = kept.unwrap().map(|part| {
+                let accuracy = scx_mass::RelAccuracy::new(1e-9).unwrap();
+                let (mut scratch, left) = (Scratch::new(), &mut Budget::unlimited());
+                scx_mass::volume(&part.body, accuracy, &mut scratch, left, &stop)
+                    .unwrap()
+                    .value
+            });
+            match (size, volume) {
+                (None, None) => {}
+                (Some(got), Some(want)) => assert!((got - want).abs() < 1e-6, "{side:?}: {got}"),
+                other => panic!("{far} {side:?}: {other:?}"),
+            }
+        }
     }
 
     /// Each edge of the floor is paid for before its box is read against the rim's: four edges a post

@@ -51,7 +51,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -80,6 +80,7 @@ mod across;
 mod chain;
 mod lift;
 mod made;
+mod onto;
 mod read;
 mod spline;
 mod split;
@@ -87,6 +88,7 @@ mod through;
 
 pub use across::{crossings, crossings_off_ends, plane_crossings_at};
 pub use lift::LiftGone;
+pub use onto::turn_seam_onto;
 pub use read::{
     Bound, Contacts, EndOn, Event as SeamEvent, Found, Met, OnWall, SeamEdge, SeamPiece,
     SeamSpeeds, SeamUse, Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges,
@@ -1145,11 +1147,13 @@ fn read_record(
     mut edge: impl FnMut(EdgeId) -> Result<(EdgeShape, [VertexId; 2], f64), SeamError>,
 ) -> Result<FaceRead, SeamError> {
     let mut edges: Vec<FaceEdge> = Vec::new();
+    let mut places: BTreeMap<EdgeId, usize> = BTreeMap::new();
     for u in rec.loops.iter().flat_map(|l| l.uses.iter()) {
-        if let Some(e) = edges.iter_mut().find(|e| e.id == u.edge) {
+        if let Some(e) = places.get(&u.edge).and_then(|&i| edges.get_mut(i)) {
             e.uses += 1;
             continue;
         }
+        places.insert(u.edge, edges.len());
         let (shape, ends, acc) = edge(u.edge)?;
         edges.push(FaceEdge {
             id: u.edge,
@@ -2295,10 +2299,13 @@ fn write_all_fitting(
     let (face, s) = surface;
     draft.edit_face(face, |r| r.surface = s);
     for &f in core::iter::once(&face).chain(neighbours) {
-        let fit = fit.as_mut().map(|(budget, stop)| (&mut **budget, *stop));
-        if let Err(cause) = write_one_fitting(draft, f, doc, proofs, fit) {
+        let fit_now = fit.as_mut().map(|(budget, stop)| (&mut **budget, *stop));
+        if let Err(cause) = write_one_fitting(draft, f, doc, proofs, fit_now) {
             saved.restore(draft);
-            return Err(SeamError::Pcurves { face: f, cause });
+            return Err(match &fit {
+                Some((budget, _)) => unwritten(f, cause, budget),
+                None => SeamError::Pcurves { face: f, cause },
+            });
         }
     }
     if let Some((_, was)) = saved.faces.first().filter(|(f, _)| *f == face) {
@@ -3466,12 +3473,37 @@ fn paid_seams(
     stop: &Stop,
 ) -> Result<Vec<SeamEdge>, SeamError> {
     let mut pay = |n: u64| pay_cut(face, n, budget, stop);
+    let uses = paid_uses(draft, face, &mut pay)?;
+    pay((uses + draft.edge_slots()) as u64)?;
+    seam_edges_paid(draft, face, doc.resolution().zone().mm(), &mut pay)?
+}
+
+/// How many uses the loops of `face` have, its loops paid for.
+fn paid_uses(
+    draft: &Draft,
+    face: FaceId,
+    pay: &mut dyn FnMut(u64) -> Result<(), SeamError>,
+) -> Result<usize, SeamError> {
     let loops = draft.face(face).map(|f| f.record().loops.as_slice());
     let loops = loops.unwrap_or_default();
     pay(loops.len() as u64)?;
-    let uses: usize = loops.iter().map(|l| l.uses.len()).sum();
-    pay((uses + draft.edge_slots()) as u64)?;
-    seam_edges_paid(draft, face, doc.resolution().zone().mm(), &mut pay)?
+    Ok(loops.iter().map(|l| l.uses.len()).sum())
+}
+
+/// The refusal of `face`'s pcurves for `cause`; [`SeamError::Unread`] where that is the stop, or the
+/// spent `budget`: neither says anything of the face.
+fn unwritten(face: FaceId, cause: PcurveWriteError, budget: &Budget) -> SeamError {
+    match cause.kind() {
+        ErrorKind::Cancelled => SeamError::Unread {
+            face,
+            stopped: true,
+        },
+        ErrorKind::Exhausted if budget.remaining() == 0 => SeamError::Unread {
+            face,
+            stopped: false,
+        },
+        _ => SeamError::Pcurves { face, cause },
+    }
 }
 
 /// `n` units for the cut of `face`'s seam, the stop asked first.
@@ -3511,8 +3543,14 @@ fn cut_holes(
         pay_cut(face, n, budget, stop)
     })?;
     // perf: a fit of each edge the cut face's surface has no exact pcurve of (a rail on a net)
-    write_one_fitting(&mut next, face, doc, Proofs::Prove, Some((budget, stop)))
-        .map_err(|cause| SeamError::Pcurves { face, cause })?;
+    write_one_fitting(
+        &mut next,
+        face,
+        doc,
+        Proofs::Prove,
+        Some((&mut *budget, stop)),
+    )
+    .map_err(|cause| unwritten(face, cause, budget))?;
     chain::join_inner(&mut next, &left, doc);
     *draft = next;
     Ok(SeamCut { cut: true, owed })

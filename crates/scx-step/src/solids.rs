@@ -42,7 +42,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::part42::geom::{Axis1, Placement, Solid, Swept};
 use scx_p21::part42::read::Reader;
-use scx_p21::product::{BodyKind, body_kind};
+use scx_p21::product::{BodyKind, body_kind, body_of};
 use scx_p21::{Exchange, P21Error};
 use scx_planar::CurveRegion;
 
@@ -52,7 +52,7 @@ use crate::geom::bounded::{Drawn, Refined};
 use crate::geom::{default_ref, frame, point, vec};
 use crate::import::{BuildError, Note, SourceSolid};
 use crate::units::Resolved;
-use crate::{ImportedBody, ShellPlan, SolidOrSheet};
+use crate::{ImportedBody, Numbering, ShellPlan, SolidOrSheet};
 use area::Area;
 pub(crate) use area::ahead;
 use disc::Disc;
@@ -64,9 +64,12 @@ pub use tree::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 /// What a body is planned as: what it is, and its shells.
 type Planned = (SolidOrSheet, Vec<ShellPlan>);
 
+/// What a solid by its construction is planned as, and whether a swept disc stands in its tree.
+type PlannedTree = Result<(Planned, bool), P21Error>;
+
 /// Whether the body `#id` is given by its construction.
 pub(crate) fn is_constructed(ex: &Exchange, id: u64) -> bool {
-    let kind = ex.get(id).and_then(|e| body_kind(e.name()));
+    let kind = ex.get(id).and_then(body_of);
     kind.is_some_and(BodyKind::is_constructed)
 }
 
@@ -215,21 +218,68 @@ fn planned(
 }
 
 /// What the solid `#id` is planned as where [`tree::read()`] reads it: a solid of no shells, as the
-/// build reads it again; and whether a swept disc stands in it. `met` has the nodes of the file's
-/// trees read before.
+/// build reads it again; and whether a swept disc stands in its tree. `met` has the nodes of the
+/// file's trees read before.
 ///
 /// # Errors
 ///
 /// As [`tree::read()`].
-pub(crate) fn plan(
-    ex: &Exchange,
-    id: u64,
-    context: &Resolved,
-    met: &mut Met,
-) -> Result<(Planned, bool), P21Error> {
+pub(crate) fn plan(ex: &Exchange, id: u64, context: &Resolved, met: &mut Met) -> PlannedTree {
     let mut count = Count::of_file(id, met);
     let tree = tree::read(ex, id, context, &mut count)?;
     Ok(((SolidOrSheet::Solid, Vec::new()), tree.has_disc()))
+}
+
+/// The trees of a file as they are read now and as 0.8.0 read them: it took each instance of several
+/// types for its first alone, the solid and the nodes of its tree.
+///
+/// What is read again in all of the trees has a limit, so whether 0.8.0 read one hangs on all it had
+/// read before, the refused ones as far as it went. The two counts are one up to the first tree in
+/// which they may differ; from there each has its own.
+#[derive(Default)]
+pub(crate) struct Trees {
+    met: Met,
+    /// The count of 0.8.0, once it is not `met`.
+    by_first: Option<Met>,
+}
+
+impl Trees {
+    /// [`plan()`] of `#id`, of `kind`, or none where that is no solid by its construction; and under
+    /// [`Numbering::V0_8`] whether 0.8.0 read it as one, and if so whether a swept disc stands in it.
+    // perf: under `V0_8` a tree is planned twice from the first one on that has a node of several
+    // types that may be read otherwise. The second plan has the limits of the first; the caller is
+    // not charged for it, and it asks for no stop.
+    pub(crate) fn plan(
+        &mut self,
+        ex: &Exchange,
+        (id, kind): (u64, BodyKind),
+        context: &Resolved,
+        numbering: Numbering,
+    ) -> (Option<PlannedTree>, Option<bool>) {
+        let now = kind
+            .is_constructed()
+            .then(|| plan(ex, id, context, &mut self.met));
+        let first = ex.get(id).and_then(|e| body_kind(e.name()));
+        if numbering != Numbering::V0_8 || !first.is_some_and(BodyKind::is_constructed) {
+            return (now, None);
+        }
+        if self.by_first.is_none() {
+            let before = match &now {
+                Some(read) if !self.met.has_several_types() => {
+                    let has_disc = read.as_ref().ok().map(|(_, has_disc)| *has_disc);
+                    return (now, has_disc);
+                }
+                Some(_) => self.met.before_last(),
+                None => self.met.clone(),
+            };
+            self.by_first = Some(before);
+        }
+        let once = self.by_first.as_mut().and_then(|met| {
+            let tree = tree::read(ex, id, context, &mut Count::of_first(id, met));
+            Some(tree.ok()?.has_disc())
+        });
+        (now, once)
+    }
 }
 
 /// The body of `body`, a solid given by its construction, on what is left of `work`, and what of

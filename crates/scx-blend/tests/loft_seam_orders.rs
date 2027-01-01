@@ -36,7 +36,8 @@
 //! `8e-7` at each (5168.247446, 5166.621108 and 5159.908923 from its 5168.779839).
 //!
 //! **As drawn** Brett's square has each side in two pieces, joined smoothly at its middle: eight
-//! walls, another loft (row `PF6127`), so the pin's volume is no measure of it. What the rim takes
+//! walls, another loft in a design saved before 2026-12-30 (`LoftRules::as_saved`, row `PF6127`),
+//! so the pin's volume is no measure of it. What the rim takes
 //! off it is [`DRAWN_LOST`]: the flux of `(0, 0, z)` through the region's own boundary, which is the
 //! wall below the contacts and the ball's envelope (the base lies in `z = 0`), Gauss over the
 //! exported walls and seam rounds of scx's seamed loft; no rim round is read. The two halves of a
@@ -44,7 +45,8 @@
 //! them (`2.2e-4`). The section integral above gives 10.991080 on the same walls.
 //!
 //! **On the loft that holds its angles** (the default) the same flux over the walls and seam rounds
-//! of scx's seamed loft gives [`HELD_LOST`], unsplit and split; the split sides meet smoothly, and
+//! of scx's seamed loft gives [`HELD_LOST`], unsplit and split. A new loft of the split sides is the
+//! unsplit one (issue 1497); by `LoftRules::as_saved` the split sides meet smoothly, and
 //! nothing is cut at their middles. scx's rounds take off `2.1e-5` less unsplit and the same to
 //! `2e-8` split. The section integral gives 11.099750 unsplit.
 
@@ -149,17 +151,30 @@ fn square(start: usize, cw: bool, split: bool) -> Vec<Segment> {
 }
 
 fn lofted(start: usize, cw: bool) -> Brep {
-    lofted_by(LeaveRule::AlongEnd, start, cw, false, true)
+    lofted_by(NEW, start, cw, false, true)
 }
+
+/// The rules of a new loft.
+const NEW: (LeaveRule, LoftRules) = (
+    LeaveRule::AlongEnd,
+    LoftRules::as_saved().with_whole_curves(true),
+);
 
 /// The loft from side 0 as a design saved before 2026-12-24 has it.
 fn saved(split: bool) -> Brep {
-    lofted_by(LeaveRule::ControlPoints, 0, false, split, true)
+    let rules = (LeaveRule::ControlPoints, LoftRules::as_saved());
+    lofted_by(rules, 0, false, split, true)
 }
 
-/// The loft leaving the square at its angle, and the circle at its own only with `both`, the
-/// angles held by `rule`.
-fn lofted_by(rule: LeaveRule, start: usize, cw: bool, split: bool, both: bool) -> Brep {
+/// The loft leaving the square at its angle, and the circle at its own only with `both`, by the
+/// rules for the angles and for the sections.
+fn lofted_by(
+    (angles, read): (LeaveRule, LoftRules),
+    start: usize,
+    cw: bool,
+    split: bool,
+    both: bool,
+) -> Brep {
     let sections = [
         Profile::new(level(0.0), square(start, cw, split)),
         Profile::new(
@@ -174,9 +189,9 @@ fn lofted_by(rule: LeaveRule, start: usize, cw: bool, split: bool, both: bool) -
         })
     };
     let last = if both { leave(30.0) } else { LoftEnd::Free };
-    let how = Loft::new(LoftRules::as_saved())
+    let how = Loft::new(read)
         .with_ends(leave(15.0), last)
-        .with_leave_rule(rule);
+        .with_leave_rule(angles);
     cx_run(|cx| loft(&sections, &how, cx)).unwrap().body
 }
 
@@ -214,7 +229,7 @@ fn order_rounds_clean(start: usize, cw: bool) {
 /// `leave_first`): its seams rounded 2 are Full clean, at the ball's own integral.
 #[test]
 fn the_seams_of_a_loft_that_leaves_only_its_base_at_an_angle_round_clean() {
-    let out = seamed(&lofted_by(LeaveRule::AlongEnd, 0, false, false, false));
+    let out = seamed(&lofted_by(NEW, 0, false, false, false));
     clean(&out);
     let v = vol(&out);
     assert!((v - LEAVES_FIRST).abs() < 1e-4, "{v}");
@@ -348,10 +363,15 @@ fn the_base_rim_of_the_loft_that_holds_its_angles_rounds_one() {
     base_rounds_to(&seamed(&lofted(0, false)), 1.0, HELD_LOST[0]);
 }
 
-/// The design as drawn on that loft, the lab's `design_base`: a face an edge, none apart.
+/// The design as drawn on that loft, the lab's `design_base`: a face an edge, none apart. The rim
+/// loses what it does with the sides whole, and by the rule of a design saved before 2026-12-30
+/// what it did then.
 #[test]
 fn the_base_rim_of_the_drawn_loft_that_holds_its_angles_rounds_one() {
-    let body = seamed(&lofted_by(LeaveRule::AlongEnd, 0, false, true, true));
-    assert_eq!(base_rim(&body).len(), 12);
-    base_rounds_to(&body, 1.0, HELD_LOST[1]);
+    let before = (LeaveRule::AlongEnd, LoftRules::as_saved());
+    for (rules, lost) in [(NEW, HELD_LOST[0]), (before, HELD_LOST[1])] {
+        let body = seamed(&lofted_by(rules, 0, false, true, true));
+        assert_eq!(base_rim(&body).len(), 12);
+        base_rounds_to(&body, 1.0, lost);
+    }
 }

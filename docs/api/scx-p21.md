@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 257 (257 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 259 (259 with a doc comment)
 
 ### Entry-point functions
 
@@ -27,7 +27,8 @@
 | `scx_p21::part42::write::placement` | `fn placement(w: &mut Writer, p: &Placement) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS2_PLACEMENT_3D` in millimetres. |
 | `scx_p21::part42::write::point` | `fn point(w: &mut Writer, p: P3) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `CARTESIAN_POINT` in millimetres. |
 | `scx_p21::part42::write::surface` | `fn surface(w: &mut Writer, sf: &Surface) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A surface. |
-| `scx_p21::product::body_kind` | `fn body_kind(name: &str) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body an entity type names, if it is one a representation lists as a body. |
+| `scx_p21::product::body_kind` | `fn body_kind(name: &str) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body an entity type names, if it is one a representation lists as a body. That of an instance, which may be of several types, is `body_of`'s. |
+| `scx_p21::product::body_of` | `fn body_of(e: &Instance) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body the instance `e` is, if it is one a representation lists as a body. |
 | `scx_p21::product::is_construction` | `fn is_construction(e: &Instance) -> bool` | [construction.rs](../../crates/scx-p21/src/product/construction.rs) | Whether `e` is a representation of construction geometry, simple or complex. |
 | `scx_p21::product::is_definition` | `fn is_definition(name: &str) -> bool` | [product.rs](../../crates/scx-p21/src/product.rs) | Whether an entity type is a product definition, as `read` takes them (`ProductStructure::definitions`). |
 | `scx_p21::product::occurrence_kind` | `fn occurrence_kind(name: &str) -> Option<OccurrenceKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of assembly occurrence an entity type names, if it is one `read` takes. That of an instance, which may be of several types, is `occurrence_of`'s. |
@@ -171,6 +172,7 @@
 | `scx_p21::part42::read::Reader` | `struct Reader<'a>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Reads geometry from one exchange structure, in one context's units. |
 | `Reader::new` | `fn new(ex: &'a Exchange, units: Units) -> Self` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A reader of `ex` whose lengths and angles are in `units`. |
 | `Reader::unused_points` | `fn unused_points(&self) -> &BTreeMap<u64, usize>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The B-splines read so far (entity ids) that list control points nothing uses, each with how many it left out: the outermost point (a surface's outermost row) at an end whose knot has the multiplicity degree + 2, one more than ISO 10303-42 allows. |
+| `Reader::met_nesting_limit` | `const fn met_nesting_limit(&self) -> bool` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Whether anything read so far was nested past `MAX_GEOM_DEPTH`: something asked for, which is refused then, or an associated item, which its curve stands without. |
 | `Reader::unread_associated` | `fn unread_associated(&self) -> BTreeSet<u64>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The items of associated geometry (entity ids) of the curves read so far that do not read, each a pcurve or a surface: the curves in space stand without them. |
 | `Reader::units` | `fn units(&self) -> Units` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The units the reader converts from. |
 | `Reader::point` | `fn point(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `CARTESIAN_POINT` in millimetres. |

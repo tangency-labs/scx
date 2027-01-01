@@ -39,6 +39,7 @@ mod tests;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Event, Report, settle};
 use scx_brep::{
     Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Operand, Origin, RegionId, ShellId, UseGeom,
@@ -1182,20 +1183,6 @@ fn widest(points: impl Iterator<Item = Point3>) -> fn(Point3) -> f64 {
     }
 }
 
-/// The least slit of the run slit `i` is in, by the links `of`.
-fn root(of: &mut [usize], mut i: usize) -> usize {
-    while let Some(&up) = of.get(i)
-        && up != i
-    {
-        let next = of.get(up).copied().unwrap_or(up);
-        if let Some(x) = of.get_mut(i) {
-            *x = next;
-        }
-        i = next;
-    }
-    i
-}
-
 /// The slits in runs that span more than `zone`: those whose ends meet within it, and what
 /// the two are recorded to be drawn off by, are one run, and its width is at most the sum of theirs. A section split at vertices is one section, whatever the
 /// width of its pieces; slits apart from each other are judged apart.
@@ -1229,15 +1216,14 @@ fn wide<'a>(
             cx.stop.check().map_err(halted(Phase::Select))?;
             budget.charge(1).map_err(spent(Phase::Select))?;
             if (p - q).length() <= zone + off(i) + off(j) {
-                let (a, b) = (root(&mut of, i), root(&mut of, j));
-                if let Some(x) = of.get_mut(a.max(b)) {
-                    *x = a.min(b);
-                }
+                union_find::join(&mut of, i, j);
             }
         }
     }
     let mut widths: BTreeMap<usize, f64> = BTreeMap::new();
-    let runs: Vec<usize> = (0..slits.len()).map(|i| root(&mut of, i)).collect();
+    let runs: Vec<usize> = (0..slits.len())
+        .map(|i| union_find::root(&mut of, i))
+        .collect();
     for (&r, s) in runs.iter().zip(&slits) {
         let w = widths.entry(r).or_default();
         *w = added(*w, s.width);

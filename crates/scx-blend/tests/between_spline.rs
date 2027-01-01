@@ -89,7 +89,7 @@ fn a_twin_with_net_caps_and_plate() {
 /// The five Bernstein coefficients below use y = 18 u - 9.
 /// g(6) = 6 and g'(6) = 4/3. At y = ±6 the outward normals point
 /// to (0, ±14), ten millimetres from either wall.
-fn profiles() -> (Brep, [FaceId; 2]) {
+pub(crate) fn profiles() -> (Brep, [FaceId; 2]) {
     let one = |sign: f64| {
         let x = 11.390_625 * sign;
         let mut rim = Segment::bezier(&[

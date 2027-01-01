@@ -751,16 +751,7 @@ struct Retruth {
 /// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): the pocket's rim
 /// chamfered 5.5 all round stops on its floor carried on under the sides, 19278.333333333
 /// (t_fillets `TRUTHS`), where the case's 19265.666666667 is the cut under (ruling d7).
-///
-/// A round stops square where its picked edge ends at a slight bend (Brett D166): 1298.08890281
-/// (t_fillets `TRUTHS`), where the case's 1306.8553268 ends on the walls past the bends.
 const RETRUTHED: &[Retruth] = &[
-    Retruth {
-        case: "fillets/43530-round-ending-at-a-slight-bend",
-        call: 2,
-        volume: 1_298.088_902_81,
-        row: "PF12988",
-    },
     Retruth {
         case: "fillets/4782-fillet-two-end-verticals-past-a-full-round",
         call: 3,

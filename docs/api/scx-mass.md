@@ -5,7 +5,7 @@
 
 **Purpose:** Mass properties of a body by boundary integrals over its faces (research 72 §2): the volume, the boundary's area, the first and second moments, one face's area and one edge's length.
 
-**Layer:** 6 · **Path:** `scx_mass` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 67 (67 with a doc comment)
+**Layer:** 6 · **Path:** `scx_mass` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 68 (68 with a doc comment)
 
 ### Entry-point functions
 
@@ -24,6 +24,7 @@
 | `scx_mass::net_volume_sign` | `fn net_volume_sign(body: &Brep, shell: ShellId, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Sign, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `volume_sign` for the body whose procedural faces are their nets (see `enclose_net_volume`). |
 | `scx_mass::net_volume_signed` | `fn net_volume_signed(body: &Brep, shell: ShellId, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<SignedVolume, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `net_volume_sign`, with the enclosure that decided it: the certificate `net_volume_since` starts from. |
 | `scx_mass::net_volume_since` | `fn net_volume_since(before: &Brep, after: &Brep, shell: ShellId, prior: SignedVolume, budget: &mut Budget, stop: &Stop) -> Result<VolumeEnclosure, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | An enclosure of the volume `shell` bounds in `after` (as `enclose_shell` counts it, procedural faces read as their nets), from `prior`, the shell's certified volume in `before` (`net_volume_signed`, or an earlier call of this): the change between the two face sets is enclosed and added to `prior`, refined until the sum excludes zero (or the cell cap or the floor first: see `VolumeEnclosure::settle`; the caller then falls back to `net_volume_certified` on `after`). |
+| `scx_mass::outer_shell` | `fn outer_shell<'b>(body: &Brep, shells: &[Shell<'b>], budget: &mut Budget, stop: &Stop) -> Result<Option<(Shell<'b>, Vec<Shell<'b>>)>, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | The outer one of `shells`, the shells of one region with a finite volume, and the others, the linings of its voids, in the order given. |
 | `scx_mass::outward` | `fn outward(body: &Brep, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<(), MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | Checks that every shell faces the way its region says: the outside's shells are not `Sign::Positive`, and every other region has a positive (outer) shell. |
 | `scx_mass::resolved_sign` | `fn resolved_sign(body: &Brep, shell: ShellId, zone: f64, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Sign, MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | As `volume_sign`, sought only as far as a solid at least `zone` across needs it: where `solid_sign` refuses a shell as bounding no volume, its sign is left undecided, for that refusal rests on an estimate of the shell's area. |
 | `scx_mass::shell_closed` | `fn shell_closed(body: &Brep, shell: ShellId) -> Result<(), MassError>` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | Whether `shell` is closed: the uses of each of its edges by its faces, a sheet's two sides cancelling, balance, so that it has an inside and a volume to enclose. |
@@ -132,6 +133,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_mass::net_volume_sign` | `net_volume_sign` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::net_volume_signed` | `net_volume_signed` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::net_volume_since` | `net_volume_since` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
+| `scx_mass::outer_shell` | `outer_shell` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::outward` | `outward` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::resolved_sign` | `resolved_sign` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |
 | `scx_mass::shell_closed` | `shell_closed` | [enclose.rs](../../crates/scx-mass/src/enclose.rs) | [lib.rs](../../crates/scx-mass/src/lib.rs) |

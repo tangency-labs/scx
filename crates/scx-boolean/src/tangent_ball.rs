@@ -96,7 +96,8 @@ pub(crate) fn meets_along(cone: &Cone, round: &Surface, read: &NetRead<'_>, reac
     let blend = base.blend();
     // The definition as built: a placed one's supports are not where the face is, and one cut
     // or run on across the section ends on no rail.
-    if *b.place() != Affine::IDENTITY || b.across().is_some() {
+    // So does one held on an edge, which is tangent to one of them.
+    if *b.place() != Affine::IDENTITY || b.across().is_some() || !blend.two_sided() {
         return Contact::NoProof;
     }
     let (Section::Circle, Size::Constant(r)) = (blend.section(), blend.size()) else {
@@ -171,10 +172,10 @@ pub(crate) fn rail_row(cone: &Cone, round: &Surface) -> Option<f64> {
     let Definition::Blend(b) = p.definition() else {
         return None;
     };
-    if b.across().is_some() {
+    let base = b.base();
+    if b.across().is_some() || !base.blend().two_sided() {
         return None;
     }
-    let base = b.base();
     let t = base.along().min();
     let [first, second] = base
         .blend()

@@ -530,7 +530,7 @@ impl<'a> Work<'a, '_> {
     }
 
     /// Pays for `n` steps, and asks whether to stop.
-    fn spend(&mut self, n: u64) -> Result<(), LocalError> {
+    pub(super) fn spend(&mut self, n: u64) -> Result<(), LocalError> {
         self.stop.check().map_err(|_| LocalError::Stopped)?;
         Ok(self.budget.charge(n).map_err(CurveError::Exhausted)?)
     }

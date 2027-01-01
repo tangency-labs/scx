@@ -18,7 +18,9 @@
 //!   certified symmetric gap is past `gap` but within the ratio limit; the cause carries the
 //!   bracket, and [`SewCause::resize`] the gap that would sew it;
 //! - [`SewCause::Ambiguous`] and [`SewCause::Undecided`]: what the stitch left
-//!   ([`scx_stitch::Left`]), an edge with two partners or a gap no budget share decided.
+//!   ([`scx_stitch::Left`]), an edge with two partners or a gap no budget share decided;
+//! - [`SewCause::Flush`]: closed bodies told apart where they stand flush whose stitch was refused
+//!   ([`scx_stitch::StitchReport::flush`]), before the open edges it leaves.
 //!
 //! An open edge with no partner within the ratio limit is a boundary, not an item.
 //!
@@ -179,6 +181,13 @@ fn left(sewn: &Sewn, gap: Length) -> Result<Vec<SewCause>, RepairError> {
             // A later kind of what the stitch leaves: not a pair this sew names.
             _ => {}
         }
+    }
+    // First, so that it comes before the open edges it is the cause of.
+    if let Some(why) = &sewn.report.flush
+        && let Some(edge) = out.iter().map(SewCause::lowest).min()
+    {
+        let why = why.clone();
+        out.insert(0, SewCause::Flush { edge, why });
     }
     Ok(out)
 }

@@ -9,7 +9,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::Exchange;
 
-use crate::build::{build_bodies, build_body};
+use crate::build::{build_bodies, build_body, old};
 use crate::import::BuildError;
 use crate::{ImportedBody, Numbering, ReadOptions};
 
@@ -141,8 +141,9 @@ fn model(ex: &Exchange, opts: &ReadOptions) -> ImportedBody {
 }
 
 /// Of `n` shells that touch, each a solid, the least place is looked for once and not for each body:
-/// apart from the builds of the bodies the whole costs a unit a shell, and nothing by the numbers
-/// 0.8.0 counted, which go by no place. The shells are in another order than the file's, and each
+/// apart from the builds of the bodies the whole costs a unit a shell. By the numbers 0.8.0 counted,
+/// which go by no place, the model is built once more as one body, and not for each solid: each one after
+/// the first costs three units a face, for the face, its share and its place. The shells are in another order than the file's, and each
 /// solid has the number of its shell.
 #[test]
 fn numbering_touching_shells_reads_their_places_once() {
@@ -160,14 +161,12 @@ fn numbering_touching_shells_reads_their_places_once() {
             let solid = |b: &crate::Built| b.surfaces.is_none();
             assert!(made.iter().all(|(_, b)| b.as_ref().is_ok_and(solid)));
             let numbers: Vec<usize> = made.iter().map(|(plan, _)| plan.number).collect();
-            let extra = if rule == Numbering::File {
+            if rule == Numbering::File {
                 assert_eq!(numbers, (0..n).rev().collect::<Vec<_>>());
-                n as u64
             } else {
                 assert_eq!(numbers[0], body.number);
                 assert!(numbers[1..].iter().all(|&k| k == ImportedBody::UNNUMBERED));
-                0
-            };
+            }
             let alone = made.iter().map(|(plan, _)| {
                 let mut scratch = Scratch::default();
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -175,7 +174,18 @@ fn numbering_touching_shells_reads_their_places_once() {
                 scratch.charged()
             });
             let alone: u64 = alone.sum();
-            assert_eq!(scratch.charged(), alone + extra, "{n} shells, {rule:?}");
+            let extra = scratch.charged() - alone;
+            if rule == Numbering::File {
+                assert_eq!(extra, n as u64);
+            } else {
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let mut first = made[0].1.clone().unwrap();
+                old::number(&ex, &body, &opts, &mut [&mut first], &mut cx).unwrap();
+                let others = made[1..].iter().flat_map(|(_, b)| b);
+                let faces: usize = others.map(|b| b.body.faces().len()).sum();
+                assert_eq!(extra, scratch.charged() + 3 * faces as u64);
+            }
         }
     }
 }

@@ -222,7 +222,7 @@ pub fn geodesic_offset(
         &mut shoot,
         ivl,
         |shoot, t| {
-            let (end, along) = shoot.end_at(t)?;
+            let (end, along) = shoot.end_at(t, within(ivl, t))?;
             Ok(Shot { t, end, along })
         },
         folds,
@@ -235,7 +235,8 @@ pub fn geodesic_offset(
 /// unit tangent carried along the geodesic to that end: the point of `curve`'s offset along
 /// the surface at `t` ([`geodesic_offset`]) and the offset's own direction there, each to the
 /// integration's settling (a tenth of `tolerance`), not through the offset's fit (the pin's
-/// `curve::geodesic_offset::geodesic_end`).
+/// `curve::geodesic_offset::geodesic_end`). At a corner of `curve` the tangent is that of the piece
+/// `approach` names: [`Approach::Below`] where a stretch of the curve ends at `t`.
 ///
 /// # Errors
 ///
@@ -247,6 +248,7 @@ pub fn geodesic_end(
     domain: &Extent2d,
     curve: &Curve,
     t: f64,
+    approach: Approach,
     distance: Length,
     side: Side,
     tolerance: Length,
@@ -267,7 +269,7 @@ pub fn geodesic_end(
         budget,
         stop,
     )
-    .end_at(t)
+    .end_at(t, approach)
 }
 
 /// The farthest `offset` (built by [`geodesic_offset`] for `curve` over `interval`) lies from
@@ -314,7 +316,8 @@ pub fn geodesic_offset_between(
     for (a, b) in params.iter().zip(params.iter().skip(1)) {
         for f in [0.25, 0.75] {
             let t = a + f * (b - a);
-            worst = worst.max(offset.curve.point(t).distance(shoot.end_at(t)?.0));
+            let (end, _) = shoot.end_at(t, within(ivl, t))?;
+            worst = worst.max(offset.curve.point(t).distance(end));
         }
     }
     Ok(Length::from_mm(worst))
@@ -415,7 +418,8 @@ pub fn geodesic_from(
 }
 
 /// The point of `curve` at `t` on `surface` and the unit direction, in the tangent plane there,
-/// in which its offset's geodesic to `side` leaves it ([`geodesic_offset`]).
+/// in which its offset's geodesic to `side` leaves it ([`geodesic_offset`]), at a corner of `curve`
+/// square to the piece `approach` names ([`geodesic_end`]).
 ///
 /// # Errors
 ///
@@ -426,6 +430,7 @@ pub fn geodesic_leaves(
     domain: &Extent2d,
     curve: &Curve,
     t: f64,
+    approach: Approach,
     side: Side,
     tolerance: Length,
     budget: &mut Budget,
@@ -442,7 +447,7 @@ pub fn geodesic_leaves(
         budget,
         stop,
     );
-    let (_, d, w) = shoot.square_at(t)?;
+    let (_, d, w) = shoot.square_at(t, approach)?;
     Ok((d.p, w))
 }
 
@@ -648,6 +653,16 @@ fn breaks_of(surface: &Surface, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec
         Some(breaks.into_iter().rev().map(|x| -x).collect())
     } else {
         breaks_of(o.base(), axis, lo, hi)
+    }
+}
+
+/// The side of `t` that `ivl` lies on: the curve may turn a corner where the interval ends, and a
+/// station between can round to that end.
+fn within(ivl: Extent1d, t: f64) -> Approach {
+    if t < ivl.max() {
+        Approach::Above
+    } else {
+        Approach::Below
     }
 }
 
@@ -1419,22 +1434,31 @@ impl Shoot<'_> {
     }
 
     /// The end of the geodesic of length `distance` leaving the curve at its parameter `t`,
-    /// square to it, to the side asked, and the curve's unit tangent in the surface carried
+    /// square to its piece on the side `approach` of `t`, to the side asked, and the curve's unit tangent in the surface carried
     /// along the geodesic to that end (the offset's own direction there, in the tangent plane
     /// at the end). The tangent leaves as `w x n` to the left (`-(w x n)` to the right) of the
     /// geodesic's direction `w`; carried along a geodesic it keeps that angle to the
     /// geodesic's direction, so at the end it is the same expression in the end's `w` and `n`
     /// (the pin's `Shoot::end_at`).
-    fn end_at(&mut self, t: f64) -> Result<(Point3, Vec3), GeodesicOffsetError> {
-        let (foot, d, w) = self.square_at(t)?;
+    fn end_at(
+        &mut self,
+        t: f64,
+        approach: Approach,
+    ) -> Result<(Point3, Vec3), GeodesicOffsetError> {
+        let (foot, d, w) = self.square_at(t, approach)?;
         self.end_from(foot, &d, w)
     }
 
     /// Where the geodesic square to the curve at its parameter `t` leaves it, to the side asked:
-    /// the foot, the derivatives there and the unit direction in the tangent plane.
-    fn square_at(&mut self, t: f64) -> Result<(Point2, Derivs, Vec3), GeodesicOffsetError> {
+    /// the foot, the derivatives there and the unit direction in the tangent plane. At a corner of
+    /// the curve the direction is that of the piece on the side `approach`.
+    fn square_at(
+        &mut self,
+        t: f64,
+        approach: Approach,
+    ) -> Result<(Point2, Derivs, Vec3), GeodesicOffsetError> {
         let curve = self.curve.ok_or(GeodesicOffsetError::NoTangent)?;
-        let c = curve.jet::<1>(t, Approach::Above);
+        let c = curve.jet::<1>(t, approach);
         let (p, [tangent]) = (c.point, c.d);
         let foot = self.foot(p)?;
         let foot = self.on_break(foot)?;

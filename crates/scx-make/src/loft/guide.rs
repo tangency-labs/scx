@@ -119,6 +119,22 @@ use crate::error::MakeError;
 /// `DEFAULT_MAX_WIRES`).
 pub const MAX_WIRES: usize = 257;
 
+/// The most places between two sections, on average, that rails are proved between on a plain loft they
+/// may lie on ([`Skins::Plain`]): no more are asked for, and the rails are taken to leave it.
+const MOST_PLACES: usize = 4096;
+
+/// What the loop's rounds make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Skins {
+    /// A skin through all its wires, at most [`MAX_WIRES`]. (The plain loft too, where the guides
+    /// say it is theirs.)
+    Guided,
+    /// None: it is asked whether the rails lie on the plain loft. That one stays as it is however many
+    /// places the rails are proved between, so there can be more of them ([`MOST_PLACES`]), and what is
+    /// proved once stays so. A rail that is off it at one of them ends the question.
+    Plain,
+}
+
 /// Where a rail passes through a wire.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RailNode {
@@ -1973,7 +1989,22 @@ pub(super) fn guided(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let stop = cx.stop;
+    let skins = Skins::Guided;
+    let done = proved(plan, guides, skins, tolerance, *cx.doc, budget, cx.stop)?;
+    skinned(plan, done, cx, budget)
+}
+
+/// The [module](self)'s loop on `plan`: its skin once every rail is proved within `tolerance` of it, not
+/// yet made a body ([`skinned`]).
+pub(super) fn proved(
+    plan: &Plan,
+    guides: &dyn Guides,
+    skins: Skins,
+    tolerance: Accuracy,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Rounds, LoftError> {
     let count = plan.v.len();
     let mut start = Vec::with_capacity(count);
     for (k, &v) in plan.v.iter().enumerate() {
@@ -1988,7 +2019,7 @@ pub(super) fn guided(
         };
         start.push(Start { curve, place, v });
     }
-    let zone = cx.doc.resolution().zone().mm();
+    let zone = doc.resolution().zone().mm();
     let skin = |wires: &CompatibleCurves<3>,
                 v: &[f64],
                 corners: &[usize],
@@ -2003,10 +2034,11 @@ pub(super) fn guided(
         plan.skin(wires, v, corners)
     };
     let spacing = |wires: &CompatibleCurves<3>| chord_lengths(wires, true, plan.rules, stop);
-    let done = rounds(
+    rounds(
         start,
         plan.walls() as f64,
         guides,
+        skins,
         tolerance,
         &skin,
         Around::Closed {
@@ -2015,7 +2047,17 @@ pub(super) fn guided(
         plan.rules.weighted_spacing.then_some(&spacing),
         budget,
         stop,
-    )?;
+    )
+}
+
+/// The loft of `plan` with the skin `done` that its rails are proved on ([`proved`]).
+pub(super) fn skinned(
+    plan: &Plan,
+    done: Rounds,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let stop = cx.stop;
     // The skin's flat walls are their planes, as a section loft's (the pin's railed skin goes
     // through `create_skin_primitive`, which runs `flat_walls_as_planes`, WR-782): a side a
     // rail keeps in its plane ([`rails`](super::rails)) is that plane.
@@ -2104,6 +2146,7 @@ pub(super) fn rounds(
     start: Vec<Start>,
     n: f64,
     guides: &dyn Guides,
+    skins: Skins,
     tolerance: Accuracy,
     skin: &SkinOf<'_>,
     around: Around,
@@ -2169,6 +2212,9 @@ pub(super) fn rounds(
     let mut plain = None;
     // The wires of the round to come in one form, where their spacing has needed it already.
     let mut ready = None;
+    // What is proved already of each step between two wires: nothing, but on a skin that stays.
+    let asks = skins == Skins::Plain;
+    let mut known: Vec<Vec<RailSpan>> = vec![Vec::new(); wires.len().saturating_sub(1)];
     loop {
         let compatible = match ready.take() {
             Some(compatible) => compatible,
@@ -2192,6 +2238,7 @@ pub(super) fn rounds(
             rails,
             &wires,
             &along,
+            &mut known,
             tolerance,
             budget,
             stop,
@@ -2243,7 +2290,13 @@ pub(super) fn rounds(
             let wires = wires.len();
             return Err(LoftError::Refused(LoftRefusal::WidthLost { span, wires }));
         }
-        if !failing.is_empty() && wires.len() >= MAX_WIRES {
+        let most = if asks {
+            MOST_PLACES.saturating_mul(along.len()).saturating_add(1)
+        } else {
+            MAX_WIRES
+        };
+        let spent = !failing.is_empty() && wires.len() >= most;
+        if spent {
             return Err(past_cap(&spans, wide, tol, wires.len()));
         }
         if failing.is_empty() {
@@ -2264,7 +2317,20 @@ pub(super) fn rounds(
                 held: guides.held(),
             });
         }
-        failing.truncate(MAX_WIRES - wires.len());
+        failing.truncate(most - wires.len());
+        if asks {
+            let mut halves = Vec::with_capacity(known.len() + failing.len());
+            for (i, proved) in known.into_iter().enumerate() {
+                if failing.binary_search(&i).is_ok() {
+                    halves.extend([Vec::new(), Vec::new()]);
+                } else {
+                    halves.push(proved);
+                }
+            }
+            known = halves;
+        } else {
+            known = vec![Vec::new(); wires.len() - 1 + failing.len()];
+        }
         let first = wires.iter().all(|w| w.place.1 == 0.0 || w.place.1 == 1.0);
         if first && spacing.is_none() && !plainly {
             ways = Ways::new(rails, &wires)?;
@@ -2278,6 +2344,10 @@ pub(super) fn rounds(
             let f_end = if b.place.0 == span { b.place.1 } else { 1.0 };
             let f = (a.place.1 + f_end) / 2.0;
             let v = (a.v + b.v) / 2.0;
+            if asks {
+                // (its row read three times, and gone over for the rails' points)
+                pay(compatible.points().len(), budget, stop)?;
+            }
             let row = skinned.surface.iso(ParamAxis::V, v)?;
             let curve = guides.station(span, f, &row)?;
             let wire = i + 1 + added.len();
@@ -2286,6 +2356,19 @@ pub(super) fn rounds(
             }
             let at = WireAt::Station { span, f };
             let nodes = checked(guides, rails, &curve, at, wire, n, budget, stop)?;
+            if asks {
+                let edges = along.get(span).map_or(&[][..], Vec::as_slice);
+                if let Some((rail, reached)) = off_at(rails, &curve, &nodes, edges, tol)? {
+                    let wires = wires.len();
+                    let asked = tol;
+                    return Err(LoftError::Refused(LoftRefusal::RailPastStationCap {
+                        rail,
+                        asked,
+                        reached,
+                        wires,
+                    }));
+                }
+            }
             // On the first round the sections still are at the plain loft's parameters, which a
             // station's row is read at; they move to the rails' below.
             let v = match &ways {
@@ -2309,6 +2392,8 @@ pub(super) fn rounds(
         wires.sort_by(|x, y| (place(x).0.cmp(&place(y).0)).then(place(x).1.total_cmp(&place(y).1)));
         if plainly {
             plain = Some(skinned);
+            // (what a plain skin is measured by are the sections, which it stays through)
+            ready = asks.then_some(compatible);
         } else if let Some(spacing) = spacing {
             // The stations are of the skin's form, which the sections had already.
             let columns = compatible.knot_vector().point_count();
@@ -2504,15 +2589,39 @@ fn edges_along(
     Ok(found.into_iter().map(|(u, _)| u).collect())
 }
 
+/// The first of `rails` that is farther than `tol` from the place of `row` it is to be proved at, its node
+/// of `nodes`, or, where it is held to `edges`, any of them; and how far. No bound over a step that ends
+/// at such a place is within `tol`.
+fn off_at(
+    rails: &[NurbsCurve<3>],
+    row: &NurbsCurve<3>,
+    nodes: &[RailNode],
+    edges: &[Along],
+    tol: f64,
+) -> Result<Option<(usize, f64)>, LoftError> {
+    for (rail, (r, node)) in rails.iter().zip(nodes).enumerate() {
+        let q = Point3::from_array(r.point(node.t, Approach::Above)?);
+        let held = edges.get(rail).filter(|held| !held.is_empty());
+        for &u in held.map_or_else(|| core::slice::from_ref(&node.u), Vec::as_slice) {
+            let off = q.distance(Point3::from_array(row.point(u, Approach::Above)?));
+            if off.is_nan() || off > tol {
+                return Ok(Some((rail, off)));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Every rail's bound on every span between neighbouring wires of `skin`: against each of the edges
 /// `along` says the rail runs along between the sections the span is between, the loosest of them,
-/// or against the skin where there is none.
+/// or against the skin where there is none. A step that has bounds in `known` keeps them.
 #[allow(clippy::too_many_arguments)] // the skin, what it is held to and the run's
 fn certify(
     skin: &NurbsSurface<3>,
     rails: &[NurbsCurve<3>],
     wires: &[Held],
     along: &[Vec<Along>],
+    known: &mut [Vec<RailSpan>],
     tol: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
@@ -2520,8 +2629,16 @@ fn certify(
     let dom = skin.domain();
     let bad = LoftError::Defect(LoftDefect::Matching);
     let mut out = Vec::with_capacity(rails.len() * wires.len());
-    for (i, pair) in wires.windows(2).enumerate() {
+    for ((i, pair), known) in wires.windows(2).enumerate().zip(known) {
         let [a, b] = pair else { continue };
+        if !known.is_empty() {
+            read(budget, stop)?;
+            out.extend(known.iter().map(|&s| RailSpan {
+                wires: [i, i + 1],
+                ..s
+            }));
+            continue;
+        }
         let piece = Extent2d::from_bounds(dom.x_min(), a.v, dom.x_max(), b.v)
             .ok_or(LoftError::Defect(LoftDefect::Matching))?;
         let span = skin.restrict(&piece)?;
@@ -2559,13 +2676,14 @@ fn certify(
                 let bound = span_bound(&span, r, on[0], on[1], tol, budget, stop)?;
                 (on, bound)
             };
-            out.push(RailSpan {
+            known.push(RailSpan {
                 rail,
                 wires: [i, i + 1],
                 nodes,
                 bound,
             });
         }
+        out.extend(known.iter().copied());
     }
     Ok(out)
 }
@@ -3846,7 +3964,16 @@ mod spacings {
         let spacing: Option<&Spacing<'_>> = if at.is_some() { Some(&spaced) } else { None };
         let (around, start) = (Around::Open, Vec::from(start));
         let got = rounds(
-            start, 1.0, &guides, tolerance, &through, around, spacing, budget, &stop,
+            start,
+            1.0,
+            &guides,
+            Skins::Guided,
+            tolerance,
+            &through,
+            around,
+            spacing,
+            budget,
+            &stop,
         );
         (got, asked.into_inner())
     }

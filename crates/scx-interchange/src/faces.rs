@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::boundary::{coincident_vertices, resolvable_rings};
@@ -191,7 +192,7 @@ pub fn flat_faces(
                 return Err(FaceRefusal::Coordinate);
             }
             // -0 and +0 are one coordinate.
-            let key = p.to_array().map(|x| (x + 0.).to_bits());
+            let key = p.to_array().map(key_bits);
             if let Some(&known) = ids.get(&key) {
                 return Ok(known);
             }

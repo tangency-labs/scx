@@ -38,8 +38,8 @@ use scx_nurbs_surface::ParamAxis;
 use scx_p21::{Exchange, parse};
 use scx_step::assemble::allowance;
 use scx_step::{
-    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, ReadOptions, SolidOrSheet,
-    Uncertainty, Waits, build, build_closing_gaps, import, read,
+    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, Numbering, OldFace, ReadOptions,
+    SolidOrSheet, Uncertainty, Waits, build, build_closing_gaps, import, read,
 };
 use scx_surface::{Cylinder, Sphere, Surface, same_revolution};
 
@@ -1176,6 +1176,50 @@ fn a_cone_written_from_past_its_apex_reads_as_the_same_solid() {
                 s.notes
             );
             near(vol(&s), want);
+        }
+    }
+}
+
+/// 0.8.0 refused the solid of a cone written from past its apex, and as surfaces gave its floor and lid
+/// alone: they had the numbers 0 and 1, and by its rule still have, the cone after them. A cone
+/// written from the face's side was read, and its number is its place.
+#[test]
+fn a_cone_written_from_past_its_apex_leaves_the_numbers_of_0_8() {
+    let a = PI / 4.0;
+    let opts = ReadOptions::default().numbering_by(Numbering::V0_8);
+    for tip in [false, true] {
+        for (stated, was_read) in [
+            ((0.0, 1.0, 2.0, a), true),
+            ((0.0, -1.0, 2.0, -a), true),
+            ((-6.0, -1.0, 4.0, a), false),
+            ((-6.0, 1.0, 4.0, -a), false),
+        ] {
+            for moved in [false, true] {
+                let ex = cone_stated(tip, moved, stated);
+                let r = read(&ex, &opts).unwrap();
+                let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let b = build(&ex, &r.bodies[0], &mut cx).unwrap();
+                let want: &[usize] = match (tip, was_read) {
+                    (false, true) => &[0, 1, 2],
+                    (false, false) => &[0, 2, 1],
+                    (true, true) => &[0, 1],
+                    (true, false) => &[1, 0],
+                };
+                assert_eq!(b.face_numbers(), want, "{tip} {moved} {stated:?}");
+                let ids: Vec<_> = b.body.faces().map(scx_brep::Face::id).collect();
+                // The cone's number is none of 0.8.0's where that refused it.
+                let had = ids.len() - usize::from(!was_read);
+                for (&id, &n) in ids.iter().zip(want) {
+                    let of = if n < had {
+                        OldFace::Face(id)
+                    } else {
+                        OldFace::None
+                    };
+                    assert_eq!(b.face_of_0_8(n), Some(of));
+                }
+            }
         }
     }
 }
@@ -6015,6 +6059,196 @@ fn a_solid_no_representation_lists_is_read_unless_a_body_is_listed() {
     assert_eq!(r.bodies.len(), 1);
     assert_eq!(r.bodies[0].entity, id);
     assert!(r.bodies[0].representation.is_some());
+}
+
+/// The six faces of the box from `lo` to `hi`, each a `FACE_SURFACE` in one `POLY_LOOP`.
+fn poly_box(w: &mut W, lo: V, hi: V) -> Vec<u64> {
+    let corner = |k: usize| [0, 1, 2].map(|i| if k >> i & 1 == 1 { hi[i] } else { lo[i] });
+    let points: Vec<u64> = (0..8).map(|k| w.pt(corner(k))).collect();
+    // corners counter-clockwise from outside, the normal and a direction in the plane
+    let sides: [([usize; 4], V, V); 6] = [
+        ([0, 2, 3, 1], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        ([4, 5, 7, 6], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0, 1, 5, 4], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([2, 6, 7, 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([0, 4, 6, 2], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([1, 3, 7, 5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    sides
+        .map(|(of, z, x)| {
+            let l = w.add(format!("POLY_LOOP('',({}))", list(&of.map(|k| points[k]))));
+            let b = w.add(format!("FACE_OUTER_BOUND('',#{l},.T.)"));
+            let on = w.plane(corner(of[0]), z, x);
+            w.add(format!("FACE_SURFACE('',(#{b}),#{on},.T.)"))
+        })
+        .to_vec()
+}
+
+/// `types` as one entity, with the outer shell of a block of 10 x 20 x 30 for `O` and the turned
+/// shells of voids of 3 x 4 x 5 and of 2 x 3 x 4 in it for `V` and `W`; and its id.
+fn of_types(types: &str, listed: bool) -> (Exchange, u64) {
+    let mut w = W::default();
+    let faces = poly_box(&mut w, [0.0; 3], [10.0, 20.0, 30.0]);
+    let outer = closed_shell(&mut w, &faces);
+    let mut void = |lo: V, hi: V| {
+        let faces = poly_box(&mut w, lo, hi);
+        let shell = closed_shell(&mut w, &faces);
+        w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"))
+    };
+    let mut types = types
+        .replace("(O)", &format!("(#{outer})"))
+        .replace(",O", &format!(",#{outer}"));
+    // Only those named: a shell that nothing names is a body of its own, also beside a body of
+    // several types whose first is no body's.
+    let first = if types.contains("(V") {
+        void([2.0; 3], [5.0, 6.0, 7.0])
+    } else {
+        0
+    };
+    types = types.replace("(V)", &format!("(#{first})"));
+    if types.contains("(V,W)") {
+        let second = void([6.0, 2.0, 2.0], [8.0, 5.0, 6.0]);
+        types = types.replace("(V,W)", &format!("(#{first},#{second})"));
+    }
+    let id = w.add(format!("({types})"));
+    let ex = if listed { w.file(&[id]) } else { w.unlisted(1) };
+    (ex, id)
+}
+
+/// The types of a plain solid with the outer shell of [`of_types`].
+const SOLID_TYPES: &str = "GEOMETRIC_REPRESENTATION_ITEM() MANIFOLD_SOLID_BREP(O) \
+                           REPRESENTATION_ITEM('n') SOLID_MODEL()";
+
+/// A body written as an entity of several types is the one those types make together, whichever
+/// comes first in the file: its outer shell is that of `MANIFOLD_SOLID_BREP`, its voids are those of
+/// `BREP_WITH_VOIDS`, its name that of `REPRESENTATION_ITEM`. A block of 10 x 20 x 30 with a void
+/// of 3 x 4 x 5.
+#[test]
+fn a_body_of_several_types_reads_each_from_its_own() {
+    let solid = SOLID_TYPES;
+    for (types, faces, volume) in [
+        (
+            format!("BREP_WITH_VOIDS((V)) FACETED_BREP() {solid}"),
+            12,
+            5940.0,
+        ),
+        (
+            format!("FACETED_BREP() BREP_WITH_VOIDS((V)) {solid}"),
+            12,
+            5940.0,
+        ),
+        (format!("BREP_WITH_VOIDS((V)) {solid}"), 12, 5940.0),
+        (format!("{solid} BREP_WITH_VOIDS((V))"), 12, 5940.0),
+        (format!("BREP_WITH_VOIDS((V,W)) {solid}"), 18, 5916.0),
+        (format!("FACETED_BREP() {solid}"), 6, 6000.0),
+        (solid.to_owned(), 6, 6000.0),
+        // all attributes in the first record, as they were always read
+        ("MANIFOLD_SOLID_BREP('n',O)".to_owned(), 6, 6000.0),
+        ("BREP_WITH_VOIDS('n',O,(V))".to_owned(), 12, 5940.0),
+        ("SHELL_BASED_SURFACE_MODEL('n',(O))".to_owned(), 6, 6000.0),
+        // the same shell in two types, and beside a type without its own attributes
+        (format!("FACETED_BREP(O) {solid}"), 6, 6000.0),
+        (
+            "FACETED_BREP('n',O) MANIFOLD_SOLID_BREP()".to_owned(),
+            6,
+            6000.0,
+        ),
+        (
+            "BREP_WITH_VOIDS('n',O,(V)) MANIFOLD_SOLID_BREP(O)".to_owned(),
+            12,
+            5940.0,
+        ),
+        // and with the voids of another, which were lost
+        (
+            "MANIFOLD_SOLID_BREP('n',O) BREP_WITH_VOIDS((V))".to_owned(),
+            12,
+            5940.0,
+        ),
+        (
+            "GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('n') \
+             SHELL_BASED_SURFACE_MODEL((O))"
+                .to_owned(),
+            6,
+            6000.0,
+        ),
+    ] {
+        let (ex, id) = of_types(&types, true);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        assert!(r.skipped.is_empty(), "{types}: {:?}", r.skipped);
+        assert_eq!((r.bodies[0].entity, r.bodies[0].name.as_str()), (id, "n"));
+        let b = built(&ex);
+        assert_eq!(b.body.faces().len(), faces, "{types}");
+        full_clean(&b);
+        near(vol(&b), volume);
+    }
+    // one that no representation lists
+    let (ex, _) = of_types(
+        &format!("BREP_WITH_VOIDS((V)) FACETED_BREP() {solid}"),
+        false,
+    );
+    near(vol(&built(&ex)), 5940.0);
+    // without the outer shell, or with a type of voids that lists none
+    for types in [
+        "BREP_WITH_VOIDS((V)) FACETED_BREP() REPRESENTATION_ITEM('n')".to_owned(),
+        format!("BREP_WITH_VOIDS() {solid}"),
+    ] {
+        let (ex, id) = of_types(&types, true);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        let skipped: Vec<u64> = r.skipped.iter().map(|s| s.entity).collect();
+        assert_eq!((r.bodies.len(), skipped), (0, vec![id]), "{types}");
+    }
+}
+
+/// A body whose types are not one body, or that has one type twice, is skipped by name in every order
+/// of the types: read by one of them, it would lose the shells of the others without a word.
+#[test]
+fn a_body_of_types_that_do_not_stand_together_is_skipped() {
+    let (kind, once) = ("a body of one kind", "a body with each of its types once");
+    let same = "a body whose types list the same shells";
+    let solid = SOLID_TYPES;
+    let surface = "GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('n')";
+    for (types, expected) in [
+        (format!("{solid} SHELL_BASED_SURFACE_MODEL((V))"), kind),
+        (format!("SHELL_BASED_SURFACE_MODEL((V)) {solid}"), kind),
+        (format!("FACE_BASED_SURFACE_MODEL((V)) {solid}"), kind),
+        (format!("CSG_SOLID(V) {solid}"), kind),
+        (
+            format!("FACE_BASED_SURFACE_MODEL((O)) {surface} SHELL_BASED_SURFACE_MODEL((V))"),
+            kind,
+        ),
+        (format!("{solid} MANIFOLD_SOLID_BREP(V)"), once),
+        (format!("MANIFOLD_SOLID_BREP(V) {solid}"), once),
+        // also with the same shell in both
+        (
+            format!("BREP_WITH_VOIDS((V)) {solid} MANIFOLD_SOLID_BREP(O)"),
+            once,
+        ),
+        (
+            format!("BREP_WITH_VOIDS((V)) BREP_WITH_VOIDS((V)) {solid}"),
+            once,
+        ),
+        // types that do stand together, one with a shell that the others do not take
+        (format!("FACETED_BREP(V) {solid}"), same),
+        (format!("{solid} FACETED_BREP((V))"), same),
+        (format!("BREP_WITH_VOIDS((V),(V)) {solid}"), same),
+        (
+            "MANIFOLD_SOLID_BREP('n',O) FACETED_BREP(V)".to_owned(),
+            same,
+        ),
+        (
+            "FACETED_BREP('n',O) MANIFOLD_SOLID_BREP(V)".to_owned(),
+            same,
+        ),
+    ] {
+        for listed in [true, false] {
+            let (ex, id) = of_types(&types, listed);
+            let r = read(&ex, &ReadOptions::default()).unwrap();
+            let skipped: Vec<u64> = r.skipped.iter().map(|s| s.entity).collect();
+            assert_eq!((r.bodies.len(), skipped), (0, vec![id]), "{types}");
+            let why = format!("{:?}", r.skipped[0].why);
+            assert!(why.contains(expected), "{types}: {why}");
+        }
+    }
 }
 
 /// Unlisted topology is read in the file's one geometric representation context: with

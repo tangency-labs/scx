@@ -39,6 +39,7 @@ use std::collections::BTreeMap;
 
 use core::fmt;
 
+use scx_base::union_find::Sets;
 use scx_num::error::ErrorKind;
 use scx_num::math::EFF_ZERO_PARAM;
 
@@ -413,42 +414,6 @@ pub fn seam_twins(
     Ok(Seam::Tied(pairs))
 }
 
-/// The groups of tied points as they are joined: each point's group, named by its least
-/// member (the pin's `Ties`).
-#[derive(Default)]
-struct Ties(BTreeMap<Index, Index>);
-
-impl Ties {
-    fn group(&self, p: Index) -> Index {
-        self.0.get(&p).copied().unwrap_or(p)
-    }
-
-    /// Joins the groups of `a` and `b`, under the lesser name.
-    fn tie(&mut self, a: Index, b: Index) {
-        let (ga, gb) = (self.group(a), self.group(b));
-        self.0.entry(a).or_insert(ga);
-        self.0.entry(b).or_insert(gb);
-        let (keep, gone) = if ga <= gb { (ga, gb) } else { (gb, ga) };
-        if keep == gone {
-            return;
-        }
-        for g in self.0.values_mut() {
-            if *g == gone {
-                *g = keep;
-            }
-        }
-    }
-
-    /// The groups, each in index order, in the order of their least member.
-    fn groups(self) -> Vec<Vec<Index>> {
-        let mut by_name: BTreeMap<Index, Vec<Index>> = BTreeMap::new();
-        for (p, g) in self.0 {
-            by_name.entry(g).or_default().push(p);
-        }
-        by_name.into_values().collect()
-    }
-}
-
 /// The points tied to `p` in `ties` (its group), or `p` alone.
 #[must_use]
 pub fn tied(ties: &[Vec<Index>], p: Index) -> Vec<Index> {
@@ -596,11 +561,12 @@ impl NurbsSurface<3> {
             boundaries.push(v_line(0));
             boundaries.push(v_line(last));
         }
-        let mut ties = Ties::default();
+        // each group is named by its least member, as in the pin's `Ties`
+        let mut ties = Sets::default();
         for (first, last) in &seams {
             if first.iter().zip(last).all(|(&a, &b)| same(a, b)) {
                 for (&a, &b) in first.iter().zip(last) {
-                    ties.tie(a, b);
+                    ties.join(a, b);
                 }
             }
         }
@@ -610,11 +576,15 @@ impl NurbsSurface<3> {
             };
             if !rest.is_empty() && rest.iter().all(|&p| same(head, p)) {
                 for &p in rest {
-                    ties.tie(head, p);
+                    ties.join(head, p);
                 }
             }
         }
-        Ok(ties.groups())
+        let mut by_name: BTreeMap<Index, Vec<Index>> = BTreeMap::new();
+        for p in ties.keys() {
+            by_name.entry(ties.root(p)).or_default().push(p);
+        }
+        Ok(by_name.into_values().collect())
     }
 
     /// The surface with control points moved by shares of one displacement: each

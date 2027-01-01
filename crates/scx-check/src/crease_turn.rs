@@ -1,11 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! The corner a crossing turns where it runs over a crease of one of its two surfaces (row
-//! PF11407), and which readings of tests 8, 13 and 14 it explains.
+//! PF11407), and which readings of tests 13 and 14 it explains. A corner of the edge's own curve
+//! (test 8) is judged at its one point, in [`kink`].
 //!
-//! A net with a crease (a tent's ridge) crossed by a wall: the crossing itself has a corner `X`
-//! on the crease, and an edge within `a` of it turns there as sharply. The check names the
-//! crease on its face ([`Flaw::Crease`](scx_surface::Flaw::Crease)); the edge's turn is no
-//! second fault.
+//! A net with a crease (a tent's ridge) crossed by a wall: the crossing itself has a corner `X` on
+//! the crease, and an edge within `a` of it turns there as sharply. The check names the crease on
+//! its face ([`Flaw::Crease`](scx_surface::Flaw::Crease)) where it is sharp enough for that; the
+//! edge's turn is no second fault, and no fault either where the crease is too slight to be named
+//! (#3219).
 //!
 //! **How far from the corner.** Let the crossing's arms leave `X` along `d-` and `d+`, a turn
 //! of `theta`. The gentlest way round within `a` is the arc that touches both arms moved out by
@@ -22,28 +24,30 @@
 //!    owing [`Owed::ScxRetry`], whose debt is the way it was found, not how near it lies; it is
 //!    then listed as unchecked owing that) and both faces' points at `t` are within its accuracy
 //!    ([`crate::knee`], condition 2);
-//! 2. `X` is a common point of the crease's iso line and the other surface, solved from the two
-//!    surfaces; the surface's own check calls the knot line creased
-//!    ([`scx_surface::creased_at`]); and `theta` is over the half degree that test asks of a
-//!    crease;
-//! 3. the place read is within `hypot(L, a)` of `X`. `a` is the edge's accuracy (for a trim's
-//!    image with the use's own bound), and no more than the body's resolution: a loosely
-//!    recorded edge is not excused over a longer stretch (nor less than the rounding of its
-//!    place). At the least turn and the resolution
-//!    `1e-5` the window is `9.2e-3` mm, the longest there is;
+//! 2. `X` is a common point of the iso line at a full knot and the other surface, solved from the
+//!    two surfaces, and their normals beside it make the crossing turn there, by any `theta`
+//!    but none: whether the surface's own check calls the line a crease is not asked;
+//! 3. the place read is within `hypot(L, a)` of `X`. `a` is the edge's accuracy (for a trim's image
+//!    with the use's own bound), and no more than the body's resolution: a loosely recorded edge is
+//!    not excused over a longer stretch (nor less than the rounding of its place). The slighter the
+//!    turn, the longer the window, `2.3e3 a` at a fifth of a degree: condition 5 holds the curve to
+//!    a cone as slight all over it, and 4 and 7 end it at the edge's ends and the next knot line;
 //! 4. the curve passes `X` from one arm to the other, both its ends further away than the window;
 //! 5. `theta` is under a right angle, and the curve, and a trim's image where one is judged, heads
 //!    along the crossing all over the window: the angles to `d-` and to `d+` add up to `2 theta` at
-//!    the most. Inside the turn they add up to `theta`; a cubic span from one arm to the other heads
-//!    past an arm by a third of `theta` (`5/3 theta`). Such a direction is within `theta` of the
-//!    line half way between the arms, so both go forward along that line everywhere, and a hook or a
-//!    fold back is a fault within the window too. From a right angle up directions that go back would
-//!    pass, and the finding stays;
+//!    the most. Inside the turn they add up to `theta`; a cubic span from one arm to the other
+//!    heads past an arm by a third of `theta` (`5/3 theta`). Such a direction is within `theta` of
+//!    the line half way between the arms, so both go forward along that line everywhere, and a hook
+//!    or a fold back is a fault within the window too. From a right angle up directions that go
+//!    back would pass, and the finding stays;
 //! 6. the arms are shown straight over the window: the edge's curve, which is within `a` of the
 //!    crossing, stays within `1.5 a` of the two straight arms from `X`. (Where the crossing's
 //!    curvature `k` at `X` has `8 k L > theta` that is not tried.);
-//! 7. over the stretch neither face's trim, nor as much again of its box to every side, meets
-//!    another full knot line of its surface or leaves the net.
+//! 7. over the stretch neither face's trim, nor as much again of its box to every side, meets a
+//!    full knot line of its surface that does not pass through `X`, or leaves the net. Where
+//!    several lines pass there, of one surface or of both, their own places on the two surfaces are
+//!    within `a / 64` or a rounding of each other, and each arm is the direction on the sides it
+//!    runs on.
 //!
 //! **Basis.** As a knee's: the record and the surfaces' own jets, rounding aside. Conditions 5 to 7
 //! are bounds over the whole stretch, not readings of samples: a piece between knots is within its
@@ -69,15 +73,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, MAX_ORDER, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::one_to_one::Halted;
-use scx_surface::{
-    HEADING_PIECES, Surface, certify_heading, creased_at, heads_within, meet_curvature,
-};
+use scx_surface::{HEADING_PIECES, Surface, certify_heading, heads_within, meet_curvature_on};
 
 use crate::knee::{Foot, feet, reads_knees};
 
-/// The least turn of a crossing that counts as a corner: the half degree by which test 4 asks a
-/// crease's tangents to turn ([`scx_surface::creased_at`]).
-const LEAST_TURN_DEG: f64 = 0.5;
+pub(crate) mod kink;
 
 /// A crossing's corner on a crease (module docs).
 struct Corner {
@@ -85,8 +85,98 @@ struct Corner {
     /// The unit directions of the crossing before and after the crease, across it.
     arms: [Vec3; 2],
     turn: f64,
-    /// The arms' greater curvature.
+    /// The arms' greater curvature, each read on the pieces its arm runs on.
     bend: f64,
+    /// The full knot lines that meet at it, of the creased surface and of the other, by axis.
+    lines: [[Option<f64>; 2]; 2],
+}
+
+/// The full knot of `axis` within `far`, mm, of the parameter `t` of `surface`, whose partial along
+/// `axis` is `along`: found by search.
+fn line_near(surface: &Surface, axis: ParamAxis, t: f64, along: Vec3, far: f64) -> Option<f64> {
+    let net = surface.net()?;
+    let far = far / along.length();
+    let (knots, ends) = (net.knots(axis), net.knot_vector(axis).domain());
+    let first = knots.partition_point(|&k| k < t - far);
+    let k = knots.get(first).copied().filter(|&k| k <= t + far)?;
+    let held = knots.partition_point(|&x| x <= k) - first;
+    (held >= net.degree(axis) && ends.min() < k && k < ends.max()).then_some(k)
+}
+
+/// A surface at a corner of a crossing: its parameters there, and by axis the full knot line on
+/// them.
+struct Beside<'a> {
+    surface: &'a Surface,
+    uv: Point2,
+    lines: [Option<f64>; 2],
+}
+
+impl Beside<'_> {
+    /// The sides on which its parts beside the corner lie: either of each line, one where there is
+    /// none.
+    fn sides(&self) -> impl Iterator<Item = [Approach; 2]> + use<'_> {
+        let [u, v] = self.lines.map(|line| 1 + usize::from(line.is_some()));
+        let both = [Approach::Below, Approach::Above];
+        let along = move |many| both.into_iter().take(many);
+        along(u).flat_map(move |a| along(v).map(move |b| [a, b]))
+    }
+
+    /// Its partials on `sides`.
+    fn partials(&self, sides: [Approach; 2]) -> Option<[Vec3; 2]> {
+        let jet = self.surface.jet::<1>(self.uv, sides);
+        Some([jet.get(1, 0)?, jet.get(0, 1)?])
+    }
+
+    /// Whether the direction `away` from the corner, in the tangent plane of the partials `su` and
+    /// `sv` on `sides`, leads to those sides of its lines.
+    fn leads(&self, away: Vec3, [su, sv]: [Vec3; 2], sides: [Approach; 2]) -> bool {
+        // `away = (p su + q sv) / n . n`
+        let n = su.cross(sv);
+        let parts = [away.dot(sv.cross(n)), away.dot(n.cross(su))];
+        (parts.into_iter().zip(self.lines).zip(sides)).all(|((x, line), side)| {
+            line.is_none()
+                || if side == Approach::Below {
+                    x < 0.0
+                } else {
+                    x > 0.0
+                }
+        })
+    }
+}
+
+/// The unit direction, over the line of `axis` of the first surface from below, in which the
+/// crossing of the two runs on the side `arm` of that line, and its curvature there. `None` where
+/// it runs on no part of the two, or could on more than one.
+fn arm_at(here: &[Beside<'_>; 2], axis: ParamAxis, arm: Approach) -> Option<(Vec3, f64)> {
+    let [on, by] = here;
+    let mut found = None;
+    for sides in on.sides() {
+        let [u, v] = sides;
+        if arm != if axis == ParamAxis::U { u } else { v } {
+            continue;
+        }
+        let mine = on.partials(sides)?;
+        let n = mine[0].cross(mine[1]).normalized()?.as_vec();
+        for others in by.sides() {
+            let its = by.partials(others)?;
+            let m = its[0].cross(its[1]).normalized()?.as_vec();
+            let d = n.cross(m).normalized()?.as_vec();
+            for d in [d, -d] {
+                let away = if arm == Approach::Below { -d } else { d };
+                if on.leads(away, mine, sides) && by.leads(away, its, others) {
+                    let bend = meet_curvature_on(
+                        [on.surface, by.surface],
+                        [on.uv, by.uv],
+                        [sides, others],
+                    )?;
+                    if found.replace((d, bend)).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The stretch of an edge that rounds a corner: its ends' parameters, outside the window, and
@@ -133,6 +223,7 @@ pub(crate) fn round(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Stretch>, Halted> {
+    stop.check().map_err(|_| Halted::Stopped)?;
     let EdgeShape::Curve { curve, .. } = edge.shape() else {
         return Ok(None);
     };
@@ -164,14 +255,17 @@ pub(crate) fn round(
                 on.uv.y
             };
             let near = |k: f64| (k - from).abs();
-            pay(net.knots(axis).len(), budget, stop)?;
-            let Some(knot) = full_knots(net, axis).min_by(|&p, &q| near(p).total_cmp(&near(q)))
-            else {
+            let lines = full_lines(net, axis, budget, stop)?;
+            let nearest = lines
+                .into_iter()
+                .min_by(|&p, &q| near(p).total_cmp(&near(q)));
+            let Some(knot) = nearest else {
                 continue;
             };
-            // each of the two below is a bounded number of readings
+            // each of the two below is a bounded number of readings, of four parts of either surface at
+            // the most and by search
             pay(2, budget, stop)?;
-            let Some(corner) = corner(net, on, by, axis, knot, slack) else {
+            let Some(corner) = corner(on, by, axis, knot, slack) else {
                 continue;
             };
             let long = 2.0 * slack / tan(corner.turn / 4.0);
@@ -186,14 +280,9 @@ pub(crate) fn round(
             let Some(found) = stretch(edge, reading.at, &corner, window) else {
                 continue;
             };
-            if !alone(
-                on.surface,
-                on.trim,
-                Some((axis, knot)),
-                found.over,
-                budget,
-                stop,
-            )? || !alone(by.surface, by.trim, None, found.over, budget, stop)?
+            let [but, beside] = corner.lines;
+            if !alone(on.surface, on.trim, but, found.over, budget, stop)?
+                || !alone(by.surface, by.trim, beside, found.over, budget, stop)?
                 || !along(curve, &corner, &found, slack, budget, stop)?
             {
                 continue;
@@ -205,32 +294,54 @@ pub(crate) fn round(
                     continue;
                 }
             }
-            // last, as it reads iso lines of the whole net
-            pay(net.points().points().len(), budget, stop)?;
-            if creased_at(net, axis, knot) {
-                return Ok(Some(found));
-            }
+            return Ok(Some(found));
         }
     }
     Ok(None)
 }
 
-/// The interior knots of `axis` repeated at least the degree: where a net may crease.
-fn full_knots(s: &NurbsSurface<3>, axis: ParamAxis) -> impl Iterator<Item = f64> + '_ {
-    let p = s.degree(axis);
-    let ends = s.knot_vector(axis).domain();
-    s.knot_vector(axis)
-        .breakpoints()
-        .filter(move |&(k, m)| m >= p && k > ends.min() && k < ends.max())
-        .map(|(k, _)| k)
+/// The interior knots of `axis` repeated at least the degree, where a net may crease. A unit is
+/// charged, and the stop asked, for each different knot; its copies are passed by a search.
+fn full_lines(
+    net: &NurbsSurface<3>,
+    axis: ParamAxis,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, Halted> {
+    let ends = net.knot_vector(axis).domain();
+    let mut out = full_runs(net.knots(axis), net.degree(axis), budget, stop)?;
+    out.retain(|&k| ends.min() < k && k < ends.max());
+    Ok(out)
 }
 
-/// Whether `trim`, on `surface`, over `over`, and as much again of its box to every side, meets no full
-/// knot line of its surface's net but `but`, and stays on the net: `false` where that is not proved.
+/// The values that the sorted `knots` hold at least `least` times; paid as [`full_lines`].
+fn full_runs(
+    knots: &[f64],
+    least: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, Halted> {
+    let mut out = Vec::new();
+    let mut left = knots;
+    while let Some(&k) = left.first() {
+        pay(1, budget, stop)?;
+        let held = left.partition_point(|&x| x <= k);
+        if held >= least {
+            out.push(k);
+        }
+        // (a NaN, which no net holds, would hold nothing)
+        left = left.get(held.max(1)..).unwrap_or_default();
+    }
+    Ok(out)
+}
+
+/// Whether `trim`, on `surface`, over `over`, and as much again of its box to every side, meets no
+/// full knot line of its surface's net but `but`, one for each axis, and stays on the net: `false`
+/// where that is not proved.
 fn alone(
     surface: &Surface,
     trim: &Curve2,
-    but: Option<(ParamAxis, f64)>,
+    but: [Option<f64>; 2],
     over: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
@@ -249,7 +360,10 @@ fn alone(
     };
     pay(spans, budget, stop)?;
     let held = trim.enclose_over(over[0], over[1]);
-    for (axis, x) in [(ParamAxis::U, held.x), (ParamAxis::V, held.y)] {
+    for ((axis, x), but) in [(ParamAxis::U, held.x), (ParamAxis::V, held.y)]
+        .into_iter()
+        .zip(but)
+    {
         let wide = x.hi - x.lo;
         let (lo, hi) = (x.lo - wide, x.hi + wide);
         let ends = net.knot_vector(axis).domain();
@@ -263,27 +377,25 @@ fn alone(
             knots.partition_point(|&k| k < lo),
             knots.partition_point(|&k| k <= hi),
         );
-        pay(j - i, budget, stop)?;
         let met = knots.get(i..j).unwrap_or_default();
-        let full = |run: &[f64]| run.len() >= net.degree(axis);
-        let mut runs = met.chunk_by(|a, b| a == b).filter(|run| full(run));
-        if runs.any(|run| run.first().is_some_and(|&k| but != Some((axis, k)))) {
+        let full = full_runs(met, net.degree(axis), budget, stop)?;
+        if full.into_iter().any(|k| but != Some(k)) {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-/// The corner at the crossing of the iso line `knot` of `axis` of `net` (the surface of `on`)
-/// with `by`'s surface, solved from the two feet to well within `slack`.
-fn corner(
-    net: &NurbsSurface<3>,
+/// The parameter along the iso line `knot` of `axis` of `on`'s surface, and those of `by`'s, where
+/// the two meet, by Newton steps from the two feet until they are within `slack / 64` or a
+/// rounding: a reading.
+fn near_line(
     on: Foot<'_>,
     by: Foot<'_>,
     axis: ParamAxis,
     knot: f64,
     slack: f64,
-) -> Option<Corner> {
+) -> Option<(f64, Point2)> {
     let across_u = axis == ParamAxis::U;
     let line = |w: f64| {
         if across_u {
@@ -293,7 +405,7 @@ fn corner(
         }
     };
     let other = if across_u { ParamAxis::V } else { ParamAxis::U };
-    let ends = net.knot_vector(other).domain();
+    let ends = on.surface.net()?.knot_vector(other).domain();
     // the iso line and the other surface, by Newton steps: `A dw - B du - C dv = gap`
     let mut w = if across_u { on.uv.y } else { on.uv.x };
     let mut uv = by.uv;
@@ -331,39 +443,69 @@ fn corner(
     if !met {
         return None;
     }
-    let at = line(w);
-    let square = by.surface.normal(uv, [Approach::Below; 2])?.as_vec();
-    let mut bend = 0.0_f64;
-    let mut arm = |side: Approach| -> Option<Vec3> {
-        let sides = if across_u {
-            [side, Approach::Below]
+    Some((w, uv))
+}
+
+/// The corner at the crossing of the iso line `knot` of `axis` of `on`'s surface with `by`'s,
+/// solved from the two feet to well within `slack`.
+fn corner(on: Foot<'_>, by: Foot<'_>, axis: ParamAxis, knot: f64, slack: f64) -> Option<Corner> {
+    let across_u = axis == ParamAxis::U;
+    let line = |w: f64| {
+        if across_u {
+            Point2::new(knot, w)
         } else {
-            [Approach::Below, side]
-        };
-        let jet = on.surface.jet::<1>(at, sides);
-        let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
-        let (out, other) = if across_u { (su, sv) } else { (sv, su) };
-        let n = su.cross(sv).normalized()?.as_vec();
-        let d = n.cross(square).normalized()?.as_vec();
-        // the way over the crease from below: `d = p out + q other` with `p > 0`
-        let p = d.dot(other.cross(n)) / out.dot(other.cross(n));
-        bend = bend.max(meet_curvature(on.surface, at, by.surface, uv, sides)?);
-        if p > 0.0 {
-            Some(d)
-        } else if p < 0.0 {
-            Some(-d)
-        } else {
-            None
+            Point2::new(w, knot)
         }
     };
-    let arms = [arm(Approach::Below)?, arm(Approach::Above)?];
+    let other = if across_u { ParamAxis::V } else { ParamAxis::U };
+    let (w, uv) = near_line(on, by, axis, knot, slack)?;
+    // the other lines through it: where one passes, the corner is on it to the bit
+    let rounding = rounding_of_copies(on.surface.point(line(w)).max_dimension()).mm();
+    let far = rounding.max(slack / 64.0);
+    let own = on.surface.jet::<1>(line(w), [Approach::Below; 2]);
+    let across = if across_u { (0, 1) } else { (1, 0) };
+    let meets = line_near(on.surface, other, w, own.get(across.0, across.1)?, far);
+    let at = line(meets.unwrap_or(w));
+    let jet = by.surface.jet::<1>(uv, [Approach::Below; 2]);
+    let beside = [
+        line_near(by.surface, ParamAxis::U, uv.x, jet.get(1, 0)?, far),
+        line_near(by.surface, ParamAxis::V, uv.y, jet.get(0, 1)?, far),
+    ];
+    let uv = Point2::new(beside[0].unwrap_or(uv.x), beside[1].unwrap_or(uv.y));
+    // moved onto their lines, the two are still at one place
+    // (written to accept: a NaN fails)
+    let together = by.surface.point(uv).distance(on.surface.point(at)) <= far;
+    if !together {
+        return None;
+    }
+    let lines = if across_u {
+        [Some(knot), meets]
+    } else {
+        [meets, Some(knot)]
+    };
+    let here = [
+        Beside {
+            surface: on.surface,
+            uv: at,
+            lines,
+        },
+        Beside {
+            surface: by.surface,
+            uv,
+            lines: beside,
+        },
+    ];
+    let (before, bent) = arm_at(&here, axis, Approach::Below)?;
+    let (after, more) = arm_at(&here, axis, Approach::Above)?;
+    let arms = [before, after];
     let turn = arms[0].angle_between(arms[1]).ok()?;
-    let turns = turn > LEAST_TURN_DEG.to_radians() && turn < core::f64::consts::FRAC_PI_2;
+    let turns = turn > 0.0 && turn < core::f64::consts::FRAC_PI_2;
     turns.then_some(Corner {
         at: on.surface.point(at),
         arms,
         turn,
-        bend,
+        bend: bent.max(more),
+        lines: [lines, beside],
     })
 }
 
@@ -597,12 +739,12 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::Point3;
-    use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_surface::one_to_one::Halted;
     use scx_surface::{HEADING_PIECES, Surface};
 
-    use super::{alone, spans_in};
+    use super::{Beside, alone, arm_at, full_runs, spans_in};
 
     /// The clamped degree-one knots over `[0, 1]` with `spans` spans.
     fn even(spans: usize) -> Vec<f64> {
@@ -612,6 +754,83 @@ mod tests {
         knots.extend((0..=spans).map(at));
         knots.push(1.0);
         knots
+    }
+
+    /// `z = rise (y - g(x))` with `g = m |x| + c x^2`, `c` one number before `x = 0` and another
+    /// after, its `u` along `x` or against it.
+    fn bent_roof(rise: f64, m: f64, [before, after]: [f64; 2], back: bool) -> Surface {
+        // the control values of `g` over `[-1, 0]` and `[0, 1]`
+        let g = [m + before, 0.5 * m, 0.0, 0.5 * m, m + after];
+        let mut at: Vec<_> = [-1.0, -0.5, 0.0, 0.5, 1.0].into_iter().zip(g).collect();
+        if back {
+            at.reverse();
+        }
+        let rows = (at.iter())
+            .flat_map(|&(x, g)| [-1.0, 2.0].map(|y| [x, y, rise * (y - g)]))
+            .collect();
+        let along = vec![-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let along = KnotVector::new(2, along).unwrap();
+        let across = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+        let net = Net::new(5, 2, rows).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(along, across, net, None).unwrap(),
+        ))
+    }
+
+    /// Two nets creased at one line and bent otherwise before it than after it: the crossing is `y
+    /// = g(x)`, and each arm has its own curvature `2 |c| / (1 + m^2)^(3/2)`, whichever way either
+    /// net runs.
+    #[test]
+    fn each_arm_is_read_on_its_own_side_of_both_creases() {
+        let (m, c) = (0.3, [0.5, -2.0]);
+        let long = (1.0 + m * m) * (1.0_f64 + m * m).sqrt();
+        let want = c.map(|c: f64| 2.0 * c.abs() / long);
+        for (one, two) in [(false, false), (false, true), (true, false), (true, true)] {
+            let nets = [bent_roof(1.0, m, c, one), bent_roof(-0.4, m, c, two)];
+            let [a, b] = &nets;
+            let beside = |surface| Beside {
+                surface,
+                uv: Point2::new(0.0, 0.0),
+                lines: [Some(0.0), None],
+            };
+            for here in [[beside(a), beside(b)], [beside(b), beside(a)]] {
+                let arms = [Approach::Below, Approach::Above]
+                    .map(|side| arm_at(&here, ParamAxis::U, side).unwrap());
+                // over the first net's line from below: against `x` where it runs back
+                let first_back = if core::ptr::eq(here[0].surface, a) {
+                    one
+                } else {
+                    two
+                };
+                let want = if first_back { [want[1], want[0]] } else { want };
+                for ((_, bend), want) in arms.into_iter().zip(want) {
+                    assert!((bend - want).abs() < 1e-9, "{one} {two}: {bend} {want}");
+                }
+            }
+        }
+    }
+
+    /// Copies of a knot are one unit whatever their number, different knots one each, and the
+    /// stop is asked at each.
+    #[test]
+    fn different_knots_are_paid_for_and_copies_passed() {
+        for n in [100, 400] {
+            let copies = vec![0.5; n];
+            let mut budget = Budget::unlimited();
+            let got = full_runs(&copies, 3, &mut budget, &Stop::new()).unwrap();
+            assert_eq!((got, budget.used()), (vec![0.5], 1));
+            let knots = even(n);
+            let used = n as u64 + 1;
+            let mut exact = Budget::new(used);
+            let got = full_runs(&knots, 2, &mut exact, &Stop::new()).unwrap();
+            assert_eq!(got, [0.0, 1.0]);
+            let short = full_runs(&knots, 2, &mut Budget::new(used - 1), &Stop::new());
+            assert!(matches!(short, Err(Halted::Exhausted(_))));
+            let stop = Stop::new();
+            stop.set();
+            let stopped = full_runs(&knots, 2, &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(Halted::Stopped)));
+        }
     }
 
     /// A trim through a plane's chart on a flat net of the same coordinates: the enclosure reads the
@@ -647,7 +866,14 @@ mod tests {
         );
         let ask = |grant: u64| {
             let mut budget = Budget::new(grant);
-            let got = alone(&flat, &trim, None, [0.0, 1.0], &mut budget, &Stop::new());
+            let got = alone(
+                &flat,
+                &trim,
+                [None; 2],
+                [0.0, 1.0],
+                &mut budget,
+                &Stop::new(),
+            );
             (got, budget.used())
         };
         let (got, used) = ask(u64::MAX);

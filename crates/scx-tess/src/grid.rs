@@ -86,6 +86,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet2;
+use scx_num::key_bits;
 use scx_num::math::HALF_PI;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
@@ -4543,10 +4544,9 @@ fn crossings_of(s: &mut Points, near: &[[u32; 2]], y: f64, c: usize) {
     buf.sort_unstable_by(f64::total_cmp);
 }
 
-/// A point's exact place as a map key; `+ 0.0` makes `-0.0` and `0.0` one key, as they
-/// are one point.
+/// A point's exact place as a map key; `-0.0` and `0.0` are one key, as they are one point.
 fn key_of(p: Point2) -> (u64, u64) {
-    ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits())
+    (key_bits(p.x), key_bits(p.y))
 }
 
 /// Enclosures of one pcurve on one node of its bisection tree. The

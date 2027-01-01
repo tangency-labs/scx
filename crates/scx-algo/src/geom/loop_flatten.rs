@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 
 use scx_base::hash::FixedState;
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, Vec3};
 
 /// How far (mm) a flattened loop's corners may lie from its plane after the joint solve (the
@@ -111,9 +112,9 @@ struct Places {
 }
 
 impl Places {
-    /// Coordinates as values: adding 0 makes -0 the 0 it equals.
+    /// Coordinates as values: -0 is the 0 it equals.
     fn key(p: Point3) -> [u64; 3] {
-        [p.x, p.y, p.z].map(|v| (v + 0.0).to_bits())
+        [p.x, p.y, p.z].map(key_bits)
     }
 
     fn add(&mut self, p: Point3) -> usize {

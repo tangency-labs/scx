@@ -1,12 +1,17 @@
 // Written for solidcorex. Apache-2.0.
-//! The path of a ball that rolls between two walls about parallel axes, where at least one
-//! wall is a cone or the radius varies with height.
+//! The path of a ball that rolls between two walls about parallel axes, or one of them a plane,
+//! where at least one wall is a cone, the plane leans to the axis or the radius varies with height.
 //!
 //! Everything is in the seat's coordinates: the origin on side A's axis, `x` towards side B's,
 //! `z` along both. A wall's radius at the height `h` is `R - t h`, with `t` the wall's fall. A
 //! ball of radius `r` with its centre at the height `h` touches the wall where the centre stands
 //! `R - t h + r / cos a` from its axis (`tan a = t`), so its centre lies on two circles about the
 //! two axes and is in closed form.
+//!
+//! **A flat wall** is square to the plane `y = 0`, which holds its normal and the other wall's axis.
+//! It stands `R - t h` in front of the place its axis would have, and the ball's centre as much
+//! more as before, `r / cos a`: on a straight line at each height, in place of a circle. The rest
+//! holds as it stands.
 //!
 //! Where the walls draw apart upwards (`t1 + t2 > 0`) the two circles just touch at one height,
 //! the *saddle*: there the centre crosses the plane through both axes, from the round in front
@@ -22,11 +27,13 @@ use scx_surface::blend::Law;
 /// How often a bracket is narrowed: past an `f64`'s 53 bits a halving changes nothing.
 const HALVINGS: usize = 64;
 
-/// One wall: its radius at the seat's origin and how much the radius falls per height.
+/// One wall: its radius at the seat's origin and how much the radius falls per height. Of a flat
+/// wall, how far it stands towards the other one, and how much it draws back per height.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Flank {
     pub(super) radius: f64,
     pub(super) fall: f64,
+    pub(super) flat: bool,
 }
 
 impl Flank {
@@ -145,6 +152,17 @@ impl Station {
     }
 }
 
+/// The place of a ball's centre at one height ([`Track::across`]).
+struct Across {
+    /// Its `x`, and what that grows by per height.
+    x: f64,
+    by: f64,
+    /// The factor of `y^2` that the ball's reach from wall to wall leaves, and what that grows by
+    /// per height.
+    room: f64,
+    room_by: f64,
+}
+
 /// Where the two halves of a run cross over the plane through both axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Crossing {
@@ -157,6 +175,41 @@ impl Track<'_> {
     /// The distances of the centre from the two axes at the height `h`.
     fn reaches(&self, h: f64) -> [f64; 2] {
         self.flanks.map(|f| f.at(h) + self.size / f.lean()[0])
+    }
+
+    /// The side whose wall is flat, where one is.
+    pub(super) fn flat(&self) -> Option<usize> {
+        self.flanks.iter().position(|f| f.flat)
+    }
+
+    /// The centre of the ball from its distances `reaches` from the two axes, or from the flat
+    /// wall's place.
+    fn across(&self, [a, b]: [f64; 2]) -> Across {
+        let apart = self.apart;
+        let [fa, fb] = self.flanks.map(|f| f.fall);
+        let (sum, dif) = (a + b, a - b);
+        // beside a flat wall x is a line and y^2 = (sum - D) (D + dif), or D - dif on side A
+        match self.flat() {
+            Some(0) => Across {
+                x: a,
+                by: -fa,
+                room: apart - dif,
+                room_by: fa - fb,
+            },
+            Some(_) => Across {
+                x: apart - b,
+                by: fb,
+                room: apart + dif,
+                room_by: fb - fa,
+            },
+            // x = (D^2 + sum dif) / (2 D), y^2 = (sum^2 - D^2) (D^2 - dif^2) / (4 D^2)
+            None => Across {
+                x: 0.5 * apart + sum * dif / (2.0 * apart),
+                by: (-(fa + fb) * dif - (fa - fb) * sum) / (2.0 * apart),
+                room: (apart - dif) * (apart + dif) / (4.0 * apart * apart),
+                room_by: dif * (fa - fb) / (2.0 * apart * apart),
+            },
+        }
     }
 
     /// The sum of the two walls' falls.
@@ -200,11 +253,14 @@ impl Track<'_> {
         let [a, b] = self.reaches(h);
         let d = a - b;
         let apart = self.apart;
+        let across = self.across([a, b]);
         // y^2 = 2 p (saddle - h) next to it, and x leaves as the slope x'(h) along
-        let p = self.closing() * (apart * apart - d * d) / (4.0 * apart);
-        let [fa, fb] = self.flanks.map(|f| f.fall);
-        let slope = (-(fa + fb) * d - (fa - fb) * (a + b)) / (2.0 * apart);
-        p / (1.0 + slope * slope).sqrt()
+        let p = if self.flat().is_some() {
+            0.5 * self.closing() * across.room
+        } else {
+            self.closing() * (apart * apart - d * d) / (4.0 * apart)
+        };
+        p / (1.0 + across.by * across.by).sqrt()
     }
 
     /// The ball at `p` of `run`, `None` where no ball touches both walls.
@@ -250,26 +306,37 @@ impl Track<'_> {
         };
         let apart = self.apart;
         let [a, b] = self.reaches(h);
-        let (sum, dif) = (a + b, a - b);
-        let [fa, fb] = self.flanks.map(|f| f.fall);
-        // x = (D^2 + sum dif) / (2 D), y^2 = (sum^2 - D^2) (D^2 - dif^2) / (4 D^2)
-        let x = 0.5 * apart + sum * dif / (2.0 * apart);
-        let dx = (-(fa + fb) * dif - (fa - fb) * sum) / (2.0 * apart);
-        let room = (apart - dif) * (apart + dif) / (4.0 * apart * apart);
-        let room_by_h = dif * (fa - fb) / (2.0 * apart * apart);
+        let sum = a + b;
+        let flat = self.flat().is_some();
+        let closing = self.closing();
+        // y^2 = up room, with up the part that has the root at the saddle
+        let Across {
+            x,
+            by: dx,
+            room,
+            room_by,
+        } = self.across([a, b]);
         let (y, along) = match run {
             Run::Half { behind } => {
-                let up = (sum - apart) * (sum + apart);
+                let (up, up_by) = if flat {
+                    (sum - apart, -closing)
+                } else {
+                    ((sum - apart) * (sum + apart), -2.0 * sum * closing)
+                };
                 let y = positive(up * room)?.sqrt();
-                let slope = (-2.0 * sum * (fa + fb) * room + up * room_by_h) / (2.0 * y);
+                let slope = (up_by * room + up * room_by) / (2.0 * y);
                 let sign = if behind { -1.0 } else { 1.0 };
                 (sign * y, Vec3::new(dx, sign * slope, 1.0))
             }
             Run::Over => {
                 // y = p sqrt(g), with g = (y^2) / p^2 free of the root at the saddle
-                let up = (fa + fb) * (sum + apart);
+                let (up, up_by) = if flat {
+                    (closing, 0.0)
+                } else {
+                    (closing * (sum + apart), -closing * closing)
+                };
                 let g = positive(up * room)?;
-                let g_by_h = -(fa + fb) * (fa + fb) * room + up * room_by_h;
+                let g_by_h = up_by * room + up * room_by;
                 let root = g.sqrt();
                 let dh = -2.0 * p;
                 let dy = root + p * g_by_h * dh / (2.0 * root);
@@ -277,12 +344,17 @@ impl Track<'_> {
             }
         };
         let centre = Vec3::new(x, y, h);
-        let [to_a, to_b] = [(0, 0.0, a), (1, apart, b)].map(|(i, axis, reach)| {
-            let [cos, sin] = self.flanks.get(i).map_or([f64::NAN; 2], Flank::lean);
-            Vec3::new(-cos * (x - axis) / reach, -cos * y / reach, -sin)
-        });
-        let [by_a, by_b] = [(0, a), (1, b)]
-            .map(|(i, reach)| self.flanks.get(i).map_or(f64::NAN, |f| f.lean()[0]) / reach);
+        let [fa, fb] = self.flanks;
+        // towards each wall, and how much of that leads back to y = 0 for each mm off it
+        let to = |f: Flank, axis: f64, reach: f64, way: f64| {
+            let [cos, sin] = f.lean();
+            if f.flat {
+                return (Vec3::new(-cos * way, 0.0, -sin), 0.0);
+            }
+            let to = Vec3::new(-cos * (x - axis) / reach, -cos * y / reach, -sin);
+            (to, cos / reach)
+        };
+        let ((to_a, by_a), (to_b, by_b)) = (to(fa, 0.0, a, 1.0), to(fb, self.apart, b, -1.0));
         let (sum, dif) = (to_a + to_b, to_a - to_b);
         let (l, m) = (sum.length(), dif.length());
         positive(l)?;
@@ -334,7 +406,8 @@ impl Track<'_> {
     }
 
     /// The heights between which the ball's centre is less far from one axis than from the other
-    /// by no more than the axes are apart: outside them no ball touches both walls.
+    /// by no more than the axes are apart: outside them no ball touches both walls. Beside a flat
+    /// wall that ends one way alone, where the ball touches the other wall on its far side.
     fn balls(&self) -> [f64; 2] {
         /// The share of the stretch kept off its ends, where the centre is on the plane.
         const INSIDE: f64 = 1e-12;
@@ -343,6 +416,17 @@ impl Track<'_> {
         let (dif, by) = (a - b, fa - fb);
         if by == 0.0 {
             return [f64::NEG_INFINITY, f64::INFINITY];
+        }
+        if let Some(i) = self.flat() {
+            // where `across` has no more room
+            let sign = if i == 0 { 1.0 } else { -1.0 };
+            let end = (dif - sign * self.apart) / by;
+            let inside = INSIDE * end.abs().max(self.apart / by.abs());
+            return if sign * by > 0.0 {
+                [end + inside, f64::INFINITY]
+            } else {
+                [f64::NEG_INFINITY, end - inside]
+            };
         }
         let ends = [(dif - self.apart) / by, (dif + self.apart) / by];
         let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
@@ -378,22 +462,36 @@ impl Track<'_> {
         let [fa, fb] = self.flanks.map(|f| f.fall * width);
         let (sum, dif) = ([a + b, -(fa + fb)], [a - b, -(fa - fb)]);
         let apart = self.apart;
-        let square = |l: [f64; 2]| product(&l, &l);
-        let mut up = square(sum);
-        let mut room = square(dif).iter().map(|c| -c).collect::<Vec<_>>();
-        if let (Some(u), Some(r)) = (up.first_mut(), room.first_mut()) {
-            *u -= apart * apart;
-            *r += apart * apart;
-        }
-        let scale = 1.0 / (4.0 * apart * apart);
-        let y2: Vec<f64> = product(&up, &room).iter().map(|c| c * scale).collect();
-        let mut x: Vec<f64> = product(&sum, &dif)
-            .iter()
-            .map(|c| c / (2.0 * apart))
-            .collect();
-        if let Some(x) = x.first_mut() {
-            *x += 0.5 * apart;
-        }
+        let (x, y2) = if let Some(i) = self.flat() {
+            // x is a line and y^2 the product of two
+            let ([s, s1], [d, d1]) = (sum, dif);
+            let sign = if i == 0 { -1.0 } else { 1.0 };
+            let x = if i == 0 {
+                vec![a, -fa]
+            } else {
+                vec![apart - b, fb]
+            };
+            let y2 = product(&[s - apart, s1], &[apart + sign * d, sign * d1]);
+            (x, y2)
+        } else {
+            let square = |l: [f64; 2]| product(&l, &l);
+            let mut up = square(sum);
+            let mut room = square(dif).iter().map(|c| -c).collect::<Vec<_>>();
+            if let (Some(u), Some(r)) = (up.first_mut(), room.first_mut()) {
+                *u -= apart * apart;
+                *r += apart * apart;
+            }
+            let scale = 1.0 / (4.0 * apart * apart);
+            let y2: Vec<f64> = product(&up, &room).iter().map(|c| c * scale).collect();
+            let mut x: Vec<f64> = product(&sum, &dif)
+                .iter()
+                .map(|c| c / (2.0 * apart))
+                .collect();
+            if let Some(x) = x.first_mut() {
+                *x += 0.5 * apart;
+            }
+            (x, y2)
+        };
         let slope = |c: &[f64]| -> Vec<f64> {
             c.iter()
                 .enumerate()
@@ -643,6 +741,7 @@ mod tests {
         let flank = Flank {
             radius: 25.0,
             fall: 0.5,
+            flat: false,
         };
         Track {
             law: None,
@@ -671,10 +770,12 @@ mod tests {
                 Flank {
                     radius: 22.0,
                     fall: 0.4,
+                    flat: false,
                 },
                 Flank {
                     radius: 15.0,
                     fall: -0.1,
+                    flat: false,
                 },
             ],
             apart: 50.0,
@@ -714,6 +815,7 @@ mod tests {
         let flank = Flank {
             radius: 16.0,
             fall: 0.2,
+            flat: false,
         };
         let t = Track {
             law: None,

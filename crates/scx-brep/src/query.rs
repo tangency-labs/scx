@@ -22,7 +22,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::boundary::{Boundary, Enclosed, UvSide};
-use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
+use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box};
 use crate::content::{Pay, in_blocks};
 use crate::id::ShellId;
 use crate::paying::READ_PER_UNIT;
@@ -1293,18 +1293,18 @@ fn rim_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
 /// The face's grown box (see [`Face::bounding_box`]).
 pub(crate) fn face_box(t: &Tables, rec: &FaceRecord, resolution: Resolution) -> Option<Extent3d> {
     let bx = SurfaceBox::of(rec).get();
-    grown(bx?, margin(rim_accuracy(t, rec), resolution))
+    bx?.grown(margin(rim_accuracy(t, rec), resolution))
 }
 
 /// The edge's grown box (see [`Edge::bounding_box`]).
 pub(crate) fn edge_box(t: &Tables, g: &EdgeGeom, resolution: Resolution) -> Option<Extent3d> {
     let own = g.accuracy.as_deref().map(|r| r.acc);
     match g.shape {
-        EdgeShape::Curve { .. } => grown(curve_box(g)?, margin(own, resolution)),
+        EdgeShape::Curve { .. } => curve_box(g)?.grown(margin(own, resolution)),
         EdgeShape::Collapsed => {
             let v = t.vertices.get(g.ends[0])?;
             let acc = worse(own, v.accuracy.as_deref());
-            grown(Extent3d::from_point(v.point)?, margin(acc, resolution))
+            Extent3d::from_point(v.point)?.grown(margin(acc, resolution))
         }
     }
 }
@@ -1353,7 +1353,7 @@ pub(crate) fn read_boxes_by<E>(t: &Tables, pay: &mut Pay<'_, E>) -> Result<(), E
 /// The vertex's grown box.
 pub(crate) fn vertex_box(v: &VertexRecord, resolution: Resolution) -> Option<Extent3d> {
     let acc = v.accuracy.as_deref().map(|r| r.acc);
-    grown(Extent3d::from_point(v.point)?, margin(acc, resolution))
+    Extent3d::from_point(v.point)?.grown(margin(acc, resolution))
 }
 
 #[cfg(test)]

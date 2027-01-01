@@ -19,6 +19,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
+
 use crate::brep::Brep;
 use crate::check::Sets;
 use crate::draft::Draft;
@@ -247,24 +249,21 @@ fn shells_of(
             .map(|&(e, s)| (Piece::Wire(e), s, false)),
     );
 
-    let mut links = Sets::new(pieces.len());
+    let mut links: Vec<usize> = (0..pieces.len()).collect();
     let mut first: BTreeMap<(usize, Key), usize> = BTreeMap::new();
     for (i, &(piece, shell, _)) in pieces.iter().enumerate() {
         let group = groups.root(*at.get(&shell).ok_or_else(|| absent(shell))?);
         for key in keys(t, piece) {
             let j = *first.entry((group, key)).or_insert(i);
-            links.join(i, j);
+            union_find::join(&mut links, i, j);
         }
     }
 
     // The pieces of each shell, by their lowest piece.
-    let mut parts: BTreeMap<usize, Vec<(Piece, ShellId, bool)>> = BTreeMap::new();
-    for (i, &piece) in pieces.iter().enumerate() {
-        parts.entry(links.root(i)).or_default().push(piece);
-    }
+    let parts = union_find::groups(&mut links, pieces.into_iter().enumerate());
     let mut claimed: BTreeSet<ShellId> = BTreeSet::new();
     let mut out = Vec::new();
-    for members in parts.into_values() {
+    for members in parts {
         let Some(region) = members.first().and_then(|m| region_of(m.1)) else {
             continue;
         };

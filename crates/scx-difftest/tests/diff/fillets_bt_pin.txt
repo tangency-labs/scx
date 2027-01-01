@@ -1,4 +1,4 @@
-# pin 1cc827a82349371818ca5244607ddec9c61839ea driver d7323f3f575e5a1f
+# pin b30d8bc706c4b3ee0fce51ad65b79a8c19213ffd driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -200,4 +200,4 @@
 core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35%2311 ebd06635d8c58086 refused the%20blend%20failed%20%28status%201001%29:%20trim_leaks:%20the%20faces%20the%20rails%20enclose%20reach%20past%20the%20rails%20%28the%20trim%20loop%20does%20not%20separate%29:%20the%20faces%20a%20fillet%27s%20rails%20enclose%20on%20the%20body%20reach%20past%20its%20rails%20%28the%20trim%20leaks%29
 core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35%235 ebe39b85dd1a2e85 refused the%20blend%20failed%20%28status%201001%29:%20stage_failed:%20a%20rail%27s%20edge%20of%20the%20fillet%20B-rep%20lies%20between%20two%20faces%2c%20neither%20of%20them%20this%20fillet%27s%20own%2c%20though%20every%20rail%20is%20an%20edge%20of%20its%20own%20fillet%27s%20face
 core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35%238 e48973c3d850e371 refused the%20blend%20failed%20%28status%201001%29:%20stage_failed:%20a%20rail%27s%20edge%20of%20the%20fillet%20B-rep%20lies%20between%20two%20faces%2c%20neither%20of%20them%20this%20fillet%27s%20own%2c%20though%20every%20rail%20is%20an%20edge%20of%20its%20own%20fillet%27s%20face
-core3435-fillet-vertical-edge-and-seam-of-a-drafted-corner-r8-5%237 16fdf446669a6685 built ok 414563816cf4b0f6 ok
+core3435-fillet-vertical-edge-and-seam-of-a-drafted-corner-r8-5%237 16fdf446669a6685 built ok 414563816cf4b0f5 ok

@@ -43,6 +43,7 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::frames::radial_from_axis;
 use std::sync::Arc;
 
 use crate::fold::{Fold, SweepFold};
@@ -449,11 +450,10 @@ fn helix_bend(seg: &PathSeg) -> (f64, Option<Vec3>) {
     else {
         return (f64::NAN, None);
     };
-    let Some(k) = axis.normalized().map(UnitVec3::as_vec) else {
+    if axis.normalized().is_none() {
         return (f64::NAN, None);
-    };
-    let d = a - centre;
-    let off = d - k * k.dot(d);
+    }
+    let off = radial_from_axis(centre, axis, a);
     let r = off.length();
     let radius = if r > 0.0 {
         (r * r + rise * rise) / r

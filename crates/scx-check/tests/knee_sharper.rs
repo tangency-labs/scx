@@ -135,6 +135,32 @@ fn drafted(s: f64, half: f64, edge: &Graph, acc: f64) -> (Draft, EdgeId) {
 /// where its parameters run along `bent.2`.
 fn drafted_between(
     bent: (NurbsSurface<3>, NurbsCurve<3>, [f64; 2]),
+    size: [f64; 2],
+    edge: &NurbsCurve<2>,
+    trims: [NurbsCurve<2>; 2],
+    acc: f64,
+) -> (Draft, EdgeId) {
+    let flat = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap());
+    let straight = Line::new(Point3::new(0.0, size[1], 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let flat = (
+        Surface::Plane(flat),
+        Curve::Line(straight.unwrap()),
+        [1.0, 0.0],
+    );
+    let (net, arch, run) = bent;
+    let bent = (
+        Surface::Nurbs(Arc::new(net)),
+        Curve::Nurbs(Arc::new(arch)),
+        run,
+    );
+    drafted_sides([flat, bent], 0.0, size, edge, trims, acc)
+}
+
+/// [`drafted_between`] two surfaces, each with its edge at `y = top` and the way its parameters run
+/// there, with the shared edge and its ends moved by `far` along `x`.
+fn drafted_sides(
+    sides: [(Surface, Curve, [f64; 2]); 2],
+    far: f64,
     [half, top]: [f64; 2],
     edge: &NurbsCurve<2>,
     trims: [NurbsCurve<2>; 2],
@@ -153,10 +179,14 @@ fn drafted_between(
     let mut d = Draft::new();
     let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let ends = [-half, half].map(|x| {
-        d.add_vertex(VertexRecord::new(Point3::new(x, top, 0.0)))
+        d.add_vertex(VertexRecord::new(Point3::new(far + x, top, 0.0)))
             .unwrap()
     });
-    let pts = edge.points().iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let pts = edge
+        .points()
+        .iter()
+        .map(|p| [far + p[0], p[1], 0.0])
+        .collect();
     let weights = edge.weights().map(<[f64]>::to_vec);
     let curve = NurbsCurve::new(edge.knot_vector().clone(), pts, weights);
     let mut g = EdgeGeom::new(
@@ -178,30 +208,13 @@ fn drafted_between(
         Curve2::Line(Line2::new(Point2::new(0.0, top), Vec2::new(x, y)).unwrap())
     };
 
-    let flat = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap());
-    let straight = Line::new(Point3::new(0.0, top, 0.0), Vec3::new(1.0, 0.0, 0.0));
-    let [on_flat, on_net] = trims;
-    for (surface, closing, on, way, run) in [
-        (
-            Surface::Plane(flat),
-            Curve::Line(straight.unwrap()),
-            on_flat,
-            Sense::Forward,
-            [1.0, 0.0],
-        ),
-        (
-            Surface::Nurbs(Arc::new(bent.0)),
-            Curve::Nurbs(Arc::new(bent.1)),
-            on_net,
-            // counterclockwise in the parameters whichever way they run
-            if bent.2[0] < 0.0 {
-                Sense::Reversed
-            } else {
-                Sense::Forward
-            },
-            bent.2,
-        ),
-    ] {
+    for ((surface, closing, run), on) in sides.into_iter().zip(trims) {
+        // counterclockwise in the parameters whichever way they run
+        let way = if run[0] < 0.0 {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
         let shape = EdgeShape::Curve {
             curve: closing,
             interval: ext(-half, half),
@@ -231,6 +244,31 @@ pub(crate) fn between(
     let (d, shared) = drafted_between(bent, size, edge, trims, acc);
     let body = d.finish(&Document::default()).map_err(|u| u.cause);
     (body.unwrap().0, shared)
+}
+
+/// [`between`] two surfaces, each over the plane `z = 0` with its curve at `y = top` and the way its
+/// parameters run there.
+pub(crate) fn between_sides(
+    sides: [(Surface, Curve, [f64; 2]); 2],
+    size: [f64; 2],
+    edge: &NurbsCurve<2>,
+    trims: [NurbsCurve<2>; 2],
+    acc: f64,
+) -> (Brep, EdgeId) {
+    between_sides_at(0.0, sides, size, edge, trims, acc)
+}
+
+/// [`between_sides`] with the shared edge moved by `far` along `x`, to where the sides are.
+pub(crate) fn between_sides_at(
+    far: f64,
+    sides: [(Surface, Curve, [f64; 2]); 2],
+    size: [f64; 2],
+    edge: &NurbsCurve<2>,
+    trims: [NurbsCurve<2>; 2],
+    acc: f64,
+) -> (Brep, EdgeId) {
+    let (d, shared) = drafted_sides(sides, far, size, edge, trims, acc);
+    (d.finish(&Document::default()).unwrap().0, shared)
 }
 
 /// The radius [`scx_check::true_knee`] passes a reading of `r` at the origin for, if it does.

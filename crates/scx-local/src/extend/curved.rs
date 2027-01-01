@@ -650,13 +650,22 @@ impl Run {
     /// The unit direction the loop runs along the edge at its start (`at_end` false) or end.
     fn direction(&self, at_end: bool) -> Option<Vec3> {
         let at_max = (self.sense == Sense::Forward) == at_end;
-        let (t, side) = if at_max {
-            (self.over.max(), Approach::Below)
+        let t = if at_max {
+            self.over.max()
         } else {
-            (self.over.min(), Approach::Above)
+            self.over.min()
         };
-        let d = self.curve.jet::<1>(t, side).d[0] * self.sense.sign();
+        let d = self.curve.jet::<1>(t, self.approach(t)).d[0] * self.sense.sign();
         d.normalized().map(scx_num::math::UnitVec3::as_vec)
+    }
+
+    /// The side of `t` the edge lies on: its curve may turn a corner where the edge ends.
+    fn approach(&self, t: f64) -> Approach {
+        if t < self.over.max() {
+            Approach::Above
+        } else {
+            Approach::Below
+        }
     }
 }
 
@@ -882,6 +891,7 @@ impl Grow<'_, '_> {
                 &dom,
                 &run.curve,
                 t,
+                run.approach(t),
                 o.side,
                 tol,
                 self.work.budget,
@@ -1431,6 +1441,7 @@ impl Grow<'_, '_> {
             dom,
             &run.curve,
             t,
+            run.approach(t),
             Length::from_mm(d),
             side,
             Length::from_mm(0.1 * tol),
@@ -1948,6 +1959,7 @@ mod tests {
             dom,
             c,
             t,
+            Approach::Above,
             Length::from_mm(1.0),
             Side::Left,
             Length::from_mm(1e-6),

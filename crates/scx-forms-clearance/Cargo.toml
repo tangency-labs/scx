@@ -13,13 +13,13 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 # Above scx-forms and scx-bodyq (PF5753): scx-bodyq stays free of forms knowledge and
 # scx-forms free of the Brep.
 [dependencies]
-scx-bodyq = { path = "../scx-bodyq", version = "=0.10.0" }
-scx-brep = { path = "../scx-brep", version = "=0.10.0" }
-scx-forms-model = { path = "../scx-forms-model", version = "=0.10.0" }
-scx-num = { path = "../scx-num", version = "=0.10.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.10.0" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.10.0" }
-scx-surface = { path = "../scx-surface", version = "=0.10.0" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.11.0" }
+scx-brep = { path = "../scx-brep", version = "=0.11.0" }
+scx-forms-model = { path = "../scx-forms-model", version = "=0.11.0" }
+scx-num = { path = "../scx-num", version = "=0.11.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.11.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.11.0" }
+scx-surface = { path = "../scx-surface", version = "=0.11.0" }
 
 [dev-dependencies]
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }

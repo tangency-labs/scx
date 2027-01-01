@@ -98,7 +98,7 @@ const STILL: f64 = 1e-9;
 /// How many places visited cost one unit: one is a few additions.
 const A_UNIT: u64 = 64;
 /// What a point and two derivatives of a curve count for, in visits.
-const A_DERIVATIVE: usize = 16;
+pub(super) const A_DERIVATIVE: usize = 16;
 /// What a control point of a skin counts for where one is made or its slices are told apart.
 pub(super) const A_POINT: usize = 16;
 /// How many units are paid at once, the stop polled with them.

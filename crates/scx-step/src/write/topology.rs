@@ -33,13 +33,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::Scratch;
 use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId, Shell, Use,
     UseGeom, VertexId,
 };
 use scx_curve::Curve;
-use scx_mass::{Sign, volume_sign};
+use scx_mass::outer_shell;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
@@ -604,9 +603,7 @@ pub(crate) fn in_surface_model(f: Face<'_>) -> bool {
     sheet(f) || FaceSide::BOTH.iter().all(empty)
 }
 
-/// A solid region's outer shell and its voids' linings, in shell id order. A region with one
-/// shell is bounded by it; with several, the outer one is the one whose volume sign is
-/// certified positive.
+/// A solid region's outer shell and its voids' linings, in shell id order ([`outer_shell`]).
 fn split<'b>(
     b: &Brep,
     region: RegionId,
@@ -614,24 +611,11 @@ fn split<'b>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> core::result::Result<(Shell<'b>, Vec<Shell<'b>>), BodyCause> {
-    let none = || BodyCause::NoOuterShell {
-        at: Entity::Region(region),
-    };
-    let [only] = shells else {
-        let mut outer = None;
-        let mut voids = Vec::new();
-        for &sh in shells {
-            match volume_sign(b, sh.id(), &mut Scratch::new(), budget, stop)
-                .map_err(BodyCause::Sign)?
-            {
-                Sign::Positive if outer.is_none() => outer = Some(sh),
-                Sign::Negative => voids.push(sh),
-                _ => return Err(none()),
-            }
-        }
-        return Ok((outer.ok_or_else(none)?, voids));
-    };
-    Ok((*only, Vec::new()))
+    outer_shell(b, shells, budget, stop)
+        .map_err(BodyCause::Sign)?
+        .ok_or(BodyCause::NoOuterShell {
+            at: Entity::Region(region),
+        })
 }
 
 /// Write only the bounded profile of a sweep. A shell or a surface model

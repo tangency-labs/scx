@@ -282,6 +282,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, round_up};
+use scx_num::interval_box::{meets, within};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -291,7 +292,7 @@ use super::interior;
 use super::march::{self, Rule};
 use super::patch::{ByBox, Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, Keep, OFF_MIDDLE, PiecePair};
-use super::solve::{self, Enclosed, Solving, System, meets};
+use super::solve::{self, Enclosed, Solving, System};
 use super::touch_end::{self, TouchEnd};
 use crate::error::{SingularKind, SsiError};
 
@@ -3863,11 +3864,7 @@ impl Iso<'_> {
                 if !meets(&root, start) {
                     return Ok(Beside::Past);
                 }
-                if root
-                    .iter()
-                    .zip(start)
-                    .all(|(r, b)| r.lo >= b.lo && r.hi <= b.hi)
-                {
+                if within(&root, start) {
                     return Ok(Beside::Inside(root));
                 }
             }
