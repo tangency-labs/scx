@@ -593,6 +593,36 @@ fn a_bend_that_slants_across_the_edge_is_followed() {
     assert!(followed >= 4, "{followed}");
 }
 
+/// A chamfer of the edge between the upper part of the wall and the side takes the corner at the bend with it: the
+/// lower edge still goes up the wall, as in the same request asked to run on.
+#[test]
+fn a_blend_beside_another_that_takes_the_bends_corner_goes_up_too() {
+    let block = Block::of([UPRIGHT, BENT]);
+    let body = block.body();
+    let blend = Blend {
+        flat: true,
+        size: 2.5,
+    };
+    let side = edge_at(&body, [out(BENT, 5.0, false), -HALF, 5.0]);
+    let mut asks = asks(
+        block,
+        &[vec![block.lower_edge(&body, -HALF)], vec![side]],
+        blend,
+    );
+    asks[1].size = Size::Chamfer(Chamfer::Equal(mm(0.5)));
+    let take = |ends| {
+        let made = under(Proofs::Prove, |cx| {
+            blend_with(&body, &asks, &styled(ends), cx)
+        });
+        made.map(|m| vol(&body) - vol(&m.done.body))
+    };
+    let on = take(EndStyle::RunOn).unwrap();
+    let before = take(EndStyle::AsBefore).unwrap();
+    assert!((on - before).abs() < 1e-6, "{before} for {on}");
+    // stopped it takes less, and capped at the bend less still
+    assert!(take(EndStyle::Square).unwrap() < on - 1e-3);
+}
+
 /// The rule before reads the end and takes the piece past the bend on the operation's one allowance: any less than
 /// the blend needs ends as spent, a stop ends it, and a part with more faces to look through takes more.
 #[test]
