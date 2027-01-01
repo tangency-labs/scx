@@ -195,6 +195,9 @@ struct Place {
     /// How far along the face it may lie from where the strip meets it: what the edge lies off the two, over
     /// the sine of the angle between them.
     off: f64,
+    /// The same for the end of a round: where the two run smoothly into each other they don't say where one ends, and
+    /// the edge as it is drawn does.
+    drawn: f64,
 }
 
 /// An edge between the strip and a face beside it.
@@ -218,7 +221,7 @@ struct Read {
 /// What a pair's places say of one setback.
 struct Setback {
     back: f64,
-    /// The least and the greatest it can be.
+    /// The least and the greatest it can be, by [`Place::drawn`].
     range: [f64; 2],
     sections: Vec<Section>,
     /// Whether it is known to be constant.
@@ -888,11 +891,13 @@ impl<'a> Work<'a, '_> {
                 continue;
             };
             let sin = n.as_vec().cross(m.as_vec()).length();
+            let lies = p.distance(jet.point) + q.distance(jet.point);
             places.push(Place {
                 at: jet.point,
                 into: into.as_vec(),
                 weight,
-                off: (p.distance(jet.point) + q.distance(jet.point)) / sin,
+                off: lies / sin,
+                drawn: if sin <= SMOOTH { lies } else { lies / sin },
             });
         }
         Ok(Some(Rail {
@@ -1081,6 +1086,7 @@ impl<'a> Work<'a, '_> {
         // the least and the greatest a setback can be, and those it must reach
         let (mut low, mut high) = (f64::INFINITY, 0.0_f64);
         let (mut reached, mut least) = (0.0_f64, f64::INFINITY);
+        let mut range = [f64::INFINITY, 0.0];
         let approx = self.approx;
         let resolution = self.body.resolution().zone().mm();
         let same = |d: f64| (SAME * d).max(resolution);
@@ -1093,7 +1099,10 @@ impl<'a> Work<'a, '_> {
             let back = place.at - v;
             let d = back.length();
             // a surface off by so much at its face is off by at most twice that a setback further on
-            let off = place.off + 2.0 * (own.off + other.off) / sin;
+            let corner = 2.0 * (own.off + other.off) / sin;
+            let drawn = place.drawn + corner;
+            range = [range[0].min(d - drawn), range[1].max(d + drawn)];
+            let off = place.off + corner;
             let off = if off <= EXACT * approx { 0.0 } else { off };
             if d <= off {
                 sure = false;
@@ -1114,7 +1123,7 @@ impl<'a> Work<'a, '_> {
         sure = sure && high - low <= same(low);
         Ok(median(all).map(|back| Setback {
             back,
-            range: [low.max(0.0), high],
+            range: range.map(|d| d.max(0.0)),
             sections,
             sure,
         }))
