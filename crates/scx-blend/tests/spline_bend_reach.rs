@@ -307,3 +307,20 @@ fn a_blend_across_a_bend_of_a_twisted_bar_is_near_the_flat_ones() {
         }
     }
 }
+
+/// On a narrow bar twisted so far that its bottom is not proved to keep the chamfer's wedge, the
+/// chamfer is refused by name: it was built on the unfinished line, with too much left.
+#[test]
+fn a_chamfer_across_a_bend_of_a_strongly_twisted_bar_is_refused_by_name() {
+    let bar = Bar {
+        twist: 3.0,
+        ..Bar::new(5.0, 45.0, 45.0)
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (copy, b) in copies(&bar.body(), bar.edge()) {
+            let got = blended(&b, bar.edge(), size(By::Chamfer(9.0)), proofs);
+            let why = format!("{:?}", got.map(|b| vol(&b)));
+            assert!(why.contains("WallEnds"), "{copy}, {proofs:?}: {why}");
+        }
+    }
+}
