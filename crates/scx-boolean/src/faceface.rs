@@ -6641,6 +6641,23 @@ impl Found {
         }
         join_at_nodes(&mut arcs, t.nodes.len(), tol.mm(), budget, stop)?;
         join_across_rims(&mut arcs, seams, tol.mm(), budget, stop)?;
+        Ok(Self::close_and_assemble(
+            arcs,
+            (&t.nodes, t.touches, t.coincident),
+            surfaces,
+            tol.mm(),
+        ))
+    }
+
+    /// The answer made of the joined `arcs`, with the tracing's `nodes`, `touches` and `coincident`
+    /// pieces: each arc whose ends meet is closed, in space and in uv. `surfaces` are the two the
+    /// branches were traced on.
+    fn close_and_assemble(
+        mut arcs: Vec<Arc3>,
+        (nodes, touches, coincident): (&[general::Node], Vec<general::Touch>, Vec<SharedRegion>),
+        surfaces: [&Surface; 2],
+        tol: f64,
+    ) -> Self {
         // An arc from a seam or pole node to a rim at the same point: the node is on the
         // other box's seam too, where the curve crosses both seams at once (crossed
         // cylinders whose seams meet on the curve). In space it is a loop, closed as two
@@ -6652,7 +6669,7 @@ impl Found {
             if a.closed || !both {
                 continue;
             }
-            if ends_meet(&a.curve, tol.mm()) {
+            if ends_meet(&a.curve, tol) {
                 a.ends = [None, None];
                 a.closed = true;
             }
@@ -6690,21 +6707,20 @@ impl Found {
                 (c, a.closed)
             })
             .collect();
-        Ok(Self {
+        Self {
             curves,
             given,
             sampled,
             stated,
             defs,
-            points: t.touches.into_iter().map(|p| p.point).collect(),
-            branches: t
-                .nodes
+            points: touches.into_iter().map(|p| p.point).collect(),
+            branches: nodes
                 .iter()
                 .filter(|n| n.kind.meets())
                 .map(|n| n.point)
                 .collect(),
-            coincident: t.coincident,
-        })
+            coincident,
+        }
     }
 }
 
