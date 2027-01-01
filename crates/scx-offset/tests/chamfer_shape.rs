@@ -825,6 +825,45 @@ fn an_edge_off_its_faces_leaves_a_small_strip_uncertain() {
     }
 }
 
+/// A strip on the far edge of the top that can't be told leaves the near one untold too: it may be added to the top's
+/// width or not, and the near strip's share is 0.45 or 0.3 with it. Asked in either order, by one reader or by two.
+#[test]
+fn an_uncertain_strip_on_the_far_edge_leaves_the_near_one_uncertain() {
+    let profile = [
+        [0.0, 0.0],
+        [0.03, 0.0],
+        [0.03, 0.089_988],
+        [0.019_988, 0.1],
+        [0.009, 0.1],
+        [0.0, 0.091],
+    ];
+    for (lifted, want) in [(false, "wide"), (true, "uncertain")] {
+        let b = along_x(&profile);
+        let near = face_at(&b, [20.0, 0.0045, 0.0955]);
+        let far = face_at(&b, [20.0, 0.024_994, 0.094_994]);
+        let top = face_at(&b, [20.0, 0.015, 0.1]);
+        let b = if lifted {
+            curved(&b, between(&b, far, top), |p, q| {
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let lift = |p: Point3| [p.x, p.y + 4.5e-6, p.z + 1.8e-6];
+                NurbsCurve::new(knots, vec![lift(p), lift(q)], None).unwrap()
+            })
+        } else {
+            b
+        };
+        for order in [[near, far], [far, near]] {
+            let mut reader = ChamferShapes::new(&b);
+            for f in order {
+                let once = reader
+                    .shape(f, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+                assert_eq!(short(&once), want, "{lifted}, {f:?} of {order:?}");
+                assert_eq!(short(&read(&b, f)), want, "{lifted}, {f:?}");
+            }
+        }
+    }
+}
+
 fn between(b: &Brep, f: FaceId, g: FaceId) -> EdgeId {
     b.face(f)
         .unwrap()
