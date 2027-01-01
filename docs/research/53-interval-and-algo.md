@@ -45,13 +45,12 @@ double-double sine and cosine):
 Results: 11 enclosure tests and 10 property tests pass; undecidable double-double comparisons are counted,
 never passed.
 
-**DEFECT, found and not changed: an overflowing end widens to NaN.**
-`Ivl::from(f64::MAX) + Ivl::from(f64::MAX)` is `[NaN, inf]`: the sum's lower end rounds to `inf`, and
+**DEFECT, found here and changed since: an overflowing end widened to NaN.**
+`Ivl::from(f64::MAX) + Ivl::from(f64::MAX)` was `[NaN, inf]`: the sum's lower end rounds to `inf`, and
 `round_down(inf) = inf - (inf * 2.3e-16 + 1e-300) = inf - inf = NaN`. `NaN` is not a lower bound, and
 `.mag()` of such an interval is NaN, which `f64::max` then drops (e.g. pin
-`offset/curve_on_surfaces/analytic.rs:137`). It is the pin's behaviour bit for bit; the test
-`an_overflowing_end_widens_to_nan_found_not_changed` pins it. Fix belongs with an owner ruling
-(an overflowing end should become `-inf`/`+inf`).
+`offset/curve_on_surfaces/analytic.rs:137`). It is the pin's behaviour bit for bit. Here such a
+result is the whole line (`Ivl::checked`); the test `an_overflowing_end_gives_the_whole_line` holds it.
 
 ## 3. Cross-platform: the functions that are not correctly rounded
 
