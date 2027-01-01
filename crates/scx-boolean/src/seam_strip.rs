@@ -561,10 +561,8 @@ impl Tight {
                 known
             } else {
                 let mut found = false;
-                for (n, s) in sections.iter().enumerate().filter(|(_, s)| s.faces == *p) {
-                    let asked =
-                        (sections.iter().take(n)).any(|o| o.faces == s.faces && o.curve == s.curve);
-                    if !asked && whole_turns_under(ops, sections, s, budget, stop)? {
+                for (n, _) in sections.iter().enumerate().filter(|(_, s)| s.faces == *p) {
+                    if whole_turns_under(ops, sections, n, budget, stop)? {
                         found = true;
                         break;
                     }

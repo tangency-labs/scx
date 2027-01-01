@@ -3749,8 +3749,9 @@ fn turns_under(
     }))
 }
 
-/// [`turns_under`] of the curve of the section `s` over all its pieces among `sections` at once: a seam
-/// cuts it in stage 4, and the edge may run on through the seam in the result.
+/// [`turns_under`] of the curve of the section at `n` over all its pieces among `sections` at once: a seam
+/// cuts it in stage 4, and the edge may run on through the seam in the result. `false` at a piece
+/// after the curve's first, where the whole curve was asked.
 ///
 /// # Errors
 ///
@@ -3758,16 +3759,19 @@ fn turns_under(
 pub(crate) fn whole_turns_under(
     ops: Operands<'_>,
     sections: &[Section],
-    s: &Section,
+    n: usize,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let over = (sections.iter())
-        .filter(|o| o.faces == s.faces && o.curve == s.curve)
-        .fold([s.t.min(), s.t.max()], |[lo, hi], o| {
-            [lo.min(o.t.min()), hi.max(o.t.max())]
-        });
-    turns_under(ops, s, over, budget, stop)
+    let Some(s) = sections.get(n) else {
+        return Ok(false);
+    };
+    let same = |o: &&Section| o.faces == s.faces && o.curve == s.curve;
+    if sections.iter().take(n).any(|o| same(&o)) {
+        return Ok(false);
+    }
+    let over = (sections.iter().filter(same)).fold(s.t, |over, o| over.union(o.t));
+    turns_under(ops, s, [over.min(), over.max()], budget, stop)
 }
 
 /// What the merge holds a point on, on one side: [`held_on`] for a caller that asks for many edges.
@@ -11040,11 +11044,7 @@ fn pairs<'o>(
         {
             continue;
         }
-        let same = |o: &&Section| o.faces == s.faces && o.curve == s.curve;
-        if out.sections.iter().take(n).any(|o| same(&o)) {
-            continue;
-        }
-        if whole_turns_under(ops, &out.sections, s, budget, stop)? {
+        if whole_turns_under(ops, &out.sections, n, budget, stop)? {
             return Err(BooleanError::Refused(
                 BooleanRefusal::ThinnerThanResolution { faces: s.faces },
             ));
