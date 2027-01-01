@@ -875,8 +875,86 @@ fn a_leaning_boss_under_the_fill_is_refused_by_name_whatever_its_top() {
     }
 }
 
-/// A block that leans far out of the hole's outline: over the mouth it is under the fill of 9 all the way, but it
-/// does not end there, so the hole goes up beside it as beside one that leans less.
+/// Bosses whose walls all start at the foot and meet above it, at a ridge, a corner or a tip over the mouth: they
+/// end there as one with a top does, so a low one is refused by name, and one that stands out of the fill is built.
+#[test]
+fn a_wedge_a_pyramid_and_a_pointed_cone_under_the_fill_are_refused_by_name() {
+    let along_y = frame(
+        p3(0.0, -2.5, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    // seen along y, from x 30.2 to 32.2
+    let wedge = |h: f64, foot: f64| {
+        let mut side = vec![[30.2, 0.0], [32.2, 0.0], [32.2, h]];
+        if foot > 0.0 {
+            side.push([30.2, foot]);
+        }
+        extrude_on(&along_y, polygon(&side), vec![], 0.0, 1.1)
+    };
+    // the roof over x 30.2 to 32.2 with its ridge at x 30.6, sloped off to both of its ends at y -2.5 and -3.6
+    let pyramid = |h: f64| {
+        let roof = polygon(&[[30.2, 0.0], [32.2, 0.0], [30.6, h]]);
+        let roof = extrude_on(&along_y, roof, vec![], 0.0, 1.1);
+        let along_x = frame(
+            p3(30.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        [-2.5_f64, -3.6].iter().fold(roof, |roof, &end| {
+            let out = end + (end + 3.05).signum();
+            // the sloped side goes through the foot's edge and the tip at y -3.05
+            let past = |z: f64| end + (-3.05 - end) * z / h;
+            let off = [
+                [end, 0.0],
+                [past(2.0 * h), 2.0 * h],
+                [out, 2.0 * h],
+                [out, 0.0],
+            ];
+            let off = if out > end {
+                polygon(&[off[0], off[3], off[2], off[1]])
+            } else {
+                polygon(&off)
+            };
+            cut(&roof, &extrude_on(&along_x, off, vec![], 0.0, 3.0))
+        })
+    };
+    let cone = |h: f64| {
+        let at = frame(p3(30.5, -3.0, 0.0), Vec3::Z, Vec3::X);
+        with_cx(|cx| scx_make::cone(&at, [mm(0.8), mm(0.0)], mm(h), cx))
+            .unwrap()
+            .body
+    };
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-30.0, 20.0], 0.0));
+    let cases = [
+        ("a wedge", wedge(0.5, 0.0), wedge(8.0, 0.0)),
+        ("a wedge on a step", wedge(0.5, 0.01), wedge(8.0, 0.01)),
+        ("a pyramid", pyramid(0.3), pyramid(8.0)),
+        ("a pointed cone", cone(0.3), cone(8.0)),
+    ];
+    for (what, low, high) in cases {
+        for (boss, is_low) in [(low, true), (high, false)] {
+            for r in [6.0, 9.0] {
+                let what = format!("{what}, low {is_low}, round {r}");
+                let made = fillet(&union(&hole(&step()), &boss), &edge, r);
+                if is_low {
+                    let e = made.map(|b| vol(&b)).expect_err(&what);
+                    assert!(sealed(&e), "{what}: {e}");
+                } else {
+                    let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                    full_clean(&made, &what);
+                    let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
+                    close(vol(&made), vol(&first), 2e-9, &what);
+                }
+            }
+        }
+    }
+}
+
+/// A block that leans far out of the hole's outline: over the mouth it is under the fill of 9 all the way. One whose
+/// top is above the fill does not end there, so the hole goes up beside it as beside one that leans less. The fill
+/// of 9 is 2.78 high at the top's near edge, over the one 2.5 high: that one ends under it and is refused.
 #[test]
 fn a_block_that_leans_out_of_the_mouth_under_the_fill_is_no_low_boss() {
     let at = frame(
@@ -892,6 +970,11 @@ fn a_block_that_leans_out_of_the_mouth_under_the_fill_is_no_low_boss() {
         for r in [4.0, 6.0, 9.0] {
             let what = format!("top {top}, round {r}");
             let made = fillet(&union(&hole(&step()), &boss), &edge, r);
+            if top < 9.0 - f64::sqrt(81.0 - 6.5 * 6.5) && r > 8.0 {
+                let e = made.map(|b| vol(&b)).expect_err(&what);
+                assert!(sealed(&e), "{what}: {e}");
+                continue;
+            }
             let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
             full_clean(&made, &what);
             let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);

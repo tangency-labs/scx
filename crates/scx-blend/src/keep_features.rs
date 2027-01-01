@@ -7180,9 +7180,10 @@ fn ends_beside(
 
 /// Whether a boss of `body` ends in the `run` of a cut under the fill of the `round`: one lower than the fill there,
 /// with a flat, a slanting or a round top. The fill lies on it, and how its walls go on through that is not
-/// told. Each solid there is asked by itself. One of walls from the foot alone does not end there: it leans out
-/// of the run's side. The foot lies on `support`, or on the boss's own underside in its plane, which goes
-/// through `o` square to `up`.
+/// told. Each solid there is asked by itself. One of walls from the foot alone leans out of the run's side or has a
+/// slope for its top: it ends under the fill where an upper end of those walls lies in the `round`, over the
+/// mouth or beside it, and one that leans out of the fill has them all above it. The foot lies on `support`, or
+/// on the boss's own underside in its plane, which goes through `o` square to `up`.
 ///
 /// # Errors
 ///
@@ -7207,7 +7208,8 @@ fn buried(
                 _ => false,
             })
     };
-    Ok(reading(since, cx, |budget, cx| {
+    // the upper ends of the walls there, or `None` where a face is there that does not start at the foot
+    let tops = reading(since, cx, |budget, cx| {
         let mut walk = Walk::new(budget, cx.stop);
         let mut of: BTreeMap<scx_brep::RegionId, Vec<FaceId>> = BTreeMap::new();
         for face in met.body.faces() {
@@ -7226,6 +7228,8 @@ fn buried(
             });
             own.extend(of_body.map(|g| (*made, g)));
         }
+        let off_the_foot = |v: scx_brep::Vertex<'_>| (v.point() - o).dot(up).abs() > zone;
+        let mut tops = (BTreeSet::new(), BTreeSet::new());
         for faces in of.values() {
             if !solids_of(&out.body, faces, &out.changes, &mut walk)?.is_empty() {
                 continue;
@@ -7236,13 +7240,37 @@ fn buried(
                 for u in body.face(g).into_iter().flat_map(scx_brep::Face::uses) {
                     walk.step()?;
                     from_the_foot |= u.edge().fins().any(|fin| fin.face != g && level(fin.face));
+                    let ends = [u.edge().start(), u.edge().end()];
+                    tops.0
+                        .extend(ends.iter().filter(|v| off_the_foot(**v)).map(|v| v.id()));
+                    if ends.iter().all(|v| off_the_foot(*v)) {
+                        tops.1.insert(u.edge().id());
+                    }
                 }
                 if !from_the_foot {
-                    return Ok(true);
+                    return Ok(None);
                 }
             }
         }
-        Ok(false)
+        Ok(Some(tops))
+    });
+    let (corners, ridges) = match tops {
+        Ok(Some(tops)) => tops,
+        Ok(None) => return Ok(Ok(true)),
+        Err(e) => return Ok(Err(e)),
+    };
+    if corners.is_empty() {
+        return Ok(Ok(false));
+    }
+    let bare = op(since, body, round, BooleanOp::Subtract, cx)?;
+    Ok(reading(since, cx, |budget, cx| {
+        Walk::new(budget, cx.stop).steps(corners.len() + ridges.len())?;
+        let whole = |e: scx_brep::EdgeId| {
+            let ends = |b: &Brep| b.edge(e).map(scx_brep::Edge::ends);
+            ends(&bare.body).is_some() && ends(&bare.body) == ends(body)
+        };
+        Ok(corners.iter().any(|&v| bare.body.vertex(v).is_none())
+            || ridges.iter().any(|&e| !whole(e)))
     }))
 }
 
