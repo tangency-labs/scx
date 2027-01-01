@@ -6,14 +6,15 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
     ShellRecord, UseGeom, VertexRecord,
 };
-use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -24,7 +25,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Plane, Surface};
-use scx_tess::{TessSpec, plan};
+use scx_tess::{DisplayGuide, DisplayGuidePoint, TessSpec, face_index, mesh_with_guides, plan};
 use scx_testkit::mesh as oracle;
 
 /// The area of every quarter here is less: the tube's a quarter of `4 pi^2 5 5`, and two discs of 5.
@@ -42,6 +43,8 @@ struct Quarter {
     turned: bool,
     /// The first circle is two edges that meet at this share of it.
     split: Option<f64>,
+    /// The two circles are held as circles, at the pace of their own angle and not the net's.
+    circles: bool,
 }
 
 const HORN: Quarter = Quarter {
@@ -50,6 +53,7 @@ const HORN: Quarter = Quarter {
     lower: false,
     turned: false,
     split: None,
+    circles: false,
 };
 
 impl Quarter {
@@ -113,13 +117,22 @@ impl Quarter {
     }
 
     fn body(self) -> Brep {
+        self.built(false)
+    }
+
+    /// The body, or its curved face alone as a sheet.
+    fn built(self, sheet: bool) -> Brep {
         let Self { c, r, .. } = self;
         let doc = Document::default();
         let net = self.net();
         let mut d = Draft::new();
         let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-        let region = d.add_region(true).unwrap();
-        let inside = d.add_shell(ShellRecord::new(region)).unwrap();
+        let inside = if sheet {
+            outside
+        } else {
+            let region = d.add_region(true).unwrap();
+            d.add_shell(ShellRecord::new(region)).unwrap()
+        };
         let unit = Extent1d::new(0.0, 1.0).unwrap();
         let curve = |held, at, from, to| EdgeShape::Curve {
             curve: Curve::Nurbs(Arc::new(net.iso(held, at).unwrap())),
@@ -142,20 +155,41 @@ impl Quarter {
         } else {
             low
         };
-        let middle = self.split.map(|t| (t, vertex(0.0, t)));
+        // A circle about the tube's middle, from the axis on, where the flat face turned by `turn`.
+        let circle = |turn: [f64; 2]| {
+            let [x, y] = turn;
+            let at = Point3::new(c * x, c * y, 0.0);
+            let frame = Frame::new(at, Vec3::new(y, -x, 0.0), Vec3::new(-x, -y, 0.0)).unwrap();
+            Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let pace = if self.circles { TAU } else { 1.0 };
+        let middle = self.split.map(|t| {
+            let at = if self.circles {
+                Curve::Circle(circle([1.0, 0.0])).point(t * TAU)
+            } else {
+                place(0.0, t)
+            };
+            (t, d.add_vertex(VertexRecord::new(at)).unwrap())
+        });
+        let side = |u: f64, from: f64, to: f64| {
+            if self.circles {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(circle([1.0 - u, u])),
+                    interval: Extent1d::new(from * TAU, to * TAU).unwrap(),
+                }
+            } else {
+                curve(ParamAxis::U, u, from, to)
+            }
+        };
         let mut edge = |shape, ends| d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
         let first = match middle {
             Some((t, m)) => vec![
-                (edge(curve(ParamAxis::U, 0.0, 0.0, t), [low[0], m]), 0.0, t),
-                (edge(curve(ParamAxis::U, 0.0, t, 1.0), [m, high[0]]), t, 1.0),
+                (edge(side(0.0, 0.0, t), [low[0], m]), 0.0, t),
+                (edge(side(0.0, t, 1.0), [m, high[0]]), t, 1.0),
             ],
-            None => vec![(
-                edge(curve(ParamAxis::U, 0.0, 0.0, 1.0), [low[0], high[0]]),
-                0.0,
-                1.0,
-            )],
+            None => vec![(edge(side(0.0, 0.0, 1.0), [low[0], high[0]]), 0.0, 1.0)],
         };
-        let last = edge(curve(ParamAxis::U, 1.0, 0.0, 1.0), [low[1], high[1]]);
+        let last = edge(side(1.0, 0.0, 1.0), [low[1], high[1]]);
         let seam = (c > r).then(|| edge(curve(ParamAxis::V, 0.0, 0.0, 1.0), low));
         let rim = self
             .lower
@@ -173,6 +207,22 @@ impl Quarter {
                 interval: Extent1d::new(from, to).unwrap(),
             }
         };
+        // Up the net at `u`, where the side there is.
+        let up = |u: f64, from: f64, to: f64| {
+            if !self.circles {
+                return along([u, 0.0], [0.0, 1.0], from, to);
+            }
+            let (axis, other) = if self.turned {
+                (AngleAxis::U, 1.0 - u)
+            } else {
+                (AngleAxis::V, u)
+            };
+            let line = AngleLine2::new(Arcs::turn(1.0), axis, 0.0, Sense::Forward, other, 0.0);
+            UseGeom::Pcurve {
+                curve: Curve2::AngleLine(line.unwrap()),
+                interval: Extent1d::new(from * pace, to * pace).unwrap(),
+            }
+        };
         // The curved face's loop: along v = 0, up u = 1, back along v = 1 and down u = 0.
         let mut uses = Vec::new();
         let across = [1.0, 0.0];
@@ -182,11 +232,7 @@ impl Quarter {
             let point = edge(EdgeShape::Collapsed, low);
             uses.push(EdgeUse::new(point, fw, along([0.0, 0.0], across, 0.0, 1.0)));
         }
-        uses.push(EdgeUse::new(
-            last,
-            fw,
-            along([1.0, 0.0], [0.0, 1.0], 0.0, 1.0),
-        ));
+        uses.push(EdgeUse::new(last, fw, up(1.0, 0.0, 1.0)));
         if let Some(back) = rim.or(seam) {
             uses.push(EdgeUse::new(back, rv, along([0.0, 1.0], across, 0.0, 1.0)));
         } else {
@@ -198,7 +244,7 @@ impl Quarter {
             ));
         }
         for &(e, from, to) in first.iter().rev() {
-            uses.push(EdgeUse::new(e, rv, along([0.0, 0.0], [0.0, 1.0], from, to)));
+            uses.push(EdgeUse::new(e, rv, up(0.0, from, to)));
         }
         // what closes the two flat faces: nothing, a piece of the axis, or a line each at z = 0
         let closing = if self.lower {
@@ -224,6 +270,9 @@ impl Quarter {
         let surface = Surface::Nurbs(Arc::new(surface));
         let tube = FaceRecord::new(surface, [outside, inside], vec![LoopRecord::new(uses)]);
         d.add_face(tube).unwrap();
+        if sheet {
+            return d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        }
         let (x, y, z) = (
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 0.0),
@@ -349,6 +398,68 @@ fn a_ring_s_quarter_with_a_vertex_on_one_circle_is_meshed_at_every_chord() {
                 };
                 cut.mesh(chord);
             }
+        }
+    }
+}
+
+/// Circles held as circles: a place asked for on the net is not the same share of the circle's
+/// angle.
+#[test]
+fn a_ring_s_quarter_between_two_circles_is_meshed_at_every_chord() {
+    for split in [None, Some(0.01), Some(0.37)] {
+        for turned in [false, true] {
+            for chord in CHORDS {
+                let round = Quarter {
+                    split,
+                    turned,
+                    circles: true,
+                    ..HORN
+                };
+                round.mesh(chord);
+            }
+        }
+    }
+}
+
+/// A line held on the curved face stays the triangles' side, as long as on the surface to the
+/// chord: a quarter of the circle of 10 the tube's outside is, less 0.2 of the net at each end.
+#[test]
+fn a_ring_s_quarter_holds_a_line_drawn_on_it_at_every_chord() {
+    for turned in [false, true] {
+        let body = Quarter { turned, ..HORN }.built(true);
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        let face = face.unwrap().id();
+        let ends = [0.2, 0.8].map(|u| {
+            let at = if turned { [0.5, 1.0 - u] } else { [u, 0.5] };
+            DisplayGuidePoint::Surface(Point2::new(at[0], at[1]))
+        });
+        let guide = DisplayGuide {
+            face: face_index(face),
+            points: ends.to_vec(),
+        };
+        // the angle of a rational quarter turn at the parameter u
+        let angle = |u: f64| {
+            let (a, b, c) = (
+                (1.0 - u) * (1.0 - u),
+                FRAC_1_SQRT_2 * 2.0 * u * (1.0 - u),
+                u * u,
+            );
+            fmath::atan2(b + c, a + b)
+        };
+        let long = 10.0 * (angle(0.8) - angle(0.2));
+        for chord in CHORDS {
+            let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
+            let guides = [guide.clone()];
+            let budget = &mut Budget::unlimited();
+            let m = mesh_with_guides(&body, &spec, &guides, budget, &Stop::new())
+                .unwrap_or_else(|e| panic!("turned {turned} at {chord}: {e}"));
+            let drawn: f64 = m.guides[0].windows(2).map(|w| (w[1] - w[0]).length()).sum();
+            assert!(
+                drawn <= long + 1e-9 && drawn > long - 3.0 * chord,
+                "turned {turned} at {chord}: {drawn} of {long}"
+            );
         }
     }
 }

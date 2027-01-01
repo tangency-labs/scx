@@ -380,7 +380,8 @@ impl Sections {
     fn stations(&self, s: &Points, zone: f64, poll: &mut Poll<'_>) -> Option<Vec<Split>> {
         let [a, b] = &self.rails;
         let along = |p: Point2| if self.reverse { -p.x } else { p.x };
-        missing(s, [a, b], zone, along, &mut || poll.tick())
+        // both rails are lines ([`Self::on_wire`]), whose parameter is as even as the chart
+        missing(s, [a, b], zone, along, &|_, _, at| at, &mut || poll.tick())
     }
 
     /// One point at each interior crossing, and at most one new
@@ -567,7 +568,8 @@ impl Sections {
 }
 
 /// The stations of either of `rails` that the other has none at, to be cut into it. `along` says
-/// how far along them a point is, and each of them runs up it; `tick` ends the walk by a `None`.
+/// how far along them a point is, and each of them runs up it; `pace` turns a share of the way
+/// along a segment between two points into that share of its edge's parameter; `tick` ends the walk by a `None`.
 /// `None` too where a segment to be cut is too short, or the rails differ in number of points and
 /// not in any station.
 pub(super) fn missing(
@@ -575,6 +577,7 @@ pub(super) fn missing(
     rails: [&[u32]; 2],
     zone: f64,
     along: impl Fn(Point2) -> f64,
+    pace: &dyn Fn(Point2, Point2, f64) -> f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Vec<Split>> {
     let [a, b] = rails;
@@ -602,6 +605,7 @@ pub(super) fn missing(
                 s.mesh.get(i as usize).copied()??,
                 s.mesh.get(l as usize).copied()??,
             ];
+            let at = pace(*s.uv.get(i as usize)?, *s.uv.get(l as usize)?, at);
             cuts.push(Split { ends, at });
         }
     }

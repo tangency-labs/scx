@@ -4823,7 +4823,7 @@ pub(crate) fn refine(
             if round > ROUNDS {
                 if let Some(start) = start.take() {
                     match start
-                        .in_rows(s, id, &failing, zone, surface, budget)?
+                        .in_rows(s, face, &failing, zone, budget)?
                         .ok_or_else(lost)?
                     {
                         rows::Laid::Rows => {
@@ -4868,7 +4868,7 @@ pub(crate) fn refine(
                 }
                 if let Some(start) = start.take() {
                     match start
-                        .in_rows(s, id, &failing, zone, surface, budget)?
+                        .in_rows(s, face, &failing, zone, budget)?
                         .ok_or_else(lost)?
                     {
                         rows::Laid::Rows => {
@@ -4982,7 +4982,7 @@ pub(crate) fn refine(
         };
         if over && let Some(start) = start.take() {
             match start
-                .in_rows(s, id, &[], zone, surface, budget)?
+                .in_rows(s, face, &[], zone, budget)?
                 .ok_or_else(lost)?
             {
                 rows::Laid::Rows => {
@@ -10195,9 +10195,16 @@ mod tests {
         let surface: Surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
         let bent = [[[0., 0.5], [0.3, 0.2], [0.3, 0.8]].map(|[x, y]| Point2::new(x, y))];
         let lay = |s: &mut Points| {
-            rows::lay(s, &bent, 1e-5, &surface, &mut Budget::unlimited())
-                .unwrap()
-                .unwrap()
+            rows::lay(
+                s,
+                &bent,
+                1e-5,
+                &surface,
+                &|_, _, at, _| at,
+                &mut Budget::unlimited(),
+            )
+            .unwrap()
+            .unwrap()
         };
         // Side samples at each quarter, the collapsed side in three.
         let mut s = tip_ring(4, 2, 3);

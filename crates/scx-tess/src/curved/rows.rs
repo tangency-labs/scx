@@ -13,11 +13,16 @@
 //! Asked only of a face that neither more points nor the mends of its folds
 //! ([`super::unfold`]) brought to an end: every other one is meshed as it was.
 
+use scx_brep::UseGeom;
+use scx_curve::Curve2;
+
 use super::sections::missing;
-use super::{Budget, FaceId, Point2, Point3, Points, Split, Surface, TessError};
+use super::{Budget, Face, Point2, Point3, Points, Split, Surface, TessError};
 
 /// How near the last row, as a share of the step before it, an inner point past it may be.
 const CLEAR: f64 = 0.25;
+/// How far off a side its two samples may be read, as a share of the way between them.
+const ON_SIDE: f64 = 1e-6;
 
 /// A collapsed side, and the two sides that leave it.
 struct Point {
@@ -141,6 +146,7 @@ struct Lists {
     creases: Vec<[u32; 2]>,
     order: Vec<u32>,
     point_loops: Vec<u32>,
+    guides: Vec<Vec<u32>>,
     leaned: Vec<Split>,
 }
 
@@ -156,6 +162,7 @@ impl Lists {
         swap(&mut self.creases, &mut s.creases);
         swap(&mut self.order, &mut s.order);
         swap(&mut self.point_loops, &mut s.point_loops);
+        swap(&mut self.guides, &mut s.guides);
         swap(&mut self.leaned, &mut s.leaned);
     }
 }
@@ -173,6 +180,7 @@ impl Start {
                 creases: s.creases.clone(),
                 order: s.order.clone(),
                 point_loops: s.point_loops.clone(),
+                guides: s.guides.clone(),
                 leaned: Vec::new(),
             },
             bent: bent.map(|t| uv_of(s, *t)).collect::<Option<_>>()?,
@@ -186,10 +194,9 @@ impl Start {
     pub(super) fn in_rows(
         mut self,
         s: &mut Points,
-        id: FaceId,
+        face: Face<'_>,
         more: &[[u32; 3]],
         zone: f64,
-        surface: &Surface,
         budget: &mut Budget,
     ) -> Result<Option<Laid>, TessError> {
         for &t in more {
@@ -199,7 +206,15 @@ impl Start {
             self.bent.push(t);
         }
         self.points.trade(s);
-        let Some(laid) = lay(s, &self.bent, zone, surface, budget)? else {
+        let Some(laid) = lay(
+            s,
+            &self.bent,
+            zone,
+            face.surface(),
+            &|p, q, at, up| paced(face, p, q, at, up),
+            budget,
+        )?
+        else {
             return Ok(None);
         };
         if laid == Laid::Rows {
@@ -208,8 +223,8 @@ impl Start {
         let asked = core::mem::take(&mut s.leaned);
         self.points.trade(s);
         if laid == Laid::Uneven && s.cut_folds {
-            s.splits.extend(asked);
-            s.awaiting.push(id);
+            s.stations.extend(asked);
+            s.awaiting.push(face.id());
             return Ok(Some(laid));
         }
         Ok(Some(Laid::Nothing))
@@ -220,6 +235,54 @@ impl Start {
 fn uv_of(s: &Points, t: [u32; 3]) -> Option<[Point2; 3]> {
     let [a, b, c] = t.map(|i| s.uv.get(i as usize).copied());
     Some([a?, b?, c?])
+}
+
+/// The share of a side's parameter at a share of the way between two of its samples, along `u` where
+/// the last is set and along `v` else.
+type Pace<'a> = &'a dyn Fn(Point2, Point2, f64, bool) -> f64;
+
+/// How often a side's interval is halved to find a place on it: to the last bit of its parameter.
+const HALVINGS: usize = 60;
+
+/// [`Pace`] on the edges of `face`: an edge is cut at a share of its own parameter, and a circle's
+/// angle, say, does not run as evenly as the chart of the net beside it. The share as it is for a
+/// side that is a line, and for one not found.
+fn paced(face: Face<'_>, p: Point2, q: Point2, at: f64, along_u: bool) -> f64 {
+    let along = |p: Point2| if along_u { p.x } else { p.y };
+    for u in face.uses() {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            continue;
+        };
+        if matches!(curve, Curve2::Line(_)) {
+            continue;
+        }
+        let (from, to) = (interval.min(), interval.max());
+        let x = |t: f64| along(curve.point(t));
+        let rises = x(from) < x(to);
+        let find = |want: f64| {
+            let (mut lo, mut hi) = (from, to);
+            for _ in 0..HALVINGS {
+                let middle = lo.midpoint(hi);
+                if (x(middle) < want) == rises {
+                    lo = middle;
+                } else {
+                    hi = middle;
+                }
+            }
+            lo.midpoint(hi)
+        };
+        let (a, b) = (find(along(p)), find(along(q)));
+        // A side that turns back along the chart, or another side, does not come by both samples.
+        let off = (curve.point(a) - p).length() + (curve.point(b) - q).length();
+        if a == b || off > ON_SIDE * (q - p).length() {
+            continue;
+        }
+        let share = (find(along(p) + at * (along(q) - along(p))) - a) / (b - a);
+        if share > 0.0 && share < 1.0 {
+            return share;
+        }
+    }
+    at
 }
 
 /// What [`lay`] did.
@@ -234,12 +297,14 @@ pub(super) enum Laid {
 }
 
 /// Lays the points about each collapsed side in rows as far out as the triangles `bent` reach
-/// from it. `None` for an index out of range.
+/// from it. A sample that one side lacks is asked for at the place `pace` gives. `None` for an index
+/// out of range.
 pub(super) fn lay(
     s: &mut Points,
     bent: &[[Point2; 3]],
     zone: f64,
     surface: &Surface,
+    pace: Pace<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Laid>, TessError> {
     let Some(sides) = Point::all(s) else {
@@ -257,10 +322,13 @@ pub(super) fn lay(
         }
         let along = |p| side.along(p);
         let [a, b] = &side.rails;
-        match missing(s, [a, b], zone, along, &mut || Some(())) {
+        let pace = |p: Point2, q: Point2, at: f64| pace(p, q, at, side.upright);
+        match missing(s, [a, b], zone, along, &pace, &mut || Some(())) {
             None => {}
             Some(cuts) if cuts.is_empty() => found.push(side),
             Some(cuts) => {
+                // perf: a few hundred points of its edge for each place one side lacks
+                budget.charge(cuts.len() as u64)?;
                 uneven = true;
                 s.leaned.extend(cuts);
             }
