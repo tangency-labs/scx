@@ -1229,6 +1229,42 @@ fn a_patch_is_refused_where_something_stands_in_the_hole() {
     }
 }
 
+/// The budget can run out while the patch of a flat sheet is held against what the body keeps, after the
+/// patch is made. The error then tells the work done before that: with more to spend it never tells less.
+#[test]
+fn work_that_runs_out_beside_a_flat_sheet_is_told() {
+    let d = Document::default();
+    let alone = raised_square(&d, 0.);
+    let beside = holed_and([25., 25.], [30., 30.], &Frame::WORLD, &d);
+    for (b, rim) in [
+        (&alone, open_edges(&alone)),
+        (&beside, rim_of(&beside, &Frame::WORLD, 0., 20.)),
+    ] {
+        let at = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            patch_loop(b, &rim, Continuity::G0, &[], 0., cx)
+        };
+        let whole = at(u64::MAX).unwrap().done.report.work;
+        assert_eq!(at(whole).unwrap().done.report.work, whole);
+        let mut told = Vec::new();
+        for limit in 0..whole {
+            let RepairError::Exhausted { item: 0, work } = at(limit).unwrap_err() else {
+                panic!("{limit} of {whole}")
+            };
+            assert!(work <= limit, "{work} at {limit}");
+            if told.last().is_none_or(|&(_, w)| w != work) {
+                told.push((limit, work));
+            }
+        }
+        assert!(
+            told.windows(2).all(|w| w[0].1 < w[1].1),
+            "{whole}: {told:?}"
+        );
+    }
+}
+
 /// A sheet that stands on the flat one goes on standing there. Where it also stands over the hole the patch
 /// fills, on a foot of its own or on one that runs on over the rim, that is a new contact: refused by name.
 #[test]
