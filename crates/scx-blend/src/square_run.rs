@@ -10,6 +10,9 @@
 //! leans 0.056 three quarters of its length past it (t2 1257N). So nothing read or enclosed
 //! inside says what the longer run finds; it is proved over the box the run may use.
 
+// `!(x > bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -70,13 +73,18 @@ enum Keeps {
     Normal(Vec3),
     /// Its section across this direction: a cylinder, or a net proved swept along it.
     Along(Vec3),
+    /// Neither: all that is proved is that it doesn't fold ([`smooth_past`]).
+    Side,
 }
 
-/// A net proved flat, or swept along one direction, over a box wider than the one a trace is let
+/// A net proved flat, swept along one direction or free of folds over a box wider than the one a trace is let
 /// run over ([`carried_past`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CarriedPast {
     keeps: Keeps,
+    /// Above the sine of the angle any ruling there leans from [`Keeps::Along`]'s direction; zero
+    /// for a plane, whose lean [`Flat::holds`] has in its bound.
+    lean: f64,
     /// The box `[u, v]` a run may go over.
     pub(crate) run: [[f64; 2]; 2],
     /// The box it is proved over, with room for the step cut at `run` that lands past it.
@@ -86,8 +94,16 @@ pub(crate) struct CarriedPast {
 /// How far past `run`'s sides the proof reaches, of its growth ([`CarriedPast::proved`]).
 const PROOF_ROOM: f64 = 1.25;
 
+/// The share of the room a flat wall has that a curved one is given. On a curved wall of radius
+/// `q` the foot of a centre at the offset `r` inside it moves `q / (q - r)` times as far as on its
+/// tangent plane, and the walls stand at another angle at the feet than at the edge: this leaves
+/// room for a thousand times both together. A ball nearer to the wall's own radius than that is not
+/// covered.
+const CURVED: f64 = 1.0 / 1024.0;
+
 /// The net `s` carried on `past` (3D) beyond its sides where it is proved a plane there
-/// ([`flat_past`]), or else along its rulings where it is proved swept along them ([`swept_past`]).
+/// ([`flat_past`]), or else along its rulings where it is proved swept along them ([`swept_past`]),
+/// or else where it is proved free of folds ([`smooth_past`]).
 pub(crate) fn carried_past(
     s: &Surface,
     past: f64,
@@ -97,16 +113,25 @@ pub(crate) fn carried_past(
 ) -> Result<Option<CarriedPast>, Halted> {
     Ok(match flat_past(s, past, sizes, budget, stop)? {
         Some(flat) => Some(flat),
-        None => swept_past(s, past, sizes, budget, stop)?,
+        None => match swept_past(s, past, sizes, budget, stop)? {
+            Some(swept) => Some(swept),
+            None => smooth_past(s, past, budget, stop)?,
+        },
     })
 }
 
 /// Whether the two walls meet at one angle wherever a run along their edge goes, to what moves no
 /// foot at the offset `reach` by `tol / 2`, their wedge of sine `sine`: two planes do, and two
-/// walls that keep their sections along one direction. `past` what each net is proved to be.
+/// walls that keep their sections along one direction. `past` what each net is proved to be, `run`
+/// (3D) how far the run goes.
+///
+/// A curved wall's rulings that lean from the other wall by the sine `off` carry its section
+/// sideways by `off run` over the run, so the walls' sections meet elsewhere and at another angle:
+/// the whole drift is held, within [`CURVED`], not the angle alone.
 pub(crate) fn one_wedge(
     supports: [&Surface; 2],
     past: [Option<CarriedPast>; 2],
+    run: f64,
     (reach, sine, tol): (f64, f64, f64),
 ) -> bool {
     let keeps = |s: &Surface, x: Option<CarriedPast>| match s {
@@ -120,8 +145,10 @@ pub(crate) fn one_wedge(
         Vec3::new(v.x / l, v.y / l, v.z / l)
     };
     let ([a, b], [x, y]) = (supports, past);
+    let lean = past.iter().flatten().map(|x| Ivl::from(x.lean));
+    let lean = lean.fold(Ivl::from(0.0), |a, b| a + b);
     let off = match (keeps(a, x), keeps(b, y)) {
-        (Some(Keeps::Normal(_)), Some(Keeps::Normal(_))) => 0.0,
+        (Some(Keeps::Normal(_)), Some(Keeps::Normal(_))) => return true,
         (Some(Keeps::Along(d)), Some(Keeps::Along(e))) => length(unit(d).cross(unit(e))).hi,
         (Some(Keeps::Normal(n)), Some(Keeps::Along(d)))
         | (Some(Keeps::Along(d)), Some(Keeps::Normal(n))) => {
@@ -130,12 +157,13 @@ pub(crate) fn one_wedge(
         }
         _ => return false,
     };
-    round_up(round_up(8.0 * reach) * off) <= 0.5 * tol * sine
+    let drift = (Ivl::from(reach) + Ivl::from(run)) * (Ivl::from(off) + lean);
+    (Ivl::from(8.0) * drift).hi <= (Ivl::from(0.5 * CURVED) * Ivl::from(tol) * Ivl::from(sine)).lo
 }
 
 /// The net `s` of one row of rulings carried on `past` (3D) beyond both their ends, where it is
 /// proved to keep its section there: no normal turns along a ruling by as much as moves a foot at
-/// the offset `reach` by `tol / 2` beside a wall at an angle of sine `sine`. Across the rulings it
+/// the offset `reach` by `tol / 2` beside a wall at an angle of sine `sine` ([`CURVED`]). Across the rulings it
 /// keeps its own domain. A cylinder is its own continuation; its spline copy is that along its
 /// axis.
 ///
@@ -154,7 +182,11 @@ fn swept_past(
         return Ok(None);
     };
     stop.check().map_err(|_| Halted::Stopped)?;
-    let count = u64::try_from(net.points().points().len()).unwrap_or(u64::MAX);
+    // at home and past it the poles are read and weighed, then the knots for the rate; weights not
+    // all one are enclosed in pieces each time
+    let pieces = if net.weights().is_some() { PIECES } else { 0 };
+    let count = net.points().points().len().saturating_mul(4);
+    let count = u64::try_from(count.saturating_add(2 * pieces)).unwrap_or(u64::MAX);
     budget.charge(count).map_err(Halted::Exhausted)?;
     let d = net.domain();
     let own = [[d.min().x, d.max().x], [d.min().y, d.max().y]];
@@ -188,7 +220,7 @@ fn swept_past(
     // the normal enclosed is by the net's own parameters, whose ruling runs over `rulings`
     let wide = Ivl::from(rulings[1]) - Ivl::from(rulings[0]);
     let turned = share * Ivl::from(rate) * Ivl::from(length(swept.along).hi) / wide;
-    let room = Ivl::from(0.5 * tol) * Ivl::from(sine) / Ivl::from(8.0 * reach);
+    let room = Ivl::from(0.5 * CURVED) * Ivl::from(tol) * Ivl::from(sine) / Ivl::from(8.0 * reach);
     let lean = Ivl::from(swept.lean);
     if !((room - lean).lo > 0.0) {
         return Ok(None);
@@ -207,9 +239,17 @@ fn swept_past(
     };
     Ok(Some(CarriedPast {
         keeps: Keeps::Along(along.into()),
+        // `along` is the middle of the first ruling's enclosure, off it by its width
+        lean: (Ivl::from(swept.lean) + width(swept.along) / length(swept.along)).hi,
         run,
         proved,
     }))
+}
+
+/// Above how far apart two vectors of `v` may be.
+fn width(v: Vec3<Ivl>) -> Ivl {
+    let w = |x: Ivl| Ivl::from(x.hi) - Ivl::from(x.lo);
+    length(Vec3::new(w(v.x), w(v.y), w(v.z)))
 }
 
 fn mid(v: Vec3<Ivl>) -> Vec3 {
@@ -248,51 +288,187 @@ fn flat_past(
     let Some(flat) = Flat::of(net, budget, stop)? else {
         return Ok(None);
     };
-    let d = net.domain();
-    let (lo, hi, m) = (d.min(), d.max(), d.mid());
-    let length = |p: [f64; 2], q: [f64; 2]| {
-        (s.point(Point2::new(p[0], p[1])) - s.point(Point2::new(q[0], q[1]))).length()
-    };
-    // the shortest of the lines across it: the same share of a longer one is a longer way
-    let least = |l: [f64; 3]| {
-        let mid = l[1];
-        l.into_iter()
-            .filter(|&x| x > SHORTEST * mid)
-            .fold(mid, f64::min)
-    };
-    let along = [
-        least([lo.y, m.y, hi.y].map(|v| length([lo.x, v], [hi.x, v]))),
-        least([lo.x, m.x, hi.x].map(|u| length([u, lo.y], [u, hi.y]))),
-    ];
-    if !along.iter().all(|l| l.is_finite() && *l > 0.0) {
+    let Some(grows) = Grows::of(s, net, past, 1.0) else {
         return Ok(None);
-    }
-    let size = [hi.x - lo.x, hi.y - lo.y];
-    let by: [f64; 2] = core::array::from_fn(|i| size[i] * (past / along[i]).max(1.0));
-    let grown = |sides: [bool; 4], room: f64| {
-        let g = |on: bool, w: f64| if on { w * room } else { 0.0 };
-        let [a, b, c, e] = sides;
-        [
-            [lo.x - g(a, by[0]), hi.x + g(b, by[0])],
-            [lo.y - g(c, by[1]), hi.y + g(e, by[1])],
-        ]
     };
-    let mut holds =
-        |sides: [bool; 4]| flat.holds(grown(sides, PROOF_ROOM), (reach, sine, tol), budget, stop);
-    let mut sides = [true; 4];
-    if !holds(sides)? {
-        for (i, side) in sides.iter_mut().enumerate() {
-            *side = holds(core::array::from_fn(|k| k == i))?;
-        }
-        if !sides.contains(&true) || !holds(sides)? {
-            return Ok(None);
-        }
-    }
+    let holds = |over, budget: &mut Budget| flat.holds(over, (reach, sine, tol), budget, stop);
+    let Some(sides) = grows.sides(holds, budget)? else {
+        return Ok(None);
+    };
     Ok(Some(CarriedPast {
         keeps: Keeps::Normal(flat.normal),
-        run: grown(sides, 1.0),
-        proved: grown(sides, PROOF_ROOM),
+        lean: 0.0,
+        run: grows.by(sides, 1.0),
+        proved: grows.by(sides, PROOF_ROOM),
     }))
+}
+
+/// How often [`smooth_past`] halves how far it asks a wall to go on.
+const HALVED: usize = 4;
+
+/// The net `s` carried on `past` (3D) beyond its sides, or half, a quarter and so on as far, where
+/// its normals there all stand within 60 degrees of the one at its middle: seen along that one it
+/// lies in one sheet, without a fold. Nothing more is proved of it, so a size that is right at one
+/// wedge alone is not carried on by it ([`one_wedge`]).
+// perf: at a run traced on past its end alone, on a wall neither flat nor swept along its rulings
+fn smooth_past(
+    s: &Surface,
+    past: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<CarriedPast>, Halted> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    if [ParamAxis::U, ParamAxis::V]
+        .iter()
+        .any(|&a| net.period(a).is_some())
+    {
+        return Ok(None);
+    }
+    stop.check().map_err(|_| Halted::Stopped)?;
+    budget.charge(1).map_err(Halted::Exhausted)?;
+    let m = net.domain().mid();
+    let home = extent([[m.x, m.x], [m.y, m.y]])
+        .and_then(|at| s.normal_direction_over(at))
+        .and_then(|n| mid(n).normalized());
+    let Some(home) = home.map(Vec3::from) else {
+        return Ok(None);
+    };
+    let one_sheet = |over, budget: &mut Budget| {
+        in_pieces(over, budget, stop, &mut |piece| {
+            extent(piece)
+                .and_then(|b| s.normal_direction_over(b))
+                .is_some_and(|n| {
+                    let up = n.x * Ivl::from(home.x) + n.y * Ivl::from(home.y);
+                    let up = up + n.z * Ivl::from(home.z);
+                    up.lo > 0.0 && up.lo > round_up(0.5 * length(n).hi)
+                })
+        })
+    };
+    let mut past = past;
+    for _ in 0..HALVED {
+        let Some(grows) = Grows::of(s, net, past, 0.5) else {
+            return Ok(None);
+        };
+        if let Some(sides) = grows.sides(one_sheet, budget)? {
+            return Ok(Some(CarriedPast {
+                keeps: Keeps::Side,
+                lean: 0.0,
+                run: grows.by(sides, 1.0),
+                proved: grows.by(sides, PROOF_ROOM),
+            }));
+        }
+        past *= 0.5;
+    }
+    Ok(None)
+}
+
+/// Whether `holds` of `over`, or of every piece of it, halved across its longer side as often as it
+/// takes, in [`PIECES`] pieces at most.
+fn in_pieces(
+    over: [[f64; 2]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+    holds: &mut dyn FnMut([[f64; 2]; 2]) -> bool,
+) -> Result<bool, Halted> {
+    let mut open = vec![over];
+    let mut asked = 0;
+    while let Some([u, v]) = open.pop() {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(Halted::Exhausted)?;
+        asked += 1;
+        if asked > 2 * PIECES {
+            return Ok(false);
+        }
+        if holds([u, v]) {
+            continue;
+        }
+        let share = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| (b - a) / (hi - lo);
+        let halves = |[a, b]: [f64; 2]| {
+            let m = 0.5 * (a + b);
+            (a < m && m < b).then_some([[a, m], [m, b]])
+        };
+        if share(u, over[0]) >= share(v, over[1]) {
+            let Some([a, b]) = halves(u) else {
+                return Ok(false);
+            };
+            open.extend([[a, v], [b, v]]);
+        } else {
+            let Some([a, b]) = halves(v) else {
+                return Ok(false);
+            };
+            open.extend([[u, a], [u, b]]);
+        }
+    }
+    Ok(true)
+}
+
+/// How far a net's box is grown past each of its sides.
+struct Grows {
+    lo: [f64; 2],
+    hi: [f64; 2],
+    by: [f64; 2],
+}
+
+impl Grows {
+    /// `past` (3D) beyond each side, and by no less than the share `least` of its own size there.
+    fn of(s: &Surface, net: &NurbsSurface<3>, past: f64, least: f64) -> Option<Self> {
+        let d = net.domain();
+        let (lo, hi, m) = (d.min(), d.max(), d.mid());
+        let length = |p: [f64; 2], q: [f64; 2]| {
+            (s.point(Point2::new(p[0], p[1])) - s.point(Point2::new(q[0], q[1]))).length()
+        };
+        // the shortest of the lines across it: the same share of a longer one is a longer way
+        let shortest = |l: [f64; 3]| {
+            let mid = l[1];
+            l.into_iter()
+                .filter(|&x| x > SHORTEST * mid)
+                .fold(mid, f64::min)
+        };
+        let along = [
+            shortest([lo.y, m.y, hi.y].map(|v| length([lo.x, v], [hi.x, v]))),
+            shortest([lo.x, m.x, hi.x].map(|u| length([u, lo.y], [u, hi.y]))),
+        ];
+        let size = [hi.x - lo.x, hi.y - lo.y];
+        let by = |size: f64, along: f64| size * (past / along).max(least);
+        let ([w, h], [x, y]) = (size, along);
+        (along.iter().all(|l| l.is_finite() && *l > 0.0)).then(|| Self {
+            lo: [lo.x, lo.y],
+            hi: [hi.x, hi.y],
+            by: [by(w, x), by(h, y)],
+        })
+    }
+
+    /// The box grown `room` times as far at the `sides` (low and high `u`, low and high `v`).
+    fn by(&self, sides: [bool; 4], room: f64) -> [[f64; 2]; 2] {
+        let g = |on: bool, w: f64| if on { w * room } else { 0.0 };
+        let ([a, b, c, e], Self { lo, hi, by }) = (sides, self);
+        [
+            [lo[0] - g(a, by[0]), hi[0] + g(b, by[0])],
+            [lo[1] - g(c, by[1]), hi[1] + g(e, by[1])],
+        ]
+    }
+
+    /// The sides it is proved past by `holds`: all, or else those proved alone, if together too.
+    fn sides(
+        &self,
+        holds: impl Fn([[f64; 2]; 2], &mut Budget) -> Result<bool, Halted>,
+        budget: &mut Budget,
+    ) -> Result<Option<[bool; 4]>, Halted> {
+        let all = [true; 4];
+        if holds(self.by(all, PROOF_ROOM), budget)? {
+            return Ok(Some(all));
+        }
+        let mut sides = [false; 4];
+        for (i, side) in sides.iter_mut().enumerate() {
+            *side = holds(
+                self.by(core::array::from_fn(|k| k == i), PROOF_ROOM),
+                budget,
+            )?;
+        }
+        Ok((sides.contains(&true) && holds(self.by(sides, PROOF_ROOM), budget)?).then_some(sides))
+    }
 }
 
 /// A line across a net shorter than this share of its middle one is a side that comes to a point,
@@ -337,7 +513,9 @@ impl<'a> Flat<'a> {
     ) -> Result<Option<Self>, Halted> {
         stop.check().map_err(|_| Halted::Stopped)?;
         let poles = net.points();
-        let count = u64::try_from(poles.points().len()).unwrap_or(u64::MAX);
+        // read for the weights, the three poles the plane is through, the heights and two rates
+        let count = poles.points().len().saturating_mul(6);
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
         budget.charge(count).map_err(Halted::Exhausted)?;
         if let Some(w) = net.weights() {
             let first = w.points().first().copied().unwrap_or(0.0);
@@ -446,37 +624,11 @@ impl<'a> Flat<'a> {
         }
         // the least normal for which `tilt <= 2 across / |S_u x S_v|` fits the room
         let least = (Ivl::from(2.0 * reach) * Ivl::from(across) / Ivl::from(room)).hi;
-        let mut open = vec![over];
-        let mut asked = 0;
-        while let Some([u, v]) = open.pop() {
-            stop.check().map_err(|_| Halted::Stopped)?;
-            budget.charge(1).map_err(Halted::Exhausted)?;
-            asked += 1;
-            if asked > 2 * PIECES {
-                return Ok(false);
-            }
-            let normal = extent([u, v]).and_then(|b| self.surface.normal_direction_over(b));
-            if normal.is_some_and(|n| length(n).lo > least) {
-                continue;
-            }
-            let share = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| (b - a) / (hi - lo);
-            let halves = |[a, b]: [f64; 2]| {
-                let m = 0.5 * (a + b);
-                (a < m && m < b).then_some([[a, m], [m, b]])
-            };
-            if share(u, over[0]) >= share(v, over[1]) {
-                let Some([a, b]) = halves(u) else {
-                    return Ok(false);
-                };
-                open.extend([[a, v], [b, v]]);
-            } else {
-                let Some([a, b]) = halves(v) else {
-                    return Ok(false);
-                };
-                open.extend([[u, a], [u, b]]);
-            }
-        }
-        Ok(true)
+        in_pieces(over, budget, stop, &mut |piece| {
+            extent(piece)
+                .and_then(|b| self.surface.normal_direction_over(b))
+                .is_some_and(|n| length(n).lo > least)
+        })
     }
 }
 

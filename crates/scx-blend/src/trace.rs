@@ -599,6 +599,19 @@ impl Run {
         self.handed.get(end).copied().unwrap_or(false)
     }
 
+    /// Where the march toward end `end` stopped at a wall's own end ([`Self::handed`]).
+    pub(crate) fn short_of_its_wall(&self, end: usize) -> Option<TraceError> {
+        let span = if end == 0 {
+            self.spans.first()
+        } else {
+            self.spans.last()
+        };
+        (self.handed(end)).then(|| TraceError::WallEnds {
+            edge: self.lead(),
+            t: span.map_or(f64::NAN, |s| if end == 0 { s.t()[0] } else { s.t()[1] }),
+        })
+    }
+
     /// Where the march toward end `end` stalled after a rail had already left its face
     /// toward that end, an end the plan gave as one its roll-on to an End settles before the
     /// march ([`closed::Rims::to_ends`], the pin's #2406: past the rollover the ball on the
@@ -5861,8 +5874,8 @@ impl Carries {
             return Ok(None);
         }
         let mut past = [None; 2];
+        let by = RUN_ROOM * by + self.room;
         for (slot, s) in past.iter_mut().zip(on) {
-            let by = RUN_ROOM * by + self.room;
             *slot = crate::square_run::carried_past(s.surface(), by, sizes, budget, stop).map_err(
                 |x| match x {
                     crate::square_run::Halted::Exhausted(x) => TraceError::Exhausted(x),
@@ -5872,7 +5885,7 @@ impl Carries {
         }
         let walls = on.each_ref().map(Support::surface);
         if past.iter().all(Option::is_none)
-            || (self.by_pair && !crate::square_run::one_wedge(walls, past, sizes))
+            || (self.by_pair && !crate::square_run::one_wedge(walls, past, by, sizes))
         {
             return Ok(None);
         }
