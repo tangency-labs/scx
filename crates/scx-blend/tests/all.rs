@@ -30,6 +30,7 @@ mod bands_past_end;
 mod bands_rolled_off;
 mod basin_walls;
 mod bend_ends;
+mod bent_end_walls;
 mod between_faces;
 mod between_faces_beside;
 mod between_flat;
