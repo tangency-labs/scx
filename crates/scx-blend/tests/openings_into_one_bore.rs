@@ -10,8 +10,9 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_surface::blend::{Rho, Section};
 
-use crate::sc::b5::{chamfer_ask, round_ask};
+use crate::sc::b5::{chamfer_ask, g2_ask, round_ask};
 use crate::sc::{block, cut, cylinder, edge_at, frame, mm, sound, vol, with_cx};
 
 type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
@@ -127,5 +128,26 @@ fn one_groove_or_v_in_a_bore() {
         for ask in ASKS {
             held(name, &[tool.clone(), bore(2.3)], ask, 3.3, true);
         }
+    }
+}
+
+/// Rounds of other sections between the same openings: one runs on, two are refused.
+#[test]
+fn grooves_under_other_sections() {
+    fn conic(edges: Vec<EdgeId>, r: f64, rho: f64) -> BlendAsk {
+        BlendAsk {
+            section: Section::Conic(Rho::new(rho).unwrap()),
+            ..round_ask(edges, r)
+        }
+    }
+    let asks: [(&str, Ask); 3] = [
+        ("conic 0.3", |e, r| conic(e, r, 0.3)),
+        ("conic 0.7", |e, r| conic(e, r, 0.7)),
+        ("smooth", g2_ask),
+    ];
+    for ask in asks {
+        held("one groove", &[groove(30.0), bore(2.3)], ask, 3.3, true);
+        let two = [groove(29.0), groove(31.0), bore(2.3)];
+        held("two grooves", &two, ask, 3.3, false);
     }
 }

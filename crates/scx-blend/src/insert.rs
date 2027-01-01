@@ -10494,18 +10494,15 @@ fn blend_ends_read(
                     wall: at.1,
                 };
                 let mut made = *made.ok_or_else(refused)?;
-                // perf: PF14011: for every parted pair, one point of each of the result's edges
-                let mut left = cx.budget();
-                left.charge(made.done.report.work)?;
-                let before = left.used();
+                // perf: PF14011: for every parted pair of a convex edge, a prism and one Boolean on the
+                // result
+                let spent = made.done.report.work;
+                let mut m = crate::past_opening::Meter::new(cx, spent, true, Some(at.1))?;
                 let out = &made.done.body;
-                let short = crate::past_opening::mouth_left(body, asks, opts, out, &mut left, cx);
-                let read = left.used().saturating_sub(before);
-                cx.scratch.note_charged(read);
-                if short? {
+                if crate::past_opening::lens::left_on_one_wall(body, asks, opts, out, &mut m, cx)? {
                     return Err(refused());
                 }
-                made.done.report.work += read;
+                made.done.report.work = m.used();
                 return Ok(made);
             }
             crate::past_opening::Over::NotPlanned => {}

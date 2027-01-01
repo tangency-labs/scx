@@ -75,6 +75,7 @@ use crate::plan::{Character, character};
 use crate::round_into_wall::{Pick, carried};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 
+pub(crate) mod lens;
 pub(crate) mod lone_piece;
 mod own_ends;
 pub(crate) mod past_bevel;
@@ -434,7 +435,7 @@ impl Meter {
     }
 
     /// The work spent so far.
-    fn used(&self) -> u64 {
+    pub(crate) fn used(&self) -> u64 {
         self.budget.used()
     }
 
@@ -2346,74 +2347,6 @@ fn parted_ends(body: &Brep, asks: &[BlendAsk]) -> Vec<Parted> {
     ends
 }
 
-/// Whether the blend `out` of picks parted by an opening ([`parted_picks`]) leaves some of the
-/// opening's mouth between them that the whole edge's blend takes away: an edge of `out` with its
-/// middle on the wall's cylinder and in one of the edge's two flat faces, nearer to the edge's line than the
-/// rail there. Where more openings come out into this one, what stands beside it has an edge that
-/// nobody could pick, and the two blends may end on either side of it.
-///
-/// One point of each edge is read: a screen for what is left standing, no proof that nothing is. Beside a
-/// curved face nothing is read.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-pub(crate) fn mouth_left(
-    body: &Brep,
-    asks: &[BlendAsk],
-    opts: &BlendOptions,
-    out: &Brep,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
-    let Some((size, _, reach)) = one_size(asks, opts) else {
-        return Ok(false);
-    };
-    let flat = |f| matches!(Quadric::of(body, f), Some(Quadric::Plane { .. }));
-    let ends = parted_ends(body, asks);
-    for (i, a) in ends.iter().enumerate() {
-        pay((ends.len() - i) as u64, budget, cx)?;
-        for b in ends.iter().skip(i + 1) {
-            if !(a.faces_across(b, body, reach) && a.faces.into_iter().all(flat)) {
-                continue;
-            }
-            let away = match character(body, a.edge, reach, budget, cx.stop) {
-                Ok(Character::Sharp(Bend::Convex)) => -1.0,
-                Ok(Character::Sharp(_)) => 1.0,
-                Err(e) if stops(e.kind()) => return Err(InsertError::Plan(e)),
-                Ok(_) | Err(_) => continue,
-            };
-            let Some(rails) = a.rails(body, (&size, reach), away) else {
-                continue;
-            };
-            let (origin, axis, radius) = a.axis;
-            let near = FIND * radius;
-            let gap = (b.at - a.at).dot(a.onward);
-            for e in out.edges() {
-                pay(1, budget, cx)?;
-                let Some(p) = edge_middle(out, e.id()) else {
-                    continue;
-                };
-                let from = p - a.at;
-                let along = from.dot(a.onward);
-                let off_wall = ((p - origin).cross(axis).length() - radius).abs();
-                if !(0.0..=gap).contains(&along) || off_wall > near {
-                    continue;
-                }
-                let short = |(into, back): (Vec3, f64)| {
-                    let deep = from.dot(into);
-                    let off_face = (from - a.onward * along - into * deep).length();
-                    off_face <= near && (-near..back - near).contains(&deep)
-                };
-                if rails.into_iter().any(short) {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
 /// Whether nothing of the part is seen to stand in the opening of the wall
 /// `(origin, axis, radius, tan)` between the two `ends` of the edge's pieces, within [`MARGIN`]
 /// of the blend's `reach`: no edge comes inside the wall there, read at its ends, its middle and
@@ -2584,6 +2517,15 @@ impl Parted {
             crate::cliff::outward_at(body, f0, self.at)?,
             crate::cliff::outward_at(body, f1, self.at)?,
         );
+        Self::rails_of([n0, n1], (size, reach), away)
+    }
+
+    /// [`Self::rails`] of faces with the outward normals `n0` and `n1`.
+    fn rails_of(
+        [n0, n1]: [Vec3; 2],
+        (size, reach): (&Size, f64),
+        away: f64,
+    ) -> Option<[(Vec3, f64); 2]> {
         // from the edge into each face, square to the edge
         let into = |n: Vec3, m: Vec3| -> Option<Vec3> {
             Some(Vec3::from((m - n * m.dot(n)).normalized()?) * away)
