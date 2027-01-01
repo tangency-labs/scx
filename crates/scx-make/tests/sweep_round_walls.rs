@@ -99,6 +99,7 @@ fn kind(made: &Made<SweepFaces>, l: usize, i: usize) -> &'static str {
         Surface::Cylinder(_) => "cylinder",
         Surface::Cone(_) => "cone",
         Surface::Procedural(_) => "procedural",
+        Surface::Plane(_) => "plane",
         _ => "other",
     }
 }
@@ -249,15 +250,15 @@ fn twisted_sector_on_the_line_has_cylinder_arcs() {
     }
 }
 
-/// PF1758(a): under an end scale the arcs' walls are cones, twisted or not; the volume is the
-/// scaled sections' integral.
+/// PF1758(a): under an end scale the arcs' walls are cones, twisted or not, and the lines' walls are
+/// planes where there is no twist (issue 4503); the volume is the scaled sections' integral.
 #[test]
 fn scaled_sector_on_the_line_has_cone_arcs() {
-    for (twist, k) in [(0.7, 1.5), (0.0, 0.6)] {
+    for (twist, k, side) in [(0.7, 1.5, "procedural"), (0.0, 0.6, "plane")] {
         let made = swept(&sector_about(Point2::new(0.0, 0.0)), twist, k);
         assert_eq!(
             kinds(&made),
-            ["procedural", "cone", "procedural", "cone"],
+            [side, "cone", side, "cone"],
             "twist {twist} scale {k}"
         );
         let want = swept_volume(sector_area(), k);
