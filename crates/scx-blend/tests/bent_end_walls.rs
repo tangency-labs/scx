@@ -629,7 +629,7 @@ fn the_rule_before_goes_up_the_wall_on_one_allowance() {
     let work = made.done.report.work;
     assert!(run(&holed, all, false).unwrap().done.report.work > work);
     let steps = (0..40).map(|k| work * k / 40);
-    for grant in steps.chain([work - 1]) {
+    for grant in steps.chain(work - 64..work) {
         match run(&body, grant, false) {
             // (a reading that tells no more on less, as at every blend: a unit or two under the whole)
             Ok(_) => assert!(grant + 8 > work, "{grant} of {work}"),

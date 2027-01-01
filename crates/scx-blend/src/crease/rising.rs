@@ -158,7 +158,7 @@ struct Follow {
     /// How far past the end the pieces reach, at least and at most.
     reach: [f64; 2],
     /// How far past the end the blend is capped square to the edge, where the pieces begin there and not at the
-    /// level face ([`Rise::from_cap`]).
+    /// level face ([`Rise::begun_at_cap`]).
     from: Option<f64>,
 }
 
@@ -1118,8 +1118,8 @@ pub(super) fn only_rises(
     Ok(rises)
 }
 
-/// `made`, the blend that ends on the level face at each of `rises`, run on up the top there: their pieces
-/// joined, or taken.
+/// `made`, the blend that ends on the level face at each of `rises`, or at the cap its pieces begin at, run on up the
+/// top there: their pieces joined, or taken.
 ///
 /// # Errors
 ///
@@ -1364,7 +1364,7 @@ struct Sides {
     bare: BTreeSet<FaceId>,
 }
 
-/// The blend's region above the level face and below each plane of `run`.
+/// The blend's region above the level face, or past the cap the piece begins at, and below each plane of `run`.
 fn piece(
     (rise, follow): (&Rise, &Follow),
     Run { tops: run, .. }: &Run,

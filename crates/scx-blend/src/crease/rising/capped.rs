@@ -6,7 +6,7 @@
 //! the blend, [`crate::narrow_end`] caps the blend at the bend, square to the edge (its rule 2). That is neither the
 //! lower part's plane, on which [`crate::EndStyle::Square`] stops, nor the wall, up which
 //! [`crate::EndStyle::RunOn`] goes, and nothing says so. So from the cap on the blend is taken on up the wall, to
-//! where a run-on ends ([`Rise::from_cap`]). Every other end of the blend is left alone.
+//! where a run-on ends ([`Rise::begun_at_cap`]). Every other end of the blend is left alone.
 //!
 //! **Only at such a cap.** Where the end may have one is read from its corner ([`bends`]), and the cap is then
 //! looked for in the finished blend ([`capped`]). An end of the rule before on the first wall's plane, or one that
@@ -35,7 +35,8 @@ fn corner(body: &Brep, v: VertexId) -> Option<Vec<(EdgeId, Vec<FaceId>)>> {
 }
 
 /// Where the face `edge` ends on at `v` goes on past `v` along a face beside the edge, as a wall that leans out
-/// does, and comes to an end before a face that may stand across the edge. None at every other end.
+/// does, and comes to an end before a face that may stand across the edge. None at every other end, nor at an edge that a
+/// blend fills.
 // perf: #3610: three edges at each of up to three corners, and the normals of plane faces
 pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Bend> {
     let read = || {
@@ -49,6 +50,12 @@ pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Ben
             if *e == edge || !sides.iter().any(|f| own.contains(f)) || (to - at).dot(out) <= tol {
                 return None;
             }
+            // the edge is convex where a face beside it lies behind the other
+            let convex = (own.iter().filter(|f| !sides.contains(f)))
+                .all(|f| crate::runout::outward(body, *f).is_none_or(|n| (to - at).dot(n) < 0.0));
+            if !convex {
+                return None;
+            }
             let across =
                 |f: &FaceId| crate::runout::outward(body, *f).is_none_or(|n| n.dot(out) > ALONG);
             let there = corner(body, far)?;
@@ -60,9 +67,10 @@ pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Ben
     read().unwrap_or_default()
 }
 
-/// The first of `bends` at which `made`, a blend of `body`, is capped: a corner of a flat face square to the edge that
-/// the part does not have. Another blend's cap may lie in the same plane, and has its corner elsewhere. `pay` is asked
-/// before each face is read, and each corner of one in such a plane.
+/// The first of `bends` at which `made`, a blend of `body` as wide as `size`, is capped: a flat face square to the
+/// edge that the part does not have, with a corner no farther from the bend than that. Another blend's cap may lie in
+/// the same plane, farther off; one beside this may have taken the corner at the bend itself. `pay` is asked before
+/// each face is read, and each corner of one in such a plane.
 ///
 /// # Errors
 ///
@@ -70,7 +78,7 @@ pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Ben
 pub(crate) fn capped<E>(
     bends: &[Bend],
     (body, made): (&Brep, &Brep),
-    tol: f64,
+    (size, tol): (f64, f64),
     mut pay: impl FnMut() -> Result<(), E>,
 ) -> Result<Option<Bend>, E> {
     for f in made.faces() {
@@ -89,7 +97,7 @@ pub(crate) fn capped<E>(
             }
             for u in f.uses() {
                 pay()?;
-                if u.start().point().distance(b.at) <= tol {
+                if u.start().point().distance(b.at) <= size + tol {
                     return Ok(Some(b));
                 }
             }
@@ -101,10 +109,11 @@ pub(crate) fn capped<E>(
 impl Rise {
     /// This end, its pieces begun at the cap the rule before set at `bend`; `None` where they can't be followed.
     ///
-    /// The wall above the bend stands out past the lower part's plane there, so its pieces hold all there is past
-    /// the cap, but for two walls: a lower part turned across the edge comes past the cap below the bend too, and one
-    /// in two faces is capped at their line, short of the bend. What the blend has under it is then a piece of its own.
-    pub(crate) fn from_cap(mut self, body: &Brep, bend: Bend, tol: f64) -> Option<Self> {
+    /// Where the wall above the bend stands out past the lower part's plane its pieces hold all there is past the cap.
+    /// Where the lower part's plane is the farther one somewhere past the cap, what the blend has under it is a piece
+    /// of its own: a lower part turned across the edge, one in two faces, capped at their line, or an upper part that
+    /// turns back in again.
+    pub(crate) fn begun_at_cap(mut self, body: &Brep, bend: Bend, tol: f64) -> Option<Self> {
         let v = body.vertex(self.v)?.point();
         let feet = self.feet;
         let follow = self.follow.as_mut()?;
@@ -131,7 +140,7 @@ impl Rise {
                 crossed(&|w| level.over(v, w, out) - t.over(v, w, out));
             }
             at.sort_by(f64::total_cmp);
-            let between = at.windows(2).map(|k| k[0].midpoint(k[1]));
+            let between = (at.iter().zip(at.iter().skip(1))).map(|(a, b)| a.midpoint(*b));
             places.extend(at.iter().copied().chain(between).map(|t| a + (b - a) * t));
         }
         let above = |w: Vec3| {

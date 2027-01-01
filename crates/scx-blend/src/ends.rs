@@ -52,7 +52,7 @@ pub enum EndStyle {
     ///
     /// Where it would cap a chamfer or round square to the edge at the bend of an end wall that leans out, and
     /// further out above the bend, the blend goes up the wall as under [`EndStyle::RunOn`] (#3610). Where that
-    /// can't be built it is capped there.
+    /// can't be built it is capped there, or beside an end with a style of its own ends as under [`EndStyle::Square`].
     #[default]
     AsBefore,
     /// The blend stops at the end of the edge picked: square to it, or on the face across it
@@ -150,8 +150,8 @@ pub struct BlendEnd {
     pub(crate) piece: EdgeId,
     /// Whether the edge ends on a level top that rises beside it ([`crate::crease::rising`]).
     pub(crate) rises: bool,
-    /// Whether the rule before D166 would cap the blend square to the edge at the bend of an end wall that leans
-    /// out, by neither style, so that it is built as a run-on, or where that can't be built as it was (#3610).
+    /// Whether the rule before D166 may cap the blend square to the edge at the bend of an end wall that leans out,
+    /// by neither style: only the finished blend tells. Where it does, the blend goes on up the wall (#3610).
     pub(crate) capped: Capped,
     /// The first of the faces a chamfer asked to run on goes on over there ([`End::over_foot`]).
     pub(crate) foot: Option<Foot>,
@@ -719,7 +719,7 @@ fn ends_of(
             }
             // the rule before stopped on a level top in one piece, and followed the slope past a split one
             said.2 = match (rise.splits.is_empty(), rise.fill && rise.followed()) {
-                // as a run-on where that is built, which only the building tells
+                // as a run-on where it is capped and that is built, which only the building tells
                 _ if capped != Capped::No => OldRule::Unknown,
                 (true, _) => OldRule::Is(EndStyle::Square),
                 (false, true) => OldRule::Is(EndStyle::RunOn),

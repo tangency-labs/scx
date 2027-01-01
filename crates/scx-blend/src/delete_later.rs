@@ -393,8 +393,8 @@ fn ends_kept(
         style: EndStyle::RunOn,
     });
     // beside a top that rises the round goes back by the rule before, which such an end is not told to
-    // have left (row PF12983); at the bend of a wall that leans out that rule goes up, and the round put back
-    // stops there as it did (#3610)
+    // have left (row PF12983); at the bend of a wall that leans out that rule may go up, and beside an end that
+    // stops square the round put back stops there too, as before (#3610)
     let rises = still.iter().filter(|x| x.rises).map(|x| EndAt {
         edge: x.edge,
         vertex: x.vertex,
