@@ -35,7 +35,7 @@ use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// How many of a spline's knots a unit of the budget looks over: each is a few comparisons, some
 /// nanoseconds against a unit's microsecond ([`Budget`]).
-const KNOTS_A_UNIT: u64 = 64;
+const KNOTS_A_UNIT: usize = 64;
 
 /// A point of a chain: where it lies along it and the point there.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -497,13 +497,20 @@ impl<'b> ChainLine<'b> {
     /// # Errors
     ///
     /// [`SheetBlendError::Surface`] where `budget` runs out or `stop` is asked, each place paid
-    /// for before it is read.
+    /// for before it is read and the knots looked over in blocks.
     pub fn jumps(
         &self,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<ChainPoint>, SheetBlendError> {
-        let mut work = Work::new(budget, stop);
+        self.jumps_paid(&mut Work::new(budget, stop))
+    }
+
+    /// [`ChainLine::jumps`], paid from `work`.
+    pub(super) fn jumps_paid(
+        &self,
+        work: &mut Work<'_>,
+    ) -> Result<Vec<ChainPoint>, SheetBlendError> {
         // the unit tangent and the curvature vector on one side of a place, either way along it
         let read = |run: usize, t: f64, side: Approach| -> Result<_, SheetBlendError> {
             let r = self.walk.runs.get(run).ok_or(why("a place's run"))?;
@@ -526,8 +533,11 @@ impl<'b> ChainLine<'b> {
             is_smooth_joint(u, w, self.length(), self.res) && (k - j).length() * reach > self.zone
         };
         let mut out = Vec::new();
-        work.charge(self.walk.runs.len() as u64)?;
-        for at in self.joints()? {
+        // a ring's seam is the joint after its last edge
+        let last = self.walk.runs.len() - 1;
+        for before in self.closed.then_some(last).into_iter().chain(0..last) {
+            work.charge(1)?;
+            let at = self.joint(before)?;
             let Some([a, b]) = self.sides(&at)? else {
                 continue;
             };
@@ -551,9 +561,12 @@ impl<'b> ChainLine<'b> {
             let Curve::Nurbs(c) = &r.curve else {
                 continue;
             };
-            work.charge(1 + c.knots().len() as u64 / KNOTS_A_UNIT)?;
             let within = |t: f64| t > r.interval.min() && t < r.interval.max();
-            for (t, times) in c.knot_vector().interior_breakpoints() {
+            work.charge(1)?;
+            for (k, (t, times)) in c.knot_vector().interior_breakpoints().enumerate() {
+                if k > 0 && k.is_multiple_of(KNOTS_A_UNIT) {
+                    work.charge(1)?;
+                }
                 if times + 2 <= c.degree() || !within(t) {
                     continue;
                 }
@@ -842,11 +855,12 @@ impl<'b> ChainLine<'b> {
     }
 
     /// [`ChainLine::frames`] at stations the given `shares` of the way from `from` to `to`,
-    /// rising: the first is `from` and the last `to`, whatever their shares say.
+    /// rising from 0 to 1.
     ///
     /// # Errors
     ///
-    /// As [`section_frames`](crate::section_frames).
+    /// As [`section_frames`](crate::section_frames), and [`SheetBlendRefusal::Shares`] for shares
+    /// that do not rise from 0 to 1.
     pub fn frames_at(
         &self,
         from: &ChainPoint,
@@ -855,6 +869,7 @@ impl<'b> ChainLine<'b> {
         shares: &[f64],
         corners: [Option<&CornerLeave>; 2],
     ) -> Result<Vec<SectionFrame>, SheetBlendError> {
+        shares_rise(shares)?;
         let (count, share) = (shares.len(), |i: usize| {
             shares.get(i).copied().unwrap_or(1.0)
         });
@@ -862,12 +877,15 @@ impl<'b> ChainLine<'b> {
     }
 
     /// The chain's derivatives by the share of the way from `from` to `to` at the given
-    /// `shares`, rising: the way's length along its tangent. At `from` and `to` the tangent is
-    /// that of the edge the way runs on there, also at a corner.
+    /// `shares`, rising from 0 to 1: the way's length along its tangent. At `from` and `to` the
+    /// tangent is that of the edge the way runs on there, also at a corner, so the first and the
+    /// last of a whole turn round a ring can differ.
     ///
     /// # Errors
     ///
-    /// [`SheetBlendRefusal::NoSupport`] where the chain has no tangent.
+    /// [`SheetBlendRefusal::NoSupport`] where the chain has no tangent;
+    /// [`SheetBlendRefusal::Stations`] for fewer than two shares and
+    /// [`SheetBlendRefusal::Shares`] for shares that do not rise from 0 to 1.
     pub fn slopes(
         &self,
         from: &ChainPoint,
@@ -875,6 +893,7 @@ impl<'b> ChainLine<'b> {
         backwards: bool,
         shares: &[f64],
     ) -> Result<Vec<Vec3>, SheetBlendError> {
+        shares_rise(shares)?;
         let way = self.between(from, to, backwards) * if backwards { -1.0 } else { 1.0 };
         // a joint's own station is on the edge after it
         let end = |at: &ChainPoint, before: bool| -> Result<Station, SheetBlendError> {
@@ -954,6 +973,20 @@ impl<'b> ChainLine<'b> {
                 end.map_or_else(|| self.frame_of(at), |c| Ok(c.frame))
             })
             .collect()
+    }
+}
+
+/// Refuses `shares` of a way that are fewer than two or do not rise from 0 to 1.
+fn shares_rise(shares: &[f64]) -> Result<(), SheetBlendError> {
+    let count = shares.len();
+    if count < MIN_STATIONS {
+        return Err(refused(SheetBlendRefusal::Stations { count }));
+    }
+    let rising = shares.windows(2).all(|w| matches!(w, [a, b] if a < b));
+    if rising && shares.first() == Some(&0.0) && shares.last() == Some(&1.0) {
+        Ok(())
+    } else {
+        Err(refused(SheetBlendRefusal::Shares))
     }
 }
 

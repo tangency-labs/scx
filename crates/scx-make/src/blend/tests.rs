@@ -9,7 +9,8 @@ use scx_nurbs::Approach;
 use scx_surface::certificate::SpanBound;
 
 use super::{
-    BlendError, BlendRefusal, EndOrder, SectionFrame, section_blend, section_blend_closed,
+    BlendError, BlendRefusal, Blended, EndOrder, HeldStations, SectionFrame, section_blend,
+    section_blend_closed, section_blend_held,
 };
 
 type Arr = [f64; 3];
@@ -30,12 +31,12 @@ fn close(a: Arr, b: Arr, tol: f64) -> bool {
     d <= tol * (1.0 + n)
 }
 
-fn at(b: &super::Blended, u: f64, v: f64) -> Arr {
+fn at(b: &Blended, u: f64, v: f64) -> Arr {
     b.surface.point([u, v], [Approach::Below; 2]).unwrap()
 }
 
 /// `S^(i, j)` at `(u, v)`.
-fn partial<const N: usize>(b: &super::Blended, u: f64, v: f64, i: usize, j: usize) -> Arr {
+fn partial<const N: usize>(b: &Blended, u: f64, v: f64, i: usize, j: usize) -> Arr {
     let jet = b.surface.jet::<N>([u, v], [Approach::Below; 2]).unwrap();
     jet.get(i, j).unwrap()
 }
@@ -352,6 +353,9 @@ fn malformed_blends_are_refused() {
             station: 0,
         }),
         BlendError::Refused(BlendRefusal::Derivative { end: 0, station: 0 }),
+        BlendError::Refused(BlendRefusal::NotClosed { section: 0 }),
+        BlendError::Refused(BlendRefusal::Held),
+        BlendError::Refused(BlendRefusal::Seam { section: 0 }),
         BlendError::Defect { why: "x" },
     ];
     let mut names: Vec<_> = kinds.iter().map(BlendError::name).collect();
@@ -401,7 +405,7 @@ fn the_rail_bound_proves_each_section() {
 }
 
 /// `S^(i, 0)` at `(u, v)` from `side` along `u`.
-fn run_partial(b: &super::Blended, u: f64, v: f64, i: usize, side: Approach) -> Arr {
+fn run_partial(b: &Blended, u: f64, v: f64, i: usize, side: Approach) -> Arr {
     let jet = b.surface.jet::<3>([u, v], [side, Approach::Below]).unwrap();
     jet.get(i, 0).unwrap()
 }
@@ -647,7 +651,7 @@ fn a_closed_blend_runs_on_across_its_seam() {
                 );
             }
         }
-        let crease = |b: &super::Blended, u: f64| {
+        let crease = |b: &Blended, u: f64| {
             let n = |v: f64| {
                 let (su, sv) = (partial::<1>(b, u, v, 1, 0), partial::<1>(b, u, v, 0, 1));
                 let c = v3(su).cross(v3(sv));
@@ -689,4 +693,195 @@ fn a_closed_blend_runs_on_across_its_seam() {
         )),
         BlendRefusal::NotClosed { section: 1 }
     );
+}
+
+/// Two squares of five stations, the last the first again, at heights 0 and 1, each leaving
+/// towards the other and bending outwards.
+fn squares() -> [Vec<SectionFrame>; 2] {
+    [(0.0, 1.0), (1.0, -1.0)].map(|(z, up)| {
+        [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]]
+            .map(|[x, y]| SectionFrame {
+                leave: v3([0.0, 0.0, up]),
+                bend: v3([x, y, 0.0]),
+                bend_change: v3([x, y, 0.0]),
+                ..frame([x, y, z])
+            })
+            .to_vec()
+    })
+}
+
+/// [`squares`] held at the stations `held` of `at`, with one slope in each section at all but
+/// the last, and `last` there.
+fn held_squares(
+    sections: &[Vec<SectionFrame>],
+    order: EndOrder,
+    at: &[f64],
+    held: &[usize],
+    last: [Arr; 2],
+    ring: bool,
+) -> Result<Blended, BlendError> {
+    let slopes = last.map(|d| {
+        let mut out = vec![v3([0.0, 6.0, 0.0]); held.len()];
+        if let Some(end) = out.last_mut() {
+            *end = v3(d);
+        }
+        out
+    });
+    let along = HeldStations {
+        at,
+        held,
+        slopes: &slopes,
+        ring,
+    };
+    section_blend_held(sections, [order; 2], [0.0; 2], along)
+}
+
+const QUARTERS: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+const UP: [Arr; 2] = [[0.0, 6.0, 0.0]; 2];
+
+/// Held stations that are no stations of the sections, or do not rise, or whose stretches are
+/// uneven, are refused by name, whatever number is given; what is wrong with the sections
+/// themselves keeps its own name.
+#[test]
+fn held_stations_that_do_not_describe_the_sections_are_refused() {
+    let s = squares();
+    let make = |at: &[f64], held: &[usize], ring| held_squares(&s, G0[0], at, held, UP, ring);
+    for ring in [false, true] {
+        for held in [&[0, 4][..], &[0, 2, 4], &[0, 1, 2, 3, 4]] {
+            assert!(make(&QUARTERS, held, ring).is_ok(), "{held:?}");
+        }
+        for held in [
+            &[][..],
+            &[0],
+            &[4],
+            &[1, 4],
+            &[0, 3],
+            &[0, 5],
+            &[0, usize::MAX],
+            &[0, usize::MAX, 4],
+            &[0, 3, 2, 4],
+            &[0, 2, 2, 4],
+            &[0, 4, 4],
+            &[4, 0],
+        ] {
+            let got = refusal(make(&QUARTERS, held, ring));
+            assert_eq!(got, BlendRefusal::Held, "{held:?}");
+        }
+        for at in [
+            &[][..],
+            &[0.0, 0.25, 0.5, 1.0],
+            &[0.1, 0.25, 0.5, 0.75, 1.0],
+            &[0.0, 0.25, 0.5, 0.75, 1.1],
+            &[0.0, 0.5, 0.25, 0.75, 1.0],
+            &[0.0, 0.25, 0.25, 0.75, 1.0],
+            &[0.0, 0.25, f64::NAN, 0.75, 1.0],
+            // even from no held station to the next
+            &[0.0, 0.25, 0.5 + 1e-6, 0.75, 1.0],
+            &[0.0, 0.2, 0.4, 0.7, 1.0],
+        ] {
+            let got = refusal(make(at, &[0, 4], ring));
+            assert_eq!(got, BlendRefusal::Held, "{at:?}");
+        }
+        // each stretch even by itself, and even to rounding
+        assert!(make(&[0.0, 0.2, 0.4, 0.7, 1.0], &[0, 2, 4], ring).is_ok());
+        let near = [0.0, 0.25 + 1e-16, 0.5 - 1e-16, 0.75 + 2e-16, 1.0];
+        assert!(make(&near, &[0, 4], ring).is_ok());
+    }
+    let wrong = |slopes: &[Vec<Vec3>]| {
+        let along = HeldStations {
+            at: &QUARTERS,
+            held: &[0, 4],
+            slopes,
+            ring: false,
+        };
+        refusal(section_blend_held(&s, G0, [0.0; 2], along))
+    };
+    let d = v3(UP[0]);
+    for slopes in [
+        vec![],
+        vec![vec![d; 2]],
+        vec![vec![d; 2], vec![d; 3]],
+        vec![vec![d; 2], vec![d, v3([0.0, f64::INFINITY, 0.0])]],
+    ] {
+        assert_eq!(wrong(&slopes), BlendRefusal::Held);
+    }
+    // there and back is no ring
+    let two = s.clone().map(|s| vec![s[0], s[4]]);
+    let back = held_squares(&two, G0[0], &[0.0, 1.0], &[0, 1], UP, true);
+    assert_eq!(refusal(back), BlendRefusal::Held);
+
+    let mut uneven = s.clone();
+    uneven[1].pop();
+    let got = refusal(held_squares(&uneven, G0[0], &QUARTERS, &[0, 4], UP, true));
+    let want = BlendRefusal::Uneven {
+        section: 1,
+        count: 4,
+        expected: 5,
+    };
+    assert_eq!(got, want);
+    let got = refusal(held_squares(&s[..1], G0[0], &QUARTERS, &[0, 4], UP, true));
+    assert_eq!(got, BlendRefusal::Sections { count: 1 });
+}
+
+/// A ring between held stations runs on across its seam, in place and in both first
+/// derivatives, under every order; one whose slope, or what an end's order holds, differs on
+/// the two sides of the seam is refused by name and not returned with a crease. What the order
+/// does not hold is not asked about, nor is the seam of an open run.
+#[test]
+fn a_held_ring_runs_on_across_its_seam_or_is_refused() {
+    let orders = [EndOrder::G0, EndOrder::G1, EndOrder::G2, EndOrder::G3];
+    let make = |s: &[Vec<SectionFrame>], order, last, ring| {
+        held_squares(s, order, &QUARTERS, &[0, 2, 4], last, ring)
+    };
+    let s = squares();
+    for order in orders {
+        let whole = make(&s, order, UP, true).unwrap();
+        for k in 0..=8 {
+            let u = f64::from(k) / 8.0;
+            assert_eq!(at(&whole, u, 0.0), at(&whole, u, 1.0), "{order:?} {u}");
+            for (i, j) in [(1, 0), (0, 1)] {
+                let side = |v| partial::<1>(&whole, u, v, i, j);
+                assert!(close(side(0.0), side(1.0), 1e-10), "{order:?} {u} {i}{j}");
+            }
+        }
+        // by rounding, and a longer `leave`: the same surface, to rounding
+        let mut near = s.clone();
+        near[0][4].leave *= 3.0;
+        let b = make(&near, order, [[0.0, 6.0 + 1e-15, 0.0], UP[1]], true).unwrap();
+        assert_eq!(b.surface, whole.surface, "{order:?}");
+
+        // the slope turns by 90 degrees, or stands for another speed, in either section
+        for other in [[6.0, 0.0, 0.0], [0.0, 6.000_001, 0.0], [0.0, -6.0, 0.0]] {
+            for section in 0..2 {
+                let mut last = UP;
+                last[section] = other;
+                let got = refusal(make(&s, order, last, true));
+                assert_eq!(got, BlendRefusal::Seam { section }, "{order:?} {other:?}");
+                assert!(make(&s, order, last, false).is_ok(), "{order:?} {other:?}");
+            }
+        }
+        // what an end holds, each from the order that holds it
+        for (least, set) in [
+            (
+                2,
+                (|f| f.leave = v3([0.0, 1e-3, f.leave.z])) as fn(&mut SectionFrame),
+            ),
+            (3, |f| f.bend = v3([1.0, 1e-3, 0.0])),
+            (4, |f| f.bend_change = v3([1.0, 1e-3, 0.0])),
+        ] {
+            for section in 0..2 {
+                for station in [0, 4] {
+                    let mut turned = s.clone();
+                    set(&mut turned[section][station]);
+                    let got = make(&turned, order, UP, true);
+                    if order.conditions() < least {
+                        assert!(got.is_ok(), "{order:?} {least}");
+                    } else {
+                        assert_eq!(refusal(got), BlendRefusal::Seam { section }, "{order:?}");
+                    }
+                    assert!(make(&turned, order, UP, false).is_ok(), "{order:?} {least}");
+                }
+            }
+        }
+    }
 }

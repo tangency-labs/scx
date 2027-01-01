@@ -17,7 +17,8 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{Fullness, Section, Size, SmoothOrder};
 use scx_surface::{Cylinder, Definition, KeptSide, NetProof, Plane, Surface, SurfaceError};
@@ -2052,4 +2053,126 @@ fn choosing_a_chain_s_side_is_charged_and_stops() {
         ask(&mut Budget::unlimited(), &stop),
         Err(SheetBlendError::Surface(SurfaceError::Stopped))
     ));
+}
+
+/// An edge of one spline curve with `inner` single knots inside, where nothing jumps.
+fn smooth_spline_edge(inner: u32) -> (Brep, EdgeId) {
+    let count = inner + 4;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..=inner).map(f64::from));
+    knots.extend([f64::from(inner + 1); 4]);
+    let net = [0.0, 10.0]
+        .iter()
+        .flat_map(|&z| {
+            (0..count).map(move |k| {
+                let x = 100.0 * f64::from(k) / f64::from(count - 1);
+                [x, x * (100.0 - x) / 500.0, z]
+            })
+        })
+        .collect();
+    let wall = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(3, knots).unwrap(),
+        Net::new(2, count as usize, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    let wall = with_cx(|cx| crate::nurbs_sheet(wall, None, cx))
+        .unwrap()
+        .body;
+    let edge = wall
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), 0.5 * (interval.min() + interval.max())]
+                    .iter()
+                    .all(|&t| curve.point(t).z.abs() < 1e-9)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    (wall, edge)
+}
+
+/// Knots at which nothing can jump are looked over in blocks, each paid for and the stop asked
+/// before it: four times the knots take four times the blocks, every shorter grant runs out, and
+/// a stop set on the way ends the look at the next block.
+#[test]
+fn a_look_over_many_knots_is_paid_and_stopped_in_blocks() {
+    for (inner, blocks) in [(64, 1), (65, 2), (320, 5), (1280, 20)] {
+        let (b, edge) = smooth_spline_edge(inner);
+        let line = spline_line(&b, edge);
+        let look = |grant: u64, stop_at: Option<u64>| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let mut work = uses::Work::new(&mut budget, &stop);
+            work.stop_at = stop_at;
+            let found = line.jumps_paid(&mut work);
+            (found, budget.used())
+        };
+        let (found, all) = look(u64::MAX, None);
+        assert_eq!((found.unwrap().len(), all), (0, blocks), "{inner}");
+        assert!(look(all, None).0.is_ok());
+        for at in 0..all {
+            let short = look(at, None).0.unwrap_err();
+            assert!(
+                matches!(short, SheetBlendError::Surface(SurfaceError::Exhausted(_))),
+                "{inner}: {short}"
+            );
+            let (stopped, used) = look(u64::MAX, Some(at));
+            let want = SheetBlendError::Surface(SurfaceError::Stopped);
+            assert_eq!((stopped.unwrap_err(), used), (want, at), "{inner}");
+        }
+    }
+}
+
+fn spline_line(b: &Brep, edge: EdgeId) -> ChainLine<'_> {
+    ChainLine::new(
+        b,
+        &[edge],
+        false,
+        v(0.0, 0.0, 1.0),
+        Leave::Across,
+        0.2,
+        EndOrder::G1,
+        doc().resolution(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// Stations and slopes are asked for at shares that rise from 0 to 1, and refused by name at any
+/// others, both ways along the chain.
+#[test]
+fn shares_of_a_way_rise_from_0_to_1() {
+    let (b, edge) = smooth_spline_edge(8);
+    let line = spline_line(&b, edge);
+    let (start, end) = (line.start().unwrap(), line.end().unwrap());
+    for (from, to, back) in [(&start, &end, false), (&end, &start, true)] {
+        let read = |shares: &[f64]| {
+            let frames = line.frames_at(from, to, back, shares, [None; 2]);
+            let slopes = line.slopes(from, to, back, shares);
+            (frames.map(|f| f.len()), slopes.map(|s| s.len()))
+        };
+        assert_eq!(read(&[0.0, 1.0]), (Ok(2), Ok(2)));
+        assert_eq!(read(&[0.0, 0.1, 0.7, 1.0]), (Ok(4), Ok(4)));
+        for few in [&[][..], &[0.0], &[1.0]] {
+            let count = few.len();
+            let e = SheetBlendError::Refused(SheetBlendRefusal::Stations { count });
+            assert_eq!(read(few), (Err(e.clone()), Err(e)), "{few:?}");
+        }
+        for wrong in [
+            &[0.0, 0.7, 0.1, 1.0][..],
+            &[0.0, 0.5, 0.5, 1.0],
+            &[0.0, f64::NAN, 1.0],
+            &[0.0, 1.5, 1.0],
+            &[0.1, 1.0],
+            &[0.0, 0.9],
+            &[1.0, 0.0],
+        ] {
+            let e = SheetBlendError::Refused(SheetBlendRefusal::Shares);
+            assert_eq!(read(wrong), (Err(e.clone()), Err(e)), "{wrong:?}");
+        }
+    }
 }

@@ -3954,10 +3954,8 @@ mod tests {
 
     use super::*;
 
-    /// The folded patch over the lines round (6, 6) with a third line inside is asked under every
-    /// grant: it ends as the flat face or as exhausted, never as another refusal, and one unit
-    /// less than the least grant that is enough is not enough. A stop is told as a stop, though
-    /// the patch is there.
+    /// Stretches get spans by their length, at least four, more only where asked, and no more than
+    /// there are.
     #[test]
     fn stretches_share_their_spans_and_refine_where_asked() {
         let ends = vec![0.0, 0.5, 0.505, 1.0];
@@ -3979,6 +3977,10 @@ mod tests {
         assert!(Stretches::new(ends, 40, 2).is_none());
     }
 
+    /// The folded patch over the lines round (6, 6) with a third line inside is asked under every
+    /// grant: it ends as the flat face or as exhausted, never as another refusal, and one unit
+    /// less than the least grant that is enough is not enough. A stop is told as a stop, though
+    /// the patch is there.
     #[test]
     fn a_patch_is_asked_within_the_budget_and_the_stop() {
         let line = |a: [f64; 2], b: [f64; 2]| {

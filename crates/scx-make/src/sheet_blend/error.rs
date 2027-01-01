@@ -41,6 +41,8 @@ pub enum SheetBlendRefusal {
         /// How many were asked for or given.
         count: usize,
     },
+    /// Shares of a way along a chain that do not rise from 0 to 1.
+    Shares,
     /// Too few stations round a closed edge: the last is the first again, and fewer than three
     /// others lie on one line, which goes round nothing.
     RingStations {
@@ -216,6 +218,7 @@ impl SheetBlendError {
                 SheetBlendRefusal::NoSupport => "sheet_blend_no_support",
                 SheetBlendRefusal::NoWay => "sheet_blend_no_way",
                 SheetBlendRefusal::Stations { .. } => "sheet_blend_stations",
+                SheetBlendRefusal::Shares => "sheet_blend_shares",
                 SheetBlendRefusal::RingStations { .. } => "sheet_blend_ring_stations",
                 SheetBlendRefusal::BothWays => "sheet_blend_both_ways",
                 SheetBlendRefusal::BothFaces { .. } => "sheet_blend_both_faces",
@@ -269,6 +272,7 @@ impl fmt::Display for SheetBlendRefusal {
                 "the way an edge of the chain runs is not determined on a knot of its face's surface",
             ),
             Self::Stations { count } => write!(f, "{count} stations or points; at least 2"),
+            Self::Shares => f.write_str("the shares of the way do not rise from 0 to 1"),
             Self::RingStations { count } => write!(
                 f,
                 "{count} stations round a closed edge; at least 4, the last the first again"
@@ -431,6 +435,7 @@ impl scx_brep::Located for SheetBlendRefusal {
             | Self::NoSupport
             | Self::NoWay
             | Self::Stations { .. }
+            | Self::Shares
             | Self::RingStations { .. }
             | Self::BothWays
             | Self::BothFaces { .. }
