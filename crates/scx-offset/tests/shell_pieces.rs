@@ -6,7 +6,7 @@
 //! is wall where it is in a grown box and in no box given (a wall outward), or in a box and not in
 //! its hollow (inward).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -202,7 +202,7 @@ fn along(e: scx_brep::Edge<'_>, s: f64) -> Point3 {
         scx_brep::EdgeShape::Curve { curve, interval } => {
             curve.point(interval.min() + s * (interval.max() - interval.min()))
         }
-        _ => e.start().point(),
+        scx_brep::EdgeShape::Collapsed => e.start().point(),
     }
 }
 
