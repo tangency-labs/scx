@@ -394,10 +394,13 @@ fn a_seam_in_another_place_changes_nothing() {
             w.sort_by(f64::total_cmp);
             widths.push(w);
         }
+        // Beside the bore, `a` from x, the top is 20 / cos a - 5.5 wide to its end at x and 15 / sin a - 5.5
+        // to its side: below 14.5368 on half of the turn. Across the rod it is 37.
+        let want = if bore { [14.5368, 18.5] } else { [18.5, 37.0] };
         for w in &widths {
             for k in [0, 1] {
-                let off = (w[k] - widths[0][k]).abs();
-                assert!(off < 0.02 * w[k], "{bore}: {widths:?}");
+                let off = (w[k] - want[k]).abs();
+                assert!(off < 0.02 * want[k], "{bore}: {widths:?}");
             }
         }
     }
