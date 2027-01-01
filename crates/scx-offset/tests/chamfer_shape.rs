@@ -260,6 +260,14 @@ fn shapes() -> Vec<Shape> {
         [0.0, 20.0],
     ]);
     all.push(shape("inside corner 1.5", inside, [20.0, 10.75, 5.75]));
+    // its flat side ends at two edges that run to the cone's tip
+    let half = with_cx(|cx| scx_make::cone(&at([0.0; 3]), [mm(20.0), mm(0.0)], mm(30.0), cx));
+    let half = cut(
+        &half.unwrap().body,
+        &block([-30.0, -30.0, -1.0], [30.0, 0.0, 40.0]),
+    );
+    let half = chamfer(&half, &[[0.0; 3]], 1.5);
+    all.push(shape("half a cone 1.5", half, [0.0, 0.75, 0.75]));
     all
 }
 
