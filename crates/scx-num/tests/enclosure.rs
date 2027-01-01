@@ -912,21 +912,22 @@ fn inverse_square_root_series_enclose_the_binomial_series() {
 
 // ---- past the largest double -----------------------------------------------------------------
 
-/// An operator whose floating lower end overflows to `+inf` (or upper end to `-inf`) gives the
-/// whole line its documentation promises (`docs/research/53-interval-and-algo.md`, "Soundness").
+/// An operator whose floating lower end overflows to `+inf` (or upper end to `-inf`) gives that
+/// end as `f64::MAX` (`f64::MIN`; `docs/research/53-interval-and-algo.md`, "Soundness").
 /// The pinned solidcore widens that end to `inf - inf = NaN`, whose magnitude is a NaN, which
 /// `f64::max` drops.
 #[test]
-fn an_overflowing_end_gives_the_whole_line() {
+fn an_overflowing_end_is_the_largest_double() {
     let big = Ivl::from(f64::MAX);
     let low = Ivl::from(-f64::MAX);
+    let above = Ivl::new(f64::MAX, f64::INFINITY);
     for r in [
         big + big,
-        low + low,
         big * Ivl::from(2.0),
         Ivl::from(f64::INFINITY).sqrt(),
     ] {
-        assert_eq!(r, Ivl::whole());
+        assert_eq!(r, above);
     }
+    assert_eq!(low + low, -above);
     assert_eq!(1.0_f64.max((big + big).mag()), f64::INFINITY);
 }

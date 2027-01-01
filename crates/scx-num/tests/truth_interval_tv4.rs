@@ -206,8 +206,8 @@ fn rounding_moves_a_result_out_by_more_than_its_rounding_error() {
     assert!(round_down(f64::NAN).is_nan());
 }
 
-/// `Ivl::checked` holds `[a, b]`. A NaN end is the whole line, and so is one it cannot move out
-/// of, a lower end of `+inf` or an upper end of `-inf`.
+/// `Ivl::checked` holds `[a, b]`. A NaN end is the whole line; a lower end of `+inf` is the
+/// largest double and an upper end of `-inf` the least, whatever the other end is.
 #[test]
 fn checked_holds_its_ends_and_a_nan_is_the_whole_line() {
     let mut rng = Rng(0x7704_0002);
@@ -217,8 +217,15 @@ fn checked_holds_its_ends_and_a_nan_is_the_whole_line() {
         let r = Ivl::checked(a, b);
         // both ends are outside or at `a` and `b`, and neither is a NaN
         assert!(r.lo <= a && r.hi >= b, "checked({a:e}, {b:e}) = {r:?}");
-        if a == f64::INFINITY || b == f64::NEG_INFINITY {
-            assert_eq!(r, Ivl::whole(), "checked({a:e}, {b:e})");
+        if a == f64::INFINITY {
+            assert_eq!(r.lo, f64::MAX, "checked({a:e}, {b:e})");
+        } else {
+            assert_eq!(r.lo, round_down(a), "checked({a:e}, {b:e})");
+        }
+        if b == f64::NEG_INFINITY {
+            assert_eq!(r.hi, f64::MIN, "checked({a:e}, {b:e})");
+        } else {
+            assert_eq!(r.hi, round_up(b), "checked({a:e}, {b:e})");
         }
         if a.is_finite() && b.is_finite() && a.abs() < 1e300 && b.abs() < 1e300 {
             assert!(r.lo < a && b < r.hi);
@@ -415,6 +422,108 @@ fn operators_hold_the_exact_result_at_sampled_points() {
 #[test]
 fn ulp_operations_hold_the_exact_result_at_sampled_points() {
     check_sampled_points(true, 0x7704_0006);
+}
+
+/// The operations that round outward of `x` and `y`, each with its exact results at the ends of
+/// finite operands (none for a quotient by a range that holds 0).
+fn results(x: Ivl, y: Ivl) -> Vec<(&'static str, Ivl, Vec<Rat>)> {
+    let corners = |op: usize| -> Vec<Rat> {
+        let zero_divisor = op == 3 && y.lo <= 0.0 && 0.0 <= y.hi;
+        if !(x.is_finite() && y.is_finite()) || zero_divisor {
+            return Vec::new();
+        }
+        let at = |p: f64| [y.lo, y.hi].map(|q| exact_op(op, p, q));
+        [x.lo, x.hi].into_iter().flat_map(at).flatten().collect()
+    };
+    // the least and the greatest square
+    let squares = || -> Vec<Rat> {
+        if !x.is_finite() {
+            return Vec::new();
+        }
+        [x.mig(), x.mag()]
+            .map(|m| mul(&rat(m), &rat(m)))
+            .into_iter()
+            .collect()
+    };
+    let point = if y.lo == y.hi { corners(2) } else { Vec::new() };
+    vec![
+        ("sum", x + y, corners(0)),
+        ("difference", x - y, corners(1)),
+        ("product", x * y, corners(2)),
+        ("times_point", x.times_point(y.lo), point),
+        ("quotient", x / y, corners(3)),
+        ("root", x.sqrt(), Vec::new()),
+        ("square", x.square(), squares()),
+        ("square_ulp", x.square_ulp(), squares()),
+    ]
+}
+
+/// Ends of every kind, and seeded ends over every exponent: no result has a NaN end, none is
+/// empty, and each holds the exact results at its finite operands' ends. An operand with a NaN end
+/// gives the whole line.
+#[test]
+fn no_operation_gives_a_nan_end_or_an_empty_interval() {
+    let tiny = 9.0e-293_f64; // where the widening changes its way
+    let mut ends = vec![f64::NEG_INFINITY, 0.0, -0.0, f64::INFINITY];
+    for m in [
+        5e-324,
+        tiny.next_down(),
+        tiny,
+        tiny.next_up(),
+        1.5,
+        1e200,
+        f64::MAX,
+    ] {
+        ends.extend([m, -m]);
+    }
+    let mut all = Vec::new();
+    for &lo in &ends {
+        all.extend(
+            ends.iter()
+                .filter(|&&hi| lo <= hi)
+                .map(|&hi| Ivl::new(lo, hi)),
+        );
+    }
+    let check = |x: Ivl, y: Ivl| {
+        for (what, r, exact) in results(x, y) {
+            assert!(r.lo <= r.hi, "{what} of {x:?} and {y:?}: {r:?}");
+            for v in exact {
+                assert!(holds(r, &v), "{what} of {x:?} and {y:?}: {r:?}");
+            }
+        }
+    };
+    for &x in &all {
+        for &y in &all {
+            check(x, y);
+        }
+    }
+    let mut rng = Rng(0x7704_0021);
+    let mut any = || loop {
+        let x = f64::from_bits(rng.next_u64());
+        if x.is_finite() {
+            return x;
+        }
+    };
+    for i in 0..40_000 {
+        let (a, b, c, d) = (any(), any(), any(), any());
+        let y = if i % 3 == 0 {
+            Ivl::from(c)
+        } else {
+            Ivl::new(c.min(d), c.max(d))
+        };
+        check(Ivl::new(a.min(b), a.max(b)), y);
+    }
+    for &e in &ends {
+        for x in [Ivl::new(f64::NAN, e), Ivl::new(e, f64::NAN)] {
+            for &y in &all {
+                for r in [x + y, y + x, x - y, y - x, x * y, y * x, x / y, y / x] {
+                    assert_eq!(r, Ivl::whole(), "{x:?} and {y:?}");
+                }
+            }
+            assert_eq!(x.times_point(1.5), Ivl::whole());
+            assert_eq!((x.square(), x.square_ulp()), (Ivl::whole(), Ivl::whole()));
+        }
+    }
 }
 
 /// A divisor holding 0 gives the whole line (its quotients are unbounded), and a divisor
