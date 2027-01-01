@@ -183093,6 +183093,13 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - Where the two differ (a rational rim beside a fitted image), `spline_rim::level` multiplies the weights and weighted points of the side of lower degree by a linear function. That moves no point and no parameter, so the rim keeps its pcurve; the degree goes up by one.
 - A circle's or ellipse's exact form with unlike end weights is ruled as it stands too, where it was fitted before.
 
+**Limits.** Refused by the same name as before (`Sheet(Wall)`), since digits are lost there:
+- a weight, a weighted coordinate or the quotient of two end weights that is no normal number once a side's first weight is 1: weights that part by more than about 1e308. Two rows weighted 1e160, 1, 1e-160 had their end off by 0.0002 before this was asked;
+- a product that would pass degree 31;
+- two rows that don't weigh the same at their ends, to 8 roundings, as they are stored in the wall.
+
+The points between the ends are kept to the rounding of the product, which no record bounds: the record of a fitted image is that of its fit.
+
 **Pin.** Its ruled wall (`create_edge_edge_blend`, `create_ruled_surface`) has no test of the weights, and it builds such sheets: at ad0b97bd24 a saddle with corners 4 up and down, by 1, has 118.38355 to 118.38358 for the weights none, 1:2, 4:1 and 1:2:3:6 (118.38358 by hand), and a flat quarter ring between a circle of 8 and a chord, by 2, has 91.530963 to 91.530967 for three sets of weights (91.530965).
 
 - sampled: none. retries: none. splits: none. slow-downs: none known; the product is charged by the square of its side's points, on sheets that were refused before.

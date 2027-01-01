@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! `thicken` of a sheet whose rim has a rational spline with unlike weights at its two ends (row
 //! `PF13442`). The weights `w_i c^i` draw the same curve for every `c > 0`, at another speed, so the
-//! solid may not depend on `c`.
+//! solid is the same while the weights, as parts of the first, are normal numbers. The tests here go from
+//! 0.25 to 4; the limit itself is tested at `spline_rim::from_one` and `level`.
 //!
 //! Each sheet is cut by `imprint_curves` and freed by `remove_faces`, and is thickened out, in and
 //! both ways under both proofs. Each result is a Full-clean solid of the volume worked out here: `A t`
