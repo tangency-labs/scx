@@ -2463,6 +2463,7 @@ impl LoneEnd {
             stands: stands.into_iter().collect(),
             supports,
             lids,
+            either: Vec::new(),
             beyond,
             tolerance: near,
             walls: vec![on],
@@ -3357,7 +3358,7 @@ fn with_slots(
         let by = allowance(body, at.end.0, span, cx);
         near = near.max(by);
         let both = bend == Bend::Convex;
-        let plan = plan_over_at(body, at, &walls, &across, reach, by, span, both, cx);
+        let plan = plan_over_at(body, at, &walls, &across, reach, by, span, both, meter, cx)?;
         filled.extend(plan.iter().flat_map(|p| &p.walls));
         plans.extend(plan);
     }

@@ -374,6 +374,9 @@ struct PastOpening {
     supports: [Support; 2],
     /// The material of the faces the walls rise to over the floor.
     lids: Vec<Support>,
+    /// Lids that meet each other at inside corners, a slot's walls and floor the opening comes out
+    /// through: the part there is what lies behind any one of them, not behind all.
+    either: Vec<Vec<Support>>,
     /// A point on the edge's line just past its end, inside the opening.
     beyond: Point3,
     /// The part's tolerance for finding the edges again.
@@ -1496,6 +1499,7 @@ fn plan_at(
             stands,
             supports: [a, c],
             lids,
+            either: Vec::new(),
             beyond,
             tolerance: near,
             walls: vec![wall],
@@ -1985,8 +1989,9 @@ fn plan_over_at(
     near: f64,
     size: f64,
     both: bool,
+    m: &mut Meter,
     cx: &mut Cx<'_>,
-) -> Option<PastOpening> {
+) -> Step<PastOpening> {
     let Opened {
         sides: [s0, s1],
         base,
@@ -2000,10 +2005,12 @@ fn plan_over_at(
     let across = onward - axis * onward.dot(axis);
     let half = -(end - base).dot(across) / across.dot(across);
     if half.is_nan() || half <= 0.0 {
-        return None;
+        return Ok(None);
     }
     let beyond = end + onward * half.min(0.25 * radius);
-    let (frame, profile, levels) = bore(body, at, rw, radius, cx)?;
+    let Some((frame, profile, levels)) = bore(body, at, rw, radius, cx) else {
+        return Ok(None);
+    };
     let margin = MARGIN * radius;
     let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
     let corners: Vec<Point3> = (0..8)
@@ -2015,14 +2022,14 @@ fn plan_over_at(
         })
         .collect();
     let (Some(&first), Some(&last)) = (corners.first(), corners.last()) else {
-        return None;
+        return Ok(None);
     };
     let reach = first.distance(last) + margin;
     let (Some(sa), Some(sc)) = (
         support(body, s0, p_end, &corners, reach),
         support(body, s1, p_end, &corners, reach),
     ) else {
-        return None;
+        return Ok(None);
     };
     // the faces across the wall's edges other than the round's two: where the opening comes
     // out of the part
@@ -2044,13 +2051,17 @@ fn plan_over_at(
             {
                 continue;
             }
-            let mid = edge_middle(body, we.id())?;
-            let sp = support(body, h, mid, &corners, reach)?;
+            let Some(sp) =
+                edge_middle(body, we.id()).and_then(|mid| support(body, h, mid, &corners, reach))
+            else {
+                return Ok(None);
+            };
             lids.push(sp);
             lid_faces.push(h);
         }
     }
-    Some(PastOpening {
+    let (lids, either) = inside_corners(body, &lid_faces, lids, radius, m, cx)?;
+    Ok(Some(PastOpening {
         frame,
         profile,
         levels,
@@ -2059,6 +2070,7 @@ fn plan_over_at(
         stands: Vec::new(),
         supports: [sa, sc],
         lids,
+        either,
         beyond,
         tolerance: near,
         walls: walls.to_vec(),
@@ -2066,7 +2078,86 @@ fn plan_over_at(
         caps: Vec::new(),
         rest: Vec::new(),
         gives: Vec::new(),
-    })
+    }))
+}
+
+/// The `lids` on `faces` parted: those the part lies behind all of, and the runs of them that meet each
+/// other at inside corners only (a slot's two walls and its floor), behind any one of which it lies.
+/// A lid that meets one at an outside corner, or smoothly, stays among the first.
+///
+/// # Errors
+///
+/// A spent budget or a stop, and a step's defect.
+fn inside_corners(
+    body: &Brep,
+    faces: &[FaceId],
+    lids: Vec<Support>,
+    reach: f64,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<Support>, Vec<Vec<Support>>), InsertError> {
+    let n = faces.len();
+    if n < 2 {
+        return Ok((lids, Vec::new()));
+    }
+    // the runs and the parting, each lid held against the others
+    m.pay((n * n) as u64, cx)?;
+    // the run each lid is in, by its least lid; and whether one meets another otherwise
+    let mut run: Vec<usize> = (0..faces.len()).collect();
+    let mut other = vec![false; faces.len()];
+    for (i, &f) in faces.iter().enumerate() {
+        let uses = body.face(f).into_iter().flat_map(scx_brep::Face::loops);
+        for u in uses.flat_map(scx_brep::Loop::uses) {
+            m.pay(n as u64, cx)?;
+            let e = u.edge().id();
+            let met = faces_of(body, e).into_iter().find(|&g| g != f);
+            let Some(j) = met.and_then(|g| faces.iter().position(|&x| x == g)) else {
+                continue;
+            };
+            if j < i {
+                continue;
+            }
+            let before = m.budget.used();
+            let bend = character(body, e, reach, &mut m.budget, cx.stop);
+            cx.scratch
+                .note_charged(m.budget.used().saturating_sub(before));
+            match bend {
+                Ok(Character::Sharp(Bend::Concave)) => {
+                    let (a, b) = (run.get(i).copied(), run.get(j).copied());
+                    if let (Some(a), Some(b)) = (a, b) {
+                        for r in &mut run {
+                            if *r == a.max(b) {
+                                *r = a.min(b);
+                            }
+                        }
+                    }
+                }
+                Err(cause) if stops(cause.kind()) => return Err(InsertError::Plan(cause)),
+                Ok(_) | Err(_) => {
+                    for k in [i, j] {
+                        if let Some(o) = other.get_mut(k) {
+                            *o = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut all = Vec::new();
+    let mut runs: BTreeMap<usize, Vec<Support>> = BTreeMap::new();
+    let mixed: BTreeSet<usize> = run
+        .iter()
+        .zip(&other)
+        .filter_map(|(r, o)| o.then_some(*r))
+        .collect();
+    for (r, lid) in run.iter().zip(lids) {
+        if mixed.contains(r) || run.iter().filter(|x| *x == r).count() == 1 {
+            all.push(lid);
+        } else {
+            runs.entry(*r).or_default().push(lid);
+        }
+    }
+    Ok((all, runs.into_values().collect()))
 }
 
 /// Where the rounds of `radius` along `edges` end on the wall of an opening cut through the
@@ -2152,7 +2243,9 @@ fn plan_over(
         // how near is by the opening and the blend, not by a body that may reach far off
         let size = 2.0 * at.radius + radius;
         let near = lone_piece::allowance(body, at.end.0, size, cx);
-        if let Some(p) = plan_over_at(body, at, &walls, &openings, radius, near, size, both, cx) {
+        if let Some(p) = plan_over_at(
+            body, at, &walls, &openings, radius, near, size, both, meter, cx,
+        )? {
             witnessed |= of_one
                 .iter()
                 .any(|o| o.wall == failed.1 && run.contains(&o.edge));
@@ -3498,6 +3591,13 @@ fn columns_as(
 ) -> Result<Columns, InsertError> {
     let mut out = Vec::with_capacity(plans.len());
     for p in plans {
+        // two slots that open into one column leave a piece of the edge between them, on the filled part,
+        // that nobody picked: the blend would end on either side of it, and not run on past the opening
+        let either = match p.either.as_slice() {
+            [] => None,
+            [one] => Some(one),
+            _ => return Ok(Columns::Failed),
+        };
         let Some(col) = column(p, m, cx)? else {
             return Ok(Columns::Failed);
         };
@@ -3526,20 +3626,38 @@ fn columns_as(
                 };
                 fill = under;
             }
-            if apart != Apart::No {
-                // perf: PF6211: one Boolean per fill, on this route only
-                let Some(meet) = m.op(&fill, body, BooleanOp::Intersect, cx)? else {
-                    return Ok(Columns::Failed);
-                };
-                if meet.body.faces().len() > 0 {
-                    // one fill where it is both faces' material
-                    if !(apart == Apart::Round && p.both) {
-                        return Ok(Columns::Inapplicable);
+            // and behind any one of the lids that meet at inside corners, a fill each: where they
+            // lie over each other their union is the part's material there
+            // perf: PF14011: one Boolean per such lid, at a slot the opening comes out through
+            let parts = match either {
+                None => vec![fill],
+                Some(lids) => {
+                    let mut each = Vec::with_capacity(lids.len());
+                    for s in lids {
+                        let Some(under) = within(&fill, s, m, cx)? else {
+                            return Ok(Columns::Failed);
+                        };
+                        each.push(under);
                     }
-                    stands = Some(meet.body);
+                    each
                 }
+            };
+            for fill in parts {
+                if apart != Apart::No {
+                    // perf: PF6211: one Boolean per fill, on this route only
+                    let Some(meet) = m.op(&fill, body, BooleanOp::Intersect, cx)? else {
+                        return Ok(Columns::Failed);
+                    };
+                    if meet.body.faces().len() > 0 {
+                        // one fill where it is both faces' material and no lid parts it
+                        if !(apart == Apart::Round && p.both && either.is_none()) {
+                            return Ok(Columns::Inapplicable);
+                        }
+                        stands = Some(meet.body);
+                    }
+                }
+                fills.push(fill);
             }
-            fills.push(fill);
         }
         let Some(tool) = m.op(&col, body, BooleanOp::Subtract, cx)? else {
             return Ok(Columns::Failed);
@@ -6116,6 +6234,7 @@ pub(crate) mod tests {
                     stands: Vec::new(),
                     supports: [behind(), behind()],
                     lids: Vec::new(),
+                    either: Vec::new(),
                     beyond,
                     tolerance: 1e-6,
                     walls: vec![wall],
@@ -6214,6 +6333,7 @@ pub(crate) mod tests {
                 stands: Vec::new(),
                 supports: [behind(), behind()],
                 lids: Vec::new(),
+                either: Vec::new(),
                 beyond: Point3::new(1.0, 1.0, 1.0),
                 tolerance: 1e-6,
                 walls: vec![first.faces().next().unwrap().id()],
@@ -6309,6 +6429,7 @@ pub(crate) mod tests {
                 stands: Vec::new(),
                 supports: [behind(), behind()],
                 lids: Vec::new(),
+                either: Vec::new(),
                 beyond: Point3::new(1.0, 1.0, 1.0),
                 tolerance: 1e-6,
                 walls: vec![face],
@@ -6613,6 +6734,7 @@ pub(crate) mod tests {
             stands: Vec::new(),
             supports: [behind(), behind()],
             lids: Vec::new(),
+            either: Vec::new(),
             beyond: frame.origin(),
             tolerance: 1e-6,
             walls,
