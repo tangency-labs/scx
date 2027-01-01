@@ -5281,8 +5281,8 @@ fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
 /// `h = q a / (a + q)` of the contact on the ball, the ring between the ball and the round's
 /// circle, centred `R = sqrt((a + q)^2 - q^2)` from the axis. The bound is the round's area (2.68
 /// mm2, taken as 3) moved by the body's accuracy. The check finds nothing wrong; it leaves only
-/// the ball's net against the three round faces tangent to it open (row PF8610), as it did
-/// beside the pole's finding.
+/// the ball's net against one of the three round faces tangent to it open (row PF8610). The bands
+/// of the other two are held with narrow tubes (#4426).
 #[test]
 fn a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin() {
     use scx_check::Undecided;
@@ -5331,7 +5331,7 @@ fn a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin() {
     let on_the_ball =
         |u: &Undecided| matches!(u, Undecided::SsiRefused { a, b, .. } if net(*a) && round(*b));
     assert!(f.undecided.iter().all(on_the_ball), "{:?}", f.undecided);
-    assert!(f.undecided.len() <= 3, "{:?}", f.undecided);
+    assert!(f.undecided.len() <= 1, "{:?}", f.undecided);
 }
 
 /// Every blend call of the rig's corpus, the pin's blend tests (`pt/`) and blend-track's
