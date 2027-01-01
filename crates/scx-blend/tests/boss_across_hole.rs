@@ -875,6 +875,31 @@ fn a_leaning_boss_under_the_fill_is_refused_by_name_whatever_its_top() {
     }
 }
 
+/// A block that leans far out of the hole's outline: over the mouth it is under the fill of 9 all the way, but it
+/// does not end there, so the hole goes up beside it as beside one that leans less.
+#[test]
+fn a_block_that_leans_out_of_the_mouth_under_the_fill_is_no_low_boss() {
+    let at = frame(
+        p3(30.2, -2.5, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-30.0, 20.0], 0.0));
+    for top in [2.5, 5.0] {
+        let side = polygon(&[[0.0, 0.0], [2.0, 0.0], [5.0, top], [3.0, top]]);
+        let boss = extrude_on(&at, side, vec![], 0.0, 1.1);
+        for r in [4.0, 6.0, 9.0] {
+            let what = format!("top {top}, round {r}");
+            let made = fillet(&union(&hole(&step()), &boss), &edge, r);
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+            full_clean(&made, &what);
+            let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
+            close(vol(&made), vol(&first), 2e-9, &what);
+        }
+    }
+}
+
 /// With a bore through its side, which the fill would run into.
 #[test]
 fn a_boss_bored_through_its_side_across_a_hole_is_refused_by_name() {

@@ -7178,9 +7178,11 @@ fn ends_beside(
     Ok(Some(ends))
 }
 
-/// Whether something of `body` in the `run` of a cut lies whole in the `round`: a boss lower than the fill there,
+/// Whether a boss of `body` ends in the `run` of a cut under the fill of the `round`: one lower than the fill there,
 /// with a flat, a slanting or a round top. The fill lies on it, and how its walls go on through that is not
-/// told. Each solid there is asked by itself.
+/// told. Each solid there is asked by itself. One of walls from the foot alone does not end there: it leans out
+/// of the run's side. The foot lies on `support`, or on the boss's own underside in its plane, which goes
+/// through `o` square to `up`.
 ///
 /// # Errors
 ///
@@ -7188,10 +7190,23 @@ fn ends_beside(
 fn buried(
     since: u64,
     (run, body, round): (&Brep, &Brep, &Brep),
+    (support, o, up): (FaceId, Point3, Vec3),
     cx: &mut Cx<'_>,
 ) -> Result<Result<bool, InsertError>, BooleanError> {
+    let zone = body.resolution().zone().mm();
     let met = op(since, run, body, BooleanOp::Intersect, cx)?;
     let out = op(since, &met.body, round, BooleanOp::Subtract, cx)?;
+    let level = |g: FaceId| {
+        g == support
+            || body.face(g).is_some_and(|g| match g.surface() {
+                Surface::Plane(p) => {
+                    let at = p.frame();
+                    Vec3::from(at.z()).cross(up).length() <= SQUARE
+                        && (at.origin() - o).dot(up).abs() <= zone
+                }
+                _ => false,
+            })
+    };
     Ok(reading(since, cx, |budget, cx| {
         let mut walk = Walk::new(budget, cx.stop);
         let mut of: BTreeMap<scx_brep::RegionId, Vec<FaceId>> = BTreeMap::new();
@@ -7201,9 +7216,30 @@ fn buried(
                 of.entry(r).or_default().push(face.id());
             }
         }
+        // the faces there that are the body's own, by its names
+        let mut own: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+        for (made, from) in &met.changes.faces.created {
+            walk.step()?;
+            let of_body = from.iter().find_map(|o| match *o {
+                Origin::Operand(op, Entity::Face(g)) if op.raw() == 1 => Some(g),
+                _ => None,
+            });
+            own.extend(of_body.map(|g| (*made, g)));
+        }
         for faces in of.values() {
-            if solids_of(&out.body, faces, &out.changes, &mut walk)?.is_empty() {
-                return Ok(true);
+            if !solids_of(&out.body, faces, &out.changes, &mut walk)?.is_empty() {
+                continue;
+            }
+            for &g in faces.iter().filter_map(|g| own.get(g)) {
+                walk.step()?;
+                let mut from_the_foot = level(g);
+                for u in body.face(g).into_iter().flat_map(scx_brep::Face::uses) {
+                    walk.step()?;
+                    from_the_foot |= u.edge().fins().any(|fin| fin.face != g && level(fin.face));
+                }
+                if !from_the_foot {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -7360,7 +7396,7 @@ fn open_beside(
         if closed {
             return Err(in_the_way());
         }
-        if buried(since, (&first.body, body, round), cx)
+        if buried(since, (&first.body, body, round), (f.support, o, up), cx)
             .map_err(|e| refuse(KeepError::Boolean(e)))??
         {
             return Err(in_the_way());
