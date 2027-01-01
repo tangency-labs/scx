@@ -1063,6 +1063,56 @@ fn place(
     place
 }
 
+/// Where a touch at `p` lies against its two `faces`: whether it is outside one, how many it is on the
+/// boundary of, and on how many of those boundaries it is at an edge that is no seam. One `tried` only
+/// is not built on and records no foot ([`Index::feet`]), however the try ends.
+///
+/// # Errors
+///
+/// [`place`]'s.
+#[allow(clippy::too_many_arguments)]
+fn touch_on(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    p: Point3,
+    acc: Option<Accuracy>,
+    tried: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(bool, usize, usize), BooleanError> {
+    let mut owed = Vec::new();
+    let mut read = |o: Of<'_>, want| place_owing(ops, ix, o, p, acc, want, &mut owed, budget, stop);
+    let (mut outside, mut boundary, mut edges) = (false, 0, 0);
+    let mut all = || {
+        for o in faces {
+            match read(*o, Want::First)? {
+                Place::Outside => outside = true,
+                Place::Boundary(first) => {
+                    boundary += 1;
+                    // Every edge there is asked only past a seam first found.
+                    let edge = !seams_only(ops, *o, &first)
+                        || match read(*o, Want::All)? {
+                            Place::Boundary(all) => !seams_only(ops, *o, &all),
+                            _ => true,
+                        };
+                    edges += usize::from(edge);
+                }
+                Place::Inside | Place::Near => {}
+            }
+        }
+        Ok(())
+    };
+    let done = all();
+    if !tried {
+        ix.feet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(owed);
+    }
+    done.map(|()| (outside, boundary, edges))
+}
+
 /// [`place`], with each edge placed by a sampled foot pushed to `owed` instead of recorded:
 /// for a caller that records them only where it acts on the place.
 #[allow(clippy::too_many_arguments)]
@@ -10967,12 +11017,6 @@ fn pairs<'o>(
             let point = near.iter().copied().find(|&i| {
                 merged([&found.points, added], i).is_some_and(|q| q.at.distance(p) <= reach + q.gap)
             });
-            let feet = point.map(|_| {
-                ix.feet
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone()
-            });
             // Kept when on both faces and inside one: a point on both boundaries is where
             // their edges meet, a stage-3 point already. Where both are seams the faces run on
             // across them, and the touch is inside both (row PF2875: a ball dipping into a
@@ -10980,26 +11024,8 @@ fn pairs<'o>(
             // the lens there lost unread). Where only the one is a seam, that face runs on and
             // holds the touch inside it: read so for two leaning cylinders (PF11532: a rod's rim
             // on the other's seam, whose lens a common part then names).
-            let (mut outside, mut boundary, mut edges) = (false, 0, 0);
-            for o in &of {
-                match place(ops, &ix, *o, p, worst, Want::First, budget, stop)? {
-                    Place::Outside => outside = true,
-                    Place::Boundary(first) => {
-                        boundary += 1;
-                        // Every edge there is asked only past a seam first found.
-                        let edge = !seams_only(ops, *o, &first)
-                            || match place(ops, &ix, *o, p, worst, Want::All, budget, stop)? {
-                                Place::Boundary(all) => !seams_only(ops, *o, &all),
-                                _ => true,
-                            };
-                        edges += usize::from(edge);
-                    }
-                    Place::Inside | Place::Near => {}
-                }
-            }
-            if let Some(feet) = feet {
-                *ix.feet.lock().unwrap_or_else(PoisonError::into_inner) = feet;
-            }
+            let (outside, boundary, edges) =
+                touch_on(ops, &ix, &of, p, worst, point.is_some(), budget, stop)?;
             let inside = boundary < of.len() || edges == 0 || edges < of.len() && thin;
             if !outside && inside {
                 out.touches.push(Touch {
@@ -21123,7 +21149,7 @@ mod place_tests {
     use scx_testkit::bodies::made::block;
 
     use scx_algo::box_tree::BoxTree;
-    use scx_brep::UvSide;
+    use scx_brep::{EdgeShape, UvSide};
     use scx_curve::{Curve, Line};
     use scx_num::extent1d::Extent1d;
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -21131,7 +21157,7 @@ mod place_tests {
 
     use super::{
         EdgeArcs, Flats, Index, Of, Place, Rim, Verdict, Want, judge, left_at_rim, on_face,
-        past_net_end, place,
+        past_net_end, place, touch_on,
     };
     use crate::error::{BooleanDefect, BooleanError};
     use crate::geom::{Operands, Side};
@@ -21388,6 +21414,83 @@ mod place_tests {
         for (k, p) in at[1..].iter().enumerate() {
             assert_eq!(*p, Place::Outside, "sample {}", k + 1);
         }
+    }
+
+    /// A touch only tried at a merged point records no foot, also where the try ends out of budget or
+    /// stopped; one built on records a foot on each curved NURBS edge it is at.
+    #[test]
+    fn a_touch_only_tried_records_no_foot() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let top = made.faces.top;
+        let rim = made.body.face(top).unwrap().uses().next().unwrap().edge();
+        let (e, [p, q]) = (rim.id(), [rim.start().point(), rim.end().point()]);
+        let middle = p + (q - p) * 0.5;
+        // the edge as a NURBS curve of degree 2 on its own line: a foot there owes a proof
+        let bent = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            [p, p + (q - p) * 0.5, q].map(|x| [x.x, x.y, x.z]).to_vec(),
+            None,
+        );
+        let mut d = made.body.edit();
+        d.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(bent.unwrap())),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let ops = Operands { a: &body, b: &body };
+        let face = body.face(top).unwrap();
+        let rims: Vec<_> = face.uses().map(scx_brep::Use::edge).collect();
+        let boxes: Vec<_> = rims.iter().map(|e| e.bounding_box().unwrap()).collect();
+        let held = (
+            Side::A,
+            rims.iter().map(|r| r.id()).find(|r| *r != e).unwrap(),
+        );
+        let mut ix = bare_index();
+        for rims_of in &mut ix.rims {
+            rims_of.insert(
+                top,
+                Rim {
+                    edges: rims.iter().map(|e| (e.id(), None)).collect(),
+                    level: BTreeMap::new(),
+                    tree: BoxTree::new(&boxes),
+                    worst: None,
+                },
+            );
+        }
+        let faces = Side::BOTH.map(|side| Of { side, face });
+        // what is recorded beside `held`, recorded before, the answer and the work
+        let touch = |tried: bool, limit: u64, stop: &Stop| {
+            *ix.feet.lock().unwrap() = BTreeSet::from([held]);
+            let mut budget = Budget::new(limit);
+            let got = touch_on(ops, &ix, &faces, middle, None, tried, &mut budget, stop);
+            let mut feet = ix.feet.lock().unwrap().clone();
+            assert!(feet.remove(&held));
+            (feet, got, budget.used())
+        };
+        let go = Stop::new();
+        let (feet, built, work) = touch(false, u64::MAX, &go);
+        assert_eq!(feet, BTreeSet::from(Side::BOTH.map(|side| (side, e))));
+        assert_eq!(built, Ok((false, 2, 2)));
+        assert_eq!(touch(true, u64::MAX, &go), (BTreeSet::new(), built, work));
+        // some limits end the try after the first face's foot, which one built on records
+        let mut after_a_foot = 0;
+        for limit in 0..work {
+            let (feet, got, _) = touch(true, limit, &go);
+            assert!(feet.is_empty(), "{limit} of {work}");
+            assert!(
+                matches!(got, Err(BooleanError::Exhausted { .. })),
+                "{got:?}"
+            );
+            after_a_foot += usize::from(!touch(false, limit, &go).0.is_empty());
+        }
+        assert!(after_a_foot > 0);
+        let stopped = Stop::new();
+        stopped.set();
+        let (feet, got, _) = touch(true, u64::MAX, &stopped);
+        assert!(feet.is_empty());
+        assert_eq!(got, Err(BooleanError::Cancelled));
     }
 
     /// `curve` over `[0, 1]`, no end held, judged against the net top of the unit block with the top's
