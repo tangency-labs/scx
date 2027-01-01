@@ -917,7 +917,7 @@ fn only_the_knots_of_the_piece_are_walked() {
         let mut draft = b.edit();
         let back = match b.edge(top).unwrap().shape() {
             EdgeShape::Curve { curve, interval } => curve.point(interval.min()).x > 20.0,
-            _ => panic!("a curve"),
+            EdgeShape::Collapsed => panic!("a curve"),
         };
         let curve = if back { curve.reversed() } else { curve };
         let (lo, hi) = (curve.domain().min(), curve.domain().max());
@@ -948,7 +948,7 @@ fn one_reader_for_all_faces_says_the_same_for_less() {
     parts.push(("holed".to_owned(), holed(20)));
     for (name, b) in &parts {
         for turned in [false, true] {
-            let mut faces: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+            let mut faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
             if turned {
                 faces.reverse();
             }
@@ -966,6 +966,7 @@ fn one_reader_for_all_faces_says_the_same_for_less() {
 
 /// What a look costs beside the number of faces and edges round the strip.
 #[test]
+#[allow(clippy::disallowed_types)]
 fn cost_table() {
     let sides = |n: usize| {
         let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
@@ -983,7 +984,7 @@ fn cost_table() {
         let b = sides(n);
         let edges: Vec<EdgeId> = b
             .edges()
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .filter(|e| {
                 let e = b.edge(*e).unwrap();
                 e.start().point().z > 19.0 && e.end().point().z > 19.0
