@@ -2609,6 +2609,14 @@ pub(crate) fn hollow_on(
     {
         return Ok(done);
     }
+    // A round at the rim of a hole through a solid of revolution: the cavity is read in its section,
+    // whichever of its faces the wall closes or passes (row `PF12382`).
+    if t < 0.0
+        && join == Join::Extend
+        && let Some(other) = crate::regions::round_at_a_hole(body, &opened, t, cx)?
+    {
+        return by_boolean(outer, &other, t, Report::empty(0), cx);
+    }
     // What those routes read or made for nothing is told with the shell made after them.
     let looked = look.used().saturating_sub(looked);
     tried.next(looked, cx, |cx| {

@@ -182517,3 +182517,24 @@ Tests: scx-offset `part_gone`, volumes, turns and places by hand.
 - **Left, as on the base.** Spline copies of two faces in one plane are refused by name, whichever of them moves. A boss or a pit that shares its hole with a level face goes along under `Stop` too, with the warnings `EndNotDecided` and `FaceUsedUp`; lowered short of it, `offset_faces` and `direct::move_faces` refuse by name and the local move builds. With a round face on the body, a move past a boss beside or near a level face is refused.
 - pin-shape: none. sampled: none new. retries: none. slow-downs: none expected; not measured.
 - Tests: `level_middle.rs`.
+
+## PF12382 as built (01-01), issue #2875: a bored barrel whose hole has a rounded rim is shelled
+
+- **Was.** A barrel with a hole down its axis has a flat end only 0.229 wide. A round of the hole's rim larger than that covers the flat
+  and ends on the bulged side at a crease. Every inward wall tried that is smaller than the round, or larger, was refused
+  (`WallTooThin`, `TopologyChanges`), but for a few small ones. The offset face by face has no answer where the moved side passes the
+  round whole or in part. The section route (`regions.rs`) has one, but read no round that faces the axis, so none at a hole's rim.
+- **Now.** Such a round is read where the section is clear of the axis (`faces_axis`, `holds_axis`): what lies over the axis is then farther
+  than the section's own boundary on the way there. A body of revolution with such a round goes to the section up front
+  (`round_at_a_hole`), before any offset. The line of a round's crease end is left out (`Side::Creased`, with the argument): it grazes
+  the moved round and put the corner of walls under 0.01 up to 4e-6 off. A disc that holds the whole section stays a disc (`holds`).
+- **Spline copies** go the same way. Their section curves are cubics, now read as arcs within the same proved bound
+  (`join.rs`, `plane_loops_reading`, with `Curve::runs_along_arc`).
+- **Measured** against integrals in the section. 78 closed shells (rounds 0.1 to 3, walls 0.05 to 2.9, one rim and both), `Sample` and
+  `Prove`: all build within 1e-10 of the volume, clean in the full check. So do 28 spline copies, turned, mirrored and re-seamed
+  bodies, posts and balls, and 20 with the flat end open; of those, the walls that cover the opening give the closed shell (row `PF11994`).
+  Walls from 0.0002 to 0.02 have the right volume and distance; most of their full checks were not run to the end.
+- **Left.** The egg (a half ellipse turned) still takes from seconds to minutes for a round above 1.3, and its spline copies are refused.
+  Outward shells of the barrel are as before: their volume is above the one with the round carried on along its own circle.
+- pin-shape: none. sampled: none new. retries: none. slow-downs: none measured.
+- Tests: `bored_barrel.rs`.

@@ -4342,9 +4342,9 @@ pub(crate) fn plane_loops(
     plane_loops_reading(face, o, x, y, None)
 }
 
-/// [`plane_loops`], a rational quadratic NURBS edge also read as the circular arc it is
-/// proved within `arc_tol` of ([`Curve::as_arc_within`], the pin's `create_analytic_curve`
-/// read-back), its proved distance held as the arc's own ([`Segment::held_on_circle`]).
+/// [`plane_loops`], a NURBS edge of any degree also read as the circular arc it is
+/// proved within `arc_tol` of ([`Curve::runs_along_arc`], the pin's `create_analytic_curve`
+/// read-back; a section curve fitted on a net is a cubic), its proved distance held as the arc's own ([`Segment::held_on_circle`]).
 pub(crate) fn plane_loops_reading(
     face: Face<'_>,
     o: Point3,
@@ -4368,7 +4368,7 @@ pub(crate) fn plane_loops_reading(
                     curve: curve @ Curve::Nurbs(_),
                     interval,
                 } => {
-                    let (c, _, dist) = curve.as_arc_within(*interval, arc_tol?)?;
+                    let (c, _, dist) = curve.runs_along_arc(*interval, arc_tol?)?;
                     // the arc's circle runs the curve's way (`as_arc`): forward
                     let turn = c.frame().z().as_vec().dot(z) * u.sense().sign();
                     let sense = if turn > 0.0 {
