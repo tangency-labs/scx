@@ -8,7 +8,7 @@
 //! blend of the whole edge takes between two flat faces is a prism, a triangle at a chamfer and the corner
 //! outside the arc at a round; nothing of it may be left between the picks ([`left_on_one_wall`]).
 
-use super::{FIND, Meter, Parted, Quadric, character, one_size, stops};
+use super::{FIND, Meter, Parted, Quadric, character, edge_middle, one_size, stops};
 use crate::insert::InsertError;
 use crate::plan::Character;
 use crate::{Bend, BlendAsk, BlendOptions, Size};
@@ -29,6 +29,9 @@ const CLEAR: f64 = 1e-3;
 /// As [`CLEAR`], of a section that is only about as full as a circle's.
 const ABOUT: f64 = 0.1;
 
+/// How much of half a pick is looked at in its middle ([`Lens::left_in`]).
+const SLAB: f64 = 0.05;
+
 /// The prism of what a blend takes off a convex edge between two flat faces, over a stretch of it.
 struct Lens {
     frame: Frame,
@@ -36,6 +39,8 @@ struct Lens {
     feet: [Point2; 2],
     shape: Shape,
     long: f64,
+    /// How far the middles of the two picks lie beyond its ends.
+    picks: [f64; 2],
 }
 
 /// What bounds a [`Lens`] between the feet.
@@ -55,6 +60,7 @@ impl Lens {
     fn of(
         out: [Vec3; 2],
         (at, onward, to): (Point3, Vec3, Point3),
+        picks: [f64; 2],
         (size, section, reach): (&Size, Section, f64),
     ) -> Option<Self> {
         let [(d0, b0), (d1, b1)] = Parted::rails_of(out, (size, reach), -1.0)?;
@@ -87,6 +93,7 @@ impl Lens {
             feet,
             shape,
             long: (to - at).dot(onward),
+            picks,
         })
     }
 
@@ -169,7 +176,9 @@ impl Lens {
 
     /// Whether the blend `out` leaves anything of the prism, [`CLEAR`] or [`ABOUT`] inside its
     /// section and deeper than the part's tolerance, as [`Self::meets`]. What is thinner than that,
-    /// and the tips beside the feet of a section that is no chord, are not seen.
+    /// and the tips beside the feet of a section that is no chord, are not seen. Where something is there in
+    /// the middle of either pick as well, the blend is not of this section (a round wider than the edge's
+    /// face, which ends on that face's far edge), and nothing is said to be left.
     fn left_in(
         &self,
         out: &Brep,
@@ -185,15 +194,32 @@ impl Lens {
             }
             Shape::Tangents { .. } => least,
         };
-        self.meets(out, in_by, m, cx)
+        // perf: PF14011: one Boolean, and for a blend that is then refused two more
+        let left = self.meets(out, in_by, [0.0, self.long], m, cx)?;
+        if left != Some(true) {
+            return Ok(left);
+        }
+        let [a, b] = self.picks;
+        for span in [
+            [-a * (1.0 + SLAB), -a],
+            [b, b * (1.0 + SLAB)].map(|z| self.long + z),
+        ] {
+            match self.meets(out, in_by, span, m, cx)? {
+                Some(false) => {}
+                Some(true) => return Ok(Some(false)),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(true))
     }
 
-    /// Whether anything of `body` lies in the prism, `in_by` inside its sides; `None` where the prism or the
+    /// Whether anything of `body` lies in the prism over `span` of the edge, `in_by` inside its sides; `None` where the prism or the
     /// Boolean gives nothing.
     fn meets(
         &self,
         body: &Brep,
         in_by: f64,
+        span: [f64; 2],
         m: &mut Meter,
         cx: &mut Cx<'_>,
     ) -> Result<Option<bool>, InsertError> {
@@ -202,7 +228,7 @@ impl Lens {
         let Some(outline) = self.outline(in_by, tip) else {
             return Ok(None);
         };
-        let Some(prism) = m.prism(&self.frame, outline, Vec::new(), [0.0, self.long], cx)? else {
+        let Some(prism) = m.prism(&self.frame, outline, Vec::new(), span, cx)? else {
             return Ok(None);
         };
         let met = m.op(&prism, body, BooleanOp::Intersect, cx)?;
@@ -245,7 +271,12 @@ pub(crate) fn left_on_one_wall(
                 continue;
             };
             let to = (a.at, a.onward, b.at);
-            let Some(lens) = Lens::of([n.0, n.1], to, (&size, section, reach)) else {
+            let (Some(pa), Some(pb)) = (edge_middle(body, a.edge), edge_middle(body, b.edge))
+            else {
+                continue;
+            };
+            let picks = [pa.distance(a.at), pb.distance(b.at)];
+            let Some(lens) = Lens::of([n.0, n.1], to, picks, (&size, section, reach)) else {
                 continue;
             };
             if lens.left_in(out, m, cx)?.unwrap_or(true) {
