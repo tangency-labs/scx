@@ -284,6 +284,7 @@ mod ring_side;
 mod roof_past_the_next_wall;
 mod roof_with_a_valley;
 mod round_at_recess;
+mod round_beside_moved_top;
 mod round_beside_split_lid;
 mod round_corner_pinch;
 mod round_hole_pinch;

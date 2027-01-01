@@ -485,9 +485,7 @@ fn found_each(
             // (row `PF1448`), and as an analytic one follows a turn (row `PF8350`). Which face is a
             // round is read off its shape, so geometry promotion has no say in it (row `PF13676`).
             // One asked itself, or that ends on another, is read by `nets::picked` (row `PF9872`).
-            Surface::Nurbs(_)
-                if !asked.contains_key(&f) =>
-            {
+            Surface::Nurbs(_) if !asked.contains_key(&f) => {
                 let read = sampled(body, f, &asked, cx)?;
                 if moves == Moves::Turned
                     && let Some((supports, ..)) = &read
