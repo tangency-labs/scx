@@ -117,8 +117,7 @@ pub(crate) fn stored(t: &Tables) -> usize {
 const SHELL_PASSES: usize = 8;
 
 /// Every check over the whole body, in order; the first failure is the cause. `purse` pays for the
-/// structure checks, the geometry and the radial order before each step of them, not yet for the
-/// orientation.
+/// checks before each step of them.
 pub(crate) fn run(
     t: &Tables,
     pending: &BTreeSet<EdgeId>,
@@ -135,7 +134,7 @@ pub(crate) fn run(
     geometry::check(t, res, Sel::All, Sel::All, pay)?;
     let owed = radial::check(t, res, Sel::All, purse)?;
     if oriented {
-        orient::check(t, Sel::All).map_err(FinishCause::Orientation)?;
+        orient::check(t, Sel::All, purse)?;
     }
     Ok(owed)
 }
@@ -260,8 +259,9 @@ pub(crate) fn run_touched(
         return Ok((faces, owed));
     }
     match plan.shells.as_deref() {
-        None => orient::check(t, Sel::All),
+        None => orient::check(t, Sel::All, purse)?,
         Some(named) => {
+            purse.pass::<FinishCause>(|| named.len() + 2 * plan.faces.len())?;
             let mut some: Vec<ShellId> = named.to_vec();
             for &f in &plan.faces {
                 if let Some(face) = t.faces.get(f) {
@@ -270,10 +270,9 @@ pub(crate) fn run_touched(
             }
             some.sort_unstable();
             some.dedup();
-            orient::check(t, Sel::Only(&some))
+            orient::check(t, Sel::Only(&some), purse)?;
         }
     }
-    .map_err(FinishCause::Orientation)?;
     Ok((faces, owed))
 }
 

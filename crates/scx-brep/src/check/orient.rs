@@ -36,10 +36,11 @@
 //! Not judged: a shell with a wire, a lone vertex or a face on both sides (no enclosed
 //! volume), a region with such a shell, and whether the shell meets itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_curve::arcs::Arcs;
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, CurveError};
+use scx_num::budget::Stopped;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Hull3d;
@@ -52,10 +53,11 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, Turned};
 
 use super::{Sel, ShellFaces, shell_faces};
-use crate::boundary::{Boundary, UvSide};
+use crate::boundary::{Boundary, UvSide, poles};
 use crate::cells::{FaceCell, SurfaceBox};
-use crate::finish::OrientationCause;
+use crate::finish::{FinishCause, OrientationCause};
 use crate::id::{RegionId, ShellId};
+use crate::paying::{Purse, READ_PER_UNIT, net};
 use crate::record::{EdgeShape, FaceRecord, FaceSide, UseGeom};
 use crate::tables::Tables;
 
@@ -64,6 +66,13 @@ type Half = &'static [(f64, f64)];
 /// A Gauss rule, by its half.
 #[derive(Clone, Copy)]
 struct Rule(Half);
+
+impl Rule {
+    /// The points it reads.
+    const fn nodes(self) -> usize {
+        2 * self.0.len()
+    }
+}
 
 /// The 2-point Gauss-Legendre rule on `[-1, 1]`, as its nonnegative node and weight.
 const GAUSS2: Half = &[(0.577_350_269_189_625_8, 1.0)];
@@ -191,8 +200,182 @@ struct Estimate {
     error: f64,
 }
 
-/// Checks the closed shells of the regions the selected shells belong to.
-pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), OrientationCause> {
+/// What a [`Meter`] has paid to find of a face, which the face then keeps.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Found {
+    Boundary,
+    Extent,
+    Box,
+}
+
+/// How many [`Meter::reads`] a point of a curve in closed form comes to.
+const READS_A_POINT: usize = 4;
+
+/// Who pays for the check, asked before each step. Once a step is refused none is taken: every reading
+/// here gives `None`, as where it has no answer, and [`Meter::settled`] tells the two apart, before
+/// anything is made of it.
+struct Meter<'a, 'p> {
+    purse: &'a mut Purse<'p>,
+    /// Nobody pays: each question is this one test.
+    free: bool,
+    /// What refused a step.
+    ended: Option<FinishCause>,
+    /// Entries paid for and not read yet: a unit is [`READ_PER_UNIT`] of them.
+    ahead: usize,
+    /// What was paid for of which record. The first reading pays what finding it takes, whether or not
+    /// the face kept it from before, so what the check comes to does not depend on that.
+    found: BTreeSet<(usize, Found)>,
+}
+
+impl<'a, 'p> Meter<'a, 'p> {
+    fn new(purse: &'a mut Purse<'p>) -> Self {
+        Self {
+            free: purse.both().is_none(),
+            purse,
+            ended: None,
+            ahead: 0,
+            found: BTreeSet::new(),
+        }
+    }
+
+    /// The cause that ended the readings, if one did.
+    fn settled(&mut self) -> Result<(), FinishCause> {
+        self.ended.take().map_or(Ok(()), Err)
+    }
+
+    /// `paid`, its error kept.
+    fn kept<T>(&mut self, paid: Result<T, FinishCause>) -> Option<T> {
+        paid.map_err(|e| self.ended = Some(e)).ok()
+    }
+
+    #[inline]
+    fn units(&mut self, units: impl FnOnce() -> usize) -> Option<()> {
+        if self.free {
+            return Some(());
+        }
+        if self.ended.is_some() {
+            return None;
+        }
+        let paid = self.purse.units(units);
+        self.kept(paid)
+    }
+
+    /// Pays to read `entries` of what is stored, or to take as many steps of a few sums each.
+    #[inline]
+    fn reads(&mut self, entries: impl FnOnce() -> usize) -> Option<()> {
+        if self.free {
+            return Some(());
+        }
+        if self.ended.is_some() {
+            return None;
+        }
+        let entries = entries();
+        if entries > self.ahead {
+            let units = (entries - self.ahead).div_ceil(READ_PER_UNIT);
+            self.units(|| units)?;
+            self.ahead += units.saturating_mul(READ_PER_UNIT);
+        }
+        self.ahead -= entries.min(self.ahead);
+        Some(())
+    }
+
+    /// Pays for `count` points of a curve: a unit each where it `stores` poles.
+    fn points(&mut self, stores: bool, count: usize) -> Option<()> {
+        if stores {
+            self.units(|| count)
+        } else {
+            self.reads(|| READS_A_POINT * count)
+        }
+    }
+
+    /// Whether `what` of `rec` is still to be paid for; never where nobody pays.
+    fn first(&mut self, rec: &FaceRecord, what: Found) -> bool {
+        !self.free && self.found.insert((core::ptr::from_ref(rec).addr(), what))
+    }
+
+    #[inline]
+    fn boundary<'r>(&mut self, rec: &'r FaceRecord) -> Option<&'r Boundary> {
+        if self.free {
+            return Some(Boundary::of(rec));
+        }
+        if self.ended.is_some() {
+            return None;
+        }
+        if self.first(rec, Found::Boundary) {
+            let purse = &mut *self.purse;
+            let paid = Boundary::of_by(rec, |n| purse.units(|| n));
+            return self.kept(paid);
+        }
+        Some(Boundary::of(rec))
+    }
+
+    /// [`FaceRecord::uv_extent`].
+    #[inline]
+    fn extent(&mut self, rec: &FaceRecord) -> Option<scx_num::extent2d::Extent2d> {
+        if self.free {
+            return rec.uv_extent();
+        }
+        self.boundary(rec)?;
+        if self.first(rec, Found::Extent)
+            && let Some((budget, stop)) = self.purse.both()
+        {
+            let paid = match rec.extent_within(budget, stop) {
+                Err(CurveError::Exhausted(e)) => Err(e.into()),
+                Err(CurveError::Stopped) => Err(Stopped.into()),
+                found => Ok(found.ok().flatten()),
+            };
+            return self.kept(paid)?;
+        }
+        rec.uv_extent()
+    }
+
+    /// [`FaceRecord::uv_enclosure`].
+    fn enclosure(&mut self, rec: &FaceRecord) -> Option<scx_num::extent2d::Extent2d> {
+        self.extent(rec)?;
+        rec.uv_enclosure()
+    }
+
+    /// The face's [`SurfaceBox`].
+    #[inline]
+    fn surface_box(&mut self, rec: &FaceRecord) -> Option<scx_num::extent3d::Extent3d> {
+        if self.free {
+            return SurfaceBox::of(rec).get();
+        }
+        let b = self.boundary(rec)?;
+        if self.first(rec, Found::Box) {
+            self.reads(|| b.pieces())?;
+            self.units(|| b.uv_box().map_or(0, |uv| rec.surface.box_work(uv)))?;
+        }
+        SurfaceBox::of(rec).get()
+    }
+
+    /// [`Boundary::side`].
+    fn side(&mut self, rec: &FaceRecord, uv: Point2) -> Option<UvSide> {
+        let b = self.boundary(rec)?;
+        let purse = &mut *self.purse;
+        let charge = &mut |n| purse.units(|| usize::try_from(n).unwrap_or(usize::MAX));
+        let paid = b.side_by(rec, uv, None, charge);
+        self.kept(paid)?
+    }
+}
+
+/// How many uses the loops of `rec` have.
+fn uses(rec: &FaceRecord) -> usize {
+    rec.loops.iter().map(|l| l.uses.len()).sum()
+}
+
+/// Checks the closed shells of the regions the selected shells belong to. `purse` pays before each
+/// step: a unit for each [`READ_PER_UNIT`] entries of a pass over faces, uses, knots or poles, or
+/// steps of a few sums, a point in closed form being [`READS_A_POINT`] of these; what a face's boundary,
+/// extent and box take to find, once a face; and for the integrals a unit for each point of a curve with
+/// stored poles, for each [`JETS_A_UNIT`] points of a net, and for each point of a surface that is found
+/// from its definition.
+pub(super) fn check(
+    t: &Tables,
+    shells: Sel<'_, ShellId>,
+    purse: &mut Purse<'_>,
+) -> Result<(), FinishCause> {
+    let m = &mut Meter::new(purse);
     let wanted = |s: ShellId| match shells {
         Sel::All => true,
         Sel::Only(list) => list.binary_search(&s).is_ok(),
@@ -200,6 +383,9 @@ pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), Orientat
     if matches!(shells, Sel::Only([])) {
         return Ok(());
     }
+    // perf: the tables gone through twice for the shells and for each side of each face
+    m.reads(|| 2 * t.shells.slots() + 4 * t.faces.slots());
+    m.settled()?;
     // The regions to judge, each with every shell it has.
     let mut regions: BTreeMap<RegionId, Vec<ShellId>> = BTreeMap::new();
     let mut named: Vec<RegionId> = Vec::new();
@@ -224,19 +410,23 @@ pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), Orientat
         let mut measured: Vec<(ShellId, Measured)> = Vec::with_capacity(ids.len());
         let mut judged = true;
         for &id in &ids {
-            let m = if let Some(m) = reversed.remove(&id) {
-                m
+            let one = if let Some(one) = reversed.remove(&id) {
+                one
             } else {
-                let Some(m) = shell_measured(t, &faces, id) else {
+                let one = shell_measured(t, &faces, id, m);
+                m.settled()?;
+                let Some(one) = one else {
                     judged = false;
                     break;
                 };
-                if let Some((other, reverse)) = mirrored(t, &faces, id, m) {
+                let other = mirrored(t, &faces, id, one, m);
+                m.settled()?;
+                if let Some((other, reverse)) = other {
                     reversed.insert(other, reverse);
                 }
-                m
+                one
             };
-            measured.push((id, m));
+            measured.push((id, one));
         }
         if !judged {
             continue;
@@ -248,13 +438,15 @@ pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), Orientat
                 match entry.1.verdict {
                     Verdict::Negative | Verdict::Flat => {}
                     Verdict::Positive => {
-                        return Err(OrientationCause::Inward {
+                        let volume = reported(t, &faces, entry, m);
+                        m.settled()?;
+                        return Err(FinishCause::Orientation(OrientationCause::Inward {
                             shell: entry.0,
                             region,
-                            volume: reported(t, &faces, entry),
-                        });
+                            volume,
+                        }));
                     }
-                    Verdict::Unknown => return Err(undecided(entry)),
+                    Verdict::Unknown => return Err(FinishCause::Orientation(undecided(entry))),
                 }
             }
         } else if !measured
@@ -262,14 +454,16 @@ pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), Orientat
             .any(|(_, m)| matches!(m.verdict, Verdict::Positive | Verdict::Flat))
         {
             if let Some(cause) = measured.iter().find_map(unknown) {
-                return Err(cause);
+                return Err(FinishCause::Orientation(cause));
             }
-            if let Some((shell, m)) = measured.first() {
-                return Err(OrientationCause::Inward {
-                    shell: *shell,
+            if let Some(entry) = measured.first() {
+                let volume = reported(t, &faces, entry, m);
+                m.settled()?;
+                return Err(FinishCause::Orientation(OrientationCause::Inward {
+                    shell: entry.0,
                     region,
-                    volume: reported(t, &faces, &(*shell, *m)),
-                });
+                    volume,
+                }));
             }
         }
     }
@@ -286,6 +480,7 @@ fn mirrored(
     faces: &ShellFaces,
     id: ShellId,
     measured: Measured,
+    m: &mut Meter<'_, '_>,
 ) -> Option<(ShellId, Measured)> {
     let verdict = match measured.verdict {
         Verdict::Positive => Verdict::Negative,
@@ -297,6 +492,7 @@ fn mirrored(
     let other = t.faces.get(first)?.side(side.other());
     let shell = t.shells.get(other)?;
     let opposite = faces.get(other)?;
+    m.reads(|| parts.len())?;
     if other == id
         || !shell.wires.is_empty()
         || !shell.lone_vertices.is_empty()
@@ -321,11 +517,17 @@ fn mirrored(
 
 /// The closed shell's side, by a support plane, an extreme point or the volume (in that
 /// order); `None` when the shell is not closed or a face has it on both sides.
-fn shell_measured(t: &Tables, faces: &ShellFaces, id: ShellId) -> Option<Measured> {
+fn shell_measured(
+    t: &Tables,
+    faces: &ShellFaces,
+    id: ShellId,
+    m: &mut Meter<'_, '_>,
+) -> Option<Measured> {
     let closed = t
         .shells
         .get(id)
         .is_some_and(|s| s.wires.is_empty() && s.lone_vertices.is_empty());
+    m.reads(|| 2 * faces.get(id).map_or(0, <[_]>::len))?;
     // A face with this shell on both sides (a sheet, a dangling face) encloses
     // nothing on either side: the shell has no side to judge. Every test below
     // assumes each face separates the shell's region from another.
@@ -345,7 +547,7 @@ fn shell_measured(t: &Tables, faces: &ShellFaces, id: ShellId) -> Option<Measure
             .get(f)
             .is_some_and(|r| !matches!(r.surface, Surface::Nurbs(_) | Surface::Procedural(_)))
     });
-    let tried = support(t, parts).or_else(|| (!exact).then(|| extreme(t, parts)).flatten());
+    let tried = support(t, parts, m).or_else(|| (!exact).then(|| extreme(t, parts, m)).flatten());
     let result = tried.map(|positive| Measured {
         volume: f64::NAN,
         error: 0.0,
@@ -356,14 +558,14 @@ fn shell_measured(t: &Tables, faces: &ShellFaces, id: ShellId) -> Option<Measure
             Verdict::Negative
         },
     });
-    let mut result = result.or_else(|| volume_of(t, parts))?;
+    let mut result = result.or_else(|| volume_of(t, parts, m))?;
     // Flat is let through whichever way the shell is turned, so it is the last word: a bar may
     // hold less than a flat shell's share of its length cubed and still have an inside. perf: only
     // a shell with no volume to speak of, or none the levels decide, pays for this.
     if matches!(result.verdict, Verdict::Flat | Verdict::Unknown) {
         let flat = matches!(result.verdict, Verdict::Flat);
         let leans = || result.leans.filter(|_| flat);
-        if let Some(positive) = corner_support(t, parts).or_else(leans) {
+        if let Some(positive) = corner_support(t, parts, m).or_else(leans) {
             result.verdict = if positive {
                 Verdict::Positive
             } else {
@@ -380,8 +582,10 @@ fn shell_measured(t: &Tables, faces: &ShellFaces, id: ShellId) -> Option<Measure
 /// arithmetic's precision, or the rules cannot decide it.
 pub(crate) fn shells_enclose(t: &Tables, ids: &[ShellId]) -> Vec<Option<bool>> {
     let faces = shell_faces(t);
+    let purse = &mut Purse::free();
+    let m = &mut Meter::new(purse);
     ids.iter()
-        .map(|&id| match shell_measured(t, &faces, id)?.verdict {
+        .map(|&id| match shell_measured(t, &faces, id, m)?.verdict {
             Verdict::Positive => Some(true),
             Verdict::Negative => Some(false),
             Verdict::Flat | Verdict::Unknown => None,
@@ -390,30 +594,39 @@ pub(crate) fn shells_enclose(t: &Tables, ids: &[ShellId]) -> Vec<Option<bool>> {
 }
 
 /// The volume of a measured shell, found now if the shell's side was decided without it.
-fn reported(t: &Tables, faces: &ShellFaces, (shell, m): &(ShellId, Measured)) -> f64 {
-    if m.volume.is_finite() {
-        return m.volume;
+fn reported(
+    t: &Tables,
+    faces: &ShellFaces,
+    (shell, found): &(ShellId, Measured),
+    m: &mut Meter<'_, '_>,
+) -> f64 {
+    if found.volume.is_finite() {
+        return found.volume;
     }
     faces
         .get(*shell)
-        .and_then(|parts| volume_of(t, parts))
-        .map_or(f64::NAN, |m| m.volume)
+        .and_then(|parts| volume_of(t, parts, m))
+        .map_or(f64::NAN, |found| found.volume)
 }
 
 /// The shell's volume by the quadrature, tried at each level in turn until one decides. A level that
 /// adds knots is for a shell with a net that has some to add: any other would be read as before.
-fn volume_of(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<Measured> {
+fn volume_of(
+    t: &Tables,
+    parts: &[(crate::id::FaceId, FaceSide)],
+    m: &mut Meter<'_, '_>,
+) -> Option<Measured> {
     let mut result = None;
     for &level in &LEVELS {
         if level.knots > 0 {
-            let more = |face| Some(Net::new(&t.faces.get(face)?.surface).has_more_knots());
+            let mut more = |face| Some(Net::new(&t.faces.get(face)?.surface, m)?.has_more_knots());
             if !parts.iter().any(|&(face, _)| more(face) == Some(true)) {
                 break;
             }
         }
-        let m = measure(t, parts, level)?;
-        let decided = !matches!(m.verdict, Verdict::Unknown);
-        result = Some(m);
+        let found = measure(t, parts, level, m)?;
+        let decided = !matches!(found.verdict, Verdict::Unknown);
+        result = Some(found);
         if decided {
             break;
         }
@@ -516,8 +729,10 @@ fn projected_side(
     t: &Tables,
     parts: &[(crate::id::FaceId, FaceSide)],
     plane: &scx_surface::Plane,
+    m: &mut Meter<'_, '_>,
 ) -> Option<f64> {
     use scx_num::interval::Ivl;
+    m.reads(|| parts.len())?;
     // A small polynomial net already has a cheap control hull in
     // face_range. Reserve the interval walk for rational nets or
     // nets large enough to use the batched error bound.
@@ -557,9 +772,10 @@ fn projected_side(
     let mut charts = BTreeMap::new();
     for &(id, _) in parts {
         let rec = t.faces.get(id)?;
+        m.reads(|| 1 + uses(rec))?;
         let (h, size) = match &rec.surface {
             Surface::Plane(p) => {
-                let uv = closed_box(rec).or_else(|| Boundary::of(rec).uv_box())?;
+                let uv = closed_box(rec, m).or_else(|| m.boundary(rec)?.uv_box())?;
                 let (min, max) = (uv.min(), uv.max());
                 let (q, u, v) = plane_axes(p);
                 let h = relative(point(q))
@@ -570,7 +786,7 @@ fn projected_side(
             }
             Surface::Nurbs(w) => {
                 if !contained(rec, w) {
-                    let uv = Boundary::of(rec).uv_box()?;
+                    let uv = m.boundary(rec)?.uv_box()?;
                     let (min, max) = (uv.min(), uv.max());
                     let d = w.domain();
                     if !(d.min().x <= min.x
@@ -586,16 +802,19 @@ fn projected_side(
                 if let Some(&known) = charts.get(&supply) {
                     known
                 } else {
+                    // perf: the net once for its largest coordinates, thrice for its heights
+                    m.reads(|| 4 * net(&rec.surface))?;
                     let mut most = [0.0_f64; 3];
                     for p in w.points().points() {
-                        for (m, x) in most.iter_mut().zip(p) {
-                            *m = m.max(x.abs());
+                        for (most, x) in most.iter_mut().zip(p) {
+                            *most = most.max(x.abs());
                         }
                     }
                     let size = own + terms(Vec3::new(most[0], most[1], most[2]), axis);
                     if let Some(h) = net_height(w, n, dot(zero), size) {
                         out = Some(h);
                     } else {
+                        m.reads(|| 2 * net(&rec.surface))?;
                         for (i, p) in w.points().points().iter().enumerate() {
                             let mut r = p.map(Ivl::from);
                             if let Some(weights) = w.weights() {
@@ -696,7 +915,11 @@ fn contained(rec: &FaceRecord, w: &scx_nurbs_surface::NurbsSurface<3>) -> bool {
 /// and no more: a lip over the face, thin beside its distance from the origin but there, puts the
 /// material on the face's other side. A plane passed by more is no support, and the next way
 /// decides.
-fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> {
+fn support(
+    t: &Tables,
+    parts: &[(crate::id::FaceId, FaceSide)],
+    m: &mut Meter<'_, '_>,
+) -> Option<bool> {
     let mut tried = 0;
     for &(face, side) in parts {
         let rec = t.faces.get(face)?;
@@ -707,7 +930,7 @@ fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         if tried > SUPPORT_TRIES {
             break;
         }
-        if let Some(outward) = projected_side(t, parts, plane) {
+        if let Some(outward) = projected_side(t, parts, plane, m) {
             let away = match side {
                 FaceSide::Front => -1.0,
                 FaceSide::Back => 1.0,
@@ -721,7 +944,7 @@ fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         let mut size = terms(o, n);
         let mut enclosed = true;
         for &(g, _) in parts {
-            let Some(range) = t.faces.get(g).and_then(|r| face_range(r, n)) else {
+            let Some(range) = t.faces.get(g).and_then(|r| face_range(r, n, m)) else {
                 enclosed = false;
                 break;
             };
@@ -760,7 +983,11 @@ fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
 ///
 /// perf: a plane is given up at the first face past it both ways, so a shell of many faces pays
 /// for all pairs only where most planes nearly are supports. A shell in one plane is left at once.
-fn corner_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> {
+fn corner_support(
+    t: &Tables,
+    parts: &[(crate::id::FaceId, FaceSide)],
+    m: &mut Meter<'_, '_>,
+) -> Option<bool> {
     let straight = |rec: &FaceRecord| {
         matches!(rec.surface, Surface::Plane(_))
             && rec.loops.iter().flat_map(|l| &l.uses).all(|u| {
@@ -778,6 +1005,7 @@ fn corner_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option
     let mut faces = Vec::with_capacity(parts.len());
     for &(id, side) in parts {
         let rec = t.faces.get(id)?;
+        m.reads(|| 1 + uses(rec))?;
         faces.push((rec, side, straight(rec)));
     }
     'planes: for &(own, side, _) in &faces {
@@ -792,6 +1020,7 @@ fn corner_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option
         let (mut front, mut behind) = (false, false);
         let (mut far, mut most) = (0.0_f64, 0.0_f64);
         for &(rec, _, straight) in &faces {
+            m.reads(|| 1 + uses(rec))?;
             let mut span = Ivl::from(0.0);
             let mut size = terms(o, n);
             for u in rec.loops.iter().flat_map(|l| &l.uses) {
@@ -808,8 +1037,8 @@ fn corner_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option
             if !straight {
                 // A net by its points: its box is wide where the net is turned.
                 let range = match rec.surface {
-                    Surface::Nurbs(_) => face_bound(rec, n),
-                    _ => face_range(rec, n),
+                    Surface::Nurbs(_) => face_bound(rec, n, m),
+                    _ => face_range(rec, n, m),
                 };
                 let Some(range) = range else {
                     continue 'planes;
@@ -838,8 +1067,8 @@ fn corner_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option
 /// An estimate of the scale of a face's area, for a rounding allowance, and no bound on it: its
 /// trims' box on a plane, the control net's own area, a whole turn of a cylinder or cone. `None`
 /// for a kind not read here.
-fn spread_area(rec: &FaceRecord) -> Option<f64> {
-    let net = |net: &scx_nurbs_surface::NurbsSurface<3>| {
+fn spread_area(rec: &FaceRecord, m: &mut Meter<'_, '_>) -> Option<f64> {
+    let area = |net: &scx_nurbs_surface::NurbsSurface<3>| {
         let p = net.points();
         let at = |i, j| p.get(i, j).map(|q| Vec3::new(q[0], q[1], q[2]));
         let mut sum = 0.0;
@@ -852,16 +1081,17 @@ fn spread_area(rec: &FaceRecord) -> Option<f64> {
         }
         Some(sum)
     };
+    m.reads(|| 2 * net(&rec.surface))?;
     match &rec.surface {
         Surface::Plane(_) => {
-            let e = rec.uv_extent()?;
+            let e = m.extent(rec)?;
             Some((e.max().x - e.min().x) * (e.max().y - e.min().y))
         }
-        Surface::Nurbs(n) => net(n),
-        Surface::Procedural(p) => net(p.net()),
+        Surface::Nurbs(n) => area(n),
+        Surface::Procedural(p) => area(p.net()),
         surface => {
             let (_, _, r, k) = wall(surface)?;
-            let e = rec.uv_extent()?;
+            let e = m.extent(rec)?;
             let (a, b) = (e.min().y, e.max().y);
             let radius = (r + k * a).abs().max((r + k * b).abs());
             Some(std::f64::consts::TAU * radius * (b - a) * (1.0 + k * k).sqrt())
@@ -879,7 +1109,12 @@ fn spread_area(rec: &FaceRecord) -> Option<f64> {
 ///
 /// Along an axis, `d . P` is a coordinate of `P`, exact, and the net's bound is the same
 /// coordinate's maximum: the test needs no slack beyond the other faces' own.
-fn extreme(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> {
+fn extreme(
+    t: &Tables,
+    parts: &[(crate::id::FaceId, FaceSide)],
+    m: &mut Meter<'_, '_>,
+) -> Option<bool> {
+    m.reads(|| parts.len())?;
     if !parts.iter().any(|&(f, _)| {
         t.faces
             .get(f)
@@ -893,8 +1128,8 @@ fn extreme(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         for &(g, _) in parts {
             // A net's own hull: its interpolated points reach it exactly.
             let range = t.faces.get(g).and_then(|r| match r.surface {
-                Surface::Nurbs(_) => face_bound(r, d),
-                _ => face_range(r, d).map(Range::padded),
+                Surface::Nurbs(_) => face_bound(r, d, m),
+                _ => face_range(r, d, m).map(Range::padded),
             })?;
             top = top.max(range.hi);
         }
@@ -903,6 +1138,7 @@ fn extreme(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
             let Surface::Nurbs(net) = &rec.surface else {
                 continue;
             };
+            m.reads(|| 1 + net.knots(ParamAxis::U).len() + net.knots(ParamAxis::V).len())?;
             // A point on the domain's edge is on the face's boundary, or across a seam
             // from it: not looked at.
             let inner = |v: Vec<(usize, f64)>| {
@@ -920,6 +1156,7 @@ fn extreme(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
                 net.degree(ParamAxis::V),
             ));
             for &(i, u) in &us {
+                m.reads(|| vs.len())?;
                 for &(j, v) in &vs {
                     let Some(p) = net.points().get(i, j) else {
                         continue;
@@ -927,7 +1164,7 @@ fn extreme(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
                     if d.x * p[0] + d.y * p[1] + d.z * p[2] < top {
                         continue;
                     }
-                    if let Some(along) = normal_along(rec, Point2::new(u, v), d) {
+                    if let Some(along) = normal_along(rec, Point2::new(u, v), d, m) {
                         let away = match side {
                             FaceSide::Front => -1.0,
                             FaceSide::Back => 1.0,
@@ -979,7 +1216,8 @@ fn interpolated(knots: &[f64], degree: usize) -> Vec<(usize, f64)> {
 /// `+1` or `-1` as the face's natural normal at `uv` points along `d` or against it, from
 /// every side of the knots there, each within 60 degrees of `d`; `None` otherwise, or when
 /// `uv` is not certainly inside the face's region.
-fn normal_along(rec: &FaceRecord, uv: Point2, d: Vec3) -> Option<f64> {
+fn normal_along(rec: &FaceRecord, uv: Point2, d: Vec3, m: &mut Meter<'_, '_>) -> Option<f64> {
+    m.units(|| 4)?;
     let mut sign = 0.0;
     for side in [
         [Approach::Above, Approach::Above],
@@ -1002,11 +1240,11 @@ fn normal_along(rec: &FaceRecord, uv: Point2, d: Vec3) -> Option<f64> {
         }
         sign = s;
     }
-    (Boundary::of(rec).side(rec, uv) == Some(UvSide::Inside)).then_some(sign)
+    (m.side(rec, uv) == Some(UvSide::Inside)).then_some(sign)
 }
 
 /// A range of `n . x` over a face, as computed.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Range {
     lo: f64,
     hi: f64,
@@ -1044,9 +1282,10 @@ fn terms(p: Vec3, n: Vec3) -> f64 {
 /// The range of `n . x` over the face, its ends known to their rounding: a plane's from its uv
 /// box, any other's from the face's cached [`SurfaceBox`] (the box the queries use, kept with the
 /// record, so a check pays for it once per face), else as [`face_bound`].
-fn face_range(rec: &FaceRecord, n: Vec3) -> Option<Range> {
+fn face_range(rec: &FaceRecord, n: Vec3, m: &mut Meter<'_, '_>) -> Option<Range> {
+    m.reads(|| 1)?;
     if !matches!(rec.surface, Surface::Plane(_))
-        && let Some(b) = SurfaceBox::of(rec).get()
+        && let Some(b) = m.surface_box(rec)
     {
         // The cached box of the face over its region: the range of `n . x` over a box is
         // at its corners, one coordinate end per sign of `n`'s component.
@@ -1073,14 +1312,16 @@ fn face_range(rec: &FaceRecord, n: Vec3) -> Option<Range> {
             return Some(range);
         }
     }
-    face_bound(rec, n)
+    face_bound(rec, n, m)
 }
 
 /// [`face_range`] without the cached box: a net's by its control points (the surface lies
 /// in their hull while the weights are positive, and the whole net bounds every trim of
 /// it), a procedural surface's widened by its bound where that is one, a plane's affine range over the
 /// region's uv box, any other kind's by interval arithmetic over that box.
-fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<Range> {
+fn face_bound(rec: &FaceRecord, n: Vec3, m: &mut Meter<'_, '_>) -> Option<Range> {
+    // perf: a net's poles and weights, or a plane's uses, gone through once
+    m.reads(|| net(&rec.surface) + uses(rec))?;
     let hull = |net: &scx_nurbs_surface::NurbsSurface<3>, slack: f64| {
         if net
             .weights()
@@ -1118,9 +1359,9 @@ fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<Range> {
                 }
             };
             let e = if rec.loops.iter().flat_map(|l| &l.uses).all(closed) {
-                rec.uv_extent()?
+                m.extent(rec)?
             } else {
-                enclosing(rec)?
+                enclosing(rec, m)?
             };
             let (o, x, y) = plane_axes(plane);
             let (d0, du, dv) = (o.dot(n), x.dot(n), y.dot(n));
@@ -1137,7 +1378,9 @@ fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<Range> {
             })
         }
         surface => {
-            let r = surface.range_along(n, enclosing(rec)?)?;
+            let uv = enclosing(rec, m)?;
+            m.units(|| 1 + surface.box_work(uv))?;
+            let r = surface.range_along(n, uv)?;
             let (lo, hi) = (r.lo, r.hi);
             let size = lo.abs().max(hi.abs());
             Some(Range { lo, hi, size })
@@ -1154,8 +1397,8 @@ fn plane_axes(plane: &scx_surface::Plane) -> (Vec3, Vec3, Vec3) {
 /// A box enclosing the face's region in uv: [`FaceRecord::uv_extent`], which may fall short
 /// of a true extreme by `1e-12` of its largest coordinate (at least 1), widened by twice
 /// that.
-fn enclosing(rec: &FaceRecord) -> Option<scx_num::extent2d::Extent2d> {
-    let e = rec.uv_extent()?;
+fn enclosing(rec: &FaceRecord, m: &mut Meter<'_, '_>) -> Option<scx_num::extent2d::Extent2d> {
+    let e = m.extent(rec)?;
     let (lo, hi) = (e.min(), e.max());
     let scale = [lo.x, lo.y, hi.x, hi.y]
         .iter()
@@ -1188,7 +1431,13 @@ fn wall(surface: &Surface) -> Option<(&Frame, Sense, f64, f64)> {
 /// Project the wall axes *before* enclosing a turn. Projecting a world box instead can
 /// put a tilted ring thousands of units either side of its own base. Only a vertex,
 /// never the far end of an enclosure, witnesses that the shell actually leaves the cap.
-fn cap_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) -> Option<bool> {
+fn cap_support(
+    t: &Tables,
+    parts: &[(crate::id::FaceId, FaceSide)],
+    reach: f64,
+    m: &mut Meter<'_, '_>,
+) -> Option<bool> {
+    m.reads(|| parts.len())?;
     let (cap, side, plane) = parts.iter().find_map(|&(id, side)| {
         let Surface::Plane(p) = &t.faces.get(id)?.surface else {
             return None;
@@ -1207,7 +1456,8 @@ fn cap_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) 
             continue;
         }
         let rec = t.faces.get(id)?;
-        let uv = rec.uv_enclosure()?;
+        m.reads(|| 1 + uses(rec))?;
+        let uv = m.enclosure(rec)?;
         let v = Ivl::new(uv.min().y, uv.max().y);
         let h = if let Surface::Plane(other) = &rec.surface {
             // Include every other cap. Its height is affine in the two trim
@@ -1271,7 +1521,13 @@ const CLEAR: f64 = 8.0;
 ///
 /// Only the narrowest cylinder can have all others outside it and only the widest all inside, so
 /// two are tried however many there are.
-fn bore_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) -> Option<bool> {
+fn bore_support(
+    t: &Tables,
+    parts: &[(crate::id::FaceId, FaceSide)],
+    reach: f64,
+    m: &mut Meter<'_, '_>,
+) -> Option<bool> {
+    m.reads(|| parts.len())?;
     let mut walls = Vec::with_capacity(parts.len());
     for &(id, side) in parts {
         let rec = t.faces.get(id)?;
@@ -1290,7 +1546,8 @@ fn bore_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64)
             if core::ptr::eq(rec, own) {
                 continue;
             }
-            let uv = rec.uv_enclosure()?;
+            m.reads(|| 1 + uses(rec))?;
+            let uv = m.enclosure(rec)?;
             let v = Ivl::new(uv.min().y, uv.max().y);
             let radius = Ivl::from(r1) + Ivl::from(k1) * v;
             scale = scale
@@ -1336,20 +1593,26 @@ fn spread_about((o, z): (Point3, Vec3), (f, along): (&Frame, Sense), v: Ivl, rad
 
 /// The volume `parts` (a shell's face sides) enclose, its error and verdict; `None` when the
 /// shell is not one this check judges (a face on both sides).
-fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) -> Option<Measured> {
+fn measure(
+    t: &Tables,
+    parts: &[(crate::id::FaceId, FaceSide)],
+    level: Level,
+    m: &mut Meter<'_, '_>,
+) -> Option<Measured> {
     let mut sum = [0.0_f64; 3];
     let mut count = 0.0;
     let mut vertices = Hull3d::EMPTY;
     let mut walls = Hull3d::EMPTY;
     for &(face, _) in parts {
         let rec = t.faces.get(face)?;
+        m.reads(|| 1 + uses(rec))?;
         if rec.sides[0] == rec.sides[1] {
             return None;
         }
         // A whole rim can have just one vertex. Keep the vertex average as the
         // integration origin but include the trimmed walls in the shell's size.
         if wall(&rec.surface).is_some()
-            && let Some(b) = SurfaceBox::of(rec).get()
+            && let Some(b) = m.surface_box(rec)
         {
             walls.add_extent(b);
         }
@@ -1373,7 +1636,7 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
     let (mut volume, mut error, mut scale) = (0.0, 0.0, 0.0);
     for &(face, side) in parts {
         let rec = t.faces.get(face)?;
-        let flux = face_flux(t, rec, c, level);
+        let flux = face_flux(t, rec, c, level, m);
         let Some(flux) = flux else {
             return Some(Measured {
                 volume: f64::NAN,
@@ -1394,7 +1657,7 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
     }
     let mut verdict = decide(volume, error, scale, FLAT * reach * reach * reach);
     if walls.is_some() && matches!(verdict, Verdict::Flat | Verdict::Unknown) {
-        let support = cap_support(t, parts, reach).or_else(|| bore_support(t, parts, reach));
+        let support = cap_support(t, parts, reach, m).or_else(|| bore_support(t, parts, reach, m));
         verdict = match support {
             Some(true) => Verdict::Positive,
             Some(false) => Verdict::Negative,
@@ -1410,10 +1673,12 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
         .then(|| {
             let far = [vertices.min(), vertices.max()]
                 .iter()
-                .fold(c.max_dimension(), |m, p| m.max(p.to_vec().max_dimension()));
+                .fold(c.max_dimension(), |far, p| {
+                    far.max(p.to_vec().max_dimension())
+                });
             let mut area = 0.0;
             for &(face, _) in parts {
-                area += spread_area(t.faces.get(face)?)?;
+                area += spread_area(t.faces.get(face)?, m)?;
             }
             let noise = SAFETY * error + FLOOR * scale + allowed(area * (far + reach));
             (volume.abs() > noise).then_some(volume > 0.0)
@@ -1446,16 +1711,22 @@ fn decide(volume: f64, error: f64, scale: f64, flat: f64) -> Verdict {
 
 /// One third of the integral of `(S - c) . (S_u x S_v)` over the face's uv domain, by its
 /// loops; `None` where a value is not finite or the surface kind is not one this knows.
-fn face_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Estimate> {
+fn face_flux(
+    t: &Tables,
+    face: &FaceRecord,
+    c: Vec3,
+    level: Level,
+    m: &mut Meter<'_, '_>,
+) -> Option<Estimate> {
     let est = match &face.surface {
-        Surface::Plane(_) => plane_flux(t, face, c, level)?,
+        Surface::Plane(_) => plane_flux(t, face, c, level, m)?,
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {
-            revolved_flux(face, face.surface.turned()?, c, level)?
+            revolved_flux(face, face.surface.turned()?, c, level, m)?
         }
         Surface::Nurbs(_) | Surface::Procedural(_) => {
             let (lo, hi) = (
-                curved_flux(face, c, Rule(level.rules[0]), level)?,
-                curved_flux(face, c, Rule(level.rules[1]), level)?,
+                curved_flux(face, c, Rule(level.rules[0]), level, m)?,
+                curved_flux(face, c, Rule(level.rules[1]), level, m)?,
             );
             Estimate {
                 value: hi,
@@ -1479,7 +1750,13 @@ fn face_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Est
 /// `p0`, the plane's origin, by the gaps times its distance (row `PF4060`: a sliver `1e-5`
 /// thick, 5 mm long, read `+2.2e-6` for a true `-1.8e-10` from an origin 5 mm off). Closed,
 /// the area is the loop's own, whatever `p0` is.
-fn plane_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Estimate> {
+fn plane_flux(
+    t: &Tables,
+    face: &FaceRecord,
+    c: Vec3,
+    level: Level,
+    m: &mut Meter<'_, '_>,
+) -> Option<Estimate> {
     let jet = face
         .surface
         .jet::<1>(Point2::new(0.0, 0.0), [Approach::Above; 2]);
@@ -1501,6 +1778,8 @@ fn plane_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Es
             let EdgeShape::Curve { curve, interval } = &edge.shape else {
                 continue;
             };
+            // its ends for the chords, and again for a line's or an arc's share
+            m.points(matches!(curve, Curve::Nurbs(_)), 4)?;
             let (lo, hi) = (interval.min(), interval.max());
             let (from, to) = match u.sense {
                 Sense::Forward => (curve.point(lo), curve.point(hi)),
@@ -1513,7 +1792,7 @@ fn plane_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Es
                     (first, to)
                 }
             });
-            area += sign * use_area(curve, lo, hi, at, n, level, &mut error)?;
+            area += sign * use_area(curve, (lo, hi), at, n, level, &mut error, m)?;
         }
         if let Some((first, last)) = ends {
             area += chord(last, first);
@@ -1530,12 +1809,12 @@ fn plane_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Es
 /// added to `error`.
 fn use_area(
     curve: &Curve,
-    lo: f64,
-    hi: f64,
+    (lo, hi): (f64, f64),
     at: Point3,
     n: Vec3,
     level: Level,
     error: &mut f64,
+    m: &mut Meter<'_, '_>,
 ) -> Option<f64> {
     if let Curve::Line(_) = curve {
         let (a, b) = (curve.point(lo) - at, curve.point(hi) - at);
@@ -1551,10 +1830,11 @@ fn use_area(
         let chord = curve.point(hi) - j.point;
         return Some(0.5 * ((centre - at).cross(chord) + axb * (hi - lo)).dot(n));
     }
-    let sweep = |rule: Rule| {
-        edge_panels(curve, lo, hi, level)
+    let mut sweep = |rule: Rule| {
+        edge_panels(curve, lo, hi, level, m)?
             .into_iter()
             .try_fold(0.0, |acc, (a, b)| {
+                m.points(matches!(curve, Curve::Nurbs(_)), rule.nodes())?;
                 gauss(rule, a, b, |s| {
                     let j = curve.jet::<1>(s, Approach::Above);
                     Some(0.5 * (j.point - at).cross(j.d[0]).dot(n))
@@ -1568,14 +1848,22 @@ fn use_area(
 }
 
 /// The pieces of an edge's curve over `[lo, hi]`: a polyline's corners cut, the rest in eighths.
-fn edge_panels(curve: &Curve, lo: f64, hi: f64, level: Level) -> Vec<(f64, f64)> {
+fn edge_panels(
+    curve: &Curve,
+    lo: f64,
+    hi: f64,
+    level: Level,
+    m: &mut Meter<'_, '_>,
+) -> Option<Vec<(f64, f64)>> {
     let mut cuts: Vec<f64> = Vec::new();
     if let Curve::Nurbs(n) = curve
         && n.degree() < 2
     {
+        m.reads(|| n.knots().len())?;
         cuts.extend(n.knots().iter().copied().filter(|&k| k > lo && k < hi));
         cuts.dedup();
     }
+    m.reads(|| (1 + cuts.len()) * level.curve_parts)?;
     let mut out = Vec::new();
     let mut ends = vec![lo];
     ends.extend(cuts);
@@ -1585,7 +1873,7 @@ fn edge_panels(curve: &Curve, lo: f64, hi: f64, level: Level) -> Vec<(f64, f64)>
             out.extend(cut(x, y, &[], level.curve_parts));
         }
     }
-    out
+    Some(out)
 }
 
 /// The integral of `g` over `[a, b]` by `rule`; `None` when `g` has none.
@@ -1613,10 +1901,11 @@ struct Net<'a> {
 const MAX_CORNERS: usize = 12;
 
 impl<'a> Net<'a> {
-    fn new(surface: &'a Surface) -> Self {
+    fn new(surface: &'a Surface, m: &mut Meter<'_, '_>) -> Option<Self> {
         let mut corners: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
         let mut knots: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
         if let Some(net) = surface.net() {
+            m.reads(|| net.knots(ParamAxis::U).len() + net.knots(ParamAxis::V).len())?;
             for (dir, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
                 let all = net.knots(axis);
                 let degree = net.degree(axis);
@@ -1634,11 +1923,11 @@ impl<'a> Net<'a> {
                 }
             }
         }
-        Self {
+        Some(Self {
             surface,
             corners,
             knots,
-        }
+        })
     }
 
     /// The break lines across direction `dir` (0 for `u`) strictly inside `(lo, hi)`, in
@@ -1749,13 +2038,15 @@ fn panels(
     hi: f64,
     net: Option<&Net<'_>>,
     level: Level,
-) -> Vec<(f64, f64)> {
+    m: &mut Meter<'_, '_>,
+) -> Option<Vec<(f64, f64)>> {
     let mut cuts: Vec<f64> = Vec::new();
     // A curve of degree 2 or more is smooth enough between its knots (and its sampled
     // pieces are checked by their two rules); a polyline's corners are cut.
     if let Curve2::Nurbs(n) = curve
         && n.degree() < 2
     {
+        m.reads(|| n.knots().len())?;
         cuts.extend(n.knots().iter().copied().filter(|&k| k > lo && k < hi));
         cuts.dedup();
     }
@@ -1781,19 +2072,22 @@ fn panels(
                 let at = on_line(s.breaks(1, low, high));
                 let knots = on_line(s.inner_knots(1, low, high, level.knots));
                 let parts = level.split * s.parts(1, low, high, at.len() + 1, level.groups);
+                m.reads(|| (1 + at.len()) * parts + knots.len())?;
                 out.extend(cut_again(cut(x, y, &at, parts), &knots));
             }
             (Curve2::Line(_), None) => out.push((x, y)),
             _ => {
+                m.reads(|| poles(curve))?;
                 let at = knots_on(curve, x, y);
                 // The level's pieces spread over the stretches between knots, one at least
                 // in each.
                 let parts = level.curve_parts.div_ceil(at.len() + 1);
+                m.reads(|| (1 + at.len()) * parts)?;
                 out.extend(cut(x, y, &at, parts));
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// The distinct knots strictly inside `(lo, hi)` of a pcurve that is a NURBS 3-D curve
@@ -1842,9 +2136,16 @@ fn meridian_rounding(surface: &Surface, c: Point3, angle: f64, a: f64, b: f64) -
 /// form ([`Turned`]): the closed integral over its loops of `P dphi`, exact on a
 /// meridian line and zero on a parallel; any other pcurve by the level's two rules (its
 /// error their difference).
-fn revolved_flux(face: &FaceRecord, rev: Turned, c: Vec3, level: Level) -> Option<Estimate> {
+fn revolved_flux(
+    face: &FaceRecord,
+    rev: Turned,
+    c: Vec3,
+    level: Level,
+    m: &mut Meter<'_, '_>,
+) -> Option<Estimate> {
+    m.reads(|| 1 + 2 * face.loops.len())?;
     let c = Point3::new(c.x, c.y, c.z);
-    let net = Net::new(&face.surface);
+    let net = Net::new(&face.surface, m)?;
     let (mut value, mut error) = (0.0, 0.0);
     // A sewn spherical face can retain the two poles as point
     // loops but lose the meridian joining them. The remaining
@@ -1882,6 +2183,7 @@ fn revolved_flux(face: &FaceRecord, rev: Turned, c: Vec3, level: Level) -> Optio
                 Sense::Forward => 1.0,
                 Sense::Reversed => -1.0,
             };
+            m.reads(|| READS_A_POINT)?;
             let (lo, hi) = (interval.min(), interval.max());
             if let Curve2::Line(_) = curve {
                 let (p, q) = (curve.point(lo), curve.point(hi));
@@ -1897,10 +2199,11 @@ fn revolved_flux(face: &FaceRecord, rev: Turned, c: Vec3, level: Level) -> Optio
                     continue;
                 }
             }
-            let sweep = |rule: Rule| {
-                panels(curve, lo, hi, Some(&net), level)
+            let mut sweep = |rule: Rule| {
+                panels(curve, lo, hi, Some(&net), level, m)?
                     .into_iter()
                     .try_fold(0.0, |acc, (a, z)| {
+                        m.points(stores(curve), rule.nodes())?;
                         gauss(rule, a, z, |t| {
                             let jet = curve.jet::<1>(t, Approach::Above);
                             let (p, dv) = (jet.point, jet.d[0].y);
@@ -1921,10 +2224,32 @@ fn revolved_flux(face: &FaceRecord, rev: Turned, c: Vec3, level: Level) -> Optio
     Some(Estimate { value, error })
 }
 
+/// Whether the points of `curve` are found from stored poles.
+const fn stores(curve: &Curve2) -> bool {
+    matches!(curve, Curve2::Nurbs(_) | Curve2::OnChart(_))
+}
+
+/// How many points of a net, each with its partials, one unit pays for where a row of them is read at
+/// one `v`.
+const JETS_A_UNIT: usize = 8;
+
 /// The integral of `h` over the face's uv domain, by Green's theorem and `rule`.
-fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f64> {
+fn curved_flux(
+    face: &FaceRecord,
+    c: Vec3,
+    rule: Rule,
+    level: Level,
+    m: &mut Meter<'_, '_>,
+) -> Option<f64> {
     let surface = &face.surface;
-    let net = Net::new(surface);
+    let net = Net::new(surface, m)?;
+    // A surface read by its definition solves for each point.
+    let solved = matches!(surface, Surface::Procedural(p) if p.exact_net().is_none());
+    let reads = if solved {
+        READ_PER_UNIT
+    } else {
+        READ_PER_UNIT / JETS_A_UNIT
+    };
     // Every inner integral runs along `u` at one `v`: the basis or the profile at that `v` is
     // read once for all its nodes.
     let mut jets = surface.jets::<1>();
@@ -1945,7 +2270,8 @@ fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f
                 Sense::Reversed => -1.0,
             };
             let mut piece = 0.0;
-            for (a, z) in panels(curve, interval.min(), interval.max(), Some(&net), level) {
+            for (a, z) in panels(curve, interval.min(), interval.max(), Some(&net), level, m)? {
+                m.points(stores(curve), rule.nodes())?;
                 piece += gauss(rule, a, z, |t| {
                     let jet = curve.jet::<1>(t, Approach::Above);
                     let (p, dv) = (jet.point, jet.d[0].y);
@@ -1957,6 +2283,10 @@ fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f
                     let mut inner = 0.0;
                     let parts = level.split * net.parts(0, lo, hi, cuts.len() + 1, level.groups);
                     let knots = net.inner_knots(0, lo, hi, level.knots);
+                    m.reads(|| {
+                        let pieces = (1 + cuts.len()) * parts + knots.len();
+                        pieces * (1 + reads * rule.nodes())
+                    })?;
                     for (s0, s1) in cut_again(cut(lo, hi, &cuts, parts), &knots) {
                         inner += gauss(rule, s0, s1, |s| {
                             let j = jets.jet(Point2::new(s, p.y), [Approach::Above; 2]);
@@ -1979,7 +2309,7 @@ fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f
 /// the parametrisation. Enclose its signed area directly from the control
 /// polygons, without materialising a tree for the trims. Real discontinuities,
 /// mixed traces, rational curves and unresolved signs take the ordinary path.
-fn closed_box(rec: &FaceRecord) -> Option<scx_num::extent2d::Extent2d> {
+fn closed_box(rec: &FaceRecord, pay: &mut Meter<'_, '_>) -> Option<scx_num::extent2d::Extent2d> {
     use scx_num::{extent2d::Extent2d, interval::Ivl};
     let [rim] = rec.loops.as_slice() else {
         return None;
@@ -1996,6 +2326,15 @@ fn closed_box(rec: &FaceRecord) -> Option<scx_num::extent2d::Extent2d> {
     let pts = c.points();
     let kv = c.knots();
     let m = c.degree();
+    // perf: its knots and poles gone through, each span's poles for the area, and a use whose curve is
+    // another copy compared with the first
+    pay.reads(|| {
+        let copies = rim.uses.iter().filter(|u| {
+            matches!(&u.geom, UseGeom::Pcurve { curve: Curve2::Nurbs(q), .. }
+                if !std::sync::Arc::ptr_eq(c, q))
+        });
+        (1 + copies.count()) * (pts.len() + kv.len()) + pts.len() * (m + 1)
+    })?;
     if c.knot_vector().check_continuous().is_err()
         || c.is_rational()
         || m == 0
@@ -2095,6 +2434,77 @@ fn closed_box(rec: &FaceRecord) -> Option<scx_num::extent2d::Extent2d> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::budget::{Budget, Stop};
+
+    /// What `read` gives where it is paid for: the same as where nobody pays and with exactly the units
+    /// it takes, and a refusal told apart with one less.
+    fn paid<T: core::fmt::Debug>(read: impl Fn(&mut Meter<'_, '_>) -> T) -> T {
+        let stop = Stop::new();
+        let within = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let (got, settled) = {
+                let mut purse = Purse::new(&mut budget, &stop);
+                let mut m = Meter::new(&mut purse);
+                let got = read(&mut m);
+                (got, m.settled())
+            };
+            (got, settled, budget.used())
+        };
+        let free = read(&mut Meter::new(&mut Purse::free()));
+        let (got, settled, used) = within(u64::MAX);
+        assert_eq!(settled, Ok(()));
+        // as text: an open volume is no number, equal to nothing
+        assert_eq!(format!("{got:?}"), format!("{free:?}"));
+        let (got, settled, _) = within(used);
+        assert_eq!(settled, Ok(()));
+        assert_eq!(format!("{got:?}"), format!("{free:?}"));
+        if used > 0 {
+            for limit in [used - 1, used / 2] {
+                assert!(matches!(within(limit).1, Err(FinishCause::Exhausted(_))));
+            }
+        }
+        free
+    }
+
+    type Parts<'a> = &'a [(crate::id::FaceId, FaceSide)];
+
+    fn measure(t: &Tables, parts: Parts<'_>, level: Level) -> Option<Measured> {
+        paid(|m| super::measure(t, parts, level, m))
+    }
+
+    fn cap_support(t: &Tables, parts: Parts<'_>, reach: f64) -> Option<bool> {
+        paid(|m| super::cap_support(t, parts, reach, m))
+    }
+
+    fn bore_support(t: &Tables, parts: Parts<'_>, reach: f64) -> Option<bool> {
+        paid(|m| super::bore_support(t, parts, reach, m))
+    }
+
+    fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<Range> {
+        paid(|m| super::face_bound(rec, n, m))
+    }
+
+    fn face_range(rec: &FaceRecord, n: Vec3) -> Option<Range> {
+        paid(|m| super::face_range(rec, n, m))
+    }
+
+    fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f64> {
+        paid(|m| super::curved_flux(face, c, rule, level, m))
+    }
+
+    fn panels(
+        curve: &Curve2,
+        lo: f64,
+        hi: f64,
+        net: Option<&Net<'_>>,
+        level: Level,
+    ) -> Vec<(f64, f64)> {
+        paid(|m| super::panels(curve, lo, hi, net, level, m)).unwrap()
+    }
+
+    fn net_of(surface: &Surface) -> Net<'_> {
+        Net::new(surface, &mut Meter::new(&mut Purse::free())).unwrap()
+    }
 
     /// The three faces left by the cut in #2463, built directly so the checker
     /// can be tested independently of booleans. Split the common rim only where
@@ -2692,7 +3102,7 @@ mod tests {
         let [_, even] = read(LEVELS[3]);
         assert!((even - want).abs() > 1e-6, "{even}, want {want}");
         // Every end of a piece of the level before is one of the last's.
-        let net = Net::new(&rec.surface);
+        let net = net_of(&rec.surface);
         assert!(net.has_more_knots());
         let UseGeom::Pcurve { curve, interval } = &rec.loops[0].uses[1].geom else {
             panic!("a pcurve");
@@ -2734,7 +3144,7 @@ mod tests {
             Surface::Nurbs(std::sync::Arc::new(net.unwrap())),
             Surface::Torus(torus.unwrap()),
         ] {
-            assert!(!Net::new(&surface).has_more_knots());
+            assert!(!net_of(&surface).has_more_knots());
             let sides = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
             let along = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
             let uses = sides.into_iter().zip(along).zip(0..);
