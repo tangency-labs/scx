@@ -9130,29 +9130,42 @@ fn kept_in_steps(
                 .copied()
                 .chain([f.support])
                 .collect();
-            let others: Vec<FaceId> = body
-                .faces()
-                .map(scx_brep::Face::id)
-                .filter(|g| !own.contains(g))
-                .collect();
             let end = if sign > 0.0 { fill } else { -fill };
             let zone = body.resolution().zone().mm();
-            let caps = column.faces().filter(|g| match g.surface() {
-                Surface::Plane(p) => {
-                    Vec3::from(p.frame().z()).cross(up).length() <= SQUARE
-                        && ((p.frame().origin() - o).dot(up) - end).abs() <= zone
+            let meets = reading(since, cx, |budget, cx| {
+                let mut walk = Walk::new(budget, cx.stop);
+                walk.steps(own.len() + column.faces().len())?;
+                let of_tool = (tool.changes.faces).kept_index(|n| walk.steps(n))?;
+                let of_taken = (taken.changes.faces).kept_index(|n| walk.steps(n))?;
+                let caps = column.faces().filter(|g| match g.surface() {
+                    Surface::Plane(p) => {
+                        Vec3::from(p.frame().z()).cross(up).length() <= SQUARE
+                            && ((p.frame().origin() - o).dot(up) - end).abs() <= zone
+                    }
+                    _ => false,
+                });
+                let mut ends: Vec<FaceId> = caps.flat_map(|g| of_tool.of(g.id())).collect();
+                for (g, from) in &tool.changes.faces.created {
+                    walk.steps(1 + from.as_slice().len())?;
+                    let of_part = from.iter().any(|o| {
+                        matches!(*o, Origin::Operand(op, Entity::Face(g)) if op.raw() == 1 && !own.contains(&g))
+                    });
+                    ends.extend(of_part.then_some(*g));
                 }
-                _ => false,
-            });
-            let ends: Vec<FaceId> = caps
-                .flat_map(|g| tool.changes.faces.kept(g.id()))
-                .chain(from_tool(&tool.changes, &others))
-                .flat_map(|g| taken.changes.faces.kept(g))
-                .collect();
-            let over_mouth = |g: scx_brep::Face<'_>| {
-                (at_mouth.as_ref()).is_none_or(|at| solids(g).any(|r| at.contains(&r)))
-            };
-            if (ends.iter().filter_map(|&g| taken.body.face(g))).any(over_mouth) {
+                for g in ends {
+                    for g in of_taken.of(g) {
+                        walk.step()?;
+                        let over_mouth = |g: scx_brep::Face<'_>| {
+                            (at_mouth.as_ref()).is_none_or(|at| solids(g).any(|r| at.contains(&r)))
+                        };
+                        if taken.body.face(g).is_some_and(over_mouth) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            })?;
+            if meets {
                 let edge = made.iter().find(|m| reaching(m, f.support));
                 return Err(refuse(f.support)(match edge {
                     Some(m) => KeepError::SealedCut {
