@@ -1069,7 +1069,7 @@ fn with_cap(
             cx,
             &mut budget,
             |cx| {
-                scx_local::delete_picks_alone(b, &[remove], cx)
+                scx_local::delete_before_gate(b, &[remove], cx)
                     .map(Done::kind)
                     .map_err(|e| match e {
                         scx_local::LocalError::Stopped => OffsetError::Stopped,

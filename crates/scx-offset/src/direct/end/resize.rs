@@ -341,7 +341,7 @@ pub(in crate::direct) fn resize(
     let healed: Done<Moved> = stage(
         cx,
         &mut budget,
-        |cx| scx_local::delete_faces(stock, &[remove], cx).map_err(local),
+        |cx| scx_local::delete_faces_before_gate(stock, &[remove], cx).map_err(local),
         |v| Some(&v.report),
     )?
     .kind();

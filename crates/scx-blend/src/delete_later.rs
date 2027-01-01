@@ -63,8 +63,8 @@ use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins};
 use scx_curve::{Curve, CurveError};
 use scx_local::{
-    DeleteRefusal, DeleteUnsupported, Deleted, LocalCause, LocalDefect, LocalError, delete_faces,
-    delete_picks_alone,
+    DeleteRefusal, DeleteUnsupported, Deleted, LocalCause, LocalDefect, LocalError, delete_as_step,
+    delete_faces, delete_picks_alone,
 };
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::cert::Owed;
@@ -698,7 +698,8 @@ fn through_later_round(
             Err(_) => return Ok(None),
         }
     }
-    let unrounded = match delete_picks_alone(body, &whole, cx) {
+    // (what this leaves past a flat's outline the round put back may cut: read at the end, PF13934)
+    let (unrounded, left) = match delete_as_step(body, &whole, cx) {
         Ok(d) => d,
         Err(e) if e.spent() => return Err(e),
         // (the pin then undoes the round by the body before it: PF4891)
@@ -735,6 +736,7 @@ fn through_later_round(
         .faces()
         .filter_map(|f| to_input(f.id()).map(|o| (f.id(), o)))
         .collect();
+    let left = left.through(&sharp.changes, cx)?;
     let before = unrounded.body.clone();
     let sharp_done = unrounded.then(sharp);
     let sb = &sharp_done.body;
@@ -876,6 +878,11 @@ fn through_later_round(
         }
         Err(e) => return passed_up(&e, cx),
     };
+    match left.hold(&rounded.body, &rounded.changes, cx) {
+        Ok(()) => {}
+        Err(e) if e.spent() => return Err(e),
+        Err(_) => return Ok(None),
+    }
     let mut done = sharp_done.then(rounded);
     // 5. The round put back is the later round done again: at each mark, the nearest face lies
     // on the later round's face's surface (the pin's `same_surface` / `same_round`).

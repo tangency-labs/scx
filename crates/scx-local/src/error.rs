@@ -867,6 +867,10 @@ impl fmt::Display for DeleteRefusal {
                 "the faces hang over the edge of a face and their underside is not among them; \
                  delete the underside too"
             }
+            Self::PastOutline { .. } => {
+                "the faces beside the deleted ones, run on, reach past the outline of a flat face \
+                 they stand on"
+            }
         })
     }
 }

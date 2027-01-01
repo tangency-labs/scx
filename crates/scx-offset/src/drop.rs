@@ -56,8 +56,8 @@ use scx_bodyq::{
 };
 use scx_brep::op::{Closure, Cx, Done, Mm, Report, UsedUp};
 use scx_brep::{Brep, EdgeId, EdgeShape, EntityChanges, Face, FaceId, FaceSide, RegionId, UseGeom};
-use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, stored_supports};
+use scx_local::{LeftFlats, TANGENT_ANGLE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -858,18 +858,23 @@ fn source_offset(
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
-    let source = delete(body, dropped, cx)?;
-    offset_source(source, opened, &dropped.ends, distance, cx)
+    let (source, left) = delete(body, dropped, cx)?;
+    let (deleted, other) = offset_source(source, opened, &dropped.ends, distance, cx)?;
+    left.hold(&other.body, &other.changes, cx)
+        .map_err(OffsetError::Local)?;
+    Ok((deleted, other))
 }
 
 /// `delete(body, dropped)`, the cavity's source: from the body with its domes run on
 /// ([`Dropped::run_on`]) where it has one, [`Dropped::first`] deleted first where it is not
-/// empty, then the rest from that body.
+/// empty, then the rest from that body. The flats beside what went are not read here but on the
+/// offset (row `PF13934`): a sharp corner that runs past a flat's outline on the source may be gone
+/// once the walls have moved.
 fn delete(
     body: &Brep,
     dropped: &Dropped,
     cx: &mut Cx<'_>,
-) -> Result<Done<scx_local::Deleted>, OffsetError> {
+) -> Result<(Done<scx_local::Deleted>, LeftFlats), OffsetError> {
     if let Some(on) = &dropped.run_on {
         let rest = Dropped {
             faces: dropped.faces.clone(),
@@ -881,14 +886,15 @@ fn delete(
         };
         let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
         if rest.is_empty() {
-            return Ok(ran);
+            return Ok((ran, LeftFlats::default()));
         }
-        let next = delete(&on.body, &rest, cx)?;
-        return Ok(ran.then(next));
+        let (next, left) = delete(&on.body, &rest, cx)?;
+        return Ok((ran.then(next), left));
     }
     if dropped.faces.is_empty() {
         let same = scx_brep::Changes::default();
-        return Ok(Done::new(body.clone(), same, Report::empty(0)));
+        let same = Done::new(body.clone(), same, Report::empty(0));
+        return Ok((same, LeftFlats::default()));
     }
     let read = crate::read_nets::beside(body, &dropped.faces, cx)?;
     let body = read.as_ref().unwrap_or(body);
@@ -896,13 +902,17 @@ fn delete(
         let faces: Vec<FaceId> = dropped.faces.iter().copied().collect();
         // a round's flat end goes with it (row PF9478)
         let faces = scx_blend::with_flat_ends(body, &faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local);
+        return scx_local::delete_as_step(body, &faces, cx).map_err(OffsetError::Local);
     }
     let first: Vec<FaceId> = dropped.first.iter().copied().collect();
-    let step = scx_local::delete_picks_alone(body, &first, cx).map_err(OffsetError::Local)?;
+    let (sharp, left) = scx_local::delete_as_step(body, &first, cx).map_err(OffsetError::Local)?;
     let rest: Vec<FaceId> = dropped.faces.difference(&dropped.first).copied().collect();
-    let next = scx_local::delete_picks_alone(&step.body, &rest, cx).map_err(OffsetError::Local)?;
-    Ok(step.then(next))
+    let (next, later) =
+        scx_local::delete_as_step(&sharp.body, &rest, cx).map_err(OffsetError::Local)?;
+    let left = left
+        .through(&next.changes, cx)
+        .map_err(OffsetError::Local)?;
+    Ok((sharp.then(next), left.and(later)))
 }
 
 /// [`source_offset`] past the deletion, the `ends` left in place and cut after: on what the deletion
@@ -966,7 +976,7 @@ pub(crate) fn hollow_dropped(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let others = dropped.run_on.is_some() || dropped.faces.len() > dropped.strips.len();
-    let source = delete(body, dropped, cx).map_err(|e| match e {
+    let (source, flats) = delete(body, dropped, cx).map_err(|e| match e {
         OffsetError::Local(e) => {
             crate::strip::opening::of_deletion(e, body, &dropped.strips, others)
         }
@@ -1024,6 +1034,9 @@ pub(crate) fn hollow_dropped(
                 .map_err(|e| wall(e, thickness, body))?,
         },
     };
+    flats
+        .hold(&other.body, &other.changes, cx)
+        .map_err(OffsetError::Local)?;
     // The offset's changes run from the cavity's source; composed after the deletion's they
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
     // `offset_dropped`; review 1218zz56).
@@ -1899,7 +1912,7 @@ mod tests {
         let asks: Vec<_> = b.faces().map(|f| (f.id(), by)).collect();
         let (dropped, source) = with_cx(|cx| {
             let dropped = super::dropped(&b, &asks, cx).unwrap();
-            let source = super::delete(&b, &dropped, cx).unwrap();
+            let (source, _) = super::delete(&b, &dropped, cx).unwrap();
             (dropped, source)
         });
         assert_eq!((dropped.faces.len(), dropped.ends.len()), (1, 1));

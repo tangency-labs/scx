@@ -182722,3 +182722,40 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF13934 as built (2027-01-01): a corner run on past the outline of the flat it stands on (#4654)
+
+The four rounds of a post above a band with rounded corners, deleted, moved the post's sharp corners past the
+band's rounded ones. The closure never read the band's top again, so its loops crossed and nothing said so.
+
+- **Cause.** The check that a closure's new edge keeps to the flat's outline (`bounds_region`, PF11984) was asked
+  for rings and bands only, not for a gap that closes to an edge or a point.
+- **Now.** `eaten::near_outlines` runs once after every plan, whatever closures made it. It marks a flat whose
+  change comes within the resolution of another edge of that flat, by boxes in the flat's own plane. The two edges
+  beside a change are not held to it. A marked flat's loops are read once the body is made (`eaten::loops_cross`).
+- **Where the plane's reading is open** (a place more than 1e9 out, a spline span shorter than the resolution, a
+  point passed twice), the full check's search over the edges in space is asked. It proves a crossing where it
+  finds one. None found is no proof, and the body then stands unsaid, as before this row.
+- **Where they cross**, each picked face goes through solidcore's `heal_by_wedge`, already here for a closure
+  through another face: a Boolean with the corner's solid, which leaves a small flat underside. solidcore comes to
+  it the same way (`confirm_planar_heal`, its check of the healed faces), for one face only. Here several that
+  share no edge are taken in turn. Each wedge is read off the body given, so the order decides nothing; where one
+  that is added and one that is taken away are not parted by a side of either, there is no such deletion.
+- The wedge reads spline copies of flats and rounds, so a copy is healed as the body itself.
+- **Refused by name** (`DeleteRefusal::PastOutline`, with the flat) where no wedge fits: a chamfer or the end of a
+  wedge (four straight edges), a flat on a round post.
+- **A deletion that is a step** of another operation is not read at the step: the rounds put back, the draft or the
+  wall moved may take the corner off again. `delete_as_step` gives the flats to be read on the finished body
+  (`LeftFlats::hold`); `delete_before_gate` is for the offsets, whose gate reads the loops of every face.
+- retries: the wedge after the first closure's outline is found crossed, as solidcore does it; in turn over several
+  faces is ours.
+  No pair of picks was found that reaches the rule on an added and a taken-away wedge: a small round inside the
+  corner's own region is refused by the closure before (`PatchIntersectsFace`). It stands as a guard, with a unit test.
+- **Measured** on 251 deletions (posts with bands, chamfers, wedge ends, flats on round posts; spline copies, turned
+  bodies), against the same build without the reading: 76 wrong bodies are right by hand volume with a clean full
+  check, 10 are refused by name, and all 164 right ones stay. The plane's reading was open twice, and the
+  search in space proved the crossing both times.
+- slow-downs: deleting one round 0.19 to 0.30 ms, four 0.31 to 0.47 ms; on a plate with 400 holes 4.8 to 5.3 ms. A
+  corner that hangs over costs a Boolean each, 6 ms, where a wrong body came before. Shells that drop the
+  rounds: 8.4 to 8.9 ms before and after. sampled: none. pin-shape: none.
+- Tests: scx-local `delete_over_band.rs`, scx-offset `step_over_band.rs`.

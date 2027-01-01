@@ -318,7 +318,8 @@ mod tests {
             }
             used.push(full);
         }
-        assert_eq!(used[1], 2 * used[0]);
+        // (what each flat is read for once is shared)
+        assert!(used[1] > used[0] && used[1] <= 2 * used[0], "{used:?}");
     }
 
     /// A search that comes to nothing leaves the gap to the closures after it, which take this one,
@@ -396,7 +397,16 @@ mod tests {
         let steps = stop.map(|k| (Step::Paid(k), LocalError::Stopped));
         let out = with_errors(&ask, steps.into_iter().collect(), || {
             cx.metered(&mut budget, |cx| {
-                crate::delete_faces_within(body, gone, &reach, cx)
+                // the arms' own work: the flats read after it cost by their edges
+                let mut own = cx.budget();
+                super::super::delete_named(
+                    body,
+                    gone,
+                    &reach,
+                    super::super::Flats::Left,
+                    &mut own,
+                    cx,
+                )
             })
         });
         (out.map(|d| d.body), budget.used())

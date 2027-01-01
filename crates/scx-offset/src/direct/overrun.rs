@@ -347,22 +347,24 @@ pub(super) fn sharpen(
     use super::{OffsetError, Request, edit, stage, tick, validate};
     use scx_brep::op::{Closure, Mm, UsedUp};
     let mut budget = cx.budget();
-    let healed = stage(
+    let local = |error| match error {
+        scx_local::LocalError::Stopped => OffsetError::Stopped,
+        other => OffsetError::Local(other),
+    };
+    let (healed, left) = stage(
         cx,
         &mut budget,
-        |cx| {
-            scx_local::delete_picks_alone(body, &[round], cx).map_err(|error| match error {
-                scx_local::LocalError::Stopped => OffsetError::Stopped,
-                other => OffsetError::Local(other),
-            })
-        },
-        |d| Some(&d.report),
+        |cx| scx_local::delete_as_step(body, &[round], cx).map_err(local),
+        |d| Some(&d.0.report),
     )?;
     let request = Request::Supports(std::slice::from_ref(wall));
     validate(&healed.body, &[wall.0], cx)?;
     let moved = cx.metered(&mut budget, |cx| {
         edit(&healed.body, &[wall.0], request, noted, cx)
     })?;
+    // the sharp corner is read where the wall has come to (row PF13934)
+    cx.metered(&mut budget, |cx| left.hold(&moved.body, &moved.changes, cx))
+        .map_err(local)?;
     let mut done = healed.kind().then(moved);
     let invalid = || super::invalid_corner(round);
     let one = |id| match done.changes.faces.kept(id).as_slice() {

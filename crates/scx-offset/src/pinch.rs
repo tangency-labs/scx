@@ -407,7 +407,7 @@ pub(crate) fn with_pinched_rims(
         .flat_map(|h| h.walls.iter().copied().chain(h.floor))
         .chain(corners.iter().map(|c| c.wall))
         .collect();
-    let sharp = match scx_local::delete_picks_alone(body, &walls, cx) {
+    let (sharp, left) = match scx_local::delete_as_step(body, &walls, cx) {
         Ok(done) => done,
         Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(Pinched::FellBack), Err),
     };
@@ -418,6 +418,10 @@ pub(crate) fn with_pinched_rims(
         }
         Err(_) => return Ok(Pinched::FellBack),
     };
+    // the corners are read where the walls have come to (row PF13934)
+    if let Err(e) = left.hold(&moved.body, &moved.changes, cx) {
+        return OffsetError::of_spent(e.kind()).map_or(Ok(Pinched::FellBack), Err);
+    }
     let mut done = sharp.kind().then(moved);
     if !holes.is_empty() {
         let Some((made, changes)) = holes::dimpled(&done.body, &holes, d, *cx.doc, cx.stop) else {

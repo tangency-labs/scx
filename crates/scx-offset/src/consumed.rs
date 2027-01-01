@@ -369,14 +369,22 @@ pub(crate) fn shell_without_consumed(
         _ => Ok(None),
     };
     let mut source: Option<Brep> = None;
+    let mut flats = scx_local::LeftFlats::default();
     let mut before = Report::<Shelled>::empty(0);
     for _ in 0..body.faces().len() {
         let on = source.as_ref().unwrap_or(body);
         let Some(faces) = protrusion(on, opened, wall) else {
             break;
         };
-        let cut = match scx_local::delete_picks_alone(on, &faces, cx) {
-            Ok(d) => d,
+        let cut = match scx_local::delete_as_step(on, &faces, cx) {
+            Ok((d, later)) => {
+                // read on the offset, where the walls have moved (row PF13934)
+                flats = flats
+                    .through(&d.changes, cx)
+                    .map_err(OffsetError::Local)?
+                    .and(later);
+                d
+            }
             Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
         };
         before = before.then(cut.report.kind());
@@ -395,6 +403,9 @@ pub(crate) fn shell_without_consumed(
         Ok(o) => o,
         Err(e) => return kept(e),
     };
+    if let Err(e) = flats.hold(&other.body, &other.changes, cx) {
+        return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err);
+    }
     match by_boolean(outer, &other, thickness.mm(), before, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) => kept(e),

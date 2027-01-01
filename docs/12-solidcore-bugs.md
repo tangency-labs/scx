@@ -11389,3 +11389,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run with every fix on): `LoopGapOpen`, `EdgeVanishes`, or `NotSolidBecause(PointersInvalid)`. Of 173 such shells with the ball's axis upright it builds 114, all right (the middle exactly on the edge among them), and refuses 59; none is wrong.
 - scx (PF12021): builds the sizes above, Full clean; with the middle on the edge or the corner and wall 1 or -1 also with the ball's poles and its seam in twelve places.
 - Row: none. Evidence: scx-offset `tests/ball_on_an_edge_shell.rs`.
+
+### `chamfer-above-a-rounded-band-lifts-the-band`
+
+- Input: a post 53 x 37 x 20 with one upright edge chamfered by 4, and round it a band from 8.5 to 11.5 up that stands out by 1, its corners rounded by 8. The chamfer above the band is deleted. The post's sharp corner lies past the band's rounded one.
+- Truth: the corner hangs over the band's top, 39574.886150: the body and 0.5 x 4 x 4 x 8.5.
+- solidcore (pin b30d8bc706, the application's fixes on, run): 40157.116360, called valid. Three sides of the band, its rounded corner among them, run up from 11.5 to the post's top at 20. Pin ad0b97bd24 refused it. With the band's corners sharp, or rounded by 3, both pins are right.
+- scx: refused, `PastOutline`, the band's top named. Until #4654 it gave a body whose top of the band has loops that cross, and said nothing.
+- Row: PF13934. Evidence: scx-local `tests/delete_over_band.rs`.

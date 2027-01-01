@@ -380,17 +380,18 @@ fn rolled_after(
     // the request on the original body after spending its budget.
     let lost = || InsertError::RimTopology { face: primary.cap };
     let recognition = budget.used();
-    let removed = cx
+    let refused = |cause| match cause {
+        scx_local::LocalError::Stopped => InsertError::Stopped,
+        _ => InsertError::RimRemoval {
+            face: primary.cap,
+            cause,
+        },
+    };
+    let (removed, left) = cx
         .metered(&mut budget, |cx| {
-            scx_local::delete_picks_alone(b, &belt.into_iter().collect::<Vec<_>>(), cx)
+            scx_local::delete_as_step(b, &belt.into_iter().collect::<Vec<_>>(), cx)
         })
-        .map_err(|cause| match cause {
-            scx_local::LocalError::Stopped => InsertError::Stopped,
-            _ => InsertError::RimRemoval {
-                face: primary.cap,
-                cause,
-            },
-        })?;
+        .map_err(refused)?;
     let charge = removed
         .report
         .work
@@ -471,6 +472,12 @@ fn rolled_after(
     let mut last = cx.metered(&mut budget, |cx| {
         super::ordinary(&first.done.body, &restore, &restore_opts, cx)
     })?;
+    // the sharp rim may run past a flat's outline until the rounds are back (row PF13934)
+    cx.metered(&mut budget, |cx| {
+        let left = left.through(&first.done.changes, cx)?;
+        left.hold(&last.done.body, &last.done.changes, cx)
+    })
+    .map_err(refused)?;
     let mut answers = BTreeMap::new();
     for m in &last.made {
         if let Some(arcs) = sources.get(&m.edge) {

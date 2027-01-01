@@ -678,7 +678,7 @@ pub(super) fn prepare(
     let a = stage(
         cx,
         budget,
-        |cx| scx_local::delete_picks_alone(body, &peel, cx).map_err(OffsetError::Local),
+        |cx| scx_local::delete_before_gate(body, &peel, cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
     let other = a.changes.faces.kept(left);
@@ -688,7 +688,7 @@ pub(super) fn prepare(
     let d = stage(
         cx,
         budget,
-        |cx| scx_local::delete_picks_alone(&a.body, &[*id], cx).map_err(OffsetError::Local),
+        |cx| scx_local::delete_before_gate(&a.body, &[*id], cx).map_err(OffsetError::Local),
         |d| Some(&d.report),
     )?;
     let mut sharp = a.then(d);

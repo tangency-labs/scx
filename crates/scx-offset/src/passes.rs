@@ -27,8 +27,20 @@ pub(crate) fn squeezed(
     scx_local::passes::squeezed(body, asks, cx).map_err(offset_error)
 }
 
-/// [`scx_local::passes::deleted`] with its errors as the offset's ([`offset_error`]).
+/// [`scx_local::passes::deleted_before_gate`] with its errors as the offset's ([`offset_error`]): the
+/// offset goes on with the body, and [`crate::join::gate_moved`] reads the loops of what comes out.
 pub(crate) fn deleted(
+    body: &scx_brep::Brep,
+    faces: &[FaceId],
+    moved: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    scx_local::passes::deleted_before_gate(body, faces, moved, cx).map_err(offset_error)
+}
+
+/// [`scx_local::passes::deleted`] with its errors as the offset's ([`offset_error`]): the flats beside the
+/// gap are read at once.
+pub(crate) fn deleted_for_good(
     body: &scx_brep::Brep,
     faces: &[FaceId],
     moved: &[FaceId],
