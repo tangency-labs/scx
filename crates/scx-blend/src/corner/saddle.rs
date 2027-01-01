@@ -1824,6 +1824,10 @@ mod tests {
     }
 
     fn planned(body: &Brep, asks: &[BlendAsk]) -> Option<Saddle> {
+        read(body, asks).unwrap()
+    }
+
+    fn read(body: &Brep, asks: &[BlendAsk]) -> Result<Option<Saddle>, InsertError> {
         let plan = crate::plan::plan(
             body,
             asks,
@@ -1840,7 +1844,6 @@ mod tests {
             &mut Budget::unlimited(),
             &Stop::new(),
         )
-        .unwrap()
     }
 
     /// Beside nets the corner is told without recognizing one as a plane, with promotion on or
@@ -2130,7 +2133,13 @@ mod tests {
             b.edges()
                 .all(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
         );
-        assert_eq!(planned(&b, &asks(&edges, &radii)), None);
+        // the uprights' rounds are tighter than the pairs', so no ball turns about them: refused
+        // at a radius that leaves the passes their room (row PF14138)
+        let refused = read(&b, &asks(&edges, &radii));
+        assert!(
+            matches!(refused, Err(InsertError::TooLarge { fits, .. }) if (2.999..3.0).contains(&fits)),
+            "{refused:?}"
+        );
     }
 
     /// The pin's `equal_radius_convex_corner_overflowing_short_upright_plans_two_passes`
