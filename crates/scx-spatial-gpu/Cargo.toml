@@ -1,0 +1,17 @@
+[package]
+name = "scx-spatial-gpu"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Opt-in WGSL compute shader contract and std430 storage-buffer packer for SCX spatial broadphase"
+
+[dependencies]
+scx-algo = { path = "../scx-algo" }
+
+[dev-dependencies]
+scx-num = { path = "../scx-num" }
+
+[lints]
+workspace = true
