@@ -469,6 +469,7 @@ mod open_corners;
 mod open_round_seam;
 mod open_shaft_flat;
 mod openings_beside_round_edges;
+mod openings_in_chains;
 mod opposite_edges;
 mod order2_corner;
 mod outgrown_arc;

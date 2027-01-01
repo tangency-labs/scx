@@ -4517,6 +4517,26 @@ struct Made<'a> {
     mark: scx_brep::op::OwedMark,
 }
 
+/// Whether the step past every one of the `plans`' ends is still outside `filled`: one on its boundary, or
+/// not read, counts as filled.
+///
+/// # Errors
+///
+/// A spent budget or a stop, and a step's defect.
+fn still_open(
+    filled: &Brep,
+    plans: &[PastOpening],
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    for p in plans {
+        if m.class(filled, p.beyond, cx)?.is_none_or(|c| c != OUTSIDE) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The flat faces of `filled` no face of `body` went to by `changes`: the sides and tops the
 /// columns gave the fills (a fill's other faces are the walls', curved).
 fn on_columns(body: &Brep, filled: &Brep, changes: &Changes) -> Vec<FaceId> {
@@ -4814,25 +4834,15 @@ fn built(
         tools.push(c.tool);
         all_fills.push(c.fills);
     }
-    // the filled part is asked the same blend: where nothing was filled and no end is cut short, it
-    // is the part itself, and the blend would ask itself the same again without an end (scx issue
-    // 4736). Only that case ends here: this says nothing of how deep other blends may nest
+    // the filled part is asked the same blend: with every fill empty and no notch to cut it is the part
+    // itself, and the blend would ask itself the same again without an end (scx issue 4736)
     let filled_any = all_fills.iter().flatten().any(|f| f.faces().len() > 0);
     if notches.is_empty() && !filled_any {
         return Ok(None);
     }
-    // the pin's retry does not prove its fills clear of the part: one wholly within it fills nothing
-    if retry {
-        let mut open = true;
-        for p in plans {
-            if m.class(&filled, p.beyond, cx)?.is_none_or(|c| c != OUTSIDE) {
-                open = false;
-                break;
-            }
-        }
-        if open {
-            return Ok(None);
-        }
+    // a fill of the pin's retry may lie within the part: a screen, no proof that material was added
+    if retry && still_open(&filled, plans, m, cx)? {
+        return Ok(None);
     }
     // the fill's splits of the part's faces within the columns taken out (the round past an
     // opening cut through the part, row PF6211): the faces either side of each such edge lie
@@ -4912,6 +4922,8 @@ fn built(
     // perf: PF7443: two Booleans per notch here and one after the blend, on this route only
     let mut taken = Vec::with_capacity(notches.len());
     let mut notch_solids = Vec::with_capacity(notches.len());
+    // whether a fill added or a notch took anything
+    let mut altered = filled_any;
     for notch in notches {
         let Some(solid) = notch.solid(m, cx)? else {
             return Ok(None);
@@ -4919,6 +4931,7 @@ fn built(
         let Some(plug) = m.op(&filled, &solid, BooleanOp::Intersect, cx)? else {
             return Ok(None);
         };
+        altered |= plug.body.faces().len() > 0;
         let Some(cut) = m.op(&filled, &solid, BooleanOp::Subtract, cx)? else {
             return Ok(None);
         };
@@ -4982,6 +4995,10 @@ fn built(
         before = then(Some(before), cut.changes, &cut.body);
         filled = cut.body;
         notch_solids.push(solid);
+    }
+    // empty fills and notches that take nothing: the part itself again, as above
+    if !altered {
+        return Ok(None);
     }
     // the picked edges on the filled part, and their run-on within the columns
     let mut at: Vec<EdgeId> = Vec::new();
@@ -5850,6 +5867,111 @@ pub(crate) mod tests {
                     }
                 );
                 assert_eq!(read(&[left, right]).unwrap(), Unpicked::None);
+            }
+        });
+    }
+
+    /// The retry's screen: a fill wholly within the part leaves the step past the end open, and the
+    /// route gives nothing; with one of two such steps covered it goes on, in either order.
+    #[test]
+    fn a_retry_whose_fills_lie_within_the_part_gives_nothing() {
+        in_cx(|cx| {
+            let at = |x: f64, y: f64, z: f64| {
+                let (z_way, x_way) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+                Frame::new(Point3::new(x, y, z), z_way, x_way).unwrap()
+            };
+            let mut block = |f: Frame, size: [f64; 3]| {
+                scx_make::block(&f, size.map(Length::from_mm), cx)
+                    .unwrap()
+                    .body
+            };
+            let low = block(at(0.0, 0.0, 0.0), [60.0, 20.0, 10.0]);
+            let high = block(at(0.0, 10.0, 0.0), [60.0, 10.0, 20.0]);
+            let hole = block(at(25.0, 9.0, 6.0), [10.0, 2.0, 20.0]);
+            let inside = block(at(5.0, 2.0, 2.0), [3.0, 3.0, 3.0]);
+            let step = boolean(&low, &high, BooleanOp::Union, cx).unwrap().body;
+            let body = boolean(&step, &hole, BooleanOp::Subtract, cx).unwrap().body;
+            let picked = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .find(|&e| {
+                    let mid = edge_middle(&body, e).unwrap();
+                    mid.distance(Point3::new(12.5, 10.0, 10.0)) < 1e-6
+                })
+                .unwrap();
+            let held = Support::Behind {
+                origin: Point3::ORIGIN,
+                x: Vec3::new(1.0, 0.0, 0.0),
+                y: Vec3::new(0.0, 1.0, 0.0),
+                half: 1.0,
+                from: 0.0,
+                to: 1.0,
+            };
+            let plan = PastOpening {
+                frame: at(30.0, 10.0, 6.0),
+                profile: Region::new(
+                    vec![
+                        Segment::circle_seamed_at(
+                            Point2::new(0.0, 0.0),
+                            1.0,
+                            Point2::new(1.0, 0.0),
+                            Sense::Forward,
+                        )
+                        .unwrap(),
+                    ],
+                    Vec::new(),
+                    cx.doc.resolution(),
+                )
+                .unwrap(),
+                levels: [0.0, 20.0],
+                cut_levels: [None; 2],
+                exits: BTreeSet::new(),
+                stands: Vec::new(),
+                supports: [held.clone(), held],
+                lids: Vec::new(),
+                either: Vec::new(),
+                beyond: Point3::new(25.5, 10.0, 10.0),
+                tolerance: 1e-6,
+                walls: Vec::new(),
+                both: false,
+                caps: Vec::new(),
+                rest: Vec::new(),
+                gives: Vec::new(),
+            };
+            let mut m = Meter::new(cx, 0, false, None).unwrap();
+            let same = boolean(&body, &inside, BooleanOp::Union, cx).unwrap().body;
+            assert!(still_open(&same, core::slice::from_ref(&plan), &mut m, cx).unwrap());
+            let ask = BlendAsk {
+                edges: vec![picked],
+                size: Size::Radius(Length::from_mm(2.0)),
+                section: Section::Circle,
+            };
+            let made = Made {
+                picked: &[picked],
+                plans: core::slice::from_ref(&plan),
+                columns: vec![Column {
+                    col: inside.clone(),
+                    fills: vec![inside.clone()],
+                    tool: inside,
+                }],
+                notches: &[],
+                near: 0.0,
+                retry: true,
+                parted: false,
+                clear: false,
+                mark: cx.scratch.owed_mark(),
+            };
+            let got = built(&body, &[ask], &BlendOptions::default(), made, &mut m, cx).unwrap();
+            assert!(got.is_none());
+            // the pocket filled: that end's step is covered, the other's is not
+            let filled = boolean(&body, &hole, BooleanOp::Union, cx).unwrap().body;
+            let far = PastOpening {
+                beyond: Point3::new(-5.0, 10.0, 10.0),
+                ..plan.clone()
+            };
+            for plans in [[plan.clone(), far.clone()], [far.clone(), plan.clone()]] {
+                assert!(!still_open(&filled, &plans, &mut m, cx).unwrap());
+                assert!(still_open(&body, &plans, &mut m, cx).unwrap());
             }
         });
     }
