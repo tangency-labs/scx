@@ -366,6 +366,10 @@ fn shelled(
     }
     // Before any join: a joined body has not all the faces asked for.
     asked_open(body, open)?;
+    // Each piece of a body in several is hollowed by itself (row `PF11848`). Decided from its regions.
+    if let Some(done) = piece_by_piece(body, open, (thickness, join), cx)? {
+        return Ok(done);
+    }
     let (given, tried, lost) = (body, Tried::new(cx), cx.scratch.unreported());
     // The solid's NURBS faces that are a plane, cone, cylinder or sphere are read as that surface,
     // every id kept, as the thicken's are (row `PF7975`): what is decided from the faces' closed
@@ -562,6 +566,56 @@ fn shelled(
         }
         made => made,
     }
+}
+
+/// The shell of `body`, a solid in several pieces ([`crate::pieces`]); `None` for one of a single piece. A
+/// pick that the wall of a piece beside it covers is left out and named, as [`as_unpicked`] says.
+///
+/// # Errors
+///
+/// Those of the pieces, of the shell without the covered picks, and the budget's and the stop's.
+fn piece_by_piece(
+    body: &Brep,
+    open: &[FaceId],
+    how: (Length, Join),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let made = cx.own_budget(|budget, cx| {
+        let made = crate::pieces::shelled(body, open, how, budget, cx)?;
+        let Some(crate::pieces::Joined { mut done, near }) = made else {
+            return Ok(None);
+        };
+        let mut shut = Vec::new();
+        if near {
+            for (face, left) in unopened(body, open, &done, budget, cx)? {
+                let why = match left {
+                    Left::Whole => NotHonoured::ShellSealed,
+                    Left::Unknown => NotHonoured::ShellNotOpened,
+                };
+                let said = Warning {
+                    entity: Entity::Face(face),
+                    kind: WarningKind::PickNotHonoured { why },
+                };
+                match left {
+                    Left::Whole => shut.push(said),
+                    Left::Unknown => done.report.warnings.push(said),
+                }
+            }
+            done.report.warnings.sort();
+        }
+        done.report.work = budget.used();
+        Ok::<_, OffsetError>(Some((done, shut)))
+    })?;
+    let Some((done, shut)) = made else {
+        return Ok(None);
+    };
+    if shut.is_empty() {
+        return Ok(Some(done));
+    }
+    let spent = done.report.work;
+    let mut said = Report::empty(spent);
+    said.warnings = shut;
+    as_unpicked(body, open, how, said, spent, cx).map(Some)
 }
 
 /// `done`, the shell of `body` open at `open`, with the whole wall over the ledges beside its openings that
