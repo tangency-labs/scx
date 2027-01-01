@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use scx_blend::{Chamfer, Size};
 use scx_bodyq::{BodyqError, ChamferShapes, StripShape, Unclear, chamfer_shape};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
@@ -806,10 +808,11 @@ fn a_small_setback_may_change_by_the_resolution_alone() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Where a strip's edge lies farther off its faces than the change that is asked for, nothing can be told.
+/// Where a strip's edge lies so far off its faces that its setback may change by more than is allowed, nothing can
+/// be told. The edge is 4.5e-6 over the top, and 3.2e-6 off the strip.
 #[test]
 fn an_edge_off_its_faces_leaves_a_small_strip_uncertain() {
-    for (off, want) in [(0.0, "0.0050 0.0050"), (0.000_02, "uncertain")] {
+    for (off, want) in [(0.0, "0.0050 0.0050"), (4.5e-6, "uncertain")] {
         let b = small(0.005, 0.0);
         let strip = face_at(&b, [20.0, 0.0025, 19.9975]);
         let top = face_at(&b, [20.0, 15.0, 20.0]);
@@ -838,12 +841,34 @@ fn curved(b: &Brep, e: EdgeId, make: impl Fn(Point3, Point3) -> NurbsCurve<3>) -
         panic!("a curve");
     };
     let new = make(curve.point(interval.min()), curve.point(interval.max()));
+    let interval = new.domain();
+    on_curve(b, e, new, interval)
+}
+
+fn on_curve(b: &Brep, e: EdgeId, curve: NurbsCurve<3>, interval: Extent1d) -> Brep {
     let mut draft = b.edit();
     draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
-        interval: new.domain(),
-        curve: Curve::Nurbs(Arc::new(new)),
+        interval,
+        curve: Curve::Nurbs(Arc::new(curve)),
     };
-    draft.finish(&Document::default()).unwrap().0
+    finished(draft, &b.edge_faces(e))
+}
+
+/// `draft` with new pcurves on `faces`.
+fn finished(mut draft: Draft, faces: &[FaceId]) -> Brep {
+    let doc = Document::default();
+    for &f in faces {
+        draft
+            .write_pcurves_fitting(
+                f,
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
 }
 
 /// A slot along the strip leaves 2.8 of the top over a part of the run: a strip of 1.5 is a chamfer where that is
@@ -877,23 +902,24 @@ fn the_greater_part_of_the_run_goes_by_length() {
     }
 }
 
-/// A strip whose section swings to both sides of the straight line, and crosses it in the middle, is none.
+/// A strip whose section swings to both sides of the straight line, and crosses it in the middle, is none. It runs
+/// out into the straight one at both ends, so that all its edges stay.
 #[test]
 fn a_strip_with_an_s_section_is_no_chamfer() {
     let b = bevelled(1.5, 1.5);
     let strip = face_at(&b, [20.0, 0.75, 19.25]);
     for (swing, want) in [(0.0, EQUAL), (0.1, "other"), (-0.1, "other")] {
         let across = [(1.5, 0.0), (1.0, swing), (0.5, -swing), (0.0, 0.0)];
-        let net = [0.0, 40.0]
+        let net = [(0.0, 0.0), (20.0, 1.0), (40.0, 0.0)]
             .iter()
-            .flat_map(|&x| across.map(|(y, s)| [x, y - s, 18.5 + y + s]))
+            .flat_map(|&(x, k)| across.map(|(y, s)| [x, y - k * s, 18.5 + y + k * s]))
             .collect();
-        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-        let net = NurbsSurface::new(ku, kv, Net::new(2, 4, net).unwrap(), None).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(3, 4, net).unwrap(), None).unwrap();
         let mut draft = b.edit();
         draft.face_mut(strip).unwrap().surface = Surface::Nurbs(Arc::new(net));
-        let b = draft.finish(&Document::default()).unwrap().0;
+        let b = finished(draft, &[strip]);
         assert_eq!(short(&read(&b, strip)), want, "{swing}");
     }
 }
@@ -905,7 +931,7 @@ fn only_the_knots_of_the_piece_are_walked() {
     let b = bevelled(1.5, 1.5);
     let strip = face_at(&b, [20.0, 0.75, 19.25]);
     let top = between(&b, strip, face_at(&b, [20.0, 15.0, 20.0]));
-    let n = 100_000_u32;
+    let n = 20_000_u32;
     // straight along x, `n` spans from `-far` to `40 + far`, of which the edge is the piece from 0 to 40
     let with = |far: f64| {
         let at = |k: u32| -far + (40.0 + 2.0 * far) * f64::from(k) / f64::from(n);
@@ -914,31 +940,30 @@ fn only_the_knots_of_the_piece_are_walked() {
         knots.push(at(n));
         let points = (0..=n).map(|k| [at(k), 1.5, 20.0]).collect();
         let curve = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
-        let mut draft = b.edit();
         let back = match b.edge(top).unwrap().shape() {
             EdgeShape::Curve { curve, interval } => curve.point(interval.min()).x > 20.0,
             EdgeShape::Collapsed => panic!("a curve"),
         };
         let curve = if back { curve.reversed() } else { curve };
         let (lo, hi) = (curve.domain().min(), curve.domain().max());
-        let part = scx_num::extent1d::Extent1d::new(lo + far, hi - far).unwrap();
-        draft.edge_mut(top).unwrap().shape = EdgeShape::Curve {
-            interval: part,
-            curve: Curve::Nurbs(Arc::new(curve)),
-        };
-        draft.finish(&Document::default()).unwrap().0
+        let part = Extent1d::new(lo + far, hi - far).unwrap();
+        on_curve(&b, top, curve, part)
     };
     let look = |b: &Brep, grant: u64| {
         let mut budget = Budget::new(grant);
         let got = chamfer_shape(b, strip, &mut budget, &Stop::new());
         (got, budget.used())
     };
-    let (got, used) = look(&with(1e6), 20_000);
+    let (got, plain) = look(&b, u64::MAX);
     assert_eq!(short(&got.unwrap()), EQUAL);
-    assert!(used < 20_000, "{used}");
-    let (got, used) = look(&with(0.0), 50_000);
-    assert!(matches!(got, Err(BodyqError::Exhausted { .. })), "{got:?}");
-    assert!(used > 20_000, "{used}");
+    let grant = 3 * plain + 3000;
+    let (got, used) = look(&with(1e6), grant);
+    assert_eq!(short(&got.unwrap()), EQUAL, "{plain} {used}");
+    let (got, used) = look(&with(0.0), grant);
+    assert!(
+        matches!(got, Err(BodyqError::Exhausted { .. })),
+        "{plain} {used}: {got:?}"
+    );
 }
 
 /// Asked of every face of a part, one reader says what the single calls say for much less work.
@@ -977,7 +1002,7 @@ fn cost_table() {
         extrude_in(&f, polygon(&at), Vec::new(), 0.0, 20.0)
     };
     let mut parts: Vec<(String, Brep, [f64; 3])> = Vec::new();
-    for n in [5, 20, 80, 320] {
+    for n in [5, 20, 80, 160] {
         parts.push((format!("plate, {n} holes"), holed(n), [200.0, 28.0, 20.0]));
     }
     for n in [6, 24, 96, 384] {

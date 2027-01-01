@@ -258,14 +258,15 @@ enum Room {
 struct Cut {
     back: f64,
     smooth: bool,
-    sure: bool,
+    /// Whether every place on its edges was read.
+    whole: bool,
 }
 
 impl Cut {
     const NONE: Self = Self {
         back: 0.0,
         smooth: false,
-        sure: true,
+        whole: true,
     };
 
     /// What of it counts to the full width of a face that is `whole` wide without it. A round does up to
@@ -1035,7 +1036,8 @@ impl<'a> Work<'a, '_> {
         let (mut low, mut high) = (f64::INFINITY, 0.0_f64);
         let (mut reached, mut least) = (0.0_f64, f64::INFINITY);
         let approx = self.approx;
-        let same = |d: f64| (SAME * d).max(approx);
+        let resolution = self.body.resolution().zone().mm();
+        let same = |d: f64| (SAME * d).max(resolution);
         let mut sure = true;
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         for &place in places {
@@ -1139,7 +1141,7 @@ impl<'a> Work<'a, '_> {
         let this = Cut {
             back: setback,
             smooth: false,
-            sure: true,
+            whole: true,
         };
         let mut cuts: BTreeMap<FaceId, Cut> = strip.iter().map(|&f| (f, this)).collect();
         let mut widths = self.widths(side, &rims, sections, setback, &mut cuts)?;
@@ -1205,7 +1207,7 @@ impl<'a> Work<'a, '_> {
                         cuts.insert(behind, back);
                         back
                     };
-                    self.sure &= back.sure;
+                    self.sure &= back.whole;
                     let whole = setback + d;
                     wide = Some(whole + back.counted(whole));
                     break;
@@ -1244,7 +1246,7 @@ impl<'a> Work<'a, '_> {
             return Ok(Cut::NONE);
         };
         let mut found: Option<f64> = None;
-        let mut sure = true;
+        let mut whole = true;
         for (i, beyond) in beside.iter().enumerate() {
             let Some(own) = beside.get(own).filter(|_| i != own) else {
                 continue;
@@ -1253,7 +1255,7 @@ impl<'a> Work<'a, '_> {
                 continue;
             };
             let d = fit.setbacks[0];
-            sure &= fit.sure;
+            whole &= own.whole && beyond.whole;
             if found.is_some_and(|x| (x - d).abs() > SAME * x.max(d)) {
                 return Ok(Cut::NONE);
             }
@@ -1263,7 +1265,11 @@ impl<'a> Work<'a, '_> {
             return Ok(Cut::NONE);
         };
         let smooth = self.smooth(own, behind)?;
-        Ok(Cut { back, smooth, sure })
+        Ok(Cut {
+            back,
+            smooth,
+            whole,
+        })
     }
 
     /// Whether `face` runs smoothly into `side`, which it meets along that side's rails: read at one place.
