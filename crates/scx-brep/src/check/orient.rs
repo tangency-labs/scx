@@ -57,7 +57,7 @@ use crate::boundary::{Boundary, UvSide, poles};
 use crate::cells::{FaceCell, SurfaceBox};
 use crate::finish::{FinishCause, OrientationCause};
 use crate::id::{RegionId, ShellId};
-use crate::paying::{Purse, READ_PER_UNIT, net};
+use crate::paying::{Purse, READ_PER_UNIT, net, uses};
 use crate::record::{EdgeShape, FaceRecord, FaceSide, UseGeom};
 use crate::tables::Tables;
 
@@ -279,6 +279,17 @@ impl<'a, 'p, const PAID: bool> Meter<'a, 'p, PAID> {
         Some(())
     }
 
+    /// Pays for a pass over the uses of `rec`, one more for the face: first for its loops, before their
+    /// lengths are read.
+    #[inline]
+    fn face(&mut self, rec: &FaceRecord) -> Option<()> {
+        if !PAID {
+            return Some(());
+        }
+        let all = uses(rec, |loops| self.reads(|| loops).ok_or(())).ok()?;
+        self.reads(|| 1 + all)
+    }
+
     /// Pays for `count` points of a curve: a unit each where it `stores` poles.
     fn points(&mut self, stores: bool, count: usize) -> Option<()> {
         if stores {
@@ -357,11 +368,6 @@ impl<'a, 'p, const PAID: bool> Meter<'a, 'p, PAID> {
         let paid = b.side_by(rec, uv, None, charge);
         self.kept(paid)?
     }
-}
-
-/// How many uses the loops of `rec` have.
-fn uses(rec: &FaceRecord) -> usize {
-    rec.loops.iter().map(|l| l.uses.len()).sum()
 }
 
 /// Checks the closed shells of the regions the selected shells belong to. `purse` pays before each
@@ -784,7 +790,7 @@ fn projected_side<const PAID: bool>(
     let mut charts = BTreeMap::new();
     for &(id, _) in parts {
         let rec = t.faces.get(id)?;
-        m.reads(|| 1 + uses(rec))?;
+        m.face(rec)?;
         let (h, size) = match &rec.surface {
             Surface::Plane(p) => {
                 let uv = closed_box(rec, m).or_else(|| m.boundary(rec)?.uv_box())?;
@@ -1017,7 +1023,7 @@ fn corner_support<const PAID: bool>(
     let mut faces = Vec::with_capacity(parts.len());
     for &(id, side) in parts {
         let rec = t.faces.get(id)?;
-        m.reads(|| 1 + uses(rec))?;
+        m.face(rec)?;
         faces.push((rec, side, straight(rec)));
     }
     'planes: for &(own, side, _) in &faces {
@@ -1032,7 +1038,7 @@ fn corner_support<const PAID: bool>(
         let (mut front, mut behind) = (false, false);
         let (mut far, mut most) = (0.0_f64, 0.0_f64);
         for &(rec, _, straight) in &faces {
-            m.reads(|| 1 + uses(rec))?;
+            m.face(rec)?;
             let mut span = Ivl::from(0.0);
             let mut size = terms(o, n);
             for u in rec.loops.iter().flat_map(|l| &l.uses) {
@@ -1346,7 +1352,8 @@ fn face_bound<const PAID: bool>(
     m: &mut Meter<'_, '_, PAID>,
 ) -> Option<Range> {
     // perf: a net's poles and weights, or a plane's uses, gone through once
-    m.reads(|| net(&rec.surface) + uses(rec))?;
+    m.reads(|| net(&rec.surface))?;
+    m.face(rec)?;
     let hull = |net: &scx_nurbs_surface::NurbsSurface<3>, slack: f64| {
         if net
             .weights()
@@ -1484,7 +1491,7 @@ fn cap_support<const PAID: bool>(
             continue;
         }
         let rec = t.faces.get(id)?;
-        m.reads(|| 1 + uses(rec))?;
+        m.face(rec)?;
         let uv = m.enclosure(rec)?;
         let v = Ivl::new(uv.min().y, uv.max().y);
         let h = if let Surface::Plane(other) = &rec.surface {
@@ -1574,7 +1581,7 @@ fn bore_support<const PAID: bool>(
             if core::ptr::eq(rec, own) {
                 continue;
             }
-            m.reads(|| 1 + uses(rec))?;
+            m.face(rec)?;
             let uv = m.enclosure(rec)?;
             let v = Ivl::new(uv.min().y, uv.max().y);
             let radius = Ivl::from(r1) + Ivl::from(k1) * v;
@@ -1633,7 +1640,7 @@ fn measure<const PAID: bool>(
     let mut walls = Hull3d::EMPTY;
     for &(face, _) in parts {
         let rec = t.faces.get(face)?;
-        m.reads(|| 1 + uses(rec))?;
+        m.face(rec)?;
         if rec.sides[0] == rec.sides[1] {
             return None;
         }
@@ -1785,6 +1792,7 @@ fn plane_flux<const PAID: bool>(
     level: Level,
     m: &mut Meter<'_, '_, PAID>,
 ) -> Option<Estimate> {
+    m.face(face)?;
     let jet = face
         .surface
         .jet::<1>(Point2::new(0.0, 0.0), [Approach::Above; 2]);
@@ -2172,6 +2180,7 @@ fn revolved_flux<const PAID: bool>(
     m: &mut Meter<'_, '_, PAID>,
 ) -> Option<Estimate> {
     m.reads(|| 1 + 2 * face.loops.len())?;
+    m.face(face)?;
     let c = Point3::new(c.x, c.y, c.z);
     let net = Net::new(&face.surface, m)?;
     let (mut value, mut error) = (0.0, 0.0);
@@ -2287,6 +2296,7 @@ fn curved_flux<const PAID: bool>(
     level: Level,
     m: &mut Meter<'_, '_, PAID>,
 ) -> Option<f64> {
+    m.face(face)?;
     let surface = &face.surface;
     let net = Net::new(surface, m)?;
     let reads = jet_reads(surface);
@@ -2369,6 +2379,7 @@ fn closed_box<const PAID: bool>(
     let pts = c.points();
     let kv = c.knots();
     let m = c.degree();
+    pay.reads(|| rim.uses.len())?;
     // perf: its knots and poles gone through, each span's poles for the area, and a use whose curve is
     // another copy compared with the first
     pay.reads(|| {
@@ -2697,6 +2708,119 @@ mod tests {
         d.add_face(FaceRecord::new(cap, [inner, outer], loops))
             .unwrap();
         (d.finish(&doc).unwrap().0, inner)
+    }
+
+    /// The loops of a face are paid for before the uses in them are counted, at each visit, and a stop
+    /// or a short budget ends the count on the way: a face of many loops alone, and three of them
+    /// where each is visited again for each plane.
+    #[test]
+    fn many_loops_are_paid_for_at_each_visit() {
+        use crate::content::BLOCK;
+        use crate::id::EdgeId;
+        use crate::record::{EdgeUse, LoopRecord};
+
+        type Read<'a> = &'a dyn Fn(&mut Meter<'_, '_, true>);
+
+        let n = 2 * BLOCK + 5;
+        let run = |read: Read<'_>, limit: u64, looks: usize| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut purse = Purse::new(&mut budget, &stop).stopped_after(looks);
+            let settled = {
+                let mut m = Meter::new(&mut purse);
+                read(&mut m);
+                m.settled()
+            };
+            let left = purse.looks_left().unwrap();
+            (settled, budget.used(), looks - left)
+        };
+        let plane = || Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+
+        let shell = ShellId::from_raw(0);
+        let dot = || {
+            let at = UseGeom::Point(Point2::ORIGIN);
+            LoopRecord::new(vec![EdgeUse::new(EdgeId::from_raw(0), Sense::Forward, at)])
+        };
+        let rec = FaceRecord::new(plane(), [shell; 2], (0..n).map(|_| dot()).collect());
+        let face = |m: &mut Meter<'_, '_, true>| {
+            let _ = m.face(&rec);
+        };
+        let all = (2 * n + 1).div_ceil(READ_PER_UNIT) as u64;
+        // (a block of loops, another, the last five, then the uses)
+        assert_eq!(run(&face, u64::MAX, 100), (Ok(()), all, 4));
+        assert_eq!(run(&face, all, 100).0, Ok(()));
+        let block = (BLOCK / READ_PER_UNIT) as u64;
+        for (looks, used) in [(0, 0), (1, block), (2, 2 * block), (3, 2 * block + 1)] {
+            let (settled, paid, _) = run(&face, all, looks);
+            assert!(matches!(settled, Err(FinishCause::Stopped(_))), "{looks}");
+            assert_eq!(paid, used);
+        }
+        for limit in [0, block - 1, 2 * block, all - 1] {
+            let settled = run(&face, limit, 100).0;
+            assert!(matches!(settled, Err(FinishCause::Exhausted(_))), "{limit}");
+        }
+
+        let (body, _) = cone_ring(true, 0.0, 0.0);
+        // The integrals over a face go through its loops too, though nothing is integrated here.
+        let ball = scx_surface::Sphere::new(
+            Frame::WORLD,
+            scx_num::units::Length::from_mm(1.0),
+            Sense::Forward,
+        );
+        let dots = (0..n).map(|_| dot()).collect();
+        let round = FaceRecord::new(Surface::Sphere(ball.unwrap()), [shell; 2], dots);
+        let empty = (0..n).map(|_| LoopRecord::new(vec![])).collect();
+        let flat = FaceRecord::new(plane(), [shell; 2], empty);
+        let (t, level) = (body.tables(), LEVELS[0]);
+        let along_loops = |m: &mut Meter<'_, '_, true>| {
+            let turned = round.surface.turned().unwrap();
+            let _ = revolved_flux(&round, turned, Vec3::ZERO, level, m);
+        };
+        let over_net = |m: &mut Meter<'_, '_, true>| {
+            let _ = super::curved_flux(&round, Vec3::ZERO, Rule(level.rules[0]), level, m);
+        };
+        let over_plane = |m: &mut Meter<'_, '_, true>| {
+            let _ = plane_flux(t, &flat, Vec3::ZERO, level, m);
+        };
+        let reads: [(Read<'_>, usize); 3] =
+            [(&along_loops, 4 * n), (&over_net, 2 * n), (&over_plane, n)];
+        for (read, entries) in reads {
+            let (settled, used, looks) = run(read, u64::MAX, usize::MAX);
+            assert_eq!(settled, Ok(()));
+            assert!(used >= (entries / READ_PER_UNIT) as u64, "{used}");
+            assert_eq!(run(read, used, usize::MAX).0, Ok(()));
+            let short = run(read, used - 1, usize::MAX).0;
+            assert!(matches!(short, Err(FinishCause::Exhausted(_))));
+            for end in 0..looks {
+                let settled = run(read, used, end).0;
+                assert!(matches!(settled, Err(FinishCause::Stopped(_))), "{end}");
+            }
+        }
+
+        // Empty loops: nothing but their number is in the price.
+        let mut draft = body.edit();
+        let parts: Vec<_> = (0..3)
+            .map(|_| {
+                let loops = (0..n).map(|_| LoopRecord::new(vec![])).collect();
+                let rec = FaceRecord::new(plane(), [shell; 2], loops);
+                (draft.add_face(rec).unwrap(), FaceSide::Front)
+            })
+            .collect();
+        let t = draft.tables();
+        let corner = |m: &mut Meter<'_, '_, true>| {
+            let _ = corner_support(t, &parts, m);
+        };
+        let (settled, used, looks) = run(&corner, u64::MAX, usize::MAX);
+        assert_eq!(settled, Ok(()));
+        assert!(used >= (6 * n / READ_PER_UNIT) as u64, "{used}");
+        assert_eq!(run(&corner, used, usize::MAX).0, Ok(()));
+        for end in 0..looks {
+            let settled = run(&corner, used, end).0;
+            assert!(matches!(settled, Err(FinishCause::Stopped(_))), "{end}");
+        }
+        for limit in (0..used).step_by(61).chain([used - 1]) {
+            let settled = run(&corner, limit, usize::MAX).0;
+            assert!(matches!(settled, Err(FinishCause::Exhausted(_))), "{limit}");
+        }
     }
 
     #[test]
