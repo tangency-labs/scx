@@ -24363,6 +24363,15 @@ fn once_made(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // Where an end plane cuts the very section at which a straight rail rolls on,
+    // both pieces have to meet that plane (#3696).
+    if opts.ends == crate::EndStyle::AsBefore
+        && opts.end_at.is_empty()
+        && let Some(made) = crate::crease_sheet::at_top(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a round that passes onto an earlier round its ball does not fit in (row PF12262): its region cut on
     // the end faces' planes and taken away, the two trimmed at the crease where they cross, as asked
     // together. Decided from the supports, before the rail's crossing is read as a roll or a refusal

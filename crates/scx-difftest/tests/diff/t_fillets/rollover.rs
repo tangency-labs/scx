@@ -227,6 +227,7 @@ impl Wall {
     pub fn taken_off(self) -> f64 {
         let gl = gauss_legendre(12);
         let f = |y: f64| self.slice(y, &gl);
+        // On these six walls both rules stop at the straight cut: the short roll adds at most 4e-8 mm³.
         adaptive(&f, -16.0, 16.0, 1e-10, &gl, 0)
     }
     /// The straight stretch's slice area, `(1 - pi / 4) r^2 q`.
@@ -370,11 +371,52 @@ fn the_roll_overs_across_the_end_face_take_off_the_rolling_ball_s_volume() {
             .unwrap_or_else(|e| panic!("{key}: {e:?}"));
         let removed =
             super::scx_volume(&o.body).unwrap() - super::scx_volume(&d.done.body).unwrap();
+        assert_eq!(d.done.body.faces().len(), 8, "{key}");
         let want = w.taken_off();
         // scx is within 2.2e-11 on all six (12-06); the pin refuses them all as too large
         assert!(
             (removed - want).abs() <= 1e-9 * want.max(1.0),
             "{key}: removed {removed:.12} against the rolling ball's {want:.12}"
+        );
+    }
+}
+
+/// Keep the same wall and vary only the radius. At the end plane the straight
+/// centre lies k = r hypot(1, 1/16) - 2 past the seam. The sag on D = 3 - r
+/// is 9.998624e-6 then 1.000312e-5 mm, either side of the document zone.
+/// Below it the cut is straight. Above it the roll adds 6.827574e-8 mm³.
+/// Independently, slice parallel to the slope at distance r(1+t). In that
+/// plane offset the ellipse (A D sin a, 3 - D cos a), A = sqrt(257), by
+/// r sqrt(1-t²) along its outer normal. Integrate the extra depth over the
+/// old wall and the straight cut up to the end plane, then over r dt.
+#[test]
+fn the_end_cut_keeps_only_a_roll_larger_than_the_zone() {
+    let calls = super::pt_calls();
+    let c = calls
+        .iter()
+        .find(|c| c.case == "pt-9e77ae63d633f203" && c.index == 0)
+        .unwrap();
+    let o = super::open(&c.record).unwrap();
+    let (mut asks, opts) = super::asks(c, &o).map_err(|l| l.why()).unwrap();
+    let doc = super::Document::default();
+    let settings = super::Settings::new().with_budget(super::BUDGET);
+    for (r, faces, want) in [
+        (2.000_567, 8, 27.538_240_798_442_33),
+        (2.000_568, 9, 27.538_268_397_160_863),
+    ] {
+        let [ask] = asks.as_mut_slice() else {
+            panic!("expected one round")
+        };
+        ask.size = scx_blend::Size::Radius(super::Length::from_mm(r));
+        let (mut scratch, stop) = (super::Scratch::new(), super::Stop::new());
+        let mut cx = super::Cx::new(&doc, &settings, &mut scratch, &stop, &super::NoTrace);
+        let d = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx).unwrap();
+        assert_eq!(d.done.body.faces().len(), faces, "r {r}");
+        let removed =
+            super::scx_volume(&o.body).unwrap() - super::scx_volume(&d.done.body).unwrap();
+        assert!(
+            (removed - want).abs() <= 1e-9 * want,
+            "r {r}: {removed} for {want}"
         );
     }
 }

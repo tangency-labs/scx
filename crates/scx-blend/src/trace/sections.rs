@@ -280,6 +280,61 @@ pub(crate) fn pieces(
     Ok(Some(out))
 }
 
+/// The two pieces on either side of the known crossing of a straight rail with a
+/// cylinder's tangent line. The crossing can be past the edge's own parameter range.
+/// The flat support's other foot is then already off the body. Asking for an entire
+/// section inside the end face would miss the change (#3696).
+pub(crate) fn at_cut(
+    body: &Brep,
+    run: &Run,
+    (first, onto): (bool, FaceId),
+    (before, after): ([f64; 2], [f64; 2]),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Piece>>, TraceError> {
+    let own = run.blend();
+    let up = before[1] == after[0];
+    let t = pick(before, !up);
+    let [a, b] = own.supports();
+    budget.charge(1)?;
+    let st = own
+        .station_from(t, [a.rail().point(t), b.rail().point(t)])
+        .map_err(|cause| TraceError::Station {
+            edge: run.lead(),
+            cause,
+        })?;
+    let mut rolling = Rolling {
+        body,
+        run,
+        faces: run.faces(),
+        blend: own.clone(),
+        seams: None,
+    };
+    if rolling.swap(first, t, &st, tol, budget, stop)?.is_none()
+        || pick(rolling.faces, first) != onto
+    {
+        return Ok(None);
+    }
+    let flat = Piece {
+        blend: own.clone(),
+        faces: run.faces(),
+        over: before,
+        own: true,
+    };
+    let round = Piece {
+        blend: rolling.blend,
+        faces: rolling.faces,
+        over: after,
+        own: false,
+    };
+    Ok(Some(if up {
+        vec![flat, round]
+    } else {
+        vec![round, flat]
+    }))
+}
+
 /// [`chords_at`], collecting the swaps into `seams` where given (each with its seam section,
 /// where that solves) and counting every swap made in `swapped`.
 #[allow(clippy::too_many_arguments)]

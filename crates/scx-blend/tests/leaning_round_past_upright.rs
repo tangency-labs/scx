@@ -9,10 +9,11 @@
 //! arc a quarter turn on, and the round was cut by the upright round alone, 1.0017 mm3 too large
 //! with a clean check.
 //!
-//! The volumes integrate the body's sections at each height without a kernel: at a distance `s`
+//! Where both cuts trim each other, integrate the sections at each height. At distance `s`
 //! from one of its walls a round takes `r - sqrt(r^2 - (r - s)^2)` off the wall `y = 20`, a chamfer
 //! `r - s`, `s` being `x` for the upright edge and `(w - z tan(a) - x) cos(a)` for the leaning
-//! one, and where both reach the section loses the larger of the two.
+//! one, and where both reach the section loses the larger of the two. The sections for a foot
+//! that rolls on instead are given with the two tests below (#3696).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -93,7 +94,7 @@ fn a_leaning_round_beside_an_upright_one_does_not_hang_on_the_order() {
             2_461.750_709_439_502_3,
         ),
         // the upright edge rounded, the leaning one chamfered
-        (20.0, 45.0, 5.0, true, 2_769.690_217_946_784_7),
+        (20.0, 45.0, 5.0, true, 2_769.472_075_621_879),
     ] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let what = format!("w {w} deg {deg} r {r} chamfer {chamfer} {proofs:?}");
@@ -101,12 +102,111 @@ fn a_leaning_round_beside_an_upright_one_does_not_hang_on_the_order() {
             let first = blended(&leaning(w, deg), &[up], r, false, proofs);
             let in_turn = blended(&first, &[lean], r, chamfer, proofs);
             is(&format!("{what} in turn"), &in_turn, volume);
-            if !chamfer {
+            if chamfer {
+                // In reverse the upright ball trims the already flat bevel.
+                let first = blended(&leaning(w, deg), &[lean], r, true, proofs);
+                let last = blended(&first, &[up], r, false, proofs);
+                is(
+                    &format!("{what} in reverse"),
+                    &last,
+                    2_769.690_217_946_784_7,
+                );
+            } else {
                 let both = blended(&leaning(w, deg), &[up, lean], r, false, proofs);
                 is(&format!("{what} together"), &both, volume);
             }
         }
     }
+}
+
+/// At the station whose sharp point is at height t, a distance s inwards on the wall gives
+/// x = w - t - s / sqrt(2), z = t - s / sqrt(2). After the straight length p = sqrt(2)(w-t-R)
+/// the wall section is an ellipse. Solve
+/// `p + R integral(0..a) sqrt(1 + cos² u) du = 5`
+/// for the foot (s, depth) = (p + sqrt(2) R sin a, R (1 - cos a)). Integrate the area between
+/// its line to (0, 5) and the old wall, clipped to 0 <= z <= 10, against sqrt(2) dt. This also
+/// gives the R = 5 chamfer above. At R = 10 - 5 / sqrt(2) the *other* foot just reaches the top
+/// when this one changes face. With the chamfer made first the upright round trims its plane.
+#[test]
+fn the_setback_follows_the_wall_through_the_cut() {
+    let at = 10.0 - 5.0 / 2.0_f64.sqrt();
+    for (radius, volume, reverse) in [
+        (6.45, 2_733.475_649_106_287, 2_734.657_466_868_901),
+        (6.46, 2_733.195_204_180_630, 2_734.387_214_770_260),
+        (at - 0.0001, 2_733.072_622_108_742_5, 2_734.269_099_345_492),
+        (at, 2_733.069_813_540_927, 2_734.266_393_197_273),
+        (at + 0.0001, 2_733.067_004_929_378, 2_734.263_687_010_539),
+        (6.47, 2_732.914_321_867_243, 2_734.116_577_466_195),
+        (6.5, 2_732.069_051_687_226, 2_733.302_355_804_190),
+    ] {
+        check_orders(20.0, radius, 5.0, true, volume, reverse);
+    }
+}
+
+/// For a ball rolling on the upright cylinder the centre is
+/// (R - D sin a, 20 - R + D cos a, w - R - sqrt(2) r + D sin a), D = R - r.
+/// Slice parallel to the leaning plane at inward distance s. Each ball gives a disk of radius
+/// p = sqrt(s (2r-s)). In that plane the centres have coordinates (sqrt(2) D sin a, R - D cos a)
+/// along the edge from the change and in depth from y = 20. Add the outward unit normal times p
+/// to get their envelope. Integrate the depth above the old wall along the edge and over s, stopping
+/// at the top or at contact with the cylinder (s = r + r sin a / sqrt(2)). In reverse the larger
+/// ball cannot roll in the smaller round. The two trim one another as in the module docs.
+#[test]
+fn the_ball_rolls_on_the_earlier_round_until_the_top_cuts_it() {
+    for (w, big, r, volume, reverse) in [
+        (22.5, 8.0, 5.0, 3_286.137_425_782_256, 3_286.832_505_281_283),
+        (21.0, 6.0, 4.5, 3_061.184_787_432_243, 3_061.290_903_277_308),
+        (22.2, 6.0, 5.0, 3_286.845_172_017_330, 3_286.870_893_928_868),
+        (24.0, 8.0, 5.0, 3_586.763_165_046_007, 3_586.783_146_341_620),
+        // The last 0.0711 of height at w = 25 costs only 0.000000384 mm³,
+        // but the centre moves in by 3 - sqrt(9 - (5 sqrt(2) - 7)²) = 0.000842 mm.
+        // Hold the original volume within the same tolerance as the other rows.
+        (25.0, 8.0, 5.0, 3_786.781_617_645_607, 3_786.781_617_645_607),
+    ] {
+        check_orders(w, big, r, false, volume, reverse);
+    }
+}
+
+/// The contact on the flat wall reaches the top at w = 10 + R + sqrt(2) r.
+/// On the wide side each round just removes its own quarter-circle waste.
+/// On the narrow side use the envelope above, even for a change within a zone.
+#[test]
+fn the_first_contact_at_the_top_keeps_a_solid() {
+    let at = 18.0 + 5.0 * 2.0_f64.sqrt();
+    for (w, volume, reverse) in [
+        (at - 0.04, 3_792.995_179_953_530, 3_792.995_179_992_059),
+        (at, 3_800.995_179_989_086, 3_800.995_179_989_086),
+        (at + 0.04, 3_808.995_179_989_086, 3_808.995_179_989_086),
+    ] {
+        check_orders(w, 8.0, 5.0, false, volume, reverse);
+    }
+    let w = at - 0.01;
+    let [up, lean] = picks(w, 45.0);
+    let first = blended(&leaning(w, 45.0), &[up], 8.0, false, Proofs::Sample);
+    is(
+        "a roll within a zone",
+        &blended(&first, &[lean], 5.0, false, Proofs::Sample),
+        3_798.995_179_988_947,
+    );
+}
+
+fn check_orders(w: f64, big: f64, r: f64, chamfer: bool, volume: f64, reverse: f64) {
+    let proofs = Proofs::Sample;
+    let [up, lean] = picks(w, 45.0);
+    let sharp = leaning(w, 45.0);
+    let what = format!("w {w} R {big} r {r} chamfer {chamfer}");
+    let first = blended(&sharp, &[up], big, false, proofs);
+    let made = blended(&first, &[lean], r, chamfer, proofs);
+    is(&what, &made, volume);
+    if !chamfer && w == 25.0 {
+        assert_eq!(made.faces().len(), 9, "{what}");
+    }
+    let first = blended(&sharp, &[lean], r, chamfer, proofs);
+    is(
+        &format!("{what} in reverse"),
+        &blended(&first, &[up], big, false, proofs),
+        reverse,
+    );
 }
 
 /// Rounds of `up` and `lean` in turn, the upright edge first or last.

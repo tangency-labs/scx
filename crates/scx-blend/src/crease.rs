@@ -238,7 +238,7 @@ pub(crate) mod past_plate;
 mod past_rims;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
-pub(crate) use over_round::{over_round, wall_gone};
+pub(crate) use over_round::{over_round, tangent_along, wall_gone};
 mod past_touch;
 mod rings;
 pub(crate) mod rising;

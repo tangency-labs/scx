@@ -88,6 +88,7 @@ pub(crate) use roll_on::{
 };
 pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
+pub(crate) use sections::at_cut;
 pub(crate) use sections::{
     Chord, Piece, chords_and_seams, chords_at, pieces, reach as station_reach, span as station_span,
 };

@@ -423,7 +423,7 @@ fn beyond_radius(
 /// segment is the radius along `up`, within `allowed`. It changes linearly between them, so it is
 /// so all along, and the axis runs along the segment. How the faces meet at the edge's middle
 /// ([`passed::runs_on`]) does not say it: an axis turned about `up` there meets the same.
-fn tangent_along(cy: &Cylinder, ends: [Point3; 2], up: Vec3, allowed: f64) -> bool {
+pub(crate) fn tangent_along(cy: &Cylinder, ends: [Point3; 2], up: Vec3, allowed: f64) -> bool {
     let axis = Vec3::from(cy.frame().z());
     ends.into_iter().all(|at| {
         let from = cy.frame().origin() - at;
