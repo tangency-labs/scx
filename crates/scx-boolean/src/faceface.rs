@@ -6639,35 +6639,7 @@ impl Found {
                 sampled,
             });
         }
-        // Join at each seam or pole node met by exactly one arc's end and another's (or
-        // the same arc's) start, in node order. Each node scans the arcs: a unit and a stop
-        // poll a node (PF1443).
-        for k in 0..t.nodes.len() {
-            budget.charge(1)?;
-            stop.check()?;
-            let (Some(i), Some(j)) = (
-                only_index(&arcs, |a| a.ends[1] == Some(k)),
-                only_index(&arcs, |a| a.ends[0] == Some(k)),
-            ) else {
-                continue;
-            };
-            if i == j {
-                if let Some(a) = arcs.get_mut(i) {
-                    a.ends = [None, None];
-                    a.closed = true;
-                }
-                continue;
-            }
-            let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
-                continue;
-            };
-            // Arcs of different contact are never one curve (the pin's `join_arcs`, row
-            // PF2262): each keeps its own kind, and the node ends both.
-            if a.contact != b.contact {
-                continue;
-            }
-            merge_arcs(&mut arcs, i, j, None, tol.mm())?;
-        }
+        join_at_nodes(&mut arcs, t.nodes.len(), tol.mm(), budget, stop)?;
         // An arc leaving across a rim where another comes back in: the rim is a periodic
         // box's seam (the box is one period), which the curve crosses, on a face whose own
         // boundary has no edge there (a seam a Boolean dropped). In space it is one curve,
@@ -6750,6 +6722,49 @@ impl Found {
             coincident: t.coincident,
         })
     }
+}
+
+/// Joins `arcs` at each of the `nodes` nodes, where it is a seam or a pole met by exactly one
+/// arc's end and another's (or the same arc's) start, in node order. Each node scans the arcs: a
+/// unit and a stop poll a node (PF1443).
+///
+/// # Errors
+///
+/// The budget's and the stop flag's, and [`past_speck`]'s.
+fn join_at_nodes(
+    arcs: &mut Vec<Arc3>,
+    nodes: usize,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), SsiError> {
+    for k in 0..nodes {
+        budget.charge(1)?;
+        stop.check()?;
+        let (Some(i), Some(j)) = (
+            only_index(arcs, |a| a.ends[1] == Some(k)),
+            only_index(arcs, |a| a.ends[0] == Some(k)),
+        ) else {
+            continue;
+        };
+        if i == j {
+            if let Some(a) = arcs.get_mut(i) {
+                a.ends = [None, None];
+                a.closed = true;
+            }
+            continue;
+        }
+        let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
+            continue;
+        };
+        // Arcs of different contact are never one curve (the pin's `join_arcs`, row
+        // PF2262): each keeps its own kind, and the node ends both.
+        if a.contact != b.contact {
+            continue;
+        }
+        merge_arcs(arcs, i, j, None, tol)?;
+    }
+    Ok(())
 }
 
 /// The distance between two points given as coordinates.
