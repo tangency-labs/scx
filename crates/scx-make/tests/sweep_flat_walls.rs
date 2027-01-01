@@ -320,40 +320,62 @@ fn a_flat_wall_stands_beside_a_round_one() {
     }
 }
 
-/// A path given as two lines in a row is one line, so the walls are as flat.
-#[test]
-fn two_lines_in_a_row_keep_the_walls_flat() {
+/// The square of 10 halved along two lines, the second to `to`, by the orientation `orientation`.
+fn along_two_lines(to: Point3, orientation: Orientation) -> Brep {
     let doc = Document::default();
-    let at = |z: f64| Point3::new(0.0, 0.0, z);
+    let knee = Point3::new(0.0, 0.0, LENGTH - 0.1);
     let way = [
         Piece::Line {
-            from: at(0.0),
-            to: at(20.0),
+            from: Point3::ORIGIN,
+            to: knee,
         },
-        Piece::Line {
-            from: at(20.0),
-            to: at(LENGTH),
-        },
+        Piece::Line { from: knee, to },
     ];
     let path = Path::new(&way, doc.resolution()).unwrap();
-    let plane = Frame::new(at(0.0), Vec3::Z, Vec3::X).unwrap();
+    let plane = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let made = sweep(
-        &region(square((0.0, 0.0), 5.0, false), vec![]),
-        &plane,
-        &path,
-        &PathFrame::Shaped(ending(0.5)),
-        &mut cx,
-    )
-    .unwrap();
-    assert_eq!(flat(&made.body), (6, 12));
+    let shape = Shape {
+        orientation,
+        ..ending(0.5)
+    };
+    let profile = region(square((0.0, 0.0), 5.0, false), vec![]);
+    let made = sweep(&profile, &plane, &path, &PathFrame::Shaped(shape), &mut cx).unwrap();
     near(
         measured(&made.body).volume,
         volume(100.0, 0.5),
-        1e-12,
+        1e-7,
         "volume",
     );
+    made.body
+}
+
+/// A path given as two lines in a row is one line, so the walls are as flat.
+#[test]
+fn two_lines_in_a_row_keep_the_walls_flat() {
+    let to = Point3::new(0.0, 0.0, LENGTH);
+    let b = along_two_lines(to, Orientation::Perpendicular);
+    assert_eq!(flat(&b), (6, 12));
+    near(measured(&b).volume, volume(100.0, 0.5), 1e-12, "volume");
+}
+
+/// The second line ends 8e-10 mm beside the first one's, so it is turned by 8e-9. Square to the
+/// path the profile's corners turn by 6e-8 mm with it. Held to a direction that is 0.01 from the
+/// path the profile turns about the path by 8e-7, its corners by 6e-6 mm. No corner runs straight.
+#[test]
+fn a_second_line_that_turns_the_profile_keeps_swept_walls() {
+    let to = Point3::new(0.0, 8e-10, LENGTH);
+    let along = Vec3::new(0.01, 0.0, 1.0).normalized().unwrap();
+    for orientation in [
+        Orientation::Perpendicular,
+        Orientation::Direction {
+            along,
+            least_sine: 1e-3,
+        },
+    ] {
+        let b = along_two_lines(to, orientation);
+        assert_eq!(flat(&b).0, 2, "{orientation:?}");
+    }
 }
 
 /// The square narrowed to half its size as it was stored before its walls were planes (record

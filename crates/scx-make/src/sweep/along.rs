@@ -364,12 +364,22 @@ pub(super) fn build(
         _ => false,
     });
 
-    // and with no twist, every point of the profile runs straight ([`flat_wall`])
+    // and with no twist, every point of the profile runs straight ([`flat_wall`]). A line after the first
+    // turns the profile by its angle to the first, and one held to a direction by more than that the nearer
+    // the direction is to the path
+    let held = matches!(shape.orientation, Orientation::Direction { .. });
+    let wide = far * shape.end_scale.max(1.0);
     let fanned = straight
         && !oblique
         && shape.twist == 0.0
+        && !(held && path.joints().nth(1).is_some())
         && path.joints().all(|(piece, ..)| match *piece {
-            Piece::Line { from, to } => off_line(from) <= STRAIGHT && off_line(to) <= STRAIGHT,
+            Piece::Line { from, to } => {
+                let way = to - from;
+                off_line(from) <= STRAIGHT
+                    && off_line(to) <= STRAIGHT
+                    && way.cross(t0).length() * wide <= STRAIGHT * way.length()
+            }
             _ => false,
         });
 
