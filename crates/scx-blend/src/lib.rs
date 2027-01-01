@@ -202,6 +202,7 @@ mod narrow_split;
 mod narrowing;
 mod nested;
 mod net_wall;
+pub mod normal_form;
 mod off_judge;
 mod on_edge;
 mod one_face;
@@ -239,6 +240,7 @@ mod query;
 mod rail_apart;
 mod rail_line;
 mod rail_split;
+pub mod reader;
 mod refusal_names;
 mod region_writer;
 mod retried;
@@ -254,6 +256,7 @@ mod rollover;
 mod room;
 mod round_into_wall;
 mod round_room;
+pub mod rules;
 mod run_on;
 mod runout;
 mod saddle_mitre;
@@ -276,6 +279,7 @@ mod square_end;
 mod square_fill;
 mod square_run;
 mod stand_in;
+pub mod state_machine;
 mod steady_turn;
 mod stepped_line;
 mod still_line;
@@ -368,6 +372,7 @@ pub use mixed::{
     ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
     ThreeTwoStep, mixed_vertices,
 };
+pub use normal_form::NormSummary;
 pub use one_face::OneFaceError;
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
@@ -389,10 +394,17 @@ pub use query::{
     SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains,
     wedge_faces_along,
 };
+pub use reader::{CornerNodeFact, EdgeFacts, NetworkFitFact, PartFacts, ReaderError};
 pub use region_writer::RegionError;
 pub use rim_cone::{EndChamfered, RimConeError, ThreadEnd, chamfer_end_by_cone};
 pub use rim_corner::RimCorner;
 pub use room::{Breaker, BreaksThrough};
+pub use rules::{
+    CornerFact, CornerPolicy, CornerRule, EndFact, EndRule, FitFact, FitRule, FootDecision,
+    FootFact, LegacyEndRule, MixedOverlapPolicy, ObstacleFact, ObstacleRule, OverflowPolicy,
+    ResolvedEndStyle, RuleSetPolicy, StripFootRule, UnreadFact as RuleUnreadFact, WallFootPolicy,
+    decide_corner, decide_end, decide_fit, decide_foot, resolve_end_style,
+};
 pub use setback::{
     CurvedFace, HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof,
     ScaleSearch, ScaleWhy, SectionForm, SetbackHole, Spring, SpringForm, SpringWhy, open_scale,
@@ -401,10 +413,16 @@ pub use setback::{
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_VALUES_MAX, Size, SizeError, law_at_wedge};
 pub use split_back::BackError;
 pub use square_end::{SquareEnd, folds_back, square_end_at, square_ends, square_ends_of};
+pub use state_machine::{
+    EdgeRuleSummary, ExecutionPlan, KeepFeatureDispatch, MixedOverlapDispatch, PlanDispatch,
+    PlanStage, RuleRefusal, plan_blend_rules, plan_execution, plan_execution_with_policy,
+    read_blend_facts,
+};
 pub use tangent_roll::ROLL_BASIS;
 pub use tier3::{
-    Gear1Flag, Gear1Verdict, RefinedPlan, Tier3Diagnosis, UnreadFact, UnreadReason,
-    UnsolvedCliffEvent, UnsolvedCliffReason, diagnose_tier3,
+    FullRoundTouchEvent, Gear1Flag, Gear1Verdict, RefinedPlan, SpatialPolicy, Tier3Diagnosis,
+    UnreadFact, UnreadReason, UnsolvedCliffEvent, UnsolvedCliffReason, blend_tier3,
+    blend_with_options_and_oracle, blend_with_oracle, diagnose_tier3,
 };
 pub use too_small::{least_round, radius_supported};
 pub use touching_faces::TouchingError;

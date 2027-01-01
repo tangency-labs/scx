@@ -200,6 +200,24 @@ pub struct LowStepPairEvent {
     pub riser_height: f64,
 }
 
+/// Confirmed exact full-round touch event where two opposing same-bend selected blends meet
+/// tangentially across a shared face (`|combined_reach - face_width| <= 10 * res`, rule `F3`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FullRoundTouchEvent {
+    /// First selected edge (`edge_a < edge_b`).
+    pub edge_a: EdgeId,
+    /// Second selected edge.
+    pub edge_b: EdgeId,
+    /// Shared face exactly consumed by the two tangent blends.
+    pub consumed_face: FaceId,
+    /// Whether both edges are convex (`true`) or concave (`false`).
+    pub is_convex: bool,
+    /// Measured face width between `edge_a` and `edge_b`.
+    pub face_width: f64,
+    /// Combined setback reach of both blends across `consumed_face`.
+    pub combined_reach: f64,
+}
+
 /// Confirmed non-local foreign boss/wall obstruction event (`§4.1` role 5).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeignObstructionEvent {
@@ -299,6 +317,8 @@ pub struct RefinedPlan {
     pub colliding_ribs: Vec<CollidingRibEvent>,
     /// Opposite-convexity colliding step pairs (convex top + concave foot on a low riser).
     pub low_step_pairs: Vec<LowStepPairEvent>,
+    /// Exact full-round touches (`|combined_reach - face_width| <= 10 * res`, rule `F3`).
+    pub full_round_touches: Vec<FullRoundTouchEvent>,
     /// Exact-verified non-local foreign face obstructions.
     pub foreign_obstructions: Vec<ForeignObstructionEvent>,
     /// Geometric facts that could not be read during Gear-1, snapshot, or refinement.
@@ -318,6 +338,7 @@ impl RefinedPlan {
             || !self.swallowtails.is_empty()
             || !self.colliding_ribs.is_empty()
             || !self.low_step_pairs.is_empty()
+            || !self.full_round_touches.is_empty()
             || !self.foreign_obstructions.is_empty()
             || !self.unread_facts.is_empty()
             || !self.undecided.is_empty()
@@ -476,10 +497,11 @@ pub fn refine_candidates(
                 continue;
             };
             // Exact tangent full-rounds (e.g. `2 * r == wall_width` on `tube_on_leg` or
-            // `cylinder_out_of_nowhere`) are handled cleanly by the core tangent-join engine;
-            // only strictly overlapping competing blends (`combined_reach > face_width + 10*res`)
-            // form a head-on collision.
-            if combined_reach <= face_width + 10.0 * res {
+            // `cylinder_out_of_nowhere`) are recorded as `FullRoundTouchEvent` (`F3` rule)
+            // while strictly overlapping competing blends (`combined_reach > face_width + 10*res`)
+            // form a head-on collision (`F2` rule).
+            let is_exact_full_round = combined_reach <= face_width + 10.0 * res;
+            if is_exact_full_round && (face_width - combined_reach).abs() > 10.0 * res {
                 continue;
             }
             // Confirm the two edges actually march head-on toward each other across `shared_face`
@@ -541,6 +563,19 @@ pub fn refine_candidates(
                 }
                 continue;
             }
+            if is_exact_full_round {
+                if ia.is_convex == ib.is_convex {
+                    plan.full_round_touches.push(FullRoundTouchEvent {
+                        edge_a,
+                        edge_b,
+                        consumed_face: shared_face,
+                        is_convex: ia.is_convex,
+                        face_width,
+                        combined_reach,
+                    });
+                }
+                continue;
+            }
             if ia.is_convex != ib.is_convex {
                 let (top_info, foot_info) = if ia.is_convex { (ia, ib) } else { (ib, ia) };
                 plan.low_step_pairs.push(LowStepPairEvent {
@@ -594,6 +629,9 @@ pub fn refine_candidates(
         .collect();
     for step in &plan.low_step_pairs {
         rib_faces.insert(step.riser_face);
+    }
+    for fr in &plan.full_round_touches {
+        rib_faces.insert(fr.consumed_face);
     }
     let sliver_faces: BTreeSet<FaceId> = plan
         .smooth_slivers

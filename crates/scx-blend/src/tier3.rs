@@ -23,12 +23,13 @@ pub mod refine;
 pub mod snapshot;
 
 use scx_algo::spatial::{
-    CandidateSitePair, OracleQuery, SpatialError, SpatialSiteOracle, canonicalize_candidates,
+    CandidateSitePair, CpuSpatialOracle, OracleQuery, SpatialError, SpatialSiteOracle,
+    canonicalize_candidates,
 };
 use scx_brep::Brep;
 use scx_brep::op::Cx;
 
-use crate::{BlendAsk, InsertError};
+use crate::{BlendAsk, BlendOptions, Blended, InsertError, blend_with};
 
 pub use footprint::FootprintRange;
 pub use gear1::{
@@ -37,11 +38,21 @@ pub use gear1::{
 };
 pub use refine::{
     CliffHoldLineEvent, CollapsedFaceEvent, CollidingRibEvent, ForeignObstructionEvent,
-    HoldLineStation, LowStepPairEvent, PlanVerdict, RefinedPlan, SmoothSliverEvent,
-    SwallowtailEvent, UndecidedEvent, UndecidedReason, UnreadFact, UnsolvedCliffEvent,
-    UnsolvedCliffReason, refine_candidates,
+    FullRoundTouchEvent, HoldLineStation, LowStepPairEvent, PlanVerdict, RefinedPlan,
+    SmoothSliverEvent, SwallowtailEvent, UndecidedEvent, UndecidedReason, UnreadFact,
+    UnsolvedCliffEvent, UnsolvedCliffReason, refine_candidates,
 };
 pub use snapshot::{SmoothStep, Tier3Scene, build_tier3_scene};
+
+/// Policy controlling whether a blend uses the rule-based spatial planner or the legacy core path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpatialPolicy {
+    /// Run the single-pass rule-based planner (`NormalForm -> Reader -> Rules -> StateMachine`).
+    #[default]
+    RuleBased,
+    /// Skip spatial diagnosis and route directly to [`blend_with`].
+    LegacyOnly,
+}
 
 /// Full diagnostic trace of one read-only Tier-3 spatial search pass.
 #[derive(Debug, Clone)]
@@ -98,7 +109,7 @@ pub fn diagnose_tier3(
         };
 
         let scene = build_tier3_scene(body, &edges, &mut budget, cx.stop)?;
-        let mut candidates = run_oracle(&scene, oracle, &mut budget, cx.stop)?;
+        let mut candidates = run_oracle_candidates(&scene, oracle, &mut budget, cx.stop)?;
         canonicalize_candidates(&mut candidates);
         let refined = refine_candidates(
             body,
@@ -121,7 +132,89 @@ pub fn diagnose_tier3(
     res
 }
 
-fn run_oracle(
+/// Blend `asks` on `body` using the default CPU spatial oracle under `policy`.
+///
+/// # Errors
+///
+/// Returns any [`InsertError`] reported by normalization, the read-only fact reader, the
+/// rule-based planner, or the selected builder.
+pub fn blend_tier3(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    policy: SpatialPolicy,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    match policy {
+        SpatialPolicy::LegacyOnly => blend_with(body, asks, opts, cx),
+        SpatialPolicy::RuleBased => {
+            blend_with_options_and_oracle(body, asks, opts, &CpuSpatialOracle, cx)
+        }
+    }
+}
+
+/// Blend `asks` on `body` with default [`BlendOptions`] through the rule-based planner using
+/// a caller-supplied [`SpatialSiteOracle`].
+///
+/// # Errors
+///
+/// Returns any [`InsertError`] reported by normalization, the read-only fact reader, the
+/// rule-based planner, or the selected builder.
+pub fn blend_with_oracle(
+    body: &Brep,
+    asks: &[BlendAsk],
+    oracle: &dyn SpatialSiteOracle,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    blend_with_options_and_oracle(body, asks, &BlendOptions::default(), oracle, cx)
+}
+
+/// Blend `asks` on `body` with explicit [`BlendOptions`] through the single-pass rule-based
+/// planner (`NormalForm -> Reader -> Rules -> StateMachine`) using a caller-supplied
+/// [`SpatialSiteOracle`].
+///
+/// Uses [`crate::balance::route`] so normalization, fact reading, planning, and execution share
+/// one budget and record total work once in both `report.work` and `cx.scratch` (including on
+/// refusal). While [`blend_with`] owns non-refused execution, any [`crate::reader::ReaderError::Unread`]
+/// passes through to [`blend_with`] rather than failing a request that [`blend_with`] may build
+/// (callers inspecting facts via [`crate::read_blend_facts`] or [`crate::plan_blend_rules`]
+/// still receive `Err(ReaderError::Unread(...))` directly).
+///
+/// # Errors
+///
+/// Returns any [`InsertError`] reported by normalization, the rule-based planner, or
+/// [`blend_with`].
+pub fn blend_with_options_and_oracle(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    oracle: &dyn SpatialSiteOracle,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(InsertError::OtherDocument);
+    }
+    crate::balance::route(cx, |budget, cx| {
+        let norm = crate::normal_form::normalize_on_budget(body, asks, opts, budget, cx)?;
+        match crate::reader::read_facts_on_budget(&norm, oracle, budget, cx) {
+            Ok(facts) => {
+                let plan = crate::state_machine::plan_execution(&facts, norm.opts());
+                crate::state_machine::execute_plan(norm, &plan, opts, budget, cx)
+            }
+            Err(crate::reader::ReaderError::Unread(_)) => {
+                // Polish #1: while `blend_with` executes every non-refused request, pass unread
+                // facts through so we never refuse a request that `blend_with` builds.
+                let made = crate::balance::nested_blend(budget, cx, |cx| {
+                    blend_with(norm.body(), norm.asks(), norm.opts(), cx)
+                })?;
+                norm.finish(made, opts, budget, cx)
+            }
+            Err(crate::reader::ReaderError::Insert(e)) => Err(*e),
+        }
+    })
+}
+
+pub(crate) fn run_oracle_candidates(
     scene: &Tier3Scene,
     oracle: &dyn SpatialSiteOracle,
     budget: &mut scx_num::budget::Budget,

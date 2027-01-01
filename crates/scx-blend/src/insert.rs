@@ -2319,6 +2319,12 @@ pub enum InsertError {
         /// The least size that builds, in mm.
         fits: f64,
     },
+    /// The rule-based planner refused the request up front with a named geometric or policy rule
+    /// and its offending entities.
+    RuleRefusal(Box<crate::RuleRefusal>),
+    /// The read-only fact reader could not evaluate a required geometric fact and refused without
+    /// guessing, carrying the exact unreadable fact and its offending entities.
+    UnreadFact(Box<crate::rules::UnreadFact>),
 }
 
 impl InsertError {
@@ -2519,6 +2525,8 @@ impl InsertError {
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Foot(cause) => cause.kind(),
+            Self::RuleRefusal(cause) => cause.kind(),
+            Self::UnreadFact(cause) => cause.kind(),
         }
     }
 
@@ -2805,6 +2813,8 @@ impl InsertError {
             Self::NearStraight { .. } => "blend_near_straight",
             Self::TooLarge { .. } => "blend_too_large",
             Self::TooSmall { .. } => "blend_too_small",
+            Self::RuleRefusal(cause) => cause.name(),
+            Self::UnreadFact(cause) => cause.name(),
         }
     }
 
@@ -3478,6 +3488,8 @@ impl fmt::Display for InsertError {
                 "the rounds at the vertex turn by a sine of {sine:e}, too near straight to place \
                  their mitre: it may drift {drift:e} mm along them (row BL39)"
             ),
+            Self::RuleRefusal(cause) => write!(f, "{cause}"),
+            Self::UnreadFact(cause) => write!(f, "{cause}"),
         }
     }
 }
@@ -51112,6 +51124,8 @@ impl scx_brep::Located for InsertError {
                 cause,
             } => [face.loci(), vertex.loci(), cause.loci()].concat(),
             Self::Lineage(c0) => c0.loci(),
+            Self::RuleRefusal(cause) => cause.loci(),
+            Self::UnreadFact(cause) => cause.loci(),
             Self::TooLarge { edge, site, .. } => [edge.loci(), site.loci()].concat(),
             Self::OtherDocument
             | Self::ExecutorIncomplete
@@ -51172,6 +51186,8 @@ impl InsertError {
             Self::CutsStanding { edge, wall, face } => {
                 [edge.loci(), wall.loci(), face.loci()].concat()
             }
+            Self::RuleRefusal(cause) => cause.loci(),
+            Self::UnreadFact(cause) => cause.loci(),
             Self::Crease { .. }
             | Self::KeptEdge { .. }
             | Self::Geom { .. }

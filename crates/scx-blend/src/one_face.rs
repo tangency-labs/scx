@@ -164,6 +164,14 @@ pub(crate) struct Parted {
     of: BTreeMap<EdgeId, EdgeId>,
 }
 
+impl Parted {
+    /// Changes recorded when parting faces, used to map normalized entity IDs back to caller IDs.
+    #[must_use]
+    pub(crate) const fn changes(&self) -> &Changes {
+        &self.changes
+    }
+}
+
 /// How many samples between the two sides the line is placed by.
 const PLACES: u32 = 64;
 
