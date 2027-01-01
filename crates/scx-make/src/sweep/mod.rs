@@ -88,6 +88,7 @@ pub use sized::shown_clear;
 mod ends;
 mod flat_loss;
 mod locus;
+mod outline;
 mod outrun;
 pub(crate) mod rail;
 pub mod skin;
@@ -95,6 +96,7 @@ mod walls;
 
 pub use bridges::{sweep_path, sweep_path_reaching};
 pub use clear::{Sections, Spread, Stretches};
+pub use outline::Outline;
 pub use rail::{Rail, RailFault};
 pub use walls::{CornerFaces, SweepFaces};
 

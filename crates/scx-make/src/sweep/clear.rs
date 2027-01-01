@@ -151,8 +151,21 @@
 //!   their frames' along lines and arcs, `W` the most `|q - p0|`). Past that in one sign, the
 //!   second part's sections miss every plane of the first's. Either way round.
 //!
+//! - **Outlines apart** (PF14078; where the caller gives the profile's [`Outline`] and each
+//!   stretch's frame, [`Stretches::clear_of_itself_on`]). The rules above read a section by its
+//!   farthest reach, whichever way it points, or by its plane, so the turns of a coil of a tall
+//!   section were told apart only from a pitch of about twice that reach on. Here two stretches are
+//!   read by where their sections lie: a direction along which every section of one lies before
+//!   every section of the other, bounded over the two stretches by their control points and their
+//!   frames' turns (module `outline`). A span's frame is its start station's, turned by the least
+//!   turn from tangent to tangent; the twist left about the tangent is the area on the sphere
+//!   between the tangents' curve and the arc from its start to its end ([`twist`]), and the next
+//!   station's frame is read as in "Planes apart". A run of whole stretches is read from the start
+//!   of its middle one, both ways, its tangents' and its frames' turns added up, so the pairs do not
+//!   grow with the stations' density here either.
+//!
 //! A pair still undecided when both parts are smaller than the reach over [`LEAST`], or
-//! after [`MOST_PAIRS`] pairs, is refused: [`Refusal::MeetsItself`], at the two parts'
+//! after [`MOST_PAIRS`] pairs (more where the outlines are read, by the path's turning), is refused: [`Refusal::MeetsItself`], at the two parts'
 //! fractions of the path. No sample decides; along lines and arcs every bound is exact up to
 //! rounding (the boxes widened by it). Along a free-form path the normals between stations
 //! are the skin's own frames bounded as above, as the skin between stations is Sampled
@@ -165,6 +178,7 @@ use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
+use super::outline::{ASKED, Carried, Outline};
 use crate::error::Refusal;
 use crate::frames::Rotation;
 
@@ -174,6 +188,15 @@ use crate::frames::Rotation;
 /// settles in 606 to 1,750 pairs by the quarter-turn rule (PF4864; 79K to 358K without it,
 /// PF2848). A path that runs into itself refuses at [`LEAST`] or here.
 pub const MOST_PAIRS: usize = 1 << 15;
+
+/// Where the outlines are read, on the caller's budget ([`Stretches::clear_of_itself_on`]), the most
+/// pairs grow with how far the path turns, as those a coil takes do: this many for every whole turn,
+/// and never fewer than [`MOST_PAIRS`]. A spring of a tall section takes about 1,500 a turn.
+const PAIRS_A_TURN: f64 = 16384.0;
+
+/// A path goes on between two of its parts while they lie farther apart than this share of its length
+/// between them: round a quarter turn it is 0.90.
+const RUNS_ON: f64 = 0.9;
 
 /// How many pairs are tried between two asks of a caller that meters the walk
 /// ([`Stretches::clear_where_it_comes_back_on`]).
@@ -236,8 +259,12 @@ struct Stretch {
     to: Option<Vec3>,
     /// The frame carrying the path's start's section to the stretch's start, where the caller
     /// gives it (lines and arcs, module docs "Sections across"): along an arc it turns with
-    /// the arc, along a line it stays.
+    /// the arc, along a line it stays. A span's too ("Outlines apart").
     frame: Option<Rotation>,
+    /// The most the frames along it turn besides the least turn from its start's tangent to the
+    /// one there (radians; module docs, "Outlines apart"): a line's and an arc's slack. Infinite
+    /// where it has no frame or no bound is known.
+    spin: f64,
     /// Where the whole path lies in one plane: its unit normal, about which the frame turns
     /// with the tangent (module docs, "Bent window"); a span's pieces read their normal there
     /// in closed form, within `slack` radians.
@@ -356,6 +383,7 @@ impl Stretches {
             length: (b - a).length() * (1.0 + gamma(4)),
             to: None,
             frame,
+            spin: slack,
             bend: None,
             slack: 0.0,
         });
@@ -420,6 +448,7 @@ impl Stretches {
                 length: radius * step.abs() * (1.0 + gamma(8)),
                 to: None,
                 frame: frame.map(|f| turned.after(&f)),
+                spin: slack,
                 bend: None,
                 slack: 0.0,
             });
@@ -434,7 +463,20 @@ impl Stretches {
     pub fn span(
         &mut self,
         ctrl: &[H],
+        normals: (Vec3, Vec3),
+        kappa: f64,
+        at: [f64; 2],
+    ) -> Option<()> {
+        self.span_framed(ctrl, normals, None, kappa, at)
+    }
+
+    /// [`Stretches::span`] with the frames carrying the path's start's section to its start and its
+    /// end (module docs, "Outlines apart").
+    pub fn span_framed(
+        &mut self,
+        ctrl: &[H],
         (from, to): (Vec3, Vec3),
+        frames: Option<(Rotation, Rotation)>,
         kappa: f64,
         at: [f64; 2],
     ) -> Option<()> {
@@ -447,6 +489,9 @@ impl Stretches {
         h.get_mut(..ctrl.len())?.copy_from_slice(ctrl);
         let n = ctrl.len() - 1;
         let length = polygon(n, &h);
+        let (frame, spin) = frames
+            .and_then(|(a, b)| Some((a, spin_over(n, &h, kappa * length, (&a, &b))?)))
+            .map_or((None, f64::INFINITY), |(a, spin)| (Some(a), spin));
         self.list.push(Stretch {
             course: Course::Span { n, h },
             at,
@@ -456,7 +501,8 @@ impl Stretches {
             exact: None,
             length,
             to: Some(to),
-            frame: None,
+            frame,
+            spin,
             bend: None,
             slack: 0.0,
         });
@@ -470,8 +516,27 @@ impl Stretches {
     ///
     /// [`Refusal::MeetsItself`] for two parts of the path not proved apart.
     pub fn clear_of_itself(&self, sections: &Sections, zone: f64) -> Result<(), Refusal> {
-        let Ok(clear) = self.guard(sections, zone, None, &mut free);
+        let Ok(clear) = self.guard(sections, zone, (None, None), &mut free);
         clear
+    }
+
+    /// [`Stretches::clear_of_itself`] with the sections read where they lie too (module docs,
+    /// "Outlines apart"), by the profile's `outline` and the stretches' frames, on a caller's budget
+    /// or stop, asked as in [`Stretches::clear_where_it_comes_back_on`] and before every pair's
+    /// outlines are read. Inside it is the verdict.
+    ///
+    /// # Errors
+    ///
+    /// What `spend` gives, which ends the walk: that is no verdict on the path.
+    pub fn clear_of_itself_on<E>(
+        &self,
+        sections: &Sections,
+        zone: f64,
+        outline: Option<&Outline>,
+        spend: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<(), Refusal>, E> {
+        spend(self.list.len())?;
+        self.guard(sections, zone, (None, outline), spend)
     }
 
     /// [`Stretches::clear_of_itself`] for a section square to the path (PF4127, the square
@@ -490,7 +555,7 @@ impl Stretches {
         zone: f64,
         offsets: &[Vec3],
     ) -> Result<(), Refusal> {
-        let Ok(clear) = self.guard(sections, zone, Some(offsets), &mut free);
+        let Ok(clear) = self.guard(sections, zone, (Some(offsets), None), &mut free);
         clear
     }
 
@@ -509,16 +574,16 @@ impl Stretches {
         spend: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), Refusal>, E> {
         spend(self.list.len())?;
-        self.guard(sections, zone, Some(offsets), spend)
+        self.guard(sections, zone, (Some(offsets), None), spend)
     }
 
     /// The guard (module docs); `square` the square plain sweep's reading
-    /// ([`Stretches::clear_where_it_comes_back`]).
+    /// ([`Stretches::clear_where_it_comes_back`]), `outline` the profile's for "Outlines apart".
     fn guard<E>(
         &self,
         sections: &Sections,
         zone: f64,
-        square: Option<&[Vec3]>,
+        (square, outline): (Option<&[Vec3]>, Option<&Outline>),
         spend: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), Refusal>, E> {
         let Some(first) = self.list.first() else {
@@ -571,6 +636,7 @@ impl Stretches {
             least: sections.reach / LEAST,
             bend: bend.is_some(),
             square,
+            outline,
             // the carried point's height off the plane and the plane's offset (module docs,
             // "Bent window"): `B . n` is the start's all along
             drift: bend.map_or(0.0, |axis| {
@@ -593,7 +659,14 @@ impl Stretches {
                 (most, a * (1.0 - gamma(4)) - slack * (1.0 + gamma(4)))
             }),
         };
-        guard.settle(spend)
+        let turned = tree.turn(0, list.len());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let most = if outline.is_some() && turned.is_finite() {
+            MOST_PAIRS.max((turned / core::f64::consts::TAU * PAIRS_A_TURN) as usize)
+        } else {
+            MOST_PAIRS
+        };
+        guard.settle(most, spend)
     }
 
     /// The unit normal of the plane the whole path lies in (within rounding), where it does
@@ -878,18 +951,86 @@ impl Stretch {
         self.frame.map(|f| (at, f))
     }
 
+    /// The turn of the tangent from this stretch's end to the start of `next`, and the angle from
+    /// its frame there, its start's turned as the tangent, to that of `next`. `None` where either
+    /// does not show.
+    fn meets(&self, next: &Self) -> Option<(f64, f64)> {
+        let (from, to) = (self.frame?, next.frame?);
+        let ends = |s: &Self| match s.course {
+            Course::Line { a, b } => Some(((b - a, 0.0), (b - a, 0.0))),
+            Course::Arc {
+                centre,
+                axis,
+                from,
+                angle,
+            } => {
+                let way = axis.as_vec().cross(from - centre) * angle.signum();
+                Some(((way, 0.0), (Rotation::about(axis, angle).apply(way), 0.0)))
+            }
+            Course::Span { n, h } => Some((start_tangent(n, &h)?, end_tangent(n, &h)?)),
+        };
+        let ((a, e0), (b, e1)) = ends(self)?;
+        let ((c, e2), _) = ends(next)?;
+        let there = match self.course {
+            // the least turn would lose which way round a half turn goes
+            Course::Arc { axis, angle, .. } => Rotation::about(axis, angle).after(&from),
+            _ => least(a, b).map_or(from, |turn| turn.after(&from)),
+        };
+        let off = gamma(32);
+        Some((
+            angle(b, c) + e1 + e2 + off,
+            there.angle_to(&to) + e0 + e1 + off,
+        ))
+    }
+
+    /// The stretch as "Outlines apart" reads it, `hull` its own hull's points; `None` where the
+    /// caller gave no frame.
+    fn carried<'a>(&self, hull: &'a [Point3]) -> Option<Carried<'a>> {
+        let frame = self.frame?;
+        let (from, way, off, turn) = match self.course {
+            Course::Line { a, b } => (a, b - a, 0.0, 0.0),
+            Course::Arc {
+                centre,
+                axis,
+                from,
+                angle,
+            } => {
+                let way = axis.as_vec().cross(from - centre);
+                (from, way * angle.signum(), 0.0, angle.abs())
+            }
+            Course::Span { n, h } => {
+                let (way, off) = start_tangent(n, &h)?;
+                let from = points(n, &h).next()?;
+                (from, way, off, self.kappa * self.length)
+            }
+        };
+        Some(Carried {
+            from,
+            tangent: (way.normalized()?.as_vec(), off + gamma(16)),
+            hull,
+            frame,
+            turn: turn * (1.0 + gamma(8)),
+            spin: self.spin,
+            long: 0.0,
+            strays: 0.0,
+        })
+    }
+
     /// The stretch's piece between its own parameters `t0 < t1` (in `[0, 1]`: a line's and
     /// a span's own, an arc's share of its angle), its normal turned to the piece's start
     /// where that is known in closed form (an arc's).
     fn sub(&self, t0: f64, t1: f64) -> Self {
         let share = t1 - t0;
-        // the frame at the piece's start: an arc's turned with it, a line's the same
-        let frame = match self.course {
-            Course::Arc { axis, angle, .. } => self
-                .frame
-                .map(|f| Rotation::about(axis, angle * t0).after(&f)),
-            Course::Line { .. } => self.frame,
-            Course::Span { .. } => None,
+        // the frame at the piece's start: an arc's turned with it, a line's the same, a span's
+        // below
+        let (mut frame, mut spin) = match self.course {
+            Course::Arc { axis, angle, .. } => (
+                self.frame
+                    .map(|f| Rotation::about(axis, angle * t0).after(&f)),
+                self.spin,
+            ),
+            Course::Line { .. } => (self.frame, self.spin),
+            Course::Span { .. } => (None, f64::INFINITY),
         };
         let (course, normal, turn, length) = match self.course {
             Course::Line { a, b } => (
@@ -926,6 +1067,16 @@ impl Stretch {
                 let (head, _) = split(n, &h, t1);
                 let (_, tail) = split(n, &head, if t1 > 0.0 { t0 / t1 } else { 0.0 });
                 let length = polygon(n, &tail);
+                // the start's frame turned as the tangent, the twist up to here and over the piece
+                // in its spin
+                if let Some(f) = self.frame
+                    && let Some((a, e0)) = start_tangent(n, &h)
+                    && let Some((b, e1)) = start_tangent(n, &tail)
+                    && let Some(more) = twist(n, &tail, self.kappa * length)
+                {
+                    frame = Some(least(a, b).map_or(f, |turn| turn.after(&f)));
+                    spin = self.spin + more + e0 + e1 + gamma(32);
+                }
                 // the frame turns with the tangent: in a plane about its normal (module docs,
                 // "Bent window"), in space by the least turn within a bound (module docs,
                 // "Planes apart"). The piece's normal is the start's turned as far as the
@@ -968,6 +1119,7 @@ impl Stretch {
             length,
             to: None,
             frame,
+            spin,
             ..*self
         }
     }
@@ -1029,9 +1181,75 @@ fn angle(a: Vec3, b: Vec3) -> f64 {
 
 /// `v` turned as the least rotation taking `a`'s direction to `b`'s does.
 fn least_turn(a: Vec3, b: Vec3, v: Vec3) -> Vec3 {
-    a.cross(b)
-        .normalized()
-        .map_or(v, |axis| Rotation::about(axis, angle(a, b)).apply(v))
+    least(a, b).map_or(v, |turn| turn.apply(v))
+}
+
+/// The least rotation taking `a`'s direction to `b`'s; `None` where they run one way.
+fn least(a: Vec3, b: Vec3) -> Option<Rotation> {
+    let axis = a.cross(b).normalized()?;
+    Some(Rotation::about(axis, angle(a, b)))
+}
+
+/// The most the frames along the span `h` (degree `n`), its tangent turning at most `whole`, turn
+/// besides the least turn from its start's tangent (radians): its own [`twist`], and how far the
+/// frame at its end, the second of `frames`, lies from the first so turned. `None` where no bound is
+/// known.
+fn spin_over(
+    n: usize,
+    h: &[H; MOST_CTRL],
+    whole: f64,
+    (from, to): (&Rotation, &Rotation),
+) -> Option<f64> {
+    let twist = twist(n, h, whole)?;
+    let ((a, e0), (b, e1)) = (start_tangent(n, h)?, end_tangent(n, h)?);
+    let met = least(a, b).map_or(*from, |turn| turn.after(from));
+    Some(met.angle_to(to) + twist + e0 + e1 + gamma(32))
+}
+
+/// The most the rotation-minimising frame turns about the tangent besides the least turn from the
+/// start's tangent, anywhere along the span `h` (degree `n`) whose tangent turns at most `whole`
+/// (radians). `None` past 2.
+///
+/// It is the area on the unit sphere between the tangents' curve and the great arc back to its
+/// start: at most `whole^2 / 2` (module `clear`, "Planes apart"). Read by heights over the great
+/// circle through the start's and the end's tangents it is the integral of `sin(height)` over the
+/// longitude run, so at most `tan(e) whole` along the curve and as much along the arc back, `e` the
+/// most height. Every tangent is a sum of the control polygon's sides with weights of one sign, so
+/// its height is at most the sides' greatest over the cosine of their greatest angle from the
+/// start's.
+fn twist(n: usize, h: &[H; MOST_CTRL], whole: f64) -> Option<f64> {
+    let whole = whole * (1.0 + gamma(8));
+    if whole.is_nan() || whole > 2.0 {
+        return None;
+    }
+    let plain = 0.5 * whole * whole;
+    let flat = || {
+        let ((a, e0), (b, e1)) = (start_tangent(n, h)?, end_tangent(n, h)?);
+        let (a, up) = (a.normalized()?.as_vec(), a.cross(b).normalized()?.as_vec());
+        // the circle is off by the ends' own rounding over the angle between them
+        let between = angle(a, b);
+        let (mut height, mut least) = ((e0 + e1) / between, 1.0_f64);
+        let scale = points(n, h).fold(0.0_f64, |s, p| s.max(p.to_vec().length()));
+        let mut ends = points(n, h);
+        let mut last = ends.next()?;
+        for p in ends {
+            let side = p - last;
+            last = p;
+            let Some(way) = side.normalized() else {
+                continue;
+            };
+            let off = gamma(64) * scale / side.length();
+            height = height.max((e0 + e1) / between + way.dot(up).abs() + off);
+            least = least.min(way.dot(a) - off - e0);
+        }
+        // perf: a quarter turn and sides within 60 degrees of the start's, else the plain bound
+        if whole > core::f64::consts::FRAC_PI_2 || least < 0.5 {
+            return None;
+        }
+        let sin = height / least;
+        (sin < 0.5).then(|| 2.0 * whole * sin / (1.0 - sin * sin).sqrt() * (1.0 + gamma(8)))
+    };
+    Some(flat().map_or(plain, |t| t.min(plain)))
 }
 
 /// The signed angle (right-handed about the unit `axis`) from `a` to `b`, both square to it.
@@ -1224,6 +1442,77 @@ impl Tree {
     }
 }
 
+/// What "Outlines apart" reads of a run of whole stretches, added up before each.
+struct Turns {
+    /// The most the tangent turns, the joints' own turns with it.
+    tangent: Vec<f64>,
+    /// The joints' turns alone.
+    joint: Vec<f64>,
+    /// The most the frames turn besides ([`Stretch::spin`]), and from each stretch's end to the
+    /// next one's start.
+    spin: Vec<f64>,
+}
+
+impl Turns {
+    fn over(leaves: &[Stretch]) -> Self {
+        let mut out = Self {
+            tangent: vec![0.0],
+            joint: vec![0.0],
+            spin: vec![0.0],
+        };
+        let (mut tangent, mut joint, mut spin) = (0.0, 0.0, 0.0);
+        for (i, s) in leaves.iter().enumerate() {
+            let met = leaves.get(i + 1).map_or(Some((0.0, 0.0)), |n| s.meets(n));
+            let (bend, off) = met.unwrap_or((f64::INFINITY, f64::INFINITY));
+            tangent += s.kappa * s.length + bend;
+            joint += bend;
+            spin += s.spin + off;
+            out.tangent.push(tangent);
+            out.joint.push(joint);
+            out.spin.push(spin);
+        }
+        out
+    }
+
+    /// The sum over the leaves `lo..hi` of one of the lists, rounded up; infinite past a stretch
+    /// no bound is known for.
+    fn between(list: &[f64], lo: usize, hi: usize) -> f64 {
+        match (list.get(lo), list.get(hi)) {
+            (Some(a), Some(b)) if b.is_finite() => (b - a) + 2.0 * gamma(list.len() + 4) * b,
+            _ => f64::INFINITY,
+        }
+    }
+
+    /// The leaves `lo..hi` as "Outlines apart" reads them, from the start of their middle one both
+    /// ways. `None` where a frame or a bound is missing, or they turn too far for the bound to show
+    /// anything.
+    fn run<'h>(
+        &self,
+        leaves: &[Stretch],
+        tree: &Tree,
+        lo: usize,
+        hi: usize,
+    ) -> Option<Carried<'h>> {
+        let mid = lo + (hi - lo) / 2;
+        let from = leaves.get(mid)?.carried(&[])?;
+        let most = |list: &[f64]| Self::between(list, lo, mid).max(Self::between(list, mid, hi));
+        let (turn, joint) = (most(&self.tangent), most(&self.joint));
+        if turn > 1.0 {
+            return None;
+        }
+        let long = tree.length(lo, mid).max(tree.length(mid, hi));
+        let (_, kappa) = tree.range(lo, hi);
+        Some(Carried {
+            turn,
+            // the least turn from the middle and the stretches' frames between them
+            spin: most(&self.spin) + 0.5 * turn * turn,
+            long,
+            strays: (0.5 * kappa * long + joint) * long * (1.0 + gamma(8)),
+            ..from
+        })
+    }
+}
+
 fn build(
     (base, leaves): (&[Aabb], &[Stretch]),
     lo: usize,
@@ -1296,6 +1585,8 @@ struct Guard<'a> {
     /// The square plain sweep's reading (module docs, "Runs on", "Sections across"): the
     /// profile's points' offsets from the path's start.
     square: Option<&'a [Vec3]>,
+    /// The profile's outline, for "Outlines apart".
+    outline: Option<&'a Outline>,
     leaves: &'a [Stretch],
     reach: f64,
     /// [`Sections::width`].
@@ -1663,6 +1954,43 @@ impl Guard<'_> {
         side((&sa, pa), (&sb, pb, mb)) || side((&sb, pb), (&sa, pa, ma))
     }
 
+    /// Whether the sections along one framed stretch lie apart from those along the other where they
+    /// really lie (module docs, "Outlines apart").
+    fn outlines_apart(&self, outline: &Outline, turns: &Turns, a: &Read, b: &Read) -> bool {
+        let (mut ha, mut hb) = ([Point3::ORIGIN; MOST_CTRL], [Point3::ORIGIN; MOST_CTRL]);
+        match (
+            self.carried(turns, a, &mut ha),
+            self.carried(turns, b, &mut hb),
+        ) {
+            (Some(a), Some(b)) => outline.apart(&a, &b, self.zone),
+            _ => false,
+        }
+    }
+
+    /// The part `r` as "Outlines apart" reads it: a stretch by its own hull, written to `hull`, a run
+    /// of them from the start of its middle one both ways. `None` where a frame or a bound is
+    /// missing, or a run turns too far for the bound to show anything.
+    fn carried<'h>(
+        &self,
+        turns: &Turns,
+        r: &Read,
+        hull: &'h mut [Point3; MOST_CTRL],
+    ) -> Option<Carried<'h>> {
+        if let Some(s) = r.one {
+            let n;
+            (*hull, n) = s.hull();
+            return s.carried(hull.get(..n)?);
+        }
+        turns.run(self.leaves, self.tree, r.lo, r.hi)
+    }
+
+    /// Whether the path has come back between `p` and `q`: their boxes lie nearer than most of its
+    /// length between them. Sections next to each other along a path that runs on are one behind
+    /// the other, which no direction square to it shows: their outlines are not asked for.
+    fn comes_back(&self, p: &Read, q: &Read) -> bool {
+        p.bbox.gap(&q.bbox) < RUNS_ON * self.tree.length(p.hi, q.lo)
+    }
+
     fn refuse(&self, p: &Read, q: &Read) -> Refusal {
         let at = |r: &Read| {
             r.one.map_or_else(
@@ -1676,13 +2004,16 @@ impl Guard<'_> {
         }
     }
 
+    /// Reads the pairs, `most` of them at most.
     fn settle<E>(
         &self,
+        most: usize,
         spend: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), Refusal>, E> {
         let root = Part::Node(0);
         let mut stack: Vec<(Part, Part, bool)> = vec![(root, root, true)];
         let mut tried = 0_usize;
+        let mut turns = None;
         while let Some((p, q, same)) = stack.pop() {
             if tried.is_multiple_of(PAIRS_AT_ONCE) {
                 spend(PAIRS_AT_ONCE)?;
@@ -1696,7 +2027,7 @@ impl Guard<'_> {
                 {
                     continue;
                 }
-                if tried > MOST_PAIRS || pr.bbox.diameter() <= self.least {
+                if tried > most || pr.bbox.diameter() <= self.least {
                     return Ok(Err(self.refuse(&pr, &pr)));
                 }
                 let Some((a, b)) = self.split(&p) else {
@@ -1730,8 +2061,24 @@ impl Guard<'_> {
             if self.local(&pr, &qr) {
                 continue;
             }
+            if let Some(outline) = self.outline
+                && self.comes_back(&pr, &qr)
+            {
+                // perf: the turns are added up once, and only where a pair comes to this
+                let turns = match &mut turns {
+                    Some(turns) => turns,
+                    none => {
+                        spend(self.leaves.len())?;
+                        none.insert(Turns::over(self.leaves))
+                    }
+                };
+                spend(ASKED)?;
+                if self.outlines_apart(outline, turns, &pr, &qr) {
+                    continue;
+                }
+            }
             let (dp, dq) = (pr.bbox.diameter(), qr.bbox.diameter());
-            if tried > MOST_PAIRS || (dp <= self.least && dq <= self.least) {
+            if tried > most || (dp <= self.least && dq <= self.least) {
                 return Ok(Err(self.refuse(&pr, &qr)));
             }
             // the larger part first
@@ -1756,3 +2103,6 @@ impl Guard<'_> {
         Ok(Ok(()))
     }
 }
+
+#[cfg(test)]
+mod tests;

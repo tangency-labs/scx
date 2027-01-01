@@ -182517,3 +182517,27 @@ Tests: scx-offset `part_gone`, volumes, turns and places by hand.
 - **Left, as on the base.** Spline copies of two faces in one plane are refused by name, whichever of them moves. A boss or a pit that shares its hole with a level face goes along under `Stop` too, with the warnings `EndNotDecided` and `FaceUsedUp`; lowered short of it, `offset_faces` and `direct::move_faces` refuse by name and the local move builds. With a round face on the body, a move past a boss beside or near a level face is refused.
 - pin-shape: none. sampled: none new. retries: none. slow-downs: none expected; not measured.
 - Tests: `level_middle.rs`.
+
+## PF14078 as built (01-01), issue #4804: a spring's turns are told apart by where its section lies
+
+- **Was.** A section that leans to its path is held clear of itself by `scx_make::sweep::clear` (PF2805). It read a section by its
+  farthest reach from the path, whichever way that points, or by its plane. Two turns of a coil were told apart only by the balls of that reach,
+  so from a pitch of about twice it on: a bar 1 x 6 upright beside a helix of radius 10 was refused `MeetsItself` up to a pitch of 12, though
+  its turns clear each other from 6.083 on. solidcore skins such a path without looking.
+- **Now** ("Outlines apart", new module `sweep/outline.rs`): two stretches of path are clear where one direction shows every section along one
+  before every section along the other. The profile is read by the convex polygon round it (each side's control points, halved until within 1e-5
+  of the reach), carried by the stations' frames; what the path runs and the frames turn along the stretches bounds the rest. The direction
+  is found by Gilbert, Johnson and Keerthi's walk in the plane square to the path; any direction proves, so a poor one only costs a cut. Runs
+  of whole stretches are read at once. Asked only where the path comes back: where two parts lie nearer than 0.9 of the length between them.
+- **The frame between two tangents.** The twist left between the least turn and the rotation-minimising frame is the area on the
+  sphere between the tangents' curve and the great arc. It is bounded by how far the control polygon's sides stand off the plane of the end
+  tangents, of third order for a short span, where `L^2 / 2` was used before (and still is for "Planes apart").
+- **Budget.** The guard along free-form paths is paid by the caller and hears the stop now, before it works. Where the outlines are read the most pairs grow
+  with the path's turning (16,384 a turn, never under `MOST_PAIRS`).
+- **Measured** (CI, one run, best of 3, Sample, main 9a18bf7e7f / branch): bar 1 x 6 at pitch 12.5, 4 turns 3,263 / 88 ms; at 14, 10 turns 7,977 / 255 ms; round
+  wire of radius 1, pitch 3, 10 turns 73 / 78 ms, of radius 2, pitch 6 71 / 74 ms; a square wire of 2, pitch 4 76 / 78 ms. The bars gain because the loose
+  curvature bounds now settle them, and the sharp ones are not searched for. A spring that meets itself still asks for those: 3.3 / 3.4 s.
+- **Left.** The convex polygon stands for the section: turns of a hollow section (a C) that reach into each other without touching are still
+  refused. The exact route along lines and arcs (`scx_make::sweep`) keeps its own reading. Turns 0.037 apart build; nearer ones were not tried, and may be refused for want of pairs.
+- pin-shape: none. sampled: none new (the frames are the skin's own, `Owed::PathSkin`). retries: none new.
+- Tests: `tall_springs.rs`, `sweep/clear/tests.rs`.
