@@ -240,7 +240,7 @@ impl Ivl {
             let (lo, hi) = (a - direct_widening(a.abs()), b + direct_widening(b.abs()));
             // perf: one comparison of the two; a test of `a` and `b` before it took longer.
             if lo.is_nan() || hi.is_nan() {
-                return Self::past_largest(a, b);
+                return Self::past_largest(lo, hi);
             }
             return Self::new(lo, hi);
         }
@@ -251,28 +251,24 @@ impl Ivl {
     #[inline(never)]
     fn checked_slow(a: f64, b: f64) -> Self {
         if a.is_nan() || b.is_nan() {
-            Self::whole()
-        } else {
-            Self::past_largest(a, b)
+            return Self::whole();
         }
+        let (lo, hi) = (round_down(a), round_up(b));
+        if lo.is_nan() || hi.is_nan() {
+            return Self::past_largest(lo, hi);
+        }
+        Self::new(lo, hi)
     }
 
-    /// `[a, b]` rounded outward, neither a NaN, where either may be past the largest double: out
-    /// of line, as it is rare.
+    /// `[lo, hi]`, the widened ends of numbers or infinities: a NaN is `inf - inf`, the end of a
+    /// result past the largest double. Out of line, as it is rare.
     #[cold]
     #[inline(never)]
-    fn past_largest(a: f64, b: f64) -> Self {
-        let lo = if a == f64::INFINITY {
-            f64::MAX
-        } else {
-            round_down(a)
-        };
-        let hi = if b == f64::NEG_INFINITY {
-            f64::MIN
-        } else {
-            round_up(b)
-        };
-        Self::new(lo, hi)
+    fn past_largest(lo: f64, hi: f64) -> Self {
+        Self::new(
+            if lo.is_nan() { f64::MAX } else { lo },
+            if hi.is_nan() { f64::MIN } else { hi },
+        )
     }
 
     /// `sm_Positive(const sm_Ivl &)`: every number in it is positive.
