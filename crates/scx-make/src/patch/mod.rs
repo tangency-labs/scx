@@ -650,6 +650,15 @@ pub enum PatchRefusal {
         /// The surface's parameters there.
         uv: [f64; 2],
     },
+    /// A network whose surface isn't proved within the zone of every curve without a finer refit,
+    /// and one of its curves bends more tightly than the full check allows an edge to
+    /// ([`scx_curve::ShapeTest::Radius`]): the finer refit would bring that bend into the surface.
+    CurveBends {
+        /// The curve.
+        curve: usize,
+        /// Where it bends so.
+        at: Point3,
+    },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached. Or a held loft whose curves were brought to
     /// one weight isn't proved within the zone of a curve as it was given: that curve's bound.
@@ -996,6 +1005,7 @@ impl PatchError {
             | R::StrengthOutOfRange { .. }
             | R::StrengthFolds { .. }
             | R::SurfaceTurnsBack { .. }
+            | R::CurveBends { .. }
             | R::PastTolerance { .. }
             | R::Domain(_)
             | R::CornerDerivative { .. }
@@ -1044,6 +1054,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::StrengthOutOfRange { .. }) => "patch_strength_range",
             Self::Refused(PatchRefusal::StrengthFolds { .. }) => "patch_strength_folds",
             Self::Refused(PatchRefusal::SurfaceTurnsBack { .. }) => "patch_surface_turns_back",
+            Self::Refused(PatchRefusal::CurveBends { .. }) => "patch_curve_bends",
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
