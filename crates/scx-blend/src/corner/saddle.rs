@@ -34,8 +34,9 @@
 //! **Room** (the pin's): each pair edge must run on past the odd round's setback `R cot(theta)`
 //! by ten of the body's approximation tolerances, summed over every saddle corner on it; each
 //! odd edge past the pair radii of its saddle corners, so the second pass does not take the
-//! first pass's round whole (a plate rounded all round, `r_top + r_bot >= H`), except an odd
-//! edge of one overflowing corner (above), whose round the second pass takes whole. An odd edge's
+//! first pass's round whole (a plate rounded all round, `r_top + r_bot > H`), except an odd
+//! edge of one overflowing corner (above), whose round the second pass takes whole, and one used up
+//! exactly (below). An odd edge's
 //! other end must be a saddle corner of the same edge or carry no other asked edge, and no odd
 //! edge may be a pair edge elsewhere; but at a corner of one convexity and unequal radii the odd
 //! edge may end on any other asked edges (row `PF10347`, below). Where one end is a saddle corner of one convexity, or a
@@ -43,6 +44,19 @@
 //! pin leaves the first to its setback, which is not the torus): the passes roll the ball round
 //! the odd round there at any `R`, and only the one pass has a fold. A corner that fails any of
 //! these is not a saddle corner and keeps its route.
+//!
+//! **An odd edge used up exactly** (row `PF14138`): a plate's upright rounded `R` and the top edges
+//! that meet there rounded by the plate's thickness, or top and bottom edges by half of it. Read as
+//! past the thickness, the pair ran straight on and was cut off by the odd round, without the turn
+//! between them, and nothing said so. It is the limit of the corner below it ([`left_of`]): where the
+//! pair's rounds leave less than the resolution of a square odd edge, over it or under, the passes are
+//! taken at the radius that leaves nothing, and the turn ends on the far face. That holds below the
+//! fold of a mixed corner too, as the one pass has no wall there to end its turn on. Up to the ten
+//! tolerances above, the second pass builds on the strip that is left. Two are refused, naming a
+//! size that builds: a strip of one resolution to [`crate::insert::vertex_reach`], which may not go
+//! and which no pass builds, and an odd round of one convexity that is tighter than the pair's, as
+//! its patch ([`crate::tight`]) has no wall to end on. Past the thickness by a resolution or more the
+//! corner is dropped as before.
 //!
 //! **Nets** (rows `PF7351`, `PF7566`, `PF7638`). A corner of one convexity and unequal radii is
 //! taken beside nets too, flat or curved, with geometry promotion on or off: no net is read as
@@ -94,12 +108,13 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use super::hang::{Group, Kind, Picks, ends};
 use super::{away, ball_round, plane_round, same_radius, size_of};
 use crate::insert::RollRefusedWhy;
 use crate::plan::{Bend, Plan};
-use crate::{BlendAsk, CornerEvent, CornerKind, InsertError, SetbackWhy};
+use crate::{BlendAsk, CornerEvent, CornerKind, InsertError, SetbackWhy, Size};
 
 /// How near square (a cosine) to both pair edges the odd edge stands square to `A` (the pin's
 /// `1e-6`): the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
@@ -183,9 +198,22 @@ pub(crate) struct Saddle {
     pub(crate) in_turn: bool,
     /// The corners whose wall edge the first pass uses up (row `PF10876`).
     pub(crate) used_up: Vec<super::used_up_edge::UsedUp>,
+    /// Where the pair's rounds use up an odd edge exactly (row `PF14138`, module docs): each radius
+    /// asked, in mm, and the one it is built at, less than a resolution from it.
+    pub(crate) limits: Vec<[f64; 2]>,
 }
 
 impl Saddle {
+    /// `ask` at the radius it is built at ([`Saddle::limits`]).
+    pub(crate) fn sized(&self, ask: &BlendAsk) -> Size {
+        if let (Size::Radius(r), Section::Circle) = (&ask.size, ask.section)
+            && let Some([_, to]) = self.limits.iter().find(|l| same_radius(l[0], r.mm()))
+        {
+            return Size::Radius(Length::from_mm(*to));
+        }
+        ask.size.clone()
+    }
+
     /// The vertices [`rolled`] leaves to these passes: every corner but those of an odd edge
     /// taken with a corner of both bends under a curved or leaning face ([`SaddleCorner::beside`]).
     /// Where that edge's whole group of rounds can go first it does, and the edge's other corner
@@ -430,6 +458,7 @@ pub(crate) fn rolled(
         rolled: true,
         in_turn: false,
         used_up: Vec::new(),
+        limits: Vec::new(),
     }))
 }
 
@@ -891,6 +920,54 @@ struct Candidate {
     /// too (row `PF7198`), or under a curved or leaning face, which [`rolled`] or the one pass's
     /// wrapped round takes (row `PF8191`). Taken only with another saddle corner on its odd edge.
     companion: bool,
+    /// The odd round's radius, and whether its edge stands square to the pair's and the three rounds
+    /// bend one way.
+    odd_radius: f64,
+    square: bool,
+    one_bend: bool,
+}
+
+/// What the pair's rounds leave of an odd edge (row `PF14138`, module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LeftOf {
+    /// More than a pass needs, or less than nothing: what is there is the room's to say.
+    Roomy,
+    Past,
+    /// A strip that the second pass builds, though the one pass has no room for its patch.
+    Narrow,
+    /// A strip that stays and that no pass builds ([`crate::insert::vertex_reach`]).
+    Thin(f64),
+    /// Nothing, to within the resolution: the rounds are built to reach this far in all.
+    Nothing(f64),
+}
+
+/// What rounds that reach `reach` in all along the odd edge `e` leave of it.
+fn left_of(body: &Brep, e: EdgeId, reach: f64, tol: f64) -> LeftOf {
+    let ends = || {
+        let [s, t] = body.edge(e)?.ends();
+        Some([body.vertex(s)?.point(), body.vertex(t)?.point()])
+    };
+    let (Some(len), Some([p, q])) = (length_of(body, &[e]), ends()) else {
+        return LeftOf::Past;
+    };
+    let left = len - reach;
+    // a strip exactly as wide as the resolution stays, so the coordinates' rounding counts for it
+    let far = [p.x, p.y, p.z, q.x, q.y, q.z]
+        .iter()
+        .fold(reach, |m: f64, x| m.max(x.abs()));
+    let rounding = gamma(8) * far;
+    let zone = body.resolution().zone().mm();
+    if left.abs() < zone - rounding {
+        LeftOf::Nothing(len)
+    } else if left < 0.0 {
+        LeftOf::Past
+    } else if left <= crate::insert::vertex_reach(tol, rounding) {
+        LeftOf::Thin(left)
+    } else if left <= ROOM * tol {
+        LeftOf::Narrow
+    } else {
+        LeftOf::Roomy
+    }
 }
 
 /// The saddle passes of `asks` planned as `plan` on `body` (module docs); `None` where no
@@ -904,7 +981,8 @@ struct Candidate {
 /// A spent budget or a stop, or an edge at an overflowing corner's cliff whose convexity
 /// cannot be read ([`crate::rollover::cusp::is_concave`]; the pin's `is_concave_edge`);
 /// [`InsertError::MixedOrder`] where every odd edge hangs together with the pair of a corner that
-/// needs it first (row `PF10347`).
+/// needs it first (row `PF10347`); [`InsertError::TooLarge`] where the pair's rounds leave of an odd
+/// edge what no pass builds (row `PF14138`).
 pub(crate) fn saddle(
     body: &Brep,
     plan: &Plan,
@@ -948,6 +1026,23 @@ pub(crate) fn saddle(
     }
     if candidates.is_empty() {
         return Ok(None);
+    }
+    // what the pairs leave of each odd edge that stands square to them (row PF14138)
+    let mut spent: BTreeMap<EdgeId, (f64, bool)> = BTreeMap::new();
+    for c in &candidates {
+        let (reach, square) = spent.entry(c.corner.odd).or_insert((0.0, true));
+        *reach += c.corner.radius;
+        *square &= c.square;
+    }
+    let spent: BTreeMap<EdgeId, LeftOf> = spent
+        .into_iter()
+        .filter(|&(_, (_, square))| square)
+        .map(|(e, (reach, _))| (e, left_of(body, e, reach, tol)))
+        .collect();
+    let left = |c: &Candidate| spent.get(&c.corner.odd).copied().unwrap_or(LeftOf::Past);
+    // there the one pass has no wall left to end its turn on, below the fold either
+    for c in candidates.iter_mut().filter(|c| !c.corner.nets) {
+        c.companion &= matches!(left(c), LeftOf::Roomy | LeftOf::Past);
     }
     // a companion needs no passes of its own (rows PF7198, PF8191)
     let needed: BTreeSet<EdgeId> = candidates
@@ -1011,6 +1106,10 @@ pub(crate) fn saddle(
         }
     }
     let mut dropped: BTreeSet<EdgeId> = BTreeSet::new();
+    // the corners of odd edges used up exactly, with the radius each is built at, and those that
+    // leave a strip no pass builds: the odd edge, a pair edge and the radius that fits
+    let mut at_limit: BTreeMap<VertexId, f64> = BTreeMap::new();
+    let mut too_large: Vec<(EdgeId, EdgeId, f64)> = Vec::new();
     for c in &candidates {
         let o = c.corner.odd;
         let (reach, corners) = reaches.get(&o).copied().unwrap_or_default();
@@ -1020,9 +1119,37 @@ pub(crate) fn saddle(
         });
         // one overflowing corner on the odd edge: the second pass takes its round whole
         let single_overflow = c.overflows && corners == 1;
-        if crowded || !(single_overflow || fits(&[o], reach)) {
+        if crowded {
             dropped.insert(o);
+        } else if !single_overflow && !fits(&[o], reach) {
+            // a corner's share of `len`: all of it for one, half for each of two equal ones
+            let share = |len: f64| len * (c.corner.radius / reach);
+            // the pair's ball turns about the odd round only where that is no tighter
+            let turns = |r: f64| !c.one_bend || c.odd_radius > r - body.resolution().zone().mm();
+            let refused = match left(c) {
+                LeftOf::Nothing(len) if turns(share(len)) => {
+                    at_limit.insert(c.corner.vertex, share(len));
+                    None
+                }
+                LeftOf::Narrow => None,
+                LeftOf::Nothing(len) => Some(share(len) - reach_spare(tol, corners)),
+                LeftOf::Thin(strip) => {
+                    #[allow(clippy::cast_precision_loss)] // one corner or two
+                    let each = strip / corners as f64;
+                    Some(c.corner.radius + each - reach_spare(tol, corners))
+                }
+                LeftOf::Roomy | LeftOf::Past => {
+                    dropped.insert(o);
+                    None
+                }
+            };
+            if let Some(fits) = refused {
+                too_large.push((o, c.corner.pair[0], fits.max(0.0)));
+            }
         }
+    }
+    if let Some(&(_, edge, fits)) = too_large.iter().find(|(o, ..)| !dropped.contains(o)) {
+        return Err(InsertError::too_large(edge, fits));
     }
     candidates.retain(|c| !dropped.contains(&c.corner.odd));
     if candidates.is_empty() {
@@ -1098,15 +1225,64 @@ pub(crate) fn saddle(
     }) {
         return Ok(None);
     }
+    let limits = if at_limit.is_empty() {
+        Vec::new()
+    } else {
+        // each corner is read against the radii found before it, at most one a corner
+        stop.check()?;
+        let corners = candidates.len() as u64;
+        budget.charge(corners.saturating_mul(corners))?;
+        limits(&candidates, &at_limit, body.resolution().zone().mm())
+    };
     Ok(Some(Saddle {
         first,
         corners: candidates.into_iter().map(|c| c.corner).collect(),
+        limits,
         rolled: false,
         owed: Vec::new(),
         doubt: None,
         in_turn: false,
         used_up: Vec::new(),
     }))
+}
+
+/// How much less than what uses an odd edge up each of its `corners` leaves, for the size a refusal
+/// names: twice the room a pass needs, shared among them.
+#[allow(clippy::cast_precision_loss)] // one corner or two
+fn reach_spare(tol: f64, corners: usize) -> f64 {
+    2.0 * ROOM * tol / corners.max(1) as f64
+}
+
+/// Each pair radius of `candidates` whose odd edge is used up, and the one it is built at (`at`, by
+/// corner): the least, where one pair stands beside odd edges that differ by less than the
+/// resolution. An odd round as large as its pair's to within that is
+/// built at the pair's radius.
+fn limits(candidates: &[Candidate], at: &BTreeMap<VertexId, f64>, zone: f64) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    for c in candidates {
+        let Some(&built) = at.get(&c.corner.vertex) else {
+            continue;
+        };
+        let r = c.corner.radius;
+        match out.iter_mut().find(|l| same_radius(l[0], r)) {
+            Some(l) => l[1] = l[1].min(built),
+            None => out.push([r, built]),
+        }
+    }
+    let odd: Vec<[f64; 2]> = candidates
+        .iter()
+        .filter(|c| c.one_bend)
+        .filter_map(|c| {
+            let [_, built] = *out.iter().find(|l| same_radius(l[0], c.corner.radius))?;
+            ((c.odd_radius - built).abs() < zone).then_some([c.odd_radius, built])
+        })
+        .collect();
+    for l in odd {
+        if !out.iter().any(|x| same_radius(x[0], l[0])) {
+            out.push(l);
+        }
+    }
+    out
 }
 
 /// Of a convex corner at `v` of three asked plane rounds of one radius `r`, the slot in
@@ -1333,6 +1509,9 @@ fn candidate(
         overflows,
         unlike: !mixed && !overflows,
         companion,
+        odd_radius: big_r,
+        square,
+        one_bend: !mixed,
     })
 }
 
@@ -1392,6 +1571,9 @@ fn companion(
         overflows: false,
         unlike: false,
         companion: true,
+        odd_radius: 0.0,
+        square: false,
+        one_bend: false,
     }))
 }
 
