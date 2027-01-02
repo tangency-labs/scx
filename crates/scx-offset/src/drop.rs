@@ -1009,8 +1009,8 @@ pub(crate) fn hollow_dropped(
         let made = if let Some(cross) = crate::features::CrossHoles::of(src, &open, t, look, cx)? {
             let made = cross.cavity(src, &open, thickness, look, cx);
             Some(made.map_err(|e| wall(e, thickness, body))?)
-        } else if crate::features::bores_meet(src, &open, t, cx)?
-            || crate::features::breaks_out(src, &open, t, cx)?
+        } else if crate::features::bores_meet(src, &open, t, look, cx)?
+            || crate::features::breaks_out(src, &open, t, look, cx)?
         {
             let made = crate::features::cavity(src, &open, thickness, Join::Extend, look, cx)?;
             let lost = OffsetUnsupported::TopologyChanges {

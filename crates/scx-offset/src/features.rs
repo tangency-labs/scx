@@ -209,7 +209,7 @@ use crate::caps::{Walls, Work as CapWork};
 use crate::consumed::extent_by;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{
-    Join, Offset, counted, offset_body_by, offset_faces_opened, plane_loops_reading,
+    Join, Offset, counted, offset_body_by, offset_faces_opened, pay_outline, plane_loops_reading,
 };
 use crate::landing::Landed;
 use crate::shell::{Outer, Shelled, no_new_contact, opened_a_line, solid_boolean};
@@ -313,13 +313,17 @@ impl Feature {
 /// is no through feature, and the split declines rather than offsetting it as part of `A`
 /// (the shell's refusal stands).
 ///
-/// On no budget. A stop gives `None`, so the caller asks for it.
-pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
-    let work = &mut CapWork {
-        budget: &mut Budget::unlimited(),
-        stop: cx.stop,
-    };
-    pockets_on(body, &BTreeSet::new(), work).ok().flatten()
+/// All of it out of `look`.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+pub(crate) fn pockets(
+    body: &Brep,
+    look: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<Feature>>, OffsetError> {
+    pockets_on(body, &BTreeSet::new(), &mut work_of(look, cx.stop))
 }
 
 /// The pockets a split takes off, and the body they are read on. Where the body touches itself along an
@@ -334,8 +338,8 @@ pub(crate) struct Pockets {
 }
 
 impl Pockets {
-    /// Reads them, each of `holes` alone as a notch too ([`notches`]). The look for a touch comes out of `look`, and so does the whole reading of a body that
-    /// has one.
+    /// Reads them, each of `holes` alone as a notch too ([`notches`]): the look for a touch and the whole
+    /// reading out of `look`.
     ///
     /// # Errors
     ///
@@ -348,14 +352,9 @@ impl Pockets {
     ) -> Result<Self, OffsetError> {
         let apart = scx_local::touches_apart(body, look, cx).map_err(OffsetError::of_read)?;
         let Some((apart, _)) = apart else {
-            let mut free = Budget::unlimited();
-            let work = &mut work_of(&mut free, cx.stop);
-            let found = pockets_on(body, holes, work).ok().flatten();
-            // The convexity reads give up on a stop as on an undecided edge; a stop set while they
-            // ran is the split's (row `PF5346`), not a decline.
-            if cx.stop.is_set() {
-                return Err(OffsetError::Stopped);
-            }
+            // A stop set while the convexity reads ran is the split's (row `PF5346`), and so is a spent
+            // budget: neither is a decline.
+            let found = pockets_on(body, holes, &mut work_of(look, cx.stop))?;
             return Ok(Self { apart: None, found });
         };
         Self::on_copy(apart, holes, look, cx)
@@ -2330,6 +2329,7 @@ fn over_face(
     };
     let frame = plane.frame();
     let (u, v) = (frame.x().as_vec(), frame.y().as_vec());
+    pay_outline(x, budget, cx.stop)?;
     let Some(mut loops) =
         plane_loops_reading(x, frame.origin(), u, v, Some(res.zone().mm()), ellipses)
     else {
@@ -2528,7 +2528,7 @@ const fn work_of<'a>(budget: &'a mut Budget, stop: &'a Stop) -> CapWork<'a> {
 }
 
 /// `n` as units of a budget.
-fn count(n: usize) -> u64 {
+pub(crate) fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
@@ -2547,8 +2547,16 @@ fn runs_outer(
     lp.is_outer_paid(surface, |units| pay(work, count(units)))
 }
 
+/// Pays for the box of `f` in its parameters ([`Face::uv_box`]) and reads it: the same sum whether it was
+/// read before or not, and a spent budget or a stop ends it before it is kept
+/// ([`Face::read_region_within`]).
+pub(crate) fn region_for(f: Face<'_>, work: &mut CapWork<'_>) -> Result<(), OffsetError> {
+    (f.read_region_within(work.budget, work.stop))
+        .or_else(|e| OffsetError::of_spent(e.kind()).map_or(Ok(()), Err))
+}
+
 /// Pays for one reading of the edges and control points of `f`, loop by loop.
-fn pay_for(f: Face<'_>, work: &mut CapWork<'_>) -> Result<(), OffsetError> {
+pub(crate) fn pay_for(f: Face<'_>, work: &mut CapWork<'_>) -> Result<(), OffsetError> {
     for l in f.loops() {
         pay(work, count(l.uses().len()))?;
     }
@@ -3157,24 +3165,27 @@ struct Bore {
 }
 
 impl Bore {
-    /// `face` as a bore; `None` where it is no hollow round or has no box.
-    fn of(face: Face<'_>) -> Option<Self> {
-        hollow_round(face).then(|| Self::along(face)).flatten()
+    /// `face` as a bore; `None` where it is no hollow round or has no box. Its box is paid for.
+    fn of(face: Face<'_>, work: &mut CapWork<'_>) -> Result<Option<Self>, OffsetError> {
+        if !hollow_round(face) {
+            return Ok(None);
+        }
+        Self::along(face, work)
     }
 
     /// The cylinder `face` read so, whichever side its material is on.
-    fn along(face: Face<'_>) -> Option<Self> {
+    fn along(face: Face<'_>, work: &mut CapWork<'_>) -> Result<Option<Self>, OffsetError> {
         let Surface::Cylinder(c) = face.surface() else {
-            return None;
+            return Ok(None);
         };
+        region_for(face, work)?;
         // A cylinder's second parameter is the height along its axis, millimetres.
-        let over = face.uv_box()?;
-        Some(Self {
+        Ok(face.uv_box().map(|over| Self {
             face: face.id(),
             axis: (c.frame().origin(), c.frame().z().as_vec()),
             radius: c.radius().mm(),
             span: (over.min().y, over.max().y),
-        })
+        }))
     }
 
     /// Whether this hole, in `side` from wall to wall, touches it or comes out of it once the hole is
@@ -3314,19 +3325,31 @@ const WITNESS_MOVES: u32 = 64;
 /// A point more than `margin` inside each of `limits`, sought from `p`: the limit it is least
 /// inside moves it in until it is two margins inside that one. The limits are convex, so such
 /// moves near a point inside them all where there is one. The point returned is proved
-/// ([`Limit::slack`]); `None` proves nothing.
-fn witness(limits: &[Limit], mut p: Point3, margin: f64) -> Option<Point3> {
+/// ([`Limit::slack`]); `None` proves nothing. Each move pays for a look at every limit.
+fn witness(
+    limits: &[Limit],
+    mut p: Point3,
+    margin: f64,
+    work: &mut CapWork<'_>,
+) -> Result<Option<Point3>, OffsetError> {
     for _ in 0..WITNESS_MOVES {
-        let (least, slack) = limits
+        pay(work, count(limits.len()))?;
+        let least = limits
             .iter()
             .map(|l| (l, l.slack(p)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((least, slack)) = least else {
+            return Ok(None);
+        };
         if slack > margin {
-            return Some(p);
+            return Ok(Some(p));
         }
-        p = least.inward(p, 2.0 * margin - slack)?;
+        let Some(to) = least.inward(p, 2.0 * margin - slack) else {
+            return Ok(None);
+        };
+        p = to;
     }
-    None
+    Ok(None)
 }
 
 /// The pockets of `body` where the split is the route of its inward shell for how it touches itself (row
@@ -3375,6 +3398,9 @@ pub(crate) fn touching(
     Ok(Some(read))
 }
 
+/// How many faces a scan that is paid for goes over between two looks at the stop.
+const POLLED: usize = 64;
+
 /// Holes across a round side whose moved walls meet the moved side in curves of another kind (module
 /// docs, **Cross holes**).
 pub(crate) struct CrossHoles {
@@ -3407,12 +3433,18 @@ impl CrossHoles {
         let mut holes = BTreeSet::new();
         // The round sides read so far, `None` for a face that is none.
         let mut sides: BTreeMap<FaceId, Option<Bore>> = BTreeMap::new();
-        for f in body.faces().filter(|f| !opened.contains(&f.id())) {
-            if !hollow_round(f) {
+        for (i, f) in body.faces().enumerate() {
+            // The places are paid for: a look at the stop for a block of them.
+            if i % POLLED == 0 {
+                pay(work, 0)?;
+            }
+            if opened.contains(&f.id()) || !hollow_round(f) {
                 continue;
             }
             pay_for(f, work)?;
-            let Some(bore) = Bore::of(f) else { continue };
+            let Some(bore) = Bore::of(f, work)? else {
+                continue;
+            };
             for u in f.uses() {
                 let e = u.edge();
                 pay(work, count(e.fins().len()))?;
@@ -3420,11 +3452,10 @@ impl CrossHoles {
                     let side = match sides.entry(x.face) {
                         Entry::Occupied(read) => read.into_mut(),
                         Entry::Vacant(slot) => {
-                            let face = body.face(x.face).filter(|&s| full_round(s));
-                            if let Some(face) = face {
-                                pay_for(face, work)?;
-                            }
-                            slot.insert(face.and_then(Bore::along))
+                            slot.insert(match body.face(x.face).filter(|&s| full_round(s)) {
+                                Some(side) => Bore::along(side, work)?,
+                                None => None,
+                            })
                         }
                     };
                     if (side.as_ref()).is_some_and(|s| bore.comes_out(s, -t, zone)) {
@@ -3446,9 +3477,10 @@ impl CrossHoles {
         let pieces: Vec<Feature> = (found.into_iter())
             .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
             .collect();
-        pay(work, count(holes.len()).saturating_mul(count(pieces.len())))?;
-        let taken = |h: &FaceId| pieces.iter().any(|p| p.faces.contains(h));
-        Ok(holes.iter().all(taken).then_some(Self { holes, pieces }))
+        // Each face of them once, paid above, and each hole's once.
+        pay(work, count(holes.len()))?;
+        let taken: BTreeSet<FaceId> = pieces.iter().flat_map(|p| &p.faces).copied().collect();
+        Ok((holes.is_subset(&taken)).then_some(Self { holes, pieces }))
     }
 
     /// The cavity of the body they were read from, those pockets split off.
@@ -3484,11 +3516,12 @@ impl CrossHoles {
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the convexity reads.
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: all of it comes out of `look`.
 pub(crate) fn bores_meet(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     t: f64,
+    look: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, OffsetError> {
     // The pairs near enough, from the faces alone, before any edge's convexity is read: most
@@ -3498,32 +3531,44 @@ pub(crate) fn bores_meet(
     }
     let wall = -t;
     let zone = body.resolution().zone().mm();
-    let bores: Vec<Bore> = body
-        .faces()
-        .filter(|f| !opened.contains(&f.id()))
-        .filter_map(Bore::of)
-        .collect();
-    let mut near = bores
-        .iter()
-        .enumerate()
-        .flat_map(|(i, a)| bores.iter().skip(i + 1).map(move |b| (a, b)))
-        .filter_map(|(a, b)| {
-            let (p, q) = nearest(a, b, wall)?;
+    let work = &mut work_of(look, cx.stop);
+    pay(work, count(body.face_slots()))?;
+    let mut bores: Vec<Bore> = Vec::new();
+    for (i, f) in body.faces().enumerate() {
+        if i % POLLED == 0 {
+            pay(work, 0)?;
+        }
+        if !opened.contains(&f.id()) {
+            bores.extend(Bore::of(f, work)?);
+        }
+    }
+    let mut near = Vec::new();
+    for (i, a) in bores.iter().enumerate() {
+        let others = bores.get(i + 1..).unwrap_or_default();
+        pay(work, count(others.len()))?;
+        for b in others {
+            let Some((p, q)) = nearest(a, b, wall) else {
+                continue;
+            };
             let (ra, rb) = (a.radius + wall, b.radius + wall);
             // The point that shares the gap out as the grown radii do.
-            ((q - p).length() < ra + rb).then(|| (a, b, p + (q - p) * (ra / (ra + rb))))
-        })
-        .peekable();
-    if near.peek().is_none() {
+            if (q - p).length() < ra + rb {
+                near.push((a, b, p + (q - p) * (ra / (ra + rb))));
+            }
+        }
+    }
+    if near.is_empty() {
         return Ok(false);
     }
-    let found = pockets(body, cx);
-    if cx.stop.is_set() {
-        return Err(OffsetError::Stopped);
-    }
-    let Some(found) = found else {
+    let Some(found) = pockets(body, look, cx)? else {
         return Ok(false);
     };
+    let work = &mut work_of(look, cx.stop);
+    // Each bore is looked for in every feature, and then every feature gone over once more.
+    let held: usize = found.iter().map(|f| f.faces.len()).sum();
+    for _ in 0..=bores.len() {
+        pay(work, count(held))?;
+    }
     // Each plain bore's limits, and the faces of them all: any other feature's faces are read
     // as sides of `A`, so a boss or a pocket of another kind leaves it unproved.
     let plain: BTreeMap<FaceId, Vec<Limit>> = bores
@@ -3538,6 +3583,7 @@ pub(crate) fn bores_meet(
     if of_bores.iter().any(|f| opened.contains(f)) {
         return Ok(false);
     }
+    pay(work, count(body.face_slots()))?;
     let Some(inset) = body
         .faces()
         .filter(|f| !of_bores.contains(&f.id()))
@@ -3546,17 +3592,25 @@ pub(crate) fn bores_meet(
     else {
         return Ok(false);
     };
-    let overlap = near.any(|(a, b, start)| {
+    let mut overlap = false;
+    for (a, b, start) in near {
+        pay(work, 1)?;
         let (Some(of_a), Some(of_b)) = (plain.get(&a.face), plain.get(&b.face)) else {
-            return false;
+            continue;
         };
+        pay(work, count(inset.len()))?;
         let limits = [inset.as_slice(), of_a, of_b].concat();
-        witness(&limits, start, zone).is_some()
-    });
+        if witness(&limits, start, zone, work)?.is_some() {
+            overlap = true;
+            break;
+        }
+    }
     if !overlap {
         return Ok(false);
     }
-    convex_without(body, &of_bores, &mut cx.budget(), cx.stop)
+    // Its walks over the faces and the edges; the convexity of each edge it pays for itself.
+    pay(work, count(body.face_slots() + body.edge_slots()))?;
+    convex_without(body, &of_bores, look, cx.stop)
 }
 
 /// The cavity of `body`'s inward shell by the wall `thickness` (negative), open through `opened`,
@@ -3645,9 +3699,10 @@ pub(crate) fn banded_pocket(
     let Some(Turns::Meet { flanks, .. }) = turns(body, Groove::Space, moved, work)? else {
         return Ok(None);
     };
-    let found = pockets(body, cx);
-    if cx.stop.is_set() {
-        return Err(OffsetError::Stopped);
+    let found = pockets(body, look, cx)?;
+    let work = &mut work_of(look, cx.stop);
+    for p in found.iter().flatten() {
+        pay(work, count(p.faces.len()))?;
     }
     let pieces: Vec<Feature> = (found.into_iter().flatten())
         .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
@@ -3678,11 +3733,12 @@ const HALVINGS: usize = 24;
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`].
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: all of it comes out of `look`.
 pub(crate) fn breaks_out(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     t: f64,
+    look: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, OffsetError> {
     if t >= 0.0 {
@@ -3691,9 +3747,14 @@ pub(crate) fn breaks_out(
     let (wall, zone) = (-t, body.resolution().zone().mm());
     let mut found: Option<Vec<Feature>> = None;
     for bore in body.faces().filter(|f| !opened.contains(&f.id())) {
-        let Some(b) = Bore::of(bore) else {
+        let work = &mut work_of(look, cx.stop);
+        pay(work, 1)?;
+        let Some(b) = Bore::of(bore, work)? else {
             continue;
         };
+        for u in bore.uses() {
+            pay(work, 1 + count(u.edge().fins().len()))?;
+        }
         let beside: BTreeSet<FaceId> = bore
             .uses()
             .flat_map(|u| u.edge().fins().map(|n| n.face))
@@ -3703,20 +3764,22 @@ pub(crate) fn breaks_out(
             .faces()
             .filter(|f| !opened.contains(&f.id()) && !beside.contains(&f.id()))
         {
-            if cx.stop.is_set() {
-                return Err(OffsetError::Stopped);
-            }
-            let Some(p) = sunk_within(body, face, &b, wall, b.radius + wall - zone) else {
+            let work = &mut work_of(look, cx.stop);
+            pay(work, 1)?;
+            let reach = b.radius + wall - zone;
+            let Some(p) = sunk_within(body, face, &b, wall, reach, work)? else {
                 continue;
             };
             if found.is_none() {
-                let read = pockets(body, cx);
-                if cx.stop.is_set() {
-                    return Err(OffsetError::Stopped);
-                }
-                found = Some(read.unwrap_or_default());
+                found = Some(pockets(body, look, cx)?.unwrap_or_default());
             }
             let features = found.as_deref().unwrap_or_default();
+            // the features' faces, for the one with the bore, and the body's for an open one of it
+            let work = &mut work_of(look, cx.stop);
+            pay(work, count(body.face_slots()))?;
+            for f in features {
+                pay(work, count(f.faces.len()))?;
+            }
             // the one feature that holds the bore, as `grown` asks
             let Some(limits) = b.grown(body, features, wall) else {
                 break;
@@ -3740,9 +3803,24 @@ pub(crate) fn breaks_out(
 }
 
 /// A point of `face` sunk by `wall`, found within `reach` of the axis of `bore` and between its ends
-/// ([`breaks_out`]); `None` where none is found.
-fn sunk_within(body: &Brep, face: Face<'_>, bore: &Bore, wall: f64, reach: f64) -> Option<Point3> {
-    let read = scx_bodyq::trimmed_face(body, face.id()).ok()?;
+/// ([`breaks_out`]); `None` where none is found. Its trim is paid for before it is read, and each point
+/// tried before it is.
+fn sunk_within(
+    body: &Brep,
+    face: Face<'_>,
+    bore: &Bore,
+    wall: f64,
+    reach: f64,
+    work: &mut CapWork<'_>,
+) -> Result<Option<Point3>, OffsetError> {
+    pay_for(face, work)?;
+    region_for(face, work)?;
+    if let Err(e) = face.uv_enclosure_within(work.budget, work.stop) {
+        return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err);
+    }
+    let Ok(read) = scx_bodyq::trimmed_face(body, face.id()) else {
+        return Ok(None);
+    };
     let over = read.uv_bounds();
     let (lo, size) = (over.min(), over.size());
     let (at, along) = bore.axis;
@@ -3753,28 +3831,45 @@ fn sunk_within(body: &Brep, face: Face<'_>, bore: &Bore, wall: f64, reach: f64) 
         let h = (p - at).dot(along);
         (h > bore.span.0 && h < bore.span.1).then(|| ((p - at - along * h).length(), p))
     };
-    let inside = |uv: Point2| face.contains_uv(uv) == Some(UvSide::Inside);
+    let inside = |uv: Point2, work: &mut CapWork<'_>| -> Result<bool, OffsetError> {
+        pay(work, 1)?;
+        let side = face.contains_uv_by(uv, |n| pay(work, n))?;
+        Ok(side == Some(UvSide::Inside))
+    };
     let step = |i: u8| (f64::from(i) + 0.5) / f64::from(ACROSS);
-    let ((mut d, mut p), mut uv) = (0..ACROSS)
-        .flat_map(|i| (0..ACROSS).map(move |j| (i, j)))
-        .map(|(i, j)| Point2::new(lo.x + size.x * step(i), lo.y + size.y * step(j)))
-        .filter(|&uv| inside(uv))
-        .filter_map(|uv| Some((off(uv)?, uv)))
-        .min_by(|a, b| a.0.0.total_cmp(&b.0.0))?;
+    let mut best: Option<((f64, Point3), Point2)> = None;
+    for (i, j) in (0..ACROSS).flat_map(|i| (0..ACROSS).map(move |j| (i, j))) {
+        let uv = Point2::new(lo.x + size.x * step(i), lo.y + size.y * step(j));
+        if !inside(uv, work)? {
+            continue;
+        }
+        // the first of equals, as `min_by` takes
+        if let Some(e) = off(uv)
+            && best.is_none_or(|(b, _)| e.0.total_cmp(&b.0).is_lt())
+        {
+            best = Some((e, uv));
+        }
+    }
+    let Some(((mut d, mut p), mut uv)) = best else {
+        return Ok(None);
+    };
     let mut h = 0.5 / f64::from(ACROSS);
     for _ in 0..HALVINGS {
         if d < reach {
-            return Some(p);
+            return Ok(Some(p));
         }
         for (x, y) in [(h, 0.0), (-h, 0.0), (0.0, h), (0.0, -h)] {
             let to = Point2::new(uv.x + size.x * x, uv.y + size.y * y);
-            if let Some(e) = off(to).filter(|e| e.0 < d && inside(to)) {
+            pay(work, 1)?;
+            if let Some(e) = off(to).filter(|e| e.0 < d)
+                && inside(to, work)?
+            {
                 ((d, p), uv) = (e, to);
             }
         }
         h *= 0.5;
     }
-    (d < reach).then_some(p)
+    Ok((d < reach).then_some(p))
 }
 
 /// Whether `body` without the pockets of faces `gone` is proved to be the intersection of its
@@ -4085,6 +4180,172 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(e.kind(), ErrorKind::Cancelled);
+    }
+
+    /// What `read` takes of a budget: it fits in that and not in one unit less, and a stop set before it
+    /// ends it as a stop with nothing spent.
+    fn paid<T>(mut read: impl FnMut(&mut Budget, &mut Cx<'_>) -> Result<T, OffsetError>) -> u64 {
+        let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        let mut look = |budget: &mut Budget, stop: &Stop| {
+            read(
+                budget,
+                &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace),
+            )
+            .map(|_| ())
+        };
+        let mut all = Budget::unlimited();
+        look(&mut all, &go).unwrap();
+        let took = all.used();
+        look(&mut Budget::new(took), &go).unwrap();
+        for grant in [0, took / 3, took / 2, took - 1] {
+            let short = look(&mut Budget::new(grant), &go);
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {took}");
+        }
+        let mut stopped = Budget::unlimited();
+        assert_eq!(look(&mut stopped, &set), Err(OffsetError::Stopped));
+        assert_eq!(stopped.used(), 0);
+        took
+    }
+
+    /// `b` with the first straight pcurve of its face `id` as a spline of degree one through `n` points of
+    /// it. Its shells' sides are not checked: that reads the boxes.
+    fn long_side(b: &Brep, id: FaceId, n: u32) -> Brep {
+        let mut d = b.edit();
+        let uses = (d.face_mut(id).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses);
+        let (curve, interval) = (uses.map(|u| &mut u.geom))
+            .find_map(|geom| match geom {
+                UseGeom::Pcurve { curve, interval } if matches!(curve, Curve2::Line(_)) => {
+                    Some((curve, *interval))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let (from, to) = (interval.min(), interval.max());
+        let at = |k: u32| match k {
+            k if k + 1 == n => to,
+            k => from + (to - from) * f64::from(k) / f64::from(n - 1),
+        };
+        let stops: Vec<f64> = (0..n).map(at).collect();
+        let points = stops.iter().map(|&t| curve.point(t)).map(|p| [p.x, p.y]);
+        let points = points.collect();
+        let knots = [&[from], &stops[..], &[to]].concat();
+        let knots = KnotVector::new(1, knots).unwrap();
+        let spline = NurbsCurve::new(knots, points, None).unwrap();
+        *curve = Curve2::Nurbs(std::sync::Arc::new(spline));
+        d.finish_unoriented(&Document::default()).unwrap().0
+    }
+
+    /// Row PF14087 (1447P): a tube, which has no cross hole, and a bar with one the wall leaves
+    /// alone. The box of the bore and of the bar's side is paid for before it is read however long its trim is, the same
+    /// whether it was read before; a short budget and a stop leave it unread.
+    #[test]
+    fn the_look_for_a_cross_hole_pays_for_a_long_trim_before_it_reads_it() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let bar = scx_make::cylinder(&Frame::WORLD, mm(20.0), mm(30.0), cx).unwrap();
+        let mut less = |at: Frame, r: f64| {
+            let tool = scx_make::cylinder(&at, mm(r), mm(120.0), cx).unwrap();
+            let cut = boolean(&bar.body, &tool.body, BooleanOp::Subtract, cx);
+            cut.unwrap().body
+        };
+        let along = Frame::new(Point3::new(0.0, 0.0, -60.0), Vec3::Z, Vec3::X).unwrap();
+        let across = Frame::new(Point3::new(-60.0, 12.0, 15.0), Vec3::X, Vec3::Y).unwrap();
+        let (tube, crossed) = (less(along, 5.0), less(across, 4.0));
+        let id = |b: &Brep, hollow: bool| {
+            let round = |f: &Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+            let mut of = b.faces().filter(round);
+            of.find(|&f| hollow_round(f) == hollow).unwrap().id()
+        };
+        let none = BTreeSet::new();
+        for (b, hollow, wall) in [(&tube, true, 1.0), (&crossed, false, 1.0)] {
+            let face = id(b, hollow);
+            let look = |b: &Brep, budget: &mut Budget, cx: &Cx<'_>| {
+                CrossHoles::of(b, &none, -wall, budget, cx).map(|found| found.is_none())
+            };
+            let mut took = Vec::new();
+            for n in [16, 256, 4096] {
+                let long = || long_side(b, face, n);
+                let read = |b: &Brep| b.face(face).unwrap().uv_box_is_read();
+                let (first, budget) = (long(), &mut Budget::unlimited());
+                assert!(!read(&first));
+                assert!(look(&first, budget, cx).unwrap());
+                let whole = budget.used();
+                assert!(read(&first));
+                // read before or not, it takes the same
+                for b in [&first, &long()] {
+                    let budget = &mut Budget::new(whole);
+                    assert!(look(b, budget, cx).unwrap());
+                    assert_eq!(budget.used(), whole);
+                    let short = look(b, &mut Budget::new(whole - 1), cx);
+                    assert_eq!(short, Err(OffsetError::Exhausted));
+                }
+                let b = long();
+                let short = look(&b, &mut Budget::new(16), cx);
+                assert_eq!(short, Err(OffsetError::Exhausted), "{n}");
+                assert!(!read(&b), "{n}");
+                took.push(whole);
+            }
+            let [few, more, most] = took[..] else {
+                panic!("three")
+            };
+            // a few points to a unit: what is added for them grows as they do
+            let (up, on) = ((more - few) as f64 / 240.0, (most - more) as f64 / 3840.0);
+            assert!(on > 0.1 && (up / on - 1.0).abs() < 0.5, "{took:?}");
+            let b = long_side(b, face, 4096);
+            let stop = Stop::new();
+            stop.set();
+            let (settings, mut scratch) = (Settings::new(), Scratch::new());
+            let set = Cx::new(cx.doc, &settings, &mut scratch, &stop, &NoTrace);
+            let stopped = look(&b, &mut Budget::unlimited(), &set);
+            assert_eq!(stopped, Err(OffsetError::Stopped));
+            assert!(!b.face(face).unwrap().uv_box_is_read());
+        }
+    }
+
+    /// Row PF14087 (1447P): the readings a shell with sharp walls makes before its offset are out of the
+    /// budget handed in, and a spent one or a stop is no miss: the pockets of a body that touches itself
+    /// nowhere, bores that meet, a bore that breaks out and the thin pins.
+    #[test]
+    fn what_is_read_of_a_body_before_its_offset_is_out_of_one_budget() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let none = BTreeSet::new();
+        let meeting = floored_beside_through(5.0, cx);
+        let wide = drilled(&[([20.0, 20.0, 0.0], Vec3::Z, 19.5, 20.0)], cx);
+        let at = Frame::new([8.0, 8.0, 40.0].into(), Vec3::Z, Vec3::X).unwrap();
+        let pin = scx_make::cylinder(&at, mm(0.5), mm(4.0), cx).unwrap().body;
+        let pinned = drilled(&[([20.0, 20.0, 0.0], Vec3::Z, 5.0, 20.0)], cx);
+        let pinned = boolean(&pinned, &pin, BooleanOp::Union, cx).unwrap().body;
+        let all = pockets(&meeting, &mut Budget::unlimited(), cx)
+            .unwrap()
+            .unwrap();
+        let found = paid(|look, cx| {
+            let read = Pockets::of(&meeting, &none, look, cx)?;
+            assert!(read.apart.is_none());
+            assert_eq!(read.found.map(|f| f.len()), Some(all.len()));
+            Ok(())
+        });
+        let meet = paid(|look, cx| {
+            let meet = bores_meet(&meeting, &none, -2.0, look, cx)?;
+            assert!(meet);
+            Ok(())
+        });
+        // the pockets are read for it once
+        assert!(meet > found - meeting.edge_slots() as u64, "{meet} {found}");
+        paid(|look, cx| {
+            let out = breaks_out(&wide, &none, -1.0, look, cx)?;
+            assert!(out);
+            Ok(())
+        });
+        paid(|look, cx| {
+            let pins = crate::thin::thin_pins(&pinned, &none, mm(-1.0), look, cx)?;
+            assert_eq!(pins.len(), 2);
+            Ok(())
+        });
     }
 
     /// Row PF5346: a stop set while the split runs ends it as a stop, not a decline that
@@ -4502,7 +4763,11 @@ mod tests {
         let cx = &mut plain.cx(&doc);
         for (post, square) in [(true, None), (true, Some(BESIDE)), (false, Some(BESIDE))] {
             let body = leaning_pocket(post, square, cx);
-            let pocket = pockets(&body, cx).unwrap().remove(0).faces;
+            let pocket = pockets(&body, &mut Budget::unlimited(), cx)
+                .unwrap()
+                .unwrap()
+                .remove(0)
+                .faces;
             let filled = scx_local::delete_picks_alone(&body, &pocket, cx).unwrap();
             let inner: Vec<_> = (filled.body.faces()).map(|f| (f.id(), mm(-0.75))).collect();
             let inner = offset_body_by(&filled.body, &inner, Join::Extend, cx).unwrap();
@@ -4873,10 +5138,13 @@ mod tests {
             })
             .unwrap();
         let opened: BTreeSet<FaceId> = [middle.id()].into();
-        let faces: Vec<FaceId> = (pockets(&body, cx).unwrap().into_iter())
-            .filter(|f| scx_local::delete_picks_alone(&body, &f.faces, cx).is_ok())
-            .flat_map(|f| f.faces)
-            .collect();
+        let faces: Vec<FaceId> = (pockets(&body, &mut Budget::unlimited(), cx)
+            .unwrap()
+            .unwrap()
+            .into_iter())
+        .filter(|f| scx_local::delete_picks_alone(&body, &f.faces, cx).is_ok())
+        .flat_map(|f| f.faces)
+        .collect();
         let filled = scx_local::delete_picks_alone(&body, &faces, cx).unwrap();
         let gone: BTreeSet<FaceId> = faces.into_iter().collect();
         let sides = Sides::of(&body, &filled.changes, &opened, &gone)
@@ -5289,10 +5557,13 @@ mod tests {
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
         let body = under_bar(true, cx);
-        let gone: Vec<FaceId> = (pockets(&body, cx).unwrap().into_iter())
-            .filter(|f| scx_local::delete_picks_alone(&body, &f.faces, cx).is_ok())
-            .flat_map(|f| f.faces)
-            .collect();
+        let gone: Vec<FaceId> = (pockets(&body, &mut Budget::unlimited(), cx)
+            .unwrap()
+            .unwrap()
+            .into_iter())
+        .filter(|f| scx_local::delete_picks_alone(&body, &f.faces, cx).is_ok())
+        .flat_map(|f| f.faces)
+        .collect();
         let whole = scx_local::delete_picks_alone(&body, &gone, cx)
             .unwrap()
             .body;
@@ -5667,7 +5938,8 @@ mod tests {
             (5.0, true),
         ] {
             let body = floored_beside_through(off, cx);
-            let got = bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap();
+            let got =
+                bores_meet(&body, &BTreeSet::new(), -2.0, &mut Budget::unlimited(), cx).unwrap();
             assert_eq!(got, want, "second axis {off} past the floor");
         }
     }
@@ -5688,7 +5960,7 @@ mod tests {
             (10.0, 20.0, false),
         ] {
             let body = drilled(&[([20.0, 20.0, 0.0], Vec3::Z, r, deep)], cx);
-            let got = breaks_out(&body, &none, -1.0, cx).unwrap();
+            let got = breaks_out(&body, &none, -1.0, &mut Budget::unlimited(), cx).unwrap();
             assert_eq!(got, want, "bore {r}, {deep} deep");
         }
         let blind = drilled(&[([20.0, 20.0, 0.0], Vec3::Z, 10.0, 20.0)], cx);
@@ -5702,7 +5974,7 @@ mod tests {
             .collect();
         assert_eq!(top.len(), 1);
         for opened in [&none, &top] {
-            assert!(!breaks_out(&body, opened, -1.0, cx).unwrap());
+            assert!(!breaks_out(&body, opened, -1.0, &mut Budget::unlimited(), cx).unwrap());
         }
     }
 
@@ -5738,7 +6010,10 @@ mod tests {
             let at = Frame::new(corner.into(), Vec3::Z, Vec3::X).unwrap();
             let tool = scx_make::block(&at, [mm(size); 3], cx).unwrap().body;
             let cut = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
-            assert!(!bores_meet(&cut, &none, -2.0, cx).unwrap(), "{corner:?}");
+            assert!(
+                !bores_meet(&cut, &none, -2.0, &mut Budget::unlimited(), cx).unwrap(),
+                "{corner:?}"
+            );
         }
     }
 
@@ -5787,10 +6062,15 @@ mod tests {
         for [a, b] in pairs {
             for bores in [[a, b], [b, a]] {
                 let body = drilled(&bores, cx);
-                let found = pockets(&body, cx).unwrap();
+                let found = pockets(&body, &mut Budget::unlimited(), cx)
+                    .unwrap()
+                    .unwrap();
                 let sizes: Vec<_> = found.iter().map(|f| (f.faces.len(), f.through)).collect();
                 assert_eq!(sizes, [(2, false); 2], "{bores:?}");
-                assert!(bores_meet(&body, &none, -2.0, cx).unwrap(), "{bores:?}");
+                assert!(
+                    bores_meet(&body, &none, -2.0, &mut Budget::unlimited(), cx).unwrap(),
+                    "{bores:?}"
+                );
             }
         }
     }
@@ -5811,12 +6091,15 @@ mod tests {
         ] {
             for bores in [[floored, through], [through, floored]] {
                 let body = drilled(&bores, cx);
-                let found = pockets(&body, cx).unwrap();
+                let found = pockets(&body, &mut Budget::unlimited(), cx)
+                    .unwrap()
+                    .unwrap();
                 let mut sizes: Vec<_> = found.iter().map(|f| (f.faces.len(), f.through)).collect();
                 sizes.sort_unstable();
                 assert_eq!(sizes, [(1, true), (2, false)], "{bores:?}");
                 assert!(
-                    bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap(),
+                    bores_meet(&body, &BTreeSet::new(), -2.0, &mut Budget::unlimited(), cx)
+                        .unwrap(),
                     "{bores:?}"
                 );
             }

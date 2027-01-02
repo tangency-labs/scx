@@ -76,7 +76,7 @@ use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
-use crate::join::{Join, Offset, plane_loops_reading};
+use crate::join::{Join, Offset, pay_outline, plane_loops_reading};
 use crate::shell::{Outer, Shelled, no_new_contact, solid_boolean as boolean};
 use crate::terms::pay;
 
@@ -1050,6 +1050,7 @@ fn sheet_regions(
     let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
     let mut regions = Vec::new();
     for face in cut.faces() {
+        pay_outline(face, budget, cx.stop)?;
         let Some(mut loops) = plane_loops_reading(face, at, x, y, Some(res.zone().mm()), false)
         else {
             return Ok(None);

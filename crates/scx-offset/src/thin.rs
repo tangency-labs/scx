@@ -88,8 +88,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, SurfaceError};
 
+use crate::caps::Work as CapWork;
 use crate::error::OffsetError;
-use crate::features::BandedPocket;
+use crate::features::{BandedPocket, count, pay, pay_for, region_for};
 use crate::join::{Join, offset_body_by};
 use crate::shell::{Outer, Shelled, by_boolean, operands_as, solid_boolean};
 
@@ -97,24 +98,35 @@ use crate::shell::{Outer, Shelled, by_boolean, operands_as, solid_boolean};
 const PARALLEL: f64 = 1.0e-9;
 
 /// The faces of every thin feature of `body` the inward wall `t < 0` reaches through (module
-/// docs), ascending; empty when there is none.
+/// docs), ascending; empty when there is none. All of it comes out of `look`.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 pub(crate) fn thin_pins(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     t: Length,
+    look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
+    let work = &mut CapWork {
+        budget: look,
+        stop: cx.stop,
+    };
     let mut out: BTreeSet<FaceId> = BTreeSet::new();
     if t.mm() >= 0.0 {
         return Ok(Vec::new());
     }
     for face in body.faces() {
+        pay(work, 1)?;
         if opened.contains(&face.id()) {
             continue;
         }
         let Some((o, n)) = outward_plane(face) else {
             continue;
         };
+        pay_for(face, work)?;
         for lp in face.loops() {
             // Each set of faces joined across edges off the base is a feature of its own: a
             // boss whose footprint touches the base's rim (the pin's #23121) shares its loop
@@ -126,7 +138,7 @@ pub(crate) fn thin_pins(
                         continue;
                     }
                     let (reached, thin) =
-                        feature(body, face.id(), lp, seed, (o, n), opened, t, cx)?;
+                        feature(body, face.id(), lp, seed, (o, n), opened, t, work, cx)?;
                     seen.extend(reached);
                     out.extend(thin.unwrap_or_default());
                 }
@@ -147,8 +159,10 @@ fn feature(
     on: (Point3, Vec3),
     opened: &BTreeSet<FaceId>,
     t: Length,
+    work: &mut CapWork<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<(BTreeSet<FaceId>, Option<Vec<FaceId>>), OffsetError> {
+    pay(work, count(footprint.uses().len()))?;
     let rim: BTreeSet<EdgeId> = footprint.uses().map(|u| u.edge().id()).collect();
     let mut found: BTreeSet<FaceId> = BTreeSet::from([seed]);
     let mut todo: Vec<FaceId> = vec![seed];
@@ -158,6 +172,7 @@ fn feature(
         let Some(face) = body.face(f) else {
             return Ok((found, None));
         };
+        pay_for(face, work)?;
         for u in face.uses() {
             let e = u.edge();
             for g in e.fins().map(|x| x.face) {
@@ -175,7 +190,7 @@ fn feature(
             .uses()
             .map(|u| u.end().point() - u.start().point())
             .collect();
-        thin_feature(body, base, &found, &chords, on, t, cx).transpose()?
+        thin_feature(body, base, &found, &chords, on, t, work, cx).transpose()?
     } else {
         None
     };
@@ -191,8 +206,18 @@ fn thin_feature(
     chords: &[Vec3],
     (o, n): (Point3, Vec3),
     t: Length,
+    work: &mut CapWork<'_>,
     cx: &mut Cx<'_>,
 ) -> Option<Result<Vec<FaceId>, OffsetError>> {
+    // A spent budget or a stop is the answer.
+    macro_rules! paid {
+        ($paid:expr) => {
+            match $paid {
+                Ok(read) => read,
+                Err(e) => return Some(Err(e)),
+            }
+        };
+    }
     let tol = body.resolution().xsect().mm();
     // The directions across the feature, in the base plane.
     let fr = body.face(base)?;
@@ -223,6 +248,7 @@ fn thin_feature(
     let mut dome: Option<f64> = None;
     for &f in found {
         let face = body.face(f)?;
+        paid!(pay_for(face, work));
         match face.surface() {
             Surface::Plane(pl) => across(pl.frame().z().as_vec()),
             Surface::Cylinder(c) => across(n.cross(c.frame().z().as_vec())),
@@ -241,7 +267,9 @@ fn thin_feature(
                 if !positive {
                     return None;
                 }
-                let (uv, pad) = net_cover(face, s)?;
+                let cover = paid!(face.net_cover_past_within(|n| pay(work, n)));
+                paid!(pay(work, count(s.points().points().len())));
+                let (uv, pad) = net_part(s, cover?)?;
                 nets.push(NetFace {
                     face: f,
                     net: s,
@@ -253,15 +281,17 @@ fn thin_feature(
             // net's pad of the net over the face's uv box (the pin reads its sweep's own net:
             // `consumed.rs` `hull`, #31523).
             Surface::Procedural(p) => {
+                paid!(region_for(face, work));
                 let uv = face.uv_box()?;
                 let (net, pad) = p.net_over(&uv)?;
+                paid!(pay(work, count(net.points().points().len())));
                 // an estimate is proved first where proofs are asked for (row PF7071),
                 // else the shell, thin here or not, rests on it
                 let pad = if p.stated_estimate(cx.settings.proofs).is_some() {
                     cx.rest_on_nets(body);
                     pad
                 } else {
-                    match p.proved_gap(&mut cx.budget(), cx.stop) {
+                    match p.proved_gap(work.budget, work.stop) {
                         Ok(gap) => gap,
                         Err(SurfaceError::Stopped) => return Some(Err(OffsetError::Stopped)),
                         Err(SurfaceError::Exhausted(_)) => {
@@ -313,6 +343,15 @@ fn thin_feature(
     let mut curves: Vec<(&scx_nurbs::NurbsCurve<3>, scx_num::extent1d::Extent1d)> = Vec::new();
     for e in edges {
         let edge = body.edge(e)?;
+        // its reach along each direction, and the control points of a NURBS one
+        let poles = match edge.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                ..
+            } => c.points().len(),
+            _ => 0,
+        };
+        paid!(pay(work, count(edge.fins().len() + poles)));
         on.extend([edge.start().point(), edge.end().point()]);
         match edge.shape() {
             EdgeShape::Collapsed => take(edge.start().point(), &|_| 0.0),
@@ -363,8 +402,19 @@ fn thin_feature(
             });
         h - l
     };
+    paid!(pay(work, count(dirs.len()).saturating_mul(count(on.len()))));
     if dirs.iter().all(|&u| spread(u) > wall) {
         return None;
+    }
+    let poles = |g: &NetFace<'_>| count(g.net.points().points().len());
+    for g in &nets {
+        // four passes over the net, and the control points of its edges
+        paid!(pay(work, poles(g).saturating_mul(4)));
+        paid!(crate::join::pay_outline(
+            body.face(g.face)?,
+            work.budget,
+            work.stop
+        ));
     }
     // Where a face's net over its uv box reaches below the base, its trimmed part may still
     // stand on it: the floor its boundary shows (the pin's `boundary_before`, #31523), read
@@ -382,6 +432,9 @@ fn thin_feature(
         let (mut lo, mut hi, mut low) = (lo.clone(), hi.clone(), low);
         let mut hulls: Vec<Point3> = Vec::new();
         for (g, floor) in nets.iter().zip(&floors) {
+            // each piece is cut out of the whole net
+            let cuts = u64::from(pieces).saturating_mul(u64::from(pieces));
+            paid!(pay(work, poles(g).saturating_mul(cuts)));
             let mut below = f64::INFINITY;
             for p in net_hull(g.net, g.uv, pieces)? {
                 for (i, &u) in dirs.iter().enumerate() {
@@ -401,6 +454,8 @@ fn thin_feature(
         // perf: a split per piece of each NURBS edge read by its own hull, only on a feature
         // that edge refused before (not measured)
         for (c, over) in &curves {
+            let cuts = count(c.points().len()).saturating_mul(u64::from(pieces));
+            paid!(pay(work, cuts));
             hulls.extend(curve_hull(c, *over, pieces)?);
         }
         for p in hulls {
@@ -672,7 +727,7 @@ pub(crate) fn shell_without_pins(
     look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let mut pins = thin_pins(body, opened, thickness, cx)?;
+    let mut pins = thin_pins(body, opened, thickness, look, cx)?;
     if pins.is_empty() {
         return Ok(None);
     }
@@ -681,6 +736,11 @@ pub(crate) fn shell_without_pins(
     // the body without the pins is built face by face and refuses the ball as a change of
     // topology, where the shell's direct route builds it.
     let domes = if opened.is_empty() {
+        let work = &mut CapWork {
+            budget: &mut *look,
+            stop: cx.stop,
+        };
+        pay_domes(body, work)?;
         dome_voids(body, thickness)
     } else {
         Vec::new()
@@ -721,7 +781,7 @@ pub(crate) fn shell_without_pins(
             Ok(other) => other,
             Err(e) => return kept(e),
         }
-    } else if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
+    } else if crate::features::bores_meet(&base.body, opened, thickness.mm(), look, cx)? {
         match crate::features::cavity(&base.body, opened, thickness, Join::Extend, look, cx) {
             Ok(Some(o)) => o,
             Ok(None) => return Ok(None),
@@ -784,6 +844,25 @@ enum DomeInset {
     Touches(Point3),
     /// It misses every inset: a void of its own, its frame (the sphere's) and radius.
     Void(Frame, f64),
+}
+
+/// Pays for [`dome_voids`]: a look at every face, and where one is a sphere the box of every face, and
+/// for each sphere every face again.
+fn pay_domes(body: &Brep, work: &mut CapWork<'_>) -> Result<(), OffsetError> {
+    let mut balls = 0;
+    for f in body.faces() {
+        pay(work, 1)?;
+        balls += usize::from(matches!(f.surface(), Surface::Sphere(_)));
+    }
+    if balls == 0 {
+        return Ok(());
+    }
+    for f in body.faces() {
+        pay_for(f, work)?;
+        region_for(f, work)?;
+        pay(work, count(balls))?;
+    }
+    Ok(())
 }
 
 /// The domes of `body` whose inset balls for the wall `t < 0` are voids of their own: each

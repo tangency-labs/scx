@@ -2769,7 +2769,9 @@ fn hollow_whole(
     // route, and handles their common material (row `PF7690`, `crate::features`). A body with
     // a pin has a concave foot and is not read here: the pin comes off first, below.
     if read.is_some()
-        || (t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, opened, t, cx)?)
+        || (t < 0.0
+            && join == Join::Extend
+            && crate::features::bores_meet(body, opened, t, look, cx)?)
     {
         return crate::features::shell_by_features(
             body, read, opened, outer, thickness, join, look, cx,

@@ -14,7 +14,7 @@ use scx_num::vector2d::Point2;
 use super::*;
 use crate::landing::landed;
 use crate::shell::hollow_on;
-use crate::thin::shell_without_pins;
+use crate::thin::{shell_without_pins, thin_pins};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -78,11 +78,12 @@ fn in_bands(body: &Brep, look: &mut Budget, cx: &mut Cx<'_>) -> Result<bool, Off
     Ok(made.is_some())
 }
 
-/// What the look for a hole across a round bar takes on `body`, which has none the wall brings out.
-fn no_cross_hole(body: &Brep, wall: f64, cx: &Cx<'_>) -> u64 {
-    let mut look = Budget::unlimited();
-    let found = CrossHoles::of(body, &BTreeSet::new(), -wall, &mut look, cx).unwrap();
+/// What the looks for a hole across a round bar, which `body` does not have, and for bores that meet take.
+fn looks_up_front(body: &Brep, wall: f64, cx: &Cx<'_>) -> u64 {
+    let (none, mut look) = (BTreeSet::new(), Budget::unlimited());
+    let found = CrossHoles::of(body, &none, -wall, &mut look, cx).unwrap();
     assert!(found.is_none());
+    bores_meet(body, &none, -wall, &mut look, cx).unwrap();
     look.used()
 }
 
@@ -106,9 +107,9 @@ fn a_miss_is_paid_for_and_reported() {
     let mut look = Budget::unlimited();
     let alone = hollow_on(&body, open, mm(-WALL), join, landed, None, &mut look, cx).unwrap();
     // and a look at each of its edges for one it touches itself along, and at each of its edges and
-    // corners for a split there (`crate::unsplit`); and the look for a cross hole
+    // corners for a split there (`crate::unsplit`), and those at its bores
     let parts = body.edges().count() + body.vertices().count();
-    let took = took + (body.edge_slots() + parts) as u64 + no_cross_hole(&body, WALL, cx);
+    let took = took + (body.edge_slots() + parts) as u64 + looks_up_front(&body, WALL, cx);
     assert_eq!(look.used(), took);
     let whole = crate::shell::hollow(&body, open, mm(-WALL), join, None, cx).unwrap();
     let with = alone.report.then(Report::empty(took));
@@ -237,10 +238,13 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
     let rim = by_the_rim(8.44, cx);
     let meeting = two_bores(cx);
     let meeting_pinned = pinned(&meeting, cx);
-    for (body, left, wall, pins) in [
-        (&rim, &rim, mm(-1.2), false),
-        (&meeting_pinned, &meeting, mm(-1.0), true),
-    ] {
+    for (body, wall, pins) in [(&rim, mm(-1.2), false), (&meeting_pinned, mm(-1.0), true)] {
+        let mut thin = Budget::unlimited();
+        let off = thin_pins(body, &opened, wall, &mut thin, cx).unwrap();
+        assert_eq!(off.is_empty(), !pins);
+        // what is hollowed: the body, or the body without its pin
+        let without = pins.then(|| scx_local::delete_picks_alone(body, &off, cx).unwrap().body);
+        let left = without.as_ref().unwrap_or(body);
         let shelled = |look: &mut Budget, cx: &mut Cx<'_>| {
             let outer = Outer::own(body, &opened);
             if pins {
@@ -264,20 +268,15 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
                 .is_some()
         );
         assert!(miss.used() > 0 && split.used() > 0);
-        // The shell looks at the edges for a touch before its own offset too; with the pin off, the ids
-        // of its edges are still looked up.
-        let gone = if pins { left.edge_slots() } else { 0 };
-        let touch = (body.edge_slots() - gone) as u64;
-        // It looks at the edges and corners for a split as well, where the pin is not taken off first.
-        let corners = if pins {
-            0
+        // The shell looks at the edges for a touch before its own offset too, and at the edges and corners for
+        // a split. With a pin taken off, each face is looked at for a dome instead.
+        let before = if pins {
+            body.faces().len()
         } else {
-            (body.edges().count() + body.vertices().count()) as u64
-        };
-        // A unit for each place of a face goes to the look for a cross hole, the pin's among them.
-        let places = (body.face_slots() - left.face_slots()) as u64;
-        let cross = no_cross_hole(left, -wall.mm(), cx) + places;
-        let all = miss.used() + split.used() + touch + corners + cross;
+            body.edge_slots() + body.edges().count() + body.vertices().count()
+        } as u64;
+        let bores = looks_up_front(left, -wall.mm(), cx);
+        let all = thin.used() + before + miss.used() + bores + split.used();
         assert_eq!(both.used(), all, "{pins}");
         assert!(shelled(&mut Budget::new(both.used()), cx).unwrap());
         let short = shelled(&mut Budget::new(both.used() - 1), cx);

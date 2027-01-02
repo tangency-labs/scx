@@ -4356,6 +4356,30 @@ pub(crate) fn plane_loops(
     plane_loops_reading(face, o, x, y, None, false)
 }
 
+/// Pays for a reading of the outline of `face` ([`plane_loops_reading`]): loop by loop its edges, and
+/// the control points of a NURBS one before they are read.
+pub(crate) fn pay_outline(
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    for lp in face.loops() {
+        for u in lp.uses() {
+            let poles = match u.edge().shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(c),
+                    ..
+                } => c.points().len(),
+                _ => 0,
+            };
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            let units = 1 + u64::try_from(poles).unwrap_or(u64::MAX - 1);
+            budget.charge(units).map_err(|_| OffsetError::Exhausted)?;
+        }
+    }
+    Ok(())
+}
+
 /// [`plane_loops`], a NURBS edge of any degree also read as the circular arc it is
 /// proved within `arc_tol` of ([`Curve::runs_along_arc`], the pin's `create_analytic_curve`
 /// read-back; a section curve fitted on a net is a cubic), its proved distance held as the arc's own ([`Segment::held_on_circle`]).
