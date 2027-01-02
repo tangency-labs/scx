@@ -472,9 +472,7 @@ impl Ring {
                 // all of it is past the plane through its place nearest to the centre, square to the
                 // way there
                 let [a, b] = [over.min(), over.max()].map(|t| curve.point(t));
-                let d = b - a;
-                let t = ((o - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
-                let n = a + d * t - o;
+                let n = scx_num::line::nearest_on_segment(o, a, b).0 - o;
                 let past = reaches(ends(curve, over), n) - dot(wide(o.to_vec()), n);
                 let need = (Ivl::from(hole.radius().mm()) + short) * length(wide(n));
                 past.lo >= need.hi

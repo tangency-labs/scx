@@ -25,6 +25,7 @@ use scx_curve::{Circle, Ellipse};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
+use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::BodyqError;
@@ -106,12 +107,13 @@ pub fn height_along(p: Point3, o: Point3, axis: Vec3) -> f64 {
 }
 
 /// The angle of `p` about the axis through `o` (unit direction `axis`), from `radial` towards
-/// `tangent`, in `(-pi, pi]`.
+/// `tangent`, in `(-pi, pi]`; 0 for a point on the axis. The signs of zeros make no difference to
+/// it ([`Vec2::angle`]).
 #[must_use]
 pub fn angle_about(p: Point3, o: Point3, axis: Vec3, radial: Vec3, tangent: Vec3) -> f64 {
     let w = p - o;
     let w = w - axis * w.dot(axis);
-    fmath::atan2(w.dot(tangent), w.dot(radial))
+    Vec2::new(w.dot(radial), w.dot(tangent)).angle()
 }
 
 /// Whether the line from `a` to `b` runs along `axis`: `b` within coincidence of the line

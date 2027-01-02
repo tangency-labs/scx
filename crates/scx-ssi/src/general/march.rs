@@ -172,6 +172,7 @@ use scx_num::cert::{Owed, Proofs};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Hull3d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -1628,13 +1629,7 @@ impl Hermite {
     /// Newton steps on `(c - q) . c' = 0`.
     fn nearest(&self, q: Point3) -> f64 {
         let [b0, .., b3] = self.b;
-        let d = b3 - b0;
-        let dd = d.dot(d);
-        let mut s = if dd > 0.0 {
-            ((q - b0).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let (_, mut s) = scx_num::line::nearest_on_segment(q, b0, b3);
         for _ in 0..4 {
             let (c1, c2) = self.derivs(s);
             let e = self.point(s) - q;
@@ -2699,8 +2694,7 @@ pub(super) fn reaches_found_end(
 
 /// A tenth of the size of the extents' images (sampled), the longest step.
 fn longest(sides: &[Side<'_>; 2]) -> f64 {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut hull = Hull3d::EMPTY;
     for sd in sides {
         for i in 0..=4 {
             for j in 0..=4 {
@@ -2709,15 +2703,11 @@ fn longest(sides: &[Side<'_>; 2]) -> f64 {
                     sd.e.x_min() + (sd.e.x_max() - sd.e.x_min()) * fu,
                     sd.e.y_min() + (sd.e.y_max() - sd.e.y_min()) * fv,
                 );
-                let p = sd.s.point(uv).to_array();
-                for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                    *l = l.min(x);
-                    *h = h.max(x);
-                }
+                hull.add(sd.s.point(uv));
             }
         }
     }
-    let d = lo.iter().zip(hi).fold(0.0_f64, |m, (l, h)| m.max(h - l));
+    let d = hull.finish().map_or(0.0, |b| b.max_length());
     if d.is_finite() && d > 0.0 {
         d / LONGEST
     } else {

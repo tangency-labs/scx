@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
 use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
 use super::kind::{WireKind, xyz};
@@ -689,19 +690,7 @@ fn lm(
             Pt::Var(v) => Block::at(x0, *v),
             Pt::At(q) => *q,
         });
-        let far = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-        let near = Point3::new(-f64::INFINITY, -f64::INFINITY, -f64::INFINITY);
-        let (lo, hi) = all.fold((far, near), |(lo, hi), p| {
-            (
-                Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
-                Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
-            )
-        });
-        if lo.x <= hi.x {
-            dist(lo, hi).max(1.0)
-        } else {
-            1.0
-        }
+        Extent3d::hull(all).map_or(1.0, |b| dist(b.min(), b.max()).max(1.0))
     };
     let mut x = x0.to_vec();
     let mut r = residuals(&x);

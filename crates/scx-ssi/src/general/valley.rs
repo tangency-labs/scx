@@ -135,7 +135,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::feet::{Feet, Meter, Stretch};
@@ -144,8 +144,8 @@ use super::implicit::Implicit;
 use super::net::{Net, up};
 use super::pieces::boxes_apart;
 use super::zeros::{
-    Chain, Open, at_first, casteljau_err, column, eval1, lerp, path_bend, range, restrict1,
-    strict_sign,
+    Chain, Open, at_first, casteljau_err, column, diagonal, eval1, lerp, path_bend, range,
+    restrict1, strict_sign,
 };
 use crate::error::SsiError;
 
@@ -236,8 +236,8 @@ pub(super) struct Margins<'a> {
     pub(super) partners: Vec<Extent3d>,
     /// The band of a contact curve of higher order ([`contact`]), in mm: the pin's resolution,
     /// [`CONTACT_RES`] of the pair's size; 0 where the pair has no box (no contact curve is
-    /// then taken).
-    pub(super) res: f64,
+    /// then taken). Worked out when first asked: it boxes both faces whole.
+    pub(super) res: &'a dyn Fn() -> f64,
 }
 
 impl Margins<'_> {
@@ -648,6 +648,10 @@ pub(super) fn piece(
             }
         }
     }
+    // Every square went by its box or by its sign: no exact zero lies in the piece (row PF13152).
+    if floors.is_empty() && shoulders.is_empty() && crossings.is_empty() {
+        floors.extend(clear_floor(uv, g, wk, m, work)?);
+    }
     // A piece with no floor of its own and none beside it is left to its trace.
     Ok(
         (!floors.is_empty() || !shoulders.is_empty()).then_some(Valleys {
@@ -656,6 +660,138 @@ pub(super) fn piece(
             shoulders,
         }),
     )
+}
+
+/// The floor along the net side's rim of a piece with no exact zero, where the surfaces are still
+/// within the coincidence all along it (row PF13152).
+///
+/// A round that starts on a flat side touches its plane along its rim. Stored away from the origin, or
+/// turned, its numbers are rounded, and a piece of it may stand off the plane by a rounding more than
+/// the exact bound: nothing of it crosses the plane, yet it runs along the plane within the coincidence,
+/// as it does where the rounding falls the other way and [`piece`] answers a floor. So it is the same
+/// contact, and [`rim_rise`] proves it the same way, over the piece as one square.
+///
+/// perf: one square, only in a piece whose trace refused or ran long and that gave no floor.
+fn clear_floor(
+    uv: &Extent2d,
+    g: &Bounded,
+    wk: &Bounded,
+    m: &Margins<'_>,
+    work: &mut Meter<'_>,
+) -> Result<Option<Floor>, SsiError> {
+    work.pay(1)?;
+    let q = Sq {
+        s: [0.0, 1.0],
+        t: [0.0, 1.0],
+        depth: 0,
+        g: g.clone(),
+        wk: wk.clone(),
+    };
+    let qbox = q_uv(uv, &q).and_then(|r| Some((m.ns.box_over(r)?, r)));
+    if let Some((b, _)) = &qbox
+        && m.partners.iter().all(|p| boxes_apart(b, p, m.tol))
+    {
+        return Ok(None);
+    }
+    let (coincident, exact) = own_bounds(qbox, m);
+    if coincident <= 0.0 || range(&q.wk).lo <= 0.0 || signed_past(&q.g, &q.wk, coincident) {
+        return Ok(None);
+    }
+    rim_rise(uv, &q, coincident, exact, m, work)
+}
+
+/// Whether `at`, in the net side's uv, lies within `tol` of a side of its extent `rim`: the surface's
+/// stretch straight from there to the side lies in a box no wider than that (row PF13152).
+///
+/// A side whose own point is farther off than that is passed by on the two points alone. The stretch to
+/// any other is read one knot span at a time, each paid for before it is read, up to the span that
+/// takes the box past `tol`.
+pub(super) fn beside_rim(
+    ns: &Surface,
+    rim: &Extent2d,
+    at: Point2,
+    tol: f64,
+    work: &mut Meter<'_>,
+) -> Result<bool, SsiError> {
+    beside_rim_by(ns, rim, at, tol, work, |cell| ns.box_over(cell))
+}
+
+/// [`beside_rim`], the box of each stretch read by `read`.
+pub(super) fn beside_rim_by(
+    ns: &Surface,
+    rim: &Extent2d,
+    at: Point2,
+    tol: f64,
+    work: &mut Meter<'_>,
+    mut read: impl FnMut(Extent2d) -> Option<Extent3d>,
+) -> Result<bool, SsiError> {
+    work.pay(1)?;
+    let here = ns.point(at);
+    for (axis, side) in [
+        (ParamAxis::U, Point2::new(rim.x_min(), at.y)),
+        (ParamAxis::U, Point2::new(rim.x_max(), at.y)),
+        (ParamAxis::V, Point2::new(at.x, rim.y_min())),
+        (ParamAxis::V, Point2::new(at.x, rim.y_max())),
+    ] {
+        work.pay(1)?;
+        if (ns.point(side) - here).length() > tol {
+            continue;
+        }
+        if within_box(ns, axis, [at, side], tol, work, &mut read)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the surface's line along `axis` between `ends` lies in a box with a diagonal of at most
+/// `tol`.
+fn within_box(
+    ns: &Surface,
+    axis: ParamAxis,
+    ends: [Point2; 2],
+    tol: f64,
+    work: &mut Meter<'_>,
+    read: &mut impl FnMut(Extent2d) -> Option<Extent3d>,
+) -> Result<bool, SsiError> {
+    let Some(way) = Extent2d::hull(ends) else {
+        return Ok(false);
+    };
+    let Surface::Nurbs(n) = ns else {
+        work.pay(ns.box_work(way).max(1))?;
+        return Ok(read(way).is_some_and(|b| diagonal(&b) <= tol));
+    };
+    let (lo, hi) = match axis {
+        ParamAxis::U => (way.x_min(), way.x_max()),
+        ParamAxis::V => (way.y_min(), way.y_max()),
+    };
+    let Some(lines) = n.knot_lines(axis, lo, hi) else {
+        return Ok(false);
+    };
+    let mut from = lo;
+    let mut held: Option<Extent3d> = None;
+    for to in lines.map(|l| l.at).chain([hi]) {
+        let cell = match axis {
+            ParamAxis::U => Extent2d::from_bounds(from, way.y_min(), to, way.y_max()),
+            ParamAxis::V => Extent2d::from_bounds(way.x_min(), from, way.x_max(), to),
+        };
+        let Some(cell) = cell else {
+            return Ok(false);
+        };
+        if !work.pay_read(ns, cell)? {
+            return Ok(false);
+        }
+        let Some(b) = read(cell) else {
+            return Ok(false);
+        };
+        let b = held.map_or(b, |h| h.union(b));
+        if diagonal(&b) > tol {
+            return Ok(false);
+        }
+        held = Some(b);
+        from = to;
+    }
+    Ok(held.is_some())
 }
 
 /// A square's own coincidence and exact bounds from its box in space and its part of the net
@@ -1757,7 +1893,11 @@ fn contact(
 ) -> Result<Option<Test>, SsiError> {
     let (g, wk) = oriented(q, across_t);
     let (du, dv) = g.f.degrees();
-    if dv < 3 || m.res.is_nan() || m.res <= 0.0 {
+    if dv < 3 {
+        return Ok(None);
+    }
+    let res = (m.res)();
+    if res.is_nan() || res <= 0.0 {
         return Ok(None);
     }
     let gd = g.deriv_v();
@@ -1776,7 +1916,7 @@ fn contact(
     // The band in the square's units across it: the resolution over the square's largest
     // length across (`|S_d|` bounded over the piece).
     let jd = if across_t { m.j[1] } else { m.j[0] };
-    let r = (Ivl::from(m.res) / (Ivl::from(jd) * Ivl::from(lc))).lo;
+    let r = (Ivl::from(res) / (Ivl::from(jd) * Ivl::from(lc))).lo;
     if r.is_nan() || r <= 0.0 || r.is_infinite() {
         return Ok(None);
     }
@@ -2144,7 +2284,9 @@ pub(super) struct Joined {
 /// proves past a side of the field side's face (row PF5311: given that enclosure, every
 /// point of the net side over it lies past the face, [`Open::Loose`], as a crossing's end
 /// beside a square dropped by its box: the floor is clipped at the face's side, which the
-/// clip confirms), else `None` (refused).
+/// clip confirms), or lie at a point `beside` finds within the coincidence of the rim (row PF13152:
+/// a round's rim on its support's plane, whose rounded numbers put the floor a rounding inside the
+/// rim), open at the rim as one on it is, else `None` (refused).
 ///
 /// A floor whose two ends lie on one grid line ([`same_line`]) at one point is a sliver a
 /// rounding wide (a square cut between a net side's bound and a knot a rounding from it,
@@ -2158,17 +2300,21 @@ pub(super) fn chains(
     floors: &[Floor],
     mut node: impl FnMut(&Extent2d) -> Option<usize>,
     mut past: impl FnMut(&Extent2d) -> bool,
+    beside: impl Fn(Point2, &mut Meter<'_>) -> Result<bool, SsiError>,
     work: &mut Meter<'_>,
 ) -> Result<Option<Joined>, SsiError> {
-    joined(ne, floors, &mut node, &mut past, work).transpose()
+    joined(ne, floors, (&mut node, &mut past, &beside), work).transpose()
 }
 
 /// [`chains`], a refusal outermost.
 fn joined(
     ne: &Extent2d,
     floors: &[Floor],
-    node: &mut impl FnMut(&Extent2d) -> Option<usize>,
-    past: &mut impl FnMut(&Extent2d) -> bool,
+    (node, past, beside): (
+        &mut impl FnMut(&Extent2d) -> Option<usize>,
+        &mut impl FnMut(&Extent2d) -> bool,
+        &impl Fn(Point2, &mut Meter<'_>) -> Result<bool, SsiError>,
+    ),
     work: &mut Meter<'_>,
 ) -> Option<Result<Joined, SsiError>> {
     let floors: Vec<&Floor> = floors.iter().filter(|f| !f.sliver()).collect();
@@ -2243,14 +2389,18 @@ fn joined(
                 // from the face, ends there as a rim end does: open, and clipped at the side.
                 // Where no reach is known, the floor still leaves its square through the end's
                 // edge: the past test reads that whole edge.
-                match a.enclosure() {
-                    Some(enclosure) => match node(&enclosure) {
-                        Some(n) => *at_node.get_mut(i)? = Some(n),
-                        None if past(&enclosure) => *loose.get_mut(i)? = true,
-                        None => return None,
-                    },
-                    None if past(&a.edge()?) => *loose.get_mut(i)? = true,
-                    None => return None,
+                let enclosure = a.enclosure();
+                let at = enclosure.as_ref().and_then(&mut *node);
+                if at.is_some() {
+                    *at_node.get_mut(i)? = at;
+                } else if past(&enclosure.or_else(|| a.edge())?) {
+                    *loose.get_mut(i)? = true;
+                } else {
+                    match beside(a.point(), work) {
+                        Ok(true) => *rim.get_mut(i)? = true,
+                        Ok(false) => return None,
+                        Err(e) => return Some(Err(e)),
+                    }
                 }
             }
             _ => return None,
@@ -2612,7 +2762,28 @@ mod tests {
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
         };
-        super::chains(ne, floors, node, past, &mut work).unwrap()
+        super::chains(ne, floors, node, past, |_, _| Ok(false), &mut work).unwrap()
+    }
+
+    /// Row PF13152: a lone end inside the side is open at the rim where it is found within the
+    /// coincidence of it, and only there.
+    #[test]
+    fn a_lone_end_a_rounding_inside_the_rim_is_open_there() {
+        let ne = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        let f = floor([0.0, 0.25]);
+        let join = |near: bool| {
+            let mut work = Meter {
+                budget: &mut Budget::unlimited(),
+                stop: &Stop::new(),
+            };
+            let beside = |p: Point2, _: &mut Meter<'_>| Ok(near && p.x == 0.25);
+            let one = std::slice::from_ref(&f);
+            super::chains(&ne, one, |_| None, |_| false, beside, &mut work).unwrap()
+        };
+        assert!(join(false).is_none());
+        let out = join(true).unwrap().chains;
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].ends, Some([Open::Rim, Open::Rim]));
     }
 
     fn floor(u: [f64; 2]) -> Floor {
@@ -2884,7 +3055,7 @@ mod tests {
                 budget: &mut budget,
                 stop,
             };
-            let got = super::chains(&ne, &floors, node, |_| false, &mut work);
+            let got = super::chains(&ne, &floors, node, |_| false, |_, _| Ok(false), &mut work);
             // The nodes asked for are the ends come to.
             (got, next, budget.used())
         };
@@ -2998,7 +3169,7 @@ mod tests {
                 rim: uv,
                 j: [1.0; 2],
                 partners: Vec::new(),
-                res: 0.0,
+                res: &|| 0.0,
             };
             let mut work = Meter { budget, stop };
             m.on_rim(false, ([0.0, 1.0], [0.0, 0.0]), [0.0; 3], &mut work)

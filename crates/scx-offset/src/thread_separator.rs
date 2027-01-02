@@ -94,20 +94,8 @@ fn edge_is_in_meridian(shape: &EdgeShape, frame: [Vec3; 3], station: f64, tolera
     let points = match curve {
         Curve::Line(l) => vec![l.point(interval.min()), l.point(interval.max())],
         Curve::Nurbs(n) => {
-            let cut = |c: &scx_nurbs::NurbsCurve<3>| -> Option<scx_nurbs::NurbsCurve<3>> {
-                let d = c.domain();
-                let c = if interval.min() > d.min() {
-                    c.split(interval.min()).ok()?.1
-                } else {
-                    c.clone()
-                };
-                if interval.max() < c.domain().max() {
-                    Some(c.split(interval.max()).ok()?.0)
-                } else {
-                    Some(c)
-                }
-            };
-            let Some(c) = cut(n) else {
+            let inside = interval.intersect(n.domain());
+            let Some(c) = inside.and_then(|over| n.trimmed(over).ok()) else {
                 return false;
             };
             if !c

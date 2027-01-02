@@ -541,6 +541,10 @@ fn a_wall_between_two_circles_is_a_cone_unless_only_an_older_rule_is_stored() {
         (PINS, true),
         (halves.with_curve_spacing(true), true),
         (halves.with_cubic_ends(true), true),
+        (SAVED.with_mitre_chords(true), true),
+        (halves.with_mitre_chords(true), false),
+        (SAVED.with_whole_curves(true), true),
+        (SAVED.with_whole_curves(true).with_mitre_chords(true), true),
         (halves, false),
         (SAVED.with_weighted_spacing(true), false),
     ] {
@@ -560,6 +564,15 @@ fn a_wall_between_two_circles_is_a_cone_unless_only_an_older_rule_is_stored() {
             &Stop::new(),
         );
         is(got.unwrap().value, whole);
+    }
+    // Anything else asked for keeps the spline, whatever the rule about a rail's corner says.
+    for chords in [false, true] {
+        let rules = SAVED.with_whole_curves(true).with_mitre_chords(chords);
+        let how = Loft::new(rules).with_limited_swell();
+        let doc = Document::default();
+        let walls = loft_uncapped(&sections, &how, &mut PlainCx::new().cx(&doc));
+        let cone = |f: scx_brep::Face<'_>| matches!(f.surface(), scx_surface::Surface::Cone(_));
+        assert!(!walls.unwrap().body.faces().any(cone), "{chords}");
     }
 }
 

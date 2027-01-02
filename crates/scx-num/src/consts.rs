@@ -53,9 +53,55 @@ pub const PARALLEL_ANGLE_RAD: f64 = PARALLEL_ANGLE_DEG * crate::math::PI / 180.0
 /// degree 28 or more, where the result would be `3e-8` off or more).
 pub const ELEVATION_ERROR: f64 = 1.0e-7;
 
+/// Nodes and weights of the 2-point Gauss-Legendre quadrature rule on `[-1, 1]` (exact for
+/// polynomials up to degree 3), as [`GAUSS_LEGENDRE_8`]'s.
+pub const GAUSS_LEGENDRE_2: [(f64, f64); 2] = [
+    (-0.577_350_269_189_625_7, 1.0),
+    (0.577_350_269_189_625_7, 1.0),
+];
+
+/// Nodes and weights of the 3-point Gauss-Legendre quadrature rule on `[-1, 1]` (exact for
+/// polynomials up to degree 5), as [`GAUSS_LEGENDRE_8`]'s.
+pub const GAUSS_LEGENDRE_3: [(f64, f64); 3] = [
+    (-0.774_596_669_241_483_4, 0.555_555_555_555_555_6),
+    (0.0, 0.888_888_888_888_888_8),
+    (0.774_596_669_241_483_4, 0.555_555_555_555_555_6),
+];
+
+/// Nodes and weights of the 4-point Gauss-Legendre quadrature rule on `[-1, 1]` (exact for
+/// polynomials up to degree 7), as [`GAUSS_LEGENDRE_8`]'s.
+pub const GAUSS_LEGENDRE_4: [(f64, f64); 4] = [
+    (-0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
+    (-0.339_981_043_584_856_26, 0.652_145_154_862_546_1),
+    (0.339_981_043_584_856_26, 0.652_145_154_862_546_1),
+    (0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
+];
+
+/// Nodes and weights of the 5-point Gauss-Legendre quadrature rule on `[-1, 1]` (exact for
+/// polynomials up to degree 9), as [`GAUSS_LEGENDRE_8`]'s.
+pub const GAUSS_LEGENDRE_5: [(f64, f64); 5] = [
+    (-0.906_179_845_938_664, 0.236_926_885_056_189_08),
+    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_47),
+    (0.0, 0.568_888_888_888_888_9),
+    (0.538_469_310_105_683_1, 0.478_628_670_499_366_47),
+    (0.906_179_845_938_664, 0.236_926_885_056_189_08),
+];
+
+/// Nodes and weights of the 6-point Gauss-Legendre quadrature rule on `[-1, 1]` (exact for
+/// polynomials up to degree 11), as [`GAUSS_LEGENDRE_8`]'s.
+pub const GAUSS_LEGENDRE_6: [(f64, f64); 6] = [
+    (-0.932_469_514_203_152, 0.171_324_492_379_170_36),
+    (-0.661_209_386_466_264_5, 0.360_761_573_048_138_6),
+    (-0.238_619_186_083_196_9, 0.467_913_934_572_691_04),
+    (0.238_619_186_083_196_9, 0.467_913_934_572_691_04),
+    (0.661_209_386_466_264_5, 0.360_761_573_048_138_6),
+    (0.932_469_514_203_152, 0.171_324_492_379_170_36),
+];
+
 /// Nodes and weights of the 8-point Gauss-Legendre quadrature rule on `[-1, 1]` (exact for
 /// polynomials up to degree 15). Each entry is `(node, weight)` in ascending node order,
-/// rounded to the nearest `f64`.
+/// rounded to the nearest `f64`; the positive half, from the middle out, is the last four.
+/// [`crate::quadrature`] moves a rule to `[0, 1]` and makes one of any number of points.
 pub const GAUSS_LEGENDRE_8: [(f64, f64); 8] = [
     (-0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
     (-0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
@@ -65,6 +111,21 @@ pub const GAUSS_LEGENDRE_8: [(f64, f64); 8] = [
     (0.525_532_409_916_329, 0.313_706_645_877_887_27),
     (0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
     (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+];
+
+/// Nodes and weights of the 10-point Gauss-Legendre quadrature rule on `[-1, 1]` (exact for
+/// polynomials up to degree 19), as [`GAUSS_LEGENDRE_8`]'s.
+pub const GAUSS_LEGENDRE_10: [(f64, f64); 10] = [
+    (-0.973_906_528_517_171_7, 0.066_671_344_308_688_14),
+    (-0.865_063_366_688_984_5, 0.149_451_349_150_580_6),
+    (-0.679_409_568_299_024_4, 0.219_086_362_515_982_04),
+    (-0.433_395_394_129_247_2, 0.269_266_719_309_996_35),
+    (-0.148_874_338_981_631_22, 0.295_524_224_714_752_87),
+    (0.148_874_338_981_631_22, 0.295_524_224_714_752_87),
+    (0.433_395_394_129_247_2, 0.269_266_719_309_996_35),
+    (0.679_409_568_299_024_4, 0.219_086_362_515_982_04),
+    (0.865_063_366_688_984_5, 0.149_451_349_150_580_6),
+    (0.973_906_528_517_171_7, 0.066_671_344_308_688_14),
 ];
 
 #[cfg(test)]

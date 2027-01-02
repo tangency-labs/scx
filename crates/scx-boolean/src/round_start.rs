@@ -155,6 +155,42 @@ fn level_of(plane: &Plane, start: Point3, up: Vec3) -> Ivl {
     (plane.frame().origin().map(Ivl::from) - start.map(Ivl::from)).dot(up)
 }
 
+/// How far the run `[from, to]` of `curve`, either way round, is proved to stay from `plane` all along, where
+/// the points that hold it, as computed, are no farther than `most`: `most` and their own rounding. `None`
+/// where one of them is farther, or the run has no such points.
+///
+/// The rounding is added and not taken off `most`: a rational line of a high degree, cut to a short piece, is
+/// held by points whose rounding is bounded at several times that of its numbers, and nothing nearer could be
+/// proved of it.
+///
+/// perf: the two ends' heights first, in closed form, then one hull a piece, charged before it is made.
+pub(crate) fn level_within(
+    curve: &Curve,
+    [from, to]: [f64; 2],
+    plane: &Plane,
+    most: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    let up = plane.frame().z().as_vec();
+    let off = |p: Point3| level_of(plane, p, up).mag();
+    if !(off(curve.point(from)) <= most && off(curve.point(to)) <= most) {
+        return Ok(None);
+    }
+    let mut rounding = 0.0_f64;
+    let (a, b) = (from.min(to), from.max(to));
+    let walked = curve.walk_hull(a, b, budget, stop, |points, r| {
+        rounding = rounding.max(r);
+        points.iter().all(|&p| off(p) <= most)
+    });
+    // the rounding is a coordinate's: along a unit way it is the three's shares of it
+    let share = [up.y, up.z]
+        .iter()
+        .fold(Ivl::from(up.x.abs()), |s, x| s + Ivl::from(x.abs()));
+    let bound = (Ivl::from(most) + share * Ivl::from(rounding)).hi;
+    Ok((read(walked)? == Some(true) && bound.is_finite()).then_some(bound))
+}
+
 /// Where a run is proved off its plane from.
 pub(crate) struct Off {
     /// The parameter, no farther from the run's start than an eighth of its length.

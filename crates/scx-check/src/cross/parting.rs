@@ -25,13 +25,17 @@
 //!    it is the shared edge, which runs along all of `F` there, and has `f >= -a + df`. The ends are read
 //!    outside that part: the last place read before it and the first one after it, however far apart the places
 //!    of two neighbouring parameters are;
-//! 4. `f > a + df` somewhere in between.
+//! 4. between two shared edges, `f > r + df` at a place of `W` over `F` itself, `r` the body's resolution.
 //!
-//! So a place of the two within `a` of each other lies between a shared edge and the place where the
-//! faces have parted by `a + df` for good, and `W` is nowhere more than `a` on the far side of the plane.
+//! The allowance `a` is `r` and what the rims' records add to it, so `a >= r`. From one shared edge 3 asks
+//! for a place past `a` at the other end: a place of the two within `a` of each other lies between the edge and
+//! the place where the faces have parted by `a + df` for good. Between two shared edges the faces are the two sides
+//! of a lens, and may be within `a` of each other all over it where the edges' records are wide. By 4 it is
+//! thicker than the resolution: the places read outside `F` for 3 don't count for it. Either way `W` is nowhere more than `a` on the far side of the plane.
 //! `ds` and `df` are of the whole run, not of a step: many steps back, each under the rounding, are a
 //! return. Both are held under the rounding of one place, and that rounding is taken off 3 and 4 as
-//! well. Faces that stay within `a` of each other to the end (a fin of no thickness) fail 4, and a wall that
+//! well. Faces that stay within `a` of each other to an end that is no shared edge (a fin of no thickness)
+//! fail 3, two between shared edges that are nowhere farther apart than `r` fail 4, and a wall that
 //! crosses the plane beside the edge and goes on past `a` fails 2 or 3: both are scored as before. A
 //! crossing the tracer gives as a curve is scored either way.
 //!
@@ -95,13 +99,14 @@ struct Swept {
     closed: bool,
 }
 
-/// Whether the wall on `wall` and the face on `plane` with the rims `rims` are within `allowed` of
-/// each other only beside the edges `shared` that they part from (module doc).
+/// Whether the wall on `wall` and the face on `plane` with the rims `rims` are within `allowed[0]` of
+/// each other only beside the edges `shared` that they part from, by more than the resolution `allowed[1]`
+/// (module doc).
 fn only_part(
     wall: &NurbsSurface<3>,
     (plane, rims): (&Plane, &[Bound<'_>]),
     shared: &[EdgeId],
-    allowed: f64,
+    allowed: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halt> {
@@ -130,7 +135,7 @@ fn parts_along(
     wall: &NurbsSurface<3>,
     (plane, rims): (&Plane, &[Bound<'_>]),
     edges: &[[Point3; 2]],
-    allowed: f64,
+    [allowed, thin]: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halt> {
@@ -183,7 +188,14 @@ fn parts_along(
         return Ok(false);
     };
     for run in &runs {
-        if !swept.parts(run, [s0, s1], kept, (allowed, ax.fine), budget, stop)? {
+        if !swept.parts(
+            run,
+            [s0, s1],
+            kept,
+            ([allowed, thin], ax.fine),
+            budget,
+            stop,
+        )? {
             return Ok(false);
         }
     }
@@ -442,7 +454,7 @@ impl Swept {
         run: &[usize],
         [s0, s1]: [f64; 2],
         kept: [bool; 2],
-        (allowed, fine): (f64, f64),
+        ([allowed, thin], fine): ([f64; 2], f64),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Halt> {
@@ -494,8 +506,10 @@ impl Swept {
             return Ok(false);
         };
         let kept = [kept[0] && on(from, low), kept[1] && on(to, high)];
-        let between = |x: [f64; 2]| up * from[0] + out < up * x[0] && up * x[0] + out < up * to[0];
-        let mut inner = vec![from, to];
+        // over the face itself: what is read past its sides says nothing of a thickness inside
+        let between = |[s, _]: [f64; 2]| low + out < up * s && up * s + out < high;
+        let lens = kept == [true, true];
+        let mut inner: Vec<[f64; 2]> = Vec::new();
         for &k in run {
             pay(2 * self.point_work(), budget, stop)?;
             let knots = self.line.knots();
@@ -521,7 +535,7 @@ impl Swept {
             if back <= fine
                 && end(from, kept[0])
                 && end(to, kept[1])
-                && inner.iter().any(|x| side * x[1] > allowed + off)
+                && (!lens || inner.iter().any(|x| side * x[1] > thin + off))
             {
                 return Ok(true);
             }
@@ -594,6 +608,9 @@ impl Swept {
                 }
                 pay(self.point_work(), budget, stop)?;
                 let at = self.at(mid);
+                if !at.iter().all(|x| x.is_finite()) {
+                    return Ok(None);
+                }
                 if past(at[0]) {
                     (b, after) = (mid, at);
                 } else {
@@ -635,12 +652,13 @@ fn plane_of(s: &Surface, budget: &mut Budget, stop: &Stop) -> Result<Option<Plan
     Ok(flat.then(|| Plane::new(frame)))
 }
 
-/// [`only_part`] of the two faces on `s` with the rims `rims`, whichever of them is the wall.
+/// [`only_part`] of the two faces on `s` with the rims `rims`, whichever of them is the wall; `allowed` the
+/// pair's allowance and the resolution.
 pub(super) fn faces_only_part(
     s: [&Surface; 2],
     rims: [&[Bound<'_>]; 2],
     shared: &[EdgeId],
-    allowed: f64,
+    allowed: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halt> {
@@ -731,6 +749,8 @@ mod tests {
         net: bool,
         /// How far along `t` the shared sides go.
         long: f64,
+        /// The pair's allowance; the resolution is [`ALLOWED`].
+        allowed: f64,
     }
 
     impl Asked {
@@ -791,10 +811,11 @@ mod tests {
                 let frame = Frame::new(o, (x - o).cross(y - o), x - o).unwrap();
                 Surface::Plane(Plane::new(frame))
             };
+            let allowed = [self.allowed, ALLOWED];
             let forth =
-                faces_only_part([wall, &flat], [&[], &rims], &shared, ALLOWED, budget, stop)?;
+                faces_only_part([wall, &flat], [&[], &rims], &shared, allowed, budget, stop)?;
             let back =
-                faces_only_part([&flat, wall], [&rims, &[]], &shared, ALLOWED, budget, stop)?;
+                faces_only_part([&flat, wall], [&rims, &[]], &shared, allowed, budget, stop)?;
             assert_eq!(forth, back, "the order of the faces");
             Ok(forth)
         }
@@ -843,6 +864,7 @@ mod tests {
             kept: [true, false],
             net: false,
             long: 3.0,
+            allowed: ALLOWED,
         }
     }
 
@@ -861,6 +883,20 @@ mod tests {
             ..from_edge([2.0, 4.009_380_7])
         };
         assert!(told(&section(1.1e-5, -1.0), &lens));
+    }
+
+    /// The records of its edges may widen the allowance past a lens's height: the resolution tells a lens
+    /// from two faces laid on each other.
+    #[test]
+    fn a_lens_thicker_than_the_resolution_parts_within_a_wider_allowance() {
+        let asked = |kept| Asked {
+            kept,
+            allowed: 1.2e-5,
+            ..from_edge([2.0, 4.009_380_7])
+        };
+        assert!(told(&section(1.1e-5, -1.0), &asked([true, true])));
+        assert!(!told(&section(9.9e-6, -1.0), &asked([true, true])));
+        assert!(!told(&section(1.1e-5, -1.0), &asked([true, false])));
     }
 
     #[test]
@@ -982,7 +1018,7 @@ mod tests {
                 [&wall, &flat],
                 [&[], &rims],
                 &shared,
-                ALLOWED,
+                [ALLOWED; 2],
                 &mut budget,
                 &stop,
             )
@@ -1180,6 +1216,35 @@ mod tests {
             let got = reach(&[rim], &ax, &mut Budget::unlimited(), &Stop::new());
             let [[_, s], [_, t]] = got.ok().unwrap().unwrap();
             assert_eq!([s, t], want, "to {to}");
+        }
+    }
+
+    /// Two shared edges, and a wall that is told as far off the plane as it takes only at a place past the
+    /// first of them: the run starts there, a parameter step before one over the face. Over the face
+    /// it is within the resolution of the plane, and that is no lens. A wall as far off over the face is.
+    #[test]
+    fn a_height_past_a_shared_edge_is_no_thickness_between_two() {
+        let step = 1.0 + f64::EPSILON;
+        for (inside, told) in [(9e-6, false), (1.1e-5, true)] {
+            for side in [1.0, -1.0] {
+                let points = [(-1.1e-5, 1.15e-5), (0.5, inside), (1.0, 9e-6)]
+                    .map(|(s, h)| [s, side * h, 0.0])
+                    .to_vec();
+                let knots = KnotVector::new(1, vec![1.0, 1.0, step, 2.0, 2.0]).unwrap();
+                let wall = Swept {
+                    line: NurbsCurve::new(knots, points, None).unwrap(),
+                    closed: false,
+                };
+                let got = wall.parts(
+                    &[1, 2],
+                    [0.0, 1.0],
+                    [true, true],
+                    ([1.2e-5, 1e-5], 1e-13),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert!(matches!(got, Ok(x) if x == told), "{inside} {side}");
+            }
         }
     }
 }

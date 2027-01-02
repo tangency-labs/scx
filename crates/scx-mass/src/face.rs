@@ -52,6 +52,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::eft::two_sum_error;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
@@ -77,7 +78,7 @@ use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::hidden::{At, Least, Over, search};
 use crate::integrand::{Set, monomial};
 use crate::kronrod::{
-    self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Rule, Tol, Travel,
+    self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Noise, Rule, Tol, Travel,
 };
 use crate::narrow::{self, Reading};
 use crate::patch::short_of;
@@ -1435,31 +1436,18 @@ impl Local {
     /// already of its size) and where the reference would not move exactly.
     fn of(surface: &Surface, reference: Point3) -> Option<Self> {
         let net = net_of(surface)?;
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in net.points().points() {
-            for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                *l = l.min(*x);
-                *h = h.max(*x);
-            }
-        }
-        let extent = lo
-            .iter()
-            .zip(&hi)
-            .fold(0.0_f64, |m, (l, h)| larger(h - l, m));
+        let b = Extent3d::hull(net.points().points().iter().map(|&p| Point3::from(p)))?;
+        let extent = b.max_length();
         if !(extent.is_finite() && extent > 0.0) {
             return None;
         }
-        let reach = lo
-            .iter()
-            .chain(&hi)
-            .fold(0.0_f64, |m, x| larger(x.abs(), m));
-        if reach <= LOCAL_REACH * extent {
+        if b.max_dimension() <= LOCAL_REACH * extent {
             return None;
         }
         let s = binade(extent);
         let step = 4.0 * if s < extent { 2.0 * s } else { s };
-        let snap = |l: f64, h: f64| ((0.5 * l + 0.5 * h) / step).trunc() * step;
-        let c = [snap(lo[0], hi[0]), snap(lo[1], hi[1]), snap(lo[2], hi[2])];
+        let snap = |x: Extent1d| ((0.5 * x.min() + 0.5 * x.max()) / step).trunc() * step;
+        let c = [b.x_interval(), b.y_interval(), b.z_interval()].map(snap);
         if c == [0.0; 3] || !c.iter().all(|x| x.is_finite()) {
             return None;
         }
@@ -1980,10 +1968,31 @@ struct Inner<'n> {
     /// each sample bounded by the offset's own enclosure there ([`Terms::Enclosed`]), in
     /// place of its fitted net's polygon, which is not what is evaluated.
     offset: Option<&'n scx_surface::Offset>,
+    /// An exact offset's rough spans, in its first attempt; none where it has none.
+    rough: Option<Rough<'n>>,
     /// How the integrals along `v` and along `u` are watched for the normal turning over: not
     /// at all on a plane, cylinder, cone, sphere or torus, nor for a volume.
     along_v: Watch,
     along_u: Watch,
+}
+
+/// The spans between an exact offset's break lines on which its samples round by more than a
+/// face's first attempt holds a piece to, and by far more than on the others ([`ROUGH`]). The first
+/// partials of an offset are read from its base's second, and those round at the base's polygon over
+/// the knot gap twice: on a net carried on past its end by a span of 2e-6 the rules of an inner
+/// integral differ by that however it is cut, and it halved 100,000 times before the face was given
+/// up and integrated again.
+///
+/// On such a span the samples' enclosed rounding is read too, and a piece that misses its accuracy
+/// by no more than it passes and states it ([`Tol::noise`]). A span not told is integrated as before,
+/// its face going to the last attempt if it is stuck.
+struct Rough<'n> {
+    offset: &'n scx_surface::Offset,
+    /// The `u` lines ([`cell_lines`]), and whether the cell below each, and past the last, is rough.
+    lines: &'n [f64],
+    cells: Vec<bool>,
+    /// Whether the span below each of [`Inner::v_breaks`], and past the last, is rough.
+    spans: Vec<bool>,
 }
 
 /// The normals an outer integral's sample reads for [`turn`]: at the two ends of each inner
@@ -2083,12 +2092,15 @@ impl PlaneAxes {
 struct Peaks {
     f: [f64; MAX_COMPONENTS],
     du: [f64; MAX_COMPONENTS],
+    /// The part of the last `G`'s stated error that comes from its rough spans ([`Rough`]).
+    noise: [f64; MAX_COMPONENTS],
 }
 
 impl Peaks {
     const ZERO: Self = Self {
         f: [0.0; MAX_COMPONENTS],
         du: [0.0; MAX_COMPONENTS],
+        noise: [0.0; MAX_COMPONENTS],
     };
 }
 
@@ -2343,6 +2355,16 @@ impl StripPlace {
 /// which the 5-point rule is tried first. A trim cut into thousands of spans by its own knots
 /// has as many pieces whatever the accuracy, each far smoother than the larger rule needs.
 const SMALL: f64 = 1.0 / 256.0;
+
+/// How many times the least of the spans in its direction an enclosed rounding is where its span is
+/// rough ([`Rough`]), which is also more than what a first attempt holds a piece to. Far from the
+/// origin the rounding is the coordinates' on every span, and no short one is what stops a face:
+/// 100 m out it was at most 630 times the least. The shelled panels' short spans were 3.5 million
+/// times and more, and others of theirs, which stop nothing, up to 140,000.
+const ROUGH: f64 = 5e5;
+
+/// The evaluations an offset's enclosure at a point is charged as.
+const ENCLOSED_WORK: u64 = 8;
 
 /// The rules of a trim's span, `small` as [`SMALL`] says.
 const fn outer(small: bool) -> &'static [&'static Rule] {
@@ -2973,6 +2995,18 @@ impl<'n> NetRead<'n> {
 }
 
 impl Terms {
+    /// [`Terms::enclosed`] where the enclosure is there and finite, else `None`: the rounding of
+    /// [`Terms::Unknown`] is a size like any other and no bound.
+    fn bounded(
+        offset: &scx_surface::Offset,
+        u: (f64, Approach),
+        v: f64,
+        reads: (Vec3, Vec3, Vec3),
+    ) -> Option<Self> {
+        let terms = Self::enclosed(offset, u, v, reads);
+        (!matches!(terms, Self::Unknown)).then_some(terms)
+    }
+
     /// An exact offset's errors at `(u, v)`, `u` read from `side`, of the readings `s`,
     /// `su`, `sv` (row `PF2951`): [`Terms::Enclosed`] from the offset's enclosure there
     /// ([`scx_surface::Offset::partials_enclosed`], the piece `side` picks at a break).
@@ -3248,7 +3282,120 @@ impl Terms {
     }
 }
 
+/// Which spans of `lo..hi` between `lines` are rough ([`ROUGH`]), `read` giving what the samples at
+/// a span's middle round by over what a piece is held to: the span below each line, and past the
+/// last. Each reading is paid for, and the stop asked, before it is made. A span whose middle has no
+/// bound is not rough: its noise could take nothing there.
+fn look(
+    lines: &[f64],
+    (lo, hi): (f64, f64),
+    meter: &mut Meter<'_>,
+    mut read: impl FnMut(f64) -> Option<f64>,
+) -> Result<Vec<bool>, Fail> {
+    let mut all = Vec::with_capacity(lines.len() + 1);
+    let mut least = f64::INFINITY;
+    for i in 0..=lines.len() {
+        let below = i.checked_sub(1).and_then(|i| lines.get(i));
+        let (a, b) = (below.unwrap_or(&lo), lines.get(i).unwrap_or(&hi));
+        // a line on the range's end leaves no span there
+        let mid = 0.5 * (a + b);
+        all.push(if *a < mid && mid < *b {
+            meter.charge(ENCLOSED_WORK)?;
+            let rounds = read(mid);
+            least = least.min(rounds.unwrap_or(f64::INFINITY));
+            rounds.unwrap_or(0.0)
+        } else {
+            0.0
+        });
+    }
+    let bar = larger(ROUGH * least, 1.0);
+    Ok(all.iter().map(|rounds| *rounds > bar).collect())
+}
+
+impl Rough<'_> {
+    /// Whether the cell that `u` is read in from `side` is rough.
+    fn cell(&self, u: f64, side: Approach) -> bool {
+        let below = match side {
+            Approach::Above => self.lines.partition_point(|&k| k <= u),
+            Approach::Below => self.lines.partition_point(|&k| k < u),
+        };
+        self.cells.get(below).copied().unwrap_or(false)
+    }
+}
+
 impl Inner<'_> {
+    /// The most a component's samples at `(u, v)` of `offset` may round by, over the accuracy's
+    /// share of its density; `None` where that has no bound.
+    fn rounds_at(&self, offset: &scx_surface::Offset, (u, v): (f64, f64)) -> Option<f64> {
+        let mut jets = self.surface.jets::<1>();
+        let mut line = jets.iso_u(u, Approach::Above);
+        let mut noise = Noise::default();
+        let at = ((u, Approach::Above), (v, Approach::Above));
+        if !self.enclosed_noise(offset, &mut line, at, &mut noise) {
+            return None;
+        }
+        let parts = noise.rounds.iter().zip(&self.density).take(self.set.len());
+        Some(parts.fold(0.0, |most, (r, d)| larger(r / (self.accuracy * d), most)))
+    }
+
+    /// Raises `noise` to the worst the sample of `offset` at `(u, v)` rounds by, `line` at that `u`;
+    /// `false` where that has no bound ([`Terms::bounded`]).
+    fn enclosed_noise(
+        &self,
+        offset: &scx_surface::Offset,
+        line: &mut IsoU<'_, '_, 1>,
+        (u, (v, up)): ((f64, Approach), (f64, Approach)),
+        noise: &mut Noise,
+    ) -> bool {
+        let j = line.jet(v, up);
+        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+            return false;
+        };
+        let s = j.point();
+        let Some(terms) = Terms::bounded(offset, u, v, (s, su, sv)) else {
+            return false;
+        };
+        let (mut rounds, mut along) = ([0.0; MAX_COMPONENTS], [0.0; MAX_COMPONENTS]);
+        let n = self.set.len();
+        let (Some(r), Some(a)) = (rounds.get_mut(..n), along.get_mut(..n)) else {
+            return false;
+        };
+        self.sample_rounding(terms, (s, s - self.reference), (su, sv), su.cross(sv), r, a);
+        if !r.iter().chain(a.iter()).all(|x| x.is_finite()) {
+            return false;
+        }
+        for (m, x) in noise.rounds.iter_mut().zip(rounds) {
+            *m = larger(x, *m);
+        }
+        for (m, x) in noise.along.iter_mut().zip(along) {
+            *m = larger(x, *m);
+        }
+        true
+    }
+
+    /// The rough spans of `offset` between `lines` across `u` and [`Inner::v_breaks`]: each span
+    /// looked at in its middle, half way over the other range.
+    fn rough_spans<'l>(
+        &self,
+        offset: &'l scx_surface::Offset,
+        lines: &'l [f64],
+        [us, vs]: [(f64, f64); 2],
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Rough<'l>>, Fail> {
+        let (mid_u, mid_v) = (0.5 * (us.0 + us.1), 0.5 * (vs.0 + vs.1));
+        let cells = look(lines, us, meter, |u| self.rounds_at(offset, (u, mid_v)))?;
+        let spans = look(&self.v_breaks, vs, meter, |v| {
+            self.rounds_at(offset, (mid_u, v))
+        })?;
+        let any = cells.iter().chain(&spans).any(|r| *r);
+        Ok(any.then_some(Rough {
+            offset,
+            lines,
+            cells,
+            spans,
+        }))
+    }
+
     /// The rounding of the components at the surface point `s` (`p` about the reference)
     /// with normal `n = su x sv`, into `error`, and their change per unit `u` through the
     /// point, into `along`: the point's rounding and the reference's subtraction, the
@@ -3313,6 +3460,7 @@ impl Inner<'_> {
             r.places.clear();
             r.normals.clear();
         }
+        peak.noise = [0.0; MAX_COMPONENTS];
         let (lo, hi, sign) = if v >= base {
             (base, v, 1.0)
         } else {
@@ -3333,8 +3481,28 @@ impl Inner<'_> {
         let above = self.v_breaks.iter().skip(first);
         ends.extend(above.copied().take_while(|&b| b < hi));
         ends.push(hi);
-        for w in ends.windows(2) {
+        let rough = self.rough.as_ref().map(|r| (r, r.cell(u, side)));
+        for (i, w) in ends.windows(2).enumerate() {
             let [a, b] = *w else { continue };
+            let rough = rough
+                .filter(|(r, cell)| *cell || r.spans.get(first + i).copied().unwrap_or(false))
+                .map(|(r, _)| r.offset);
+            meter.take_noise();
+            let read = |nodes: Nodes<'_>, noise: &mut Noise, meter: &mut Meter<'_>| {
+                let Some(offset) = rough else {
+                    return Ok(false);
+                };
+                let mut jets = self.surface.jets::<1>();
+                let mut line = jets.iso_u(u, side);
+                for (s, _) in nodes {
+                    meter.charge(ENCLOSED_WORK)?;
+                    let at = in_span(self.surface, ParamAxis::V, s, Approach::Above);
+                    if !self.enclosed_noise(offset, &mut line, ((u, side), at), noise) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            };
             let mut floor = [0.0; MAX_COMPONENTS];
             for (f, d) in floor.iter_mut().zip(&self.density) {
                 *f = d * (b - a);
@@ -3343,6 +3511,7 @@ impl Inner<'_> {
                 accuracy: self.accuracy,
                 floor: floor.get(..n).unwrap_or_default(),
                 within_rounding: self.counted,
+                noise: rough.is_some().then_some(&read),
                 travel: None,
             };
             // A trim that runs along the base or a break leaves a span of a few roundings.
@@ -3410,6 +3579,15 @@ impl Inner<'_> {
                     Ok(())
                 },
             )?;
+            if rough.is_some() {
+                let stated = meter.take_noise();
+                for (x, s) in peak.noise.iter_mut().zip(stated.rounds) {
+                    *x += s;
+                }
+                for (d, a) in peak.du.iter_mut().zip(stated.along) {
+                    *d = larger(a, *d);
+                }
+            }
             if let Some(r) = reads.as_deref_mut() {
                 for (n, at, side) in [(first, a, Approach::Above), (last, b, Approach::Below)] {
                     let n = if let Some(n) = n {
@@ -4218,7 +4396,7 @@ fn attempt(
             .filter(|n| !n.is_rational())
             .map(|n| (2 * n.degree(axis)).saturating_sub(1)),
     };
-    let inner = Inner {
+    let mut inner = Inner {
         surface: evaluated,
         along_v: along(ParamAxis::V),
         along_u: along(ParamAxis::U),
@@ -4228,6 +4406,7 @@ fn attempt(
         counted: local.is_some() || in_place.is_some() || offset.is_some(),
         net,
         offset,
+        rough: None,
         plane: PlaneAxes::of(evaluated),
         low: matches!(
             evaluated,
@@ -4253,6 +4432,14 @@ fn attempt(
     let mut jets = evaluated.jets::<1>();
     let u_lines = surface_breaks(surface, Dir::U, u_reach.0, u_reach.1);
     let cell_lines = cell_lines(surface, Dir::U, u_reach.0, u_reach.1);
+    if let (None, InnerError::Carried, Surface::Procedural(p)) = (local, inner_error, surface)
+        && let Definition::Offset(o) = p.definition()
+    {
+        inner.rough = inner
+            .rough_spans(o, &cell_lines, [u_reach, v_reach], meter)
+            .map_err(|f| fail(at, f))?;
+    }
+    let inner = inner;
     let bands = Bands::new(base, &inner.v_breaks);
     let mut bands = match over {
         Some(v) => bands.with_pole(v),
@@ -4364,6 +4551,7 @@ fn attempt(
                 accuracy: held,
                 floor: floor.get(..n).unwrap_or_default(),
                 within_rounding: true,
+                noise: None,
                 travel: None,
             };
             let noise = match p.path {
@@ -4527,6 +4715,10 @@ fn attempt(
                         for (r, gerr) in out.rounding.iter_mut().zip(&ge) {
                             *r += gerr * dx;
                         }
+                    } else if inner.rough.is_some() {
+                        for (r, noise) in out.rounding.iter_mut().zip(&peak.noise) {
+                            *r += noise * dx;
+                        }
                     }
                     Ok(())
                 },
@@ -4614,6 +4806,7 @@ fn attempt(
                     accuracy: held,
                     floor: floor.get(..n).unwrap_or_default(),
                     within_rounding: true,
+                    noise: None,
                     travel: None,
                 };
                 // the most a sample read on a crease for one beside it is off by
@@ -4677,6 +4870,9 @@ fn attempt(
             );
         }
     }
+    // perf: a band's cells read one set of nodes in `v` at every `u`, and a table of bases keeps the
+    // first ones it reads: the trims' samples, most of them read once, had filled it.
+    let mut jets = evaluated.jets::<1>();
     for band in bands.full(&u_lines) {
         let (lo, hi) = band.v;
         let mut widest = Peaks::ZERO;
@@ -4690,6 +4886,7 @@ fn attempt(
                 accuracy: held * CELL,
                 floor: floor.get(..n).unwrap_or_default(),
                 within_rounding: true,
+                noise: None,
                 travel: None,
             };
             // Two trims that meet on a floor leave a cell of a few roundings between them.
@@ -4730,6 +4927,10 @@ fn attempt(
                     if inner.counted || inner_error == InnerError::Noise {
                         for (r, e) in out.rounding.iter_mut().zip(out.error.iter()) {
                             *r += e;
+                        }
+                    } else if inner.rough.is_some() {
+                        for (r, noise) in out.rounding.iter_mut().zip(&widest.noise) {
+                            *r += noise * count.abs();
                         }
                     }
                     Ok(())
@@ -4810,6 +5011,85 @@ mod tests {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
     use scx_surface::Sphere;
+
+    /// Where an offset has no finite enclosure the terms read are unknown, and their rounding is
+    /// finite all the same: a size, and no bound. So none is given there, and one is given on the
+    /// net. An offset whose enclosure fails on its own net is refused when it is made, in every shape
+    /// tried, so the missing one is read far past the net, where its sums overflow.
+    #[test]
+    fn a_missing_enclosure_gives_no_bound() {
+        use scx_nurbs_surface::NurbsSurface;
+
+        let at = |z: f64| {
+            let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let square = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let rows = [0.0, 1.0].map(|u| [[u, 0.0, z], [u, 0.5, z], [u, 1.0, z]]);
+            let net = Net::new(2, 3, rows.concat()).unwrap();
+            NurbsSurface::new(line, square, net, None).unwrap()
+        };
+        let offset = scx_surface::Offset::from_net(
+            Surface::Nurbs(Arc::new(at(0.0))),
+            Length::from_mm(1.0),
+            at(1.0),
+            1e-6,
+            &mut Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
+        let u = (0.3, Approach::Above);
+        let (s, su, sv) = (
+            Vec3::new(0.3, 0.5, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let unknown = Terms::enclosed(&offset, u, 1e300, (s, su, sv));
+        assert!(matches!(unknown, Terms::Unknown));
+        let (point, partials) = unknown.rounding(s, su, sv);
+        let (du, dv) = partials.unwrap();
+        assert!([point, du, dv].iter().all(|d| max_abs(*d).is_finite()));
+        assert!(Terms::bounded(&offset, u, 1e300, (s, su, sv)).is_none());
+        assert!(Terms::bounded(&offset, u, 0.5, (s, su, sv)).is_some());
+    }
+
+    /// The look for rough spans ([`look`]) reads each span once at its middle, pays for a reading
+    /// before it makes it, and a stop set during the third is heard before the fourth. A span is
+    /// rough that is above what a piece is held to and far above the least rough one.
+    #[test]
+    fn the_look_pays_first_and_hears_a_stop_in_the_middle() {
+        let lines: Vec<f64> = (1..10).map(f64::from).collect();
+        let run = |(low, high): (f64, f64), grant: u64, stop_at: usize| {
+            let (stop, mut read) = (scx_num::budget::Stop::new(), Vec::new());
+            let mut budget = Budget::new(grant);
+            let mut meter = Meter::new(&mut budget, &stop);
+            let out = look(&lines, (0.0, 10.0), &mut meter, |at| {
+                read.push(at);
+                if read.len() == stop_at {
+                    stop.set();
+                }
+                Some(if at > 8.0 { high } else { low })
+            });
+            (out, read)
+        };
+        let whole = 10 * ENCLOSED_WORK;
+        let short = (1e-3, 1e4);
+        let (out, read) = run(short, whole, usize::MAX);
+        assert_eq!(out.ok(), Some([vec![false; 8], vec![true; 2]].concat()));
+        assert_eq!(
+            read,
+            (0..10).map(|i| f64::from(i) + 0.5).collect::<Vec<_>>()
+        );
+        // all alike, within what a piece is held to, and not far above the others
+        for none in [(1e6, 1e6), (1e-9, 0.9), (1e2, 1e6)] {
+            let (out, _) = run(none, whole, usize::MAX);
+            assert_eq!(out.ok(), Some(vec![false; 10]), "{none:?}");
+        }
+        let (out, read) = run(short, whole - 1, usize::MAX);
+        assert!(matches!(out, Err(Fail::Exhausted(_))));
+        assert_eq!(read.len(), 9);
+        let (out, read) = run(short, whole, 3);
+        assert!(matches!(out, Err(Fail::Cancelled)));
+        assert_eq!(read.len(), 3);
+    }
 
     /// `points` as a spline of one span with `weights`, a trim of the cylinder of radius `r`
     /// about the z axis through `centre`, its uv from `ends`' first to its last.

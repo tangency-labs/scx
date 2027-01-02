@@ -14,6 +14,10 @@
 //! alike. Beside the flat it stands on it is tangent to it (a round) or leans up from it (a chamfer), and it
 //! ends up a wall that rises past it: tangent to it, or in a hollow edge. The wall of a post without a blend
 //! is upright or meets its top in an outer edge; a post left standing out over the edge is not refused here.
+//! It stands up from its flat, so it does not meet it in an outer edge: there it goes down behind the flat's plane, like a
+//! side wall that slants across a step and the step's riser. Such a wall is no foot on the riser, which looks back where
+//! one flat of the step has gone past the other (row `PF13966`). That is read at the edge itself. How the face goes on
+//! elsewhere does not tell: a bevel may run on in one face with the side of its plate.
 //! It goes on round its post: it bends along an edge, or its next piece leans up from the same flat. One straight
 //! round or bevel between two faces, a ramp or a gusset is a feature of its own, and where its wall ends beside it
 //! is no plate drawn from under a foot (row `PF8955`).
@@ -236,7 +240,9 @@ impl<'b> Read<'b> {
         for p in &sides {
             crate::room::pay(1, budget, stop)?;
             let lean = p.own.dot(p.other);
+            let outer = p.other.dot(p.into) < -PARALLEL;
             if lean <= PARALLEL
+                || outer
                 || !level_face(self.body, p.face)
                 || out.iter().any(|q| one(*q, (p.at, p.other), zone))
             {

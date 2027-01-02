@@ -218,7 +218,8 @@ fn short(made: &Result<Built>, ran_out: bool, cx: &Cx<'_>) -> Option<BuildError>
     own.cloned()
 }
 
-fn exhausted(cx: &Cx<'_>) -> BuildError {
+/// That the budget of the operation ran out, by the limit it was given.
+pub(super) fn exhausted(cx: &Cx<'_>) -> BuildError {
     let limit = cx.settings.budget().limit();
     BuildError::Exhausted(Exhausted { limit })
 }

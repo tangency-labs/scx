@@ -33,7 +33,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Loop, Region, RegionBooleanError, RegionOp, Segment, boolean_chorded};
 
-use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
+use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::face_pair::OutwardPlane;
 use crate::mid_joint::Line3;
 use crate::mid_sheet::in_frame;
@@ -590,17 +590,26 @@ impl Joiner<'_> {
         circle: usize,
     ) -> Result<Vec<Region>, BodyqError> {
         let a: Vec<&Region> = a.iter().collect();
+        let pinched = || BodyqError::Unsupported(BodyqUnsupported::JointPinched { circle });
         let pieces = boolean_chorded(&a, &[b], op, self.res, self.budget, self.stop).map_err(
             |e| match e {
                 RegionBooleanError::Exhausted(e) => e.into(),
                 RegionBooleanError::Stopped => BodyqError::Cancelled,
-                RegionBooleanError::Defect => BodyqError::Defect(BodyqDefect::Joint { circle }),
-                _ => BodyqError::Refused(BodyqRefusal::Joint { circle }),
+                RegionBooleanError::Undecided | RegionBooleanError::TouchAtResolution => {
+                    BodyqError::Unsupported(BodyqUnsupported::Joint { circle })
+                }
+                RegionBooleanError::Pinched => pinched(),
+                // Pieces that do not close. A curve that is not taken is a fault as well: the
+                // chorded Boolean takes them all. The list of causes is open to other crates, so a new
+                // one lands here too until it is placed.
+                RegionBooleanError::GeneralCurve | RegionBooleanError::Defect | _ => {
+                    BodyqError::Defect(BodyqDefect::Joint { circle })
+                }
             },
         )?;
         // A sheet that touches itself at a point is no face's.
         if pieces.iter().any(|p| !p.region.pinches().is_empty()) {
-            return Err(BodyqError::Refused(BodyqRefusal::Joint { circle }));
+            return Err(pinched());
         }
         Ok(pieces
             .into_iter()
@@ -650,8 +659,9 @@ impl Joiner<'_> {
 /// # Errors
 ///
 /// Those of [`circle_joint_bands`] for a circle that is not finite or whose radii are not
-/// ordered; [`BodyqRefusal::Joint`] where a region Boolean cannot be decided at `res`, and
-/// [`BodyqDefect::Joint`] where its pieces do not close; the budget's and the stop's.
+/// ordered; [`BodyqUnsupported::Joint`] where a region Boolean cannot be decided at `res`,
+/// [`BodyqUnsupported::JointPinched`] where a sheet touches itself at a point, and
+/// [`BodyqDefect::Joint`] where a Boolean's pieces do not close; the budget's and the stop's.
 #[allow(clippy::too_many_arguments)]
 pub fn join_on_circles(
     shared: &[Region],

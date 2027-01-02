@@ -490,7 +490,7 @@ pub(crate) fn stated_node(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<TouchEnd>, SsiError> {
-    stated_in(s, e, at, res, &[], &[1.0], budget, stop)
+    stated_in(s, e, at, res, &[], &[1.0], false, budget, stop)
 }
 
 /// How many times the least disc ([`passes_by`]) the disc of a touch two curves cross through is
@@ -509,6 +509,9 @@ const ROOM: [f64; 3] = [4.0, 2.0, 1.0];
 /// of the curves in it is counted, where it is clear of `others`, the other points told, and where a
 /// vertex at the end can hold the last span's run in its accuracy: no more than
 /// [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution.
+///
+/// The end is the point told, not the surfaces' own tangency within the resolution of it, as a node's
+/// is: the caller's edges meet there.
 // perf: the disc's proof up to three times, only at a touch told, beside which the survey ended.
 pub(crate) fn stated_touch(
     s: [&Surface; 2],
@@ -519,11 +522,12 @@ pub(crate) fn stated_touch(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<TouchEnd>, SsiError> {
-    stated_in(s, e, at, res, others, &ROOM, budget, stop)
+    stated_in(s, e, at, res, others, &ROOM, true, budget, stop)
 }
 
 /// [`stated_node`] in the first of the discs `room` times the least that is proved, counted and clear
-/// of `others`; the last of them is taken as it is.
+/// of `others`; the last of them is taken as it is. With `to_point` the end is `at` itself wherever
+/// both surfaces reach it, however near it their own tangency is.
 #[expect(
     clippy::too_many_arguments,
     reason = "the pair, the point and the work"
@@ -535,6 +539,7 @@ fn stated_in(
     res: f64,
     others: &[Point3],
     room: &[f64],
+    to_point: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<TouchEnd>, SsiError> {
@@ -543,21 +548,25 @@ fn stated_in(
     else {
         return Ok(None);
     };
-    let end = if (t.point - at).length() <= res {
+    // The nets' own tangency within `res` is a node's end. It is a touch's only where the point told
+    // is not on both surfaces: an end beside the vertex leaves a check of the corner no room (row
+    // PF13766, 8e-6 at a resolution of 1e-5).
+    let near = (t.point - at).length() <= res;
+    let end = if near && !to_point {
         t
     } else {
-        let Some(uv) = feet(s, e, at, budget, stop)? else {
-            return Ok(None);
-        };
-        let rounding = 1024.0 * f64::EPSILON * at.x.abs().max(at.y.abs()).max(at.z.abs());
-        let [a, b] = s;
-        let off = (a.point(uv[0]) - at)
-            .length()
-            .max((b.point(uv[1]) - at).length());
-        if off + rounding > res {
-            return Ok(None);
+        let uv = feet(s, e, at, budget, stop)?.filter(|&[ua, ub]| {
+            let rounding = 1024.0 * f64::EPSILON * at.x.abs().max(at.y.abs()).max(at.z.abs());
+            let off = (s[0].point(ua) - at)
+                .length()
+                .max((s[1].point(ub) - at).length());
+            off + rounding <= res
+        });
+        match uv {
+            Some(uv) => TouchEnd { point: at, uv, ..t },
+            None if near => t,
+            None => return Ok(None),
         }
-        TouchEnd { point: at, uv, ..t }
     };
     // How the curves pass it is proved here, and the caller's edges end at it: no curve goes by.
     let end = TouchEnd { bend: None, ..end };

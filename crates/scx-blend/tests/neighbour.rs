@@ -1,9 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Row `BL28`'s truth: a round whose section reaches a face that is not one of its supports
 //! is refused past the size where it first does, and a round that ends on a curved face (one
-//! the half-space test cannot part from the round, so the neighbour pair goes to the
-//! certified crossing test, in debug builds, where row `BL28`'s invariant asserts it does not
-//! cross) builds without a crossing.
+//! no plane parts from the round) builds without a crossing: `round` asks every pair of the
+//! result, the round's neighbours too, which the room check leaves out (row `PF13345`).
 //!
 //! The slot: a 1 x 1 slot cut 2 mm into the end face `x = 20` of a 20 x 10 x 10 block, its
 //! section the square `y` in [1, 2], `z` in [8.5, 9.5]; the round is on the top front edge

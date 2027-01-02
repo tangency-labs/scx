@@ -284,10 +284,7 @@ impl Partner {
     fn place(&self, p: Point2) -> f64 {
         match *self {
             Self::Line { at, along } => along.dot(p - at),
-            Self::Circle { centre, .. } => {
-                let d = p - centre;
-                atan2(d.y, d.x)
-            }
+            Self::Circle { centre, .. } => (p - centre).angle(),
         }
     }
 
@@ -1986,6 +1983,18 @@ mod tests {
         let points = (0..spans + 2).map(|i| [at(i), 0.0]).collect();
         let knots = KnotVector::new(2, knots).unwrap();
         NurbsCurve::new(knots, points, None).unwrap().into()
+    }
+
+    #[test]
+    fn a_place_on_a_circle_opposite_the_x_axis_is_at_pi() {
+        let circle = Partner::Circle {
+            centre: Point2::new(0.0, 0.0),
+            radius: 1.0,
+        };
+        for zero in [0.0, -0.0] {
+            let place = circle.place(Point2::new(-3.0, zero));
+            assert_eq!(place, core::f64::consts::PI, "{zero:?}");
+        }
     }
 
     #[test]

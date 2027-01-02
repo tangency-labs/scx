@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 417 (417 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 421 (421 with a doc comment)
 
 ### Entry-point functions
 
@@ -346,6 +346,10 @@
 | `scx_nurbs::step::Held` | `struct Held` | [step.rs](../../crates/scx-nurbs/src/step.rs) | The rounding a stored control point may have: so many operations, on terms so many times larger than the points. |
 | `Held::and` | `fn and(self, other: Self) -> Self` | [step.rs](../../crates/scx-nurbs/src/step.rs) | A point both hold: one of a surface's net, continued along both directions. |
 | `Held::wider` | `fn wider(self, other: Self) -> Self` | [step.rs](../../crates/scx-nurbs/src/step.rs) | The rounding neither of the two passes. |
+| `scx_nurbs::whole_pieces::OfSpan` | `struct OfSpan<'a>` | [whole_pieces.rs](../../crates/scx-nurbs/src/whole_pieces.rs) | The Bézier points, homogeneous, that a span of a curve is read by. |
+| `scx_nurbs::whole_pieces::WholePieces` | `struct WholePieces` | [whole_pieces.rs](../../crates/scx-nurbs/src/whole_pieces.rs) | The spans of a curve, each with the points of the whole polynomial piece it is a part of. |
+| `WholePieces::new` | `fn new(c: &NurbsCurve<3>) -> Self` | [whole_pieces.rs](../../crates/scx-nurbs/src/whole_pieces.rs) | The pieces of `c`. Two spans that meet are one piece where the polynomial of the longer, carried on over the shorter, has the points of both to their rounding, weights included; the last span and the first are asked too, one period apart, so that a closed curve's seam parts no piece. |
+| `WholePieces::over` | `fn over(&self, [from, to]: [f64; 2]) -> Option<OfSpan<'_>>` | [whole_pieces.rs](../../crates/scx-nurbs/src/whole_pieces.rs) | The points of the span that holds `[from, to]`. |
 | `scx_nurbs::zone_trim::ZoneTrimmed` | `struct ZoneTrimmed<const D: usize>` | [zone_trim.rs](../../crates/scx-nurbs/src/zone_trim.rs) | A curve cut by `NurbsCurve::<3>::zone_trimmed` or `NurbsCurve::<2>::zone_trimmed`. |
 
 ### Traits
@@ -471,6 +475,7 @@
 | `scx_nurbs::span_tree` | [span_tree.rs](../../crates/scx-nurbs/src/span_tree.rs) | A curve's knot spans in a hierarchy of control-point boxes (research 87 `QK1`). |
 | `scx_nurbs::step` | [step.rs](../../crates/scx-nurbs/src/step.rs) | Whether a derivative steps at a knot, or only the representation has a knot there. |
 | `scx_nurbs::weight_zeros` | [weight_zeros.rs](../../crates/scx-nurbs/src/weight_zeros.rs) | Whether a rational curve's weight function has a zero too close to its domain for any certified enclosure of the curve to settle (PF1803). |
+| `scx_nurbs::whole_pieces` | [whole_pieces.rs](../../crates/scx-nurbs/src/whole_pieces.rs) | The polynomial pieces of a curve, whatever knots and seam it was given: a knot that parts nothing (one put in to cut the curve, or a closed curve's seam between two of its knots) leaves the polynomial on its two sides one. |
 | `scx_nurbs::zone_trim` | [zone_trim.rs](../../crates/scx-nurbs/src/zone_trim.rs) | A curve cut to a parameter range the way the pin cuts an edge's curves: ends snapped to the domain's ends and to knots within a scaled zero, and end spans shorter than the zone tolerance cleaned (nurbs slice 21). |
 
 ### Re-exports

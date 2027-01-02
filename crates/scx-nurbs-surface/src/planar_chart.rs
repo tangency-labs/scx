@@ -16,6 +16,8 @@
 //! homogeneous controls (`w (P - O)` on each axis, the weights kept), so the parameter curve
 //! runs in the curve's own parameter.
 
+use scx_num::extent2d::Extent2d;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
@@ -105,19 +107,10 @@ impl PlanarTensor {
     pub fn parameter_box<'a>(
         curves: impl IntoIterator<Item = &'a NurbsCurve<2>>,
     ) -> Option<[[f64; 2]; 2]> {
-        let mut bounds = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-        for curve in curves {
-            for point in curve.points() {
-                for (axis, &x) in bounds.iter_mut().zip(point) {
-                    axis[0] = axis[0].min(x);
-                    axis[1] = axis[1].max(x);
-                }
-            }
-        }
-        bounds
-            .iter()
-            .all(|[a, b]| a.is_finite() && b.is_finite() && a < b)
-            .then_some(bounds)
+        let points = curves.into_iter().flat_map(NurbsCurve::points);
+        let b = Extent2d::hull(points.map(|&p| Point2::from(p)))?;
+        let bounds = [[b.x_min(), b.x_max()], [b.y_min(), b.y_max()]];
+        bounds.iter().all(|[a, b]| a < b).then_some(bounds)
     }
 }
 

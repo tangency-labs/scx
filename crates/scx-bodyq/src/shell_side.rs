@@ -102,9 +102,10 @@ pub struct Outside {
 /// The pin's rays, in its order: from the shell's box's high corner moved out by half the box's
 /// diagonal, at the point of the shell nearest it, then at the next nearest; then from the low
 /// corner moved out the same way, at the point nearest that. The pin aims at points of the
-/// shell's edges; here a face's point at its uv box's middle (where that lies inside the face),
-/// since [`classify_point`](crate::classify_point)'s clean-hit rule reads an edge near the ray
-/// as unclean. The first ray whose nearest hit on the shell is clean decides: the region on the
+/// shell's edges; here a face's point at its uv box's middle (where that lies inside the face; if
+/// it does in none, another point inside each), since
+/// [`classify_point`](crate::classify_point)'s clean-hit rule reads an edge near the ray as
+/// unclean. The first ray whose nearest hit on the shell is clean decides: the region on the
 /// start's side of that hit is the outside. Rays after the first are the pin's own retry
 /// (`Owed::PinRetry`, [`Outside::retried`]). No thin test: the pin's has none.
 ///
@@ -146,7 +147,22 @@ pub fn outside_of_shell(
             faces.push((f.id(), f.surface().point(uv)));
         }
     }
+    // Each of two joined balls may have the middle of its uv box in the part the other covers:
+    // with no point to aim at, another inside each face is looked for.
+    if faces.is_empty() {
+        for (f, _) in s.faces() {
+            let pay = |n| -> Result<(), BodyqError> {
+                stop.check()?;
+                budget.charge(n)?;
+                Ok(())
+            };
+            if let Some(uv) = f.record().inner_uv_by(pay)? {
+                faces.push((f.id(), f.surface().point(uv)));
+            }
+        }
+    }
     faces.sort_by_key(|&(f, _)| f);
+    faces.dedup_by_key(|&mut (f, _)| f);
     let corner = |high: bool| {
         let at = |a: Axis| {
             let (lo, hi) = (b.min_at(a), b.max_at(a));

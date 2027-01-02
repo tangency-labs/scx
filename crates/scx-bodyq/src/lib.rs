@@ -273,8 +273,8 @@ pub use edge_projection::{
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
 pub use either_side::{
-    EdgeLies, RimsKnown, RimsShow, SpanOf, meet_at_rims_on_a_plane, reads_rims_on, rims_show,
-    rims_show_with_span,
+    EdgeLies, RimsKnown, RimsShow, SpanOf, meet_at_rims_on_a_plane, reads_rims_on, rims_as_drawn,
+    rims_show, rims_show_with_span,
 };
 pub use error::{
     BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported,

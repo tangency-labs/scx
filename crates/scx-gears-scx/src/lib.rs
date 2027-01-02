@@ -27,7 +27,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
-use scx_offset::{Join, OffsetError, offset_faces};
+use scx_offset::{Join, OffsetError, PastEnd, offset_faces_with};
 use scx_planar::{PlanarError, Region};
 use scx_surface::Surface;
 
@@ -167,7 +167,8 @@ impl Kernel for Scx {
         cx: &mut Cx<'_>,
     ) -> Result<(), OffsetError> {
         let asks: Vec<_> = faces.iter().map(|f| (*f, Length::from_mm(by))).collect();
-        let done = offset_faces(&edit.body, &asks, Join::Extend, cx)?;
+        // A step of the gear's own, no move that a user asked for.
+        let done = offset_faces_with(&edit.body, &asks, Join::Extend, PastEnd::AsBefore, cx)?;
         edit.push(done);
         Ok(())
     }

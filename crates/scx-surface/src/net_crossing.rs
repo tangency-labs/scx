@@ -26,6 +26,7 @@ use scx_algo::krawczyk::{Invert, Linearised, krawczyk_region, newton};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
@@ -225,18 +226,8 @@ fn system(net: &Read<'_>, curve: &Curve, x: &V3, o: [f64; 3]) -> Option<(V3, [V3
 
 /// The diagonal of the box of `net`'s control points (`nurbs_invert`'s size of the problem).
 fn diagonal(net: &NurbsSurface<3>) -> f64 {
-    let (lo, hi) = net.points().points().iter().fold(
-        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
-        |(lo, hi), p| {
-            let [a, b, c] = *p;
-            (
-                [lo[0].min(a), lo[1].min(b), lo[2].min(c)],
-                [hi[0].max(a), hi[1].max(b), hi[2].max(c)],
-            )
-        },
-    );
-    let [x, y, z] = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-    (x * x + y * y + z * z).sqrt()
+    Extent3d::hull(net.points().points().iter().map(|&p| Point3::from(p)))
+        .map_or(f64::INFINITY, |b| b.size().length())
 }
 
 /// How far `point`, evaluated on `curve` at `t`, may lie from the curve's own point there.

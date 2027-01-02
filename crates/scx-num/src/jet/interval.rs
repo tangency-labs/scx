@@ -15,7 +15,7 @@
 
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::interval::{Ivl, round_down, round_up};
+use crate::interval::{Ivl, round_up};
 use crate::ring::Ring;
 use crate::trig::{Ranged, Trig};
 
@@ -198,18 +198,11 @@ impl Trig for Jet2 {
     }
 }
 
-/// `[x^2]`, not below zero.
-#[must_use]
-pub fn square(x: Ivl) -> Ivl {
-    let (m, g) = (x.mig(), x.mag());
-    Ivl::new(round_down(m * m).max(0.0), round_up(g * g))
-}
-
 /// `[|v|]` of an interval vector (zero for no coordinates).
 #[must_use]
 pub fn norm<const D: usize>(v: [Ivl; D]) -> Ivl {
     v.into_iter()
-        .map(square)
+        .map(Ivl::square)
         .reduce(|a, b| a + b)
         .unwrap_or_else(|| Ivl::from(0.0))
         .sqrt()

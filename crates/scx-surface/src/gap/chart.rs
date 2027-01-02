@@ -37,12 +37,13 @@ use core::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use scx_curve::{ChartKind, Curve, Curve2, ParamShift};
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_nurbs::NurbsCurve;
 
-use super::compose::{MOST, Scaled};
+use super::compose::{MOST_ELSEWHERE, Scaled};
 use super::{Aim, Bracket, Short};
 use crate::surface::Surface;
 
@@ -232,9 +233,9 @@ impl<'a> OnOwnChart<'a> {
                 let Surface::Torus(t) = surface else {
                     return None;
                 };
-                // `torus_bound` composes forms of degree `4p`: above [`MOST`] no piece is ever
-                // bounded, however it is halved, so such an edge is the field search's.
-                if 4 * c.degree() > MOST {
+                // `torus_bound` composes forms of degree `4p`: above [`MOST_ELSEWHERE`] such an edge
+                // is the field search's.
+                if 4 * c.degree() > MOST_ELSEWHERE {
                     return None;
                 }
                 Shape::Torus(major.mm(), t.minor().mm())
@@ -744,16 +745,16 @@ fn ratio_hull(a: &[Ivl], d: &[Ivl]) -> Option<Ivl> {
         .reduce(|x, y| Some(x?.hull(y?)))?
 }
 
-/// `C(p, i) C(p, j) / C(2p, i + j)` for `i, j <= p`, enclosed.
+/// `C(p, i) C(p, j) / C(2p, i + j)` for `i, j <= p`, enclosed: the binomials are exact up to
+/// `2p = 56`, and what they round by past it, up to the highest degree a curve has (31), is less
+/// than the quotient is widened by.
 fn weights(p: usize) -> Vec<Vec<Ivl>> {
-    let binom = |n: usize, k: usize| -> f64 {
-        // Exact in f64 for the small degrees B-spline curves have.
-        (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
-    };
     (0..=p)
         .map(|i| {
             (0..=p)
-                .map(|j| Ivl::from(binom(p, i) * binom(p, j)) / Ivl::from(binom(2 * p, i + j)))
+                .map(|j| {
+                    Ivl::from(binomial(p, i) * binomial(p, j)) / Ivl::from(binomial(2 * p, i + j))
+                })
                 .collect()
         })
         .collect()
@@ -939,4 +940,23 @@ pub(super) fn placed_cylinder(
     stop.check().ok()?;
     let upper = (Ivl::from(norm) * Ivl::from(gap.upper) + Ivl::from(err)).hi;
     upper.is_finite().then_some(upper)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The share of degree 31 whose interval has the least room, though its binomials are rounded.
+    #[test]
+    fn a_share_past_the_exact_binomials_is_enclosed() {
+        const SCALE: f64 = (1_u128 << 64) as f64;
+        // `C(31, 10) C(31, 17)` over `C(62, 27)`, in whole numbers
+        let (ways, all) = (
+            11_761_419_103_916_625_u128 << 64,
+            279_692_573_246_309_972_u128,
+        );
+        let Ivl { lo, hi } = weights(31)[10][17];
+        assert!((lo * SCALE) as u128 * all <= ways, "{lo:e}");
+        assert!((hi * SCALE) as u128 * all >= ways, "{hi:e}");
+    }
 }

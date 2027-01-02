@@ -159,18 +159,10 @@ enum Reach {
 /// else the least of the ends' distances to the other.
 fn segments_apart(p: [[f64; 2]; 2], q: [[f64; 2]; 2]) -> f64 {
     let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
-    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
     let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
     let to_segment = |x: [f64; 2], a: [f64; 2], b: [f64; 2]| {
-        let d = sub(b, a);
-        let dd = dot(d, d);
-        let t = if dd > 0.0 {
-            (dot(sub(x, a), d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let f = sub(x, [a[0] + d[0] * t, a[1] + d[1] * t]);
-        dot(f, f).sqrt()
+        let [x, a, b] = [x, a, b].map(Point2::from_array);
+        scx_num::line::distance_to_segment_2d(x, a, b)
     };
     let (dp, dq) = (sub(p[1], p[0]), sub(q[1], q[0]));
     let den = cross(dp, dq);

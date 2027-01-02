@@ -219,6 +219,20 @@ fn a_round_whose_edge_a_chamfer_uses_up_stays_on_it() {
     }
 }
 
+/// From 3.6 on the chamfer also takes both narrow faces whole and ends on the long one behind them
+/// (row `PF13048`), over two narrow faces and over three. The round keeps its edge there too.
+#[test]
+fn a_round_beside_a_chamfer_over_narrow_faces_stays_on_its_edge() {
+    let mut three = OWN.to_vec();
+    three.splice(..1, [[4.2, 0.0]]);
+    three.splice(6.., [[2.0, 0.42], [3.0, 0.1]]);
+    for d in [3.6, 3.8, 4.0, 4.4] {
+        right(&OWN, (NEAR, d), (WALL, d));
+        right(&three, (NEAR, d), (WALL, d));
+    }
+    right(&OWN, (NEAR, 4.0), (WALL, 6.0));
+}
+
 /// The same the other way round: the chamfer at the wall, the round over the narrow face's corner. At
 /// 3 the round stood on the chamfer's edge with that face, 4.301798 short.
 #[test]

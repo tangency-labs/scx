@@ -94,13 +94,9 @@ fn truth(curve: &Curve, over: Extent1d) -> Vec<Point3> {
         .collect()
 }
 
-fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
-}
-
 fn to_path(p: Point3, path: &[Point3]) -> f64 {
     path.windows(2)
-        .map(|w| to_segment(p, w[0], w[1]))
+        .map(|w| scx_num::line::distance_to_segment(p, w[0], w[1]))
         .fold(f64::INFINITY, f64::min)
 }
 

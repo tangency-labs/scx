@@ -93,7 +93,7 @@ pub(crate) fn close(
 
 /// How far a point inside the plane face `f` stands off the surface of the NURBS face its
 /// runs ([`runs`]) meet, past the gap the foot's search certified: `None` where `f` has no
-/// such runs, or the foot is not found.
+/// such runs, the foot is not found, or it lies more along `f` than off it.
 // perf: one certified foot per plane face of the draft with the two runs against a NURBS face.
 fn lid_height(
     m: &Imprint,
@@ -132,7 +132,19 @@ fn lid_height(
     else {
         return Ok(None);
     };
-    Ok(Some(foot.into_foot().distance + gap))
+    let foot = foot.into_foot();
+    let Surface::Plane(plane) = face.surface() else {
+        return Ok(None);
+    };
+    let n = plane.frame().z().as_vec();
+    let to = foot.point - q;
+    let up = to.dot(n);
+    // `D` beside the point in the lid's own plane, not over it: the lid is the narrow end wall of a thin
+    // lens between `D` and the plane across the other run, and no wafer lies on it (#1980).
+    if (to - n * up).length() > up.abs() + gap {
+        return Ok(None);
+    }
+    Ok(Some(foot.distance + gap))
 }
 
 /// One use of the lid's loop: its edge and sense, and the face across it.

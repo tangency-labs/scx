@@ -60,7 +60,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Cone, Surface};
 
-use crate::balance::Share;
+use crate::balance::{nested, on_balance, route_tried};
 use crate::corner::BlendOptions;
 use crate::crease::{CreaseError, keep_side, unit};
 use crate::insert::{blend_past_touching, reported};
@@ -354,7 +354,6 @@ pub(crate) struct Region {
     pub(crate) blend: MadeBlend,
     /// Whether a contact stated for the round rests on its net's sampled distance.
     estimated: bool,
-    pub(crate) work: u64,
 }
 
 /// The piece of `rim`'s cone from the height `lo` to `hi` along the axis, both from the top.
@@ -374,7 +373,7 @@ pub(crate) fn taken_off(
     edges: Vec<EdgeId>,
     round: f64,
     chain: usize,
-    (share, budget): (Share, &mut Budget),
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Region, InsertError> {
     let ask = BlendAsk {
@@ -382,7 +381,7 @@ pub(crate) fn taken_off(
         size: Size::Radius(Length::from_mm(round)),
         section: Section::Circle,
     };
-    let rounded = share.run(
+    let rounded = on_balance(
         budget,
         cx,
         |cx| {
@@ -402,23 +401,22 @@ pub(crate) fn taken_off(
             cause: CreaseError::NoRound,
         });
     };
-    let (facts, estimated) = share.run(
+    let (facts, estimated) = on_balance(
         budget,
         cx,
         |cx| contacts(&rounded.done.body, made.face, whole, cx),
         |_| 0,
     )??;
-    let cut = share
-        .run(
-            budget,
-            cx,
-            |cx| boolean_given(whole, &rounded.done.body, BooleanOp::Subtract, &facts, cx),
-            |cut| cut.as_ref().map_or(0, |cut| cut.report.work),
-        )?
-        .map_err(|e| InsertError::Crease {
-            chain,
-            cause: CreaseError::Boolean(e),
-        })?;
+    let cut = on_balance(
+        budget,
+        cx,
+        |cx| boolean_given(whole, &rounded.done.body, BooleanOp::Subtract, &facts, cx),
+        |cut| cut.as_ref().map_or(0, |cut| cut.report.work),
+    )?
+    .map_err(|e| InsertError::Crease {
+        chain,
+        cause: CreaseError::Boolean(e),
+    })?;
     let of = Origin::Operand(Operand::from_raw(1), Entity::Face(made.face));
     let mut round = cut
         .changes
@@ -439,7 +437,6 @@ pub(crate) fn taken_off(
         round: face,
         blend: made.blend.clone(),
         estimated,
-        work: rounded.done.report.work + cut.report.work,
     })
 }
 
@@ -495,26 +492,23 @@ fn contacts(
             }
         }
     }
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     Ok((facts.into_iter().collect(), estimated))
 }
 
 /// What the rim's round takes off.
-fn rim_region(rim: &Rim, chain: usize, cx: &mut Cx<'_>) -> Result<Region, InsertError> {
+fn rim_region(
+    rim: &Rim,
+    chain: usize,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Region, InsertError> {
     let make = |cause| InsertError::Crease { chain, cause };
     let whole = piece(rim, [-CARRY * rim.round, 0.0], cx).map_err(make)?;
     let edges = between(&whole, |s, n| {
         matches!(s, Surface::Plane(_)) && n.dot(rim.axis) > 0.5
     });
-    let mut own = cx.budget();
-    taken_off(
-        &whole,
-        edges,
-        rim.round,
-        chain,
-        (Share::Apart, &mut *own),
-        cx,
-    )
+    taken_off(&whole, edges, rim.round, chain, &mut *budget, cx)
 }
 
 /// What the round of `flat`'s outline takes off, the outline turning at the height `turn`.
@@ -523,6 +517,7 @@ fn outline_region(
     rim: &Rim,
     (flat, turn): &(Flat, f64),
     chain: usize,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Region, InsertError> {
     let make = |cause| InsertError::Crease { chain, cause };
@@ -542,19 +537,11 @@ fn outline_region(
     let big = 4.0 * ((span[1] - span[0]) + rim.radius + rim.slope * span[0]);
     let foot = rim.centre + flat.out * flat.far;
     let along = unit(rim.axis.cross(flat.out)).ok_or_else(|| make(CreaseError::NoRound))?;
-    let cut = keep_side(&whole, foot, -flat.out, along, big, cx).map_err(make)?;
+    let cut = keep_side(&whole, foot, -flat.out, along, big, budget, cx).map_err(make)?;
     let edges = between(&cut, |s, n| {
         matches!(s, Surface::Plane(_)) && angle(n, flat.out) < 1e-6
     });
-    let mut own = cx.budget();
-    taken_off(
-        &cut,
-        edges,
-        flat.round,
-        chain,
-        (Share::Apart, &mut *own),
-        cx,
-    )
+    taken_off(&cut, edges, flat.round, chain, &mut *budget, cx)
 }
 
 /// The edges of `body` between its cone and the plane face `is` names by its outward normal.
@@ -604,41 +591,59 @@ pub(crate) fn first(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    route_tried(cx, |budget, cx| first_on(body, asks, opts, budget, cx))
+}
+
+/// [`first`] on `budget`, its report's work still to be stated.
+///
+/// # Errors
+///
+/// Those of [`first`].
+fn first_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
     if !opts.setbacks.is_empty() || opts.any_swept() {
         return Ok(None);
     }
     let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
-    let planned = plan(body, asks, acc, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let Some((rim, flats)) = planned.map_err(InsertError::Plan)? else {
+    let planned = plan(body, asks, acc, budget, cx.stop).map_err(InsertError::Plan)?;
+    let Some((rim, flats)) = planned else {
         return Ok(None);
     };
     // the regions, the rim's first, each with the edges it rounds and its ask
-    let mut regions = vec![(rim_region(&rim, 0, cx)?, &rim.edges, rim.ask)];
+    let region = rim_region(&rim, 0, budget, cx).map_err(|e| e.end_on_part_of(&rim.edges));
+    let mut regions = vec![(region?, &rim.edges, rim.ask)];
     for (k, f) in flats.iter().enumerate() {
-        let region = outline_region(body, &rim, f, k + 1, cx)?;
+        let region = outline_region(body, &rim, f, k + 1, budget, cx)
+            .map_err(|e| e.end_on_part_of(&f.0.edges))?;
         regions.push((region, &f.0.edges, f.0.ask));
     }
     let asked: Vec<EdgeId> = regions.iter().flat_map(|r| r.1).copied().collect();
     // a region stands out past the body, into space a lone vertex may be in
-    let points = crate::set_aside::points(body, &mut budget, cx)?;
+    let points = crate::set_aside::points(body, budget, cx)?;
     let mut at = points.as_ref().map_or(body, |p| &p.part).clone();
     let mut changes: Option<Changes> = None;
-    let mut work = budget.used();
     for (chain, (region, edges, _)) in regions.iter_mut().enumerate() {
-        let (facts, estimated) = contacts(&region.body, region.round, &at, cx)?;
+        let (facts, estimated) = on_balance(
+            budget,
+            cx,
+            |cx| contacts(&region.body, region.round, &at, cx),
+            |_| 0,
+        )??;
         region.estimated |= estimated;
-        let cut =
-            boolean_given(&at, &region.body, BooleanOp::Subtract, &facts, cx).map_err(|e| {
-                InsertError::Crease {
-                    chain,
-                    cause: CreaseError::Boolean(e),
-                }
-            })?;
-        work += region.work + cut.report.work;
+        let cut = nested(budget, cx, |cx| {
+            boolean_given(&at, &region.body, BooleanOp::Subtract, &facts, cx)
+        })
+        .map_err(|e| InsertError::Crease {
+            chain,
+            cause: CreaseError::Boolean(e),
+        })?;
         let mapped = operand_origins(cut.changes, |e| match e {
             Entity::Face(f) if f == region.round => {
                 edges.iter().map(|e| Origin::Edge(*e)).collect()
@@ -668,10 +673,8 @@ pub(crate) fn first(
     }
     let mut changes = changes.unwrap_or_default();
     if let (Some(points), Some(edge)) = (points, asked.first()) {
-        let before = budget.used();
-        at = (points.put_back(&at, &mut changes, 0, &mut budget, cx)?)
+        at = (points.put_back(&at, &mut changes, 0, budget, cx)?)
             .ok_or(InsertError::InTheWay { edge: *edge })?;
-        work += budget.used() - before;
     }
     let mut made = Vec::new();
     for (chain, (region, edges, ask)) in regions.iter().enumerate() {
@@ -713,9 +716,8 @@ pub(crate) fn first(
                 .owe(Owed::TangentContact, Some(Entity::Face(m.face)));
         }
     }
-    let mut budget = cx.budget();
-    crate::room::room(&at, &changes, &made, &[], &mut budget, cx)?;
-    let report = reported(&at, work);
+    crate::room::room(&at, &made, &[], budget, cx)?;
+    let report = reported(&at, 0);
     Ok(Some(Blended::new(
         Done::new(at, changes, report),
         made,

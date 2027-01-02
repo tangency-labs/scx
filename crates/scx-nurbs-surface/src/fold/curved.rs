@@ -1058,10 +1058,8 @@ impl<'a> Slope<'a> {
 /// The radius a sheet bends with where its normal goes from `a` to `b` over `step` of a parameter,
 /// the other partial `other` long: the least one, at the least of the line from one to the other.
 fn bend(a: Vec3, b: Vec3, step: f64, other: f64) -> f64 {
-    let by = b - a;
-    let along = (-a.dot(by) / by.length_squared()).clamp(0.0, 1.0);
-    let least = (a + by * if along.is_finite() { along } else { 0.0 }).length();
-    least * least * step / (by.length() * other)
+    let least = scx_num::line::distance_to_segment(Point3::ORIGIN, a.to_point(), b.to_point());
+    least * least * step / ((b - a).length() * other)
 }
 
 impl Made {

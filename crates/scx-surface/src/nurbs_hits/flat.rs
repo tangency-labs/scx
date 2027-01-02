@@ -27,7 +27,7 @@ const FLAT_DEPTH: u32 = 4;
 
 /// The distance along a line, in tolerances, within which [`along_flat_patch`] reads two
 /// places as one.
-const NEAR_TOLS: f64 = 4.0;
+pub(super) const NEAR_TOLS: f64 = 4.0;
 
 /// Where the line `c` over `ce`, lying in the plane of a flat patch, is on the patch: its
 /// stretches as [`CurveSurfaceHit::Overlap`]s, a place it only touches a side at as a
@@ -306,7 +306,7 @@ fn side_cuts(
 /// `tol` of the line (intervals; the weights are positive, [`flat_normal`]): the side lies in
 /// their hull, so within `tol` of the line, and passes every place between its two ends' feet.
 /// `None` where a point is farther off or the ends have one foot.
-fn side_run(l: &Line, c: &NurbsCurve<3>, tol: f64) -> Option<Extent1d> {
+pub(super) fn side_run(l: &Line, c: &NurbsCurve<3>, tol: f64) -> Option<Extent1d> {
     let o = l.point_over(Ivl::from(0.0));
     let o: V3 = [o.x, o.y, o.z];
     let d = l.direction();

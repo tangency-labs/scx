@@ -11,14 +11,16 @@
 //! transcendental functions on them ([`fmath`]), and the exact orientation and in-circle
 //! predicates ([`predicates`]), and an exact sum of triple products ([`exact_sum`]), and exact
 //! rationals of bounded size that refuse past it ([`rational`]), and the binomial coefficients
-//! as doubles ([`binomial`]), and the free end of a round face as a frame ([`seat`]), and the bits
-//! of a number as a key ([`key_bits`]), and the order of numbers by value ([`value_cmp`]), and an
-//! angle brought into `(-π, π]` ([`wrap_angle`]).
+//! as doubles, with the product of two polynomials in Bernstein form ([`binomial`]), and the free
+//! end of a round face as a frame ([`seat`]), and the bits of a number as a key ([`key_bits`]), and
+//! the order of numbers by value ([`value_cmp`]), and an angle brought into `(-π, π]`
+//! ([`wrap_angle`]), and the Gauss-Legendre rules past the tables of [`consts`] ([`quadrature`]).
 //! [`eft`] and [`fmath`] are `scx-fmath`'s, re-exported for the crates that still take them from
 //! here. Depends only on `scx-base` and `scx-fmath`.
 //!
 //! Every module but [`angle`], [`binomial`], [`budget`], [`cert`], [`consts`], [`de_casteljau`], [`dense`],
-//! [`eft`], [`exact_sum`], [`fmath`], [`interval_box`], [`invert`], [`jet`], [`key`], [`trig`], [`units`],
+//! [`eft`], [`exact_sum`], [`fmath`], [`interval_box`], [`invert`], [`jet`], [`key`], [`quadrature`],
+//! [`trig`], [`units`],
 //! [`error`] and the
 //! crate's own `expansion` (exact sums and products) is moved from solidcore at commit
 //! `03e16c9ee766de5b9b1ced845e5149d62ff493b8` with its results unchanged bit for bit
@@ -33,7 +35,7 @@
 //! moved from solidcore at commit `22ba5d37ce4c33bd1e109fc25ee869cf294da123` (its header).
 
 // `cert`'s `owed_sites!` takes one line of the Owed table a step.
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod affine_fit;
@@ -71,6 +73,7 @@ pub mod periodic_extent1d;
 pub mod polygon;
 pub mod predicates;
 pub mod qp;
+pub mod quadrature;
 pub mod rational;
 pub mod regularized;
 pub mod ring;

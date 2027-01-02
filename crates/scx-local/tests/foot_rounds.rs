@@ -314,7 +314,15 @@ fn an_offset_under_a_short_grant_is_exhausted_at_every_stage() {
     let d = doc();
     let run = |b: &Brep, grant: u64| {
         let by = Motion::Offset(mm(1.0));
-        move_faces(b, &[sides[5]], by, &mut PlainCx::with_budget(grant).cx(&d))
+        // As before there was a choice past an end: the reading of ends comes before all these stages.
+        let past = scx_local::PastEnd::AsBefore;
+        scx_local::move_faces_with(
+            b,
+            &[sides[5]],
+            by,
+            past,
+            &mut PlainCx::with_budget(grant).cx(&d),
+        )
     };
     let mut named = 0;
     for (name, b, early) in [("plain", &plain, 150), ("nets", &nets, 500)] {

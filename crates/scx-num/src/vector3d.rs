@@ -602,9 +602,10 @@ impl Mul<UnitVec3> for f64 {
     }
 }
 
-/// `x^2`, enclosed with a nonnegative lower bound. Not [`Ivl::square`], though both enclose:
-/// this one keeps a finite lower end where the upper one is infinite, which that one gives up as
-/// the whole line, and solidcore's recorded norms (difftest `v_ops`) hold it to its bits.
+/// `x^2`, enclosed with a nonnegative lower bound. Not [`Ivl::square`], though the two agree
+/// wherever the ends are numbers in order: of ends out of order this one still takes the products,
+/// where that one gives the whole line, and solidcore's recorded norms (difftest `v_ops`) have such
+/// ends and hold them to their bits.
 fn square(x: Ivl) -> Ivl {
     let s = x * x;
     Ivl::new(s.lo.max(0.0), s.hi)

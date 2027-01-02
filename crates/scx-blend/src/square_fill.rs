@@ -37,6 +37,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{Measure, Section};
 use scx_surface::{Surface, SurfaceError};
 
+use crate::balance::{nested, noted};
 use crate::carry_on::{Wedge, own, stopped, stops, wedge_on_line, wedge_on_planes};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::{BlendAsk, BlendOptions, CornerKind, EdgeOverflow, EndKind, Size};
@@ -100,10 +101,13 @@ pub(crate) fn at_earlier_round(
     // faces that are flat but stored as nets are read as their planes, and whether the round takes this
     // route is decided on the part as given, before anything of it is changed
     let mut budget = cx.budget();
-    let with = crate::flat::run_on_flats(body, &BTreeSet::from([e]), &mut budget, cx)?;
     let keeps = opts.edge_overflow == EdgeOverflow::KeepEdges;
-    let way = in_the_way(body, ask, (e, sizes), &with, keeps, &mut budget, cx)?;
-    cx.scratch.note_charged(budget.used());
+    let read = noted(&mut budget, cx, |budget, cx| {
+        let with = crate::flat::run_on_flats(body, &BTreeSet::from([e]), budget, cx)?;
+        let way = in_the_way(body, ask, (e, sizes), &with, keeps, budget, cx)?;
+        Ok::<_, InsertError>((with, way))
+    });
+    let (with, way) = read?;
     let Some((vertex, way)) = way else {
         return Ok(None);
     };
@@ -180,9 +184,9 @@ fn on_planes(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
-    let w = wedge_on_line(body, e, ask.size.scale().mm(), &mut budget, cx)?;
-    cx.scratch.note_charged(budget.used());
-    joined(body, ask, &w.ok_or_else(refused)?, refused, cx)
+    let w = wedge_on_line(body, e, ask.size.scale().mm(), &mut budget, cx);
+    cx.scratch.note_charged(budget.uncounted());
+    joined(body, ask, &w?.ok_or_else(refused)?, refused, cx)
 }
 
 /// The radius at the start and at the end of `e`; `None` for another size than a radius.
@@ -359,8 +363,13 @@ fn joined(
         ends: crate::EndStyle::Square,
         ..BlendOptions::default()
     };
-    let filled = crate::insert::blend_unplaced(&bar, &[on_bar], &square, cx)
-        .map_err(|e| fail(e.kind(), cx))?;
+    let filled =
+        crate::insert::blend_unplaced(&bar, &[on_bar], &square, cx).map_err(|e| {
+            match ask.edges.first() {
+                Some(&pick) if e.end_unread() => e.end_on_part(pick),
+                _ => fail(e.kind(), cx),
+            }
+        })?;
     let how = if w.concave {
         BooleanOp::Union
     } else {
@@ -373,8 +382,9 @@ fn joined(
     // perf: a proved Boolean in Sample mode, on this route alone
     let proving = cx.settings.with_proofs(Proofs::Prove);
     let mut proved = Cx::new(cx.doc, &proving, cx.scratch, cx.stop, cx.trace);
-    let done =
-        boolean(body, tool, how, &mut proved).map_err(|e: BooleanError| fail(e.kind(), cx))?;
+    let done = nested(&mut proved.budget(), &mut proved, |cx| {
+        boolean(body, tool, how, cx).map_err(|e: BooleanError| fail(e.kind(), cx))
+    })?;
     let mut passes = crate::made_corner::Passes::default();
     let mut made: Vec<MadeFace> = Vec::new();
     for f in done.body.faces() {

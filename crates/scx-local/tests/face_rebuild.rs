@@ -1408,10 +1408,11 @@ fn a_rebuild_s_fits_and_its_check_share_one_limit() {
         let proving = Settings::new().with_proofs(Proofs::Prove);
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&d, &proving, &mut scratch, &stop, &NoTrace);
-        let check = scx_check::check_since(&whole.body, &before, &[], &mut cx, Scope::Feature)
-            .unwrap()
-            .spent
-            .work;
+        let check =
+            scx_check::check_since(&whole.body, &before, None, &[], &mut cx, Scope::Feature)
+                .unwrap()
+                .spent
+                .work;
         let fits = whole.report.work - check;
         assert!(check > 0 && fits > 0, "check {check}, fits {fits}");
         let short = run(proofs, Some(check.max(fits)));

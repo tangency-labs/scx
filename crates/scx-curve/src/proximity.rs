@@ -184,14 +184,10 @@ pub struct TangentCone {
 
 /// An upper bound of the distance from `p` to the segment from `a` to `b`.
 pub(crate) fn segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
-    let along = b - a;
-    let w = p - a;
-    let len2 = along.dot(along);
-    let t = if len2 > 0.0 {
-        (w.dot(along) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let (along, w) = (b - a, p - a);
+    let (_, t) = scx_num::line::nearest_on_segment(p, a, b);
+    // taken from `a`, not from the nearest point itself: the rounding below is that of two
+    // differences, whatever the size of the coordinates
     ((w - along * t).length() + gamma(4) * (w.length() + along.length())) * (1.0 + gamma(2))
 }
 

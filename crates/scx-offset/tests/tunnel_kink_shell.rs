@@ -397,6 +397,22 @@ fn a_rising_tunnel_that_loses_its_ceiling_strip_is_shelled() {
     );
 }
 
+/// The issue's own example, and a steep one: the moved rounds' nets touch within the resolution of the
+/// vertex, and the edges end at the vertex all the same, so the full check decides its corner.
+#[test]
+fn a_rising_tunnel_s_rounds_meet_at_the_vertex_itself() {
+    shells(
+        &[
+            (Tunnel::once(0.25, 2.9), &[0.2], &ENDS),
+            (Tunnel::once(1.0, 2.5), &[0.5], &[Open::Near, Open::Top]),
+        ],
+        As::Made,
+    );
+    for how in [As::Turned, As::Splines] {
+        shells(&[(Tunnel::once(0.25, 2.9), &[0.2], &ENDS)], how);
+    }
+}
+
 /// The same falling, which was shelled before, by the same rule.
 #[test]
 fn a_falling_tunnel_loses_its_ceiling_strip_alike() {

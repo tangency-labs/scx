@@ -85,7 +85,7 @@ fn a_rim_not_read_leaves_the_seam_where_it_was() {
         let asked: BTreeSet<FaceId> = with.iter().map(|(f, _)| *f).collect();
         let doc = scx_brep::Document::default();
         let mut plain = scx_brep::op::PlainCx::new();
-        let cleared = clear(&body, &with, &asked, &plain.cx(&doc)).unwrap();
+        let cleared = clear(&body, &with, &asked, &mut plain.cx(&doc)).unwrap();
         let turned = cleared.map_or(0, |c| c.turned.len());
         assert_eq!(turned > 0, turns, "lean {lean}: {turned}");
     }

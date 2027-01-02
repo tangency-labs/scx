@@ -51,12 +51,15 @@
 //! No conic segment turns by more than a quarter (the pin's `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
 //! since its enclosure of the turn is too loose to be a free floor (research 72 §14.15).
 
+use core::cmp::Reverse;
 use core::convert::Infallible;
+use std::collections::BinaryHeap;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Owed, Proofs};
+use scx_num::eft::two_sum_error;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{asin, atan2, cosh, sin, sinh_cosh};
 use scx_num::interval::{Ivl, round_down, round_up};
@@ -198,7 +201,7 @@ impl EdgeSamples {
 ///
 /// - [`TessUnsupported::EdgeKind`] for a curve kind with no rule (none of today's).
 /// - [`TessUnsupported::FaceKind`] for an adjacent face with no curvature bound.
-/// - [`TessUnsupported::NoBound`] for a NURBS edge whose enclosures bound no count.
+/// - [`TessUnsupported::NoBound`] for an edge with no proved count.
 /// - [`TessRefusal::TooFine`] for more segments than a mesh indexes.
 /// - [`TessError::Exhausted`], [`TessError::Cancelled`].
 /// - [`TessDefect::Sagitta`] if a closed-form count fails its own check.
@@ -244,7 +247,7 @@ pub fn sample_edge(
 /// # Errors
 ///
 /// - [`TessUnsupported::EdgeKind`] for a curve kind with no rule (none of today's).
-/// - [`TessUnsupported::NoBound`] for a NURBS edge whose enclosures bound no count.
+/// - [`TessUnsupported::NoBound`] for an edge with no proved count.
 /// - [`TessRefusal::TooFine`] for more segments than a mesh indexes.
 /// - [`TessError::Exhausted`], [`TessError::Cancelled`].
 /// - [`TessDefect::Sagitta`] if a closed-form count fails its own check.
@@ -283,7 +286,7 @@ pub fn sample_edge_curve(
 /// # Errors
 ///
 /// - [`CurveSampleError::CurveKind`] for a curve kind with no rule (none of today's).
-/// - [`CurveSampleError::NoBound`] for a NURBS curve whose enclosures bound no count.
+/// - [`CurveSampleError::NoBound`] for a curve with no proved count.
 /// - [`CurveSampleError::TooFine`] for more segments than a mesh indexes.
 /// - [`CurveSampleError::Exhausted`], [`CurveSampleError::Cancelled`].
 /// - [`CurveSampleError::Sagitta`] if a closed-form count fails its own check.
@@ -318,7 +321,7 @@ pub fn sample_curve(
         least: if closed { 3 } else { 1 },
         zone: spec.resolution().zone().mm(),
     };
-    samples(curve, lo, hi, &need, budget)
+    samples(curve, lo, hi, &need, budget, stop)
 }
 
 /// [`sample_edge`] for many edges of one body under one spec: each NURBS face's grid
@@ -397,6 +400,7 @@ pub(crate) fn sample_edge_for(
         return Ok(EdgeSamples::collapsed());
     };
     let id = edge.id();
+    let mut previous = previous;
     let mut face_len = f64::INFINITY;
     let mut bend_len = f64::INFINITY;
     // The pin's `edge_h`: the smaller pin size of the edge's faces (a plane none).
@@ -499,7 +503,15 @@ pub(crate) fn sample_edge_for(
                     // when read, [`Cells::OnAsk`]): the grid bounded whole, as before, which
                     // falls back from a merged net to the face's own or is none.
                     let whole;
-                    let (grid, steps) = if let Some(steps) = grid::steps(grid, curve, lo, hi) {
+                    let steps = if let Some((cache, _)) = previous.as_mut() {
+                        cache
+                            .wires
+                            .trims
+                            .steps((u.face().id(), id), grid, curve, lo, hi)
+                    } else {
+                        grid::steps(grid, curve, lo, hi)
+                    };
+                    let (grid, steps) = if let Some(steps) = steps {
                         (grid, steps)
                     } else {
                         whole = Grid::of(u.face(), spec, Cells::Eager).ok_or_else(refused)?;
@@ -542,11 +554,26 @@ pub(crate) fn sample_edge_for(
     };
 
     let (lo, hi) = (interval.min(), interval.max());
-    let mut out = samples_with(curve, lo, hi, &need, budget, |params| {
-        let (cache, rank) = previous?;
-        cache.edge_points(edge, rank, params)
-    })
-    .map_err(|e| e.on_edge(edge_index(id)))?;
+    let mut wires = previous
+        .as_mut()
+        .map(|(cache, _)| std::mem::take(&mut cache.wires));
+    let sampled = samples_with(
+        curve,
+        lo,
+        hi,
+        &need,
+        budget,
+        stop,
+        wires.as_mut().map(|w| (w, id)),
+        |params| {
+            let (cache, rank) = previous.as_mut()?;
+            cache.edge_points(edge, *rank, params)
+        },
+    );
+    if let Some((cache, _)) = previous {
+        cache.wires = wires.unwrap_or_default();
+    }
+    let mut out = sampled.map_err(|e| e.on_edge(edge_index(id)))?;
     if spec.size_field().is_some() {
         let ends = out.params.iter().copied().zip(out.points.iter().copied());
         (out.params, out.points) =
@@ -982,7 +1009,7 @@ fn clear_ends(
         }
         let (pa, pb) = (point(a), point(b));
         for f in [0.25, 0.5, 0.75] {
-            let off = crate::cap::to_segment(point(a + f * (b - a)), pa, pb);
+            let off = scx_num::line::distance_to_segment(point(a + f * (b - a)), pa, pb);
             out.chord = out.chord.max(Length::from_mm(off + zone));
         }
     }
@@ -1103,15 +1130,47 @@ fn halve(
     )
 }
 
-/// The least of `steps` over any part of `[lo, hi]`, infinite for none.
-fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
-    steps
-        .iter()
-        .filter(|s| s.lo < hi && lo < s.hi)
-        .fold(f64::INFINITY, |m, s| m.min(s.most))
+/// `steps` as neighbours in order, cut at every end of theirs: over each the least of the steps
+/// that hold there, infinite where none does. Several faces' steps overlap; here each place is
+/// read once.
+fn cells(
+    steps: &[Step],
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+) -> Result<Vec<Step>, CurveSampleError> {
+    let mut order = steps.to_vec();
+    order.sort_unstable_by(|a, b| a.lo.total_cmp(&b.lo));
+    let mut ends: Vec<f64> = steps.iter().flat_map(|s| [s.lo, s.hi]).collect();
+    ends.sort_unstable_by(f64::total_cmp);
+    ends.dedup();
+    let mut coming = order.into_iter().peekable();
+    // The steps begun and, at the top, not over, the least first. A step is no less than 0, where
+    // the bits are in the numbers' order.
+    let mut open = BinaryHeap::new();
+    let mut out = Vec::with_capacity(ends.len());
+    for w in ends.windows(2) {
+        let &[lo, hi] = w else {
+            continue;
+        };
+        poll()?;
+        while let Some(s) = coming.next_if(|s| s.lo <= lo) {
+            open.push(Reverse((s.most.max(0.0).to_bits(), s.hi.to_bits())));
+        }
+        while open
+            .peek()
+            .is_some_and(|Reverse((_, end))| f64::from_bits(*end) <= lo)
+        {
+            open.pop();
+        }
+        let most = open
+            .peek()
+            .map_or(f64::INFINITY, |Reverse((most, _))| f64::from_bits(*most));
+        out.push(Step { lo, hi, most });
+    }
+    Ok(out)
 }
 
-/// `p` with steps no longer than `steps` allow, to `out` (PF2649). Uniform at the least step
+/// `p` with steps no longer than `cells` ([`cells`]) allow, to `out` (PF2649), each part with the
+/// least of them over it ([`Piece::most`]). Uniform at the least step
 /// anywhere on it, as before, unless cutting it where the steps' intervals end inside it, each
 /// part given its share of `p`'s count or more as its own steps ask, needs fewer segments: a
 /// face fine only near one end of a long edge asked for its finest step all along it.
@@ -1120,36 +1179,59 @@ fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
 /// the steps' intervals are a pcurve's, cut by rounded arithmetic, so one meant to end at a knot
 /// can land a few ulps inside the piece that ends there, and a part that short holds two samples
 /// at one point, which a planar face's boundary refuses as a duplicate. Dropping such a cut
-/// joins the sliver to its neighbour, whose step is the least over both (`least_step` reads
-/// every step meeting the part), so every step still holds.
+/// joins the sliver to its neighbour, whose step is the least over both (every cell meeting the
+/// part is read), so every step still holds.
+///
+/// A cell is read twice for a piece at most, and once more for each cut inside it; pieces that lie
+/// in order share no cell but the one they meet in. So the work of an edge grows with its pieces
+/// and its cells together, not with their product.
 fn stepped(
     p: Piece,
-    steps: &[Step],
+    cells: &[Step],
     near: f64,
     out: &mut Vec<Piece>,
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
 ) -> Result<(), CurveSampleError> {
     let len = p.hi - p.lo;
-    let n = whole(len / least_step(steps, p.lo, p.hi))?;
+    let from = cells.partition_point(|c| c.hi <= p.lo);
+    let (mut upto, mut most) = (from, f64::INFINITY);
+    while let Some(c) = cells.get(upto).filter(|c| c.lo < p.hi) {
+        poll()?;
+        most = most.min(c.most);
+        upto += 1;
+    }
+    let n = whole(len / most)?;
     if p.count >= n {
-        out.push(p);
+        out.push(Piece { most, ..p });
         return Ok(());
     }
-    let mut cuts: Vec<f64> = steps
+    let over = cells.get(from..upto).unwrap_or_default();
+    // In order, as the cells are.
+    let mut cuts: Vec<f64> = over
         .iter()
-        .flat_map(|s| [s.lo, s.hi])
+        .flat_map(|c| [c.lo, c.hi])
         .filter(|&t| p.lo + near < t && t < p.hi - near)
         .collect();
-    cuts.sort_unstable_by(f64::total_cmp);
     cuts.dedup_by(|t, kept| *t - *kept <= near);
     let mut parts = Vec::with_capacity(cuts.len() + 1);
     let mut lo = p.lo;
+    let mut left = over.iter().peekable();
     for hi in cuts.into_iter().chain([p.hi]) {
         let share = whole(p.count as f64 * (hi - lo) / len)?;
-        let own = whole((hi - lo) / least_step(steps, lo, hi))?;
+        let mut own = f64::INFINITY;
+        while let Some(c) = left.peek().filter(|c| c.lo < hi) {
+            poll()?;
+            own = own.min(c.most);
+            if c.hi > hi {
+                break;
+            }
+            left.next();
+        }
         parts.push(Piece {
             lo,
             hi,
-            count: share.max(own),
+            count: share.max(whole((hi - lo) / own)?),
+            most: own,
             ..p
         });
         lo = hi;
@@ -1157,7 +1239,11 @@ fn stepped(
     if parts.iter().map(|q| q.count).sum::<u64>() < n {
         out.extend(parts);
     } else {
-        out.push(Piece { count: n, ..p });
+        out.push(Piece {
+            count: n,
+            most,
+            ..p
+        });
     }
     Ok(())
 }
@@ -1169,16 +1255,20 @@ fn samples(
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<EdgeSamples, CurveSampleError> {
-    samples_with(curve, lo, hi, need, budget, |_| None)
+    samples_with(curve, lo, hi, need, budget, stop, None, |_| None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn samples_with(
     curve: &Curve,
     lo: f64,
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    stop: &Stop,
+    memo: Option<(&mut Wires, EdgeId)>,
     previous: impl FnOnce(&[f64]) -> Option<Vec<Point3>>,
 ) -> Result<EdgeSamples, CurveSampleError> {
     // The edge chord's bound site (PF3519, PF3773, PF4335): the closed forms and the NURBS
@@ -1202,7 +1292,7 @@ fn samples_with(
         BoundSite::SampledEdgeChord,
         budget,
         (),
-        |budget, ()| Ok::<_, Infallible>(proved(curve, lo, hi, need, budget)),
+        |budget, ()| Ok::<_, Infallible>(proved(curve, lo, hi, need, budget, memo)),
         |budget, lic, ()| sampled::edge(lic, curve, lo, hi, need, budget),
     );
     let est = match est {
@@ -1211,10 +1301,43 @@ fn samples_with(
     };
     let (plan, stamp) = est.into_parts();
     let basis = stamp.into_basis();
-    let mut plan = plan?;
+    let plan = plan?;
+    let (params, worst) = placed(plan.pieces, need, budget, &mut || Ok(stop.check()?))?;
+    let points = if params.is_empty() {
+        Vec::new()
+    } else {
+        match previous(&params) {
+            Some(points) => points,
+            None => params
+                .iter()
+                .map(|&t| stop.check().map(|()| curve.point(t)))
+                .collect::<Result<_, _>>()?,
+        }
+    };
+    Ok(EdgeSamples {
+        params,
+        points,
+        chord: Length::from_mm(plan.chord.max(worst)),
+        basis,
+        short: false,
+    })
+}
+
+/// The parameters of a plan's `pieces`, which lie in order, once the faces' steps and breaks
+/// have cut them, and the most any step leaves the curve ([`emitted`]).
+///
+/// Charges a unit a face's step and a break before it reads them, and polls before each thing it
+/// reads; the work grows with the two and the segments together.
+fn placed(
+    mut pieces: Vec<Piece>,
+    need: &Need,
+    budget: &mut Budget,
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+) -> Result<(Vec<f64>, f64), CurveSampleError> {
+    budget.charge((need.param_steps.len() + need.breaks.len()) as u64)?;
     // A cut within a billionth of the curve's span of a cut already made (another face's
     // crossing, a piece's end) is that cut: two samples there would be one point in `uv`.
-    let span = match (plan.pieces.first(), plan.pieces.last()) {
+    let span = match (pieces.first(), pieces.last()) {
         (Some(a), Some(b)) => b.hi - a.lo,
         _ => 0.0,
     };
@@ -1222,65 +1345,55 @@ fn samples_with(
     if !need.param_steps.is_empty() {
         // More segments than the curve's own need: its chord bound still holds, each step
         // inside one it holds for.
-        let mut pieces = Vec::with_capacity(plan.pieces.len());
-        for p in plan.pieces {
-            stepped(p, &need.param_steps, near, &mut pieces)?;
+        let cells = cells(&need.param_steps, poll)?;
+        let mut out = Vec::with_capacity(pieces.len());
+        for p in pieces {
+            poll()?;
+            stepped(p, &cells, near, &mut out, poll)?;
         }
-        plan.pieces = pieces;
+        pieces = out;
     }
-    // Each break a sample: its piece cut there, each part's count its share, rounded up.
+    if !need.breaks.is_empty() {
+        pieces = broken(pieces, &need.breaks, near, poll)?;
+    }
+    emitted(&pieces, budget, poll)
+}
+
+/// `pieces` with each of `breaks` a sample: its piece cut there, each part's count its share,
+/// rounded up. Both lie in order, and are read once.
+fn broken(
+    pieces: Vec<Piece>,
+    breaks: &[f64],
+    near: f64,
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+) -> Result<Vec<Piece>, CurveSampleError> {
+    let mut out = Vec::with_capacity(pieces.len() + breaks.len());
+    let mut left = breaks.iter().copied().peekable();
     let mut cut = f64::NEG_INFINITY;
-    for &t in &need.breaks {
-        if t - cut <= near {
-            continue;
-        }
-        let at = plan
-            .pieces
-            .iter()
-            .position(|p| p.lo + near < t && t < p.hi - near);
-        if let Some(k) = at
-            && let Some(p) = plan.pieces.get(k).copied()
-        {
+    for mut p in pieces {
+        poll()?;
+        while let Some(t) = left.next_if(|&t| t - cut <= near || t < p.hi - near) {
+            poll()?;
+            if t - cut <= near || t <= p.lo + near {
+                continue;
+            }
             let f = (t - p.lo) / (p.hi - p.lo);
             let n = p.count as f64;
-            let a = Piece {
+            out.push(Piece {
                 hi: t,
                 count: whole(n * f)?,
                 ..p
-            };
-            let b = Piece {
+            });
+            p = Piece {
                 lo: t,
                 count: whole(n * (1.0 - f))?,
                 ..p
             };
-            plan.pieces.splice(k..=k, [a, b]);
             cut = t;
         }
+        out.push(p);
     }
-    let segments = plan.pieces.iter().map(|p| p.count).sum::<u64>();
-    budget.charge(segments)?;
-    let mut params = Vec::with_capacity(usize::try_from(segments).unwrap_or(0));
-    for (k, p) in plan.pieces.iter().enumerate() {
-        if k > 0 {
-            params.push(p.lo);
-        }
-        let n = p.count as f64;
-        for i in 1..p.count {
-            params.push(p.lo + (p.hi - p.lo) * (i as f64 / n));
-        }
-    }
-    let points = if params.is_empty() {
-        Vec::new()
-    } else {
-        previous(&params).unwrap_or_else(|| params.iter().map(|&t| curve.point(t)).collect())
-    };
-    Ok(EdgeSamples {
-        params,
-        points,
-        chord: Length::from_mm(plan.chord),
-        basis,
-        short: false,
-    })
+    Ok(out)
 }
 
 /// The Prove arm of the edge chord's bound site: each kind's count by its closed form, a
@@ -1291,6 +1404,7 @@ fn proved(
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    memo: Option<(&mut Wires, EdgeId)>,
 ) -> Result<Plan, CurveSampleError> {
     match curve {
         Curve::Line(l) => line(l.direction().length() * (hi - lo), lo, hi, need),
@@ -1304,7 +1418,7 @@ fn proved(
             let (a, b) = (h.semi_x().mm(), h.semi_y().mm());
             open_conic(Open::Hyperbola(a, b), lo, hi, need)
         }
-        Curve::Nurbs(n) => nurbs(n, lo, hi, need, budget),
+        Curve::Nurbs(n) => nurbs(n, lo, hi, need, budget, memo),
         other => Err(CurveSampleError::CurveKind {
             kind: CurveKind::of(other),
         }),
@@ -1331,7 +1445,7 @@ fn face_need(surface: &Surface, spec: &TessSpec) -> Result<f64, SurfaceKind> {
 /// The curved faces' lattice side (`SIDE` of the equilateral side whose enclosing circle the
 /// chord allows on a sphere of radius `rho`): a boundary segment no longer leaves a triangle
 /// on it room to pass without being obtuse.
-fn chord_side(rho: f64, spec: &TessSpec) -> f64 {
+pub(crate) fn chord_side(rho: f64, spec: &TessSpec) -> f64 {
     let c = spec.chord().mm().min(rho);
     crate::curved::SIDE * sqrt(3.0) * sqrt(c * (2.0 * rho - c))
 }
@@ -1413,6 +1527,206 @@ struct Piece {
     m2: f64,
     /// The jumps of `C'` at the knots strictly inside, summed ([`Bound::kink`]).
     kink: f64,
+    /// What each step is held to once its parameters are rounded ([`emitted`]). `None` for a
+    /// sampled piece, which claims nothing.
+    hold: Option<Hold>,
+    /// The longest step the faces allow anywhere on the piece ([`stepped`]), infinite for none.
+    /// A part cut off it keeps it.
+    most: f64,
+}
+
+/// The limits a step of a piece keeps, and the bounds they are read by.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    /// The most the sag may be ([`sag`]).
+    chord: f64,
+    /// What a merged curve adds to the sag.
+    gap: f64,
+    /// A circle's radius or an ellipse's larger semi-axis, by which a step's sag is read, its
+    /// parameter an angle; `None` for the other kinds ([`sag`]).
+    arc: Option<f64>,
+    /// Whether one segment more is tried before a step over is halved. Not on a closed form:
+    /// its samples stay where the pin's are ([`halvings`]), with the halves between them.
+    more: bool,
+    /// The most a step times `speed` may be.
+    len: f64,
+    speed: f64,
+    /// The most a step times `rate` may be.
+    angle: f64,
+    rate: f64,
+}
+
+impl Piece {
+    /// Where the `i`-th of `n` equal steps ends, as rounded.
+    fn end(&self, i: u64, n: u64) -> f64 {
+        if i == n {
+            self.hi
+        } else {
+            self.lo + (self.hi - self.lo) * (i as f64 / n as f64)
+        }
+    }
+
+    /// The most a step `w` wide leaves the curve, where it keeps every limit of the piece.
+    fn held(&self, h: &Hold, w: f64) -> Option<f64> {
+        let sag = h
+            .arc
+            .map_or_else(|| sag(self.m2, self.kink, w), |a| arc_sag(a, w));
+        (sag <= h.chord && w * h.speed <= h.len && w * h.rate <= h.angle && w <= self.most)
+            .then_some(sag + h.gap)
+    }
+
+    /// `n` equal steps: their parameters strictly inside to `params`, and the most any leaves the
+    /// curve; `None`, and `params` as it was, where one is over as rounded.
+    fn even(
+        &self,
+        h: &Hold,
+        n: u64,
+        params: &mut Vec<f64>,
+        poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+    ) -> Result<Option<f64>, CurveSampleError> {
+        let from = params.len();
+        let (mut a, mut worst) = (self.lo, 0.0_f64);
+        for i in 1..=n {
+            poll()?;
+            let b = self.end(i, n);
+            let Some(off) = self.held(h, width(a, b)).filter(|_| a < b) else {
+                params.truncate(from);
+                return Ok(None);
+            };
+            worst = worst.max(off);
+            if i < n {
+                params.push(b);
+            }
+            a = b;
+        }
+        Ok(Some(worst))
+    }
+
+    /// The piece's own equal steps, each that is over as rounded halved until its parts hold;
+    /// else as [`Self::even`].
+    fn halved(
+        &self,
+        h: &Hold,
+        params: &mut Vec<f64>,
+        budget: &mut Budget,
+        poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+    ) -> Result<f64, CurveSampleError> {
+        let (mut a, mut worst) = (self.lo, 0.0_f64);
+        let mut stack = Vec::new();
+        for i in 1..=self.count {
+            stack.push(self.end(i, self.count));
+            while let Some(&b) = stack.last() {
+                poll()?;
+                if let Some(off) = self.held(h, width(a, b)) {
+                    if a < b {
+                        worst = worst.max(off);
+                        if b < self.hi {
+                            params.push(b);
+                        }
+                    }
+                    a = b;
+                    stack.pop();
+                    continue;
+                }
+                let m = a + 0.5 * (b - a);
+                if !(a < m && m < b) {
+                    return Err(CurveSampleError::NoBound);
+                }
+                budget.charge(1)?;
+                stack.push(m);
+            }
+        }
+        Ok(worst)
+    }
+}
+
+/// The room a closed form's length and turn limits are held with: the pin's for a quarter turn
+/// ([`QUARTER_TURN`]). Its equal steps often meet one of them exactly (a quarter arc in two at 45
+/// degrees), and would otherwise be halved for their last digit. The chord has none.
+const EVEN: f64 = 1.0 + 1e-9;
+
+impl Hold {
+    /// What the steps of a closed form keep: the chord, the lengths at the speed `speed`, and no
+    /// step over `turn`.
+    fn closed(need: &Need, arc: Option<f64>, speed: f64, turn: f64) -> Self {
+        let len = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
+        Self {
+            chord: need.chord,
+            gap: 0.0,
+            arc,
+            more: false,
+            len: len * EVEN,
+            speed,
+            angle: turn * EVEN,
+            rate: 1.0,
+        }
+    }
+}
+
+/// How far a step `w` of a circle of radius `a` leaves it, or at most of an ellipse whose larger
+/// semi-axis that is.
+fn arc_sag(a: f64, w: f64) -> f64 {
+    let s = sin(w / 4.0);
+    2.0 * a * s * s
+}
+
+/// `b - a`, rounded up where it is not exact.
+fn width(a: f64, b: f64) -> f64 {
+    let w = b - a;
+    if two_sum_error(b, -a, w) > 0.0 {
+        w.next_up()
+    } else {
+        w
+    }
+}
+
+/// The parameters strictly inside `pieces`, in order, and the most any step between two
+/// neighbours leaves the curve, 0 where no piece says ([`Piece::hold`]).
+///
+/// A piece's count is priced at its equal step, and its parameters are rounded one by one: on
+/// an interval a few roundings wide a step can come out far wider than that. So each step is
+/// held to the piece's limits as it came out. Where one is over, a NURBS piece takes one segment
+/// more; where that is not enough, and on the closed forms at once, each step over is halved.
+///
+/// Charges a unit a step before it is laid, again for each further try, and polls before each.
+///
+/// # Errors
+///
+/// [`CurveSampleError::NoBound`] where a step is over and no number lies inside it.
+fn emitted(
+    pieces: &[Piece],
+    budget: &mut Budget,
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+) -> Result<(Vec<f64>, f64), CurveSampleError> {
+    let segments = pieces.iter().map(|p| p.count).sum::<u64>();
+    budget.charge(segments)?;
+    let mut params = Vec::with_capacity(usize::try_from(segments).unwrap_or(0));
+    let mut worst = 0.0_f64;
+    for (k, p) in pieces.iter().enumerate() {
+        if k > 0 {
+            params.push(p.lo);
+        }
+        let Some(h) = &p.hold else {
+            for i in 1..p.count {
+                poll()?;
+                params.push(p.end(i, p.count));
+            }
+            continue;
+        };
+        let mut laid = p.even(h, p.count, &mut params, poll)?;
+        if laid.is_none() && h.more {
+            budget.charge(p.count + 1)?;
+            laid = p.even(h, p.count + 1, &mut params, poll)?;
+        }
+        let off = if let Some(off) = laid {
+            off
+        } else {
+            budget.charge(p.count)?;
+            p.halved(h, &mut params, budget, poll)?
+        };
+        worst = worst.max(off);
+    }
+    Ok((params, worst))
 }
 
 struct Plan {
@@ -1439,6 +1753,8 @@ fn line(length: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleE
             count,
             m2: 0.0,
             kink: 0.0,
+            hold: Some(Hold::closed(need, None, length / (hi - lo), f64::INFINITY)),
+            most: f64::INFINITY,
         }],
         chord: 0.0,
     })
@@ -1468,23 +1784,21 @@ fn conic(x: f64, y: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSam
         }
         speed = speed.min(dot.sqrt().hi);
     }
-    if need.chord < 2.0 * a {
-        step = step.min(4.0 * asin(sqrt(need.chord / (2.0 * a))));
-    }
     // The bluntest radius, `a² / b`, sags the most over a turn: the floor widens the bound the
     // least there.
     if let Some(angle) = crate::spec::turn_at(need.angle, need.floor, a / ratio) {
         step = step.min(angle * ratio);
+    }
+    let turn = step;
+    if need.chord < 2.0 * a {
+        step = step.min(4.0 * asin(sqrt(need.chord / (2.0 * a))));
     }
     if let Some(l) = need.edge_length {
         step = step.min(l / speed);
     }
     step = step.min(need.face_len / speed);
     let mut count = whole(span / step)?.max(need.least);
-    let sag = |n: u64| {
-        let s = sin(span / n as f64 / 4.0);
-        2.0 * a * s * s
-    };
+    let sag = |n: u64| arc_sag(a, span / n as f64);
     let mut bumps = 0;
     while sag(count) > need.chord {
         if bumps == MAX_BUMPS {
@@ -1503,6 +1817,8 @@ fn conic(x: f64, y: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSam
             count,
             m2: 0.0,
             kink: 0.0,
+            hold: Some(Hold::closed(need, Some(a), speed, turn)),
+            most: f64::INFINITY,
         }],
         chord: sag(count),
     })
@@ -1635,11 +1951,12 @@ fn open_conic(open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSa
             });
         }
         let mut step = HALF_PI / turn;
-        if m2 > 0.0 {
-            step = step.min(sqrt(8.0 * need.chord / m2));
-        }
         if let Some(angle) = crate::spec::turn_at(need.angle, need.floor, rho) {
             step = step.min(angle / turn);
+        }
+        let hold = Hold::closed(need, None, m1, step);
+        if m2 > 0.0 {
+            step = step.min(sqrt(8.0 * need.chord / m2));
         }
         if let Some(l) = need.edge_length {
             step = step.min(l / m1);
@@ -1666,6 +1983,8 @@ fn open_conic(open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSa
             count,
             m2,
             kink: 0.0,
+            hold: Some(hold),
+            most: f64::INFINITY,
         });
     }
     // The edge's least: the widest piece takes what is short.
@@ -1692,14 +2011,16 @@ fn open_conic(open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSa
 /// length is longer by the slopes' difference, and two tangents lie at most twice the two
 /// curves' tilt further apart.
 fn nurbs(
-    curve: &NurbsCurve<3>,
+    owner: &std::sync::Arc<NurbsCurve<3>>,
     lo: f64,
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    memo: Option<(&mut Wires, EdgeId)>,
 ) -> Result<Plan, CurveSampleError> {
     // The bounds read the same curve with its weights near one: the same to the bit but
     // where huge weights overflow its derivatives' sums (PF1833).
+    let curve = owner.as_ref();
     let near_one = curve.weights_near_one();
     let curve = near_one.as_deref().unwrap_or(curve);
     if let Some(c) = curve.coarsened(grid::MERGE * need.chord) {
@@ -1712,12 +2033,31 @@ fn nurbs(
         };
         let plan = spans(&c.shape, lo, hi, &read, budget).map(|mut plan| {
             plan.chord += 2.0 * c.gap;
+            for h in plan.pieces.iter_mut().filter_map(|p| p.hold.as_mut()) {
+                h.gap = 2.0 * c.gap;
+            }
             plan
         });
         // Where the merged curve's tangent may stop, the curve's own bounds can still hold.
         if !matches!(plan, Err(CurveSampleError::NoBound)) {
             return plan;
         }
+    }
+    if let Some((wires, id)) = memo
+        && budget.limit() == u64::MAX
+    {
+        if curve.points().len() > 256 {
+            return spans(curve, lo, hi, need, budget);
+        }
+
+        let mut replay = Replay::for_edge(owner, wires.prior.get(&id).map(AsRef::as_ref));
+        let plan = spans_cached(curve, lo, hi, need, budget, Some(&mut replay))?;
+        replay
+            .new
+            .bounds
+            .sort_unstable_by_key(|(f, x)| (x.lo.to_bits(), x.hi.to_bits(), *f));
+        wires.put(id, std::sync::Arc::new(replay.new));
+        return Ok(plan);
     }
     spans(curve, lo, hi, need, budget)
 }
@@ -1730,6 +2070,79 @@ fn spans(
     need: &Need,
     budget: &mut Budget,
 ) -> Result<Plan, CurveSampleError> {
+    spans_cached(curve, lo, hi, need, budget, None)
+}
+
+// Geometric derivative enclosures depend on the immutable curve and
+// interval, not the requested chord. Keep one generation. Weak ownership
+// guards against allocation reuse without retaining old control nets.
+// Splitting, merging and the allowance test always run on the new spec.
+#[derive(Debug)]
+struct Runs {
+    owner: std::sync::Weak<NurbsCurve<3>>,
+    bounds: Vec<(u64, Bound)>,
+}
+type Book = std::collections::BTreeMap<EdgeId, std::sync::Arc<Runs>>;
+#[derive(Default, Debug, Clone)]
+pub(crate) struct Wires {
+    trims: grid::Trims,
+    prior: std::sync::Arc<Book>,
+    next: Book,
+    used: usize,
+}
+impl Wires {
+    pub(crate) fn advance(&mut self) {
+        self.trims.advance();
+        self.prior = std::sync::Arc::new(std::mem::take(&mut self.next));
+        self.used = 0;
+    }
+    fn put(&mut self, id: EdgeId, item: std::sync::Arc<Runs>) {
+        let cost = item.bounds.len() + 1;
+        if cost + self.used <= 32768 && !item.bounds.is_empty() {
+            self.used += cost;
+            self.next.insert(id, item);
+        }
+    }
+}
+
+struct Replay<'a> {
+    old: Option<&'a Runs>,
+    new: Runs,
+    cubic: Option<Box<CubicSpan>>,
+}
+impl<'a> Replay<'a> {
+    fn for_edge(owner: &std::sync::Arc<NurbsCurve<3>>, prior: Option<&'a Runs>) -> Self {
+        let owner = std::sync::Arc::downgrade(owner);
+        let old = prior.filter(|x| x.owner.ptr_eq(&owner));
+        Self {
+            old,
+            new: Runs {
+                owner,
+                bounds: vec![],
+            },
+            cubic: None,
+        }
+    }
+    fn lookup(&mut self, a: f64, b: f64, fan: u64) -> Option<Bound> {
+        let old = self.old?;
+        let idx = old
+            .bounds
+            .binary_search_by_key(&(a.to_bits(), b.to_bits(), fan), |(f, x)| {
+                (x.lo.to_bits(), x.hi.to_bits(), *f)
+            })
+            .ok()?;
+
+        Some(old.bounds.get(idx)?.1)
+    }
+}
+fn spans_cached(
+    curve: &NurbsCurve<3>,
+    lo: f64,
+    hi: f64,
+    need: &Need,
+    budget: &mut Budget,
+    mut memo: Option<&mut Replay>,
+) -> Result<Plan, CurveSampleError> {
     let mut cuts = vec![lo];
     for &k in curve.knots() {
         if k > lo && k < hi && cuts.last().is_some_and(|&last| k > last) {
@@ -1738,11 +2151,30 @@ fn spans(
     }
     cuts.push(hi);
     let still = Still::of(curve);
-    let fans = Fans::of(curve);
+    // The control fan only bounds the optional turning limit.
+    // Preserve the usual C' jump and corner tests at knots. The
+    // sampled bisection route requests its own initial fans.
+    let fans = need.angle.map(|_| Fans::of(curve));
     let mut runs: Vec<Bound> = Vec::new();
     for w in cuts.windows(2) {
         if let &[a, b] = w {
-            let fan = fans.over(a, b);
+            let fan = fans.as_ref().map_or(f64::INFINITY, |s| s.over(a, b));
+            let multiple = memo
+                .as_deref_mut()
+                .and_then(|r| r.prepare_cubic(curve, a, b))
+                .is_some_and(|s| s.needs_multiple(b - a, need));
+            #[cfg(test)]
+            if multiple {
+                assert!(quick_span(curve, a, b, fan).is_none_or(|q| q.raw(need) > 1.));
+            }
+            if !multiple
+                && let Some(q) = quick_span(curve, a, b, fan)
+                && q.raw(need) <= 1.0
+            {
+                budget.charge(1)?;
+                runs.push(q);
+                continue;
+            }
             // Below degree 3 `C''` is constant on a span: its centred enclosure is its value,
             // and the hulls add nothing but their cost.
             // perf: where the centred bounds already stop the halving, the hulls are cost
@@ -1752,9 +2184,12 @@ fn spans(
             let piece = (curve.degree() > 2)
                 .then(|| curve.bezier_piece(a, b))
                 .flatten();
-            let span = hulled(enclose(curve, still, fan, a, b, budget)?, piece.as_ref());
+            let span = hulled(
+                enclose(&mut memo, curve, still, fan, a, b, budget)?,
+                piece.as_ref(),
+            );
             let merged = merge(
-                grow(curve, still, fan, (span, piece), need, 0, budget)?,
+                grow(&mut memo, curve, still, fan, (span, piece), need, 0, budget)?,
                 need,
             );
             // A run with no count keeps none through `across` (it joins only runs of one
@@ -1778,6 +2213,8 @@ fn spans(
                 count,
                 m2: run.m2,
                 kink: run.kink,
+                hold: Some(run.hold(need)),
+                most: f64::INFINITY,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1920,6 +2357,29 @@ impl Bound {
         k
     }
 
+    /// What each step of the interval is held to, where [`Self::raw`] gives it a count.
+    fn hold(&self, need: &Need) -> Hold {
+        let angle = need.angle.map_or(f64::INFINITY, |a| {
+            if need.slope > 0.0 {
+                a - 2.0 * tilt(need, a, self.least_speed).unwrap_or(0.0)
+            } else {
+                a
+            }
+        });
+        // The whole interval turns by no more, so any step does.
+        let turns = self.kink > 0.0 || self.m2 == 0.0 || self.turn <= angle;
+        Hold {
+            chord: need.chord,
+            gap: 0.0,
+            arc: None,
+            more: true,
+            len: need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY)),
+            speed: self.m1 + need.slope,
+            angle,
+            rate: if turns { 0.0 } else { self.rate },
+        }
+    }
+
     /// Whether no piece of the interval can have a count: the tilt of a merged curve's
     /// tangents ([`Need::slope`]) takes too much of the angle even at the curve's greatest
     /// speed here, `m1`, which bounds every piece's least speed from above (PF2649).
@@ -2008,6 +2468,7 @@ impl Still {
 /// about the sum of the legs' directions whose half-angle `a` reaches the farthest leg,
 /// convex where `a` is under a right angle, two tangents are at most `2 a` apart. A span with
 /// a weight not above 0 or a wider cone has none (infinite).
+#[derive(Debug)]
 struct Fans {
     /// Each span's `(lo, hi, fan)`.
     spans: Vec<(f64, f64, f64)>,
@@ -2137,14 +2598,35 @@ fn centred_jet(curve: &NurbsCurve<3>, lo: f64, hi: f64) -> ([Ivl; 3], [Ivl; 3]) 
 
 /// One enclosure, charged one unit.
 fn enclose(
+    memo: &mut Option<&mut Replay>,
     curve: &NurbsCurve<3>,
     still: Still,
-    span_fan: f64,
+    fan: f64,
     lo: f64,
     hi: f64,
     budget: &mut Budget,
 ) -> Result<Bound, CurveSampleError> {
     budget.charge(1)?;
+    let Some(r) = memo.as_deref_mut() else {
+        return Ok(enclosed(curve, still, fan, lo, hi));
+    };
+    let bound = r.lookup(lo, hi, fan.to_bits()).unwrap_or_else(|| {
+        if !still.at(lo)
+            && !still.at(hi)
+            && let Some(bound) = r.cubic(curve, lo, hi, fan)
+        {
+            #[cfg(test)]
+            assert_bound_eq(bound, enclosed(curve, still, fan, lo, hi));
+            return bound;
+        }
+        enclosed(curve, still, fan, lo, hi)
+    });
+    if r.new.bounds.len() < 1024 {
+        r.new.bounds.push((fan.to_bits(), bound));
+    }
+    Ok(bound)
+}
+fn enclosed(curve: &NurbsCurve<3>, still: Still, span_fan: f64, lo: f64, hi: f64) -> Bound {
     // A rational piece with no still end: the numerators' Bernstein hulls (PF1809), which
     // close on the span's own values as the piece shrinks (the interval quotient rule's
     // enclosures of a short rational piece stay many times wide), where they bound the speed
@@ -2152,6 +2634,9 @@ fn enclose(
     // needs the box of `C''`), and for a polynomial piece, whose hulls [`grow`] meets them
     // with ([`hulled`]).
     let ends_still = still.at(lo) || still.at(hi);
+    if !ends_still && let Some(bound) = equal_weight_bound(curve, lo, hi, span_fan) {
+        return bound;
+    }
     let hull = if curve.is_rational() {
         curve.piece_bounds(lo, hi)
     } else {
@@ -2162,7 +2647,7 @@ fn enclose(
         && b.speed.lo > 0.0
     {
         let least_speed = b.speed.lo;
-        return Ok(Bound {
+        return Bound {
             lo,
             hi,
             m1: b.speed.hi,
@@ -2173,7 +2658,7 @@ fn enclose(
                 .min(b.bend / least_speed * (1.0 + 8.0 * f64::EPSILON)),
             turn: span_fan,
             kink: 0.0,
-        });
+        };
     }
     let (d1, d2) = centred_jet(curve, lo, hi);
     let speed = scx_num::vector3d::Vec3::new(d1[0], d1[1], d1[2]).norm();
@@ -2223,7 +2708,7 @@ fn enclose(
             f64::INFINITY
         };
     }
-    Ok(out)
+    out
 }
 
 /// `own`, a polynomial piece's bounds met with its Bernstein hulls': each the less of its
@@ -2258,6 +2743,7 @@ fn hulled(own: Bound, piece: Option<&BezierPiece>) -> Bound {
 /// with its Bernstein coefficients, its bounds met with them ([`hulled`]), and so do its
 /// halves.
 fn grow(
+    memo: &mut Option<&mut Replay>,
     curve: &NurbsCurve<3>,
     still: Still,
     fan: f64,
@@ -2276,11 +2762,11 @@ fn grow(
         .and_then(|p| p.split_at(mid))
         .map_or((None, None), |(l, r)| (Some(l), Some(r)));
     let left = hulled(
-        enclose(curve, still, fan, own.lo, mid, budget)?,
+        enclose(memo, curve, still, fan, own.lo, mid, budget)?,
         lp.as_ref(),
     );
     let right = hulled(
-        enclose(curve, still, fan, mid, own.hi, budget)?,
+        enclose(memo, curve, still, fan, mid, own.hi, budget)?,
         rp.as_ref(),
     );
     // An infinite own count always splits; a finite one only for a clear gain (an infinite
@@ -2289,8 +2775,9 @@ fn grow(
     if raw.is_finite() && left.raw(need) + right.raw(need) >= GAIN * raw {
         return Ok(vec![own]);
     }
-    let mut leaves = grow(curve, still, fan, (left, lp), need, depth + 1, budget)?;
+    let mut leaves = grow(memo, curve, still, fan, (left, lp), need, depth + 1, budget)?;
     leaves.extend(grow(
+        memo,
         curve,
         still,
         fan,
@@ -2365,6 +2852,16 @@ fn over_knot(
         return Ok(None);
     }
     budget.charge(2)?;
+    let knots = curve.knots();
+    let multiplicity = knots.partition_point(|&x| x <= b.lo) - knots.partition_point(|&x| x < b.lo);
+    if multiplicity < curve.degree() && a.least_speed > 0. && b.least_speed > 0. {
+        let joined = Bound {
+            kink: round_up(a.kink + b.kink).max(f64::MIN_POSITIVE),
+            turn: a.whole_turn() + b.whole_turn(),
+            ..a.join(b)
+        };
+        return Ok((joined.raw(need) <= 1.).then_some(joined));
+    }
     let k = Ivl::from(b.lo);
     let side = |s| {
         let (_, [[x, y, z]]) = curve.jet_over::<Ivl, 1>(k, s);
@@ -2430,7 +2927,6 @@ mod sampled {
     use scx_num::vector3d::Point3;
 
     use super::{Need, Piece, Plan, QUARTER_TURN, SAMPLED_DEPTH, SAMPLED_SEGMENTS};
-    use crate::cap::to_segment;
     use crate::error::CurveSampleError;
 
     /// The Sample arm of the edge chord's bound site (PF4335): a line divided evenly
@@ -2475,6 +2971,8 @@ mod sampled {
                 count,
                 m2: 0.0,
                 kink: 0.0,
+                hold: None,
+                most: f64::INFINITY,
             }],
             chord: 0.0,
         }))
@@ -2565,7 +3063,7 @@ mod sampled {
                 let (q1, q3) = (point(a + 0.25 * (b - a)), point(a + 0.75 * (b - a)));
                 let sag = [q1, pm, q3]
                     .iter()
-                    .map(|&q| to_segment(q, pa, pb))
+                    .map(|&q| scx_num::line::distance_to_segment(q, pa, pb))
                     .fold(0.0, f64::max);
                 // A half chord of no length turns nothing: the pin's `mesher::edges::turn` (not a
                 // retry, the value the pin gives there).
@@ -2605,6 +3103,8 @@ mod sampled {
                 count: 1,
                 m2: 0.0,
                 kink: 0.0,
+                hold: None,
+                most: f64::INFINITY,
             };
             let mut pieces: Vec<Piece> = Vec::new();
             let mut worst: f64 = 0.0;
@@ -2850,7 +3350,7 @@ mod tests {
     }
 
     fn run(curve: &Curve, lo: f64, hi: f64, need: &Need) -> Result<EdgeSamples, CurveSampleError> {
-        samples(curve, lo, hi, need, &mut Budget::unlimited())
+        samples(curve, lo, hi, need, &mut Budget::unlimited(), &Stop::new())
     }
 
     /// The polyline through the curve's ends and `s`.
@@ -3002,7 +3502,14 @@ mod tests {
                     let n = s.segments();
                     let h = span / n as f64;
                     let truth = 2.0 * r * sin(h / 4.0) * sin(h / 4.0);
-                    assert_eq!(s.chord().mm(), truth);
+                    // A step is wider than the equal one by its ends' rounding at most: a few
+                    // units in the last place of the larger end, twice as much in the sag.
+                    let room = 16.0 * f64::EPSILON * (0.25 + span) / h;
+                    let said = s.chord().mm();
+                    assert!(
+                        truth <= said && said <= truth * (1.0 + room),
+                        "{said} {truth}"
+                    );
                     assert!(truth <= c, "r {r} c {c}: {truth}");
                     let gap = circle_gap(
                         frame().origin(),
@@ -3024,6 +3531,115 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// An arc of 0.28125 radians whose parameter is far from its origin, where neighbouring
+    /// numbers are 1/32 apart: four equal steps come out as 2, 2, 3 and 2 of them, and the third
+    /// left the circle by 0.01098 mm where 0.008 was asked for and 0.00618 said (#3253's review).
+    #[test]
+    fn a_far_arcs_steps_are_held_to_the_chord_as_rounded() {
+        let far = 140_737_488_355_328.0;
+        for (lo, widths) in [
+            (0.0, vec![0.070_312_5; 4]),
+            (far, vec![0.0625, 0.0625, 0.0625, 0.03125, 0.0625]),
+            (-far - 0.28125, vec![]),
+        ] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let curve =
+                    Curve::Circle(Circle::new(frame(), Length::from_mm(10.0), sense).unwrap());
+                let hi = lo + 0.28125;
+                let s = run(&curve, lo, hi, &need(0.008, 1)).unwrap();
+                let mut ts = vec![lo];
+                ts.extend_from_slice(s.params());
+                ts.push(hi);
+                let steps: Vec<f64> = ts.windows(2).map(|w| w[1] - w[0]).collect();
+                assert!(widths.is_empty() || steps == widths, "{steps:?}");
+                let gap = circle_gap(frame().origin(), 10.0, &polyline(&curve, lo, hi, &s));
+                assert!(gap <= s.chord().mm() + 1e-12, "{gap} over {:?}", s.chord());
+                assert!(s.chord().mm() <= 0.008 && s.owed().is_none());
+            }
+        }
+    }
+
+    /// Every closed form's limits on steps a few roundings wide: each holds, or is refused where
+    /// no number lies inside a step over it.
+    #[test]
+    fn closed_forms_hold_each_limit_on_steps_a_few_roundings_wide() {
+        let line = Curve::Line(scx_curve::Line::new(frame().origin(), Vec3::X).unwrap());
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                frame(),
+                Length::from_mm(10.0),
+                Length::from_mm(6.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let far = 140_737_488_355_328.0;
+        let near = 1_048_576.0;
+        // The curve, its start, its speed there or a little under, and its turn.
+        let cases = [
+            (line, far, 1.0, 0.0),
+            (circle(10.0), far, 10.0, 1.0),
+            (ellipse, far, 6.0, 1.0 / 0.6),
+            (parabola(5.0), near, 10.0 * near, 0.0),
+            (hyperbola(2.0, 1.0), 20.0, 0.99 * 2.0 * cosh(20.0), 0.0),
+        ];
+        for (curve, lo, speed, rate) in cases {
+            let unit = f64::next_up(lo) - lo;
+            for units in 2..40_u32 {
+                let hi = lo + f64::from(units) * unit;
+                for most in [1.0_f64, 1.5, 2.5, 3.2] {
+                    let mut asked = vec![];
+                    let mut n = need(1e9, 1);
+                    n.edge_length = Some(most * unit * speed);
+                    asked.push(n);
+                    let mut n = need(1e9, 1);
+                    n.face_len = most * unit * speed;
+                    asked.push(n);
+                    if rate > 0.0 {
+                        let mut n = need(1e9, 1);
+                        n.angle = Some(most * unit * rate);
+                        asked.push(n);
+                    }
+                    for n in asked {
+                        let s = match run(&curve, lo, hi, &n) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                // The bounds are over the speed given here by less than half.
+                                assert_eq!(e, CurveSampleError::NoBound);
+                                assert!(most < 2.0, "{curve:?} {units} {most}");
+                                continue;
+                            }
+                        };
+                        let mut a = lo;
+                        for &b in s.params().iter().chain([&hi]) {
+                            assert!(a < b && b - a <= most * unit, "{curve:?} {units} {most}");
+                            a = b;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Limits that equal steps meet exactly are met: none is halved for a last digit.
+    #[test]
+    fn closed_forms_keep_an_even_count_that_meets_its_limit() {
+        for turns in 0..40 {
+            let lo = 0.1 * f64::from(turns);
+            let mut n = need(10.0, 1);
+            n.angle = Some(HALF_PI / 2.0);
+            let s = run(&circle(3.0), lo, lo + HALF_PI, &n).unwrap();
+            assert!(s.segments() == 2 || s.segments() == 4, "{}", s.segments());
+            let s = run(&circle(3.0), 0.0, TWO_PI, &n).unwrap();
+            assert_eq!(s.segments(), 8);
+            let mut n = need(0.01, 1);
+            n.edge_length = Some(0.5);
+            let line = Curve::Line(scx_curve::Line::new(frame().origin(), Vec3::X).unwrap());
+            let s = run(&line, lo, lo + 10.0, &n).unwrap();
+            assert!(s.segments() == 20 || s.segments() == 21, "{}", s.segments());
         }
     }
 
@@ -4011,13 +4627,29 @@ mod tests {
     #[test]
     fn the_budget_is_charged_per_segment_and_per_enclosure() {
         let mut b = Budget::new(1000);
-        let s = samples(&circle(10.0), 0.0, TWO_PI, &need(0.01, 3), &mut b).unwrap();
+        let s = samples(
+            &circle(10.0),
+            0.0,
+            TWO_PI,
+            &need(0.01, 3),
+            &mut b,
+            &Stop::new(),
+        )
+        .unwrap();
         assert_eq!(b.used(), s.segments() as u64);
         let mut b = Budget::new(5);
-        let e = samples(&circle(10.0), 0.0, TWO_PI, &need(0.01, 3), &mut b).unwrap_err();
+        let e = samples(
+            &circle(10.0),
+            0.0,
+            TWO_PI,
+            &need(0.01, 3),
+            &mut b,
+            &Stop::new(),
+        )
+        .unwrap_err();
         assert_eq!(e, CurveSampleError::Exhausted { limit: 5 });
         let mut b = Budget::new(3);
-        let e = samples(&cubic(), 0.0, 1.0, &need(1e-3, 2), &mut b).unwrap_err();
+        let e = samples(&cubic(), 0.0, 1.0, &need(1e-3, 2), &mut b, &Stop::new()).unwrap_err();
         assert_eq!(e, CurveSampleError::Exhausted { limit: 3 });
     }
 
@@ -4050,6 +4682,73 @@ mod tests {
         assert!(total(&tilted) >= total(&plain));
     }
 
+    /// The least of `steps` over any part of `[lo, hi]`, read one by one: what [`cells`] and
+    /// [`stepped`] must come to.
+    fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
+        steps
+            .iter()
+            .filter(|s| s.lo < hi && lo < s.hi)
+            .fold(f64::INFINITY, |m, s| m.min(s.most))
+    }
+
+    fn cut_by(
+        p: Piece,
+        steps: &[Step],
+        near: f64,
+        out: &mut Vec<Piece>,
+    ) -> Result<(), CurveSampleError> {
+        let mut poll = || Ok(());
+        stepped(p, &cells(steps, &mut poll)?, near, out, &mut poll)
+    }
+
+    /// Steps of several faces, overlapping, in any order and with gaps: every part has the least
+    /// step of all that meet it.
+    #[test]
+    fn a_part_has_the_least_step_of_every_face_over_it() {
+        let mut seed = 7_u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        let mut cut = 0;
+        for _ in 0..400 {
+            let mut steps: Vec<Step> = (0..=next(12))
+                .map(|_| {
+                    let lo = next(60) as f64 / 4.0;
+                    Step {
+                        lo,
+                        hi: lo + (1 + next(20)) as f64 / 4.0,
+                        most: (1 + next(40)) as f64 / 64.0,
+                    }
+                })
+                .collect();
+            let lo = next(20) as f64 / 8.0;
+            let p = Piece {
+                lo,
+                hi: lo + (1 + next(100)) as f64 / 8.0,
+                count: 1 + next(6),
+                m2: 0.0,
+                kink: 0.0,
+                hold: None,
+                most: f64::INFINITY,
+            };
+            let mut out = Vec::new();
+            cut_by(p, &steps, 0.0, &mut out).unwrap();
+            cut += usize::from(out.len() > 1);
+            assert_eq!((out[0].lo, out[out.len() - 1].hi), (p.lo, p.hi));
+            for q in &out {
+                let most = least_step(&steps, q.lo, q.hi);
+                assert_eq!(q.most, most, "{q:?} of {steps:?}");
+                assert!((q.hi - q.lo) / q.count as f64 <= most);
+            }
+            steps.reverse();
+            let mut back = Vec::new();
+            cut_by(p, &steps, 0.0, &mut back).unwrap();
+            assert_eq!(format!("{out:?}"), format!("{back:?}"));
+        }
+        assert!(cut > 50, "{cut}");
+    }
+
     #[test]
     fn a_step_fine_only_near_the_ends_cuts_the_piece_there_and_holds_every_step() {
         // A face's grid fine only in the first and last sixteenth of the edge (PF2649): the
@@ -4062,6 +4761,8 @@ mod tests {
             count: 4,
             m2: 0.0,
             kink: 0.0,
+            hold: None,
+            most: f64::INFINITY,
         };
         let steps: Vec<Step> = (0..16)
             .map(|k| Step {
@@ -4071,7 +4772,7 @@ mod tests {
             })
             .collect();
         let mut out = Vec::new();
-        stepped(p, &steps, 0.0, &mut out).unwrap();
+        cut_by(p, &steps, 0.0, &mut out).unwrap();
         assert_eq!(out.first().unwrap().lo, p.lo);
         assert_eq!(out.last().unwrap().hi, p.hi);
         for w in out.windows(2) {
@@ -4087,7 +4788,7 @@ mod tests {
         // Steps alike all along: the piece stays one, at the least of them.
         let even: Vec<Step> = steps.iter().map(|s| Step { most: 0.5, ..*s }).collect();
         let mut out = Vec::new();
-        stepped(p, &even, 0.0, &mut out).unwrap();
+        cut_by(p, &even, 0.0, &mut out).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].count, 32);
     }
@@ -4105,6 +4806,8 @@ mod tests {
             count: 2,
             m2: 0.0,
             kink: 0.0,
+            hold: None,
+            most: f64::INFINITY,
         };
         let steps = [
             Step {
@@ -4130,7 +4833,7 @@ mod tests {
         ];
         let near = 1e-9 * 16.0;
         let mut out = Vec::new();
-        stepped(p, &steps, near, &mut out).unwrap();
+        cut_by(p, &steps, near, &mut out).unwrap();
         assert_eq!(out.first().unwrap().lo, p.lo);
         assert_eq!(out.last().unwrap().hi, p.hi);
         for w in out.windows(2) {
@@ -4143,8 +4846,134 @@ mod tests {
         }
         // Without the allowance the same steps cut both slivers.
         let mut out = Vec::new();
-        stepped(p, &steps, 0.0, &mut out).unwrap();
+        cut_by(p, &steps, 0.0, &mut out).unwrap();
         assert!(out.iter().any(|q| q.hi - q.lo < 1e-13));
+    }
+
+    /// The work of placing `n` segments under `n` face steps, by how the two lie: the pieces, the
+    /// steps and the breaks.
+    fn crowded(shape: u32, n: u32) -> (Vec<Piece>, Need) {
+        let m = f64::from(n);
+        let piece = |lo: f64, hi: f64, count: u64| Piece {
+            lo,
+            hi,
+            count,
+            m2: 1.0,
+            kink: 0.0,
+            hold: Some(Hold {
+                chord: 0.01,
+                gap: 0.0,
+                arc: None,
+                more: true,
+                len: 1.0,
+                speed: m,
+                angle: f64::INFINITY,
+                rate: 0.0,
+            }),
+            most: f64::INFINITY,
+        };
+        let step = |lo: f64, hi: f64, most: f64| Step { lo, hi, most };
+        let at = |i: u32| f64::from(i) / m;
+        let even = |most: f64| (0..n).map(move |i| step(at(i), at(i + 1), most));
+        let whole = vec![piece(0.0, 1.0, u64::from(n))];
+        let (pieces, steps, breaks) = match shape {
+            // One piece whose own count is enough.
+            0 => (whole, even(1.0 / m).collect(), vec![]),
+            // Cut at every other step, two faces' steps one over the other.
+            1 => {
+                let fine = |i: u32| if i.is_multiple_of(2) { 0.1 } else { 1.0 } / m;
+                let steps = (0..n).map(|i| step(at(i), at(i + 1), fine(i)));
+                (whole, steps.chain(even(0.5 / m)).collect(), vec![])
+            }
+            // As many pieces as steps, and a break in each.
+            2 => (
+                (0..n).map(|i| piece(at(i), at(i + 1), 1)).collect(),
+                even(0.5 / m).collect(),
+                (0..n).map(|i| (f64::from(i) + 0.4) / m).collect(),
+            ),
+            // Every step of one face over the whole edge.
+            3 => (
+                whole,
+                (0..n).map(|_| step(0.0, 1.0, 0.5 / m)).collect(),
+                vec![],
+            ),
+            // So few numbers inside that the equal steps are over, then one more, then halved.
+            _ => {
+                let end = 1.0 + 1.5 * m * f64::EPSILON;
+                let mut p = piece(1.0, end, u64::from(n));
+                if let Some(h) = &mut p.hold {
+                    h.len = 1.0;
+                    h.speed = 1.0 / (1.5 * f64::EPSILON);
+                }
+                (vec![p], vec![step(1.0, end, 1.0)], vec![])
+            }
+        };
+        let need = Need {
+            param_steps: steps,
+            breaks,
+            ..need(0.01, 2)
+        };
+        (pieces, need)
+    }
+
+    /// The charge grows as the input does, four times for four times as much, and what is read
+    /// is no more than a few times the charge. It grows by four and a little, not sixteen: a try
+    /// ends at its first step over, and where that is depends on the rounding.
+    #[test]
+    fn placing_reads_each_face_step_a_few_times_and_charges_for_it() {
+        for shape in 0..5 {
+            let run = |n: u32| {
+                let (pieces, need) = crowded(shape, n);
+                let (mut seen, mut budget) = (0_u64, Budget::unlimited());
+                let (params, _) = placed(pieces, &need, &mut budget, &mut || {
+                    seen += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert!(params.windows(2).all(|w| w[0] < w[1]), "shape {shape}");
+                (seen, budget.used())
+            };
+            let (few, many) = (run(1024), run(4096));
+            assert!(many.0 <= 5 * few.0, "shape {shape}: {few:?} {many:?}");
+            assert!(many.1 <= 4 * few.1 + 64, "shape {shape}: {few:?} {many:?}");
+            assert!(many.0 <= 4 * many.1, "shape {shape}: {many:?}");
+        }
+    }
+
+    /// A stop seen at any read ends the placing as a stop, the further tries included; an exact
+    /// grant is enough and one unit less runs out.
+    #[test]
+    fn a_stop_or_a_short_grant_while_placing_comes_out_as_itself() {
+        for shape in 0..5 {
+            let run = |grant: u64, until: u64| {
+                let (pieces, need) = crowded(shape, 16);
+                let (mut seen, mut budget) = (0_u64, Budget::new(grant));
+                let got = placed(pieces, &need, &mut budget, &mut || {
+                    seen += 1;
+                    if seen > until {
+                        Err(CurveSampleError::Cancelled)
+                    } else {
+                        Ok(())
+                    }
+                });
+                (got.map(|(p, _)| p), seen, budget.used())
+            };
+            let (all, seen, used) = run(u64::MAX, u64::MAX);
+            for until in 0..seen {
+                let (got, _, _) = run(u64::MAX, until);
+                assert_eq!(got, Err(CurveSampleError::Cancelled), "shape {shape}");
+            }
+            assert_eq!(run(used, seen).0, all);
+            for grant in 0..used {
+                let (got, _, _) = run(grant, u64::MAX);
+                assert_eq!(got, Err(CurveSampleError::Exhausted { limit: grant }));
+            }
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (_, need) = crowded(0, 16);
+        let got = samples(&cubic(), 0.0, 1.0, &need, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(CurveSampleError::Cancelled)), "{got:?}");
     }
 
     #[test]
@@ -4357,7 +5186,7 @@ mod tests {
                 .map(|i| {
                     let q = curve.point(hi * i as f64 / reads as f64);
                     poly.windows(2)
-                        .map(|w| crate::cap::to_segment(q, w[0], w[1]))
+                        .map(|w| scx_num::line::distance_to_segment(q, w[0], w[1]))
                         .fold(f64::INFINITY, f64::min)
                 })
                 .fold(0.0, f64::max);
@@ -4458,5 +5287,833 @@ mod tests {
                 .params()
                 .contains(&1.3)
         );
+    }
+}
+
+/// Bound all three derivatives (including order zero) by local B-spline
+/// control hulls. Differentiate homogeneous controls before taking hulls.
+/// The derivative basis over any one positive span is nonnegative and
+/// sums to one, including the limits from within the span.
+fn quick_span(c: &NurbsCurve<3>, lo: f64, hi: f64, turn: f64) -> Option<Bound> {
+    let k = c.knots();
+    let p = c.degree();
+    if !(3..=16).contains(&p) {
+        return None;
+    }
+    let i = k.partition_point(|&x| x <= lo).checked_sub(1)?;
+    if i < p || hi > *k.get(i + 1)? || lo >= hi {
+        return None;
+    }
+    let base = i - p;
+    let origin = *c.points().get(base)?;
+    let zero = Ivl::from(0.);
+    let mut row = [[zero; 4]; 17];
+    for (j, a) in row.iter_mut().take(p + 1).enumerate() {
+        let r = j + base;
+        let w = Ivl::from(match c.weights() {
+            Some(v) => *v.get(r)?,
+            None => 1.,
+        });
+        for d in 0..3 {
+            let o = Ivl::from(*origin.get(d)?);
+            let pt = w * (Ivl::from(*c.points().get(r)?.get(d)?) - o);
+            *a.get_mut(d)? = if let Some(h) = c.weighted_points() {
+                pt.hull(Ivl::from(*h.get(r)?.get(d)?) - w * o)
+            } else {
+                pt
+            };
+        }
+        a[3] = w;
+    }
+    let hull = |s: &[[Ivl; 4]]| {
+        s.iter().copied().reduce(|a, b| {
+            [
+                a[0].hull(b[0]),
+                a[1].hull(b[1]),
+                a[2].hull(b[2]),
+                a[3].hull(b[3]),
+            ]
+        })
+    };
+    let a = hull(row.get(..=p)?)?;
+    if a[3].lo <= 0. {
+        return None;
+    }
+    let mut derivative = |j: usize| {
+        let n = p + 1 - j;
+        for l in 0..n {
+            let r = base + l;
+            let h = Ivl::from(*k.get(r + p + 1)?) - Ivl::from(*k.get(r + j)?);
+            if h.lo <= 0. {
+                return None;
+            }
+            let mul = Ivl::from(n as f64) / h;
+            let b = *row.get(l + 1)?;
+            for (x, y) in row.get_mut(l)?.iter_mut().zip(b) {
+                *x = mul * (y - *x);
+            }
+        }
+        hull(row.get(..n)?)
+    };
+    let b = derivative(1)?;
+    let d = derivative(2)?;
+    let mut first = [zero; 3];
+    let mut second = [zero; 3];
+    for l in 0..3 {
+        let at = *a.get(l)? / a[3];
+        let u = (*b.get(l)? - b[3] * at) / a[3];
+        *first.get_mut(l)? = u;
+        *second.get_mut(l)? = (*d.get(l)? - d[3] * at - Ivl::from(2.) * b[3] * u) / a[3];
+    }
+    let norm = |[x, y, z]: [Ivl; 3]| scx_num::vector3d::Vec3::new(x, y, z).norm();
+    let m2 = norm(second).hi;
+    let speed = norm(first);
+    if !(speed.lo > 0. && speed.hi.is_finite() && m2.is_finite()) {
+        return None;
+    }
+    Some(Bound {
+        lo,
+        hi,
+        m1: speed.hi,
+        least_speed: speed.lo,
+        m2,
+        rate: round_up(m2 / speed.lo),
+        turn,
+        kink: 0.,
+    })
+}
+
+// If the active weights on this span are identical, the denominator
+// is exactly constant by partition of unity. Both the Euclidean data
+// and the dehomogenized stored numerators must be enclosed. Bound
+// the two polynomial derivatives on this subinterval using their
+// local B-spline controls, without forming rational products.
+fn equal_weight_bound(curve: &NurbsCurve<3>, lo: f64, hi: f64, turn: f64) -> Option<Bound> {
+    use scx_num::vector3d::Vec3;
+    let weights = curve.weights()?;
+    let p = curve.degree();
+    if !(2..=8).contains(&p) || lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) {
+        return None;
+    }
+    let knots = curve.knots();
+    let span = knots.partition_point(|&x| x <= lo).checked_sub(1)?;
+    let first = span.checked_sub(p)?;
+    if hi > *knots.get(span + 1)? {
+        return None;
+    }
+    let w = *weights.get(first)?;
+    if !(w > 0. && w.is_finite() && weights.get(first..=span)?.iter().all(|&x| x == w)) {
+        return None;
+    }
+    let w = Ivl::from(w);
+    let z = Ivl::from(0.);
+    let mut row = [Vec3::new(z, z, z); 9];
+    let h = curve.weighted_points()?;
+    for (j, point) in row.get_mut(..=p)?.iter_mut().enumerate() {
+        let a = *curve.points().get(first + j)?;
+        let b = *h.get(first + j)?;
+        let at = |x, y| Ivl::from(x).hull(Ivl::from(y) / w);
+        *point = Vec3::new(at(a[0], b[0]), at(a[1], b[1]), at(a[2], b[2]));
+    }
+    let mut limits = [z; 2];
+    for order in 1..=2 {
+        let degree = p - order;
+        for i in 0..=degree {
+            let width = Ivl::from(*knots.get(first + i + p + 1)?)
+                - Ivl::from(*knots.get(first + i + order)?);
+            if width.lo <= 0. {
+                return None;
+            }
+            *row.get_mut(i)? =
+                (*row.get(i + 1)? - *row.get(i)?) * (Ivl::from((degree + 1) as f64) / width);
+        }
+        let mut upper = 0_f64;
+        let mut hull = None;
+        // The derivative knot vector omits 'order' end knots on
+        // either side. Its active controls start at the same index.
+        for k in 0..=degree {
+            let mut work = row;
+            for r in 1..=degree {
+                let x = if r <= degree - k { lo } else { hi };
+                for i in (r..=degree).rev() {
+                    let a = *knots.get(first + order + i)?;
+                    let b = *knots.get(first + i + p + 1 - r)?;
+                    if a.partial_cmp(&b) != Some(std::cmp::Ordering::Less) {
+                        return None;
+                    }
+                    if x == b {
+                        continue;
+                    }
+                    if x == a {
+                        *work.get_mut(i)? = *work.get(i - 1)?;
+                        continue;
+                    }
+                    let (a, b, x) = (Ivl::from(a), Ivl::from(b), Ivl::from(x));
+                    *work.get_mut(i)? =
+                        (*work.get(i - 1)? * (b - x) + *work.get(i)? * (x - a)) / (b - a);
+                }
+            }
+            let v = *work.get(degree)?;
+            let length = v.norm();
+            if !length.is_finite() {
+                return None;
+            }
+            upper = upper.max(length.hi);
+            hull = Some(hull.map_or(v, |c: Vec3<Ivl>| {
+                Vec3::new(c.x.hull(v.x), c.y.hull(v.y), c.z.hull(v.z))
+            }));
+        }
+        let lower = hull?.norm().lo;
+        if !(lower.is_finite() && lower <= upper) {
+            return None;
+        }
+        *limits.get_mut(order - 1)? = Ivl::new(lower, upper);
+    }
+    let [speed, bend] = limits;
+    if speed.lo <= 0. {
+        return None;
+    }
+    Some(Bound {
+        lo,
+        hi,
+        m1: speed.hi,
+        least_speed: speed.lo,
+        m2: bend.hi,
+        rate: (bend / speed).hi,
+        turn,
+        kink: 0.,
+    })
+}
+
+// The first derivative of an equal-weight cubic is quadratic and the
+// second is linear. A bisection visits both end blossoms repeatedly.
+// Keep the derivative controls once per knot span, and the two levels
+// of each endpoint's blossom for its two children. Every operation
+// below follows the scalar interval evaluation in equal_weight_bound.
+type Derivative = scx_num::vector3d::Vec3<Ivl>;
+
+#[derive(Clone, Copy)]
+struct CubicAt {
+    t: f64,
+    row: [Derivative; 2],
+    speed: Derivative,
+    bend: Derivative,
+}
+
+struct CubicSpan {
+    knots: [f64; 4],
+    first: [Derivative; 3],
+    second: [Derivative; 2],
+    recent: [Option<CubicAt>; 4],
+    cursor: usize,
+}
+
+impl CubicSpan {
+    fn new(curve: &NurbsCurve<3>, lo: f64, hi: f64) -> Option<Self> {
+        if curve.degree() != 3 || lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) {
+            return None;
+        }
+        let knots = curve.knots();
+        let k = knots.partition_point(|&x| x <= lo).checked_sub(1)?;
+        let i = k.checked_sub(3)?;
+        if hi > *knots.get(k + 1)? {
+            return None;
+        }
+        let weights = curve.weights()?.get(i..=k)?;
+        let w = *weights.first()?;
+        if !(w > 0. && w.is_finite() && weights.iter().all(|&x| x == w)) {
+            return None;
+        }
+        let w = Ivl::from(w);
+        let xyz = curve.points().get(i..=k)?;
+        let numerator = curve.weighted_points()?.get(i..=k)?;
+        let point = |j: usize| {
+            let (x, n) = (*xyz.get(j)?, *numerator.get(j)?);
+            let at = |x, n| Ivl::from(x).hull(Ivl::from(n) / w);
+            Some(Derivative::new(
+                at(x[0], n[0]),
+                at(x[1], n[1]),
+                at(x[2], n[2]),
+            ))
+        };
+        let row = [point(0)?, point(1)?, point(2)?, point(3)?];
+        let derivative = |data: &[Derivative], order: usize, j: usize| {
+            let width = Ivl::from(*knots.get(i + j + 4)?) - Ivl::from(*knots.get(i + j + order)?);
+            if width.lo <= 0. {
+                return None;
+            }
+            Some((*data.get(j + 1)? - *data.get(j)?) * (Ivl::from((4 - order) as f64) / width))
+        };
+        let first = [
+            derivative(&row, 1, 0)?,
+            derivative(&row, 1, 1)?,
+            derivative(&row, 1, 2)?,
+        ];
+        let second = [derivative(&first, 2, 0)?, derivative(&first, 2, 1)?];
+        let knots = [
+            *knots.get(k - 1)?,
+            *knots.get(k)?,
+            *knots.get(k + 1)?,
+            *knots.get(k + 2)?,
+        ];
+        Some(Self {
+            knots,
+            first,
+            second,
+            recent: [None; 4],
+            cursor: 0,
+        })
+    }
+
+    fn interpolate(u: Derivative, v: Derivative, a: f64, b: f64, t: f64) -> Option<Derivative> {
+        if a.partial_cmp(&b) != Some(std::cmp::Ordering::Less) {
+            return None;
+        }
+        if t == b {
+            return Some(v);
+        }
+        if t == a {
+            return Some(u);
+        }
+        let (a, b, t) = (Ivl::from(a), Ivl::from(b), Ivl::from(t));
+        Some((u * (b - t) + v * (t - a)) / (b - a))
+    }
+
+    fn endpoint(&mut self, t: f64) -> Option<CubicAt> {
+        for p in self.recent.iter().flatten() {
+            if p.t.to_bits() == t.to_bits() {
+                return Some(*p);
+            }
+        }
+        let [a, b, c, d] = self.knots;
+        let [x, y, z] = self.first;
+        let row = [
+            Self::interpolate(x, y, a, c, t)?,
+            Self::interpolate(y, z, b, d, t)?,
+        ];
+        let speed = Self::interpolate(row[0], row[1], b, c, t)?;
+        let bend = Self::interpolate(self.second[0], self.second[1], b, c, t)?;
+        let result = CubicAt {
+            t,
+            row,
+            speed,
+            bend,
+        };
+        *self.recent.get_mut(self.cursor)? = Some(result);
+        self.cursor = (self.cursor + 1) % self.recent.len();
+        Some(result)
+    }
+
+    fn range<const N: usize>(data: [Derivative; N]) -> Option<Ivl> {
+        let mut upper = 0_f64;
+        let mut hull = None;
+        for v in data {
+            let length = v.norm();
+            if !length.is_finite() {
+                return None;
+            }
+            upper = upper.max(length.hi);
+            hull = Some(hull.map_or(v, |c: Derivative| {
+                Derivative::new(c.x.hull(v.x), c.y.hull(v.y), c.z.hull(v.z))
+            }));
+        }
+        let lower = hull?.norm().lo;
+        (lower.is_finite() && lower <= upper).then(|| Ivl::new(lower, upper))
+    }
+
+    fn bound(&mut self, lo: f64, hi: f64, turn: f64) -> Option<Bound> {
+        let [_, b, c, _] = self.knots;
+        if !(b <= lo && lo < hi && hi <= c) {
+            return None;
+        }
+        let left = self.endpoint(lo)?;
+        let right = self.endpoint(hi)?;
+        let middle = Self::interpolate(left.row[0], left.row[1], b, c, hi)?;
+        let speed = Self::range([left.speed, middle, right.speed])?;
+        let bend = Self::range([left.bend, right.bend])?;
+        if speed.lo <= 0. {
+            return None;
+        }
+        Some(Bound {
+            lo,
+            hi,
+            m1: speed.hi,
+            least_speed: speed.lo,
+            m2: bend.hi,
+            rate: (bend / speed).hi,
+            turn,
+            kink: 0.,
+        })
+    }
+}
+
+impl Replay<'_> {
+    fn prepare_cubic(&mut self, curve: &NurbsCurve<3>, lo: f64, hi: f64) -> Option<&mut CubicSpan> {
+        if curve.degree() != 3 || !curve.is_rational() {
+            return None;
+        }
+        if self
+            .cubic
+            .as_ref()
+            .is_none_or(|span| !(span.knots[1] <= lo && hi <= span.knots[2]))
+        {
+            let next = CubicSpan::new(curve, lo, hi)?;
+            if let Some(span) = self.cubic.as_deref_mut() {
+                *span = next;
+            } else {
+                self.cubic = Some(Box::new(next));
+            }
+        }
+        self.cubic.as_deref_mut()
+    }
+
+    fn cubic(&mut self, curve: &NurbsCurve<3>, lo: f64, hi: f64, turn: f64) -> Option<Bound> {
+        self.prepare_cubic(curve, lo, hi)?.bound(lo, hi, turn)
+    }
+}
+
+#[cfg(test)]
+fn assert_bound_eq(a: Bound, b: Bound) {
+    let bits = |x: Bound| {
+        [
+            x.lo,
+            x.hi,
+            x.m1,
+            x.least_speed,
+            x.m2,
+            x.rate,
+            x.turn,
+            x.kink,
+        ]
+        .map(f64::to_bits)
+    };
+    assert_eq!(bits(a), bits(b), "{a:?} {b:?}");
+}
+
+#[cfg(test)]
+mod equal_cubic_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use std::sync::Arc;
+
+    #[test]
+    fn subdivision_keeps_all_equal_weight_interval_bounds_bit_for_bit() {
+        let mut matched = 0;
+        for knots in [
+            vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            vec![-3., -3., -3., -3., 0., 0., 0.25, 1., 1., 1., 1.],
+            vec![
+                0., 0., 0., 0., 0.25, 0.25, 0.25, 0.25001, 0.25001, 0.88, 1., 1., 1., 1.,
+            ],
+            vec![0., 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.],
+        ] {
+            let count = knots.len() - 4;
+            for shift in [0., -220500., 268435456.] {
+                for scale in [0.0025, -1., 12.25] {
+                    let points: Vec<_> = (0..count)
+                        .map(|i| {
+                            let j = i as f64;
+                            [shift + scale * j, shift - scale * j * j, scale / (1. + j)]
+                        })
+                        .collect();
+                    for weight in [0.134, 1., 23.625] {
+                        let curve = Arc::new(
+                            NurbsCurve::new(
+                                KnotVector::new(3, knots.clone()).unwrap(),
+                                points.clone(),
+                                Some(vec![weight; count]),
+                            )
+                            .unwrap(),
+                        );
+                        let mut memo = Replay::for_edge(&curve, None);
+                        for (i, pair) in knots[3..=count].windows(2).enumerate() {
+                            let [a, b] = [pair[0], pair[1]];
+                            if a == b {
+                                continue;
+                            }
+                            for n in [1, 2, 4, 8, 16, 5, 3, 1] {
+                                let at = |j| {
+                                    if j == n {
+                                        b
+                                    } else {
+                                        a + (b - a) * f64::from(j) / f64::from(n)
+                                    }
+                                };
+                                for j in 0..n {
+                                    let (lo, hi) = (at(j), at(j + 1));
+                                    let turn = if i % 2 == 0 { f64::INFINITY } else { 0.375 };
+                                    let ordinary = equal_weight_bound(&curve, lo, hi, turn);
+                                    let shared = memo.cubic(&curve, lo, hi, turn);
+                                    assert_eq!(shared.is_some(), ordinary.is_some());
+                                    if let (Some(a), Some(b)) = (shared, ordinary) {
+                                        assert_bound_eq(a, b);
+                                        matched += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(matched > 5000);
+    }
+
+    /// The bounds a span is taken by at once ([`quick_span`], [`equal_weight_bound`]) and the
+    /// segments joined over a knot the tangent runs through ([`over_knot`]), against points of
+    /// the curve alone: its secants, its second differences and its distance from each chord.
+    #[test]
+    fn quick_bounds_and_joined_knots_hold_the_curve_itself() {
+        let need = |chord| Need {
+            edges: Proofs::Prove,
+            chord,
+            angle: None,
+            floor: 0.0,
+            edge_length: None,
+            slope: 0.0,
+            face_len: f64::INFINITY,
+            bend_len: f64::INFINITY,
+            pin_len: f64::INFINITY,
+            param_steps: Vec::new(),
+            breaks: Vec::new(),
+            least: 1,
+            zone: 0.0,
+        };
+        let on = |c: &NurbsCurve<3>, t: f64| {
+            let [x, y, z] = c.point(t, Approach::Below).unwrap();
+            scx_num::vector3d::Vec3::new(x, y, z)
+        };
+        let far = |c: &NurbsCurve<3>, lo: f64, hi: f64| {
+            let (p, q) = (on(c, lo), on(c, hi));
+            (1..32)
+                .map(|i| {
+                    let x = f64::from(i) / 32.0;
+                    (on(c, lo + (hi - lo) * x) - (p + (q - p) * x)).length()
+                })
+                .fold(0.0, f64::max)
+        };
+        let (mut quick, mut equal, mut joined) = (0, 0, 0);
+        for p in 3..=5_usize {
+            // Even spans, uneven ones, and knots of multiplicity two: `C'` is continuous.
+            // The gentle ones take one segment over their knots.
+            for (inner, bend) in [
+                (vec![0.25, 0.5, 0.75], 1.0),
+                (vec![0.02, 0.4, 0.41, 0.9], 1.0),
+                (vec![0.3, 0.3, 0.6, 0.6], 1.0),
+                (vec![0.25, 0.5, 0.75], 0.01),
+                (vec![0.02, 0.4, 0.41, 0.9], 0.01),
+                (vec![0.3, 0.3, 0.6, 0.6], 0.01),
+            ] {
+                let ends = |x| std::iter::repeat_n(x, p + 1);
+                let knots: Vec<f64> = ends(0.0).chain(inner).chain(ends(1.0)).collect();
+                let n = knots.len() - p - 1;
+                let points: Vec<_> = (0..n)
+                    .map(|i| {
+                        let x = i as f64;
+                        let along = knots[i + 1..=i + p].iter().sum::<f64>() / p as f64;
+                        let [y, z] = [(x * x * 0.7) % 2.0, (x * 1.3) % 1.0];
+                        [10.0 * along, bend * y, bend * z]
+                    })
+                    .collect();
+                let uneven = (0..n).map(|i| 1.0 + 0.4 * (i % 3) as f64).collect();
+                for weights in [None, Some(vec![2.5; n]), Some(uneven)] {
+                    let c = NurbsCurve::new(
+                        KnotVector::new(p, knots.clone()).unwrap(),
+                        points.clone(),
+                        weights,
+                    )
+                    .unwrap();
+                    for w in knots.windows(2).filter(|w| w[0] < w[1]) {
+                        for (x, y) in [(0.0, 1.0), (0.0, 0.5), (0.3, 0.45), (0.9, 1.0)] {
+                            let at = |x: f64| w[0] + (w[1] - w[0]) * x;
+                            let (lo, hi) = (at(x), if y < 1.0 { at(y) } else { w[1] });
+                            let q = quick_span(&c, lo, hi, f64::INFINITY);
+                            let e = equal_weight_bound(&c, lo, hi, f64::INFINITY);
+                            quick += usize::from(q.is_some());
+                            equal += usize::from(e.is_some());
+                            for b in q.into_iter().chain(e) {
+                                assert!(far(&c, lo, hi) <= sag(b.m2, 0.0, hi - lo) + 1e-12);
+                                let h = (hi - lo) / 16.0;
+                                for i in 0..15 {
+                                    let [r, s, t] =
+                                        [0, 1, 2].map(|k| on(&c, lo + h * f64::from(i + k)));
+                                    let secant = (s - r).length();
+                                    assert!(secant <= b.m1 * h + 1e-12);
+                                    assert!(secant >= b.least_speed * h - 1e-12);
+                                    assert!(((t - s) - (s - r)).length() <= b.m2 * h * h + 1e-12);
+                                }
+                            }
+                        }
+                    }
+                    for chord in [0.5, 0.05, 1e-3] {
+                        let mut budget = Budget::unlimited();
+                        let plan = spans(&c, 0.0, 1.0, &need(chord), &mut budget).unwrap();
+                        joined += plan.pieces.iter().filter(|p| p.kink > 0.0).count();
+                        let (params, worst) =
+                            emitted(&plan.pieces, &mut budget, &mut || Ok(())).unwrap();
+                        assert!(worst <= chord);
+                        let mut lo = 0.0;
+                        for hi in params.into_iter().chain([1.0]) {
+                            let off = far(&c, lo, hi);
+                            assert!(off <= plan.chord.max(worst) + 1e-12, "{off} over {chord}");
+                            lo = hi;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            quick > 50 && equal > 50 && joined > 5,
+            "{quick} {equal} {joined}"
+        );
+    }
+
+    /// The parabola `x = 12u`, `y = 2h u (1 - u)` over a knot interval from 1 that is `parts`
+    /// roundings wide, and where it ends.
+    fn tiny(h: f64, parts: f64) -> (Arc<NurbsCurve<3>>, f64) {
+        let end = 1.0 + parts * f64::EPSILON;
+        let knots = KnotVector::new(2, vec![1.0, 1.0, 1.0, end, end, end]).unwrap();
+        let points = vec![[0.0, 0.0, 0.0], [6.0, h, 0.0], [12.0, 0.0, 0.0]];
+        let curve = NurbsCurve::new(knots, points, Some(vec![1.0; 3])).unwrap();
+        (Arc::new(curve), end)
+    }
+
+    fn proved_samples(
+        curve: Arc<NurbsCurve<3>>,
+        end: f64,
+        chord: f64,
+    ) -> Result<EdgeSamples, CurveSampleError> {
+        sample_curve(
+            &Curve::Nurbs(curve),
+            Extent1d::new(1.0, end).unwrap(),
+            &TessSpec::new(Length::from_mm(chord), scx_num::units::Resolution::DEFAULT).unwrap(),
+            Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    /// Sixteen roundings in the whole interval: three equal steps come out as 5, 6 and 5 of
+    /// them, and the middle one left the curve by 0.01266 mm where 0.01 was asked for and said
+    /// to be proved (#3253's review).
+    #[test]
+    fn a_step_its_rounding_widens_is_held_to_the_chord() {
+        for (h, chord) in [
+            (0.179_999_999_999_999_2, 0.01),
+            (1.0, 0.055_555_555_555_555_8),
+        ] {
+            let (curve, end) = tiny(h, 16.0);
+            let s = proved_samples(curve, end, chord).unwrap();
+            let parts: Vec<_> = s.params.iter().map(|t| (t - 1.0) / (end - 1.0)).collect();
+            assert_eq!(parts, [0.25, 0.5, 0.75]);
+            // `h / 2` times the square of a step's share of the interval.
+            let real = h / 32.0;
+            assert!(s.chord.mm() <= chord && real <= s.chord.mm() * (1.0 + 1e-12));
+            assert!(s.owed().is_none());
+        }
+    }
+
+    /// Two neighbouring numbers: the curve asks for segments no parameter can cut, so nothing
+    /// is said of it.
+    #[test]
+    fn a_step_no_number_cuts_is_not_proved() {
+        let (curve, end) = tiny(0.18, 1.0);
+        assert_eq!(end, 1.0_f64.next_up());
+        let got = proved_samples(curve, end, 0.01);
+        assert!(matches!(got, Err(CurveSampleError::NoBound)), "{got:?}");
+    }
+
+    /// The steps a face asks for and the cuts at its breaks are rounded too: each limit holds
+    /// for each step that comes out, and an exact grant is the charge.
+    #[test]
+    fn steps_cut_for_a_face_hold_every_limit_as_rounded() {
+        let unit = f64::EPSILON;
+        let end = 1.0 + 64.0 * unit;
+        let any = Hold {
+            chord: f64::INFINITY,
+            gap: 0.0,
+            arc: None,
+            more: true,
+            len: f64::INFINITY,
+            speed: 0.0,
+            angle: f64::INFINITY,
+            rate: 0.0,
+        };
+        let w = 64.0 * unit / 9.0;
+        let m2 = 1.0 / (unit * unit);
+        let sagged = Hold {
+            chord: m2 * w * w / 8.0,
+            ..any
+        };
+        let long = Hold {
+            len: w,
+            speed: 1.0,
+            ..any
+        };
+        let turned = Hold {
+            angle: w,
+            rate: 1.0,
+            ..any
+        };
+        for (hold, most) in [
+            (sagged, f64::INFINITY),
+            (long, f64::INFINITY),
+            (turned, f64::INFINITY),
+            (any, w),
+        ] {
+            let piece = |lo, hi, count| Piece {
+                lo,
+                hi,
+                count,
+                m2,
+                kink: 0.0,
+                hold: Some(hold),
+                most,
+            };
+            // Whole, and cut at a break 23 roundings in.
+            let at = 1.0 + 23.0 * unit;
+            for pieces in [
+                vec![piece(1.0, end, 9)],
+                vec![piece(1.0, at, 4), piece(at, end, 6)],
+            ] {
+                let mut spent = Budget::unlimited();
+                let (params, _) = emitted(&pieces, &mut spent, &mut || Ok(())).unwrap();
+                let mut a = 1.0;
+                for &b in params.iter().chain([&end]) {
+                    assert!(a < b && b - a <= w, "{} over {w}", b - a);
+                    a = b;
+                }
+                assert!(pieces.len() == 1 || params.contains(&at));
+                let used = spent.used();
+                let granted = |units| emitted(&pieces, &mut Budget::new(units), &mut || Ok(()));
+                assert!(granted(used).is_ok());
+                let short = granted(used - 1);
+                assert!(
+                    matches!(short, Err(CurveSampleError::Exhausted { .. })),
+                    "{short:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_cubic_rejects_only_the_full_control_hull_under_tight_limits() {
+        let mut need = Need {
+            edges: Proofs::Prove,
+            chord: f64::INFINITY,
+            angle: None,
+            floor: 0.0,
+            edge_length: None,
+            slope: 0.0,
+            face_len: f64::INFINITY,
+            bend_len: f64::INFINITY,
+            pin_len: f64::INFINITY,
+            param_steps: Vec::new(),
+            breaks: Vec::new(),
+            least: 1,
+            zone: 0.0,
+        };
+        let mut counts = [0; 3];
+        for shift in [0., -3.25, 16.] {
+            for weight in [0.134, 1., 23.625] {
+                let k = KnotVector::new(
+                    3,
+                    [0., 0., 0., 0., 1., 1., 1., 1.].map(|x| x + shift).to_vec(),
+                )
+                .unwrap();
+                // The middle derivative control has x=89.97. On [0,0.001]
+                // even the speed is below 3.01. The shortcut only excludes
+                // the coarse quick_span hull, never the clipped curve.
+                let curve = NurbsCurve::new(
+                    k,
+                    vec![[0., 0., 0.], [0.01, 1., 0.], [30., 2., 0.], [30.01, 3., 0.]],
+                    Some(vec![weight; 4]),
+                )
+                .unwrap();
+                let span = CubicSpan::new(&curve, shift, shift + 1.).unwrap();
+                for [a, b] in [
+                    [0., 0.001],
+                    [0.999, 1.],
+                    [0.015, 0.037],
+                    [0.25, 0.75],
+                    [0.5, 0.5_f64.next_up() + 1e-8],
+                ] {
+                    let (lo, hi) = (a + shift, b + shift);
+                    let h = hi - lo;
+                    let q = quick_span(&curve, lo, hi, f64::INFINITY).unwrap();
+                    assert!(q.m1 >= 89.96);
+                    let length = h * q.m1;
+                    let chord = h * h * q.m2 / 8.;
+                    for (category, bound) in [length, length, chord].into_iter().enumerate() {
+                        for value in [
+                            0.25 * bound,
+                            bound.next_down(),
+                            bound,
+                            bound.next_up(),
+                            2. * bound,
+                            f64::INFINITY,
+                        ] {
+                            need.edge_length = (category == 0).then_some(value);
+                            need.face_len = if category == 1 { value } else { f64::INFINITY };
+                            need.chord = if category == 2 { value } else { f64::INFINITY };
+                            let reject = span.needs_multiple(h, &need);
+                            if reject {
+                                assert!(q.raw(&need) > 1.);
+                                counts[category] += 1;
+                            }
+                            if value >= 2. * bound {
+                                assert!(q.raw(&need) <= 1.);
+                                assert!(!reject);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(counts.into_iter().all(|count| count >= 45));
+    }
+
+    #[test]
+    fn span_must_not_leak_into_a_nonconstant_weight_neighbour() {
+        let k = KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 1., 1., 1., 1.]).unwrap();
+        let pts = vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1.5, 2., 0.],
+            [2., 2., 1.],
+            [2., 3., 1.],
+        ];
+        let weights = vec![1., 1., 1., 1., 1_f64.next_up()];
+        let curve = Arc::new(NurbsCurve::new(k, pts, Some(weights)).unwrap());
+        let mut memo = Replay::for_edge(&curve, None);
+        assert!(memo.cubic(&curve, 0., 0.5, 0.).is_some());
+        assert!(memo.cubic(&curve, 0.25, 0.75, 0.).is_none());
+        assert!(memo.cubic(&curve, 0.5, 0.51, 0.).is_none());
+        assert!(memo.cubic(&curve, 0.2, 0.2, 0.).is_none());
+        let left = memo.cubic(&curve, 0.125, 0.5, 0.).unwrap();
+        assert_bound_eq(left, equal_weight_bound(&curve, 0.125, 0.5, 0.).unwrap());
+    }
+}
+
+// quick_span bounds the hull of all derivative controls. With constant
+// weights the denominator derivatives are zero. The same Euclidean
+// derivative controls are inside both enclosures (the origin shift
+// cancels). The minimum absolute coordinate of any one such control
+// bounds that hull's maximum norm from below. If even this partial
+// lower bound excludes the single-segment path, run ordinary subdivision.
+impl CubicSpan {
+    fn needs_multiple(&self, h: f64, need: &Need) -> bool {
+        let lower = |rows: &[Derivative]| {
+            rows.iter()
+                .fold(0_f64, |v, r| v.max(r.x.mig()).max(r.y.mig()).max(r.z.mig()))
+        };
+        let bend = lower(&self.second);
+        if bend.is_finite() && need.chord > 0. && h * sqrt(bend / (8. * need.chord)) > 1. {
+            return true;
+        }
+        let length = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
+        let speed = lower(&self.first);
+        speed.is_finite() && need.slope >= 0. && length > 0. && h * speed / length > 1.
     }
 }

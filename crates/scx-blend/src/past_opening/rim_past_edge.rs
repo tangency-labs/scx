@@ -48,7 +48,6 @@ use scx_planar::Segment;
 use scx_surface::{Cylinder, Surface};
 
 use super::{Meter, Step};
-use crate::carry_on::stops;
 use crate::fill_past_rim::frame_square_to;
 use crate::insert::{Blended, InsertError, MadeFace, OverOpeningWhy};
 use crate::plan::{Character, Earlier, character};
@@ -262,7 +261,7 @@ fn falls_away(
         |cx| {
             let mut budget = cx.budget();
             let bend = character(body, e, size, &mut budget, cx.stop);
-            cx.scratch.note_charged(budget.used());
+            cx.scratch.note_charged(budget.uncounted());
             bend
         },
         |_| 0,
@@ -543,8 +542,8 @@ fn cut(
     )?;
     let blended = match blended {
         Ok(done) => done,
-        Err(e) if stops(e.kind()) || e.kind() == scx_num::error::ErrorKind::Defect => {
-            return Err(e);
+        Err(e) if e.is_final() || e.kind() == scx_num::error::ErrorKind::Defect => {
+            return Err(e.end_on_part(edge));
         }
         Err(_) => return Ok(None),
     };
@@ -670,6 +669,7 @@ mod tests {
 
     use super::super::tests::{fail_after, steps};
     use super::*;
+    use crate::carry_on::stops;
 
     /// The points of a side of `n` teeth from `(0, 0)` to `(40, 0)`, which makes a part of many edges.
     fn teeth(n: u32) -> Vec<Point2> {

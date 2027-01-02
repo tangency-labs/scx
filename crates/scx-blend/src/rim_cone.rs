@@ -55,6 +55,7 @@ use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::{Circle, Curve};
 use scx_make::{MakeError, Turn, revolve};
 use scx_mass::{MassError, RelAccuracy, volume};
+use scx_num::budget::Exhausted;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -65,6 +66,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{Blend, Section, Side, Support};
 use scx_surface::{Definition, Motion, Surface, pcurve_of};
 
+use crate::balance::{nested, noted, on_balance};
 use crate::carry_on::{own, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace, NoItems};
 use crate::past_opening::faces_of;
@@ -627,7 +629,7 @@ fn arc_of(
     };
     let mut budget = cx.budget();
     let convex = crate::plan::convex(body, e, d, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     if !convex.map_err(InsertError::Plan)? {
         return Ok(None);
     }
@@ -981,18 +983,26 @@ fn cut_by_cone(
     held: Within,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<scx_boolean::NoItems>, Vec<FaceId>), RimConeError> {
-    let cutter = tool(cone, cx).map_err(RimConeError::Tool)?;
+    // all of it on one budget, and in the report
+    let mut budget = cx.budget();
+    let since = cx.scratch.charged();
+    let over = |Exhausted { limit }| RimConeError::Boolean(BooleanError::Exhausted { limit });
+    let cutter = on_balance(&mut budget, cx, |cx| tool(cone, cx), |_| 0)
+        .map_err(over)?
+        .map_err(RimConeError::Tool)?;
     if held == Within::OnlyTheRing {
-        let within = boolean(body, &cutter, BooleanOp::Intersect, cx)
-            .map_err(RimConeError::Boolean)?
-            .body;
+        let within = nested(&mut budget, cx, |cx| {
+            boolean(body, &cutter, BooleanOp::Intersect, cx)
+        })
+        .map_err(RimConeError::Boolean)?
+        .body;
         if within.faces().len() == 0 {
             return Err(RimConeError::HoldsNone);
         }
         let accuracy = RelAccuracy::new(WITHIN_ACCURACY).map_err(RimConeError::Volume)?;
-        let mut budget = cx.budget();
-        let taken = volume(&within, accuracy, cx.scratch, &mut budget, cx.stop);
-        cx.scratch.note_charged(budget.used());
+        let taken = noted(&mut budget, cx, |budget, cx| {
+            volume(&within, accuracy, cx.scratch, budget, cx.stop)
+        });
         let taken = taken.map_err(RimConeError::Volume)?;
         if !(cone.takes_only_the_ring(taken.value) && cone.holds_only_the_ring(&within)) {
             return Err(RimConeError::RunsIntoMaterial {
@@ -1000,7 +1010,11 @@ fn cut_by_cone(
             });
         }
     }
-    let done = boolean(body, &cutter, BooleanOp::Subtract, cx).map_err(RimConeError::Boolean)?;
+    let mut done = nested(&mut budget, cx, |cx| {
+        boolean(body, &cutter, BooleanOp::Subtract, cx)
+    })
+    .map_err(RimConeError::Boolean)?;
+    done.report.work = cx.scratch.charged().saturating_sub(since);
     if done.body.faces().len() == 0 {
         return Err(RimConeError::LeavesNone);
     }

@@ -40,13 +40,13 @@ fn whole(b: &Brep) -> Findings {
 
 fn edit(b: &Brep, base: &Brep) -> Findings {
     with_cx(b, Proofs::Prove, |cx| {
-        scx_check::check_edit(b, base, cx, Scope::Feature).unwrap()
+        scx_check::check_edit(b, base, None, cx, Scope::Feature).unwrap()
     })
 }
 
 fn since(b: &Brep, base: &Brep) -> Findings {
     with_cx(b, Proofs::Prove, |cx| {
-        scx_check::check_since(b, base, &[], cx, Scope::Feature).unwrap()
+        scx_check::check_since(b, base, None, &[], cx, Scope::Feature).unwrap()
     })
 }
 

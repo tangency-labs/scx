@@ -141,8 +141,9 @@ fn a_face_is_not_offset_along_a_bar_past_what_is_left_of_the_side_beside_it() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
-    // Every step on from a strip is made, and a step back is refused somewhere: the table asks what it names.
-    assert!(on >= 32 && back >= 32, "{on} {back}");
+    // Every step on from a strip is made, and a step back is refused somewhere: the table asks what it names. Eight steps
+    // back that were refused are made, by a face that stops at the side's end.
+    assert!(on >= 32 && back >= 24, "{on} {back}");
 }
 
 /// The strip ends in a point 0.8 short of the end wall. From there the floor's edge runs along the bar's underside,

@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Scope, check};
 use scx_make::{Span, extrude};
@@ -17,7 +17,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, PastEnd, offset_faces_with};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -171,8 +171,14 @@ fn on_nets(body: &Brep) -> Brep {
 
 /// Run `i` of the wall moved by `d` and run `j` of the roof by `e`, out of the bar, on the bar and on the
 /// pocket of its shape, flat and with `nets` on nets too, both modes, in either order: by hand.
-fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool) {
+///
+/// Both runs move at the same time. The corner of the one slides along the run beside it, under the folds of the other
+/// profile as they move. Over a valley the run beside goes on, so there is no end to stop at: [`PastEnd::Stop`] gives the body of
+/// [`PastEnd::AsBefore`], and no word that an end is not decided. Out past a `ridge` it is an end, and to stop at one
+/// is not built round two faces: refused by name.
+fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), ridge: bool) {
     let (want, corners) = by_hand(lines(wall, i), lines(roof, j));
+    let nets = all_left(wall, roof, i, j);
     let bar = bar(wall, roof);
     let stands = Frame::new(Point3::new(-15., -10., -10.), Vec3::Z, Vec3::X).unwrap();
     let size = [35., 50., 40.].map(Length::from_mm);
@@ -191,18 +197,36 @@ fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool)
                 for asks in [[(f, i.1), (g, j.1)], [(g, j.1), (f, i.1)]] {
                     let said = format!("{on} {into} {p:?} {asks:?}");
                     let asks = asks.map(|(f, d)| (f, Length::from_mm(into * d)));
-                    let made = run(p, |cx| {
-                        let made = offset_faces(&body, &asks, Join::Extend, cx);
-                        let made = made.unwrap_or_else(|e| panic!("{said}: {e:?}")).body;
-                        assert!(check(&made, cx, Scope::Full).unwrap().is_clean(), "{said}");
-                        made
-                    });
-                    let got = vol(&made);
-                    assert!((got - want).abs() < 1e-3, "{said}: {got} for {want}");
-                    for c in &corners {
-                        let near = made.vertices().map(|v| v.point().distance(*c));
-                        let near = near.fold(f64::INFINITY, f64::min);
-                        assert!(near < 1e-5, "{said}: no corner at {c:?}, {near} off");
+                    for way in [PastEnd::AsBefore, PastEnd::Stop] {
+                        let said = format!("{said} {way:?}");
+                        let made = run(p, |cx| {
+                            let made = offset_faces_with(&body, &asks, Join::Extend, way, cx);
+                            if ridge && way == PastEnd::Stop {
+                                let e = made.map(|m| vol(&m.body)).unwrap_err();
+                                assert!(format!("{e:?}").contains("PastFold"), "{said}: {e:?}");
+                                return None;
+                            }
+                            let made = made.unwrap_or_else(|e| panic!("{said}: {e:?}"));
+                            let of_ends = |w: &&Warning| {
+                                matches!(
+                                    w.kind,
+                                    WarningKind::EndNotDecided | WarningKind::StoppedAtEnd { .. }
+                                )
+                            };
+                            let word = made.report.warnings.iter().find(of_ends);
+                            assert!(word.is_none(), "{said}: {word:?}");
+                            let whole = check(&made.body, cx, Scope::Full).unwrap();
+                            assert!(whole.is_clean(), "{said}");
+                            Some(made.body)
+                        });
+                        let Some(made) = made else { continue };
+                        let got = vol(&made);
+                        assert!((got - want).abs() < 1e-3, "{said}: {got} for {want}");
+                        for c in &corners {
+                            let near = made.vertices().map(|v| v.point().distance(*c));
+                            let near = near.fold(f64::INFINITY, f64::min);
+                            assert!(near < 1e-5, "{said}: no corner at {c:?}, {near} off");
+                        }
                     }
                 }
             }
@@ -220,11 +244,11 @@ fn all_left(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64)) -> bool 
         .all(|l| left(l.clone()).0.len() == l.len())
 }
 
-fn all(rows: Vec<Row>) {
+fn all(rows: Vec<Row>, ridge: bool) {
     for (wall, roof, i, j, want) in rows {
         let (hand, _) = by_hand(lines(&wall, i), lines(&roof, j));
         assert!((hand - want).abs() < 1e-4, "{i:?} {j:?}: {hand}, {want}");
-        moves(&wall, &roof, i, j, all_left(&wall, &roof, i, j));
+        moves(&wall, &roof, i, j, ridge);
     }
 }
 
@@ -247,25 +271,71 @@ fn narrows() -> Prof {
 fn a_run_goes_on_past_the_next_fold() {
     let hump = || vec![[-15., 10.], [-3., 10.], [2., 11.], [6., 9.], [10., 9.]];
     let far = (1, 2.001_435_198_964_417_2);
-    all(vec![
-        (narrows(), hump(), far, (2, 0.01), 1_954.108_706),
-        (narrows(), hump(), far, (2, 0.5), 1_972.133_6),
-        (narrows(), hump(), far, (2, 1.0), 1_991.539_6),
-        (widens(), falls(), (1, 0.01), (2, 4.99), 2_075.058_741),
-    ]);
+    all(
+        vec![
+            (narrows(), hump(), far, (2, 0.01), 1_954.108_706),
+            (narrows(), hump(), far, (2, 0.5), 1_972.133_6),
+            (narrows(), hump(), far, (2, 1.0), 1_991.539_6),
+            (widens(), falls(), (1, 0.01), (2, 4.99), 2_075.058_741),
+        ],
+        false,
+    );
 }
 
 /// Two faces moved out by one distance, the faces at the ends of the edge between them staying.
 #[test]
 fn two_runs_moved_alike_go_on_past_the_next_fold() {
     let rises = || vec![[-15., 8.], [-1., 8.], [1., 11.], [10., 11.]];
+    all(
+        vec![
+            (widens(), falls(), (0, 0.3), (1, 0.3), 1_697.409_060),
+            (widens(), falls(), (0, 2.0), (1, 2.0), 2_107.703_296),
+            (widens(), rises(), (1, 0.3), (1, 0.3), 1_967.200_388),
+            (widens(), rises(), (1, 1.0), (1, 1.0), 2_093.087_581),
+            (narrows(), falls(), (2, 1.0), (2, 1.0), 1_638.129_630),
+        ],
+        false,
+    );
+}
+
+/// The roof's run draws back along the one before it and out past the wall's ridge at x = -2, 0.2965 of the way along. Stopped
+/// there it would keep to the plane of the wall's slanted run, a fin of 0.0862 more: 1706.1374. The wall moved first takes its
+/// ridge out of the way.
+#[test]
+fn two_runs_moved_alike_past_a_ridge_do_not_stop_in_silence() {
     let dips = vec![[-20., 10.], [-1., 8.5], [1., 8.6], [12., 10.]];
-    all(vec![
-        (widens(), falls(), (0, 0.3), (1, 0.3), 1_697.409_060),
-        (widens(), falls(), (0, 2.0), (1, 2.0), 2_107.703_296),
-        (widens(), rises(), (1, 0.3), (1, 0.3), 1_967.200_388),
-        (widens(), rises(), (1, 1.0), (1, 1.0), 2_093.087_581),
-        (narrows(), falls(), (2, 1.0), (2, 1.0), 1_638.129_630),
-        (narrows(), dips, (1, 0.3), (1, 0.3), 1_706.051_191),
-    ]);
+    all(
+        vec![(narrows(), dips, (1, 0.3), (1, 0.3), 1_706.051_191)],
+        true,
+    );
+}
+
+/// The move as before is wrong here, 2064.79833, 1811.50668 and 2123.84707: to stop must not hand it on without a word. Right by hand, or refused by name.
+#[test]
+fn a_wrong_body_as_before_is_not_handed_on_where_a_move_stops() {
+    let rises = vec![[-15., 8.], [-1., 8.], [1., 11.], [10., 11.]];
+    let dips = vec![[-20., 10.], [-1., 8.5], [1., 8.6], [12., 10.]];
+    for (wall, roof, i, j, hand) in [
+        (widens(), rises, (1, 1.0), (1, 0.3), 2_070.640_12),
+        (widens(), falls(), (0, 1.0), (1, 0.3), 1_818.706_61),
+        (widens(), dips, (1, 1.0), (2, 1.0), 2_123.868_28),
+    ] {
+        let (want, _) = by_hand(lines(&wall, i), lines(&roof, j));
+        assert!((want - hand).abs() < 1e-4, "{want}");
+        let body = bar(&wall, &roof);
+        let asks = [
+            (face(&body, &wall, i.0, Vec3::Y, 1.0), i.1),
+            (face(&body, &roof, j.0, Vec3::Z, 1.0), j.1),
+        ];
+        for asks in [asks, [asks[1], asks[0]]] {
+            let asks = asks.map(|(f, d)| (f, Length::from_mm(d)));
+            let made = run(Proofs::Sample, |cx| {
+                offset_faces_with(&body, &asks, Join::Extend, PastEnd::Stop, cx)
+            });
+            match made {
+                Ok(made) => assert!((vol(&made.body) - want).abs() < 1e-3, "{}", vol(&made.body)),
+                Err(e) => assert!(format!("{e:?}").contains("PastFold"), "{e:?}"),
+            }
+        }
+    }
 }

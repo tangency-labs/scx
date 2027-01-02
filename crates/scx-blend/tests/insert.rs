@@ -465,13 +465,65 @@ fn a_closed_rim_round_meets_the_wall_seam_wherever_it_lies() {
         assert_eq!(out.edges().len(), if split { 6 } else { 5 }, "seam {seam}");
         let (w, t, rail) = wall_top_rail(out, got.made[0].face());
         close(w, wall);
-        close(t, top);
+        // the top's rail is fitted, so its area has a limit of its own: 2.14e-7 mm^2, what the
+        // rail (25.95 mm) takes moved evenly by 8.25e-9 mm. An area bounds no single point of it.
+        // The net promises 5e-6 mm, and how much of that it uses goes with
+        // how long its proofs let its spans be: over 72 seams 2.8e-8 of area at most with 374
+        // spans or more, 8.1e-8 with 290 (PF9430). The rail's own place is held in
+        // `a_closed_rim_rounds_rails_lie_on_their_ellipses`.
+        assert!((t - top).abs() <= 4e-9 * top, "seam {seam}: {t} != {top}");
         rails.push((rail, vol(out)));
     }
     // the volume has no closed form here, but turning the seam must not change it
     for (r, v) in &rails {
         close(*r, rails[2].0);
         close(*v, rails[2].1);
+    }
+}
+
+#[test]
+fn a_closed_rim_rounds_rails_lie_on_their_ellipses() {
+    // The ball's centre is 1 below the top's plane and 4 from the bar's axis. The top's rail is
+    // the centre pushed 1 along the plane's normal, the wall's the centre pushed out to 5.
+    // Measured over these seams: 1.8e-8 mm at most on the top, 1e-14 on the wall, where the
+    // net promises 5e-6.
+    let (s, c) = scx_num::fmath::sin_cos(20f64.to_radians());
+    let up = Vec3::new(0.0, -s, c);
+    for seam in [
+        0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 37.0, 45.0, 60.0, 75.0, 82.0, 90.0,
+    ] {
+        let (body, rim, _) = tilted_bar(seam);
+        let got = run(&body, &[ask(vec![rim], 1.0)]).unwrap();
+        let (out, made) = (&got.done.body, got.made[0].face());
+        let mut seen = [false; 2];
+        for e in out.edges().filter(|e| e.fins().any(|f| f.face == made)) {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("seam {seam}: a collapsed edge");
+            };
+            for f in e.fins().map(|f| f.face).filter(|f| *f != made) {
+                let flat = matches!(out.face(f).unwrap().surface(), Surface::Plane(_));
+                seen[usize::from(flat)] = true;
+                for i in 0..=2000 {
+                    let q = curve.point(interval.min() + interval.length() * f64::from(i) / 2000.0);
+                    let high = q.x * up.x + q.y * up.y + (q.z - 5.0) * up.z;
+                    // off the face's own surface, and the ball's centre there off where it
+                    // runs; the two surfaces meet at 70 degrees or more, so the point is off
+                    // the ellipse by no more than the sum over cos 20
+                    let (plane, wall) = if flat {
+                        let o = q - up;
+                        (high, scx_num::fmath::hypot(o.x, o.y) - 4.0)
+                    } else {
+                        (
+                            0.8 * (q.x * up.x + q.y * up.y) + (q.z - 5.0) * up.z + 1.0,
+                            scx_num::fmath::hypot(q.x, q.y) - 5.0,
+                        )
+                    };
+                    let off = (plane.abs() + wall.abs()) / c;
+                    assert!(off <= 1e-7, "seam {seam}, top {flat}: {off:e} off at {q:?}");
+                }
+            }
+        }
+        assert_eq!(seen, [true; 2], "seam {seam}");
     }
 }
 

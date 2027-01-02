@@ -161,6 +161,10 @@ pub(crate) fn law_of(
 /// The pieces `run` (one after another) over `[from, to]`: those outside it left out, the first
 /// and the last cut at its ends, or run on to them by their own polynomials ([`run_on`]). `None`
 /// where a value run on is not known to `within`, or not to be above zero.
+///
+/// The cuts are [`split`]'s and not `scx_nurbs::bezier::part`'s: a cut may leave the values of a
+/// constant law a rounding apart or not, which [`EdgeLaw::constant`] tells, and `part` takes its
+/// second cut at a share rounded otherwise.
 pub(crate) fn cut_to(run: &[Piece], [from, to]: [f64; 2], within: f64) -> Option<Vec<Piece>> {
     let n = run.len();
     // A law of the second or third degree with breaks was cut into its pieces by knot insertion:
@@ -287,7 +291,8 @@ fn split(values: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
     (left, right)
 }
 
-/// The Bernstein values of `values` over its sub-span `[a, b]` of `[0, 1]`.
+/// The Bernstein values of `values` over its sub-span `[a, b]` of `[0, 1]`, cut at `a` first
+/// (`scx_nurbs::bezier::part` cuts at `b` first, which rounds differently).
 fn sub(values: &[f64], a: f64, b: f64) -> Vec<f64> {
     let right = if a > 0.0 {
         split(values, a).1

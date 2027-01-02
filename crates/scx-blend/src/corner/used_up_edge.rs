@@ -44,6 +44,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::saddle::ROOM;
+use crate::balance::{nested, noted};
 use crate::crease::CreaseError;
 use crate::insert::{MadeFace, RollRefusedWhy, blend_once};
 use crate::keep_features::{carry_made, operand_origins};
@@ -106,10 +107,7 @@ fn direct<T>(
     budget: &mut Budget,
     walk: impl FnOnce(&mut Budget, &Stop) -> Result<T, InsertError>,
 ) -> Result<T, InsertError> {
-    let began = budget.used();
-    let done = walk(budget, cx.stop);
-    cx.scratch.note_charged(budget.used() - began);
-    done
+    noted(budget, cx, |budget, cx| walk(budget, cx.stop))
 }
 
 /// Where a line enters the open behind an end face and where it leaves it again, along its
@@ -313,20 +311,13 @@ fn step(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<scx_boolean::NoItems>, InsertError> {
-    let before = budget.used();
-    let made = cx.metered(budget, |cx| boolean(a, b, how, cx));
-    let done = made.map_err(|e| {
+    nested(budget, cx, |cx| boolean(a, b, how, cx)).map_err(|e| {
         if crate::carry_on::stops(e.kind()) {
             crate::carry_on::stopped(e.kind(), cx)
         } else {
             refused(wall, CreaseError::Boolean(e))
         }
-    })?;
-    // what only its report carries
-    let rest = (done.report.work).saturating_sub(budget.used().saturating_sub(before));
-    cx.scratch.note_charged(rest);
-    budget.charge(rest)?;
-    Ok(done)
+    })
 }
 
 /// The wedge of a corner, rounded.
@@ -645,7 +636,7 @@ fn from_walls<'c>(
 
 /// What the second pass rounds at each corner of `used` whose round the mitre alone carries, on
 /// `first` as [`filled`] left it: the mitre, which stands for the wall edge there, so that no arc joins
-/// it. With the work of the reading, for the blend's report.
+/// it.
 ///
 /// # Errors
 ///
@@ -655,9 +646,8 @@ pub(crate) fn mitres(
     used: &[UsedUp],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<(BTreeMap<VertexId, Vec<EdgeId>>, u64), InsertError> {
-    let began = budget.used();
-    let found = direct(cx, budget, |budget, stop| {
+) -> Result<BTreeMap<VertexId, Vec<EdgeId>>, InsertError> {
+    direct(cx, budget, |budget, stop| {
         let mut walls = BTreeMap::new();
         for u in used {
             paid(budget, stop)?;
@@ -670,8 +660,7 @@ pub(crate) fn mitres(
         }
         let made = first.changes.edges.created.iter();
         from_walls(&first.body, made, &walls, budget, stop)
-    })?;
-    Ok((found, budget.used() - began))
+    })
 }
 
 /// `first`, the pair's rounds on the body asked, with the wedge of each of `used` put back at its

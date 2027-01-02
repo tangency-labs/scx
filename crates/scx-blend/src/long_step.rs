@@ -46,7 +46,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, Section};
 
-use crate::balance::Share;
+use crate::balance::on_balance;
 use crate::flat::{Halt, read_as, trims_paid};
 use crate::on_edge::{
     Band, EndCut, curve_numbers, cut_ends, edges_paid, end_cut, faces_of, only_read, read_at,
@@ -531,7 +531,7 @@ impl Fill {
             start: Length::from_mm(to[0]),
             end: Length::from_mm(to[1]),
         };
-        let swept = Share::One.run(
+        let swept = on_balance(
             budget,
             cx,
             |cx| extrude(&section, &self.frame, span, cx),
@@ -550,7 +550,7 @@ impl Fill {
                 o + x * (0.1 * (w.x + n.x)) + y * (0.1 * (w.y + n.y)) + du * (0.5 * self.length);
             let caps = to.map(|z| (o + du * z, du));
             let cuts = self.cuts.iter().map(|(c, _)| c);
-            let Some(cut) = cut_ends(fill, cuts, inside, &caps, Share::One, budget, cx)? else {
+            let Some(cut) = cut_ends(fill, cuts, inside, &caps, budget, cx)? else {
                 return Ok(None);
             };
             fill = cut;
@@ -569,7 +569,7 @@ impl Fill {
             return Ok(None);
         };
         walk(1, budget, cx.stop)?;
-        let done = Share::One.run(
+        let done = on_balance(
             budget,
             cx,
             |cx| boolean(body, &fill, BooleanOp::Union, cx),

@@ -49,7 +49,7 @@ use scx_nurbs::Approach;
 
 use super::{
     POLISH_STEPS, Pair, PairAnswer, PairEquations, PairGoal, PairZero, Result, Seen, Sys,
-    holds_zero, limit, meet, spread, square, zero_search,
+    holds_zero, limit, meet, spread, zero_search,
 };
 use crate::Curve;
 use crate::property::{PropertyError, charge, pieces, tolerance};
@@ -345,7 +345,7 @@ impl All<'_> {
         let h00 = j00;
         let h11 = j11.times_point(-1.0);
         let h01 = meet(j01, j10.times_point(-1.0));
-        let det = h00.mul_ulp(h11).sub_ulp(square(h01));
+        let det = h00.mul_ulp(h11).sub_ulp(h01.square_ulp());
         let ranges = [[x.min(), x.max()], [y.min(), y.max()]];
         if zero.to.is_some() {
             // a line of zeros: its Hessian is singular along it

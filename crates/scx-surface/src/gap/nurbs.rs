@@ -59,7 +59,8 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
-use super::{Bracket, Field, Jet2, Short, ivl3, jets3, norm, sq, sub3, vector_bound};
+use super::sheet::net_box;
+use super::{Bracket, Field, Jet2, Short, ivl3, jets3, norm, sub3, vector_bound};
 use crate::error::SurfaceError;
 use crate::nurbs_invert::{self, GAP_REL};
 
@@ -226,7 +227,7 @@ pub(super) fn shifted(j: Jet2, o: Ivl) -> Jet2 {
 pub(super) fn chain(s: &SurfaceJet<[Ivl; 3], 2>, u: Jet2, v: Jet2) -> Option<[Jet2; 3]> {
     let (s00, s10, s01) = (s.get(0, 0)?, s.get(1, 0)?, s.get(0, 1)?);
     let (s20, s11, s02) = (s.get(2, 0)?, s.get(1, 1)?, s.get(0, 2)?);
-    let (uu, uv, vv) = (sq(u.d1), u.d1 * v.d1, sq(v.d1));
+    let (uu, uv, vv) = (u.d1.square(), u.d1 * v.d1, v.d1.square());
     let two = Ivl::from(2.0);
     let one = |e: [Ivl; 6]| {
         let [f, a, b, aa, ab, bb] = e;
@@ -1372,15 +1373,7 @@ pub(super) struct CurveToNurbs<'a> {
 
 impl<'a> CurveToNurbs<'a> {
     pub(super) fn new(curve: &'a Curve, n: &'a NurbsSurface<3>, wide: f64) -> Self {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for p in n.points().points() {
-            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                *l = l.min(x);
-                *h = h.max(x);
-            }
-        }
-        let ([l0, l1, l2], [h0, h1, h2]) = (lo, hi);
+        let ([l0, l1, l2], [h0, h1, h2]) = net_box(n);
         let side = |l: f64, h: f64| Ivl::from(h) - Ivl::from(l);
         let d = norm([side(l0, h0), side(l1, h1), side(l2, h2)]);
         let mid = |l: f64, h: f64| l + (h - l) / 2.0;

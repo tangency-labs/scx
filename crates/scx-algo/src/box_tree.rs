@@ -44,7 +44,9 @@ pub trait Bounds: Copy {
     /// The smallest box holding both.
     #[must_use]
     fn union(&self, other: &Self) -> Self;
-    /// Separated by more than `tol` on some axis (the extents' `are_disjoint`).
+    /// Separated by more than `tol` on some axis, as [`Extent2d::are_disjoint`] and
+    /// [`Extent3d::are_disjoint`] read it. [`Extent1d::are_disjoint`] itself takes `tol` with
+    /// the other sign.
     fn are_disjoint(&self, other: &Self, tol: f64) -> bool;
 }
 
@@ -65,7 +67,8 @@ impl Bounds for Extent1d {
     }
     #[inline]
     fn are_disjoint(&self, other: &Self, tol: f64) -> bool {
-        Extent1d::are_disjoint(self, other, tol)
+        // its own test is for a gap of more than `-tol`
+        Extent1d::are_disjoint(self, other, -tol)
     }
 }
 

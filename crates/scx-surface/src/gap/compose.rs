@@ -68,8 +68,14 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::nurbs::{PcurveOnNurbs, kept_to};
 use super::{Aim, Bracket, Field, Short, norm};
 
-/// The largest degree of the composed difference.
-pub(super) const MOST: usize = 40;
+/// The largest degree of the composed difference: the last one whose every binomial is an exact
+/// double ([`binomial`]: `C(56, 28)` is under `2^53`, `C(57, 28)` past it). A quintic edge on a
+/// net of degrees 3 and 7, a mitre of two rounds that match curvature, takes 55.
+pub(super) const MOST: usize = 56;
+
+/// The largest degree at which an edge on a torus's own chart and two sheets' difference are
+/// composed: what they cost past it against the search was not measured.
+pub(super) const MOST_ELSEWHERE: usize = 40;
 
 /// The most cells of the surface one piece is composed over.
 const CELLS: usize = 4;

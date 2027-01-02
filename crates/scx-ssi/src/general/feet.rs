@@ -52,7 +52,7 @@ impl Meter<'_> {
 
     /// Pays for one read of `s` over `at` by its [`size`]. `false`, for one unit, where it has none:
     /// the read is not to be made.
-    fn pay_read(&mut self, s: &Surface, at: Extent2d) -> Result<bool, SsiError> {
+    pub(super) fn pay_read(&mut self, s: &Surface, at: Extent2d) -> Result<bool, SsiError> {
         let units = size(s, at);
         self.pay(units.unwrap_or(1))?;
         Ok(units.is_some())

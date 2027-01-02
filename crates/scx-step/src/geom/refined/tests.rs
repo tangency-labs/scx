@@ -89,6 +89,8 @@ fn read(ex: &Exchange, tol: f64) -> std::result::Result<NurbsSurface<3>, BuildEr
     let mut reader = Reader::new(ex, Units::default());
     let mut rec = Recognize {
         accuracy: Accuracy::new(Length::from_mm(tol)).unwrap(),
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget: &mut Budget::unlimited(),
         stop: &Stop::new(),
@@ -256,6 +258,8 @@ fn size_work_and_stop_are_checked_before_expansion() {
     let stop = Stop::new();
     let mut rec = Recognize {
         accuracy: Accuracy::ZERO,
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget: &mut Budget::new(62),
         stop: &stop,
@@ -699,6 +703,8 @@ fn points_and_slopes_between_uneven_knots_are_the_files_own() {
         let mut reader = Reader::new(&ex, Units::default());
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),

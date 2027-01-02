@@ -195,6 +195,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::line::distance_to_segment;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -3221,7 +3222,7 @@ fn rises_unseen(curve: &Curve, over: Extent1d) -> Option<f64> {
     // How far each station stands off its neighbours' chord; the side's two ends have one.
     let mut stands = vec![0.0f64];
     stands.extend(stations.windows(3).filter_map(|w| match w {
-        [a, p, b] => Some(off_chord(*p, *a, *b)),
+        [a, p, b] => Some(distance_to_segment(*p, *a, *b)),
         _ => None,
     }));
     stands.push(0.0);
@@ -3239,23 +3240,11 @@ fn rises_unseen(curve: &Curve, over: Extent1d) -> Option<f64> {
         let rise = step
             .points()
             .iter()
-            .map(|p| off_chord(Point3::from_array(*p), a, b))
+            .map(|p| distance_to_segment(Point3::from_array(*p), a, b))
             .fold(0.0, f64::max);
         most = most.max(rise - before.max(after));
     }
     Some(most)
-}
-
-/// The distance of `p` from the segment `a` to `b`.
-fn off_chord(p: Point3, a: Point3, b: Point3) -> f64 {
-    let (d, v) = (b - a, p - a);
-    let along = d.dot(d);
-    let t = if along > 0.0 {
-        (v.dot(d) / along).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (v - d * t).length()
 }
 
 /// Whether `curve` is one piece over `within`: a NURBS curve with no knot inside it, or any

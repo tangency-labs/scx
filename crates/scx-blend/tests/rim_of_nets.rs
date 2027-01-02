@@ -25,6 +25,7 @@ use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
@@ -504,11 +505,12 @@ fn the_reading_is_paid_for_and_stopped() {
     let work = blended(&b, &ask, Settings::new()).unwrap().done.report.work;
     assert!(2 * work < nets, "{work} units for {nets}");
     for grant in (0..40).map(|n| work * n / 40).chain([work - 1]) {
-        let got = blended(&b, &ask, Settings::new().with_budget(grant));
-        assert!(
-            matches!(got, Err(InsertError::Exhausted(_))),
-            "{grant} of {work}: {:?}",
-            got.err()
+        // the plan of the edge names its own end
+        let got = blended(&b, &ask, Settings::new().with_budget(grant)).err();
+        assert_eq!(
+            got.as_ref().map(InsertError::kind),
+            Some(ErrorKind::Exhausted),
+            "{grant} of {work}: {got:?}"
         );
     }
     let (doc, settings, mut scratch, stop) = (

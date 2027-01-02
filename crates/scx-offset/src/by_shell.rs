@@ -332,7 +332,7 @@ const fn vanishes(e: &OffsetError) -> bool {
 /// Inward past a round's radius (or a strip's width), the faces whose offsets collapse drop
 /// and the offset is that of the body without them, as the shell's cavity is (the pin's
 /// executive collapsed-face drop, WR-346/WR-464/WR-567, PF1090: `crate::drop`), decided up
-/// front from the faces' closed forms: `None` where nothing drops, every face of `body` being
+/// front from the faces' closed forms; `whole` where nothing drops. Every face of `body` is
 /// asked at `d`.
 fn dropping(
     body: &Brep,
@@ -340,15 +340,19 @@ fn dropping(
     d: Length,
     join: Join,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Offset>>, OffsetError> {
+    whole: impl FnOnce(&mut Cx<'_>) -> Result<Done<Offset>, OffsetError>,
+) -> Result<Done<Offset>, OffsetError> {
     if join != Join::Extend || d.mm() >= 0.0 {
-        return Ok(None);
+        return whole(cx);
     }
     let dropped = crate::drop::dropped(body, asks, cx)?;
-    if dropped.is_empty() {
-        return Ok(None);
-    }
-    crate::drop::offset_dropped(body, &dropped, d, cx).map(Some)
+    crate::shell::after_reading(dropped.read, cx, |cx| {
+        if dropped.is_empty() {
+            whole(cx)
+        } else {
+            crate::drop::offset_dropped(body, &dropped, d, cx)
+        }
+    })
 }
 
 /// One shell's solid (the outer solid, or a cavity's turned material) offset whole by `d`:
@@ -361,10 +365,9 @@ fn shell_offset(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    match dropping(body, asks, d, join, cx)? {
-        Some(done) => Ok(done),
-        None => offset_faces_by(body, asks, join, cx),
-    }
+    dropping(body, asks, d, join, cx, |cx| {
+        offset_faces_by(body, asks, join, cx)
+    })
 }
 
 /// Whether a cavity of `found` shares a vertex with a face of another shell where a face of
@@ -429,21 +432,20 @@ pub(crate) fn offset_faces_by_shell(
     if let Some(d) = whole
         && found.is_empty()
     {
-        if let Some(done) = dropping(body, asks, d, join, cx)? {
-            return Ok(done);
-        }
-        // A body proved to be the intersection of its faces' sides, moved inward with the
-        // faces extended, is the intersection of the moved sides (PF1947, `crate::terms`).
-        // perf: the reading's certificate and the moved term are Booleans: a body the join
-        // built before costs about 8x main here (block in ball at 0.5: 33.8M -> 280.7M
-        // instructions; cut ball: 3.6M -> 27.6M), still under 0.01x the pin's solid offset.
-        if join == Join::Extend
-            && d.mm() < 0.0
-            && let Some(done) = crate::terms::inset(body, d.mm(), cx)?
-        {
-            return Ok(done);
-        }
-        return offset_faces_by(body, asks, join, cx);
+        return dropping(body, asks, d, join, cx, |cx| {
+            // A body proved to be the intersection of its faces' sides, moved inward with the
+            // faces extended, is the intersection of the moved sides (PF1947, `crate::terms`).
+            // perf: the reading's certificate and the moved term are Booleans: a body the join
+            // built before costs about 8x main here (block in ball at 0.5: 33.8M -> 280.7M
+            // instructions; cut ball: 3.6M -> 27.6M), still under 0.01x the pin's solid offset.
+            if join == Join::Extend
+                && d.mm() < 0.0
+                && let Some(done) = crate::terms::inset(body, d.mm(), cx)?
+            {
+                return Ok(done);
+            }
+            offset_faces_by(body, asks, join, cx)
+        });
     }
     // each part below is asked for its own faces only, so a face that is none is refused here
     asked_faces(body, asks).map_err(OffsetError::Faces)?;

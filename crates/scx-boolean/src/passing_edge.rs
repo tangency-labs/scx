@@ -57,7 +57,7 @@ fn on_side(p: &Point, side: Side) -> &[On] {
 }
 
 /// Pays for a look at `n` items and asks for the stop.
-fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+pub(crate) fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
     stop.check()?;
     budget.charge(n as u64)?;
     Ok(())
@@ -66,10 +66,15 @@ fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
 /// The entries of lists looked through, all of them together: a unit for each 64, so that a small body
 /// pays no more than before and a long list is paid for in proportion.
 #[derive(Default)]
-struct Walk(usize);
+pub(crate) struct Walk(usize);
 
 impl Walk {
-    fn on(&mut self, n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+    pub(crate) fn on(
+        &mut self,
+        n: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
         self.0 += n;
         if self.0 >= 64 {
             pay(self.0 / 64, budget, stop)?;
@@ -80,7 +85,7 @@ impl Walk {
 }
 
 /// The parameter of `side`'s `edge` at the merged point `p`, where `p` is on it.
-fn at(ops: Operands<'_>, side: Side, edge: EdgeId, p: &Point) -> Option<f64> {
+pub(crate) fn at(ops: Operands<'_>, side: Side, edge: EdgeId, p: &Point) -> Option<f64> {
     let e = ops.of(side).edge(edge)?;
     let EdgeShape::Curve { interval, .. } = e.shape() else {
         return None;

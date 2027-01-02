@@ -622,6 +622,95 @@ mod tests {
         )
     }
 
+    /// The cubic Bernstein polynomials at `t`, each with two derivatives.
+    fn cubic(t: f64) -> [[f64; 3]; 4] {
+        let s = 1.0 - t;
+        [
+            [s * s * s, -3.0 * s * s, 6.0 * s],
+            [
+                3.0 * t * s * s,
+                3.0 * s * s - 6.0 * t * s,
+                6.0 * t - 12.0 * s,
+            ],
+            [
+                3.0 * t * t * s,
+                6.0 * t * s - 3.0 * t * t,
+                6.0 * s - 12.0 * t,
+            ],
+            [t * t * t, 3.0 * t * t, 6.0 * t],
+        ]
+    }
+
+    /// More stations than a cubic edge has freedom: their conditions depend on each other, and
+    /// the controls still move by the least change, with no slide along the edge (issue #4259).
+    #[test]
+    fn more_stations_than_the_edge_has_freedom_give_the_least_change() {
+        // Two bicubic patches with controls 10 apart, given by their heights: the one that moves
+        // and the one whose side it must meet.
+        let patch = |height: fn(f64, f64) -> f64, v: f64| {
+            let (across, along) = (cubic(0.0), cubic(v));
+            SurfaceJet::from_fn(|i, j| {
+                let mut sum = Vec3::ZERO;
+                for (r, a) in (0..4_u8).map(f64::from).zip(&across) {
+                    for (c, b) in (0..4_u8).map(f64::from).zip(&along) {
+                        sum += Vec3::new(10.0 * r, 10.0 * c, height(r, c)) * (a[i] * b[j]);
+                    }
+                }
+                sum
+            })
+        };
+        let stations: Vec<f64> = (0..64_u8).map(|i| f64::from(i) / 63.0).collect();
+        let side = |r: f64, c: f64| 0.5 * r + 0.1 * r * r + 0.4 * c * (3.0 - c);
+        let sample = |form: fn(f64, f64) -> f64, v: f64| {
+            let form = patch(form, v);
+            let support: Jet = patch(side, v);
+            let [_, su, sv, ..] = partials(&support);
+            let station = Station {
+                across: [1.0, 0.0],
+                differential: true,
+                direction: 1.0,
+                vertex: v == 0.0 || v == 1.0,
+            };
+            let target = Target {
+                corner: false,
+                point: support.point().to_point(),
+                tangent: sv,
+                normal: su.cross(sv),
+                support,
+            };
+            (station, target, form, form)
+        };
+        let response: Vec<Vec<[f64; 6]>> = stations
+            .iter()
+            .map(|&v| {
+                let across = cubic(0.0)[0];
+                let influence = |b: &[f64; 3]| {
+                    [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)].map(|(i, j)| across[i] * b[j])
+                };
+                cubic(v).iter().map(influence).collect()
+            })
+            .collect();
+        let samples = |form| stations.iter().map(move |&v| sample(form, v));
+        let moves = step(
+            samples(|r, c| 1.0 + 0.3 * r * c - 0.2 * r),
+            &response,
+            None,
+            0,
+            1e-6,
+            60.0,
+        )
+        .unwrap();
+        // The edge drops straight onto the controls of the support's side.
+        let exact = [-1.0, -0.2, -0.2, -1.0].map(|z| Vec3::new(0.0, 0.0, z));
+        assert_eq!(moves.len(), exact.len());
+        for (got, want) in moves.iter().zip(exact) {
+            assert!((*got - want).length() < 1e-9, "{got:?} is not {want:?}");
+        }
+        // A patch that meets the side already stays as it is.
+        let moves = step(samples(side), &response, None, 0, 1e-6, 60.0).unwrap();
+        assert_eq!(moves, vec![Vec3::ZERO; 4]);
+    }
+
     #[test]
     fn closest_station_wraps_and_preserves_callback_failure() {
         let at = Point3::new(0.3, 0.0, 0.0);

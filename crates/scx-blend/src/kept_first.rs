@@ -58,7 +58,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::balance::{Share, on_balance};
+use crate::balance::on_balance;
 use crate::crease::CreaseError;
 use crate::earlier_cut::CutEdges;
 use crate::insert::{Lead, Onward, after_lead};
@@ -258,11 +258,11 @@ fn first_but(
             (of, feet)
         }
         other => {
-            cx.scratch.note_charged(budget.used());
+            cx.scratch.note_charged(budget.uncounted());
             return other.map(|_| None);
         }
     };
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     let feet = feet?;
     let (read, noted) = (budget.used(), cx.scratch.charged());
     let first = cut(body, &of, &mut budget, cx);
@@ -1201,7 +1201,7 @@ fn cut(
         // the faces made so far are carried over each cut
         Walk::new(budget, cx.stop).steps(1 + made.len())?;
         let so_far = (&at, changes.as_ref());
-        let cut = crate::outline::cut_out(body, so_far, t, Share::One, budget, cx);
+        let cut = crate::outline::cut_out(body, so_far, t, budget, cx);
         let (done, c, faces, _) =
             cut.map_err(|err| crate::insert::asks_as_given(named(*e, err), &[*ask]))?;
         crate::keep_features::carry_made(&mut made, &mut [], &c, &done);

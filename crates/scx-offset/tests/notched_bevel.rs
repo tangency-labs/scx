@@ -17,7 +17,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, direct};
+use scx_offset::{Join, OffsetError, PastEnd, direct};
 
 /// Half the block's side: it stands about the origin, the end that moves at `x = HALF`.
 const HALF: f64 = 10.0;
@@ -225,21 +225,31 @@ const WAYS: [Way; 5] = [
 ];
 
 fn moved(way: Way, b: &Brep, depth: f64, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError> {
+    moved_past(PastEnd::Stop, way, b, depth, cx)
+}
+
+/// [`moved`], with the choice past an end.
+fn moved_past(
+    past: PastEnd,
+    way: Way,
+    b: &Brep,
+    depth: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
     use scx_local::Motion;
     let f = end(b);
     let back = Vec3::X * -depth;
     match way {
-        Way::Offset => {
-            scx_offset::offset_faces(b, &[(f, mm(-depth))], Join::Extend, cx).map(Done::kind)
-        }
-        Way::Direct => direct::move_faces(b, &[f], Motion::Offset(mm(-depth)), cx),
-        Way::Shift => direct::move_faces(b, &[f], Motion::Translate(back), cx),
+        Way::Offset => scx_offset::offset_faces_with(b, &[(f, mm(-depth))], Join::Extend, past, cx)
+            .map(Done::kind),
+        Way::Direct => direct::move_faces_with(b, &[f], Motion::Offset(mm(-depth)), past, cx),
+        Way::Shift => direct::move_faces_with(b, &[f], Motion::Translate(back), past, cx),
         Way::Replace => {
             let to = b.face(f).unwrap().surface();
             let to = to.transformed(&Affine::translation(back)).unwrap().0;
-            direct::replace_faces(b, &[(f, to)], cx)
+            direct::replace_faces_with(b, &[(f, to)], past, cx)
         }
-        Way::Plain => scx_local::move_faces(b, &[f], Motion::Offset(mm(-depth)), cx)
+        Way::Plain => scx_local::move_faces_with(b, &[f], Motion::Offset(mm(-depth)), past, cx)
             .map_err(OffsetError::Local),
     }
 }
@@ -270,15 +280,27 @@ fn passes_end(e: &OffsetError) -> bool {
 /// said, no other face is. `hair` is what the volume may be off by where a skin under the
 /// resolution goes.
 fn goes(name: &str, part: &Part, depth: f64, posts: usize, hair: f64) {
+    goes_past((PastEnd::Stop, 0.0, 0), name, part, (depth, posts), hair);
+}
+
+/// [`goes`], with the choice past an end and what more stays by it, in so many pieces, each of them said.
+fn goes_past(
+    (past, stays, stops): (PastEnd, f64, usize),
+    name: &str,
+    part: &Part,
+    (depth, posts): (f64, usize),
+    hair: f64,
+) {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         with(proofs, |cx| {
             let b = part.build(cx);
             assert!((clean(&b, name, cx) - part.volume(HALF)).abs() < 1e-7);
             for way in WAYS {
-                let of = format!("{name}, {depth} in, {way:?}, {proofs:?}");
-                let made = moved(way, &b, depth, cx);
+                let of = format!("{name}, {depth} in, {past:?}, {way:?}, {proofs:?}");
+                let made = moved_past(past, way, &b, depth, cx);
                 let made = made.unwrap_or_else(|e| panic!("{of}: {e:?}"));
-                let (got, want) = (clean(&made.body, &of, cx), part.volume(HALF - depth));
+                let want = part.volume(HALF - depth) + stays;
+                let got = clean(&made.body, &of, cx);
                 assert!((got - want).abs() < 1e-7 + hair, "{of}: {got} for {want}");
                 let said = made
                     .report
@@ -287,6 +309,9 @@ fn goes(name: &str, part: &Part, depth: f64, posts: usize, hair: f64) {
                     .filter(|w| matches!(w.kind, WarningKind::LeftStanding { .. }))
                     .count();
                 assert_eq!(said, posts, "{of}: {:?}", made.report.warnings);
+                let warnings = made.report.warnings.iter();
+                let ends = warnings.filter(|w| matches!(w.kind, WarningKind::StoppedAtEnd { .. }));
+                assert_eq!(ends.count(), stops, "{of}");
             }
         });
     }
@@ -402,6 +427,23 @@ fn it_is_so_for_other_notches_and_other_bevels() {
         for depth in [0.75, 1.2, 2.3, 3.7] {
             let floors = p.notch.iter().flatten();
             let posts = floors.filter(|n| HALF - depth < n.floor).count();
+            if name == "one notch through both" {
+                // The end stops on the plane of the notch's side beside it, y = 5, which ends at the notch's roof and floor.
+                // From x 9.5 back the steep bevel is over that roof, up to 0.5 at x 9, and from x 9 back the flat one is
+                // under the floor, down to 0.5 at x 8. What is between stays before the moved end, 5 wide. A saved feature
+                // keeps the plain cut.
+                let end = HALF - depth;
+                let square = |x: f64| x * x;
+                let over = 0.5 * square((9.5 - end).min(0.5)) + 0.5 * (9.0 - end).max(0.0);
+                let under = 0.25 * square((9.0 - end).clamp(0.0, 1.0)) + 0.5 * (8.0 - end).max(0.0);
+                let stays = 5.0 * (over + under);
+                // Where the notch's floor is left standing before the end, that names both pieces.
+                let stops = [over, under].iter().filter(|a| **a > 0.0).count();
+                let stops = if posts > 0 { 0 } else { stops };
+                goes_past((PastEnd::Stop, stays, stops), name, &p, (depth, posts), 0.0);
+                goes_past((PastEnd::AsBefore, 0.0, 0), name, &p, (depth, posts), 0.0);
+                continue;
+            }
             goes(name, &p, depth, posts, 0.0);
         }
     }

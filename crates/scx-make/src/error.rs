@@ -501,7 +501,7 @@ pub enum Unsupported {
     /// Boolean's cause, whose kind it keeps.
     EndsJoin(BooleanError),
     /// A hole's skin was not cut from a skinned sweep's outer one (a sweep by rails or along a
-    /// helix, module `sweep::skin`): the Boolean's cause, whose kind it keeps.
+    /// helix, module `sweep::skin`): the Boolean's cause, other than its stop, whose kind it keeps.
     SkinHole(BooleanError),
     /// Whether the two ends of a plain sweep share area in the plane they lie in was not
     /// decided ([`scx_planar::regions_overlap`]'s cause, other than its stop; the kind is
@@ -830,7 +830,7 @@ impl MakeError {
             | Self::Full(_) => ErrorKind::Exhausted,
             Self::Unsupported(
                 Unsupported::EndsOverlap(e) | Unsupported::RegionUnion(e) | Unsupported::BendCut(e),
-            ) => planar_kind(e),
+            ) => e.kind(),
             Self::Defect(
                 Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
             ) => ErrorKind::Cancelled,
@@ -1286,7 +1286,9 @@ impl core::error::Error for MakeError {
             Self::Unsupported(
                 Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
             ) => Some(e),
-            Self::Unsupported(Unsupported::EndsOverlap(e) | Unsupported::BendCut(e)) => Some(e),
+            Self::Unsupported(
+                Unsupported::EndsOverlap(e) | Unsupported::RegionUnion(e) | Unsupported::BendCut(e),
+            ) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)
             | Self::Defect(
@@ -1354,16 +1356,6 @@ impl From<PlanarError> for MakeError {
     }
 }
 
-/// The kind of a planar Boolean's error.
-const fn planar_kind(e: &RegionBooleanError) -> ErrorKind {
-    match e {
-        RegionBooleanError::Exhausted(_) => ErrorKind::Exhausted,
-        RegionBooleanError::Stopped => ErrorKind::Cancelled,
-        RegionBooleanError::Defect => ErrorKind::Defect,
-        _ => ErrorKind::Unsupported,
-    }
-}
-
 /// The error of a planar union that a body needs: a stop is the caller's, pieces that do not
 /// close are [`Defect::RegionUnion`], and any other cause is held by
 /// [`Unsupported::RegionUnion`], a spent budget too.
@@ -1372,6 +1364,15 @@ pub(crate) const fn region_union(e: RegionBooleanError) -> MakeError {
         RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
         RegionBooleanError::Defect => MakeError::Defect(Defect::RegionUnion),
         e => MakeError::Unsupported(Unsupported::RegionUnion(e)),
+    }
+}
+
+/// The error of a Boolean of a sweep's own parts: a stop is the caller's, and any other cause is
+/// held by `held`.
+pub(crate) fn of_boolean(e: BooleanError, held: fn(BooleanError) -> Unsupported) -> MakeError {
+    match e {
+        BooleanError::Cancelled => MakeError::Stopped(Stopped),
+        e => MakeError::Unsupported(held(e)),
     }
 }
 

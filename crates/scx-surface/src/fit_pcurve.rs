@@ -103,6 +103,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
@@ -2693,7 +2694,9 @@ impl<'a> InverseSource<'a> {
     /// and turn the edge's uv ([`Kink::turns`]), and adds those by an end that [`Self::kinks`] does
     /// not see, the end's own sample lying on a line to its tolerance. The first `own` of them are
     /// the edge's own knots: a line of the face crossed within that room of one is that corner found
-    /// twice (a traced section's knot 1e-8 off the line it was cut at), and is dropped as before.
+    /// twice (a traced section's knot 1e-8 off the line it was cut at), and is dropped as before. A
+    /// knot within that room of an end is no cut itself, so it stands for no line: the line's corner
+    /// is read there as where the edge has no knot.
     /// Two within [`CORNER_SHARE`] of the aim `within` are one, too near to read a turn between.
     // perf: PF9122: two feet a corner this near an end or another kink, none for any other; a step a
     // stop looked at.
@@ -2740,7 +2743,9 @@ impl<'a> InverseSource<'a> {
                 }
             }
         }
+        let cut = |t: f64| t - lo > room && hi - t > room;
         let mut knots: Vec<f64> = kinks.iter().take(own).map(|k| k.at).collect();
+        knots.retain(|&t| cut(t));
         knots.sort_by(f64::total_cmp);
         let by_a_knot = |t: f64| {
             let i = knots.partition_point(|&x| x < t - room);
@@ -3343,17 +3348,13 @@ const BENT_ROUNDS: u32 = 32;
 impl Bend {
     fn of(curve: &Curve, surface: &Surface, over: Extent1d) -> Option<Self> {
         surface.pole_lines().iter().flatten().next()?;
-        let (mut least, mut most) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for i in 0..=SEEN_OFF {
+        let seen = (0..=SEEN_OFF).map(|i| {
             let s = f64::from(i) / f64::from(SEEN_OFF);
-            let p = curve.point(over.min() * (1.0 - s) + over.max() * s);
-            for ((lo, hi), x) in least.iter_mut().zip(&mut most).zip([p.x, p.y, p.z]) {
-                *lo = lo.min(x);
-                *hi = hi.max(x);
-            }
-        }
-        let ([x0, y0, z0], [x1, y1, z1]) = (least, most);
-        let size = fmath::hypot(fmath::hypot(x1 - x0, y1 - y0), z1 - z0);
+            curve.point(over.min() * (1.0 - s) + over.max() * s)
+        });
+        let size = Extent3d::hull(seen).map_or(f64::INFINITY, |b| {
+            fmath::hypot(fmath::hypot(b.x_length(), b.y_length()), b.z_length())
+        });
         Some(Self {
             radius: BEND_ROOM * bounded_radius_tol(size, over.max() - over.min()),
             rounds: BENT_ROUNDS,

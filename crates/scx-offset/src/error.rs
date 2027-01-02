@@ -884,6 +884,13 @@ impl fmt::Display for OffsetUnsupported {
         if let Self::Kind { face, why } = self {
             return write!(f, "face {} {}", face.raw(), why.text());
         }
+        if let Self::TopologyChanges {
+            cause: Some(TopologyCause::Gap(gap @ scx_local::GapCause::MeetingEnded { .. })),
+            ..
+        } = self
+        {
+            return write!(f, "{gap}");
+        }
         f.write_str(match self {
             Self::Join { .. } => "the join of an edge is not built",
             // Written above, with its face.
@@ -1295,6 +1302,22 @@ impl OffsetError {
     /// as its own.
     pub(crate) fn of_read(e: LocalError) -> Self {
         Self::of_spent(e.kind()).unwrap_or(Self::Local(e))
+    }
+
+    /// Whether a move that this refused may still be made so that it stops ([`scx_local::EndsPassed::open`]).
+    pub(crate) fn may_stop(&self) -> Option<Vec<FaceId>> {
+        match self {
+            Self::Local(e) => scx_local::EndsPassed::open(e),
+            // It goes out through the part's far side; or the request itself is wrong, which no other construction cures.
+            Self::NoRoom { .. }
+            | Self::OtherDocument
+            | Self::Faces(
+                OffsetFacesError::NoFace { .. }
+                | OffsetFacesError::Repeated { .. }
+                | OffsetFacesError::Interior { .. },
+            ) => None,
+            _ => matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported).then(Vec::new),
+        }
     }
 
     /// Whether this is a change of topology the join cannot follow: the routes that take

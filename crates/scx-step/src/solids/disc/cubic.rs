@@ -28,13 +28,17 @@ use crate::import::{BuildError, DirectrixFault, Note};
 /// q = |C'|² and h = |C' × C''|² the squared radius is q³/h. Test the
 /// difference so a point of inflection needs no division by zero. A
 /// witness below the limit is refined to the tightest bend within a zone.
-fn clearance(
+///
+/// Whether the path is one for [`tube`]: it is proved to bend less than the
+/// disc is wide, and to turn by less than half a turn. Any other is for
+/// [`super::free`], which looks at where it comes back or stops.
+pub(super) fn turns_little(
     path: &Cubic,
     radius: f64,
     zone: f64,
     entity: u64,
     mut spend: impl FnMut(usize) -> Result<(), BuildError>,
-) -> Result<(), BuildError> {
+) -> Result<bool, BuildError> {
     let fault = |cause| BuildError::Directrix { entity, cause };
     let limit = (radius + zone).next_up();
     let mut best = f64::INFINITY;
@@ -51,10 +55,7 @@ fn clearance(
             // the arc between them at half its turn. Parallel transport
             // of each rim point moves forward along T (r k < 1), hence
             // forward across the middle plane on both halves.
-            if turn.hi < PI {
-                return Ok(());
-            }
-            break;
+            return Ok(turn.hi < PI);
         };
         spend(1)?;
         let [_, v, a] = path.jet(Tm::from_points(&[mid, half]));
@@ -88,9 +89,10 @@ fn clearance(
         let d = half * 0.5;
         todo.extend([(mid - d, d), (mid + d, d)]);
     }
-    Err(fault(DirectrixFault::Wall))
+    Ok(false)
 }
 
+/// The disc along a path that [`turns_little`].
 pub(super) fn tube(
     path: &Cubic,
     radius: f64,
@@ -105,9 +107,6 @@ pub(super) fn tube(
         cause: DirectrixFault::Wall,
     };
     let zone = cx.doc.resolution().zone().mm();
-    clearance(path, radius, zone, entity, |n| {
-        super::charge(n, cx.stop, work)
-    })?;
     // Take the strongest of three crosses. On a planar cubic they
     // give a fixed binormal even when the middle is an inflection.
     let normal = [0., 0.5, 1.].map(|t| {

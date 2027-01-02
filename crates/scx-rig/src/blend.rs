@@ -20,7 +20,7 @@
 //! `scx_blend::blend_with` (`blend_open` for `blend_setback_open`) ([`crate::ops::run`]).
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, MixedChamfers, SetBack, Size, SizeError,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, MixedChamfers, RimCorner, SetBack, Size, SizeError,
     SurfaceExtension, TurnChoice, edge_faces_along, two_distance_conic,
 };
 use scx_brep::EdgeId;
@@ -89,7 +89,8 @@ fn named(op: &str) -> impl Fn(Land) -> Land + '_ {
 ///
 /// A filling and a cutting chamfer that meet are asked for the flat face
 /// ([`MixedChamfers::Flat`], row `PF7424`), the corner solidcore makes: scx's own default is
-/// the corner its saved designs hold.
+/// the corner its saved designs hold. So is a ball that rolls on along the seam of a rim's rounds
+/// ([`RimCorner::Ball`], row `PF13349`).
 ///
 /// # Errors
 ///
@@ -108,6 +109,7 @@ pub fn asks(
         asks,
         BlendOptions {
             mixed_chamfers: MixedChamfers::Flat,
+            rim_corner: RimCorner::Ball,
             ..options
         },
     ))

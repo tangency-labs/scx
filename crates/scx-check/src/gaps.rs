@@ -94,6 +94,7 @@ use scx_surface::{Aim, Bracket, GapError, Short, Surface};
 
 use crate::error::CheckError;
 use crate::findings::{Finding, Scope, Undecided, VanishingTouch, Why};
+use crate::pair_debt::PairDebt;
 
 /// A bracket that straddles its allowance ends as undecided ([`Why::AtAllowance`]) once it
 /// is at most this times the allowance wide: the surface crate's share, one constant.
@@ -141,7 +142,7 @@ pub(crate) struct Found {
     /// pin's sampled minimiser read under `Proofs::Sample`.
     pub(crate) unchecked: Vec<(EdgeId, Owed)>,
     /// The faces of the pairs whose answer owes a proof, with the proof: the face pairs' alone.
-    pub(crate) owed: Vec<(Entity, Owed)>,
+    pub(crate) owed: Vec<(FaceId, PairDebt)>,
     /// Whether an item asked for more than its share of the budget, whatever its entry then
     /// says or if it has none ([`Findings::ran_short`](crate::Findings::ran_short)): the
     /// boundaries' pairs and the orders about an edge tell it here.
@@ -1859,6 +1860,11 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
             (13, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0)
         }
         Undecided::LoopsCross { face, a, b, .. } => loops_key(18, *face, *a, *b),
+        Undecided::LoopContact {
+            face,
+            edges: [a, b],
+            ..
+        } => loops_key(31, *face, *a, *b),
         Undecided::RadialOrder { edge, at, .. } => {
             (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
         }

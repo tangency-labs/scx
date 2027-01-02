@@ -2424,7 +2424,9 @@ fn free_sheet(
         _ => [None, None],
     };
     let chord_ends = chord_ends && !across && square.is_none() && corners.is_empty();
-    if chord_ends && let Some(even) = even(&wires, planes.as_deref(), round, rules)? {
+    // A surface loft, and one with corners, keep the spacing by the control points.
+    let rules = rules.with_curve_spacing(rules.curve_spacing && chord_ends);
+    if let Some(even) = even(&wires, planes.as_deref(), round, rules)? {
         wires = even;
     }
     let mut leave = |v: &[f64], ends: [bool; 2], degree| skin_chord_ends(&wires, v, ends, degree);

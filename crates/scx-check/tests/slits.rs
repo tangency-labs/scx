@@ -20,13 +20,14 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
     UseGeom, VertexRecord,
 };
-use scx_check::{Finding, Findings, Scope, check};
+use scx_check::{Finding, Findings, Scope, check, check_edit, check_feature};
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
@@ -40,8 +41,11 @@ fn found(b: &Brep, scope: Scope) -> Findings {
 
 /// The slits `scope` finds, as `(face, edge)`.
 fn slits(b: &Brep, scope: Scope) -> Vec<(FaceId, EdgeId)> {
-    found(b, scope)
-        .list
+    of(&found(b, scope))
+}
+
+fn of(f: &Findings) -> Vec<(FaceId, EdgeId)> {
+    f.list
         .iter()
         .filter_map(|f| match f {
             Finding::Slit { face, edge, .. } => Some((*face, *edge)),
@@ -182,6 +186,49 @@ fn the_pocket_floor_bodys_slit_is_found() {
         // The same pcurve both ways: the offset holds zero along both directions.
         assert!(offset.iter().all(|o| o.mag() < 1e-9), "{offset:?}");
     }
+}
+
+/// A slit is listed at an edit of its face or of an edge round it, and not at an edit of another face, where `base`
+/// had it; `check_feature` lists it at each.
+#[test]
+fn a_slit_is_listed_at_the_edits_that_touch_its_face() {
+    let base = read(include_bytes!("data/pf3648_pocket_floor_slit.scxr"));
+    let all = slits(&base, Scope::Feature);
+    let (face, edge) = all[0];
+    let recorded = || {
+        Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(2e-5)).unwrap(),
+            basis: Basis::Measured,
+        }))
+    };
+    let asked = |d: Draft| {
+        let doc = Document::default();
+        let after = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let (mut one, mut two) = (Scratch::default(), Scratch::default());
+        let mut cx = Cx::new(&doc, &settings, &mut one, &stop, &NoTrace);
+        let edited = check_edit(&after, &base, None, &mut cx, Scope::Feature).unwrap();
+        let mut cx = Cx::new(&doc, &settings, &mut two, &stop, &NoTrace);
+        let feature = check_feature(&after, &base, &[], &mut cx).unwrap();
+        assert_eq!(of(&feature), all);
+        of(&edited)
+    };
+    let mut elsewhere = 0;
+    for f in base.faces() {
+        // a bound on one use: the face differs, its edges do not
+        let mut d = base.edit();
+        d.face_mut(f.id()).unwrap().loops[0].uses[0].bound = recorded();
+        if f.id() == face {
+            assert_eq!(asked(d), all);
+        } else {
+            assert_eq!(asked(d), [], "{}", f.id());
+            elsewhere += 1;
+        }
+    }
+    assert!(elsewhere > 0);
+    let mut d = base.edit();
+    d.edge_mut(edge).unwrap().accuracy = recorded();
+    assert_eq!(asked(d), all);
 }
 
 /// A plane face of the square `[0, 10]^2` with a spur from its corner to `(5, 5)`, the spur

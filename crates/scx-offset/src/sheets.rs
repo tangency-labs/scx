@@ -474,8 +474,14 @@ pub fn offset_sheets(
 /// face takes a distance of its own, zero and below zero included.
 ///
 /// Under [`SheetCorners::Extended`] a face on a spline that is a plane, cylinder or cone is moved as
-/// that surface, where the document lets geometry be promoted. Every edge two asked faces share is one
-/// edge of the result, smooth ones too, or the call is refused: no sheet comes back half joined.
+/// that surface, where the document lets geometry be promoted. Along every edge two asked faces share
+/// they are joined in the result, smooth ones too, or the call is refused: no sheet comes back half joined.
+///
+/// That is one edge for one edge as a rule, and not always. A closed rim on which both faces have a
+/// seam is cut where each begins. A ball's rim is cut where the ball's seam meets it after the move, so
+/// two arcs that both bound the same flat face may come back as one edge, and one edge as two. The edges
+/// of such a rim are new: [`Changes`](scx_brep::Changes) doesn't say which edges of `body` they came of.
+/// What the report says of an edge, it says of the result's.
 ///
 /// # Errors
 ///

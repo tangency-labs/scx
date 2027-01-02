@@ -34,6 +34,7 @@ use super::across::{BREAK_GAP, Mesh};
 use super::gordon::{collapsed, unit_of};
 use super::{H, PatchError, PatchRefusal, at, defect, ends, homogeneous, lift, project};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -725,18 +726,8 @@ fn constant_weights(c: &NurbsCurve<3>, size: f64, within: f64) -> bool {
 
 /// The diagonal of the box of the family's poles.
 fn size_of(family: &[Member<'_>]) -> f64 {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in family.iter().flat_map(|(c, _)| c.points()) {
-        for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(p) {
-            *l = l.min(*x);
-            *h = h.max(*x);
-        }
-    }
-    let [x, y, z] = core::array::from_fn(|i| {
-        let g = |v: &[f64; 3]| v.get(i).copied().unwrap_or(0.0);
-        g(&hi) - g(&lo)
-    });
-    Vec3::new(x, y, z).length()
+    let points = family.iter().flat_map(|(c, _)| c.points());
+    Extent3d::hull(points.map(|&p| Point3::from(p))).map_or(f64::INFINITY, |b| b.size().length())
 }
 
 /// Whether the weights along `works` are one function but for a factor each, as [`constant_weights`]

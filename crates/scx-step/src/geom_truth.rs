@@ -71,6 +71,8 @@ fn near(got: V, want: V, what: &str) {
 fn rec<'a>(budget: &'a mut Budget, stop: &'a Stop) -> Recognize<'a> {
     Recognize {
         accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget,
         stop,
@@ -382,8 +384,8 @@ fn a_cone_a_hair_under_a_right_angle_is_a_cone_and_a_right_angle_is_refused() {
 /// self-intersecting from the surface alone (the build makes the part its face is on,
 /// PF1067); one whose tube touches it (a horn:
 /// minor equal to major) is the horn torus, its pole at the centre, exactly; only a major
-/// radius within the body's accuracy of zero is the sphere of the minor radius, with the
-/// deviation recorded.
+/// radius within 1e-5 of zero is the sphere of the minor radius, with the deviation recorded,
+/// however coarse the file's accuracy (#4145).
 #[test]
 fn a_spindle_torus_is_refused_a_horn_read_and_only_a_near_sphere_is_recognised() {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -395,7 +397,7 @@ fn a_spindle_torus_is_refused_a_horn_read_and_only_a_near_sphere_is_recognised()
         "{s:?}"
     );
     assert_eq!(dev, None);
-    for (major, minor) in [(1.3, 1.3 + 1e-9), (0.5, 2.0)] {
+    for (major, minor) in [(1.3, 1.3 + 1e-9), (0.5, 2.0), (5e-4, 2.0)] {
         let ex = file(&format!(
             "#30=TOROIDAL_SURFACE('',#4,{major:.17E},{minor:.17E});"
         ));
@@ -411,11 +413,11 @@ fn a_spindle_torus_is_refused_a_horn_read_and_only_a_near_sphere_is_recognised()
             "{major} {minor}: {made:?}"
         );
     }
-    let ex = file("#30=TOROIDAL_SURFACE('',#4,5.E-4,2.);");
+    let ex = file("#30=TOROIDAL_SURFACE('',#4,5.E-6,2.);");
     let read = Reader::new(&ex, MM).surface(30).unwrap();
     let (s, dev) = surface(&read, &mut rec(&mut budget, &stop)).unwrap();
     assert!(matches!(&s, Surface::Sphere(b) if b.radius().mm() == 2.0));
-    assert_eq!(dev, Some(Length::from_mm(5e-4)));
+    assert_eq!(dev, Some(Length::from_mm(5e-6)));
 }
 
 /// Entities whose numbers make no kind are refused as a typed error at the read or at the

@@ -95,7 +95,7 @@ enum Blend {
 }
 
 /// Simpson's rule in `n` steps.
-fn simpson(f: &dyn Fn(f64) -> f64, [a, b]: [f64; 2], n: u32) -> f64 {
+pub(crate) fn simpson(f: &dyn Fn(f64) -> f64, [a, b]: [f64; 2], n: u32) -> f64 {
     let h = (b - a) / f64::from(n);
     (0..n)
         .map(|i| {

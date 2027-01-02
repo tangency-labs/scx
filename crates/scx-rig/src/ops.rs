@@ -795,15 +795,27 @@ fn thicken(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Lan
         .map_err(|e| landed(e.kind(), e.name()))
 }
 
+/// The choice `past_end` of a face move by its name, [`scx_local::PastEnd::AsBefore`] for a record that has none.
+fn past_end(op: &str, p: &Json) -> Result<scx_local::PastEnd, Land> {
+    let word = get(p, "past_end");
+    if matches!(word, Json::Null) {
+        return Ok(scx_local::PastEnd::AsBefore);
+    }
+    word.as_str()
+        .and_then(|code| scx_local::PastEnd::from_code(Some(code)))
+        .ok_or_else(|| input(op, "past_end"))
+}
+
 /// `offset_faces` (faces, distance) of one operand: `scx_offset::offset_faces` with every
 /// picked face moved `distance` along its outward normal, the faces around extended or
-/// trimmed to meet ([`scx_offset::Join::Extend`]).
+/// trimmed to meet ([`scx_offset::Join::Extend`]). Past the end of a face beside it as `past_end` says.
 fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let o = one("offset_faces", inputs)?;
     let d = num(get(p, "distance")).ok_or_else(|| input("offset_faces", "distance"))?;
     let faces = picked("offset_faces", crate::pick::faces(get(p, "faces"), o, cx))?;
     let asks: Vec<_> = faces.iter().map(|&f| (f, Length::from_mm(d))).collect();
-    scx_offset::offset_faces(o.body, &asks, scx_offset::Join::Extend, cx)
+    let past = past_end("offset_faces", p)?;
+    scx_offset::offset_faces_with(o.body, &asks, scx_offset::Join::Extend, past, cx)
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
@@ -817,7 +829,7 @@ fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran
 /// pin's `FaceMotion` (turned `angle` radians about `axis` through `origin`, then moved by
 /// `translate`); the other faces meet the moved one again. A zero axis is not well formed,
 /// even with no turn (the pin's `FaceMotion::new`). A motion that leaves the face's surface as
-/// it was returns the operand as it was (the pin's `Ok(false)`).
+/// it was returns the operand as it was (the pin's `Ok(false)`). Past the end of a face beside it as `past_end` says.
 fn transform_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     use scx_local::Motion;
     let o = one("transform_face", inputs)?;
@@ -839,7 +851,8 @@ fn transform_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<R
         angle,
         shift,
     };
-    scx_local::move_faces(o.body, &[*face], by, cx)
+    let past = past_end("transform_face", p)?;
+    scx_local::move_faces_with(o.body, &[*face], by, past, cx)
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,

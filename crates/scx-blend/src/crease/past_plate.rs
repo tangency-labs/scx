@@ -69,6 +69,7 @@ use scx_surface::blend::Section;
 
 use super::sides::pay;
 use super::{Continued, CreaseError, Creased, own_region, without_rewritten};
+use crate::balance::on_balance;
 use crate::fill_past_rim::seen;
 use crate::{
     Bend, BlendAsk, BlendOptions, CornerKind, InsertError, JoinKind, MadeFace, NamedFit, Overflow,
@@ -743,28 +744,6 @@ pub(crate) fn blocks(slots: usize) -> impl Iterator<Item = Range<u32>> {
     (0..end).step_by(BLOCK).map(block)
 }
 
-/// `f` run on what `budget` has left and charged to it, built or not, once: what the scratch notes
-/// inside, and what only its report (`work`) or its failure carries. The scratch keeps the first and is
-/// not told of the rest: the blend `budget` is of notes that, less what [`fill`] says is there already.
-///
-/// # Errors
-///
-/// A spent budget.
-fn on_rest<T, E>(
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-    f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
-    work: impl FnOnce(&T) -> u64,
-) -> Result<Result<T, E>, Exhausted> {
-    let (before, since) = (budget.used(), cx.scratch.unreported());
-    let made = cx.metered(budget, f);
-    let inside = budget.used().saturating_sub(before);
-    let lost = cx.scratch.take_unreported(since);
-    let said = made.as_ref().map_or(0, work).saturating_sub(inside);
-    budget.charge(said.saturating_add(lost))?;
-    Ok(made)
-}
-
 /// The prism over `region`, seen in `frame`, from `span[0]` to `span[1]` along its z axis, its work
 /// `budget`'s.
 fn prism(
@@ -781,7 +760,7 @@ fn prism(
         .map_err(CreaseError::Exhausted)?;
     cx.stop.check().map_err(|_| CreaseError::Stopped)?;
     let span = Span::new(Length::from_mm(span[0]), Length::from_mm(span[1]));
-    let made = on_rest(budget, cx, |cx| extrude(region, frame, span, cx), |_| 0)
+    let made = on_balance(budget, cx, |cx| extrude(region, frame, span, cx), |_| 0)
         .map_err(CreaseError::Exhausted)?;
     match made {
         Ok(made) => Ok(made.body),
@@ -1022,23 +1001,6 @@ pub(crate) fn fill(
     asks: &[BlendAsk],
     foot: &Foot,
     opts: &BlendOptions,
-    (budget, in_scratch): (&mut Budget, &mut u64),
-    cx: &mut Cx<'_>,
-) -> Result<Creased, InsertError> {
-    let noted = cx.scratch.charged();
-    let made = filled(body, plan, asks, foot, opts, budget, cx);
-    *in_scratch += cx.scratch.charged().saturating_sub(noted);
-    made
-}
-
-/// [`fill`], what its steps note in the scratch left there.
-#[allow(clippy::too_many_arguments)]
-fn filled(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    foot: &Foot,
-    opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
@@ -1050,19 +1012,20 @@ fn filled(
     let with = crate::flat::wall_flats(body, edges, budget, cx)?;
     if !with.is_empty() {
         let flat = |cx: &mut Cx<'_>| crate::flat::flatten_beside_procedural(body, &with, tol, cx);
-        let (flat, first) = on_rest(budget, cx, flat, |_| 0)?.map_err(|e| InsertError::Crease {
-            chain: 0,
-            cause: CreaseError::Flatten(e),
-        })?;
+        let (flat, first) =
+            on_balance(budget, cx, flat, |_| 0)?.map_err(|e| InsertError::Crease {
+                chain: 0,
+                cause: CreaseError::Flatten(e),
+            })?;
         let mark = cx.scratch.owed_mark();
-        let made = on_rest(
+        let made = on_balance(
             budget,
             cx,
             |cx| {
                 let earlier = crate::plan::Earlier::default();
                 crate::insert::blend_placed(&flat, asks, opts, earlier, cx)
             },
-            |b| b.done.report.work,
+            |r| r.as_ref().map_or(0, |b| b.done.report.work),
         )??;
         let corners = crate::made_corner::traced(made.corners, &first);
         let done = made.done;
@@ -1145,14 +1108,15 @@ fn filled(
         ..opts.clone()
     };
     let mark = cx.scratch.owed_mark();
-    let rounded = on_rest(
+    let rounded = on_balance(
         budget,
         cx,
         |cx| {
             let earlier = crate::plan::Earlier::default();
             crate::insert::blend_placed(&wide.body, &[on_wide], &opts, earlier, cx)
+                .map_err(|e| e.end_as_asked(body, (&wide.body, &wide.changes), &edges, 0))
         },
-        |b| b.done.report.work,
+        |r| r.as_ref().map_or(0, |b| b.done.report.work),
     )??;
     if !rounded.corners.is_empty() {
         return Err(blocked());
@@ -1364,8 +1328,13 @@ fn joined(
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, CreaseError> {
     cx.stop.check().map_err(|_| CreaseError::Stopped)?;
-    let made = on_rest(budget, cx, |cx| boolean(a, b, op, cx), |d| d.report.work)
-        .map_err(CreaseError::Exhausted)?;
+    let made = on_balance(
+        budget,
+        cx,
+        |cx| boolean(a, b, op, cx),
+        |r| r.as_ref().map_or(0, |d| d.report.work),
+    )
+    .map_err(CreaseError::Exhausted)?;
     made.map_err(|e| match e {
         BooleanError::Exhausted { limit } => CreaseError::Exhausted(Exhausted { limit }),
         e if e.kind() == ErrorKind::Cancelled => CreaseError::Stopped,

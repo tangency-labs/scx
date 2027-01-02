@@ -346,6 +346,8 @@ impl Extent3d {
     }
 
     /// The smallest box covering `points`, `None` for none (a [`Hull3d`] fold).
+    ///
+    /// A returned box doesn't show that every point was finite: a NaN hides behind another point.
     #[must_use]
     pub fn hull<I: IntoIterator<Item = Point3>>(points: I) -> Option<Self> {
         points.into_iter().collect::<Hull3d>().finish()

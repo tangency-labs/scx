@@ -1473,7 +1473,7 @@ pub(super) fn fill(
         return Err(off);
     };
     let zone = reading.zone;
-    let before = budget.used();
+    let before = budget.uncounted();
     let mut work = Work {
         budget,
         stop: cx.stop,
@@ -1560,7 +1560,7 @@ pub(super) fn fill(
     let corners = corners(&segments);
     let heights = [reach.lower.height, reach.upper.height];
     cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
+        .note_charged(budget.uncounted().saturating_sub(before));
     let made = prism(seat, segments, heights, budget, cx)?;
     let mut walls = made.faces.walls.first().cloned().unwrap_or_default();
     if walls.len() <= round {

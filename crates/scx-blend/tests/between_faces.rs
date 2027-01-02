@@ -1552,7 +1552,8 @@ fn a_stop_and_a_budget_end_it() {
 
 /// The work of a round between two bosses is told, and it is the grant that buys the round again:
 /// one unit less ends it. A caller that saved a tight grant loses its round where this rises (1269
-/// before #3235, and 1349 before the body's shells were looked through for wires and lone vertices).
+/// before #3235, 1349 before the body's shells were looked through for wires and lone vertices, and 1355 before a union
+/// looked for a place that an edge running along another lacks, `PF13477`).
 #[test]
 fn the_work_told_buys_the_round_again() {
     let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
@@ -1569,7 +1570,7 @@ fn the_work_told_buys_the_round_again() {
         )
     };
     let work = within(Settings::new()).unwrap().done.report.work;
-    assert_eq!(work, 1355);
+    assert_eq!(work, 1357);
     let again = within(Settings::new().with_budget(work)).unwrap();
     let got = vol(again.body()) - vol(&b);
     assert!((got - KNOWN[0].3).abs() < 1e-6, "{got}");

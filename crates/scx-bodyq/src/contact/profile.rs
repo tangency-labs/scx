@@ -1238,6 +1238,10 @@ fn closest_on(p0: Point3, p1: Point3, q: Point3) -> Point3 {
 
 /// A point of each of two segments, the nearest to rounding: where the lines come nearest when
 /// that falls inside both, else an end and the point of the other segment nearest it.
+///
+/// Not [`scx_num::line::nearest_on_segments`], which gives one pair by a formula that is mostly
+/// rounding where the segments are all but parallel: [`tube_gap`]'s bound would be loose there.
+/// The nearest of five pairs is as near as the ends allow.
 fn nearest([a0, a1]: [Point3; 2], [b0, b1]: [Point3; 2]) -> (Point3, Point3) {
     let (u, v, w) = (a1 - a0, b1 - b0, a0 - b0);
     let (aa, bb, ab) = (u.dot(u), v.dot(v), u.dot(v));
@@ -1265,15 +1269,9 @@ fn norm(a: f64, b: f64) -> f64 {
 
 /// The distance from `p` to the segment `s`.
 fn point_seg(p: Rz, s: [Rz; 2]) -> f64 {
-    let [(ax, ay), (bx, by)] = s;
-    let (dx, dy) = (bx - ax, by - ay);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 {
-        (((p.0 - ax) * dx + (p.1 - ay) * dy) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    norm(p.0 - (ax + t * dx), p.1 - (ay + t * dy))
+    let [p, a, b] = [p, s[0], s[1]].map(|(r, z)| Point2::new(r, z));
+    let off = p - scx_num::line::nearest_on_segment_2d(p, a, b).0;
+    norm(off.x, off.y)
 }
 
 /// `(b - a) x (c - a)`.

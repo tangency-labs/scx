@@ -89,7 +89,7 @@ fn rim(half: f64, order: EndOrder) -> BoundaryCurve {
             body,
         },
         order,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -97,7 +97,7 @@ fn free(curve: Curve, over: Extent1d) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Side(PatchSide::new(curve, over)),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -505,7 +505,7 @@ fn a_balls_rim_and_its_spline_copy() {
                 body,
             },
             order: EndOrder::G1,
-            strength: 1.0,
+            strength: None,
         };
         let arc = Circle::new(frame(rim.z + UP), Length::from_mm(TOP), Sense::Forward).unwrap();
         let quarter = extent(-0.25 * PI, 0.25 * PI);
@@ -595,7 +595,7 @@ fn straight_edge(order: EndOrder) -> BoundaryCurve {
             body,
         },
         order,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -683,7 +683,7 @@ fn ring_part(r0: f64, r1: f64, half: f64, z: f64) -> BoundaryCurve {
             body,
         },
         order: EndOrder::G1,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -821,7 +821,7 @@ fn a_smooth_curve_beside_a_joint_keeps_its_place() {
             body,
             edges: &edges,
             order: EndOrder::G1,
-            strength: 1.0,
+            strength: None,
         };
         let made = loft_curves_across(&sides, [Some(across), None], &mut PlainCx::new().cx(&doc));
         let made = made.unwrap();

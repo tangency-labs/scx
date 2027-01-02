@@ -39,23 +39,27 @@
 //! below the tolerance; that limit is read enclosed at the end ([`ShapeCheck::tight_stop`], row
 //! `PF6634`).
 //!
+//! The verdict is the shape's, not the parameter's: each piece is read from its own start and in
+//! fractions of its length ([`least`], row `PF14038`), so a curve whose knots are shifted or
+//! scaled is read alike. Its tolerance is not: past a parameter length of 1 test 14's shrinks as
+//! the length grows ([`super::bounded_radius_tol`], row PF4510, kept on purpose), so there a curve
+//! whose knots are scaled up is held to a smaller radius.
+//!
 //! Every answer is a sample: a least between guesses that no Brent search reaches is missed.
 //! The edge owes `Owed::SampledCurveMinimum`; a re-run under `Proofs::Prove` proves it.
 
 use std::sync::Arc;
 
-use scx_algo::global_solve::{Accumulator, Join, Looks, Operation, SolveOptions};
 use scx_algo::local_solve1d::{Goal, LocalSolve1d, Outcome, SolverAlgorithm};
-use scx_algo::solution::{Solution, SortKey};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::math::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQ, EFF_ZERO_SQRT};
-use scx_num::tol::is_zero;
+use scx_num::tol::{in_tol, is_zero};
 use scx_nurbs::{Approach, NurbsCurve};
 
-use super::minimum::{Named, NoValue};
+use super::minimum::NoValue;
 use super::{
     Breaks, EndSupport, Io, Run, ShapeCheck, ShapeTest, ShapeVerdict, Undecided, cross, norm,
 };
@@ -122,8 +126,9 @@ pub(super) fn tests_12_14(
     let domain = c.domain();
     let len = domain.length();
     let (lo_t, hi_t) = (domain.min(), domain.max());
-    // the pin's `bounded_scale` separation, for both analyses
-    let sep = tests.size / len.max(20.0);
+    // the pin's zero speed for a curve of mean speed 1 or more, and in proportion for a slower
+    // one, which its long parameter makes slow everywhere
+    let still = EFF_ZERO * (tests.size / len).min(1.0);
     let curve = Curve::Nurbs(Arc::clone(&check.curve));
     let edge = EFF_ZERO * (1.0 + len);
     // The pin's screens first (`enclosed_bounds` over the whole curve, solidcraft#11574): a
@@ -146,22 +151,24 @@ pub(super) fn tests_12_14(
         || whole.enclosed_clears(breaks, f64::MIN_POSITIVE, tests.radius_tol, budget, stop)?;
 
     // Test 12: the answers in order, those on the curve's ends skipped.
+    let near = edge.min(2.0 * EFF_ZERO * len);
     let speeds = if speed_clears {
         Vec::new()
     } else {
-        least(licence, &curve, Least::Speed, domain, sep, budget, stop)?
+        let tol = tests.tol * tests.tol;
+        least(
+            licence,
+            &curve,
+            Least::Speed,
+            domain,
+            tol,
+            still,
+            budget,
+            stop,
+        )?
     };
-    for (at, _) in speeds {
-        if (at - lo_t).abs() <= edge || (at - hi_t).abs() <= edge {
-            continue;
-        }
-        let side = if at >= hi_t {
-            Approach::Below
-        } else {
-            Approach::Above
-        };
-        let speed = c.derivs::<2>(at, side).map(|[_, d1]| norm(d1));
-        if speed.is_ok_and(|s| s >= tests.tol) {
+    for Place { at, off, .. } in speeds {
+        if off.iter().any(|&o| o <= near) {
             continue;
         }
         if let Err(v) = fail(ShapeTest::Speed, at, true, budget) {
@@ -176,7 +183,16 @@ pub(super) fn tests_12_14(
     let radii = if radius_clears {
         Vec::new()
     } else {
-        least(licence, &curve, Least::Radius, domain, sep, budget, stop)?
+        least(
+            licence,
+            &curve,
+            Least::Radius,
+            domain,
+            tests.radius_tol,
+            still,
+            budget,
+            stop,
+        )?
     };
     // The objective has no value at a stop, so the search cannot answer there: a straight stop
     // whose limit radius is proved below the tolerance is read by itself (row `PF6634`).
@@ -200,7 +216,7 @@ pub(super) fn tests_12_14(
     // only where an answer is below the tolerance (perf: `grows` is a certified search).
     let mut grown = [None; 2];
     let mut open = [None, None];
-    if radii.first().is_some_and(|&(_, r)| r < tests.radius_tol) {
+    if !radii.is_empty() {
         for (end, slot) in grown.iter_mut().enumerate() {
             if !tests.stops.get(end).copied().unwrap_or(false) {
                 continue;
@@ -229,41 +245,33 @@ pub(super) fn tests_12_14(
             }
         }
     }
-    let growth = |at: f64| {
-        grown[0].is_some_and(|s| (at - lo_t).abs() <= s)
-            || grown[1].is_some_and(|s| (at - hi_t).abs() <= s)
-    };
+    let growth = |off: [f64; 2]| (grown.iter().zip(off)).any(|(s, o)| s.is_some_and(|s| o <= s));
     let mut passed = Vec::new();
-    for (at, radius) in radii {
-        if radius < tests.radius_tol && growth(at) {
+    for Place { at, off, .. } in radii {
+        if growth(off) {
             continue;
         }
         // what the search reads beside an end that only rounds to a stop is that rounding,
         // neither a finding nor a pass, unless the curve is proved to bend there by itself (row
         // `PF9038`)
         let mut at = at;
-        if radius < tests.radius_tol {
-            let end = open
-                .iter()
-                .zip([lo_t, hi_t])
-                .enumerate()
-                .find_map(|(end, (o, t))| {
-                    let near = o.as_ref().filter(|o| (at - t).abs() <= o.past)?;
-                    Some((end, near, t))
-                });
-            if let Some((end, near, t)) = end {
-                let Opened { from, local, .. } = near;
-                let tol = tests.radius_tol;
-                let bend = check.bends_beside(local, end, *from, tol, Some(at), budget, stop)?;
-                let Some(bend) = bend else {
-                    note(ShapeTest::Radius, Undecided::Touch { at: t });
-                    continue;
-                };
-                at = bend;
-            }
-        }
-        if radius >= tests.radius_tol {
-            break;
+        let end = open
+            .iter()
+            .zip([lo_t, hi_t].into_iter().zip(off))
+            .enumerate()
+            .find_map(|(end, (o, (t, off)))| {
+                let near = o.as_ref().filter(|o| off <= o.past)?;
+                Some((end, near, t))
+            });
+        if let Some((end, near, t)) = end {
+            let Opened { from, local, .. } = near;
+            let tol = tests.radius_tol;
+            let bend = check.bends_beside(local, end, *from, tol, Some(at), budget, stop)?;
+            let Some(bend) = bend else {
+                note(ShapeTest::Radius, Undecided::Touch { at: t });
+                continue;
+            };
+            at = bend;
         }
         match fail(ShapeTest::Radius, at, true, budget) {
             Ok(stretch) => passed.extend(stretch),
@@ -297,11 +305,17 @@ pub(super) fn tests_12_14(
         }
     }
     while let Some(over) = sides.pop() {
-        for (at, radius) in least(licence, &curve, Least::Radius, over, sep, budget, stop)? {
-            if radius >= tests.radius_tol {
-                break;
-            }
-            if growth(at) {
+        for Place { at, off, .. } in least(
+            licence,
+            &curve,
+            Least::Radius,
+            over,
+            tests.radius_tol,
+            still,
+            budget,
+            stop,
+        )? {
+            if growth(off) {
                 continue;
             }
             let stretch = match fail(ShapeTest::Radius, at, true, budget) {
@@ -353,15 +367,16 @@ fn opened(
 }
 
 /// The pin's objective `(F, F')` of `which` at `t` (`CurvePropertyEfo`), read inside the piece
-/// ending at `b`.
+/// `c` ending at `end`. A speed of `still` or less is none.
 fn objective(
     _: &Licence<'_>,
     c: &NurbsCurve<3>,
     which: Least,
     t: f64,
-    b: f64,
+    end: f64,
+    still: f64,
 ) -> Result<(f64, f64), NoValue> {
-    let side = if t >= b {
+    let side = if t >= end {
         Approach::Below
     } else {
         Approach::Above
@@ -375,7 +390,7 @@ fn objective(
         Least::Radius => {
             let [_, c1, c2, c3] = c.derivs::<4>(t, side).map_err(|_| NoValue)?;
             let b = norm(c1);
-            if is_zero(b) {
+            if in_tol(b, still) {
                 // an ordinary cusp's limiting radius is zero (the pin's: exactly zero speed
                 // and resolved noncollinearity)
                 let turn = norm(cross(c2, c3));
@@ -406,88 +421,143 @@ fn objective(
     }
 }
 
-/// The pin's `GlobalPropertyAnalysis` minimising `which` on `curve` over `over` (module docs): its
-/// answers as `(parameter, value)` (a range's start), in its order. One piece's units of the
-/// budget per piece, and the walks over the answers held.
+/// An answer of [`least`] below its tolerance.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    /// The piece's number plus the fraction of the piece.
+    number: f64,
+    /// The curve's parameter there. Where it rounds to the end of a piece it lies inside of, the
+    /// number before that end: a reader takes the span above it.
+    at: f64,
+    /// The objective's value.
+    value: f64,
+    /// How far it lies from the curve's start and end, not read from `at`, which is rounded.
+    off: [f64; 2],
+}
+
+/// Two answers this near, against the length of a piece, with values within [`SAME_VALUE`], are
+/// one (the pin's `IdenticalSolutions`, which takes it of the whole curve's parameter).
+const SAME_PLACE: f64 = 1e-4;
+
+/// The part of the tolerance two values are the same within (the pin's `SM_EFF_ZERO_SQRT`, a
+/// length, where the tolerance is a micrometre: a curve of 10 mm).
+const SAME_VALUE: f64 = 1e-3;
+
+/// The places below `tol` that the pin's `GlobalPropertyAnalysis` finds minimising `which` on
+/// `curve` over `over` (module docs): the least first, but of those within [`SAME_VALUE`] of it
+/// the first along the curve, then the others by value. A speed of `still` or less is none.
+///
+/// Each piece is searched as a curve of its own whose parameter runs from 0
+/// ([`NurbsCurve::piece_from`]), in fractions of it. The solver's steps and thresholds are
+/// lengths of the parameter, and far from the parameter 0 a short piece holds few floats or
+/// none; so neither where a piece lies nor how long its knots make it changes what is found.
+///
+/// The pin makes a piece a range where three guesses are themselves the answer, with the value
+/// of one of them, and a range takes in the points and ranges it meets whatever their values.
+/// A tighter place was lost in it. Here such a piece is one answer only where its
+/// values agree, and no piece's answer takes in another's.
+///
+/// One piece's units of the budget per piece: at most five answers a piece are held and sorted.
+#[allow(clippy::too_many_arguments)]
 fn least(
     licence: &Licence<'_>,
     curve: &Curve,
     which: Least,
     over: Extent1d,
-    sep: f64,
+    tol: f64,
+    still: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<(f64, f64)>, PropertyError> {
-    let Curve::Nurbs(c) = curve else {
+) -> Result<Vec<Place>, PropertyError> {
+    let (Curve::Nurbs(c), Some(unit)) = (curve, Extent1d::new(0.0, 1.0)) else {
         return Ok(Vec::new());
     };
-    let named = Named(c.domain());
-    let mut looks = Looks::new();
-    let mut found = Accumulator::new(SolveOptions::new(Operation::Minimize, sep));
+    let domain = c.domain();
     let units = enclosure_units(curve);
-    let cuts = pieces(curve, over)?;
-    for w in cuts.windows(2) {
+    let solve = LocalSolve1d {
+        domain: ParamDomain::Bounded(unit),
+        algorithm: SolverAlgorithm::Brent(Goal::Minimize),
+        desired_accuracy: EFF_ZERO_SQ,
+        acceptable_accuracy: EFF_ZERO_SQRT,
+        ..LocalSolve1d::new()
+    };
+    let hair = SAME_VALUE * tol;
+    let same = |x: f64, y: f64| (x - y).abs() <= hair;
+    let mut found: Vec<Place> = Vec::new();
+    for (i, w) in pieces(curve, over)?.windows(2).enumerate() {
         let [a, b] = *w else { continue };
-        let Some(piece) = Extent1d::new(a, b) else {
-            continue;
-        };
         charge_units(budget, stop, units)?;
-        let solve = LocalSolve1d {
-            domain: ParamDomain::Bounded(piece),
-            algorithm: SolverAlgorithm::Brent(Goal::Minimize),
-            desired_accuracy: EFF_ZERO_SQ,
-            acceptable_accuracy: EFF_ZERO_SQRT,
-            ..LocalSolve1d::new()
+        // perf: a copy of the piece's own points, beside some fifty readings of it
+        let piece = c.piece_from(a, b).ok_or(PropertyError::Breaks)?;
+        let len = b - a;
+        let f = |s: f64| {
+            let (v, d) = objective(licence, &piece, which, len * s, len, still)?;
+            Ok::<_, NoValue>((v, d * len))
         };
-        let at = |s: f64| a + (b - a) * s;
-        let f = |t: f64| objective(licence, c, which, t, b);
+        let mut answers: Vec<(f64, f64)> = Vec::with_capacity(5);
         let mut serendipities = 0;
-        for (k, guess) in [at(0.5), a, b, at(0.25), at(0.75)].into_iter().enumerate() {
-            let (t, root) = match solve.solve(f, guess) {
-                Ok(Outcome::Root(t)) => (t, true),
-                Ok(Outcome::Best(t)) => (t, false),
+        for (k, guess) in [0.5, 0.0, 1.0, 0.25, 0.75].into_iter().enumerate() {
+            let (s, root) = match solve.solve(f, guess) {
+                Ok(Outcome::Root(s)) => (s, true),
+                Ok(Outcome::Best(s)) => (s, false),
                 // another guess (a higher derivative may be zero here)
                 Err(_) => continue,
             };
             // a minimisation's stop point is its answer where it has a value there
-            let value = f(t).ok().map(|(v, _)| v);
-            let value = match value {
-                Some(v) if root || (v.is_finite() && v.abs() < BIG_DOUBLE) => v,
+            match f(s).ok().map(|(v, _)| v) {
+                Some(v) if root || (v.is_finite() && v.abs() < BIG_DOUBLE) => answers.push((s, v)),
                 // nothing from the middle: nothing in the piece
                 _ if k == 0 => break,
                 _ => continue,
-            };
-            if (guess - t).abs() <= EFF_ZERO {
+            }
+            if (guess - s).abs() <= EFF_ZERO {
                 serendipities += 1;
             }
             if serendipities >= 3 {
-                let range = Solution::range((value, [a]), (value, [b])).with_objects([Some(named)]);
-                let key = SortKey::ByFirstParameter;
-                found.add_sorted_paid::<PropertyError>(
-                    &range,
-                    key,
-                    Join::Touching,
-                    &mut looks,
-                    budget,
-                    stop,
-                )?;
+                let least = answers.iter().map(|x| x.1).fold(f64::INFINITY, f64::min);
+                if answers.iter().all(|&(_, v)| same(v, least)) {
+                    answers = vec![(0.0, least)];
+                }
                 break;
             }
-            let point = Solution::point(value, [t]).with_objects([Some(named)]);
-            let key = SortKey::ByValueWithParameter;
-            found.add_sorted_paid::<PropertyError>(
-                &point,
-                key,
-                Join::Touching,
-                &mut looks,
-                budget,
-                stop,
-            )?;
+        }
+        for (s, value) in answers {
+            // a value that is no number is no answer above the tolerance
+            if value >= tol {
+                continue;
+            }
+            let number = i as f64 + s;
+            let at = if s >= 1.0 {
+                b
+            } else {
+                (a + len * s).min(b.next_down())
+            };
+            let off = [
+                (a - domain.min()) + len * s,
+                (domain.max() - b) + len * (1.0 - s),
+            ];
+            let new = Place {
+                number,
+                at,
+                value,
+                off,
+            };
+            // this piece's answers and those at the end of the one before: ten at most
+            let held = (found.iter_mut().rev())
+                .take_while(|h| h.number >= i as f64 - SAME_PLACE)
+                .find(|h| (h.number - number).abs() <= SAME_PLACE && same(h.value, value));
+            match held {
+                Some(held) if value < held.value => *held = new,
+                Some(_) => {}
+                None => found.push(new),
+            }
         }
     }
-    Ok(found
-        .solutions()
-        .iter()
-        .map(|s| (s.start().param(0), s.start().value))
-        .collect())
+    found.sort_by(|x, y| (x.value.total_cmp(&y.value)).then(x.number.total_cmp(&y.number)));
+    let least = found.first().map_or(0.0, |x| x.value);
+    let ties = found.partition_point(|x| x.value <= least + hair);
+    if let Some(ties) = found.get_mut(..ties) {
+        ties.sort_by(|x, y| x.number.total_cmp(&y.number));
+    }
+    Ok(found)
 }

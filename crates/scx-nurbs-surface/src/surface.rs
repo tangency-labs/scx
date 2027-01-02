@@ -723,6 +723,16 @@ impl<const D: usize> NurbsSurface<D> {
         self.period(axis).is_none_or(|p| d.min() + p == d.max())
     }
 
+    /// Where the net's own copy ends along `axis`, a direction with a period: at the domain's start
+    /// and the period, or at the stored last knot where that sum rounds to less
+    /// ([`NurbsSurface::period_meets_knots`]), which can be whole spans before it. `None` along an
+    /// axis with no period.
+    #[must_use]
+    pub fn period_end(&self, axis: ParamAxis) -> Option<f64> {
+        let d = self.knot_vector(axis).domain();
+        self.period(axis).map(|p| (d.min() + p).max(d.max()))
+    }
+
     /// `t` on `side` taken into the domain of `axis` by whole periods where the surface
     /// repeats along it: a parameter inside the domain is kept, and one on an end
     /// approached from outside is read at the other end from inside, so the piece the side
@@ -1794,5 +1804,35 @@ mod tests {
         }
         // read as it is, the copied net is this far off
         assert!(most > 1e-5 && most < 1e-3, "{most:e}");
+    }
+
+    /// A ring closed along u whose knots go from `-2^40`, and its period with them: where their sum
+    /// rounds to less than the last knot the ring's own copy still ends on that knot, and where it
+    /// rounds to more, at the sum. Along v there is no period.
+    #[test]
+    fn a_period_ends_no_sooner_than_the_last_knot() {
+        let (b, unit) = (-1_099_511_627_776.0_f64, 1.0 / 16384.0);
+        for (first, last, sum) in [
+            (0.0, 1.0, 1.0),
+            (b, unit, 0.0),
+            (b, 3.0 * unit, 4.0 * unit),
+            (b, 4.0 * unit, 4.0 * unit),
+        ] {
+            let mid = 0.5 * first + 0.5 * last;
+            let points = [0.0, 1.0, 0.0]
+                .iter()
+                .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+                .collect();
+            let (round, line) = (
+                kv(1, &[first, first, mid, last, last]),
+                kv(1, &[0.0, 0.0, 1.0, 1.0]),
+            );
+            let n = NurbsSurface::new(round, line, Net::new(3, 2, points).unwrap(), None).unwrap();
+            assert_eq!(n.period_end(ParamAxis::U), None);
+            let n = n.with_period(ParamAxis::U).unwrap();
+            assert_eq!(first + n.period(ParamAxis::U).unwrap(), sum);
+            assert_eq!(n.period_end(ParamAxis::U), Some(last.max(sum)), "{last}");
+            assert_eq!(n.period_end(ParamAxis::V), None);
+        }
     }
 }

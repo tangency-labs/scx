@@ -267,12 +267,17 @@ impl Ivl {
     }
 
     /// The squares of its numbers, none below 0: where it holds 0 the least is 0 itself, which
-    /// `self * self`, blind to the two factors being one, would put below. Not finite: the whole
-    /// line.
+    /// `self * self`, blind to the two factors being one, would put below. An infinite end bounds
+    /// nothing on its side and the other end still does: `[3, inf]` gives about `[9, inf]`, and the
+    /// whole line `[0, inf]`. A NaN end, or ends out of order: the whole line.
+    ///
+    /// Rounded as `*` is; [`Ivl::square_ulp`] goes with the `*_ulp` operations.
     #[must_use]
     #[inline]
     pub fn square(self) -> Self {
-        if !self.is_finite() {
+        // a NaN end fails it too
+        let in_order = self.lo <= self.hi;
+        if !in_order {
             return Self::whole();
         }
         let (least, most) = (self.mig(), self.mag());
@@ -481,6 +486,34 @@ impl Ivl {
             crate::vector3d::sqrt(self.hi),
         );
         Self::new(root.lo.max(0.0), root.hi)
+    }
+
+    /// The squares of its numbers, none below 0 ([`Ivl::square`]), each end rounded one ulp
+    /// outward. The square of an end at 0 or ±1 is exact and is not widened. An infinite end
+    /// bounds nothing on its side and the other end still does, also where only the larger square
+    /// passes the largest double. A NaN end, or ends out of order: the whole line.
+    #[must_use]
+    #[inline]
+    pub fn square_ulp(self) -> Self {
+        // a NaN end fails it too
+        let in_order = self.lo <= self.hi;
+        if !in_order {
+            return Self::whole();
+        }
+        let exact = |m: f64| m == 0.0 || m == 1.0;
+        let (least, most) = (self.mig(), self.mag());
+        let lo = if exact(least) {
+            least
+        } else {
+            // (the square of a tiny end rounds to 0, and its neighbour is below)
+            (least * least).next_down().max(0.0)
+        };
+        let hi = if exact(most) {
+            most
+        } else {
+            (most * most).next_up()
+        };
+        Self::new(lo, hi)
     }
 }
 
@@ -1139,8 +1172,87 @@ mod tests {
         // past the largest double there is no upper end, and the lower one still bounds it
         let far = Ivl::new(1.4e154, 1.0e200).square();
         assert_eq!(far, Ivl::new(0.0, f64::INFINITY));
-        for x in [Ivl::new(1.0, f64::NAN), Ivl::new(2.0, 1.0), Ivl::whole()] {
+        for x in [
+            Ivl::new(1.0, f64::NAN),
+            Ivl::new(f64::NAN, 1.0),
+            Ivl::new(2.0, 1.0),
+        ] {
             assert_eq!(x.square(), Ivl::whole());
+            assert_eq!(x.square_ulp(), Ivl::whole());
+        }
+    }
+
+    /// An infinite end leaves the other end's bound standing, in both roundings.
+    #[test]
+    fn a_square_keeps_the_end_it_knows() {
+        let inf = f64::INFINITY;
+        for square in [Ivl::square, Ivl::square_ulp] {
+            assert_eq!(square(Ivl::whole()), Ivl::new(0.0, inf));
+            assert_eq!(square(Ivl::new(-2.0, inf)), Ivl::new(0.0, inf));
+            for x in [Ivl::new(3.0, inf), Ivl::new(-inf, -3.0)] {
+                let s = square(x);
+                assert!(s.lo <= 9.0 && s.lo > 9.0 - 1e-14 && s.hi == inf, "{s:?}");
+            }
+        }
+        // only the larger square passes the largest double
+        let s = Ivl::new(3.0, 1.0e200).square_ulp();
+        assert_eq!(s, Ivl::new(9.0_f64.next_down(), inf));
+    }
+
+    /// One ulp each way, but at ends whose square is exact without a look at its error.
+    #[test]
+    fn a_square_by_the_ulp_is_one_ulp_out_and_exact_at_0_and_1() {
+        let (least, most) = (0.3_f64 * 0.3, 0.7_f64 * 0.7);
+        let want = Ivl::new(least.next_down(), most.next_up());
+        assert_eq!(Ivl::new(0.3, 0.7).square_ulp(), want);
+        assert_eq!(Ivl::new(-0.7, -0.3).square_ulp(), want);
+        assert_eq!(
+            Ivl::new(-0.3, 0.7).square_ulp(),
+            Ivl::new(0.0, most.next_up())
+        );
+        assert_eq!(Ivl::from(0.0).square_ulp(), Ivl::from(0.0));
+        assert_eq!(Ivl::from(-0.0).square_ulp(), Ivl::from(0.0));
+        assert_eq!(Ivl::from(-1.0).square_ulp(), Ivl::from(1.0));
+        assert_eq!(Ivl::new(-1.0, 0.5).square_ulp(), Ivl::new(0.0, 1.0));
+        // 2^-600 squared is 2^-1200, which rounds to 0: still inside
+        let tiny = Ivl::from(crate::fmath::powi(2.0, -600)).square_ulp();
+        assert_eq!(tiny, Ivl::new(0.0, f64::from_bits(1)));
+    }
+
+    /// Both squares hold the exact squares of both ends (in integers, no rounding), and the one
+    /// by the ulp lies inside the other.
+    #[test]
+    fn squares_hold_the_exact_ones() {
+        use core::cmp::Ordering::{Greater, Less};
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        for i in 0..60_000_u64 {
+            let mut end = || {
+                let (bits, k) = (xorshift(&mut seed), xorshift(&mut seed) >> 20);
+                // exponents over a wide range, and near 1 with few bits
+                let (e, f) = if i % 2 == 0 {
+                    (k % 900, bits >> 12)
+                } else {
+                    (449 + k % 3, (bits & 7) << 49)
+                };
+                f64::from_bits((bits & (1 << 63)) | ((1023 - 450 + e) << 52) | f)
+            };
+            let (a, b) = (end(), end());
+            let x = if i % 5 == 0 {
+                Ivl::from(a)
+            } else {
+                Ivl::new(a.min(b), a.max(b))
+            };
+            let (wide, ulp) = (x.square(), x.square_ulp());
+            assert!(wide.lo <= ulp.lo && ulp.hi <= wide.hi, "{x:?}");
+            let (least, most) = (x.mig(), x.mag());
+            for s in [wide, ulp] {
+                if least == 0.0 {
+                    assert_eq!(s.lo, 0.0, "{x:?}");
+                } else {
+                    assert_ne!(against_exact_product(s.lo, least, least), Greater, "{x:?}");
+                }
+                assert_ne!(against_exact_product(s.hi, most, most), Less, "{x:?}");
+            }
         }
     }
 

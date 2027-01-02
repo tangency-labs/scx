@@ -553,7 +553,7 @@ fn trimmed_retrying(
     let size = match scx_bodyq::tight_body_box(work.body, cx) {
         Ok(b) => b.min().distance(b.max()),
         Err(e) if e.kind() == ErrorKind::Cancelled => return Err(LocalError::Stopped),
-        Err(_) => return Err(first),
+        Err(e) => return Err(LocalDefect::Query(e).into()),
     };
     // the pin's `shorter_ext_dists`: its floor of 1e-9 on the size, longest first
     let size = size.max(1e-9);

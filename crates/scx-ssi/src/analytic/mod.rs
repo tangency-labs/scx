@@ -420,20 +420,14 @@ impl Overlap {
                 return a.point(m).distance(pc) > 0.5 * reach;
             }
             let (p, q) = (a.point(p), a.point(q));
-            let d = q - p;
-            let along = d.dot(d);
-            let t = if along > 0.0 {
-                ((pc - p).dot(d) / along).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let off = scx_num::line::distance_to_segment(pc, p, q);
             // The distance read low by its rounding (the kernel's rounding of copies at the
             // points' size), so a piece of no width is never read wide.
             let size = [p, q, pc]
                 .iter()
                 .flat_map(|x| [x.x, x.y, x.z])
                 .fold(0.0_f64, |m, c| m.max(c.abs()));
-            (p + d * t).distance(pc) - scx_num::tol::rounding_of_copies(size).mm() > 0.5 * reach
+            off - scx_num::tol::rounding_of_copies(size).mm() > 0.5 * reach
         })
     }
 }

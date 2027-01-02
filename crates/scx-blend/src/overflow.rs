@@ -66,6 +66,7 @@ use scx_brep::{Brep, Draft, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -76,7 +77,7 @@ use scx_surface::{Closed, Plane, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::flat::Halt;
-use crate::geom::{bounds, padded};
+use crate::geom::padded;
 use crate::{
     BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, JoinKind,
     Leave, Overflow, Plan, PlanError, Rib, Run,
@@ -411,6 +412,13 @@ pub enum RollWhy {
         /// The face it leaves onto, where it leaves partway.
         onto: Option<FaceId>,
     },
+    /// The chain ends on `face` where its foot changes support, so `face` cuts the section the
+    /// change is at between its two feet (#2724): the sheet of the pieces on either side, run on
+    /// past `face` ([`crate::crease_sheet::cut_seam`]), is not one its trim takes.
+    PartedEnd {
+        /// The end face.
+        face: FaceId,
+    },
     /// An edge the roll trims or checks against is not a line.
     NotLine {
         /// The edge.
@@ -627,6 +635,11 @@ impl RollWhy {
         {
             *edge = to(*edge);
         }
+        if let Self::StripBelowResolution { strip: other, .. }
+        | Self::LensUnresolved { other, .. } = &mut self
+        {
+            *other = to(*other);
+        }
         self
     }
 }
@@ -719,6 +732,11 @@ impl fmt::Display for RollWhy {
                 f,
                 "a rail runs off the face of every edge of the chain, and the trim there is not \
                  built"
+            ),
+            Self::PartedEnd { .. } => write!(
+                f,
+                "the end face cuts the blend where its contact line passes from one face to the \
+                 next, and the trim there is not built"
             ),
             Self::NotLine { .. } => write!(f, "the edge is not a line"),
             Self::NotStrip { .. } => write!(f, "the face is not a strip along the edge"),
@@ -3578,7 +3596,7 @@ impl At<'_> {
             pts.push(Point2::new(x.min(), y.min()));
             pts.push(Point2::new(x.max(), y.max()));
         }
-        let fe = bounds(&pts)
+        let fe = Extent2d::hull(pts)
             .and_then(|b| padded(&b))
             .ok_or_else(|| general.clone())?;
         let mut on = Vec::with_capacity(6);
@@ -3588,7 +3606,7 @@ impl At<'_> {
                 on.push(r.on_blend().point(t));
             }
         }
-        let re = bounds(&on)
+        let re = Extent2d::hull(on)
             .and_then(|b| padded(&b))
             .ok_or_else(|| general.clone())?;
         let reach = 4.0 * self.tol;
@@ -3934,6 +3952,7 @@ impl scx_brep::Located for RollWhy {
             }
             | Self::TracedWall { face }
             | Self::NetRing { face }
+            | Self::PartedEnd { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
             | Self::Leans { face }

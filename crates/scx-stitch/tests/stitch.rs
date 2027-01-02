@@ -16,7 +16,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityKind, FaceRecord,
-    LoopRecord, Operand, Origin, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Located as _, Locus, LoopRecord, Operand, Origin, RegionId, ShellRecord, UseGeom, VertexId,
+    VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -28,8 +29,8 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    Left, Seam, SolidFault, StitchError, StitchRefusal, Stitched, Want, stitch, stitch_along,
-    stitch_within,
+    Left, Seam, SolidFault, StitchDefect, StitchError, StitchRefusal, Stitched, Want, stitch,
+    stitch_along, stitch_within,
 };
 use scx_surface::{Aim, Plane, Surface, curve_curve_gap, point_curve_gap};
 use scx_testkit::bodies::{Kind, generate};
@@ -1394,6 +1395,87 @@ fn within(
     }
     let s = stitch_within(sheets, asked, Want::Sheets, &mut cx)?;
     Ok((s.done.body, s.report))
+}
+
+/// Four squares round the origin whose corners there lie farther apart than what is asked for, each
+/// within it of another: the squares put together have a side of next to no length, and are refused.
+/// The caller never sees that body, so the error names a square by its place among those given, or
+/// among the pieces of the one body given, and a face, edge or vertex of it that the caller finds
+/// under that id in what it gave.
+#[test]
+fn a_result_that_fails_is_named_by_an_entity_the_caller_has() {
+    let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let squares = [
+        quad([at(-0.003, -0.004), at(10., 0.), at(10., 10.), at(0., 10.)]),
+        quad([at(0.003, 0.001), at(0., 10.), at(-10., 10.), at(-10., 0.)]),
+        quad([
+            at(-0.001, 0.004),
+            at(-10., 0.),
+            at(-10., -10.),
+            at(0., -10.),
+        ]),
+        quad([at(-0.003, 0.002), at(0., -10.), at(10., -10.), at(10., 0.)]),
+    ];
+    for sewn in [false, true] {
+        let mut operands = std::collections::BTreeSet::new();
+        for turn in 0..4 {
+            let sheets: Vec<&Brep> = (0..4).map(|k| &squares[(k + turn) % 4]).collect();
+            let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+            let doc = Document::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let all = scx_stitch::gather(&sheets, &mut cx).unwrap().body;
+            let refused = within(&sheets, 0.005, sewn, u64::MAX).unwrap_err();
+            let StitchError::Defect(StitchDefect::Joined { operand, at, cause }) = &refused else {
+                panic!("turn {turn}, sewn {sewn}: {refused:?}")
+            };
+            assert!(matches!(**cause, StitchDefect::Finish(_)), "{cause:?}");
+            // The look for the name is paid: on the least budget that gives it, and not on one less.
+            let on = |limit: u64| within(&sheets, 0.005, sewn, limit).unwrap_err();
+            let (mut short, mut enough) = (0, 1_u64 << 40);
+            while enough - short > 1 {
+                let mid = short + (enough - short) / 2;
+                if on(mid) == refused {
+                    enough = mid;
+                } else {
+                    short = mid;
+                }
+            }
+            assert_eq!(on(enough), refused);
+            let spent = on(short);
+            assert!(matches!(spent, StitchError::Exhausted { .. }), "{spent:?}");
+            assert!(refused.loci().contains(&Locus::Entity(*at)));
+            let k = operand.index();
+            operands.insert(k);
+
+            // The square named: a sheet given, or a piece of the one body given, which is a face.
+            let (body, square) = if sewn {
+                (&all, all.faces().nth(k).unwrap())
+            } else {
+                (sheets[k], sheets[k].faces().next().unwrap())
+            };
+            // What is named is found there by its id, and is the square's, at the common corner.
+            let sides = || square.uses().map(scx_brep::Use::edge);
+            let points: Vec<Point3> = match *at {
+                Entity::Face(f) => {
+                    assert_eq!(body.face(f).unwrap().id(), square.id());
+                    sides().map(|e| e.start().point()).collect()
+                }
+                Entity::Edge(e) => {
+                    assert!(sides().any(|s| s.id() == e));
+                    let e = body.edge(e).unwrap();
+                    vec![e.start().point(), e.end().point()]
+                }
+                Entity::Vertex(v) => {
+                    assert!(sides().any(|s| s.ends().contains(&v)));
+                    vec![body.vertex(v).unwrap().point()]
+                }
+                _ => panic!("{at:?}"),
+            };
+            let near = |p: &Point3| p.distance(Point3::new(0., 0., 0.)) < 0.006;
+            assert!(points.iter().any(near), "turn {turn}, sewn {sewn}: {at:?}");
+        }
+        assert!(operands.len() > 1, "sewn {sewn}: {operands:?}");
+    }
 }
 
 /// Two squares stand below and above a third's plane, each before the outer half of one side of it,

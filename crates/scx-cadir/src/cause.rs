@@ -117,6 +117,14 @@ pub enum Cause {
         /// Its id.
         id: String,
     },
+    /// A net of points multiplied by their weights that has not one weight for each point, finite and
+    /// above 0.
+    Weights {
+        /// Curve or surface.
+        kind: Kind,
+        /// Its id.
+        id: String,
+    },
     /// A carrier of a kind the reader does not read, by the source's name.
     Unsupported {
         /// Curve or surface.
@@ -198,6 +206,7 @@ impl Cause {
             Self::Owner { .. } => "cadir_owner",
             Self::Twice { .. } => "cadir_twice",
             Self::NotFinite { .. } => "cadir_not_finite",
+            Self::Weights { .. } => "cadir_weights",
             Self::Unsupported { .. } => "cadir_unsupported",
             Self::Placement { .. } => "cadir_placement",
             Self::Cycle { .. } => "cadir_cycle",
@@ -225,6 +234,11 @@ impl core::fmt::Display for Cause {
             }
             Self::Twice { kind, id } => write!(f, "{kind} \"{id}\" is listed twice"),
             Self::NotFinite { kind, id } => write!(f, "{kind} \"{id}\" has a number not finite"),
+            Self::Weights { kind, id } => write!(
+                f,
+                "{kind} \"{id}\" has points multiplied by their weights, and not one finite weight \
+                 above 0 for each"
+            ),
             Self::Unsupported { kind, id, name } => {
                 write!(f, "{kind} \"{id}\" is a {name}, which is not read")
             }
@@ -269,6 +283,7 @@ impl scx_brep::Located for Cause {
             | Self::Owner { .. }
             | Self::Twice { .. }
             | Self::NotFinite { .. }
+            | Self::Weights { .. }
             | Self::Unsupported { .. }
             | Self::Placement { .. }
             | Self::Cycle { .. }

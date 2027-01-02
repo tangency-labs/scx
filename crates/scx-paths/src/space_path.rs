@@ -468,17 +468,14 @@ impl SpaceBezier {
     }
 
     /// The span's piece between the parameters `a` and `b` (`0 <= a < b <= 1`), as a span of
-    /// its own over `[0, 1]` (homogeneous de Casteljau, weights kept positive).
+    /// its own over `[0, 1]` ([`scx_nurbs::bezier::part`] of the homogeneous points, weights kept
+    /// positive).
     #[must_use]
     pub fn between(&self, a: f64, b: f64) -> Option<Self> {
         if !(0.0 <= a && a < b && b <= 1.0) {
             return None;
         }
-        let c = self.ctrl();
-        // the part before `b`, then its part after `a / b`
-        let (head, _) = split_at(c, b);
-        let (_, tail) = split_at(&head, a / b);
-        Self::new(&tail)
+        Self::new(&scx_nurbs::bezier::part(self.ctrl(), [a, b]).ok()?)
     }
 
     /// The span as the sketch curve that is the same curve, and the plane it is drawn on, where

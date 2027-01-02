@@ -13,18 +13,18 @@ dependencies = [
 
 [[package]]
 name = "scx-base"
-version = "0.11.0"
+version = "0.13.0"
 
 [[package]]
 name = "scx-field"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "scx-num",
 ]
 
 [[package]]
 name = "scx-field-eval"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "scx-field",
  "scx-num",
@@ -32,11 +32,11 @@ dependencies = [
 
 [[package]]
 name = "scx-fmath"
-version = "0.11.0"
+version = "0.13.0"
 
 [[package]]
 name = "scx-num"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "scx-base",
  "scx-fmath",

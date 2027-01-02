@@ -361,3 +361,44 @@ fn a_crossings_run_is_no_tolerance_of_its_vertex() {
         assert!(l.body.vertices().all(|v| v.accuracy().is_none()));
     }
 }
+
+/// A model that states a coarse accuracy says nothing of the kind of its surfaces (#4145): a pin
+/// that narrows by less than that, its faces written as splines, reads back a cone.
+///
+/// The cut tip is what stays limited here: a face's edges are not read before its surface, so a
+/// rim smaller than the accuracy round a spline's end is taken for a point (`Recognize::rims`).
+/// It keeps its flat where the model states an accuracy finer than the rim.
+#[test]
+fn a_coarse_model_keeps_a_shallow_cone() {
+    let frustum = |foot: f64, top: f64, high: f64| {
+        let doc = Document::default();
+        let outline = segs(&[[0.0, 0.0], [foot, 0.0], [top, high], [0.0, high]]);
+        let outline = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let yz = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let cx = &mut PlainCx::new();
+        let made = scx_make::revolve(&outline, &yz, scx_make::Turn::Full, &mut cx.cx(&doc));
+        let twin = scx_bodyq::nurbs_twin(&made.unwrap().body, &[]).unwrap();
+        let hand = PI * high / 3.0 * (foot * foot + foot * top + top * top);
+        (model(&written(&twin.body)), hand)
+    };
+    let holds = |m: &Model, hand: f64, stated: f64| {
+        let mut m = m.clone();
+        m.tolerance = Some(stated);
+        let r = read_model(&m);
+        let v = volume(&loaded(&r)[0].body);
+        assert!((v - hand).abs() < 1e-6, "stated {stated}: {v} not {hand}");
+    };
+    let (pin, hand) = frustum(4.5, 4.506, 18.0);
+    for stated in [1e-5, 1e-3, 0.01, 0.1] {
+        holds(&pin, hand, stated);
+    }
+    let (tip, hand) = frustum(5.0, 0.004, 10.0);
+    for stated in [1e-5, 1e-4, 1e-3] {
+        holds(&tip, hand, stated);
+    }
+}

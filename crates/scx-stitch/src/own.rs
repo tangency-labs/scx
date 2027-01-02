@@ -195,6 +195,7 @@ fn own_pass(
         one_sided,
         apart: apart.clone(),
         one_sided_sets: Vec::new(),
+        on_wall: None,
     };
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
         b.vertices(budget, stop)?;

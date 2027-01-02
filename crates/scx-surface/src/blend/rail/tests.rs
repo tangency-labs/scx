@@ -4,9 +4,10 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, Hyperbola, Line, Line2};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -20,6 +21,11 @@ use super::{
     station,
 };
 use crate::{Cone, Cylinder, Plane, Surface};
+
+/// A knot no other test's line has, and the pieces [`Blend::piece`] was asked for at it: each cuts a
+/// whole net.
+pub(super) const COUNTED: f64 = 0.0625;
+pub(super) static CUTS: AtomicU32 = AtomicU32::new(0);
 
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
 
@@ -3621,7 +3627,7 @@ impl Ridge {
 
     /// The sampled joint over `[t0, t1]` across the ridge's line, from the near foot
     /// `u = h (t0 + s / q)` ([`Blend::rail_joint_sampled`]).
-    fn joint(&self, t0: f64, t1: f64) -> Result<Option<RailJoint>, RailError> {
+    fn joint(&self, t0: f64, t1: f64) -> Result<Option<RailJoint>, super::JointRefused> {
         let Self {
             s,
             h,
@@ -3758,5 +3764,141 @@ fn a_kink_of_a_closed_support_turns_on_every_copy() {
         // the march's coordinate stays on the copy it reads
         let foot = j.near_knot.x()[0];
         assert!((foot - 8.0 * lift).abs() <= 1e-12, "{lift}: {foot}");
+    }
+}
+
+/// #2399: a round of 1.25 between a flat and a cone that lean toward each other. Their edge is a
+/// hyperbola with an axis of 98 m, whose parameter runs over 0.0073 along the whole of it. A knot's
+/// rate is read over 1/1024 of that parameter, a seventh of the edge, where the cone's normal has no
+/// useful enclosure: past the edge's middle it asked for steps that fell to 1e-12. Over a shorter
+/// span the test passes, and the step it gives is proved, wherever the cone's seam lies.
+#[test]
+fn a_rate_is_read_again_over_a_span_its_test_passes_on() {
+    let (s, c) = (0.400_793_842_001_741_5, 0.916_168_268_503_926_7);
+    let normal = Vec3::new(c, 0.0, s);
+    let flat = plane(
+        Point3::new(12.124_56, 0.0, 0.0),
+        normal,
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let axes = Frame::new(
+        Point3::new(-39_538.699_349_417, 0.0, 90_408.599_288_900),
+        normal,
+        Vec3::new(s, 0.0, -c),
+    );
+    let axis = [98_643.636_816_96, 481.927_781_743_4].map(mm);
+    let edge = Hyperbola::new(axes.unwrap(), axis[0], axis[1], Sense::Forward);
+    let edge = Curve::Hyperbola(edge.unwrap());
+    let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let mut crept = 0;
+    for seam in [-0.4_f64, 0.4, 1.4, 2.7298, 0.0] {
+        let x = Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0);
+        let cone = Cone::new(
+            Frame::new(Point3::ORIGIN, UP, x).unwrap(),
+            mm(18.0),
+            scx_num::fmath::atan(-14.0 / 32.0),
+            Sense::Forward,
+        );
+        let supports = [flat.clone(), Surface::Cone(cone.unwrap())]
+            .map(|s| Support::new(Arc::new(s), Side::Back, rail.clone()));
+        let size = Size::Constant(mm(1.25));
+        let b = Blend::new(supports, edge.clone(), size, Section::Circle).unwrap();
+        // the feet at 0.00606, where the march stalled
+        let turn = (2.7298 - seam) / core::f64::consts::TAU;
+        let seed = [Point2::new(1.227, 34.40), Point2::new(turn, 31.518)];
+        for t in [0.005_9, 0.006_06, 0.006_2] {
+            let k = knot(&b, t, seed, Approach::Above);
+            let mut reads = 0_u32;
+            let shorter = b.rate_shorter(&k, || {
+                reads += 1;
+                Ok::<_, u32>(())
+            });
+            let (over, shorter) = (k.rate(), shorter.unwrap());
+            // paid before each read, and ended by the payment that is refused
+            let mut left = reads;
+            let cut = b.rate_shorter(&k, || {
+                left -= 1;
+                if left == 0 { Err(reads) } else { Ok(()) }
+            });
+            assert!(reads == 0 || cut == Err(reads), "{seam} {t}: {cut:?}");
+            assert!(shorter <= over, "{seam} {t}: {shorter:e} {over:e}");
+            // the march's aim, 0.15 of a contraction
+            let step = 0.15 / shorter;
+            assert!(step > 1e-6, "{seam} {t}: {step:e} for {:e}", 0.15 / over);
+            let next = b.rail_knot(
+                &b.station_from(t + step, b.seed_toward(&k, t + step))
+                    .unwrap(),
+                Approach::Below,
+            );
+            let span = b.rail_span(&k, &next.unwrap());
+            assert!(span.is_ok(), "{seam} {t}: {span:?}");
+            crept += u32::from(0.15 / over < 1e-6);
+        }
+    }
+    assert!(crept > 0, "the knots' own rates ask for no such step");
+}
+
+/// Issue 2892: a wall `z = -s |x|`, its `u = x` up to the line `x = 0`, whose piece past the line
+/// runs on over it only to `x = -a^2 / (4 b)` (`x = a u + b u^2`; `u` less [`COUNTED`]): from `-0.01` that piece has no
+/// station. The refusal says so and names half the way to the line from that one failed solve: two
+/// pieces are cut, whatever the number of spans across. Nearer than the fold the step is joined,
+/// and a step whose far end alone has no station names no shorter one.
+#[test]
+fn a_far_piece_without_a_station_at_the_start_is_cut_once() {
+    let (s, a, b) = (1e-6, 0.01, 1.0);
+    for spans in [1_u32, 4, 16, 64] {
+        let rows = [-1.0, -0.5, 0.0, 0.5 * a, a + b];
+        let points = (rows.iter())
+            .flat_map(|x| {
+                (0..=spans).map(move |k| {
+                    [
+                        *x,
+                        -1.0 + 5.0 * f64::from(k) / f64::from(spans),
+                        -s * x.abs(),
+                    ]
+                })
+            })
+            .collect();
+        let ku = [-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0].map(|u| u + COUNTED);
+        let ku = KnotVector::new(2, ku.to_vec()).unwrap();
+        let mut kv: Vec<f64> = (0..=spans).map(f64::from).collect();
+        kv.insert(0, 0.0);
+        kv.push(f64::from(spans));
+        let kv = KnotVector::new(1, kv).unwrap();
+        let net = Net::new(5, spans as usize + 1, points).unwrap();
+        let wall = NurbsSurface::new(ku, kv, net, None).unwrap();
+        let (ridge, line, _) = ridge_round(s);
+        let line = KnotLine {
+            knot: COUNTED,
+            ..line
+        };
+        let [_, floor] = ridge.supports().clone();
+        let wall = Support::new(
+            Arc::new(Surface::Nurbs(Arc::new(wall))),
+            ridge.supports()[0].side(),
+            ridge.supports()[0].rail().clone(),
+        );
+        let (spine, size) = (ridge.spine().clone(), ridge.size().clone());
+        let round = Blend::new([wall, floor], spine, size, ridge.section()).unwrap();
+        let v = 0.4 * f64::from(spans);
+        let at = |t: f64| {
+            let seed = [Point2::new(t + COUNTED, v), Point2::new(t, -1.0)];
+            knot(&round, t, seed, Approach::Above)
+        };
+        let ask = |t0: f64| {
+            CUTS.store(0, Ordering::Relaxed);
+            let got = round.rail_joint_sampled(line, &at(t0), None, 0.01, None, 1e-5);
+            (got, CUTS.load(Ordering::Relaxed))
+        };
+        let (got, cut) = ask(-0.01);
+        let refused = got.unwrap_err();
+        let t = [-0.01, 0.01];
+        assert_eq!(refused.cause, RailError::KnotLine { t }, "{spans}");
+        let nearer = refused.nearer.unwrap();
+        assert!((nearer + 0.005).abs() < 2.0 * s, "{spans}: {nearer}");
+        assert_eq!(cut, 2, "{spans}");
+        let (got, cut) = ask(-10.0 * s);
+        assert!(matches!(got, Ok(Some(_))), "{spans}: {got:?}");
+        assert_eq!(cut, 2, "{spans}");
     }
 }

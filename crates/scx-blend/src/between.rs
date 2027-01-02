@@ -142,6 +142,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{Blend, Section, Side, Support};
 use scx_surface::{Aim, Cylinder, Short, Surface, pcurve_of};
 
+use crate::balance::on_balance;
 use crate::insert::{NoItems, reported};
 use crate::{MadeBlend, Size};
 
@@ -837,16 +838,16 @@ fn fill_as_asked(
         return Err(BetweenError::TwoSolids);
     }
     let (seat, apart) = seat?;
-    let before = budget.used();
+    let before = budget.uncounted();
     let stands = |i: usize, budget: &mut Budget| {
         let wall = if i == 0 { &wall_a } else { &wall_b };
         wall.stands(body, budget, cx.stop)
     };
     let asked = rounds_asked(zone, stands, gap, asks, budget, cx.stop)?;
     cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
+        .note_charged(budget.uncounted().saturating_sub(before));
     let pair = Pair { shapes, apart };
-    let before = budget.used();
+    let before = budget.uncounted();
     let mut work = Work {
         budget: &mut *budget,
         stop: cx.stop,
@@ -858,7 +859,7 @@ fn fill_as_asked(
         ))
     });
     cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
+        .note_charged(budget.uncounted().saturating_sub(before));
     let ((balls, frees), asks) = told?;
     let asks = &asks;
     let whole = strips(shapes, apart, &balls);
@@ -917,7 +918,7 @@ impl Place<'_> {
         } = self;
         let [strip_a, strip_b] = &strips;
         let ground = Ground::new(&strips, balls, frees).ok_or(BetweenError::Definition)?;
-        let before = budget.used();
+        let before = budget.uncounted();
         let (on_a, on_b) = ((strip_a, wall_b.faces), (strip_b, wall_a.faces));
         let mut floors = Floors::new(body, seat);
         let read_a = wall_a.over(&mut floors, on_a, &ground, budget, cx.stop)?;
@@ -940,7 +941,7 @@ impl Place<'_> {
         let [front, behind] = balls;
         let on = [starts(front)?, starts(behind)?];
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         let clear = self.kept_clear(&mut floors, strips, &reach, budget, cx)?;
         // a curve is united on its chord where nothing but the filling is between the two, and as it
         // is where something is: told by the shape, before either is made
@@ -1092,7 +1093,7 @@ impl Place<'_> {
                 .any(|l| l.on.contains(&f) || l.drawn_in.contains(&f))
         };
         // the filling ends on a level plane at or past its ends, it never runs into one
-        let before = budget.used();
+        let before = budget.uncounted();
         let mut others: Vec<FaceId> = Vec::new();
         let faces = Work {
             budget: &mut *budget,
@@ -1117,7 +1118,7 @@ impl Place<'_> {
             }
         }
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         if others.is_empty() {
             return Ok(strips);
         }
@@ -1130,10 +1131,10 @@ impl Place<'_> {
                 allowance: 2.0 * behind.depth,
                 width: LEAST_ZONES * zone,
             };
-            let before = budget.used();
+            let before = budget.uncounted();
             let near = faces_contact(&made.body, &[of_wall], body, &others, aim, budget, cx.stop);
             cx.scratch
-                .note_charged(budget.used().saturating_sub(before));
+                .note_charged(budget.uncounted().saturating_sub(before));
             let gap = match near {
                 Ok(near) => near.gap,
                 // as near as the numbers tell: the bracket stands
@@ -1570,30 +1571,21 @@ impl Filling {
     }
 }
 
-/// `f`, a Boolean, on what `budget` has left, charging it the `work` it reports: that is on a
-/// budget of its own, which the scratch does not carry.
+/// `f`, a Boolean whose report states `work`, on what `budget` has left ([`on_balance`]).
 fn metered<T>(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Cx<'_>) -> Result<T, BooleanError>,
     work: impl FnOnce(&T) -> u64,
 ) -> Result<T, BetweenError> {
-    let before = budget.used();
-    let done = cx.metered(budget, f).map_err(|e| match e {
-        BooleanError::Exhausted { limit } => BetweenError::Exhausted(Exhausted { limit }),
-        BooleanError::Cancelled => BetweenError::Stopped,
-        e => BetweenError::Union(Box::new(e)),
-    })?;
-    let noted = budget.used().saturating_sub(before);
-    let extra = work(&done).saturating_sub(noted);
-    cx.scratch.note_charged(extra);
-    budget.record(extra);
-    if budget.used() > budget.limit() {
-        return Err(BetweenError::Exhausted(Exhausted {
-            limit: budget.limit(),
-        }));
-    }
-    Ok(done)
+    let spent = |x| BetweenError::Exhausted(x);
+    on_balance(budget, cx, f, |r| r.as_ref().map_or(0, work))
+        .map_err(spent)?
+        .map_err(|e| match e {
+            BooleanError::Exhausted { limit } => spent(Exhausted { limit }),
+            BooleanError::Cancelled => BetweenError::Stopped,
+            e => BetweenError::Union(Box::new(e)),
+        })
 }
 
 /// The faces of a filling, as they are looked for in the united body ([`placed`]).

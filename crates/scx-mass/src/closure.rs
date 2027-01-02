@@ -52,6 +52,7 @@
 use std::borrow::Cow;
 
 use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_num::consts::GAUSS_LEGENDRE_3;
 use scx_num::eft::two_sum_error;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -947,13 +948,6 @@ pub(crate) fn vertex_about(vertex: Point3, reference: Vec3) -> (Vec3, Vec3) {
     less(vertex - ORIGIN, reference)
 }
 
-/// The 3-point Gauss rule's nodes and weights on `[-1, 1]`.
-const GAUSS3: [(f64, f64); 3] = [
-    (-0.774_596_669_241_483_377_035_853_079_956_480, 5.0 / 9.0),
-    (0.0, 8.0 / 9.0),
-    (0.774_596_669_241_483_377_035_853_079_956_480, 5.0 / 9.0),
-];
-
 /// `weight` times the terms of `set` at `x` (about the reference) with area vector `n`,
 /// added to `out`: the volume terms' flux, and the area terms' over the part of `n` along
 /// the face's unit normal `facing` (none where the face has none).
@@ -990,7 +984,7 @@ pub(crate) fn ruled(
     out: &mut [f64],
 ) {
     let xw = c - a;
-    for (node, wg) in GAUSS3 {
+    for (node, wg) in GAUSS_LEGENDRE_3 {
         let w = 0.5 + 0.5 * node;
         let x = a * (1.0 - w) + c * w;
         let xt = da * (1.0 - w) + dc * w;
@@ -1016,7 +1010,7 @@ pub(crate) fn ruled_rounding(
     let len = set.len();
     let xw = c - a;
     let slope = slope + (abs3(da) + abs3(dc)) * gamma(3);
-    for (node, wg) in GAUSS3 {
+    for (node, wg) in GAUSS_LEGENDRE_3 {
         let w = 0.5 + 0.5 * node;
         let x = a * (1.0 - w) + c * w;
         let xt = da * (1.0 - w) + dc * w;
@@ -1177,7 +1171,7 @@ pub(crate) fn fan(set: Set, facing: Option<Vec3>, points: &[Vec3], out: &mut [f6
             .unwrap_or(p);
         let side = q - p;
         size += 0.5 * (p - centre).cross(side).length();
-        for (node, wg) in GAUSS3 {
+        for (node, wg) in GAUSS_LEGENDRE_3 {
             let t = 0.5 + 0.5 * node;
             // The ruled patch's area vector is minus the polygon's right-hand one.
             let rail = (p + side * t, side);
@@ -1227,13 +1221,13 @@ pub(crate) fn fan_rounding(set: Set, points: &[Vec3], off: &[Vec3], out: &mut [f
         };
         let side = q - p;
         let side_off = dp + dq + abs3(side) * gamma(1);
-        for (node, along) in GAUSS3 {
+        for (node, along) in GAUSS_LEGENDRE_3 {
             let t = 0.5 + 0.5 * node;
             let c = p + side * t;
             let c_off = dp * (1.0 - t) + dq * t + (abs3(p) + abs3(side)) * gamma(3);
             let xw = c - centre;
             let xw_off = centre_off + c_off + abs3(xw) * gamma(1);
-            for (node, across) in GAUSS3 {
+            for (node, across) in GAUSS_LEGENDRE_3 {
                 let w = 0.5 + 0.5 * node;
                 let x = centre * (1.0 - w) + c * w;
                 let sizes = abs3(centre) * (1.0 - w) + abs3(c) * w;

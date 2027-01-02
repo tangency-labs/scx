@@ -10,7 +10,7 @@
 //! ([`Own`]), the difference of the two origins exactly, and all of it as intervals rounded outward.
 //! The clip's own cuts are asked only where they are, as the parameters the answer keeps.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 
 use scx_num::certified::gamma;
 use scx_num::expansion::Expansion;
@@ -18,6 +18,7 @@ use scx_num::fmath;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 
 use scx_surface::Surface;
 
@@ -302,8 +303,7 @@ fn round(value: Ivl, [al, be]: [Ivl; 2], cuts: &[f64]) -> Option<Vec<(f64, Sweep
     let mut runs = Vec::with_capacity(2);
     for (&cut, sign) in cuts.iter().zip([-1.0, 1.0]) {
         // (Past a touch the arc cosine is not a number, and so is no bound.)
-        let [one, other] =
-            offs.map(|off| cut + ((phi + sign * off - cut + PI).rem_euclid(TAU) - PI));
+        let [one, other] = offs.map(|off| cut + wrap_angle(phi + sign * off - cut));
         if !(one.is_finite() && other.is_finite()) {
             return None;
         }

@@ -78,6 +78,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -1858,8 +1859,9 @@ pub fn circle_on_row(
 /// the surface are each the projection or miss it: a plane's affine uv is the orthogonal
 /// projection, a cylinder's, sphere's or torus's parallel and chart the radial one, while a
 /// cone's ruling and chart keep the height and so miss its nearest point by `d tan` of the
-/// half-angle at a distance `d` ([`PcurveError::Inexact`] past the tolerance). A closed form
-/// that misses the projection gives way to the chart's.
+/// half-angle at a distance `d` ([`PcurveError::Inexact`] past the tolerance). A circle about a
+/// cone's axis is given its parallel at the height of its feet ([`near_form`]), which is the
+/// projection. A closed form that misses the projection gives way to the chart's.
 ///
 /// What it does not bound is the gap `|S(p(t)) - C(t)|` itself, up to `within` plus the
 /// tolerance: the caller certifies and records it (`scx_surface::pcurve_edge_gap`).
@@ -1942,7 +1944,15 @@ fn projection(
     for (f, &p) in feet.iter_mut().zip(&points) {
         *f = nearest(surface, p).ok_or(no_form)?;
     }
+    // A circle's image all at or past a cone's apex lies on no part of it, however near its points are.
+    let past_apex = |pc: &Curve2| match (curve, surface) {
+        (Curve::Circle(c), Surface::Cone(s)) => ts.iter().all(|&t| !on_nappe(s, c, pc.point(t).y)),
+        _ => false,
+    };
     let onto = |pc: &Curve2| {
+        if past_apex(pc) {
+            return Err(no_form);
+        }
         for (&t, &f) in ts.iter().zip(&feet) {
             let miss = (surface.point(pc.point(t)) - f).length();
             if miss.is_nan() || miss > tol {
@@ -1964,6 +1974,13 @@ fn projection(
         },
         None => no_form,
     };
+    // A cone's own form keeps the circle's height, which is not that of its feet.
+    if matches!(surface, Surface::Cone(_))
+        && let Some(pc) = near()
+        && onto(&pc).is_ok()
+    {
+        return Ok(pc);
+    }
     let flat = matches!(surface, Surface::Plane(_) | Surface::Cylinder(_));
     let chart = match forms {
         Forms::Flat if !flat => None,
@@ -2078,7 +2095,13 @@ pub fn near_form(
         }
         Surface::Cone(s) => {
             let (axes, u) = (Axes::new(s.frame(), s.sense()), s.domain().u);
-            turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h, near))
+            // The height of the circle's foot, as `Cone::closest` has it: at the circle's own the
+            // image is the farther off the more the cone opens.
+            let (r, k) = (s.radius().mm(), s.slope());
+            let foot = |h: f64, rho: f64| ((rho - r) * k + h) / (k * k + 1.0);
+            turn(u)
+                .and_then(|a| parallel(c, &axes, over, a, u, foot, near))
+                .filter(|pc| on_nappe(s, c, pc.point(over.min()).y))
         }
         Surface::Sphere(s) => {
             let (axes, u) = (Axes::new(s.frame(), s.sense()), s.domain().u);
@@ -3336,6 +3359,16 @@ fn place(start: f64, s: Sense, t0: f64, arcs: Arcs, window: ParamDomain) -> f64 
         .unwrap_or(a)
 }
 
+/// Whether the parallel of the cone `s` at `v`, read of the circle `c`, is a circle of its one nappe: its
+/// radius is above what it rounds by, from its own two terms and from the circle's radius and place.
+/// At the apex and past it the nearest point of the cone is the apex, not that parallel
+/// ([`crate::Cone::closest`]).
+fn on_nappe(s: &Cone, c: &Circle, v: f64) -> bool {
+    let (r, along) = (s.radius().mm(), s.slope() * v);
+    let size = c.radius().mm() + (c.frame().origin() - s.frame().origin()).length();
+    r + along > gamma(64) * (r.abs() + along.abs() + size)
+}
+
 /// A circle about the axis (a parallel): `u` the arc parameter of the azimuth, `v` fixed at
 /// `v_of(h, rho)` for the circle's height `h` along the axis and its radius `rho`. `None`
 /// when the circle's axis or centre is not within `near` of the surface's axis (`NEAR`, or
@@ -3585,7 +3618,7 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d, own: bool) -> [Optio
                 };
                 let about = if own { back(oe) } else { origin };
                 let [th0, thq] = [t0, tq].map(|t| angle(back(edge(t)), about));
-                let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
+                let d = wrap_angle(thq - th0);
                 let sense = if d >= 0.0 {
                     Sense::Forward
                 } else {
@@ -3757,7 +3790,7 @@ fn conic_copy(
     };
     let read = |t: f64| angle(curve.point(t) + shift);
     let (th0, thq) = (read(t0), read(tq));
-    let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
+    let d = wrap_angle(thq - th0);
     let sense = if d >= 0.0 {
         Sense::Forward
     } else {
@@ -6696,6 +6729,79 @@ mod tests {
         .unwrap();
         let s = Surface::Procedural(Procedural::new(r).unwrap().into());
         assert!(pcurve_of(&c, &s, span(-0.5, 1.0), res(1e-9)).is_err());
+    }
+
+    /// PF13126: a circle beside a cone, 0.2 off it square to its wall, has its image at the feet of its
+    /// points, whichever way the cone opens or faces. At the circle's own height it was 0.2 over the
+    /// cosine of the half angle off.
+    #[test]
+    fn a_circle_beside_a_cone_has_its_image_at_its_feet() {
+        for (half, sense) in [
+            (0.1, Sense::Forward),
+            (0.9, Sense::Forward),
+            (-0.9, Sense::Forward),
+            (0.9, Sense::Reversed),
+        ] {
+            let cone = Cone::new(Frame::WORLD, mm(5.0), half, sense).unwrap();
+            let s = Surface::Cone(cone);
+            for by in [0.2, -0.2] {
+                let on = s.point(Point2::new(0.0, 0.7));
+                let p = on + *cone.normal(Point2::new(0.0, 0.7)).unwrap() * by;
+                let f = Frame::new(Point3::new(0.0, 0.0, p.z), Vec3::Z, Vec3::X).unwrap();
+                let q = Curve::Circle(Circle::new(f, mm(p.x), Sense::Forward).unwrap());
+                let over = span(0.0, 6.0);
+                let near = near_form(&q, &s, over, mm(0.21)).unwrap();
+                let foot = pcurve_of_projection(&q, &s, over, res(1e-5), mm(0.21)).unwrap();
+                for (pc, t) in [&near, &foot]
+                    .into_iter()
+                    .flat_map(|pc| samples(over).map(|t| (pc, t)))
+                {
+                    let off = s.point(pc.point(t)).distance(q.point(t));
+                    assert!((off - 0.2).abs() < 1e-12, "{half} {sense:?} {by}: {off}");
+                }
+                assert!(matches!(foot, Curve2::AngleLine(_)), "{foot:?}");
+            }
+        }
+    }
+
+    /// PF13126: a circle about a cone's axis whose foot is at the apex or past it has no parallel, in
+    /// either function, whichever way the cone opens and whatever its radius at its frame; nor has a tiny
+    /// one whose own height is past the apex. One with its foot on the nappe has.
+    #[test]
+    fn a_circle_whose_foot_is_past_a_cones_apex_has_no_parallel() {
+        let k = 10.0;
+        for radius in [0.0, 1.0] {
+            for up in [1.0, -1.0] {
+                let half = fmath::atan(k) * up;
+                let cone = Cone::new(Frame::WORLD, mm(radius), half, Sense::Forward).unwrap();
+                let s = Surface::Cone(cone);
+                let apex = cone.pole().v;
+                // from the apex along the nappe, and the circle's radius
+                for (h, rho, laid) in [
+                    (-0.000_24, 2e-5, false),
+                    (-0.000_35, 2e-5, false),
+                    (-0.000_2, 2e-5, false),
+                    (-1e-7, 1e-7, true),
+                    (-3e-7, 2e-8, false),
+                    (0.000_1, 2e-5, true),
+                    (0.1, 1.001, true),
+                ] {
+                    let f = Frame::new(Point3::new(0.0, 0.0, apex + up * h), Vec3::Z, Vec3::X);
+                    let c = Circle::new(f.unwrap(), mm(rho), Sense::Forward).unwrap();
+                    let (c, over) = (Curve::Circle(c), span(0.0, 6.0));
+                    let near = near_form(&c, &s, over, mm(0.002));
+                    let foot = pcurve_of_projection(&c, &s, over, res(1e-5), mm(0.002));
+                    let what = format!("{radius} {up} {h} {rho}: {near:?} {foot:?}");
+                    assert_eq!(near.is_some(), laid, "{what}");
+                    let past = |pc: &Curve2| cone.radius().mm() + cone.slope() * pc.point(1.0).y;
+                    if laid {
+                        assert!(past(&near.unwrap()) > 0.0 && past(&foot.unwrap()) > 0.0);
+                    } else {
+                        assert!(foot.is_err(), "{what}");
+                    }
+                }
+            }
+        }
     }
 
     /// Row PF8463: a spindle's seam, turned and slid 5e-6 and 9e-6 along the axis, beside the

@@ -205,6 +205,8 @@ fn made_at(
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut rec = Recognize {
         accuracy: Accuracy::new(Length::from_mm(acc)).unwrap(),
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget: &mut budget,
         stop: &stop,
@@ -340,12 +342,17 @@ fn a_line_square_to_the_axis_revolves_to_its_plane_facing_as_trimmed() {
 
 /// A line that meets the axis sweeps the cone with its apex there; one that passes within
 /// `e` of the axis sweeps a hyperboloid within `e` of that cone, recognised with deviation
-/// `e` up to the allowance and procedural past it.
+/// `e` up to 1e-5 and procedural past it, though the file is accurate to more (#4145).
 #[test]
 fn an_oblique_line_revolves_to_a_cone_or_a_hyperboloid() {
     let a = ax();
     let d = a.dir(1.0, 0.0, 1.0) * 0.5_f64.sqrt();
-    for (e, want) in [(0.0, Some(0.0)), (1e-4, Some(1e-4)), (0.5, None)] {
+    for (e, want) in [
+        (0.0, Some(0.0)),
+        (5e-6, Some(5e-6)),
+        (1e-4, None),
+        (0.5, None),
+    ] {
         let mut w = W::default();
         let o = a.at(0.0, e, 2.0);
         let l = w.line(o, d, 1.0);
@@ -390,11 +397,12 @@ fn an_oblique_line_revolves_to_a_cone_or_a_hyperboloid() {
 }
 
 /// A circle centred on the axis sweeps its sphere, facing as the trimmed half runs; one
-/// centred within the allowance of the axis is that sphere within its distance.
+/// centred within 1e-5 of the axis is that sphere within its distance, and one farther off the
+/// surface it sweeps, however coarse the file's accuracy (#4145).
 #[test]
 fn a_circle_about_a_point_of_the_axis_revolves_to_its_sphere() {
     let a = ax();
-    for (off, sense) in [(0.0, true), (0.0, false), (5e-4, true)] {
+    for (off, sense) in [(0.0, true), (0.0, false), (5e-6, true)] {
         let mut w = W::default();
         let c = a.at(off, 0.0, 1.0);
         // In the plane of the axis and x: angle 0 on the axis, pi / 2 on the +x side.
@@ -413,6 +421,22 @@ fn a_circle_about_a_point_of_the_axis_revolves_to_its_sphere() {
             revolution_on(&s, &a, back(g), &ts, off * (1.0 + 1e-9) + 1e-12);
         }
     }
+    let mut w = W::default();
+    let c = a.at(5e-4, 0.0, 1.0);
+    let k = w.circle(c, a.y, a.v, 3.0);
+    let t = w.trimmed(k, [0.0, PI], true);
+    let id = w.revolved(t, &a);
+    let read = w.read(id, MM);
+    assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Revolution)));
+    let (s, dev) = made(&read, Some(&box_around(c, 8.0))).unwrap();
+    assert_eq!((kind(&s), dev), ("procedural", None));
+    revolution_on(
+        &s,
+        &a,
+        circle_g(c, a.v, a.x, 3.0),
+        &[0.3, FRAC_PI_2, 2.8],
+        1e-9,
+    );
 }
 
 /// The half written whole turns off is the same half. The reader takes no number of 1e9 or more,
@@ -457,12 +481,12 @@ fn a_circles_trims_are_read_turns_off_and_refused_past_telling() {
 }
 
 /// A circle in a plane through the axis sweeps its torus; one turned out of that plane by
-/// `gamma` is that torus within `2 r sin(gamma / 2)` while that is within the allowance, and
+/// `gamma` is that torus within `2 r sin(gamma / 2)` while that is within 1e-5, and
 /// past it the procedural revolution of its whole turn, for a caller that can place it.
 #[test]
 fn a_circle_in_a_plane_of_the_axis_revolves_to_its_torus() {
     let a = ax();
-    for gamma in [0.0, 2e-4, 1e-2] {
+    for gamma in [0.0, 2e-6, 2e-4, 1e-2] {
         let mut w = W::default();
         let c = a.at(10.0, 0.0, 0.0);
         let (sg, cg) = fmath::sin_cos(gamma);
@@ -471,7 +495,7 @@ fn a_circle_in_a_plane_of_the_axis_revolves_to_its_torus() {
         let id = w.revolved(k, &a);
         let read = w.read(id, MM);
         let chord = 2.0 * 2.0 * fmath::sin(gamma / 2.0);
-        if chord > ACC {
+        if chord > crate::geom::KIND {
             assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Revolution)));
             let (s, dev) = made(&read, Some(&box_around(a.c, 20.0))).unwrap();
             assert_eq!((kind(&s), dev), ("procedural", None));
@@ -621,6 +645,20 @@ fn an_extruded_line_or_circle_is_its_plane_or_cylinder() {
         )
     };
     along(&g, dir, &s, 1e-11);
+    // An ellipse 2e-4 longer than wide is 1e-4 from the circle of its mean: the file's accuracy
+    // is coarser, and it stays the ellipse it is; one 4e-6 longer is that circle (#4145).
+    for (more, want) in [(4e-6, "cylinder"), (2e-4, "nurbs")] {
+        let mut w = W::default();
+        let place = w.place(c, Vec3::Z, Vec3::X);
+        let e = w.add(format!("ELLIPSE('',#{place},{},4.)", real(4.0 + more)));
+        let id = w.extruded(e, Vec3::Z, 1.0);
+        let (s, dev) = made(&w.read(id, MM), Some(&box_around(c, 8.0))).unwrap();
+        assert_eq!(kind(&s), want, "{more}");
+        assert!(
+            dev.is_none_or(|d| d.mm() <= 0.5 * more * (1.0 + 1e-6)),
+            "{dev:?}"
+        );
+    }
 }
 
 /// A circle extruded askew is the exact extrusion of the standard over the box's piece of
@@ -689,9 +727,9 @@ fn an_offset_of_a_revolved_quadric_is_its_closed_form() {
             on(&s, p + unit * 0.5, n, 1e-12);
         }
     }
-    // The skew line within the allowance: a cone within 1e-4, so its offset waits.
+    // The skew line within 1e-5 of the axis: a cone within that, so its offset waits.
     let mut w = W::default();
-    let l = w.line(a.at(0.0, 1e-4, 2.0), a.dir(1.0, 0.0, 1.0), 1.0);
+    let l = w.line(a.at(0.0, 5e-6, 2.0), a.dir(1.0, 0.0, 1.0), 1.0);
     let rev = w.revolved(l, &a);
     let id = w.offset(rev, 0.5);
     assert_eq!(

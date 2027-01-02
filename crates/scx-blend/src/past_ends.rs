@@ -163,7 +163,7 @@ fn walks_past(
         return Ok(false);
     }
     let faces = crate::geom::faces(body, &plan, 0, tolerance, opts.fit, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     let faces = match faces {
         Ok(f) => f,
         Err(crate::GeomError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),

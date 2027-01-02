@@ -441,3 +441,71 @@ fn a_rod_too_wide_for_its_cone_is_found_out_of_order_round_their_ruling() {
         "{refused:?}"
     );
 }
+
+/// The faces at the line leave it in one direction, so their order is read only as far out as the other edges of
+/// those faces leave free (#2468). A pocket in the block's face close beside the line leaves the edge, its uses and
+/// its surfaces as they were, and a check of that edit asks its order again, as it does where the pocket is taken
+/// away. A wider record on an edge of the block's far face does not. The earlier result is one that does not prove,
+/// so each edge not asked stays owed.
+#[test]
+fn a_pocket_beside_a_tied_edge_asks_its_order_again() {
+    let doc = Document::default();
+    let stop = Stop::new();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let (drum, brick) = pair(0.0, doc);
+    let plain = boolean(&drum, &brick, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let edge = (plain.edges().find(|e| e.fins().len() == 4)).unwrap().id();
+    // in the face x = 1, a ten thousandth off the line
+    let (z, along) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let at = Frame::new(Point3::new(1.0, 0.0201, 0.5), z, along).unwrap();
+    let mm = Length::from_mm;
+    let tool = cylinder(&at, mm(0.02), mm(0.3), &doc).unwrap().body;
+    let beside = boolean(&plain, &tool, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    // the edge x = 2, y = 0.5, on no face of the line's edge
+    let away = (plain.edges())
+        .find(|e| {
+            let on = |p: Point3| (p.x - 2.0).abs() < 1e-9 && (p.y - 0.5).abs() < 1e-9;
+            on(e.start().point()) && on(e.end().point())
+        })
+        .unwrap()
+        .id();
+    let mut d = plain.edit();
+    d.edge_mut(away).unwrap().accuracy = Some(std::sync::Arc::new(scx_num::cert::Recorded {
+        acc: scx_num::units::Accuracy::new(mm(2e-5)).unwrap(),
+        basis: scx_num::cert::Basis::Measured,
+    }));
+    let far = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    for (now, was, asked) in [
+        (&beside, &plain, true),
+        (&plain, &beside, true),
+        (&far, &plain, false),
+        (&plain, &far, false),
+    ] {
+        let changed = now.edges_since(was, &now.changed_since(was).unwrap());
+        assert!(!changed.contains(&edge), "the edge is as it was");
+        let sampling = Settings::new().with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &sampling, &mut scratch, &stop, &NoTrace);
+        let earlier = check(was, &mut cx, Scope::Feature).unwrap();
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let edited =
+            scx_check::check_edit(now, was, Some(&earlier), &mut cx, Scope::Feature).unwrap();
+        let since =
+            scx_check::check_since(now, was, Some(&earlier), &[], &mut cx, Scope::Feature).unwrap();
+        let order = (
+            scx_brep::Entity::Edge(edge),
+            scx_num::cert::Owed::RadialOrderAtPoint,
+        );
+        for f in [&edited, &since] {
+            assert_eq!(f.unchecked.contains(&order), !asked, "{:?}", f.unchecked);
+            assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+        }
+    }
+}

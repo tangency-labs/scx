@@ -552,7 +552,7 @@ fn pts(points: &[(f64, f64, f64)]) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Points(points.iter().map(|&(x, y, z)| p(x, y, z)).collect()),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -818,7 +818,7 @@ fn chain_of(body: &Brep, edges: Vec<EdgeId>) -> BoundaryCurve {
             edges,
         },
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -902,7 +902,7 @@ fn a_point_side_makes_a_three_sided_patch() {
     let apex = BoundaryCurve {
         source: CurveSource::Point(p(0.0, 0.0, 0.0)),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     };
     let x = pts(&[(5.0, 0.0, 0.0), (0.0, 0.0, 0.0)]);
     let y = pts(&[(0.0, 5.0, 0.0), (0.0, 0.0, 0.0)]);
@@ -918,7 +918,7 @@ fn a_point_side_makes_a_three_sided_patch() {
     let nope = BoundaryCurve {
         source: CurveSource::Point(p(f64::NAN, 0.0, 0.0)),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     };
     assert!(matches!(
         surface(
@@ -989,7 +989,7 @@ fn held(body: &Brep, at: Point3, order: EndOrder) -> BoundaryCurve {
             edge: edge_at(body, at),
         },
         order,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -1204,7 +1204,7 @@ fn curve_side(curve: scx_curve::Curve, lo: f64, hi: f64) -> BoundaryCurve {
             scx_num::extent1d::Extent1d::new(lo, hi).unwrap(),
         )),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -1683,7 +1683,10 @@ fn conditions_on_both_ways_with_curves_inside() {
 
 /// `c` at the tangent strength `strength`.
 fn strong(c: BoundaryCurve, strength: f64) -> BoundaryCurve {
-    BoundaryCurve { strength, ..c }
+    BoundaryCurve {
+        strength: Some(strength),
+        ..c
+    }
 }
 
 /// The held edge of `flat(0, 10, 0)` at the strength `sigma`.
@@ -2069,7 +2072,7 @@ fn fillet(l: f64, r: f64, z: f64) -> BoundaryCurve {
             Extent1d::new(0.0, 1.0).unwrap(),
         )),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -2135,7 +2138,7 @@ fn a_strength_on_a_single_held_curve_scales_its_cross_derivative() {
     let a = flat(0.0, 10.0, 0.0);
     let net = |sigma: f64| {
         let mut edge = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
-        edge.strength = sigma;
+        edge.strength = Some(sigma);
         held_network(
             &[edge],
             &[
@@ -2162,7 +2165,7 @@ fn a_strength_on_a_single_held_curve_scales_its_cross_derivative() {
     }
     for sigma in [0.0, -1.0, f64::NAN] {
         let mut edge = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
-        edge.strength = sigma;
+        edge.strength = Some(sigma);
         let r = boundary_surface(
             &[edge],
             &[
@@ -2339,7 +2342,7 @@ fn one_curve_across_a_held_curve_and_held_curves_across_one() {
     // at strength 2 the edge's cross derivative is twice strength 1's
     let one = held_network(&[g1()], &[line(0.0)]);
     let mut twice = g1();
-    twice.strength = 2.0;
+    twice.strength = Some(2.0);
     let two = held_network(&[twice], &[line(0.0)]);
     on_rectangle(&two);
     for k in 0..=8 {
@@ -2658,7 +2661,7 @@ fn through(body: &Brep, edge: EdgeId, order: EndOrder) -> BoundaryCurve {
             edge,
         },
         order,
-        strength: 1.0,
+        strength: None,
     }
 }
 

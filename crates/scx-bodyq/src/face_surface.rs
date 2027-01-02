@@ -167,16 +167,19 @@ impl<'a> FaceSurface<'a> {
         let dom = self.surface().domain();
         let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
             ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
-            _ => d.up_to_cut(lo, hi),
+            _ => (lo, hi),
         };
-        let b = self.domain;
-        let (x0, x1) = clip(b.x_min(), b.x_max(), dom.u);
-        let (y0, y1) = clip(b.y_min(), b.y_max(), dom.v);
-        Extent2d::from_bounds(x0, y0, x1, y1).ok_or_else(|| {
-            BodyqError::Defect(BodyqDefect::NoUvBox {
-                face: self.face.id(),
+        scx_surface::up_to_cut(self.surface(), self.domain)
+            .and_then(|b| {
+                let (x0, x1) = clip(b.x_min(), b.x_max(), dom.u);
+                let (y0, y1) = clip(b.y_min(), b.y_max(), dom.v);
+                Extent2d::from_bounds(x0, y0, x1, y1)
             })
-        })
+            .ok_or_else(|| {
+                BodyqError::Defect(BodyqDefect::NoUvBox {
+                    face: self.face.id(),
+                })
+            })
     }
 
     /// [`FaceSurface::recognized`]'s answer where its surface is one of `kinds`, else `None`
