@@ -900,11 +900,55 @@ mod tests {
             Err(SpatialError::InvalidSnapshot)
         );
 
-        let mut bad_node = base_snap;
+        let mut bad_node = base_snap.clone();
         bad_node.nodes.first_mut().unwrap().min[0] = f32::NAN;
         assert!(!bad_node.is_well_formed());
         assert_eq!(
             CpuSpatialOracle.query_candidates(&bad_node, &query, &mut b_bad, &Stop::new()),
+            Err(SpatialError::InvalidSnapshot)
+        );
+
+        // 6. Non-empty proxy_tris with empty bvh_nodes must return InvalidSnapshot.
+        let mut tris_without_bvh = base_snap.clone();
+        tris_without_bvh.nodes.clear();
+        assert!(!tris_without_bvh.is_well_formed());
+        assert_eq!(
+            CpuSpatialOracle.query_candidates(&tris_without_bvh, &query, &mut b_bad, &Stop::new()),
+            Err(SpatialError::InvalidSnapshot)
+        );
+
+        // 7. Cyclic BVH child links (self-loop and 2-node cycle) must return InvalidSnapshot.
+        let mut self_loop = base_snap.clone();
+        self_loop.nodes = vec![FlatBvhNode {
+            min: [0.0, 0.0, 0.0],
+            left_or_first: 0,
+            max: [1.0, 1.0, 1.0],
+            count_or_right: 0,
+        }];
+        assert!(!self_loop.is_well_formed());
+        assert_eq!(
+            CpuSpatialOracle.query_candidates(&self_loop, &query, &mut b_bad, &Stop::new()),
+            Err(SpatialError::InvalidSnapshot)
+        );
+
+        let mut two_cycle = base_snap;
+        two_cycle.nodes = vec![
+            FlatBvhNode {
+                min: [0.0, 0.0, 0.0],
+                left_or_first: 1,
+                max: [1.0, 1.0, 1.0],
+                count_or_right: 1,
+            },
+            FlatBvhNode {
+                min: [0.0, 0.0, 0.0],
+                left_or_first: 0,
+                max: [1.0, 1.0, 1.0],
+                count_or_right: 0,
+            },
+        ];
+        assert!(!two_cycle.is_well_formed());
+        assert_eq!(
+            CpuSpatialOracle.query_candidates(&two_cycle, &query, &mut b_bad, &Stop::new()),
             Err(SpatialError::InvalidSnapshot)
         );
     }

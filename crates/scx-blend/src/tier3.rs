@@ -60,6 +60,12 @@ pub struct Tier3Diagnosis {
 /// (Gear 1 -> Certified `SoA` Snapshot -> Oracle -> Canonical Sort Barrier -> Exact Refinement)
 /// without modifying `body`.
 ///
+/// A [`PlanVerdict::ProvedClear`] (or [`Gear1Verdict::Clear`]) outcome certifies only that the
+/// edge-band spatial neighborhood is free of foreign obstacles, colliding strips, curvature folds,
+/// and support overflows. It does not certify whether shared corner construction succeeds (e.g.
+/// high-valence `blend_corner` or variable-radius `blend_via_setback`), nor does it check
+/// minimum radius or model-resolution thresholds (`trace_size` / `blend_too_small`).
+///
 /// # Errors
 ///
 /// Returns [`InsertError::OtherDocument`] if `body` and `cx.doc` resolutions differ,

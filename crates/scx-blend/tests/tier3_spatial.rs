@@ -13,7 +13,7 @@ use scx_algo::spatial::{
     AnalyticKind, CandidateSitePair, CpuSpatialOracle, ExecutorSpatialOracle, OracleQuery,
     SiteRole, SpatialBandSnapshot, SpatialError, SpatialSiteOracle,
 };
-use scx_blend::tier3::gear1::point_to_segment_distance;
+use scx_blend::tier3::gear1::{point_to_segment_distance, segment_to_segment_distance};
 use scx_blend::tier3::{
     FootprintRange, Gear1Flag, Gear1Verdict, PlanVerdict, UndecidedReason, UnreadFact,
     UnreadReason, build_tier3_scene, check_gear1, diagnose_tier3,
@@ -22,7 +22,7 @@ use scx_blend::{BlendAsk, Chamfer, EdgeLaw, InsertError, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_make::{Span, block, cone, cylinder, extrude, torus};
+use scx_make::{Span, block, cone, cylinder, extrude, sphere, torus};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
@@ -4218,5 +4218,437 @@ fn review_pass8_pt4_distance_angle_frustum_law_and_radius_chord() {
             && !hit_diag.refined.foreign_obstructions.is_empty(),
         "Size::Radius(1) + Section::Chord must detect (0.35, 0.35) blind cavity, got {:?}",
         hit_diag.refined
+    );
+}
+
+/// Pass-9 Body 1: Support bending toward the rolling ball (`r / tan(theta/2)` underestimates reach).
+/// - Half-sphere `R = 10` on its flat (`h = 0`), hole `r = 0.2` radially into the sphere at
+///   `z = 4.5` (~1 mm deep), across hole angles `0°, 50°, 90°, 170°` (including sphere seam):
+///   - `r = 4` (exact sphere reach `7.14`, flat reach `5.53`) catches the hole (square & turned,
+///     both proof modes; never `ProvedClear`).
+///   - `r = 2` (exact sphere reach `2.52`) clears the hole (`ProvedClear` when square, zero false
+///     `ForeignObstructionEvent` when turned).
+/// - Sphere cap at `h = 5` (`R = 10, z >= 5`), `r = 2` (exact flat setback `4.79` vs planar
+///   `3.46`): a blind shaft into the flat at `rho = 4.2` (`4.46` from rim) is caught (never
+///   `ProvedClear`), while a hole at `rho = 1.0` (`7.66` from rim) has zero false collisions.
+#[test]
+fn review_pass9_pt1_curved_support_half_sphere_and_cap_reach() {
+    let build_cut_sphere = |cut_z: f64| {
+        under(Proofs::Prove, |cx| {
+            let ball = sphere(&Frame::WORLD, Length::from_mm(10.0), cx)
+                .unwrap()
+                .body;
+            let cut_frame =
+                Frame::new(Point3::new(-15.0, -15.0, cut_z - 30.0), Vec3::Z, Vec3::X).unwrap();
+            let cutter = block(
+                &cut_frame,
+                [
+                    Length::from_mm(30.0),
+                    Length::from_mm(30.0),
+                    Length::from_mm(30.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            boolean(&ball, &cutter, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        })
+    };
+
+    let rot = double_turn();
+    let half_ball = build_cut_sphere(0.0);
+
+    // 1. Half-sphere h = 0 with radial hole r = 0.2 at z = 4.5 across angles 0°, 50°, 90°, 170°.
+    for deg in [0.0_f64, 50.0, 90.0, 170.0] {
+        let ang = deg.to_radians();
+        let radial = Vec3::new(ang.cos(), ang.sin(), 0.0);
+        let hole_origin = Point3::new(7.9 * ang.cos(), 7.9 * ang.sin(), 4.5);
+        let hole_frame = Frame::new(hole_origin, radial, Vec3::Z).unwrap();
+        let body = under(Proofs::Prove, |cx| {
+            let hole = cylinder(&hole_frame, Length::from_mm(0.2), Length::from_mm(3.5), cx)
+                .unwrap()
+                .body;
+            boolean(&half_ball, &hole, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        let turned = transform_body(&body, &rot);
+
+        for (is_turned, label, b, xf) in [
+            (false, "square", &body, Affine::IDENTITY),
+            (true, "turned", &turned, rot),
+        ] {
+            let rim_edges: Vec<EdgeId> = b
+                .edges()
+                .filter(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    let mid = xf
+                        .inverse()
+                        .unwrap()
+                        .apply(curve.point(0.5 * (interval.min() + interval.max())));
+                    mid.z.abs() < 0.05 && (mid.x.hypot(mid.y) - 10.0).abs() < 0.05
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert!(!rim_edges.is_empty(), "expected rim edges on half-sphere");
+
+            // r = 4: swallows the hole at z = 4.5 (must NEVER be Clear / ProvedClear).
+            let asks_r4 = vec![BlendAsk {
+                edges: rim_edges.clone(),
+                size: Size::Radius(Length::from_mm(4.0)),
+                section: Section::Circle,
+            }];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let diag = under(proofs, |cx| {
+                    diagnose_tier3(b, &asks_r4, &CpuSpatialOracle, cx)
+                })
+                .unwrap();
+                assert!(
+                    !diag.gear1.is_clear() && diag.refined.verdict != PlanVerdict::ProvedClear,
+                    "half-sphere r=4 deg={deg} {label}/{proofs:?}: must not be ProvedClear, got {:?} / {:?}",
+                    diag.gear1,
+                    diag.refined
+                );
+                assert!(
+                    !diag.refined.foreign_obstructions.is_empty()
+                        || !diag.refined.cliff_hold_lines.is_empty(),
+                    "half-sphere r=4 deg={deg} {label}/{proofs:?}: expected concrete event (cliff or foreign obstruction) for hole at z=4.5, got {:?}",
+                    diag.refined
+                );
+            }
+
+            // r = 2: hole at z = 4.5 is strictly outside reach (2.52 < 4.41).
+            let asks_r2 = vec![BlendAsk {
+                edges: rim_edges,
+                size: Size::Radius(Length::from_mm(2.0)),
+                section: Section::Circle,
+            }];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let diag = under(proofs, |cx| {
+                    diagnose_tier3(b, &asks_r2, &CpuSpatialOracle, cx)
+                })
+                .unwrap();
+                assert!(
+                    diag.refined.foreign_obstructions.is_empty()
+                        && diag.refined.cliff_hold_lines.is_empty(),
+                    "half-sphere r=2 deg={deg} {label}/{proofs:?}: must NOT flag hole at z=4.5, got {:?}",
+                    diag.refined
+                );
+                if !is_turned {
+                    assert!(
+                        diag.gear1.is_clear() && diag.refined.verdict == PlanVerdict::ProvedClear,
+                        "half-sphere r=2 deg={deg} square/{proofs:?}: expected Clear/ProvedClear, got {:?} / {:?}",
+                        diag.gear1,
+                        diag.refined
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Sphere cap h = 5, r = 2: exact flat contact setback is 4.787 (vs 3.464 planar).
+    let cap_h5 = build_cut_sphere(5.0);
+    let cap_hit = under(Proofs::Prove, |cx| {
+        // Blind hole in the flat at rho = 4.2 (distance 8.660 - 4.2 = 4.460 < 4.787, > 3.464).
+        let hf = Frame::new(Point3::new(4.2, 0.0, 4.5), Vec3::Z, Vec3::X).unwrap();
+        let h = cylinder(&hf, Length::from_mm(0.2), Length::from_mm(1.5), cx)
+            .unwrap()
+            .body;
+        boolean(&cap_h5, &h, BooleanOp::Subtract, cx).unwrap().body
+    });
+    let cap_hit_turned = transform_body(&cap_hit, &rot);
+    let cap_clear = under(Proofs::Prove, |cx| {
+        // Blind hole at rho = 1.0 (distance 7.660 > 4.787, strictly clear).
+        let hf = Frame::new(Point3::new(1.0, 0.0, 4.5), Vec3::Z, Vec3::X).unwrap();
+        let h = cylinder(&hf, Length::from_mm(0.2), Length::from_mm(1.5), cx)
+            .unwrap()
+            .body;
+        boolean(&cap_h5, &h, BooleanOp::Subtract, cx).unwrap().body
+    });
+
+    for (expect_hit, label, b, xf) in [
+        (true, "cap_h5_hit_square", &cap_hit, Affine::IDENTITY),
+        (true, "cap_h5_hit_turned", &cap_hit_turned, rot),
+        (false, "cap_h5_clear_square", &cap_clear, Affine::IDENTITY),
+    ] {
+        let rim_rho = (100.0_f64 - 25.0).sqrt();
+        let rim_edges: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let mid = xf
+                    .inverse()
+                    .unwrap()
+                    .apply(curve.point(0.5 * (interval.min() + interval.max())));
+                (mid.z - 5.0).abs() < 0.05 && (mid.x.hypot(mid.y) - rim_rho).abs() < 0.05
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert!(!rim_edges.is_empty(), "{label}: expected cap rim edges");
+        let asks = vec![BlendAsk {
+            edges: rim_edges,
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let diag = under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+            if expect_hit {
+                assert!(
+                    !diag.gear1.is_clear() && diag.refined.verdict != PlanVerdict::ProvedClear,
+                    "{label}/{proofs:?}: flat hole at 4.46 (< exact 4.79) must NOT be ProvedClear, got {:?} / {:?}",
+                    diag.gear1,
+                    diag.refined
+                );
+            } else {
+                assert!(
+                    diag.gear1.is_clear() && diag.refined.verdict == PlanVerdict::ProvedClear,
+                    "{label}/{proofs:?}: flat hole at 7.66 (> exact 4.79) must be Clear, got {:?} / {:?}",
+                    diag.gear1,
+                    diag.refined
+                );
+            }
+        }
+    }
+}
+
+/// Pass-9 Body 2: Variable `Size::Law` growing past a 45°-leaning end must NOT be clamped to
+/// `[0, 1]` and declared `ProvedClear`.
+/// - Profile `(0,0), (40,0), (10,30), (0,30)` extruded 40 deep (`y in [0, 40]`), top front edge
+///   `x in [0, 10]` rounded with `EdgeLaw` `1 -> 8` toward the leaning end.
+/// - Shaft from below at `x in [12.5, 13.2], y in [1.3, 1.8]` up to `z = 26` must NOT be
+///   `ProvedClear` (square & turned, both proof modes).
+/// - Control shaft up to `z = 18` must NOT emit a false `ForeignObstructionEvent`.
+#[test]
+fn review_pass9_pt2_variable_law_past_leaning_end() {
+    let build_leaning_law_body = |shaft_top_z: f64| {
+        under(Proofs::Prove, |cx| {
+            // (x, z) profile extruded 40 along +Y:
+            // Frame origin (0,0,0), frame.z = +Y (extrude dir), frame.x = +X => frame.y = +Z!
+            // Check right-handedness: X × Y_local = Z_frame => (+X) × (-Z) = +Y.
+            // So with frame.z = -Y and frame.x = +X, frame.y = (-Y) × (+X) = +Z, and extruding
+            // `Span(-40, 0)` puts the solid at y in [0, 40], (u, v) = (x, z)!
+            let pts = [
+                Point2::new(0.0, 0.0),
+                Point2::new(40.0, 0.0),
+                Point2::new(10.0, 30.0),
+                Point2::new(0.0, 30.0),
+            ];
+            let segs: Vec<Segment> = pts
+                .iter()
+                .zip(pts.iter().cycle().skip(1))
+                .map(|(&a, &b)| Segment::line(a, b))
+                .collect();
+            let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+            let profile_frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+            let base = extrude(
+                &reg,
+                &profile_frame,
+                Span::new(Length::from_mm(-40.0), Length::from_mm(0.0)),
+                cx,
+            )
+            .unwrap()
+            .body;
+
+            let shaft_frame = Frame::new(Point3::new(12.5, 1.3, -1.0), Vec3::Z, Vec3::X).unwrap();
+            let shaft = block(
+                &shaft_frame,
+                [
+                    Length::from_mm(0.7),
+                    Length::from_mm(0.5),
+                    Length::from_mm(shaft_top_z + 1.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            boolean(&base, &shaft, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        })
+    };
+
+    let rot = double_turn();
+    let hit_body = build_leaning_law_body(26.0);
+    let hit_turned = transform_body(&hit_body, &rot);
+    let ctrl_body = build_leaning_law_body(18.0);
+    let ctrl_turned = transform_body(&ctrl_body, &rot);
+
+    for (expect_hit, label, body, xf) in [
+        (true, "hit_z26_square", &hit_body, Affine::IDENTITY),
+        (true, "hit_z26_turned", &hit_turned, rot),
+        (false, "ctrl_z18_square", &ctrl_body, Affine::IDENTITY),
+        (false, "ctrl_z18_turned", &ctrl_turned, rot),
+    ] {
+        let edge = edge_near(body, xf.apply(Point3::new(5.0, 0.0, 30.0)), 0.2);
+        let ends = body.edge(edge).unwrap().ends();
+        let p0 = xf
+            .inverse()
+            .unwrap()
+            .apply(body.vertex(ends[0]).unwrap().point());
+        let p1 = xf
+            .inverse()
+            .unwrap()
+            .apply(body.vertex(ends[1]).unwrap().point());
+        let v_from = if p0.x < p1.x { ends[0] } else { ends[1] };
+        let law = EdgeLaw::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &[Length::from_mm(1.0), Length::from_mm(8.0)],
+            v_from,
+        )
+        .unwrap();
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::law(law),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let diag = under(proofs, |cx| {
+                diagnose_tier3(body, &asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            assert!(
+                !diag.gear1.is_clear() && diag.refined.verdict != PlanVerdict::ProvedClear,
+                "{label}/{proofs:?}: non-constant law past leaning end must NOT be ProvedClear, got {:?} / {:?}",
+                diag.gear1,
+                diag.refined
+            );
+            if !expect_hit {
+                assert!(
+                    diag.refined.foreign_obstructions.is_empty(),
+                    "{label}/{proofs:?}: control shaft z=18 must NOT emit a false ForeignObstructionEvent, got {:?}",
+                    diag.refined.foreign_obstructions
+                );
+            }
+        }
+    }
+}
+
+/// Pass-9 Body 3: Two bands overlapping at a right angle beside a cut upright corner.
+/// Block `40 x 40 x 30`, one upright corner cut off by `1.0` or `1.5`, both top edges beside the
+/// cut rounded with `r = 1` (NOT the short chamfer edge between them). Both `cut = 1.0` and
+/// `cut = 1.5` must NOT return `ProvedClear` (square & turned, both proof modes), while a well
+/// separated cut (`cut = 5.0`) stays `Clear` / `ProvedClear`.
+#[test]
+fn review_pass9_pt3_right_angle_overlapping_bands_cut_corner() {
+    let build_cut_corner_block = |cut: f64| {
+        under(Proofs::Prove, |cx| {
+            let pts = [
+                Point2::new(cut, 0.0),
+                Point2::new(40.0, 0.0),
+                Point2::new(40.0, 40.0),
+                Point2::new(0.0, 40.0),
+                Point2::new(0.0, cut),
+            ];
+            let segs: Vec<Segment> = pts
+                .iter()
+                .zip(pts.iter().cycle().skip(1))
+                .map(|(&a, &b)| Segment::line(a, b))
+                .collect();
+            let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+            extrude(
+                &reg,
+                &Frame::WORLD,
+                Span::new(Length::from_mm(0.0), Length::from_mm(30.0)),
+                cx,
+            )
+            .unwrap()
+            .body
+        })
+    };
+
+    let rot = double_turn();
+    for (cut, expect_overlap) in [(1.0_f64, true), (1.5_f64, true), (5.0_f64, false)] {
+        let body = build_cut_corner_block(cut);
+        let turned = transform_body(&body, &rot);
+        for (label, b, xf) in [
+            ("square", &body, Affine::IDENTITY),
+            ("turned", &turned, rot),
+        ] {
+            let mid_c = 0.5 * (cut + 40.0);
+            let ea = edge_near(b, xf.apply(Point3::new(mid_c, 0.0, 30.0)), 0.2);
+            let eb = edge_near(b, xf.apply(Point3::new(0.0, mid_c, 30.0)), 0.2);
+            let asks = vec![BlendAsk {
+                edges: vec![ea, eb],
+                size: Size::Radius(Length::from_mm(1.0)),
+                section: Section::Circle,
+            }];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let diag =
+                    under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+                if expect_overlap {
+                    assert!(
+                        !diag.gear1.is_clear() && diag.refined.verdict != PlanVerdict::ProvedClear,
+                        "cut={cut} {label}/{proofs:?}: overlapping right-angle bands must NOT be ProvedClear, got {:?} / {:?}",
+                        diag.gear1,
+                        diag.refined
+                    );
+                    assert!(
+                        diag.refined
+                            .undecided
+                            .iter()
+                            .any(|u| { u.reason == UndecidedReason::OverlappingNonOpposingBands }),
+                        "cut={cut} {label}/{proofs:?}: expected OverlappingNonOpposingBands undecided event, got {:?}",
+                        diag.refined
+                    );
+                } else {
+                    assert!(
+                        diag.gear1.is_clear() && diag.refined.verdict == PlanVerdict::ProvedClear,
+                        "cut={cut} {label}/{proofs:?}: well-separated bands must stay Clear/ProvedClear, got {:?} / {:?}",
+                        diag.gear1,
+                        diag.refined
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Pass-9 `CodeRabbit` near-parallel segment lower bound: crossing segments with angle `< 1e-6` rad
+/// must return `0.0` (never overstating distance), while truly parallel segments keep exact
+/// separation.
+#[test]
+fn review_pass9_pt4_near_parallel_segments_lower_bound() {
+    // 1. Two 1 m (1000 mm) crossing segments at angle 5e-7 rad.
+    let half_dy = 500.0 * 5.0e-7_f64;
+    let d_1m = segment_to_segment_distance(
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1_000.0, 0.0, 0.0),
+        Point3::new(0.0, -half_dy, 0.0),
+        Point3::new(1_000.0, half_dy, 0.0),
+    );
+    assert_eq!(
+        d_1m, 0.0,
+        "1 m segments crossing at 5e-7 rad must have lower bound 0.0, got {d_1m}"
+    );
+
+    // 2. CodeRabbit exact crossing pair: (0,0,0)-(1_000_000,0,0) and (0,-0.05,0)-(1_000_000,0.05,0).
+    let d_cr = segment_to_segment_distance(
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1_000_000.0, 0.0, 0.0),
+        Point3::new(0.0, -0.05, 0.0),
+        Point3::new(1_000_000.0, 0.05, 0.0),
+    );
+    assert_eq!(
+        d_cr, 0.0,
+        "CodeRabbit crossing near-parallel segments must have lower bound 0.0, got {d_cr}"
+    );
+
+    // 3. Truly parallel segments 5 mm apart keep exact distance 5.0.
+    let d_par = segment_to_segment_distance(
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1_000.0, 0.0, 0.0),
+        Point3::new(0.0, 5.0, 0.0),
+        Point3::new(1_000.0, 5.0, 0.0),
+    );
+    assert!(
+        (d_par - 5.0).abs() <= 1.0e-12,
+        "parallel segments 5 mm apart must keep exact distance 5.0, got {d_par}"
     );
 }

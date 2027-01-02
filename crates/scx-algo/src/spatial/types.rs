@@ -573,6 +573,9 @@ impl SpatialBandSnapshot {
         }
         let node_count = self.nodes.len();
         let tri_count = self.tris.len();
+        if tri_count > 0 && node_count == 0 {
+            return false;
+        }
         for n in &self.nodes {
             if !n.min.iter().all(|v| v.is_finite())
                 || !n.max.iter().all(|v| v.is_finite())
@@ -597,6 +600,58 @@ impl SpatialBandSnapshot {
                     || usize::try_from(r).ok().is_none_or(|i| i >= node_count))
             {
                 return false;
+            }
+        }
+        if node_count > 0 {
+            // Iterative 3-color DFS across all BVH nodes to reject self-loops and cycles
+            // (prevents non-termination in stack-based CPU or GPU BVH traversal).
+            let mut color = vec![0_u8; node_count];
+            let mut stack: Vec<(usize, bool)> = Vec::new();
+            for start in 0..node_count {
+                if color.get(start).copied().unwrap_or(2) != 0 {
+                    continue;
+                }
+                stack.push((start, false));
+                while let Some((idx, expanded)) = stack.pop() {
+                    if expanded {
+                        if let Some(c) = color.get_mut(idx) {
+                            *c = 2;
+                        }
+                        continue;
+                    }
+                    let state = color.get(idx).copied().unwrap_or(2);
+                    if state == 2 {
+                        continue;
+                    }
+                    if state == 1 {
+                        return false;
+                    }
+                    if let Some(c) = color.get_mut(idx) {
+                        *c = 1;
+                    }
+                    stack.push((idx, true));
+                    if let Some(node) = self.nodes.get(idx)
+                        && let Some((l, r)) = node.children()
+                    {
+                        let (Ok(li), Ok(ri)) = (usize::try_from(l), usize::try_from(r)) else {
+                            return false;
+                        };
+                        if li >= node_count || ri >= node_count {
+                            return false;
+                        }
+                        if color.get(li).copied().unwrap_or(0) == 1
+                            || color.get(ri).copied().unwrap_or(0) == 1
+                        {
+                            return false;
+                        }
+                        if color.get(ri).copied().unwrap_or(2) == 0 {
+                            stack.push((ri, false));
+                        }
+                        if color.get(li).copied().unwrap_or(2) == 0 {
+                            stack.push((li, false));
+                        }
+                    }
+                }
             }
         }
         for b in &self.active_band_boxes {

@@ -21,11 +21,11 @@ use crate::{BlendAsk, InsertError};
 
 use super::{
     gear1::{
-        Gear1Flag, SMOOTH_G1_ANGLE_RAD, SelectedEdgeInfo, UnreadReason, curve_tangent_unit,
-        edge_dihedral_and_convexity, edge_to_edge_lower_bound, estimate_edge_to_edge_distance,
-        face_outward_normal, into_face_direction, is_smooth_seam, point_to_segment_distance,
-        project_point_onto_surface_fast, sample_edge_points, segment_to_segment_distance,
-        shares_vertex, tangent_uv_step,
+        Gear1Flag, SMOOTH_G1_ANGLE_RAD, SelectedEdgeInfo, UnreadReason, coaxial_plane_sphere_roll,
+        curve_tangent_unit, edge_dihedral_and_convexity, edge_to_edge_lower_bound,
+        estimate_edge_to_edge_distance, face_outward_normal, into_face_direction, is_smooth_seam,
+        point_to_segment_distance, project_point_onto_surface_fast, sample_edge_points,
+        segment_to_segment_distance, shares_vertex, tangent_uv_step,
     },
     snapshot::{SiteEntity, SmoothStep, Tier3Scene},
 };
@@ -220,7 +220,12 @@ pub struct ForeignObstructionEvent {
 /// Summary outcome of exact Tier-3 refinement after Gear-1 escalation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlanVerdict {
-    /// Refinement proved every Gear-1 escalation flag clear (no real overflow or obstruction).
+    /// Refinement proved the edge-band spatial neighborhood free of foreign obstacles, colliding
+    /// strips, curvature folds, and support overflows.
+    ///
+    /// This verdict does not certify whether shared corner construction succeeds (for example
+    /// high-valence `blend_corner` or variable-radius `blend_via_setback`), nor does it check
+    /// minimum radius or model-resolution thresholds (`trace_size` / `blend_too_small`).
     #[default]
     ProvedClear,
     /// Refinement confirmed at least one concrete overflow, cliff, sliver, rib, or obstacle event.
@@ -251,6 +256,13 @@ pub enum UndecidedReason {
     UnprovedVariableDihedral,
     /// Curved edge's in-face geodesic curvature was not proved bounded over the whole edge.
     UnprovedEdgeCurvature,
+    /// A support face curves toward the rolling ball in the cross-section without a proved
+    /// closed-form reach bound (contact setback exceeds `r / tan(theta / 2)`).
+    CurvedSupportReach,
+    /// Two competing selected blends share a support face whose extended envelopes overlap
+    /// without head-on opposing directions (e.g. perpendicular bands overlapping across a cut
+    /// corner).
+    OverlappingNonOpposingBands,
 }
 
 /// Explicit record of an escalated neighborhood that Tier-3 refinement could neither prove clear
@@ -515,6 +527,18 @@ pub fn refine_candidates(
             };
             let sep = pb - pa;
             if into_a.dot(into_b) > -0.25 || sep.dot(into_a) < -res || (-sep).dot(into_b) < -res {
+                // Non-opposing (e.g. perpendicular/skew) competing bands can still overlap on
+                // `shared_face` (such as two edges beside a small cut corner); never drop the
+                // collision flag into `ProvedClear`.
+                let ev = UndecidedEvent {
+                    blend_edge: edge_a,
+                    face: Some(shared_face),
+                    boundary_edge: Some(edge_b),
+                    reason: UndecidedReason::OverlappingNonOpposingBands,
+                };
+                if !plan.undecided.contains(&ev) {
+                    plan.undecided.push(ev);
+                }
                 continue;
             }
             if ia.is_convex != ib.is_convex {
@@ -1084,6 +1108,17 @@ pub fn refine_candidates(
                     face: Some(face),
                     boundary_edge: None,
                     reason: UndecidedReason::UnprovedEdgeCurvature,
+                };
+                if !plan.undecided.contains(&ev) {
+                    plan.undecided.push(ev);
+                }
+            }
+            Gear1Flag::CurvedSupportReach { edge, face } => {
+                let ev = UndecidedEvent {
+                    blend_edge: edge,
+                    face: Some(face),
+                    boundary_edge: None,
+                    reason: UndecidedReason::CurvedSupportReach,
                 };
                 if !plan.undecided.contains(&ev) {
                     plan.undecided.push(ev);
@@ -2835,10 +2870,17 @@ fn cross_section_wedge_with_radius(
     let is_chord = is_chamfer || matches!(ask.section, scx_surface::blend::Section::Chord);
     let is_circle = !is_chord && matches!(ask.section, scx_surface::blend::Section::Circle);
     let (s0, s1) = if is_chamfer {
-        (
-            info.footprint.face_setbacks[0],
-            info.footprint.face_setbacks[1],
-        )
+        if radius_override.is_none()
+            && let Some([d0, d1]) =
+                super::footprint::chamfer_setbacks(&ask.size, info.faces, local_dihedral)
+        {
+            (d0, d1)
+        } else {
+            (
+                info.footprint.face_setbacks[0],
+                info.footprint.face_setbacks[1],
+            )
+        }
     } else {
         let s = super::footprint::setback_for_radius(radius, local_dihedral);
         (s, s)
@@ -3239,21 +3281,47 @@ fn assess_obstacle_against_blend(
 
     let is_var_law = matches!(ask.size, crate::Size::Law(_)) && info.footprint.is_variable();
     let law_map = super::footprint::EdgeLawMapping::resolve(body, ask, info.edge);
+    let local_r_at = |edge_t: f64| -> f64 {
+        if !is_var_law {
+            return info.footprint.r_eff_max;
+        }
+        law_map.eval_radius_at(ask, edge_t, info.dihedral_rad)
+    };
     let local_reach_at = |edge_t: f64| -> f64 {
         if !is_var_law {
             return reach;
         }
-        let r_loc = law_map.eval_radius_at(ask, edge_t, info.dihedral_rad);
+        let r_loc = local_r_at(edge_t);
+        if !matches!(ask.size, crate::Size::Chamfer(_))
+            && let Some(Ok(roll)) =
+                coaxial_plane_sphere_roll(body, info.edge, info.faces, info.is_convex, r_loc)
+        {
+            return r_loc.max(roll.plane_setback).max(roll.sphere_chord_setback);
+        }
         let s_loc = super::footprint::setback_for_radius(r_loc, info.dihedral_rad);
         r_loc.max(s_loc)
+    };
+    let point_in_section_at = |edge_t: f64, q: Point3| -> Option<bool> {
+        if !matches!(ask.size, crate::Size::Chamfer(_))
+            && let Some(Ok(roll)) = coaxial_plane_sphere_roll(
+                body,
+                info.edge,
+                info.faces,
+                info.is_convex,
+                local_r_at(edge_t),
+            )
+        {
+            return Some(roll.contains_point(q, tol));
+        }
+        cross_section_wedge_at(body, info, ask, edge_t).map(|wg| wg.contains_point(q, tol))
     };
 
     if let Some(w) = bounds.confirmed
         && w.distance < local_reach_at(w.edge_t) - res
         && inside_end_planes(w.face_point)
     {
-        if let Some(wg) = cross_section_wedge_at(body, info, ask, w.edge_t) {
-            if wg.contains_point(w.face_point, tol) {
+        if let Some(inside) = point_in_section_at(w.edge_t, w.face_point) {
+            if inside {
                 return Ok(if info.end_extension.is_unbounded() {
                     ObstacleAssessment::Undecided
                 } else {
@@ -3328,8 +3396,7 @@ fn assess_obstacle_against_blend(
                 if let Some((et, dist)) = closest_param_on_curve(curve, query_ivl, bp)
                     && dist < local_reach_at(et) - res
                     && inside_end_planes(bp)
-                    && cross_section_wedge_at(body, info, ask, et)
-                        .is_some_and(|wg| wg.contains_point(bp, tol))
+                    && point_in_section_at(et, bp).unwrap_or(false)
                 {
                     best_in_crescent = best_in_crescent.min(dist);
                 }

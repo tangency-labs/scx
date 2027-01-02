@@ -221,6 +221,14 @@ pub enum Gear1Flag {
         /// Support face on which the edge's in-face curvature was not proved bounded.
         face: FaceId,
     },
+    /// A support face curves toward the rolling ball in the cross-section without a proved
+    /// closed-form reach bound (where the actual contact setback exceeds `r / tan(theta / 2)`).
+    CurvedSupportReach {
+        /// Selected blend edge.
+        edge: EdgeId,
+        /// Curved support face bending toward the rolling ball.
+        face: FaceId,
+    },
     /// A required geometric fact (dihedral, convexity, curve, or bounding box) could not be read;
     /// Gear 1 escalates rather than coercing an unread value.
     UnreadGeometry {
@@ -234,9 +242,13 @@ pub enum Gear1Flag {
 /// Outcome of the lightweight Gear-1 fast-path check (`D2`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Gear1Verdict {
-    /// All selected rails stay strictly inside their support faces with proved lower-bound
-    /// margin `> eps_res`, stay curvature-fold-free, have readable facts, and clear all
-    /// foreign faces and competing blend bands.
+    /// All selected edge bands are proved free of support overflows, curvature folds, competing
+    /// strip collisions, and foreign obstacles with readable geometric facts.
+    ///
+    /// Like `PlanVerdict::ProvedClear`, this certifies only the edge-band spatial neighborhood:
+    /// it does not certify whether shared corner construction succeeds (e.g. high-valence
+    /// `blend_corner` or variable-radius `blend_via_setback`), nor does it check minimum radius
+    /// or model-resolution thresholds (`trace_size` / `blend_too_small`).
     Clear,
     /// At least one edge neighborhood requires Tier-3 spatial overflow planning.
     Escalate {
@@ -346,7 +358,7 @@ fn check_gear1_with_isolation(
                 }
                 let combined = ea.footprint.setback_for_face(shared_face, ea.faces)
                     + eb.footprint.setback_for_face(shared_face, eb.faces);
-                let Some(width_lb) = edge_to_edge_lower_bound(body, ea.edge, eb.edge) else {
+                let Some(width_lb) = extended_edge_to_edge_lower_bound(body, ea, eb) else {
                     flags.push(Gear1Flag::UnreadGeometry {
                         edge: ea.edge,
                         reason: UnreadReason::MissingBounds,
@@ -605,14 +617,44 @@ fn collect_selected_edges_with_flags(
             }
             let dihedral_rad = dihedral_info.dihedral_mid;
             let is_convex = dihedral_info.is_convex;
-            let footprint = FootprintRange::from_ask_for_dihedral_range(
+            let mut footprint = FootprintRange::from_ask_for_dihedral_range(
                 ask,
                 faces,
                 dihedral_info.dihedral_min,
                 dihedral_info.dihedral_max,
             );
             let is_chamfer = matches!(ask.size, crate::Size::Chamfer(_));
-            let end_extension = compute_edge_end_extension(
+            if !is_chamfer
+                && let Some(roll_res) =
+                    coaxial_plane_sphere_roll(body, edge, faces, is_convex, footprint.r_eff_max)
+            {
+                match roll_res {
+                    Ok(roll) => {
+                        let s_plane = roll.plane_setback;
+                        let s_sphere = roll.sphere_chord_setback;
+                        let (f0_s, f1_s) = if faces[0] == roll.sphere_face {
+                            (
+                                footprint.face_setbacks[0].max(s_sphere),
+                                footprint.face_setbacks[1].max(s_plane),
+                            )
+                        } else {
+                            (
+                                footprint.face_setbacks[0].max(s_plane),
+                                footprint.face_setbacks[1].max(s_sphere),
+                            )
+                        };
+                        footprint.face_setbacks = [f0_s, f1_s];
+                        footprint.setback_reach = footprint.setback_reach.max(f0_s).max(f1_s);
+                    }
+                    Err(sphere_face) => {
+                        flags.push(Gear1Flag::CurvedSupportReach {
+                            edge,
+                            face: sphere_face,
+                        });
+                    }
+                }
+            }
+            let mut end_extension = compute_edge_end_extension(
                 body,
                 edge,
                 faces,
@@ -623,6 +665,16 @@ fn collect_selected_edges_with_flags(
                 budget,
                 stop,
             )?;
+            // A non-constant `Size::Law` keeps evolving past an outward-leaning end; do not clamp
+            // the law to `[0, 1]` and declare `ProvedClear` over the run-on stretch.
+            if matches!(ask.size, crate::Size::Law(_)) && footprint.is_variable() {
+                if end_extension.start.run_on > 1.0e-9 {
+                    end_extension.start.unbounded = true;
+                }
+                if end_extension.end.run_on > 1.0e-9 {
+                    end_extension.end.unbounded = true;
+                }
+            }
             by_edge.insert(
                 edge,
                 SelectedEdgeInfo {
@@ -684,8 +736,14 @@ fn check_support_boundary_and_curvature(
     // Sample interior stations along the edge for support curvature, in-face edge curvature, and
     // UV rail-containment checks.
     let samples = [0.1, 0.25, 0.5, 0.75, 0.9];
+    let other_face = if info.faces[0] == face_id {
+        info.faces[1]
+    } else {
+        info.faces[0]
+    };
     let mut confirmed_fold: Option<(f64, f64)> = None;
     let mut max_in_face_edge_curvature = 0.0_f64;
+    let mut curves_toward_ball = false;
     let mut rail_outside_uv = false;
     let mut readable_stations = 0_usize;
 
@@ -737,22 +795,31 @@ fn check_support_boundary_and_curvature(
             max_in_face_edge_curvature = k_in_face;
         }
 
-        // Local effective radius at the same station `t` (never pairing a remote max law radius
-        // with narrow-end curvature to emit a false confirmed CurvatureFold / SwallowtailEvent).
+        // Local dihedral & effective radius at the same station `t` (never pairing a remote max
+        // law or chord-width radius with narrow-end curvature to emit a false CurvatureFold).
+        let local_dihedral = body
+            .face(other_face)
+            .and_then(|of| of.uv_on_edge(info.edge, t))
+            .and_then(|ouv| face_outward_normal(body, other_face, ouv))
+            .map_or(info.dihedral_rad, |n_other| {
+                (PI - fmath::acos(n_out.dot(n_other).clamp(-1.0, 1.0))).clamp(1.0e-5, PI - 1.0e-5)
+            });
         let local_r = match (ask, &law_map) {
-            (Some(a), Some(m)) if matches!(a.size, crate::Size::Law(_)) => {
-                m.eval_radius_at(a, t, info.dihedral_rad)
-            }
+            (Some(a), Some(m)) => m.eval_radius_at(a, t, local_dihedral),
             _ => info.footprint.r_eff_max,
         };
 
-        // Support surface normal curvature check (swallowtail risk when surface bends toward ball).
+        // Support surface normal curvature check (swallowtail risk + curved-support reach growth
+        // when the support surface bends toward the rolling ball in the cross-section).
         if let Some(bend) = face.surface().normal_curvature(uv, ABOVE, into) {
             let k_mag = bend.largest.abs();
             if k_mag > 1.0e-9 {
                 let ball_side_sign = if info.is_convex { -1.0 } else { 1.0 };
                 let surface_sign = surface_normal_to_outward_sign(body, face_id);
                 let k_toward_ball = bend.along * surface_sign * ball_side_sign;
+                if k_toward_ball > 1.0e-7 {
+                    curves_toward_ball = true;
+                }
                 if k_toward_ball > 1.0e-9 {
                     let curv_r = 1.0 / k_toward_ball;
                     if curv_r.is_finite() && local_r >= 0.95 * curv_r {
@@ -770,6 +837,26 @@ fn check_support_boundary_and_curvature(
             && matches!(face.contains_uv(rail_uv), Some(UvSide::Outside))
         {
             rail_outside_uv = true;
+        }
+    }
+
+    if curves_toward_ball {
+        let exact_sphere_plane_ok = ask.is_some_and(|a| !matches!(a.size, crate::Size::Chamfer(_)))
+            && matches!(
+                coaxial_plane_sphere_roll(
+                    body,
+                    info.edge,
+                    info.faces,
+                    info.is_convex,
+                    info.footprint.r_eff_max,
+                ),
+                Some(Ok(_))
+            );
+        if !exact_sphere_plane_ok {
+            flags.push(Gear1Flag::CurvedSupportReach {
+                edge: info.edge,
+                face: face_id,
+            });
         }
     }
 
@@ -1645,6 +1732,26 @@ pub fn edge_to_edge_lower_bound(body: &Brep, a: EdgeId, b: EdgeId) -> Option<f64
             }
             _ => {}
         }
+    } else if let (
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        },
+        EdgeShape::Collapsed,
+    ) = (ea.shape(), eb.shape())
+        && let Some(v) = body.vertex(eb.ends()[0])
+    {
+        lb = lb.max(point_to_circle_distance(v.point(), c));
+    } else if let (
+        EdgeShape::Collapsed,
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        },
+    ) = (ea.shape(), eb.shape())
+        && let Some(v) = body.vertex(ea.ends()[0])
+    {
+        lb = lb.max(point_to_circle_distance(v.point(), c));
     }
     Some(lb)
 }
@@ -2262,7 +2369,13 @@ pub fn segment_to_box_distance(p0: Point3, p1: Point3, b: &Extent3d) -> f64 {
     best_sq.max(0.0).sqrt()
 }
 
-/// Exact `f64` minimum Euclidean distance between two 3D closed segments `[a0, a1]` and `[b0, b1]`.
+/// Minimum Euclidean distance (proved lower bound) between two 3D closed segments `[a0, a1]` and
+/// `[b0, b1]`.
+///
+/// Exact whenever the angle between segments is `> 1e-6` rad or exactly `0`; for near-parallel
+/// segments with `0 < sin(angle) <= 1e-6`, returns the proved lower bound
+/// `max(0, min_endpoint_dist - max(|a1 - a0|, |b1 - b0|) * sin(angle))` so nearly parallel
+/// crossing segments can never overstate their true separation.
 #[must_use]
 pub fn segment_to_segment_distance(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> f64 {
     let u = a1 - a0;
@@ -2277,30 +2390,33 @@ pub fn segment_to_segment_distance(a0: Point3, a1: Point3, b0: Point3, b1: Point
     if c <= 1.0e-30 {
         return point_to_segment_distance(b0, a0, a1);
     }
+    let len_a = a.sqrt();
+    let len_b = c.sqrt();
+    let cross_len = u.cross(v).length();
+    let sin_angle = (cross_len / (len_a * len_b)).clamp(0.0, 1.0);
+    if sin_angle <= 1.0e-6 {
+        let ep_min = point_to_segment_distance(a0, b0, b1)
+            .min(point_to_segment_distance(a1, b0, b1))
+            .min(point_to_segment_distance(b0, a0, a1))
+            .min(point_to_segment_distance(b1, a0, a1));
+        return (ep_min - len_a.max(len_b) * sin_angle).max(0.0);
+    }
+
     let d = u.dot(w);
     let e = v.dot(w);
-    let denom = a * c - b * b;
+    let denom = cross_len * cross_len;
 
-    let (mut sc, mut s_denom) = (0.0_f64, denom);
-    let mut tc;
+    let (mut sc, mut s_denom) = (b * e - c * d, denom);
+    let mut tc = a * e - b * d;
     let mut t_denom = denom;
-
-    if denom <= 1.0e-12 * a * c {
-        s_denom = 1.0;
+    if sc < 0.0 {
+        sc = 0.0;
         tc = e;
         t_denom = c;
-    } else {
-        sc = b * e - c * d;
-        tc = a * e - b * d;
-        if sc < 0.0 {
-            sc = 0.0;
-            tc = e;
-            t_denom = c;
-        } else if sc > s_denom {
-            sc = s_denom;
-            tc = e + b;
-            t_denom = c;
-        }
+    } else if sc > s_denom {
+        sc = s_denom;
+        tc = e + b;
+        t_denom = c;
     }
 
     if tc < 0.0 {
@@ -2337,6 +2453,211 @@ pub fn segment_to_segment_distance(a0: Point3, a1: Point3, b0: Point3, b1: Point
     };
     let dp = w + u * s - v * t;
     dp.length()
+}
+
+/// Exact rolling-ball contact geometry for a circular edge coaxial with a planar face and a
+/// spherical face.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CoaxialPlaneSphereRoll {
+    pub sphere_face: FaceId,
+    pub sphere_center: Point3,
+    pub sphere_radius: f64,
+    /// `+1.0` when the sphere's outward normal points away from `sphere_center`, `-1.0` when toward.
+    pub sphere_sign: f64,
+    /// `-1.0` for a convex edge (ball inside solid), `+1.0` for a concave edge (ball outside).
+    pub ball_side_sign: f64,
+    /// Unit axis from the cut plane toward the rolling ball (`ball_side_sign * n_plane_out`).
+    pub axis: Vec3,
+    /// Signed height of the cut plane along `axis` relative to `sphere_center`.
+    pub h: f64,
+    /// Ball-center radial offset from `axis` through `sphere_center`.
+    pub rho_b: f64,
+    /// Ball-center signed axial height `h + ball_r` along `axis` relative to `sphere_center`.
+    pub z_b: f64,
+    /// Rim circle radius `sqrt(R^2 - h^2)`.
+    pub rho_rim: f64,
+    /// Rolling ball radius `r`.
+    pub ball_r: f64,
+    /// Exact contact setback along the flat plane (`|rho_rim - rho_b|`).
+    pub plane_setback: f64,
+    /// Exact Euclidean chord setback from the rim to the sphere contact circle.
+    pub sphere_chord_setback: f64,
+}
+
+impl CoaxialPlaneSphereRoll {
+    /// True iff 3D point `q` lies inside the exact swept rolling-ball crescent between the cut
+    /// plane, the sphere, and the rolling ball arc of radius `ball_r`.
+    pub(crate) fn contains_point(&self, q: Point3, tol: f64) -> bool {
+        let rel = q - self.sphere_center;
+        let z = rel.dot(self.axis);
+        let rho = (rel - self.axis * z).length();
+        // 1. Active side of the cut plane (`z >= h`).
+        if z < self.h - tol {
+            return false;
+        }
+        // 2. Active side of the sphere (`r_q <= R` for solid sphere convex rim / cavity concave rim).
+        let r_q = fmath::hypot(rho, z);
+        if self.ball_side_sign * self.sphere_sign * (r_q - self.sphere_radius) < -tol {
+            return false;
+        }
+        // 3. Rim side of the plane contact ray (`rho` between `rho_b` and `rho_rim`).
+        let rho_dir = if self.rho_rim >= self.rho_b {
+            1.0
+        } else {
+            -1.0
+        };
+        if (rho - self.rho_b) * rho_dir < -tol {
+            return false;
+        }
+        // 4. Rim side of the sphere contact ray from `C_b = (rho_b, z_b)` to `K_sph`.
+        let r_b = fmath::hypot(self.rho_b, self.z_b).max(1.0);
+        let rim_cross = (self.rho_rim - self.rho_b) * self.z_b - (self.h - self.z_b) * self.rho_b;
+        let rim_sign = if rim_cross >= 0.0 { 1.0 } else { -1.0 };
+        let q_cross = (rho - self.rho_b) * self.z_b - (z - self.z_b) * self.rho_b;
+        if rim_sign * q_cross < -tol * r_b {
+            return false;
+        }
+        // 5. Outside the uncut rolling-ball core.
+        fmath::hypot(rho - self.rho_b, z - self.z_b) >= self.ball_r - tol
+    }
+}
+
+/// Exact rolling-ball reach for a coaxial `Plane + Sphere` circular rim.
+///
+/// Returns:
+/// - `None` if the edge is not a coaxial `Plane + Sphere` circular rim;
+/// - `Some(Ok(roll))` with exact plane and sphere contact setbacks when the ball fits;
+/// - `Some(Err(sphere_face))` when the requested radius `ball_r` cannot fit between the sphere
+///   and the plane (e.g. `R - r <= |h + r|`).
+pub(crate) fn coaxial_plane_sphere_roll(
+    body: &Brep,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    is_convex: bool,
+    ball_r: f64,
+) -> Option<Result<CoaxialPlaneSphereRoll, FaceId>> {
+    if !ball_r.is_finite() || ball_r <= 1.0e-12 {
+        return None;
+    }
+    let e_view = body.edge(edge)?;
+    let EdgeShape::Curve {
+        curve: Curve::Circle(circ),
+        ..
+    } = e_view.shape()
+    else {
+        return None;
+    };
+    let f0 = body.face(faces[0])?;
+    let f1 = body.face(faces[1])?;
+    let res = body.resolution().zone().mm().max(1.0e-5);
+    if !face_is_coaxial_with_circle(body, f0, circ, res)
+        || !face_is_coaxial_with_circle(body, f1, circ, res)
+    {
+        return None;
+    }
+    let (sphere_face, sp, plane_face, plane_f) = match (f0.surface(), f1.surface()) {
+        (Surface::Sphere(sp), _) if plane_normal_of_face(body, f1, res).is_some() => {
+            (faces[0], sp, faces[1], f1)
+        }
+        (_, Surface::Sphere(sp)) if plane_normal_of_face(body, f0, res).is_some() => {
+            (faces[1], sp, faces[0], f0)
+        }
+        _ => return None,
+    };
+
+    let r_sph = sp.radius().mm();
+    if !r_sph.is_finite() || r_sph <= 1.0e-9 {
+        return Some(Err(sphere_face));
+    }
+    let sphere_center = sp.frame().origin();
+    let uv0 = Point2::new(0.0, 0.0);
+    let rad0 = sp.point(uv0) - sphere_center;
+    let sp_n_out = sp.normal(uv0).as_vec() * surface_normal_to_outward_sign(body, sphere_face);
+    let sphere_sign = if sp_n_out.dot(rad0) >= 0.0 { 1.0 } else { -1.0 };
+
+    let n_plane_out = match plane_f.surface() {
+        Surface::Plane(pl) => {
+            pl.frame().z().as_vec() * surface_normal_to_outward_sign(body, plane_face)
+        }
+        _ => plane_normal_of_face(body, plane_f, res)?,
+    };
+    let n_len = n_plane_out.length();
+    if !n_len.is_finite() || n_len <= 1.0e-12 {
+        return Some(Err(sphere_face));
+    }
+    let n_plane_unit = n_plane_out * (1.0 / n_len);
+    let ball_side_sign = if is_convex { -1.0 } else { 1.0 };
+    let axis = n_plane_unit * ball_side_sign;
+
+    let h = (circ.frame().origin() - sphere_center).dot(axis);
+    let r_b = r_sph + sphere_sign * ball_side_sign * ball_r;
+    let z_b = h + ball_r;
+    let rho_b_sq = r_b * r_b - z_b * z_b;
+    if !r_b.is_finite() || r_b <= 1.0e-9 || !rho_b_sq.is_finite() || rho_b_sq <= 1.0e-12 {
+        return Some(Err(sphere_face));
+    }
+    let rho_b = rho_b_sq.sqrt();
+    let rho_rim = (r_sph * r_sph - h * h).max(0.0).sqrt();
+    let plane_setback = (rho_rim - rho_b).abs();
+    let rho_k = (r_sph / r_b) * rho_b;
+    let z_k = (r_sph / r_b) * z_b;
+    let sphere_chord_setback = fmath::hypot(rho_rim - rho_k, z_k - h);
+
+    Some(Ok(CoaxialPlaneSphereRoll {
+        sphere_face,
+        sphere_center,
+        sphere_radius: r_sph,
+        sphere_sign,
+        ball_side_sign,
+        axis,
+        h,
+        rho_b,
+        z_b,
+        rho_rim,
+        ball_r,
+        plane_setback,
+        sphere_chord_setback,
+    }))
+}
+
+/// Proved lower-bound Euclidean distance between two selected edges including any outward-leaning
+/// end run-on extensions along their support faces.
+pub(crate) fn extended_edge_to_edge_lower_bound(
+    body: &Brep,
+    ea: &SelectedEdgeInfo,
+    eb: &SelectedEdgeInfo,
+) -> Option<f64> {
+    if ea.end_extension.is_unbounded() || eb.end_extension.is_unbounded() {
+        return Some(0.0);
+    }
+    let ext_line = |info: &SelectedEdgeInfo| -> Option<(Point3, Point3)> {
+        let (p0, p1) = body.edge(info.edge).and_then(line_segment_of)?;
+        let d = p1 - p0;
+        let len = d.length();
+        if !len.is_finite() || len <= 1.0e-12 {
+            return Some((p0, p1));
+        }
+        let t = d * (1.0 / len);
+        Some((
+            p0 - t * info.end_extension.start.run_on,
+            p1 + t * info.end_extension.end.run_on,
+        ))
+    };
+    if let (Some((a0, a1)), Some((b0, b1))) = (ext_line(ea), ext_line(eb)) {
+        return Some(segment_to_segment_distance(a0, a1, b0, b1));
+    }
+    let base = edge_to_edge_lower_bound(body, ea.edge, eb.edge)?;
+    let ext_a = ea
+        .end_extension
+        .start
+        .run_on
+        .max(ea.end_extension.end.run_on);
+    let ext_b = eb
+        .end_extension
+        .start
+        .run_on
+        .max(eb.end_extension.end.run_on);
+    Some((base - ext_a - ext_b).max(0.0))
 }
 
 fn axis_point_gap(v: f64, lo: f64, hi: f64) -> f64 {
