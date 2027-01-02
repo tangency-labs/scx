@@ -1436,3 +1436,237 @@ fn an_offset_ends_at_the_top_of_an_extruded_curve() {
         );
     }
 }
+
+/// Ends past the side of surfaces read from a definition, whose box over the way back is the proof:
+/// a generator leaning as it rises, a net moved along its normal, a net twisted and a line swept
+/// along a path. The ends of a line square to the sides, which run along them, are as with
+/// [`PastSide::Read`]; an end 0.3 of the allowed distance past a side is built and one 1.1 past is
+/// refused, at the origin and 30 m from it.
+#[test]
+fn ends_past_the_sides_of_procedural_surfaces() {
+    use scx_num::math::Affine;
+    use scx_num::units::Resolution;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::frames::{Path, Piece};
+    use scx_surface::{
+        DraftWall, InVolume, Offset, PathMotion, Procedural, Sweep, Twist, VolumeMap,
+    };
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let square = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let arch = vec![[20.0, 0.0, 0.0], [25.0, 5.0, 0.0], [30.0, 0.0, 0.0]];
+    let arch = Curve::Nurbs(NurbsCurve::new(k(), arch, None).unwrap().into());
+    let pts = (0..9_u32)
+        .map(|n| (n / 3, n % 3))
+        .map(|(i, j)| [5 * i, 5 * j, i * (2 - i) + j * (2 - j)].map(f64::from))
+        .collect();
+    let arched = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    let arched = Surface::Nurbs(arched.into());
+    let up = Extent1d::new(0.0, 10.0).unwrap();
+    let draft = DraftWall::new(&arch, unit, Vec3::Z, 0.1, up, mm(1e-6)).unwrap();
+    let moved = Offset::new(arched.clone(), mm(0.75), square, 1e-3, &mut budget, &stop).unwrap();
+    let map = VolumeMap::Twist(Twist::new(world(), mm(40.0)).unwrap());
+    let twisted = InVolume::new(arched, map, square, 1e-3, &mut budget, &stop).unwrap();
+    let run = Piece::Line {
+        from: Point3::ORIGIN,
+        to: Point3::new(0.0, 10.0, 0.0),
+    };
+    let motion = PathMotion::new(Path::new(&[run], res).unwrap(), 0.3, 1.5, res).unwrap();
+    let across = Line::new(Point3::new(-1.0, 0.0, -1.0), Vec3::new(2.0, 0.0, 2.0)).unwrap();
+    let swept = Sweep::new(&Curve::Line(across), unit, motion).unwrap();
+    let high = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+    let long = Extent2d::from_bounds(0.0, 0.0, 10.0, 1.0).unwrap();
+    let tol = 1e-6;
+    for (name, p, dom) in [
+        ("draft", Procedural::new(draft).unwrap(), high),
+        ("offset", Procedural::new(moved).unwrap(), square),
+        ("twisted", Procedural::new(twisted).unwrap(), square),
+        ("swept", Procedural::new(swept).unwrap(), long),
+    ] {
+        for far in [0.0, 3e4] {
+            let s = Surface::from(p.clone());
+            let by = Affine::translation(Vec3::new(far, -0.7 * far, 0.3 * far));
+            let s = s.transformed(&by).unwrap().0;
+            // the surface's line at `at` of v, from side to side in u
+            let (us, vs) = (dom.x_interval(), dom.y_interval());
+            let line = |at: f64| {
+                let ts: Vec<f64> = (0..=200).map(|i| f64::from(i) / 200.0).collect();
+                let on = |&t: &f64| s.point(Point2::new(us.evaluate(t), vs.evaluate(at)));
+                let pts: Vec<[f64; 3]> = ts.iter().map(|t| on(t).to_array()).collect();
+                let c = interpolate(&pts, &ts, 3, &End::Point, &End::Point).unwrap();
+                Curve::Nurbs(c.into_curve().unwrap().into())
+            };
+            let end = |c: &Curve, t: f64, by: f64, side: Side, past: PastSide| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let at = if t < 1.0 {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                };
+                let (d, tol) = (mm(by), mm(tol));
+                geodesic_end(&s, &dom, c, t, at, d, side, past, tol, &mut budget, &stop)
+            };
+            // the twist leans the lines across to the sides, so there the ends truly leave them
+            if name != "twisted" {
+                let mid = line(0.5);
+                let mut along_sides = 0;
+                for t in [0.0, 1.0] {
+                    for side in [Side::Left, Side::Right] {
+                        let read = end(&mid, t, 1e-4, side, PastSide::Read);
+                        along_sides += usize::from(read.is_ok());
+                        let settled = end(&mid, t, 1e-4, side, PastSide::Settled);
+                        assert_eq!(settled, read, "{name} {far} {t} {side:?}");
+                    }
+                }
+                assert!(along_sides >= 2, "{name} {far}: {along_sides}");
+            }
+            // towards the top from just below it: as far as it is, and a little more
+            let near = line(0.98);
+            let top = |q: Point3| {
+                let gap = |u: f64| s.point(Point2::new(u, vs.max())).distance(q);
+                let (mut lo, mut hi) = (us.min(), us.max());
+                for _ in 0..90 {
+                    let (a, b) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
+                    if gap(a) < gap(b) {
+                        hi = b;
+                    } else {
+                        lo = a;
+                    }
+                }
+                gap(0.5 * (lo + hi))
+            };
+            let whole = top(near.point(0.45));
+            let side = [Side::Left, Side::Right]
+                .into_iter()
+                .find(|&side| {
+                    let q = end(&near, 0.45, 0.5 * whole, side, PastSide::Read)
+                        .unwrap()
+                        .0;
+                    top(q) < 0.7 * whole
+                })
+                .unwrap();
+            let mut way = 0.9 * whole;
+            for _ in 0..12 {
+                way += 0.99 * top(end(&near, 0.45, way, side, PastSide::Read).unwrap().0);
+            }
+            for (past, built) in [(-0.3, true), (0.3, true), (1.1, false), (5.0, false)] {
+                let by = way + past * 0.1 * tol;
+                let (q, _) = end(&near, 0.45, by, side, PastSide::Read).unwrap();
+                let off = (top(q) - f64::abs(past) * 0.1 * tol).abs();
+                assert!(off <= 0.005 * tol, "{name} {far} {past}: {off:e}");
+                let made = end(&near, 0.45, by, side, PastSide::Settled);
+                if built {
+                    assert_eq!(made.unwrap().0, q, "{name} {far} {past}");
+                } else {
+                    let off = Err(GeodesicOffsetError::LeavesSurface);
+                    assert_eq!(made, off, "{name} {far} {past}");
+                }
+            }
+        }
+    }
+}
+
+/// The proof of an end past a side is paid for before it is read, by the numbers the surface holds:
+/// on a wall over 100 and over 400 points. The exact grant builds the end, one unit less runs out,
+/// and a stop is a stop. An end inside the box costs nothing more, and on a net of many spans an end
+/// past the last knot costs the few spans it lies on.
+#[test]
+fn the_proof_of_an_end_past_a_side_is_paid_for() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::SurfaceError;
+    let row = |n: u32, z: f64| {
+        let k: Vec<f64> = (0..n).map(|i| f64::from(i) / f64::from(n - 1)).collect();
+        let pts: Vec<[f64; 3]> = k.iter().map(|&x| [20.0 * x, 0.0, z]).collect();
+        let k = [vec![0.0], k, vec![1.0]].concat();
+        (KnotVector::new(1, k).unwrap(), pts)
+    };
+    let up = Extent1d::new(0.0, 10.0).unwrap();
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let from =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, 9.0), Vec3::new(20.0, 0.0, 0.0)).unwrap());
+    let end = |s: &Surface, dom: &Extent2d, by: f64, most: u64, stop: &Stop| {
+        let mut budget = Budget::new(most);
+        let (d, tol, at) = (mm(by), mm(1e-6), Approach::Above);
+        let past = PastSide::Settled;
+        let side = [Side::Left, Side::Right].into_iter().find(|&side| {
+            let (mut b, stop) = (Budget::unlimited(), Stop::new());
+            geodesic_end(
+                s,
+                dom,
+                &from,
+                0.503,
+                at,
+                mm(0.5),
+                side,
+                past,
+                tol,
+                &mut b,
+                &stop,
+            )
+            .is_ok_and(|(q, _)| q.z > 9.0)
+        });
+        let side = side.unwrap();
+        let made = geodesic_end(
+            s,
+            dom,
+            &from,
+            0.503,
+            at,
+            d,
+            side,
+            past,
+            tol,
+            &mut budget,
+            stop,
+        );
+        (made, budget.used())
+    };
+    let go = Stop::new();
+    let all = u64::MAX;
+    let mut proofs = Vec::new();
+    for n in [100, 400] {
+        let (k, pts) = row(n, 0.0);
+        let c = Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into());
+        let wall = scx_surface::Extrusion::new(&c, unit, Vec3::Z, up).unwrap();
+        let s = Surface::from(scx_surface::Procedural::new(wall).unwrap());
+        let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+        let (inside, least) = end(&s, &dom, 1.0 - 5e-8, all, &go);
+        let (past, used) = end(&s, &dom, 1.0 + 5e-8, all, &go);
+        assert!(inside.is_ok() && past.is_ok(), "{n}: {inside:?} {past:?}");
+        proofs.push(used - least);
+        assert_eq!(end(&s, &dom, 1.0 + 5e-8, used, &go).0, past, "{n}");
+        for short in [used - 1, least] {
+            let (made, _) = end(&s, &dom, 1.0 + 5e-8, short, &go);
+            assert!(
+                matches!(
+                    made,
+                    Err(GeodesicOffsetError::Surface(SurfaceError::Exhausted(_)))
+                ),
+                "{n} {short}: {made:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (made, _) = end(&s, &dom, 1.0 + 5e-8, all, &stop);
+        let stopped = GeodesicOffsetError::Surface(SurfaceError::Stopped);
+        assert_eq!(made, Err(stopped), "{n}");
+    }
+    let [few, many] = proofs[..] else { panic!() };
+    assert!(few >= 200 && many - few >= 600, "{few} {many}");
+
+    let (ku, mut pts) = row(400, 0.0);
+    pts.extend(row(400, 10.0).1);
+    let pts = (0..400).flat_map(|i| [pts[i], pts[400 + i]]).collect();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(400, 2, pts).unwrap(), None).unwrap();
+    let dom = net.domain();
+    let s = Surface::Nurbs(net.into());
+    let (_, least) = end(&s, &dom, 1.0 - 5e-8, all, &go);
+    let (past, used) = end(&s, &dom, 1.0 + 5e-8, all, &go);
+    assert!(past.is_ok() && used - least <= 8, "{past:?} {used} {least}");
+}

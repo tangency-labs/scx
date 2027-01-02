@@ -918,21 +918,26 @@ impl Shoot<'_> {
     /// farther than that from `uv` back to the side ([`Shoot::runs_to`]): to the side's point at the
     /// same other parameter, or on a sheet slanted to the side to the one square to it. The speed
     /// across the side at `uv` alone does not tell: it may fall to nothing on the way out.
+    /// Each enclosure is paid for before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The budget's end or a stop, as [`GeodesicOffsetError::Surface`].
     // perf: a point, a jet and up to four enclosures more, only for an end outside the box.
-    fn may_end(&self, uv: Point2) -> bool {
+    fn may_end(&mut self, uv: Point2) -> Result<bool, GeodesicOffsetError> {
         if self.past == PastSide::Read {
-            return true;
+            return Ok(true);
         }
         let (u, v) = (self.domain.x_interval(), self.domain.y_interval());
+        let (round_u, round_v) = self.periods;
         // a seam is no side
         let held = |x: f64, side: Extent1d, period: f64| {
             if period > 0.0 { x } else { side.clamp_value(x) }
         };
-        let in_box =
-            |p: Point2| Point2::new(held(p.x, u, self.periods.0), held(p.y, v, self.periods.1));
+        let in_box = |p: Point2| Point2::new(held(p.x, u, round_u), held(p.y, v, round_v));
         let at = in_box(uv);
-        if at == uv || self.runs_to(uv, at) {
-            return true;
+        if at == uv || self.runs_to(uv, at)? {
+            return Ok(true);
         }
         let jet = self.surface.jet::<1>(at, [Approach::Above; 2]);
         let out = self.surface.point(uv) - self.surface.point(at);
@@ -945,20 +950,48 @@ impl Shoot<'_> {
         let square = match (at.x == uv.x, at.y == uv.y) {
             (true, false) => Point2::new(at.x + along(1, 0), at.y),
             (false, true) => Point2::new(at.x, at.y + along(0, 1)),
-            _ => return false,
+            _ => return Ok(false),
         };
-        self.runs_to(uv, in_box(square))
+        let to = in_box(square);
+        self.runs_to(uv, to)
     }
 
     /// Whether the surface is proved to run no farther than the settling distance from `from` to
     /// `to`: the straight way between them by the partials over the box it crosses
-    /// ([`Surface::displacement`]), or all of the surface over that box lies in one no longer
-    /// across (a procedural surface, whose partials that does not read).
-    fn runs_to(&self, from: Point2, to: Point2) -> bool {
+    /// ([`Surface::displacement`]), or where those are not read (a procedural surface) all of the
+    /// surface over that box lies in one no longer across.
+    ///
+    /// # Errors
+    ///
+    /// As [`Shoot::may_end`].
+    fn runs_to(&mut self, from: Point2, to: Point2) -> Result<bool, GeodesicOffsetError> {
+        let Some(over) = Extent2d::hull([from, to]) else {
+            return Ok(false);
+        };
         let surface = self.surface.exact();
-        let over = || surface.box_over(Extent2d::hull([from, to])?);
-        (surface.displacement(from, to)).is_some_and(|far| far <= self.settle)
-            || over().is_some_and(|b| b.size().length() <= self.settle)
+        // past the surface's own ends there is no knot, and a whole net is counted for a box there
+        let own = surface.domain();
+        let on = |d: ParamDomain, x: f64| match d {
+            ParamDomain::Bounded(e) => e.clamp_value(x),
+            _ => x,
+        };
+        let held = [from, to].map(|p| Point2::new(on(own.u, p.x), on(own.v, p.y)));
+        self.pay(Extent2d::hull(held).map_or(1, |held| surface.partials_units(held)))?;
+        if let Some(far) = surface.displacement(from, to) {
+            return Ok(far <= self.settle);
+        }
+        self.pay(surface.box_work(over) as u64)?;
+        Ok((surface.box_over(over)).is_some_and(|b| b.size().length() <= self.settle))
+    }
+
+    /// `units` of the budget, at least one, and a look at the stop.
+    fn pay(&mut self, units: u64) -> Result<(), GeodesicOffsetError> {
+        self.stop
+            .check()
+            .map_err(|_| GeodesicOffsetError::Surface(SurfaceError::Stopped))?;
+        self.budget
+            .charge(units.max(1))
+            .map_err(|e| GeodesicOffsetError::Surface(SurfaceError::Exhausted(e)))
     }
 
     /// Whether the geodesics stop where they leave the box, across a side that is not a
@@ -1572,7 +1605,7 @@ impl Shoot<'_> {
             let d = self.derivs(end, (-a, -b))?;
             let next = d.p;
             if next.distance(last) <= self.settle {
-                if !self.may_end(end) {
+                if !self.may_end(end)? {
                     return Err(GeodesicOffsetError::LeavesSurface);
                 }
                 let n: Vec3 =
