@@ -182722,3 +182722,12 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF14086 as built (01-02): the wall of a thickened sheet takes one knot for one place (#2769)
+
+The wall ruled between a rim and its image took the knots of both. The image is cut evenly over the edge's own interval, the rim over its curve's,
+so equal places came out 1e-14 apart, and the check read a crease between them. `spline_rim::ruled` makes knots within 1e-12 of the interval one.
+The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A side that is a proved fit keeps its knots.
+
+- sampled: as before (`SurfaceHealth`). retries: none. slow-downs: none seen. splits: none. solidcore bugs: none.
+- Tests: `thicken_loose_rim.rs` (`a_rim_with_joints_a_rounding_apart_gets_a_wall_without_tiny_spans`).
