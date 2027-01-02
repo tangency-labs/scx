@@ -4567,10 +4567,16 @@ fn gap_box(body: &Brep, held: Held, g: FaceId) -> Result<Extent3d, LocalError> {
     let stored = held.face(face, zone).ok_or(LocalDefect::NoBox)?;
     // A ruled face lies in its edges' box (a window's cubic arch, PF1485); every one of its
     // edges bounds it.
-    if ruled(face.surface()) {
+    // So does one of a torus that turns in toward the axis ([`saddle`]).
+    let by = if ruled(face.surface()) {
+        Some(zone)
+    } else {
+        saddle(face, zone).then_some(2.0 * zone)
+    };
+    if let Some(by) = by {
         let uses: Vec<EdgeUse> = face.uses().map(|u| u.record().clone()).collect();
         let own = edges_box(body, held, &uses)?
-            .expanded(zone)
+            .expanded(by)
             .ok_or(LocalDefect::NoBox)?;
         return Ok(own.intersect(stored).unwrap_or(stored));
     }
@@ -4880,8 +4886,9 @@ impl Band {
 
     /// Whether `surface` keeps out of the band by more than `tol`: a cylinder parallel to
     /// the axis or a sphere, whose distances from the axis run over `d - r ..= d + r` (`d`
-    /// its axis's or centre's distance, `r` its radius), wholly inside `lo` or outside `hi`.
-    /// Any other surface is not cleared.
+    /// its axis's or centre's distance, `r` its radius), wholly inside `lo` or outside `hi`; or from
+    /// `r - d` on where it goes round the axis, past `hi` (a plate's rounded corner round the mouth
+    /// of a hole inside it, row PF14347). Any other surface is not cleared.
     fn misses(&self, surface: &Surface, tol: f64) -> bool {
         let (d, r) = match surface {
             Surface::Cylinder(c) if parallel(c.frame(), &self.axis) => {
@@ -4890,7 +4897,7 @@ impl Band {
             Surface::Sphere(s) => (self.rho(s.frame().origin()), s.radius().mm()),
             _ => return false,
         };
-        d.is_finite() && (d + r < self.lo - tol || d - r > self.hi + tol)
+        d.is_finite() && (d + r < self.lo - tol || (d - r).abs() > self.hi + tol)
     }
 
     /// Whether `face` keeps out of the band by more than `tol`: its surface does
@@ -7299,6 +7306,21 @@ fn ruled(s: &Surface) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the face lies on the side of a torus's tube that looks at the axis, to within `zone`, as the
+/// round at a hole's mouth or at a post's foot does. There the torus bends two ways at every point, so no
+/// coordinate (in any frame) has an extreme inside a region of it: each is taken on the region's boundary.
+/// A point past that side is no farther than `zone` from the boundary, which the meridian through it
+/// reaches before the bounds of the face's `uv` box do.
+fn saddle(face: scx_brep::Face<'_>, zone: f64) -> bool {
+    let (Surface::Torus(t), Some(uv)) = (face.surface(), face.uv_box()) else {
+        return false;
+    };
+    // `v` in turns, 0 farthest from the axis
+    let turns = (0.5 * (uv.y_min() + uv.y_max())).floor();
+    let past = 0.25 - zone / (8.0 * t.minor().mm());
+    t.major() > t.minor() && uv.y_min() - turns > past && uv.y_max() - turns < 1.0 - past
 }
 
 /// The box in `held`'s frame of the edges of `uses`, grown by their uses' recorded bounds:

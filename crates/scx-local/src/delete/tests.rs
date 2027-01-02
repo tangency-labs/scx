@@ -408,8 +408,12 @@ fn a_band_clears_a_parallel_bore_or_ball_wholly_inside_or_outside_it() {
     assert!(!band.misses(&bore(0.85, 0.12, up), tol));
     assert!(!band.misses(&bore(0.78, 0.12, up), tol));
     assert!(!band.misses(&bore(1.22, 0.12, up), tol));
-    // Holding the axis and the band: not cleared.
-    assert!(!band.misses(&bore(0.0, 2.0, up), tol));
+    // Round the axis: clear where the band lies inside it, 2 - 0.8 > 1.1, and not where it crosses it or
+    // touches it within `tol`.
+    assert!(band.misses(&bore(0.0, 2.0, up), tol));
+    assert!(band.misses(&bore(0.8, 2.0, up), tol));
+    assert!(!band.misses(&bore(0.9, 2.0, up), tol));
+    assert!(!band.misses(&bore(1.0, 2.0, up), tol));
     // Tilted: its distances from the axis are not `d - r ..= d + r`, so not cleared.
     let tilted = Vec3::new(0.0, 0.6, 0.8);
     assert!(!band.misses(&bore(0.5, 0.12, tilted), tol));
