@@ -292,9 +292,20 @@ impl QpRows for SectorRows {
         Some((-cst + patch.inside) / dmax)
     }
 
-    /// The pin's scan: a row is built only where a bound of both evaluation orders cannot
-    /// show it met; the rest as [`QpRows::violated`]'s (module docs).
     fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> Result<Vec<(f64, usize)>, QpError> {
+        self.violated_paid(y, tol, taken, &mut |_| Ok(()))
+    }
+
+    /// The pin's scan: a row is built only where a bound of both evaluation orders cannot
+    /// show it met; the rest as [`QpRows::violated`]'s (module docs). How many are built shows only
+    /// as it goes, so each is paid for by itself, and a patch's bounds before its first.
+    fn violated_paid(
+        &self,
+        y: &[f64],
+        tol: f64,
+        taken: &[bool],
+        pay: &mut dyn FnMut(u64) -> Result<(), QpError>,
+    ) -> Result<Vec<(f64, usize)>, QpError> {
         if y.len() != self.free || taken.len() != self.slots {
             return Err(QpError::Dimensions);
         }
@@ -328,6 +339,10 @@ impl QpRows for SectorRows {
                 .flatten()
                 .all(|x| x.is_finite() && x.abs() <= 2.0);
             let pieces = patch.at_particular.first().map_or(0, Vec::len);
+            // `l`, `m`, `n` at `y` for each coefficient, and their weights for each slot
+            let coefficients = (pieces * patch.coefficients) as u64;
+            let bounds = (3 * (self.free + patch.weights.len())) as u64;
+            pay(coefficients.saturating_mul(bounds))?;
             for piece in 0..pieces {
                 for i in 0..patch.coefficients {
                     let mut value = [0.0; 3];
@@ -378,6 +393,8 @@ impl QpRows for SectorRows {
                         if regular && v.is_finite() && a.is_finite() && v > bound {
                             continue;
                         }
+                        // three weighted terms an unknown, its size and its slack
+                        pay(5 * self.free as u64)?;
                         let Some(b) = self.row(current, &mut scratch) else {
                             continue;
                         };

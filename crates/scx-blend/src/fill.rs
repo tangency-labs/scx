@@ -480,7 +480,8 @@ impl From<PatchError> for FillError {
 /// (module docs), in `body`'s resolution: at a corner of three or more circular rounds between
 /// planes, each spring a parabola, the graph fill (`planar_fill/graph.rs`, the pin's
 /// `graph_g1`); else the n-sided patch. Each solve and each certificate piece is one
-/// unit of `budget` and polls `stop`.
+/// unit of `budget` and polls `stop`; the graph fill's programme charges by its size
+/// ([`scx_num::qp::dual_qp_until`]).
 ///
 /// # Errors
 ///

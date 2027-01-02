@@ -219,7 +219,8 @@ struct Ring {
     scaled: Vec<P2>,
 }
 
-/// The curved fill of `input` (module docs). The solve is one unit of `work`.
+/// The curved fill of `input` (module docs). The fill is one unit of `work`, and its programme
+/// what that charges ([`dual_qp_until`]).
 ///
 /// # Errors
 ///
@@ -485,7 +486,7 @@ pub(crate) fn curved_fill(
         &directions,
         strict.factor,
     )?;
-    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.stop).map_err(programme)?;
+    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.budget, work.stop).map_err(programme)?;
     let QpOutcome::Solved(t) = solve.outcome else {
         return not_certified();
     };
