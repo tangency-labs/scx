@@ -517,17 +517,23 @@ impl<'a> Mesh<'a> {
     /// The pair of two cells, where a triangle of the one is met by a side of the other's.
     fn meets(&self, a: Block, b: Block, turned: bool) -> Option<Pair> {
         let cells = [self.cell(a.range)?, self.cell(b.range)?];
-        // The four corners of a cell, round it, each with its place on the surface.
+        // The four corners of a cell, round it, each with its place on the surface and in the mesh.
         let round = |block: Block, [[u0, u1], [v0, v1]]: Cell| {
             let [a, b, c, d] = self.corners(block.range);
-            [(a, [u0, v0]), (b, [u1, v0]), (c, [u1, v1]), (d, [u0, v1])]
+            let [[i, k], [j, l]] = block.range;
+            [
+                (a, [u0, v0], [i, j]),
+                (b, [u1, v0], [k, j]),
+                (c, [u1, v1], [k, l]),
+                (d, [u0, v1], [i, l]),
+            ]
         };
         let halves = |[a, b, c, d]: [Corner; 4]| [[a, b, c], [a, c, d]];
         let [p, q] = [halves(round(a, cells[0])), halves(round(b, cells[1]))];
         let mut cuts = p.into_iter().flat_map(|s| {
             q.into_iter().flat_map(move |t| {
-                let back = cuts(t, s).map(|[on, within]| [within, on]);
-                cuts(s, t).chain(back)
+                let back = self.cuts(t, s).map(|[on, within]| [within, on]);
+                self.cuts(s, t).chain(back)
             })
         });
         let first = cuts.next()?;
@@ -548,6 +554,70 @@ impl<'a> Mesh<'a> {
             turned,
             weight: sine * size(a).min(size(b)),
         })
+    }
+
+    /// Where the sides of the triangle `s` go through the triangle `t`: the places on `s` and on `t`.
+    fn cuts(&self, [a, b, c]: [Corner; 3], t: [Corner; 3]) -> impl Iterator<Item = [[f64; 2]; 2]> {
+        [(a, b), (b, c), (c, a)]
+            .into_iter()
+            .filter_map(move |(p, q)| self.pierces(p, q, t))
+    }
+
+    /// Where the way from `p` to `q` goes through the triangle `t`, or by as little as [`SLACK`] of
+    /// it past a side: the sheets of a surface of revolution meet along the mesh's own lines, so there
+    /// each side goes through a border. One that ends on the triangle's plane goes through it where the
+    /// mesh comes out on the other side ([`Mesh::beyond`]). The places on the way and on the triangle.
+    fn pierces(&self, p: Corner, q: Corner, [a, b, c]: [Corner; 3]) -> Option<[[f64; 2]; 2]> {
+        let n = (b.0 - a.0).cross(c.0 - a.0);
+        let over = |x: Vec3| n.dot(x - a.0);
+        let (from, to) = (over(p.0), over(q.0));
+        let comes_out = |p: Corner, q: Corner, to: f64| {
+            self.beyond(p.2, q.2).is_some_and(|x| over(x) * to < 0.0)
+        };
+        let along = if from * to < 0.0 {
+            from / (from - to)
+        } else if from == 0.0 && comes_out(p, q, to) {
+            0.0
+        } else if to == 0.0 && comes_out(q, p, from) {
+            1.0
+        } else {
+            return None;
+        };
+        let x = p.0 + (q.0 - p.0) * along;
+        // The part of the triangle on the inner side of each side, which is how much of the corner
+        // across from it `x` has.
+        let part = |a: Vec3, b: Vec3| n.dot((b - a).cross(x - a)) / n.length_squared();
+        let parts = [part(b.0, c.0), part(c.0, a.0), part(a.0, b.0)];
+        if !parts.iter().all(|&part| part >= -SLACK) {
+            return None;
+        }
+        let mix = |of: [(f64, [f64; 2]); 3]| {
+            let sum =
+                |k: fn([f64; 2]) -> f64| of.iter().map(|&(part, at)| part * k(at)).sum::<f64>();
+            [sum(|[u, _]| u), sum(|[_, v]| v)]
+        };
+        let [i, j, k] = parts;
+        Some([
+            mix([(1.0 - along, p.1), (along, q.1), (0.0, q.1)]),
+            mix([(i, a.1), (j, b.1), (k, c.1)]),
+        ])
+    }
+
+    /// The point of the mesh a step past `p` as it is reached from `q`, round a closed side too. None
+    /// past a border, so a side drawn to a point comes out nowhere.
+    fn beyond(&self, p: [usize; 2], q: [usize; 2]) -> Option<Vec3> {
+        let past = |k: usize| -> Option<usize> {
+            let (&p, &q) = (p.get(k)?, q.get(k)?);
+            let last = self.lines.get(k)?.len() - 1;
+            let closed = self.sheet.closed.get(k) == Some(&true);
+            match (2 * p).checked_sub(q) {
+                Some(at) if at <= last => Some(at),
+                Some(at) if closed => Some(at - last),
+                None if closed => Some(last - q),
+                _ => None,
+            }
+        };
+        Some(self.point(past(0)?, past(1)?))
     }
 }
 
@@ -610,41 +680,5 @@ fn turns(a: &[Vec3], b: &[Vec3], c: &[Vec3]) -> bool {
     })
 }
 
-/// A point of the mesh and its place on the surface.
-type Corner = (Vec3, [f64; 2]);
-
-/// Where the sides of the triangle `s` go through the triangle `t`: the places on `s` and on `t`.
-fn cuts([a, b, c]: [Corner; 3], t: [Corner; 3]) -> impl Iterator<Item = [[f64; 2]; 2]> {
-    [(a, b), (b, c), (c, a)]
-        .into_iter()
-        .filter_map(move |(p, q)| pierces(p, q, t))
-}
-
-/// Where the way from `p` to `q` goes through the triangle `t`, or by as little as [`SLACK`] of
-/// it past a side: the sheets of a surface of revolution meet along the mesh's own lines, so there
-/// each side goes through a border. The places on the way and on the triangle.
-fn pierces(p: Corner, q: Corner, [a, b, c]: [Corner; 3]) -> Option<[[f64; 2]; 2]> {
-    let n = (b.0 - a.0).cross(c.0 - a.0);
-    let (from, to) = (n.dot(p.0 - a.0), n.dot(q.0 - a.0));
-    if from * to >= 0.0 {
-        return None;
-    }
-    let along = from / (from - to);
-    let x = p.0 + (q.0 - p.0) * along;
-    // The part of the triangle on the inner side of each side, which is how much of the corner
-    // across from it `x` has.
-    let part = |a: Vec3, b: Vec3| n.dot((b - a).cross(x - a)) / n.length_squared();
-    let parts = [part(b.0, c.0), part(c.0, a.0), part(a.0, b.0)];
-    if !parts.iter().all(|&part| part >= -SLACK) {
-        return None;
-    }
-    let mix = |of: [(f64, [f64; 2]); 3]| {
-        let sum = |k: fn([f64; 2]) -> f64| of.iter().map(|&(part, at)| part * k(at)).sum::<f64>();
-        [sum(|[u, _]| u), sum(|[_, v]| v)]
-    };
-    let [i, j, k] = parts;
-    Some([
-        mix([(1.0 - along, p.1), (along, q.1), (0.0, q.1)]),
-        mix([(i, a.1), (j, b.1), (k, c.1)]),
-    ])
-}
+/// A point of the mesh, its place on the surface and its lines.
+type Corner = (Vec3, [f64; 2], [usize; 2]);

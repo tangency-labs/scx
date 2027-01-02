@@ -847,3 +847,38 @@ fn curves_apart_are_refused_though_their_control_points_meet() {
         other => panic!("not refused: {other:?}"),
     }
 }
+
+/// Seven parallel lines with straight pieces between them, the sheet through itself at the second and the
+/// sixth: refused where they are one line, as where they are 0.01 apart.
+#[test]
+fn a_sheet_through_one_line_twice_passes_through_itself() {
+    let refused = |second: [f64; 2], k: f64| {
+        let profile = [
+            [-2.0, 1.0],
+            [0.0, 0.0],
+            [2.0, -1.0],
+            [3.0, 0.0],
+            [2.0, 1.0],
+            second,
+            [-2.0, -1.0],
+        ];
+        let sections = profile.map(|[x, z]| {
+            let at = |y: f64| [x * k, y * k, z * k];
+            vec![line(at(0.0), at(2.0))]
+        });
+        let free = [scx_make::loft::Leave::default(); 2];
+        let made = loft_sheet(&sections, 1, free, &mut PlainCx::new().cx(&cx_doc()));
+        match made.map(|_| ()) {
+            Err(MakeError::Loft(LoftError::Refused(LoftRefusal::PassesThrough {
+                place, ..
+            }))) => place,
+            other => panic!("{second:?} {k}: {other:?}"),
+        }
+    };
+    for k in [1.0, 10.0] {
+        for second in [[0.0, 0.0], [0.0, 0.01], [0.01, 0.0]] {
+            let at = refused(second, k);
+            assert!(at.x.abs().max(at.z.abs()) < 0.02 * k, "{second:?}: {at:?}");
+        }
+    }
+}
