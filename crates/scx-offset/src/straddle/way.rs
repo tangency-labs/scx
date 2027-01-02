@@ -24,6 +24,7 @@ use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, Origin, Use};
 use scx_make::{Span as Height, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
@@ -90,7 +91,7 @@ pub(super) fn seam_on_corner(
             };
             let off = [edge.start(), edge.end()].map(|v| {
                 let p = c.frame().to_local(v.point());
-                (p.x - c.radius().mm()).hypot(p.y)
+                fmath::hypot(p.x - c.radius().mm(), p.y)
             });
             // an edge across the axis ends at the seam wherever that cuts it
             if off.iter().all(|&d| d <= zone) && edge.start().id() != edge.end().id() {
@@ -206,7 +207,10 @@ impl Site<'_> {
                         Some((first, one)) => {
                             let off = first.to_local(at.origin());
                             let turned = first.z().as_vec().cross(at.z().as_vec()).length();
-                            if off.x.hypot(off.y) > zone || turned > EFF_ZERO_RAD || r != *one {
+                            if fmath::hypot(off.x, off.y) > zone
+                                || turned > EFF_ZERO_RAD
+                                || r != *one
+                            {
                                 return Ok(None);
                             }
                         }
@@ -509,9 +513,8 @@ impl Way {
         cx: &mut Cx<'_>,
     ) -> Result<Option<Done<Offset>>, OffsetError> {
         pay(budget, cx.stop, self.outline.len())?;
-        let region = match Region::new(self.outline.clone(), Vec::new(), cx.doc.resolution()) {
-            Ok(region) => region,
-            Err(_) => return Ok(None),
+        let Ok(region) = Region::new(self.outline.clone(), Vec::new(), cx.doc.resolution()) else {
+            return Ok(None);
         };
         let [low, high] = self.span.map(Length::from_mm);
         let made_way = |cx: &mut Cx<'_>| extrude(&region, &self.frame, Height::new(low, high), cx);
