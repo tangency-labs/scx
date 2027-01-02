@@ -17,6 +17,7 @@ use scx_num::{
     extent1d::Extent1d,
     fmath,
     frame::Frame,
+    math::Affine,
     units::{Accuracy, Length},
 };
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -388,4 +389,128 @@ fn only_an_exactly_held_coordinate_runs_along() {
     assert_eq!(rational(1., true), [true, false]);
     assert_eq!(rational(off, false), [false, false]);
     assert_eq!(rational(off, true), [false, false]);
+}
+
+/// `b` turned by `turn` about a slanting axis and set down `far` from the origin along x, its
+/// pcurves as they were.
+fn put(b: &Brep, turn: f64, far: f64) -> Brep {
+    let axis = Vec3::new(1., 2., -1.5);
+    let map = Affine::translation(Vec3::new(far, -0.7 * far, 0.3 * far))
+        * Affine::rotation(Point3::ORIGIN, axis, turn).unwrap();
+    let mut d = b.edit();
+    for v in b.vertices() {
+        d.vertex_mut(v.id()).unwrap().point = map.apply(v.point());
+    }
+    for e in b.edges() {
+        if let EdgeShape::Curve { curve, .. } = &mut d.edge_mut(e.id()).unwrap().shape {
+            let (moved, shift) = curve.transformed(&map).unwrap();
+            assert_eq!(shift, scx_curve::ParamShift::NONE);
+            *curve = moved;
+        }
+    }
+    for f in b.faces() {
+        let rec = d.face_mut(f.id()).unwrap();
+        let (moved, uv) = rec.surface.transformed(&map).unwrap();
+        assert_eq!(uv, scx_surface::UvMap::IDENTITY);
+        rec.surface = moved;
+    }
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The answers of the tests above stand for the same sheets far out. Turned, none is cleared that
+/// is not at the origin; one cleared there may be left to the proofs after this one, since a rim's
+/// circle is read by its box along the axes.
+#[test]
+fn far_out_or_turned_no_wall_is_cleared_that_is_not_at_the_origin() {
+    let clear = [
+        sheets(Rim::Split(0.), HIGH),
+        sheets(Rim::Split(0.01 * A), HIGH),
+        sheets(Rim::Round { slanted: false }, HIGH),
+        turned_out(0.4 * A, 1.),
+    ];
+    let not = [
+        sheets(Rim::Split(0.9 * A), HIGH),
+        sheets(Rim::Round { slanted: true }, HIGH),
+        turned_out(1.25 * A, 1.),
+    ];
+    for far in [0., 1e3, 1e4] {
+        for (i, b) in clear.iter().enumerate() {
+            assert!(cleared(&put(b, 0., far)), "clear {i} at {far}");
+        }
+        for (i, b) in not.iter().enumerate() {
+            for turn in [0., 0.9] {
+                assert!(
+                    !cleared(&put(b, turn, far)),
+                    "not clear {i} at {far}, {turn}"
+                );
+            }
+        }
+    }
+}
+
+/// #5129: the gap a cylinder's trims are measured by is never under the distance seen, for a line,
+/// a circle, an ellipse and a rational arc, each moved off its wall by a known step: a goal just
+/// over the step is met, one just under it is not. Turned and far out too.
+#[test]
+fn a_cylinder_s_trims_are_never_measured_short() {
+    let step = |off: f64| Vec3::new(2. * off / 3., -off / 3., 2. * off / 3.);
+    let mut kinds = [0; 4];
+    for far in [0., 1e3, 1e4] {
+        // what a point's own coordinates round by there
+        let round = 1e-14 * (100. + far);
+        for rim in [Rim::Split(0.), Rim::Round { slanted: true }] {
+            let b = put(&sheets(rim, HIGH), 0.9, far);
+            let wall = b.faces().next().unwrap();
+            assert!(matches!(wall.surface(), Surface::Cylinder(_)));
+            for u in wall.uses() {
+                let (
+                    UseGeom::Pcurve { curve: q, .. },
+                    EdgeShape::Curve {
+                        curve,
+                        interval: on,
+                    },
+                ) = (u.geom(), u.edge().shape())
+                else {
+                    panic!("a wall's edge is a curve with its image");
+                };
+                kinds[match curve {
+                    Curve::Line(_) => 0,
+                    Curve::Circle(_) => 1,
+                    Curve::Ellipse(_) => 2,
+                    _ => 3,
+                }] += 1;
+                for off in [1e-7, 1e-5, 2e-4] {
+                    let (moved, _) = curve.transformed(&Affine::translation(step(off))).unwrap();
+                    let seen = (0..=2000)
+                        .map(|i| on.min() + (on.max() - on.min()) * f64::from(i) / 2000.)
+                        .map(|t| (wall.surface().point(q.point(t)) - moved.point(t)).length())
+                        .fold(0., f64::max);
+                    let gap = |goal: f64| {
+                        let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+                        let aim = scx_surface::Aim::near(goal);
+                        scx_surface::pcurve_edge_gap(
+                            wall.surface(),
+                            q,
+                            &moved,
+                            on,
+                            aim,
+                            &mut budget,
+                            &stop,
+                        )
+                        .map(|b| b.upper())
+                    };
+                    let at = format!("{curve:?} off {off} at {far}");
+                    let over = gap(1.02 * seen + 4. * round).unwrap();
+                    assert!(over >= seen - round, "{over} under {seen}: {at}");
+                    assert!(over <= 1.02 * seen + 4. * round, "{over} for {seen}: {at}");
+                    let goal = 0.98 * seen - 4. * round;
+                    assert!(gap(goal).is_err() || gap(goal).unwrap() > goal, "{at}");
+                }
+            }
+        }
+    }
+    assert!(kinds.iter().all(|&n| n > 0), "{kinds:?}");
 }
