@@ -1465,8 +1465,9 @@ pub(crate) fn run_pairs_capped(
         result?;
         // A band ends at a set flag as at a spent grant: no answer is made of it.
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        // A charge that fails is recorded, so it leaves more used than the grant holds.
-        let mut short = out.asked.short || sub.used() > grant.units;
+        // A charge that fails is recorded, so it leaves more used than the grant holds, or asked for
+        // than who pays for it has ([`Budget::within`]).
+        let mut short = out.asked.short || sub.charge(0).is_err();
         let allowed = out.asked.allowed;
         // A finding stands whatever else is open, and a tied fold (`FacesTangent`) was never asked.
         let open = out.list.len() == found
@@ -1492,7 +1493,12 @@ pub(crate) fn run_pairs_capped(
             // cut short by the caller's budget it is no answer
             budget.charge(0).map_err(ended)?;
         }
-        let lost = short.then_some(grant.limit);
+        // Where who pays for the budget has no more, that is the limit, whatever the grant's is.
+        let limit = match budget.charge(0) {
+            Ok(()) => grant.limit,
+            Err(_) => Why::Exhausted,
+        };
+        let lost = short.then_some(limit);
         for u in out.undecided.iter_mut().skip(before) {
             name_the_limit(u, lost, allowed);
         }
@@ -1511,7 +1517,7 @@ fn on_share<T>(
     let share = asked.crease.min(budget.remaining());
     let mut own = budget.part(share);
     let proved = proof(&mut own);
-    asked.short |= own.used() > share;
+    asked.short |= own.charge(0).is_err();
     let spent = own.used().min(share);
     asked.crease -= spent;
     budget.record(spent);
@@ -13451,6 +13457,32 @@ mod tests {
         stop.set();
         let got = asked_box(wall, true, &mut Budget::unlimited(), &stop);
         assert!(matches!(got, Err(CheckError::Cancelled)));
+    }
+
+    /// A proof on its share is lost to the grant where the share runs out and where who pays for the
+    /// grant has no more, and only what was done comes off the share.
+    #[test]
+    fn a_proof_its_payer_cut_short_is_lost_to_the_grant() {
+        for payer in 0..=14 {
+            for units in [0, 1, 9, 10, 11, 20] {
+                let on = |mut budget: Budget| {
+                    let mut asked = crate::gaps::PairAsked {
+                        crease: 10,
+                        ..Default::default()
+                    };
+                    let proved = on_share(&mut budget, &mut asked, |own| {
+                        (0..units).all(|_| own.charge(1).is_ok())
+                    });
+                    (proved, asked.short, asked.crease, budget.charged())
+                };
+                let (proved, short, left, charged) = on(Budget::within(100, payer));
+                let case = format!("{units} of 10, {payer} to pay");
+                assert_eq!(proved, units <= payer.min(10), "{case}");
+                assert_eq!(short, !proved, "{case}");
+                assert_eq!(charged, units.min(payer + 1).min(10), "{case}");
+                assert_eq!(left, 10 - charged, "{case}");
+            }
+        }
     }
 
     /// Row PF6377: a pair is granted its share of the caller's budget or the cap, the less, and
