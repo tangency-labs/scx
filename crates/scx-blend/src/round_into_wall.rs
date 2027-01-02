@@ -1096,7 +1096,7 @@ fn lowest_pick<'a>(
     lowest
 }
 
-/// Whether all of each edge of `run` is farther than `off` from all of each picked edge `on_face`.
+/// Whether all of each edge of `run` is at least `off` from all of each picked edge `on_face`.
 /// `true` only where that is proved ([`proved_far`]): a run that is not proved so may be near, so
 /// its wall is kept (as a pick near a wall that cannot be proved clear, row PF6516). The ends and the
 /// middle of each edge are read first, for a run that is near there needs no search.
