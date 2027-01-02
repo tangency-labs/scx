@@ -19,9 +19,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, NoItems, Report};
 use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, Origin, Use};
-use scx_make::{Span as Height, extrude};
+use scx_make::{Span as Height, block, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -33,13 +33,14 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
-use super::{Boss, PLACES, Span, ends, ids, joined, largest, outward_plane, pay, pay_trims};
+use super::{Boss, PLACES, Span, ends, ids, joined, largest, outward_plane, pay, pay_trims, size};
 use crate::error::{OffsetDefect, OffsetError};
+use crate::features::came_of;
 use crate::join::{Offset, counted};
 use crate::shell::operands_as;
 
-/// Whether every round side of `boss` along its foot is a cylinder, and every face it stands on a plane
-/// along or across its axis: the only shape a [`Way`] is read for.
+/// Whether every round side of `boss` along its foot is a cylinder, and every face it stands on a plane,
+/// one or more of them along its axis: the only shape a [`Way`] is read for.
 pub(super) fn upright(
     body: &Brep,
     boss: &Boss,
@@ -56,16 +57,15 @@ pub(super) fn upright(
         }
     }
     let Some(axis) = axis else { return Ok(false) };
+    let mut along = false;
     for &a in boss.edges.keys() {
         pay(budget, stop, 1)?;
         let Some((_, n)) = body.face(a).and_then(outward_plane) else {
             return Ok(false);
         };
-        if lies(n, axis, EFF_ZERO_RAD).is_none() {
-            return Ok(false);
-        }
+        along |= matches!(lies(n, axis, EFF_ZERO_RAD), Lies::Along);
     }
-    Ok(true)
+    Ok(along)
 }
 
 /// Whether the seam of a round side of `boss` lies within the resolution of a corner line of its foot. Taking such
@@ -107,16 +107,17 @@ enum Lies {
     Along,
     /// Across it; whether the normal points up the axis.
     Across(bool),
+    Slanted,
 }
 
-/// The [`Lies`] of a plane that leans off it by no more than `lean`.
-fn lies(n: Vec3, axis: Vec3, lean: f64) -> Option<Lies> {
+/// The [`Lies`] of a plane, along or across where it leans off that by no more than `lean`.
+fn lies(n: Vec3, axis: Vec3, lean: f64) -> Lies {
     if n.dot(axis).abs() <= lean {
-        Some(Lies::Along)
+        Lies::Along
     } else if n.cross(axis).length() <= lean {
-        Some(Lies::Across(n.dot(axis) > 0.0))
+        Lies::Across(n.dot(axis) > 0.0)
     } else {
-        None
+        Lies::Slanted
     }
 }
 
@@ -141,6 +142,8 @@ pub(super) struct Way {
     /// The edge of the foot about which each segment runs.
     about: Vec<Option<EdgeId>>,
     span: [f64; 2],
+    /// The moved faces that end it at a slant: a point of each, and its normal out of the material.
+    cuts: Vec<(Point3, Vec3)>,
 }
 
 /// What the pin stands over, and the corner of the moved walls where there are two.
@@ -228,7 +231,7 @@ impl Site<'_> {
         };
         let z = frame.z().as_vec();
         let end = |&(f, (o, n)): &(FaceId, (Point3, Vec3))| match lies(n, z, EFF_ZERO_RAD) {
-            Some(Lies::Across(up)) => Some((up, (z.dot(o - frame.origin()), f))),
+            Lies::Across(up) => Some((up, (z.dot(o - frame.origin()), f))),
             _ => None,
         };
         Ok(match (end(a), end(b)) {
@@ -251,7 +254,7 @@ impl Site<'_> {
         let mut span = [low.0 + self.moves(low.1), high.0 - self.moves(high.1)];
         // What leans by no more than the resolution over the pin's length and width is read as upright.
         let lean = zone / (high.0 - low.0).max(2.0 * r);
-        let mut walls = Vec::new();
+        let (mut walls, mut slanted) = (Vec::new(), Vec::new());
         for &a in self.boss.edges.keys() {
             pay(budget, stop, 1)?;
             let Some((o, n)) = self.rest.face(a).and_then(outward_plane) else {
@@ -259,12 +262,13 @@ impl Site<'_> {
             };
             let at = z.dot(o - pin.origin());
             match lies(n, z, lean) {
-                Some(Lies::Across(true)) => span[1] = span[1].min(at - self.moves(a)),
-                Some(Lies::Across(false)) => span[0] = span[0].max(at + self.moves(a)),
-                Some(Lies::Along) if walls.len() < 2 && !self.opened.contains(&a) => {
+                Lies::Across(true) => span[1] = span[1].min(at - self.moves(a)),
+                Lies::Across(false) => span[0] = span[0].max(at + self.moves(a)),
+                Lies::Along if walls.len() < 2 && !self.opened.contains(&a) => {
                     walls.push((a, o, n));
                 }
-                _ => return Ok(None),
+                Lies::Along => return Ok(None),
+                Lies::Slanted => slanted.push((o, n, self.moves(a))),
             }
         }
         let Some(&(_, _, n)) = walls.first() else {
@@ -331,11 +335,37 @@ impl Site<'_> {
         add(line(d, ORIGIN), None);
         let mut ring = vec![ORIGIN, a, b, c, d];
         ring.extend(over.corner());
+        // Where the way is at its full width: the nearest of the ends over the whole outline.
+        let mut whole = span;
+        let mut cuts = Vec::with_capacity(slanted.len());
+        for (o, n, by) in slanted {
+            pay(budget, stop, ring.len())?;
+            let Some([from, to]) = heights(&frame, &ring, o, n) else {
+                return Ok(None);
+            };
+            let (up, shift) = (n.dot(z) > 0.0, by / n.dot(z).abs());
+            // The pin goes through the face beside the whole way, before and after the move.
+            if from - shift <= low.0 || to + shift >= high.0 {
+                return Ok(None);
+            }
+            if up {
+                span[1] = span[1].min(to - shift);
+                whole[1] = whole[1].min(from - shift);
+            } else {
+                span[0] = span[0].max(from + shift);
+                whole[0] = whole[0].max(to + shift);
+            }
+            cuts.push((o - n * by, n));
+        }
+        if whole[1] - whole[0] < zone {
+            return Ok(None);
+        }
         let way = Way {
             frame,
             outline,
             about,
             span,
+            cuts,
         };
         Ok(way
             .clear(self, &sides, over, &ring, budget, stop)?
@@ -528,11 +558,40 @@ impl Way {
                 };
             }
         };
-        let tubes: BTreeMap<FaceId, EdgeId> = (solid.faces.walls.iter().flatten())
+        let mut tubes: BTreeMap<FaceId, EdgeId> = (solid.faces.walls.iter().flatten())
             .zip(&self.about)
             .filter_map(|(&f, e)| Some((f, (*e)?)))
             .collect();
-        let mut both = joined(made, &solid.body, BooleanOp::Union, budget, cx)?;
+        let mut solid = solid.body;
+        let mut told: Report<Offset> = Report::empty(0);
+        for &(o, n) in &self.cuts {
+            let Some(cut) = self.cut(&solid, o, n, budget, cx)? else {
+                return Ok(None);
+            };
+            let mut kept = BTreeMap::new();
+            for f in ids(cut.body.face_slots()).map(FaceId::from_raw) {
+                pay(budget, cx.stop, 1)?;
+                if cut.body.face(f).is_none() {
+                    continue;
+                }
+                let mut of = came_of(&cut.changes, f);
+                loop {
+                    pay(budget, cx.stop, 1)?;
+                    match of.next() {
+                        Some(Origin::Face(x)) => {
+                            if let Some(&e) = tubes.get(&x) {
+                                kept.insert(f, e);
+                            }
+                        }
+                        Some(_) => {}
+                        None => break,
+                    }
+                }
+            }
+            (solid, tubes) = (cut.body, kept);
+            told.extend(cut.report.kind());
+        }
+        let mut both = joined(made, &solid, BooleanOp::Union, budget, cx)?;
         both.changes = operands_as(both.changes, |x| {
             let tube = match x {
                 Entity::Face(f) => tubes.get(&f),
@@ -540,8 +599,61 @@ impl Way {
             };
             vec![tube.map_or(Origin::Free, |&e| Origin::Offset(Entity::Edge(e)))]
         });
-        Ok(Some(both.kind()))
+        let mut both = both.kind();
+        both.report.extend(told);
+        Ok(Some(both))
     }
+
+    /// `solid`, the way made as long as its slanted ends need, without what lies out of the plane through `o`
+    /// with the normal `n`.
+    fn cut(
+        &self,
+        solid: &Brep,
+        o: Point3,
+        n: Vec3,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Done<NoItems>>, OffsetError> {
+        pay(budget, cx.stop, 1)?;
+        // A box on the plane that holds all of the way's height over it and is as wide as it all round.
+        let far = 2.0 * size(solid, budget, cx.stop)?;
+        let z = self.frame.z().as_vec();
+        let middle = self.frame.origin() + z * ((self.span[0] + self.span[1]) / 2.0);
+        let on = middle - n * n.dot(middle - o);
+        // A slanted face is not across the axis, so the two span a plane.
+        let Some(at) = Frame::new(on, n, z) else {
+            return Ok(None);
+        };
+        let corner = on - (at.x().as_vec() + at.y().as_vec()) * far;
+        let Some(at) = Frame::new(corner, n, z) else {
+            return Ok(None);
+        };
+        let sides = [2.0 * far, 2.0 * far, far].map(Length::from_mm);
+        let made = |cx: &mut Cx<'_>| block(&at, sides, cx);
+        match counted(budget, cx, made, |_| None::<&Report<Offset>>)? {
+            Ok(past) => joined(solid, &past.body, BooleanOp::Subtract, budget, cx).map(Some),
+            Err(e) => match e.kind() {
+                ErrorKind::Refused | ErrorKind::Unsupported => Ok(None),
+                kind => Err(OffsetError::of_spent(kind)
+                    .unwrap_or(OffsetError::Defect(OffsetDefect::Geometry))),
+            },
+        }
+    }
+}
+
+/// The lowest and the highest place along the axis of `frame` where the plane through `o` with the normal `n` is over
+/// the corners `ring`.
+fn heights(frame: &Frame, ring: &[Point2], o: Point3, n: Vec3) -> Option<[f64; 2]> {
+    let (x, y, z) = (frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec());
+    let up = n.dot(z);
+    let at = n.dot(o - frame.origin());
+    let span = ring
+        .iter()
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |s, p| {
+            let h = (at - p.x * n.dot(x) - p.y * n.dot(y)) / up;
+            [s[0].min(h), s[1].max(h)]
+        });
+    span.iter().all(|h| h.is_finite()).then_some(span)
 }
 
 /// The heights over `o` along `u` between which `face` lies, and what rounding may

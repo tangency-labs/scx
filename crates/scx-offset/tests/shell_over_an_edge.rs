@@ -564,27 +564,32 @@ fn a_bar_across_an_edge_is_shelled_where_its_hollow_meets_the_blocks() {
     }
 }
 
-/// The level bar's hollow goes into the block under it, rounded about the two lines where its side leaves the top.
+/// A level bar's hollow goes into the block under it, rounded about the two lines where its side leaves the top,
+/// also where the bar lies `lean` to the side: the way then ends at a slant on the moved front. The bar is
+/// even to both sides of its middle plane, so what ends at the front is as long on average as in that plane.
 #[test]
 fn a_level_bar_across_an_edge_opens_into_the_block() {
-    let b = barred(0.0, 0.0);
     let body = 32_000.0 + PI * 25.0 * 24.0 - segment(5.0, 3.0) * 12.0;
-    let (front, bottom) = (on(&b, 1, 0.0), on(&b, 2, 0.0));
-    for (open, block, deep) in [
-        (front, 36.0 * 38.0 * 16.0, 10.0),
-        (bottom, 36.0 * 36.0 * 18.0, 8.0),
-        (Vec::new(), 36.0 * 36.0 * 16.0, 8.0),
-    ] {
-        for proofs in MODES {
-            let what = format!("{open:?}, {proofs:?}");
-            let made = with_cx(proofs, |cx| {
-                shell(&b, &open, Length::from_mm(-2.0), Join::Extend, cx).map(|d| d.body)
-            })
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-            sound(&made, proofs, &what);
-            let want = body - block - PI * 9.0 * 20.0 - way(5.0, 2.0, 2.0) * deep;
-            let got = vol(&made);
-            assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
+    for lean in [0.0, PI / 12.0, -PI / 6.0, 0.7] {
+        let b = barred(0.0, lean);
+        let (front, bottom) = (on(&b, 1, 0.0), on(&b, 2, 0.0));
+        let short = 10.0 - 2.0 / fmath::cos(lean);
+        for (open, block, deep) in [
+            (front, 36.0 * 38.0 * 16.0, 10.0),
+            (bottom, 36.0 * 36.0 * 18.0, short),
+            (Vec::new(), 36.0 * 36.0 * 16.0, short),
+        ] {
+            for proofs in MODES {
+                let what = format!("{lean} to the side, {open:?}, {proofs:?}");
+                let made = with_cx(proofs, |cx| {
+                    shell(&b, &open, Length::from_mm(-2.0), Join::Extend, cx).map(|d| d.body)
+                })
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                sound(&made, proofs, &what);
+                let want = body - block - PI * 9.0 * 20.0 - way(5.0, 2.0, 2.0) * deep;
+                let got = vol(&made);
+                assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
+            }
         }
     }
 }
