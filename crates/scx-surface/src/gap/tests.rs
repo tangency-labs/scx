@@ -6721,6 +6721,46 @@ fn an_answer_kept_while_more_is_looked_for_uses_no_more_than_was_granted() {
     assert_eq!(budget.used(), 4);
 }
 
+/// A search on a budget whose payer has less than its limit ([`Budget::within`]) ends where the payer
+/// does, in a reading of its own share, past the limit it sets itself and in the first of a thin
+/// torus's two searches too, and the budget says that it ran out.
+#[test]
+fn a_search_ends_where_its_payer_does() {
+    let stop = Stop::new();
+    for finer in [Finer::Narrow, Finer::Rounding, Finer::TooDear] {
+        let field = Rereads {
+            bound: 1.05,
+            cut: 9_000,
+            finer,
+            stop: &stop,
+            set_in: None,
+        };
+        for left in [0, 1, 2, 3, 100, 200, 8_000] {
+            let mut budget = Budget::within(1_000_000, left);
+            let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+            // a reading too dear for its share is given up there, and a cut is 9,000 units at once
+            assert!(!budget.pays(0), "{finer:?} {left}: {got:?}");
+            if left <= 200 && matches!(finer, Finer::TooDear) {
+                assert_eq!(budget.charged(), left + 1, "{left}: {got:?}");
+            }
+        }
+    }
+    let (c, o, s) = spline_round_a_ring(4.0, 1.5, 0.02, 400);
+    let ask = |budget: &mut Budget| curve_surface_gap(&c, &o, &s, Aim::Width(1e-6), budget, &stop);
+    let mut whole = Budget::new(100_000);
+    let want = ask(&mut whole).unwrap();
+    let need = whole.charged();
+    for left in [0, 1, need / 2, need - 1, need] {
+        let mut budget = Budget::within(100_000, left);
+        let got = ask(&mut budget);
+        assert_eq!(budget.pays(0), left == need, "{left} of {need}");
+        assert!(budget.charged() <= left + 2, "{left} of {need}: {budget:?}");
+        if left == need {
+            assert_eq!(got.unwrap(), want);
+        }
+    }
+}
+
 /// A stop set while a point is read finer, whatever that reading answers, or in the cut that
 /// then runs out with an answer kept, is a stop.
 #[test]

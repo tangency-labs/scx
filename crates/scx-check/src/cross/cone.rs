@@ -661,7 +661,7 @@ impl Cache {
         let start = budget.used();
         let proof = Arc::new(build(budget)?);
         stop.check().ok()?;
-        if budget.used() <= budget.limit() {
+        if budget.pays(0) {
             *slot = Some((budget.used() - start, proof.clone()));
         }
         Some(proof)

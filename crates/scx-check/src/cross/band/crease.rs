@@ -634,7 +634,7 @@ fn image_by<'a>(
     };
     stop.check().ok()?;
     // Run out here, the proof is lost: nothing more is charged to it.
-    if budget.used() > budget.limit() {
+    if !budget.pays(0) {
         return None;
     }
     known.images.insert(edge.id(), acc);

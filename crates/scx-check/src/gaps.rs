@@ -333,6 +333,24 @@ pub(crate) fn trim_bound_charged<'r>(
     trim_bound_until(u, records, zone, budget, &Stop::new())
 }
 
+/// Runs `search` on a part of `budget`, [`LIFT_WORK`] units at most, and charges what it did, at
+/// least one unit. The part ends where the payer of `budget` does ([`Budget::part`]), and nothing is
+/// searched where that has no unit left. `None` where the part ran out, whatever `search` answered:
+/// then `budget` has run out too, unless it was [`LIFT_WORK`] that ended it.
+pub(crate) fn on_part<T>(
+    budget: &mut Budget,
+    search: impl FnOnce(&mut Budget) -> Option<T>,
+) -> Option<T> {
+    let mut own = budget.part(LIFT_WORK.min(budget.remaining()));
+    if !own.pays(1) {
+        budget.record(1);
+        return None;
+    }
+    let found = search(&mut own);
+    budget.record(own.charged().max(1));
+    found.filter(|_| own.pays(0))
+}
+
 /// [`trim_bound_charged`], the search ended by `stop` too. The bound is then the allowance as where
 /// the budget ends it: the caller asks `stop` before it takes the bound.
 pub(crate) fn trim_bound_until<'r>(
@@ -343,10 +361,7 @@ pub(crate) fn trim_bound_until<'r>(
     stop: &Stop,
 ) -> Option<f64> {
     raised(u, records, zone, |_| {
-        let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
-        let found = lift_in(u, JOINT_WIDTH * zone, &mut own, stop);
-        budget.record(own.used().max(1));
-        found
+        on_part(budget, |own| lift_in(u, JOINT_WIDTH * zone, own, stop))
     })
 }
 
@@ -359,10 +374,7 @@ const GAP_WIDTH: f64 = 0.01;
 /// [`trim_bound_until`] with no record, searched to [`GAP_WIDTH`].
 pub(crate) fn searched_gap(u: Use<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> Option<f64> {
     raised(u, [], zone, |_| {
-        let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
-        let found = lift_in(u, GAP_WIDTH * zone, &mut own, stop);
-        budget.record(own.used().max(1));
-        found
+        on_part(budget, |own| lift_in(u, GAP_WIDTH * zone, own, stop))
     })
 }
 
@@ -399,21 +411,25 @@ pub(crate) fn trim_within(
         // Resolve that request before stopping on the bracket width.
         width: JOINT_WIDTH * zone.min(limit),
     };
-    let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
     let surface = u.face().surface();
-    if compose::upper(u, limit, &mut own, stop).is_some() {
-        budget.record(own.used());
-        return Ok(true);
-    }
-    let found = scx_surface::pcurve_edge_gap(surface, pc, curve, interval, aim, &mut own, stop);
-    budget.record(own.used().max(1));
+    let found = on_part(budget, |own| {
+        if compose::upper(u, limit, own, stop).is_some() {
+            return Some(Ok(true));
+        }
+        let found = scx_surface::pcurve_edge_gap(surface, pc, curve, interval, aim, own, stop);
+        Some(match found {
+            Ok(b) => Ok(b.upper() <= limit),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(CheckError::Cancelled),
+            Err(_) => Ok(false),
+        })
+    });
     match found {
-        Ok(b) => Ok(b.upper() <= limit),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => Err(CheckError::Cancelled),
-        Err(_) => Ok(false),
+        Some(fits) => fits,
+        None if stop.is_set() => Err(CheckError::Cancelled),
+        None => Ok(false),
     }
 }
 
@@ -2404,6 +2420,43 @@ mod trim_tests {
         let (fits, used) = asked(1.1 * truth);
         assert!(!fits && used <= LIFT_WORK + 1, "{used}");
         assert!(!asked(0.9 * truth).0 && !asked(0.0).0);
+        // Each of the three searches ends where the payer does: the use's allowance is the bound then,
+        // or no is the answer. With nothing left `on_part` begins none.
+        let stop = Stop::new();
+        let asks: [&dyn Fn(&mut Budget) -> f64; 3] = [
+            &|b| {
+                f64::from(u8::from(
+                    !trim_within(u, 10.0 * truth, z, b, &stop).unwrap(),
+                ))
+            },
+            &|b| trim_bound_charged(u, [], z, b).unwrap(),
+            &|b| searched_gap(u, z, b, &stop).unwrap(),
+        ];
+        for (k, (ask, short)) in asks
+            .iter()
+            .zip([1.0, allowance(u, z), allowance(u, z)])
+            .enumerate()
+        {
+            let mut plain = Budget::new(1 << 20);
+            let whole = ask(&mut plain);
+            let need = plain.charged();
+            assert!(whole < short && need > 1, "{k}: {whole}, {need}");
+            for left in [0, 1, need / 2, need - 1, need] {
+                let mut budget = Budget::within(1 << 20, left);
+                let got = ask(&mut budget);
+                let enough = left == need;
+                assert_eq!(
+                    got,
+                    if enough { whole } else { short },
+                    "{k}: {left} of {need}"
+                );
+                assert_eq!(budget.pays(0), enough, "{k}: {left} of {need}");
+                assert!(
+                    budget.charged() <= left + 1,
+                    "{k}: {left} of {need}: {budget:?}"
+                );
+            }
+        }
     }
 
     /// A trim of 22500 cubic spans, bumped up to 0.55 zones along its line beside an edge

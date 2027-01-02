@@ -1199,10 +1199,8 @@ impl PcurveOnCells<'_> {
             // A bound under the allowance is recorded as it is, so it is narrowed a little more,
             // where the budget has the two units a halving takes. What is met stays met:
             // whatever stops the narrowing gives the bracket found.
-            let narrow = spare > 0
-                && budget.remaining() >= 2
-                && out.left.is_empty()
-                && aim.loose(out.bracket);
+            let narrow =
+                spare > 0 && budget.pays(2) && out.left.is_empty() && aim.loose(out.bracket);
             if met && !narrow {
                 return Ok(out);
             }

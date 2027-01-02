@@ -32,7 +32,8 @@ pub(super) fn scan(
 ) -> Result<bool, super::Halt> {
     let found = proof(budget).is_some();
     stop.check().map_err(|_| super::Halt::Cancelled)?;
-    if budget.used() > budget.limit() {
+    // past its own limit, or past what its payer has
+    if !budget.pays(0) {
         return Err(super::Halt::Exhausted);
     }
     Ok(found)

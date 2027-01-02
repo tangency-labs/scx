@@ -92,7 +92,16 @@ fn rates([p, q]: [X; 2], lo: f64, hi: f64, axis: Option<X>) -> Option<Rates> {
 /// The hull on the face, including both the supplied and stored
 /// homogeneous controls. A continuous basis zero on the interior of
 /// the trim box vanishes at its ends too.
-fn front(face: Face<'_>, o: X, d: X, budget: &mut Budget, stop: &Stop) -> Option<f64> {
+///
+/// `poll` is asked before each row of controls, with its number.
+fn front(
+    face: Face<'_>,
+    o: X,
+    d: X,
+    budget: &mut Budget,
+    stop: &Stop,
+    poll: &mut impl FnMut(usize) -> Option<()>,
+) -> Option<f64> {
     let Surface::Nurbs(n) = face.surface() else {
         return None;
     };
@@ -118,7 +127,7 @@ fn front(face: Face<'_>, o: X, d: X, budget: &mut Budget, stop: &Stop) -> Option
     }
     let mut high = f64::NEG_INFINITY;
     for i in 0..m.points().nrows() {
-        stop.check().ok()?;
+        poll(i)?;
         if *m.knots(U).get(i)? >= b.x_max() || *m.knots(U).get(i + m.degree(U) + 1)? <= b.x_min() {
             continue;
         }
@@ -180,7 +189,10 @@ pub(in crate::cross) fn prove(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<()> {
-    limited(budget, |share| bound(a, b, allowed, zone, share, stop))
+    let mut poll = |_| stop.check().ok();
+    limited(budget, |share| {
+        bound([a, b], allowed, zone, share, stop, &mut poll)
+    })
 }
 
 // A speculative miss must still leave work for the general search.
@@ -200,12 +212,12 @@ fn limited(budget: &mut Budget, proof: impl FnOnce(&mut Budget) -> Option<()>) -
 }
 
 fn bound(
-    a: Face<'_>,
-    b: Face<'_>,
+    [a, b]: [Face<'_>; 2],
     allowed: f64,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
+    poll: &mut impl FnMut(usize) -> Option<()>,
 ) -> Option<()> {
     let (wall, patch, t) = match (a.surface(), b.surface()) {
         (Surface::Torus(t), Surface::Nurbs(_)) => (a, b, t),
@@ -248,6 +260,7 @@ fn bound(
         normal,
         budget,
         stop,
+        poll,
     )?;
     if high > allowed * normal.norm().hi {
         return None;
@@ -635,6 +648,61 @@ mod tests {
         assert!(limited(&mut budget, |_| Some(())).is_none());
         assert_eq!(budget.remaining(), WORK);
         budget.charge(WORK).unwrap();
+    }
+
+    /// A stop set while the controls are read comes out of the scan as a stop, with the work done.
+    #[test]
+    fn a_stop_in_the_middle_of_the_scan_is_a_stop() {
+        let (body, _) = sheets(-1.);
+        let mut faces = body.faces();
+        let (a, b) = (faces.next().unwrap(), faces.next().unwrap());
+        for (a, b) in [(a, b), (b, a)] {
+            let (stop, mut budget) = (Stop::new(), Budget::new(2 * WORK));
+            // as `prove`, but the stop is set when the second row of controls is reached
+            let mut poll = |row| {
+                if row == 1 {
+                    stop.set();
+                }
+                stop.check().ok()
+            };
+            let got = super::super::scan(&mut budget, &stop, |share| {
+                limited(share, |share| {
+                    bound([a, b], 1e-5, 1e-5, share, &stop, &mut poll)
+                })
+            });
+            assert!(matches!(got, Err(crate::cross::Halt::Cancelled)));
+            assert!((1..242).contains(&budget.charged()), "{}", budget.charged());
+        }
+    }
+
+    /// The last 35 of the 242 units are the trim search's. With 207 it is reached with none left, and
+    /// is not begun then; with 208 to 241 it ends with the payer.
+    #[test]
+    fn the_trim_search_ends_where_the_payer_does() {
+        let (body, _) = sheets(-1.);
+        let mut faces = body.faces();
+        let (a, b) = (faces.next().unwrap(), faces.next().unwrap());
+        for left in [206, 207, 208, 240, 241, 242] {
+            let mut budget = Budget::within(2 * WORK, left);
+            let got = prove(a, b, 1e-5, 1e-5, &mut budget, &Stop::new()).is_some();
+            assert_eq!(got, left == 242, "{left}");
+            assert_eq!(budget.pays(0), got, "{left}");
+            // the one unit that was refused is the only one over
+            assert_eq!(budget.charged(), if got { left } else { left + 1 });
+        }
+        // the share as the trim search finds it, its payer with 207 and with 208
+        for (left, begun) in [(207, false), (208, true)] {
+            let mut budget = Budget::within(2 * WORK, left);
+            let mut searched = false;
+            let got = limited(&mut budget, |share| {
+                share.charge(207).ok()?;
+                crate::gaps::on_part(share, |own| {
+                    searched = true;
+                    own.charge(1).ok()
+                })
+            });
+            assert_eq!((searched, got.is_some()), (begun, begun), "{left}");
+        }
     }
 
     /// A grant whose payer has less than it says ends where the payer does, and says so.
