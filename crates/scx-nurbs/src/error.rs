@@ -157,10 +157,11 @@ pub enum NurbsError {
         parameter: f64,
     },
     /// Degree elevation, or a product with a function, could not keep the curve: removing the
-    /// knots it inserted extrapolates across neighbouring spans, and the bound on the rounding
-    /// that grows passed [`ELEVATION_ERROR`](scx_num::consts::ELEVATION_ERROR) (high degrees,
-    /// uniform knots first), or a weight of a raised curve was no longer positive or its point no
-    /// longer finite. Every one that answers is within that bound: see
+    /// knots it inserted extrapolates across neighbouring spans. For an elevation the bound on the
+    /// rounding that grows passed [`ELEVATION_ERROR`](scx_num::consts::ELEVATION_ERROR) (high
+    /// degrees, uniform knots first), for a product its measured distance from the exact one did too;
+    /// or a weight of a raised curve was no longer positive or its point no longer finite. Every one
+    /// that answers is within that limit: see
     /// [`NurbsCurve::elevate`](crate::NurbsCurve::elevate) and
     /// [`NurbsCurve::times`](crate::NurbsCurve::times).
     Unstable,

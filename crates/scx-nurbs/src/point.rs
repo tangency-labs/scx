@@ -27,6 +27,20 @@ pub(crate) trait Control: Copy {
 
     /// The largest absolute coordinate (a weight counted as one).
     fn size(&self) -> f64;
+
+    /// The largest absolute coordinate of the point, and the absolute weight (0 where there is
+    /// none): each NaN where a number it is taken of is.
+    fn sizes(&self) -> [f64; 2];
+}
+
+/// The larger of `a` and `b`, NaN where either is.
+fn larger(a: f64, b: f64) -> f64 {
+    if b.is_nan() || b > a { b } else { a }
+}
+
+/// [`larger`] of the points' and of the weights' [`sizes`](Control::sizes).
+pub(crate) fn larger_each([a, b]: [f64; 2], [c, d]: [f64; 2]) -> [f64; 2] {
+    [larger(a, c), larger(b, d)]
 }
 
 /// `alpha a + beta b` for one coordinate, `a` where `a == b`.
@@ -64,6 +78,10 @@ impl<const D: usize> Control for [f64; D] {
 
     fn size(&self) -> f64 {
         self.iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+    }
+
+    fn sizes(&self) -> [f64; 2] {
+        [self.iter().fold(0.0, |m, x| larger(m, x.abs())), 0.0]
     }
 }
 
@@ -105,6 +123,11 @@ impl<const D: usize> Control for Weighted<D> {
 
     fn size(&self) -> f64 {
         self.point.size().max(self.weight.abs())
+    }
+
+    fn sizes(&self) -> [f64; 2] {
+        let [point, _] = self.point.sizes();
+        [point, self.weight.abs()]
     }
 }
 
