@@ -625,7 +625,8 @@ fn a_spent_walk_is_passed_up() {
             let settings = Settings::new().with_budget(budget);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let got = offset_faces(&b, asks, Join::Extend, cx);
+            // (chamfers stay in their planes, or the look for them would take these grants before the walk)
+            let got = crate::in_plane::offset_faces(&b, asks, Join::Extend, cx);
             assert!(
                 got.as_ref()
                     .is_err_and(|e| e.kind() == ErrorKind::Exhausted),
