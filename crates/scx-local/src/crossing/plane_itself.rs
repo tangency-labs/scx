@@ -119,7 +119,8 @@ fn plane_loop_crosses_itself(body: &Brep, f: FaceId) -> bool {
 /// `body` (the offset of `cavity.original`) with each plane face of one loop among `faces`
 /// whose loop crosses itself rebuilt from the chains its stretches close into (module docs),
 /// one face at a time; `None` when no face is rebuilt. A face of a kind not built is left as
-/// it is, for the caller's gate to refuse.
+/// it is, for the caller's gate to refuse. One budget pays for all of it, and what is spent is told
+/// whatever comes of it: in the report of a body made, else as work no report carries.
 ///
 /// # Errors
 ///
@@ -130,13 +131,26 @@ pub fn resolve_plane_loops_crossing_themselves(
     cavity: Cavity<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
+    let mut budget = cx.budget();
+    let made = resolved_within(body, faces, cavity, &mut budget, cx);
+    super::told(made, budget.used(), cx)
+}
+
+/// [`resolve_plane_loops_crossing_themselves`] on `budget`, which alone has the work.
+fn resolved_within(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    cavity: Cavity<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Resolved>>, LocalError> {
     let mut made: Option<Done<Resolved>> = None;
     for &f in faces {
         let now = made.as_ref().map_or(body, |d| &d.body);
         if !plane_loop_crosses_itself(now, f) {
             continue;
         }
-        let Some(next) = resolve_face(now, f, cavity, cx)? else {
+        let Some(next) = resolve_face(now, f, cavity, budget, cx)? else {
             continue;
         };
         made = Some(combine_done(made, next));
@@ -150,6 +164,7 @@ fn resolve_face(
     body: &Brep,
     f: FaceId,
     cavity: Cavity<'_>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let res = body.resolution();
@@ -169,7 +184,6 @@ fn resolve_face(
     let ([lp], [uses]) = (pieces.as_slice(), all_uses.as_slice()) else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
     let stop = cx.stop;
     let curve_of = |e| match body.edge(e)?.shape() {
         EdgeShape::Curve { curve, .. } => Some(curve),
@@ -216,8 +230,7 @@ fn resolve_face(
                     }
                 }
                 _ if shared.is_empty() => {
-                    let Some(more) = curve_crossings(body, (ea, eb), zone, &mut budget, stop)?
-                    else {
+                    let Some(more) = curve_crossings(body, (ea, eb), zone, budget, stop)? else {
                         return Ok(None);
                     };
                     found.extend(more);
@@ -232,8 +245,8 @@ fn resolve_face(
                     continue;
                 }
                 match (
-                    on_edge(body, ea, at, zone, &mut budget, stop)?,
-                    on_edge(body, eb, at, zone, &mut budget, stop)?,
+                    on_edge(body, ea, at, zone, budget, stop)?,
+                    on_edge(body, eb, at, zone, budget, stop)?,
                 ) {
                     (On::Inside(ta), On::Inside(tb)) => found.push(Crossing {
                         at,
@@ -258,7 +271,7 @@ fn resolve_face(
     let xs = if found.is_empty() {
         Vec::new()
     } else {
-        let Some(xs) = cut_at(&mut draft, &found, &mut budget, stop)? else {
+        let Some(xs) = cut_at(&mut draft, &found, budget, stop)? else {
             return Ok(None);
         };
         xs
@@ -320,7 +333,7 @@ fn resolve_face(
         let Some(p) = chain_middle(&draft, lp, &fr) else {
             return Ok(None);
         };
-        if !under || !floor_is_cavity(body, f, p, &fr, cavity, &mut budget, stop)? {
+        if !under || !floor_is_cavity(body, f, p, &fr, cavity, budget, stop)? {
             return Ok(None);
         }
     }

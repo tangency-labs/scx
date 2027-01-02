@@ -20,6 +20,7 @@ use super::{MoveRefusal, Moved, Sweep, settled, something_left};
 use crate::error::{LocalError, LocalRefusal};
 use crate::replace::{Replaced, once_each};
 use crate::swept::{Apart, Search, Swept};
+use crate::told::Since;
 
 /// [`replace_faces`](crate::replace_faces), for a caller that reads the result's crossings itself
 /// (`scx-offset`'s direct edit), as [`move_faces_unread`](super::move_faces_unread) is of a
@@ -54,7 +55,7 @@ pub fn replace_faces_unread(
     }
     let once = once_each(with)?;
     let with = once.as_deref().unwrap_or(with);
-    let since = cx.scratch.unreported();
+    let (began, since) = (Since::of(cx), cx.scratch.unreported());
     let mut budget = cx.budget();
     let mut made = on_budget(body, with, &mut budget, cx);
     // Every step's work is on the budget: it is counted there, once, on either way out.
@@ -63,7 +64,8 @@ pub fn replace_faces_unread(
         Ok(done) => done.report.work = budget.used(),
         Err(_) => cx.scratch.note_unreported(budget.used()),
     }
-    made
+    drop(budget);
+    began.settled(made.map_err(|e| began.named(e, cx))?, cx)
 }
 
 /// [`replace_faces_unread`] on `budget`.

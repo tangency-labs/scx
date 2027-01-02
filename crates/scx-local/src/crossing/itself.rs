@@ -49,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, Origin};
+use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::invert::Inversion;
 use scx_nurbs::Approach;
@@ -72,7 +73,7 @@ use crate::replace::{NewCurve, ReplaceRefusal, Verdict, Work};
 ///
 /// # Errors
 ///
-/// [`LocalError`]: the stop flag and the draft's defects. A meet the section does not
+/// [`LocalError`]: the stop flag, the budget and the draft's defects. A meet the section does not
 /// certify leaves its face as it was.
 pub(crate) fn resolve_loops_crossing_themselves(
     body: &Brep,
@@ -82,7 +83,7 @@ pub(crate) fn resolve_loops_crossing_themselves(
     let mut made: Option<Done<Resolved>> = None;
     let mut left = Vec::new();
     let mut read = BTreeMap::new();
-    // what the verdicts took, one budget for them all
+    // what the verdicts and the rebuilds took, one budget for them all
     let mut paid = 0;
     for &f in &met.faces {
         let now = made.as_ref().map_or(body, |d| &d.body);
@@ -98,7 +99,17 @@ pub(crate) fn resolve_loops_crossing_themselves(
             read.insert(f, verdict);
             continue;
         }
-        let Some(next) = resolve_face(now, f, cx)? else {
+        let next = resolve_face(now, f, &mut budget, cx);
+        // The calls are told by the report of the body made; the rest, and all of it where none is
+        // made, is told here.
+        let calls = match &next {
+            Ok(Some(Done { report, .. })) => report.work,
+            _ => 0,
+        };
+        cx.scratch
+            .note_charged((budget.used() - paid).saturating_sub(calls));
+        paid = budget.used();
+        let Some(next) = next? else {
             left.push(f);
             continue;
         };
@@ -120,11 +131,13 @@ pub(crate) struct Itself {
     pub(crate) read: BTreeMap<FaceId, Verdict>,
 }
 
-/// Face `f`'s self-crossing loop rebuilt, or `None` for a kind not built (module docs).
+/// Face `f`'s self-crossing loop rebuilt on `budget`, or `None` for a kind not built (module
+/// docs). The report has the sections asked alone: what was spent is on `budget`, on every way out.
 #[allow(clippy::too_many_lines)]
 fn resolve_face(
     body: &Brep,
     f: FaceId,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let res = body.resolution();
@@ -133,7 +146,6 @@ fn resolve_face(
     if matches!(surface, Surface::Plane(_)) || face.loops().len() != 1 {
         return Ok(None);
     }
-    let mut budget = cx.budget();
     let stop = cx.stop;
     let mut draft = body.edit();
 
@@ -142,13 +154,13 @@ fn resolve_face(
         let Some(face) = draft.face(f) else {
             return Ok(None);
         };
-        super::self_crossings(face, 0, res, &mut budget, stop, false)?
+        super::self_crossings(face, 0, res, budget, stop, false)?
     };
     // Two crossings a lens.
     if found.len() < 2 || !found.len().is_multiple_of(2) {
         return Ok(None);
     }
-    let Some(xs) = cut_at(&mut draft, &found, &mut budget, stop)? else {
+    let Some(xs) = cut_at(&mut draft, &found, budget, stop)? else {
         return Ok(None);
     };
 
@@ -242,7 +254,7 @@ fn resolve_face(
                 .ok_or_else(|| absent(s.end.into()))?
                 .record()
                 .point;
-            let uv = surface.invert(p, None, None, &mut budget, stop)?.foot().at;
+            let uv = surface.invert(p, None, None, budget, stop)?.foot().at;
             let Some(nv) = surface.normal(uv, [Approach::Above; 2]) else {
                 return Ok(None);
             };
@@ -342,7 +354,7 @@ fn resolve_face(
     }
 
     // 4. Cut: the walls across each lens met along their section.
-    let mut work = Work::new(body, res, &mut budget, stop);
+    let mut work = Work::new(body, res, budget, stop);
     let corners = work.work_box(&BTreeSet::new())?;
     let tol = work.tol;
     // One section a pair of walls, whose pieces each lens across them reads (two lenses
@@ -467,7 +479,7 @@ fn resolve_face(
         draft.remove_edge(*e);
     }
     for g in written.into_iter().chain(walls_met) {
-        write_fitted_pcurves(&mut draft, g, cx, &mut budget, stop)?;
+        write_fitted_pcurves(&mut draft, g, cx, budget, stop)?;
     }
     let (made, changes) = draft
         .finish(cx.doc)

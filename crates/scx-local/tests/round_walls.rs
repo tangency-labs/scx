@@ -187,13 +187,14 @@ fn a_ball_given_a_new_sphere() {
         &[(f, sphere_at(Point3::ORIGIN, 7.0))],
         4.0 / 3.0 * PI * 343.0,
     );
-    // The poles go to the new sphere's poles; no intersection is needed for a lone face.
+    // The poles go to the new sphere's poles; no intersection is needed for a lone face, whose
+    // loop is read.
     assert!(
         d.body
             .vertices()
             .any(|v| v.point().distance(Point3::new(0.0, 0.0, 7.0)) <= 1e-12)
     );
-    assert_eq!(d.report.work, 0);
+    assert_eq!(d.report.work, 27);
     replaced(
         &m.body,
         &[(f, sphere_at(Point3::new(1.0, -2.0, 3.0), 4.0))],
@@ -225,10 +226,11 @@ fn a_ring_given_a_new_torus() {
 #[test]
 fn a_hemisphere_cut_by_a_new_plane_is_a_cap() {
     let (b, disc, _) = hemisphere(5.0);
-    for h in [2.0, -2.0, 4.5] {
+    for (h, rest) in [(2.0, 87), (-2.0, 87), (4.5, 93)] {
         let d = replaced(&b, &[(disc, plane_z(h))], cap(5.0, h));
-        // The rim moves along the unchanged seam: one section, one hit.
-        assert_eq!(d.report.work, 2);
+        // The rim moves along the unchanged seam: one section, one hit. The rest is what they took
+        // past their number, and the reading of the new loops.
+        assert_eq!(d.report.work, 2 + rest, "{h}");
     }
 }
 
@@ -394,9 +396,9 @@ fn whole_balls_and_rings_moved_rigidly_are_the_moved_bodies() {
     let shift = Vec3::new(3.0, -1.0, 2.0);
     let m = ball(5.0);
     let r = ring(10.0, 2.0);
-    for (body, face, want) in [
-        (&m.body, m.faces.face, 4.0 / 3.0 * PI * 125.0),
-        (&r.body, r.faces.face, 2.0 * PI * PI * 40.0),
+    for (body, face, want, read) in [
+        (&m.body, m.faces.face, 4.0 / 3.0 * PI * 125.0, 27),
+        (&r.body, r.faces.face, 2.0 * PI * PI * 40.0, 0),
     ] {
         for (by, map) in [
             (Motion::Translate(shift), Affine::translation(shift)),
@@ -404,8 +406,8 @@ fn whole_balls_and_rings_moved_rigidly_are_the_moved_bodies() {
         ] {
             let d = moved(body, &[face], by, want);
             // Everything is carried: no intersection, and the geometry is the map's.
-            // One unit looks at the pick.
-            assert_eq!(d.report.work, 1);
+            // One unit looks at the pick, the rest reads the ball's loop over its seam.
+            assert_eq!(d.report.work, 1 + read);
             assert_eq!(geometry(&d.body), geometry(&transformed(body, &map)));
         }
     }

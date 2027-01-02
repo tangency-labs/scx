@@ -106,8 +106,9 @@ fn box_top_to_a_parallel_plane() {
         let done = replace(&m.body, &[(m.faces.top, plane(10.0 + d, 1.0))]).unwrap();
         close(vol(&done.body), 100.0 * (10.0 + d));
         assert_eq!(class(&done.body), Class::Solid);
-        // The SSI calls: one per edge of the top; the vertex hits: one per corner.
-        assert_eq!(done.report.work, 4 + 4, "work for d = {d}");
+        // The SSI calls: one per edge of the top; the vertex hits: one per corner. The rest is what
+        // they took past their number, and the reading of the new loops.
+        assert_eq!(done.report.work, 4 + 4 + 40, "work for d = {d}");
         assert_eq!(done.body.faces().len(), 6);
         assert_eq!(done.body.edges().len(), 12);
     }
@@ -222,8 +223,8 @@ fn cylinder_to_a_larger_radius() {
         let done = replace(&m.body, &[(m.faces.wall, wall)]).unwrap();
         close(vol(&done.body), PI * r * r * 10.0);
         assert_eq!(class(&done.body), Class::Solid);
-        // Two rim sections; two vertex hits (the seam ruling on each cap).
-        assert_eq!(done.report.work, 2 + 2, "work for r = {r}");
+        // Two rim sections; two vertex hits (the seam ruling on each cap). The rest as on the box.
+        assert_eq!(done.report.work, 2 + 2 + 4, "work for r = {r}");
     }
 }
 
@@ -741,7 +742,8 @@ fn a_lone_sheet_face_moves_onto_a_parallel_plane() {
     for d in [2.5, -1.0] {
         let (b, g) = lone_sheet();
         let done = replace(&b, &[(g, plane(d, 1.0))]).unwrap();
-        assert_eq!(done.report.work, 0);
+        // the reading of its loop alone
+        assert_eq!(done.report.work, 4);
         assert_eq!(done.body.faces().len(), 1);
         assert_eq!(done.body.edges().len(), 4);
         let mut corners: Vec<[f64; 3]> = done
@@ -815,7 +817,8 @@ fn a_lone_sheet_face_on_a_flat_net_moves_onto_a_parallel_plane() {
     for d in [2.5, -1.0] {
         let (b, g) = lone_net_sheet(0.0);
         let done = replace(&b, &[(g, plane(d, 1.0))]).unwrap();
-        assert_eq!(done.report.work, 0);
+        // the reading of its loop alone
+        assert_eq!(done.report.work, 4);
         assert_eq!(done.body.faces().len(), 1);
         let face = done.body.faces().next().unwrap();
         assert!(matches!(face.surface(), Surface::Plane(_)));

@@ -1107,10 +1107,14 @@ fn a_budget_too_small_to_find_the_cavitys_floor_says_so() {
                 wall: t,
             };
             scx_local::resolve_plane_loops_crossing_themselves(&offset, &asked, cavity, cx)
-                .map(|made| made.map(|d| scx_record::write_text(&d.body).unwrap()))
+                .map(|made| made.map(|d| (scx_record::write_text(&d.body).unwrap(), d.report.work)))
         };
         let full = with_cx(resolved).unwrap();
-        assert!(full.is_some(), "{} faces asked", asked.len());
+        // what it tells is the first limit that is enough
+        let work = full.as_ref().unwrap().1;
+        let on = |limit| resolved(&mut PlainCx::with_budget(limit).cx(&Document::default()));
+        assert!(on(work).unwrap() == full, "{} faces asked", asked.len());
+        assert_eq!(on(work - 1).unwrap_err().kind(), ErrorKind::Exhausted);
         let mut limit = 0_u64;
         loop {
             match resolved(&mut PlainCx::with_budget(limit).cx(&Document::default())) {

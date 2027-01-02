@@ -180,6 +180,21 @@ pub(crate) fn resolved(
     }
 }
 
+/// `made`, a rebuild that took `spent` and has none of it in its report: told in the report of a body
+/// made, else as work no report carries.
+fn told(
+    made: Result<Option<Done<Resolved>>, LocalError>,
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Resolved>>, LocalError> {
+    if let Ok(Some(done)) = made {
+        let report = Report::empty(spent);
+        return Ok(Some(Done::new(done.body, done.changes, report)));
+    }
+    cx.scratch.note_unreported(spent);
+    made
+}
+
 /// [`resolved`] on `budget`; the report of what it makes has only the sections traced.
 fn resolved_within(
     body: &Brep,

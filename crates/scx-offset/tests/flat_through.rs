@@ -478,15 +478,18 @@ fn no_offset_reports_more_work_than_its_limit() {
     // a bore it is 12, and 13 for the pocket, as the bore's wall is among the last faces.
     // Past a bore each reads the faces the move made, and those beside them, for a foot left hanging (row PF13159):
     // 116 units, or 84 in a pocket. That is more than the 12 the check at the end wanted there beyond the work.
+    // Where the floor is replaced and not swept, over a bore and in the plain slot, each tells what the replacement
+    // took for the new corners and parameter curves: 28 units. A move also tells the reading of the new loops, which
+    // an offset had counted already: 28 more.
     let pinned = [
         ("slot past a bore", "offset", 2166, 0),
         ("slot past a bore", "move", 2129, 0),
         ("pocket past a bore", "offset", 1805, 0),
         ("pocket past a bore", "move", 1687, 0),
-        ("slot over a bore", "offset", 1788, 0),
-        ("slot over a bore", "move", 1455, 0),
-        ("slot", "offset", 1382, 0),
-        ("slot", "move", 1179, 0),
+        ("slot over a bore", "offset", 1816, 0),
+        ("slot over a bore", "move", 1511, 0),
+        ("slot", "offset", 1410, 0),
+        ("slot", "move", 1235, 0),
     ];
     // Add the shelf searches to the pinned construction costs.
     // The slot has 24 wall uses and the pocket 16, plus four rim

@@ -47,6 +47,7 @@ use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin, VertexId,
 };
 use scx_curve::{Curve, Line};
+use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::math::EFF_ZERO_RAD;
@@ -170,22 +171,34 @@ fn on_line((q, d): InPlane, p: Point3, zone: f64) -> bool {
 
 /// `body` (an offset that keeps its open faces on their planes) cut where it passes an open
 /// face's plane (module docs); `None` where no open face's neighbour passes its plane, or the
-/// cut is of a kind not built.
+/// cut is of a kind not built. What is spent is told whatever comes of it: in the report of a body
+/// made, else as work no report carries.
 ///
 /// # Errors
 ///
 /// [`LocalError`]: the stop flag, the budget and the draft's defects.
-#[allow(clippy::too_many_lines)]
 pub fn cut_past_opening(
     body: &Brep,
     cavity: Cavity<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Resolved>>, LocalError> {
+    let mut budget = cx.budget();
+    let made = cut_within(body, cavity, &mut budget, cx);
+    super::told(made, budget.used(), cx)
+}
+
+/// [`cut_past_opening`] on `budget`, which alone has the work.
+#[allow(clippy::too_many_lines)]
+fn cut_within(
+    body: &Brep,
+    cavity: Cavity<'_>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let zone = body.resolution().zone().mm();
     let Some(op) = opening(body, cavity.open, zone)? else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
     let stop = cx.stop;
 
     // 1. Beyond the plane.
@@ -242,7 +255,7 @@ pub fn cut_past_opening(
         for &a in lf {
             for &b in lg {
                 let Some(p) = meet(a, b) else { continue };
-                match on_edge(body, e.id(), p, zone, &mut budget, stop)? {
+                match on_edge(body, e.id(), p, zone, budget, stop)? {
                     On::Inside(at) => {
                         if !found.iter().any(|(_, q)| q.distance(p) <= zone) {
                             found.push((at, p));
@@ -262,7 +275,7 @@ pub fn cut_past_opening(
     let mut on_o: BTreeMap<EdgeId, Vec<(f64, usize)>> = BTreeMap::new();
     for (k, &(_, _, p)) in cuts.iter().enumerate() {
         for &g in &o_edges {
-            match on_edge(body, g, p, zone, &mut budget, stop)? {
+            match on_edge(body, g, p, zone, budget, stop)? {
                 On::Inside(at) => on_o.entry(g).or_default().push((at, k)),
                 On::AtEnd => return Ok(None),
                 On::Off => {}
@@ -288,7 +301,7 @@ pub fn cut_past_opening(
                 return Ok(None);
             };
             let keep = *at_cut.get(k).ok_or_else(|| absent(v.into()))?;
-            merge_into(&mut draft, [v, keep], &mut budget, stop)?;
+            merge_into(&mut draft, [v, keep], budget, stop)?;
             on_boundary.insert(keep);
             rest = next;
         }

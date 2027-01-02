@@ -79,6 +79,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::error::ErrorKind;
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::seam::seam_frame;
 use scx_brep::{
@@ -213,6 +214,7 @@ use crate::loops::{
 };
 use crate::places::Placed;
 use crate::runs_on::Meter;
+use crate::told::Since;
 use crate::turns::past;
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
@@ -513,8 +515,10 @@ pub(crate) fn once_each(
 /// ([`loops_hold`]): a boss whose wall's foot, carried up a tilted top, rises past its own
 /// top rim would otherwise come back with that wall's loops crossing.
 ///
-/// The work in the report is the surface intersections (closed-form or traced) plus the
-/// curve-surface intersections made; fitted pcurves that raised a degree are reported.
+/// The work in the report is all that the replacement was charged: the surface and curve-surface
+/// intersections, the corners and pcurves, and the reading of the new loops. A limit of just that
+/// is enough, and one that runs out is named as it was given. Fitted pcurves that raised a degree
+/// are reported.
 ///
 /// # Errors
 ///
@@ -531,7 +535,7 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replaced(body, with, Stage::Final, cx).map(|made| made.0)
+    told(cx, |cx| replaced(body, with, Stage::Final, cx)).map(|made| made.0)
 }
 
 /// [`replace_faces`] for a body on the way to another, as a space a moved face sweeps
@@ -543,16 +547,31 @@ pub(crate) fn replace_step(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
-    replaced(body, with, Stage::Step, cx)
+    told(cx, |cx| replaced(body, with, Stage::Step, cx))
 }
 
-/// [`replace_faces`] or [`replace_step`], as `stage` says.
+/// The replacement `f` makes, as one operation: its report says what the meetings took beside their
+/// number (`f`'s second answer), the reading of the loops and the tries that made nothing, and all
+/// of it is charged and within the limit ([`Since::settled`]).
+fn told<T>(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<(Done<Replaced>, u64, T), LocalError>,
+) -> Result<(Done<Replaced>, T), LocalError> {
+    let since = Since::of(cx);
+    let (mut done, untold, rest) = f(cx).map_err(|e| since.named(e, cx))?;
+    let noted = since.charged(cx);
+    done.report = done.report.plus_work(untold.saturating_add(noted));
+    Ok((since.settled(done, cx)?, rest))
+}
+
+/// [`replace_faces`] or [`replace_step`], as `stage` says, with the work its report leaves out
+/// ([`Met::untold`]).
 fn replaced(
     body: &Brep,
     with: &[(FaceId, Surface)],
     stage: Stage,
     cx: &mut Cx<'_>,
-) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
+) -> Result<(Done<Replaced>, u64, BTreeSet<FaceId>), LocalError> {
     // a face asked twice with one surface is one pick (07 §12 rule 5, row `PF3132`); with two
     // surfaces it is refused
     let once = once_each(with)?;
@@ -608,7 +627,7 @@ fn replaced(
     if warnings.len() > before {
         warnings.sort();
     }
-    Ok((done, least))
+    Ok((done, met.untold, least))
 }
 
 /// `done` with a hole that breaks out at a plane face, through a wall it is open through already,
@@ -690,27 +709,30 @@ pub fn replace_faces_crossing(
     images: BTreeMap<VertexId, Point3>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replace_judged(
-        body,
-        with,
-        (given, images),
-        (
-            BTreeMap::new(),
-            BTreeMap::new(),
-            Vec::new(),
-            Moves::default(),
-        ),
-        (Finish::Crossing, Stage::Final),
-        (
-            BTreeSet::new(),
-            false,
-            Pinches::Part,
-            BTreeMap::new(),
-            BTreeMap::new(),
-        ),
-        cx,
-    )
-    .map(|(done, _)| done)
+    let made = told(cx, |cx| {
+        let (done, met) = replace_judged(
+            body,
+            with,
+            (given, images),
+            (
+                BTreeMap::new(),
+                BTreeMap::new(),
+                Vec::new(),
+                Moves::default(),
+            ),
+            (Finish::Crossing, Stage::Final),
+            (
+                BTreeSet::new(),
+                false,
+                Pinches::Part,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
+            cx,
+        )?;
+        Ok((done, met.untold, ()))
+    });
+    made.map(|(done, ())| done)
 }
 
 /// Which of the pin's offset operations an offset's replacement ([`replace_faces_opened`])
@@ -860,29 +882,32 @@ pub fn replace_faces_walled(
             walls,
         ),
     };
-    let (done, mut met) = replace_judged(
-        body,
-        with,
-        (given, images),
-        (records, fits, definitions, moves),
-        (Finish::Crossing, Stage::Final),
-        opening,
-        cx,
-    )?;
-    if !matches!(offsetting, Offsetting::Faces) {
-        return Ok(done);
-    }
-    // The pin's local operation: a curved face of one loop whose loop crosses itself at an
-    // even number of crossings (let through by `replace_core`) is rebuilt as by `replace_faces`; one of a
-    // kind not rebuilt is refused as before, now after the finish.
-    // perf: the uv loops of each curved face of one loop met again are read (PF1998's read
-    // on replace_faces' route), and a face found crossing itself pays the meetings of each
-    // pair of its edges and one section.
-    let (done, found) = themselves_resolved(done, &mut met, cx)?;
-    match found.left.first() {
-        Some(&face) => Err(ReplaceRefusal::LoopCrossesItself { face }.into()),
-        None => Ok(done),
-    }
+    let made = told(cx, |cx| {
+        let (done, mut met) = replace_judged(
+            body,
+            with,
+            (given, images),
+            (records, fits, definitions, moves),
+            (Finish::Crossing, Stage::Final),
+            opening,
+            cx,
+        )?;
+        if !matches!(offsetting, Offsetting::Faces) {
+            return Ok((done, met.untold, ()));
+        }
+        // The pin's local operation: a curved face of one loop whose loop crosses itself at an
+        // even number of crossings (let through by `replace_core`) is rebuilt as by `replace_faces`; one of a
+        // kind not rebuilt is refused as before, now after the finish.
+        // perf: the uv loops of each curved face of one loop met again are read (PF1998's read
+        // on replace_faces' route), and a face found crossing itself pays the meetings of each
+        // pair of its edges and one section.
+        let (done, found) = themselves_resolved(done, &mut met, cx)?;
+        match found.left.first() {
+            Some(&face) => Err(ReplaceRefusal::LoopCrossesItself { face }.into()),
+            None => Ok((done, met.untold, ())),
+        }
+    });
+    made.map(|(done, ())| done)
 }
 
 /// A replacement's opening ([`replace_judged`]): the shell's open faces, whether an edge whose
@@ -1106,7 +1131,11 @@ pub fn replace_faces_given(
         keep_pieces: true,
         ..Known::default()
     };
-    replace_open(body, with, known, cx).map(|(done, _)| done)
+    let made = told(cx, |cx| {
+        let (done, met) = replace_open(body, with, known, cx)?;
+        Ok((done, met.untold, ()))
+    });
+    made.map(|(done, ())| done)
 }
 
 /// What the caller knows of the new geometry: the rigid carry ([`Carry`]) and the given
@@ -1178,7 +1207,7 @@ pub(crate) struct Met {
     /// The seams written the other way round, their ends past each other ([`Work::seam_passes`]).
     passed: BTreeSet<EdgeId>,
     /// The work the replacement's report leaves out ([`Known::untold`]).
-    untold: u64,
+    pub(crate) untold: u64,
 }
 
 /// Whether a replacement parts a replaced face's touches before it moves anything
@@ -1245,6 +1274,16 @@ pub(crate) fn replace_carrying(
     carry: Option<Carry>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    told(cx, |cx| carried(body, with, carry, cx)).map(|(done, ())| done)
+}
+
+/// [`replace_carrying`], with the work its report leaves out ([`Met::untold`]).
+fn carried(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    carry: Option<Carry>,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, u64, ()), LocalError> {
     let mut known = Known {
         carry,
         passing: true,
@@ -1266,7 +1305,7 @@ pub(crate) fn replace_carrying(
     };
     let nothing = BTreeMap::new();
     loops_hold_read(body, &done.body, &met.faces, (&nothing, &met.cut), cx)?;
-    Ok(done)
+    Ok((done, met.untold, ()))
 }
 
 /// [`replace_carrying`] before the plane faces' loops are checked ([`loops_hold`]), with
@@ -1881,6 +1920,12 @@ fn replace_core(
     } else {
         let spent = budget.used().min(budget.limit());
         cx.scratch.note_unreported(spent);
+        // A section given what is left takes no unit past it, so a budget that ends there is used up
+        // exactly: that ran out too.
+        let halted = matches!(&made, Err(e) if e.kind() == ErrorKind::Exhausted);
+        if halted && budget.remaining() == 0 && budget.used() == budget.limit() {
+            cx.scratch.note_overruns(1);
+        }
     }
     made
 }
@@ -9864,7 +9909,7 @@ mod piece_tie_tests {
             let e = ask(&ps, u64::MAX, &stopped).unwrap_err();
             assert!(matches!(e, LocalError::Stopped), "{e:?}");
             let e = ask(&ps, 0, &go).unwrap_err();
-            assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
         }
         assert_eq!(ask(&[], 0, &stopped).unwrap(), None);
     }

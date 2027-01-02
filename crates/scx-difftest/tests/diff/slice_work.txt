@@ -42,9 +42,10 @@ interleaved-grids-8 22011
 lo-delete-boss 0
 lo-dome-box-top 120
 # PF12118: 49, 44 and 44 before: a move pays for the faces read for what it closes, 71 on a box
-lo-move-top-in 177
-lo-move-top-out 147
-lo-move-wall-out 147
+# 177, 147 and 147 before: a move tells all that its replacement was charged, 48 more on a box
+lo-move-top-in 225
+lo-move-top-out 195
+lo-move-wall-out 195
 lo-remove-top 0
 lo-untrim-top-hole 0
 s7-all-intersect-3-cubes 895

@@ -243,17 +243,22 @@ fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         shell(body, &[], mm(-w), Join::Extend, &mut cx)
-            .map(|_| ())
+            .map(|made| made.report.work)
             .map_err(|e| (e.kind(), e.name()))
     };
     let [alone, pinned] = bodies.each_ref().map(|b| refused(b, 3.0, None));
     assert_eq!(alone, pinned);
     assert_eq!(alone.unwrap_err().0, ErrorKind::Unsupported);
-    // The shell ends where all its steps together pass the budget (row `PF11994`): 654,644 units here.
+    // The shell ends where all its steps together pass the budget (row `PF11994`): 901,675 units here,
+    // and 437 more with the pin. That is what it tells, and the least that is enough. 212,284 of them
+    // are what the bands' replacements take past the number of their meetings.
     for body in &bodies {
         let got = refused(body, 0.5, Some(200_000)).unwrap_err();
         assert_eq!(got, (ErrorKind::Exhausted, "offset_exhausted"));
-        assert_eq!(refused(body, 0.5, Some(700_000)), Ok(()));
+        let told = refused(body, 0.5, Some(950_000)).unwrap();
+        assert_eq!(refused(body, 0.5, Some(told)), Ok(told));
+        let got = refused(body, 0.5, Some(told - 1)).unwrap_err().0;
+        assert_eq!(got, ErrorKind::Exhausted, "{told}");
     }
     // the budget of the reading, of a band's local edit and of its Boolean
     for (bodies, w, limit, name) in [

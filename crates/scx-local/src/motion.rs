@@ -129,6 +129,7 @@ use crate::read_nets::{Pick, Read};
 use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, replace_carrying};
 use crate::runs_on::{EndsPassed, Meter, say_runs_on};
 use crate::swept::{Apart, Search, Swept};
+use crate::told::Since;
 use unread::{pay, step};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
@@ -466,9 +467,12 @@ pub fn move_faces_with(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
     let options = options.into();
-    crate::with_sheet_filled(body, cx, core::convert::identity, |body, cx| {
+    let since = Since::of(cx);
+    let made = crate::with_sheet_filled(body, cx, core::convert::identity, |body, cx| {
         moved_and_said(body, faces, by, options, cx)
-    })
+    });
+    // What the steps report is the work, and is charged once all are done.
+    since.settled(made.map_err(|e| since.named(e, cx))?, cx)
 }
 
 /// [`move_faces_with`] of a body that says where its material is.
@@ -600,8 +604,21 @@ enum Sweep {
 /// The move with its swept space as `sweep` says: `None` only for [`Sweep::Known`].
 /// The faces used up on the way are stated in the report and not yet said. Every public move
 /// comes back through here, so a move that leaves nothing is refused here, read off the body it
-/// made whatever route made it (row `PF8394`).
+/// made whatever route made it (row `PF8394`). The work it reports is charged, and within the limit.
 fn moved(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    sweep: (Sweep, AtPlate),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    let since = Since::of(cx);
+    let made = looked_and_moved(body, faces, by, sweep, cx).map_err(|e| since.named(e, cx))?;
+    made.map(|done| since.settled(done, cx)).transpose()
+}
+
+/// [`moved`], its steps' work in the report alone.
+fn looked_and_moved(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
@@ -1465,7 +1482,8 @@ fn moved_as_given(
         }
     }
     let how = (sweep, still, at);
-    let read = budget.used() - before;
+    // (the tangent edges of the moved faces too, which no step after this tells)
+    let read = budget.used();
     if read == 0 {
         return stop_named(met_around(body, rest, (by, map), how, cx), stopping);
     }

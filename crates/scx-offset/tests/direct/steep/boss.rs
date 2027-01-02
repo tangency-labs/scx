@@ -1154,10 +1154,9 @@ impl Trace for StopAtTheCut<'_> {
 }
 
 /// In these cases what a move by a choice reports is the least grant that makes it: one unit less is not
-/// enough, wherever the grant ends, and what was done by then is told once. Where the body is made by
-/// the choice the scratch is charged the same. Seen here, and no rule: where the choice leaves the turn
-/// to the plain move (the hinge beside the block, a corner stopped) the scratch is charged only what
-/// was read alone, and another such turn may need a larger grant than it reports.
+/// enough, wherever the grant ends. The scratch is charged the same, also where the choice leaves the turn to
+/// the plain move (the hinge beside the block, a corner stopped). Where the body is made by the choice, a turn
+/// that ends short tells once what was done by then.
 #[test]
 fn the_work_reported_is_enough_for_these_turns() {
     both(|cube, _, cx| {
@@ -1204,7 +1203,7 @@ fn the_work_reported_is_enough_for_these_turns() {
             let (all, charged, lost) = plain(1 << 32);
             let all = all.unwrap();
             assert_eq!(lost, 0, "{mode:?}");
-            assert_eq!(charged == all, here, "{mode:?} {charged} of {all}");
+            assert_eq!(charged, all, "{mode:?}");
             assert_eq!(plain(all), (Ok(all), charged, 0), "{mode:?}");
             for grant in (0..all).step_by(1 + all as usize / 60).chain([all - 1]) {
                 let (made, charged, lost) = plain(grant);

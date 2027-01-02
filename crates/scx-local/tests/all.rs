@@ -63,6 +63,7 @@ mod project_trim;
 mod remove;
 mod removed_carried;
 mod replace;
+mod replaced_work;
 mod room;
 mod round_divider;
 mod round_on_curved;

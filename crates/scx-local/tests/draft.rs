@@ -11,14 +11,15 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, with_cx, with_nurbs_image_over};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::Done;
 use scx_brep::op::{NotHonoured, Undrafted, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, FaceId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, FitCause, PcurveWriteError};
 use scx_check::Class;
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_local::{
-    DraftAngle, DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces,
+    DraftAngle, DraftRefusal, Drafted, LocalCause, LocalDefect, LocalError, LocalRefusal,
+    MoveUnsupported, ReplaceRefusal, draft_faces, draft_picks,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -28,7 +29,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Plane, Surface, SurfaceError};
 
 const DEG: f64 = PI / 180.0;
 
@@ -235,8 +236,16 @@ fn a_side_turns_about_its_line_on_the_neutral_plane() {
     // next, each edge of a face for its two: the 4 of the side and the 4 of each wall beside it, those
     // walls first only as far as their edge on the far face, which looks another way. That face is
     // read once for its plane, and its edge on each wall held against the side's.
-    let replaced =
-        with_cx(|cx| scx_local::replace_faces(&b.body, &[(side, Surface::Plane(p))], cx)).unwrap();
+    let replaced = |limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let with = [(side, Surface::Plane(p))];
+        let made = scx_local::replace_faces(&b.body, &with, &mut own.cx(&doc()));
+        (made.is_ok(), own.charged())
+    };
+    // What the sections and the check of the faces' loops took is the first limit that is enough for
+    // the replacement, and what it is charged.
+    let replacing = (0..1000).find(|&limit| replaced(limit).0).unwrap();
+    assert_eq!(replaced(u64::MAX).1, replacing);
     let beside = |e: scx_brep::Edge<'_>| e.fins().any(|f| f.face == side);
     let walls: Vec<_> = b.body.faces().filter(|f| f.id() != side).collect();
     let far = walls.iter().find(|f| !f.uses().any(|u| beside(u.edge())));
@@ -250,10 +259,7 @@ fn a_side_turns_about_its_line_on_the_neutral_plane() {
         })
         .sum();
     let read = 2 * (4 + 4 * 4 + to_far as u64) + 1 + 4;
-    assert_eq!(
-        done.report.work,
-        replaced.report.work + (1 + 4 + 6 + 4) + read
-    );
+    assert_eq!(done.report.work, replacing + (1 + 4 + 6 + 4) + read);
 }
 
 /// #96: a second draft sets the angle from the pull, keeping the hinge.
@@ -548,6 +554,204 @@ fn a_face_with_no_draft_among_others_is_named_and_the_rest_drafted() {
         refusal(draft(&b.body, &[top, bottom], &floor(), up(), t)),
         DraftRefusal::PlaneAcrossPull { face: top }
     );
+}
+
+/// A budget that ends in the proof whether the top meets a side at a crease says nothing of the
+/// top: the draft is `Exhausted` at the limit given, not refused as the top alone. The cube's
+/// sides drafted with the top, at each limit from 0 to the first that is enough: every one before
+/// it is `Exhausted`, and there the body is that of a run without a limit. [`draft_picks`] reads
+/// the same proofs: `Exhausted` at each limit short of them, the picks at their work.
+#[test]
+fn a_budget_spent_on_the_picks_is_exhausted_and_no_refusal() {
+    let b = cube();
+    let (doc, n, angle) = (doc(), floor(), DraftAngle::FromPull(5.0 * DEG));
+    let mut faces = b.faces.sides.to_vec();
+    faces.push(b.faces.top);
+    let picks = |limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let read = draft_picks(&b.body, &faces, &n, up(), angle, &mut own.cx(&doc));
+        (read, own.charged())
+    };
+    let run = |limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let made = draft_faces(&b.body, &faces, &n, up(), angle, &mut own.cx(&doc));
+        (made, own.charged())
+    };
+    let spent_at = |e: &LocalError| match e {
+        LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(x))) => Some(x.limit),
+        _ => None,
+    };
+
+    let (free, proofs) = picks(u64::MAX);
+    assert!(proofs > 0);
+    for limit in 0..proofs {
+        let (read, told) = picks(limit);
+        let short = read.unwrap_err();
+        assert_eq!(spent_at(&short), Some(limit), "{limit}: {short:?}");
+        let (made, charged) = run(limit);
+        let short = made.unwrap_err();
+        assert_eq!(spent_at(&short), Some(limit), "{limit}: {short:?}");
+        // what was done is told, the charge that ran out with it
+        assert!(told > limit && charged > limit, "{limit}: {told} {charged}");
+    }
+    assert_eq!(picks(proofs).0, free);
+
+    let free = run(u64::MAX).0.unwrap();
+    let most = 10 * free.report.work;
+    let made = (0..most).find_map(|limit| match run(limit).0 {
+        Ok(done) => Some(done),
+        Err(short) => {
+            let spent = scx_base::error::ErrorKind::Exhausted;
+            assert_eq!(short.kind(), spent, "{limit}: {short:?}");
+            None
+        }
+    });
+    let made = made.unwrap();
+    assert_eq!(made.report, free.report);
+    assert_eq!(
+        scx_record::encode(&made.body).unwrap(),
+        scx_record::encode(&free.body).unwrap()
+    );
+}
+
+/// A draft's limit is the work it reports: with just that it builds the body of a run without a
+/// limit, and at every limit below it is `Exhausted`, naming the limit given and not what was left
+/// of it for a later step. The cube's sides with its top, one side of it, whose reading of the
+/// block's other end names the face and no limit; a block with a bore, its sides and the bore's
+/// wall, and that wall alone; a pin narrowing (a Boolean), widening and closing in a point; the
+/// cube's sides closing in a roof; and a side leant past the end of its boss, whose wall's loop then
+/// crosses itself, with the boss's seam down and up.
+#[test]
+fn a_draft_needs_the_work_it_reports_and_names_the_limit_given() {
+    let (cube, block) = (cube(), holed(20.0, 10.0, [10.0, 10.0], 3.0));
+    let pin = with_cx(|cx| scx_make::cylinder(&plain(), mm(5.0), mm(10.0), cx)).unwrap();
+    let mut all = cube.faces.sides.to_vec();
+    all.push(cube.faces.top);
+    let upright = floor_sides(&block.body);
+    let round = |f: &&FaceId| {
+        matches!(
+            block.body.face(**f).unwrap().surface(),
+            Surface::Cylinder(_)
+        )
+    };
+    let bore = [*upright.iter().find(round).unwrap()];
+    let wall = [pin.faces.wall];
+    let point = fmath::atan(0.5) / DEG;
+    let bosses = [-1.0, 1.0].map(side_boss);
+    let leant = bosses.each_ref().map(at_twenty);
+    let cases = [
+        ("cube", &cube.body, &all[..], 5.0),
+        ("cube, steeper", &cube.body, &all[..], 12.0),
+        ("one side", &cube.body, &all[1..2], 5.0),
+        ("bored block", &block.body, &upright[..], 3.0),
+        ("bore alone", &block.body, &bore[..], 3.0),
+        ("pin in", &pin.body, &wall[..], 5.0),
+        ("pin out", &pin.body, &wall[..], -5.0),
+        ("pin to a point", &pin.body, &wall[..], point),
+        ("roof", &cube.body, &all[..4], 60.0),
+        ("past a boss", &bosses[0], &leant[..1], -20.0),
+        ("past a boss, seam up", &bosses[1], &leant[1..], -20.0),
+    ];
+    for (name, b, faces, degrees) in cases {
+        let run = |limit: u64| {
+            let mut own = PlainCx::with_budget(limit);
+            let angle = DraftAngle::FromPull(degrees * DEG);
+            let made = draft_faces(b, faces, &floor(), up(), angle, &mut own.cx(&doc()));
+            (made, own.charged())
+        };
+        let (free, charged) = run(u64::MAX);
+        let free = free.unwrap();
+        let work = free.report.work;
+        assert_eq!(charged, work, "{name}");
+        let made = run(work).0.unwrap();
+        assert_eq!(made.report, free.report, "{name}");
+        assert_eq!(
+            scx_record::encode(&made.body).unwrap(),
+            scx_record::encode(&free.body).unwrap(),
+            "{name}"
+        );
+        for limit in 0..work {
+            let short = run(limit).0.unwrap_err();
+            let spent = scx_base::error::ErrorKind::Exhausted;
+            assert_eq!(short.kind(), spent, "{name}, {limit} of {work}: {short:?}");
+            let named = match short {
+                LocalError::Defect(
+                    LocalDefect::Curve(CurveError::Exhausted(x))
+                    | LocalDefect::Surface(SurfaceError::Exhausted(x)),
+                ) => x.limit,
+                LocalError::Boolean(BooleanError::Exhausted { limit }) => limit,
+                LocalError::Unsupported(LocalCause::Move(MoveUnsupported::ClipBudget { face })) => {
+                    assert_eq!([face], faces, "{name}, {limit} of {work}");
+                    limit
+                }
+                other => panic!("{name}, {limit} of {work}: {other:?}"),
+            };
+            assert_eq!(named, limit, "{name}, of {work}");
+        }
+    }
+}
+
+/// A block 20 x 20 x 10 with a boss of radius 4 along x, 3 high, on its side x = 20 about
+/// (20, 10, 5), the boss's seam up or down by the sign of `seam`.
+fn side_boss(seam: f64) -> Brep {
+    let to = Vec3::new(0.0, 0.0, seam);
+    let along_x = Frame::new(Point3::new(20.0, 10.0, 5.0), Vec3::X, to).unwrap();
+    let boss = with_cx(|cx| scx_make::cylinder(&along_x, mm(4.0), mm(3.0), cx)).unwrap();
+    let block = block_at([0.0; 3], [20.0, 20.0, 10.0]);
+    let joined = with_cx(|cx| boolean(&block.body, &boss.body, BooleanOp::Union, cx));
+    joined.unwrap().body
+}
+
+/// The flat face of `b` on x = 20.
+fn at_twenty(b: &Brep) -> FaceId {
+    let on = |x: f64| (x - 20.0).abs() < 1e-3;
+    let side = b.faces().find(|f| {
+        let reach = f.bounding_box().unwrap();
+        matches!(f.surface(), Surface::Plane(_)) && on(reach.min().x) && on(reach.max().x)
+    });
+    side.unwrap().id()
+}
+
+/// A side leant past the end of its boss, so that the boss wall's loop crosses itself: what its
+/// rebuild took is told, and where the wall is of a kind not rebuilt (a boss with a step in its end,
+/// in the stretch to cut off) too. So it is in a replacement's.
+#[test]
+fn a_rebuild_of_a_wall_crossing_itself_tells_what_it_took() {
+    let angle = DraftAngle::FromPull(-20.0 * DEG);
+    for seam in [-1.0, 1.0] {
+        let b = side_boss(seam);
+        let side = [at_twenty(&b)];
+        let mut own = PlainCx::new();
+        let made = draft_faces(&b, &side, &floor(), up(), angle, &mut own.cx(&doc()));
+        // 16 for the rebuild, one of them its section.
+        let work = made.unwrap().report.work;
+        assert_eq!((work, own.charged()), (210 + 16, 210 + 16), "{seam}");
+
+        let (sin, cos) = fmath::sin_cos(20.0 * DEG);
+        let x = Vec3::new(cos, 0.0, -sin);
+        let leant = Plane::new(Frame::new(Point3::new(20.0, 0.0, 0.0), x, Vec3::Y).unwrap());
+        let with = [(side[0], Surface::Plane(leant))];
+        let mut own = PlainCx::new();
+        let made = scx_local::replace_faces(&b, &with, &mut own.cx(&doc()));
+        let work = made.unwrap().report.work;
+        assert_eq!((work, own.charged()), (174 + 16, 174 + 16), "{seam}");
+    }
+
+    let step = block_at([22.5, 10.0, 0.0], [5.0, 20.0, 10.0]);
+    let b = side_boss(-1.0);
+    let b = with_cx(|cx| boolean(&b, &step.body, BooleanOp::Subtract, cx));
+    let b = b.unwrap().body;
+    let mut own = PlainCx::new();
+    let made = draft_faces(
+        &b,
+        &[at_twenty(&b)],
+        &floor(),
+        up(),
+        angle,
+        &mut own.cx(&doc()),
+    );
+    assert!(matches!(refusal(made), DraftRefusal::BreaksThrough { .. }));
+    assert_eq!(own.charged(), 65 + 37);
 }
 
 /// Row `PF3130`: a stadium 20 long along x (flat sides `y = +-5` from `z = 0` to 10, half
@@ -936,6 +1140,22 @@ fn a_draft_through_a_hole_near_the_side_is_refused() {
     assert!(done.report.work > 0);
 }
 
+/// The draft of the test above that is refused, after the loops of the block's two holed faces were
+/// read: that reading is work no report carries, and the scratch says it.
+#[test]
+fn a_draft_refused_past_the_reading_of_its_loops_tells_it() {
+    let h = holed(40.0, 20.0, [37.0, 20.0], 1.0);
+    let (side, doc) = (h.faces.walls[0][1], doc());
+    let mut own = PlainCx::new();
+    let mut cx = own.cx(&doc);
+    let angle = DraftAngle::FromPull(30.0 * DEG);
+    let made = draft_faces(&h.body, &[side], &floor(), up(), angle, &mut cx);
+    let (charged, lost) = (cx.scratch.charged(), cx.scratch.unreported());
+    assert!(matches!(refusal(made), DraftRefusal::BreaksThrough { .. }));
+    // 75 were charged before the faces were put in place, and 98 are the loops' reading.
+    assert_eq!((charged, lost), (75, 75 + 98));
+}
+
 /// SolidCraft's `a_draft_that_would_cut_through_a_hole_near_the_side_is_refused_naming_it`
 /// (the pin's #19686): a 2400 x 1600 x 1000 block centred on the z axis with a blind hole r 95
 /// from the top, 500 deep, its wall `wall` from the side x = 1200, and the four sides drafted
@@ -1157,6 +1377,46 @@ fn a_nurbs_pin_takes_the_drafted_wall() {
         refusal(draft(&flat, &[top], &floor(), up(), t)),
         DraftRefusal::NotSweptAlongPull { face: top }
     );
+}
+
+/// A pin of two nets widened by 5 degrees fits its rims' pcurves, on what the steps before left: a
+/// budget that ends in such a fit names the limit given too.
+#[test]
+fn a_budget_that_ends_in_a_fit_names_the_limit_given() {
+    let c = Point2::new(0.0, 0.0);
+    let (e, w) = (Point2::new(5.0, 0.0), Point2::new(-5.0, 0.0));
+    let outline = vec![
+        Segment::arc(c, e, w, Sense::Forward),
+        Segment::arc(c, w, e, Sense::Forward),
+    ];
+    let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(10.0));
+    let pin = with_cx(|cx| scx_make::extrude(&region, &plain(), span, cx)).unwrap();
+    let walls = &pin.faces.walls[0];
+    let pin = with_nurbs_images(&pin.body, walls, 0.0);
+    let run = |limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let angle = DraftAngle::FromPull(-5.0 * DEG);
+        draft_faces(&pin, walls, &floor(), up(), angle, &mut own.cx(&doc()))
+    };
+    let work = run(u64::MAX).unwrap().report.work;
+    let mut fits = 0;
+    for part in 1..4 {
+        let limit = work * part / 4;
+        let named = match run(limit).unwrap_err() {
+            LocalError::Defect(LocalDefect::Pcurves(PcurveWriteError::Fit {
+                cause: FitCause::Exhausted(x),
+                ..
+            })) => {
+                fits += 1;
+                x.limit
+            }
+            LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(x))) => x.limit,
+            other => panic!("{limit} of {work}: {other:?}"),
+        };
+        assert_eq!(named, limit, "of {work}");
+    }
+    assert!(fits > 0);
 }
 
 /// A cubic's part of `x dy` round a loop and its length, by 5-point Gauss on 64 pieces (`x y'`
