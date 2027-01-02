@@ -229,8 +229,8 @@ const RAY_WORK: u64 = 1 << 16;
 /// face's edges. The start is on the side that reaches infinity, and so is all of the ray up
 /// to the first face it meets: the region on that face's near side is the answer. The hits are
 /// certified as [`shell_side`]'s are. Where the first aim is a spline, one extra ray may
-/// first target a nearby plane, provided there is room for it as well as all the ordinary
-/// rays. The order and the direction are hints only. No volume is measured and none need be large enough to
+/// first target a nearby plane, on the share of one ray. The order and the direction are hints
+/// only. No volume is measured and none need be large enough to
 /// measure. The first clean one ends it: two of a closed shell never disagree.
 ///
 /// # Errors
@@ -270,19 +270,18 @@ fn beyond_with(
     faces.dedup_by_key(|f| f.id());
     // The optional direction may encounter a face that no ordinary ray
     // needs to read. Its errors cannot answer the ordinary query. Keep
-    // cancellation and the work spent, and reserve every ordinary share.
-    if budget.remaining() >= RAY_WORK * (1 + 2 * AIMS as u64) {
-        let mut share = Budget::new(RAY_WORK);
-        let result = probe(b, &faces, &mut share);
-        // The rejected charge is recorded even if it is larger than
-        // the entire grant. The optional probe owns at most its grant.
-        budget.charge(share.used().min(share.limit()))?;
-        stop.check()?;
-        match result {
-            Ok(Some(region)) => return Ok(Some(region)),
-            Err(BodyqError::Cancelled) => return Err(BodyqError::Cancelled),
-            Ok(None) | Err(_) => {}
-        }
+    // cancellation and the work spent. What is left of the budget never
+    // decides whether it is cast: one that ends in it ends the query.
+    let mut share = budget.part(RAY_WORK);
+    let result = probe(b, &faces, &mut share);
+    // The rejected charge is recorded even if it is larger than
+    // the entire grant. The optional probe owns at most its grant.
+    budget.charge(share.charged().min(RAY_WORK))?;
+    stop.check()?;
+    match result {
+        Ok(Some(region)) => return Ok(Some(region)),
+        Err(BodyqError::Cancelled) => return Err(BodyqError::Cancelled),
+        Ok(None) | Err(_) => {}
     }
     let aims = faces.into_iter().filter_map(|f| {
         let uv = f.inner_uv()?;
@@ -460,6 +459,48 @@ mod tests {
         assert_eq!(short.used(), 0);
     }
 
+    /// The extra ray reads a wavy wall for less than an ordinary one. It is cast on every limit, so
+    /// the work told without one is enough, and a unit less is not.
+    #[test]
+    fn the_work_of_the_extra_ray_is_enough_for_it() {
+        let stop = Stop::new();
+        for (degree, count) in [(3, 8), (5, 12), (3, 40)] {
+            let doc = Document::default();
+            let spans = count - degree;
+            let mut knots = vec![0.; degree];
+            knots.extend((0..=spans).map(|i| i as f64 / spans as f64));
+            knots.extend(vec![1.; degree]);
+            let net: Vec<_> = (0..count)
+                .map(|i| [i as f64 / (count - 1) as f64, 3. * (i % 2) as f64])
+                .collect();
+            let block = spline_block((degree, &knots), &net, 4., [0., 1.], &doc).unwrap();
+            let (body, _) = block.draft.finish(&doc).unwrap();
+            let shell = body.shells().next().unwrap().id();
+            let ask = |limit: u64| {
+                let mut budget = Budget::new(limit);
+                let got = beyond_shell(&body, shell, &mut budget, &stop);
+                (got, budget.used())
+            };
+            let (got, whole) = ask(u64::MAX);
+            assert_eq!(got, Ok(Some(RegionId::OUTSIDE)), "{degree} {count}");
+            let mut ordinary = Budget::unlimited();
+            let same = beyond_with(&body, shell, &mut ordinary, &stop, |_, _, _| Ok(None));
+            assert_eq!(same, got, "{degree} {count}");
+            assert!(ordinary.used() > 10 * whole, "{degree} {count} {whole}");
+            for limit in 0..whole {
+                let (short, _) = ask(limit);
+                assert_eq!(
+                    short,
+                    Err(BodyqError::Exhausted { limit }),
+                    "{degree} {count}"
+                );
+            }
+            for limit in [whole, whole + 1, ordinary.used(), 1 << 20, 1 << 21] {
+                assert_eq!(ask(limit), (got, whole), "{degree} {count} {limit}");
+            }
+        }
+    }
+
     #[test]
     fn only_a_cancelled_probe_can_prevent_the_ordinary_ray() {
         let doc = Document::default();
@@ -474,9 +515,9 @@ mod tests {
         let (body, _) = block.draft.finish(&doc).unwrap();
         let shell = body.shells().next().unwrap().id();
         let stop = Stop::new();
-        // One unit below the threshold forces the original ray order.
-        let mut ordinary = Budget::new(RAY_WORK * (1 + 2 * AIMS as u64) - 1);
-        let expected = beyond_shell(&body, shell, &mut ordinary, &stop).unwrap();
+        // An extra ray that declines leaves the ordinary rays alone.
+        let mut ordinary = Budget::unlimited();
+        let expected = beyond_with(&body, shell, &mut ordinary, &stop, |_, _, _| Ok(None)).unwrap();
         assert!(expected.is_some());
         // Inject a failure on the back plane. The first ordinary ray
         // is on the other side of the block and still decides.
@@ -498,8 +539,8 @@ mod tests {
             assert_eq!(found, expected);
             assert_eq!(work.used(), ordinary.used() + 7);
         }
-        // At admission the probe can use its whole grant, but no
-        // part of a refused charge may spill into the ordinary rays.
+        // The probe can use its whole grant, but no part of a
+        // refused charge may spill into the ordinary rays.
         let reserve = RAY_WORK * (2 * AIMS as u64);
         for over in [1, 257, u64::MAX] {
             let mut work = Budget::new(RAY_WORK + reserve);
