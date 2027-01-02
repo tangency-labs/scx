@@ -464,6 +464,29 @@ fn a_bore_from_below_keeps_the_resolution_from_the_flat() {
     }
 }
 
+/// Spline copies of every face of that part are told the same, on both sides of the resolution.
+#[test]
+fn spline_copies_keep_the_resolution_from_the_flat_too() {
+    for h in [13.999_98, 14.000_005] {
+        let b = domed_less(&round_bore(20.0, h));
+        let dome = balls_of(&b, 5.0);
+        let twin = nurbs_twin_of(&b, &on(&b, |_| true)).unwrap().body;
+        let gone: Vec<FaceId> = (twin.faces().zip(b.faces()))
+            .filter(|(_, f)| dome.contains(&f.id()))
+            .map(|(t, _)| t.id())
+            .collect();
+        if h < 14.0 {
+            let want = PLATE + 250.0 * PI - PI * (h + 2.0 / 3.0);
+            holds(&twin, &gone, want, 10, "a copy clear of the flat");
+        } else {
+            for mode in MODES {
+                let e = run(mode, |cx| delete(&twin, &gone, cx)).unwrap_err();
+                assert!(!e.spent(), "{mode:?}: {e:?}");
+            }
+        }
+    }
+}
+
 /// Both round ends picked: the bore's is a hollow, which a flat would fill.
 #[test]
 fn a_dome_and_the_round_end_of_a_bore_under_it_stay_refused() {
