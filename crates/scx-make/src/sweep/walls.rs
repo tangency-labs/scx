@@ -1560,7 +1560,58 @@ fn build_sections(
     Ok(sections)
 }
 
-/// Every edge along a piece is provably longer than its accuracy (SW1).
+/// The point of a leaning section's segment `s`, placed by `place`, that is nearest the axis of
+/// the arc piece `run` inside the segment: the widest gap left there is swept round it. Seen along
+/// the axis a line is a line and an arc is an ellipse's, whose nearest point is a closed form's.
+/// `None` for a line piece, for a nearest point at an end, which is a vertex and is asked as one,
+/// and for a segment of another kind.
+fn nearest_inside(run: Run, place: &Place, s: &Segment) -> Option<Point3> {
+    let Run::Arc { foot, axis, .. } = run else {
+        return None;
+    };
+    let flat = |v: Vec3| v - axis * v.dot(axis);
+    if let Segment::Line { start, end } = *s {
+        let (a, b) = (place.point(start), place.point(end));
+        let from = foot + flat(a - foot);
+        let (_, t) = scx_num::line::nearest_on_run(foot, from, flat(b - a));
+        return (t > 0.0 && t < 1.0).then(|| a + (b - a) * t);
+    }
+    let g = arc2(s)?;
+    let n = place.ex.cross(place.ey);
+    // across the axis in the section's plane, and square to that in it
+    let l = n.cross(axis).normalized()?.as_vec();
+    let m = n.cross(l);
+    let centre = place.point(g.centre);
+    let seen = foot + flat(centre - foot);
+    let phase = fmath::atan2(l.dot(place.ey), l.dot(place.ex));
+    let round = flat(m)
+        .normalized()
+        .and_then(|y| {
+            let frame = Frame::new(seen, l.cross(y.as_vec()), l)?;
+            let semi_y = Length::from_mm(g.radius * flat(m).length());
+            Ellipse::new(frame, Length::from_mm(g.radius), semi_y, Sense::Forward).ok()
+        })
+        .map(Curve::Ellipse);
+    // from `l`, the way from the piece's own start
+    let begin = (g.a0 - phase).rem_euclid(TAU);
+    let at = match round {
+        Some(ellipse) => {
+            let over = Extent1d::new(begin, begin + g.sweep)?;
+            let inversion = ellipse.invert(foot, Some(&over)).ok()?;
+            ellipse.foot_within(&over, foot, inversion).at
+        }
+        // a plane along the axis sees the arc as a line
+        None if (seen - foot).dot(l) > 0.0 => PI,
+        None => 0.0,
+    };
+    let along = (at - begin).rem_euclid(TAU);
+    (along > 0.0 && along < g.sweep)
+        .then(|| centre + (l * fmath::cos(at) + m * fmath::sin(at)) * g.radius)
+}
+
+/// Every edge along a piece is provably longer than its accuracy (SW1), and so is the way round an
+/// arc piece of a leaning section's point nearest its axis, which need not be a vertex: nearer, the
+/// walls would leave a hole there that the resolution reads as none ([`nearest_inside`]).
 fn check_rail_lengths(
     runs: &[Run],
     sections: &[Place],
@@ -1587,6 +1638,22 @@ fn check_rail_lengths(
             .get((p + 1) % count)
             .ok_or(MakeError::Defect(Defect::Interval))?;
         let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
+        if ctx.oblique {
+            let segments = loops.iter().flat_map(|lp| &lp.segments);
+            for a in segments.filter_map(|s| nearest_inside(run, from, s)) {
+                let short = [Some(rail_length(run, a, a)), rail_width(run, a)];
+                let short = short.into_iter().flatten();
+                if let Some(short) = short
+                    .into_iter()
+                    .find(|x| x.above(ctx.zone) != Verdict::Yes)
+                {
+                    return Err(MakeError::Refused(Refusal::ShortPiece {
+                        piece: p,
+                        length: short.value,
+                    }));
+                }
+            }
+        }
         for (l, lp) in loops.iter().enumerate() {
             // an open chain's last vertex is its last segment's end
             let last = lp.segments.last().filter(|_| ctx.open).map(Segment::end);
