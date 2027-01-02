@@ -14,9 +14,9 @@
 //!
 //! Every function takes any input without a panic, and reserves no more than the net it is
 //! given needs. A call whose sizes, knots or parameters do not fit each other gets no points
-//! ([`spans`], [`blossoms`], [`halved`], [`halved_by`], [`split_at`]) or points that are not
-//! numbers ([`lerp`]), never a bound. What is the caller's to see to is that a bound handed in
-//! ([`Hb`]) is one.
+//! ([`spans`], [`blossoms`], [`blossom_in_place`], [`halved`], [`halved_by`], [`split_at`]) or
+//! points that are not numbers ([`lerp`]), never a bound. What is the caller's to see to is that a
+//! bound handed in ([`Hb`]) is one.
 
 use core::cmp::Ordering;
 
@@ -138,7 +138,9 @@ pub fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
         let Some(window) = c.get(s - p..=s) else {
             continue;
         };
-        out.push((a, b, blossomed(t, p, window, s, (a, b), &mut d)));
+        let mut points = window.to_vec();
+        blossomed(t, p, &mut points, s, (a, b), &mut d);
+        out.push((a, b, points));
     }
     out
 }
@@ -162,18 +164,35 @@ pub fn blossoms(
     (a, b): (f64, f64),
     d: &mut Vec<Hb>,
 ) -> Vec<Hb> {
-    let fits = || {
-        if window.len().checked_sub(1)? != p {
-            return None;
-        }
-        let read = t.get(s.checked_sub(p)?..=s.checked_add(p.max(1))?)?;
-        let (from, to) = (*t.get(s)?, *t.get(s + 1)?);
-        (rising(read) && from <= a && a < b && b <= to).then_some(())
-    };
-    if fits().is_none() {
-        return Vec::new();
+    let mut points = window.to_vec();
+    match blossom_in_place(t, p, &mut points, s, (a, b), d) {
+        Some(()) => points,
+        None => Vec::new(),
     }
-    blossomed(t, p, window, s, (a, b), d)
+}
+
+/// [`blossoms`] written over the window they are made of: `points` holds the window's `p + 1`
+/// points and then the Bezier points, bit for bit the same. So the lines of a net are blossomed
+/// in one list. `None` where [`blossoms`] has no points, and `points` is then left as it was.
+#[must_use = "the points are still the window's where there are no blossoms"]
+pub fn blossom_in_place(
+    t: &[f64],
+    p: usize,
+    points: &mut [Hb],
+    s: usize,
+    (a, b): (f64, f64),
+    d: &mut Vec<Hb>,
+) -> Option<()> {
+    if points.len().checked_sub(1)? != p {
+        return None;
+    }
+    let read = t.get(s.checked_sub(p)?..=s.checked_add(p.max(1))?)?;
+    let (from, to) = (*t.get(s)?, *t.get(s + 1)?);
+    if !(rising(read) && from <= a && a < b && b <= to) {
+        return None;
+    }
+    blossomed(t, p, points, s, (a, b), d);
+    Some(())
 }
 
 /// Whether no knot is below the one before it, or not a number.
@@ -181,15 +200,15 @@ fn rising(t: &[f64]) -> bool {
     t.windows(2).all(|w| matches!(w, [a, b] if a <= b))
 }
 
-/// [`blossoms`] of a window, span and `[a, b]` that fit.
+/// [`blossom_in_place`] of a window, span and `[a, b]` that fit.
 fn blossomed(
     t: &[f64],
     p: usize,
-    window: &[Hb],
+    points: &mut [Hb],
     s: usize,
     (a, b): (f64, f64),
     d: &mut Vec<Hb>,
-) -> Vec<Hb> {
+) {
     // Level r combines adjacent entries from left to right, writing over the left one.
     // Its live row starts at knot index s - p + r instead of keeping the dead prefix.
     let level = |row: &mut [Hb], r: usize, x: f64| {
@@ -214,8 +233,7 @@ fn blossomed(
     };
     // After r levels at a, finish point p - r with the remaining levels at b in d.
     // One more level at a frees its slot and serves every point still to its left.
-    let mut out = window.to_vec();
-    let mut live = out.as_mut_slice();
+    let mut live = points;
     for r in 0..p {
         d.clear();
         d.extend_from_slice(live);
@@ -229,7 +247,6 @@ fn blossomed(
         *slot = d.first().copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]));
         live = rest;
     }
-    out
 }
 
 /// A net of degrees `(du, dv)`, `(du + 1) x (dv + 1)` points, row `i` along `u`, halved in `u`
@@ -402,6 +419,12 @@ mod tests {
                     for (a, b) in [(-2.0, 4.0), (-2.0, 0.1), (0.2, 4.0), (-0.3, 0.7)] {
                         let got = blossoms(&t, p, &window, s, (a, b), &mut d);
                         assert_eq!(got.len(), p + 1);
+                        let mut over = window.clone();
+                        assert!(blossom_in_place(&t, p, &mut over, s, (a, b), &mut d).is_some());
+                        for (x, y) in over.iter().zip(&got) {
+                            assert_eq!(x.0.map(f64::to_bits), y.0.map(f64::to_bits));
+                            assert_eq!(x.1.map(f64::to_bits), y.1.map(f64::to_bits));
+                        }
                         for (k, (point, error)) in got.iter().enumerate() {
                             let mut row = window.clone();
                             for r in 1..=p {
@@ -434,11 +457,20 @@ mod tests {
         [0.0, 4.0].map(|x| ([x, 0.0, 0.0, 1.0], [0.0; 4])).to_vec()
     }
 
-    /// A window, degree, span or interval that do not fit give no points, and the line's own do.
+    /// A window, degree, span or interval that do not fit give no points, and the line's own do. In
+    /// place the window is then left as it was.
     #[test]
     fn a_window_that_does_not_fit_has_no_blossoms() {
         let (t, c, mut d) = ([0.0, 0.0, 1.0, 1.0], line(), Vec::new());
-        let mut read = |t: &[f64], p, c: &[Hb], s, on| blossoms(t, p, c, s, on, &mut d);
+        let mut read = |t: &[f64], p, c: &[Hb], s, on| {
+            let mut over = c.to_vec();
+            let got = blossoms(t, p, c, s, on, &mut d);
+            match blossom_in_place(t, p, &mut over, s, on, &mut d) {
+                Some(()) => assert_eq!(over, got),
+                None => assert!(got.is_empty() && over == c),
+            }
+            got
+        };
         assert_eq!(read(&t, 1, &c, 1, (0.0, 1.0)), c);
         let half = read(&t, 1, &c, 1, (0.0, 0.5));
         assert_eq!(

@@ -16,7 +16,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
 // The spans of a curve, a net's row or column, are `scx-nurbs`'s own, shared with the curves.
-use scx_nurbs::bezier_net::blossoms;
+use scx_nurbs::bezier_net::blossom_in_place;
 pub use scx_nurbs::bezier_net::{H, Hb, SMALL_SHARE, at, lerp, mid, spans, up};
 
 use crate::{NurbsSurface, ParamAxis};
@@ -158,21 +158,19 @@ pub fn patch_on(
     };
     let mut d: Vec<Hb> = Vec::with_capacity(p.max(q) + 1);
     // Along u, the window's columns; then along v, its Bezier rows.
-    let columns: Vec<Vec<Hb>> = (sv - q..=sv)
-        .map(|j| {
-            let col: Vec<Hb> = (su - p..=su).map(|i| hom(i, j)).collect();
-            blossoms(tu, p, &col, p, (lo.x, hi.x), &mut d)
-        })
-        .collect();
-    let bounded: Vec<Hb> = (0..=p)
-        .flat_map(|k| {
-            let row: Vec<Hb> = columns
-                .iter()
-                .map(|c| c.get(k).copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4])))
-                .collect();
-            blossoms(tv, q, &row, q, (lo.y, hi.y), &mut d)
-        })
-        .collect();
+    // perf: each line is blossomed where it lies in the one list of its net.
+    let mut columns: Vec<Hb> = Vec::with_capacity((q + 1) * (p + 1));
+    for j in sv - q..=sv {
+        let start = columns.len();
+        columns.extend((su - p..=su).map(|i| hom(i, j)));
+        blossom_in_place(tu, p, columns.get_mut(start..)?, p, (lo.x, hi.x), &mut d)?;
+    }
+    let mut bounded: Vec<Hb> = Vec::with_capacity((p + 1) * (q + 1));
+    for k in 0..=p {
+        let start = bounded.len();
+        bounded.extend(columns.iter().skip(k).step_by(p + 1));
+        blossom_in_place(tv, q, bounded.get_mut(start..)?, q, (lo.y, hi.y), &mut d)?;
+    }
     let euclid = bounded
         .iter()
         .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
@@ -244,41 +242,38 @@ pub fn patch_deriv_on(
     let knot = |i: usize| t.get(i).copied().unwrap_or(f64::NAN);
     let mut buf: Vec<Hb> = Vec::with_capacity(p.max(q) + 1);
     // Along `axis`, each line of the window: its hodograph, then blossomed at a and b.
-    let lines: Vec<Vec<Hb>> = (0..=other)
-        .map(|l| {
-            let hodo: Vec<Hb> = (1..=deg)
-                .map(|k| hodograph(&point(k - 1, l), &point(k, l), deg, knot(k), knot(k + deg)))
-                .collect();
-            blossoms(t, deg - 1, &hodo, deg, (a, b), &mut buf)
-        })
-        .collect();
+    let mut lines: Vec<Hb> = Vec::with_capacity((other + 1) * deg);
+    for l in 0..=other {
+        let start = lines.len();
+        lines.extend(
+            (1..=deg)
+                .map(|k| hodograph(&point(k - 1, l), &point(k, l), deg, knot(k), knot(k + deg))),
+        );
+        blossom_in_place(t, deg - 1, lines.get_mut(start..)?, deg, (a, b), &mut buf)?;
+    }
     // Across it, each line of Bezier points blossomed at c and d.
-    let across: Vec<Vec<Hb>> = (0..deg)
-        .map(|k| {
-            let row: Vec<Hb> = lines
-                .iter()
-                .map(|line| {
-                    line.get(k)
-                        .copied()
-                        .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-                })
-                .collect();
-            blossoms(t_other, other, &row, other, (c, d), &mut buf)
-        })
-        .collect();
-    // Row i along u: along `axis` = U that is `across[i]`; else the transpose.
+    let mut across: Vec<Hb> = Vec::with_capacity(deg * (other + 1));
+    for k in 0..deg {
+        let start = across.len();
+        across.extend(lines.iter().skip(k).step_by(deg));
+        blossom_in_place(
+            t_other,
+            other,
+            across.get_mut(start..)?,
+            other,
+            (c, d),
+            &mut buf,
+        )?;
+    }
+    // Row i along u: along `axis` = U that is the line i of `across`; else the transpose.
     let net: Vec<Hb> = if along_u {
-        across.into_iter().flatten().collect()
+        across
     } else {
-        (0..=other)
-            .flat_map(|i| {
-                across.iter().map(move |col| {
-                    col.get(i)
-                        .copied()
-                        .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-                })
-            })
-            .collect()
+        let mut net = Vec::with_capacity(across.len());
+        for i in 0..=other {
+            net.extend(across.iter().skip(i).step_by(other + 1));
+        }
+        net
     };
     let degrees = if along_u { (p - 1, q) } else { (p, q - 1) };
     Some(Patch {
@@ -293,7 +288,7 @@ pub fn patch_deriv_on(
 /// result), with room to spare as `6 eps`; rounded up. A factor below the least normal number,
 /// or nought for knots further apart than the largest number, is within `deg` times
 /// [`SMALL_SHARE`] of its own value: that much of the difference and of the errors is added.
-fn hodograph(a: &Hb, b: &Hb, deg: usize, tj: f64, tk: f64) -> Hb {
+pub(crate) fn hodograph(a: &Hb, b: &Hb, deg: usize, tj: f64, tk: f64) -> Hb {
     #[allow(clippy::cast_precision_loss)]
     let f = deg as f64 / (tk - tj);
     let mut out = ([0.0; 4], [0.0; 4]);
