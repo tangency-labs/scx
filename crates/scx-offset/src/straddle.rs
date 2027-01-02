@@ -1266,7 +1266,8 @@ impl Sides<'_> {
         Ok(ends(edges, u.as_vec(), budget, stop)?.is_some_and(|s| s.wide() <= two + s.off))
     }
 
-    /// Whether the moved side meets the moved `plane` all along `window`, and whether it does at one end only.
+    /// Whether the moved side meets the moved `plane` all along `window`, and whether its two ends agree on that.
+    /// `None` where the window is not read.
     fn meets(
         &self,
         round: &Round,
