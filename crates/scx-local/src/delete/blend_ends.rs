@@ -1,98 +1,242 @@
 // Written for solidcorex. Apache-2.0.
-//! The flat ends of a chamfer that lie in one plane (#4903): a pair of neighbours on one surface that is
-//! not one face cut in two.
+//! The flat ends of a blend that lie in one plane (#4903): two neighbours on one plane that are not one
+//! face cut in two.
 //!
-//! A chamfer along half of the sharp edge between two tubes ends where the tubes turn tangent, in a flat
-//! square to that edge at either tip. With both flats in one plane [`fuse_pair`](super::fuse_pair) has all it asks
-//! for: a pair on one surface, and a new edge on each tube from flat to flat. But the plane is the one
-//! the tubes' other common ellipse lies in, and the new edges are that ellipse. Joined, the flats take off
-//! all that stands over the plane, a part of both tubes with the chamfer.
+//! A chamfer along part of a curved sharp edge, half of a mitre between two tubes or of the rim of a tube cut
+//! off at a slant, ends in a flat square to the edge at either tip. Both flats can lie in one plane. Then
+//! [`fuse_pair`](super::fuse_pair) has all it asks for: a pair on one surface, and a new edge on each of the
+//! blend's two sides from flat to flat. Joined, the flats take off all that stands over their plane, parts of
+//! both sides with the blend.
 //!
-//! [`takes_off_sides`] tells that pair by three things, all three together:
+//! A bar across a flat face, its ends flush with the sides, looks the same from the gap: there the join is
+//! right, and takes the bar's ends off the sides. What tells the two apart is that the sides of a blend meet
+//! over the gap, in the sharp edge the blend took. [`are_ends`] asks for all of this:
 //!
-//! - **A blend between them.** The deleted faces at both flats are nets or blend surfaces. A bar or a
-//!   bead on a flat face, whose ends are flush with the sides, has flats, cylinders and the like there: it
-//!   goes as a whole, and its ends with it.
-//! - **The sides meet along the new edges.** Each new edge's middle is on the other side's surface too. The
-//!   ends of a block, or the sides of a plate pointed at both ends, do not meet there.
-//! - **The new edges run over the sides** as they stand ([`over_side`]). Over a slot or a recess they run
-//!   through the gap, where the sides have nothing.
+//! - **The flats come to a point** between the two sides: each has a corner that is on both their surfaces
+//!   ([`tip`]).
+//! - **The sides lose ground.** Each side's corner at the gap is a reentrant one, so its new edge runs on over
+//!   the side ([`loses`]). At a slot or a recess it runs on through the gap.
+//! - **The sides cross over the gap**: between the two flats and on the blend's side of their plane
+//!   ([`cross_over`]). The sides of a plate pointed at both ends cross at the points alone.
+//! - **A blend was there.** Beside the flats a deleted face is neither a plane nor a cylinder, as no
+//!   blend along a curved edge is. Where a bar or a round bead stands on a flat whose sides do cross
+//!   over it, the flat is joined: either answer closes that gap.
 //!
-//! What cannot be read is no such pair, and is joined as ever, but for a side whose outline is not
-//! read: that counts as run over, as a face paired with itself does ([`on_own_face`](super::on_own_face)).
+//! A pair that is not shown to be such ends is joined as it was. So is one whose flat lost its point to
+//! another cut, unless the cut's own corners stand on both sides, as they do between two tubes: these meet
+//! all along the flat's rim.
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::BodyqError;
-use scx_brep::FaceId;
-use scx_curve::CurveError;
-use scx_num::budget::Exhausted;
+use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use super::{Run, Straight, gap_face, pay};
+use super::{Bound, Run, bound_use, gap_face, nth, out_reversed, pay, way_out};
 use crate::error::LocalError;
 use crate::replace::{Work, absent};
 
-/// Whether the `flats`' runs with the new edges of the `sides`, each with its run, are the ends of a
-/// deleted blend between those sides, which the join would take off with it (module docs).
+/// Most steps [`cross_over`] takes to a point on both sides. Each step about squares the error.
+const MEET_STEPS: usize = 30;
+
+/// The least sine of the angle the sides cross at (2 degrees, as [`tips`](super::tips) has it): below it
+/// they lie on each other.
+const CROSSING_SINE: f64 = 0.034_899_496_702_500_97;
+
+/// Whether the two `flats` are the ends of a deleted blend between the two `sides` (module docs). Each
+/// side comes with its spoke at the end of its run.
 ///
 /// # Errors
 ///
-/// A spent budget, the stop flag set, or a face the body does not hold.
-pub(super) fn takes_off_sides(
+/// A spent budget, the stop flag set, or an entity the body does not hold.
+pub(super) fn are_ends(
     work: &mut Work<'_, '_>,
     gone: &BTreeSet<FaceId>,
     flats: [&Run; 2],
-    sides: [(&Run, &Straight); 2],
+    sides: [(&Run, EdgeId); 2],
+) -> Result<bool, LocalError> {
+    let [(s0, e0), (s1, e1)] = sides;
+    let [f0, f1] = flats;
+    if s0.face == s1.face || !blended(work, gone, flats)? {
+        return Ok(false);
+    }
+    let Surface::Plane(plane) = work.surface_of(f0.face)? else {
+        return Ok(false);
+    };
+    let plane = (plane.frame().origin(), plane.frame().z().as_vec());
+    let between = [s0.face, s1.face];
+    let (Some(t0), Some(t1)) = (tip(work, f0, between)?, tip(work, f1, between)?) else {
+        return Ok(false);
+    };
+    if !(loses(work, s0, e0)? && loses(work, s1, e1)?) {
+        return Ok(false);
+    }
+    // how far along from tip to tip the flats reach
+    let way = t1 - t0;
+    let mut room = [0.0_f64, 1.0];
+    for (r, side) in [(f0, 0), (f1, 1)] {
+        for b in &r.bounds {
+            pay(work, 1)?;
+            for v in [b.from, b.to] {
+                let at = (place(work, v)? - t0).dot(way) / way.dot(way);
+                room = if side == 0 {
+                    [room[0].max(at), room[1]]
+                } else {
+                    [room[0], room[1].min(at)]
+                };
+            }
+        }
+    }
+    let from = middle(work, s0)?.zip(middle(work, s1)?);
+    let Some(from) = from.map(|(a, b)| a + (b - a) * 0.5) else {
+        return Ok(false);
+    };
+    let Some(p) = cross_over(work, between, from)? else {
+        return Ok(false);
+    };
+    let at = (p - t0).dot(way) / way.dot(way);
+    let above = |p: Point3| (p - plane.0).dot(plane.1);
+    Ok(room[0] < at && at < room[1] && above(p) * above(from) > 0.0)
+}
+
+/// Whether a deleted face beside the `flats` is neither a plane nor a cylinder.
+fn blended(
+    work: &mut Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    flats: [&Run; 2],
 ) -> Result<bool, LocalError> {
     for b in flats.iter().flat_map(|r| &r.bounds) {
         pay(work, 1)?;
         let by = gap_face(work.body, gone, *b)?;
         if !matches!(
             work.surface_of(by)?,
-            Surface::Nurbs(_) | Surface::Procedural(_)
+            Surface::Plane(_) | Surface::Cylinder(_)
         ) {
-            return Ok(false);
-        }
-    }
-    let [(r0, e0), (r1, e1)] = sides;
-    for (e, other) in [(e0, r1), (e1, r0)] {
-        pay(work, 1)?;
-        let surface = work.surface_of(other.face)?.clone();
-        match work.foot(&surface, e.0.point(e.1.mid())) {
-            Ok((_, off)) if off <= work.tol => {}
-            Ok(_) => return Ok(false),
-            Err(e) if e.refused() => return Ok(false),
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(over_side(work, r0, e0)? && over_side(work, r1, e1)?)
-}
-
-/// Whether the new edge `e` runs over the face of run `r`, read at its quarters and its middle: a hole there
-/// is part of the face, and a cut from its rim does not hide all three.
-fn over_side(work: &mut Work<'_, '_>, r: &Run, e: &Straight) -> Result<bool, LocalError> {
-    let face = (work.body.face(r.face)).ok_or_else(|| absent(r.face.into()))?;
-    let own = r.bounds.first().map(|b| b.lp);
-    let loops = &face.record().loops;
-    let holes: Vec<usize> = (1..loops.len()).filter(|&i| Some(i) != own).collect();
-    for t in [0.5, 0.25, 0.75] {
-        // the outline is enclosed afresh for each look where holes are left out of it
-        for l in loops {
-            pay(work, l.uses.len())?;
-        }
-        let p = e.0.point(e.1.evaluate(t));
-        let (budget, stop) = (&mut *work.budget, work.stop);
-        match scx_bodyq::face_contains_except(work.body, r.face, p, &holes, budget, stop) {
-            Ok(false) => {}
-            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
-            Err(BodyqError::Exhausted { limit }) => {
-                return Err(CurveError::Exhausted(Exhausted { limit }).into());
-            }
-            Ok(true) | Err(_) => return Ok(true),
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn place(work: &Work<'_, '_>, v: VertexId) -> Result<Point3, LocalError> {
+    Ok(work.body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+}
+
+/// A corner of the flat of run `r`, none of the gap's, that is on the surfaces of both faces `between`.
+fn tip(
+    work: &mut Work<'_, '_>,
+    r: &Run,
+    between: [FaceId; 2],
+) -> Result<Option<Point3>, LocalError> {
+    let face = (work.body.face(r.face)).ok_or_else(|| absent(r.face.into()))?;
+    let mut seen: BTreeSet<VertexId> = r.bounds.iter().flat_map(|b| [b.from, b.to]).collect();
+    for u in face.uses() {
+        pay(work, 1)?;
+        for v in u.edge().ends() {
+            if !seen.insert(v) {
+                continue;
+            }
+            let p = place(work, v)?;
+            let mut on = true;
+            for side in between {
+                on = on && side_at(work, side, p)?.is_some_and(|(off, _)| off.abs() <= work.tol);
+            }
+            if on {
+                return Ok(Some(p));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the face of run `r` loses ground where its `spoke` runs straight on over the gap: at the end of
+/// the run its loop turns away from the face, which lies to the left of its bounds about the way out.
+fn loses(work: &mut Work<'_, '_>, r: &Run, spoke: EdgeId) -> Result<bool, LocalError> {
+    pay(work, 2)?;
+    let Some(last) = r.bounds.last() else {
+        return Ok(false);
+    };
+    let edge = bound_use(work.body, last)?.edge;
+    let (Some(back), Some(on)) = (
+        way_out(work.body, edge, r.junction),
+        way_out(work.body, spoke, r.junction),
+    ) else {
+        return Ok(false);
+    };
+    let at = place(work, r.junction)?;
+    let Some((_, n)) = side_at(work, r.face, at)? else {
+        return Ok(false);
+    };
+    let n = if out_reversed(work.body, r.face)? {
+        -n
+    } else {
+        n
+    };
+    Ok(back.cross(on).dot(n) > 0.0)
+}
+
+/// How far `p` is from the surface of `side` along its normal, and that normal at the foot; `None` where the
+/// foot or the normal is not read.
+fn side_at(
+    work: &mut Work<'_, '_>,
+    side: FaceId,
+    p: Point3,
+) -> Result<Option<(f64, Vec3)>, LocalError> {
+    pay(work, 1)?;
+    let surface = work.surface_of(side)?.clone();
+    let uv = match work.foot(&surface, p) {
+        Ok((uv, _)) => uv,
+        Err(e) if e.refused() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let n = surface.normal(uv, [Approach::Above, Approach::Above]);
+    Ok(n.map(|n| {
+        let n = n.as_vec();
+        ((p - surface.point(uv)).dot(n), n)
+    }))
+}
+
+/// The middle of the edge in the middle of run `r`; `None` for a collapsed one.
+fn middle(work: &mut Work<'_, '_>, r: &Run) -> Result<Option<Point3>, LocalError> {
+    pay(work, 1)?;
+    let b: &Bound = nth(&r.bounds, r.bounds.len() / 2)?;
+    let e = bound_use(work.body, b)?.edge;
+    let edge = work.body.edge(e).ok_or_else(|| absent(e.into()))?;
+    Ok(match edge.shape() {
+        scx_brep::EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+        scx_brep::EdgeShape::Collapsed => None,
+    })
+}
+
+/// A point near `p` where the surfaces of the two `sides` cross: from `p` by the shortest step onto both
+/// tangent planes, again until it stays put. `None` where the sides run level there or no such point is come
+/// to.
+///
+/// [`tips::close`](super::tips::close) finds its point by moving onto one side and the other in turn, for
+/// planes and cylinders; that is slow where the two cross at a small angle.
+fn cross_over(
+    work: &mut Work<'_, '_>,
+    sides: [FaceId; 2],
+    mut p: Point3,
+) -> Result<Option<Point3>, LocalError> {
+    for _ in 0..MEET_STEPS {
+        let (Some((h0, n0)), Some((h1, n1))) =
+            (side_at(work, sides[0], p)?, side_at(work, sides[1], p)?)
+        else {
+            return Ok(None);
+        };
+        let g = n0.dot(n1);
+        if n0.cross(n1).length() <= CROSSING_SINE {
+            return Ok(None);
+        }
+        if h0.abs().max(h1.abs()) <= work.tol {
+            return Ok(Some(p));
+        }
+        let d = 1.0 - g * g;
+        p = p - n0 * ((h0 - g * h1) / d) - n1 * ((h1 - g * h0) / d);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -102,16 +246,14 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::PlainCx;
     use scx_brep::{Brep, Document};
-    use scx_curve::CurveError;
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
-    use scx_num::vector3d::{Point3, Vec3};
 
-    use super::super::{Distances, bounds, cycles, planning, runs_of, straight};
+    use super::super::tests::ran_out;
+    use super::super::{Distances, bounds, cycles, planning, runs_of};
     use super::*;
-    use crate::error::LocalDefect;
 
     fn op(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
         let doc = Document::default();
@@ -142,47 +284,80 @@ mod tests {
             .body
     }
 
-    /// Two tubes of radius 10 mitred on `x + z = 0` and cut off flat on `z = x`, where they meet again; a bar
-    /// 4 wide and 3 high across the flat, its ends flush with the tubes, and `holes` in the upright tube,
-    /// away from it. The body and the bar's three faces.
-    fn barred(holes: u32) -> (Brep, BTreeSet<FaceId>) {
-        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
-        let big = [200.0, 200.0, 100.0];
-        let up = tube([0.0, 0.0, -30.0], z, [10.0, 60.0]);
-        let along = tube([-30.0, 0.0, 0.0], x, [10.0, 60.0]);
-        let elbow = op(
-            &op(&up, &block([0.0; 3], x + z, big), BooleanOp::Subtract),
-            &op(&along, &block([0.0; 3], -(x + z), big), BooleanOp::Subtract),
-            BooleanOp::Union,
-        );
-        let bar = op(
-            &elbow,
-            &block([0.5, 0.0, -0.5], z - x, [4.0, 200.0, 3.0 + 0.5_f64.sqrt()]),
-            BooleanOp::Intersect,
-        );
-        let flat = op(&elbow, &block([0.0; 3], z - x, big), BooleanOp::Subtract);
-        let mut body = op(&flat, &bar, BooleanOp::Union);
-        for i in 0..holes {
-            let at = [-12.0, 0.0, -14.0 - f64::from(i)];
-            body = op(&body, &tube(at, x, [0.2, 4.0]), BooleanOp::Subtract);
-        }
-        let out = (z - x) * 0.5_f64.sqrt();
+    const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+    const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+
+    /// A body, what is deleted from it and the way up from its flat.
+    type Case = (Brep, BTreeSet<FaceId>, Vec3);
+
+    /// The faces of `body` that stand on the flat through zero square to `up` or lie more than `off` from it,
+    /// planes alone: those of a bar or a slot across it.
+    fn across(body: Brep, up: Vec3, off: [f64; 2]) -> Case {
         let gone = (body.faces())
             .filter(|f| {
                 let Surface::Plane(p) = f.surface() else {
                     return false;
                 };
                 let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
-                n.y.abs() > 0.9 || (n.dot(out).abs() > 0.9 && (o - Point3::ORIGIN).dot(out) > 1.0)
+                let level = (o - Point3::ORIGIN).dot(up);
+                (n.y.abs() > 0.9 && o.y.abs() < 15.0)
+                    || (n.dot(up).abs() > 0.9 && off[0] < level && level < off[1])
             })
             .map(scx_brep::Face::id)
             .collect();
-        (body, gone)
+        (body, gone, up)
     }
 
-    /// What [`takes_off_sides`] says of the bar's two flats, its faces nets where `nets`, and the work done.
+    /// Two tubes of radius 10 mitred on `x + z = 0`, and the same cut off flat on `z = x`, where they meet
+    /// again.
+    fn elbow() -> (Brep, Brep) {
+        let big = [200.0, 200.0, 100.0];
+        let up = tube([0.0, 0.0, -30.0], Z, [10.0, 60.0]);
+        let along = tube([-30.0, 0.0, 0.0], X, [10.0, 60.0]);
+        let elbow = op(
+            &op(&up, &block([0.0; 3], X + Z, big), BooleanOp::Subtract),
+            &op(&along, &block([0.0; 3], -(X + Z), big), BooleanOp::Subtract),
+            BooleanOp::Union,
+        );
+        let flat = op(&elbow, &block([0.0; 3], Z - X, big), BooleanOp::Subtract);
+        (elbow, flat)
+    }
+
+    /// The cut elbow with a bar 4 wide and 3 high across its flat, flush with the tubes, or a slot 3 deep.
+    fn cut_elbow(bar: bool) -> Case {
+        let (elbow, flat) = elbow();
+        let up = (Z - X) * 0.5_f64.sqrt();
+        let o = Point3::ORIGIN - up * if bar { 1.0 } else { 3.0 };
+        let tool = block([o.x, o.y, o.z], up, [4.0, 200.0, 4.0]);
+        let body = if bar {
+            let on = op(&elbow, &tool, BooleanOp::Intersect);
+            op(&flat, &on, BooleanOp::Union)
+        } else {
+            op(&flat, &tool, BooleanOp::Subtract)
+        };
+        across(body, up, if bar { [1.0, 9.0] } else { [-9.0, -1.0] })
+    }
+
+    /// A bar from `y` 3 to 7 and 2 high across the top of `of`, flush with its sides, and `holes` in the top
+    /// beside it. The top is at `z` 0.
+    fn barred(of: impl Fn(f64) -> Brep, holes: u32) -> Case {
+        let bar = block([0.0, 5.0, -5.0], Z, [4.0, 200.0, 7.0]);
+        let on = op(&of(12.0), &bar, BooleanOp::Intersect);
+        let mut body = op(&of(10.0), &on, BooleanOp::Union);
+        for i in 0..holes {
+            let hole = tube([2.0 * f64::from(i) - 10.0, -5.0, -4.0], Z, [0.5, 8.0]);
+            body = op(&body, &hole, BooleanOp::Subtract);
+        }
+        across(body, Z, [1.0, 9.0])
+    }
+
+    fn slab(h: f64) -> Brep {
+        block([0.0, 0.0, -10.0], Z, [60.0, 40.0, h])
+    }
+
+    /// What [`are_ends`] says of the two flats, the deleted faces nets where `nets`, and the work done.
     fn read(
-        (body, gone): &(Brep, BTreeSet<FaceId>),
+        (body, gone, up): &Case,
         nets: bool,
         limit: u64,
         stop: &Stop,
@@ -192,22 +367,18 @@ mod tests {
         let plan = planning(body, of, &mut all, &go, Distances::Automatic);
         let runs = runs_of(&cycles(&bounds(&plan, gone).unwrap().0).unwrap()[0]).unwrap();
         assert_eq!(runs.len(), 4);
-        let flat = |r: &Run| matches!(body.face(r.face).unwrap().surface(), Surface::Plane(_));
+        let flat = |r: &Run| match body.face(r.face).unwrap().surface() {
+            Surface::Plane(p) => p.frame().z().as_vec().dot(*up).abs() > 0.9,
+            _ => false,
+        };
         let t = usize::from(!flat(&runs[0]));
         let run = |i: usize| &runs[(t + i) % 4];
-        // the flat's own edge at the junction goes on over the gap to the next one
-        let across = |from: &Run, to: &Run| {
-            let at = body.vertex(from.junction).unwrap();
-            let next = |e: &scx_brep::Edge<'_>| e.fins().all(|f| !gone.contains(&f.face));
-            let e = at.edges().find(next).unwrap();
-            let scx_brep::EdgeShape::Curve { curve, .. } = e.shape() else {
-                panic!("{e:?}")
-            };
-            straight(&plan, e.id(), curve, from.junction, to.junction)
-                .unwrap()
-                .unwrap()
+        // the edge off the gap at the end of a run
+        let spoke = |r: &Run| {
+            let at = body.vertex(r.junction).unwrap();
+            let off = |e: &scx_brep::Edge<'_>| e.fins().all(|f| !gone.contains(&f.face));
+            at.edges().find(off).unwrap().id()
         };
-        let (eb, ed) = (across(run(0), run(1)), across(run(2), run(3)));
         let mut budget = Budget::new(limit);
         let mut work = planning(body, of, &mut budget, stop, Distances::Automatic);
         if nets {
@@ -217,35 +388,54 @@ mod tests {
                 work.new.insert(f, Surface::Nurbs(net.into()));
             }
         }
-        let sides = [(run(1), &eb), (run(3), &ed)];
-        let out = takes_off_sides(&mut work, gone, [run(0), run(2)], sides);
+        let sides = [1, 3].map(|i| (run(i), spoke(run(i))));
+        let out = are_ends(&mut work, gone, [run(0), run(2)], sides);
         (out, budget.used())
     }
 
-    /// The same two flats, sides and new edges: with a bar between them they are joined, with a blend
-    /// they are its ends.
+    /// Under faces of no plain kind, as a blend's are, the two flats are its ends where the sides cross over
+    /// them and run on over the gap. Each of the others lacks one thing.
     #[test]
-    fn a_bars_flats_are_one_face_and_a_blends_are_its_ends() {
-        let barred = barred(0);
-        assert_eq!(barred.1.len(), 3);
-        let all = |nets| read(&barred, nets, u64::MAX, &Stop::new()).0.unwrap();
-        assert!(!all(false));
-        assert!(all(true));
+    fn ends_are_told_from_the_pieces_of_a_face() {
+        let says = |case: &Case, nets| read(case, nets, u64::MAX, &Stop::new()).0.unwrap();
+        let bar = cut_elbow(true);
+        assert_eq!(bar.1.len(), 3);
+        assert!(says(&bar, true));
+        // a bar's own plane faces
+        assert!(!says(&bar, false));
+        // a slot: the sides end at the gap
+        let slot = cut_elbow(false);
+        assert_eq!(slot.1.len(), 3);
+        assert!(!says(&slot, true));
+        // a block's sides have no corner in common
+        let on_block = barred(slab, 0);
+        assert_eq!(on_block.1.len(), 3);
+        assert!(!says(&on_block, true));
+        // a plate pointed at y = -20 and 20: its sides cross there alone
+        let plate = barred(
+            |h| {
+                let side = |x: f64| tube([x, 0.0, -10.0], Z, [25.0, h]);
+                op(&side(-15.0), &side(15.0), BooleanOp::Intersect)
+            },
+            0,
+        );
+        assert_eq!(plate.1.len(), 3);
+        assert!(!says(&plate, true));
+        // a disc: one side round the whole of it
+        let disc = barred(|h| tube([0.0, 0.0, -10.0], Z, [20.0, h]), 0);
+        assert!(!says(&disc, true));
     }
 
     /// Every grant short of the whole cost is spent and no answer, a stop is heard before anything is read,
-    /// and a side with more loops costs more.
+    /// and a flat with more corners costs more.
     #[test]
     fn the_look_is_paid_for_and_hears_a_stop() {
-        let plain = barred(0);
+        let plain = cut_elbow(true);
         let (out, cost) = read(&plain, true, u64::MAX, &Stop::new());
         assert!(out.unwrap());
         for limit in 0..cost {
             let (out, _) = read(&plain, true, limit, &Stop::new());
-            assert!(
-                matches!(&out, Err(LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(x)))) if x.limit == limit),
-                "{limit} of {cost}: {out:?}"
-            );
+            assert!(ran_out(&out, limit), "{limit} of {cost}: {out:?}");
         }
         let stop = Stop::new();
         stop.set();
@@ -254,8 +444,13 @@ mod tests {
             matches!(out, Err(LocalError::Stopped)) && used == 0,
             "{out:?}"
         );
-        let (out, more) = read(&barred(10), true, u64::MAX, &Stop::new());
-        assert!(out.unwrap());
-        assert!(more >= cost + 10, "{more} against {cost}");
+        // no corner of a slab's top is on both sides: every one of them is read
+        let whole = |holes| {
+            let (out, cost) = read(&barred(slab, holes), true, u64::MAX, &Stop::new());
+            assert!(!out.unwrap());
+            cost
+        };
+        let (few, many) = (whole(1), whole(10));
+        assert!(many >= few + 9, "{many} against {few}");
     }
 }
