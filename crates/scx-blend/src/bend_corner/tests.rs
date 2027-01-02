@@ -19,6 +19,31 @@ use super::*;
 /// The stops (by address) set at a payment here, and how many payments go first.
 static STOPS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
 
+/// The calls watched here (by their stop's address): the most spans each may read an edge at, in place of
+/// [`MOST_SPANS`], and the edges it gathered into runs past the one each run starts at.
+static WATCHED: Mutex<BTreeMap<usize, (usize, usize)>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn spans_allowed(stop: &Stop) -> Option<usize> {
+    WATCHED.lock().unwrap().get(&key(stop)).map(|w| w.0)
+}
+
+pub(super) fn an_edge_is_gathered(stop: &Stop) {
+    if let Some(w) = WATCHED.lock().unwrap().get_mut(&key(stop)) {
+        w.1 += 1;
+    }
+}
+
+/// The curves watched here (by their address), and how many speeds of each were read.
+static SPEEDS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn a_speed_is_read(curve: &Curve) {
+    if let Curve::Nurbs(c) = curve
+        && let Some(read) = SPEEDS.lock().unwrap().get_mut(&Arc::as_ptr(c).addr())
+    {
+        *read += 1;
+    }
+}
+
 fn key(stop: &Stop) -> usize {
     core::ptr::from_ref(stop).addr()
 }
@@ -184,6 +209,234 @@ fn an_easy_dense_rim_is_paid_for_and_stopped() {
             assert!(w[1] < 5 * w[0] / 2, "{r}: {works:?}");
         }
     }
+}
+
+/// The lengths along the end of a curvature-continuous round of 5, a weighted spline of degree 7, moved by
+/// `by`; with the room for rounding its place gives, or `room`.
+fn measured(
+    by: [f64; 3],
+    room: Option<f64>,
+    limit: u64,
+    after: Option<usize>,
+) -> (Result<f64, Miss>, u64) {
+    let points: Vec<[f64; 3]> = [
+        [0.0, 0.0],
+        [0.0, 1.5],
+        [0.0, 3.0],
+        [0.0, 4.5],
+        [0.5, 5.0],
+        [2.0, 5.0],
+        [3.5, 5.0],
+        [5.0, 5.0],
+    ]
+    .map(|[y, z]| [by[0], y + by[1], z + by[2]])
+    .to_vec();
+    let ends = [points[0], points[7]].map(|[x, y, z]| Point3::new(x, y, z));
+    let weights = vec![1.0, 0.6, 0.3, 0.15, 0.15, 0.3, 0.6, 1.0];
+    let knots = KnotVector::new(7, [[0.0; 8], [1.0; 8]].concat()).unwrap();
+    let curve = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+    ));
+    under(limit, after, |budget, stop| {
+        let mut piece = whole(curve.clone());
+        piece.rounding = room.unwrap_or_else(|| rounding(&curve, ends));
+        piece.measure(&mut Work { budget, stop })?;
+        Ok(piece.length())
+    })
+}
+
+/// The whole of `curve`, over 0 to 1, as the one piece of a rim, not measured yet. Its edge and wall are any.
+fn whole(curve: Curve) -> Piece {
+    let body = disc(32);
+    let edge = body.edges().next().unwrap().id();
+    Piece {
+        edge,
+        wall: body.edge_face_pair(edge).unwrap()[0],
+        over: Extent1d::new(0.0, 1.0).unwrap(),
+        forward: true,
+        from: 0.0,
+        marks: vec![(0.0, 0.0)],
+        unit: unit(&curve),
+        rounding: rounding(&curve, [curve.point(0.0), curve.point(1.0)]),
+        curve,
+    }
+}
+
+/// The spans `curve` is read at, and its bends tighter than `big` toward -Y in the plane square to Z: the radius
+/// of each.
+fn bends_of(curve: Curve, big: f64) -> (usize, Vec<f64>) {
+    let mut piece = whole(curve);
+    let (got, _) = under(u64::MAX, None, |budget, stop| {
+        let work = &mut Work { budget, stop };
+        assert!(may_bend(&piece.curve, piece.over, big, work)?);
+        piece.measure(work)?;
+        let spans = piece.marks.len() - 1;
+        let outline = Outline {
+            total: piece.length(),
+            base: piece.wall,
+            pieces: vec![piece],
+            closed: false,
+            joints: Vec::new(),
+            normal: Vec3::new(0.0, 0.0, -1.0),
+            turned: false,
+            down: Vec3::new(0.0, 0.0, -1.0),
+        };
+        let tops = outline.tops(big + TURNS * outline.total, work)?;
+        Ok::<_, Miss>((spans, tops.bends.iter().map(|b| b.2).collect()))
+    });
+    got.unwrap()
+}
+
+/// A plain cubic 100 long with one bend 0.28 wide of radius 61.25, its middle at `mid`, `z` up.
+fn short_bend(mid: f64, z: f64) -> Curve {
+    let inner = (-3..=3).map(|i| (mid + 0.07 * f64::from(i)) / 100.0);
+    let knots: Vec<f64> = ([0.0; 4].into_iter())
+        .chain(inner)
+        .chain([1.0; 4])
+        .collect();
+    let points = (0..11)
+        .map(|j| {
+            let x = 100.0 * (knots[j + 1] + knots[j + 2] + knots[j + 3]) / 3.0;
+            [x, if j == 5 { 0.00004 } else { 0.0 }, z]
+        })
+        .collect();
+    let knots = KnotVector::new(3, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// A plain rim gets no room for its points' rounding: with it the spans of this one far up were as wide as they
+/// start, and its bend of 61.25 lay between two reads that showed none.
+#[test]
+fn a_short_bend_of_a_plain_rim_is_found_far_from_the_origin() {
+    for z in [0.0, 9e6] {
+        let curve = short_bend(50.371, z);
+        assert_eq!(whole(curve.clone()).rounding, 0.0);
+        let (spans, bends) = bends_of(curve, 80.0);
+        assert_eq!(spans, 180, "{z}");
+        assert_eq!(bends.len(), 1, "{z}: {bends:?}");
+        assert!((bends[0] - 61.25).abs() < 0.01, "{z}: {bends:?}");
+    }
+}
+
+/// With its middle a little further on the reads show no bend under 65, near the origin and far from it alike.
+#[test]
+fn a_bend_the_reads_step_over_is_stepped_over_far_from_the_origin_too() {
+    for z in [0.0, 9e6] {
+        assert_eq!(
+            bends_of(short_bend(50.390_625, z), 65.0),
+            (156, Vec::new()),
+            "{z}"
+        );
+    }
+}
+
+/// A straight weighted cubic 0.0015 long: as many spans far from the origin as near it. Its curvature is read off
+/// its jets, whose rounding shows bends there that it has not; near the origin it shows none.
+#[test]
+fn a_straight_weighted_rim_has_the_spans_it_has_near_the_origin() {
+    let read = |y: f64| {
+        let points = (0..4).map(|j| [0.0005 * f64::from(j), y, 0.0]).collect();
+        let knots = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+        let weights = Some(vec![1.0, 0.6, 0.15, 1.0]);
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, weights).unwrap()));
+        bends_of(curve, 80.0)
+    };
+    assert_eq!(read(0.0), (SPANS, Vec::new()));
+    assert_eq!(read(9e6).0, SPANS);
+}
+
+/// The places away from the origin where the halving did not settle (issue 3868).
+const FAR: [[f64; 3]; 3] = [[0.0, -1000.0, 0.0], [-1e4; 3], [1e5; 3]];
+
+/// A rim's length is read to the rounding of its points: far from the origin it costs what it does near it,
+/// where its spans were halved up to 24 times over, and it is the same length.
+#[test]
+fn a_rim_far_from_the_origin_is_read_for_as_little() {
+    let (near, used) = measured([0.0; 3], None, u64::MAX, None);
+    let near = near.unwrap();
+    for by in FAR {
+        let (far, spent) = measured(by, None, 2 * used, None);
+        let far = far.unwrap_or_else(|e| panic!("{by:?}: {e:?} for {spent}, {used} near"));
+        assert!((far - near).abs() < 1e-8, "{by:?}: {far}, near {near}");
+    }
+}
+
+/// The halving itself asks the budget and the stop: with no room for rounding it goes on far from the origin as
+/// it did, and ends at the units it has, and at a stop set in the middle of it.
+#[test]
+fn a_halving_that_does_not_settle_ends_by_the_budget_and_the_stop() {
+    for by in FAR {
+        let (got, used) = measured(by, Some(0.0), 4000, None);
+        assert!(
+            matches!(got, Err(Miss::Halted(Halt::Exhausted(_)))),
+            "{by:?}: {got:?} for {used}"
+        );
+        // each payment is the 4 units of a place on a spline of degree 7
+        let (got, used) = measured(by, Some(0.0), u64::MAX, Some(700));
+        assert!(
+            matches!(got, Err(Miss::Halted(Halt::Stopped))),
+            "{by:?}: {got:?} for {used}"
+        );
+        assert_eq!(used, 4 * 701, "{by:?}");
+    }
+}
+
+/// A halving that does not settle ends by itself too, with no budget to end it, and the rim is not read.
+#[test]
+fn a_halving_that_does_not_settle_ends_without_a_budget() {
+    for by in FAR {
+        let (got, used) = measured(by, Some(0.0), u64::MAX, None);
+        assert_eq!(got, Err(Miss::Unread), "{by:?}");
+        assert!(used <= 4 * 2 * (MOST_SPANS as u64 + 100), "{by:?}: {used}");
+    }
+}
+
+/// Nothing of a rim is read before it is paid for and the stop asked, its first span too.
+#[test]
+fn no_speed_is_read_before_it_is_paid_for() {
+    let curve = short_bend(50.371, 0.0);
+    let Curve::Nurbs(c) = &curve else {
+        panic!("a spline");
+    };
+    let at = Arc::as_ptr(c).addr();
+    SPEEDS.lock().unwrap().insert(at, 0);
+    let read = |limit, after| {
+        let (got, _) = under(limit, after, |budget, stop| {
+            whole(curve.clone()).measure(&mut Work { budget, stop })
+        });
+        (got, SPEEDS.lock().unwrap()[&at])
+    };
+    for (limit, after) in [(0, None), (u64::MAX, Some(0))] {
+        let (got, speeds) = read(limit, after);
+        assert!(matches!(got, Err(Miss::Halted(_))), "{got:?}");
+        assert_eq!(speeds, 0);
+    }
+    // the first span's three lengths, of five places each
+    let (got, speeds) = read(1, None);
+    assert!(matches!(got, Err(Miss::Halted(_))), "{got:?}");
+    assert_eq!(speeds, 15);
+    SPEEDS.lock().unwrap().remove(&at);
+}
+
+/// A closed rim with an edge whose length does not settle is gathered once, not once from each of its edges, and
+/// gives neither a bend nor a size. The same paid for and stopped.
+#[test]
+fn a_rim_that_is_not_read_is_gathered_once() {
+    let mut units = Vec::new();
+    for n in [32, 64, 128] {
+        let body = disc(n);
+        let asks = top(&body, 30.0, 12.0);
+        units.push(halts(&|budget, stop| {
+            WATCHED.lock().unwrap().insert(key(stop), (10, 0));
+            let got = found(&body, &asks, budget, stop);
+            let (_, gathered) = WATCHED.lock().unwrap().remove(&key(stop)).unwrap();
+            let got = got?;
+            assert!(got.bends.is_empty() && got.short.is_empty());
+            assert_eq!(gathered, n as usize - 1);
+            Ok(())
+        }));
+    }
+    assert!(units[2] < 5 * units[0], "{units:?}");
 }
 
 /// The search of the largest size for a refusal, on one that has none, ends by the caller's budget and stop as by

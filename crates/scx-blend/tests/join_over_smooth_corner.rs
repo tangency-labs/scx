@@ -261,3 +261,21 @@ fn the_edge_between_sampled_rounds_is_the_first_rounds_own_line() {
         }
     }
 }
+
+/// The rounds made with [`Proofs::Sample`] on a block away from the origin: the reading of the second one's
+/// rim did not end in a quarter of an hour (issue 3868), by rounding alone.
+#[test]
+fn a_part_over_the_corner_of_sampled_rounds_away_from_the_origin() {
+    for (big, small, at, by, [lo, hi]) in [
+        (5.0, 2.0, [0.0, -1000.0, 0.0], 0.0, PAD),
+        (5.0, 2.0, [-1000.0; 3], 17.0, COVER),
+        (12.0, 5.0, [0.0, 0.0, 10_000.0], 0.0, COVER),
+        (12.0, 5.0, [10_000.0; 3], 17.0, PAD),
+    ] {
+        let b = rounded_by(Proofs::Sample, at, g2_ask, big, small);
+        let part = block(moved(lo, at), moved(hi, at));
+        let (b, part) = (turned(b, by), turned(part, by));
+        let what = format!("{big} and {small}, {hi:?} at {at:?}, turned {by}");
+        stands_there_by(Proofs::Sample, &b, &part, &[BooleanOp::Union], &what);
+    }
+}
