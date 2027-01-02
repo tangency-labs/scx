@@ -10436,6 +10436,31 @@ fn blend_beside_openings(
         spent,
         cx,
     )?;
+    // two such pieces that end on walls of their own, one of them round, with nothing of the edge between
+    // them: two bores into one slot (row PF14060), chosen likewise
+    // perf: PF14060: `apart::between`'s own; where the route is taken, that of a round opening between two
+    // picks, and the result held against what the blend takes between them
+    let mut apart = crate::past_opening::apart::Pairs::default();
+    if ends.is_empty() && slots.is_empty() {
+        let spent = cx.scratch.charged().saturating_sub(before);
+        let mut meter = crate::past_opening::Meter::new(cx, spent, true, None)?;
+        apart = crate::past_opening::apart::between(body, asks, opts, &mut forms, &mut meter, cx)?;
+    }
+    if let Some(at) = apart.fills() {
+        let spent = cx.scratch.charged().saturating_sub(charged);
+        match over_opening(body, asks, opts, at, spent, true, cx)? {
+            crate::past_opening::Over::Planned(Some(made)) => {
+                return apart.held(true, body, *made, charged, cx);
+            }
+            crate::past_opening::Over::Planned(None) => {
+                return Err(InsertError::PastPartedEdge {
+                    edge: at.0,
+                    wall: at.1,
+                });
+            }
+            crate::past_opening::Over::NotPlanned => {}
+        }
+    }
     // an end whose blend passes the end face on a side that goes on under it (row PF12084)
     // perf: PF12084: `ledge_ends`'s own; where the route is taken, two Booleans for the notch, the
     // blend and the union; after an ordinary blend whose end could not be read, its faces' edges
@@ -10454,7 +10479,9 @@ fn blend_beside_openings(
     // where such an end was not read, the finished blend is held against it
     let held = |made: Blended, cx: &mut Cx<'_>| {
         let made = crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx)?;
-        crate::past_opening::lone_piece::level::held(made, body, &unread, before, cx)
+        let made = crate::past_opening::lone_piece::level::held(made, body, &unread, before, cx)?;
+        // picks on walls of their own whose openings were not filled
+        apart.held(false, body, made, before, cx)
     };
     if !(ends.is_empty() && slots.is_empty()) {
         let spent = cx.scratch.charged().saturating_sub(charged);
@@ -10525,10 +10552,21 @@ fn blend_ends_read(
         let spent = cx.scratch.charged().saturating_sub(charged);
         match over_opening(body, asks, opts, at, spent, true, cx)? {
             crate::past_opening::Over::Planned(made) => {
-                return made.map(|m| *m).ok_or(InsertError::PastPartedEdge {
+                let refused = || InsertError::PastPartedEdge {
                     edge: at.0,
                     wall: at.1,
-                });
+                };
+                let mut made = *made.ok_or_else(refused)?;
+                // perf: PF14011: for every parted pair of a convex edge, a prism and one Boolean on the
+                // result; a step of it that fails does not tell, which is a refusal by name
+                let spent = made.done.report.work;
+                let mut m = crate::past_opening::Meter::new(cx, spent, false, Some(at.1))?;
+                let out = &made.done.body;
+                if crate::past_opening::lens::left_on_one_wall(body, asks, opts, out, &mut m, cx)? {
+                    return Err(refused());
+                }
+                made.done.report.work = m.used();
+                return Ok(made);
             }
             crate::past_opening::Over::NotPlanned => {}
         }

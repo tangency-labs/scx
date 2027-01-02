@@ -1407,6 +1407,7 @@ fn column_of(
         stands: Vec::new(),
         supports: [held.clone(), held],
         lids,
+        either: Vec::new(),
         // over the highest contact, clear of the face past the edge however low that stands
         beyond: p.top.0 + z * (0.5 * past),
         tolerance: near,

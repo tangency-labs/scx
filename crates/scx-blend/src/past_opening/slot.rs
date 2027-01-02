@@ -3698,6 +3698,7 @@ impl Slot {
                 .iter()
                 .map(|(f, p)| of(*f, *p))
                 .collect::<Option<Vec<_>>>()?,
+            either: Vec::new(),
             beyond: self.beyond,
             tolerance: self.fine,
             walls: self.chain.clone(),

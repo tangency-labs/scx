@@ -793,7 +793,13 @@ impl Forms {
     /// The spline face `f` as the plane, cylinder or cone it is proved to be within the body's
     /// resolution; `None` for any other face, for one that is none of them, and for all where the
     /// operation may not promote geometry ([`Cx::promotes`]).
-    fn net(&mut self, body: &Brep, f: FaceId, b: &mut Budget, cx: &Cx<'_>) -> super::Step<Surface> {
+    pub(super) fn net(
+        &mut self,
+        body: &Brep,
+        f: FaceId,
+        b: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> super::Step<Surface> {
         if !cx.promotes() || !Self::is_net(body, f) {
             return Ok(None);
         }
@@ -2465,6 +2471,7 @@ impl LoneEnd {
             stands: stands.into_iter().collect(),
             supports,
             lids,
+            either: Vec::new(),
             beyond,
             tolerance: near,
             walls: vec![on],
@@ -3359,7 +3366,7 @@ fn with_slots(
         let by = allowance(body, at.end.0, span, cx);
         near = near.max(by);
         let both = bend == Bend::Convex;
-        let plan = plan_over_at(body, at, &walls, &across, reach, by, span, both, cx);
+        let plan = plan_over_at(body, at, &walls, &across, reach, by, span, both, meter, cx)?;
         filled.extend(plan.iter().flat_map(|p| &p.walls));
         plans.extend(plan);
     }
