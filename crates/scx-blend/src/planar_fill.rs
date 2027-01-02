@@ -85,7 +85,7 @@ pub(crate) const GAUSS: [(f64, f64); 8] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PlanarFillRefusal {
-    /// No interior map up to degree 9 meets the setback patches' conditions.
+    /// No interior map was found up to degree 9 that meets the setback patches' conditions.
     NoInteriorMap,
     /// Every map up to degree 9 that does leaves a patch whose control net turns back.
     NetTurnsBack,
