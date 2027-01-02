@@ -367,6 +367,210 @@ fn a_shared_side_keeps_the_refusal_on_another_net_to_its_ends() {
     }
 }
 
+/// A bumped plate over (0, 0) to (10, 10) on the range `r`, and beside its side y = 10 a flat wall or a quarter round.
+fn plate_beside(round: bool, r: [[f64; 2]; 2]) -> (Brep, FaceId, FaceId, NurbsSurface<3>) {
+    use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+    use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, SplinePcurve};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use std::sync::Arc;
+    let kv = |[a, b]: [f64; 2]| KnotVector::new(3, vec![a, a, a, a, b, b, b, b]).unwrap();
+    let pts: Vec<[f64; 3]> = (0..4)
+        .flat_map(|i| {
+            (0..4).map(move |j| {
+                let z = if (1..3).contains(&i) && (1..3).contains(&j) {
+                    1.0
+                } else {
+                    0.0
+                };
+                [f64::from(i) * 10.0 / 3.0, f64::from(j) * 10.0 / 3.0, z]
+            })
+        })
+        .collect();
+    let plate = NurbsSurface::new(kv(r[0]), kv(r[1]), Net::new(4, 4, pts).unwrap(), None).unwrap();
+    let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let (far, down) = if round { (13.0, -3.0) } else { (10.0, -5.0) };
+    let points = vec![
+        p(0., 0., 0.),
+        p(10., 0., 0.),
+        p(10., 10., 0.),
+        p(0., 10., 0.),
+        p(10., far, down),
+        p(0., far, down),
+    ];
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let quarter = Extent1d::new(0.0, PI / 2.0).unwrap();
+    let line = |a: usize, b: usize| SplineEdge {
+        curve: Curve::Line(Line::through(points[a], points[b]).unwrap()),
+        interval: unit,
+        ends: [a, b],
+        accuracy: None,
+    };
+    let fr = |x: f64| {
+        Frame::new(
+            p(x, 10.0, -3.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap()
+    };
+    let side = |x: f64, a: usize, b: usize| {
+        if round {
+            SplineEdge {
+                curve: Curve::Circle(Circle::new(fr(x), mm(3.0), Sense::Forward).unwrap()),
+                interval: quarter,
+                ends: [a, b],
+                accuracy: None,
+            }
+        } else {
+            line(a, b)
+        }
+    };
+    let edges = vec![
+        line(0, 1),
+        line(1, 2),
+        line(2, 3),
+        line(3, 0),
+        side(10.0, 2, 4),
+        line(4, 5),
+        side(0.0, 3, 5),
+    ];
+    let pc = |e: usize, s: Sense, a: [f64; 2], b: [f64; 2], t: Extent1d| {
+        let (a, b) = (Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+        SplinePcurve {
+            edge: e,
+            sense: s,
+            pcurve: Curve2::Line(Line2::new(a, (b - a) * (1.0 / t.length())).unwrap()),
+            interval: t,
+        }
+    };
+    let (fw, rv) = (Sense::Forward, Sense::Reversed);
+    let [[u0, u1], [v0, v1]] = r;
+    let top = SplineFace {
+        surface: Surface::Nurbs(Arc::new(plate.clone())),
+        front: fw,
+        loops: vec![vec![(0, fw), (1, fw), (2, fw), (3, fw)]],
+        pcurves: vec![
+            pc(0, fw, [u0, v0], [u1, v0], unit),
+            pc(1, fw, [u1, v0], [u1, v1], unit),
+            pc(2, fw, [u1, v1], [u0, v1], unit),
+            pc(3, fw, [u0, v1], [u0, v0], unit),
+        ],
+    };
+    let (surface, at, t): (Surface, [[f64; 2]; 4], _) = if round {
+        (
+            Surface::Cylinder(scx_surface::Cylinder::new(fr(0.0), mm(3.0), fw).unwrap()),
+            [[0., 0.], [0., -10.], [PI / 2., -10.], [PI / 2., 0.]],
+            quarter,
+        )
+    } else {
+        (
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(p(0., 10., 0.), Vec3::new(0., 1., 0.), Vec3::new(1., 0., 0.)).unwrap(),
+            )),
+            [[0., 0.], [10., 0.], [10., 5.], [0., 5.]],
+            unit,
+        )
+    };
+    let beside = SplineFace {
+        surface,
+        front: fw,
+        loops: vec![vec![(2, rv), (4, fw), (5, fw), (6, rv)]],
+        pcurves: vec![
+            pc(2, rv, at[1], at[0], unit),
+            pc(4, fw, at[1], at[2], t),
+            pc(5, fw, at[2], at[3], unit),
+            pc(6, rv, at[0], at[3], t),
+        ],
+    };
+    let body = SplineBody {
+        points,
+        edges,
+        collapsed: Vec::new(),
+        faces: vec![top, beside],
+        kind: BodyKind::Sheet,
+    };
+    let made = scx_make::spline_body(&body, &PlainCx::new().cx(&doc())).unwrap();
+    let f = made.faces.faces.clone();
+    (made.body, f[0], f[1], plate)
+}
+
+/// The free side of a plate beside a flat wall and beside a quarter round, each on its analytic surface (#4815): the
+/// plate on ranges of its own, the field on other nets than the plate's. Inside a free side, at the corner of two free
+/// sides, and right beside the corner of the shared side: the plate is `S + D` and the face beside keeps its
+/// surface. At that corner and inside the shared side the field is refused.
+#[test]
+fn a_free_side_moves_beside_a_flat_and_a_round_face() {
+    let ranges = [
+        [[0.0, 1.0]; 2],
+        [[0.0, 10.0], [0.0, 3.0]],
+        [[2.0, 2.5], [-7.0, 40.0]],
+    ];
+    let clamped = |p: usize, inner: &[f64]| {
+        let k = [vec![0.0; p + 1], inner.to_vec(), vec![1.0; p + 1]].concat();
+        KnotVector::new(p, k).unwrap()
+    };
+    let nets = [
+        (clamped(3, &[0.2, 0.6]), clamped(3, &[0.5])),
+        (clamped(2, &[0.3, 0.7]), clamped(2, &[0.45])),
+    ];
+    let by = [0.3, -0.5, 0.8];
+    for (round, r) in [false, true]
+        .into_iter()
+        .flat_map(|round| ranges.map(|r| (round, r)))
+    {
+        let (body, f, g, plate) = plate_beside(round, r);
+        full(&body, Class::Sheet);
+        for (ku, kv) in &nets {
+            let count = [ku, kv].map(|k| k.knots().len() - k.degree() - 1);
+            let last = count[1] - 1;
+            for (at, free) in [
+                ((0, 1), true),
+                ((1, 0), true),
+                ((0, 0), true),
+                ((0, last - 1), true),
+                ((0, last), false),
+                ((1, last), false),
+            ] {
+                let what = format!("round {round}, {r:?}, {count:?}, {at:?}");
+                let mut moves = vec![[0.0; 3]; count[0] * count[1]];
+                moves[at.0 * count[1] + at.1] = by;
+                let knots = [ku.knots().to_vec(), kv.knots().to_vec()];
+                let degrees = [ku.degree(), kv.degree()];
+                let field = OffsetField::new(degrees, knots, count, &moves).unwrap();
+                let made = with_cx(|cx| field_face(&body, f, &field, cx));
+                if !free {
+                    let refused = made.unwrap_err();
+                    assert!(
+                        matches!(refused, LocalError::Unsupported(LocalCause::Net(NetUnsupported::NetChanged(h))) if h == f),
+                        "{what}: {refused:?}"
+                    );
+                    continue;
+                }
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+                full(&made, Class::Sheet);
+                let beside = |b: &Brep| b.face(g).unwrap().surface().clone();
+                assert_eq!(beside(&made), beside(&body), "{what}");
+                // `D` by itself, read at the same fractions of its own box
+                let net = Net::new(count[0], count[1], moves).unwrap();
+                let moved = NurbsSurface::new(ku.clone(), kv.clone(), net, None).unwrap();
+                let now = nurbs_of(&made, f);
+                for (a, b) in (0..=20_u32).flat_map(|a| (0..=20_u32).map(move |b| (a, b))) {
+                    let (a, b) = (f64::from(a) / 20.0, f64::from(b) / 20.0);
+                    let uv = [
+                        r[0][0] + a * (r[0][1] - r[0][0]),
+                        r[1][0] + b * (r[1][1] - r[1][0]),
+                    ];
+                    let at = |s: &NurbsSurface<3>, uv| s.point(uv, [Approach::Above; 2]).unwrap();
+                    let want = sum(at(&plate, uv), at(&moved, [a, b]));
+                    assert!(near(at(&now, uv), want, 1e-9), "{what} ({a}, {b})");
+                }
+            }
+        }
+    }
+}
+
 /// A field is read in fractions of the face's range (#4815). The panel on a range of its own, `u`
 /// from 2 to 7 and `v` from -1 to 3, with the field of the panel on `[0, 1]`: a field that holds no
 /// range moves the free side by what was saved at the same fraction; one that holds its range is
