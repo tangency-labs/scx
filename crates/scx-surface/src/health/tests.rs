@@ -892,7 +892,10 @@ fn the_sharpest_crease_is_found_at_the_point_that_makes_it_and_paid_for() {
         #[allow(clippy::cast_precision_loss)]
         let want = Point3::new(i as f64, j as f64, 1.0);
         assert!(at.distance(want) < 1e-12, "{at:?}");
-        assert!((angle - (1.0_f64 / 3.0).acos()).abs() < 1e-12, "{angle}");
+        assert!(
+            (angle - scx_num::vector3d::acos(1.0 / 3.0)).abs() < 1e-12,
+            "{angle}"
+        );
         // 43 knots each way of both nets, and 39 creases each way read at 41 places
         assert!(used >= 2 * (2 * 43 + 39 * 41), "{used}");
         assert_eq!(find(&flat, &s, used).0.unwrap(), found_again(&s, &flat));

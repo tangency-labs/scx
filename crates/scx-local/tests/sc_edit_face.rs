@@ -1081,10 +1081,10 @@ fn a_face_that_an_edit_creases_says_where_and_how_sharply() {
         (&block.body, block.faces.top, 10.0),
     ] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            for h in [-1.0_f64, 0.5, 1.0, 4.0] {
+            for h in [-1.0, 0.5, 1.0, 4.0] {
                 let r = taken(b, f, &tent(h), proofs).unwrap();
                 let (at, angle) = said(&r, f).unwrap();
-                let want = (1.0 / (1.0 + 2.0 * (h / 5.0).powi(2))).acos();
+                let want = scx_num::vector3d::acos(1.0 / (1.0 + 0.08 * h * h));
                 assert!((angle - want).abs() < 1e-9, "{h}: {angle} {want}");
                 let mid = b.face(f).unwrap().bounding_box().unwrap().mid();
                 assert!(near(at, [mid.x, mid.y, z + h], 1e-9), "{at:?}");

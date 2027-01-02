@@ -350,7 +350,7 @@ fn sharpest_at(
         let Some([a, b]) = normals_creased(s, axis, knot, w) else {
             continue;
         };
-        let angle = a.cross(b).length().atan2(a.dot(b));
+        let angle = scx_num::fmath::atan2(a.cross(b).length(), a.dot(b));
         if found.is_none_or(|(most, _)| angle > most) {
             found = Some((angle, w));
         }
