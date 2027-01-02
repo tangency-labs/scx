@@ -162,6 +162,11 @@ fn vol(b: &Brep) -> f64 {
 /// The shell with a wall of 1, open at the top: its volume. A solid that the
 /// full check finds clean.
 fn shelled(size: [f64; 3], slots: &[Slot], on: Frame) -> Result<f64, OffsetError> {
+    shelled_by(size, slots, on, 1.0)
+}
+
+/// The same with the wall `wall`.
+fn shelled_by(size: [f64; 3], slots: &[Slot], on: Frame, wall: f64) -> Result<f64, OffsetError> {
     let b = cut_block(size, slots, on);
     let up = |f: &scx_brep::Face<'_>| {
         let (o, n) = scx_local::flat_face(*f, 1e-6).unwrap();
@@ -169,7 +174,7 @@ fn shelled(size: [f64; 3], slots: &[Slot], on: Frame) -> Result<f64, OffsetError
         n > 0.5 && (z - size[2]).abs() < 1e-6
     };
     let open: Vec<FaceId> = b.faces().filter(up).map(scx_brep::Face::id).collect();
-    let made = with_cx(|cx| shell(&b, &open, Length::from_mm(-1.0), Join::Extend, cx))?.body;
+    let made = with_cx(|cx| shell(&b, &open, Length::from_mm(-wall), Join::Extend, cx))?.body;
     let checked = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
     assert!(
         checked.is_clean() && checked.class == Class::Solid,
@@ -546,6 +551,65 @@ fn slots_that_cross_any_way_leave_the_hollow_by_hand() {
     }
     assert!(read > 300, "{read}");
     assert!(wrong.is_empty(), "{} of {read}: {wrong:#?}", wrong.len());
+}
+
+/// Two, three and four upright slots that cross, in walls of 1 and 2.5. A change to the order in
+/// which used up faces go made 46 of 47 such shells wrong without a word, or refused them; no test
+/// had one.
+#[test]
+fn two_three_and_four_slots_that_cross_keep_the_wall() {
+    let cases: [([f64; 3], f64, &[Slot], f64); 4] = [
+        (
+            [100.0, 80.0, 25.0],
+            2.5,
+            &[
+                slot([47.0, 45.0], [140.0, 4.0], 30.0, Some(20.0)),
+                slot([48.0, 45.0], [50.0, 3.0], 120.0, Some(14.5)),
+            ],
+            48_425.330_041,
+        ),
+        (
+            WIDE,
+            2.5,
+            &[
+                slot([35.04, 23.34], [24.82, 4.02], 103.0, Some(6.28)),
+                slot([29.85, 24.63], [25.17, 3.58], 135.0, None),
+                slot([33.11, 14.85], [18.57, 6.44], 178.9, None),
+            ],
+            21_587.020_086,
+        ),
+        (
+            WIDE,
+            2.5,
+            &[
+                slot([19.59, 18.77], [11.35, 2.51], 57.1, None),
+                slot([24.34, 12.09], [14.67, 3.24], 161.5, None),
+                slot([13.42, 18.06], [27.78, 7.76], 142.1, Some(9.6)),
+                slot([26.36, 15.87], [10.43, 3.7], 137.8, Some(6.51)),
+            ],
+            20_756.279_552,
+        ),
+        (
+            WIDE,
+            1.0,
+            &[
+                slot([15.58, 17.18], [20.33, 6.33], 135.9, None),
+                slot([12.99, 18.94], [15.96, 2.32], 4.0, Some(11.03)),
+                slot([18.82, 21.27], [21.89, 2.06], 80.9, None),
+            ],
+            8_656.014_261,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (size, wall, slots, want) in cases {
+        let hand = by_hand(size, slots, wall);
+        assert!((hand - want).abs() < 2e-6, "{hand}, wanted {want}");
+        let made = shelled_by(size, slots, Frame::WORLD, wall);
+        if !made.as_ref().is_ok_and(|v| (v - want).abs() < 2e-6) {
+            wrong.push(format!("{slots:?}: {made:?}, wanted {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Two bars that cross on a plate, each with its height, hollowed from below. A corner of the taller one stands
