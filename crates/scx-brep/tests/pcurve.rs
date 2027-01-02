@@ -1020,6 +1020,7 @@ fn a_fit_under_defer_records_its_gap_deferred_and_proves_nothing() {
                 &surface,
                 &loops,
                 &[],
+                &std::collections::BTreeMap::new(),
                 &[],
                 &doc(),
                 proofs,

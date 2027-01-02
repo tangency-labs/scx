@@ -12,8 +12,9 @@
 //!    the faces accepted.
 //! 2. **Build.** The accepted faces go to the shared finishing step ([`scx_step::assemble`]),
 //!    which shares the model's vertices and edges, encloses the gaps, writes the pcurves and
-//!    orients the shells. A region with a face refused is built as a sheet: its faces close no
-//!    volume. With [`Gaps::Closing`], a region whose topology does not close is built again a
+//!    orients the shells. Two edges of the model in one place, where the body touches itself along
+//!    them, are one edge there ([`Note::CopiesJoined`] where they are written differently). A
+//!    region with a face refused is built as a sheet: its faces close no volume. With [`Gaps::Closing`], a region whose topology does not close is built again a
 //!    sheet per face from the same decisions and sewn within the allowance, as the STEP build's
 //!    `build_closing_gaps` does.
 //!
@@ -27,7 +28,9 @@
 //! A coedge's pcurve (PF1649) is taken where the face's chart is the kernel's uv (a plane or a
 //! NURBS surface stated directly, in millimetres, not recognized as another kind): it is handed
 //! to the finishing step as given, which takes it in place of a fit where the exact writer has
-//! no closed form, and only while the edge made runs the model edge's curve its own way. A
+//! no closed form, and only while the edge made runs the model edge's curve its own way. It may
+//! lie off that curve by the edge's own stated tolerance and the resolution together, where that
+//! tolerance is more than the edge's gap from its faces ([`Assembler::edge_tolerance`]). A
 //! pcurve there that is not a curve refuses the face ([`Cause::Pcurve`]). Elsewhere it is not
 //! read: the exact writer's closed forms (or the fitter, as without one) make the pcurve.
 //!
@@ -58,7 +61,8 @@ use scx_num::frame::Sense as Way;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_step::assemble::{
-    Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, sew_on,
+    Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance,
+    joined_touching, sew_on,
 };
 use scx_step::carriers::{self, Recognize};
 use scx_step::{BuildError, Note, Raise, Recognition, ShellRole, SolidOrSheet, Uncertainty, Waits};
@@ -1009,6 +1013,12 @@ impl<'m> Reader<'m> {
         } else {
             built.map(|(body, parts)| (body, parts, None))
         };
+        // Two edges in one place where the body touches itself are one edge of four fins, as in a
+        // STEP import, whichever way each of them runs.
+        let made = made.and_then(|(body, mut parts, stitch)| {
+            let body = joined_touching(body, &mut parts, cx, budget)?;
+            Ok((body, parts, stitch))
+        });
         // A region the finishing step refuses comes in, under Gaps::Closing, as an open
         // surface of the faces that build, those it cannot left out and named (the pin's
         // `without_named_faces`, row PF5012).
@@ -1368,7 +1378,7 @@ impl<'m> Reader<'m> {
             self.commit_vertex(asm, start)?,
             self.commit_vertex(asm, end)?,
         );
-        asm.add_edge(
+        let added = asm.add_edge(
             EdgeSpec {
                 entity: k,
                 curve_entity: key(Kind::Curve, curve),
@@ -1379,7 +1389,11 @@ impl<'m> Reader<'m> {
             },
             budget,
             stop,
-        )
+        )?;
+        if let Some(t) = self.m.edges.get(e).and_then(|e| e.tolerance) {
+            asm.edge_tolerance(k, Length::from_mm(t * self.mm));
+        }
+        Ok(added)
     }
 }
 

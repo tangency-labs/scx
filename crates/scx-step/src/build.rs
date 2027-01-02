@@ -1341,7 +1341,11 @@ fn beside_polygons(
 /// `scx_import_sc` makes it where a record is opened, so the body given is finished. Each
 /// file entity of an absorbed edge or vertex is listed against the one kept, and each joined
 /// pair is noted ([`Note::CopiesJoined`]).
-fn joined_touching(
+///
+/// # Errors
+///
+/// [`BuildError::Stitch`]: the join ran out of `work` or was stopped, or its own method failed.
+pub fn joined_touching(
     body: Brep,
     parts: &mut Assembled,
     cx: &mut Cx<'_>,
