@@ -9104,9 +9104,10 @@ fn kept_in_steps(
         at = less;
     }
     // the cuts under a fill: the round less its fill in each cut's prism, `R0 \ (C \ B)`. Where a prism first comes
-    // out of the fill is read on the round as it is before any of them is opened: a cut opened before would part
-    // the run of one that crosses it, and what lies past the crossing would stay (scx issue 4036)
-    let mut closed: Option<Brep> = None;
+    // out of the fill is read with the cuts of its own support closed: of two that cross in the fill the one opened
+    // first would part the other's run, and what lies past the crossing would stay (scx issue 4036). One that comes
+    // out in a cut of the edge's other face ends there
+    let mut closed: Option<(FaceId, Brep)> = None;
     for (i, f) in kept.features.iter().enumerate() {
         let Some(Through {
             frame,
@@ -9237,7 +9238,7 @@ fn kept_in_steps(
         let taken = op(
             since,
             &tool.body,
-            closed.as_ref().unwrap_or(&at),
+            (closed.as_ref().filter(|(on, _)| *on == f.support)).map_or(&at, |(_, b)| b),
             BooleanOp::Intersect,
             cx,
         )
@@ -9369,7 +9370,9 @@ fn kept_in_steps(
             )
         })?;
         let before = std::mem::replace(&mut at, step.body);
-        closed.get_or_insert(before);
+        if closed.as_ref().is_none_or(|(on, _)| *on != f.support) {
+            closed = Some((f.support, before));
+        }
     }
     // and where one cut opens another, after them: that mouth may cross the line the round ends on
     // and would meet the fill there in a tangent curve (as in row PF7372), were the fill over it not gone
