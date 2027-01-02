@@ -29,7 +29,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
-    Cylinder, GeodesicOffset, GeodesicOffsetError, Plane, Side, Surface, geodesic_offset,
+    Cylinder, GeodesicOffset, GeodesicOffsetError, PastSide, Plane, Side, Surface, geodesic_offset,
 };
 
 fn mm(x: f64) -> Length {
@@ -61,6 +61,7 @@ fn offset(
         over,
         mm(d),
         side,
+        PastSide::Settled,
         mm(tol),
         &mut Budget::unlimited(),
         &Stop::new(),

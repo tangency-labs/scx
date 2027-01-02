@@ -235,7 +235,7 @@ pub use gap::{
     sheet_surface_gap, vertex_curve_gap, wave_gap,
 };
 pub use geodesic_offset::{
-    EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
+    EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, PastSide, Side,
     geodesic_end, geodesic_from, geodesic_leaves, geodesic_offset, geodesic_offset_between,
     spans_period,
 };
