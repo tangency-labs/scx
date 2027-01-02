@@ -101,6 +101,10 @@ const CLOSE: f64 = 1e-4;
 /// a finer grid is tried: an offset adds to a turn.
 const SHARPEST: f64 = -0.94;
 
+/// Counts of cells and of points that come out at a limit but for this much go one way: rounding,
+/// which follows the line the loop starts with, must not choose between two grids.
+const SAME: f64 = 1e-9;
+
 /// A dome over a loop ([`dome_loop`]).
 #[derive(Clone, Debug)]
 pub struct LoopDome {
@@ -110,7 +114,7 @@ pub struct LoopDome {
     pub origin: Point3,
     /// The surface's parameter directions, unit and square to each other.
     pub axes: [Vec3; 2],
-    /// The plane's normal, its largest component positive.
+    /// The plane's normal, its largest component (the first of equal ones) positive.
     pub normal: Vec3,
     /// Whether the loop runs counter-clockwise about the normal.
     pub counter_clockwise: bool,
@@ -134,7 +138,8 @@ pub type LoopPointFn<'a> = dyn Fn(usize, f64) -> Option<Point3> + 'a;
 /// its curvature; clamped to 1 to [`MAX_CONTACT`]).
 ///
 /// The box is the smallest one with a side along the loop, so a rectangle's sides run along the
-/// grid. Grids are tried from coarse to fine until every loop point read is within `tol` of the
+/// grid; of several as small, the one turned least from the direction of the loop's farthest
+/// point. Grids are tried from coarse to fine until every loop point read is within `tol` of the
 /// surface and the inside is close to the dome's own shape; each is one unit of `budget`.
 ///
 /// # Errors
@@ -324,6 +329,14 @@ impl Plan {
             )
         };
         let area = |[lo, hi]: [[f64; 2]; 2]| (hi[0] - lo[0]) * (hi[1] - lo[1]);
+        // A triangle with no obtuse angle has three boxes of one size. The one turned least from
+        // the frame's first axis is taken, and of two turned as far the one turned towards its
+        // second: not the first along the loop.
+        let lies = |[c, s]: [f64; 2]| (c.abs(), c * s);
+        let nearer = |a: [f64; 2], b: [f64; 2]| {
+            let ((ca, sa), (cb, sb)) = (lies(a), lies(b));
+            ca > cb + 1e-9 || (ca > cb - 1e-9 && sa > sb + 1e-9)
+        };
         let mut along = [1.0, 0.0];
         let [lo, hi] = turned(along);
         let size = 1.02 * fmath::hypot(hi[0] - lo[0], hi[1] - lo[1]);
@@ -334,7 +347,9 @@ impl Plan {
             if length > 0.0 {
                 let turn = step.map(|s| s / length);
                 let this = area(turned(turn));
-                if this < least * (1.0 - 1e-6) {
+                if this < least * (1.0 - 1e-6)
+                    || (this < least * (1.0 + 1e-6) && nearer(turn, along))
+                {
                     (along, least) = (turn, this);
                 }
             }
@@ -559,7 +574,7 @@ impl Grid {
     fn new(plan: &Plan, level: usize) -> Result<Self, PatchError> {
         let side = (plan.hi[0] - plan.lo[0]) / plan.unit;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let along = (level as f64 / side).round().min(MAX_SPANS as f64) as usize;
+        let along = (level as f64 / side - SAME).round().min(MAX_SPANS as f64) as usize;
         Ok(Self {
             u: Axis::new(level, side)?,
             v: Axis::new(along.max(level), 1.0)?,
@@ -580,7 +595,9 @@ impl Grid {
             .map(|side| {
                 let fastest = side.iter().copied().fold(0.0, f64::max) * FRAME_POINTS as f64;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let count = (4.0 * fastest).ceil().clamp(16.0, MAX_LOOP_POINTS as f64) as usize;
+                let count = (4.0 * fastest - SAME)
+                    .ceil()
+                    .clamp(16.0, MAX_LOOP_POINTS as f64) as usize;
                 count
             })
             .collect()

@@ -325,3 +325,86 @@ fn a_crown_out_of_range_or_on_more_than_a_loop_is_refused() {
         RepairError::Cause(RepairCause::Patch(PatchCause::NotOneLoop { .. }))
     ));
 }
+
+/// The polygon `corners` on the plane through `o` with normal `n` and first axis `x`, as a sheet
+/// whose loop starts at corner `start`, facing along `n` or `down` against it, crowned by 0.5:
+/// the dome's area, and how far it stands off the plane along `n` where it is highest.
+fn crowned_on(
+    (o, n, x): (Point3, Vec3, Vec3),
+    corners: &[[f64; 2]],
+    start: usize,
+    down: bool,
+    proofs: Proofs,
+) -> (f64, f64) {
+    let m = corners.len();
+    let d = Document::default();
+    // Facing down, the frame's second axis is turned over, and the corners run the other way.
+    let side = if down { -1.0 } else { 1.0 };
+    let outline: Vec<[f64; 2]> = (0..m)
+        .map(|k| corners[(if down { start + m - k } else { start + k }) % m])
+        .map(|[a, b]| [a, side * b])
+        .collect();
+    let frame = Frame::new(o, n * side, x).unwrap();
+    let region = Region::new(polygon(&outline), Vec::new(), d.resolution()).unwrap();
+    let plane = Surface::Plane(Plane::new(frame));
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let sheet = scx_make::face(&plane, &Bound::Region(region), &mut cx)
+        .unwrap()
+        .body;
+    let made = crown_sheet(&sheet, 0.5, Continuity::G1, &mut cx).unwrap();
+    assert_eq!(made.holes[0].fill, Fill::Dome);
+    let class = scx_check::check(&made.done.body, &mut cx, Scope::Import)
+        .unwrap()
+        .class;
+    assert_eq!(class, scx_check::Class::Sheet);
+    let area = scx_mass::area(
+        &made.done.body,
+        scx_mass::RelAccuracy::new(1e-8).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let top = grid(&made.done.body)
+        .into_iter()
+        .map(|p| (p - o).dot(n))
+        .fold(0.0, |a: f64, h| if h.abs() > a.abs() { h } else { a });
+    (area, top)
+}
+
+/// Issue #4935: on a plane at 45 degrees a crowned rectangle rises on one side, whichever line its
+/// sheet starts with and whichever way it faces, under both proof modes, with the area it has on
+/// the level plane. Rounding chose between the normal's two parts of one size.
+#[test]
+fn a_crowned_sheet_rises_on_one_side_of_a_plane_at_45_degrees() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    // The loop's size is measured along the diagonal to its farthest corner and square to it.
+    let diagonal = scx_num::fmath::hypot(40.0, 47.5);
+    let high = 0.5 * 1.02 * scx_num::fmath::hypot(diagonal, 2.0 * 40.0 * 47.5 / diagonal);
+    let level = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+    let (area, top) = crowned_on(level, &corners, 0, false, Proofs::Prove);
+    assert!((top - high).abs() < 1e-3 * high, "{top} for {high}");
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    let mut wrong = Vec::new();
+    for o in [Point3::new(3.7, -1.3, 2.9), Point3::new(41.3, 7.9, -15.1)] {
+        let plane = (o, Vec3::new(r, 0.0, -r), Vec3::Y);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (start, down) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+                let (a, t) = crowned_on(plane, &corners, start, down, proofs);
+                if (a - area).abs() > 1e-6 * area || (t - top).abs() > 1e-6 * high {
+                    wrong.push(format!(
+                        "{o:?} {proofs:?} from {start}, down {down}: {a} {t}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{area} {top}, {} of 32: {wrong:#?}",
+        wrong.len()
+    );
+}

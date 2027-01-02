@@ -382,6 +382,110 @@ fn a_dome_moves_and_scales_with_its_loop() {
     }
 }
 
+/// A plane's frame: its origin and its two axes.
+type Placed = (Point3, Vec3, Vec3);
+
+/// The dome of crown 0.5 over the polygon `corners` on `plane`, given from its line `start`, the
+/// other way round where `back`.
+fn given(corners: &[[f64; 2]], plane: Placed, start: usize, back: bool) -> LoopDome {
+    let m = corners.len();
+    let (o, x, y) = plane;
+    let at = |k: usize| {
+        let k = (if back { start + 2 * m - k } else { start + k }) % m;
+        o + x * corners[k][0] + y * corners[k][1]
+    };
+    let point = |k: usize, t: f64| Some(at(k) + (at(k + 1) - at(k)) * t);
+    placed(m, &point, 1e-4, 0.5, 1).unwrap()
+}
+
+/// How far the dome stands off `plane` along `up` over each of `places`.
+fn heights(d: &LoopDome, (o, x, y): Placed, up: Vec3, places: &[[f64; 2]]) -> Vec<f64> {
+    let stands = |q: &[f64; 2]| {
+        let p = o + x * q[0] + y * q[1];
+        let from = p - d.origin;
+        (at(d, [from.dot(d.axes[0]), from.dot(d.axes[1])]) - p).dot(up)
+    };
+    places.iter().map(stands).collect()
+}
+
+/// PF14213: on a plane whose normal has two or three parts of one size the first of them decides
+/// the side, not rounding: a rectangle has one dome from each of its lines, both ways round, on
+/// the six planes at 45 degrees and the four with three equal parts, at two origins. Its middle
+/// stands at the crown's height (the loop's size is measured along the diagonal to its farthest
+/// corner), and it is the dome the rectangle has on the level plane.
+#[test]
+fn a_rectangle_has_one_dome_on_planes_whose_normals_parts_tie() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    let places = [[2.9, 2.45], [-10.0, -12.0], [15.0, 8.0], [1.0, 20.0]];
+    let level = (Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y);
+    let want = heights(&given(&corners, level, 0, false), level, Vec3::Z, &places);
+    let diagonal = scx_num::fmath::hypot(40.0, 47.5);
+    let high = 0.5 * 1.02 * scx_num::fmath::hypot(diagonal, 2.0 * 40.0 * 47.5 / diagonal);
+    assert!((want[0] - high).abs() < 1e-3 * high, "{want:?} for {high}");
+    let normals = [
+        [1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+        [0.0, 1.0, 1.0],
+        [0.0, 1.0, -1.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, -1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, -1.0, -1.0],
+    ];
+    let mut turned = Vec::new();
+    for n in normals {
+        let up = Vec3::new(n[0], n[1], n[2]).normalized().unwrap().as_vec();
+        // Level in y where the normal allows it, as in the issue: its plane is (1, 0, -1)'s.
+        let x = if n[1] == 0.0 {
+            Vec3::Y
+        } else {
+            up.cross(Vec3::Y).normalized().unwrap().as_vec()
+        };
+        for o in [Point3::new(3.7, -1.3, 2.9), Point3::new(41.3, 7.9, -15.1)] {
+            let plane = (o, x, up.cross(x));
+            for start in 0..4 {
+                for back in [false, true] {
+                    let d = given(&corners, plane, start, back);
+                    let got = heights(&d, plane, up, &places);
+                    let apart = got.iter().zip(&want).map(|(a, b)| (a - b).abs());
+                    let apart = apart.fold(0.0, f64::max);
+                    if apart > 1e-6 * high || d.counter_clockwise == back {
+                        turned.push(format!("{n:?} {o:?} from {start}, back {back}: {got:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(turned.is_empty(), "{} of 160: {turned:#?}", turned.len());
+}
+
+/// A triangle with no obtuse angle has three boxes of one size. The same one of them is taken
+/// whichever line the loop starts with, so the dome is the same. The two ways round are not
+/// compared with each other: they still differ here, by 0.0018.
+#[test]
+fn a_triangle_has_one_dome_from_every_line() {
+    let corners = [[0.0, 0.0], [30.0, 0.0], [11.0, 24.0]];
+    let places = [[15.0, 8.7], [8.0, 4.0], [21.0, 6.0], [14.0, 18.0]];
+    let level = (Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y);
+    for back in [false, true] {
+        let from = |start| {
+            let d = given(&corners, level, start, back);
+            heights(&d, level, Vec3::Z, &places)
+        };
+        let first = from(0);
+        for start in 1..3 {
+            let apart = from(start)
+                .iter()
+                .zip(&first)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(apart < 1e-6, "from {start}, back {back}: {apart:e} apart");
+        }
+    }
+}
+
 #[test]
 fn hostile_domes_are_refused() {
     let five = || {

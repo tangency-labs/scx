@@ -8,9 +8,9 @@
 //! - **The plane and grid.** The surface is `S(u, v) = o + u x + v y + h(u, v) n`, `h` a
 //!   bicubic B-spline on a uniform clamped grid over the projected loop's box (padded by a
 //!   hundredth each way), its control heights the unknowns. `o` is the fitted stations'
-//!   centroid, `n` their Newell normal turned so its largest component is positive, `x`
-//!   towards the station farthest from `o` in the plane. Its parameters are plane
-//!   coordinates, so an edge's pcurve is the edge projected onto the plane.
+//!   centroid, `n` their Newell normal turned so its largest component is positive (the first
+//!   of equal ones), `x` towards the station farthest from `o` in the plane. Its parameters are
+//!   plane coordinates, so an edge's pcurve is the edge projected onto the plane.
 //! - **The rows** at each station are linear in the heights: G0 `h = height`; G1
 //!   `h_u = -N.x / N.n`, `h_v = -N.y / N.n` (the face's unit normal `N` on `n`'s side); G2
 //!   `(a^2 h_uu + 2ab h_uv + b^2 h_vv) = kappa / N.n` along the leave direction `w`
@@ -505,34 +505,39 @@ pub(super) fn loop_frame(fit: &[Point3]) -> Result<LoopFrame, PatchError> {
         a + (at(k) - o).cross(at(k + 1) - o)
     });
     let normal = area.normalized().ok_or_else(unsupported_shape)?.as_vec();
-    let largest = [normal.x, normal.y, normal.z]
-        .into_iter()
-        .fold(0.0f64, |a, c| if c.abs() > a.abs() { c } else { a });
-    let counter_clockwise = largest > 0.0;
-    let n = if counter_clockwise { normal } else { -normal };
+    // On a plane at 45 degrees two parts are of one size: the first decides, not rounding, which
+    // follows the point the loop starts with.
+    let n = normal.canonical_axis_direction();
+    let counter_clockwise = n.dot(normal) > 0.0;
     let flat = |p: &Point3| {
         let d = *p - o;
         d - n * d.dot(n)
     };
-    // Ties broken by height, then by coordinates, as the pin breaks them.
-    let key = |p: &Point3| (flat(p).length(), (*p - o).dot(n));
-    let reach = fit.iter().map(|p| key(p).0).fold(0.0, f64::max);
+    // Points as far as each other are told apart by their height, then by the first coordinate
+    // they differ in, as the pin tells them. Each time every point near the largest stays:
+    // compared two by two, the choice would hang on the order where a point is near two that are
+    // not near each other. What is left after all five lies together, and `x` runs between them.
+    let reach = fit.iter().map(|p| flat(p).length()).fold(0.0, f64::max);
     let near = 1e-9 * reach;
-    let far = fit.iter().fold(None::<&Point3>, |best, p| match best {
-        None => Some(p),
-        Some(b) => {
-            let ((db, hb), (dp, hp)) = (key(b), key(p));
-            let better = if (dp - db).abs() > near {
-                dp > db
-            } else if (hp - hb).abs() > near {
-                hp > hb
-            } else {
-                (p.x, p.y, p.z) > (b.x, b.y, b.z)
-            };
-            Some(if better { p } else { b })
-        }
-    });
-    let far = far.map(flat).ok_or_else(unsupported_shape)?;
+    let ranks: [&dyn Fn(&Point3) -> f64; 5] = [
+        &|p| flat(p).length(),
+        &|p| (*p - o).dot(n),
+        &|p| p.x,
+        &|p| p.y,
+        &|p| p.z,
+    ];
+    let mut far: Vec<&Point3> = fit.iter().collect();
+    for rank in ranks {
+        let most = far
+            .iter()
+            .map(|p| rank(p))
+            .fold(f64::NEG_INFINITY, f64::max);
+        far.retain(|p| rank(p) >= most - near);
+    }
+    let far = far
+        .into_iter()
+        .map(flat)
+        .fold(Vec3::new(0.0, 0.0, 0.0), |a, p| a + p);
     let x = far.normalized().ok_or_else(unsupported_shape)?.as_vec();
     let y = n.cross(x);
     Ok(LoopFrame {
@@ -1520,6 +1525,78 @@ fn segment_meets_rect(p: [f64; 2], q: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> b
         }
     }
     true
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::loop_frame;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// A loop has one frame from each of its lines and both ways round, each line run from the
+    /// same end every time. On planes at 45 degrees two parts of the normal are of one size. The
+    /// kite's two far corners are as far out as each other, and on its slope their `x` is the
+    /// same: rounding chose which one the first axis runs to.
+    #[test]
+    fn a_loops_frame_is_the_same_from_every_start_and_either_way_round() {
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let quad = [[-15.0, 15.0], [10.0, 10.0], [-10.0, -25.0], [-30.0, 30.0]];
+        let kite = [[16.4, -42.7], [25.762, -12.5], [16.4, 17.7], [-3.23, -12.5]];
+        let unit = |v: Vec3| v.normalized().unwrap().as_vec();
+        // The kite's slope: its normal along (3, 2, 5), `v` level in x, `u = v x n`.
+        let n = unit(Vec3::new(3.0, 2.0, 5.0));
+        let v = unit(n.cross(Vec3::X));
+        let planes = [
+            (
+                quad,
+                Vec3::X,
+                Vec3::new(0.0, half, half),
+                Vec3::new(0.0, half, -half),
+            ),
+            (
+                quad,
+                Vec3::new(half, 0.0, half),
+                Vec3::Y,
+                Vec3::new(half, 0.0, -half),
+            ),
+            (
+                quad,
+                Vec3::new(half, half, 0.0),
+                Vec3::Z,
+                Vec3::new(half, -half, 0.0),
+            ),
+            (kite, v.cross(n), v, n),
+        ];
+        for (corners, u, v, normal) in planes {
+            let at = corners.map(|[x, y]| Point3::new(3.7, -1.3, 2.9) + u * x + v * y);
+            let frame = |start: usize, back: bool| {
+                let points: Vec<Point3> = (0..96)
+                    .map(|i| (i / 24, (i % 24) as f64 / 24.0))
+                    .map(|(k, t)| {
+                        if back {
+                            ((start + 3 - k) % 4, 1.0 - t)
+                        } else {
+                            ((start + k) % 4, t)
+                        }
+                    })
+                    .map(|(k, t)| at[k] + (at[(k + 1) % 4] - at[k]) * t)
+                    .collect();
+                loop_frame(&points).unwrap()
+            };
+            let first = frame(0, false);
+            assert!((first.n - normal).length() < 1e-9, "{:?}", first.n);
+            for start in 0..4 {
+                for back in [false, true] {
+                    let this = frame(start, back);
+                    let apart = (this.n - first.n).length().max((this.x - first.x).length());
+                    assert!(
+                        apart < 1e-9,
+                        "from {start}, back {back}, on {normal:?}: {apart:e} apart"
+                    );
+                    assert_eq!(this.counter_clockwise, first.counter_clockwise != back);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
