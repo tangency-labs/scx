@@ -5072,7 +5072,7 @@ fn plan_body(
     let mut ends_owed = None;
     let mut past_firsts = BTreeMap::new();
     let mut touch_owed = false;
-    let analytic = stood.value;
+    let crate::stand_in::Stood { analytic, flats } = stood.value;
     let mut bridges = bridges_in(body, &order, &ask_of, asks, &links, &analytic, tolerance);
     // Row PF11513: so is a rim's bend tighter than its round, cut at the round's contacts beside
     // it ([`crate::bend_corner`], sampled)
@@ -5247,6 +5247,7 @@ fn plan_body(
         .collect();
     let rims = crate::closed::Rims::new(body)
         .standing(analytic.clone())
+        .flat(flats)
         .asked(&order)
         .asked_chains(asked_chains)
         .rolled(rolled_over.clone())

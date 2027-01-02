@@ -25,7 +25,9 @@
 //!   where the operation promotes geometry (row `PF6194`); with promotion disabled it has no entry.
 //!
 //! A NURBS face proved a plane has no entry either: the flat pass puts it on its plane
-//! (`crate::flat`, rows BL60 and PF835).
+//! (`crate::flat`, rows BL60 and PF835). Its plane is kept apart ([`Stood::flats`]) for the one
+//! reader that leaves the face a net: a conic chamfer's distances beside a curved wall
+//! (`crate::chamfer_section`, row `PF14207`).
 //!
 //! Every other face (an analytic one, which is its own quadric, a procedural one other than
 //! an offset, a revolved line or a blend) has no entry.
@@ -44,6 +46,15 @@ use scx_surface::{Definition, StandIn, Surface, SurfaceError};
 use crate::PlanError;
 use crate::retried::Retried;
 
+/// The analytic surfaces the faces beside the asked edges stand for ([`of_edges`]).
+#[derive(Debug, Default)]
+pub(crate) struct Stood {
+    /// Every face with one but the NURBS planes.
+    pub(crate) analytic: BTreeMap<FaceId, StandIn>,
+    /// The NURBS faces proved planes (module docs).
+    pub(crate) flats: BTreeMap<FaceId, StandIn>,
+}
+
 /// Each face beside an asked edge of `edges` with the analytic surface it stands for (module
 /// docs). Each face is read once. Owes [`scx_num::cert::Owed::PinRetry`] where a
 /// recognition's refusal was read as no quadric ([`surface_stands_for`], RD14).
@@ -57,8 +68,8 @@ pub(crate) fn of_edges(
     promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<BTreeMap<FaceId, StandIn>>, PlanError> {
-    let mut found = BTreeMap::new();
+) -> Result<Retried<Stood>, PlanError> {
+    let mut found = Stood::default();
     let mut retried = None;
     let Some(acc) = Accuracy::new(body.resolution().approx()) else {
         return Ok(Retried::clean(found));
@@ -90,9 +101,12 @@ pub(crate) fn of_edges(
                 // past that pass with the face left a net
                 Some(s)
                     if matches!(s.surface(), Surface::Plane(_))
-                        && matches!(face.surface(), Surface::Nurbs(_)) => {}
+                        && matches!(face.surface(), Surface::Nurbs(_)) =>
+                {
+                    found.flats.insert(fin.face, s);
+                }
                 Some(s) => {
-                    found.insert(fin.face, s);
+                    found.analytic.insert(fin.face, s);
                 }
                 None => {}
             }
