@@ -20,6 +20,7 @@ use scx_brep::{
     VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
+use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -29,8 +30,8 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    Left, Seam, SolidFault, StitchDefect, StitchError, StitchRefusal, Stitched, Want, stitch,
-    stitch_along, stitch_within,
+    Left, NestingPending, Seam, SolidFault, StitchDefect, StitchError, StitchRefusal,
+    StitchUnsupported, Stitched, Want, stitch, stitch_along, stitch_within,
 };
 use scx_surface::{Aim, Plane, Surface, curve_curve_gap, point_curve_gap};
 use scx_testkit::bodies::{Kind, generate};
@@ -1794,6 +1795,144 @@ fn an_edge_that_fits_the_gap_joins_whole_beside_one_that_does_not() {
             assert_eq!((body.vertices().len(), body.edges().len()), (8, 9));
             let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
             assert!(found.is_proved(), "reversed {reversed}: {found:?}");
+        }
+    }
+}
+
+/// The sides of the box from `low`, `size` wide: the first `n` of them, each a sheet.
+fn sides(low: [f64; 3], size: f64, n: usize) -> Vec<Brep> {
+    let corner = |k: usize| {
+        let at = |i: usize| low[i] + if k >> i & 1 == 1 { size } else { 0.0 };
+        Point3::new(at(0), at(1), at(2))
+    };
+    let of = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    of[..n].iter().map(|c| quad(c.map(corner))).collect()
+}
+
+/// Of pieces read as one body, each set that closes is a solid, whatever is beside it: where
+/// [`Want::Closed`] makes one only if every sheet closes and [`Want::Sheets`] none.
+#[test]
+fn each_set_of_sheets_that_closes_is_a_solid() {
+    let cube = || sides([0.0; 3], 1.0, 6);
+    let apart = |n| sides([3.0, 0.0, 0.0], 1.0, n);
+    let inner = || sides([0.25; 3], 0.5, 6);
+    // The sheets, the solids wanted, the volume they hold and the edges left open.
+    let cases = [
+        (vec![cube()], 1, 1.0, 0),
+        (vec![cube(), apart(1)], 1, 1.0, 4),
+        (vec![cube(), apart(5)], 1, 1.0, 4),
+        (vec![cube(), apart(6)], 2, 2.0, 0),
+        (
+            vec![cube(), apart(6), sides([6.0, 0.0, 0.0], 1.0, 3)],
+            2,
+            2.0,
+            8,
+        ),
+        (vec![cube(), inner()], 1, 0.875, 0),
+        (vec![cube(), inner(), apart(2)], 1, 0.875, 8),
+        // Within a set that stays open.
+        (vec![sides([0.0; 3], 1.0, 5), inner()], 1, 0.125, 4),
+        (vec![inner(), sides([0.0; 3], 1.0, 2)], 1, 0.125, 8),
+        (vec![sides([0.0; 3], 1.0, 5)], 0, 0.0, 4),
+        (vec![apart(1)], 0, 0.0, 4),
+    ];
+    for (k, (sets, solids, holds, open)) in cases.into_iter().enumerate() {
+        let sheets: Vec<Brep> = sets.into_iter().flatten().collect();
+        let n = sheets.len();
+        for turn in 0..n {
+            let refs: Vec<&Brep> = (0..n).map(|i| &sheets[(i + turn) % n]).collect();
+            let made = |want: Want| {
+                let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+                let doc = Document::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let b = stitch(&refs, want, &mut cx).unwrap().done.body;
+                let (rel, mut all) = (RelAccuracy::new(1e-9).unwrap(), Budget::unlimited());
+                let v = volume(&b, rel, &mut Scratch::new(), &mut all, &stop).unwrap();
+                let solid = b.regions().filter(|r| r.is_solid()).count();
+                (
+                    solid,
+                    v.value,
+                    scx_stitch::open_edges(&b).len(),
+                    b.faces().len(),
+                )
+            };
+            let what = format!("case {k}, turn {turn}");
+            let (got, v, left, faces) = made(Want::EachClosed);
+            assert_eq!((got, left, faces), (solids, open, n), "{what}");
+            assert!((v - holds).abs() < 1e-9, "{what}: {v}");
+            let all = if open == 0 { solids } else { 0 };
+            assert_eq!(made(Want::Closed).0, all, "{what}");
+            assert_eq!(made(Want::Sheets).0, 0, "{what}");
+        }
+    }
+}
+
+/// A sheet that stays open within a set that closes would lie in the material: refused, where
+/// [`Want::Closed`] leaves both the sheets they are.
+#[test]
+fn a_sheet_within_a_set_that_closes_is_refused_as_a_solid() {
+    let mut sheets = sides([0.0; 3], 1.0, 6);
+    sheets.extend(sides([0.25; 3], 0.5, 1));
+    let refs: Vec<&Brep> = sheets.iter().collect();
+    let made = |want: Want| {
+        let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+        let doc = Document::default();
+        stitch(
+            &refs,
+            want,
+            &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+        )
+    };
+    let why = made(Want::EachClosed).unwrap_err();
+    assert!(
+        matches!(
+            why,
+            StitchError::Unsupported(StitchUnsupported::Nesting { .. })
+        ),
+        "{why:?}"
+    );
+    let b = made(Want::Closed).unwrap().done.body;
+    assert!(!b.regions().any(scx_brep::Region::is_solid));
+}
+
+/// Of two sets that close, one on the wall of the other from within, neither is made a solid, with
+/// an open sheet beside them or not. Standing on it from outside they are two solids.
+#[test]
+fn a_set_on_the_wall_of_another_from_within_is_refused() {
+    for beside in [0, 1] {
+        for within in [true, false] {
+            let mut sheets = sides([0.0; 3], 1.0, 6);
+            let low = [0.25, 0.25, if within { 0.5 } else { 1.0 }];
+            sheets.extend(sides(low, 0.5, 6));
+            sheets.extend(sides([3.0, 0.0, 0.0], 1.0, beside));
+            let refs: Vec<&Brep> = sheets.iter().collect();
+            let (settings, stop, mut scratch) = (Settings::new(), Stop::new(), Scratch::new());
+            let doc = Document::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = stitch(&refs, Want::EachClosed, &mut cx);
+            if within {
+                let why = made.unwrap_err();
+                assert!(
+                    matches!(
+                        why,
+                        StitchError::Unsupported(StitchUnsupported::Nesting {
+                            why: NestingPending::Touching,
+                            ..
+                        })
+                    ),
+                    "{beside}: {why:?}"
+                );
+            } else {
+                let b = made.unwrap().done.body;
+                assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 2, "{beside}");
+            }
         }
     }
 }

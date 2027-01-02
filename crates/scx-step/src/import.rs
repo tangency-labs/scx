@@ -1131,6 +1131,47 @@ pub enum Note {
         /// Why it was not read as a hollow.
         why: HollowDoubt,
     },
+    /// Open shells of a surface model were taken together, as they share edges or had their gaps closed
+    /// ([`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps)), and have `edges` open edges
+    /// still: they stay a surface and hold no material. Given too for one shell whose gaps were closed
+    /// in part. A caller who expects a solid finds what is missing at the open edges
+    /// ([`scx_stitch::open_edges`] of [`Built::body`]). Where they only lie on each other,
+    /// [`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps) joins them; where it was asked
+    /// for, a face is missing, or is farther off than the accuracy the file states. Where the budget
+    /// ended the search for an edge's partner, [`StitchReport::left`](scx_stitch::StitchReport::left)
+    /// in [`Built::stitch`] has that edge, with the share it had.
+    ShellsStayOpen {
+        /// The first of the shells.
+        shell: u64,
+        /// How many shells they are.
+        shells: usize,
+        /// How many edges are open: as the file writes them, or after the gaps were closed.
+        edges: usize,
+    },
+    /// Two open edges of a surface model lie on each other within the file's accuracy, and the file
+    /// writes them as two. The faces were not joined there, as the file doesn't say that they meet, and
+    /// the body stays a surface. To join them, read the file with
+    /// [`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps): faces of several shells that
+    /// close then are a solid. Names the first two found, and there may be more. Not given where the
+    /// search for them ran out of budget, nor where one edge lies on several.
+    OpenEdgesMeet {
+        /// One `EDGE_CURVE`.
+        edge: u64,
+        /// The other.
+        with: u64,
+    },
+    /// Faces of a surface model close once their gaps are closed, and bound no solid: they enclose no
+    /// volume, cross each other or hold another sheet, or one set of them lies in another and touches
+    /// its wall or doesn't face as its hollow would. The body is the sheet of all its faces, joined.
+    /// Its area and its faces can be used, its volume can't: a caller who needs a solid has to take out
+    /// or turn the faces round `face` in the program that wrote the file. Where faces close as the file
+    /// writes them and are a solid, they stay one, and the body is what it is without its gaps closed.
+    ClosedNotSolid {
+        /// The body.
+        body: u64,
+        /// A face of it where that was found; `None` where none is named.
+        face: Option<u64>,
+    },
     /// The face, on a sphere or a torus, was turned over ([`Note::TurnedFace`]) and then its shell
     /// ([`Note::TurnedShell`], or the stitch of a body sewn from its faces, which notes none), and
     /// a face that was not turned lies against the sense the file gives it. The file contradicts

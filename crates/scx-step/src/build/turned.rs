@@ -97,7 +97,7 @@ pub(super) fn turned_sides(
 
 /// Whether `face` has the material of `built` on the side it looks to: its surface's natural
 /// normal, or the other way.
-fn looks_inwards(built: &Brep, face: FaceId, natural: bool) -> bool {
+pub(super) fn looks_inwards(built: &Brep, face: FaceId, natural: bool) -> bool {
     let to = if natural {
         FaceSide::Front
     } else {
