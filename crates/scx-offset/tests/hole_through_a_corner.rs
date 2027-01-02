@@ -313,7 +313,8 @@ fn a_short_grant_ends_the_look_at_a_cut_corner() {
         let asks = [(face_at(b, [10.0, 0.0, 5.0]), mm(0.25))];
         let run = |grant: u64| {
             let mut own = PlainCx::with_budget(grant);
-            let made = offset_faces(b, &asks, Join::Extend, &mut own.cx(&doc));
+            // (chamfers stay in their planes, so nothing looks for them)
+            let made = crate::in_plane::offset_faces(b, &asks, Join::Extend, &mut own.cx(&doc));
             let told = made.map(|m| m.report.work).map_err(|e| e.kind());
             (told, own.charged())
         };

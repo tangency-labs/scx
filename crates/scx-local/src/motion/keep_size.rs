@@ -50,6 +50,10 @@ use crate::runs_on::Meter;
 /// beside others where less of it is left.
 const SAME_WAY: f64 = 1e-9;
 
+/// What the product of two unit normals at a right angle may come to by rounding. Two turns short of it by that much would put the
+/// virtual edge more than 1e14 strip widths away, off any body.
+const ROUNDED: f64 = 4.0 * f64::EPSILON;
+
 /// Both sides of a knot are read from above.
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
 
@@ -373,6 +377,7 @@ fn kept_on(
         }
     }
     let mut shapes = ChamferShapes::new(body);
+    let mut flats: BTreeMap<FaceId, Option<Vec3>> = BTreeMap::new();
     let mut found: Vec<(FaceId, ChamferShape)> = Vec::new();
     let mut stored: BTreeSet<FaceId> = BTreeSet::new();
     for &f in &beside {
@@ -380,6 +385,9 @@ fn kept_on(
         let Some(face) = body.face(f) else { continue };
         // no section of these is straight
         if matches!(face.surface(), Surface::Sphere(_) | Surface::Torus(_)) {
+            continue;
+        }
+        if square_to_all(body, f, &mut flats, &mut Meter::new(budget, stop))? {
             continue;
         }
         match shapes.shape(f, budget, stop).map_err(of_look)? {
@@ -517,6 +525,47 @@ fn kept_on(
         kept.outs = outs;
     }
     Ok(kept)
+}
+
+/// Whether the plane `f` has planes alone across its edges, and each of them turns from it by a right angle or more: then no two
+/// of them would meet in a virtual edge, and it is no chamfer. In a section across a strip its two edges and the virtual
+/// edge are a triangle, and the angle at each edge is that turn, outside corner or inside corner. Two of 90 degrees or more don't
+/// fit in one. So the walls of a box are told for a unit or two an edge.
+fn square_to_all(
+    body: &Brep,
+    f: FaceId,
+    flats: &mut BTreeMap<FaceId, Option<Vec3>>,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let mut normal = |f: FaceId, meter: &mut Meter<'_>| -> Result<Option<Vec3>, LocalError> {
+        meter.spend(1)?;
+        if let Some(&known) = flats.get(&f) {
+            return Ok(known);
+        }
+        let read = match body.face(f) {
+            // (a net is only near its plane)
+            Some(face) if matches!(face.surface(), Surface::Plane(_)) => meter.flat(face)?,
+            _ => None,
+        };
+        let read = read.map(|(_, n, _)| n);
+        flats.insert(f, read);
+        Ok(read)
+    };
+    let (Some(own), Some(face)) = (normal(f, meter)?, body.face(f)) else {
+        return Ok(false);
+    };
+    for u in face.uses() {
+        for n in u.edge().fins() {
+            if n.face == f {
+                continue;
+            }
+            match normal(n.face, meter)? {
+                Some(n) if own.dot(n) <= ROUNDED => {}
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn of_look(e: BodyqError) -> LocalError {

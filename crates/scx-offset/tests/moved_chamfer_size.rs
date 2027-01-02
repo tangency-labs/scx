@@ -918,6 +918,47 @@ fn the_look_is_paid_for_and_stopped() {
     assert_eq!(out.kind(), ErrorKind::Cancelled);
 }
 
+/// The walls of a box are told by their right angles for a few units each. With walls that lean by a hundredth of a degree they are
+/// read, and are no chamfers either.
+#[test]
+fn a_plain_block_is_told_by_its_right_angles() {
+    let look = |b: &Brep, at: [f64; 3]| {
+        with_cx(|cx| {
+            let mut budget = cx.budget();
+            let asks = [(face_at(b, at), Motion::Offset(mm(1.0)))];
+            let kept = scx_local::kept_strips(b, &asks, &mut budget, cx).unwrap();
+            assert!(kept.strips.is_empty() && kept.stored.is_empty());
+            assert!(kept.unclear.is_empty(), "{:?}", kept.unclear);
+            budget.used()
+        })
+    };
+    let plain = look(&boxed(0.0), TOP);
+    assert!(plain <= 80, "{plain}");
+    let lean = 30.0 * fmath::tan(0.01_f64.to_radians());
+    let leaning = along_x(&[[0.0, 0.0], [30.0, 0.0], [30.0 - lean, 30.0], [lean, 30.0]]);
+    let read = look(&leaning, [20.0, 15.0, 30.0]);
+    assert!(read > 4 * plain, "{read}, {plain}");
+}
+
+/// A strip square to one of its two faces is a chamfer where the other leans over it: a knife edge of 30 degrees cut 1 from its
+/// tip, setbacks 1 and 1.1547. The flat under it goes 1 down, and the cut stays 1 from the new tip, which is `sqrt 3`
+/// farther out. By hand: the triangle up to the tip less the cut one, times 40.
+#[test]
+fn a_strip_square_to_one_face_keeps_its_size_too() {
+    let slope = 1.0 / 3.0_f64.sqrt();
+    let b = along_x(&[[1.0, 0.0], [30.0, 0.0], [30.0, 30.0 * slope], [1.0, slope]]);
+    let under = [face_at(&b, [20.0, 15.0, 0.0])];
+    let long = 30.0 + 3.0_f64.sqrt();
+    let want = 20.0 * slope * (long * long - 1.0);
+    for call in CALLS {
+        let by = Motion::Offset(mm(1.0));
+        let (got, said) = moved(&b, &under, by, MoveOptions::default(), call).unwrap();
+        assert!((vol(&got) - want).abs() < 1e-6, "{call}: {}", vol(&got));
+        assert!(said.is_empty(), "{call}: {said:?}");
+        sound(call, &got);
+    }
+}
+
 /// The look and the move are on one grant, in each call: what the report says is what was spent, a grant one short of it ends the
 /// move, and so does one that the look alone uses up.
 #[test]

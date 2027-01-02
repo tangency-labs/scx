@@ -603,6 +603,7 @@ fn made_with(
         .and_then(core::convert::identity);
     let done = match made {
         Ok(done) => done,
+        Err(e) if strips.is_empty() => return Err(e),
         Err(e) => {
             let mut budget = cx.budget();
             budget.record_counted(cx.scratch.charged().saturating_sub(before));
