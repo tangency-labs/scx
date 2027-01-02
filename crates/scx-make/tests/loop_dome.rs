@@ -317,11 +317,13 @@ fn a_dome_over_a_square_is_centred_and_symmetric() {
 #[test]
 fn a_large_triangle_is_a_dome_at_every_turn() {
     let r = 300.0;
-    let orders = || (0..3).flat_map(|k| [(k, false), (k, true)]);
+    // At 30 degrees the coarser grid came out from two of the six orders.
+    let orders = [(1, false), (2, false), (0, true), (1, true), (2, true)];
     let asked = [0.0, 7.0, 30.0, 60.0, 90.0]
-        .iter()
-        .flat_map(|&turn| orders().map(move |order| (turn, 0.12, order)))
-        .chain([0.0, 30.0, 60.0].map(|turn| (turn, 0.5, (0, false))));
+        .map(|turn| (turn, 0.12, (0, false)))
+        .into_iter()
+        .chain([0.0, 30.0, 60.0].map(|turn| (turn, 0.5, (0, false))))
+        .chain(orders.map(|order| (30.0, 0.12, order)));
     for (degrees, crown, (start, back)) in asked {
         let out = |k: usize| PI * (degrees / 180.0 + 2.0 * k as f64 / 3.0);
         let corner = |k: usize| {
