@@ -1506,8 +1506,7 @@ fn starts(degree: usize, knots: &[f64], xs: &[f64], lines: &[(f64, f64, &[f64])]
 /// Issue #4962: `x = 0.00005 (u - 0.49) + 20 (u - 0.49)^3` up to a joint at `u = 0.5`, 2.05e-5 from
 /// where its speed is least. By the speed at a foot there the joint is 5e-7 away, and the foot was put
 /// on it: every offset came out 2.05e-5 off at a tolerance of 1e-5. A foot 9e-7 below the
-/// joint or 4e-7 above is still put on it. Only the foot is asked at `x = 0` itself, where the speed is
-/// least: the steps of a geodesic from there do not settle, with a joint near or not.
+/// joint or 4e-7 above is still put on it.
 #[test]
 fn a_start_is_put_on_a_joint_only_where_the_way_there_is_short() {
     let x = |u: f64| 0.00005 * (u - 0.49) + 20.0 * (u - 0.49_f64).powi(3);
@@ -1524,8 +1523,9 @@ fn a_start_is_put_on_a_joint_only_where_the_way_there_is_short() {
     ];
     let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
     let by: &[f64] = &[1.0, 0.001, -0.001];
-    let lines: [(f64, f64, &[f64]); 9] = [
-        (0.0, 0.0, &[]),
+    let lines: [(f64, f64, &[f64]); 10] = [
+        (0.0, 0.0, by),
+        (-1e-6, -1e-6, by),
         (1e-9, 1e-9, by),
         (1e-8, 1e-8, by),
         (1e-6, 1e-6, by),
@@ -1673,5 +1673,236 @@ fn a_start_beside_an_offset_surfaces_joint_is_put_on_it() {
         )
         .unwrap();
         assert!((foot.y - to).abs() <= 1e-9, "{y}: {foot:?}");
+    }
+}
+
+/// The sheet `x = 0.00005 (u - c) + 20 (u - c)^3` up to a joint, whose speed is least at `u = c`, where
+/// `x = 0` and the parameter lines do not bend, and on from there with the same tangent to `far`; the
+/// parameters changed over if `swapped`.
+fn slowest_at(c: f64, joint: f64, far: [f64; 2], swapped: bool) -> Surface {
+    let x = |u: f64| 0.00005 * (u - c) + 20.0 * (u - c).powi(3);
+    let dx = |u: f64| 0.00005 + 60.0 * (u - c).powi(2);
+    let (a, b) = (joint / 3.0, (1.0 - joint) / 3.0);
+    let xs = [
+        x(0.0),
+        x(0.0) + dx(0.0) * a,
+        x(joint) - dx(joint) * a,
+        x(joint),
+        x(joint) + dx(joint) * b,
+        far[0],
+        far[1],
+    ];
+    let knots = [0.0, 0.0, 0.0, 0.0, joint, joint, joint, 1.0, 1.0, 1.0, 1.0];
+    jointed(3, &knots, &xs, false, swapped)
+}
+
+/// Issue #5061: geodesics on [`slowest_at`]: each from `x = 0` or to either side of it is as long as
+/// asked, over the slow place and away from it, a joint near or not. The step from there read no bend
+/// and took all the sheet: `LeavesSurface`, or ends that jumped about as the count doubled.
+#[test]
+fn a_geodesic_settles_from_and_across_where_the_speed_is_least() {
+    for (c, joint) in [(0.49, 0.5), (0.49, 0.6), (0.3, 0.7)] {
+        let s = slowest_at(c, joint, [7.0, 12.0], false);
+        let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        for from in [0.0, 1e-10, 1e-8, 1e-6, -1e-10, -1e-8, -1e-6, -1e-4] {
+            for by in [0.4, 0.01, 0.001, -0.001, -0.01, -0.4_f64] {
+                let g = geodesic_from(
+                    &s,
+                    &dom,
+                    Point3::new(from, 0.5, 0.0),
+                    Vec3::new(by, 0.0, 0.0),
+                    mm(by.abs()),
+                    mm(1e-5),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|err| panic!("{c} {joint} {from:e} {by}: {err:?}"));
+                let (_, ran) = span(&g.curve);
+                let off = g.curve.point(ran).x - from - by;
+                assert_eq!(ran, by.abs(), "{c} {joint} {from:e} {by}");
+                assert!(off.abs() <= 1e-5, "{c} {joint} {from:e} {by}: off {off:e}");
+            }
+        }
+    }
+}
+
+/// Lines beside the slowest place of [`slowest_at`], found among random ones, whose offsets ended 1.4e-5
+/// to 1.3e-4 off at a tolerance of 1e-5: one step too long beside that place, and two step counts
+/// that agreed on an end that was wrong. Each is right to a tenth of the tolerance.
+#[test]
+fn an_offset_across_where_the_speed_is_least_does_not_settle_on_a_wrong_end() {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for (joint, from, by) in [
+        (0.5, 8.5e-8, -0.021),
+        (0.5, -1.6e-6, 0.0012),
+        (0.52, 1.5e-8, -0.0034),
+        (0.52, 4.1e-7, -0.0024),
+        (0.52, 6.2e-7, -0.0098),
+        (0.6, -1.5e-8, 0.0028),
+        (0.6, 5.3e-8, -0.013_f64),
+    ] {
+        let s = slowest_at(0.49, joint, [5.0, 10.0], false);
+        let at = Point3::new(from, 0.1, 0.0);
+        let line = Curve::Line(Line::new(at, Vec3::new(0.0, 0.8, 0.0)).unwrap());
+        let side = if by > 0.0 { Side::Right } else { Side::Left };
+        let made = offset(&s, &dom, &line, over, by.abs(), side, 1e-5)
+            .unwrap_or_else(|err| panic!("{joint} {from:e} {by}: {err:?}"));
+        for p in along(&made, over) {
+            let off = p.x - from - by;
+            assert!(off.abs() <= 1e-6, "{joint} {from:e} {by}: off {off:e}");
+        }
+    }
+}
+
+/// On [`slowest_at`] (`c = 0.49`), the end of the geodesic that leaves the line through `(x, 0.5, 0)` along
+/// `way` there, `by` to its left (right below 0) at a tolerance of 1e-5: how far it is from where it
+/// should be, and the units it took.
+fn slowest_end(joint: f64, swapped: bool, x: f64, way: Vec3, by: f64) -> (f64, u64) {
+    let s = slowest_at(0.49, joint, [5.0, 10.0], swapped);
+    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let from = Point3::new(x, 0.5, 0.0);
+    let line = Curve::Line(Line::new(from - way * 0.1, way * 0.2).unwrap());
+    let side = if (by > 0.0) == swapped {
+        Side::Right
+    } else {
+        Side::Left
+    };
+    let mut budget = Budget::unlimited();
+    let (p, _) = geodesic_end(
+        &s,
+        &dom,
+        &line,
+        0.5,
+        Approach::Above,
+        mm(by.abs()),
+        side,
+        PastSide::Settled,
+        mm(1e-5),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap_or_else(|err| panic!("{joint} {swapped}, {x:e} {way:?} {by}: {err:?}"));
+    let to = from + Vec3::new(-way.y, way.x, 0.0) * by;
+    (p.distance(to), budget.used())
+}
+
+/// Ends whose ways cross the slowest place of [`slowest_at`] at a slant, most of them found among random
+/// ones: only a part of the speed is across it. By the bend at a step's start the first five ended 0.3
+/// to 1.9 off, and the next three were refused. By the stages' bend at the whole speed alone the last
+/// three ended 1.7e-3 and 5.2e-2 off.
+#[test]
+fn a_geodesic_across_where_the_speed_is_least_at_a_slant_ends_where_it_should() {
+    for (joint, x, degrees, by) in [
+        (
+            0.5,
+            0.0,
+            58.495_172_499_845_93_f64,
+            0.018_316_630_603_350_578,
+        ),
+        (0.5, 0.0, 58.0, 0.018),
+        (0.5, 0.0, 139.18, 0.0223),
+        (0.5, 0.0, 45.8, 0.0108),
+        (0.52, 1.47e-8, 179.26, 0.0237),
+        (0.6, 7.62e-7, 10.96, 0.102),
+        (0.5, -2.26e-7, 85.61, -0.002),
+        (0.6, 0.0, 126.64, -0.134),
+        (0.5, -1e-6, 10.0, -0.3),
+        (0.5, 0.0, 10.0, -0.01),
+        (0.5, 0.0, 170.0, -0.01),
+    ] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        for swapped in [false, true] {
+            let (off, _) = slowest_end(joint, swapped, x, Vec3::new(cos, sin, 0.0), by);
+            assert!(
+                off <= 1e-6,
+                "{joint} {swapped}, {x:e} {degrees} {by}: off {off:e}"
+            );
+        }
+    }
+}
+
+/// Geodesics exactly along one parameter's line of [`slowest_at`] and a hair off, where the other
+/// parameter's speed is 0 or nearly: each ends where it should, a hair off for the same work, and for
+/// no more than one at 60 degrees from the same place.
+#[test]
+fn a_geodesic_along_a_parameter_line_or_a_hair_off_takes_no_shorter_steps() {
+    let way = |x: f64, y: f64| Vec3::new(x, y, 0.0) * (1.0 / x.hypot(y));
+    for swapped in [false, true] {
+        for (x, by) in [0.0, 1e-6, -1e-6, 0.3]
+            .iter()
+            .flat_map(|&x| [(x, 0.01), (x, 0.3)])
+        {
+            // the line is square to the way
+            let end = |x0: f64, y: f64| slowest_end(0.5, swapped, x, way(y, -x0), by);
+            let (_, slanted) = end(1.0, 2.0);
+            for along_u in [false, true] {
+                let off_by = |hair: f64| {
+                    if along_u {
+                        end(1.0, hair)
+                    } else {
+                        end(hair, 1.0)
+                    }
+                };
+                let (_, exact) = off_by(0.0);
+                let name = format!("{swapped} {x:e} {by} {along_u}");
+                assert!(exact <= slanted + slanted / 10, "{name}: {exact} {slanted}");
+                for hair in [0.0, 1e-12, -1e-12, 1e-9, -1e-9, 1e-6, -1e-6] {
+                    let (off, units) = off_by(hair);
+                    assert!(off <= 1e-6, "{name} {hair:e}: off {off:e}");
+                    assert!(
+                        units <= exact + exact / 20,
+                        "{name} {hair:e}: {units} {exact}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The same on an ordinary curved sheet, 12 by 12 and 2 high at its middle, from the middle, where the
+/// way keeps to the parameter line, and from a place where it leaves it: each as at a tolerance a
+/// hundred times finer.
+#[test]
+fn a_geodesic_along_a_parameter_line_of_a_curved_sheet_takes_no_shorter_steps() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let k = || scx_nurbs::KnotVector::new(3, knots.clone()).unwrap();
+    let rows = [(0.0, 0.0), (3.0, 0.5), (6.0, 2.0), (9.0, 0.5), (12.0, 0.0)];
+    let pts = (rows.iter())
+        .flat_map(|&(x, a)| rows.iter().map(move |&(y, b)| [x, y, a * b]))
+        .collect();
+    let net = NurbsSurface::new(k(), k(), Net::new(5, 5, pts).unwrap(), None).unwrap();
+    let dom = net.domain();
+    let s = Surface::Nurbs(net.into());
+    for (u, v) in [(0.5, 0.5), (0.3, 0.35)] {
+        let jet = s.jet::<1>(scx_num::vector2d::Point2::new(u, v), [Approach::Above; 2]);
+        let [su, sv] = [(1, 0), (0, 1)].map(|(i, j)| {
+            let d = jet.get(i, j).unwrap();
+            Vec3::new(d.x, d.y, d.z) * (1.0 / d.length())
+        });
+        let from = s.point(scx_num::vector2d::Point2::new(u, v));
+        let go = |way: Vec3, tol: f64| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let g = geodesic_from(&s, &dom, from, way, mm(4.0), mm(tol), &mut budget, &stop)
+                .unwrap_or_else(|err| panic!("{u} {v} {way:?}: {err:?}"));
+            assert_eq!(span(&g.curve).1, 4.0);
+            (g.curve.point(4.0), budget.used())
+        };
+        let (_, slanted) = go(su + sv * 0.6, 1e-5);
+        for (one, other) in [(su, sv), (sv, su)] {
+            let (_, exact) = go(one, 1e-5);
+            assert!(exact <= slanted + slanted / 2, "{u} {v}: {exact} {slanted}");
+            for hair in [0.0, 1e-12, -1e-9, 1e-6] {
+                let way = one + other * hair;
+                let (p, units) = go(way, 1e-5);
+                let off = p.distance(go(way, 1e-7).0);
+                assert!(off <= 1e-6, "{u} {v} {hair:e}: off {off:e}");
+                assert!(
+                    units <= exact + exact / 20,
+                    "{u} {v} {hair:e}: {units} {exact}"
+                );
+            }
+        }
     }
 }

@@ -20,7 +20,7 @@
 //!   one piece, where the equation is smooth (a rational circle's second derivatives jump at
 //!   its quarters). The steps are equal but where the parameter lines bend much over the
 //!   distance, near where a net's parameter runs out or close by a pole: shorter there, by the
-//!   bend at the step's start (`BENDS`; the pin's are all equal). The step count doubles from 16 until two
+//!   bend at the step's start (`BENDS`; the pin's are all equal) and along it (`STAGE_BENDS`). The step count doubles from 16 until two
 //!   successive end points lie within a tenth of the tolerance of each other (at most
 //!   [`MAX_STEPS`]). A geodesic crosses a periodic surface's seam; one leaving the parameter
 //!   box elsewhere is refused, and so is one whose way runs round a periodic surface more
@@ -93,6 +93,15 @@ const MAX_CUTS: usize = 8;
 /// settle at 0.999 of the way. The two rules meet where `g` is half the distance, and the choice
 /// is the state's alone, so doubling the steps halves every one of them.
 const BENDS: f64 = 4.0;
+/// The bend is read where a step starts, and there it can be nothing where the speed along a
+/// parameter is least: the step is then far too long. One whose stages bend more than this is halved
+/// until they do not. Twice what a step may start with, so a step along which the bend grows as it
+/// does where a net's parameter runs out keeps its length. At a stage each parameter's line is read
+/// by that parameter's own speed as well: [`BENDS`] goes by the whole speed, of which a geodesic that
+/// crosses the slow place at a slant has only a part across it. That reading is how much the
+/// parameter's own line bends times its speed, with nothing divided by the speed: along the other
+/// parameter's line it is nothing, and a hair off next to nothing, so no step is shortened for it.
+const STAGE_BENDS: f64 = 2.0 * BENDS;
 /// The Newton corrections of a step's length to land on a break (the pin's `NEWTON_CUTS`).
 const NEWTON_CUTS: usize = 3;
 /// A break this small a fraction of a step from either end is not cut at (the pin's
@@ -867,12 +876,14 @@ pub fn spans_period(side: Extent1d, period: f64) -> bool {
 /// direction there, and the length it ran where it stopped at a side of the box.
 type Ran = (Point2, (f64, f64), Option<f64>);
 
-/// A state's step: `None` where one of its stages lies outside the box.
-type Stepped = Result<Option<[f64; 4]>, GeodesicOffsetError>;
+/// A state's step and the most the parameter lines bend at its stages ([`STAGE_BENDS`]): `None`
+/// where one of them lies outside the box.
+type Stepped = Result<Option<([f64; 4], f64)>, GeodesicOffsetError>;
 
 /// A state's rates `(u', v', u'', v'')` along its geodesic, and how much the parameter lines
-/// bend there ([`BENDS`]); `None` outside the box.
-type Rates = Result<Option<([f64; 4], f64)>, GeodesicOffsetError>;
+/// bend there, where a step starts ([`BENDS`]) and at its stages ([`STAGE_BENDS`]); `None` outside
+/// the box.
+type Rates = Result<Option<([f64; 4], [f64; 2])>, GeodesicOffsetError>;
 
 impl<'a> Shoot<'a> {
     #[allow(clippy::too_many_arguments)] // the shot's inputs
@@ -1214,16 +1225,39 @@ impl Shoot<'_> {
         let (da, db) = ((g * ru - f * rv) / det, (e * rv - f * ru) / det);
         // |S_u a' + S_v b'|, by the equations a' and b' solve; a rounding may leave it below 0
         let bend = (da * ru + db * rv).max(0.0).sqrt();
-        Ok(Some(([a, b, da, db], bend)))
+        // how fast each parameter's own line changes that parameter's rate, by the rate itself
+        let own_u = (g * d.su.dot(d.suu) - f * d.sv.dot(d.suu)) / det * a;
+        let own_v = (e * d.sv.dot(d.svv) - f * d.su.dot(d.svv)) / det * b;
+        let at_stage = bend.max(own_u.abs()).max(own_v.abs());
+        Ok(Some(([a, b, da, db], [bend, at_stage])))
+    }
+
+    /// Refused once the caller has set the stop.
+    fn go_on(&self) -> Result<(), GeodesicOffsetError> {
+        (self.stop.check()).map_err(|_| GeodesicOffsetError::Surface(SurfaceError::Stopped))
+    }
+
+    /// How much the parameter lines bend where the straight way in the parameters from state `s` to
+    /// `next` meets the box's side, for a step that ran out of it; nothing where that is not read.
+    fn bend_at_side(&self, s: [f64; 4], next: [f64; 4]) -> f64 {
+        let f = self.side_on_way(s, next).map_or(1.0, |(f, _, _)| f);
+        let mut at = s;
+        for (x, to) in at.iter_mut().zip(next) {
+            *x += f * (to - *x);
+        }
+        let read = self.rate(at, s).ok().flatten();
+        read.map_or(0.0, |(_, [_, bend])| bend)
     }
 
     /// One Runge-Kutta step of length `h` from state `s`, whose rates are `k1` (`None`: outside
-    /// the box), its stages and end holding the parameters [`Shoot::held`] names; `None` where a
-    /// stage lies outside the box. Each step tried is one unit of the budget, kept or not.
+    /// the box), its stages and end holding the parameters [`Shoot::held`] names, and the most the parameter
+    /// lines bend at its stages; `None` where a stage lies outside the box. Each step tried is one unit of the budget, kept or not.
     fn step(&mut self, s: [f64; 4], k1: Option<[f64; 4]>, h: f64) -> Stepped {
         self.budget
             .charge(1)
             .map_err(|e| GeodesicOffsetError::Surface(SurfaceError::Exhausted(e)))?;
+        #[cfg(test)]
+        tests::paid(self.budget.used(), self.stop);
         let add = |s: [f64; 4], r: [f64; 4], f: f64| {
             let mut out = s;
             for (x, r) in out.iter_mut().zip(r) {
@@ -1243,20 +1277,20 @@ impl Shoot<'_> {
         let Some(k1) = k1 else {
             return Ok(None);
         };
-        let Some((k2, _)) = self.rate(pin(add(s, k1, 0.5 * h)), s)? else {
+        let Some((k2, [_, b2])) = self.rate(pin(add(s, k1, 0.5 * h)), s)? else {
             return Ok(None);
         };
-        let Some((k3, _)) = self.rate(pin(add(s, k2, 0.5 * h)), s)? else {
+        let Some((k3, [_, b3])) = self.rate(pin(add(s, k2, 0.5 * h)), s)? else {
             return Ok(None);
         };
-        let Some((k4, _)) = self.rate(pin(add(s, k3, h)), s)? else {
+        let Some((k4, [_, b4])) = self.rate(pin(add(s, k3, h)), s)? else {
             return Ok(None);
         };
         let mut next = s;
         for (((x, a), (b, c)), d) in next.iter_mut().zip(k1).zip(k2.into_iter().zip(k3)).zip(k4) {
             *x += h / 6.0 * (a + 2.0 * b + 2.0 * c + d);
         }
-        Ok(Some(pin(next)))
+        Ok(Some((pin(next), b2.max(b3).max(b4))))
     }
 
     /// The end of the geodesic of length `distance` from state `start` in `steps` steps of the
@@ -1305,9 +1339,7 @@ impl Shoot<'_> {
             if !(left > CUT_MARGIN * h) {
                 break;
             }
-            self.stop
-                .check()
-                .map_err(|_| GeodesicOffsetError::Surface(SurfaceError::Stopped))?;
+            self.go_on()?;
             // on a side of the box, moving out: a geodesic from a point leaves the surface
             // here (moving out slower, its step holds it on the side)
             if self.stops_at_sides() && self.leaving(s, left)? {
@@ -1316,15 +1348,15 @@ impl Shoot<'_> {
             // the state's rates, once for every step tried from it, and the step they allow
             let (k1, bend) = self.rate(s, s)?.unzip();
             #[allow(clippy::cast_precision_loss)] // at most MAX_STEPS
-            let bends = bend.unwrap_or(0.0) * steps as f64;
-            let hh = if bends * h > BENDS { BENDS / bends } else { h }.min(left);
+            let bends = bend.map_or(0.0, |[bend, _]| bend) * steps as f64;
+            let mut hh = if bends * h > BENDS { BENDS / bends } else { h }.min(left);
             // a step one of whose stages runs out of the box: an offset's geodesic leaves the
             // surface (refused); one from a point is cut where the state's own direction meets
             // the box's side, or a break before it
-            let (next, out) = match self.step(s, k1, hh)? {
-                Some(next) => (next, false),
-                None if !self.stops_at_sides() => return Err(leaves()),
-                None => {
+            let (next, out) = loop {
+                let (next, out, bend) = if let Some((next, bend)) = self.step(s, k1, hh)? {
+                    (next, false, bend)
+                } else {
                     let [u, v, a, b] = s;
                     let mut next = [u + hh * a, v + hh * b, a, b];
                     for (x, at) in next.iter_mut().zip(self.held(s)) {
@@ -1332,7 +1364,19 @@ impl Shoot<'_> {
                             *x = at;
                         }
                     }
-                    (next, true)
+                    (next, true, self.bend_at_side(s, next))
+                };
+                // far too long for how the parameter lines bend on its way, whether it ran out of
+                // the box or not ([`STAGE_BENDS`]); by the step count, so more steps are shorter
+                #[allow(clippy::cast_precision_loss)] // at most MAX_STEPS
+                let bends = bend * steps as f64 * hh;
+                if bends > STAGE_BENDS && bends.is_finite() {
+                    self.go_on()?;
+                    hh *= 0.5;
+                } else if out && !self.stops_at_sides() {
+                    return Err(leaves());
+                } else {
+                    break (next, out);
                 }
             };
             let mut cut_at = self.first_break(s, next, (left / hh).min(1.5))?;
@@ -1346,7 +1390,7 @@ impl Shoot<'_> {
                 // where the step meets the break: Newton's rule on the parameter along the
                 // geodesic, its rate the state's own (du/ds, dv/ds)
                 let mut cut = (f * hh).min(left);
-                let mut part = self.step(s, k1, cut)?.ok_or_else(leaves)?;
+                let (mut part, _) = self.step(s, k1, cut)?.ok_or_else(leaves)?;
                 for _ in 0..NEWTON_CUTS {
                     let (Some(x), Some(rate)) = (part.get(axis), part.get(axis + 2)) else {
                         break;
@@ -1356,7 +1400,7 @@ impl Shoot<'_> {
                         break;
                     }
                     cut = (cut + fix).max(0.0).min(left);
-                    part = self.step(s, k1, cut)?.ok_or_else(leaves)?;
+                    (part, _) = self.step(s, k1, cut)?.ok_or_else(leaves)?;
                 }
                 s = part;
                 if let Some(x) = s.get_mut(axis) {
