@@ -29,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 15] = [
+const FILES: [Known; 16] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
@@ -100,6 +100,18 @@ const FILES: [Known; 15] = [
         gone: &[],
         kind: SolidOrSheet::Solid,
         faces: 3,
+    },
+    // An eighth of a ball whose round side (#57) lies on a net with one side a single point; a side of
+    // its loop ends a rounding past that one. 0.8.0 left it out.
+    Known {
+        name: "side_past_its_pole",
+        text: include_str!("numbers_of_0_8/side_past_its_pole.step"),
+        shells: &[&[57, 68, 79, 90]],
+        had: &[68, 79, 90],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 4,
     },
     // A box with one void beside it (#291 to #399) and one inside. 0.8.0 kept both. The top lies on
     // a scaled replica, so the box is built by the rules of 0.8.0 again, and as a solid.

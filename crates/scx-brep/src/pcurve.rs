@@ -5155,9 +5155,11 @@ const fn off_pole(e: PcurveWriteError, after_point: bool) -> PcurveWriteError {
 /// only; what is left across it the next joint holds, as after a periodic pole's turn.
 /// Decided from the net before it is written: the part of the iso line from `start` to
 /// `target` is proved within `reach` of one point ([`NurbsSurface::collapsed`], certified on
-/// the control points). An offset of a net is one point along that line where the net is and its
-/// normal has one limit there ([`Surface::is_smooth_pole`], row `PF9136`: the net of the next offset
-/// takes these uses as they are).
+/// the control points). A side that ends a rounding past the net's range is read at the range's end,
+/// as the joint that asks for the edge reads it ([`crate::check::along_collapsed`]), unless the net
+/// turns that way: there a place past the range is another one. An offset of a net is one point along
+/// that line where the net is and its normal has one limit there ([`Surface::is_smooth_pole`], row
+/// `PF9136`: the net of the next offset takes these uses as they are).
 fn open_pole(
     surface: &Surface,
     start: Point2,
@@ -5179,6 +5181,15 @@ fn open_pole(
         _ => return None,
     };
     let of = |x: f64, flip: bool| if flip { -x } else { x };
+    let have = n.domain();
+    let on = |x: f64, period: Option<f64>, lo: f64, hi: f64| match period {
+        None => x.clamp(lo, hi),
+        Some(_) => x,
+    };
+    let from = [
+        on(of(start.x, fu), periods[0], have.x_min(), have.x_max()),
+        on(of(start.y, fv), periods[1], have.y_min(), have.y_max()),
+    ];
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
         let (d, period, range) = match axis {
             ParamAxis::U => {
@@ -5193,21 +5204,20 @@ fn open_pole(
         if period.is_some() || d == 0.0 || !d.is_finite() {
             return None;
         }
-        if n.collapsed(axis, [of(start.x, fu), of(start.y, fv)], reach, Some(range)) != Ok(true) {
+        if n.collapsed(axis, from, reach, Some(range)) != Ok(true) {
             return None;
         }
         // The base short along the line says nothing of its offset: the side the line runs along has
         // to be the pole, not one that ends at it.
         if let Some(base) = moved {
-            let have = n.domain();
             let (at, [lo, hi], [min, max]) = match axis {
                 ParamAxis::U => (
-                    of(start.y, fv),
+                    from[1],
                     [have.y_min(), have.y_max()],
                     [Boundary::VMin, Boundary::VMax],
                 ),
                 ParamAxis::V => (
-                    of(start.x, fu),
+                    from[0],
                     [have.x_min(), have.x_max()],
                     [Boundary::UMin, Boundary::UMax],
                 ),
@@ -7847,6 +7857,46 @@ mod moved_pole_tests {
         // 2^40 and 2^41
         moved_net_runs(1_099_511_627_776.0, 8e-6, 1.0, 1e-5, 1e-5, f64::next_down);
         moved_net_runs(2_199_023_255_552.0, 8e-6, 0.1, 1e-5, 1e-5, f64::next_down);
+    }
+
+    /// A net's side that is one point, asked for from a place on it, a rounding past it, and past the other
+    /// side, which is none: on each of the four sides. A net closed round the other way is read where
+    /// it is asked.
+    #[test]
+    fn a_loop_runs_along_a_pole_it_ends_a_rounding_past() {
+        let ring = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let p = (ring.iter())
+            .flat_map(|&[x, y]| [[x, y, -0.4], [0.5 * x, 0.5 * y, 0.0], [0.0; 3]])
+            .collect();
+        let knots =
+            |degree| KnotVector::new(degree, [vec![0.3; 3], vec![1.7; 3]].concat()).unwrap();
+        let net = NurbsSurface::new(knots(2), knots(2), Net::new(3, 3, p).unwrap(), None).unwrap();
+        let past = 3e-12;
+        for (swapped, n) in [(false, net.clone()), (true, net.swapped())] {
+            let s = Surface::Nurbs(Arc::new(n));
+            let uv = |along: f64, across: f64| {
+                if swapped {
+                    Point2::new(across, along)
+                } else {
+                    Point2::new(along, across)
+                }
+            };
+            let across = [None, Some(1.4)].map(|p| if swapped { [p, None] } else { [None, p] });
+            let step =
+                |at: f64, periods| open_pole(&s, uv(0.3, at), uv(1.7, 1.7), 1e-5, periods, 1);
+            let whole = (uv(1.7, 0.0) - uv(0.3, 0.0), 1e-15);
+            for at in [1.7 - past, 1.7, 1.7 + past] {
+                let got = step(at, across[0]).unwrap();
+                assert!(
+                    (got - whole.0).length() <= whole.1,
+                    "{swapped} {at}: {got:?}"
+                );
+            }
+            for at in [0.3 - past, 0.3, 1.0] {
+                assert_eq!(step(at, across[0]), None, "{swapped} {at}");
+            }
+            assert_eq!(step(1.7 + past, across[1]), None, "{swapped}");
+        }
     }
 
     /// A net `size` across with its pole at the end `h` of the unit span below it, moved `d`; asked to run

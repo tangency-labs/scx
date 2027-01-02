@@ -56,8 +56,8 @@ use scx_brep::op::{Cx, Scratch, Warning, WarningKind};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
     FaceSide, Fin, FinishCause, FitCause, Given, Located, Locus, OnSurface, Origin,
-    PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked, UseProof, VertexId, VertexRecord,
-    Written, pcurve,
+    PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked, UseGeom, UseProof, VertexId,
+    VertexRecord, Written, pcurve,
 };
 use scx_curve::{Curve, Curve2, CurveError, Line, Line2};
 use scx_mass::{Sign, resolved_sign};
@@ -2699,6 +2699,7 @@ impl<'a> Assembler<'a> {
         // A collapsed edge at every joint at a pole: the pole's segment in uv is where the
         // loop meets the pole's line, a whole turn when the uses either side leave it at
         // the same `u` (a face bounded by its seam alone), which no gap would show.
+        let mut laid = false;
         for lp in 0..face.loops.len() {
             while let Some((at, v)) = Self::pole_joint(draft, doc, ends, face, lp) {
                 let pole = Self::pole_edge(draft, &face.surface, v, None, doc, allowance).ok_or(
@@ -2708,6 +2709,7 @@ impl<'a> Assembler<'a> {
                     },
                 )?;
                 let c = draft.add_edge(pole)?;
+                laid = true;
                 if let Some(l) = face.loops.get_mut(lp) {
                     l.insert(at, (c, Sense::Forward));
                 }
@@ -2736,7 +2738,20 @@ impl<'a> Assembler<'a> {
                 draft.exact_loops_proved(&face.surface, &about, near, &doc)
             };
             match written {
-                Ok(r) => return Ok(r),
+                Ok(r) => {
+                    if laid
+                        && let Some((lp, at)) = Self::past_its_net(&face.surface, &r, ends, fit)?
+                    {
+                        if fit.rules == Rules::Of0_8 {
+                            return Err(BuildError::Pcurve {
+                                face: face.entity,
+                                cause: PcurveWriteError::PoleEdgeOffPole { lp, at },
+                            });
+                        }
+                        fit.since_0_8 = true;
+                    }
+                    return Ok(r);
+                }
                 // The fit is the costly step (seconds where it cannot succeed, as for an edge
                 // far off its face), and a body whose gaps already refuse it is refused
                 // whatever the fit does: it names that refusal now rather than the fit's.
@@ -2807,6 +2822,7 @@ impl<'a> Assembler<'a> {
                         })?;
                     fit.since_0_8 |= line.is_some() && pole.accuracy.is_some();
                     let c = draft.add_edge(pole)?;
+                    laid = true;
                     if let Some(l) = face.loops.get_mut(lp_in) {
                         l.insert(at_in, (c, Sense::Forward));
                     }
@@ -2849,6 +2865,41 @@ impl<'a> Assembler<'a> {
                 }
             }
         }
+    }
+
+    /// The loop and the place after it of a collapsed edge written along a side of the net `surface`
+    /// from a place past the net's range. 0.8.0's writer had no step along the side from there, and
+    /// left the face out at the next joint.
+    fn past_its_net(
+        surface: &Surface,
+        written: &Written,
+        ends: &BTreeMap<EdgeId, [VertexId; 2]>,
+        fit: &mut Fit<'_>,
+    ) -> Result<Option<(usize, usize)>> {
+        if !matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+            return Ok(None);
+        }
+        let dom = surface.domain();
+        let past = |d: &ParamDomain, a: f64, b: f64| matches!(d, ParamDomain::Bounded(e) if a == b && (a < e.min() || a > e.max()));
+        for (lp, record) in written.records.iter().enumerate() {
+            fit.stop.check().map_err(|_| BuildError::Cancelled)?;
+            let uses = record.uses.len() as u64;
+            fit.budget.charge(uses).map_err(BuildError::Exhausted)?;
+            for (at, u) in record.uses.iter().enumerate() {
+                crate::geom::poll(at, fit.stop).map_err(|_| BuildError::Cancelled)?;
+                if ends.contains_key(&u.edge) {
+                    continue;
+                }
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    continue;
+                };
+                let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+                if past(&dom.u, a.x, b.x) || past(&dom.v, a.y, b.y) {
+                    return Ok(Some((lp, (at + 1) % record.uses.len())));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The collapsed edge at vertex `v` where a loop of a face on `surface` meets a pole's

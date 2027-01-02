@@ -826,3 +826,80 @@ fn a_rim_that_does_not_close_gives_no_other_body() {
         }
     }
 }
+
+/// An eighth of a ball of radius 2 about `o`, its three flat sides and its round one on a net of nine
+/// points, which narrows to the corner along `c` of the frame `[a, b, c]`. The numbers are written to
+/// 11 places. `turned`: the net's two directions are changed.
+fn eighth(o: V, [a, b, c]: [V; 3], turned: bool) -> String {
+    let mut w = Text::default();
+    let (r, s) = (2.0, 0.5_f64.sqrt());
+    let at = |x: f64, y: f64, z: f64| {
+        [0, 1, 2].map(|i| ((o[i] + r * (x * a[i] + y * b[i] + z * c[i])) * 1e11).round() / 1e11)
+    };
+    let minus = |v: V| v.map(|x| -x);
+    let middle = at(0.0, 0.0, 0.0);
+    let ends = [at(1.0, 0.0, 0.0), at(0.0, 1.0, 0.0), at(0.0, 0.0, 1.0)];
+    let hub = w.vertex(middle);
+    let v = ends.map(|p| w.vertex(p));
+    let arms = [0, 1, 2].map(|i| w.line([hub, v[i]], middle, ends[i]));
+    let arcs = [
+        w.arc([v[0], v[1]], [middle, c, a], r),
+        w.arc([v[1], v[2]], [middle, a, b], r),
+        w.arc([v[2], v[0]], [middle, b, c], r),
+    ];
+    let ring = [(1.0, 0.0, 1.0), (1.0, 1.0, s), (0.0, 1.0, 1.0)];
+    let rise = [(1.0, 0.0, 1.0), (1.0, 1.0, s), (0.0, 1.0, 1.0)];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..3 {
+        let row = [0, 1, 2].map(|j| {
+            let ((x, y, k), (rho, z, m)) = if turned {
+                (ring[j], rise[i])
+            } else {
+                (ring[i], rise[j])
+            };
+            (at(rho * x, rho * y, z), k * m)
+        });
+        points.push(w.points(&row.map(|(p, _)| p)));
+        weights.push(format!("({:?},{:?},{:?})", row[0].1, row[1].1, row[2].1));
+    }
+    let net = w.add(format!(
+        "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.)\
+         B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.3,1.7),(0.3,1.7),.UNSPECIFIED.)\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))\
+         REPRESENTATION_ITEM('')SURFACE())",
+        points.join(","),
+        weights.join(",")
+    ));
+    let mut faces = vec![w.face_of(&arcs.map(|e| (e, true)), net, !turned)];
+    for (i, (z, x)) in [(c, a), (a, b), (b, c)].into_iter().enumerate() {
+        let side = w.plane(middle, minus(z), x);
+        let j = (i + 1) % 3;
+        faces.push(w.face(&[(arms[j], true), (arcs[i], false), (arms[i], false)], side));
+    }
+    w.file(&faces)
+}
+
+/// A side of a net that is one point, away from the origin and turned any way: the sides that meet there
+/// end a rounding before the net's own end or past it, and either way the loop is closed along it.
+#[test]
+fn a_side_that_ends_a_rounding_past_a_nets_pole_is_read() {
+    let want = core::f64::consts::PI * 8.0 / 6.0;
+    let mut bad = Vec::new();
+    for k in 0..40 {
+        let (p, q) = (0.37 * f64::from(k), 0.61 * f64::from(k));
+        let a = [cos(p), sin(p), 0.0];
+        let b = [-sin(p) * cos(q), cos(p) * cos(q), sin(q)];
+        let c = [sin(p) * sin(q), -cos(p) * sin(q), cos(q)];
+        for turned in [false, true] {
+            let text = eighth([320.0, 11.0, -111.0], [a, b, c], turned);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for opts in ways() {
+                    if let Some(why) = wrong(&text, &opts, proofs, 4, want) {
+                        bad.push(format!("{k} {turned} {proofs:?}: {why}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} of 320\n{}", bad.len(), bad.join("\n"));
+}
