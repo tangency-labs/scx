@@ -182747,8 +182747,8 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   the sampled trace holds the trim's first control points to the domain, and the trim bends. It stands at most 0.00000276 mm off the edge's curve,
   inside the resolution and its stated 0.0000322, and on both exact rounds to 2e-11; the other round's trim is within 2e-11. 398 spline results have such a bend before
   the change, 404 after.
-  The seventh is the check's own: it says the top and the disc's round cross, and no control point of that round is over the top (weights positive, so the
-  round isn't either).
+  The seventh is the check's own: it says the top and the disc's round cross, and no control point of that round is over the top by more than
+  rounding (2e-15; the weights are positive, so the round isn't either).
 - **Left.** Of the 18, 12 are a disc of 10 with both seams about 0.001 to 0.002 degrees past the crossing, where exact proofs are refused too; 6 a disc of 15 whose
   loop's trim is refused (`pcurve_loop_winds`), built with exact proofs.
   `crosses_past` still reads the bends by their size alone: with their directions, a bore's round cut first was refused where it builds, one piece of a face
