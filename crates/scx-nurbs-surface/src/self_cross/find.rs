@@ -2,6 +2,8 @@
 //! Where a surface may pass through itself, by samples: the pairs of cells of a mesh of it that
 //! cross (the [parent](super)'s rules).
 
+use std::collections::BTreeMap;
+
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
@@ -20,6 +22,8 @@ const HALVED: u32 = 10;
 const TURN: f64 = 0.94;
 /// The most lines each way.
 const LINES: usize = 512;
+/// The lines of points worked out at once, between two looks at the stop.
+const ROWS: usize = 16;
 /// The part of a triangle by which a side may pass it and still be taken to meet it.
 const SLACK: f64 = 1.0e-3;
 /// The most pairs of blocks read, eight times the most that any of 1982 lofts took: a surface that
@@ -82,6 +86,28 @@ impl Cone {
         }
     }
 
+    /// Of the ways from point to point along each of `lines`, about the way from their starts to their
+    /// ends.
+    fn about<L: Iterator<Item = Vec3> + Clone>(lines: impl Iterator<Item = L> + Clone) -> Self {
+        let steps = |line: L| {
+            line.scan(None, |last: &mut Option<Vec3>, p| {
+                Some(last.replace(p).map_or(Vec3::ZERO, |q| p - q))
+            })
+        };
+        Self::of_all(lines.flat_map(steps))
+    }
+
+    /// Of all of `ways` about their sum.
+    fn of_all(ways: impl Iterator<Item = Vec3> + Clone) -> Self {
+        let sum = ways.clone().fold(Vec3::ZERO, |sum, x| sum + x);
+        let way = sum.normalized().map_or(Vec3::ZERO, Vec3::from);
+        let least = ways
+            .filter(|&x| x != Vec3::ZERO)
+            .map(|x| x.dot(way) / x.length())
+            .fold(1.0, f64::min);
+        Self { way, least }
+    }
+
     /// The angle of any way to the mean one is at most its half's own and that half's to it.
     fn join(self, o: Self) -> Self {
         let way = (self.way + o.way)
@@ -122,8 +148,6 @@ struct Block {
     bounds: Bounds,
     /// The ways its cells face.
     faces: Cone,
-    /// The ways its lines run, along `u` and along `v`.
-    runs: [Cone; 2],
     /// Its two halves in the list, where it is more than a cell.
     halves: Option<[usize; 2]>,
 }
@@ -164,26 +188,39 @@ pub(super) fn pairs(sheet: &Sheet<'_>, round: bool, work: &mut Work<'_>) -> Resu
         return Ok(Vec::new());
     };
     let whole = [0, 1].map(|k: usize| [0, mesh.lines.get(k).map_or(0, |l| l.len() - 1)]);
+    // Most surfaces are one to one by this alone, and no block of them is needed.
+    if round && mesh.one_to_one(whole, work)? {
+        return Ok(Vec::new());
+    }
     let Some(root) = mesh.block(whole, work)? else {
         return Ok(Vec::new());
     };
     let mut read = 0_u32;
     let mut turned = Vec::new();
-    let mut out = mesh.crossing(vec![(root, root)], false, &mut read, work, |a, b, pair| {
-        let simple = one_way(a, b);
-        if simple && round && !one_to_one(a, b) {
-            turned.push(pair);
+    let mut runs = Runs {
+        mesh: &mesh,
+        known: BTreeMap::new(),
+    };
+    let first = vec![[root, root]];
+    let mut out = mesh.crossing(first, false, &mut read, work, |pair, of, work| {
+        let simple = one_way(pair);
+        if simple && round && !runs.one_to_one(pair, of, work)? {
+            turned.push(of);
         }
-        simple
+        Ok(simple)
     })?;
-    out.extend(mesh.crossing(turned, true, &mut read, work, |a, b, _| one_to_one(a, b))?);
+    out.extend(
+        mesh.crossing(turned, true, &mut read, work, |pair, of, work| {
+            runs.one_to_one(pair, of, work)
+        })?,
+    );
     Ok(out)
 }
 
 /// Whether all cells of two blocks face one way, less than a right angle off it. Two such blocks
 /// side by side hold no fold, so what they hold does not come back on itself but round a turn of
-/// a ramp, which is not looked for: [`one_to_one`] is for that.
-fn one_way(a: Block, b: Block) -> bool {
+/// a ramp, which is not looked for: [`Runs::one_to_one`] is for that.
+fn one_way([a, b]: [Block; 2]) -> bool {
     let (a, b) = (a.faces, b.faces);
     let Some(way) = (a.way + b.way).normalized().map(Vec3::from) else {
         return false;
@@ -200,23 +237,40 @@ fn one_way(a: Block, b: Block) -> bool {
     within(a) && within(b)
 }
 
-/// Whether no two places of two blocks side by side are one point. From one place to another the
-/// surface goes a sum of its lines' ways along `u`, and one along `v`, each within a cone of less
-/// than a right angle about its mean and so not nothing. Where no way of the one is with or against
-/// one of the other the two do not cancel.
-fn one_to_one(a: Block, b: Block) -> bool {
-    let [[u, v], [s, t]] = [a.runs, b.runs];
-    u.join(s).clear_of(v.join(t))
+/// The ways the lines of blocks run, along `u` and along `v`, each worked out when it is first asked
+/// for: on most surfaces that is for the whole and no part of it.
+struct Runs<'a> {
+    mesh: &'a Mesh<'a>,
+    known: BTreeMap<usize, [Cone; 2]>,
+}
+
+impl Runs<'_> {
+    /// Whether no two places of two blocks side by side, `of` the list, are one point. From one place
+    /// to another the surface goes a sum of its lines' ways along `u`, and one along `v`, each within
+    /// a cone of less than a right angle about its mean and so not nothing. Where no way of the one is
+    /// with or against one of the other the two do not cancel.
+    fn one_to_one(
+        &mut self,
+        [a, b]: [Block; 2],
+        of: [usize; 2],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let [[u, v], [s, t]] = [self.of(a, of[0], work)?, self.of(b, of[1], work)?];
+        Ok(u.join(s).clear_of(v.join(t)))
+    }
+
+    fn of(&mut self, block: Block, at: usize, work: &mut Work<'_>) -> Result<[Cone; 2]> {
+        if let Some(&known) = self.known.get(&at) {
+            return Ok(known);
+        }
+        let runs = self.mesh.runs(block.range, work)?;
+        self.known.insert(at, runs);
+        Ok(runs)
+    }
 }
 
 impl<'a> Mesh<'a> {
     fn new(sheet: &'a Sheet<'a>, work: &mut Work<'_>) -> Result<Option<Self>> {
-        let point = |u: f64, v: f64| {
-            sheet
-                .net
-                .point([u, v], [Approach::Above; 2])
-                .map_or(Vec3::ZERO, Vec3::from)
-        };
         // Read once more where there are too many of them.
         for breaks in sheet.breaks.iter().filter(|b| b.len() > LINES) {
             work.step(breaks.len())?;
@@ -239,8 +293,11 @@ impl<'a> Mesh<'a> {
                 .step_by(across.len().div_ceil(24))
                 .collect();
             let at = |t: f64| -> Vec<Vec3> {
-                let one = |&s: &f64| if k == 0 { point(t, s) } else { point(s, t) };
-                across.iter().map(one).collect()
+                if k == 0 {
+                    grid(sheet.net, &[t], &across)
+                } else {
+                    grid(sheet.net, &across, &[t])
+                }
             };
             // Over all the spans at once: a turn may lie on both sides of a knot line.
             let parts = parts(sheet.straight.get(k) == Some(&true), k);
@@ -289,9 +346,9 @@ impl<'a> Mesh<'a> {
             return Ok(None);
         }
         let mut points = Vec::with_capacity(us.len() * vs.len());
-        for &u in us {
-            work.step(vs.len() * sheet.units)?;
-            points.extend(vs.iter().map(|&v| point(u, v)));
+        for us in us.chunks(ROWS) {
+            work.step(us.len() * vs.len() * sheet.units)?;
+            points.extend(grid(sheet.net, us, vs));
         }
         Ok(Some(Self {
             sheet,
@@ -304,6 +361,33 @@ impl<'a> Mesh<'a> {
     fn point(&self, i: usize, j: usize) -> Vec3 {
         let wide = self.lines.get(1).map_or(0, Vec::len);
         self.points.get(i * wide + j).copied().unwrap_or(Vec3::ZERO)
+    }
+
+    /// The ways the lines of the cells in `range` run, along `u` and along `v`.
+    fn runs(&self, [[a, b], [c, d]]: [[usize; 2]; 2], work: &mut Work<'_>) -> Result<[Cone; 2]> {
+        work.step((b - a) * (d - c))?;
+        let point = |i: usize, j: usize| self.point(i, j);
+        Ok([
+            Cone::about((c..=d).map(|j| (a..=b).map(move |i| point(i, j)))),
+            Cone::about((a..=b).map(|i| (c..=d).map(move |j| point(i, j)))),
+        ])
+    }
+
+    /// Whether the cells of `range` all face one way and are one to one: what [`one_way`] and
+    /// [`Runs::one_to_one`] say of a block beside itself.
+    fn one_to_one(&self, range: [[usize; 2]; 2], work: &mut Work<'_>) -> Result<bool> {
+        let [[a, b], [c, d]] = range;
+        work.step((b - a) * (d - c))?;
+        let faces = (a..b).flat_map(|i| (c..d).map(move |j| [[i, i + 1], [j, j + 1]]));
+        let faces = Cone::of_all(faces.map(|cell| {
+            let [p, q, r, s] = self.corners(cell);
+            (r - p).cross(s - q)
+        }));
+        if faces.way == Vec3::ZERO || faces.least <= 0.0 {
+            return Ok(false);
+        }
+        let [u, v] = self.runs(range, work)?;
+        Ok(u.clear_of(v))
     }
 
     /// The four corners of a cell, round it.
@@ -328,10 +412,6 @@ impl<'a> Mesh<'a> {
                 range,
                 bounds,
                 faces: Cone::of((r - p).cross(s - q)),
-                runs: [
-                    Cone::of(q - p).join(Cone::of(r - s)),
-                    Cone::of(s - p).join(Cone::of(r - q)),
-                ],
                 halves: None,
             }
         } else {
@@ -349,12 +429,10 @@ impl<'a> Mesh<'a> {
             let (Some(&x), Some(&y)) = (self.blocks.get(i), self.blocks.get(j)) else {
                 return Ok(None);
             };
-            let ([a, b], [c, d]) = (x.runs, y.runs);
             Block {
                 range,
                 bounds: x.bounds.join(y.bounds),
                 faces: x.faces.join(y.faces),
-                runs: [a.join(c), b.join(d)],
                 halves: Some([i, j]),
             }
         };
@@ -367,14 +445,14 @@ impl<'a> Mesh<'a> {
     /// together round a turn, sought from what they have in common ([`Pair::turned`]).
     fn crossing(
         &self,
-        mut next: Vec<(usize, usize)>,
+        mut next: Vec<[usize; 2]>,
         turned: bool,
         read: &mut u32,
         work: &mut Work<'_>,
-        mut simple: impl FnMut(Block, Block, (usize, usize)) -> bool,
+        mut simple: impl FnMut([Block; 2], [usize; 2], &mut Work<'_>) -> Result<bool>,
     ) -> Result<Vec<Pair>> {
         let mut out = Vec::new();
-        while let Some((i, j)) = next.pop() {
+        while let Some([i, j]) = next.pop() {
             if *read >= READ {
                 break;
             }
@@ -383,19 +461,19 @@ impl<'a> Mesh<'a> {
             let (Some(&a), Some(&b)) = (self.blocks.get(i), self.blocks.get(j)) else {
                 continue;
             };
-            if a.bounds.apart(b.bounds) || self.touch(a, b) && simple(a, b, (i, j)) {
+            if a.bounds.apart(b.bounds) || self.touch(a, b) && simple([a, b], [i, j], work)? {
                 continue;
             }
             match (a.halves, b.halves) {
-                (Some([c, d]), _) if i == j => next.extend([(c, c), (d, d), (c, d)]),
-                (Some([c, d]), None) => next.extend([(c, j), (d, j)]),
-                (None, Some([c, d])) => next.extend([(i, c), (i, d)]),
+                (Some([c, d]), _) if i == j => next.extend([[c, c], [d, d], [c, d]]),
+                (Some([c, d]), None) => next.extend([[c, j], [d, j]]),
+                (None, Some([c, d])) => next.extend([[i, c], [i, d]]),
                 (Some([c, d]), Some([e, f])) => {
                     let size = |b: Block| (b.bounds.1 - b.bounds.0).length_squared();
                     if size(a) >= size(b) {
-                        next.extend([(c, j), (d, j)]);
+                        next.extend([[c, j], [d, j]]);
                     } else {
-                        next.extend([(i, e), (i, f)]);
+                        next.extend([[i, e], [i, f]]);
                     }
                 }
                 (None, None) => {
@@ -508,6 +586,20 @@ fn split(breaks: &[f64], parts: u32) -> Vec<f64> {
         .collect();
     out.extend(breaks.last());
     out
+}
+
+/// The points of `net` over `us` and `vs`, row by row; the origin where there is none.
+fn grid(net: &NurbsSurface<3>, us: &[f64], vs: &[f64]) -> Vec<Vec3> {
+    let side = [Approach::Above; 2];
+    let mut out = vec![[0.0; 3]; us.len() * vs.len()];
+    if net.eval_grid(us, vs, side, &mut out).is_err() {
+        // It ends at the first place without a point.
+        let places = us.iter().flat_map(|&u| vs.iter().map(move |&v| [u, v]));
+        for (at, out) in places.zip(&mut out) {
+            *out = net.point(at, side).unwrap_or([0.0; 3]);
+        }
+    }
+    out.into_iter().map(Vec3::from).collect()
 }
 
 /// Whether one of the ways through `a`, `b` and `c`, point by point, turns by more than [`TURN`].
