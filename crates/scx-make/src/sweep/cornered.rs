@@ -154,7 +154,7 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::budget::{Exhausted, Stop as Halt, Stopped};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -3482,6 +3482,8 @@ pub(super) fn parted(
     let section = Profile::Region(profile);
     match swept(section, joins, plane, (path, ring), true, asks, cx) {
         Ok(Swept::Made(made)) => Ok(made),
+        // of a sheet alone
+        Ok(Swept::Overlapping(_, why)) => Err(why),
         // a run crosses itself: the pieces first proved to cross
         Ok(Swept::Meet(run)) => Err(if met.proved() { met } else { run }.refusal()),
         Err(e @ MakeError::Refused(Refusal::PiecesMeet { .. })) => Err(e),
@@ -3497,14 +3499,15 @@ pub(super) fn parted(
 /// [`takes`] takes (module docs, "Sheets"): each run's sheet cut back to its mitre planes and
 /// the runs stitched, where every cut corner's runs meet on one curve
 /// ([`meets`]); otherwise [`Unsupported::CornerOnArc`] for the first corner where they
-/// do not.
+/// do not. That of a corner whose gap is filled by faces that lie over each other comes beside the sheet, to
+/// be given unless the sheet's walls are found to cross.
 pub(super) fn open(
     profile: &Polycurve,
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     cx: &mut Cx<'_>,
-) -> Result<Made<SweepFaces>, MakeError> {
+) -> Result<(Made<SweepFaces>, Option<MakeError>), MakeError> {
     // a sheet's pieces are not asked whether they meet: it pays for the points its runs are kept
     // by ([`core_point`]) and for reading where its faces went
     let mut budget = cx.budget();
@@ -3513,7 +3516,8 @@ pub(super) fn open(
     let made = swept(chain, joins, plane, (path, None), false, &mut asks, cx);
     cx.scratch.note_charged(budget.used().min(budget.limit()));
     match made? {
-        Swept::Made(made) => Ok(made),
+        Swept::Made(made) => Ok((made, None)),
+        Swept::Overlapping(made, why) => Ok((made, Some(why))),
         Swept::Meet(met) => Err(met.refusal()),
     }
 }
@@ -4723,7 +4727,9 @@ impl<'a> Cornered<'a> {
     }
 
     /// The cut runs `parts` of a chain (by run, as `planned`) and after them the faces filling the
-    /// gap at each corner where two runs part (module `gap`), all to be [`sewn`].
+    /// gap at each corner where two runs part (module `gap`), all to be [`sewn`]; whether two cuts
+    /// may cross at one where it is not decided; and the refusal of the first where faces lie over each
+    /// other ([`gap::Filled::overlap`]).
     ///
     /// The runs' cut edges carry their exact curves where one is known (`gap::filled`:
     /// the lead's image of the segment, an arc run's ruling, the arriving run's own cut
@@ -4737,8 +4743,8 @@ impl<'a> Cornered<'a> {
         planned: &[Planned],
         mut parts: Vec<Part>,
         cx: &mut Cx<'_>,
-    ) -> Result<Vec<Part>, MakeError> {
-        let mut gaps = Vec::new();
+    ) -> Result<(Vec<Part>, bool, Option<MakeError>), MakeError> {
+        let (mut gaps, mut undecided, mut overlap) = (Vec::new(), false, None);
         for (k, p) in planned.iter().enumerate() {
             let (true, Some(m)) = (p.parted, p.end.cut) else {
                 continue;
@@ -4765,6 +4771,8 @@ impl<'a> Cornered<'a> {
                 zone: self.zone,
             };
             let filled = gap::filled(&corner, a, b, cx)?;
+            undecided |= filled.undecided;
+            overlap = overlap.or(filled.overlap);
             // the runs with their cut edges split where a gap ends inside one
             for (i, body) in [(k, filled.arriving), (l, filled.leaving)] {
                 if let (Some(body), Some(part)) = (body, parts.get_mut(i)) {
@@ -4782,7 +4790,7 @@ impl<'a> Cornered<'a> {
             }));
         }
         parts.extend(gaps);
-        Ok(parts)
+        Ok((parts, undecided, overlap))
     }
 
     /// The faces of the sweep's body `whole` by role, each corner left to its runs' union named by
@@ -4927,6 +4935,13 @@ fn swept(
                 body: made.body,
                 faces: r.named(made.faces),
             }),
+            Swept::Overlapping(made, why) => Swept::Overlapping(
+                Made {
+                    body: made.body,
+                    faces: r.named(made.faces),
+                },
+                r.error(why),
+            ),
             Swept::Meet(met) => Swept::Meet(met.renamed(|k| r.piece(k))),
         });
     }
@@ -5003,6 +5018,7 @@ fn swept(
     }
 
     // the runs in one body
+    let (mut undecided, mut overlap) = (false, None);
     let whole = match profile {
         Profile::Region(_) => {
             match job.joined_runs(parts, &settled, &located, &buried, part, asks, cx)? {
@@ -5010,10 +5026,32 @@ fn swept(
                 Joined::Meet(met) => return Ok(Swept::Meet(met)),
             }
         }
-        Profile::Chain(_) => sewn(job.with_gaps_filled(&settled.planned, parts, cx)?, asks, cx)?,
+        Profile::Chain(_) => {
+            let filled;
+            (filled, undecided, overlap) = job.with_gaps_filled(&settled.planned, parts, cx)?;
+            match (sewn(filled, asks, cx), overlap.take()) {
+                // faces that lie over each other may not be stitched: that they do is why
+                (Err(e), Some(why)) => {
+                    let gave_up = matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported);
+                    return Err(if gave_up { why } else { e });
+                }
+                (sheet, why) => {
+                    overlap = why;
+                    sheet?
+                }
+            }
+        }
     };
-    job.named(whole, &settled, !located.is_empty(), flat, basis)
-        .map(Swept::Made)
+    let made = job.named(whole, &settled, !located.is_empty(), flat, basis);
+    if let Some(why) = overlap {
+        return made.map(|made| Swept::Overlapping(made, why));
+    }
+    if !undecided {
+        return made.map(Swept::Made);
+    }
+    let mark = cx.scratch.owed_mark();
+    cx.scratch.owe(Owed::CrossingUndecided, None);
+    crate::owing(made, cx, mark).map(Swept::Made)
 }
 
 /// The corner of `cuts` on whose mitre plane the face `face` of `body`, made of a cutter box,

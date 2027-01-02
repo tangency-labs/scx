@@ -2166,12 +2166,12 @@ fn open_from_start(
     let (profile, plane) = on.as_ref().map_or((profile, plane), |(c, f)| (c, f));
     let mut left = cx.settings.budget();
     left.record(cx.scratch.charged().saturating_sub(before));
-    let mut made = if cornered::takes(path, doc.resolution()) {
+    let (mut made, overlap) = if cornered::takes(path, doc.resolution()) {
         cx.metered(&mut left, |cx| {
             cornered::open(profile, joins, plane, path, cx)
         })?
     } else {
-        walls::build_open(profile, joins, plane, path, doc)?
+        (walls::build_open(profile, joins, plane, path, doc)?, None)
     };
     // an arc that carries a leaning chain back may carry it into the walls beside it
     let used = left.used();
@@ -2184,6 +2184,9 @@ fn open_from_start(
     cx.scratch
         .note_charged(left.used().min(left.limit()).saturating_sub(used));
     let decided = asked?;
+    if let Some(why) = overlap {
+        return Err(why);
+    }
     if profile.closed() {
         // the chain's length, area and middle are read for the direction
         cx.stop.check()?;

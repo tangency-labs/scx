@@ -83,6 +83,8 @@ pub(super) fn legs(
     };
     match swept {
         Swept::Made(made) => Ok(made),
+        // of a sheet alone
+        Swept::Overlapping(_, why) => Err(why),
         Swept::Meet(met) => {
             super::cornered::parted(profile, joins, plane, (path, ring), met, asks, cx)
         }

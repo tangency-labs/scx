@@ -111,6 +111,8 @@ impl Met {
 pub(in crate::sweep) enum Swept {
     /// The body.
     Made(Made<SweepFaces>),
+    /// A sheet with faces at a corner that lie over each other, and the refusal that says so.
+    Overlapping(Made<SweepFaces>, MakeError),
     /// Two pieces that meet.
     Meet(Met),
 }
