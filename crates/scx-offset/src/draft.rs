@@ -58,6 +58,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
 use scx_surface::Plane;
 
+use crate::bend_holes::{Look, paid};
 use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
 use crate::error::{OffsetDefect, OffsetError};
@@ -176,9 +177,14 @@ fn drafted(
         Some(done) => Ok(done),
         None => draft(b, cx),
     };
+    let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let (before, stop) = (budget.used(), cx.stop);
+    let over = paid(cx, &mut budget, |b| {
+        over_round(&mut Look::of_nets(body, stop), &asked, b)
+    })?;
+    let read = budget.used() - before;
     let made = cx.metered(&mut budget, |cx| {
-        let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
-        if let Some((round, on)) = over_round(body, &asked, cx)? {
+        if let Some((round, on)) = over {
             let refuse = || refused(round);
             return without(body, &on.ok_or_else(refuse)?, Length::ZERO, cx, follow)?
                 .ok_or_else(refuse);
@@ -188,7 +194,10 @@ fn drafted(
         }
         follow(body, cx)
     });
-    within(&budget, made)
+    within(&budget, made).map(|mut done| {
+        done.report = done.report.plus_work(read);
+        done
+    })
 }
 
 /// [`drafted`], made again where it refuses with the plain pockets that open on a face beside

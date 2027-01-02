@@ -14,8 +14,8 @@
 
 use super::{
     BTreeMap, BTreeSet, BlendWhy, BodyqError, Brep, Carried, Cx, Done, EdgeId, FaceId, Length,
-    NotHonoured, OffsetError, Origin, Section, Surface, Warning, WarningKind, made_between, rules,
-    unsupported,
+    NotHonoured, OffsetError, Origin, Section, Surface, Warning, WarningKind, charged,
+    made_between, rules, unsupported,
 };
 use scx_blend::{
     BlendAsk, BlendEnd, Blended, EdgeExtension, EndAt, EndChoice, EndStyle, EndsNow, EndsShown,
@@ -26,32 +26,47 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Vec3;
 use std::collections::btree_map::Entry;
 
-/// The flat ends of the blend `c` of `body`.
-pub(super) fn of(body: &Brep, c: &Carried, cx: &Cx<'_>) -> Result<Vec<FlatEnd>, OffsetError> {
+/// The flat ends of the blend `c` of `body`, read on `budget` and noted in the scratch.
+pub(super) fn of(
+    body: &Brep,
+    c: &Carried,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FlatEnd>, OffsetError> {
     let [a, b] = c.supports;
     // a corner's ball, or a blend that is gone for good with no supports of its own
     if a == b {
         return Ok(Vec::new());
     }
-    read(body, c.face, c.supports, cx)
+    read(body, c.face, c.supports, budget, cx)
 }
 
 fn read(
     body: &Brep,
     blend: FaceId,
     supports: [FaceId; 2],
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<Vec<FlatEnd>, OffsetError> {
-    scx_blend::flat_ends(body, blend, supports, &mut cx.budget(), cx.stop).map_err(spent)
+    charged(cx, budget, |budget, stop| {
+        scx_blend::flat_ends(body, blend, supports, budget, stop).map_err(spent)
+    })
 }
 
-/// The square ends of the blend `c` of `body`.
-pub(super) fn square(body: &Brep, c: &Carried, cx: &Cx<'_>) -> Result<Vec<SquareEnd>, OffsetError> {
+/// The square ends of the blend `c` of `body`, read on `budget` and noted in the scratch.
+pub(super) fn square(
+    body: &Brep,
+    c: &Carried,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<SquareEnd>, OffsetError> {
     let [a, b] = c.supports;
     if a == b {
         return Ok(Vec::new());
     }
-    scx_blend::square_ends(body, c.face, c.supports, &mut cx.budget(), cx.stop).map_err(spent)
+    charged(cx, budget, |budget, stop| {
+        scx_blend::square_ends(body, c.face, c.supports, budget, stop).map_err(spent)
+    })
 }
 
 /// The curved faces the blended edge goes on along from the square end `end`: the round it stops at.
@@ -136,7 +151,8 @@ pub(super) fn spent(e: BodyqError) -> OffsetError {
 pub(super) fn leaning(
     body: &Brep,
     asked: &BTreeMap<FaceId, Length>,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
     let across = |f: FaceId, along: Option<bool>| -> BTreeSet<FaceId> {
         let face = body.face(f);
@@ -163,7 +179,7 @@ pub(super) fn leaning(
                 }
                 let sides: Vec<FaceId> = across(c, Some(true)).into_iter().collect();
                 let &[a, b] = sides.as_slice() else { continue };
-                if read(body, c, [a, b], cx)?.contains(&FlatEnd { face, from }) {
+                if read(body, c, [a, b], budget, cx)?.contains(&FlatEnd { face, from }) {
                     out.insert(c);
                 }
             }
@@ -176,10 +192,11 @@ pub(super) fn leaning(
 pub(super) fn with(
     body: &Brep,
     carried: &[Carried],
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
     let mut gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
-    include(body, carried, &[], &mut gone, cx)?;
+    include(body, carried, &[], &mut gone, budget, cx)?;
     Ok(gone)
 }
 
@@ -190,11 +207,12 @@ pub(super) fn include(
     carried: &[Carried],
     picked: &[FaceId],
     gone: &mut Vec<FaceId>,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     for c in carried {
-        let flat = of(body, c, cx)?.into_iter().map(|e| e.face);
-        let ends = square(body, c, cx)?;
+        let flat = of(body, c, budget, cx)?.into_iter().map(|e| e.face);
+        let ends = square(body, c, budget, cx)?;
         let square = ends.iter().flat_map(SquareEnd::faces);
         for end in flat.chain(square) {
             if picked.contains(&end) {
@@ -224,12 +242,13 @@ pub(super) fn shown<K>(
     sharp: &Done<K>,
     c: &Carried,
     carried: &[Carried],
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<Option<Shown>, OffsetError> {
     if c.section == Section::Chord || c.supports[0] == c.supports[1] {
         return Ok(None);
     }
-    let flats: Vec<FaceId> = of(body, c, cx)?.iter().map(|x| x.face).collect();
+    let flats: Vec<FaceId> = (of(body, c, budget, cx)?.iter()).map(|x| x.face).collect();
     let [a, b] = c.supports;
     let others: Vec<FaceId> = (carried.iter())
         .filter(|o| o.face != c.face && (o.supports == [a, b] || o.supports == [b, a]))
@@ -248,9 +267,17 @@ pub(super) fn shown<K>(
     Ok(Some(shown.map_or(Shown::Nothing, Shown::Made)))
 }
 
-/// [`scx_blend::ends_by_choice`] of `e`.
-pub(super) fn by_choice(body: &Brep, e: EdgeId, cx: &Cx<'_>) -> Result<bool, OffsetError> {
-    scx_blend::ends_by_choice(body, e, &mut cx.budget(), cx.stop).map_err(OffsetError::Reblend)
+/// [`scx_blend::ends_by_choice`] of `e`, on `budget`. An end that is not read counts as one there, so
+/// a spent budget is asked for after it.
+fn by_choice(
+    body: &Brep,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let ends = scx_blend::ends_by_choice(body, e, budget, stop).map_err(OffsetError::Reblend)?;
+    budget.charge(0).map_err(|_| OffsetError::Exhausted)?;
+    Ok(ends)
 }
 
 /// The choice the rounds made again are asked with.
@@ -265,16 +292,19 @@ pub(super) struct Ends {
 
 impl Ends {
     /// The choice for `asks` on `moved`, whose edges are of the rounds `whose` gives, each of
-    /// `carried` with what it showed.
+    /// `carried` with what it showed. Whether an end is by choice is read on `budget`, for the caller
+    /// to note.
     ///
     /// # Errors
     ///
-    /// [`BlendWhy::Supports`] where one edge is of two rounds that no one choice made.
+    /// [`BlendWhy::Supports`] where one edge is of two rounds that no one choice made;
+    /// [`OffsetError::Exhausted`] and a stop.
     pub(super) fn of<'a>(
         moved: &Brep,
         asks: &[BlendAsk],
         whose: impl Fn(EdgeId) -> Option<&'a Vec<FaceId>>,
         (carried, shown): (&[Carried], &[Option<Shown>]),
+        budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Self, OffsetError> {
         let (mut listed, mut parted) = (Vec::new(), Vec::new());
@@ -300,7 +330,7 @@ impl Ends {
                         };
                         both = Some((one, face));
                     }
-                    Some(Some(Shown::Nothing)) if by_choice(moved, e, cx)? => {
+                    Some(Some(Shown::Nothing)) if by_choice(moved, e, budget, cx.stop)? => {
                         untold.push((e, face));
                     }
                     _ => {}
@@ -362,10 +392,11 @@ pub(super) fn name<K>(
     carried: &[Carried],
     new: &[(FaceId, Vec<FaceId>)],
     out: &mut Done<K>,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     for c in carried {
-        let was = of(body, c, cx)?;
+        let was = of(body, c, budget, cx)?;
         if was.is_empty() {
             continue;
         }
@@ -380,7 +411,7 @@ pub(super) fn name<K>(
                 supports: [a, b],
                 ..c.clone()
             };
-            now.extend(of(&out.body, &again, cx)?);
+            now.extend(of(&out.body, &again, budget, cx)?);
         }
         for old in was {
             let from = out.changes.faces.kept(old.from);
@@ -1069,6 +1100,23 @@ mod tests {
         let halted = f(&mut Budget::new(cost), &halt);
         assert!(matches!(halted, Err(OffsetError::Stopped)));
         (made, cost)
+    }
+
+    /// Whether the choice decides an end of an edge, on a block whose faces are nets: an end left unread
+    /// counts as one, but not for want of budget.
+    #[test]
+    fn an_end_left_unread_for_want_of_budget_is_not_by_choice() {
+        let doc = Document::default();
+        let size = [40.0, 30.0, 20.0].map(Length::from_mm);
+        let made = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc));
+        let b = scx_bodyq::nurbs_twin(&made.unwrap().body, &[])
+            .unwrap()
+            .body;
+        let e = b.edges().next().unwrap().id();
+        let (_, cost) = paid(|budget, stop| {
+            by_choice(&b, e, budget, stop).map_err(|e| OffsetError::of_spent(e.kind()).unwrap_or(e))
+        });
+        assert!(cost > 0);
     }
 
     /// Many blends made again that have nothing to do with each other: whose each end is, and the

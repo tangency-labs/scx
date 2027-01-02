@@ -65,9 +65,12 @@ impl Aside {
         if carried.is_empty() {
             return Ok(None);
         }
-        let gone = flat_end::with(body, &carried, cx)?;
-        let sharp =
+        let mut ends = cx.budget();
+        let gone = flat_end::with(body, &carried, &mut ends, cx)?;
+        let mut sharp =
             scx_local::delete_faces_before_gate(body, &gone, cx).map_err(OffsetError::Local)?;
+        // told with what is made of it
+        sharp.report = sharp.report.plus_work(ends.used());
         Ok(Some(Self {
             carried,
             sharp,

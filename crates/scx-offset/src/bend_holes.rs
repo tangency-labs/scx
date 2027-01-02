@@ -186,14 +186,9 @@ struct Hole {
 }
 
 /// The surface face `f` lies on: its own, or for a NURBS or procedural face, where the operation
-/// promotes geometry, the plane, cylinder or cone it is proved to be within the body's resolution.
-fn surface_of(body: &Brep, f: FaceId, rd: Reads<'_>) -> Option<Surface> {
-    let all = RecognizeKinds::All;
-    surface_within(body, f, all, rd, &mut Budget::unlimited()).ok()?
-}
-
-/// [`surface_of`], a net read as one of `kinds` alone, the parts its box is read from
-/// ([`Face::uv_box_by`]) and its certificate on `budget`.
+/// promotes geometry, the plane, cylinder or cone it is proved to be within the body's resolution, a
+/// net read as one of `kinds` alone. The parts its box is read from ([`Face::uv_box_by`]) and its
+/// certificate are on `budget`.
 ///
 /// # Errors
 ///
@@ -228,12 +223,6 @@ fn surface_within(
         }
         s => Ok(Some(s.clone())),
     }
-}
-
-/// A point of `face` and its normal out of the material, where it is a plane or reads as one.
-fn flat_of(body: &Brep, face: Face<'_>, rd: Reads<'_>) -> Option<(Point3, Vec3)> {
-    matches!(surface_of(body, face.id(), rd)?, Surface::Plane(_))
-        .then(|| outward(face, |_| true))?
 }
 
 /// A point of `face`'s rim in the middle of an edge that `reads`, and the face's normal there,
@@ -280,14 +269,16 @@ fn begun<T, E, K>(
     counted(budget, cx, op, report)
 }
 
-/// The surfaces and planes the look reads, each answer kept, however many walls lead to a face. A net is
-/// read on the caller's budget, its boundary and its certificate, and twice at most: a face asked for its
-/// plane first, which is none, is read again where its surface is asked for.
-struct Look<'a> {
-    body: &'a Brep,
+/// The surfaces and planes the look reads and the edges it asks for a tangency, each answer kept, however
+/// many walls lead to a face. A net is read on the caller's budget, its boundary and its certificate, and
+/// twice at most: a face asked for its plane first, which is none, is read again where its surface is asked
+/// for.
+pub(crate) struct Look<'a> {
+    pub(crate) body: &'a Brep,
     rd: Reads<'a>,
     surfaces: BTreeMap<FaceId, Option<Surface>>,
     flats: BTreeMap<FaceId, Option<(Point3, Vec3)>>,
+    tangent: BTreeMap<EdgeId, bool>,
 }
 
 impl<'a> Look<'a> {
@@ -297,15 +288,36 @@ impl<'a> Look<'a> {
             rd,
             surfaces: BTreeMap::new(),
             flats: BTreeMap::new(),
+            tangent: BTreeMap::new(),
         }
     }
 
-    /// [`surface_of`] face `f`, on `budget`.
+    /// A look at `body` that reads nets where the operation `cx` promotes geometry.
+    pub(crate) const fn of(body: &'a Brep, cx: &Cx<'a>) -> Self {
+        Self::new(body, reads(cx))
+    }
+
+    /// A look that reads each net as the surface it is, whether or not the operation promotes geometry.
+    pub(crate) const fn of_nets(body: &'a Brep, stop: &'a Stop) -> Self {
+        let promotes = true;
+        Self::new(body, Reads { stop, promotes })
+    }
+
+    /// What ends the look.
+    pub(crate) const fn stop(&self) -> &'a Stop {
+        self.rd.stop
+    }
+
+    /// The surface face `f` lies on ([`surface_within`]), a net read as any kind, on `budget`.
     ///
     /// # Errors
     ///
     /// Stopped or exhausted.
-    fn surface(&mut self, f: FaceId, budget: &mut Budget) -> Result<Option<Surface>, OffsetError> {
+    pub(crate) fn surface(
+        &mut self,
+        f: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<Surface>, OffsetError> {
         if let Some(known) = self.surfaces.get(&f) {
             return Ok(known.clone());
         }
@@ -390,6 +402,53 @@ impl<'a> Look<'a> {
         self.flats.insert(f, made);
         Ok(made)
     }
+
+    /// Whether the faces across `edge` are tangent all along it ([`tangent_within`]), on `budget`.
+    ///
+    /// # Errors
+    ///
+    /// Stopped or exhausted.
+    pub(crate) fn tangent(
+        &mut self,
+        edge: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<bool, OffsetError> {
+        if let Some(&known) = self.tangent.get(&edge) {
+            return Ok(known);
+        }
+        let made = tangent_within(self.body, edge, budget, self.rd.stop)?;
+        self.tangent.insert(edge, made);
+        Ok(made)
+    }
+
+    /// A point of face `f`'s rim and the face's normal there ([`outward`]), where `f` is a plane or reads
+    /// as one. A net is read as any kind, as the walls and the flats of a hole are told from one another, so
+    /// that its surface is known after; one that was asked for its plane and has none is not read again.
+    ///
+    /// # Errors
+    ///
+    /// Stopped or exhausted.
+    fn rim(
+        &mut self,
+        f: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<(Point3, Vec3)>, OffsetError> {
+        if matches!(self.flats.get(&f), Some(None)) {
+            return Ok(None);
+        }
+        let plane = matches!(self.surface(f, budget)?, Some(Surface::Plane(_)));
+        let face = self.body.face(f).filter(|_| plane);
+        Ok(face.and_then(|face| outward(face, |_| true)))
+    }
+}
+
+/// What a look for one thing found. `Err(None)` says that it is not there, `Err(Some(_))` that the look
+/// was stopped or ran out, which says nothing of the body.
+pub(crate) type Found<T> = Result<T, Option<OffsetError>>;
+
+/// `v`, or the answer that what is looked for is not there.
+pub(crate) fn some<T>(v: Option<T>) -> Found<T> {
+    v.ok_or(None)
 }
 
 /// Points along `edge` at equal steps, its ends among them.
@@ -509,30 +568,56 @@ fn rise(body: &Brep, f: FaceId, axis: &Axis, tol: f64) -> Option<[f64; 2]> {
 
 /// Whether plane face `f` is square to `axis` and every face beside it is in `walls`: a floor,
 /// or the flat ring between two bores.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
 fn flat_within(
-    body: &Brep,
+    look: &mut Look<'_>,
     f: FaceId,
     axis: &Axis,
     walls: &BTreeSet<FaceId>,
-    rd: Reads<'_>,
-) -> bool {
-    body.face(f).is_some_and(|face| {
-        flat_of(body, face, rd)
-            .is_some_and(|(_, n)| axis.square(n, size(body, f), body.resolution().zone().mm()))
-            && face
-                .uses()
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let (body, tol) = (look.body, look.body.resolution().zone().mm());
+    Ok(look
+        .rim(f, budget)?
+        .is_some_and(|(_, n)| axis.square(n, size(body, f), tol))
+        && body.face(f).is_some_and(|face| {
+            face.uses()
                 .all(|u| across(u.edge(), f).is_some_and(|g| g == f || walls.contains(&g)))
+        }))
+}
+
+/// The wall `f` as a ring about `axis` over the heights it reaches ([`ring`]), `None` where it is none.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn ring_of(
+    look: &mut Look<'_>,
+    f: FaceId,
+    axis: &Axis,
+    budget: &mut Budget,
+) -> Result<Option<(f64, f64)>, OffsetError> {
+    let (body, tol) = (look.body, look.body.resolution().zone().mm());
+    Ok(match look.surface(f, budget)? {
+        Some(s @ (Surface::Cylinder(_) | Surface::Cone(_))) => {
+            rise(body, f, axis, tol).and_then(|over| ring(axis, &s, over, tol))
+        }
+        _ => None,
     })
 }
 
 /// The hole whose walls turn about the axis of the cylinder or cone `start`.
-fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
+fn turned(look: &mut Look<'_>, start: FaceId, budget: &mut Budget) -> Found<Hole> {
+    let body = look.body;
     let tol = body.resolution().zone().mm();
-    let first = surface_of(body, start, rd)?;
+    let first = some(look.surface(start, budget)?)?;
     let frame = match &first {
         Surface::Cylinder(c) => *c.frame(),
         Surface::Cone(c) => *c.frame(),
-        _ => return None,
+        _ => return Err(None),
     };
     let axis = Axis {
         origin: frame.origin(),
@@ -540,38 +625,35 @@ fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
         unit: frame.z(),
         x: frame.x().as_vec(),
     };
-    let ring_of = |f: FaceId| {
-        let s = surface_of(body, f, rd)?;
-        matches!(s, Surface::Cylinder(_) | Surface::Cone(_))
-            .then(|| ring(&axis, &s, rise(body, f, &axis, tol)?, tol))?
-    };
     // the rings, reached from wall to wall and across the flats between them
     let mut walls: BTreeMap<FaceId, (f64, f64)> = BTreeMap::new();
-    walls.insert(start, ring_of(start)?);
+    walls.insert(start, some(ring_of(look, start, &axis, budget)?)?);
     let mut near: BTreeSet<FaceId> = BTreeSet::new();
     let mut todo = vec![start];
     while let Some(f) = todo.pop() {
-        for u in body.face(f)?.uses() {
-            let g = across(u.edge(), f)?;
+        for u in some(body.face(f))?.uses() {
+            let g = some(across(u.edge(), f))?;
             if walls.contains_key(&g) || !near.insert(g) {
                 continue;
             }
-            if let Some(r) = ring_of(g) {
+            if let Some(r) = ring_of(look, g, &axis, budget)? {
                 walls.insert(g, r);
                 near.remove(&g);
                 todo.push(g);
-            } else if flat_of(body, body.face(g)?, rd)
+            } else if look
+                .rim(g, budget)?
                 .is_some_and(|(_, n)| axis.square(n, size(body, g), tol))
             {
                 // a flat ring: every face beside it turns about the axis too
-                let round: Option<Vec<(FaceId, (f64, f64))>> = body
-                    .face(g)?
+                let round: Option<Vec<(FaceId, (f64, f64))>> = some(body.face(g))?
                     .uses()
                     .map(|u| {
-                        let h = across(u.edge(), g).filter(|&h| h != g)?;
-                        Some((h, ring_of(h)?))
+                        let Some(h) = across(u.edge(), g).filter(|&h| h != g) else {
+                            return Ok(None);
+                        };
+                        Ok(ring_of(look, h, &axis, budget)?.map(|r| (h, r)))
                     })
-                    .collect();
+                    .collect::<Result<_, OffsetError>>()?;
                 for (h, r) in round.into_iter().flatten() {
                     if walls.insert(h, r).is_none() {
                         near.remove(&h);
@@ -582,26 +664,28 @@ fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
         }
     }
     let ids: BTreeSet<FaceId> = walls.keys().copied().collect();
-    let flats: Vec<FaceId> = near
-        .into_iter()
-        .filter(|&g| flat_within(body, g, &axis, &ids, rd))
-        .collect();
+    let mut flats: Vec<FaceId> = Vec::new();
+    for g in near {
+        if flat_within(look, g, &axis, &ids, budget)? {
+            flats.push(g);
+        }
+    }
     // the pieces of one surface that touch are one ring
     let mut rings: Vec<(Ring, [f64; 2])> = Vec::new();
     let mut left = ids.clone();
     while let Some(f) = left.pop_first() {
-        let (own, mut at) = (*walls.get(&f)?, rise(body, f, &axis, tol)?);
+        let (own, mut at) = (*some(walls.get(&f))?, some(rise(body, f, &axis, tol))?);
         let mut faces = vec![f];
         let mut next = 0;
         while let Some(&g) = faces.get(next) {
             next += 1;
-            for u in body.face(g)?.uses() {
-                let h = across(u.edge(), g)?;
+            for u in some(body.face(g))?.uses() {
+                let h = some(across(u.edge(), g))?;
                 if !left.contains(&h) {
                     continue;
                 }
-                let over = rise(body, h, &axis, tol)?;
-                if same_ring(own, *walls.get(&h)?, over, tol) {
+                let over = some(rise(body, h, &axis, tol))?;
+                if same_ring(own, *some(walls.get(&h))?, over, tol) {
                     left.remove(&h);
                     at = [at[0].min(over[0]), at[1].max(over[1])];
                     faces.push(h);
@@ -621,15 +705,18 @@ fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
     rings.sort_by(|a, b| (a.1[0] + a.1[1]).total_cmp(&(b.1[0] + b.1[1])));
     // the material is outside every wall
     for (r, _) in &rings {
-        let (p, n) = outward(body.face(*r.faces.first()?)?, |_| true)?;
+        let wall = r.faces.first().and_then(|&f| body.face(f));
+        let (p, n) = some(wall.and_then(|f| outward(f, |_| true)))?;
         if n.dot(p - axis.at(axis.height(p))) >= 0.0 {
-            return None;
+            return Err(None);
         }
     }
     // where each ring joins the next: at the circle they meet in, or at the flat between them
     let mut joints: Vec<f64> = Vec::new();
     for pair in rings.windows(2) {
-        let [(a, _), (b, _)] = pair else { return None };
+        let [(a, _), (b, _)] = pair else {
+            return Err(None);
+        };
         let shared = |f: &FaceId| -> Vec<f64> {
             body.face(*f).map_or_else(Vec::new, |w| {
                 w.uses()
@@ -648,7 +735,7 @@ fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
         };
         let [lo, hi] = span(a.faces.iter().flat_map(shared));
         if !lo.is_finite() || !hi.is_finite() || hi - lo > tol {
-            return None;
+            return Err(None);
         }
         joints.push(lo);
     }
@@ -657,24 +744,24 @@ fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
         matches!(pair, [(_, a), (_, b)] if a[1] <= j + 2.0 * tol && b[0] >= j - 2.0 * tol)
     });
     if !stacked {
-        return None;
+        return Err(None);
     }
     if joints.windows(2).any(|w| !matches!(w, [a, b] if b > a)) {
-        return None;
+        return Err(None);
     }
     // each end: a floor, which faces up at the low end and down at the high one, a cone's point,
     // or open
-    let end = |(r, at): &(Ring, [f64; 2]), high: bool, joint: Option<f64>| -> Option<End> {
+    let mut end = |(r, at): &(Ring, [f64; 2]), high: bool, joint: Option<f64>| -> Found<End> {
         for &g in &flats {
-            let face = body.face(g)?;
-            let (p, n) = flat_of(body, face, rd)?;
+            let face = some(body.face(g))?;
+            let (p, n) = some(look.rim(g, budget)?)?;
             let level = axis.height(p);
             let on_ring = beside(face).iter().all(|(_, w)| r.faces.contains(w));
             if on_ring
                 && (n.dot(axis.along) < 0.0) == high
                 && joint.is_none_or(|j| (level - j).abs() > tol)
             {
-                return Some(End::Floor(level, g));
+                return Ok(End::Floor(level, g));
             }
         }
         let narrows = if high { r.slope < 0.0 } else { r.slope > 0.0 };
@@ -682,13 +769,13 @@ fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
             f.uses()
                 .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
         });
-        Some(if narrows && pointed {
+        Ok(if narrows && pointed {
             End::Point(-r.at / r.slope)
         } else {
             End::Open(if high { at[1] } else { at[0] })
         })
     };
-    let (low, high) = (rings.first()?, rings.last()?);
+    let (low, high) = (some(rings.first())?, some(rings.last())?);
     let ends = [
         end(low, false, joints.first().copied())?,
         end(high, true, joints.last().copied())?,
@@ -699,7 +786,7 @@ fn turned(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
         .fold(0.0, f64::max);
     let mut faces = ids;
     faces.extend(flats);
-    Some(Hole {
+    Ok(Hole {
         axis,
         profile: Profile::Turned {
             rings: rings.into_iter().map(|(r, _)| r).collect(),
@@ -722,15 +809,17 @@ fn runs_along(s: &Surface, axis: &Axis, over: f64, tol: f64) -> bool {
 }
 
 /// The hole whose walls run along `along` from the wall `start`, and close round it.
-fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Hole> {
+fn straight(look: &mut Look<'_>, start: FaceId, along: Vec3, budget: &mut Budget) -> Found<Hole> {
+    let body = look.body;
     let tol = body.resolution().zone().mm();
     let side = if along.x.abs() < 0.9 {
         Vec3::X
     } else {
         Vec3::Y
     };
-    let origin = outward(body.face(start)?, |_| true)?.0;
-    let frame = Frame::new(origin, along, side)?;
+    let first_wall = some(body.face(start))?;
+    let origin = some(outward(first_wall, |_| true))?.0;
+    let frame = some(Frame::new(origin, along, side))?;
     let axis = Axis {
         origin,
         along: frame.z().as_vec(),
@@ -761,18 +850,22 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Ho
     let mut at = start;
     loop {
         // the pieces of this wall's surface that touch, and the rulings it meets other walls at
-        let own = surface_of(body, at, rd).filter(|s| runs_along(s, &axis, size(body, at), tol))?;
+        let own = look.surface(at, budget)?;
+        let own = some(own.filter(|s| runs_along(s, &axis, size(body, at), tol)))?;
         let mut faces = vec![at];
         let mut corners: Vec<(Point2, FaceId)> = Vec::new();
         let mut next = 0;
         while let Some(&f) = faces.get(next) {
             next += 1;
-            for u in body.face(f)?.uses() {
-                let g = across(u.edge(), f)?;
+            for u in some(body.face(f))?.uses() {
+                let g = some(across(u.edge(), f))?;
                 if faces.contains(&g) {
                     continue;
                 }
-                if surface_of(body, g, rd).is_some_and(|s| alike(body, (g, &s), (at, &own), tol)) {
+                if look
+                    .surface(g, budget)?
+                    .is_some_and(|s| alike(body, (g, &s), (at, &own), tol))
+                {
                     faces.push(g);
                 } else if ruling(u.edge()) {
                     let p = flat(u.start().point());
@@ -783,21 +876,22 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Ho
             }
         }
         let &[one, other] = corners.as_slice() else {
-            return None;
+            return Err(None);
         };
         let (from, to) = match entry {
             Some(p) if (other.0 - p).length() <= tol => (other, one),
-            Some(p) if (one.0 - p).length() > tol => return None,
+            Some(p) if (one.0 - p).length() > tol => return Err(None),
             _ => (one, other),
         };
-        let on = body.face(at)?;
+        let on = some(body.face(at))?;
         // a point of the wall between its corners
         let mid = on
             .uses()
             .filter(|u| !ruling(u.edge()))
             .filter_map(|u| u.edge().middle())
             .map(flat)
-            .find(|m| (*m - from.0).length() > tol && (*m - to.0).length() > tol)?;
+            .find(|m| (*m - from.0).length() > tol && (*m - to.0).length() > tol);
+        let mid = some(mid)?;
         let segment = match &own {
             Surface::Cylinder(c) => {
                 let centre = flat(c.frame().origin());
@@ -821,7 +915,7 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Ho
         };
         first = first.or(Some(from.0));
         if faces.iter().any(|f| !walls.insert(*f)) {
-            return None;
+            return Err(None);
         }
         sides.push((segment, faces));
         entry = Some(to.0);
@@ -835,27 +929,26 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Ho
         Vec::new(),
         body.resolution(),
     )
-    .ok()?;
+    .map_err(|_| None)?;
     // the material is outside: a step from the first wall out of it goes into the section
-    let (p, n) = outward(body.face(start)?, |e| !ruling(e))?;
+    let (p, n) = some(outward(first_wall, |e| !ruling(e)))?;
     let into = Point2::new(n.dot(frame.x().as_vec()), n.dot(frame.y().as_vec()));
-    let boxed = Extent2d::hull(sides.iter().map(|(s, _)| s.start()))?;
-    let half = 0.5 * boxed.size().length().max(tol)
-        + sides
-            .iter()
-            .filter_map(|(_, f)| match surface_of(body, *f.first()?, rd)? {
-                Surface::Cylinder(c) => Some(c.radius().mm()),
-                _ => None,
-            })
-            .fold(0.0, f64::max);
+    let boxed = some(Extent2d::hull(sides.iter().map(|(s, _)| s.start())))?;
+    let mut bulge = 0.0_f64;
+    for f in sides.iter().filter_map(|(_, f)| f.first()) {
+        if let Some(Surface::Cylinder(c)) = look.surface(*f, budget)? {
+            bulge = bulge.max(c.radius().mm());
+        }
+    }
+    let half = 0.5 * boxed.size().length().max(tol) + bulge;
     let q = flat(p);
     let step = Point2::new(q.x + 8.0 * tol * into.x, q.y + 8.0 * tol * into.y);
     if !matches!(region.classify(step), Ok(Place::Inside)) {
-        return None;
+        return Err(None);
     }
     let mut heights: Vec<f64> = Vec::new();
     for &f in &walls {
-        heights.extend(rise(body, f, &axis, tol)?);
+        heights.extend(some(rise(body, f, &axis, tol))?);
     }
     let [lo, hi] = span(heights);
     let mut ends = [End::Open(lo), End::Open(hi)];
@@ -867,15 +960,15 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Ho
         .filter(|g| !walls.contains(g))
         .collect::<BTreeSet<_>>()
     {
-        if flat_within(body, g, &axis, &walls, rd) {
+        if flat_within(look, g, &axis, &walls, budget)? {
             // a floor faces into the hole: up at the low end, down at the high one
-            let (p, n) = flat_of(body, body.face(g)?, rd)?;
+            let (p, n) = some(look.rim(g, budget)?)?;
             let [bottom, top] = &mut ends;
             *(if n.dot(axis.along) > 0.0 { bottom } else { top }) = End::Floor(axis.height(p), g);
             faces.insert(g);
         }
     }
-    Some(Hole {
+    Ok(Hole {
         axis,
         profile: Profile::Straight { frame, sides },
         ends,
@@ -885,38 +978,60 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Ho
 }
 
 /// The hole that has `start` as a wall, open at one end at least, or `None`.
-fn hole_from(body: &Brep, start: FaceId, rd: Reads<'_>) -> Option<Hole> {
-    let made = turned(body, start, rd).or_else(|| {
-        let s = surface_of(body, start, rd)?;
-        let along: Vec<Vec3> = match &s {
-            Surface::Cylinder(c) => vec![c.frame().z().as_vec()],
-            Surface::Plane(_) => {
-                // along a straight edge of it
-                let mut dirs: Vec<Vec3> = Vec::new();
-                for (e, _) in beside(body.face(start)?) {
-                    let e = body.edge(e)?;
-                    let v = e.end().point() - e.start().point();
-                    let len = v.length();
-                    let straight = len > 0.0
-                        && points(e).iter().all(|&p| {
-                            (p - e.start().point()).cross(v).length()
-                                <= len * body.resolution().zone().mm()
-                        });
-                    let v = v * (1.0 / len.max(f64::MIN_POSITIVE));
-                    if straight && dirs.iter().all(|d| d.cross(v).length() > PARALLEL) {
-                        dirs.push(v);
-                    }
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn hole_from(
+    look: &mut Look<'_>,
+    start: FaceId,
+    budget: &mut Budget,
+) -> Result<Option<Hole>, OffsetError> {
+    let mut made = turned(look, start, budget);
+    if matches!(made, Err(None)) {
+        made = closed_round(look, start, budget);
+    }
+    match made {
+        Ok(hole) => Ok(Some(hole).filter(|h| h.ends.iter().any(|e| matches!(e, End::Open(_))))),
+        Err(None) => Ok(None),
+        Err(Some(e)) => Err(e),
+    }
+}
+
+/// The hole whose walls close round a direction that the wall `start` runs along ([`straight`]), the
+/// first there is.
+fn closed_round(look: &mut Look<'_>, start: FaceId, budget: &mut Budget) -> Found<Hole> {
+    let body = look.body;
+    let along: Vec<Vec3> = match some(look.surface(start, budget)?)? {
+        Surface::Cylinder(c) => vec![c.frame().z().as_vec()],
+        Surface::Plane(_) => {
+            // along a straight edge of it
+            let mut dirs: Vec<Vec3> = Vec::new();
+            for (e, _) in beside(some(body.face(start))?) {
+                let e = some(body.edge(e))?;
+                let v = e.end().point() - e.start().point();
+                let len = v.length();
+                let straight = len > 0.0
+                    && points(e).iter().all(|&p| {
+                        (p - e.start().point()).cross(v).length()
+                            <= len * body.resolution().zone().mm()
+                    });
+                let v = v * (1.0 / len.max(f64::MIN_POSITIVE));
+                if straight && dirs.iter().all(|d| d.cross(v).length() > PARALLEL) {
+                    dirs.push(v);
                 }
-                dirs
             }
-            _ => return None,
-        };
-        along.into_iter().find_map(|a| straight(body, start, a, rd))
-    })?;
-    made.ends
-        .iter()
-        .any(|e| matches!(e, End::Open(_)))
-        .then_some(made)
+            dirs
+        }
+        _ => return Err(None),
+    };
+    for a in along {
+        match straight(look, start, a, budget) {
+            Err(None) => {}
+            made => return made,
+        }
+    }
+    Err(None)
 }
 
 /// Whether something may open on the round `face`: it has a loop inside its own, or meets a face
@@ -1098,7 +1213,17 @@ fn whole_across(
 /// the round `face`, where it is nearer than the corner `face`'s two flats run on to: the other
 /// side of a sheet's bend. The flats meet there while the round is off, past the far side, so
 /// both rounds come off and go back together. A far side that the corner stays within is left.
-fn other_side(body: &Brep, face: Face<'_>, own: &Cylinder, rd: Reads<'_>) -> Vec<FaceId> {
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn other_side(
+    look: &mut Look<'_>,
+    face: Face<'_>,
+    own: &Cylinder,
+    budget: &mut Budget,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let body = look.body;
     let across: BTreeSet<FaceId> = beside(face)
         .into_iter()
         .filter_map(|(_, g)| body.face(g))
@@ -1107,7 +1232,7 @@ fn other_side(body: &Brep, face: Face<'_>, own: &Cylinder, rd: Reads<'_>) -> Vec
         .filter(|&h| h != face.id() && body.face(h).is_some_and(opened))
         .collect();
     if across.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let axis = Axis {
         origin: own.frame().origin(),
@@ -1117,33 +1242,35 @@ fn other_side(body: &Brep, face: Face<'_>, own: &Cylinder, rd: Reads<'_>) -> Vec
     };
     let tol = body.resolution().zone().mm();
     let r = own.radius().mm();
-    let flats: Vec<Vec3> = beside(face)
-        .into_iter()
-        .filter_map(|(_, g)| {
-            let (p, n) = flat_of(body, body.face(g)?, rd)?;
-            Some((p, n, size(body, g)))
-        })
-        .filter(|(p, n, over)| {
-            n.dot(axis.along).abs() * over <= tol
-                && ((*p - axis.origin).dot(*n).abs() - r).abs() <= tol
-        })
-        .map(|(_, n, _)| n)
-        .collect();
+    let mut flats: Vec<Vec3> = Vec::new();
+    for (_, g) in beside(face) {
+        let Some((p, n)) = look.rim(g, budget)? else {
+            continue;
+        };
+        if n.dot(axis.along).abs() * size(body, g) <= tol
+            && ((p - axis.origin).dot(n).abs() - r).abs() <= tol
+        {
+            flats.push(n);
+        }
+    }
     let corner = flats
         .iter()
         .flat_map(|n| flats.iter().map(|m| 1.0 + n.dot(*m)))
         .filter(|c| *c > PARALLEL)
         .map(|c| r * (2.0 / c).sqrt())
         .fold(r, f64::max);
-    across
-        .into_iter()
-        .filter(|&h| {
-            surface_of(body, h, rd)
-                .filter(|s| matches!(s, Surface::Cylinder(_)))
-                .and_then(|s| ring(&axis, &s, rise(body, h, &axis, tol)?, tol))
-                .is_some_and(|(far, _)| far > r && far < corner)
-        })
-        .collect()
+    let mut out = Vec::new();
+    for h in across {
+        if let Some(s @ Surface::Cylinder(_)) = look.surface(h, budget)?
+            && let Some(over) = rise(body, h, &axis, tol)
+            && let Some((far, _)) = ring(&axis, &s, over, tol)
+            && far > r
+            && far < corner
+        {
+            out.push(h);
+        }
+    }
+    Ok(out)
 }
 
 /// The rounds beside the asked planes that holes may open on.
@@ -1190,9 +1317,10 @@ fn all_whole(
 /// The [`Rounds`] of `asks`, whose faces are `asked`.
 ///
 /// **Cost.** On `budget`: a unit an edge of each asked flat, of the cylinders tangent to it and of the
-/// hollow walls beside those, a unit a face past such a wall, before it is read and whatever it is, and
-/// the proofs of tangency. What opens on a round or lies on the other side of a bend is a walk of its
-/// neighbours' edges ([`opened`], [`other_side`]).
+/// hollow walls beside those, a unit a face past such a wall, before it is read and whatever it is, the
+/// nets among all those faces and on the other side of a bend, each once, and the proofs of tangency. What
+/// opens on a round or lies on the other side of a bend is otherwise a walk of its neighbours' edges
+/// ([`opened`], [`other_side`]).
 ///
 /// # Errors
 ///
@@ -1204,7 +1332,6 @@ fn rounds(
     budget: &mut Budget,
 ) -> Result<Rounds, OffsetError> {
     let (body, rd) = (look.body, look.rd);
-    let tangent = |e: EdgeId, budget: &mut Budget| tangent_within(body, e, budget, rd.stop);
     let mut out = Rounds::default();
     for &(f, _) in asks {
         let Some(face) = body.face(f) else { continue };
@@ -1222,7 +1349,7 @@ fn rounds(
             else {
                 continue;
             };
-            if touches(body, round, &own, (p, n)) && !tangent(e, budget)? {
+            if touches(body, round, &own, (p, n)) && !look.tangent(e, budget)? {
                 let beyond = past_walls(look, round, budget)?;
                 let strips = other_strips(look, round, &own, &beyond, budget)?;
                 if all_whole(look, (round, &strips), &own, budget)? {
@@ -1253,7 +1380,7 @@ fn rounds(
                 _ => continue,
             };
             let mut found: BTreeSet<FaceId> =
-                other_side(body, round, &own, rd).into_iter().collect();
+                other_side(look, round, &own, budget)?.into_iter().collect();
             found.extend(opened(round).then_some(g));
             let past = past_walls(look, round, budget)?;
             let strips = other_strips(look, round, &own, &past, budget)?;
@@ -1279,7 +1406,7 @@ fn rounds(
             found.retain(|h| !asked.contains(h));
             if !found.is_empty()
                 && body.edge(e).is_some_and(|e| e.fins().count() == 2)
-                && tangent(e, budget)?
+                && look.tangent(e, budget)?
             {
                 out.beside.insert(g);
                 out.opened.extend(found);
@@ -1291,12 +1418,20 @@ fn rounds(
 }
 
 /// The holes that open on `rounds`, each once.
+///
+/// **Cost.** On `budget`: the nets among the faces beside the rounds, and among those a hole is followed
+/// over from there, each once and none that `look` has read before. The rest is a walk of their edges.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
 fn holes(
-    body: &Brep,
+    look: &mut Look<'_>,
     asked: &BTreeSet<FaceId>,
     rounds: &BTreeSet<FaceId>,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Vec<Hole>, OffsetError> {
+    let (body, stop) = (look.body, look.rd.stop);
     let mut out: Vec<Hole> = Vec::new();
     let mut read: BTreeSet<FaceId> = BTreeSet::new();
     for face in rounds.iter().filter_map(|&r| body.face(r)) {
@@ -1316,10 +1451,8 @@ fn holes(
             if g == face.id() || rounds.contains(&g) || asked.contains(&g) || !read.insert(g) {
                 continue;
             }
-            let hole = hole_from(body, g, reads(cx));
-            // a wall whose proof was stopped is no hole: the stop is the answer
-            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-            if let Some(hole) = hole
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            if let Some(hole) = hole_from(look, g, budget)?
                 && hole.faces.is_disjoint(rounds)
                 && hole.faces.is_disjoint(asked)
             {
@@ -1389,14 +1522,27 @@ fn stands(
 
 /// The farthest the move takes a point of a round between two planes, each asked by its
 /// distance or standing: the travel of their edge.
-fn travel(body: &Brep, asks: &[(FaceId, Length)], rounds: &BTreeSet<FaceId>, rd: Reads<'_>) -> f64 {
+///
+/// **Cost.** On `budget`, the nets beside the rounds.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn travel(
+    look: &mut Look<'_>,
+    asks: &[(FaceId, Length)],
+    rounds: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+) -> Result<f64, OffsetError> {
     let by = |f: FaceId| asks.iter().find(|a| a.0 == f).map_or(0.0, |a| a.1.mm());
     let mut far = asks.iter().map(|a| a.1.mm().abs()).fold(0.0, f64::max);
-    for face in rounds.iter().filter_map(|&r| body.face(r)) {
-        let flats: Vec<(FaceId, Vec3)> = beside(face)
-            .into_iter()
-            .filter_map(|(_, g)| Some((g, flat_of(body, body.face(g)?, rd)?.1)))
-            .collect();
+    for face in rounds.iter().filter_map(|&r| look.body.face(r)) {
+        let mut flats: Vec<(FaceId, Vec3)> = Vec::new();
+        for (_, g) in beside(face) {
+            if let Some((_, n)) = look.rim(g, budget)? {
+                flats.push((g, n));
+            }
+        }
         for &(f, n) in flats.iter().filter(|p| asks.iter().any(|a| a.0 == p.0)) {
             for &(g, m) in flats.iter().filter(|p| p.0 != f) {
                 let (a, b, c) = (by(f), by(g), n.dot(m));
@@ -1407,7 +1553,7 @@ fn travel(body: &Brep, asks: &[(FaceId, Length)], rounds: &BTreeSet<FaceId>, rd:
             }
         }
     }
-    far
+    Ok(far)
 }
 
 /// The refusal of the hole `hole` for `why`.
@@ -1840,17 +1986,9 @@ impl Hole {
     /// Whether the tool's face `t`, which stands for no face of the hole, is a flat ring between
     /// two of its walls and not an open end.
     fn flat(&self, tool: &Brep, t: FaceId) -> bool {
-        let Some((p, _)) = tool.face(t).and_then(|f| {
-            let stop = Stop::new();
-            flat_of(
-                tool,
-                f,
-                Reads {
-                    stop: &stop,
-                    promotes: false,
-                },
-            )
-        }) else {
+        // a tool is made of planes, cylinders and cones: nothing of it is a net to be read
+        let plane = |f: &Face<'_>| matches!(f.surface(), Surface::Plane(_));
+        let Some((p, _)) = (tool.face(t).filter(plane)).and_then(|f| outward(f, |_| true)) else {
             return false;
         };
         let Profile::Turned { joints, .. } = &self.profile else {
@@ -2014,7 +2152,8 @@ fn mouths_closed<K>(
 /// `body` with the holes filled that open on a round which follows the move of `asks` (module
 /// docs), or `None` where there is none.
 ///
-/// All of it is on `budget`: the look, the filling, the corners and the round's own answer each have
+/// What `look`, the one at `body`, reads of it is known to it after, for the routes the move is left to. All
+/// of it is on `budget`: the look, the filling, the corners and the round's own answer each have
 /// what those before them left, and the work of the filling is counted here and not in
 /// [`Filled::cut`]'s report.
 ///
@@ -2022,7 +2161,7 @@ fn mouths_closed<K>(
 ///
 /// [`HoleWhy::Fill`] where a hole does not fill; a stop and a spent budget.
 pub(crate) fn filled(
-    body: &Brep,
+    look: &mut Look<'_>,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
@@ -2032,16 +2171,16 @@ pub(crate) fn filled(
     if !matches!(offsetting, Offsetting::Faces) {
         return Ok(None);
     }
+    let body = look.body;
     let asked: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
-    let mut look = Look::new(body, reads(cx));
-    let rounds = paid(cx, budget, |b| rounds(&mut look, asks, &asked, b))?;
-    let mut found = holes(body, &asked, &rounds.opened, cx)?;
+    let rounds = paid(cx, budget, |b| rounds(look, asks, &asked, b))?;
+    let mut found = paid(cx, budget, |b| holes(look, &asked, &rounds.opened, b))?;
     cx.stop.check().map_err(|_| OffsetError::Stopped)?;
     if !rounds.parted.is_empty() {
         found = paid(cx, budget, |b| {
             let mut kept = Vec::with_capacity(found.len());
             for h in found {
-                if !stands(&mut look, &h, &rounds.parted, b)? {
+                if !stands(look, &h, &rounds.parted, b)? {
                     kept.push(h);
                 }
             }
@@ -2116,7 +2255,9 @@ pub(crate) fn filled(
     if !begun(budget, cx, follow, |_| None::<&Report<()>>)?? {
         return Ok(None);
     }
-    let far = travel(&cut.body, &on, &stood, reads(cx));
+    // another body: the faces beside its rounds have lost the mouths they were read with
+    let mut look = Look::of(&cut.body, cx);
+    let far = paid(cx, budget, |b| travel(&mut look, &on, &stood, b))?;
     let past = far + holes.iter().map(|h| h.hole.half).fold(0.0, f64::max);
     Ok(Some(Filled {
         cut: cut.kind(),
@@ -2424,6 +2565,55 @@ mod tests {
         );
     }
 
+    /// The two bores out of the notch's wall with their walls and floors as nets. Every net is read once,
+    /// however often a hole is followed over it, and not again by a later ask. Each limit short of that is
+    /// spent and no fewer holes are found for it; a stop is a stop.
+    #[test]
+    fn holes_of_nets_are_looked_for_on_the_budget_and_each_net_read_once() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = notched(&mut cx);
+        let on = |which: &dyn Fn(&Surface) -> bool| -> BTreeSet<FaceId> {
+            let on = body.faces().filter(|f| which(f.surface()));
+            on.map(Face::id).collect()
+        };
+        let turns = |r: f64| on(&|s| matches!(s, Surface::Cylinder(c) if c.radius().mm() == r));
+        let (wall, mut nets) = (turns(4.0), turns(1.0));
+        nets.extend(on(
+            &|s| matches!(s, Surface::Plane(p) if (p.frame().origin().y - 10.0).abs() < 1e-9),
+        ));
+        assert_eq!((wall.len(), nets.len()), (1, 4));
+        let of: Vec<FaceId> = nets.iter().copied().collect();
+        let b = scx_bodyq::nurbs_twin_of(&body, &of).unwrap().body;
+        let run = |look: &mut Look<'_>, grant: u64| {
+            let mut budget = Budget::new(grant);
+            let made = holes(look, &BTreeSet::new(), &wall, &mut budget);
+            (made.map(|h| h.len()), budget.used())
+        };
+        let mut look = Look::of_nets(&b, &stop);
+        let (found, whole) = run(&mut look, u64::MAX);
+        assert_eq!(found, Ok(2));
+        let alone = of.iter().map(|&f| {
+            let mut budget = Budget::unlimited();
+            let read = Look::of_nets(&b, &stop).surface(f, &mut budget).unwrap();
+            assert!(!matches!(read, None | Some(Surface::Nurbs(_))));
+            budget.used()
+        });
+        assert_eq!(whole, alone.sum::<u64>());
+        assert_eq!(run(&mut look, 0), (Ok(2), 0));
+        for grant in 0..whole {
+            let (short, _) = run(&mut Look::of_nets(&b, &stop), grant);
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {whole}");
+        }
+        assert_eq!(run(&mut Look::of_nets(&b, &stop), whole), (Ok(2), whole));
+        let stopped = Stop::new();
+        stopped.set();
+        let halted = run(&mut Look::of_nets(&b, &stopped), u64::MAX);
+        assert_eq!(halted, (Err(OffsetError::Stopped), 0));
+    }
+
     /// A flat net between a cubic wave and the same wave a hair above it. Its box costs far more than the
     /// outline: the outline's price alone, or a grant that ends in the rounds that halve the curves' parts
     /// further, or a stop, ends the read with nothing kept, and the whole price reads it.
@@ -2663,17 +2853,18 @@ mod tests {
             let run = |grant: u64| {
                 let mut own = PlainCx::with_budget(grant);
                 let mut budget = Budget::new(grant);
+                let mut own = own.cx(&doc);
                 let made = filled(
-                    body,
+                    &mut Look::of(body, &own),
                     &OwnSurfaces::new(),
                     &asks,
                     Offsetting::Faces,
                     &mut budget,
-                    &mut own.cx(&doc),
+                    &mut own,
                 );
                 let told = made.map(|f| f.map(|f| f.cut.report));
                 let told = told.map(|r| r.map(|Report { work, .. }| work));
-                (told, budget.used(), own.charged())
+                (told, budget.used(), own.scratch.charged())
             };
             let (free, whole, noted) = run(1 << 40);
             assert_eq!(free, Ok(takes.then_some(0)));

@@ -490,7 +490,7 @@ impl Recut {
         gone.push(land.face);
         gone.extend(carried.iter().map(|r| r.face));
         pay(&mut budget, cx, faces.len())?;
-        super::super::flat_end::include(body, carried, faces, &mut gone, cx)?;
+        super::super::flat_end::include(body, carried, faces, &mut gone, &mut budget, cx)?;
         let mut removed = crate::direct::stage(
             cx,
             &mut budget,
