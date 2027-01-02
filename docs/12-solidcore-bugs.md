@@ -22,6 +22,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`slot-over-a-bore-ends-the-blend-at-its-walls`](#slot-over-a-bore-ends-the-blend-at-its-walls): an edge with a slot and a narrower bore down through the slot, its two pieces chamfered: the wedge under the slot's floor is left.
 - [`two-bores-at-a-slot-s-sides-end-the-blend-at-its-walls`](#two-bores-at-a-slot-s-sides-end-the-blend-at-its-walls): an edge with a slot and a bore at each side of it: a chamfer or round of its pieces leaves material beside the bores.
+- [`round-on-a-slot-s-edge-stands-in-its-far-side`](#round-on-a-slot-s-edge-stands-in-its-far-side): a foot's round that rests on a slot's near edge is built although its ball would stand in the slot's far side.
 - [`chamfer-on-a-twisted-wall-off-its-distance`](#chamfer-on-a-twisted-wall-off-its-distance): a chamfer by one distance along a level edge beside a twisted wall comes out too small, more the stronger the twist.
 - [`equal-round-at-a-slot-mouth-too-large-on-a-spline-copy`](#equal-round-at-a-slot-mouth-too-large-on-a-spline-copy): the round of a step's two foot edges beside an upright round of the same radius is off where that round is a spline face.
 
@@ -2661,6 +2662,14 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Why: of the feet's second-order travel it keeps only the part along each wall's normal. The part along a wall that bends towards the ball slows the section down on its way to the corner; without it the section overshoots the wall, and turns the other way once on its way across.
 - scx: before PF12669 the same section and no refusal (at 7.5 the part grew to 5124.119). Now that part is kept where it slows the section down: 5093.302 at 1.5, 5085.823 at 3, 5066.989 at 4.5, inside at each, and the second part 32.362 off at 1.5. Its area stays within 5 % of the circle's to there; a size estimated further off, about 4.6 and more on the first part, is refused by name. What still leaves the part, a third-order `Unimodal` one, is refused by name. Where a wall bends away from the ball, between flat walls and along rims the section is as in solidcore. A round saved before record format 40 keeps the old section (`Fullness::Saved`).
 - Evidence: `crates/scx-blend/tests/smooth_beside_bend.rs` `second_order_sections_stay_between_the_faces`. Row: PF12669.
+
+### `round-on-a-slot-s-edge-stands-in-its-far-side`
+
+- Input: a plate 60 x 50 x 10 with a slot 4 wide and 6 deep along it, 1.5 before the foot of a wall 15 high, and a round post of radius 9 through the plate at the wall's end. The foot is rounded by 4.5.
+- Truth: the ball that touches the wall and the slot's near edge has its centre 4.5 from the wall and `sqrt(4.5^2 - 3^2)` = 3.354 above the plate. The slot's far edge is 5.5 from the wall, 3.5 from that centre, so the ball stands in the material there. No ball of 4.5 rolls in this place.
+- solidcore (b30d8bc706, run): builds it, 39876.825430, the fill up to the near edge as if the slot were wider. So do 13 more of a table of 143 such parts.
+- scx: refused (`blend_too_large`), with a post (row PF12187) or without (PF12133).
+- Row: PF12133. Evidence: the arithmetic above.
 
 ## Wrong intersections, projections and sections
 
