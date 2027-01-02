@@ -1,8 +1,29 @@
 // Written for solidcorex. Apache-2.0.
-//! A torus patch and a spline both leave a meridian. Bound the spline's
-//! reach towards the torus from its active controls. A monotone projection
-//! along a parallel then bounds the distance back to that meridian, at
-//! any common point. Account for gaps between the physical edges on it.
+//! A torus face and a spline that part at a meridian of the torus: every point they share lies
+//! within the allowance of an edge of the torus face on that meridian, so none crosses.
+//!
+//! Let `e(u)` be the torus chart's radial direction, `s` the meridian's station in `u`, `o` the
+//! torus's centre, and `n` a direction (about) square to the meridian's plane, towards the torus
+//! face. `n` is only a proposal: how far it leans is paid for in 2. For a shared point `X`, at
+//! `(u, v)` on the torus, at distance `R` from its axis:
+//!
+//! 1. **The spline ends at the plane** ([`front`]): `n.(X - o) <= high`, the most any control
+//!    whose basis is not zero on the face's box reaches, as the weights are positive.
+//! 2. **The torus leaves the plane** ([`rates`]): from the meridian to `X` along its parallel,
+//!    `n.e'` keeps one sign and `|e'| <= ratio |n.e'|`. `R` is one positive number on the whole
+//!    way, so the way is no longer than `ratio` times the climb `n.(X - o) - R n.e(s) - ...`. The
+//!    terms left out are the lean of `n` (`error`), and the rational chart's jumps from arc to arc
+//!    (`jump`), added to the climb and again to the length. The part of the face's box behind the
+//!    meridian is no longer than its width in `u` times the speed there. The larger is `du`.
+//! 3. **The meridian's edges** ([`rail`]): the point reached, `(s, v)`, is at most the widest gap
+//!    in `v` that the edges on the meridian leave open from one of them, along the meridian, and
+//!    each edge's curve is within what is left of the allowance of its pcurve's image. A seam is no
+//!    edge.
+//!
+//! Added up, `X` is within the allowance of an edge. Any edge of the torus face serves, one the
+//! spline doesn't have too: a crossing's depth is the least distance to either face's boundary.
+//! A spline that comes back over the plane has `high` past the allowance and is not cleared.
+//! What isn't proved is left to the rest of the pair's questions; nothing here is a finding.
 use scx_brep::{EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve2, arcs::Arcs};
 use scx_num::{
@@ -170,10 +191,12 @@ fn limited(budget: &mut Budget, proof: impl FnOnce(&mut Budget) -> Option<()>) -
     if budget.remaining() < 2 * WORK {
         return None;
     }
-    let mut share = Budget::new(WORK);
+    // The caller may be able to pay for less than the grant says (`Budget::part`): a proof that ends
+    // there is none, and the next charge says that the work ran out.
+    let mut share = budget.part(WORK);
     let ok = proof(&mut share);
-    budget.record(share.used().min(WORK));
-    ok.filter(|()| share.used() <= WORK)
+    budget.record(share.charged().min(WORK));
+    ok.filter(|()| share.charge(0).is_ok())
 }
 
 fn bound(
@@ -612,6 +635,25 @@ mod tests {
         assert!(limited(&mut budget, |_| Some(())).is_none());
         assert_eq!(budget.remaining(), WORK);
         budget.charge(WORK).unwrap();
+    }
+
+    /// A grant whose payer has less than it says ends where the payer does, and says so.
+    #[test]
+    fn a_payer_with_less_than_the_grant_is_asked() {
+        let (body, _) = sheets(-1.);
+        let mut faces = body.faces();
+        let (a, b) = (faces.next().unwrap(), faces.next().unwrap());
+        let ask = |budget: &mut Budget| prove(a, b, 1e-5, 1e-5, budget, &Stop::new()).is_some();
+        let mut whole = Budget::new(2 * WORK);
+        assert!(ask(&mut whole));
+        let need = whole.charged();
+        let mut exact = Budget::within(2 * WORK, need);
+        assert!(ask(&mut exact) && exact.charge(0).is_ok());
+        for left in [0, 1, need / 2, need - 1] {
+            let mut short = Budget::within(2 * WORK, left);
+            assert!(!ask(&mut short), "{left} of {need}");
+            assert!(short.charge(0).is_err(), "{left} of {need}");
+        }
     }
 
     #[test]
