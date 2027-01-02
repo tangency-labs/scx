@@ -2479,8 +2479,7 @@ fn selected(
                 &mut absorbed,
                 shares,
                 &p,
-                budget,
-                stop,
+                |units| crate::geom::pay(units, budget, stop),
             )?;
         }
     }
@@ -5847,48 +5846,71 @@ fn sharing<E>(
     Ok((as_share, lies_in))
 }
 
+/// The faces each operand face is named on, from the `shares`: of each the operand face it is a piece of
+/// and the faces it lies on. `charge` is asked for nothing before each block of them, for the stop.
+fn named_on<E, On: Iterator<Item = FaceId>>(
+    shares: impl Iterator<Item = ((Side, FaceId), On)>,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<BTreeMap<Origin, BTreeSet<FaceId>>, E> {
+    let mut named: BTreeMap<Origin, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut looks = 0_usize;
+    let mut heard = || {
+        let due = looks.is_multiple_of(LOOKS);
+        looks += 1;
+        if due { charge(0) } else { Ok(()) }
+    };
+    for ((side, of), mut on) in shares {
+        let origin = match side {
+            Side::A => Origin::Face(of),
+            Side::B => Origin::Operand(side.operand(), Entity::Face(of)),
+        };
+        let faces = named.entry(origin).or_default();
+        // one more than the faces, so that a share on none counts too
+        loop {
+            heard()?;
+            let Some(g) = on.next() else { break };
+            faces.insert(g);
+        }
+    }
+    Ok(named)
+}
+
 /// Names and keeps the new faces of `p`, parted off its first. Where a merge had made that one face of
 /// the `shares`, each part has the lineage of those that lie in it alone, and so has the first, and a
-/// share absorbed is absorbed by the first part it lies in.
+/// share absorbed is absorbed by the first part it lies in. Nothing is written where `charge` refuses.
 fn name_parts(
     draft: &mut Draft,
     kept: &mut BTreeMap<FaceId, Kept>,
     absorbed: &mut Absorbed,
     shares: &[Share],
     p: &Parted,
-    budget: &mut Budget,
-    stop: &Stop,
+    mut charge: impl FnMut(u64) -> Result<(), BooleanError>,
 ) -> Result<(), BooleanError> {
-    let mut charge = |n: u64| crate::geom::pay(n, budget, stop);
     let (&f, made) = p.faces.split_first().ok_or_else(defect)?;
     let k = *kept.get(&f).ok_or_else(defect)?;
     let own = shares.iter().position(|s| s.id == f);
     let held = |i: usize, j: usize| p.held.get(i).and_then(|on| on.get(j)) == Some(&true);
     let (as_share, lies_in) = sharing([shares.len(), p.faces.len()], own, held, &mut charge)?;
+    let first_of = |on: &[usize]| on.first().and_then(|&j| p.faces.get(j).copied());
+    let of_each = shares.iter().zip(&lies_in).map(|(s, on)| {
+        let on = on.iter().filter_map(|&j| p.faces.get(j).copied());
+        (s.of, on)
+    });
+    let named = named_on(of_each, &mut charge)?;
+    // an origin of no share is one of the whole face's
+    let holds = |o: Origin, g: FaceId| named.get(&o).is_none_or(|on| on.contains(&g));
+    (draft.derive_parts(f, made, holds, charge)?).map_err(|_| defect())?;
     for (&g, i) in made.iter().zip(as_share.iter().skip(1)) {
         let share = i.and_then(|i| shares.get(i));
         let (side, of) = share.map_or((k.side, k.of), |s| s.of);
         kept.insert(g, Kept { side, of, ..k });
     }
-    let mut named: BTreeMap<Origin, BTreeSet<FaceId>> = BTreeMap::new();
     for (s, on) in shares.iter().zip(&lies_in) {
-        let mut on = on
-            .iter()
-            .filter_map(|&j| p.faces.get(j).copied())
-            .peekable();
-        if let (Some(&g), Some(x)) = (on.peek(), absorbed.get_mut(&s.id)) {
+        if let (Some(g), Some(x)) = (first_of(on), absorbed.get_mut(&s.id)) {
             x.0 = g;
         }
-        let (side, of) = s.of;
-        let origin = match side {
-            Side::A => Origin::Face(of),
-            Side::B => Origin::Operand(side.operand(), Entity::Face(of)),
-        };
-        named.entry(origin).or_default().extend(on);
     }
-    // an origin of no share is one of the whole face's
-    let holds = |o: Origin, g: FaceId| named.get(&o).is_none_or(|on| on.contains(&g));
-    (draft.derive_parts(f, made, holds, charge)?).map_err(|_| defect())
+    Ok(())
 }
 
 /// Names the new face `made`, a piece of the kept face `f`, and keeps it as `f` is.

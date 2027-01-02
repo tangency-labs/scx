@@ -11,7 +11,7 @@ use scx_num::frame::Frame;
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
-use super::super::{Absorbed, Kept, name_parts, sharing};
+use super::super::{Absorbed, Kept, name_parts, named_on, sharing};
 use super::*;
 use crate::cells::Membership;
 use crate::{BooleanOp, boolean};
@@ -170,6 +170,57 @@ fn a_share_is_looked_at_with_each_part_once() {
     assert_eq!((short, looks.load(Relaxed)), (Err(64), 100));
 }
 
+/// The faces of many shares on many parts are gone through in blocks of 64, each after a look at the stop:
+/// one that is set ends it there, and nothing is asked to be paid again.
+#[test]
+fn a_stop_is_heard_while_the_shares_are_named() {
+    let (shares, parts) = (40_u32, 200_u32);
+    let read = AtomicU64::new(0);
+    let each = || {
+        (0..shares).map(|i| {
+            let on = (0..parts).map(|j| {
+                read.fetch_add(1, Relaxed);
+                FaceId::from_raw(j)
+            });
+            ((Side::B, FaceId::from_raw(i)), on)
+        })
+    };
+    let asked = AtomicU64::new(0);
+    let all = named_on(each(), |units| {
+        assert_eq!(units, 0);
+        asked.fetch_add(1, Relaxed);
+        Ok::<(), ()>(())
+    })
+    .unwrap();
+    assert_eq!(all.len(), shares as usize);
+    assert!(all.values().all(|on| on.len() == parts as usize));
+    let blocks = u64::from(shares * (parts + 1)).div_ceil(64);
+    assert_eq!(asked.load(Relaxed), blocks);
+    // set while a face is read, the first one of all, or one well within
+    for at in [1, 64, 1000, 7900] {
+        read.store(0, Relaxed);
+        let halted = named_on(each(), |_| {
+            if read.load(Relaxed) >= at {
+                Err(())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(halted, Err(()));
+        let past = read.load(Relaxed) - at;
+        assert!(past < 64, "{past} read after the stop at {at}");
+    }
+    // a share on no part is gone through as well
+    let asked = AtomicU64::new(0);
+    let none = (0..640).map(|i| ((Side::A, FaceId::from_raw(i)), std::iter::empty()));
+    named_on(none, |_| {
+        asked.fetch_add(1, Relaxed);
+        Ok::<(), ()>(())
+    })
+    .unwrap();
+    assert_eq!(asked.load(Relaxed), 10);
+}
+
 /// A part that holds the face's own share is as that one, and any other as the first it holds.
 #[test]
 fn a_part_is_as_the_own_share_before_any_other() {
@@ -186,11 +237,13 @@ fn a_part_is_as_the_own_share_before_any_other() {
 
 /// One face over `n` bosses, a merge of their `n` tops, parted at all its gaps at once: each part is kept
 /// as the top it is, and each top absorbed leads to its part. What the names take grows as shares times
-/// parts; every short grant ends as spent and a stop as cancelled.
+/// parts; every short grant ends as spent and a stop as cancelled, at whichever look it is heard, and
+/// neither writes anything.
 #[test]
 fn many_parts_of_one_face_are_named_at_once() {
     let whole = (Side::A, FaceId::from_raw(0));
-    let named = |n: u32, units: u64, stop: &Stop| {
+    // the stop is set at look `at`, where one is given; gives the looks too
+    let named = |n: u32, units: u64, at: Option<usize>| {
         let body = row(n);
         let top = top_at(&body, [0.0, 0.0]);
         let apart = parted(&body, u64::MAX, &Stop::new()).0.unwrap().1;
@@ -227,15 +280,22 @@ fn many_parts_of_one_face_are_named_at_once() {
         };
         let mut kept = BTreeMap::from([(top, one)]);
         let mut absorbed: Absorbed = (1..n).map(|i| (id(i), (top, of(i).0, of(i).1))).collect();
-        let mut budget = Budget::new(units);
+        let before = draft.clone().finish(&Document::default()).unwrap().1;
+        let was = (kept.keys().copied().collect::<Vec<_>>(), absorbed.clone());
+        let (mut budget, stop, mut looks) = (Budget::new(units), Stop::new(), 0);
         let done = name_parts(
             &mut draft,
             &mut kept,
             &mut absorbed,
             &shares[&top],
             &p[0],
-            &mut budget,
-            stop,
+            |units| {
+                if at == Some(looks) {
+                    stop.set();
+                }
+                looks += 1;
+                crate::geom::pay(units, &mut budget, &stop)
+            },
         );
         if done.is_ok() {
             let after = draft.finish(&Document::default()).unwrap().0;
@@ -244,11 +304,15 @@ fn many_parts_of_one_face_are_named_at_once() {
                 assert_eq!((kept[&g].side, kept[&g].of), of(i), "{i} of {n}");
                 assert_eq!(absorbed[&id(i)].0, g, "{i} of {n}");
             }
+        } else {
+            let after = draft.finish(&Document::default()).unwrap().1;
+            assert!(after == before, "{n}: the history, {units} units, {at:?}");
+            assert_eq!((kept.keys().copied().collect(), absorbed), was, "{n}");
         }
-        (done, budget.used())
+        (done, budget.used(), looks)
     };
     for n in [2_u32, 8, 20] {
-        let (done, used) = named(n, u64::MAX, &Stop::new());
+        let (done, used, _) = named(n, u64::MAX, None);
         done.unwrap();
         let looks = u64::from(n * n);
         // and, for the log, the parts made and each origin of the face with every part
@@ -257,20 +321,24 @@ fn many_parts_of_one_face_are_named_at_once() {
             "{n}: {used}"
         );
     }
-    let (_, all) = named(8, u64::MAX, &Stop::new());
+    let (_, all, looks) = named(8, u64::MAX, None);
     for units in [0, 1, 8, 63, 64, all - 1] {
-        let (short, _) = named(8, units, &Stop::new());
+        let (short, ..) = named(8, units, None);
         assert!(
             matches!(short, Err(BooleanError::Exhausted { .. })),
             "{units} of {all}"
         );
     }
-    assert!(named(8, all, &Stop::new()).0.is_ok());
-    let stop = Stop::new();
-    stop.set();
-    let (halted, used) = named(8, u64::MAX, &stop);
-    assert!(matches!(halted, Err(BooleanError::Cancelled)));
-    assert_eq!(used, 0);
+    assert!(named(8, all, None).0.is_ok());
+    for at in 0..looks {
+        let (halted, used, heard) = named(8, u64::MAX, Some(at));
+        assert!(
+            matches!(halted, Err(BooleanError::Cancelled)),
+            "{at} of {looks}"
+        );
+        assert_eq!(heard, at + 1);
+        assert!(at > 0 || used == 0);
+    }
 }
 
 /// A box from `lo` to `hi`.
