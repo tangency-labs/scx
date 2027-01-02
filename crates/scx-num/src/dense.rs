@@ -141,28 +141,40 @@ pub fn cholesky_factor(a: &mut [f64], n: usize) -> Result<(), CholeskyError> {
     if n.checked_mul(n) != Some(a.len()) {
         return Err(shape);
     }
+    (0..n).try_for_each(|i| cholesky_row(a, n, i))
+}
+
+/// Row `i` of [`cholesky_factor`], the rows before it done: a caller that pays for its work asks
+/// between two of them.
+///
+/// # Errors
+///
+/// As for [`cholesky_factor`].
+pub(crate) fn cholesky_row(a: &mut [f64], n: usize, i: usize) -> Result<(), CholeskyError> {
     // none of the splits below fails in a slice of `n` by `n`, so the shape is the error there too
-    for i in 0..n {
-        let Some((done, rest)) = a.split_at_mut_checked(i * n) else {
+    let shape = CholeskyError::Shape {
+        size: n,
+        entries: a.len(),
+    };
+    let Some((done, rest)) = a.split_at_mut_checked(i * n) else {
+        return Err(shape);
+    };
+    for (j, row) in done.chunks_exact(n).enumerate() {
+        let (Some((left, [x, ..])), Some((above, [d, ..]))) =
+            (rest.split_at_mut_checked(j), row.split_at_checked(j))
+        else {
             return Err(shape);
         };
-        for (j, row) in done.chunks_exact(n).enumerate() {
-            let (Some((left, [x, ..])), Some((above, [d, ..]))) =
-                (rest.split_at_mut_checked(j), row.split_at_checked(j))
-            else {
-                return Err(shape);
-            };
-            *x = left.iter().zip(above).fold(*x, |v, (l, m)| v - l * m) / d;
-        }
-        let Some((left, [x, ..])) = rest.split_at_mut_checked(i) else {
-            return Err(shape);
-        };
-        let pivot = left.iter().fold(*x, |v, l| v - l * l);
-        if !(pivot > 0.0 && pivot.is_finite()) {
-            return Err(CholeskyError::NotDefinite { row: i });
-        }
-        *x = pivot.sqrt();
+        *x = left.iter().zip(above).fold(*x, |v, (l, m)| v - l * m) / d;
     }
+    let Some((left, [x, ..])) = rest.split_at_mut_checked(i) else {
+        return Err(shape);
+    };
+    let pivot = left.iter().fold(*x, |v, l| v - l * l);
+    if !(pivot > 0.0 && pivot.is_finite()) {
+        return Err(CholeskyError::NotDefinite { row: i });
+    }
+    *x = pivot.sqrt();
     Ok(())
 }
 

@@ -315,18 +315,18 @@ fn a_cancelled_search_names_nothing() {
 
 /// Too small a budget is told as that, whether it runs out on the setbacks asked (2.5 builds)
 /// or while they are raised (2.2 and 2.3 are refused within it), and never as sizes or as none.
-/// At 2,100 to 3,000 units the work ends while the patch's distance from an edge is measured
-/// (row `PF9063`): that is no patch off its edges.
+/// Past the 4,221 units of the opening the work ends in the patch (row `PF9063`): that is no patch
+/// off its edges.
 #[test]
 fn a_search_out_of_budget_names_nothing() {
     let c = case(40.0, false);
     for (asked, blend, limits) in [
-        (2.5, ErrorKind::Exhausted, &[2_250, 4_000, 16_000][..]),
-        // 1,956 at least, all that it reports. It was refused on 1,513 while the check whether a blend cuts
-        // the part told nobody its work (row PF13345): the steps were the same ones. 2,106 since the ends of
-        // its rounds are looked at for an edge where the foot could change support (#2724)
-        (2.3, ErrorKind::Refused, &[2_200, 3_000]),
-        (2.2, ErrorKind::Refused, &[4_000, 80_000]),
+        (2.5, ErrorKind::Exhausted, &[4_400, 6_100, 16_000][..]),
+        // 46,443 at least, all that it reports: each fill tried pays for its programme by its size. It was
+        // 2,106 while that was one unit
+        (2.3, ErrorKind::Refused, &[50_000, 80_000]),
+        // 68,657 at least
+        (2.2, ErrorKind::Refused, &[70_000, 80_000]),
     ] {
         for &limit in limits {
             let doc = Document::default();

@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_algo::bernstein::Bernstein2;
-use scx_num::qp::QpRows;
+use scx_num::qp::{QpError, QpRows};
 use scx_num::vector3d::Vec3;
 
 use super::{DIRECTIONS, SectorRows, curvatures};
@@ -100,6 +100,43 @@ fn the_scan_finds_every_violated_row() {
         for slot in &expected {
             assert!(found.contains(slot), "t {t}: slot {slot} missed");
         }
+    }
+}
+
+/// The scan pays for a patch's bounds before them and for each row before it is built, so one that
+/// can't pay for a row builds no more.
+#[test]
+fn the_scan_pays_for_each_row_before_it_is_built() {
+    let patches = [bump()];
+    let e = Vec3::new(0.0, 0.0, 1.0);
+    let curv = curvatures(&patches, e, 6).unwrap().unwrap();
+    let rows = SectorRows::new(&patches, &curv, &[None], &[0.0], &[vec![1.0]], 1.0).unwrap();
+    let taken = vec![false; rows.slot_count()];
+    let scan = |afford: usize| {
+        let (before, mut asked) = (rows.rows_built(), Vec::new());
+        let out = rows.violated_paid(&[0.0], 0.0, &taken, &mut |products| {
+            if asked.len() == afford {
+                return Err(QpError::Defect);
+            }
+            asked.push(products);
+            Ok(())
+        });
+        (out, asked, rows.rows_built() - before)
+    };
+    let (all, asked, built) = scan(usize::MAX);
+    assert_eq!(all, rows.violated(&[0.0], 0.0, &taken));
+    assert!(built > 2, "{built}");
+    // three values over one unknown and three weights a slot, then five products a row
+    let slots = rows.slot_count();
+    let bounds = 3 * (slots / (2 * DIRECTIONS) + slots) as u64;
+    assert_eq!(asked[0], bounds);
+    assert_eq!(asked[1..], vec![5; built]);
+    for afford in [0, 1, 3] {
+        let (out, _, built) = scan(afford);
+        assert_eq!(
+            (out, built),
+            (Err(QpError::Defect), afford.saturating_sub(1))
+        );
     }
 }
 

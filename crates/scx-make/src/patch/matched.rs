@@ -74,13 +74,13 @@ use scx_forms::fill::linkage::Jet;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::ordered_solve::Band;
+use scx_num::ordered_solve::{Band, SolveError};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::{PatchError, PatchRefusal, PatchUnsupported, defect};
+use super::{PatchError, PatchRefusal, PatchUnsupported, Pay, defect, products};
 
 /// Most spans of the height field across the box's longer side (the pin's).
 pub const MAX_MATCHED_SPANS: usize = 128;
@@ -214,7 +214,9 @@ pub type StationsFn<'a> = dyn FnMut(usize, &[f64]) -> Result<Vec<Station>, Patch
 /// Fill the closed loop of `sides` sides with one height field meeting each station's face as
 /// its `across` asks (module docs). `stations(k, ts)` samples side `k` at the parameters `ts`
 /// (0 at its start, where side `k - 1` ends, towards 1); a station at `t = 0` marked `corner`
-/// is a corner of the loop. Each grid tried is one unit of `budget`.
+/// is a corner of the loop. Each grid tried is one unit of `budget`, and one more for each
+/// [`PRODUCTS_A_UNIT`](scx_num::budget::PRODUCTS_A_UNIT) products of its equations and their solve,
+/// charged by their sizes before they are made; the stop is asked with each charge.
 ///
 /// # Errors
 ///
@@ -987,17 +989,22 @@ fn fade(share: f64) -> f64 {
 }
 
 /// One grid's fit of the rows and the points: the normal equations of the weighed rows and
-/// the energy, `smoothness` per fitted position.
+/// the energy, `smoothness` per fitted position. `pay` is asked for their products before they are
+/// made.
 fn solve(
     grid: &Grid,
     rows: &[Row],
     points: &[PointRow],
     cell: f64,
     smoothness: f64,
+    pay: &mut Pay<'_>,
 ) -> Result<Vec<f64>, PatchError> {
     let [cu, cv] = grid.count;
     let n = cu * cv;
-    let solve_err = |_| PatchError::Unsupported(PatchUnsupported::NotHeightField);
+    let solve_err = |e| match e {
+        SolveError::Halted(e) => e.into(),
+        _ => PatchError::Unsupported(PatchUnsupported::NotHeightField),
+    };
     let mut band = Band::new(n, 3 * cu + 3).map_err(solve_err)?;
     let mut rhs = vec![0.0; n];
     let add =
@@ -1012,6 +1019,8 @@ fn solve(
                 }
             }
         };
+    // an equation holds the 16 heights round its station: a product a pair of them
+    let pairs = 16 * 16;
     let mut fitted = 0usize;
     // Each point is a position row like a station's (the pin's general fill's `extra`).
     for p in points {
@@ -1025,6 +1034,7 @@ fn solve(
                 t.push(((j0 + b) * cu + i0 + a, wu * wv));
             }
         }
+        pay(pairs)?;
         add(&t, p.h, 1.0, &mut band, &mut rhs);
         fitted += 1;
     }
@@ -1044,6 +1054,10 @@ fn solve(
             }
             Ok(t)
         };
+        // its position, its two slopes and its curvature
+        let slopes = 2 * u64::from(row.gradient.is_some() && !row.corner);
+        let curved = u64::from(row.curvature.is_some() && !row.corner);
+        pay((1 + slopes + curved) * pairs)?;
         add(&terms([0, 0], 1.0)?, row.h, 1.0, &mut band, &mut rhs);
         fitted += 1;
         if row.corner {
@@ -1073,8 +1087,10 @@ fn solve(
         }
     }
     let lambda = smoothness * fitted as f64 / n as f64 * grid.cell[0] * grid.cell[1];
+    // three products for each of a height's neighbours, up to three off each way
+    pay(products(n, 3 * 7 * 7))?;
     grid.add_energy(&mut band, lambda);
-    band.solve(rhs).map_err(solve_err)
+    band.solve_paid(rhs, pay).map_err(solve_err)
 }
 
 /// What a fitted grid achieves at the rows and the points: `[deviation, angle held, angle
@@ -1267,7 +1283,9 @@ fn fit_round(
         }
         let grid = Grid::new(spans, lo, hi)?;
         let cell = grid.cell[0].max(grid.cell[1]);
-        let heights = solve(&grid, &rows, &through, cell, smoothness)?;
+        let mut meter = scx_num::budget::Meter::new(budget, stop);
+        let pay: &mut Pay<'_> = &mut |n| meter.charge(n);
+        let heights = solve(&grid, &rows, &through, cell, smoothness, pay)?;
         let [dev, ang, ang_all, cur, cur_all, off] =
             achieved(&grid, &heights, &rows, &through, &frame)?;
         let s = Shortfall {
@@ -1520,6 +1538,65 @@ fn segment_meets_rect(p: [f64; 2], q: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> b
         }
     }
     true
+}
+
+#[cfg(test)]
+mod solve_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::budget::Meter;
+
+    use super::{Budget, Grid, PatchError, PointRow, Row, Stop, solve};
+
+    /// One grid's solve: a stop set at any of its charges ends it there, and a budget short of it
+    /// is `Exhausted`.
+    #[test]
+    fn a_grid_hears_its_stop_and_its_budget_within_a_solve() {
+        let grid = Grid::new([12, 12], [0.0; 2], [12.0; 2]).unwrap();
+        let along = (0..12).map(f64::from);
+        let rows: Vec<Row> = along
+            .flat_map(|t| [[t, 0.0], [12.0, t], [12.0 - t, 12.0], [0.0, 12.0 - t]])
+            .map(|q| Row {
+                q,
+                h: q[0] * q[1] / 50.0,
+                fitted: true,
+                gradient: None,
+                curvature: None,
+                to_corner: 1.0,
+                to_clash: 1.0,
+                corner: false,
+            })
+            .collect();
+        let through = [PointRow {
+            q: [5.0, 6.0],
+            h: 2.0,
+        }];
+        let run = |limit: u64, at: usize| {
+            let (mut budget, stop, mut calls) = (Budget::new(limit), Stop::new(), 0_usize);
+            let mut meter = Meter::new(&mut budget, &stop);
+            let made = solve(&grid, &rows, &through, 1.0, 1e-6, &mut |products| {
+                calls += 1;
+                if calls == at {
+                    stop.set();
+                }
+                meter.charge(products)
+            });
+            (made, budget.charged(), calls)
+        };
+        let (free, cost, calls) = run(u64::MAX, 0);
+        assert!(free.is_ok() && cost > 0, "{cost}");
+        assert_eq!(run(cost, 0), (free, cost, calls));
+        for limit in 0..cost {
+            let (made, used, _) = run(limit, 0);
+            let out = scx_num::budget::Exhausted { limit };
+            assert_eq!(made, Err(PatchError::Exhausted(out)));
+            assert!(used > limit && used <= cost, "{used} of {cost}");
+        }
+        for at in 1..=calls {
+            let (made, _, heard) = run(u64::MAX, at);
+            assert_eq!((made, heard), (Err(PatchError::Stopped), at));
+        }
+    }
 }
 
 #[cfg(test)]

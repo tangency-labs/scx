@@ -5,8 +5,13 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{DenseRows, LANES, QpOutcome, QpRows, Solve, dual_qp, scan, violation};
+use super::{
+    DenseRows, LANES, Meter, QpOutcome, QpRows, Solve, dual_qp, dual_qp_until, scan, violation,
+};
+use crate::budget::{Budget, Exhausted, PRODUCTS_A_UNIT, Stop};
+use crate::error::ErrorKind;
 use crate::matrix::Matrix;
 
 /// Every other slot holds no row, so slots and dense rows differ.
@@ -375,6 +380,180 @@ fn the_working_set_takes_blocks_of_two_thousand_and_continues() {
         &scans[2][2000..],
         &(4002..8002).step_by(2).collect::<Vec<_>>()
     );
+}
+
+/// Rows that set a stop while the programme runs, and count what is asked of them after it.
+struct Stopping<'a> {
+    dense: DenseRows<'a>,
+    stop: &'a Stop,
+    /// The call, a scan or a row built, that sets the stop, counted from 1.
+    at: usize,
+    calls: AtomicUsize,
+    after: AtomicUsize,
+}
+
+impl Stopping<'_> {
+    fn count(&self) {
+        if self.stop.is_set() {
+            self.after.fetch_add(1, Ordering::Relaxed);
+        }
+        if self.calls.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
+            self.stop.set();
+        }
+    }
+}
+
+impl QpRows for Stopping<'_> {
+    fn slot_count(&self) -> usize {
+        self.dense.slot_count()
+    }
+
+    fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        self.count();
+        self.dense.row(slot, scratch)
+    }
+
+    fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        self.count();
+        self.dense.violated(y, tol, taken)
+    }
+}
+
+/// `y_k >= 1` for 40 unknowns, each row joining at a step of its own: a scan, the 40 rows built,
+/// the steps, and the scan that finds all met. A stop set before the solve ends it before the first
+/// scan, and one set by the last row built ends it in the steps, before the last scan. Neither is
+/// an answer about the programme, and a clear one changes nothing.
+#[test]
+fn a_stop_set_while_the_programme_runs_ends_it() {
+    let n = 40;
+    let unit: Vec<f64> = (0..n * n).map(|i| f64::from(i % (n + 1) == 0)).collect();
+    let gm = square(n, &unit);
+    let (b, g) = (vec![1.0; n], vec![0.0; n]);
+    let dense = DenseRows::new(&gm, &b).unwrap();
+    let run = |stop: &Stop, at| {
+        let rows = Stopping {
+            dense,
+            stop,
+            at,
+            calls: AtomicUsize::new(0),
+            after: AtomicUsize::new(0),
+        };
+        let free = &mut Budget::unlimited();
+        let out = dual_qp_until(&gm, &g, &rows, 1.0e-13, free, stop);
+        (out, rows.calls.into_inner(), rows.after.into_inner())
+    };
+    let (clear, calls, _) = run(&Stop::new(), 0);
+    assert_eq!(clear, dual_qp(&gm, &g, &dense, 1.0e-13));
+    let Solve { outcome, work } = clear.unwrap();
+    assert_eq!(outcome, QpOutcome::Solved(vec![1.0; n]));
+    assert_eq!((work.steps, calls), (n + 2, n + 2));
+    let stopped = Err(super::QpError::Stopped);
+    let set = Stop::new();
+    set.set();
+    assert_eq!(run(&set, 0), (stopped.clone(), 0, 0));
+    assert_eq!(run(&Stop::new(), n + 1), (stopped, n + 1, 0));
+    assert_eq!(super::QpError::Stopped.kind(), ErrorKind::Cancelled);
+}
+
+/// What a solve of `G` the identity and `g = 0` came to within `limit`, and what it charged.
+fn limited(n: usize, rows: &impl QpRows, limit: u64) -> (super::Result<Solve>, u64) {
+    let unit: Vec<f64> = (0..n * n).map(|i| f64::from(i % (n + 1) == 0)).collect();
+    let (gm, g) = (square(n, &unit), vec![0.0; n]);
+    let mut budget = Budget::new(limit);
+    let out = dual_qp_until(&gm, &g, rows, 1.0e-13, &mut budget, &Stop::new());
+    (out, budget.charged())
+}
+
+/// `y_k >= 1` for 40 unknowns, one row joining a step: the units are the steps, the two scans and
+/// the products by 2^14, counted here from the sizes. A budget that pays the start alone reads no
+/// row, and one that pays the first scan too builds none.
+#[test]
+fn a_programme_pays_for_its_work_by_its_size() {
+    let n = 40;
+    let unit: Vec<f64> = (0..n * n).map(|i| f64::from(i % (n + 1) == 0)).collect();
+    let (cm, b) = (square(n, &unit), vec![1.0; n]);
+    let dense = DenseRows::new(&cm, &b).unwrap();
+    let start = n * n * n / 3 * 2 + 2 * n * n;
+    // two scans, the rows that join, and the held ones read at each step
+    let read = (2 + 1 + n + 1) * n * n;
+    let steps: usize = (0..n)
+        .map(|q| n * (2 * n - q + 3) + q * q / 2 + 4 * n * (n - 1 - q))
+        .sum();
+    let filled = (start + read + steps) as u64 / PRODUCTS_A_UNIT;
+    assert!(filled > 10, "{filled}");
+    let (out, used) = limited(n, &dense, u64::MAX);
+    assert_eq!(out.unwrap().work.steps, n + 2);
+    assert_eq!(used, (n + 2 + 2) as u64 + filled);
+    let paid = 1 + start as u64 / PRODUCTS_A_UNIT;
+    for (limit, calls) in [(0, 0), (paid - 1, 0), (paid, 0), (paid + 1, 1 + n)] {
+        let stop = Stop::new();
+        let rows = Stopping {
+            dense,
+            stop: &stop,
+            at: 0,
+            calls: AtomicUsize::new(0),
+            after: AtomicUsize::new(0),
+        };
+        let out = limited(n, &rows, limit).0;
+        assert_eq!(out, Err(super::QpError::Exhausted(Exhausted { limit })));
+        assert_eq!(rows.calls.into_inner(), calls, "{limit}");
+    }
+}
+
+/// 60 rows `c . y >= b` in 12 unknowns, the point `(3, ...)` well inside of them, and the same with
+/// a row against the first. Within each limit short of its cost a programme is `Exhausted`, whether
+/// it has a solution or none; at its cost it comes to the bits it has without a limit.
+#[test]
+fn a_programme_short_of_its_cost_is_exhausted() {
+    let (n, m) = (12, 60);
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    };
+    let mut c: Vec<f64> = (0..m * n).map(|_| next()).collect();
+    let mut b: Vec<f64> = c
+        .chunks(n)
+        .map(|row| 3.0 * row.iter().sum::<f64>() - 0.1)
+        .collect();
+    for feasible in [true, false] {
+        if !feasible {
+            let against: Vec<f64> = c[..n].iter().map(|x| -x).collect();
+            c.extend(against);
+            b.push(1.0 - b[0]);
+        }
+        let cm = Matrix::from_row_major(b.len(), n, c.clone()).unwrap();
+        let rows = DenseRows::new(&cm, &b).unwrap();
+        let (free, cost) = limited(n, &rows, u64::MAX);
+        let solve = free.clone().unwrap();
+        assert_eq!(matches!(solve.outcome, QpOutcome::Solved(_)), feasible);
+        // more rows joined than can be held at once: some left again
+        assert!(!feasible || solve.work.steps > n + 4, "{:?}", solve.work);
+        for limit in 0..cost {
+            let (out, used) = limited(n, &rows, limit);
+            assert_eq!(out, Err(super::QpError::Exhausted(Exhausted { limit })));
+            assert!(used > limit && used <= cost, "{used} of {limit}");
+        }
+        assert_eq!(limited(n, &rows, cost), (free, cost));
+    }
+    let out = super::QpError::Exhausted(Exhausted { limit: 7 });
+    assert_eq!(out.kind(), ErrorKind::Exhausted);
+}
+
+/// A count of products at its end is charged as one, and wraps to nothing smaller.
+#[test]
+fn a_count_of_products_ends_at_its_end() {
+    assert_eq!(super::products(usize::MAX, 0), 0);
+    // past the count where a usize has 64 bits, inside it where it has 32
+    let square = u64::try_from((usize::MAX as u128).pow(2)).unwrap_or(u64::MAX);
+    assert_eq!(super::products(usize::MAX, usize::MAX), square);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut meter = Meter::new(&mut budget, &stop);
+    meter.charge(1).unwrap();
+    meter.charge(u64::MAX).unwrap();
+    assert_eq!(budget.charged(), u64::MAX / PRODUCTS_A_UNIT);
 }
 
 #[test]

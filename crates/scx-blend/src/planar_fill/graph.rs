@@ -36,7 +36,7 @@
 //!
 //! **Shaped.** Of the heights that meet the conditions the fill takes the one of least bending
 //! energy that meets the sector conditions ([`super::sector`]), by the dual method
-//! ([`dual_qp`]), and certifies it ([`super::certify::certified_convex`]) before it is
+//! ([`dual_qp_until`]), and certifies it ([`super::certify::certified_convex`]) before it is
 //! taken. The degree is 9 at every corner: the least degree certified (the pin's rule) steps
 //! with the setback, and the patch with it (row `PF8801`).
 
@@ -44,7 +44,7 @@ use scx_algo::bernstein::Bernstein2;
 use scx_num::dense::{AffineSolutions, affine_solutions};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
-use scx_num::qp::{QpOutcome, dual_qp};
+use scx_num::qp::{QpOutcome, dual_qp_until};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs_surface::NurbsSurface;
 
@@ -52,8 +52,8 @@ use super::affine::AffinePatch;
 use super::sector::{SectorRows, curvatures};
 use super::{
     FacePlane, FillSide, GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis,
-    bilinear_quad, central_quads, certify, combine, line, monomials, powers, product, rail_end,
-    raised, scaled_row, shift_sides, with_next,
+    bilinear_quad, central_quads, certify, combine, line, monomials, powers, product, programme,
+    rail_end, raised, scaled_row, shift_sides, with_next,
 };
 use crate::fill::{FillError, defect};
 
@@ -183,7 +183,8 @@ pub(crate) struct Frame {
 
 /// The G1 fill of the rounds and planes of `sides`, in their cycle (module docs), within
 /// `tolerance`, passing `holds` on the corner's side where it is given and lies over the base
-/// points' polygon. The solve is one unit of `work`, and each net certified one more.
+/// points' polygon. The fill is one unit of `work`, its programme what that charges
+/// ([`dual_qp_until`]), and each net certified one more.
 ///
 /// # Errors
 ///
@@ -260,9 +261,9 @@ pub(crate) fn graph_fill(
             of(&origin) - height,
         );
     }
-    // dual_qp fails only on dimensions or a table read past its end, both fixed by the
-    // construction above; an infeasible or stalled programme is an outcome
-    let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
+    // the solve fails only on the limits, and on dimensions or a table read past its end, both fixed
+    // by the construction above; an infeasible or stalled programme is an outcome
+    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.budget, work.stop).map_err(programme)?;
     let QpOutcome::Solved(t) = solve.outcome else {
         return not_certified();
     };
