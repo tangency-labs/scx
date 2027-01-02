@@ -4,4 +4,4 @@ by one translation or one turn, as a bulged spline top, its setbacks, its straig
 those places and no bound holds between them (`ChamferShape::sampled`). The reading decides that the strip goes along at
 its size, and so the shape of the result. A bulge or a slot wholly between two places is missed. The strip's two
 edges are compared with its setbacks at their middles once it is made. Owed: a bound between the places for any pair of
-faces. Under `Proofs::Sample` nothing is noted.
+faces. Noted under `Proofs::Prove` alone.

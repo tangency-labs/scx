@@ -221,9 +221,9 @@ pub fn kept_their_size(
 }
 
 /// Notes on `done`, a move with `strips`, that the shape of one of them was read at places alone: that reading decided that it
-/// goes along. Nothing under `Proofs::Sample`, which asks for no proof.
+/// goes along. Only where a proof is asked for (`Proofs::Prove`).
 pub fn owe_reading<K>(done: &mut Done<K>, strips: &[KeptStrip], cx: &mut Cx<'_>) {
-    if !cx.settings.proofs.samples() && strips.iter().any(|s| s.sampled) {
+    if cx.proves() && strips.iter().any(|s| s.sampled) {
         let mark = cx.scratch.owed_mark();
         cx.scratch.owe(Owed::StripShapeRead, None);
         done.settle(cx.scratch, mark);
