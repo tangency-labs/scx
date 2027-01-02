@@ -524,19 +524,26 @@ struct Place<'a> {
     read: bool,
 }
 
-/// Where the blend of `asks` on `body` ends, in the order of the edges.
+/// The first request for each edge, also used to recognise other picks at an end.
+fn first_asks(asks: &[BlendAsk]) -> BTreeMap<EdgeId, &BlendAsk> {
+    let mut picked = BTreeMap::new();
+    for ask in asks {
+        for &edge in &ask.edges {
+            picked.entry(edge).or_insert(ask);
+        }
+    }
+    picked
+}
+
+/// Where the blend on `body` ends, in the order of the edges.
 fn places<'a>(
     body: &Brep,
-    asks: &'a [BlendAsk],
+    picked: &BTreeMap<EdgeId, &'a BlendAsk>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Place<'a>>, InsertError> {
-    let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let mut out = Vec::new();
-    for &picked_edge in &picked {
-        let Some(ask) = asks.iter().find(|a| a.edges.contains(&picked_edge)) else {
-            continue;
-        };
+    for (&picked_edge, &ask) in picked {
         let edge = body
             .edge(picked_edge)
             .ok_or(InsertError::Plan(PlanError::Read {
@@ -548,7 +555,7 @@ fn places<'a>(
             continue;
         }
         for v in ends {
-            let Some((e, v)) = past_seams(body, &picked, (picked_edge, v), budget, stop)
+            let Some((e, v)) = past_seams(body, picked, (picked_edge, v), budget, stop)
                 .map_err(InsertError::Plan)?
             else {
                 continue;
@@ -558,7 +565,7 @@ fn places<'a>(
             };
             if vertex
                 .edges()
-                .any(|o| o.id() != e && picked.contains(&o.id()))
+                .any(|o| o.id() != e && picked.contains_key(&o.id()))
             {
                 continue;
             }
@@ -647,12 +654,12 @@ fn ends_of(
 ) -> Result<Vec<BlendEnd>, InsertError> {
     let stop = cx.stop;
     let mut flats = crate::flat::Flats::default();
-    let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let picked = first_asks(asks);
     // one edge alone keeps its face's far edge; every larger request rolls past it
     let keeps = opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1;
     let mut out = Vec::new();
     let mut boxes = Boxes::new();
-    for place in places(body, asks, budget, stop)? {
+    for place in places(body, &picked, budget, stop)? {
         let (e, v) = place.at;
         let end = End {
             body,
@@ -909,12 +916,12 @@ pub(crate) fn met_under_overhangs(
 /// themselves: there is no end.
 fn past_seams(
     body: &Brep,
-    picked: &BTreeSet<EdgeId>,
+    picked: &BTreeMap<EdgeId, &BlendAsk>,
     from: (EdgeId, VertexId),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(EdgeId, VertexId)>, PlanError> {
-    let until = |x| picked.contains(&x);
+    let until = |x| picked.contains_key(&x);
     let Pieces { at, closed, on, .. } = pieces(body, from, own_seam, until, budget, stop)?;
     Ok((!closed && !on).then_some(at))
 }
@@ -1551,12 +1558,12 @@ pub(crate) fn refuse_wide_on_nets(
         body.face(*f)
             .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
     };
-    let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let picked = first_asks(asks);
     if opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1 {
         return Ok(());
     }
     let mut boxes = Boxes::new();
-    for place in places(body, asks, budget, stop)? {
+    for place in places(body, &picked, budget, stop)? {
         let (e, v) = place.at;
         if !place.read || !place.faces.iter().any(net) {
             continue;
@@ -1706,7 +1713,8 @@ pub(crate) fn records_as_before(
     stop: &Stop,
 ) -> Vec<EndRecord> {
     // perf: the walk over the seams an edge is parted by, on no budget: the blend is built
-    let places = places(body, asks, &mut Budget::unlimited(), stop).unwrap_or_default();
+    let places =
+        places(body, &first_asks(asks), &mut Budget::unlimited(), stop).unwrap_or_default();
     places
         .into_iter()
         .map(|x| EndRecord {
@@ -1926,6 +1934,26 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
+
+    #[test]
+    fn the_first_pick_of_an_edge_decides_its_ends_in_edge_order() {
+        let edges = |ids: &[u32]| ids.iter().copied().map(EdgeId::from_raw).collect();
+        let ask = |ids: &[u32], radius| BlendAsk {
+            edges: edges(ids),
+            size: Size::Radius(Length::from_mm(radius)),
+            section: Section::Circle,
+        };
+        let asks = [ask(&[7, 2, 7], 1.0), ask(&[5, 2], 2.0)];
+        let picked = first_asks(&asks);
+        assert_eq!(
+            picked.keys().copied().collect::<Vec<_>>(),
+            edges(&[2, 5, 7])
+        );
+        assert_eq!(
+            picked.values().copied().collect::<Vec<_>>(),
+            [&asks[0], &asks[1], &asks[0]]
+        );
+    }
 
     fn prism(corners: &[[f64; 2]], frame: &Frame, high: f64) -> Brep {
         let doc = Document::default();
