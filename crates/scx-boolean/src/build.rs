@@ -2435,7 +2435,7 @@ fn selected(
     // `mixed` are the parts of one that a merge made: each may hold more than one operand face.
     let mut mixed: BTreeSet<FaceId> = BTreeSet::new();
     if !cellular {
-        for p in closed_gap::part(&mut m.draft, &shares, (doc, m.proofs), budget, stop)? {
+        for p in closed_gap::part(&mut m.draft, &shares, (doc, m.proofs, promotes), budget, stop)? {
             let of = (p.faces.first()).and_then(|f| shares.get(f));
             let shares = of.map_or(&[][..], Vec::as_slice);
             if !shares.is_empty() {

@@ -89,7 +89,7 @@ fn parted(body: &Brep, units: u64, stop: &Stop) -> (Result<(usize, Brep), Boolea
     let mut budget = Budget::new(units);
     let mut draft = body.edit();
     let none = Shares::new();
-    let with = (Document::default(), Proofs::Prove);
+    let with = (Document::default(), Proofs::Prove, true);
     let made = part(&mut draft, &none, with, &mut budget, stop);
     let done = made.map(|m| {
         let new = m.iter().map(|p| p.faces.len() - 1).sum();

@@ -37,7 +37,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{defect, unanswered, use_end};
+use super::{defect, use_end};
 use crate::classify::step;
 use crate::error::BooleanError;
 use crate::geom::Side;
@@ -113,13 +113,14 @@ pub(super) struct Parted {
 }
 
 /// Cuts the faces of `draft` at the gaps they run through (module docs). Gives each face that was
-/// parted. One that a merge made keeps its id on a part where its own share lies.
+/// parted. One that a merge made keeps its id on a part where its own share lies. With `promotes` a net
+/// that is a sphere, a cone or a cylinder is cut as that surface, which the result has it on.
 // perf: a look at the two walls of each straight edge beside a cylinder, in blocks, for a part of many
-// steps passes all its edges at each; and at each use of a flat face where a gap is found.
+// steps passes all its edges at each; and at each use of a face where a gap is found.
 pub(super) fn part(
     draft: &mut Draft,
     shares: &Shares,
-    (doc, proofs): (Document, Proofs),
+    (doc, proofs, promotes): (Document, Proofs, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Parted>, BooleanError> {
@@ -139,7 +140,7 @@ pub(super) fn part(
         let taken = if flat {
             flat_parts(draft, f, &gaps, zone.mm(), budget, stop)?
         } else {
-            curved_parts(draft, f, &gaps, (doc, proofs), budget, stop)?
+            curved_parts(draft, f, &gaps, (doc, proofs, promotes), budget, stop)?
         };
         let Some(Taken {
             cuts,
@@ -202,7 +203,22 @@ pub(super) fn part(
             continue;
         }
         // a cut with one face on both sides parts nothing
-        draft.take_out_slits(cuts, zone);
+        let mut ends = BTreeSet::new();
+        for &e in cuts.iter().filter(|_| was.is_some()) {
+            step(budget, stop)?;
+            // one that a part was sewn across is gone
+            ends.extend(draft.edge(e).into_iter().flat_map(scx_brep::Edge::ends));
+        }
+        let gone = draft.take_out_slits(cuts, zone);
+        if let Some(was) = was.filter(|_| !gone.is_empty()) {
+            // nor does the place where it met a seam
+            for v in ends {
+                if was.vertex(v).is_none() {
+                    pay(draft.edge_slots() / BLOCK + 1, budget, stop)?;
+                    let _kept = draft.join_edges_at(v, &BTreeSet::new(), &doc);
+                }
+            }
+        }
         out.push(Parted { faces, held });
     }
     Ok(out)
@@ -309,13 +325,15 @@ fn curved_parts(
     draft: &mut Draft,
     f: FaceId,
     gaps: &Gaps,
-    with: (Document, Proofs),
+    with: (Document, Proofs, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Taken>, BooleanError> {
     let (cuts, Some(was)) = curved::cut(draft, f, gaps, with, budget, stop)? else {
         return Ok(None);
     };
+    let uses = draft.face(f).ok_or_else(defect)?.uses().count();
+    pay(uses, budget, stop)?;
     let loops = draft.face(f).ok_or_else(defect)?.record().loops.clone();
     let parts = match regions(draft, f, loops, budget, stop)? {
         Some(parts) => joined(parts, |e| cuts.new.contains(&e) || cuts.own.contains(&e)),
@@ -374,8 +392,13 @@ fn lies_in(
                 Point2::new(at.x, at.y)
             } else {
                 step(budget, stop)?;
-                let uv = surface.invert(p, None, None, budget, stop);
-                uv.map_err(|_| unanswered(budget, stop))?.foot().at
+                let Ok(uv) = surface.invert(p, None, None, budget, stop) else {
+                    // spent or stopped, or no one place: the next point is asked
+                    stop.check()?;
+                    budget.charge(0)?;
+                    continue;
+                };
+                uv.foot().at
             };
             let mut of = None;
             let mut told = true;
@@ -409,26 +432,62 @@ fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
 }
 
 /// The edges of `draft` that part two faces at the end of a gap closed before: those from the one line
-/// of the gap to the other. (The rest of a wall's own rim goes the same way, between other faces.)
+/// of the gap to the other, whole or in the pieces a seam or a pole in the gap leaves of it. (The rest of a
+/// wall's own rim goes the same way, between other faces.)
 pub(super) fn ends(
     draft: &Draft,
     zone: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeSet<EdgeId>, BooleanError> {
-    let beside = lines(draft, zone.mm(), budget, stop)?.beside;
+    let Gaps { beside, touches } = lines(draft, zone.mm(), budget, stop)?;
     let mut out = BTreeSet::new();
     if beside.is_empty() {
         return Ok(out);
     }
+    let at = |v: VertexId| Ok::<_, BooleanError>(draft.vertex(v).ok_or_else(defect)?.point());
+    // the places inside a gap that an edge from one of its lines leads to
+    let mut inside: BTreeMap<VertexId, BTreeSet<[Wall; 2]>> = BTreeMap::new();
     for e in draft.edges() {
         step(budget, stop)?;
-        let [a, b] = e.ends().map(|v| beside.get(&v));
-        if let (Some(a), Some(b)) = (a, b) {
-            pay(a.len() * b.len(), budget, stop)?;
-            if a.iter().any(|(w, side)| b.contains(&(*w, !side))) {
-                out.insert(e.id());
+        let [v, w] = e.ends();
+        match (beside.get(&v), beside.get(&w)) {
+            (Some(a), Some(b)) => {
+                pay(a.len() * b.len(), budget, stop)?;
+                if a.iter().any(|(w, side)| b.contains(&(*w, !side))) {
+                    out.insert(e.id());
+                }
             }
+            (Some(of), None) | (None, Some(of)) => {
+                let (line, other) = if beside.contains_key(&v) {
+                    (v, w)
+                } else {
+                    (w, v)
+                };
+                pay(of.len(), budget, stop)?;
+                for (walls, _) in of {
+                    let touch = touches.get(walls).ok_or_else(defect)?;
+                    let [far, p] = [line, other].map(|v| at(v).map(|p| touch.turned(p - touch.at)));
+                    let (far, p) = (far?, p?);
+                    if p.x.abs() < far.x.abs() && p.y.abs() <= 2.0 * zone.mm() {
+                        inside.entry(other).or_default().insert(*walls);
+                        out.insert(e.id());
+                    }
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    if inside.is_empty() {
+        return Ok(out);
+    }
+    // the pieces between two such places
+    for e in draft.edges() {
+        step(budget, stop)?;
+        if let [Some(a), Some(b)] = e.ends().map(|v| inside.get(&v))
+            && !a.is_disjoint(b)
+        {
+            out.insert(e.id());
         }
     }
     Ok(out)

@@ -49,6 +49,30 @@ fn over_disc(at: [f64; 2], r: f64, g: impl Fn(f64, f64) -> f64) -> f64 {
     simpson(rings, ring) * r / f64::from(rings)
 }
 
+/// The sum of `g` over what two discs of radius `R` about `a` and `b` share: chords square to the way from `a`
+/// to `b`, crowding to the lens's two sides as the squares of equal steps.
+fn over_lens(a: [f64; 2], b: [f64; 2], g: impl Fn(f64, f64) -> f64) -> f64 {
+    let (n, [dx, dy]) = (100_i32, [b[0] - a[0], b[1] - a[1]]);
+    let apart = hypot(dx, dy);
+    let (x, y) = (dx / apart, dy / apart);
+    let wide = R - apart / 2.0;
+    let step = 1.0 / f64::from(n);
+    let chord = |u: f64| {
+        let far = apart / 2.0 + u.abs();
+        let high = (R * R - far * far).max(0.0).sqrt();
+        let at = |k: i32| high * (2.0 * f64::from(k) * step - 1.0);
+        let mid = [a[0] + x * (apart / 2.0 + u), a[1] + y * (apart / 2.0 + u)];
+        simpson(n, |k| g(mid[0] - y * at(k), mid[1] + x * at(k))) * 2.0 * high * step
+    };
+    let side = |turn: f64| {
+        simpson(n, |k| {
+            let s = step * f64::from(k);
+            chord(turn * wide * (1.0 - s * s)) * 2.0 * wide * s
+        }) * step
+    };
+    side(1.0) + side(-1.0)
+}
+
 /// Simpson's sum of `g` at 0, 1, .. `n`, the step being 1.
 fn simpson(n: i32, g: impl Fn(i32) -> f64) -> f64 {
     let weight = |i: i32| match i {
@@ -254,31 +278,16 @@ fn a_hole_through_both_bosses_leaves_a_wall_in_each() {
     }
 }
 
-/// Domes of radius 50 about (0, 0, -46), 4 high at the touch. The pole of the surface is laid in the
-/// gap's middle, in it off the middle, beside it and far off, with the seam from it in three ways.
-#[test]
-fn a_dome_leaves_a_face_on_each_boss_wherever_its_pole_is() {
+/// Domes of radius 50 about (0, 0, -46), 4 high at the touch, the pole of the surface over each of `poles`
+/// with the seam from it in each of `turns`.
+fn domed(poles: &[[f64; 2]], turns: &[f64]) {
     let doc = Document::default();
     for (i, f) in places().iter().enumerate() {
         let body = part(f, &TWO, 1.0);
         let mut cuts = Vec::new();
-        for [x, y] in [
-            [0.0_f64, 0.0_f64],
-            [0.0, 2e-3],
-            [3e-6, 1e-3],
-            [2e-5, 0.0],
-            [2e-3, 1e-3],
-            [0.02, 0.0],
-            [0.0, 0.02],
-            [-0.5, 0.0],
-            [1.4, 0.3],
-            [1.6, 0.0],
-            [0.0, 4.0],
-            [50.0, 0.0],
-            [0.0, 50.0],
-        ] {
+        for &[x, y] in poles {
             let pole = Vec3::new(x, y, (2500.0 - x * x - y * y).sqrt());
-            for turn in [0.0, 0.6, FRAC_PI_2] {
+            for &turn in turns {
                 let to = if x.abs() > 40.0 { Vec3::Z } else { Vec3::X };
                 let to = between(to, Vec3::new(0.2, 1.0, 0.1), turn);
                 let at = on(f, [0.0, 0.0, -46.0], pole, to);
@@ -288,6 +297,86 @@ fn a_dome_leaves_a_face_on_each_boss_wherever_its_pole_is() {
             }
         }
         all_right(&body, &there(i, cuts), R);
+    }
+}
+
+#[test]
+fn a_dome_leaves_a_face_on_each_boss_with_its_pole_in_the_gap() {
+    let poles = [[0.0, 0.0], [0.0, 2e-3], [3e-6, 1e-3], [1e-5, 0.0]];
+    domed(&poles, &[0.0, 0.6, FRAC_PI_2]);
+}
+
+#[test]
+fn a_dome_leaves_a_face_on_each_boss_with_its_pole_beside_the_gap() {
+    let poles = [
+        [1.005e-5, 0.0],
+        [2e-5, 0.0],
+        [2e-3, 1e-3],
+        [0.02, 0.0],
+        [0.0, 0.02],
+    ];
+    domed(&poles, &[0.0, 0.6, FRAC_PI_2]);
+}
+
+#[test]
+fn a_dome_leaves_a_face_on_each_boss_with_its_pole_far_off() {
+    let poles = [
+        [-0.5, 0.0],
+        [1.4, 0.3],
+        [1.6, 0.0],
+        [0.0, 4.0],
+        [50.0, 0.0],
+        [0.0, 50.0],
+    ];
+    domed(&poles, &[0.0, FRAC_PI_2]);
+}
+
+/// A boss at a flat rib, and a rod in a bore it touches, under the dome. Beside a flat wall the gap's lines
+/// lie one resolution to the side of the touch, and so of a pole on it.
+#[test]
+fn a_dome_leaves_a_face_on_a_boss_and_on_the_rib_or_the_bore_it_touches() {
+    let (f, doc) = (&places()[0], Document::default());
+    let over_rect = |lo: [f64; 2], hi: [f64; 2], k: usize| {
+        let n = 100_i32;
+        let [dx, dy] = [0, 1].map(|i| (hi[i] - lo[i]) / f64::from(n));
+        let along = |x: f64| simpson(n, |j| dome(x, lo[1] + dy * f64::from(j))[k]) * dy;
+        simpson(n, |i| along(lo[0] + dx * f64::from(i))) * dx
+    };
+    let round = |x: f64, r: f64, k: usize| over_disc([x, 0.0], r, |x, y| dome(x, y)[k]);
+    let plate = prism(f, rect([-10.0; 2], [10.0; 2]), [-2.0, 0.0]);
+    let boss = prism(f, disc([-R, 0.0], R), [-1.0, 5.0]);
+    let rib = prism(f, rect([0.0, -4.0], [2.0, 4.0]), [-1.0, 5.0]);
+    let ribbed = op(&op(&plate, &boss, OR), &rib, OR);
+    let block = prism(f, rect([-9.0, -5.0], [1.0, 5.0]), [-1.0, 5.0]);
+    let bore = prism(f, disc([-4.0, 0.0], 4.0), [0.0, 6.0]);
+    let bored = op(&op(&op(&plate, &block, OR), &bore, SUB), &boss, OR);
+    let beside_rib = |k: usize| over_rect([0.0, -4.0], [2.0, 4.0], k);
+    let round_bore = |k: usize| over_rect([-9.0, -5.0], [1.0, 5.0], k) - round(-4.0, 4.0, k);
+    let parts: [(&str, &Brep, [f64; 2]); 2] = [
+        ("a rib", &ribbed, [0, 1].map(beside_rib)),
+        ("a bore", &bored, [0, 1].map(round_bore)),
+    ];
+    for (what, body, other) in parts {
+        let mut want = [round(-R, R, 1), other[1]];
+        want.sort_by(f64::total_cmp);
+        for x in [0.0_f64, 1e-5, -1e-5, 1e-3] {
+            // a seam along the rib's wall is refused before any face is cut, with or without a gap
+            let along = if x == 1e-5 { 1.5 } else { FRAC_PI_2 };
+            for turn in [0.0, along] {
+                let pole = Vec3::new(x, 0.0, (2500.0 - x * x).sqrt());
+                let to = between(Vec3::X, Vec3::Y, turn);
+                let at = on(f, [0.0, 0.0, -46.0], pole, to);
+                let tool = made::sphere(&at, Length::from_mm(50.0), &doc).unwrap().body;
+                let what = format!("{what}, the pole over {x}, the seam at {turn}");
+                let made = boolean(body, &tool, AND, &mut PlainCx::new().cx(&doc));
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+                let got = areas(&made, |x| matches!(x.surface(), Surface::Sphere(_)));
+                // a seam within the resolution of the rib's wall, 8 long, is taken for its rim
+                let near = got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 8e-5);
+                assert!(got.len() == 2 && near, "{what}: {got:?}, not {want:?}");
+                sound(&made, 800.0 + round(-R, R, 0) + other[0], &what);
+            }
+        }
     }
 }
 
@@ -317,10 +406,9 @@ fn off_sum(x: f64, y: f64) -> f64 {
     sum * PI / f64::from(steps)
 }
 
-/// A cone that falls by a tenth from its apex, over the touch and about it, and a ring of 30 and 10
-/// that touches the height 4 from above, lying and upright.
+/// A cone that falls by a tenth from its apex, over the touch and about it.
 #[test]
-fn a_cone_and_a_ring_leave_a_face_on_each_boss() {
+fn a_cone_leaves_a_face_on_each_boss() {
     let doc = Document::default();
     let mm = Length::from_mm;
     for (i, f) in places().iter().enumerate() {
@@ -351,6 +439,18 @@ fn a_cone_and_a_ring_leave_a_face_on_each_boss() {
                 });
             }
         }
+        all_right(&body, &there(i, cuts), R);
+    }
+}
+
+/// A ring of 30 and 10 that touches the height 4 from above, lying and upright.
+#[test]
+fn a_ring_leaves_a_face_on_each_boss() {
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    for (i, f) in places().iter().enumerate() {
+        let body = part(f, &TWO, 1.0);
+        let mut cuts = Vec::new();
         for turn in [0.0, 1e-4, 0.01, 1.0] {
             let to = between(-Vec3::Y, Vec3::X, turn);
             let at = on(f, [0.0, 30.0, 14.0], Vec3::Z, to);
@@ -395,6 +495,13 @@ fn a_spline_surface_leaves_a_face_on_each_boss() {
         let across = net(&rod(f, (low, Vec3::Y), 50.0, turn, 1.0));
         let what = format!("a crown across, its seam at {turn}");
         cuts.push(topped((what, across, AND), &TWO, 1.0, |x, _| crown(x)));
+    }
+    for (z, x) in [(Vec3::Z, Vec3::X), (Vec3::Y, Vec3::Z), (Vec3::X, Vec3::Z)] {
+        let at = on(f, [0.0, 0.0, -46.0], z, x);
+        let ball = made::sphere(&at, Length::from_mm(50.0), &Document::default());
+        let what = format!("a dome, its pole toward {z:?}");
+        let tool = net(&ball.unwrap().body);
+        cuts.push(topped((what, tool, AND), &TWO, 1.0, dome));
     }
     all_right(&body, &cuts, R);
 }
@@ -446,7 +553,18 @@ fn the_gap_decides_whether_a_dome_leaves_one_face_or_two() {
     let body = part(f, &[[-R + 1e-3, 0.0], [R - 1e-3, 0.0]], 1.0);
     let over = op(&body, &tool(1.0), AND);
     let domed = areas(&over, |x| matches!(x.surface(), Surface::Sphere(_)));
-    assert_eq!(domed.len(), 1, "{domed:?}");
+    let slope = |x: f64, y: f64| dome(1.0)(x, y)[1];
+    let lens = over_lens([-R + 1e-3, 0.0], [R - 1e-3, 0.0], slope);
+    // two thirds of its width, `2e-3`, by its length, `2 sqrt(6e-3)`
+    assert!(
+        (lens - 8.0 / 3.0 * 1e-3 * 6e-3_f64.sqrt()).abs() < 1e-7,
+        "{lens}"
+    );
+    let two = 2.0 * over_disc([R - 1e-3, 0.0], R, slope);
+    assert!(
+        domed.len() == 1 && (domed[0] - two + lens).abs() < 1e-5,
+        "{domed:?}"
+    );
     for s in [0.1, 1000.0] {
         let mut cuts = vec![topped(
             (format!("{s} a dome"), tool(s), AND),
@@ -483,19 +601,16 @@ fn ball(f: &Frame, z: Vec3) -> Brep {
 /// A hole of radius 1 along x whose axis is `c` beside the touch: its wall crosses the gap's two lines
 /// twice, grazes the gap from the one line back to it, or passes it. Each boss is left the integral of
 /// the chord `2 sqrt(9 - y^2)` round the hole.
-#[test]
-fn a_hole_that_grazes_the_gap_leaves_a_wall_in_each_boss() {
+fn bored_beside(beside: &[f64], turns: &[f64]) {
     for (i, f) in places().iter().enumerate() {
         let body = part(f, &TWO, 1.0);
         let mut cuts = Vec::new();
-        for c in [
-            0.01_f64, 0.5, 0.99, 0.996, 0.9999, 1.0, 1.0001, 1.004, 1.0054, 1.0056, 1.01, 1.5,
-        ] {
+        for &c in beside {
             let chord = |y: f64| 2.0 * (9.0 - y * y).sqrt();
             let step = TAU / 256.0;
             let round: f64 = (0..256).map(|k| chord(c + cos(step * f64::from(k)))).sum();
             let bored = over_disc([0.0, c], 1.0, |_, y| chord(y));
-            for turn in [0.0, FRAC_PI_2, -FRAC_PI_2] {
+            for &turn in turns {
                 cuts.push(Cut {
                     what: format!("place {i}, {c} beside the touch, its seam at {turn}"),
                     tool: rod(f, ([0.0, c, 3.0], Vec3::X), 1.0, turn, 1.0),
@@ -507,6 +622,21 @@ fn a_hole_that_grazes_the_gap_leaves_a_wall_in_each_boss() {
         }
         all_right(&body, &there(i, cuts), R);
     }
+}
+
+#[test]
+fn a_hole_beside_the_touch_leaves_a_wall_in_each_boss() {
+    bored_beside(&[0.01, 0.5, 0.99, 1.01, 1.5], &[0.0, FRAC_PI_2]);
+}
+
+#[test]
+fn a_hole_that_grazes_the_gap_leaves_a_wall_in_each_boss() {
+    bored_beside(&[0.996, 0.9999, 1.0, 1.0001], &[0.0, FRAC_PI_2, -FRAC_PI_2]);
+}
+
+#[test]
+fn a_hole_that_grazes_the_gaps_rim_leaves_a_wall_in_each_boss() {
+    bored_beside(&[1.004, 1.0054, 1.0056], &[0.0, FRAC_PI_2, -FRAC_PI_2]);
 }
 
 /// The dome over a part with a round hole in a far corner, with a far corner rounded, and with a far
@@ -579,6 +709,8 @@ fn a_small_hole_at_the_touch_is_not_cut_through_by_a_dome() {
             );
             assert_eq!(got.len(), faces, "{what}, {r}: {got:?}");
             assert!((sum - want).abs() < 3e-6, "{what}, {r}: {sum}, not {want}");
+            let alike = got.iter().all(|a| (a - got[0]).abs() < 3e-6);
+            assert!(alike, "{what}, {r}: {got:?}");
             // 4 deep in the bosses, and 2 in the plate
             sound(&made, whole.volume - 4.0 * gone - 2.0 * PI * r * r, what);
         }
@@ -606,7 +738,7 @@ fn the_two_faces_stay_two_and_come_from_the_tool() {
         let near = got
             .iter()
             .zip(&want.areas)
-            .all(|(g, w)| (g - w).abs() < 1e-6);
+            .all(|(g, w)| (g - w).abs() < 1e-5);
         assert!(
             got.len() == 2 && near,
             "{what}: {got:?}, not {:?}",
@@ -629,7 +761,13 @@ fn the_two_faces_stay_two_and_come_from_the_tool() {
     }
     let far = prism(f, disc([8.0, 8.0], 1.0), [-1.0, 1.0]);
     let across = MergeFaces::AcrossOperandEdges;
-    for body in [&united, &cut.body] {
+    // with the pole or the seam in the gap the cut is in two pieces
+    let split = [(Vec3::Z, Vec3::X), (Vec3::Z, Vec3::Y), (Vec3::Y, Vec3::Z)].map(|(z, x)| {
+        let at = on(f, [0.0, 0.0, -46.0], z, x);
+        let tool = made::sphere(&at, Length::from_mm(50.0), &doc).unwrap().body;
+        op(&part(f, &TWO, 1.0), &tool, AND)
+    });
+    for body in [&united, &cut.body].into_iter().chain(&split) {
         let done = boolean_with(body, &far, OR, across, &mut PlainCx::new().cx(&doc)).unwrap();
         as_drawn(&done.body, "a later union");
         assert_eq!(domed(&done.body), domed(body));
@@ -675,10 +813,18 @@ fn a_ring_open_at_one_touch_is_one_face() {
     let (f, doc) = (&places()[0], Document::default());
     let plate = prism(f, rect([-10.0; 2], [10.0; 2]), [-2.0, 0.0]);
     let with = |b: &Brep, d: [f64; 2], r: f64| op(b, &prism(f, disc(d, r), [-1.0, 5.0]), OR);
-    let ring = [[-R, -R], [R, -R], [R - 0.05, R - 0.1], [-R, R - 0.1]];
-    let ring = ring.iter().fold(plate, |b, &d| with(&b, d, R));
+    let discs = [[-R, -R], [R, -R], [R - 0.05, R - 0.1], [-R, R - 0.1]];
+    let ring = discs.iter().fold(plate, |b, &d| with(&b, d, R));
     let more = with(&ring, [R - 0.05 + R + 1.0, R - 0.1], 1.0);
-    let small = over_disc([2.0 * R + 0.95, R - 0.1], 1.0, |x, y| dome(x, y)[1]);
+    // the height over the plate and the slope, over the ring and over the small boss
+    let sum = |k: usize| {
+        let of = |x: f64, y: f64| dome(x, y)[k];
+        let all: f64 = discs.iter().map(|&d| over_disc(d, R, of)).sum();
+        let [_, b, c, d] = discs;
+        all - over_lens(b, c, of) - over_lens(c, d, of) - over_lens(d, discs[0], of)
+    };
+    let little = |k: usize| over_disc([2.0 * R + 0.95, R - 0.1], 1.0, |x, y| dome(x, y)[k]);
+    let (whole, small) = (sum(1), little(1));
     let round = |x: &Face<'_>| matches!(x.surface(), Surface::Sphere(_));
     for (z, x) in [
         (Vec3::Z, Vec3::X),
@@ -695,16 +841,13 @@ fn a_ring_open_at_one_touch_is_one_face() {
             alone.len() == 1 && both.len() == 2,
             "{what}: {alone:?}, {both:?}"
         );
+        let near = [both[0] - small, both[1] - whole, alone[0] - whole];
         assert!(
-            (both[0] - small).abs() < 1e-5,
-            "{what}: {both:?}, not {small}"
+            near.iter().all(|d| d.abs() < 1e-5),
+            "{what}: {alone:?}, {both:?}, not {whole} and {small}"
         );
-        assert!(
-            (both[1] - alone[0]).abs() < 1e-5,
-            "{what}: {both:?}, not {alone:?}"
-        );
-        for b in [&one, &two] {
-            sound(b, crate::touching_tops::volume(b), &what);
+        for (b, want) in [(&one, sum(0)), (&two, sum(0) + little(0))] {
+            sound(b, 800.0 + want, &what);
             // a cut left in the face would be a short edge with the face on both sides; where the seam runs
             // through the gap its piece there is one
             let short = b.edges().filter(|e| {

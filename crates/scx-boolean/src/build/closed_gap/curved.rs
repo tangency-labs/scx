@@ -42,6 +42,10 @@ use crate::split_faces::{Meet, plane_roots};
 /// A bow no larger than this is the rounding of a straight way (mm).
 const STRAIGHT: f64 = 1e-10;
 
+/// A way turns at a pole within the resolution of it, and a little beyond: between a cylinder and a plane
+/// the lines of a gap lie just that far to the side, and a way a rounding farther off would pass it.
+const AT_POLE: f64 = 1.01;
+
 /// How often a point is taken back to the surface and to the plane of a way before it is given up.
 const TURNS: usize = 32;
 
@@ -89,37 +93,68 @@ pub(super) struct Cuts {
 
 /// Cuts the curved face `f` of `draft` at each gap it runs through, where that is proved. Beside the cuts it
 /// gives `draft` as it was, where there is one.
-// perf: a look at each use of a curved face where a gap is found; a copy of the draft for each way cut.
+// perf: a look at each use of a curved face where a gap is found; there its region is read once, as no
+// cut changes it, and a copy of the draft is made for each way cut.
 pub(super) fn cut(
     draft: &mut Draft,
     f: FaceId,
     gaps: &Gaps,
-    (doc, proofs): (Document, Proofs),
+    (doc, proofs, promotes): (Document, Proofs, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Cuts, Option<Draft>), BooleanError> {
-    let (mut cuts, mut before) = (Cuts::default(), None);
-    for (walls, feet) in feet(draft, f, gaps, budget, stop)? {
+    let (mut cuts, mut laid) = (Cuts::default(), false);
+    let feet = feet(draft, f, gaps, budget, stop)?;
+    if feet.is_empty() {
+        return Ok((cuts, None));
+    }
+    // now and not with the result's other nets: a piece of a net is not always written as the whole is
+    if promotes {
+        crate::analytics::add_to(draft, f, doc, proofs, budget, stop)?;
+    }
+    pay(draft.edge_slots() / BLOCK + 1, budget, stop)?;
+    let whole = draft.clone();
+    (whole.face(f).ok_or_else(defect)?)
+        .read_region_within(budget, stop)
+        .map_err(|e| match e {
+            CurveError::Exhausted(x) => BooleanError::from(x),
+            CurveError::Stopped => BooleanError::Cancelled,
+            _ => defect(),
+        })?;
+    let mut poles = Vec::new();
+    for u in whole.face(f).ok_or_else(defect)?.uses() {
+        step(budget, stop)?;
+        if matches!(
+            u.edge().ok_or_else(defect)?.shape(),
+            Some(EdgeShape::Collapsed)
+        ) {
+            let v = u.start().ok_or_else(defect)?;
+            poles.push((v.id(), v.point()));
+        }
+    }
+    for (walls, feet) in feet {
         let look = Look {
+            whole: &whole,
+            poles: &poles,
             f,
             touch: *gaps.touches.get(&walls).ok_or_else(defect)?,
             half: feet.iter().fold(0.0, |h: f64, p| h.max(p.across.abs())),
             zone: doc.resolution().zone().mm(),
         };
-        for way in look.ways(draft, &feet, budget, stop)? {
+        for way in look.ways(&feet, budget, stop)? {
             let Some(legs) = look.legs(draft, &way, &cuts, budget, stop)? else {
                 continue;
             };
             pay(draft.edge_slots() / BLOCK + 1, budget, stop)?;
             let was = draft.clone();
             if lay(draft, f, &legs, &mut cuts, (doc, proofs), budget, stop)? {
-                before.get_or_insert(was);
+                laid = true;
             } else {
                 *draft = was;
             }
         }
     }
-    Ok((cuts, before))
+    Ok((cuts, laid.then_some(whole)))
 }
 
 /// The vertices of `f` on the lines of each gap of two other walls, where there are two or more.
@@ -158,7 +193,11 @@ fn feet(
 }
 
 /// One gap, seen from the curved face `f`.
-struct Look {
+struct Look<'a> {
+    /// The draft before the first cut: a cut changes neither the face's surface nor its region.
+    whole: &'a Draft,
+    /// The surface's poles the face reaches.
+    poles: &'a [(VertexId, Point3)],
     f: FaceId,
     touch: Touch,
     /// Half the gap's width, from the touch to either line.
@@ -166,26 +205,14 @@ struct Look {
     zone: f64,
 }
 
-impl Look {
+impl Look<'_> {
     /// The ways of the face between `feet`, the shortest first, each foot the end of one.
     fn ways(
         &self,
-        draft: &Draft,
         feet: &[Foot],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Way>, BooleanError> {
-        let face = draft.face(self.f).ok_or_else(defect)?;
-        let mut poles: Vec<(VertexId, Point3)> = Vec::new();
-        for u in face.uses() {
-            if matches!(
-                u.edge().ok_or_else(defect)?.shape(),
-                Some(EdgeShape::Collapsed)
-            ) {
-                let v = u.start().ok_or_else(defect)?;
-                poles.push((v.id(), v.point()));
-            }
-        }
         let in_gap = |p: Point3| self.touch.turned(p - self.touch.at).x.abs() < self.half;
         let mut pairs: Vec<(f64, [Foot; 2])> = Vec::new();
         for (i, &a) in feet.iter().enumerate() {
@@ -206,11 +233,12 @@ impl Look {
             }
             let mid = a.at.midpoint(b.at);
             let off = |p: Point3| (p - a.at).dot(self.touch.out).abs();
-            let pole = (poles.iter().copied())
-                .find(|&(_, p)| off(p) <= self.zone && in_gap(p) && p.distance(mid) <= long);
+            let pole = (self.poles.iter().copied()).find(|&(_, p)| {
+                off(p) <= AT_POLE * self.zone && in_gap(p) && p.distance(mid) <= long
+            });
             let on_way = pole.is_some()
                 || self
-                    .foot(draft, mid, Some(a.at), budget, stop)?
+                    .foot(mid, Some(a.at), budget, stop)?
                     .is_some_and(|p| in_gap(p) && p.distance(mid) <= 0.5 * long);
             if on_way {
                 taken.extend(ends.map(|e| e.v));
@@ -224,14 +252,13 @@ impl Look {
     /// through that point along the gap. `None` where it is not found.
     fn foot(
         &self,
-        draft: &Draft,
         mut p: Point3,
         through: Option<Point3>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Point3>, BooleanError> {
         for _ in 0..TURNS {
-            let Some((_, q)) = self.uv(draft, p, budget, stop)? else {
+            let Some((_, q)) = self.uv(p, budget, stop)? else {
                 return Ok(None);
             };
             let off = through.map_or(0.0, |o| (q - o).dot(self.touch.out));
@@ -247,13 +274,12 @@ impl Look {
     /// axis of a hole.
     fn uv(
         &self,
-        draft: &Draft,
         p: Point3,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(Point2, Point3)>, BooleanError> {
         step(budget, stop)?;
-        let face = draft.face(self.f).ok_or_else(defect)?;
+        let face = self.whole.face(self.f).ok_or_else(defect)?;
         let (surface, domain) = (face.surface(), face.uv_box());
         let Ok(found) = surface.invert(p, None, domain.as_ref(), budget, stop) else {
             // spent or stopped, or told no point
@@ -276,16 +302,13 @@ impl Look {
         stop: &Stop,
     ) -> Result<Option<Vec<Leg>>, BooleanError> {
         let face = draft.face(self.f).ok_or_else(defect)?;
-        face.read_region_within(budget, stop).map_err(|e| match e {
-            CurveError::Exhausted(x) => BooleanError::from(x),
-            CurveError::Stopped => BooleanError::Cancelled,
-            _ => defect(),
-        })?;
         let [a, b] = way.ends;
         let mut stretches = vec![[(a.v, a.at), (b.v, b.at)]];
         if let Some(p) = way.pole {
             stretches = vec![[(a.v, a.at), p], [p, (b.v, b.at)]];
         }
+        let uses: usize = (face.record().loops.iter()).map(|l| l.uses.len()).sum();
+        pay(uses / BLOCK + 1, budget, stop)?;
         let edges: BTreeSet<EdgeId> = face
             .record()
             .loops
@@ -296,19 +319,19 @@ impl Look {
         for [(v, p), (w, q)] in stretches {
             // in the plane of the gap, or up a meridian to the pole
             let through = way.pole.is_none().then_some(p);
-            let Some(m) = self.foot(draft, p.midpoint(q), through, budget, stop)? else {
+            let Some(m) = self.foot(p.midpoint(q), through, budget, stop)? else {
                 return Ok(None);
             };
-            if !self.runs_on(draft, m, budget, stop)? {
+            if !self.runs_on(m, budget, stop)? {
                 return Ok(None);
             }
             let Some(mut arc) = Arc::through([p, m, q], self.touch.out) else {
                 return Ok(None);
             };
             let mut ends = [v, w];
-            if !self.holds(draft, &arc, budget, stop)? {
+            if !self.holds(&arc, budget, stop)? {
                 // beside the apex of a cone
-                let Some((conic, turned)) = self.section(draft, [p, m, q]) else {
+                let Some((conic, turned)) = self.section([p, m, q]) else {
                     return Ok(None);
                 };
                 arc = conic;
@@ -326,16 +349,18 @@ impl Look {
                 let over = Extent1d::new(from, to).ok_or_else(defect)?;
                 let ends = [start, end];
                 let mid = arc.curve.point(over.mid());
+                pay(edges.len() / BLOCK + 1, budget, stop)?;
                 if let Some(e) = self.seam_along(draft, ends, mid, &edges) {
                     out.push(Leg { ends, on: Ok(e) });
                     continue;
                 }
                 let long = arc.curve.point(from).distance(arc.curve.point(to));
-                let Some((uv, _)) = self.uv(draft, mid, budget, stop)? else {
+                let Some((uv, _)) = self.uv(mid, budget, stop)? else {
                     return Ok(None);
                 };
                 let mut charge = |n: u64| crate::geom::pay(n, budget, stop);
-                let within = face.contains_uv_by(uv, &mut charge)? == Some(UvSide::Inside);
+                let whole = self.whole.face(self.f).ok_or_else(defect)?;
+                let within = whole.contains_uv_by(uv, &mut charge)? == Some(UvSide::Inside);
                 if long <= self.zone
                     || !within
                     || !self.is_clear(draft, (&arc, over), ends, &places, &edges, budget, stop)?
@@ -354,16 +379,10 @@ impl Look {
 
     /// Whether the face runs on from `m` on a way to both sides of the gap, past the resolution: not where
     /// the rim of one side alone runs beside it.
-    fn runs_on(
-        &self,
-        draft: &Draft,
-        m: Point3,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, BooleanError> {
-        let face = draft.face(self.f).ok_or_else(defect)?;
+    fn runs_on(&self, m: Point3, budget: &mut Budget, stop: &Stop) -> Result<bool, BooleanError> {
+        let face = self.whole.face(self.f).ok_or_else(defect)?;
         for by in [0.5 * self.half, -0.5 * self.half] {
-            let Some((uv, _)) = self.uv(draft, m + self.touch.out * by, budget, stop)? else {
+            let Some((uv, _)) = self.uv(m + self.touch.out * by, budget, stop)? else {
                 return Ok(false);
             };
             let mut charge = |n: u64| crate::geom::pay(n, budget, stop);
@@ -379,16 +398,10 @@ impl Look {
     }
 
     /// Whether `arc` keeps to the surface at its quarters too.
-    fn holds(
-        &self,
-        draft: &Draft,
-        arc: &Arc,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, BooleanError> {
+    fn holds(&self, arc: &Arc, budget: &mut Budget, stop: &Stop) -> Result<bool, BooleanError> {
         for k in [0.25, 0.75] {
             let p = arc.curve.point(arc.over.min() + k * arc.over.length());
-            let on = self.uv(draft, p, budget, stop)?;
+            let on = self.uv(p, budget, stop)?;
             if !on.is_some_and(|(_, q)| q.distance(p) <= 0.5 * self.zone) {
                 return Ok(false);
             }
@@ -398,8 +411,8 @@ impl Look {
 
     /// The hyperbola that is a cone's own section by the gap's plane through three points, and whether it runs
     /// from the last to the first. `None` for any other surface or section.
-    fn section(&self, draft: &Draft, [p, m, q]: [Point3; 3]) -> Option<(Arc, bool)> {
-        let face = draft.face(self.f)?;
+    fn section(&self, [p, m, q]: [Point3; 3]) -> Option<(Arc, bool)> {
+        let face = self.whole.face(self.f)?;
         let (Surface::Cone(_), Some(over)) = (face.surface(), face.uv_box()) else {
             return None;
         };
@@ -478,6 +491,7 @@ impl Look {
         let own = ends.map(Place::At);
         let whole = [(first, own[0]), (last, own[1])];
         let mut out = Vec::new();
+        pay(edges.len() / BLOCK + 1, budget, stop)?;
         for &e in edges {
             if !self.is_seam(draft, e)
                 || self.is_clear_of(draft, (arc, arc.over), own, &whole, e, budget, stop)?

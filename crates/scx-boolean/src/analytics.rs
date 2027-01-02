@@ -87,6 +87,22 @@ pub(crate) fn add(
     write(draft, doc, proofs, takes_part, None, budget, stop)
 }
 
+/// [`add`] for the face `f` alone, which the caller found: no other is looked at.
+///
+/// # Errors
+///
+/// As [`add`].
+pub(crate) fn add_to(
+    draft: &mut Draft,
+    f: FaceId,
+    doc: Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    write_each(draft, vec![f], (doc, proofs), None, budget, stop)
+}
+
 /// [`add`]; with `repairs`, the body `draft` edits and what is told of it, a face that reaches a pole its
 /// net is a point at by rounding alone is written too, on its sphere, where the net with those poles made
 /// points is proved to take the sphere's side ([`repaired`]) and the poles stay ([`poles_stay`]), and is
@@ -98,6 +114,21 @@ fn write(
     doc: Document,
     proofs: Proofs,
     takes_part: impl Fn(FaceId) -> bool,
+    repairs: Option<(&Brep, &mut Vec<(FaceId, Repair)>)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let faces = (draft.faces().map(Face::id))
+        .filter(|&f| takes_part(f))
+        .collect();
+    write_each(draft, faces, (doc, proofs), repairs, budget, stop)
+}
+
+/// [`write`] for each of `faces`.
+fn write_each(
+    draft: &mut Draft,
+    faces: Vec<FaceId>,
+    (doc, proofs): (Document, Proofs),
     mut repairs: Option<(&Brep, &mut Vec<(FaceId, Repair)>)>,
     budget: &mut Budget,
     stop: &Stop,
@@ -105,9 +136,6 @@ fn write(
     let Some(acc) = Accuracy::new(doc.resolution().zone()) else {
         return Ok(());
     };
-    let faces: Vec<FaceId> = (draft.faces().map(Face::id))
-        .filter(|&f| takes_part(f))
-        .collect();
     for f in faces {
         stop.check()?;
         let Some(view) = draft.face(f) else {
