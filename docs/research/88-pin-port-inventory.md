@@ -159060,6 +159060,13 @@ node missed a bump that way. The other users, each asked whether it must hold a 
 
 sampled: `Owed::MatchedFill` on the dome's face (pending; each edge's gap is certified). retries: where no dome is found the crowned height
 field fills the loop, owing `Owed::PinRetry`, the pin's own (RD111).
+
+**A corner that points inward (PF14214, 2027-01-02, pin b30d8bc706).** The pin's route of #38384 and #45366, function by function: a
+loop with a corner that opens past 181 degrees inside takes the power of `phi` that corner needs,
+`(contact + 2) w / pi` rounded up, on grids of 48, 64, 96 and 128 spans; `phi` is held past the loop on every grid; a grid point on the loop
+counts as past it. A loop that still has no dome is refused (`PatchUnsupported::InwardCorner`), without the crowned height field, as there.
+Not taken: the pin tries the grids of 8, 16 and 32 spans with the contact's own power on such a loop first; none of 260 random kites was
+taken there.
 ## PF7381 as built (12-23): smooth pieces of a profile sweep to one wall
 
 - Case: a circle in two arcs, or a closed curve in several cubics, swept by a rail, a twist or an end scale, or along a free-form path. Each piece made a wall; the pin's skin makes one.

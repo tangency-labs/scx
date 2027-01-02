@@ -351,40 +351,78 @@ fn flat_on(
         .body
 }
 
-/// That sheet crowned by 0.5: the dome's area, and how far it stands off the plane along `n` where
-/// it is highest.
-fn crowned_on(
-    (o, n, x): (Point3, Vec3, Vec3),
-    corners: &[[f64; 2]],
-    start: usize,
-    down: bool,
-    proofs: Proofs,
-) -> (f64, f64) {
-    let sheet = flat_on((o, n, x), corners, start, down);
-    let d = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-    let made = crown_sheet(&sheet, 0.5, Continuity::G1, &mut cx).unwrap();
-    assert_eq!(made.holes[0].fill, Fill::Dome);
-    let class = scx_check::check(&made.done.body, &mut cx, Scope::Import)
-        .unwrap()
-        .class;
-    assert_eq!(class, scx_check::Class::Sheet);
-    let area = scx_mass::area(
-        &made.done.body,
+/// The area of a sheet.
+fn area(b: &Brep) -> f64 {
+    scx_mass::area(
+        b,
         scx_mass::RelAccuracy::new(1e-8).unwrap(),
         &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
     .unwrap()
-    .value;
-    let top = grid(&made.done.body)
+    .value
+}
+
+/// The areas of a sheet's two meshes within 0.001 mm: the exact one and the one for display.
+fn meshed(b: &Brep) -> [f64; 2] {
+    let chord = scx_num::units::Length::from_mm(0.001);
+    let spec = scx_tess::TessSpec::new(chord, b.resolution()).unwrap();
+    let stop = Stop::new();
+    let exact = scx_tess::tessellate(b, &spec, &mut Budget::unlimited(), &stop).unwrap();
+    let (shown, _) = scx_tess::display_mesh(b, &spec, &mut Budget::unlimited(), &stop).unwrap();
+    let area = |at: &[Point3], triangles: &[[u32; 3]]| {
+        let one = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| at[i as usize]);
+            0.5 * (b - a).cross(c - a).length()
+        };
+        triangles.iter().map(one).sum::<f64>()
+    };
+    [
+        area(&exact.positions, &exact.triangles),
+        area(shown.positions(), shown.triangles()),
+    ]
+}
+
+/// That sheet crowned by 0.5: the dome's area, and how far it stands off the plane along `n` where
+/// it is highest.
+fn crowned_on(
+    plane: (Point3, Vec3, Vec3),
+    corners: &[[f64; 2]],
+    start: usize,
+    down: bool,
+    proofs: Proofs,
+) -> (f64, f64) {
+    let (o, n, _) = plane;
+    let (fill, body) = crowned_body(plane, corners, start, down, proofs);
+    assert_eq!(fill, Fill::Dome);
+    let area = area(&body);
+    let top = grid(&body)
         .into_iter()
         .map(|p| (p - o).dot(n))
         .fold(0.0, |a: f64, h| if h.abs() > a.abs() { h } else { a });
     (area, top)
+}
+
+/// The crowned sheet of [`crowned_on`], its check clean, and what filled it.
+fn crowned_body(
+    plane: (Point3, Vec3, Vec3),
+    corners: &[[f64; 2]],
+    start: usize,
+    down: bool,
+    proofs: Proofs,
+) -> (Fill, Brep) {
+    let sheet = flat_on(plane, corners, start, down);
+    let d = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let made = crown_sheet(&sheet, 0.5, Continuity::G1, &mut cx).unwrap();
+    let class = scx_check::check(&made.done.body, &mut cx, Scope::Import)
+        .unwrap()
+        .class;
+    assert_eq!(class, scx_check::Class::Sheet);
+    (made.holes[0].fill, made.done.body)
 }
 
 /// Issue #4935: on a plane at 45 degrees a crowned rectangle rises on one side, whichever line its
@@ -486,4 +524,73 @@ fn a_sheet_turned_over_keeps_its_crowns_side_where_the_tie_ends() {
         }
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// Issue #4936: a crowned sheet with a corner that points inward has one shape, whichever line it
+/// starts with and whichever way it faces, level, at 40 degrees and at 45, and at 45 by samples too.
+/// The area 1639.2609 is this dome's own, as recorded; rounding chose between 2234.795 and 1944.340,
+/// both of the crowned height field. Its meshes have that area too.
+#[test]
+fn a_crowned_sheet_with_an_inward_corner_has_one_shape() {
+    let corners = [[-15.0, 15.0], [10.0, 10.0], [-10.0, -25.0], [-30.0, 30.0]];
+    let tilted = |degrees: f64| {
+        let a = degrees.to_radians();
+        let (s, c) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+        // Square to (0, 1, 0) and (s, 0, c).
+        (Point3::new(3.7, -1.3, 2.9), Vec3::new(c, 0.0, -s), Vec3::Y)
+    };
+    let level = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+    let mut wrong = Vec::new();
+    for (at, plane) in [level, tilted(40.0), tilted(45.0)].into_iter().enumerate() {
+        for (start, down) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+            let (fill, body) = crowned_body(plane, &corners, start, down, Proofs::Prove);
+            let meshes = meshed(&body);
+            if fill != Fill::Dome || meshes.iter().any(|m| (m - 1639.2609).abs() > 1.6) {
+                wrong.push(format!(
+                    "plane {at} from {start}, down {down}: {fill:?} {meshes:?}"
+                ));
+            }
+            if (area(&body) - 1639.2609).abs() > 1e-3 {
+                wrong.push(format!(
+                    "plane {at} from {start}, down {down}: {}",
+                    area(&body)
+                ));
+            }
+            if at == 2 {
+                let (sampled, _) = crowned_on(plane, &corners, start, down, Proofs::Sample);
+                if (sampled - 1639.2609).abs() > 1e-3 {
+                    wrong.push(format!("sampled from {start}, down {down}: {sampled}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The same sheet on splines.
+    let sheet = flat(polygon(&corners), 1.0);
+    let [plain, spline] = [sheet.clone(), on_nurbs(&sheet)].map(|s| {
+        let b = crowned(&s, 0.5, Continuity::G1);
+        grid(&b)
+    });
+    for (p, q) in plain.iter().zip(&spline) {
+        assert!((*p - *q).length() < 1e-6, "{p:?} {q:?}");
+    }
+}
+
+/// A loop no dome follows for its inward corner is refused by that name, without the height field's
+/// bump, which cuts the middle of such a loop up: arms 2 wide and 40 long round the corner (2, 2).
+#[test]
+fn a_crown_an_inward_corner_does_not_allow_is_refused() {
+    let slit = flat(
+        polygon(&[[0.0, 0.0], [40.0, 0.0], [2.0, 2.0], [0.0, 40.0]]),
+        1.0,
+    );
+    let refused = with_cx(|cx| crown_sheet(&slit, 0.25, Continuity::G1, cx)).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            RepairError::Cause(RepairCause::Patch(PatchCause::Patch { cause, edges }))
+                if cause.name() == "patch_inward_corner" && edges.len() == 4
+        ),
+        "{refused}"
+    );
 }

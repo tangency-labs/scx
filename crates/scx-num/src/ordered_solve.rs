@@ -129,7 +129,18 @@ impl Band {
     ///
     /// [`SolveError::InvalidShape`] where [`Band::add`] got a value outside the band,
     /// [`SolveError::FitSingular`] for a pivot not positive and finite.
-    pub fn factor_rows(mut self) -> Result<Band> {
+    pub fn factor_rows(self) -> Result<Band> {
+        self.factor_rows_while(|| true)
+    }
+
+    /// [`Band::factor_rows`], asking `go` before each row whether to go on: for a caller with a
+    /// stop, as a wide band's factor takes seconds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Band::factor_rows`]; [`SolveError::FitSingular`] too where `go` says no, which the
+    /// caller tells apart by asking its stop.
+    pub fn factor_rows_while(mut self, mut go: impl FnMut() -> bool) -> Result<Band> {
         if self.outside {
             return Err(SolveError::InvalidShape);
         }
@@ -137,6 +148,9 @@ impl Band {
         let w = bw + 1;
         let mut row = filled(w, 0.0)?;
         for r in 0..n {
+            if !go() {
+                return Err(SolveError::FitSingular);
+            }
             let Some(here) = self.a.get_mut(r * w..r * w + w) else {
                 return Err(SolveError::InvalidShape);
             };

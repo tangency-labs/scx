@@ -594,7 +594,9 @@ pub fn patch_on_face(
 /// normal (its largest component positive; of those within a billionth of the largest, relative,
 /// the first in the order x, y, z), and so that it keeps the loop's plane along the loop to
 /// `contact` (to the third order at most); both are what the fit aims at, not bounds. Where no
-/// dome is found the crowned height field is taken, which meets the loop in position only. The
+/// dome is found the crowned height field is taken, which meets the loop in position only, unless
+/// the loop has a corner that points inward: that one is refused
+/// ([`InwardCorner`](scx_make::PatchUnsupported::InwardCorner)). The
 /// face is new, on the sheet's own edges, and faces the way the flat one did. A crown of 0 gives
 /// the sheet back as it is.
 ///
@@ -2329,7 +2331,8 @@ fn place_on(
 
 /// A sheet's face as the dome over its loop `runs` (the pin's `crown_loop_sheet`, #37444). Where
 /// no dome is found (`None` of the pin's `dome_loop(..).ok()`), the pin fills the loop by its
-/// height field's bump: its own retry, taken here owing [`Owed::PinRetry`].
+/// height field's bump: its own retry, taken here owing [`Owed::PinRetry`]. A loop with a corner
+/// that points inward is refused instead, as there.
 #[allow(clippy::too_many_arguments)]
 fn place_dome(
     body: &Brep,
@@ -2366,6 +2369,12 @@ fn place_dome(
             return Err(Fail::Error(RepairError::Exhausted { item: 0, work: 0 }));
         }
         Err(PatchError::Stopped) => return Err(Fail::Error(RepairError::Cancelled)),
+        // The bump moves only control points whose cells keep clear of the loop, so it rises from a
+        // staircase of cells, which cuts the middle of a loop with an inward corner up.
+        Err(cause @ PatchError::Unsupported(scx_make::PatchUnsupported::InwardCorner { .. })) => {
+            let edges = runs.iter().map(|r| r.edge).collect();
+            return Err(Fail::Item(PatchCause::Patch { edges, cause }));
+        }
         Err(cause) => {
             // Owed::PinRetry: the pin's own (`fill_chain`: `dome_loop(..).ok()`, then
             // `fill::fill_loop` crowned).

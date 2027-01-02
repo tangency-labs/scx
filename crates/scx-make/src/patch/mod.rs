@@ -832,6 +832,16 @@ pub enum PatchUnsupported {
         /// The largest curvature miss.
         curvature: f64,
     },
+    /// No grid of [`dome_loop`] follows a loop with a corner that points inward without its control
+    /// net turning back on itself, not even with the slower rise such a corner needs. A lower crown,
+    /// or a corner that points in less, may do.
+    InwardCorner {
+        /// The widest angle the loop opens to inside (radians, past pi).
+        angle: f64,
+        /// The closest dome's distance from the loop, or from its own shape inside where that is
+        /// what turns it away; within the tolerance where its net folds.
+        deviation: f64,
+    },
     /// The closest grid of [`fill_matched`] met the loop's tolerances but passed no closer
     /// than `deviation` to its points (along the plane's normal).
     PointsOff {
@@ -1082,6 +1092,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::NotHeightField) => "patch_not_height_field",
             Self::Unsupported(PatchUnsupported::StandsAlong) => "patch_stands_along",
             Self::Unsupported(PatchUnsupported::MatchShort { .. }) => "patch_match_short",
+            Self::Unsupported(PatchUnsupported::InwardCorner { .. }) => "patch_inward_corner",
             Self::Unsupported(PatchUnsupported::PointsOff { .. }) => "patch_points_off",
             Self::Unsupported(PatchUnsupported::IsoShort { .. }) => "patch_iso_short",
             Self::Unsupported(PatchUnsupported::IsoRimCorner { .. }) => "patch_iso_rim_corner",
@@ -1107,6 +1118,13 @@ impl fmt::Display for PatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(_) => write!(f, "patch: refused: {}", self.name()),
+            Self::Unsupported(PatchUnsupported::InwardCorner { angle, .. }) => write!(
+                f,
+                "patch: unsupported: {}: no smooth crown follows this loop, whose corner opens to \
+                 {:.0} degrees inside; a lower crown, or a corner that points in less, may work",
+                self.name(),
+                angle.to_degrees()
+            ),
             Self::Unsupported(_) => write!(f, "patch: unsupported: {}", self.name()),
             Self::Compatible(e) => write!(f, "patch: the sides cannot be made compatible: {e}"),
             Self::Surface(e) => write!(f, "patch: the net is not a surface: {e}"),
