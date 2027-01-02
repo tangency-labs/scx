@@ -86,6 +86,7 @@ mod at_plate;
 mod cap;
 mod ends;
 mod foot;
+mod keep_size;
 mod offset_foot;
 mod past_end;
 mod s_foot;
@@ -97,7 +98,8 @@ pub use at_plate::AtPlate;
 pub(crate) use at_plate::{Tilt, Tilted, plane_by, stop_named, tilted};
 pub use cap::clip_end;
 pub(crate) use cap::closing_end;
-pub use past_end::{MoveOptions, PastEnd};
+pub use keep_size::{KeptStrip, KeptStrips, kept_strips, kept_their_size, no_room_for};
+pub use past_end::{MoveOptions, MovedChamfers, PastEnd};
 pub use unread::replace_faces_unread;
 
 use std::collections::BTreeSet;
@@ -193,6 +195,17 @@ impl Motion {
         }
     }
 
+    /// Whether it moves anything: not by nothing, nor about no angle.
+    #[must_use]
+    pub fn goes_anywhere(self) -> bool {
+        match self {
+            Self::Offset(d) => d.mm() != 0.0,
+            Self::Translate(t) => t != Vec3::ZERO,
+            Self::Rotate { angle, .. } => angle != 0.0,
+            Self::TurnThenShift { angle, shift, .. } => angle != 0.0 || shift != Vec3::ZERO,
+        }
+    }
+
     /// The rigid map it is; `None` for an offset, or a turn that is not finite.
     #[must_use]
     pub fn rigid(self) -> Option<Affine> {
@@ -249,6 +262,15 @@ pub enum MoveRefusal {
     TouchesBlend {
         /// The curved faces of the tangent edges the move would break, in id order.
         faces: Vec<FaceId>,
+    },
+    /// A chamfer beside the moved face keeps its size ([`MovedChamfers::KeepSize`]) and can't be made again
+    /// where it would stand then. It can be left in its plane for this move
+    /// ([`MovedChamfers::KeepPlane`]).
+    ChamferSize {
+        /// The chamfer.
+        strip: FaceId,
+        /// The two faces it runs between.
+        between: [FaceId; 2],
     },
     /// A plane moved rigidly off a cylinder round it was tangent to, turned so that no step
     /// closes the gap (module docs; the pin's `LooseTangentEdge`).
@@ -428,6 +450,10 @@ pub enum MoveUnsupported {
 /// ([`PastEnd::Stop`]). **To make a saved feature again that was made before there was a choice, call
 /// [`move_faces_with`] with [`PastEnd::AsBefore`]:** this function may give it another shape.
 ///
+/// A chamfer beside a moved face goes along and keeps its size ([`MovedChamfers::KeepSize`]), whoever made it: it
+/// is known by its shape ([`scx_bodyq::chamfer_shape`]). A strip that may be one or not stays in its plane, and a
+/// [`WarningKind::StripKeptPlane`](scx_brep::op::WarningKind::StripKeptPlane) names it.
+///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
 /// faces left standing ([`say_left_standing`]), of the parts of faces gone ([`say_part_gone`](crate::say_part_gone)) and of a second stop passed (row PF11267). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so.
@@ -479,22 +505,89 @@ fn moved_and_said(
     options: MoveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    let MoveOptions { at_plate, past_end } = options;
+    let MoveOptions {
+        at_plate,
+        past_end,
+        chamfers,
+    } = options;
+    let picked = faces;
+    let mut budget = cx.budget();
+    let kept = if chamfers == MovedChamfers::KeepSize && by.goes_anywhere() {
+        let asks: Vec<_> = faces.iter().map(|&f| (f, by)).collect();
+        kept_strips(body, &asks, &mut budget, cx)
+    } else {
+        Ok(KeptStrips::default())
+    };
+    let looked = budget.used();
+    if kept.is_err() {
+        cx.scratch.note_unreported(looked);
+    }
+    let KeptStrips {
+        strips,
+        way,
+        unclear,
+        flat,
+        ..
+    } = kept?;
+    // The strips go along as if they had been picked too.
+    let all: Vec<FaceId> = faces
+        .iter()
+        .copied()
+        .chain(strips.iter().map(|s| s.face))
+        .collect();
+    let faces = all.as_slice();
+    let by = way.map_or(by, Motion::Translate);
+    let own = if way.is_none() {
+        strips.as_slice()
+    } else {
+        &[]
+    };
     let ask = |i: usize| {
         let f = *faces.get(i)?;
+        if let Some(strip) = own.get(i.wrapping_sub(picked.len())) {
+            return Some((f, Goes::Onto(strip.to.clone())));
+        }
         let goes = |f| Goes::of(f, by);
         Some((f, body.face(f).map_or(Goes::Somewhere, goes)))
     };
     let mut ends = EndsPassed::read(body, (faces.len(), ask), past_end, cx)?;
     let make = |cx: &mut Cx<'_>| {
-        moved(body, faces, by, (Sweep::Asked, at_plate), cx)?
-            .ok_or_else(|| LocalError::from(LocalDefect::Boundary))
+        if own.is_empty() {
+            moved(body, faces, by, (Sweep::Asked, at_plate), cx)?
+                .ok_or_else(|| LocalError::from(LocalDefect::Boundary))
+        } else {
+            moved_beside(body, (picked, own), flat.as_ref(), (by, at_plate), cx)
+        }
     };
-    let done = ends.settle(body, make, EndsPassed::open, cx)??;
-    let done = done.say_used_up(body, faces, || {
+    let made = ends
+        .settle(body, make, EndsPassed::open, cx)
+        .and_then(core::convert::identity);
+    let mut done = match made {
+        Ok(done) => done,
+        Err(e) => {
+            let e = keep_size::named(body, &strips, e, &mut budget, cx.stop);
+            cx.scratch.note_unreported(budget.used());
+            return Err(e?);
+        }
+    };
+    done.report.work = done.report.work.saturating_add(looked);
+    let mut done = done.say_used_up(body, picked, || {
         cx.stop.check().map_err(|_| LocalError::Stopped)
     })?;
-    let done = no_hanging_foot(body, done, cx)?;
+    if !unclear.is_empty() {
+        done.report.warnings.extend(unclear);
+        done.report.warnings.sort();
+    }
+    let mut done = no_hanging_foot(body, done, cx)?;
+    if faces.len() > picked.len() {
+        size_kept(&mut done, &strips, cx)?;
+        let work = done.report.work;
+        let read = ends.none_where_all_stays(body, &done, faces, cx);
+        if read.is_err() {
+            cx.scratch.note_unreported(work);
+        }
+        read?;
+    }
     let asks: Vec<_> = (0..faces.len()).filter_map(ask).collect();
     let done = say_left_standing(done, body, &asks, cx);
     let done = ends.said(done);
@@ -507,6 +600,163 @@ fn moved_and_said(
         cx.scratch.note_unreported(work);
     }
     said
+}
+
+/// Refuses a move in which one of `strips` didn't keep its size ([`kept_their_size`]); the look is the move's work.
+fn size_kept(
+    done: &mut Done<Moved>,
+    strips: &[KeptStrip],
+    cx: &mut Cx<'_>,
+) -> Result<(), LocalError> {
+    let mut budget = cx.budget();
+    budget.record(done.report.work);
+    let before = budget.used();
+    let kept = kept_their_size((&done.body, &done.changes), strips, &mut budget, cx.stop);
+    let spent = budget.used() - before;
+    cx.scratch.note_charged(spent);
+    done.report.work = done.report.work.saturating_add(spent);
+    if kept.is_err() {
+        cx.scratch.note_unreported(done.report.work);
+    }
+    kept
+}
+
+/// The move `by` of `faces` with the chamfers `strips` beside them, each put on its own surface ([`KeptStrips`]):
+/// no one translation does for them all.
+///
+/// The faces that close on the way and the planes that land are read first, as for any offset, each face with its own
+/// distance; then the space they sweep, or the replacement.
+fn moved_beside(
+    body: &Brep,
+    (faces, strips): (&[FaceId], &[KeptStrip]),
+    flat: Option<&keep_size::Flat>,
+    (by, at): (Motion, AtPlate),
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(LocalRefusal::OtherDocument.into());
+    }
+    let since = cx.scratch.unreported();
+    let mut budget = cx.budget();
+    let made = match flat {
+        None => moved_beside_on(body, (faces, strips), (by, at), &mut budget, cx),
+        // Made on the planes that its nets are, and put back on the nets.
+        Some(flat) => {
+            let read = (faces, flat.strips.as_slice());
+            moved_beside_on(&flat.nets.body, read, (by, at), &mut budget, cx).and_then(|done| {
+                flat.nets.back(done, &mut budget, cx)?.ok_or_else(|| {
+                    let faces = faces.to_vec();
+                    MoveRefusal::PassesAsNet { faces }.into()
+                })
+            })
+        }
+    };
+    cx.scratch.take_unreported(since);
+    let mut done = match made {
+        Ok(done) => done,
+        Err(e) => {
+            cx.scratch.note_unreported(budget.used());
+            return Err(e);
+        }
+    };
+    done.report.work = done.report.work.max(budget.used());
+    let all: Vec<FaceId> = faces
+        .iter()
+        .copied()
+        .chain(strips.iter().map(|s| s.face))
+        .collect();
+    something_left(&done.body, &all)?;
+    if matches!(by, Motion::Offset(_)) {
+        done.rest_on_poles_of(body, faces.iter().copied());
+    }
+    Ok(done)
+}
+
+fn moved_beside_on(
+    body: &Brep,
+    (faces, strips): (&[FaceId], &[KeptStrip]),
+    (by, at): (Motion, AtPlate),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    let asks = level_asks(body, faces, by, &mut Meter::new(budget, cx.stop))?;
+    let outs: Option<Vec<_>> = strips
+        .iter()
+        .map(|s| s.out.map(|out| (s.face, out)))
+        .collect();
+    let squeezed = match (asks, outs) {
+        (Some(mut asks), Some(outs)) => {
+            asks.extend(outs);
+            step(
+                budget,
+                cx,
+                |cx| crate::passes::squeezed::<Moved>(body, &asks, cx).map_err(pass_error),
+                |made| match made {
+                    Some(Squeezed::Closed(done) | Squeezed::Landed(done)) => done.report.work,
+                    None => 0,
+                },
+            )?
+        }
+        _ => None,
+    };
+    let pre = match squeezed {
+        Some(Squeezed::Landed(done)) => return Ok(done),
+        Some(Squeezed::Closed(pre)) => Some(pre),
+        None => None,
+    };
+    let on = pre.as_ref().map_or(body, |pre| &pre.body);
+    let mut with: Vec<(FaceId, Surface)> = Vec::new();
+    for &f in faces {
+        pay(budget, cx.stop)?;
+        if let Some(face) = on.face(f) {
+            with.push((f, moved_surface(on, face.id(), by, budget, cx)?));
+        }
+    }
+    with.extend(
+        strips
+            .iter()
+            .filter(|s| on.face(s.face).is_some())
+            .map(|s| (s.face, s.to.clone())),
+    );
+    let res = cx.doc.resolution();
+    let over = on.bounding_box();
+    let changed: BTreeSet<FaceId> = with
+        .iter()
+        .filter(|(f, s)| {
+            on.face(*f)
+                .map(scx_brep::Face::surface)
+                .is_some_and(|old| old != s && !over.is_some_and(|o| same_surface(old, s, &o, res)))
+        })
+        .map(|(f, _)| *f)
+        .collect();
+    if changed.is_empty() {
+        let same = Done::new(
+            on.clone(),
+            scx_brep::Changes::default(),
+            Report::empty(budget.used()),
+        );
+        return Ok(pre.map_or_else(|| same.clone(), |pre| pre.then(same.clone())));
+    }
+    let none = BTreeSet::new();
+    let torn = touches_blend(on, (&changed, &none, &none), (&with, false), budget, cx)?;
+    if !torn.is_empty() {
+        return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
+    }
+    let faces: Vec<FaceId> = with.iter().map(|w| w.0).collect();
+    let done = step(
+        budget,
+        cx,
+        |cx| {
+            let rest = (faces.as_slice(), with, changed);
+            met_around(on, rest, (by, None), (Sweep::Asked, &none, at), cx)
+        },
+        |done| told(done.as_ref()),
+    )?
+    .ok_or(LocalDefect::Boundary)?;
+    Ok(match pre {
+        Some(pre) => pre.then(done),
+        None => done,
+    })
 }
 
 /// `done`, the move of `body`, with no foot blend left hanging ([`crate::hanging_foot`]).
@@ -1203,10 +1453,15 @@ fn swept(
     };
     let read = &nets.body;
     let mut onto = Vec::with_capacity(with.len());
-    for (f, _) in with {
+    for (f, to) in with {
         let Some(Surface::Plane(p)) = read.face(*f).map(scx_brep::Face::surface) else {
             return Ok(Swept::Unread);
         };
+        // each has its own place: a strip doesn't go as far along its normal as the face beside it
+        if let Surface::Plane(_) = to {
+            onto.push((*f, to.clone()));
+            continue;
+        }
         let by = match (map, by) {
             (Some(a), _) => *a,
             (None, Motion::Offset(d)) => {
@@ -1357,36 +1612,7 @@ fn moved_as_given(
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
         let surface = match (&map, by) {
             (Some(a), _) => face.surface().transformed(a)?.0,
-            (None, Motion::Offset(d)) => {
-                let out = out_side(body, f)?.ok_or(MoveRefusal::NoMaterialSide { face: f })?;
-                if !face.surface().is_analytic() {
-                    let aim = cx.doc.resolution().approx().mm();
-                    let by = Length::from_mm(out * d.mm());
-                    // A procedural revolution (a revolved Bezier, conic or spline profile) is
-                    // offset as the revolution of its offset meridian, as `scx-offset` takes it
-                    // (the pin's face is a NURBS net its offset reads as a revolution,
-                    // `derive_revolution`); every other procedural and NURBS face by PK2's
-                    // definition over its box (row PF2964).
-                    let s = if face.surface().offsets_as_revolution() {
-                        revolved_offset(face.surface(), f, by, aim, &mut budget, cx.stop)?
-                    } else {
-                        nurbs_offset(face.surface(), f, by, aim, &mut budget, cx.stop)?
-                    };
-                    with.push((f, s));
-                    continue;
-                }
-                let over = unit_box().ok_or_else(|| LocalError::from(LocalDefect::NoBox))?;
-                face.surface()
-                    .offset(
-                        Length::from_mm(out * d.mm()),
-                        over,
-                        0.0,
-                        &mut budget,
-                        cx.stop,
-                    )
-                    .map_err(|e| offset_cause(e, f))?
-                    .0
-            }
+            (None, Motion::Offset(d)) => offset_surface(body, f, d, &mut budget, cx)?,
             (None, _) => return Err(MoveRefusal::NotFinite.into()),
         };
         with.push((f, surface));
@@ -1479,6 +1705,59 @@ fn moved_as_given(
         cx.scratch.note_unreported(read);
     }
     made
+}
+
+/// The surface of the face `f` of `body` once it has moved by `by`.
+///
+/// # Errors
+///
+/// A motion that is not finite, an offset that isn't made, the budget's end and a stop.
+pub fn moved_surface(
+    body: &Brep,
+    f: FaceId,
+    by: Motion,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Surface, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    match (by.rigid(), by) {
+        (Some(map), _) => Ok(face.surface().transformed(&map)?.0),
+        (None, Motion::Offset(d)) => offset_surface(body, f, d, budget, cx),
+        (None, _) => Err(MoveRefusal::NotFinite.into()),
+    }
+}
+
+/// The surface of the face `f` offset by `d` out of the material.
+fn offset_surface(
+    body: &Brep,
+    f: FaceId,
+    d: Length,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Surface, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let out = out_side(body, f)?.ok_or(MoveRefusal::NoMaterialSide { face: f })?;
+    if !face.surface().is_analytic() {
+        let aim = cx.doc.resolution().approx().mm();
+        let by = Length::from_mm(out * d.mm());
+        // A procedural revolution (a revolved Bezier, conic or spline profile) is
+        // offset as the revolution of its offset meridian, as `scx-offset` takes it
+        // (the pin's face is a NURBS net its offset reads as a revolution,
+        // `derive_revolution`); every other procedural and NURBS face by PK2's
+        // definition over its box (row PF2964).
+        let s = if face.surface().offsets_as_revolution() {
+            revolved_offset(face.surface(), f, by, aim, budget, cx.stop)?
+        } else {
+            nurbs_offset(face.surface(), f, by, aim, budget, cx.stop)?
+        };
+        return Ok(s);
+    }
+    let over = unit_box().ok_or_else(|| LocalError::from(LocalDefect::NoBox))?;
+    Ok(face
+        .surface()
+        .offset(Length::from_mm(out * d.mm()), over, 0.0, budget, cx.stop)
+        .map_err(|e| offset_cause(e, f))?
+        .0)
 }
 
 /// [`moved_as_given`] of the faces `changed` among `faces`, whose new surfaces are `with`: the
@@ -2038,6 +2317,10 @@ impl scx_brep::Located for MoveRefusal {
                 loci
             }
             Self::LooseTangentEdge { edge, .. } => edge.loci(),
+            Self::ChamferSize {
+                strip,
+                between: [a, b],
+            } => vec![*strip, *a, *b].loci(),
             Self::PastFold {
                 face,
                 edge,

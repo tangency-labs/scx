@@ -15,13 +15,15 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
 
+use crate::in_plane::local::move_faces;
 use core::f64::consts::FRAC_1_SQRT_2;
 use scx_brep::op::{Removal, Warning, WarningKind};
 use scx_brep::{Brep, Entity, FaceId};
-use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal, move_faces};
+use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal};
 
+use crate::in_plane::offset_faces;
 use scx_num::fmath::{acos, asin, cos};
-use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_offset::{Join, OffsetError, shell};
 
 use crate::sc_b11::{
     block, common, cylinder, extrude_xy, face_at, mm, polygon, sound, vol, with_cx,

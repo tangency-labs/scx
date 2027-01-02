@@ -8,6 +8,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, missing_docs)]
 
+use crate::in_plane::move_faces;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -20,7 +21,6 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::direct::move_faces;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 

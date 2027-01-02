@@ -2714,8 +2714,8 @@ fn a_shallow_bevel_stays_however_the_stationary_top_is_written() {
 /// ridge. Growing it again must recover the interrupted ridge.
 #[test]
 fn split_and_rejoin_the_mouth_of_a_spherical_recess() {
+    use crate::in_plane::move_faces;
     use scx_boolean::{BooleanOp, boolean};
-    use scx_offset::direct::move_faces;
 
     let doc = Document::default();
     let mut scratch = PlainCx::new();

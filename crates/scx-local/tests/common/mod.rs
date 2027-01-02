@@ -438,3 +438,13 @@ pub fn film_opened<C>(done: &scx_brep::op::Done<C>) {
     assert_eq!(kept, [scx_brep::op::Removal::Opened]);
     assert_eq!(films_opened(done), 1, "{:?}", done.report.warnings);
 }
+
+/// The plain move with the chamfers beside the faces left in their planes, as it made them before row `PF13486`.
+pub fn move_in_plane(
+    b: &scx_brep::Brep,
+    faces: &[scx_brep::FaceId],
+    by: scx_local::Motion,
+    cx: &mut scx_brep::op::Cx<'_>,
+) -> Result<scx_brep::op::Done<scx_local::Moved>, scx_local::LocalError> {
+    scx_local::move_faces_with(b, faces, by, scx_local::MovedChamfers::KeepPlane, cx)
+}

@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Moved corners between two rounds of opposite convexity, against solidcore's volumes.
 use super::{Affine, mm};
+use crate::in_plane as direct;
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, MixedPatch, Size, TurnChoice, blend_with};
 use scx_brep::{
     Brep, Document, EdgeId, FaceId,
@@ -14,7 +15,6 @@ use scx_num::{
     frame::Frame,
     vector3d::{Point3, Vec3},
 };
-use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
 fn volume(b: &Brep) -> f64 {

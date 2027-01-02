@@ -10,11 +10,12 @@ use crate::common;
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
+use common::move_in_plane as move_faces;
 use common::{class, doc, mm, with_cx};
 use scx_brep::op::{Done, Scratch};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_check::Class;
-use scx_local::{Motion, move_faces, replace_faces};
+use scx_local::{Motion, replace_faces};
 use scx_make::{Turn, Wall};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};

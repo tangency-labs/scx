@@ -5,6 +5,7 @@
 //! against its closed-form volume and counts.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use crate::in_plane::offset_faces;
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -14,7 +15,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::Join;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -286,4 +287,78 @@ fn a_block_top_lowered_onto_its_bottom_has_no_room() {
         matches!(got, Err(scx_offset::OffsetError::NoRoom { .. })),
         "{got:?}"
     );
+}
+
+/// The same moves as a new feature makes them: the chamfers go along at their size (row `PF13486`). Equal setbacks `t`
+/// at the foot of a pocket `a` by `b` hold `(t^2 / 2)(2 (a + b) - 8 t / 3)`, the corners mitred, and the same is cut
+/// off round a block's top.
+#[test]
+fn chamfers_go_along_with_a_floor_or_a_top_at_their_size() {
+    let ring = |t: f64, a: f64, b: f64| t * t / 2.0 * (2.0 * (a + b) - 8.0 * t / 3.0);
+    let pocket = |h: f64| 400.0 * 300.0 * 150.0 - 340.0 * 240.0 * (150.0 - h);
+    let floor = [200.0, 150.0, 30.0];
+    let front = [200.0, 30.0, 30.0];
+    let all = four_tens();
+    let uneven = [(front, 5.0), ([200.0, 270.0, 30.0], 10.0)];
+    let stepped = cut(
+        &block([0.0; 3], [400.0, 300.0, 150.0]),
+        &block([-1.0, -1.0, 140.0], [16.0, 302.0, 20.0]),
+    );
+    let stepped = cut(&stepped, &block([30.0; 3], [340.0, 240.0, 200.0]));
+    let top = [
+        [15.0, 0.0, 20.0],
+        [15.0, 20.0, 20.0],
+        [0.0, 10.0, 20.0],
+        [30.0, 10.0, 20.0],
+    ];
+    let lid = chamfered(&block([0.0; 3], [30.0, 20.0, 20.0]), &top.map(|p| (p, 5.0)));
+    let foot = ring(10.0, 340.0, 240.0);
+    let on_step = 385.0 * 300.0 * 150.0 + 15.0 * 300.0 * 155.0 - 340.0 * 240.0 * 105.0;
+    for (b, faces, d, want) in [
+        (
+            chamfered_pocket(&all),
+            vec![floor],
+            20.0,
+            pocket(50.0) + foot,
+        ),
+        (
+            chamfered_pocket(&all),
+            vec![floor],
+            6.0,
+            pocket(36.0) + foot,
+        ),
+        (
+            chamfered_pocket(&[(front, 10.0)]),
+            vec![floor],
+            20.0,
+            pocket(50.0) + 50.0 * 340.0,
+        ),
+        (
+            chamfered_pocket(&uneven),
+            vec![floor],
+            20.0,
+            pocket(50.0) + 62.5 * 340.0,
+        ),
+        (
+            chamfered(&stepped, &all),
+            vec![floor, [7.0, 150.0, 140.0]],
+            15.0,
+            on_step + foot,
+        ),
+        (
+            lid,
+            vec![[15.0, 10.0, 20.0]],
+            -10.0,
+            6000.0 - ring(5.0, 30.0, 20.0),
+        ),
+    ] {
+        let asks: Vec<_> = faces
+            .iter()
+            .map(|&q| (flat_through(&b, q), mm(d)))
+            .collect();
+        let m = with_cx(|cx| scx_offset::offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+        let v = vol(&m.body);
+        assert!((v - want).abs() <= 1e-9 * want, "{d}: {v} != {want}");
+        assert_eq!(counts(&m.body), counts(&b), "{d}");
+    }
 }

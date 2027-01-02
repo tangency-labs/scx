@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Direct edits through topology events. All samples start on the same input.
 #![allow(clippy::unwrap_used, clippy::panic)]
+use crate::in_plane as direct;
 use scx_blend::{BlendAsk, Size};
 use scx_brep::{
     Brep, Changes, Document, EdgeId, Entity, FaceId, Origin,
@@ -14,7 +15,6 @@ use scx_num::{
     units::Length,
     vector3d::{Point3, Vec3},
 };
-use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
 mod apex;
@@ -3095,7 +3095,8 @@ fn a_top_lowered_through_the_block_leaves_the_posts_beside_it() {
             // face offset gives the body of the whole pull.
             let ask = [(*id, mm(h))];
             let again =
-                scx_offset::offset_faces(&zero.body, &ask, scx_offset::Join::Extend, cx).unwrap();
+                crate::in_plane::offset_faces(&zero.body, &ask, scx_offset::Join::Extend, cx)
+                    .unwrap();
             check(&again.body, h, cx);
             assert_eq!(again.changes.faces.kept(*id).len(), 1);
             let refused = direct::move_faces(&zero.body, &[*id], Motion::Offset(mm(h)), cx);
@@ -5533,7 +5534,7 @@ fn pushed(b: &Brep, wall: FaceId, by: &[(f64, usize, usize, f64)]) {
             let moved = direct::move_faces(b, &[wall], Motion::Offset(mm(-by)), cx)
                 .unwrap_or_else(|e| panic!("{what}: {e:?}"));
             let asks = [(wall, mm(-by))];
-            let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+            let offset = crate::in_plane::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
                 .unwrap_or_else(|e| panic!("offset, {what}: {e:?}"));
             for (body, changes) in [
                 (&moved.body, &moved.changes),
@@ -6042,7 +6043,7 @@ fn a_sliver_beside_a_bore_does_not_come_back_on_the_far_side() {
                     .map(|m| valid(&m.body, cx));
                 assert!(moved.is_err(), "{what}, {n}, {d}: {moved:?} for {before}");
                 let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-d))).collect();
-                let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+                let offset = crate::in_plane::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
                     .map(|m| valid(&m.body, cx));
                 assert!(offset.is_err(), "{what}, {n}, {d}: {offset:?} for {before}");
             }
@@ -6126,7 +6127,7 @@ fn the_pieces_of_a_split_wall_each_cut_their_own_strip() {
                 let moved = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx)
                     .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
                 let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-d))).collect();
-                let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+                let offset = crate::in_plane::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
                     .unwrap_or_else(|e| panic!("offset, {tag}: {e:?}"));
                 for (body, changes) in [
                     (&moved.body, &moved.changes),

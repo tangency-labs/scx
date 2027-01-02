@@ -9,14 +9,14 @@
 
 use crate::common;
 
+use common::move_in_plane as move_faces;
 use common::{doc, mm, with_cx};
 use scx_boolean::{BooleanOp, Cut, CutRegion, boolean, imprint_curves};
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
 use scx_curve::{Curve, Line};
 use scx_local::{
-    LocalError, LocalRefusal, Motion, MoveOptions, MoveRefusal, PastEnd, move_faces,
-    move_faces_with,
+    LocalError, LocalRefusal, Motion, MoveOptions, MoveRefusal, PastEnd, move_faces_with,
 };
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;

@@ -7,17 +7,18 @@
 
 use std::collections::BTreeSet;
 
+use crate::in_plane as direct;
+use crate::in_plane::local::move_faces;
+use crate::in_plane::offset_faces;
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::{Brep, FaceId, FaceSide};
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces, move_faces_with};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces_with};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{
-    Join, OffsetError, OffsetUnsupported, PastEnd, direct, offset_faces, offset_faces_with,
-};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, PastEnd, offset_faces_with};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 

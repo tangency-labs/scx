@@ -62,7 +62,7 @@ use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
     EndsPassed, LeastGap, LocalCause, LocalDefect, LocalError, LocalRefusal, Meter, MoveOptions,
-    MoveRefusal, Offsetting, PastEnd, ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
+    MoveRefusal, Offsetting, ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -136,8 +136,8 @@ impl scx_brep::op::NoSkips for Offset {
 /// less than that radius ([`shell`](crate::shell)).
 ///
 /// Where a flat face goes past the end of one beside it, it stops there: it reaches no further than the plane of
-/// that one, and `StoppedAtEnd` names what stays ([`PastEnd::Stop`]). **To make a saved feature again that was made
-/// before there was a choice, call [`offset_faces_with`] with [`PastEnd::AsBefore`]:** this function may give it
+/// that one, and `StoppedAtEnd` names what stays ([`PastEnd::Stop`](crate::PastEnd::Stop)). **To make a saved feature again that was made
+/// before there was a choice, call [`offset_faces_with`] with [`PastEnd::AsBefore`](crate::PastEnd::AsBefore):** this function may give it
 /// another shape.
 ///
 /// # Errors
@@ -162,16 +162,16 @@ pub fn offset_faces(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    offset_faces_with(body, asks, join, PastEnd::Stop, cx)
+    offset_faces_with(body, asks, join, MoveOptions::default(), cx)
 }
 
 /// [`offset_faces`], a flat face that goes past the end of one beside it reaching there as far as the
-/// [`PastEnd`] of `options` says; its choice at a plate has no say in an offset. A feature saves the choice with it; one saved before there was a choice is [`PastEnd::AsBefore`].
+/// [`PastEnd`](crate::PastEnd) of `options` says; its choice at a plate has no say in an offset. A feature saves the choice with it; one saved before there was a choice is [`PastEnd::AsBefore`](crate::PastEnd::AsBefore).
 ///
 /// # Errors
 ///
 /// As [`offset_faces`], and [`MoveRefusal::PastFold`](scx_local::MoveRefusal::PastFold) where the cut through past an
-/// end ([`PastEnd::CutThrough`]) is not made.
+/// end ([`PastEnd::CutThrough`](crate::PastEnd::CutThrough)) is not made.
 pub fn offset_faces_with(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -179,12 +179,55 @@ pub fn offset_faces_with(
     options: impl Into<MoveOptions>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    let options = options.into();
+    // The chamfers beside the faces go along, each by its own distance.
+    let mut budget = cx.budget();
+    let kept = if join == Join::Extend && options.chamfers == scx_local::MovedChamfers::KeepSize {
+        let by: Vec<_> = asks
+            .iter()
+            .filter(|a| a.1.mm() != 0.0)
+            .map(|&(f, d)| (f, scx_local::Motion::Offset(d)))
+            .collect();
+        scx_local::kept_strips(body, &by, &mut budget, cx)
+    } else {
+        Ok(scx_local::KeptStrips::default())
+    };
+    let looked = budget.used();
+    if kept.is_err() {
+        cx.scratch.note_unreported(looked);
+    }
+    offset_beside(
+        body,
+        asks,
+        (kept.map_err(OffsetError::of_step)?, looked),
+        (join, options),
+        cx,
+    )
+}
+
+/// [`offset_faces_with`], the strips that go along found before for the work `looked`.
+pub(crate) fn offset_beside(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    (kept, looked): (scx_local::KeptStrips, u64),
+    (join, options): (Join, MoveOptions),
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
+    let mut all = asks.to_vec();
+    for s in &kept.strips {
+        // (an offset turns no face, so each has its distance)
+        let out = s.out.ok_or_else(|| {
+            OffsetError::Local(LocalError::Defect(scx_local::LocalDefect::Boundary))
+        })?;
+        all.push((s.face, out));
+    }
+    let asks = all.as_slice();
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let mut ends = match join {
         Join::Extend => {
             let ask = |i: usize| asks.get(i).map(goes);
-            EndsPassed::read(body, (asks.len(), ask), options.into().past_end, cx)
+            EndsPassed::read(body, (asks.len(), ask), options.past_end, cx)
                 .map_err(OffsetError::of_read)?
         }
         // A ball round the body has no neighbour's plane to end on.
@@ -194,15 +237,30 @@ pub fn offset_faces_with(
     let make = |cx: &mut Cx<'_>| offset_unsaid(body, asks, join, cx);
     let done = ends
         .settle(body, make, OffsetError::may_stop, cx)
-        .map_err(OffsetError::of_step)??;
-    let done = something_left(done)?;
+        .map_err(OffsetError::of_step)?
+        .map_err(|e| e.no_room_for(&kept.strips))
+        .inspect_err(|_| cx.scratch.note_unreported(looked))?;
+    let mut done = something_left(done)?;
+    done.report.extend(Report::empty(looked));
+    let done = crate::direct::with_unclear(done, kept.unclear);
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = in_all(crate::blends::no_foot_left(body, done, cx)?, cx)?;
     note_said(&done, before, cx);
-    let done = done.say_used_up(body, &picked, || {
+    let mut done = done.say_used_up(body, &picked, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
     let goes: Vec<_> = asks.iter().map(goes).collect();
+    if !kept.strips.is_empty() {
+        crate::direct::size_kept(&mut done, &kept.strips, cx)?;
+        let ids: Vec<_> = asks.iter().map(|a| a.0).collect();
+        let report = &done.report;
+        let work = report.work;
+        let read = ends.none_where_all_stays(body, &done, &ids, cx);
+        if read.is_err() {
+            cx.scratch.note_unreported(work);
+        }
+        read.map_err(OffsetError::of_read)?;
+    }
     let done = scx_local::say_left_standing(done, body, &goes, cx);
     let done = ends.said(done);
     let done = scx_local::say_part_gone(done, body, &goes, cx).map_err(OffsetError::of_read)?;

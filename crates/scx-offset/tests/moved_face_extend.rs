@@ -10,6 +10,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
+use crate::in_plane::offset_faces;
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, deferred};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
@@ -24,7 +25,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_offset::{Join, OffsetError, OffsetFacesError, OffsetSurfaceError, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetFacesError, OffsetSurfaceError};
 use scx_planar::{Region, Segment};
 use scx_surface::{OffsetError as SurfaceOffsetError, Plane, RevolvedError, Surface};
 

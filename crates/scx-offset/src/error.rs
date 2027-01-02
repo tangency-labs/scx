@@ -1446,6 +1446,15 @@ impl OffsetError {
     }
 
     /// [`Self::of_move`] of a step's error: a stop is this operation's stop, and a budget spent its own.
+    /// This, or the refusal of a chamfer that it leaves no room ([`scx_local::no_room_for`]).
+    pub(crate) fn no_room_for(self, strips: &[scx_local::KeptStrip]) -> Self {
+        let other = matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported);
+        match strips.iter().find(|s| other && s.has_no_room()) {
+            Some(strip) => Self::of_step(strip.refused()),
+            None => self,
+        }
+    }
+
     pub(crate) fn of_step(e: LocalError) -> Self {
         Self::of_spent(e.kind()).unwrap_or_else(|| Self::of_move(e))
     }

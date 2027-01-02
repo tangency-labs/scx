@@ -5,6 +5,7 @@
 //! place, distance and volume below is worked out by hand from that.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use crate::in_plane::offset_faces;
 use core::f64::consts::{PI, TAU};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Ended, Mm, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
@@ -17,7 +18,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use std::sync::Arc;
@@ -616,7 +617,7 @@ fn pushed(b: &Brep, face: FaceId, d: f64, want: f64) -> (Brep, Vec<Warning>) {
 /// What the direct move of `face` by `d` warns, its body a sound solid of volume `want`.
 fn moved_direct(b: &Brep, face: FaceId, d: f64, want: f64) -> Vec<Warning> {
     let by = scx_local::Motion::Offset(mm(d));
-    let direct = with_cx(|cx| scx_offset::direct::move_faces(b, &[face], by, cx)).unwrap();
+    let direct = with_cx(|cx| crate::in_plane::move_faces(b, &[face], by, cx)).unwrap();
     let got = volume(
         &direct.body,
         RelAccuracy::new(1e-11).unwrap(),
@@ -974,7 +975,7 @@ fn a_ridge_that_climbs_past_the_asked_plane_is_refused() {
             };
             let e = with_cx(|cx| offset_faces(&b, &[(top, by)], Join::Extend, cx)).err();
             let motion = scx_local::Motion::Offset(by);
-            let direct = with_cx(|cx| scx_offset::direct::move_faces(&b, &[top], motion, cx)).err();
+            let direct = with_cx(|cx| crate::in_plane::move_faces(&b, &[top], motion, cx)).err();
             assert!(e.as_ref().is_some_and(refused), "{side} {turn}: {e:?}");
             // Read from the high end the closing is not one, and the deletion the direct move asks
             // for refuses instead, by the face its walls run into.

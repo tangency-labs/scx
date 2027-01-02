@@ -7,6 +7,7 @@
 
 use core::f64::consts::PI;
 
+use crate::in_plane::offset_faces;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -18,7 +19,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::Join;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -171,6 +172,25 @@ fn a_floor_lowered_leaves_its_chamfer_to_grow() {
         "{} != {want}",
         vol(&m)
     );
+}
+
+/// The same floor, lowered and raised short of the chamfer's height and past it, as a new feature moves it: the chamfer
+/// goes along, 2 by 2 over the width of 20 (row `PF13486`).
+#[test]
+fn a_floor_takes_its_chamfer_along_at_its_size() {
+    let b = step(2.0);
+    let floor = floor(&b);
+    for d in [-1.0, 1.0, 2.0, 3.5] {
+        let m = with_cx(|cx| scx_offset::offset_faces(&b, &[(floor, mm(d))], Join::Extend, cx));
+        let m = m.unwrap().body;
+        let want = (30.0 * 10.0 - 12.0 * (6.0 - d) + 2.0) * 20.0 - PI * 9.0 * 10.0;
+        assert!(
+            (vol(&m) - want).abs() <= 1e-9 * want,
+            "{d}: {} != {want}",
+            vol(&m)
+        );
+        assert_eq!(m.faces().len(), b.faces().len(), "{d}");
+    }
 }
 
 /// The faces of `b` on the plane normal to the unit axis `n` at `at` along it.

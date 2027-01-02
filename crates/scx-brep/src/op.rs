@@ -2104,6 +2104,31 @@ pub enum WarningKind {
     /// [`Draft::reverse_sheet`](crate::Draft::reverse_sheet) alone, one for a call, however few of the
     /// faces it turned; the body says nothing of it after. The entity is the region inside.
     InsideKept,
+    /// A strip beside a moved face may be a chamfer, but its shape does not say so clearly, and it stayed in
+    /// its plane: it got wider or narrower (row `PF13486`, Brett's D216). The entity is the strip. Every face
+    /// named is an id of the body given.
+    StripKeptPlane {
+        /// The two faces it runs between, one of them moved.
+        between: [FaceId; 2],
+        /// Why it is not taken for a chamfer.
+        why: NoChamfer,
+    },
+}
+
+/// Why a strip is not taken for a chamfer ([`WarningKind::StripKeptPlane`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum NoChamfer {
+    /// More than one pair of faces beside it would do.
+    Pairs,
+    /// It and the face beside it cut off one corner together.
+    SideBySide,
+    /// It takes between a third and half of one of the two faces.
+    Wide,
+    /// Its edges lie too far off the faces to tell.
+    Uncertain,
+    /// Only a part of the face beside it was moved.
+    PartMoved,
 }
 
 /// What a moved face left past the end of the face beside it ([`WarningKind::StoppedAtEnd`]).

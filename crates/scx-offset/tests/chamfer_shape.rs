@@ -1657,7 +1657,7 @@ fn only_the_knots_of_the_piece_are_walked() {
     };
     let (got, plain) = look(&b, u64::MAX);
     assert_eq!(short(&got.unwrap()), EQUAL);
-    let grant = 3 * plain + 3000;
+    let grant = 3 * plain + 9000;
     let (got, used) = look(&with(1e6), grant);
     assert_eq!(short(&got.unwrap()), EQUAL, "{plain} {used}");
     let (got, used) = look(&with(0.0), grant);

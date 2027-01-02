@@ -8,11 +8,12 @@
 
 use crate::common;
 
+use common::move_in_plane as move_faces;
 use common::{doc, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
-use scx_local::{Motion, move_faces};
+use scx_local::Motion;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};

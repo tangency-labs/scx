@@ -21,6 +21,7 @@
 
 use core::f64::consts::PI;
 
+use crate::in_plane::offset_faces;
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
@@ -31,7 +32,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::Join;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 

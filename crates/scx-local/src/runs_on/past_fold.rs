@@ -51,7 +51,7 @@ use super::{
 use crate::{Motion, MoveRefusal, PastEnd};
 use scx_bodyq::BodyqError;
 use scx_brep::op::{LeftAtEnd, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, Entity, VertexId};
+use scx_brep::{Brep, EdgeId, Entity, KeptIndex, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
@@ -2596,6 +2596,48 @@ impl EndsPassed {
             .map_or(Ok(made), Err)
     }
 
+    /// Leaves out the ends that were not told where `made`, the move of `faces` made of `body`, passed none: each of the
+    /// faces and each face beside one still has the neighbours it had, across as many edges. At an end that is passed a
+    /// face goes or comes, or gets another neighbour.
+    ///
+    /// # Errors
+    ///
+    /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
+    pub fn none_where_all_stays<K>(
+        &mut self,
+        body: &Brep,
+        made: &Done<K>,
+        faces: &[FaceId],
+        cx: &mut Cx<'_>,
+    ) -> Result<(), LocalError> {
+        if self.unread_at.is_empty() || !self.places.is_empty() || !self.unsure.is_empty() {
+            return Ok(());
+        }
+        let stays = self.on_the_rest(made.report.work, cx, |_, meter| {
+            let goes = made.changes.faces.kept_index(|n| meter.spend(n))?;
+            let mut read: BTreeSet<FaceId> = BTreeSet::new();
+            let mut beside: BTreeSet<FaceId> = BTreeSet::new();
+            for &f in faces {
+                if read.insert(f)
+                    && !same_neighbours((body, &made.body), &goes, f, Some(&mut beside), meter)?
+                {
+                    return Ok(false);
+                }
+            }
+            for &f in beside.difference(&read) {
+                if !same_neighbours((body, &made.body), &goes, f, None, meter)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?;
+        if stays {
+            self.unread_at.clear();
+            self.unread.clear();
+        }
+        Ok(())
+    }
+
     /// `done`, the move made, with what stays said where it stops, and the faces not read noted. Its work has that of the
     /// reading.
     ///
@@ -2636,6 +2678,49 @@ impl EndsPassed {
         }
         with_warnings(done, new)
     }
+}
+
+/// Whether the face `f` of `body` is one face of `made` with the same neighbours, each across as many edges, and with as
+/// many outlines; `goes` tells what each face became. The neighbours are added to `beside`.
+fn same_neighbours(
+    (body, made): (&Brep, &Brep),
+    goes: &KeptIndex<FaceId>,
+    f: FaceId,
+    beside: Option<&mut BTreeSet<FaceId>>,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let one = |f: FaceId| {
+        let mut now = goes.of(f);
+        now.next().filter(|_| now.next().is_none())
+    };
+    let mut across = |b: &Brep, f: FaceId| -> Result<Option<(usize, Vec<FaceId>)>, LocalError> {
+        meter.spend(1)?;
+        let Some(face) = b.face(f) else {
+            return Ok(None);
+        };
+        let mut all = Vec::new();
+        for u in face.uses() {
+            meter.spend(2)?;
+            all.extend(u.edge().fins().map(|x| x.face).filter(|g| *g != f));
+        }
+        meter.spend(all.len())?;
+        Ok(Some((face.loops().len(), all)))
+    };
+    let Some(now) = one(f) else {
+        return Ok(false);
+    };
+    let (Some(was), Some(mut is)) = (across(body, f)?, across(made, now)?) else {
+        return Ok(false);
+    };
+    let Some(mut went) = was.1.iter().map(|&g| one(g)).collect::<Option<Vec<_>>>() else {
+        return Ok(false);
+    };
+    went.sort_unstable();
+    is.1.sort_unstable();
+    if let Some(beside) = beside {
+        beside.extend(&was.1);
+    }
+    Ok(was.0 == is.0 && went == is.1)
 }
 
 #[cfg(test)]

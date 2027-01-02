@@ -405,6 +405,17 @@ fn past_end(v: &Value) -> Read<scx_local::PastEnd> {
         .ok_or_else(|| format!("past_end: {v:?}").into())
 }
 
+/// What becomes of a chamfer beside a moved face, by the name of the choice. A call taken before there was one holds
+/// that.
+fn chamfers(v: &Value) -> Read<scx_local::MovedChamfers> {
+    let code = if is_null(v) {
+        None
+    } else {
+        Some(v.as_str().ok_or_else(|| format!("chamfers: {v:?}"))?)
+    };
+    scx_local::MovedChamfers::from_code(code).ok_or_else(|| format!("chamfers: {v:?}").into())
+}
+
 fn is_null(v: &Value) -> bool {
     matches!(v, Value::Null)
 }
@@ -953,7 +964,9 @@ impl Loaded {
                     };
                     asks.push((FaceId::from_raw(id(fv, "face")?), mm(dv, "distance")?));
                 }
-                let past = past_end(get(o, "past_end"))?;
+                let past = scx_local::MoveOptions::as_saved()
+                    .past_end(past_end(get(o, "past_end"))?)
+                    .chamfers(chamfers(get(o, "chamfers"))?);
                 scx_offset::offset_faces_with(self.body("body")?, &asks, join(o)?, past, &mut cx)
                     .map(|d| body_answer(d.body))
                     .map_err(|e| by_debug_name!(e))
@@ -961,7 +974,8 @@ impl Loaded {
             Op::MoveFaces => {
                 let by = self.motion(get(o, "motion"))?;
                 let how = scx_local::MoveOptions::from(at_plate(get(o, "at_plate"))?)
-                    .past_end(past_end(get(o, "past_end"))?);
+                    .past_end(past_end(get(o, "past_end"))?)
+                    .chamfers(chamfers(get(o, "chamfers"))?);
                 let picks = faces(get(o, "faces"))?;
                 scx_local::move_faces_with(self.body("body")?, &picks, by, how, &mut cx)
                     .map(|d| body_answer(d.body))
@@ -1503,6 +1517,12 @@ mod tests {
             assert_eq!(past_end(&Value::Text(past.code().into())).unwrap(), past);
         }
         assert!(past_end(&Value::Text("cut through".into())).is_err());
+        use scx_local::MovedChamfers;
+        assert_eq!(chamfers(&Value::Null).unwrap(), MovedChamfers::AsBefore);
+        for c in MovedChamfers::OFFERED {
+            assert_eq!(chamfers(&Value::Text(c.code().into())).unwrap(), c);
+        }
+        assert!(chamfers(&Value::Text("keep size".into())).is_err());
     }
 
     /// A recorded blend states the style of its ends (row PF7967); one captured before there was one was

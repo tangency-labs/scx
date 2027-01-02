@@ -2,12 +2,12 @@
 //! #741: the top reaches the floor. Exercise the local operations
 //! themselves, not the offset crate's separate direct-edit route.
 use super::*;
+use crate::in_plane::local::move_faces;
+use crate::in_plane::offset_faces;
 use scx_brep::op::{NoTrace, Proofs, Settings};
-use scx_local::{
-    LocalCause, LocalError, LocalRefusal, MoveRefusal, MoveUnsupported, draft_faces, move_faces,
-};
+use scx_local::{LocalCause, LocalError, LocalRefusal, MoveRefusal, MoveUnsupported, draft_faces};
 use scx_num::{fmath, frame::Sense, vector2d::Point2, vector3d::UnitVec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::Join;
 use scx_planar::{Region, Segment};
 use scx_surface::Plane;
 

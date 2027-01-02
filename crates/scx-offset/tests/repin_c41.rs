@@ -6,13 +6,14 @@
 
 use core::f64::consts::TAU;
 
+use crate::in_plane::offset_faces;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_make::{Turn, revolve};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_offset::{Join, offset_faces};
+use scx_offset::Join;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 

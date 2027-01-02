@@ -11,13 +11,14 @@ use crate::common;
 use core::f64::consts::PI;
 use scx_brep::op::{Cx, PlainCx};
 
+use common::move_in_plane as move_faces;
 use common::{class, doc, mm, plain, with_cx, with_nurbs_image};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Done, Mm, WarningKind};
 use scx_brep::{Brep, Entity, FaceId};
 use scx_check::Class;
 use scx_local::{
-    LocalError, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal, move_faces, remove_faces,
+    LocalError, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal, remove_faces,
     replace_faces,
 };
 use scx_make::Span;

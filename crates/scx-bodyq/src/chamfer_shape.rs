@@ -119,6 +119,8 @@ const ACROSS_EACH_OTHER: f64 = 0.05;
 const SHALLOW: f64 = 0.05;
 /// How far from a tangent edge it is read how fast the faces turn away from each other, in resolutions.
 const AWAY: f64 = 10.0;
+/// The halvings that find where a plane cuts an edge between two of its points.
+const CUT_HALVINGS: usize = 40;
 /// Points, knots or places read between two payments.
 const BLOCK: usize = 64;
 /// Passes that halve the long pieces of an edge.
@@ -141,6 +143,19 @@ pub struct ChamferSide {
     pub setback: Length,
     /// Its full width, between its virtual edges (module docs, 4): the median over the run.
     pub width: Length,
+    /// The surface it was read on: the analytic one a net is proved to be, within the body's resolution.
+    pub surface: Surface,
+}
+
+/// One section of a strip, square to its virtual edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChamferSection {
+    /// Where the strip meets each of its two sides, in their order.
+    pub rails: [Point3; 2],
+    /// The point of the virtual edge.
+    pub corner: Point3,
+    /// The unit direction of the virtual edge there.
+    pub along: Vec3,
 }
 
 /// A strip and the two faces it runs between.
@@ -152,6 +167,8 @@ pub struct ChamferShape {
     pub sides: [ChamferSide; 2],
     /// The strip's width across the run.
     pub width: Length,
+    /// A section near the middle of the run.
+    pub section: ChamferSection,
     /// Whether it was read and not proved (module docs): what lies between the places read is then not known.
     pub sampled: bool,
 }
@@ -176,7 +193,7 @@ pub enum Unclear {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StripShape {
     /// A chamfer.
-    Chamfer(ChamferShape),
+    Chamfer(Box<ChamferShape>),
     /// It could be one, and why it is not taken for one.
     Unclear {
         /// The reason.
@@ -290,6 +307,8 @@ struct Setback {
     /// Where the virtual edge can lie, as setbacks from the places read: the least and the greatest.
     corner: [f64; 2],
     sections: Vec<Section>,
+    /// The point of the virtual edge in each of the sections.
+    corners: Vec<Point3>,
     /// Whether it is constant for all that its places leave open, and every one of them was read.
     sure: bool,
     /// By how much it may change.
@@ -334,6 +353,7 @@ struct Fit {
     /// [`Setback::corner`] of each.
     corners: [[f64; 2]; 2],
     width: f64,
+    section: ChamferSection,
     /// For each side, a section for each of its places with a weight.
     sections: [Vec<Section>; 2],
     /// The two surfaces carried on.
@@ -727,17 +747,21 @@ impl<'a> Work<'a, '_> {
             faces: s.faces.clone(),
             setback: Length::from_mm(fit.setbacks.get(k).copied().unwrap_or(0.0)),
             width: Length::from_mm(spans.get(k).map_or(0.0, |x| x.width)),
+            surface: s.read.surface.clone(),
         };
         let mut sides = [side(a, 0), side(b, 1)];
+        let mut section = fit.section;
         if b.name < a.name {
             sides.reverse();
+            section.rails.reverse();
         }
-        Ok(StripShape::Chamfer(ChamferShape {
+        Ok(StripShape::Chamfer(Box::new(ChamferShape {
             strip: asked,
             sides,
             width: Length::from_mm(fit.width),
+            section,
             sampled,
-        }))
+        })))
     }
 
     fn pay(&mut self, units: usize) -> Result<(), BodyqError> {
@@ -748,7 +772,8 @@ impl<'a> Work<'a, '_> {
     /// `face` and the faces it is split from.
     fn joined(&mut self, face: FaceId) -> Result<Vec<FaceId>, BodyqError> {
         self.pay(1)?;
-        if let Some(known) = self.known.joined.get(&face) {
+        if let Some(known) = self.known.joined.get(&face).cloned() {
+            self.pay(known.len())?;
             return Ok(known.to_vec());
         }
         let all = faces_on_one_surface(self.body, &[face], &[], self.budget, self.stop)?.faces;
@@ -1462,13 +1487,19 @@ impl<'a> Work<'a, '_> {
             return Ok(None);
         };
         let mut widths = Vec::new();
-        for &(place, along, _) in &first.sections {
-            self.pay(count(&b.rails))?;
-            let over = nearest(b, place.at, along);
-            widths.extend(over.map(|q| (place.at.distance(q), place.weight)));
+        let mut met = Vec::new();
+        for (&(place, along, _), &corner) in first.sections.iter().zip(&first.corners) {
+            if let Some(q) = self.nearest(b, place.at, along)? {
+                widths.push((place.at.distance(q), place.weight));
+                met.push(ChamferSection {
+                    rails: [place.at, q],
+                    corner,
+                    along,
+                });
+            }
         }
         // no section meets both edges: they do not run beside each other
-        let Some(width) = median(widths) else {
+        let (Some(width), Some(&section)) = (median(widths), met.get(met.len() / 2)) else {
             return Ok(None);
         };
         Ok(Some(Fit {
@@ -1476,6 +1507,7 @@ impl<'a> Work<'a, '_> {
             ranges: [first.range, second.range],
             corners: [first.corner, second.corner],
             width,
+            section,
             sure: first.sure && second.sure && a.whole && b.whole,
             way: way.filter(|_| first.proved && second.proved),
             sections: [first.sections, second.sections],
@@ -1529,6 +1561,7 @@ impl<'a> Work<'a, '_> {
         let mut proved = way.is_some();
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         let mut before: Option<Met> = None;
+        let mut corners = Vec::new();
         for &place in places {
             let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
                 // two faces that meet in an edge do so all along the strip; and on a net every miss is dear
@@ -1597,6 +1630,7 @@ impl<'a> Work<'a, '_> {
                 let Some([near, far]) = between.filter(|x| x[1].is_finite()) else {
                     proved = false;
                     sections.extend((place.weight > 0.0).then_some((place, along, d)));
+                    corners.extend((place.weight > 0.0).then_some(v));
                     all.extend((place.weight > 0.0).then_some((d, place.weight)));
                     continue;
                 };
@@ -1614,6 +1648,7 @@ impl<'a> Work<'a, '_> {
             }
             if place.weight > 0.0 {
                 sections.push((Place { wander, ..place }, along, d));
+                corners.push(v);
                 all.push((d, place.weight));
             }
         }
@@ -1623,6 +1658,7 @@ impl<'a> Work<'a, '_> {
             range: range.map(|d| d.max(0.0)),
             corner: virtual_edge.map(|d| d.max(0.0)),
             sections,
+            corners,
             sure,
             spread: high - low,
             proved,
@@ -1662,8 +1698,7 @@ impl<'a> Work<'a, '_> {
         };
         for (to, sections) in [(b, &fit.sections[0]), (a, &fit.sections[1])] {
             for &(place, along, _) in sections {
-                self.pay(count(&to.rails))?;
-                let Some(q) = nearest(to, place.at, along) else {
+                let Some(q) = self.nearest(to, place.at, along)? else {
                     continue;
                 };
                 ends = ends.or(Some([place.at, q]));
@@ -1870,13 +1905,15 @@ impl<'a> Work<'a, '_> {
         let mut widths = Vec::new();
         let mut others = [Vec::new(), Vec::new()];
         for &(place, along, setback) in sections {
-            self.pay(count(rims))?;
-            let mut found: Vec<(f64, Point3, &Rim<'_>)> = rims
-                .iter()
-                .flat_map(|r| r.cuts(place.at, along).into_iter().map(move |q| (q, r)))
-                .filter(|&(q, _)| (q - place.at).dot(place.into) > self.approx)
-                .map(|(q, r)| (place.at.distance(q), q, r))
-                .collect();
+            let mut found: Vec<(f64, Point3, &Rim<'_>)> = Vec::new();
+            for r in rims {
+                for q in self.cuts(r, place.at, along)? {
+                    if (q - place.at).dot(place.into) > self.approx {
+                        found.push((place.at.distance(q), q, r));
+                    }
+                }
+            }
+            self.pay(found.len())?;
             found.sort_by(|p, q| {
                 let by = |r: &Rim<'_>| (r.face, r.edge);
                 p.0.total_cmp(&q.0).then(by(p.2).cmp(&by(q.2)))
@@ -1915,12 +1952,16 @@ impl<'a> Work<'a, '_> {
                 }
             }
             // a face that closes on itself ends nowhere: as far as its edges reach
-            let all = || rims.iter().flat_map(|r| &r.run.points);
             let wide = if let Some(d) = wide {
                 d
             } else {
-                self.pay(all().count())?;
-                setback + all().map(|(_, q)| q.distance(place.at)).fold(0.0, f64::max)
+                let mut far = 0.0_f64;
+                for points in rims.iter().flat_map(|r| r.run.points.chunks(BLOCK)) {
+                    self.pay(points.len())?;
+                    let off = points.iter().map(|(_, q)| q.distance(place.at));
+                    far = off.fold(far, f64::max);
+                }
+                setback + far
             };
             widths.push((wide, place.weight));
             let can = can.unwrap_or([wide; 2]);
@@ -2058,13 +2099,16 @@ impl<'a> Work<'a, '_> {
     }
 }
 
-impl Rim<'_> {
-    /// Where the plane through `p` square to `along` cuts the edge.
-    fn cuts(&self, p: Point3, along: Vec3) -> Vec<Point3> {
+impl Work<'_, '_> {
+    /// Where the plane through `p` square to `along` cuts the edge of `rim`.
+    fn cuts(&mut self, rim: &Rim<'_>, p: Point3, along: Vec3) -> Result<Vec<Point3>, BodyqError> {
         let height = |q: Point3| along.dot(q - p);
         let mut out = Vec::new();
-        let curve = self.run.curve;
-        for pair in self.run.points.windows(2) {
+        let curve = rim.run.curve;
+        for (i, pair) in rim.run.points.windows(2).enumerate() {
+            if i.is_multiple_of(BLOCK) {
+                self.pay((rim.run.points.len() - i).min(BLOCK))?;
+            }
             let [(t0, a), (t1, b)] = pair else { continue };
             let (ha, hb) = (height(*a), height(*b));
             if (ha > 0.0) == (hb > 0.0) {
@@ -2075,7 +2119,8 @@ impl Rim<'_> {
                 continue;
             }
             let (mut lo, mut hi) = (*t0, *t1);
-            for _ in 0..40 {
+            self.pay(CUT_HALVINGS)?;
+            for _ in 0..CUT_HALVINGS {
                 let mid = 0.5 * (lo + hi);
                 if (height(curve.point(mid)) > 0.0) == (ha > 0.0) {
                     lo = mid;
@@ -2085,8 +2130,31 @@ impl Rim<'_> {
             }
             out.push(curve.point(0.5 * (lo + hi)));
         }
-        out
+        Ok(out)
     }
+
+    /// The point of `side`'s edges with the strip nearest `p` in its section.
+    fn nearest(
+        &mut self,
+        side: &Side<'_>,
+        p: Point3,
+        along: Vec3,
+    ) -> Result<Option<Point3>, BodyqError> {
+        let mut near: Option<Point3> = None;
+        for r in &side.rails {
+            for q in self.cuts(r, p, along)? {
+                if near.is_none_or(|n| q.distance(p) < n.distance(p)) {
+                    near = Some(q);
+                }
+            }
+        }
+        Ok(near)
+    }
+}
+
+/// The points of `rims`, each read once for every section.
+fn count(rims: &[Rim<'_>]) -> usize {
+    rims.iter().map(|r| r.run.points.len()).sum()
 }
 
 /// A place with its virtual edge point `v` and setback `d`.
@@ -2110,19 +2178,6 @@ fn off_segment(x: Vec3, a: Vec3, b: Vec3) -> f64 {
         0.0
     };
     (x - (a + d * s)).length()
-}
-
-/// The points of `rims`, each read once for every section.
-fn count(rims: &[Rim<'_>]) -> usize {
-    rims.iter().map(|r| r.run.points.len()).sum()
-}
-
-/// The point of `side`'s edges with the strip nearest `p` in its section.
-fn nearest(side: &Side<'_>, p: Point3, along: Vec3) -> Option<Point3> {
-    side.rails
-        .iter()
-        .flat_map(|r| r.cuts(p, along))
-        .min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
 }
 
 /// The value that half of the weight lies below. Between two values it is read on the line between

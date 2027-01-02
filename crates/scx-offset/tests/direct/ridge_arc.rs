@@ -6,9 +6,10 @@ use super::{
     BlendAsk, Brep, Cx, Document, FaceId, Frame, Length, Motion, PlainCx, Point3, Section, Size,
     Vec3, direct, frame, mm,
 };
+use crate::in_plane::offset_faces;
 use scx_boolean::{BooleanOp, boolean};
 use scx_num::error::ErrorKind;
-use scx_offset::{Join, offset_faces};
+use scx_offset::Join;
 
 const SIDE: f64 = 20.;
 const R: f64 = 2.;

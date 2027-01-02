@@ -50,6 +50,23 @@ to a point on the plate is used up. If the whole top ends up below the plate's f
 any section goes and its hole in the plate closes. Everything else is refused with
 `MoveUnsupported::StopAtPlate`, never cut in.
 
+## Moving a face beside a chamfer
+
+`MovedChamfers` says what becomes of a chamfer beside a moved face. A chamfer is known by its shape, a narrow flat or
+conical strip between two faces that would meet in a sharp edge, so imported and spline parts count too.
+
+- `MovedChamfers::KeepSize`: it goes along and keeps its two setbacks. This is what the plain
+  functions do, and what a new feature starts with. A strip that may be a chamfer and may not stays in its plane, and
+  `StripKeptPlane` names it, the two faces and the reason. One that no longer fits is refused with
+  `MoveRefusal::ChamferSize`.
+- `MovedChamfers::KeepPlane`: it stays in its plane and gets wider or narrower.
+- `MovedChamfers::AsBefore`: for a move saved before there was a choice. Never offer it.
+
+Save the choice by its `code()`. To make a saved move again, start from `MoveOptions::as_saved()` and put the saved
+choices on top. A `PastEnd` or an `AtPlate` passed alone leaves chamfers as before, so a caller that knows nothing of
+this choice gets what it got. `move_faces` and `move_faces_with` here carry
+no rounds along: a part with rounds beside the strip goes through `scx_offset::direct`.
+
 ## Moving a face past the end of a face beside it
 
 Lower a wall's top, push a pocket's wall or widen a post, and the face beside the moved one may

@@ -13,11 +13,12 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
+use crate::in_plane::offset_faces;
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
 use scx_make::{Span, Turn};
 use scx_num::frame::Frame;
-use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_offset::{Join, OffsetError, shell};
 use scx_planar::{Region, Segment, Sense};
 
 use crate::sc_b11::{at, block, cut, face_at, frame, mm, p2, p3, rel, sound, torus, vol, with_cx};

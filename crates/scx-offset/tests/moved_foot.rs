@@ -17,13 +17,14 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
+use crate::in_plane::offset_faces;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_offset::{Join, offset_faces};
+use scx_offset::Join;
 use scx_surface::Surface;
 
 use crate::sc_b12::{block, chamfer, cut, cylinder, face_at, fillet, union, vol};

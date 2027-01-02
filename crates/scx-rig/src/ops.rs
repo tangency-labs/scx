@@ -806,6 +806,19 @@ fn past_end(op: &str, p: &Json) -> Result<scx_local::PastEnd, Land> {
         .ok_or_else(|| input(op, "past_end"))
 }
 
+/// The choices of a face move by their names, `past_end` and `chamfers`; what a record has no name for is as it was
+/// before there was that choice.
+fn move_options(op: &str, p: &Json) -> Result<scx_local::MoveOptions, Land> {
+    let word = get(p, "chamfers");
+    let chamfers = match word.as_str() {
+        None if !matches!(word, Json::Null) => None,
+        code => scx_local::MovedChamfers::from_code(code),
+    };
+    Ok(scx_local::MoveOptions::as_saved()
+        .past_end(past_end(op, p)?)
+        .chamfers(chamfers.ok_or_else(|| input(op, "chamfers"))?))
+}
+
 /// `offset_faces` (faces, distance) of one operand: `scx_offset::offset_faces` with every
 /// picked face moved `distance` along its outward normal, the faces around extended or
 /// trimmed to meet ([`scx_offset::Join::Extend`]). Past the end of a face beside it as `past_end` says.
@@ -814,8 +827,8 @@ fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran
     let d = num(get(p, "distance")).ok_or_else(|| input("offset_faces", "distance"))?;
     let faces = picked("offset_faces", crate::pick::faces(get(p, "faces"), o, cx))?;
     let asks: Vec<_> = faces.iter().map(|&f| (f, Length::from_mm(d))).collect();
-    let past = past_end("offset_faces", p)?;
-    scx_offset::offset_faces_with(o.body, &asks, scx_offset::Join::Extend, past, cx)
+    let options = move_options("offset_faces", p)?;
+    scx_offset::offset_faces_with(o.body, &asks, scx_offset::Join::Extend, options, cx)
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
@@ -851,8 +864,8 @@ fn transform_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<R
         angle,
         shift,
     };
-    let past = past_end("transform_face", p)?;
-    scx_local::move_faces_with(o.body, &[*face], by, past, cx)
+    let options = move_options("transform_face", p)?;
+    scx_local::move_faces_with(o.body, &[*face], by, options, cx)
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,

@@ -752,6 +752,10 @@ impl fmt::Display for MoveRefusal {
             Self::TouchesBlend { .. } => {
                 f.write_str("the move would tear faces tangent to a blend")
             }
+            Self::ChamferSize { .. } => f.write_str(
+                "a chamfer beside the moved face can't be made again at its size; it can be left in its plane \
+                 (MovedChamfers::KeepPlane)",
+            ),
             Self::LooseTangentEdge { edge, gap } => write!(
                 f,
                 "the moved face no longer meets the round it was tangent to along edge {edge}: \

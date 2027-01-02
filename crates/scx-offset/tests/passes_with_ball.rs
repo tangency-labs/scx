@@ -7,10 +7,11 @@
 
 use core::f64::consts::PI;
 
+use crate::in_plane::offset_faces;
 use scx_brep::op::WarningKind;
 use scx_brep::{Brep, Entity};
 use scx_local::GapCause;
-use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause};
 
 use crate::sc_b11::{
     chamfer, extrude_xy, face_at, mm, polygon, sound, sphere, union, vol, with_cx,

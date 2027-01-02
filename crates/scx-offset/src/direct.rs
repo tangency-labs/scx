@@ -68,8 +68,8 @@ use scx_brep::{
     op::{Closure, Cx, Done},
 };
 use scx_local::{
-    EndsPassed, Goes, LocalRefusal, Motion, MoveOptions, MoveRefusal, Moved, PastEnd,
-    ReplaceRefusal,
+    EndsPassed, Goes, LocalRefusal, Motion, MoveOptions, MoveRefusal, Moved, MovedChamfers,
+    PastEnd, ReplaceRefusal,
 };
 use scx_num::{
     expansion::{Expansion, difference3, dot3, vec3},
@@ -138,7 +138,7 @@ pub fn move_faces(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    move_faces_with(body, faces, by, PastEnd::Stop, cx)
+    move_faces_with(body, faces, by, MoveOptions::default(), cx)
 }
 
 /// [`move_faces`], a flat face that goes past the end of one beside it reaching there as far as the
@@ -169,22 +169,154 @@ fn moved(
     options: MoveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    let request = Request::Motion(by);
-    let ask = |i| ask(body, faces, request, i);
-    let mut ends = EndsPassed::read(body, (faces.len(), ask), options.past_end, cx)
+    let mut budget = cx.budget();
+    let along = Along::read(body, faces, by, options, &mut budget, cx);
+    let looked = budget.used();
+    if along.is_err() {
+        cx.scratch.note_unreported(looked);
+    }
+    let mut along = along?;
+    // Where each face goes one distance, the strips too, the move is the offset by these.
+    if let Some(kept) = along.offsets.take()
+        && let Some(asks) = kept.outs.clone()
+    {
+        let way = (crate::Join::Extend, options);
+        return crate::join::offset_beside(body, &asks, (kept, looked), way, cx).map(Done::kind);
+    }
+    let request = along.request(by);
+    let all = along.faces.as_slice();
+    let ask = |i| ask(body, all, request, i);
+    let mut ends = EndsPassed::read(body, (all.len(), ask), options.past_end, cx)
         .map_err(OffsetError::of_read)?;
-    let done = offset_noted(
-        edit_within(body, faces, request, &mut ends, cx)?,
+    let mut done = offset_noted(
+        edit_within(body, all, request, &mut ends, cx)
+            .map_err(|e| e.no_room_for(&along.strips))
+            .inspect_err(|_| cx.scratch.note_unreported(looked))?,
         body,
         faces,
         by,
     );
+    done.report.extend(scx_brep::op::Report::empty(looked));
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = crate::blends::no_foot_left(body, done, cx)?;
     let done = done.say_used_up(body, faces, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
-    said(done, body, (faces, request), ends, cx)
+    let mut done = with_unclear(done, along.unclear.clone());
+    if all.len() > faces.len() {
+        size_kept(&mut done, &along.strips, cx)?;
+        let report = &done.report;
+        let work = report.work;
+        let read = ends.none_where_all_stays(body, &done, all, cx);
+        if read.is_err() {
+            cx.scratch.note_unreported(work);
+        }
+        read.map_err(OffsetError::of_read)?;
+    }
+    said(done, body, (all, request), ends, cx)
+}
+
+/// `done` with what is said of the strips that kept their planes.
+pub(crate) fn with_unclear<K>(mut done: Done<K>, unclear: Vec<scx_brep::op::Warning>) -> Done<K> {
+    if !unclear.is_empty() {
+        done.report.warnings.extend(unclear);
+        done.report.warnings.sort();
+    }
+    done
+}
+
+/// The faces of a move with the chamfers that go along ([`scx_local::kept_strips`]).
+struct Along {
+    /// The faces picked, and the strips after them.
+    faces: Vec<FaceId>,
+    /// The one translation of them all, where there is one in place of the motion asked for.
+    way: Option<Vec3>,
+    /// Else the surface of each of them.
+    onto: Vec<(FaceId, Surface)>,
+    unclear: Vec<scx_brep::op::Warning>,
+    strips: Vec<scx_local::KeptStrip>,
+    /// All of it, where the faces and the strips each go one distance.
+    offsets: Option<scx_local::KeptStrips>,
+}
+
+/// Refuses a move in which one of `strips` didn't keep its size ([`scx_local::kept_their_size`]); the look is the
+/// move's work.
+pub(crate) fn size_kept<K>(
+    done: &mut Done<K>,
+    strips: &[scx_local::KeptStrip],
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let mut budget = cx.budget();
+    let report = &mut done.report;
+    budget.record(report.work);
+    let before = budget.used();
+    let made = (&done.body, &done.changes);
+    let kept = scx_local::kept_their_size(made, strips, &mut budget, cx.stop);
+    let spent = budget.used() - before;
+    cx.scratch.note_charged(spent);
+    report.extend(scx_brep::op::Report::empty(spent));
+    if kept.is_err() {
+        cx.scratch.note_unreported(report.work);
+    }
+    kept.map_err(OffsetError::of_step)
+}
+
+impl Along {
+    fn read(
+        body: &Brep,
+        faces: &[FaceId],
+        by: Motion,
+        options: MoveOptions,
+        budget: &mut scx_num::budget::Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Self, OffsetError> {
+        let mut along = Self {
+            faces: faces.to_vec(),
+            way: None,
+            onto: Vec::new(),
+            unclear: Vec::new(),
+            strips: Vec::new(),
+            offsets: None,
+        };
+        if options.chamfers != MovedChamfers::KeepSize || !by.goes_anywhere() {
+            return Ok(along);
+        }
+        let asks: Vec<_> = faces.iter().map(|&f| (f, by)).collect();
+        let kept = scx_local::kept_strips(body, &asks, budget, cx).map_err(OffsetError::of_step)?;
+        if !kept.strips.is_empty()
+            && kept.outs.is_some()
+            && kept.strips.iter().all(|s| s.out.is_some())
+        {
+            along.faces.extend(kept.strips.iter().map(|s| s.face));
+            along.offsets = Some(kept);
+            return Ok(along);
+        }
+        along.unclear = kept.unclear;
+        if kept.strips.is_empty() {
+            return Ok(along);
+        }
+        along.way = kept.way;
+        along.faces.extend(kept.strips.iter().map(|s| s.face));
+        if kept.way.is_none() {
+            for &f in faces {
+                let to = scx_local::moved_surface(body, f, by, budget, cx)
+                    .map_err(OffsetError::of_step)?;
+                along.onto.push((f, to));
+            }
+            let strips = kept.strips.iter().map(|s| (s.face, s.to.clone()));
+            along.onto.extend(strips);
+        }
+        along.strips = kept.strips;
+        Ok(along)
+    }
+
+    fn request(&self, by: Motion) -> Request<'_> {
+        if self.onto.is_empty() {
+            Request::Motion(self.way.map_or(by, Motion::Translate))
+        } else {
+            Request::Supports(&self.onto)
+        }
+    }
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -1665,7 +1797,7 @@ impl Prepared<'_> {
     /// As for [`move_faces`], a refusal [`prepare`] left to the motion among them. A failure
     /// leaves this preparation usable.
     pub fn apply(&self, by: Motion, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError> {
-        self.apply_with(by, PastEnd::Stop, cx)
+        self.apply_with(by, MoveOptions::default(), cx)
     }
 
     /// [`Prepared::apply`], a flat face that goes past the end of one beside it reaching there as far as the
@@ -1681,12 +1813,31 @@ impl Prepared<'_> {
         options: impl Into<MoveOptions>,
         cx: &mut Cx<'_>,
     ) -> Result<Done<Moved>, OffsetError> {
-        let past = options.into().past_end;
+        let options = options.into();
+        let past = options.past_end;
         if cx.stop.is_set() {
             return Err(OffsetError::Stopped);
         }
         if self.body.resolution() != cx.doc.resolution() {
             return Err(OffsetError::OtherDocument);
+        }
+        // The chamfers named, or a mixed corner, have their own way of keeping their size.
+        let mut unclear = Vec::new();
+        let mut looked = 0;
+        if self.chamfers.is_empty() && self.corner.is_empty() {
+            let mut budget = cx.budget();
+            let along = Along::read(self.body, &self.faces, by, options, &mut budget, cx);
+            looked = budget.used();
+            if along.is_err() {
+                cx.scratch.note_unreported(looked);
+            }
+            let along = along?;
+            if along.faces.len() > self.faces.len() {
+                // perf: what was prepared is of the faces alone. The strips beside them are found twice.
+                cx.scratch.note_unreported(looked);
+                return move_faces_with(self.body, &self.faces, by, options, cx);
+            }
+            unclear = along.unclear;
         }
         let ask = |i| ask(self.body, &self.faces, Request::Motion(by), i);
         let mut ends = EndsPassed::read(self.body, (self.faces.len(), ask), past, cx)
@@ -1709,11 +1860,14 @@ impl Prepared<'_> {
         };
         ends.settle(self.body, make, OffsetError::may_stop, cx)
             .map_err(OffsetError::of_step)?
+            .inspect_err(|_| cx.scratch.note_unreported(looked))
             .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
             .and_then(|done| crate::blends::no_foot_left(self.body, done, cx))
             .and_then(|done| {
                 let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
-                let done = offset_noted(done, self.body, &self.faces, by);
+                let mut done = offset_noted(done, self.body, &self.faces, by);
+                done.report.extend(scx_brep::op::Report::empty(looked));
+                let done = with_unclear(done, unclear);
                 let done = done.say_used_up(self.body, &picked, || {
                     cx.stop.check().map_err(|_| OffsetError::Stopped)
                 })?;

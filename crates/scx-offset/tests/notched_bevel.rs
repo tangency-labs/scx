@@ -697,11 +697,11 @@ fn together(
         let by = picks.first().unwrap().1;
         assert!(picks.iter().all(|p| p.1 == by), "one distance");
         let by = scx_local::Motion::Offset(mm(by));
-        return scx_local::move_faces(b, &ids, by, cx).map_err(OffsetError::Local);
+        return crate::in_plane::local::move_faces(b, &ids, by, cx).map_err(OffsetError::Local);
     }
     if way == Way::Offset {
         let asks: Vec<_> = picks.iter().map(|&(f, d)| (f, mm(d))).collect();
-        return scx_offset::offset_faces(b, &asks, Join::Extend, cx).map(Done::kind);
+        return crate::in_plane::offset_faces(b, &asks, Join::Extend, cx).map(Done::kind);
     }
     let to = |&(f, d): &(FaceId, f64)| {
         let face = b.face(f).unwrap();

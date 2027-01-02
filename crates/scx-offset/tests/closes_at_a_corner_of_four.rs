@@ -4,6 +4,8 @@
 //! closing (row `PF10972`). Every wanted volume is worked out by hand in the comments.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use crate::in_plane as direct;
+use crate::in_plane::offset_faces;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
@@ -17,7 +19,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, Offset, OffsetError, PastEnd, direct, offset_faces, offset_faces_with};
+use scx_offset::{Join, Offset, OffsetError, PastEnd, offset_faces_with};
 use scx_planar::{Region, Segment};
 
 fn mm(x: f64) -> Length {

@@ -17,6 +17,8 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
+use crate::in_plane as direct;
+use crate::in_plane::offset_faces;
 use scx_blend::{BlendAsk, Chamfer, Size};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
@@ -29,7 +31,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, draft_faces, offset_faces, shell};
+use scx_offset::{Join, draft_faces, shell};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
