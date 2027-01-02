@@ -4,8 +4,8 @@
 // and a region is a [`Region`]; where all regions together give `false`, each region that the
 // path reaches is also tested alone (the pin tests only all together, so one region can hide a
 // path that runs through another: `bug:region-beside-another-hides-a-path`); the cuts of a step
-// are kept in one list for all steps, and only those on the step. An answer `true` of the pin and
-// the answers for one region are unchanged.
+// are kept in one list for all steps, only those on the step, and each at most twice. An answer
+// `true` of the pin and the answers for one region are unchanged.
 //! Whether a path seen in a sketch plane runs through the inside of a profile, not only along
 //! its outline or through one of its corners: the wall of a body an extrusion runs along, seen
 //! along the extrusion, meets the profile's footprint only so.
@@ -112,6 +112,7 @@ fn runs_inside(path: &[Point2], regions: &[Region], margin: f64) -> bool {
             }
         }
         ts.sort_by(f64::total_cmp);
+        keep_cuts_twice(&mut ts);
         for t in ts.windows(2) {
             let &[t0, t1] = t else { continue };
             let (a, b) = (p + r * t0, p + r * t1);
@@ -159,6 +160,21 @@ fn push_cut(ts: &mut Vec<f64>, t: f64) {
     if (0.0..=1.0).contains(&t) {
         ts.push(t);
     }
+}
+
+/// Drops from the sorted cuts `ts` each that stands there more than twice.
+///
+/// Two equal cuts have an empty piece between them, and its middle, the cut itself, is tested as
+/// any other: without it some paths would no longer be told to run inside. A third equal cut only
+/// gives the same empty piece again, which changes no answer.
+fn keep_cuts_twice(ts: &mut Vec<f64>) {
+    let mut twice = false;
+    ts.dedup_by(|t, last| {
+        let same = t.to_bits() == last.to_bits();
+        let drop = same && twice;
+        twice = same;
+        drop
+    });
 }
 
 /// The point half way from `a` to `b`, as the pin's `(a + b) * 0.5`.
@@ -476,5 +492,50 @@ mod tests {
             &[thin()],
             MARGIN
         ));
+    }
+
+    #[test]
+    fn a_cut_is_kept_twice_at_most() {
+        let kept = |ts: &[f64]| {
+            let mut ts = ts.to_vec();
+            keep_cuts_twice(&mut ts);
+            ts
+        };
+        assert_eq!(kept(&[]), []);
+        assert_eq!(kept(&[0.0, 1.0]), [0.0, 1.0]);
+        assert_eq!(kept(&[0.0, 0.5, 0.5, 1.0]), [0.0, 0.5, 0.5, 1.0]);
+        assert_eq!(
+            kept(&[0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]),
+            [0.0, 0.0, 0.5, 1.0, 1.0]
+        );
+        // the two zeros are two cuts
+        assert_eq!(kept(&[-0.0, -0.0, -0.0, 0.0, 0.0, 0.0]).len(), 4);
+    }
+
+    /// The step's only piece deeper than the margin is the empty one between two equal cuts.
+    #[test]
+    fn a_cut_met_twice_is_tested_itself() {
+        let regions = [
+            vec![path(&[[4.0, 6.0], [4.0, 5.0], [0.0, 1.0], [3.0, 6.0]])],
+            vec![path(&[[6.0, 5.0], [0.0, 0.0], [5.0, 1.0], [5.0, 5.0]])],
+        ];
+        let step = path(&[[0.0, 6.0], [3.0, 4.0]]);
+        assert!(path_runs_inside(&step, &regions, 1.0));
+    }
+
+    /// The line of an edge cuts a step past the edge's ends too, and the pieces' middles go by
+    /// that: this path is told to run inside only with such a cut.
+    #[test]
+    fn a_cut_past_an_edge_s_end_counts() {
+        let corners = [
+            [4.0, 1.0],
+            [3.0, 2.0],
+            [4.0, 5.0],
+            [2.0, 6.0],
+            [5.0, 4.0],
+            [1.0, 0.0],
+        ];
+        let bent = path(&[[2.0, 1.0], [4.0, 2.0], [5.0, 0.0]]);
+        assert!(path_runs_inside(&bent, &[vec![path(&corners)]], 0.3));
     }
 }
