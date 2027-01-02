@@ -49,6 +49,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-beside-a-split-face-keeps-its-axis`](#round-beside-a-split-face-keeps-its-axis): a round moved by itself beside a face split in two turns about its old axis and leaves the faces it rolls on, with no word.
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
 - [`post-a-hair-through-a-small-ball-negative-cut`](#post-a-hair-through-a-small-ball-negative-cut): a post that comes 1e-6 through the wall of a ball of radius 0.1, cut out of it, leaves a negative volume, and the two joined weigh too little.
+- [`corner-fill-check-proves-an-overflow`](#corner-fill-check-proves-an-overflow): the sign test of a corner's fill calls a polynomial proved nonnegative whose numbers have overflowed.
+- [`form-face-spot-unresolved-on-a-small-budget`](#form-face-spot-unresolved-on-a-small-budget): whether a form's face shows a small spot very near its corner is answered as unresolved on a middling budget, where a larger one finds the spot.
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
 - [`blind-hole-closed-by-growing-keeps-its-place-empty`](#blind-hole-closed-by-growing-keeps-its-place-empty): a plate grown on every side by its blind round hole's radius or more comes out as much as 94 mm3 of 9375 short, with no word.
 - [`round-ends-that-pass-each-other-kept`](#round-ends-that-pass-each-other-kept): an inside corner's upright edge rounded so wide that its two ends, on chamfers at the bottom and the top, pass each other gives a body said to be sound, a little too light.
@@ -10642,6 +10644,26 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
 - scx: `solution::add_sorted` compares within `(1 + |held|) * 1e-6`. `Accumulator::add_sorted`, which the solves use, keeps solidcore's band.
 - Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs.
+
+### `corner-fill-check-proves-an-overflow`
+
+**The sign test of a corner's fill calls a polynomial proved nonnegative whose numbers have overflowed.**
+
+- Input: the coefficients `[0, 0, NaN, 0, 0]`, which `x^2 - 2 x^2` gets for an `x` with the coefficients `[0, 1e200, 0]`.
+- Truth: the polynomial is negative inside. Numbers that have overflowed prove nothing.
+- solidcore (b30d8bc706, by reading, not run): `t_nonneg` finds the least coefficient by `<`, which passes over a NaN anywhere but in the first place, and answers 1, certified. No model is known that reaches it.
+- scx: undecided, as for every coefficient, slack or error bound that is not finite.
+- Row: PF14303. Evidence: `an_overflow_inside_is_not_proved_nonnegative` in crates/scx-algo/tests/bernstein_algebra.rs.
+
+### `form-face-spot-unresolved-on-a-small-budget`
+
+**Whether a form's face shows a small spot very near its corner is answered as unresolved on a middling budget, where a larger one finds the spot.**
+
+- Input: a 20 by 20 square with a hole, of which only a spot at 20 / 2^17 or 20 / 2^19 from a corner can be seen.
+- Truth: the spot can be seen. A budget may end the search, not change its answer.
+- solidcore (b30d8bc706, by reading, not run): the look near the corners gets a sixteenth of the budget that is left, at most 16,384. Where that is too little, the search goes on without it, and ends as unresolved at its depth limit. scx's port did the same on limits from about 56,200 to 59,500 and more.
+- scx: the look runs on the caller's budget. It finds the spot, or the query ends as out of budget.
+- Row: PF14304. Evidence: `root_corner_visibility_answers_the_same_on_every_limit_that_holds_its_work` in crates/scx-forms/src/view_queries/native_face/visibility_tests.rs.
 
 ### `twisted-flute-on-the-bar-s-wall-refused-one-way-round`
 
