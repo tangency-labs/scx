@@ -42,12 +42,12 @@ use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, VertexId,
 };
 use scx_curve::{Circle, Curve};
-use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{SpindlePart, Surface, TorusPart};
@@ -425,10 +425,25 @@ pub(crate) fn with_pinched_rims(
         done = done.then(Done::new(made, changes, Report::empty(0)));
     }
     if !corners.is_empty() {
-        let Some((made, changes)) = cornered(&done.body, &corners, d, *cx.doc, cx.stop) else {
-            return Ok(Pinched::FellBack);
+        // on what the steps before left of the budget
+        let Report { work: before, .. } = done.report;
+        let mut left = cx.budget();
+        left.record(before);
+        let mut ended = None;
+        let mut foot = |s: &Surface, p: Point3| match s.invert(p, None, None, &mut left, cx.stop) {
+            Ok(found) => Some(found.foot().at),
+            Err(e) => {
+                ended = OffsetError::of_spent(e.kind());
+                None
+            }
         };
-        done = done.then(Done::new(made, changes, Report::empty(0)));
+        let made = cornered(&done.body, &corners, d, *cx.doc, &mut foot);
+        let read = left.used() - before;
+        let Some((made, changes)) = made else {
+            cx.scratch.note_unreported(read);
+            return ended.map_or(Ok(Pinched::FellBack), Err);
+        };
+        done = done.then(Done::new(made, changes, Report::empty(read)));
     }
     Ok(Pinched::Built(Box::new(done)))
 }
@@ -553,13 +568,14 @@ fn arc_edge(
 /// per rim, the top's offset takes the short arc of radius `rho` at height `d` in place of its
 /// square corner, each cylinder the end meridian in place of its part past the arc's end, the
 /// cylinders' common edge is cut at the apex, and the torus patch closes the three. `None`
-/// where any part of it is not found or the body does not finish.
+/// where any part of it is not found or the body does not finish. `foot` gives the parameters of a
+/// point of a patch.
 fn cornered(
     o: &Brep,
     corners: &[Corner],
     d: f64,
     doc: Document,
-    stop: &Stop,
+    foot: &mut impl FnMut(&Surface, Point3) -> Option<Point2>,
 ) -> Option<(Brep, Changes)> {
     let tol = o.resolution().xsect().mm();
     let mut draft = o.edit();
@@ -716,11 +732,7 @@ fn cornered(
             let half = 0.5 * dip;
             let probe =
                 rim.centre + mid * (rho - d * fmath::sin(half)) + a * (d * fmath::cos(half));
-            let uv = surface
-                .invert(probe, None, None, &mut Budget::unlimited(), stop)
-                .ok()?
-                .foot()
-                .at;
+            let uv = foot(&surface, probe)?;
             let n = surface.normal(uv, [Approach::Above; 2])?.as_vec();
             let torus_front_out = n.dot(probe - (rim.centre + mid * rho)) > 0.0;
             let outside = if top_front_out {
