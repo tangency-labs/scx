@@ -468,19 +468,15 @@ fn a_strip_stays_in_its_plane_where_that_is_asked() {
 /// The codes a feature saves, and the one that has none.
 #[test]
 fn a_saved_choice_is_read_back() {
-    for c in [
-        MovedChamfers::KeepSize,
-        MovedChamfers::KeepPlane,
-        MovedChamfers::AsBefore,
-    ] {
+    for c in MovedChamfers::OFFERED {
         assert_eq!(MovedChamfers::from_code(Some(c.code())), Some(c));
     }
     assert_eq!(
         MovedChamfers::from_code(None),
-        Some(MovedChamfers::AsBefore)
+        Some(MovedChamfers::KeepPlane)
     );
     assert_eq!(MovedChamfers::from_code(Some("?")), None);
-    assert!(!MovedChamfers::OFFERED.contains(&MovedChamfers::AsBefore));
+    assert_eq!(MoveOptions::as_saved().chamfers, MovedChamfers::KeepPlane);
 }
 
 /// A slope of 8 on the 20 high box takes two fifths of its side: it may be a chamfer or a face of its own. It

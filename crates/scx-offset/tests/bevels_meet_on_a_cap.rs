@@ -21,8 +21,11 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::Join;
 use scx_surface::{Plane, Surface, blend::Section};
+
+use crate::in_plane as direct;
+use crate::in_plane::offset_faces;
 
 fn with<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, set) = (Document::default(), Settings::new().with_proofs(proofs));

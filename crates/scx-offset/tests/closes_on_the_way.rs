@@ -23,9 +23,12 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+
+use crate::in_plane as direct;
+use crate::in_plane::offset_faces;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)

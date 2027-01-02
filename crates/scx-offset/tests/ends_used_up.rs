@@ -16,7 +16,10 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError};
+
+use crate::in_plane as direct;
+use crate::in_plane::offset_faces;
 
 const LONG: f64 = 20.0;
 const WIDE: f64 = 0.5;

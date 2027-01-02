@@ -59,11 +59,11 @@ conical strip between two faces that would meet in a sharp edge, so imported and
   functions do, and what a new feature starts with. A strip that may be a chamfer and may not stays in its plane, and
   `StripKeptPlane` names it, the two faces and the reason. One that no longer fits is refused with
   `MoveRefusal::ChamferSize`.
-- `MovedChamfers::KeepPlane`: it stays in its plane and gets wider or narrower.
-- `MovedChamfers::AsBefore`: for a move saved before there was a choice. Never offer it.
+- `MovedChamfers::KeepPlane`: it stays in its plane and gets wider or narrower. So it did before there was a choice,
+  and a move saved then holds this one.
 
 Save the choice by its `code()`. To make a saved move again, start from `MoveOptions::as_saved()` and put the saved
-choices on top. A `PastEnd` or an `AtPlate` passed alone leaves chamfers as before, so a caller that knows nothing of
+choices on top. A `PastEnd` or an `AtPlate` passed alone leaves chamfers in their planes, so a caller that knows nothing of
 this choice gets what it got. `move_faces` and `move_faces_with` here carry
 no rounds along: a part with rounds beside the strip goes through `scx_offset::direct`.
 

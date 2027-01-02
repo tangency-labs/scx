@@ -62,7 +62,7 @@ impl PastEnd {
 ///
 /// A chamfer is known by its shape alone ([`scx_bodyq::chamfer_shape`]): a narrow strip between two faces that would meet
 /// in a sharp edge, whoever made it. A face that was drawn with that shape on purpose counts as one. A feature saves
-/// the choice with it. One saved before there was a choice holds [`MovedChamfers::AsBefore`].
+/// the choice with it. One saved before there was a choice holds [`MovedChamfers::KeepPlane`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum MovedChamfers {
     /// The strip goes along and keeps its two setbacks, as a round keeps its radius. One whose shape is unclear stays
@@ -71,10 +71,10 @@ pub enum MovedChamfers {
     /// it is never left in its plane instead.
     #[default]
     KeepSize,
-    /// A flat or conical strip stays where it is, and gets wider or narrower.
+    /// A flat or conical strip stays where it is, and gets wider or narrower, as it did before there was a choice. A
+    /// chain of chamfers stored as blends, as round a leaning corner, is no such strip: the moves that carry blends on
+    /// make it again at its size, here too.
     KeepPlane,
-    /// What came out before there was a choice, kept for saved work. Never offer it for a new feature.
-    AsBefore,
 }
 
 impl MovedChamfers {
@@ -87,25 +87,22 @@ impl MovedChamfers {
         match self {
             Self::KeepSize => "keep_size",
             Self::KeepPlane => "keep_plane",
-            Self::AsBefore => "as_before",
         }
     }
 
     /// The choice of a saved feature, by its [`Self::code`]; `None` for any other word. One that has no code was
-    /// saved before there was a choice: [`MovedChamfers::AsBefore`], never the default.
+    /// saved before there was a choice: [`MovedChamfers::KeepPlane`], never the default.
     #[must_use]
     pub fn from_code(code: Option<&str>) -> Option<Self> {
         let Some(code) = code else {
-            return Some(Self::AsBefore);
+            return Some(Self::KeepPlane);
         };
-        [Self::KeepSize, Self::KeepPlane, Self::AsBefore]
-            .into_iter()
-            .find(|a| a.code() == code)
+        Self::OFFERED.into_iter().find(|a| a.code() == code)
     }
 }
 
 /// The choices of a move of faces. Any one alone converts into them (one of the two
-/// older ones leaves chamfers as before), and [`MoveOptions::default`] is what the plain
+/// older ones leaves chamfers in their planes), and [`MoveOptions::default`] is what the plain
 /// functions do. More may be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -125,7 +122,7 @@ impl MoveOptions {
         Self {
             at_plate: AtPlate::AsBefore,
             past_end: PastEnd::AsBefore,
-            chamfers: MovedChamfers::AsBefore,
+            chamfers: MovedChamfers::KeepPlane,
         }
     }
 
@@ -163,16 +160,16 @@ impl Default for MoveOptions {
 }
 
 impl From<AtPlate> for MoveOptions {
-    /// Who names this choice alone has no word on chamfers: they are left as they were before there was one.
+    /// Who names this choice alone has no word on chamfers: they stay in their planes, as before there was one.
     fn from(at_plate: AtPlate) -> Self {
         Self::default()
             .at_plate(at_plate)
-            .chamfers(MovedChamfers::AsBefore)
+            .chamfers(MovedChamfers::KeepPlane)
     }
 }
 
 impl From<PastEnd> for MoveOptions {
-    /// Who names this choice alone has no word on chamfers: they are left as they were before there was one. For a new
+    /// Who names this choice alone has no word on chamfers: they stay in their planes, as before there was one. For a new
     /// move, put it on top of [`MoveOptions::default`].
     fn from(past_end: PastEnd) -> Self {
         Self::as_saved().past_end(past_end)

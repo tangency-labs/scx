@@ -1518,7 +1518,7 @@ mod tests {
         }
         assert!(past_end(&Value::Text("cut through".into())).is_err());
         use scx_local::MovedChamfers;
-        assert_eq!(chamfers(&Value::Null).unwrap(), MovedChamfers::AsBefore);
+        assert_eq!(chamfers(&Value::Null).unwrap(), MovedChamfers::KeepPlane);
         for c in MovedChamfers::OFFERED {
             assert_eq!(chamfers(&Value::Text(c.code().into())).unwrap(), c);
         }

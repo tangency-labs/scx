@@ -15,8 +15,9 @@ use scx_num::{
     units::Length,
     vector3d::{Point3, Vec3},
 };
-use scx_offset::direct;
 use scx_surface::Surface;
+
+use crate::in_plane as direct;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)

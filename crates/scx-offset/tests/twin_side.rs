@@ -9,15 +9,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, FaceId};
-use scx_local::{AtPlate, LocalError, LocalRefusal, Motion, MoveRefusal};
+use scx_local::{AtPlate, LocalError, LocalRefusal, Motion, MoveRefusal, MovedChamfers};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::ParamAxis;
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError, offset_faces_with};
 use scx_surface::Surface;
 
+use crate::in_plane as direct;
 use crate::sc_b12::{block, chamfer, cylinder, face_at, fillet, mm, sound, union, vol};
 
 const HIGH: f64 = 6.0;
@@ -47,12 +48,13 @@ fn plate(corners: [Corner; 4]) -> Brep {
 }
 
 /// The plate's volume with the sides at +x, +y, -x and -y out by `d`: a round goes along, and a chamfer's
-/// flat stays where it is.
-fn volume(corners: [Corner; 4], d: [f64; 4]) -> f64 {
+/// flat stays where it is or keeps its size.
+fn volume(corners: [Corner; 4], d: [f64; 4], chamfers: MovedChamfers) -> f64 {
     let whole = (2.0 * HALF[0] + d[0] + d[2]) * (2.0 * HALF[1] + d[1] + d[3]);
     let beside = [d[0] + d[1], d[2] + d[1], d[2] + d[3], d[0] + d[3]];
     let lost = corners.iter().zip(beside).map(|(c, d)| match c {
         Round(r) => (1.0 - std::f64::consts::FRAC_PI_4) * r * r,
+        Chamfer(c) if chamfers == MovedChamfers::KeepSize => 0.5 * c * c,
         Chamfer(c) => 0.5 * (c + d) * (c + d),
     });
     HIGH * (whole - lost.sum::<f64>())
@@ -176,9 +178,9 @@ fn rounds_beside(corners: [Corner; 4], sides: &[usize], blends: &[FaceId]) -> Ve
 }
 
 /// One or two sides in and out, by the face offset and by the drag: the rounds go with them and the chamfers
-/// stay. Transform Face's offset names the rounds beside the sides, or where there are none builds the same.
+/// stay in their planes or keep their size. Transform Face's offset names the rounds beside the sides, or where there are none builds the same.
 /// Alike on the part and every copy of it, sampled and with exact proofs.
-fn moved_alike(corners: [Corner; 4]) {
+fn moved_alike(corners: [Corner; 4], chamfers: MovedChamfers) {
     let mut wrong = Vec::new();
     let plain = plate(corners);
     let blends: Vec<_> = (0..4).map(|i| blend_at(&plain, corners, i)).collect();
@@ -198,13 +200,19 @@ fn moved_alike(corners: [Corner; 4]) {
                 for &i in sides {
                     out[i] = d;
                 }
-                let want = volume(corners, out);
+                let want = volume(corners, out, chamfers);
                 let asks: Vec<_> = picks.iter().map(|&f| (f, mm(d))).collect();
                 let by = Motion::Offset(mm(d));
-                let offset = under(proofs, |cx| offset_faces(&b, &asks, Join::Extend, cx));
-                let drag = under(proofs, |cx| direct::move_faces(&b, &picks, by, cx));
-                let local = under(proofs, |cx| scx_local::move_faces(&b, &picks, by, cx));
-                let case = format!("{corners:?} {sides:?} {form} by {d} {proofs:?}");
+                let offset = under(proofs, |cx| {
+                    offset_faces_with(&b, &asks, Join::Extend, chamfers, cx)
+                });
+                let drag = under(proofs, |cx| {
+                    direct::move_faces_with(&b, &picks, by, chamfers, cx)
+                });
+                let local = under(proofs, |cx| {
+                    scx_local::move_faces_with(&b, &picks, by, chamfers, cx)
+                });
+                let case = format!("{corners:?} {sides:?} {form} by {d} {proofs:?} {chamfers:?}");
                 let mut made = vec![
                     ("offset", offset.map(|m| m.body)),
                     ("drag", drag.map(|m| m.body)),
@@ -239,17 +247,21 @@ fn moved_alike(corners: [Corner; 4]) {
 
 #[test]
 fn a_side_between_equal_rounds_moves_on_a_copy_as_on_the_part() {
-    moved_alike(ROUNDS);
+    moved_alike(ROUNDS, MovedChamfers::KeepPlane);
 }
 
 #[test]
 fn a_side_between_unlike_corners_moves_on_a_copy_as_on_the_part() {
-    moved_alike(UNLIKE);
+    for chamfers in MovedChamfers::OFFERED {
+        moved_alike(UNLIKE, chamfers);
+    }
 }
 
 #[test]
 fn a_side_between_chamfers_moves_on_a_copy_as_on_the_part() {
-    moved_alike([Chamfer(10.0); 4]);
+    for chamfers in MovedChamfers::OFFERED {
+        moved_alike([Chamfer(10.0); 4], chamfers);
+    }
 }
 
 /// A side moved in as a straight move cuts its rounds, which stay (row `PF1430`), on the part and on copies: the net of
@@ -266,13 +278,14 @@ fn a_side_moved_straight_in_cuts_its_rounds_on_their_own_side() {
                 Round(r) => left_of_round(r, d),
                 Chamfer(_) => panic!("a round is asked"),
             };
-            let kept = volume(corners, [0.0; 4]) / HIGH + corners_lost(corners);
+            let kept =
+                volume(corners, [0.0; 4], MovedChamfers::KeepPlane) / HIGH + corners_lost(corners);
             let want = HIGH * (kept - d * 2.0 * HALF[1] - gone(corners[0]) - gone(corners[3]));
             for (form, b) in forms(&plain, &[side], &blends) {
                 for proofs in [Proofs::Prove, Proofs::Sample] {
                     let case = format!("{corners:?} {form} by {d} {proofs:?}");
                     let by = Motion::Translate(Vec3::new(-d, 0.0, 0.0));
-                    let made = under(proofs, |cx| scx_local::move_faces(&b, &[side], by, cx));
+                    let made = under(proofs, |cx| direct::local::move_faces(&b, &[side], by, cx));
                     match made {
                         Ok(m) => {
                             let v = vol(&m.body);
@@ -341,7 +354,7 @@ fn meets_the_part_they_keep(corners: [Corner; 4]) {
                     let case = format!("{:?} side {i} {form} by {d} {proofs:?}", corners[1]);
                     let x = if i == 0 { -d } else { d };
                     let by = Motion::Translate(Vec3::new(x, 0.0, 0.0));
-                    let made = under(proofs, |cx| scx_local::move_faces(&b, &[side], by, cx));
+                    let made = under(proofs, |cx| direct::local::move_faces(&b, &[side], by, cx));
                     match made {
                         Ok(m) => {
                             let off = off_the_round(&m.body, corners, i, d);
@@ -431,7 +444,7 @@ fn a_short_grant_and_a_stop_on_the_copy_come_out_as_themselves() {
     let mut named = [blends[0], blends[3]];
     named.sort_unstable();
     let by = Motion::Offset(mm(-0.4));
-    let want = volume(ROUNDS, [-0.4, 0.0, 0.0, 0.0]);
+    let want = volume(ROUNDS, [-0.4, 0.0, 0.0, 0.0], MovedChamfers::KeepPlane);
     let copy = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
     let raised = on_nets(&plain, &[side], Net::Raised);
     // the volume of a drag, `None` for the refusal by name
@@ -444,7 +457,7 @@ fn a_short_grant_and_a_stop_on_the_copy_come_out_as_themselves() {
             let done = direct::move_faces(b, &[side], by, &mut cx)?;
             return Ok(Some(vol(&done.body)));
         }
-        match scx_local::move_faces(b, &[side], by, &mut cx) {
+        match direct::local::move_faces(b, &[side], by, &mut cx) {
             Err(e) if torn(&e) == Some(&named) => Ok(None),
             Err(e) => Err(OffsetError::Local(e)),
             Ok(done) => panic!("the rounds are left behind: {}", vol(&done.body)),

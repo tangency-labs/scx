@@ -703,7 +703,7 @@ fn a_taper_the_lid_does_not_pass_is_no_obstacle() {
         // An offset of exactly the band's height is refused.
         if d != 0.5 {
             let ask = [(lid, mm(-d))];
-            let by = scx_offset::offset_faces(&b, &ask, scx_offset::Join::Extend, cx).unwrap();
+            let by = crate::in_plane::offset_faces(&b, &ask, scx_offset::Join::Extend, cx).unwrap();
             assert!((valid(&by.body, cx) - want).abs() < 1e-7, "{d}");
         }
     }
