@@ -415,7 +415,7 @@ place leaves that table in the change that does.
 
 - Proof owed: what `FootNet` owes, and the pin's proof that each toe's strip lies on its face between the stations (`toes_on_bodies`) and that the rise keeps its sign between them (`prove_rise`).
 - Pin method: `solidcore::blend::foot_blend::FootBlend::of_faces` (`solidcore-kernel/src/blend/foot_blend.rs:584`)
-- Sites: 1: `scx-weld/src/foot.rs (sides_of_faces)`
+- Sites: 1: `scx-weld/src/foot.rs (between_faces)`
 - Cases: none
 
 ### `TrimShape`
@@ -770,7 +770,7 @@ place leaves that table in the change that does.
 
 ### `JointStretchSampled`
 
-- Proof owed: the edge's meetings with the face's boundary in certified form (an enclosure of the edge against each trim that proves every crossing, as the closed-form route does for a line in a plane), so every stretch is found and each end is placed within a proved bracket.
+- Proof owed: the edge enclosed against the face's surface, so that each piece is proved to stay on it or cut where it leaves it, and every meeting with the boundary proved.
 - Pin method: `solidcore::blend::weld_bead::stretches_on` (`solidcore-blend/src/blend/weld_bead.rs:3699`)
 - Sites: 1: `scx-weld/src/stretch.rs (stretches_on)`
 - Cases: none

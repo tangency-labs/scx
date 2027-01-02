@@ -31,7 +31,8 @@ use scx_nurbs::Approach;
 use crate::bead::{Material, in_corner, sheet_side};
 use crate::error::BeadError;
 use crate::foot::{dropped, faces_angle, faces_meet, normal_at, use_into};
-use crate::stretch::stretches_on;
+use crate::onward::onward;
+use crate::stretch::{Cuts, Stretch, stretches_on};
 
 /// Why a joint query has no answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -398,9 +399,9 @@ pub struct CutShort {
     /// other face that is a joint too: a gap in the joint (a hole, slot or notch in that
     /// part), not the part's end (the pin's `CutShort::gaps`, #28970).
     pub gaps: [bool; 2],
-    /// The proof owed where the stretch was found at sampled stations
-    /// ([`Owed::JointStretchSampled`]); `None` where it was found in closed form (a line
-    /// edge in a planar face's plane).
+    /// The proof owed ([`Owed::JointStretchSampled`]); `None` where the edge is proved to lie
+    /// in the other face's plane (a line, a circle or an ellipse) and its meetings with that
+    /// face's boundary are proved to be all of them.
     pub owed: Option<Owed>,
 }
 
@@ -428,17 +429,21 @@ pub fn joints_between(
 
 /// [`joints_between`], each joint with whether it was cut short (the pin's
 /// `joints_found_between`, #27265). An edge of one face that lies on the other face only
-/// over part of its length (a web longer than the plate it stands on: its foot runs past the
-/// plate's end) gives a joint over each stretch it lies on the other face
-/// ([`crate::stretch`]: closed form for a line in a plane, else sampled as the pin), each a
-/// joint only where the two faces meet along it in an inside corner, and says so
-/// ([`FoundJoint::cut_short`]). Such stretches are sought only for an edge that is not a
-/// joint over its whole length, and not on a closed edge. The joints along whole edges of
+/// over part of its length (a web longer than the plate it stands on, or standing across an
+/// opening in it) gives a joint over each stretch it lies on the other face, each a joint only
+/// where the two faces meet along it in an inside corner, and says so
+/// ([`FoundJoint::cut_short`]). Every edge is cut where it meets the other face's boundary and
+/// each piece between is read, so an opening is found wherever it lies along the edge and
+/// however narrow ([`crate::stretch`]). A closed edge (a rod's foot) is cut the same way; a
+/// stretch of it runs on across its seam where its curve is periodic, and is two joints that
+/// meet there where it is not. The other face is taken with the faces it runs on onto past a
+/// split. The joints along whole edges of
 /// both faces come first, the first face's, then the second's that are not one of them again
 /// (the same ends and middle within the larger of the two parts' resolution zones); a cut
 /// stretch that lies along one of them (to twice its margin) is that joint, found once: a web
 /// standing on a plate's whole edge and running past both its ends gives the plate's edge,
-/// not cut short.
+/// not cut short. So is a whole edge along a longer joint: the side of a slot under the web,
+/// level with the web's face.
 ///
 /// # Errors
 ///
@@ -457,19 +462,16 @@ pub fn joints_found_between(
     let [a, b] = parts;
     let [f, g] = faces;
     let tol = a.resolution().zone().mm().max(b.resolution().zone().mm());
-    // whether the two faces meet along `curve` over `interval`: a refusal is the statement
-    // that they do not
-    let meet = |curve: &Curve, interval: Extent1d, budget: &mut Budget, id: FaceId| match faces_meet(
-        parts, faces, curve, interval, budget, cx,
-    ) {
-        Ok(()) => Ok(true),
-        Err(BeadError::Refused(_) | BeadError::Unsupported(_)) => Ok(false),
-        Err(e) => Err(from_read(&e, id)),
-    };
     let mut wholes = Vec::new();
     let mut cuts = Vec::new();
-    for (on, id, (other, other_face)) in [(a, f, (b, g)), (b, g, (a, f))] {
+    for (first, on, id, (other, other_face)) in [(true, a, f, (b, g)), (false, b, g, (a, f))] {
         let face = on.face(id).ok_or(JointError::NoFace { face: id })?;
+        // the other face and those it runs on onto past a split, as a toe does
+        let read = |e: BeadError| from_read(&e, other_face);
+        let mut rims = vec![other_face];
+        rims.extend(onward(other, other_face, &mut budget, cx.stop).map_err(read)?);
+        let mut own = vec![id];
+        own.extend(onward(on, id, &mut budget, cx.stop).map_err(|e| from_read(&e, id))?);
         for u in face.uses() {
             cx.stop.check().map_err(|_| JointError::Stopped)?;
             let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
@@ -480,26 +482,21 @@ pub fn joints_found_between(
                 curve: curve.clone(),
                 interval,
             };
-            if meet(curve, interval, &mut budget, id)? {
-                wholes.push((joint, None, 0.0));
+            let edge = Cuts::of_own(u.edge(), interval, &own);
+            let meets = |piece: Extent1d, cuts: &Cuts, budget: &mut Budget| {
+                let cuts = if first { [&edge, cuts] } else { [cuts, &edge] };
+                faces_meet(parts, faces, curve, piece, cuts, budget, cx)
+            };
+            let found = stretches_on(other, &rims, curve, interval, meets, &mut budget, cx)
+                .map_err(read)?;
+            if found.runs.iter().any(|s| s.interval == interval) {
+                wholes.push((joint, None, tol));
                 continue;
             }
-            if curve
-                .point(interval.min())
-                .distance(curve.point(interval.max()))
-                <= tol
-            {
-                continue;
-            }
-            let found = stretches_on(other, other_face, curve, interval, &mut budget, cx)
-                .map_err(|e| from_read(&e, other_face))?;
             // a stretch's end may lie up to a margin inside the joint it repeats, and that
             // joint's own end up to a margin inside its edge
             let slack = tol + 2.0 * found.margin;
-            let pieces = found.runs.into_iter().filter(|s| s.interval != interval);
-            for (stretch, gaps) in
-                kept_with_gaps(pieces, |s| meet(curve, s.interval, &mut budget, id))?
-            {
+            for (stretch, gaps) in with_gaps(found.runs, found.ring) {
                 let cut = CutShort {
                     length: length_of(curve, stretch.interval, tol, id)?,
                     edge_length: length_of(curve, interval, tol, id)?,
@@ -532,19 +529,21 @@ pub fn joints_found_between(
         if again {
             continue;
         }
-        if cut_short.is_some() {
-            let mut along = false;
-            for (seen, _) in &found {
-                let mut on_seen = true;
-                for point in ends {
-                    on_seen &= off_joint(point, &seen.joint, &mut budget, cx)? <= slack;
-                }
-                along |= on_seen;
-            }
-            if along {
-                continue;
+        let mut along = false;
+        for (seen, _) in &found {
+            along = along || lies_along(ends, &seen.joint, slack, &mut budget, cx)?;
+        }
+        if along {
+            continue;
+        }
+        // a whole edge found first that lies along this longer joint is this joint
+        let mut kept = Vec::with_capacity(found.len() + 1);
+        for (seen, at) in found {
+            if !lies_along(at, &joint, slack, &mut budget, cx)? {
+                kept.push((seen, at));
             }
         }
+        found = kept;
         for (other, at) in &found {
             if overlap_in_part((&joint, ends), (&other.joint, *at), tol, &mut budget, cx)? {
                 return Err(JointError::OverlapInPart);
@@ -555,26 +554,36 @@ pub fn joints_found_between(
     Ok(found.into_iter().map(|(j, _)| j).collect())
 }
 
-/// The stretches of one edge that `keep` takes, in order, each with whether its start and
-/// its end face another stretch taken: a gap in the joint ([`CutShort::gaps`]; the pin's
-/// `kept_with_gaps`, #28970). A stretch left out is no joint, so an end facing only that is
-/// where the bead stops, not a gap.
-fn kept_with_gaps<T, E>(
-    stretches: impl IntoIterator<Item = T>,
-    mut keep: impl FnMut(&T) -> Result<bool, E>,
-) -> Result<Vec<(T, [bool; 2])>, E> {
-    let mut kept = Vec::new();
-    for s in stretches {
-        if keep(&s)? {
-            kept.push(s);
-        }
-    }
-    let last = kept.len().saturating_sub(1);
-    Ok(kept
+/// The stretches of one edge, in order, each with whether its start and its end face another
+/// stretch: a gap in the joint ([`CutShort::gaps`]; the pin's `kept_with_gaps`, #28970). Each
+/// is a joint, so an end facing none of them is where the bead stops, not a gap. On a closed
+/// edge (`ring`) every end at a cut faces the next stretch round it, its own other end where
+/// there is only one.
+fn with_gaps(stretches: Vec<Stretch>, ring: bool) -> Vec<(Stretch, [bool; 2])> {
+    let last = stretches.len().saturating_sub(1);
+    stretches
         .into_iter()
         .enumerate()
-        .map(|(at, s)| (s, [at > 0, at < last]))
-        .collect())
+        .map(|(at, s)| (s, if ring { s.ends } else { [at > 0, at < last] }))
+        .collect()
+}
+
+/// Whether a joint with the start, middle and end `at` lies along `joint`: each within
+/// `slack` of it.
+fn lies_along(
+    at: [Point3; 3],
+    joint: &FaceJoint,
+    slack: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, JointError> {
+    for point in at {
+        cx.stop.check().map_err(|_| JointError::Stopped)?;
+        if off_joint(point, joint, budget, cx)? > slack {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The length of `curve` over `interval`, the middle of a certified bracket no wider than
@@ -857,7 +866,8 @@ impl scx_brep::Located for JointError {
 
 #[cfg(test)]
 mod tests {
-    use super::{FaceJoint, kept_with_gaps, overlap_in_part};
+    use super::{FaceJoint, overlap_in_part, with_gaps};
+    use crate::stretch::Stretch;
     use scx_brep::Document;
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_curve::{Curve, Line};
@@ -910,24 +920,33 @@ mod tests {
         }
     }
 
-    /// Pin #28970 (`a_gap_is_only_between_stretches_kept`): a gap is told only between
-    /// stretches that are kept: an end facing a stretch that is no joint is where the bead
-    /// stops.
+    /// A gap is told only between stretches that are joints (pin #28970): the first one's
+    /// start and the last one's end face none. Round a closed edge every cut end faces the
+    /// next stretch, a single stretch's its own other end.
     #[test]
-    fn a_gap_is_only_between_stretches_kept() {
-        let flags = |keep: [bool; 3]| -> Vec<(usize, [bool; 2])> {
-            kept_with_gaps(0..3_usize, |&i| Ok::<_, ()>(keep.get(i) == Some(&true)))
-                .unwrap_or_default()
+    fn a_gap_is_only_between_two_stretches() {
+        let cut = |ends: [bool; 2]| Stretch {
+            interval: Extent1d::new(0.0, 1.0).unwrap_or_else(|| panic!("an interval")),
+            ends,
         };
+        let flags = |ends: &[[bool; 2]], ring: bool| -> Vec<[bool; 2]> {
+            with_gaps(ends.iter().map(|&e| cut(e)).collect(), ring)
+                .into_iter()
+                .map(|(_, gaps)| gaps)
+                .collect()
+        };
+        let three = [[true, true]; 3];
         assert_eq!(
-            flags([true, true, true]),
-            vec![(0, [false, true]), (1, [true, true]), (2, [true, false])]
+            flags(&three, false),
+            [[false, true], [true, true], [true, false]]
         );
-        // the last stretch is no joint: the middle one stops at its end, with no gap there
+        assert_eq!(flags(&three, true), three);
+        assert_eq!(flags(&three[..1], false), [[false, false]]);
+        assert_eq!(flags(&three[..1], true), [[true, true]]);
+        // at the seam of a curve that is not periodic the two stretches meet: no gap there
         assert_eq!(
-            flags([true, true, false]),
-            vec![(0, [false, true]), (1, [true, false])]
+            flags(&[[false, true], [true, false]], true),
+            [[false, true], [true, false]]
         );
-        assert_eq!(flags([false, true, false]), vec![(1, [false, false])]);
     }
 }
