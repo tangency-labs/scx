@@ -3,8 +3,7 @@
 //!
 //! A pair of faces that one translation or one turn carries into themselves ([`Motion`]) has the same section all
 //! along. There the virtual edge is one point of the section, and what is left to bound is how far the edges wander
-//! from place to place, which the hulls of their control points say. A pair with no such motion has readings alone,
-//! and no answer that needs more is taken from it.
+//! from place to place, which the hulls of their control points say. A pair with no such motion has readings alone.
 
 use std::collections::VecDeque;
 
@@ -133,64 +132,16 @@ pub(super) fn stray(curve: &Curve, [s, t]: [f64; 2], [p, q]: [Point3; 2]) -> [f6
     [off + error, (long - p.distance(q)).max(0.0)]
 }
 
-/// One way a net is drawn straight on, and how far its rows are off that; `None` where neither way is.
-fn extruded(net: &scx_nurbs_surface::NurbsSurface<3>) -> Option<(Vec3, f64)> {
-    let points = net.points();
-    let (rows, cols) = (points.nrows(), points.ncols());
-    let at = |i: usize, j: usize| points.get(i, j).map(|p| Vec3::new(p[0], p[1], p[2]));
-    let weight = |i: usize, j: usize| match net.weights() {
-        Some(w) => w.get(i, j).copied().unwrap_or(f64::NAN),
-        None => 1.0,
-    };
-    let mut best: Option<(Vec3, f64)> = None;
-    for turned in [false, true] {
-        let (n, m) = if turned { (cols, rows) } else { (rows, cols) };
-        let p = |i: usize, j: usize| if turned { at(j, i) } else { at(i, j) };
-        let w = |i: usize, j: usize| if turned { weight(j, i) } else { weight(i, j) };
-        let Some((_, t)) = (p(n - 1, 0)? - p(0, 0)?).length_and_unit() else {
-            continue;
-        };
-        let t = t.as_vec();
-        let mut off = 0.0_f64;
-        for i in 0..n {
-            let way = (p(i, 0)? - p(0, 0)?).dot(t);
-            for j in 0..m {
-                off = off.max((p(i, j)? - p(0, j)? - t * way).length());
-                let apart = w(i, j) * w(0, 0) - w(i, 0) * w(0, j);
-                if apart.abs() > 1e-12 * (w(i, j) * w(0, 0)).abs() || apart.is_nan() {
-                    off = f64::INFINITY;
-                }
-            }
-        }
-        if best.is_none_or(|(_, x)| off < x) {
-            best = Some((t, off));
-        }
-    }
-    best.filter(|(_, off)| off.is_finite())
-}
-
 impl<'a> Work<'a, '_> {
     /// What carries `a` and `b` into themselves, and how far they may leave themselves on the way from one end of `over` to
-    /// the other. `None` where nothing does to within the resolution.
+    /// the other. `None` where nothing does to within the resolution, and for any net.
     pub(super) fn motion(
         &mut self,
         [a, b]: [&Surface; 2],
         over: &[Rim<'a>],
     ) -> Result<Option<(Motion, f64)>, BodyqError> {
-        let mut nets = [None, None];
-        let drawn = [a, b].map(super::drawn);
-        let [a, b] = drawn.each_ref();
-        for (net, s) in nets.iter_mut().zip([a, b]) {
-            if let Surface::Nurbs(n) = s {
-                self.pay(2 * n.points().points().len())?;
-                *net = extruded(n);
-            }
-        }
         let mut ways: Vec<Motion> = Vec::new();
-        for (s, net) in [a, b].into_iter().zip(&nets) {
-            if let Some((t, _)) = net {
-                ways.push(Motion::Along(*t));
-            }
+        for s in [a, b] {
             let frame = match s {
                 Surface::Cylinder(c) => {
                     ways.push(Motion::Along(*c.frame().z()));
@@ -233,10 +184,7 @@ impl<'a> Work<'a, '_> {
                 Motion::Along(_) => size,
                 Motion::About(..) => points().map(|p| way.flat(p).x).fold(0.0, f64::max),
             };
-            let off: f64 = [(a, &nets[0]), (b, &nets[1])]
-                .into_iter()
-                .map(|(s, net)| misfit(s, net.as_ref(), way, far))
-                .sum();
+            let off = misfit(a, way, far) + misfit(b, way, far);
             if off <= self.approx && best.is_none_or(|(_, x)| off < x) {
                 best = Some((way, off));
             }
@@ -343,13 +291,9 @@ impl<'a> Work<'a, '_> {
         side: &Side<'_>,
         rims: &[Rim<'_>],
         (place, back): (&Place, [f64; 2]),
-        way: Option<(Motion, f64)>,
+        (way, off): (Motion, f64),
         beyond: &Beyond,
     ) -> Result<Option<[f64; 2]>, BodyqError> {
-        let open = Some([back[0], f64::INFINITY]);
-        let Some((way, off)) = way else {
-            return Ok(open);
-        };
         let here = way.flat(place.at);
         let into = way.flat_way(place.at, place.into);
         let plane = matches!(side.read.surface, Surface::Plane(_));
@@ -542,7 +486,7 @@ impl<'a> Work<'a, '_> {
         within: f64,
     ) -> Result<Option<bool>, BodyqError> {
         let far = way.flat(p).length().max(way.flat(q).length());
-        if within <= 0.0 || misfit(s, None, way, far) > self.approx {
+        if within <= 0.0 || misfit(s, way, far) > self.approx {
             return Ok(None);
         }
         // a plane through the axis cuts these in lines
@@ -715,7 +659,7 @@ fn ranges(points: &[[Ivl; 3]], way: Motion, from: Vec3, along: Vec3) -> [Ivl; 2]
 }
 
 /// How far `s` may leave itself where `way` carries it over `far`: along the translation, or that far from the axis.
-fn misfit(s: &Surface, net: Option<&(Vec3, f64)>, way: Motion, far: f64) -> f64 {
+fn misfit(s: &Surface, way: Motion, far: f64) -> f64 {
     let axis = |o: Point3, d: Vec3| match way {
         Motion::Along(_) => f64::INFINITY,
         Motion::About(..) => 2.0 * (way.flat(o).x + tilt(way, d) * far),
@@ -728,9 +672,6 @@ fn misfit(s: &Surface, net: Option<&(Vec3, f64)>, way: Motion, far: f64) -> f64 
         (Surface::Cone(c), _) => axis(c.frame().origin(), *c.frame().z()),
         (Surface::Torus(c), _) => axis(c.frame().origin(), *c.frame().z()),
         (Surface::Sphere(c), Motion::About(..)) => 2.0 * way.flat(c.frame().origin()).x,
-        (Surface::Nurbs(_), Motion::Along(_)) => {
-            net.map_or(f64::INFINITY, |(t, off)| tilt(way, *t) * far + 2.0 * off)
-        }
         _ => f64::INFINITY,
     }
 }

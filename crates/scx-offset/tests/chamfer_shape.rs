@@ -452,16 +452,20 @@ fn a_strip_beside_two_tops_is_unclear() {
 }
 
 /// All round the foot of a box with rounded uprights, its walls upright or leaning: each piece of the
-/// chamfer is known, the ones round the uprights too, and nothing else of the box is.
+/// chamfer is known, the ones round the uprights too, and nothing else of the box is. Round a leaning upright, a cylinder
+/// aslant to the bottom, it is read and not proved.
 #[test]
 fn every_piece_of_a_chain_is_known() {
     for lean in [0.0, 4.0, -4.0] {
         let b = tapered(lean, true);
         for b in [scx_bodyq::nurbs_twin(&b, &[]).unwrap().body, b] {
+            let mut by_places = 0;
             for f in b.faces() {
                 let low = f.uses().all(|u| u.edge().start().point().z < 2.0);
                 let flat = f.uses().all(|u| u.edge().start().point().z.abs() < 1e-6);
-                let got = short(&read(&b, f.id()));
+                let got = read(&b, f.id());
+                by_places += usize::from(sampled(&got) == Some(true));
+                let got = short(&got);
                 if low && !flat {
                     let d: Vec<f64> = got.split(' ').filter_map(|x| x.parse().ok()).collect();
                     let near = d.len() == 2 && d.iter().all(|d| (d - 1.5).abs() < 1e-3);
@@ -470,6 +474,7 @@ fn every_piece_of_a_chain_is_known() {
                     assert_eq!(got, "other", "{lean}, {:?}", f.id());
                 }
             }
+            assert_eq!(by_places, if lean == 0.0 { 0 } else { 4 }, "{lean}");
         }
     }
 }
@@ -1725,6 +1730,70 @@ fn an_edge_that_swings_out_between_the_places_is_no_chamfer() {
         let b = finished(draft, &[strip, top]);
         let got = short(&read(&b, strip));
         assert!(got == "uncertain" || got == "other", "{at}: {got}");
+    }
+}
+
+/// `b`, the box with its edge at `y = 0` cut by `d`, its top on a net that rises by about 0.01 about its middle and not at its
+/// edges. It is no analytic surface, so no motion carries it and the side into themselves.
+fn waved_top(b: &Brep, d: f64) -> Brep {
+    let top = face_at(b, [20.0, 15.0, 20.0]);
+    let Surface::Plane(was) = b.face(top).unwrap().surface() else {
+        panic!("a plane");
+    };
+    let up = was.frame().z().as_vec().z > 0.0;
+    let mut net = Vec::new();
+    for i in 0..5 {
+        for j in 0..5 {
+            let (u, v) = (f64::from(i) / 4.0, f64::from(j) / 4.0);
+            let x = 40.0 * if up { u } else { 1.0 - u };
+            let z = if (i, j) == (2, 2) { 20.07 } else { 20.0 };
+            net.push([x, d + (30.0 - d) * v, z]);
+        }
+    }
+    let bezier = clamped(4, &[]);
+    let net =
+        NurbsSurface::new(bezier.clone(), bezier, Net::new(5, 5, net).unwrap(), None).unwrap();
+    let mut draft = b.edit();
+    draft.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    finished(draft, &[top])
+}
+
+fn sampled(got: &StripShape) -> Option<bool> {
+    match got {
+        StripShape::Chamfer(c) => Some(c.sampled),
+        _ => None,
+    }
+}
+
+/// Where one motion carries both faces into themselves the answer is proved, and elsewhere it is read and says so. There a
+/// bulge of the strip's section under one of the seven places across is found, and one that lies wholly between two of them
+/// is not, however high. With a motion both are.
+#[test]
+fn a_read_answer_says_so_and_a_proved_one_misses_no_bulge() {
+    for d in [0.3, 1.5, 5.0] {
+        let equal = format!("{d:.4} {d:.4}");
+        let b = bevelled(d, d);
+        let strip = face_at(&b, [20.0, 0.5 * d, 20.0 - 0.5 * d]);
+        let waved = waved_top(&b, d);
+        for (b, read_only) in [(&b, false), (&waved, true)] {
+            let got = read(b, strip);
+            assert_eq!(short(&got), equal, "{read_only}");
+            assert_eq!(sampled(&got), Some(read_only), "{d}");
+            let along = clamped(2, &[]);
+            for (from, missed) in [(0.27, true), (0.40, false)] {
+                let inner = [0.0, 0.035, 0.07, 0.105, 0.14].map(|k| from + k);
+                let bulge = |i: usize, j: usize| if (i, j) == (1, 4) { 0.3 * d } else { 0.0 };
+                let b = strip_on_net(b, strip, d, [&along, &clamped(3, &inner)], bulge);
+                let got = read(&b, strip);
+                let want = if missed && read_only {
+                    equal.as_str()
+                } else {
+                    "other"
+                };
+                assert_eq!(short(&got), want, "{d}, {from}, {read_only}");
+                assert_eq!(sampled(&got).unwrap_or(true), true, "{d}, {from}");
+            }
+        }
     }
 }
 

@@ -52,9 +52,13 @@
 //! [`Unclear::Uncertain`] if that matters. A round let into its face crosses it beyond the place where their normals agree.
 //! While the angle there is smooth it is a round, and ends where the normals agree.
 //!
-//! **What is proved.** Between planes along straight edges a setback is linear along the edge, and both
-//! ends are read. Everything else is read at places ([`ChamferShape::sampled`]), each of which counts as the
-//! length of edge it stands for.
+//! **What is proved, and what is read.** This tells what somebody meant, and proves nothing about the body. Everything is
+//! read at a limited number of places: on each edge 16 or more, and seven across the strip. Where the two faces beside the strip are planes,
+//! cylinders, cones, spheres or tori that one translation or one turn carries into themselves, bounds say
+//! that a chamfer's setbacks, its straight section and the greater part of its widths hold between the places too. Then
+//! [`ChamferShape::sampled`] is false. For any other pair, and where no bound is found, the places alone decide, and it is true:
+//! a bulge, a swing of an edge or a slot that lies wholly between two places is missed there, however high it is. How far
+//! the edges lie off their faces, that there is no second pair, and that a face is no chamfer are always read.
 //!
 //! The work is a unit for every edge, knot, place and foot read, paid before it is read or in blocks on the way. It
 //! grows with the edges of the faces beside the strip, and with the square of the number of those faces.
@@ -94,6 +98,8 @@ pub const WIDE: f64 = 0.5;
 const SMOOTH: f64 = 1e-3;
 /// Places read along a run where fewer could turn the answer.
 const DENSE: usize = 2048;
+/// Places read where an edge lies between two of fewer, and could end the face there.
+const FINER: usize = 256;
 /// A strip's section may bow by this part of its width and still be straight.
 const BOW: f64 = 1e-3;
 /// Two setbacks along the run are the same within this part of them ([`SAME_SIZE`](crate::SAME_SIZE), as
@@ -146,7 +152,7 @@ pub struct ChamferShape {
     pub sides: [ChamferSide; 2],
     /// The strip's width across the run.
     pub width: Length,
-    /// Whether the setbacks are read at places alone (module docs).
+    /// Whether it was read and not proved (module docs): what lies between the places read is then not known.
     pub sampled: bool,
 }
 
@@ -179,7 +185,7 @@ pub enum StripShape {
         /// [`Unclear::Pairs`] alone.
         between: Vec<[Vec<FaceId>; 2]>,
     },
-    /// Not a chamfer.
+    /// Not a chamfer, by what was read.
     Other,
 }
 
@@ -261,18 +267,19 @@ struct Setback {
     /// Where the virtual edge can lie, as setbacks from the places read: the least and the greatest.
     corner: [f64; 2],
     sections: Vec<Section>,
-    /// Whether it is known to be constant, between the places too.
+    /// Whether it is constant for all that its places leave open, and every one of them was read.
     sure: bool,
     /// By how much it may change.
     spread: f64,
+    /// Whether that holds between the places too.
+    proved: bool,
 }
 
 /// A full width, and the weight of the place it was read at.
 type Width = (f64, f64);
 
-/// The widths, and the least and the greatest they can be anywhere near their places.
-/// The last two are the least and the greatest at the places alone.
-type Widths = (Vec<Width>, [Vec<Width>; 2], [Vec<Width>; 2]);
+/// The widths, and the least and the greatest they can be.
+type Widths = (Vec<Width>, [Vec<Width>; 2]);
 
 /// A place, the normal of the section through it, and the setback there.
 type Section = (Place, Vec3, f64);
@@ -308,11 +315,11 @@ struct Fit {
     sections: [Vec<Section>; 2],
     /// The two surfaces carried on.
     on: [Read; 2],
-    /// What carries the two into themselves ([`Work::motion`]).
+    /// What carries the two into themselves ([`Work::motion`]), if with it the setbacks are bounded between the places.
     way: Option<(Motion, f64)>,
     /// By how much the setbacks may change.
     spread: f64,
-    /// Whether both setbacks are known to be constant, and every place was read.
+    /// Whether both setbacks are [`Setback::sure`], and every place was read.
     sure: bool,
 }
 
@@ -336,8 +343,10 @@ struct Cut {
     smooth: [bool; 2],
     /// Whether every place on its edges was read.
     whole: bool,
-    /// Whether its setback is known to be constant.
+    /// Whether its setback is [`Setback::sure`].
     sure: bool,
+    /// Whether what its places say holds between them too.
+    proved: bool,
 }
 
 impl Cut {
@@ -348,6 +357,7 @@ impl Cut {
         smooth: [false, true],
         whole: true,
         sure: true,
+        proved: true,
     };
 
     /// The full width of a face that is `bare` wide without it. A round counts to it up to [`WIDE`]. A strip does
@@ -434,6 +444,8 @@ struct Work<'a, 'w> {
     known: &'w mut Known<'a>,
     /// Cleared where a width rests on something that could not be read.
     sure: bool,
+    /// Cleared where a width is not bounded between the places.
+    proved: bool,
     budget: &'w mut Budget,
     stop: &'w Stop,
 }
@@ -471,6 +483,7 @@ impl<'a> ChamferShapes<'a> {
             approx: self.body.resolution().approx().mm(),
             known: &mut self.known,
             sure: true,
+            proved: true,
             budget,
             stop,
         };
@@ -575,14 +588,6 @@ fn room(widths: &[(f64, f64)], setback: f64) -> Option<Room> {
     }
 }
 
-/// A plane met by the strip along lines alone.
-fn flat(s: &Side<'_>) -> bool {
-    matches!(s.read.surface, Surface::Plane(_))
-        && s.rails
-            .iter()
-            .all(|r| matches!(r.run.curve, Curve::Line(_)))
-}
-
 /// Whether the edges of the two with the strip run across each other, by more than [`ACROSS_EACH_OTHER`]. Two faces
 /// meet in an edge that both of a strip's run along, so these are no pair: over a run of `l` one of the setbacks
 /// changes by `0.025 l` at least, which is more than 1 in 1000 of it unless it is 25 times the run. The many edges
@@ -608,28 +613,27 @@ impl<'a> Work<'a, '_> {
     fn shape(&mut self, face: FaceId) -> Result<StripShape, BodyqError> {
         let strip = self.joined(face)?;
         let sides = self.beside(&strip)?;
-        let mut fits: Vec<(usize, usize, Fit)> = Vec::new();
+        let mut fits: Vec<(usize, usize, Fit, bool)> = Vec::new();
         for (i, a) in sides.iter().enumerate() {
             self.pay(sides.len() - i)?;
             for (j, b) in sides.iter().enumerate().skip(i + 1) {
                 if crossing(a, b, self.zone()) {
                     continue;
                 }
-                if let Some(mut fit) = self.corner(a, b)?
-                    && let Some(sure) = self.straight(&strip, a, b, &fit)?
+                if let Some(fit) = self.corner(a, b)?
+                    && let Some(proved) = self.straight(&strip, a, b, &fit)?
                 {
-                    fit.sure &= sure;
-                    fits.push((i, j, fit));
+                    fits.push((i, j, fit, proved));
                 }
             }
         }
         let mut read = Vec::new();
-        for (i, j, fit) in fits {
+        for (i, j, fit, proved) in fits {
             let (Some(a), Some(b)) = (sides.get(i), sides.get(j)) else {
                 continue;
             };
             let spans = self.spans(a, b, &fit, &strip)?;
-            read.push((a, b, fit, spans));
+            read.push((a, b, fit, proved, spans));
         }
         if read.len() > 1 {
             let close = read
@@ -644,23 +648,25 @@ impl<'a> Work<'a, '_> {
                 StripShape::Other
             });
         }
-        let Some((a, b, fit, spans)) = read.pop() else {
+        let Some((a, b, fit, proved, spans)) = read.pop() else {
             return Ok(StripShape::Other);
         };
+        let sampled = !(proved && self.proved && fit.way.is_some());
         let unclear = |why| StripShape::Unclear {
             why,
             between: vec![between(a, b)],
         };
         let shares = spans.each_ref().map(|x| x.share);
         let room = spans[0].room.max(spans[1].room);
-        for (near, far) in [(a, b), (b, a)] {
-            if self.side_by_side(&strip, (room, shares, fit.width), near, far)? {
+        // a side that takes too much leaves no doubt, whatever the other one does
+        let wide = spans.each_ref().map(|x| x.told && x.room == Room::Wide);
+        for (near, far, wide) in [(a, b, wide[1]), (b, a, wide[0])] {
+            // what takes too much of a face does so too as a part of a larger corner on it
+            if !wide && self.side_by_side(&strip, (room, shares, fit.width), near, far)? {
                 return Ok(unclear(Unclear::SideBySide(near.name)));
             }
         }
-        // A side that takes too much leaves no doubt, whatever the other one does.
-        let none = spans.iter().any(|x| x.told && x.room == Room::Wide);
-        if !none && spans.iter().any(|x| !x.told) {
+        if wide == [false; 2] && spans.iter().any(|x| !x.told) {
             return Ok(unclear(Unclear::Uncertain));
         }
         match room {
@@ -676,8 +682,6 @@ impl<'a> Work<'a, '_> {
             }
             Room::Wide => return Ok(StripShape::Other),
         }
-        let level = matches!(self.surface(face)?.surface, Surface::Plane(_));
-        let sampled = !(flat(a) && flat(b) && level);
         let side = |s: &Side<'a>, k: usize| ChamferSide {
             faces: s.faces.clone(),
             setback: Length::from_mm(fit.setbacks.get(k).copied().unwrap_or(0.0)),
@@ -1432,9 +1436,9 @@ impl<'a> Work<'a, '_> {
             corners: [first.corner, second.corner],
             width,
             sure: first.sure && second.sure && a.whole && b.whole,
+            way: way.filter(|_| first.proved && second.proved),
             sections: [first.sections, second.sections],
             on: [on_a, on_b],
-            way,
             spread: first.spread.max(second.spread),
         }))
     }
@@ -1481,14 +1485,15 @@ impl<'a> Work<'a, '_> {
         let resolution = self.zone();
         let same = |d: f64| (SAME * d).max(resolution);
         let mut sure = true;
+        let mut proved = way.is_some();
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         let mut before: Option<Met> = None;
-        let (mut missed, mut lost) = (0.0, false);
+        let mut missed = 0.0;
         for &place in places {
             let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
                 // no virtual edge is found from here: there is none, unless other places find one
                 missed += place.weight;
-                lost = true;
+                sure = false;
                 before = None;
                 continue;
             };
@@ -1526,35 +1531,35 @@ impl<'a> Work<'a, '_> {
             };
             let mut wander = 0.0;
             if let Some(last) = before.replace(met).filter(|m| m.t < place.t)
+                && let Some((way, loose)) = way
                 && let Some(rail) = rails.iter().find(|r| r.edge == place.edge)
             {
                 self.pay(rails.len())?;
-                let mut between = [0.0, f64::INFINITY];
-                wander = f64::INFINITY;
-                if let Some((way, loose)) = way {
-                    let ends = [last.at, place.at];
-                    let over = [last.t, place.t];
-                    if let Motion::Along(t) = way {
-                        let normal = place.into.cross(t);
-                        let on =
-                            self.carried_along(&rail.run, way, (over, ends), (last.v, normal))?;
-                        if let Some([near, far, height, goes]) = on {
-                            let more = 2.0 * (height + loose) / sin;
-                            between = [near - more, far + more];
-                            wander = goes;
-                        }
-                    } else {
-                        let bow = self.wander(&rail.run, way, over, ends)?;
-                        let [from, to] = ends.map(|p| way.flat(p) - way.flat(last.v));
-                        let more = bow * (1.0 + 2.0 / sin) + 2.0 * loose / sin;
-                        between = [
-                            off_segment(Vec3::ZERO, from, to) - more,
-                            last.d.max(d) + more,
-                        ];
-                        wander = (from - to).length() + bow;
-                    }
-                }
-                let [near, far] = between;
+                let ends = [last.at, place.at];
+                let over = [last.t, place.t];
+                let between = if let Motion::Along(t) = way {
+                    let normal = place.into.cross(t);
+                    let on = self.carried_along(&rail.run, way, (over, ends), (last.v, normal))?;
+                    on.map(|[near, far, height, goes]| {
+                        wander = goes;
+                        let more = 2.0 * (height + loose) / sin;
+                        [near - more, far + more]
+                    })
+                } else {
+                    let bow = self.wander(&rail.run, way, over, ends)?;
+                    let [from, to] = ends.map(|p| way.flat(p) - way.flat(last.v));
+                    let more = bow * (1.0 + 2.0 / sin) + 2.0 * loose / sin;
+                    wander = (from - to).length() + bow;
+                    let near = off_segment(Vec3::ZERO, from, to) - more;
+                    Some([near, last.d.max(d) + more])
+                };
+                // no bound: what the places say is all there is
+                let Some([near, far]) = between.filter(|x| x[1].is_finite()) else {
+                    proved = false;
+                    sections.extend((place.weight > 0.0).then_some((place, along, d)));
+                    all.extend((place.weight > 0.0).then_some((d, place.weight)));
+                    continue;
+                };
                 let (off, drawn) = (off.max(last.off), drawn.max(last.drawn));
                 (low, high) = (low.min(near - off), high.max(far + off));
                 range = [range[0].min(near - drawn), range[1].max(far + drawn)];
@@ -1576,10 +1581,6 @@ impl<'a> Work<'a, '_> {
         if missed > all.iter().map(|x| x.1).sum::<f64>() {
             return Ok(None);
         }
-        if lost {
-            (low, high) = (0.0, f64::INFINITY);
-            (range, virtual_edge) = ([low, high], [low, high]);
-        }
         sure = sure && high - low <= same(low);
         Ok(median(all).map(|back| Setback {
             back,
@@ -1588,12 +1589,13 @@ impl<'a> Work<'a, '_> {
             sections,
             sure,
             spread: high - low,
+            proved,
         }))
     }
 
     /// Whether the strip's section is a straight line: the line between its two edges is on it. It isn't where that fails
-    /// at one of the places [`ACROSS`], and then there is no strip (`None`). It is where a bound says so for every section
-    /// ([`Work::straight_all_along`]), and otherwise that is untold. On a plane one place says it.
+    /// at one of the places [`ACROSS`], and then there is no strip (`None`). Otherwise it is, and this tells whether a bound
+    /// says so for every section ([`Work::straight_all_along`]). On a plane one place says it.
     fn straight(
         &mut self,
         faces: &[FaceId],
@@ -1689,73 +1691,105 @@ impl<'a> Work<'a, '_> {
             smooth: [false, true],
             whole: true,
             sure: true,
+            proved: true,
         };
         let mut beyond = Beyond {
             cuts: strip.iter().map(|&f| (f, this)).collect(),
             edges: BTreeMap::new(),
         };
-        let (mut widths, mut others, there) =
-            self.widths(side, &rims, (sections, ends, way), &mut beyond)?;
+        let (mut widths, mut others) = self.widths(side, &rims, sections, &mut beyond)?;
         let mut found = room(&widths, setback);
-        let mut doubt: f64 = sections.iter().map(|(p, ..)| p.longer).sum();
-        // where the places say it, and only what lies between them leaves it open, more of them may tell
-        let told = |w: &[Vec<Width>; 2], doubt: f64| {
-            let at = [setback, ends[0], ends[1]];
-            let mut all = w.iter().flat_map(|w| at.map(|s| (w, s)));
-            all.all(|(w, s)| room_there(w, s, doubt) == found)
-        };
-        let finer: &[usize] = if found.is_none() {
-            &[DENSE]
-        } else if way.is_some() && told(&there, 0.0) && !told(&others, doubt) {
-            &[DENSE / 8, DENSE]
-        } else {
-            &[]
-        };
-        for dense in finer {
-            let least = dense.div_ceil(side.rails.len().max(1));
-            let mut places = Vec::new();
-            let mut whole = true;
-            for rail in &side.rails {
-                let Some(near) = self.across(rail) else {
-                    continue;
-                };
-                if let Some(more) = self.rail(rail.edge, [near, rail.face], least)? {
-                    whole &= more.whole;
-                    places.extend_from_slice(&more.places);
-                }
-            }
-            if whole && let Some(more) = self.setback(&places, on, way, &side.rails)? {
-                let sections = (more.sections.as_slice(), more.range, way);
-                (widths, others, _) = self.widths(side, &rims, sections, &mut beyond)?;
-                found = room(&widths, setback);
-                self.sure &= more.sure;
-                // the finer look bounds what lies between as the coarser one did
-                ends = [ends[0].max(more.range[0]), ends[1].min(more.range[1])];
-                doubt = more.sections.iter().map(|(p, ..)| p.longer).sum();
-            }
-            if found.is_some()
-                && others
-                    .iter()
-                    .all(|w| room_there(w, setback, doubt) == found)
-            {
-                break;
-            }
+        let mut sections = std::borrow::Cow::Borrowed(sections);
+        if found.is_none()
+            && let Some(more) = self.denser(side, (on, way), DENSE)?
+        {
+            (widths, others) = self.widths(side, &rims, &more.sections, &mut beyond)?;
+            found = room(&widths, setback);
+            ends = [ends[0].max(more.range[0]), ends[1].min(more.range[1])];
+            sections = more.sections.into();
         }
         // Neither what may count or not changes the answer, nor the least or the greatest this setback can be (the full
         // width stays where the strip's edge moves), or nothing can be told.
-        let same = |w: &Vec<Width>| {
+        let told = |w: &[Vec<Width>; 2], ends: [f64; 2], doubt: f64| {
             let at = [setback, ends[0], ends[1]];
-            at.iter().all(|&s| room_there(w, s, doubt) == found)
+            found.is_some()
+                && w.iter()
+                    .all(|w| at.iter().all(|&s| room_there(w, s, doubt) == found))
         };
-        let told = found.is_some() && others.iter().all(same);
+        let mut sure = told(&others, ends, 0.0);
+        // that there is room is asked between the places too, where a bound can say it
+        if sure && found == Some(Room::Narrow) {
+            if let Some(way) = way {
+                let doubt =
+                    self.between(side, &rims, (&sections, ends, way), &beyond, &mut others)?;
+                sure = told(&others, ends, doubt);
+                if !sure
+                    && let Some(more) = self.denser(side, (on, Some(way)), FINER)?
+                    && more.proved
+                {
+                    (_, others) = self.widths(side, &rims, &more.sections, &mut beyond)?;
+                    ends = [ends[0].max(more.range[0]), ends[1].min(more.range[1])];
+                    let at = (more.sections.as_slice(), ends, way);
+                    let doubt = self.between(side, &rims, at, &beyond, &mut others)?;
+                    sure = told(&others, ends, doubt);
+                }
+            } else {
+                self.proved = false;
+            }
+        }
         let width = median(widths).unwrap_or(0.0);
         let [least, most] = others.map(|w| median(w).unwrap_or(0.0));
         Ok(Span {
             width,
             share: [ends[0] / most, ends[1] / least],
             room: found.unwrap_or(Room::Unclear),
-            told,
+            told: sure,
         })
+    }
+
+    /// The setback of `side` read again at `least` places or more; `None` where one of them can't be read.
+    fn denser(
+        &mut self,
+        side: &Side<'a>,
+        (on, way): ([&Read; 2], Option<(Motion, f64)>),
+        least: usize,
+    ) -> Result<Option<Setback>, BodyqError> {
+        let least = least.div_ceil(side.rails.len().max(1));
+        let mut places = Vec::new();
+        for rail in &side.rails {
+            let Some(near) = self.across(rail) else {
+                continue;
+            };
+            if let Some(more) = self.rail(rail.edge, [near, rail.face], least)? {
+                if !more.whole {
+                    return Ok(None);
+                }
+                places.extend_from_slice(&more.places);
+            }
+        }
+        let more = self.setback(&places, on, way, &side.rails)?;
+        self.sure &= more.as_ref().is_none_or(|x| x.sure);
+        Ok(more)
+    }
+
+    /// Widens `all`, the least and the greatest widths at `sections`, to what they can be on any section between those, and
+    /// says how much longer than read the run can be.
+    fn between(
+        &mut self,
+        side: &Side<'a>,
+        rims: &[Rim<'_>],
+        (sections, ends, way): (&[Section], [f64; 2], (Motion, f64)),
+        beyond: &Beyond,
+        all: &mut [Vec<Width>; 2],
+    ) -> Result<f64, BodyqError> {
+        let [least, most] = all;
+        for ((place, ..), (low, high)) in sections.iter().zip(least.iter_mut().zip(most)) {
+            self.pay(count(rims))?;
+            if let Some([a, b]) = self.reaches(side, rims, (place, ends), way, beyond)? {
+                (low.0, high.0) = (low.0.min(a), high.0.max(b));
+            }
+        }
+        Ok(sections.iter().map(|(p, ..)| p.longer).sum())
     }
 
     /// The face on the other side of `rim`'s edge.
@@ -1780,18 +1814,16 @@ impl<'a> Work<'a, '_> {
     }
 
     /// The full width of `side` on each of `sections`, with its weight: the setback there, the face to the first of its
-    /// edges `rims`, and what counts beyond that one. Then the least and the greatest it can be, where that isn't
-    /// the same.
+    /// edges `rims`, and what counts beyond that one. Then the least and the greatest it can be there.
     fn widths(
         &mut self,
         side: &Side<'a>,
         rims: &[Rim<'_>],
-        (sections, ends, way): (&[Section], [f64; 2], Option<(Motion, f64)>),
+        sections: &[Section],
         beyond: &mut Beyond,
     ) -> Result<Widths, BodyqError> {
         let mut widths = Vec::new();
         let mut others = [Vec::new(), Vec::new()];
-        let mut there = [Vec::new(), Vec::new()];
         for &(place, along, setback) in sections {
             self.pay(count(rims))?;
             let mut found: Vec<(f64, Point3, &Rim<'_>)> = rims
@@ -1822,6 +1854,7 @@ impl<'a> Work<'a, '_> {
                         cut
                     };
                     self.sure &= cut.whole;
+                    self.proved &= cut.proved;
                     let lies = if let Some(&lies) = beyond.edges.get(&rim.edge) {
                         lies
                     } else {
@@ -1846,16 +1879,11 @@ impl<'a> Work<'a, '_> {
             };
             widths.push((wide, place.weight));
             let can = can.unwrap_or([wide; 2]);
-            for (all, other) in there.iter_mut().zip(can) {
-                all.push((other, place.weight));
-            }
-            let near = self.reaches(side, rims, (&place, ends), way, beyond)?;
-            let near = near.map_or(can, |x| [can[0].min(x[0]), can[1].max(x[1])]);
-            for (all, other) in others.iter_mut().zip(near) {
+            for (all, other) in others.iter_mut().zip(can) {
                 all.push((other, place.weight));
             }
         }
-        Ok((widths, others, there))
+        Ok((widths, others))
     }
 
     /// How far `behind`, a strip or a round on an edge of `side`, has cut it back from its virtual edge with
@@ -1879,6 +1907,7 @@ impl<'a> Work<'a, '_> {
         };
         let mut found: Option<f64> = None;
         let (mut whole, mut sure, mut most) = (true, true, 0.0_f64);
+        let mut proved = true;
         let mut range = [f64::INFINITY, 0.0];
         let mut corner = range;
         // the greatest of the least and the least of the greatest that the setbacks can be
@@ -1893,6 +1922,7 @@ impl<'a> Work<'a, '_> {
             let d = fit.setbacks[0];
             whole &= own.whole && beyond.whole;
             sure &= fit.sure;
+            proved &= fit.way.is_some();
             most = most.max(d);
             let [[low, high], _] = fit.ranges;
             range = [range[0].min(low), range[1].max(high)];
@@ -1914,15 +1944,12 @@ impl<'a> Work<'a, '_> {
         for p in own.places.iter().filter(|p| p.weight > 0.0) {
             smooth = [smooth[0] | p.smooth[0], smooth[1] | p.smooth[1]];
         }
-        // between the places it is the same only where one motion carries both into themselves
+        // between the places it is known to be the same only where one motion carries both into themselves
         for &face in &faces {
             let round = self.surface(face)?.surface;
-            if self
+            proved &= self
                 .motion([&own.read.surface, &round], &own.rails)?
-                .is_none()
-            {
-                smooth = [true; 2];
-            }
+                .is_some();
         }
         Ok(Cut {
             back,
@@ -1931,6 +1958,7 @@ impl<'a> Work<'a, '_> {
             smooth,
             whole,
             sure,
+            proved,
         })
     }
 
