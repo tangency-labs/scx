@@ -288,12 +288,13 @@ fn a_saved_loft_keeps_the_wall_its_angle_was_measured_from() {
     assert_eq!(new, old);
 }
 
-/// What can't be built is refused by name: an angle that turns the wall down behind its section, a
-/// strength that takes a wall made again past the next one and back, and a loft that is refused without
-/// any angle.
+/// What can't be built is refused by name: an angle that turns the wall down behind its section, one that
+/// stands a wall made again, almost flat there, up past the next section half a millimetre on and back,
+/// and a loft that is refused without any angle.
 #[test]
 fn an_angle_that_cannot_be_had_is_refused_by_name() {
     let steep: Stack = [&[5.0, 20.0, 8.0], &[0.0, 0.5, 10.0]];
+    let flat: Stack = [&[20.0, 36.0, 37.0], &[0.0, 0.5, 10.0]];
     for arcs in [1, 3] {
         let got = refusal(solid(
             &stack(steep, arcs, 0.0),
@@ -302,11 +303,11 @@ fn an_angle_that_cannot_be_had_is_refused_by_name() {
         ));
         assert_eq!(got, LoftRefusal::LeaveTurnedFlat { end: End::Start });
         let got = refusal(solid(
-            &stack(AGAIN, arcs, 0.0),
-            [FREE, leave(0.0, 8.0)],
+            &stack(flat, arcs, 0.0),
+            [leave(-10.0, 1.0), FREE],
             NEW,
         ));
-        let (first, last) = (false, true);
+        let (first, last) = (true, false);
         assert_eq!(got, LoftRefusal::LeaveFolds { first, last });
     }
     let none: Stack = [&[21.0, 104.0, 21.0], &[0.0, 9.5, 10.0]];

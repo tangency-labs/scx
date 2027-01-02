@@ -1626,8 +1626,8 @@ impl Plan {
     /// Its skin turned at its ends as `leaves` say, its swell as `swell` does, and what it then owes.
     ///
     /// A free wall made again by the heights rises from the first section to the last. Turned it is
-    /// taken only where it is proved to do so still ([`rises`]), as one with square ends is: a strength
-    /// of more than some three times the gap beside an end runs past the next section and back.
+    /// taken only where it is proved to do so still ([`rises`]), as one with square ends is: where the free
+    /// wall runs almost flat to a near section, an angle that stands it up takes it past that one and back.
     pub(super) fn turn(
         &mut self,
         leaves: Leaves,

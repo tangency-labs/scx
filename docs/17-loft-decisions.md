@@ -248,7 +248,8 @@ the arrow shown at the end and the body disagree, and an angle of almost 0 jumps
   14, 20 at 0, 152, 160 have 97,026.619 with 10 degrees at the first end, and were refused before.
 - A loft that is refused with free ends is refused for the same reason with an angle.
 - What can't be had is refused by name: an angle that turns the wall down behind its section
-  (circles 5, 20, 8 at 0, 0.5, 10 with 10 degrees), or a strength that takes a wall made again past the next section.
+  (circles 5, 20, 8 at 0, 0.5, 10 with 10 degrees), or one that stands a wall made again up so that it runs past the
+  next section and back (circles 20, 36, 37 at 0, 0.5, 10 with -10 degrees).
 - Where moving a section makes the free loft jump, one with an angle jumps with it.
 - Surface lofts don't change: their free wall is never made again.
 
