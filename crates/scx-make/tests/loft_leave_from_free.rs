@@ -14,7 +14,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
 use scx_make::MakeError;
 use scx_make::loft::{
-    Leave, LeaveRule, Loft, LoftEnd, LoftError, LoftRefusal, LoftRules, Section, SectionPoint,
+    End, Leave, LeaveRule, Loft, LoftEnd, LoftError, LoftRefusal, LoftRules, Section, SectionPoint,
     Swell, loft, loft_end_frames, loft_uncapped,
 };
 use scx_mass::{RelAccuracy, volume};
@@ -300,8 +300,7 @@ fn an_angle_that_cannot_be_had_is_refused_by_name() {
             [leave(10.0, 1.0), FREE],
             NEW,
         ));
-        let (first, last) = (true, false);
-        assert_eq!(got, LoftRefusal::LeaveFolds { first, last });
+        assert_eq!(got, LoftRefusal::LeaveTurnedFlat { end: End::Start });
         let got = refusal(solid(
             &stack(AGAIN, arcs, 0.0),
             [FREE, leave(0.0, 8.0)],
