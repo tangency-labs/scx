@@ -98,7 +98,9 @@ struct Rays {
 }
 
 /// Checks the wedges of the loops at each pinch: every two loops' rays proved not to
-/// interleave round it.
+/// interleave round it. Of loops as somebody has `drawn` them every two lines or circles that
+/// share a pinch are asked whether they meet again beside it, of others only those that were
+/// followed past a joint.
 ///
 /// # Errors
 ///
@@ -110,6 +112,7 @@ pub(crate) fn check_wedges<E>(
     loops: &[(LoopId, &[Segment])],
     pinches: &[Point2],
     res: f64,
+    drawn: bool,
     pay: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<(), Halt<E>> {
     let all = loops.iter().map(|(_, l)| l.len()).sum();
@@ -170,11 +173,12 @@ pub(crate) fn check_wedges<E>(
                 };
                 // Nearer the pinch than its reach the contact test takes a second meeting for the joint,
                 // and the order past the circle does not see it: it is asked of the pieces themselves.
-                // Of the kinds with no proof only where a side was followed past its piece.
+                // Of the kinds with no proof, and where the loops are not `drawn`, only where a side was
+                // followed past its piece.
                 let followed = a.short || b.short;
                 let once = |s: &Segment| {
                     let alone = |t: &Segment| {
-                        let told = crate::run::known(s) && crate::run::known(t);
+                        let told = drawn && crate::run::known(s) && crate::run::known(t);
                         if followed || told {
                             crate::run::meet_once(s, t, p)
                         } else {

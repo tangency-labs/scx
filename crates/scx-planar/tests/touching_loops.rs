@@ -1110,3 +1110,53 @@ fn an_arc_of_two_radii_hides_no_crossing() {
         }
     }
 }
+
+/// A round hole through a vertex of the side whose centre stands a hair along it reaches over the side
+/// beside that vertex, by less than the resolution. Drawn so it is an overlap; of a region that an
+/// operation made with its pinch there it is the one touch it stands for (#1239). A joint in the lens
+/// is no way round either.
+#[test]
+fn an_overlap_under_the_resolution_is_a_touch_only_where_an_operation_made_it() {
+    let side = |joints: &[f64]| {
+        let mut at = vec![(-20.0, 0.0)];
+        at.extend(joints.iter().map(|&x| (x, 0.0)));
+        at.extend([(20.0, 0.0), (20.0, 20.0), (-20.0, 20.0)]);
+        poly(&at)
+    };
+    // through the origin, `2 c` of the side under it, and c^2 / 10 deep
+    let round = |c: f64| {
+        let centre = p(c, (25.0 - c * c).sqrt());
+        let top = p(c, centre.y + 5.0);
+        vec![
+            Segment::arc(centre, p(0.0, 0.0), top, Sense::Forward),
+            Segment::arc(centre, top, p(0.0, 0.0), Sense::Forward),
+        ]
+    };
+    let res = Resolution::default();
+    for c in [0.0, 0.005, -0.005, 0.009] {
+        for hole in [round(c), back(&round(c))] {
+            let made = |joints: &[f64]| Region::with_pinches(side(joints), vec![hole.clone()], res);
+            let drawn = |joints: &[f64]| Region::drawn(side(joints), vec![hole.clone()], res);
+            let region = made(&[0.0]).unwrap_or_else(|e| panic!("{c}: {e}"));
+            assert_eq!(region.pinches(), [p(0.0, 0.0)], "{c}");
+            if c == 0.0 {
+                for joints in [&[0.0][..], &[0.0, 0.002], &[-0.002, 0.0]] {
+                    assert!(made(joints).is_ok(), "{joints:?}");
+                    let area = 800.0 - 25.0 * PI;
+                    holds(drawn(joints), &[p(0.0, 0.0)], area, "a true touch");
+                }
+                continue;
+            }
+            let touching = |got: Option<PlanarError>| {
+                assert!(
+                    matches!(got, Some(PlanarError::Touching { .. })),
+                    "{c}: {got:?}"
+                );
+            };
+            touching(drawn(&[0.0]).err());
+            let beside = if c > 0.0 { [0.0, 0.002] } else { [-0.002, 0.0] };
+            touching(made(&beside).err());
+            touching(drawn(&beside).err());
+        }
+    }
+}

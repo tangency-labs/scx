@@ -542,7 +542,7 @@ impl Region {
         res: Resolution,
         pinched: bool,
     ) -> Result<Self, PlanarError> {
-        Ok(Self::parts(outer, holes, res, pinched, &[])?.region)
+        Ok(Self::parts(outer, holes, res, Meet::made(pinched), &[])?.region)
     }
 
     /// [`Region::new`] (`pinched` false) or [`Region::with_pinches`] on work that is paid for:
@@ -557,10 +557,11 @@ impl Region {
         pinched: bool,
         pay: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Self, Halt<E>> {
-        Ok(Self::parts_until(outer, holes, res, (pinched, Walls::Kept), &[], pay)?.region)
+        let how = (Meet::made(pinched), Walls::Kept);
+        Ok(Self::parts_until(outer, holes, res, how, &[], pay)?.region)
     }
 
-    /// The checks of [`Region::new`] (`pinched` false) or [`Region::with_pinches`], where hole
+    /// The checks of [`Region::new`] or [`Region::with_pinches`], as `meet` has it, where hole
     /// `i` with `may_lobe[i]` may also lie outside the outer loop, a lobe ([`Parts`]): placed
     /// by a point of it that is not a pinch, outside the outer loop, with the outer loop
     /// outside it (a point of the outer loop that is not a pinch), and outside every other
@@ -571,14 +572,14 @@ impl Region {
         outer: Vec<Segment>,
         holes: Vec<Vec<Segment>>,
         res: Resolution,
-        pinched: bool,
+        meet: Meet,
         may_lobe: &[bool],
     ) -> Result<Parts, PlanarError> {
         granted(Self::parts_until(
             outer,
             holes,
             res,
-            (pinched, Walls::Kept),
+            (meet, Walls::Kept),
             may_lobe,
             &mut |_| Ok(()),
         ))
@@ -590,7 +591,7 @@ impl Region {
         outer: Vec<Segment>,
         holes: Vec<Vec<Segment>>,
         res: Resolution,
-        how: (bool, Walls),
+        how: (Meet, Walls),
         may_lobe: &[bool],
         pay: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Parts, Halt<E>> {
@@ -628,7 +629,7 @@ impl Region {
     fn checked<E>(
         loops: &[Pending],
         r: f64,
-        (pinched, walls): (bool, Walls),
+        (meet, walls): (Meet, Walls),
         may_lobe: &[bool],
         pay: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Told, Halt<E>> {
@@ -636,7 +637,7 @@ impl Region {
             pay(scan(l.segments.len())).map_err(Halt::Ended)?;
             check_degenerate(l, r)?;
         }
-        let pinches = if pinched {
+        let pinches = if meet != Meet::Nowhere {
             let segs: Vec<&[Segment]> = loops.iter().map(|l| l.segments.as_slice()).collect();
             crate::pinch::points(&segs)
         } else {
@@ -652,7 +653,7 @@ impl Region {
                 .iter()
                 .map(|l| (l.id, l.segments.as_slice()))
                 .collect();
-            crate::pinch::check_wedges(&segs, &pinches, r, pay)?;
+            crate::pinch::check_wedges(&segs, &pinches, r, meet == Meet::Drawn, pay)?;
             let plain: Vec<&[Segment]> = segs.iter().map(|(_, l)| *l).collect();
             if let Some(at) = crate::pinch::ring(&plain, &pinches, pay).map_err(Halt::Ended)? {
                 // loops touching in a ring cut the region in two: no one face
@@ -1870,6 +1871,26 @@ fn place_error(s: &Segment, p: Point2, n: Vec2, error: &impl Fn(Point2, Vec2) ->
 type Zones<'a, E> = dyn FnMut([&Segment; 2], &mut dyn FnMut(u64) -> Result<(), E>) -> Result<[Option<Zone>; 2], E>
     + 'a;
 
+/// Where the loops of a region may meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Meet {
+    /// Nowhere ([`Region::new`]).
+    Nowhere,
+    /// At pinches ([`Region::with_pinches`]). One that an operation made may stand for a contact: two
+    /// sides that reach over each other by less than the resolution are one touch there (#1239).
+    Made,
+    /// At pinches of loops as somebody drew them ([`Region::drawn`]): what lines and circles shut in
+    /// beside one is an overlap, however thin.
+    Drawn,
+}
+
+impl Meet {
+    /// At pinches where `pinched`, of a region that is not read from a drawing.
+    const fn made(pinched: bool) -> Self {
+        if pinched { Self::Made } else { Self::Nowhere }
+    }
+}
+
 /// What two segments exactly the resolution apart are to [`contacts_until`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Walls {
@@ -1991,13 +2012,24 @@ fn contacts_noting<E>(
         // perf: only for a pair found touching
         if c == Contact::Touching && ra.in_loop != rb.in_loop {
             let of = |k: usize| runs.get(k).into_iter().flatten().flatten();
-            // Two pieces that end at the pinch are asked for with its wedges. Of any other two the run
-            // tells nothing where they are near the pinch, so they have to be clear of each other.
+            // The run tells nothing of two pieces where they are near the pinch: two that end at it
+            // have to meet there alone (of the kinds with no proof the wedges ask), any other two to be
+            // clear of each other.
             let ends = |s: &Segment, p: Point2| s.start() == p || s.end() == p;
-            let own = |p: Point2| (ends(ga, p) && ends(gb, p)) || crate::run::clear(sa, sb);
+            let own = |p: Point2| {
+                if ends(ga, p) && ends(gb, p) {
+                    let told = crate::run::known(ga) && crate::run::known(gb);
+                    !told || crate::run::meet_once(ga, gb, p)
+                } else {
+                    crate::run::clear(sa, sb)
+                }
+            };
             for a in of(i) {
-                for b in of(j).filter(|b| b.at == a.at && own(a.at)) {
+                for b in of(j).filter(|b| b.at == a.at) {
                     pay(1)?;
+                    if !own(a.at) {
+                        continue;
+                    }
                     // Each piece is no farther from its run than the run's `off`.
                     let zone = Zone::sharp((res + a.off + b.off).next_up());
                     let [sa, sb] = [a, b].map(|r| Shape::new(&r.whole));
