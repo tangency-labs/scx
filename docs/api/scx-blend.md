@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27).
 
-**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 660 (660 with a doc comment)
+**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 661 (661 with a doc comment)
 
 ### Entry-point functions
 
@@ -539,6 +539,7 @@
 | `scx_blend::general_hole::HoleSide` | `struct HoleSide` | [mod.rs](../../crates/scx-blend/src/general_hole/mod.rs) | One side of a general hole boundary loop. |
 | `scx_blend::general_hole::NoFoldCert` | `struct NoFoldCert` | [mod.rs](../../crates/scx-blend/src/general_hole/mod.rs) | Result of an interval-arithmetic no-fold certificate (`certify::certify_no_fold` or `certify::certify_sheet_no_fold`). |
 | `scx_blend::general_hole::OuterSeamCert` | `struct OuterSeamCert` | [mod.rs](../../crates/scx-blend/src/general_hole/mod.rs) | Result of post-build continuous outer seam certification (`certify::certify_outer_seams`). |
+| `scx_blend::general_hole::SideHalf` | `enum SideHalf` | [mod.rs](../../crates/scx-blend/src/general_hole/mod.rs) | Which half of an outer side `k` (split at its midpoint `M_k`) an outer-seam certificate refers to. |
 | `scx_blend::general_hole::SideOrder` | `enum SideOrder` | [mod.rs](../../crates/scx-blend/src/general_hole/mod.rs) | Continuity order requested across a side of a general hole. |
 | `scx_blend::general_hole::eval::CornerData` | `struct CornerData` | [eval.rs](../../crates/scx-blend/src/general_hole/eval.rs) | Precomputed corner Taylor + Gregory twist data at corner `V_k` (between side `k` and side `k + 1`). |
 | `scx_blend::general_hole::eval::EvalSample` | `struct EvalSample` | [eval.rs](../../crates/scx-blend/src/general_hole/eval.rs) | Point evaluation of `P(p)` with its exact analytic partial derivatives `(P_x, P_y)`. |

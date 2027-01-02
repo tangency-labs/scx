@@ -36,7 +36,8 @@ use super::certify::{certify_no_fold, certify_sheet_no_fold};
 use super::eval::HoleEvaluator;
 use super::sheet::build_sheet;
 use super::{
-    BULGE_HOLLOW_LIMIT, BulgeOutcome, GeneralHoleError, GeneralHoleInput, HoleSide, SideOrder,
+    BULGE_HOLLOW_LIMIT, BulgeOutcome, GeneralHoleError, GeneralHoleInput, HoleSide, SideHalf,
+    SideOrder,
 };
 use crate::fill::{FillError, FillMade, general_hole_fill};
 use crate::setback::{SetbackHole, setback_hole};
@@ -1371,6 +1372,12 @@ fn review_2_refuses_unsupported_g1_neighbour_and_g0_is_not_g1() {
     };
     assert!(gh.cert.proved);
     assert!(!gh.all_g1);
+    assert!(!gh.outer_seams.all_g1);
+    assert_eq!(
+        gh.outer_seams.skipped_g1_halves,
+        vec![(1, SideHalf::Left), (5, SideHalf::Right)],
+        "chamfer on side 0 must report exactly the two adjacent half-sides as skipped from G1"
+    );
 }
 
 /// Review #3: Flat `N = 3` triangles (both equilateral and scalene) certify cleanly on both
@@ -2249,27 +2256,28 @@ fn option_b_concave_pocket_and_mixed_sign() {
         &stop,
     )
     .unwrap();
-    if let Some(corner) = pl.corners().iter().find(|c| {
+    let Some(corner) = pl.corners().iter().find(|c| {
         pocket
             .vertex(c.vertex())
             .is_some_and(|v| (v.point() - pt(8.0, 8.0, 20.0)).length() < 1.0e-6)
-    }) {
-        let hole = setback_hole(
-            &pocket,
-            &pl,
-            &mixed_asks,
-            corner,
-            &setback_opts,
-            &mut b_pl,
-            &stop,
-        )
-        .unwrap();
-        let input = GeneralHoleInput::from_setback_hole(&pocket, &hole, &mut b_pl, &stop).unwrap();
-        assert!(
-            input.bulge_away_from.is_none(),
-            "mixed-sign corner must set bulge_away_from = None"
-        );
-    }
+    }) else {
+        panic!("expected mixed-sign corner at (8, 8, 20) in plan");
+    };
+    let hole = setback_hole(
+        &pocket,
+        &pl,
+        &mixed_asks,
+        corner,
+        &setback_opts,
+        &mut b_pl,
+        &stop,
+    )
+    .unwrap();
+    let input = GeneralHoleInput::from_setback_hole(&pocket, &hole, &mut b_pl, &stop).unwrap();
+    assert!(
+        input.bulge_away_from.is_none(),
+        "mixed-sign corner must set bulge_away_from = None"
+    );
 }
 
 #[test]
@@ -4279,4 +4287,569 @@ fn review4_crease_turn_saddle_point_and_cubic_join() {
         panic!("expected FillMade::GeneralHole");
     }
     eprintln!("[Review4 Point spring] 3-sided fill + 6-slot rim map verified");
+}
+
+/// Review #5 Point 2: `blend_with_general_hole` entry parity with `blend_with`:
+/// 1. Under `Proofs::Sample`, `(1, 2, 3)` on a 20 mm cube records the exact same owed proofs
+///    (`decided`, `deferred`, `sampled_warnings`, and `body.noted()`) as `blend_with`.
+/// 2. Naming the same corner twice in `opts.corner_at` returns `blend_corner_pick_twice`.
+/// 3. A corner whose rails cross (`peg`) is refused up front with `InsertError::RailsCross`.
+#[test]
+fn review5_point2_entry_parity_debts_duplicate_pick_and_rails_cross() {
+    use std::collections::BTreeSet;
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Settings, decided, deferred, sampled_warnings};
+    use scx_num::cert::{Owed, Proofs};
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_testkit::bodies::made::{Region, Segment, Span};
+
+    use crate::{CornerAt, CornerPickWhy, InsertError};
+
+    let stop = Stop::new();
+    let doc = Document::default();
+    let cube = box_20();
+    let asks = vec![
+        BlendAsk {
+            edges: vec![edge_at(&cube, pt(10.0, 20.0, 20.0))],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&cube, pt(20.0, 10.0, 20.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&cube, pt(20.0, 20.0, 10.0))],
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        },
+    ];
+    let opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+
+    // 1. Sample-mode owed-proof parity with `blend_with`.
+    let sample_settings = Settings::new().with_proofs(Proofs::Sample);
+    let mut s_ref = Scratch::new();
+    let mut cx_ref = Cx::new(&doc, &sample_settings, &mut s_ref, &stop, &NoTrace);
+    let ref_bl = blend_with(&cube, &asks, &opts, &mut cx_ref).unwrap();
+
+    let mut s_gen = Scratch::new();
+    let mut cx_gen = Cx::new(&doc, &sample_settings, &mut s_gen, &stop, &NoTrace);
+    let gen_bl = blend_with_general_hole(&cube, &asks, &opts, &mut cx_gen).unwrap();
+
+    let decided_set =
+        |b: &Brep| -> BTreeSet<Owed> { decided(b).into_iter().map(|(_, o)| o).collect() };
+    let deferred_set =
+        |b: &Brep| -> BTreeSet<Owed> { deferred(b).into_iter().map(|(_, o)| o).collect() };
+    let sampled_set = |ws: &[scx_brep::op::Warning]| -> BTreeSet<Owed> {
+        ws.iter()
+            .filter_map(|w| match w.kind {
+                scx_brep::op::WarningKind::Sampled { owed } => Some(owed),
+                _ => None,
+            })
+            .collect()
+    };
+    let noted_set =
+        |b: &Brep| -> BTreeSet<String> { b.noted().iter().map(|n| format!("{n:?}")).collect() };
+
+    assert_eq!(
+        decided_set(&gen_bl.done.body),
+        decided_set(&ref_bl.done.body),
+        "Sample-mode decided debts must match blend_with"
+    );
+    assert_eq!(
+        deferred_set(&gen_bl.done.body),
+        deferred_set(&ref_bl.done.body),
+        "Sample-mode deferred debts must match blend_with"
+    );
+    assert_eq!(
+        sampled_set(&gen_bl.done.report.warnings),
+        sampled_set(&ref_bl.done.report.warnings),
+        "Sample-mode report Sampled warnings must match blend_with"
+    );
+    assert_eq!(
+        sampled_set(&sampled_warnings(&gen_bl.done.body)),
+        sampled_set(&sampled_warnings(&ref_bl.done.body)),
+        "Sample-mode body sampled_warnings must match blend_with"
+    );
+    assert_eq!(
+        noted_set(&gen_bl.done.body),
+        noted_set(&ref_bl.done.body),
+        "Sample-mode body.noted() must match blend_with"
+    );
+    assert!(
+        !decided_set(&gen_bl.done.body).is_empty()
+            || !sampled_set(&gen_bl.done.report.warnings).is_empty()
+            || !noted_set(&gen_bl.done.body).is_empty(),
+        "Sample-mode (1,2,3) blend must surface non-empty owed proofs"
+    );
+    eprintln!(
+        "[Review5 Sample parity] decided={:?} sampled={:?} noted={:?}",
+        decided_set(&gen_bl.done.body),
+        sampled_set(&gen_bl.done.report.warnings),
+        noted_set(&gen_bl.done.body)
+    );
+
+    // 2. Duplicate corner pick in `opts.corner_at` -> `blend_corner_pick_twice`.
+    let corner_v = cube
+        .vertices()
+        .find(|v| (v.point() - pt(20.0, 20.0, 20.0)).length() < 1.0e-6)
+        .unwrap()
+        .id();
+    let dup_opts = BlendOptions {
+        corner_at: vec![
+            CornerAt {
+                vertex: corner_v,
+                corner: CornerChoice::Setback,
+            },
+            CornerAt {
+                vertex: corner_v,
+                corner: CornerChoice::RollingBall,
+            },
+        ],
+        ..Default::default()
+    };
+    let mut b_dup_ref = Budget::unlimited();
+    let err_ref = PlainCx::metered(&mut b_dup_ref, &doc, &stop, |cx| {
+        blend_with(&cube, &asks, &dup_opts, cx)
+    })
+    .unwrap_err();
+    let mut b_dup_gen = Budget::unlimited();
+    let err_gen = PlainCx::metered(&mut b_dup_gen, &doc, &stop, |cx| {
+        blend_with_general_hole(&cube, &asks, &dup_opts, cx)
+    })
+    .unwrap_err();
+    assert_eq!(err_ref.name(), "blend_corner_pick_twice");
+    assert_eq!(err_gen.name(), "blend_corner_pick_twice");
+    assert!(
+        matches!(
+            err_gen,
+            InsertError::CornerPick {
+                vertex,
+                why: CornerPickWhy::Twice,
+            } if vertex == corner_v
+        ),
+        "expected CornerPick::Twice on corner_v, got {err_gen:?}"
+    );
+
+    // 3. Crossing rails (`refuse_corners`) -> `InsertError::RailsCross` before builder runs.
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let extrude = |segs: Vec<Segment>, z0: f64, z1: f64| -> Brep {
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        made::extrude(&region, &Frame::WORLD, Span::new(mm(z0), mm(z1)), &doc)
+            .unwrap()
+            .body
+    };
+    let c = [q(0.0, 0.0), q(40.0, 0.0), q(40.0, 16.0), q(0.0, 16.0)];
+    let bar = extrude(
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect(),
+        0.0,
+        10.0,
+    );
+    let cyl = extrude(
+        vec![Segment::circle(q(40.0, 8.0), 8.0, Sense::Forward)],
+        0.0,
+        20.0,
+    );
+    let mut b_peg = Budget::unlimited();
+    let peg = PlainCx::metered(&mut b_peg, &doc, &stop, |cx| {
+        boolean(&bar, &cyl, BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    let peg_asks = vec![BlendAsk {
+        edges: vec![
+            edge_at(&peg, pt(20.0, 0.0, 10.0)),
+            edge_at(&peg, pt(32.0, 8.0, 10.0)),
+        ],
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let mut b_rc = Budget::unlimited();
+    let err_rc = PlainCx::metered(&mut b_rc, &doc, &stop, |cx| {
+        blend_with_general_hole(&peg, &peg_asks, &BlendOptions::default(), cx)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err_rc, InsertError::RailsCross { rolled: None, .. }),
+        "expected InsertError::RailsCross from refuse_corners, got {err_rc:?}"
+    );
+}
+
+/// Review #5 Point 3:
+/// 1. `SideOrder::G2` is refused explicitly by name (`G2Unsupported`, `Located`) in both
+///    `build_sheet` and `certify_outer_seams`.
+/// 2. `SectionForm::Ball` with a moving centre is refused explicitly by name
+///    (`MovingBallSection`, `Located`), while a coincident-centre ball is accepted.
+/// 3. A curved neighbour taking the `RibbonMode::Linear` fallback in `eval.rs` (a `Surface::Torus`)
+///    still passes through continuous `certify_outer_seams` — certifying `G1` when tangent and
+///    honestly refusing with `OuterTangencyExceeded` when tilted out of tangency.
+#[test]
+fn review5_point3_g2_refusal_moving_ball_refusal_and_linear_fallback() {
+    use scx_curve::Circle;
+    use scx_num::frame::Sense;
+    use scx_surface::Torus;
+
+    let stop = Stop::new();
+    let doc = Document::default();
+    let (body, _, hole, mut g2_input) = box_corner_hole([1.0, 2.0, 3.0]);
+
+    // 1a. `build_sheet` refuses `SideOrder::G2` by name with a `Located` locus.
+    g2_input.sides[0].order = SideOrder::G2;
+    let eval_g2 = HoleEvaluator::new(&g2_input).unwrap();
+    let err_sheet =
+        build_sheet(&g2_input, &eval_g2, doc, &mut Budget::unlimited(), &stop).unwrap_err();
+    assert!(
+        matches!(err_sheet, GeneralHoleError::G2Unsupported { side: 0, .. }),
+        "build_sheet must refuse SideOrder::G2 with G2Unsupported, got {err_sheet:?}"
+    );
+    assert_eq!(err_sheet.name(), "general_hole_g2_unsupported");
+    assert!(!err_sheet.loci().is_empty());
+
+    // 1b. `certify_outer_seams` also refuses `SideOrder::G2` directly even on an already-built sheet.
+    let (_, _, _, ok_input) = box_corner_hole([1.0, 2.0, 3.0]);
+    let ok_eval = HoleEvaluator::new(&ok_input).unwrap();
+    let ok_built = build_sheet(&ok_input, &ok_eval, doc, &mut Budget::unlimited(), &stop).unwrap();
+    let err_cert = super::certify::certify_outer_seams(
+        &g2_input,
+        &ok_built.surfaces,
+        &ok_built.side_c0_exact,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err_cert, GeneralHoleError::G2Unsupported { side: 0, .. }),
+        "certify_outer_seams must refuse SideOrder::G2 with G2Unsupported, got {err_cert:?}"
+    );
+    assert_eq!(err_cert.name(), "general_hole_g2_unsupported");
+    assert!(!err_cert.loci().is_empty());
+
+    // 2. `SectionForm::Ball` with a moving centre is refused by name; coincident centre passes.
+    let mut moving_hole = hole.clone();
+    let (c0, rad) = match moving_hole.sections[0].form {
+        crate::setback::SectionForm::Arc { centre, radius } => (centre, radius),
+        other => panic!("expected Arc section, got {other:?}"),
+    };
+    moving_hole.sections[0].form = crate::setback::SectionForm::Ball {
+        centre: [
+            c0,
+            c0 + Vec3::new(0.0, 0.0, 0.2),
+            c0 + Vec3::new(0.0, 0.0, 0.4),
+            c0 + Vec3::new(0.0, 0.0, 0.6),
+        ],
+        radius: rad,
+    };
+    let err_ball =
+        GeneralHoleInput::from_setback_hole(&body, &moving_hole, &mut Budget::unlimited(), &stop)
+            .unwrap_err();
+    assert!(
+        matches!(
+            err_ball,
+            GeneralHoleError::MovingBallSection { side: 0, travel, .. } if travel > 0.5
+        ),
+        "moving-centre SectionForm::Ball must be refused with MovingBallSection, got {err_ball:?}"
+    );
+    assert_eq!(err_ball.name(), "general_hole_moving_ball_section");
+    assert!(!err_ball.loci().is_empty());
+
+    let mut fixed_hole = hole;
+    fixed_hole.sections[0].form = crate::setback::SectionForm::Ball {
+        centre: [c0; 4],
+        radius: rad,
+    };
+    let fixed_in =
+        GeneralHoleInput::from_setback_hole(&body, &fixed_hole, &mut Budget::unlimited(), &stop)
+            .unwrap();
+    assert_eq!(fixed_in.sides.len(), 6);
+
+    // 3. Curved `Surface::Torus` takes the `RibbonMode::Linear` fallback in `eval.rs`:
+    //    construct a 4-sided hole whose side 0 is a non-top latitude arc on a Torus (normal turns
+    //    in 3D along the arc, so the Linear seed is not tangent by itself). Verify:
+    //    (a) aligned torus neighbour -> `build_sheet` + `certify_outer_seams` certifies `G1` cleanly;
+    //    (b) tilted torus neighbour (incompatible with adjacent planar edges) -> honestly refused
+    //        by `certify_outer_seams` with `OuterTangencyExceeded`.
+    let major = 12.0;
+    let minor = 4.0;
+    let theta_lat = 0.6_f64;
+    let r_lat = major + minor * fmath::cos(theta_lat);
+    let z_lat = minor * fmath::sin(theta_lat);
+    let torus = Torus::new(Frame::WORLD, mm(major), mm(minor), Sense::Forward).unwrap();
+    let phi_span = 0.25_f64;
+    let p_arc = |phi: f64| {
+        let (s, c) = fmath::sin_cos(phi);
+        pt(r_lat * c, r_lat * s, z_lat)
+    };
+    let p0 = p_arc(-phi_span);
+    let p1 = p_arc(phi_span);
+    // Outward radial shift in the tangent plane of the torus at phi = +/- phi_span.
+    let n_at = |phi: f64| {
+        let (s, c) = fmath::sin_cos(phi);
+        let (st, ct) = fmath::sin_cos(theta_lat);
+        Vec3::new(ct * c, ct * s, st)
+    };
+    // Build a small planar back edge shifted inward along -X, -Z in the torus meridian plane.
+    let step_in = |phi: f64| {
+        let (s, c) = fmath::sin_cos(phi);
+        let (st, ct) = fmath::sin_cos(theta_lat);
+        // Tangent to meridian pointing toward top of torus (-sin(theta) radial, +cos(theta) Z).
+        Vec3::new(-st * c, -st * s, ct) * 2.0
+    };
+    let p3 = p0 + step_in(-phi_span);
+    let p2 = p1 + step_in(phi_span);
+    let lat_circle = Circle::new(
+        Frame::new(pt(0.0, 0.0, z_lat), Vec3::Z, Vec3::X).unwrap(),
+        mm(r_lat),
+        Sense::Forward,
+    )
+    .unwrap();
+    let mk_line = |a: Point3, b: Point3| -> (Curve, Extent1d) {
+        let d = (b - a).normalized().unwrap();
+        (
+            Curve::Line(Line::new(a, d.as_vec()).unwrap()),
+            Extent1d::new(0.0, (b - a).length()).unwrap(),
+        )
+    };
+    let (c1, e1) = mk_line(p1, p2);
+    let (c2, e2) = mk_line(p2, p3);
+    let (c3, e3) = mk_line(p3, p0);
+    let pl1 = Surface::Plane(Plane::new(
+        Frame::new(p1, n_at(phi_span), (p2 - p1).normalized().unwrap().as_vec()).unwrap(),
+    ));
+    let pl3 = Surface::Plane(Plane::new(
+        Frame::new(
+            p0,
+            n_at(-phi_span),
+            (p3 - p0).normalized().unwrap().as_vec(),
+        )
+        .unwrap(),
+    ));
+    let pl2 = Surface::Plane(Plane::new(
+        Frame::new(p2, n_at(0.0), (p3 - p2).normalized().unwrap().as_vec()).unwrap(),
+    ));
+
+    let tol = doc.resolution().approx();
+    let aligned_torus_in = GeneralHoleInput {
+        sides: vec![
+            HoleSide {
+                curve: Curve::Circle(lat_circle),
+                over: Extent1d::new(-phi_span, phi_span).unwrap(),
+                neighbour: Surface::Torus(torus),
+                outward_flip: false,
+                order: SideOrder::G1,
+                face: None,
+                proved_normal: None,
+            },
+            HoleSide {
+                curve: c1,
+                over: e1,
+                neighbour: pl1,
+                outward_flip: false,
+                order: SideOrder::G1,
+                face: None,
+                proved_normal: None,
+            },
+            HoleSide {
+                curve: c2,
+                over: e2,
+                neighbour: pl2,
+                outward_flip: false,
+                order: SideOrder::G0,
+                face: None,
+                proved_normal: None,
+            },
+            HoleSide {
+                curve: c3,
+                over: e3,
+                neighbour: pl3,
+                outward_flip: false,
+                order: SideOrder::G1,
+                face: None,
+                proved_normal: None,
+            },
+        ],
+        axis: n_at(0.0).normalized().unwrap(),
+        tolerance: tol,
+        hollow_limit: Length::from_mm(BULGE_HOLLOW_LIMIT),
+        bulge_away_from: None,
+        vertex: None,
+        radii: Vec::new(),
+    };
+    let torus_eval = HoleEvaluator::new(&aligned_torus_in).unwrap();
+    // Confirm the `Linear` fallback seed itself is NOT tangent to the curved torus at its midpoint.
+    let mid_s = torus_eval.eval_sector(0, 1.0, 0.0);
+    let n_seed = mid_s.pu.cross(mid_s.pv).normalized().unwrap().as_vec();
+    let n_true = n_at(0.0);
+    assert!(
+        n_seed.dot(n_true).abs() < 1.0 - 1.0e-5,
+        "Linear ribbon seed should deviate from the curved torus normal at midpoint"
+    );
+    // (a) Aligned curved torus: `build_sheet` constrains row 4 via `NormalField` and
+    //     `certify_outer_seams` certifies BOTH halves of side 0 tangent within `G1_ANGLE`
+    //     (only the two halves touching side 2 `G0` are skipped).
+    let aligned_built = build_sheet(
+        &aligned_torus_in,
+        &torus_eval,
+        doc,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    let aligned_cert = super::certify::certify_outer_seams(
+        &aligned_torus_in,
+        &aligned_built.surfaces,
+        &aligned_built.side_c0_exact,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    assert!(
+        aligned_cert.max_g1_angle < scx_make::G1_ANGLE,
+        "aligned Linear-fallback Torus side 0 must certify G1, got {:.4} deg",
+        aligned_cert.max_g1_angle.to_degrees()
+    );
+    assert_eq!(
+        aligned_cert.skipped_g1_halves,
+        vec![(1, SideHalf::Right), (3, SideHalf::Left)],
+        "both halves of Torus side 0 must be checked (only halves meeting G0 side 2 skipped)"
+    );
+
+    // (b) Tilted torus neighbour (takes `RibbonMode::Linear`, incompatible with built sheet):
+    //     `certify_outer_seams` MUST honestly refuse with `OuterTangencyExceeded`.
+    let mut bad_torus_in = ok_input;
+    let s0_mid = bad_torus_in.sides[0]
+        .curve
+        .point(bad_torus_in.sides[0].over.mid());
+    let tilted_frame = Frame::new(
+        s0_mid - Vec3::new(0.0, 0.0, 16.0),
+        Vec3::new(0.25, 0.0, 1.0).normalized().unwrap().as_vec(),
+        Vec3::new(1.0, 0.0, -0.25).normalized().unwrap().as_vec(),
+    )
+    .unwrap();
+    bad_torus_in.sides[0].neighbour =
+        Surface::Torus(Torus::new(tilted_frame, mm(12.0), mm(4.0), Sense::Forward).unwrap());
+    let bad_eval = HoleEvaluator::new(&bad_torus_in).unwrap();
+    let _ = bad_eval.eval_sector(0, 0.5, 0.5);
+    let err_torus = super::certify::certify_outer_seams(
+        &bad_torus_in,
+        &ok_built.surfaces,
+        &ok_built.side_c0_exact,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err_torus,
+            GeneralHoleError::OuterTangencyExceeded { side: 0, .. }
+        ),
+        "Linear-fallback Torus neighbour out of tangency must be refused by certify_outer_seams, got {err_torus:?}"
+    );
+}
+
+/// Review #5 Point 4: Cube corner with rounds `(1, 2)` and chamfer `3`:
+/// `general_hole_fill` reports `is_g1() == false`, `outer_seams.all_g1 == false`, and
+/// `outer_seams.skipped_g1_halves` names the exact 2 half-sides adjacent to the chamfer side,
+/// while `blend_with_general_hole` stitches cleanly with 0 `Scope::Full` faults.
+#[test]
+fn review5_point4_chamfer_beside_rounds_1_2_3_skipped_halves() {
+    use crate::Chamfer;
+
+    let stop = Stop::new();
+    let doc = Document::default();
+    let cube = box_20();
+    let e_x = edge_at(&cube, pt(10.0, 20.0, 20.0));
+    let e_y = edge_at(&cube, pt(20.0, 10.0, 20.0));
+    let e_z = edge_at(&cube, pt(20.0, 20.0, 10.0));
+    let asks = vec![
+        BlendAsk {
+            edges: vec![e_x],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![e_y],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![e_z],
+            size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+            section: Section::Chord,
+        },
+    ];
+    let opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+
+    let mut b_pl = Budget::unlimited();
+    let pl = plan(&cube, &asks, doc.resolution().approx(), &mut b_pl, &stop).unwrap();
+    let corner = pl
+        .corners()
+        .iter()
+        .find(|c| {
+            cube.vertex(c.vertex())
+                .is_some_and(|v| (v.point() - pt(20.0, 20.0, 20.0)).length() < 1.0e-6)
+        })
+        .unwrap();
+    let hole = setback_hole(&cube, &pl, &asks, corner, &opts, &mut b_pl, &stop).unwrap();
+    let input = GeneralHoleInput::from_setback_hole(&cube, &hole, &mut b_pl, &stop).unwrap();
+    let n = input.sides.len();
+    let g0_side = input
+        .sides
+        .iter()
+        .position(|s| s.order == SideOrder::G0)
+        .unwrap();
+    let mut expected_skipped = vec![
+        ((g0_side + 1) % n, SideHalf::Left),
+        ((g0_side + n - 1) % n, SideHalf::Right),
+    ];
+    expected_skipped.sort();
+
+    let mut b_fill = Budget::new(200_000);
+    let sf = general_hole_fill(&cube, hole, &mut b_fill, &stop).unwrap();
+    assert!(
+        !sf.is_g1(),
+        "rounds (1, 2) + chamfer 3 must report is_g1() == false"
+    );
+    let FillMade::GeneralHole(gh) = &sf.made else {
+        panic!("expected FillMade::GeneralHole");
+    };
+    assert!(gh.cert.proved);
+    assert!(!gh.all_g1);
+    assert!(!gh.outer_seams.all_g1);
+    let mut got_skipped = gh.outer_seams.skipped_g1_halves.clone();
+    got_skipped.sort();
+    assert_eq!(
+        got_skipped, expected_skipped,
+        "skipped_g1_halves must list the exact 2 half-sides adjacent to chamfer side {g0_side}"
+    );
+
+    let mut b_bl = Budget::unlimited();
+    let blended = PlainCx::metered(&mut b_bl, &doc, &stop, |cx| {
+        blend_with_general_hole(&cube, &asks, &opts, cx)
+    })
+    .unwrap();
+    let mut b_chk = Budget::unlimited();
+    let report = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+        scx_check::check(&blended.done.body, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "rounds (1,2) + chamfer 3 Scope::Full faults: {:?}",
+        report.list
+    );
+    eprintln!(
+        "[Review5 Point 4 rounds (1,2) + chamfer 3] g0_side={g0_side} skipped={:?} work={}",
+        gh.outer_seams.skipped_g1_halves, blended.done.report.work
+    );
 }

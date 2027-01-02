@@ -165,6 +165,13 @@ pub fn build_sheet(
     for (k, side) in input.sides.iter().enumerate() {
         stop.check()?;
         budget.charge(1)?;
+        if side.order == SideOrder::G2 {
+            return Err(GeneralHoleError::G2Unsupported {
+                side: k,
+                face: side.face,
+                at: side.curve.point(side.over.mid()),
+            });
+        }
         let (lh, rh, exact_c0) = side_degree5_halves(side, k)?;
         let kind = classify_outer_constraint(side, eval, k, &lh, &rh, budget, stop)?;
         left_halves.push(lh);

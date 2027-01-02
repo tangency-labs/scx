@@ -1084,6 +1084,14 @@ fn choose_ribbon_mode(side: &HoleSide, d0: Vec3, d1: Vec3) -> RibbonMode {
                 inv_r_sq: 1.0 / (r * r),
             }
         }
+        // `Plane`, `Cone`, `Torus`, `Nurbs`, and any other `Surface` variant fall back to a
+        // linear cross-boundary ribbon `D_i(s) = (1 - s) d_0 + s d_1` in the `HoleEvaluator`
+        // seed. For curved non-cylinder/non-sphere neighbours that seed is not tangent along the
+        // interior by itself; this is sound only because `sheet::build_sheet` constrains the
+        // first interior row directly against `side.neighbour`'s true normal field
+        // (`OuterConstraint::NormalField`) and `certify::certify_outer_seams` certifies `G1`
+        // tangency continuously along the built rational NURBS boundary, refusing any
+        // non-tangent side by name.
         _ => RibbonMode::Linear,
     }
 }

@@ -4080,7 +4080,11 @@ fn all_told(mut made: Blended, before: u64, cx: &Cx<'_>) -> Blended {
 ///
 /// [`corner_picks_checked`]'s; [`PlanError::Read`] and [`PlanError::NoVertex`] for a setback's ids not in
 /// the body; [`PlanError::Twice`]; [`PlanError::SweptNotRound`].
-fn request_checked(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Result<(), InsertError> {
+pub(crate) fn request_checked(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+) -> Result<(), InsertError> {
     corner_picks_checked(body, asks, opts)?;
     setback_ends(body, opts)?;
     let once = one_pick_each(asks);
@@ -29287,7 +29291,7 @@ fn unequal_join_fit(
 /// [`plan_overflow`]'s. A corner routed to the vertex blend is left to the fill
 /// ([`crate::setback_fill`]) where it is a meeting or a turn of rounds or a join of unequal ones
 /// (row `BL14e`); an end of unequal rounds leaves no hole of its own and is refused.
-fn refuse_corners(
+pub(crate) fn refuse_corners(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],

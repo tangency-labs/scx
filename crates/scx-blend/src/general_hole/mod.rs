@@ -156,19 +156,36 @@ pub struct BulgeCert {
     pub worst_at: Point3,
 }
 
+/// Which half of an outer side `k` (split at its midpoint `M_k`) an outer-seam certificate
+/// refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SideHalf {
+    /// First half `[t_0, t_m]`, running from corner `V_{k-1}` (meeting side `k - 1`) to midpoint
+    /// `M_k`, carried on sector `k - 1`.
+    Left,
+    /// Second half `[t_m, t_1]`, running from midpoint `M_k` to corner `V_k` (meeting side
+    /// `k + 1`), carried on sector `k`.
+    Right,
+}
+
 /// Result of post-build continuous outer seam certification ([`certify::certify_outer_seams`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OuterSeamCert {
-    /// `true` iff every side requested `G1`/`G2` and every such side was certified tangent to
-    /// its neighbour within [`scx_make::G1_ANGLE`] continuously along both halves.
+    /// `true` iff every side requested `G1`, no half-side was skipped, and every side was
+    /// certified tangent to its neighbour within [`scx_make::G1_ANGLE`] continuously along both
+    /// halves.
     pub all_g1: bool,
-    /// Largest certified upper bound on the `G1` normal angle across all `G1`/`G2` sides
-    /// (radians; `0.0` if every side is `G0`).
+    /// Largest certified upper bound on the `G1` normal angle across all checked `G1` half-sides
+    /// (radians; `0.0` if no half-side was checked for `G1`).
     pub max_g1_angle: f64,
     /// Largest certified upper bound on the `C0` boundary gap across all approximated
     /// (`!exact_c0`) sides (mm; `0.0` if every outer boundary curve was exact rational
     /// degree `<= 5`).
     pub max_c0_gap: f64,
+    /// `G1` half-sides `(side, half)` skipped from the continuous `G1` tangency check because
+    /// they terminate at a `G0` chamfer/sharp side where two faces meet at a non-tangent angle.
+    /// Empty whenever all sides are `G1`.
+    pub skipped_g1_halves: Vec<(usize, SideHalf)>,
     /// Total number of metered outer-seam certification steps performed.
     pub steps: u64,
 }
@@ -186,6 +203,16 @@ pub enum GeneralHoleError {
     G2NeedsFourSides {
         /// Number of sides given.
         count: usize,
+    },
+    /// A side asked for [`SideOrder::G2`] curvature continuity, whose sheet construction and seam
+    /// certification are not yet implemented.
+    G2Unsupported {
+        /// Index of the side asking for `G2`.
+        side: usize,
+        /// Body face of the neighbour, when built from a `Brep`.
+        face: Option<FaceId>,
+        /// Midpoint of the side in model space.
+        at: Point3,
     },
     /// Adjacent sides do not meet continuously within the hole's tolerance at their shared corner.
     DiscontinuousCorner {
@@ -209,6 +236,17 @@ pub enum GeneralHoleError {
     UnsupportedSide {
         /// Index of the unsupported side.
         side: usize,
+    },
+    /// A [`SectionForm::Ball`] section has a moving ball centre (its 4 Bezier control points do
+    /// not coincide within tolerance), so a single fixed sphere neighbour does not represent it.
+    MovingBallSection {
+        /// Index of the moving-ball side.
+        side: usize,
+        /// Maximum distance between the ball's first centre control point and the remaining three,
+        /// in mm.
+        travel: f64,
+        /// Midpoint of the section curve in model space.
+        at: Point3,
     },
     /// A side asked for `G1` or `G2` continuity against a neighbour surface whose tangent
     /// constraint is not yet held by the sheet builder.
@@ -308,7 +346,9 @@ impl GeneralHoleError {
             | Self::OuterTangencyExceeded { .. }
             | Self::OuterBoundaryGapExceeded { .. } => ErrorKind::Refused,
             Self::G2NeedsFourSides { .. }
+            | Self::G2Unsupported { .. }
             | Self::UnsupportedSide { .. }
+            | Self::MovingBallSection { .. }
             | Self::UnsupportedSideSurface { .. } => ErrorKind::Unsupported,
             Self::Surface(_) | Self::Sheet(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
@@ -322,10 +362,12 @@ impl GeneralHoleError {
         match self {
             Self::TooFewSides { .. } => "general_hole_too_few_sides",
             Self::G2NeedsFourSides { .. } => "general_hole_g2_needs_four_sides",
+            Self::G2Unsupported { .. } => "general_hole_g2_unsupported",
             Self::DiscontinuousCorner { .. } => "general_hole_discontinuous_corner",
             Self::DegenerateBoundary { .. } => "general_hole_degenerate_boundary",
             Self::NoCommonAxis => "general_hole_no_common_axis",
             Self::UnsupportedSide { .. } => "general_hole_unsupported_side",
+            Self::MovingBallSection { .. } => "general_hole_moving_ball_section",
             Self::UnsupportedSideSurface { .. } => "general_hole_unsupported_side_surface",
             Self::NotProved { .. } => "general_hole_not_proved",
             Self::HollowCorner { .. } => "general_hole_hollow_corner",
@@ -366,6 +408,12 @@ impl fmt::Display for GeneralHoleError {
                     "general hole: G2 continuity requires at least 4 sides, got {count}"
                 )
             }
+            Self::G2Unsupported { side, .. } => {
+                write!(
+                    f,
+                    "general hole: side {side} asks for G2 continuity, which is not yet supported"
+                )
+            }
             Self::DiscontinuousCorner {
                 side,
                 gap,
@@ -385,6 +433,12 @@ impl fmt::Display for GeneralHoleError {
             }
             Self::UnsupportedSide { side } => {
                 write!(f, "general hole: side {side} uses an unsupported form")
+            }
+            Self::MovingBallSection { side, travel, .. } => {
+                write!(
+                    f,
+                    "general hole: side {side} has a moving-centre ball section (travel {travel:.3e} mm), which is not yet supported"
+                )
             }
             Self::UnsupportedSideSurface { side, .. } => {
                 write!(
@@ -462,8 +516,11 @@ impl std::error::Error for GeneralHoleError {}
 impl Located for GeneralHoleError {
     fn loci(&self) -> Vec<Locus> {
         match self {
-            Self::DiscontinuousCorner { at, .. } => vec![Locus::Point(*at)],
-            Self::UnsupportedSideSurface { face, at, .. }
+            Self::DiscontinuousCorner { at, .. } | Self::MovingBallSection { at, .. } => {
+                vec![Locus::Point(*at)]
+            }
+            Self::G2Unsupported { face, at, .. }
+            | Self::UnsupportedSideSurface { face, at, .. }
             | Self::OuterTangencyExceeded { face, at, .. }
             | Self::OuterBoundaryGapExceeded { face, at, .. } => match face {
                 Some(id) => vec![Locus::Entity(Entity::Face(*id)), Locus::Point(*at)],
@@ -738,6 +795,18 @@ impl GeneralHoleInput {
                 }
                 SectionForm::Ball { centre, radius } => {
                     let c0 = centre[0];
+                    let tol = body.resolution().approx().mm();
+                    let max_move = centre[1..]
+                        .iter()
+                        .map(|&c| (c - c0).length())
+                        .fold(0.0_f64, f64::max);
+                    if !max_move.is_finite() || max_move > tol {
+                        return Err(GeneralHoleError::MovingBallSection {
+                            side: side_idx,
+                            travel: max_move,
+                            at: section.curve.point(section.over.mid()),
+                        });
+                    }
                     let radial = (section.ends[0] - c0)
                         .normalized()
                         .ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?;

@@ -1121,6 +1121,7 @@ pub fn general_hole_fill(
             | SpringForm::Curved { .. } => rims.push(next_rim()?),
         }
     }
+    let all_g1 = outer_seams.all_g1;
     Ok(SetbackFill {
         hole,
         sheet: built.body,
@@ -1130,7 +1131,7 @@ pub fn general_hole_fill(
             cert,
             bulge,
             outer_seams,
-            all_g1: outer_seams.all_g1,
+            all_g1,
         }),
         retried: None,
     })
@@ -1164,7 +1165,9 @@ pub fn blend_with_general_hole(
     if body.resolution() != cx.doc.resolution() {
         return Err(crate::InsertError::OtherDocument);
     }
+    crate::insert::request_checked(body, asks, opts)?;
     crate::balance::route(cx, |budget, cx| {
+        let mark = cx.scratch.owed_mark();
         let res = cx.doc.resolution();
         let plan = crate::plan::plan_under(
             body,
@@ -1181,9 +1184,27 @@ pub fn blend_with_general_hole(
                 crate::corner::classify_within(body, &plan, asks, c, opts, budget, cx.stop)?;
             routes.push((c.vertex(), route));
         }
-        let made = *crate::insert::once_general_hole(body, &plan, asks, &routes, opts, budget, cx)?;
+        crate::insert::refuse_corners(body, &plan, asks, opts, &routes, budget, cx.stop)?;
+        if crate::band_cut::closed_mouth(body, asks).is_none()
+            && let Some(refused) = crate::balance::swept(budget, cx, |cx| {
+                crate::band_cut::cuts_the_part(body, asks, cx)
+            })?
+        {
+            return Err(refused);
+        }
+        let mut made =
+            *crate::insert::once_general_hole(body, &plan, asks, &routes, opts, budget, cx)?;
         crate::room::room(&made.0, &made.2, &made.3, budget, cx)?;
-        let report = scx_brep::op::Report::new(Vec::new(), Vec::new(), Vec::new(), 0);
+        crate::insert::places_owed(&mut made.0, &plan, &made.2, budget, cx)?;
+        let unplaced = scx_brep::op::record_owed(&mut made.0, cx.scratch, mark).unwrap_or_default();
+        let mut report = crate::insert::reported(&made.0, 0);
+        let noted = cx.scratch.take_warnings(mark);
+        if !unplaced.is_empty() || !noted.is_empty() {
+            report.warnings.extend(unplaced);
+            report.warnings.extend(noted);
+            report.warnings.sort();
+            report.warnings.dedup();
+        }
         Ok(crate::Blended::new(
             scx_brep::op::Done::new(made.0, made.1, report),
             made.2,

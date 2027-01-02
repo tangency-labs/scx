@@ -50,7 +50,7 @@ use crate::planar_fill::certify::fundamentals;
 use super::eval::{HoleEvaluator, enclose_ratio_v_over_uv, pow_ivl, vec3_ivl};
 use super::{
     BulgeCert, BulgeOutcome, GeneralHoleError, GeneralHoleInput, HoleSide, NoFoldCert,
-    OuterSeamCert, SideOrder,
+    OuterSeamCert, SideHalf, SideOrder,
 };
 
 /// Minimum subdivision box width before declaring the no-fold proof inconclusive.
@@ -2164,18 +2164,28 @@ const MAX_UV_GROWTHS: u8 = 4;
 
 /// Certifies every outer seam of the built `N`-sector sheet continuously along both halves:
 ///
-/// 1. **Continuous `C0` boundary check** (for every side `k` where `!side_c0_exact[k]`, i.e.
+/// 1. **Unsupported `G2` refusal:** any side requesting [`SideOrder::G2`] is refused explicitly
+///    with [`GeneralHoleError::G2Unsupported`] (curvature-continuous seam certification is not
+///    yet implemented).
+/// 2. **Continuous `C0` boundary check** (for every side `k` where `!side_c0_exact[k]`, i.e.
 ///    boundaries fitted via quintic Hermite interpolation rather than exact rational degree
 ///    `<= 5` curves): proves via [`curve_curve_gap`] in both directions that the built outer
 ///    iso-curves stay within `input.tolerance` of `input.sides[k].curve`, refusing with
 ///    [`GeneralHoleError::OuterBoundaryGapExceeded`] otherwise.
-/// 2. **Continuous `G1` tangency check** (for every side `k` with `order != SideOrder::G0`):
+/// 3. **Continuous `G1` tangency check** (for every side `k` with `order == SideOrder::G1`):
 ///    proves via outward-rounded 1D interval Bernstein / [`Surface::jet1_over`] +
 ///    [`Surface::normal_direction_over`] subdivision that the directed angle between the built
 ///    sector surface's normal and the neighbour surface's outward normal stays within
-///    [`G1_ANGLE`] at every parameter `t \in [0, 1]` along both halves (not merely at fit
+///    [`G1_ANGLE`] at every parameter `t \in [0, 1]` along each checked half (not merely at fit
 ///    stations), refusing with [`GeneralHoleError::OuterTangencyExceeded`] on any violation or
 ///    inconclusive interval.
+///
+///    **Chamfer-adjacent half-sides:** a half-side of a `G1` side that ends at a `G0` chamfer /
+///    sharp side (where the chamfer meets the adjacent face at a non-tangent angle, e.g. 45 deg,
+///    `BL14g`) cannot simultaneously be tangent to both faces at that corner and is skipped from
+///    the `G1` angle check. Every skipped `(side, SideHalf)` is recorded explicitly in
+///    [`OuterSeamCert::skipped_g1_halves`], and [`OuterSeamCert::all_g1`] is `false` whenever any
+///    side is `G0` or any half-side was skipped.
 ///
 /// Every piece charges `budget` and polls `stop`.
 pub fn certify_outer_seams(
@@ -2189,11 +2199,21 @@ pub fn certify_outer_seams(
     if n < 3 || surfaces.len() != n || side_c0_exact.len() != n {
         return Err(GeneralHoleError::TooFewSides { count: n });
     }
+    for (k, side) in input.sides.iter().enumerate() {
+        if side.order == SideOrder::G2 {
+            return Err(GeneralHoleError::G2Unsupported {
+                side: k,
+                face: side.face,
+                at: side.curve.point(side.over.mid()),
+            });
+        }
+    }
 
     let tol = input.tolerance.mm();
-    let all_g1_requested = input.sides.iter().all(|s| s.order != SideOrder::G0);
+    let all_g1_requested = input.sides.iter().all(|s| s.order == SideOrder::G1);
     let mut max_g1_angle = 0.0_f64;
     let mut max_c0_gap = 0.0_f64;
+    let mut skipped_g1_halves = Vec::new();
     let mut steps = 0_u64;
 
     // The sheet's parameterization satisfies `input.axis . (S_u x S_v) > 0` across all sectors
@@ -2242,7 +2262,7 @@ pub fn certify_outer_seams(
             max_c0_gap = max_c0_gap.max(gap);
         }
 
-        if side.order != SideOrder::G0 {
+        if side.order == SideOrder::G1 {
             let sign = sheet_sign * if side.outward_flip { -1.0 } else { 1.0 };
             let next_is_g0 = input
                 .sides
@@ -2253,27 +2273,32 @@ pub fn certify_outer_seams(
                 .get(prev)
                 .is_some_and(|s| s.order == SideOrder::G0);
             // A half-side meeting a `G0` chamfer/sharp side at its outer corner cannot
-            // simultaneously be tangent to two faces meeting at an angle (`BL14g`); every other
-            // `G1`/`G2` half-side (and 100% of halves when all sides are `G1`/`G2`) is certified.
-            if !next_is_g0 {
-                let right_ang = verify_half_g1(
-                    s_curr, true, side, k, sign, G1_ANGLE, &mut steps, budget, stop,
-                )?;
-                max_g1_angle = max_g1_angle.max(right_ang);
-            }
-            if !prev_is_g0 {
+            // simultaneously be tangent to two faces meeting at an angle (`BL14g`); skip it
+            // from the G1 check and record it explicitly on `OuterSeamCert::skipped_g1_halves`.
+            if prev_is_g0 {
+                skipped_g1_halves.push((k, SideHalf::Left));
+            } else {
                 let left_ang = verify_half_g1(
                     s_prev, false, side, k, sign, G1_ANGLE, &mut steps, budget, stop,
                 )?;
                 max_g1_angle = max_g1_angle.max(left_ang);
             }
+            if next_is_g0 {
+                skipped_g1_halves.push((k, SideHalf::Right));
+            } else {
+                let right_ang = verify_half_g1(
+                    s_curr, true, side, k, sign, G1_ANGLE, &mut steps, budget, stop,
+                )?;
+                max_g1_angle = max_g1_angle.max(right_ang);
+            }
         }
     }
 
     Ok(OuterSeamCert {
-        all_g1: all_g1_requested,
+        all_g1: all_g1_requested && skipped_g1_halves.is_empty(),
         max_g1_angle,
         max_c0_gap,
+        skipped_g1_halves,
         steps,
     })
 }
