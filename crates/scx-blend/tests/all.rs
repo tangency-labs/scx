@@ -271,6 +271,7 @@ mod foot_past_own_round;
 mod foot_past_side_beside_blend;
 mod foot_past_top;
 mod foot_round_then_edge;
+mod foot_round_to_post;
 mod foot_then_upright;
 mod foot_touches_side;
 mod foot_under_rising_overhang;
