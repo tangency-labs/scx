@@ -183010,16 +183010,21 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
     the crossing lies is read across a straight edge.
   - `foot_wedge.rs`, before the blend: where the larger chamfer was made first, the edge ends on its flat, and a narrow triangle of the other
     wall is left down to the smaller one's. The wedge beside it is filled, `|a - b|^3 / 6`, as the other order of the chamfers leaves it. No
-    Boolean: the triangle's side edge turns to the other pair of faces and two vertices move; every edge, face and vertex keeps its name.
+    Boolean: the triangle's side edge turns to the other pair of faces and two vertices move. Every edge, face and vertex keeps its name, but
+    that side edge has other faces beside it after, so what was picked by an edge's neighbours before the blend need not be found by them.
+    The checks of the filled part are paid for and hear a stop (`finish_within`): a budget that ends in them, or a stop there, ends the blend.
     A fill so narrow that the flats' line passes beside it then ends on the lower flat alone, and a wide one on both. Nothing is filled where
     another face or edge stands in the wedge, or another picked edge ends at it.
 - **The pin's route** (`blend::fill_to_mitre`, #41962): it makes the round on one flat and joins the missing piece on, a prism cut out between the
   two flats. Here the end is cut by both faces at once. No Boolean is run, and an opening beside the corner needs no rule of its own.
 - **Kept.** Two rules that stood before decide their ends as they did: a level end beside which the part rises (PF12983, D209), so a floor square
-  to the edge that slants only farther on; and an edge that ends where two unlike slopes meet, closed by the squarer one (PF922, PF6955).
+  to the edge that slants only farther on; and an edge that ends at one vertex both flats share, where their slopes are unlike, closed by
+  the squarer one (PF922, PF6955).
+- **A known gap in the second.** For an upright that is filled, both flats should close that end too (ruled with PF10697; PF922 is for walls and
+  for feet whose ends are apart). Heights 1 and 1, slopes 2 and 0.5, a round of 3: 8382.765124, right 8382.971491, as before this row. Row PF14326.
 - **Left.**
   - Still one flat's answer: two flats that both fall away from their walls by half, at heights 3 and 2.5, and a fill of 3; three planes at the corner,
-    the larger chamfer's upper edge chamfered again by 0.3; a wedge with something else in it.
+    the larger chamfer's upper edge chamfered again by 0.3; a wedge with something else in it, or where that could not be ruled out.
   - Refused by name (`blend_consumed`): an opening whose mouth lies on the lower flat under a wide fill (5 and 1, round of 4, an opening 0.4 square from
     1.3 up at 1.5 along). It was built on one flat before. The same opening cut after the round builds.
   - A level step beside one chamfer, and a chamfer beside a rounded foot, end on the chamfer alone, as with one foot chamfered.

@@ -15,7 +15,9 @@
 
 use scx_algo::geom::cylinder_circle::three_planes_meet;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, EdgeUse, FaceId, VertexId, VertexRecord};
+use scx_brep::{
+    Brep, Changes, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FinishCause, VertexId, VertexRecord,
+};
 use scx_curve::{Curve, Line};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
@@ -28,6 +30,9 @@ use crate::BlendAsk;
 use crate::carry_on::{Wedge, concave_edge, wedge_read};
 use crate::flat::{pay, whole_plane};
 use crate::insert::InsertError;
+
+#[cfg(test)]
+mod tests;
 
 /// The corner at one end of a picked edge.
 #[derive(Debug, Clone, Copy)]
@@ -273,6 +278,47 @@ fn face_hull(
     Ok(Some(hull))
 }
 
+/// The loops [`pay_uses`] reads on one payment.
+const LOOPS: usize = 64;
+
+/// Pays for a pass over the uses of `f`: a unit for each loop before its length is read, [`LOOPS`] at a time, and then
+/// one for each of their uses.
+fn pay_uses(f: scx_brep::Face<'_>, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+    let mut loops = f.loops();
+    while loops.len() > 0 {
+        let n = loops.len().min(LOOPS);
+        pay(n as u64, budget, cx.stop)?;
+        let uses: usize = loops.by_ref().take(n).map(|l| l.uses().len()).sum();
+        pay(uses as u64, budget, cx.stop)?;
+    }
+    Ok(())
+}
+
+/// The body of `d`, its checks paid for; `None` where they refuse it.
+///
+/// # Errors
+///
+/// A spent budget or a stop, which say nothing of the draft.
+fn finished(
+    d: Draft,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, InsertError> {
+    #[cfg(test)]
+    tests::finishing(budget, cx.stop);
+    let done = d.finish_within(cx.doc, budget, cx.stop);
+    #[cfg(test)]
+    tests::ended(budget, cx.stop);
+    match done {
+        Ok(made) => Ok(Some(made)),
+        Err(e) => match e.cause {
+            FinishCause::Exhausted(x) => Err(InsertError::Exhausted(x)),
+            FinishCause::Stopped(_) => Err(InsertError::Stopped),
+            _ => Ok(None),
+        },
+    }
+}
+
 /// Where the edges and vertices of a [`Corner`] go.
 struct Moved {
     /// Where the picked edge ends on the farther flat.
@@ -406,6 +452,10 @@ impl Corner {
     }
 
     /// `body` with the wedge filled. `None` where the part does not hold with it.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop, in the new part's checks too.
     fn fill(
         &self,
         body: &Brep,
@@ -417,8 +467,9 @@ impl Corner {
         let (w, run, fold) = self.beyond;
         let ((wall, foot), (other, side)) = (self.wall, self.other);
         for f in [wall, other, self.flats[0], self.flats[1]] {
-            let uses = body.face(f).map_or(0, |f| f.uses().count());
-            pay(1 + uses as u64, budget, cx.stop)?;
+            if let Some(f) = body.face(f) {
+                pay_uses(f, budget, cx)?;
+            }
         }
         // the first write copies the tables
         let slots = [
@@ -520,11 +571,13 @@ impl Corner {
         if done.is_none() {
             return Ok(None);
         }
-        Ok(d.finish(cx.doc).ok())
+        finished(d, budget, cx)
     }
 }
 
-/// `body` with the wedge filled at each end of a picked edge that has one, and what changed; `None` where there is none. Every edge, face and vertex keeps its name.
+/// `body` with the wedge filled at each end of a picked edge that has one, and what changed; `None` where there is none.
+/// Every edge, face and vertex keeps its name, but not its neighbours: the triangle's side edge lies between the other
+/// two faces after, and its two vertices have moved.
 ///
 /// A pick that meets another at such an end is left as it is: the two make a corner there.
 ///
