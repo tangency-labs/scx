@@ -118,11 +118,54 @@ impl Bar {
             .then(|| self.r + other.r - ((other.o - self.o).dot(n) / sine).abs())
             .filter(|by| *by > 0.0)
     }
+
+    /// Whether the two, on axes that do not run one way, have parted, moved in by `wall`.
+    fn apart(
+        &self,
+        other: &Self,
+        wall: f64,
+        least: &mut Least<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        if self.z.cross(other.z).length() <= ONE_WAY {
+            return Ok(false);
+        }
+        match self.overlap(other) {
+            Some(by) => least.passes(by - 2.0 * wall, budget, stop),
+            None => Ok(true),
+        }
+    }
 }
 
-/// Whether two bars that pass each other by `overlap` have parted, moved in by `wall`.
-fn parted(overlap: f64, wall: f64, least: f64) -> bool {
-    overlap - 2.0 * wall < least
+/// The least that two bars overlap by, or that is left of one, which still counts: the resolution less the
+/// rounding of `body`'s coordinates. That rounding is of the body's box, so the boxes are paid for before
+/// they are read, once, and only for what is below the resolution.
+struct Least<'a> {
+    body: &'a Brep,
+    kept: Option<f64>,
+}
+
+impl<'a> Least<'a> {
+    fn of(body: &'a Brep) -> Self {
+        Self { body, kept: None }
+    }
+
+    /// The least, with the boxes of the body paid for and built.
+    fn read(&mut self, budget: &mut Budget, stop: &Stop) -> Result<f64, OffsetError> {
+        if let Some(least) = self.kept {
+            return Ok(least);
+        }
+        self.body.read_boxes_by(|n| pay(budget, stop, n))?;
+        let least = self.body.resolution().zone().mm() - rounding(self.body);
+        self.kept = Some(least);
+        Ok(least)
+    }
+
+    /// Whether `left` is less than the least.
+    fn passes(&mut self, left: f64, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
+        Ok(left < self.body.resolution().zone().mm() && left < self.read(budget, stop)?)
+    }
 }
 
 /// The edges between two bars whose sides part on the way in by `wall`, and the least overlap of them.
@@ -134,7 +177,7 @@ fn parting(
     stop: &Stop,
 ) -> Result<Option<(BTreeSet<EdgeId>, f64)>, OffsetError> {
     let zone = body.resolution().zone_accuracy();
-    let least = body.resolution().zone().mm() - rounding(body);
+    let mut least = Least::of(body);
     let round = |f: FaceId| {
         (body.face(f)).filter(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Nurbs(_)))
     };
@@ -157,13 +200,15 @@ fn parting(
         let Some(b) = Bar::of(g, zone, budget, stop)? else {
             continue;
         };
-        // one the wall takes whole has no hollow to go on into
-        if a.r.min(b.r) - wall < least {
-            continue;
-        }
-        let Some(overlap) = a.overlap(&b).filter(|&by| parted(by, wall, least)) else {
+        let Some(overlap) = a.overlap(&b) else {
             continue;
         };
+        // one the wall takes whole has no hollow to go on into
+        if !least.passes(overlap - 2.0 * wall, budget, stop)?
+            || least.passes(a.r.min(b.r) - wall, budget, stop)?
+        {
+            continue;
+        }
         match convex_along(body, edge.id(), SMOOTH, budget, stop) {
             Ok(ConvexAlong::Concave) => {}
             Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
@@ -243,10 +288,8 @@ pub(crate) fn hollow(
 ///
 /// [`ShellWhy::RoundMeets`]; [`OffsetError::Exhausted`] or [`OffsetError::Stopped`].
 pub(crate) fn rounds_clear(input: &Brep, body: &Brep, cx: &mut Cx<'_>) -> Result<u64, OffsetError> {
-    let zone = body.resolution().zone_accuracy();
-    let least = body.resolution().zone().mm() - rounding(body);
     let mut budget = cx.budget();
-    let read = clear_rounds(input, body, (zone, least), &mut budget, cx.stop);
+    let read = clear_rounds(input, body, &mut budget, cx.stop);
     // all it took is told on whichever way out, and where it refuses, as in no report
     cx.scratch.note_charged(budget.used());
     if read.is_err() {
@@ -259,10 +302,11 @@ pub(crate) fn rounds_clear(input: &Brep, body: &Brep, cx: &mut Cx<'_>) -> Result
 fn clear_rounds(
     input: &Brep,
     body: &Brep,
-    (zone, least): (scx_num::units::Accuracy, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), OffsetError> {
+    let zone = body.resolution().zone_accuracy();
+    let mut least = Least::of(body);
     pay(budget, stop, body.faces().len())?;
     // each face with its box, made for the first round that is asked
     let mut boxed: Option<Vec<(Face<'_>, Option<Extent3d>)>> = None;
@@ -301,18 +345,18 @@ fn clear_rounds(
             bars.extend(Bar::of(g, zone, budget, stop)?);
         }
         pay(budget, stop, bars.len().saturating_mul(bars.len()))?;
-        let apart = bars.iter().enumerate().any(|(i, a)| {
-            (bars.iter().skip(i + 1)).any(|b| {
-                a.z.cross(b.z).length() > ONE_WAY
-                    && a.overlap(b).is_none_or(|by| parted(by, 0.0, least))
-            })
-        });
+        let mut apart = false;
+        for (i, a) in bars.iter().enumerate() {
+            for b in bars.iter().skip(i + 1) {
+                apart = apart || a.apart(b, 0.0, &mut least, budget, stop)?;
+            }
+        }
         if !apart {
             continue;
         }
         let boxed = match &mut boxed {
             Some(boxed) => boxed,
-            none => none.insert(boxes(body, budget, stop)?),
+            none => none.insert(boxes(&mut least, budget, stop)?),
         };
         pay(budget, stop, boxed.len())?;
         let round = Round {
@@ -340,16 +384,16 @@ fn clear_rounds(
 /// How often a piece of a round is cut in four before it is given up as not clear.
 const CUTS: u32 = 10;
 
-/// The faces of `body`, each with its box. The boxes and the rims they are widened by are paid for before
-/// they are read.
+/// The faces of the body of `least`, each with its box. The boxes, if `least` has not, and the rims they are
+/// widened by are paid for before they are read.
 fn boxes<'a>(
-    body: &'a Brep,
+    least: &mut Least<'a>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Face<'a>, Option<Extent3d>)>, OffsetError> {
-    body.read_boxes_by(|n| pay(budget, stop, n))?;
+    least.read(budget, stop)?;
     let mut all = Vec::new();
-    for f in body.faces() {
+    for f in least.body.faces() {
         pay(budget, stop, 1)?;
         for _ in f.uses() {
             pay(budget, stop, 1)?;
@@ -529,7 +573,6 @@ pub(crate) fn rolls_on_nothing(
         return Ok(false);
     }
     let zone = body.resolution().zone_accuracy();
-    let least = body.resolution().zone().mm() - rounding(body);
     cx.own_budget(|budget, cx| {
         let mut bars = [None; 2];
         for (bar, f) in bars.iter_mut().zip(supports) {
@@ -542,14 +585,12 @@ pub(crate) fn rolls_on_nothing(
                 break;
             }
         }
-        cx.scratch.note_charged(budget.used());
-        let [Some(a), Some(b)] = bars else {
-            return Ok(false);
+        let apart = match bars {
+            [Some(a), Some(b)] => a.apart(&b, -by, &mut Least::of(body), budget, cx.stop)?,
+            _ => false,
         };
-        Ok(
-            a.overlap(&b).is_none_or(|o| parted(o, -by, least))
-                && a.z.cross(b.z).length() > ONE_WAY,
-        )
+        cx.scratch.note_charged(budget.used());
+        Ok(apart)
     })
 }
 
@@ -838,6 +879,87 @@ mod tests {
                 matches!(halted, Err(OffsetError::Stopped)),
                 "{left}: {halted:?}"
             );
+        }
+    }
+
+    /// The boxes of a body no one has read yet are built once their whole price is paid, and not for a body with
+    /// no two bars that part: a stop, or a grant that runs out, at any payment before leaves them unbuilt.
+    #[test]
+    fn a_cold_body_is_paid_for_before_its_boxes_are_built() {
+        type Walk<'a> = &'a dyn Fn(&Brep, &mut Budget, &Stop) -> Result<(), OffsetError>;
+        let doc = Document::default();
+        // a finished body without boxes, and whether it has them
+        let cold = |body: &Brep| body.edit().finish(&doc).unwrap().0;
+        let built = |body: &Brep| {
+            let told = format!("{body:?}");
+            assert_ne!(told.contains("boxes: true"), told.contains("boxes: false"));
+            told.contains("boxes: true")
+        };
+        let (two, none) = (bars(false), BTreeSet::new());
+        let asks: Vec<(FaceId, Length)> = (two.faces())
+            .map(|f| (f.id(), Length::from_mm(-1.5)))
+            .collect();
+        let mut p = PlainCx::new();
+        let made = hollow(&two, &none, &asks, -1.5, &mut 0, &mut p.cx(&doc));
+        let made = made.unwrap().unwrap().body;
+        let parts = |body: &Brep, wall: f64, budget: &mut Budget, stop: &Stop| {
+            parting(body, &none, wall, budget, stop).map(|_| ())
+        };
+        let rounds: Walk<'_> = &|body, budget, stop| clear_rounds(&two, body, budget, stop);
+        let parted: Walk<'_> = &|body, budget, stop| parts(body, 1.5, budget, stop);
+        let held: Walk<'_> = &|body, budget, stop| parts(body, 0.5, budget, stop);
+        // (walk, body, whether it has two bars that part)
+        let net = past_its_net([0.0; 3]).0;
+        for (name, walk, body, asked) in [
+            ("rounds", rounds, &made, true),
+            ("parting", parted, &two, true),
+            ("rounds, none moved", rounds, &net, false),
+            ("parting, none parts", held, &two, false),
+        ] {
+            let mut price = 0;
+            cold(body)
+                .read_boxes_by(|n| {
+                    price += u64::try_from(n).unwrap();
+                    Ok::<(), OffsetError>(())
+                })
+                .unwrap();
+            let run = |grant: u64, stop: &Stop| {
+                let body = cold(body);
+                assert!(!built(&body), "{name}: read before the walk");
+                let mut budget = Budget::new(grant);
+                let end = walk(&body, &mut budget, stop);
+                (end, budget.used(), built(&body))
+            };
+            let (end, need, has) = run(u64::MAX, &Stop::new());
+            end.unwrap();
+            assert_eq!(has, asked, "{name}");
+            let (body, mut budget) = (cold(body), Budget::unlimited());
+            let (mut least, stop) = (Least::of(&body), Stop::new());
+            for _ in 0..2 {
+                least.read(&mut budget, &stop).unwrap();
+                assert_eq!(budget.used(), price, "{name}: paid for once");
+            }
+            for grant in [0, 1, need / 2, need - 1] {
+                let (end, used, has) = run(grant, &Stop::new());
+                assert!(
+                    matches!(end, Err(OffsetError::Exhausted)),
+                    "{name}: {end:?}"
+                );
+                assert!(!has || used >= price, "{name}: {used} of {price}");
+            }
+            let (mut stops, mut left) = (0, 0);
+            loop {
+                let (end, used, has) = payments::stopped_after(left, |stop| run(u64::MAX, stop));
+                if end.is_ok() {
+                    break;
+                }
+                assert!(matches!(end, Err(OffsetError::Stopped)), "{name}: {end:?}");
+                assert!(left > 0 || (used == 0 && !has), "{name}: {used}");
+                assert!(!has || used >= price, "{name}: {used} of {price}");
+                stops += 1;
+                left += 1 + left / 8;
+            }
+            assert!(stops > 0, "{name}");
         }
     }
 }
