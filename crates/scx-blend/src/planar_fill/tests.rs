@@ -3,6 +3,7 @@
 //! `blend_setback/saddle.rs`).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use scx_make::PatchError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -421,6 +422,56 @@ fn the_box_corner_s_sides_on_its_faces_keep_off_the_rails_and_turn_one_way() {
             }
         }
     }
+}
+
+/// The stop ends the programme that keeps the sides on the wall side of their rails as a stop, not
+/// as a degree with no map: nothing else in [`super::fair`] asks it.
+#[test]
+fn a_stop_in_the_programme_of_the_rails_is_a_stop() {
+    let sides = box_corner([2.0; 3], [2.5; 3]);
+    let rows = super::round_rows(&sides, TOLERANCE).unwrap();
+    let maps = super::maps(&rows, &super::Polygon::new(3), super::ACROSS).unwrap();
+    let stop = Stop::new();
+    let mut work = Work {
+        budget: &mut Budget::unlimited(),
+        stop: &stop,
+    };
+    let nets = super::fair(&sides, &maps, TOLERANCE, &mut work).unwrap();
+    assert_eq!(nets.unwrap().len(), 6);
+    stop.set();
+    let out = super::fair(&sides, &maps, TOLERANCE, &mut work);
+    assert!(matches!(out, Err(FillError::Patch(PatchError::Stopped))));
+}
+
+/// The step's fill within each limit short of its cost is `Exhausted`, in its programmes too: no
+/// degree is passed over and no refusal given for it. At its cost it has the bits it has without one.
+#[test]
+fn the_step_s_fill_short_of_its_cost_is_exhausted() {
+    let sides = step_corner();
+    let fill = |limit: u64| {
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let out = planar_fill(&sides, TOLERANCE, &mut |_, _| Ok(true), &mut work);
+        (out, budget.charged())
+    };
+    let (free, cost) = fill(u64::MAX);
+    let free = free.unwrap();
+    // its programme of 8 steps and 2 scans, and the 13 units of the rest
+    assert!(cost > 13 + 10, "{cost}");
+    for limit in 0..cost {
+        let out = fill(limit).0;
+        assert!(
+            matches!(&out, Err(FillError::Patch(PatchError::Exhausted(x))) if x.limit == limit),
+            "{limit} of {cost}: {out:?}"
+        );
+    }
+    let (made, used) = fill(cost);
+    let made = made.unwrap();
+    assert_eq!((used, made.degree), (cost, free.degree));
+    assert_eq!(made.nets, free.nets);
 }
 
 /// The tolerance of a body of the default resolution.
