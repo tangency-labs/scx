@@ -342,7 +342,7 @@ impl<'a> Cut<'a> {
                 .edge(u.edge)
                 .ok_or_else(|| absent(u.edge.into()))?;
             slack = slack
-                .max(2.0 * e.accuracy().map_or(0.0, |a| a.length().mm()))
+                .max(2.0 * e.accuracy().map_or(0.0, |a| a.acc.length().mm()))
                 .max(2.0 * u.bound.as_deref().map_or(0.0, |a| a.acc.length().mm()));
         }
         let at = held.point(p.frame().origin()).x;

@@ -24,7 +24,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::{Curve, Work, interrupted};
-use crate::error::{LocalDefect, LocalError};
+use crate::error::LocalError;
 
 /// The width along the rim that is not asked, as a share of the resolution.
 const STRIP: f64 = 1.0 / 1024.0;
@@ -93,7 +93,7 @@ impl OneSide<'_> {
         rim: &Rim,
         work: &mut Work<'_, '_>,
     ) -> Result<bool, LocalError> {
-        let low = rim.at - self.need - e.accuracy().map_or(0.0, |a| a.length().mm());
+        let low = rim.at - self.need - e.accuracy().map_or(0.0, |a| a.acc.length().mm());
         let ends = [e.start(), e.end()].map(|v| {
             let far = v.point().to_vec().dot(self.up) < low;
             (rim.corners.contains(&v.id()), far)

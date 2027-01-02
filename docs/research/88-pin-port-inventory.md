@@ -182740,8 +182740,14 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   end up to z 15.000005, under the flat at 15, was so crossed by it without a word of the Full check. Now every other face of the result, of any
   lump or void, is shown by enclosures to keep the resolution or more from the flat and from what was cut off (`Cut::clears`): below the flat, or
   apart from a box over the two, or on a surface that misses that box. Exactly the resolution stays (D190). What is not shown keeps its refusal.
-  The faces at the rim touch the flat; they are held to lie below it, to be the one cylinder, cone or sphere whose section the rim is, or to be a
-  plane with the flat on one side. Not read: how near a torus or a net beside the rim comes to the flat from below, away from the rim.
+  Thinner by more than the rounding of the coordinates (about 1e-11 mm a few centimetres from the origin) is refused.
+- **Faces that end on the flat (01-02)** touch it, so they are asked something else (`delete/one_side.rs`). The one cylinder, cone or sphere whose
+  section the rim is meets the plane nowhere else. Any other face, a torus, a net or a procedural one alike, must climb to the flat wherever it is
+  nearer than the resolution or past it: one of the height's two slopes over the parameters keeps its sign there, shown by enclosures, and its other
+  edges climb to a corner of the flat or keep away. So it touches the flat at the rim only and never passes it. A quarter ring that runs 0.002 mm
+  over its highest circle came up through the flat on a second circle 0.004 mm inside the rim, and a clean Full check did not tell; it is refused.
+  A strip of a 1024th of the resolution along the rim is not asked, so that a ring that ends exactly on its highest circle is cut off. A plane that
+  is not shown so passes where all of the flat lies on one side of it. Left refused though it may fit: a net whose slopes turn round near the flat.
 - **Sampled:** which picks the rule is for (corners and a few points inside each face, as the pin reads corners and one point). The closed body does
   not rest on it: its flat lies in a plane proved to hold the rim, and clears what stays.
 - **One grant (01-02).** The cap goes on with what the refused deletion and the look for a later round left (`Cx::left_since`), and the report's work is
