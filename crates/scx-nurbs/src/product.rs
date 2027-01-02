@@ -91,21 +91,36 @@ impl<const D: usize> NurbsCurve<D> {
     pub fn times(&self, f: &NurbsCurve<1>) -> Result<Self> {
         let (f, c) = prepared(f, self)?;
         if c.is_rational() {
-            let (knots, h) = multiply(&f, &c, homogeneous, |g: Weighted<D>, s| Weighted {
+            let scale = |g: Weighted<D>, s| Weighted {
                 point: g.point.map(|x| s * x),
                 weight: g.weight,
-            })?;
+            };
+            let (knots, h, _) = multiply(&f, &c, homogeneous, scale, false)?;
             let (weighted, weights) = split_weights(h);
             Self::from_homogeneous(knots, weighted, weights)
         } else {
-            let (knots, h) = multiply(
-                &f,
-                &c,
-                |c| c.points().to_vec(),
-                |g: [f64; D], s| g.map(|x| s * x),
-            )?;
+            let (knots, h, _) = multiply(&f, &c, |c| c.points().to_vec(), scaled, false)?;
             Self::new(knots, h, None)
         }
+    }
+
+    /// [`NurbsCurve::times`] of a polynomial curve, and how far it is at most from the exact product
+    /// `f C` of the two curves as they are stored: no coordinate of any of its points is off by
+    /// more. A proof that reads the product, a sign say, counts it with its own rounding.
+    ///
+    /// The distance is measured on the product and includes what the measuring rounds, about
+    /// `50 (p + q)` roundings of the largest product of two coefficients.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsCurve::times`]; [`NurbsError::Rational`] for a rational curve too.
+    pub fn times_with_distance(&self, f: &NurbsCurve<1>) -> Result<(Self, f64)> {
+        if self.is_rational() {
+            return Err(NurbsError::Rational);
+        }
+        let (f, c) = prepared(f, self)?;
+        let (knots, h, [far, _]) = multiply(&f, &c, |c| c.points().to_vec(), scaled, true)?;
+        Ok((Self::new(knots, h, None)?, far))
     }
 
     /// The curve with every homogeneous coordinate times `f`, weights included (the pin's
@@ -119,10 +134,11 @@ impl<const D: usize> NurbsCurve<D> {
     /// negative.
     pub fn reweighted(&self, f: &NurbsCurve<1>) -> Result<Self> {
         let (f, c) = prepared(f, self)?;
-        let (knots, h) = multiply(&f, &c, homogeneous, |g: Weighted<D>, s| Weighted {
+        let scale = |g: Weighted<D>, s| Weighted {
             point: g.point.map(|x| s * x),
             weight: s * g.weight,
-        })?;
+        };
+        let (knots, h, _) = multiply(&f, &c, homogeneous, scale, false)?;
         let (weighted, weights) = split_weights(h);
         Self::from_homogeneous(knots, weighted, weights)
     }
@@ -306,6 +322,11 @@ fn homogeneous<const D: usize>(c: &NurbsCurve<D>) -> Vec<Weighted<D>> {
     }
 }
 
+/// `s` times the point `g`.
+fn scaled<const D: usize>(g: [f64; D], s: f64) -> [f64; D] {
+    g.map(|x| s * x)
+}
+
 type Pair<'a, const D: usize> = (Cow<'a, NurbsCurve<1>>, Cow<'a, NurbsCurve<D>>);
 
 /// `f` and `c` checked and on one domain: the longer one, the curve's on a tie (the pin's
@@ -369,6 +390,10 @@ fn put<T>(v: &mut [T], i: isize, x: T) -> Result<()> {
     Ok(())
 }
 
+/// A product: its knots and points, and how far its points and its weights are at most from the
+/// exact ones, infinite where that was not asked for.
+type Product<P> = (KnotVector, Vec<P>, [f64; 2]);
+
 /// A product as its Bezier pieces, before they are joined.
 struct Pieces<P> {
     degree: usize,
@@ -421,20 +446,20 @@ impl<P: Control> Pieces<P> {
         Some([point + rounding(0)?, weight + rounding(1)?])
     }
 
-    /// The product: its knots and points.
+    /// The product, with its distance where it is to be `measured`.
     ///
     /// [`NurbsError::Unstable`] where it is not within [`ELEVATION_ERROR`] of `size()`, the largest
     /// product of two coefficients, the points against the points' and the weights against the
     /// weights'. The bound that the joining carries is asked first. It counts every rounding at its
     /// worst and passes that limit long before the product does, so past it the product is measured.
-    fn product(&self, size: impl Fn() -> [f64; 2]) -> Result<(KnotVector, Vec<P>)> {
+    fn product(&self, size: impl Fn() -> [f64; 2], measured: bool) -> Result<Product<P>> {
         for dropped in [Dropped::LeastBound, Dropped::Middle] {
             let joined = self.join(dropped).ok_or(MISSING_POINT)?;
             let bounded = joined.bounded();
             let (points, knots) = joined.into_parts();
             let knots = KnotVector::new(self.degree, knots)?;
-            if bounded {
-                return Ok((knots, points));
+            if bounded && !measured {
+                return Ok((knots, points, [f64::INFINITY; 2]));
             }
             let size = size();
             let far = self.distance(&knots, &points, size).ok_or(MISSING_POINT)?;
@@ -444,7 +469,7 @@ impl<P: Control> Pieces<P> {
                 .zip(size)
                 .all(|(&far, size)| far <= ELEVATION_ERROR * size)
             {
-                return Ok((knots, points));
+                return Ok((knots, points, far));
             }
         }
         Err(NurbsError::Unstable)
@@ -452,14 +477,15 @@ impl<P: Control> Pieces<P> {
 }
 
 /// The product of the function `f0` and the curve `c0`, on one domain: its knot vector and
-/// control. `form` reads a curve's control in the form the product works on, and `scale(g, s)`
+/// control, and its distance from the exact one where it is to be `measured`. `form` reads a curve's control in the form the product works on, and `scale(g, s)`
 /// is `s` times one such coefficient. The pin's `multiply` loop.
 fn multiply<P: Control, const D: usize>(
     f0: &NurbsCurve<1>,
     c0: &NurbsCurve<D>,
     form: impl Fn(&NurbsCurve<D>) -> Vec<P>,
     scale: impl Fn(P, f64) -> P,
-) -> Result<(KnotVector, Vec<P>)> {
+    measured: bool,
+) -> Result<Product<P>> {
     let (fv, cv) = (f0.knot_vector(), c0.knot_vector());
     let f1 = refined(f0, cv)?;
     let c1 = refined(c0, fv)?;
@@ -618,8 +644,9 @@ fn multiply<P: Control, const D: usize>(
         }
     }
 
-    out.product(|| {
+    let size = || {
         let most = f.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         (g.iter()).fold([0.0; 2], |m, &g| larger_each(m, scale(g, most).sizes()))
-    })
+    };
+    out.product(size, measured)
 }

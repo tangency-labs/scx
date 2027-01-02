@@ -357,6 +357,35 @@ fn a_weight_is_measured_against_the_weights() {
     }
 }
 
+/// The distance that comes with a product is never below its error: where that is a few roundings,
+/// where the joining loses digits, and where a span is very short. The product is the one of `times`.
+#[test]
+fn the_distance_of_a_product_bounds_its_error() {
+    let close = [0.9, 0.9 + 1e-9];
+    for (p, q, inner, both, most) in [
+        (3, 3, &even(10)[..], true, 1e-12),
+        (3, 2, &close, true, 1e-12),
+        (7, 7, &close, true, 1e-12),
+        (9, 2, &even(5), false, 1e-10),
+        (20, 2, &even(5), false, 1e-7),
+        (24, 6, &even(5), false, 1e-7),
+    ] {
+        for seed in 1..=6 {
+            let other = if both { inner } else { &[] };
+            let (f, g) = (mixed(p, inner, seed), mixed(q, other, 10 * seed));
+            let (h, far) = g.times_with_distance(&f).unwrap();
+            assert_eq!(h, g.times(&f).unwrap());
+            let (off, limit) = off(&h, &f, &g);
+            assert!(off <= far, "{p} by {q}, {seed}: {off:e} past {far:e}");
+            // and it is no wide guess
+            assert!(far <= 1e7 * limit * most, "{p} by {q}, {seed}: {far:e}");
+        }
+    }
+    let f = wavy::<1>(2, &[], false);
+    let arc = wavy::<2>(2, &[], true);
+    assert_eq!(arc.times_with_distance(&f), Err(NurbsError::Rational));
+}
+
 /// A rational factor and unclamped knots are refused.
 #[test]
 fn a_product_refuses_a_rational_factor_and_unclamped_knots() {
