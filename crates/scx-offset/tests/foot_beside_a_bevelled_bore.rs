@@ -244,3 +244,33 @@ fn a_side_moves_beside_a_chamfered_hole_on_a_spline_copy() {
         }
     }
 }
+
+/// The side pushed directly comes to the same body. (Where a strip runs over the corner round before the
+/// push, as round this plate's boss, the direct move refuses the round's six neighbours.)
+#[test]
+fn a_side_pushed_directly_beside_a_chamfered_hole() {
+    use scx_local::Motion;
+    use scx_offset::direct::move_faces;
+    let plate = Plate {
+        foot: Strip::None,
+        ..CLOSE
+    };
+    let b = plate.made();
+    let [l, w, h] = plate.size;
+    let side = face_at(&b, [l, w / 2.0 - 1.0, h / 2.0]);
+    for d in [-0.1022, 0.1] {
+        for proofs in BOTH {
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let settings = Settings::new().with_proofs(proofs);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let m = move_faces(&b, &[side], Motion::Offset(mm(d)), &mut cx)
+                .unwrap()
+                .body;
+            let what = format!("{d}, {proofs:?}");
+            sound(&what, &m);
+            let (got, want) = (vol(&m), plate.volume(d));
+            assert!((got - want).abs() < 2e-6, "{what}: {got}, by hand {want}");
+            assert_eq!(m.faces().len(), b.faces().len(), "{what}");
+        }
+    }
+}

@@ -46,7 +46,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, RecognizeKinds, Surface, recognize_kinds};
 
 use super::held::Held;
-use super::{Work, absent, covered, pay};
+use super::{Covered, Work, absent, covered, pay, pay_uses};
 use crate::error::LocalError;
 
 /// The analytic surfaces nets are proved to be, by face, and how far each net may stand off its own.
@@ -403,7 +403,7 @@ impl Fill {
 
 /// Whether the deleted rounds `g` and `n` stand on one plane face that stays.
 fn share_a_plane(body: &Brep, g: FaceId, n: FaceId, gone: &[FaceId], read: &Read) -> Option<bool> {
-    let rails = |id: FaceId| -> Option<Vec<FaceId>> {
+    let rails = |id: FaceId| -> Option<BTreeSet<FaceId>> {
         let face = body.face(id)?;
         let (Surface::Cylinder(c), _) = surface_of(body, read, id)? else {
             return None;
@@ -462,7 +462,8 @@ pub(super) fn clear_of_rounds(
 /// are the nets beside them as the heal runs them on.
 ///
 /// perf: for each face a box names and no bound of its whole tells: a unit for each piece of its net and
-/// each round, paid before it is read.
+/// each round. The walks of a rim and the scans and copies of a net before that are paid too, by the use and
+/// by the control point. All of it is paid before it is read.
 ///
 /// # Errors
 ///
@@ -482,7 +483,7 @@ pub(super) fn clear_by_pieces(
     };
     let mut fills = Vec::new();
     for &g in faces {
-        pay(work, 1)?;
+        pay_fill(work, g, faces)?;
         let Some(fill) = Fill::of(work.body, g, faces, &read, work.tol) else {
             return Ok(clear);
         };
@@ -494,6 +495,46 @@ pub(super) fn clear_by_pieces(
         }
     }
     Ok(clear)
+}
+
+/// Pays for [`Fill::of`] of the deleted face `g`: a unit for each use of it and each of `faces` the face across
+/// is looked up in, and where that is one of them, the same for the uses of both ([`share_a_plane`]).
+fn pay_fill(work: &mut Work<'_, '_>, g: FaceId, faces: &[FaceId]) -> Result<(), LocalError> {
+    pay(work, 1)?;
+    let body = work.body;
+    for u in body.face(g).into_iter().flat_map(Face::uses) {
+        pay(work, faces.len())?;
+        for n in u.edge().fins().map(|x| x.face) {
+            if n == g || !faces.contains(&n) {
+                continue;
+            }
+            for f in [g, n].into_iter().filter_map(|f| body.face(f)) {
+                pay_uses(work, f, faces.len())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How often the rim of a face is walked for the parameters and the accuracies that hold it.
+const WALKS: usize = 3;
+
+/// Pays a unit for each control point of `net`, for a scan or a copy of it.
+fn pay_points(work: &mut Work<'_, '_>, net: &NurbsSurface<3>) -> Result<(), LocalError> {
+    pay(work, net.points().points().len())
+}
+
+/// What of its own `net` the face lies over ([`covered`]), paid for before it is read.
+fn cover(
+    work: &mut Work<'_, '_>,
+    face: Face<'_>,
+    net: &NurbsSurface<3>,
+) -> Result<Option<Covered>, LocalError> {
+    pay_uses(work, face, WALKS)?;
+    pay_points(work, net)?;
+    #[cfg(test)]
+    super::tests::visits(net.points().points().len());
+    Ok(covered(face, net))
 }
 
 /// The nets among the deleted faces `faces` and the faces across their edges, as the cylinders and planes
@@ -514,7 +555,7 @@ fn read_round(
         match face.surface() {
             Surface::Cylinder(_) => {}
             Surface::Nurbs(n) => {
-                let Some(c) = covered(face, n) else {
+                let Some(c) = cover(work, face, n)? else {
                     return Ok(None);
                 };
                 let kinds = RecognizeKinds::Cylinder;
@@ -531,10 +572,10 @@ fn read_round(
         }
     }
     for f in beside {
+        pay(work, faces.len())?;
         if faces.contains(&f) {
             continue;
         }
-        pay(work, faces.len())?;
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
         let Surface::Nurbs(own) = face.surface() else {
             continue;
@@ -543,7 +584,7 @@ fn read_round(
         let Surface::Nurbs(n) = on else {
             continue;
         };
-        let Some(c) = covered(face, own) else {
+        let Some(c) = cover(work, face, own)? else {
             return Ok(None);
         };
         let Some(x) = proved(work, on, &n.domain(), RecognizeKinds::UpToCylinder, c.off)? else {
@@ -563,6 +604,12 @@ fn proved(
     kinds: RecognizeKinds,
     off: f64,
 ) -> Result<Option<(Surface, f64)>, LocalError> {
+    // (it cuts a copy out of the net before it charges a unit of its own)
+    if let Surface::Nurbs(n) = net {
+        pay_points(work, n)?;
+        #[cfg(test)]
+        super::tests::visits(n.points().points().len());
+    }
     let within = work.res.zone_accuracy();
     let known = recognize_kinds(net, over, within, kinds, work.budget, work.stop)?;
     Ok(known.map(|k| {
@@ -576,8 +623,7 @@ fn proved(
 /// face's own point in its middle is not clear or it is no wider than the zone.
 fn pieces_clear(work: &mut Work<'_, '_>, fills: &[Fill], f: FaceId) -> Result<bool, LocalError> {
     let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
-    pay(work, face.uses().count())?;
-    let Some((net, range, off)) = net_of(face) else {
+    let Some((net, range, off)) = net_of(work, face)? else {
         return Ok(false);
     };
     let spans = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, [f64; 2])> {
@@ -635,15 +681,31 @@ fn pieces_clear(work: &mut Work<'_, '_>, fills: &[Fill], f: FaceId) -> Result<bo
 
 /// The exact net of the surface of `face`, the parameters that hold the face, and how far the face and
 /// its rim may stand off it there. `None` where the surface has none or the parameters are not bounded.
-fn net_of(face: Face<'_>) -> Option<(NurbsSurface<3>, Extent2d, f64)> {
-    let rim = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
-    let (over, off) = match face.surface() {
-        Surface::Nurbs(n) => covered(face, n).map(|c| (c.over, c.off))?,
-        s => (crate::blend::one_turn(s, face.uv_cover()?), 0.0),
+/// Paid for before it is read.
+fn net_of(
+    work: &mut Work<'_, '_>,
+    face: Face<'_>,
+) -> Result<Option<(NurbsSurface<3>, Extent2d, f64)>, LocalError> {
+    let held = if let Surface::Nurbs(n) = face.surface() {
+        let held = cover(work, face, n)?.map(|c| (c.over, c.off));
+        pay_points(work, n)?;
+        #[cfg(test)]
+        super::tests::visits(n.points().points().len());
+        held
+    } else {
+        pay_uses(work, face, WALKS)?;
+        let over = face.uv_cover();
+        over.map(|o| (crate::blend::one_turn(face.surface(), o), 0.0))
     };
-    let net = face.surface().to_nurbs(&over).ok()?;
-    let over = over.intersect(net.domain())?;
-    Some((net, over, (Ivl::from(rim) + Ivl::from(off)).hi))
+    let Some((over, off)) = held else {
+        return Ok(None);
+    };
+    let Ok(net) = face.surface().to_nurbs(&over) else {
+        return Ok(None);
+    };
+    let rim = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
+    let over = over.intersect(net.domain());
+    Ok(over.map(|o| (net, o, (Ivl::from(rim) + Ivl::from(off)).hi)))
 }
 
 #[cfg(test)]

@@ -34,15 +34,21 @@ use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::{Budget, Exhausted, Stop};
 
 use crate::crease::SMOOTH;
-use crate::insert::spend;
 use crate::{InsertError, Plan};
+
+/// A unit paid and the stop asked, before a step of a walk here.
+fn spend(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    #[cfg(test)]
+    tests::sets_the_stop(stop);
+    crate::insert::spend(budget, stop)
+}
 
 /// Whether all of `crossed`, and there is one at least, are strips at a mouth in an end face of `plan`
 /// (module docs). What cannot be read is no strip.
 ///
 /// perf: only where a blend's end meets a face that is not its own: a unit for each edge at the plan's
-/// corners, round those faces, their end face and the faces beside them, and a convexity proof for each of the
-/// edges round those faces that it needs.
+/// corners, each of those faces, each edge round them and round the faces beside them, two for each round
+/// their end face, and a convexity proof for each of the edges round those faces that it needs.
 ///
 /// # Errors
 ///
@@ -68,8 +74,13 @@ pub(crate) fn alone(
         }
     }
     ends.retain(|f| !supports.contains(f));
+    let mut met = BTreeSet::new();
     for &f in crossed {
-        if !strip(body, f, (&ends, &supports), crossed, budget, stop)? {
+        spend(budget, stop)?;
+        met.insert(f);
+    }
+    for &f in crossed {
+        if !strip(body, f, (&ends, &supports), &met, budget, stop)? {
             return Ok(false);
         }
     }
@@ -81,7 +92,7 @@ fn strip(
     body: &Brep,
     f: FaceId,
     (ends, supports): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
-    crossed: &[FaceId],
+    crossed: &BTreeSet<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
@@ -162,6 +173,7 @@ fn at_mouth(
         let (mut last, mut between) = (None, false);
         let turned = round.iter().skip(first).chain(round.iter().take(first + 1));
         for &(at_f, support) in turned {
+            spend(budget, stop)?;
             between |= at_f;
             if support.is_some() {
                 if between && last != support {
@@ -229,6 +241,16 @@ mod tests {
     use scx_surface::blend::Section;
 
     use super::*;
+    use crate::past_opening::tests::{fail_after, fails_here, steps};
+
+    /// The kind of step at which a test sets a call's stop: a payment here.
+    const STOP: &str = "stop at a mouth";
+
+    pub(super) fn sets_the_stop(stop: &Stop) {
+        if fails_here(stop, STOP) {
+            stop.set();
+        }
+    }
 
     fn mm(x: f64) -> Length {
         Length::from_mm(x)
@@ -367,7 +389,8 @@ mod tests {
         assert!(!strip_alone(&b, &[flat.unwrap().id()]));
     }
 
-    /// A grant of what it costs is enough, every smaller one is spent, and a stop is heard.
+    /// A grant of what it costs is enough, every smaller one is spent, and a stop is heard before the
+    /// first step and at each one after.
     #[test]
     fn every_edge_read_is_paid_for() {
         let b = block(&[([2.0, 2.0], [-1.0, 11.0]), ([2.0, 4.0], [9.0, 11.0])]);
@@ -385,5 +408,20 @@ mod tests {
         let (out, used) = read(&b, &crossed, full, &stop);
         assert!(matches!(out, Err(InsertError::Stopped)));
         assert_eq!(used, 0);
+        let stop = Stop::new();
+        let paid = steps(&stop, STOP, || {
+            assert!(read(&b, &crossed, full, &stop).0.unwrap());
+        });
+        // the blend's corners, the cone's two edges, and the top's four twice and the mouth's rim
+        assert!(paid > 20, "{paid}");
+        let mut last = None;
+        for k in 0..paid {
+            let stop = Stop::new();
+            let _stops = fail_after(&stop, (STOP, k));
+            let (out, used) = read(&b, &crossed, full, &stop);
+            assert!(matches!(out, Err(InsertError::Stopped)), "{k}");
+            assert!(last < Some(used) && used < full, "{k}: {used}");
+            last = Some(used);
+        }
     }
 }
