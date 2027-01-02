@@ -124,7 +124,7 @@ use super::matched::{Station as SideStation, StationsFn};
 use super::n_sided::{edge_use, iso_edge};
 use super::{
     ArcForm, H, MAX_FILL_POINTS, MatchedAcross, PatchError, PatchRefusal, PatchSide,
-    PatchUnsupported, Side, defect, from_net, held, looped, side_bound, target, unit,
+    PatchUnsupported, Side, defect, from_net, held, looped_paid, side_bound, target, unit,
 };
 use crate::Made;
 use crate::error::{Defect, MakeError};
@@ -293,7 +293,8 @@ pub struct IsoFaces {
 ///
 /// The patches join G1 across the curves they share, with one exception: at a ring's corner
 /// between two faces that clash, and at one with no face on a side where the rim creases (by
-/// more than `spec.tol`) out of every plane the shared curve could leave in, the first 0.15 of
+/// more than `spec.tol`, or than its points' rounding where neither a point nor a face is asked)
+/// out of every plane the shared curve could leave in, the first 0.15 of
 /// that curve from the rim is left free. The angle there is not held to
 /// `spec.angle_tol` and is no part of [`IsoAchieved::normal_deviation`];
 /// [`IsoAchieved::normal_deviation_all`] has it.
@@ -354,7 +355,12 @@ fn iso_within(
     let stop = cx.stop;
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
-    let work = looped(sides, zone, spec.arcs, false)?;
+    // Everything up to the first space reads each side a fixed number of times.
+    let mut pay = |units: usize| {
+        stop.check().map_err(|_| PatchError::Stopped)?;
+        budget.charge(units as u64).map_err(PatchError::Exhausted)
+    };
+    let work = looped_paid(sides, zone, spec.arcs, false, &mut pay)?;
     let n = work.len();
     // The layout, from the loop alone (the pin's `loop_sides`): a corner where side k starts
     // is a turn of more than the corner turn.
@@ -364,6 +370,7 @@ fn iso_within(
         let (Some(a), Some(b)) = (work.get((k + n - 1) % n), work.get(k)) else {
             return Err(defect("a corner's sides"));
         };
+        pay(1)?;
         let (d0, d1) = (on_work(a, 1.0)?.1, on_work(b, 0.0)?.1);
         let is_corner = match (d0.normalized(), d1.normalized()) {
             (Some(x), Some(y)) => x.as_vec().dot(y.as_vec()) < turn,
@@ -377,11 +384,33 @@ fn iso_within(
             corners: corner.iter().filter(|c| **c).count(),
         }));
     };
+    // The highest continuity asked, from each side's middle (a side's continuity is one
+    // along it): G1 with a face across, the jet's order with one.
+    let mut order = 0usize;
+    for k in 0..n {
+        pay(1)?;
+        if let Some(Some(a)) = read(stations, k, &[0.5])?.first().map(|s| s.1) {
+            order = order.max(asked(&a));
+        }
+    }
     // The layout's sides: from corner to corner, of one edge or several.
-    let shares = loop_sides(&work, &corner, spec.ring);
+    pay(n)?;
+    let mut shares = loop_sides(&work, &corner, spec.ring);
+    // A ring asked for its rim alone.
+    let plain = layout == IsoLayout::Ring && order == 0 && spec.points.is_empty();
+    if plain {
+        // Each halving from an eighth to the finest reads every edge once.
+        pay(4 * n)?;
+        for side in &mut shares {
+            on_breaks(side);
+        }
+    }
     let lw = shares
         .iter()
-        .map(|side| side_curve(&work, side))
+        .map(|side| {
+            pay(side.len())?;
+            side_curve(&work, side)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     // perf: one certified fit for each side of a ring (row PF7479); the solve it spares has
     // up to three times the spans.
@@ -392,14 +421,6 @@ fn iso_within(
     } else {
         lw
     };
-    // The highest continuity asked, from each side's middle (a side's continuity is one
-    // along it): G1 with a face across, the jet's order with one.
-    let mut order = 0usize;
-    for k in 0..n {
-        if let Some(Some(a)) = read(stations, k, &[0.5])?.first().map(|s| s.1) {
-            order = order.max(asked(&a));
-        }
-    }
     let degree = (order + 1).max(if spec.points.is_empty() { 1 } else { 2 });
     // The loop's size: the diagonal of its sides' control points' box (the pin's).
     let size = loop_size(&work);
@@ -426,7 +447,7 @@ fn iso_within(
     };
     // With no face across, a ring freed at a crease lies over its rim's plan.
     let plan = if layout == IsoLayout::Ring && order == 0 {
-        rim_plan(&lw)?
+        rim_plan(&lw, budget, stop)?
     } else {
         None
     };
@@ -446,7 +467,13 @@ fn iso_within(
         if freed && order == 0 && !spec.points.is_empty() && shares.iter().any(|s| s.len() > 1) {
             return Err(PatchError::Unsupported(PatchUnsupported::IsoSingular));
         }
-        let at = placed(sides, &work, &lw, &shares, &quilt, stations, &corners)?;
+        let mut pay = |units: usize| {
+            stop.check().map_err(|_| PatchError::Stopped)?;
+            budget.charge(units as u64).map_err(PatchError::Exhausted)
+        };
+        let at = placed(
+            sides, &work, &lw, &shares, &quilt, stations, &corners, &mut pay,
+        )?;
         let fewest = |d: usize| {
             quilt
                 .patches
@@ -463,7 +490,7 @@ fn iso_within(
         }
         let (quilt, achieved, along) = solve(quilt, &at, spec)?;
         let folded = quilt.patches.iter().any(folds)
-            || (freed && plan.is_some_and(|up| turned_over(&quilt, up, spec.angle_tol)));
+            || ((freed || plain) && plan.is_some_and(|up| turned_over(&quilt, up, spec.angle_tol)));
         let mut wanted = along.missing(order, size, spec.angle_tol);
         if folded || achieved.point_deviation > spec.tol {
             wanted = [true; 2];
@@ -477,7 +504,7 @@ fn iso_within(
         if !wanted.iter().any(|w| *w) || (must && !refine) {
             // A ring with no face across and no point has nothing to pull it off its rim. Read
             // before the crown, which does.
-            if layout == IsoLayout::Ring && order == 0 && spec.points.is_empty() {
+            if plain {
                 let past = past_rim(&quilt, &lw, budget, stop)?;
                 if past > spec.tol.max(spec.angle_tol * size) {
                     return Err(PatchError::Unsupported(PatchUnsupported::IsoStrays {
@@ -975,6 +1002,27 @@ impl Share {
         } else {
             (g - a) / (b - a)
         }
+    }
+}
+
+/// A ring side's edges with their joints on the breaks its refinement makes: each at the nearest
+/// multiple of an eighth, or of the first finer half that keeps them apart; left where they are
+/// when the finest does not. A joint is a full knot of the side, and a break beside it leaves a
+/// sliver of a span. A sliver's bending energy, the cube of how much shorter it is, then sets the
+/// scale of the whole fairing, and the solve is singular or has an answer that rounding chose
+/// (rows PF11841 and PF12183). The side is the same curve wherever its joints stand; only its
+/// speed on an edge changes.
+fn on_breaks(side: &mut [Share]) {
+    let mut cells = 8.0;
+    while cells <= MAX_ISO_SPANS as f64 {
+        let on = |x: f64| (x * cells).round() / cells;
+        if side.iter().all(|sh| on(sh.at[0]) < on(sh.at[1])) {
+            for sh in side {
+                sh.at = sh.at.map(on);
+            }
+            return;
+        }
+        cells *= 2.0;
     }
 }
 
@@ -1859,6 +1907,10 @@ enum Corner {
     Agreed(Vec3),
 }
 
+/// How many roundings of a loop's points its two sides at a spoke's foot may stand off one plane
+/// with it and still be held smooth across it, in a ring asked for its rim alone.
+const FOOT_ROUNDINGS: f64 = 64.0;
+
 /// How far a spoke's foot is held smooth across the loop's crease ([`foot_gluing`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hold {
@@ -1898,7 +1950,8 @@ enum Foot {
 /// crease instead:
 ///
 /// - with no faces, as soon as no plane through `l` is within the tolerance of both sides'
-///   tangents ([`off_plane`]; a length, as those tangents are over a whole side). The pin
+///   tangents ([`off_plane`]; a length, as those tangents are over a whole side), or within
+///   [`FOOT_ROUNDINGS`] where the rim alone is asked. The pin
 ///   keeps the gluing until its part off `l` is as long as its part along `l` (its #41607); a
 ///   lens of two arcs, 85 degrees either side of its corners' chord and tilted by 5, then
 ///   still bulges 3.4 above its rim, by area 257.8 for 227.5. A free foot costs nothing there:
@@ -2301,6 +2354,11 @@ impl Quilt {
         faces: &[Corner],
     ) -> Result<Quilt, PatchError> {
         let bad = || defect("a ring of four sides");
+        // A ring asked for its rim alone is flat either way over a flat one, and a foot held across
+        // a crease below the tolerance takes the spoke out of the opening by hundreds of times the
+        // crease (row PF12183). So its feet are held only within the rounding of the rim's points.
+        // The degree asked is 1 at G0 with no points; the sides' own may be higher.
+        let plain = degree == 1 && spec.points.is_empty();
         if work.len() != 4 {
             return Err(bad());
         }
@@ -2484,6 +2542,11 @@ impl Quilt {
             );
             let l = b.eval([0.0, 0.0], [0, 1])?;
             let (way, hold) = match faces.get(k).copied().ok_or_else(bad)? {
+                Corner::Open if plain => {
+                    let at = b.eval([0.0, 0.0], [0, 0])?;
+                    let far = [at, da, db].iter().map(|v| v.length()).fold(0.0, f64::max);
+                    (l, Hold::Within(FOOT_ROUNDINGS * f64::EPSILON * far))
+                }
                 Corner::Open => (l, Hold::Within(spec.tol)),
                 Corner::Clash => (l, Hold::Never),
                 Corner::Agreed(leave) => (
@@ -2693,6 +2756,7 @@ fn on_quilt(layout: IsoLayout, n: usize, k: usize, s: f64) -> (usize, usize, f64
 
 /// The stations of every side with a face across, placed on the quilt's start: enough for
 /// the side's space (the pin's `stations`).
+#[allow(clippy::too_many_arguments)]
 fn placed(
     given: &[PatchSide],
     work: &[Side],
@@ -2701,6 +2765,7 @@ fn placed(
     quilt: &Quilt,
     stations: &mut StationsFn<'_>,
     corners: &[usize],
+    pay: &mut dyn FnMut(usize) -> Result<(), PatchError>,
 ) -> Result<Vec<Station>, PatchError> {
     let n = sides.len();
     let mut out = Vec::new();
@@ -2722,6 +2787,7 @@ fn placed(
                         .ceil()
                         .max(2.0) as usize
                 };
+                pay(count)?;
                 let edge = work.get(sh.edge).ok_or(defect("a side's edge"))?;
                 let given = given.get(sh.edge).ok_or(defect("a given side"))?;
                 // Whether the edge runs its curve's way round the loop.
@@ -3664,7 +3730,12 @@ fn foot_in(patch: &Patch, target: Vec3, uv: [f64; 2]) -> [f64; 2] {
 /// The way a ring's rim, the sides `lw`, winds: the unit normal it runs round counter-clockwise,
 /// where the rim seen along it is an outline that does not cross itself; `None` where it is no
 /// such outline. Read on the rim's chords, [`PLAN_SAMPLES`] a side.
-fn rim_plan(lw: &[Side]) -> Result<Option<Vec3>, PatchError> {
+fn rim_plan(lw: &[Side], budget: &mut Budget, stop: &Stop) -> Result<Option<Vec3>, PatchError> {
+    let chords = PLAN_SAMPLES * lw.len();
+    budget
+        .charge((chords * chords / 2) as u64)
+        .map_err(PatchError::Exhausted)?;
+    stop.check().map_err(|_| PatchError::Stopped)?;
     let mut p = Vec::with_capacity(PLAN_SAMPLES * lw.len());
     for side in lw {
         for i in 0..PLAN_SAMPLES {
@@ -3748,6 +3819,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use super::*;
+    use crate::patch::looped;
 
     /// A polynomial homogeneous curve of `degree` on `knots` through `points` (z 0).
     fn curve(degree: usize, knots: &[f64], points: &[[f64; 2]]) -> NurbsCurve<4> {

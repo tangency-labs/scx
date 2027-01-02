@@ -1264,8 +1264,34 @@ fn looped(
     arcs: ArcForm<'_>,
     sections: bool,
 ) -> Result<Vec<Side>, PatchError> {
+    looped_paid(sides, zone, arcs, sections, &mut |_| Ok(()))
+}
+
+/// The knots a side's form is made from: a spline's inside the side, and those its two cuts read.
+fn form_knots(s: &PatchSide) -> usize {
+    match &s.curve {
+        Curve::Nurbs(c) => {
+            let (knots, over) = (c.knots(), s.interval);
+            let inside = knots.partition_point(|k| *k <= over.max())
+                - knots.partition_point(|k| *k < over.min());
+            inside + 2 * (c.degree() + 1)
+        }
+        _ => 1,
+    }
+}
+
+/// [`looped`], `pay` asked before each side is made into its form, for the knots it is made from
+/// ([`form_knots`]), and again before it is put in standard form.
+fn looped_paid(
+    sides: &[PatchSide],
+    zone: f64,
+    arcs: ArcForm<'_>,
+    sections: bool,
+    pay: &mut dyn FnMut(usize) -> Result<(), PatchError>,
+) -> Result<Vec<Side>, PatchError> {
     let mut forms = Vec::with_capacity(sides.len());
     for (k, s) in sides.iter().enumerate() {
+        pay(form_knots(s))?;
         let form = form_of(k, s, zone, true, arcs)?;
         forms.push(match (&s.curve, arcs) {
             (Curve::Circle(c), ArcForm::Exact) if sections => {
@@ -1336,6 +1362,7 @@ fn looped(
         let (Some(&p), Some(&q)) = (corners.get(k), corners.get((k + 1) % n)) else {
             return Err(defect("a side's corners"));
         };
+        pay(1)?;
         let (work, rho) = standard(&unit(&homogeneous(&rail)?)?)?;
         let work = with_ends(&work, lift(p, 1.0), lift(q, 1.0))?;
         out.push(Side {

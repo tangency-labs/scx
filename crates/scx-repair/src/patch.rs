@@ -424,6 +424,7 @@ pub fn patch_holes(
         continuity: Continuity::G0,
         points: &[],
         crown: 0.0,
+        ring: false,
     };
     patch(
         body,
@@ -517,6 +518,7 @@ pub fn patch_loop(
         continuity,
         points,
         crown,
+        ring: false,
     };
     let mut budget = cx.budget();
     // A plane goes on in the sheet's plane at any continuity; a crown at G1 or G2 asks for a dome.
@@ -828,6 +830,9 @@ struct Asked<'a> {
     continuity: Continuity,
     points: &'a [Point3],
     crown: f64,
+    /// A plain G0 loop its height field missed, asked of the general fill's ring: only on a loop
+    /// of fewer than three corners.
+    ring: bool,
 }
 
 /// A cap's support ([`patch_on_face`]).
@@ -1317,6 +1322,7 @@ fn place(
         continuity,
         points,
         crown,
+        ..
     } = asked;
     let edges: Vec<EdgeId> = ring.runs().map(|r| r.edge).collect();
     let sides = sides_of(body, runs)?;
@@ -1423,8 +1429,33 @@ fn place(
     let coons_at_once =
         four.is_some() && (takes_coons(&sides) || !stations_see(&sides, fill_tolerance(body)));
     if plain && !coons_at_once {
+        stop.check()
+            .map_err(|_| Fail::Error(RepairError::Cancelled))?;
+        budget
+            .charge(runs.len() as u64)
+            .map_err(|_| Fail::Error(RepairError::Exhausted { item: 0, work: 0 }))?;
+        let mut read = read_loop(body, runs, continuity, false)?.ok_or_else(defect)?;
+        read.crease = creases(&read.sides);
+        // A loop of fewer than three corners takes the pin's general fill, whose ring lays it out
+        // (row PF12183): two arcs are too few for an n-sided patch, and at a vertex the loop runs
+        // straight through neither that patch nor a Coons patch has a normal. At once where the
+        // loop is creased out of its plane, which no smooth field holds: one that meets such a rim
+        // within the tolerance waves by more than its rise, or folds over. What the ring refuses
+        // is refused.
+        let on_ring = Asked {
+            ring: true,
+            ..asked
+        };
+        let round = read.corners() < 3;
+        if round
+            && read.crease.iter().any(|c| *c)
+            && let Some(placed) =
+                place_read(body, t, &read, face_sides, on_ring, doc, budget, stop)?
+        {
+            return Ok(placed);
+        }
         owed.push(Owed::HeightFieldRoute);
-        match place_matched(body, t, runs, face_sides, asked, doc, budget, stop) {
+        match place_read(body, t, &read, face_sides, asked, doc, budget, stop) {
             Ok(Some(mut placed)) => {
                 placed.owed = owed;
                 return Ok(placed);
@@ -1441,6 +1472,16 @@ fn place(
             // A field no grid of which holds the loop between its stations (OffFill) is refused:
             // the pin has no such refusal, so none of its retries follows one.
             Err(e) => return Err(e),
+        }
+        // perf: new work where the loop was refused before; the field's grids are walked first. The
+        // loop is not read again: its sides, corners and tolerance are the field's.
+        if round
+            && let Some(mut placed) =
+                place_read(body, t, &read, face_sides, on_ring, doc, budget, stop)?
+        {
+            owed.append(&mut placed.owed);
+            placed.owed = owed;
+            return Ok(placed);
         }
     }
     let made = if let Some(four) = four {
@@ -1564,6 +1605,54 @@ impl<'a> MatchSide<'a> {
             .collect()
     }
 
+    /// Adds to the ring's breaks `on` this side, edge `edge` of the loop, the joints of a rational
+    /// spline's own pieces (its knots of full multiplicity, where a conic's spline has them): the
+    /// fill then lays each piece on its breaks as it lays an edge's, and a conic's spline is
+    /// filled as the conic is. Beside a break such a knot leaves a sliver of a span (row
+    /// PF12183). A spline with no weights is fitted on even knots by the fill itself. `pay` is
+    /// asked for the knots inside the side before they are read.
+    fn add_joints(
+        &self,
+        edge: usize,
+        on: &mut Vec<RingBreak>,
+        pay: &mut dyn FnMut(usize) -> Result<(), PatchError>,
+    ) -> Result<(), PatchError> {
+        let Curve::Nurbs(c) = self.curve else {
+            return Ok(());
+        };
+        if c.weights().is_none() {
+            return Ok(());
+        }
+        let (a, b) = (self.interval.min(), self.interval.max());
+        let knots = c.knots();
+        let inside = knots
+            .get(knots.partition_point(|k| *k <= a)..knots.partition_point(|k| *k < b))
+            .unwrap_or_default();
+        pay(inside.len())?;
+        let taken: Vec<f64> = on.iter().filter_map(|x| x.knot).collect();
+        on.extend(
+            inside
+                .chunk_by(|x, y| x == y)
+                .filter(|same| same.len() >= c.degree())
+                .filter_map(|same| same.first().copied())
+                .filter(|x| !taken.contains(x))
+                .map(|x| {
+                    let f = (x - a) / (b - a);
+                    RingBreak {
+                        edge,
+                        at: if self.sense == Sense::Forward {
+                            f
+                        } else {
+                            1.0 - f
+                        },
+                        knot: Some(x),
+                    }
+                })
+                .filter(|x| x.at > 0.0 && x.at < 1.0),
+        );
+        Ok(())
+    }
+
     /// The part of the side from the curve's parameter `a` to `b`, run the same way.
     fn part(&self, a: f64, b: f64) -> Option<MatchSide<'a>> {
         Some(MatchSide {
@@ -1685,6 +1774,101 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
     Ok(corner)
 }
 
+/// How many times as steeply as the rim itself one smooth sheet would have to climb at a joint for
+/// the loop to be creased there ([`creases`]). It picks a fill only.
+const CREASE_CLIMB: f64 = 4.0;
+
+/// The share of the rim's own rise out of its plane that a turn of the rim must lift it by, over
+/// the rim's reach, to count however small it is ([`creases`]). It picks a fill only.
+const CREASE_LIFT: f64 = 1.0 / 16.0;
+
+/// The shortest side, as a share of the rim, with which a small turn counts ([`creases`]). Three
+/// joints a 330th of a rim apart can leave the ring's equations singular, so a rim that has such a
+/// side keeps the fill it is given at a small turn. It picks a fill only.
+const CREASE_EDGE: f64 = 1.0 / 128.0;
+
+/// How many roundings of the rim's points a turn must lift it by to be told from none: a tangent
+/// is made from a few differences of points, each of them rounded.
+const CREASE_ROUNDINGS: f64 = 64.0;
+
+/// Whether the loop is creased out of its plane where each side starts: the tangents that meet
+/// there part, and the plane they span, which one smooth sheet would have to touch, climbs from the loop's plane by more than 45
+/// degrees and more than [`CREASE_CLIMB`] times as steeply as either tangent. Two arcs of a round
+/// rim that run on in plan and turn up span an upright plane, however little they turn; two that
+/// meet in a corner seen in plan do not, nor do a slot's level side and its end over a hollow top,
+/// which lie in the top's own gentle slope. The loop's plane is square to the area vector of its
+/// sides' starts and middles.
+///
+/// The tangents part where they do by more than a fill's normals may ([`PATCH_ANGLE_TOL_DEG`]). In
+/// a loop creased at two joints, as two tilted halves are, they part however little they turn, if
+/// the turn is what lifts the rim out of its plane ([`lift_of`]): a height field's waves over such
+/// a rim are a few of its rises high at any turn. On a rim that rises for another reason, as round
+/// a crossing tube, a small turn is as little to the sheet as it is to the rim.
+fn creases(sides: &[MatchSide<'_>]) -> Vec<bool> {
+    let rim: Vec<Point3> = sides
+        .iter()
+        .flat_map(|s| [0.0, 0.5].map(|t| s.curve.point(s.at(t))))
+        .collect();
+    let least = scx_num::fmath::sin(PATCH_ANGLE_TOL_DEG.to_radians());
+    let up = corner_normal(&rim).normalized().map(UnitVec3::as_vec);
+    let lifts = up.and_then(|up| lift_of(&rim, up));
+    let before = sides.iter().cycle().skip(sides.len().saturating_sub(1));
+    // The turn at each joint whose sheet climbs, nought at any other.
+    let turns: Vec<f64> = sides
+        .iter()
+        .zip(before)
+        .map(|(b, a)| {
+            let (Some(up), Some(arrive), Some(leave)) = (up, a.tangent(1.0), b.tangent(0.0)) else {
+                return 0.0;
+            };
+            // How far `d` leans out of a plane square to `n`, and in it.
+            let split = |d: Vec3, n: Vec3| (d.dot(n).abs(), (d - n * d.dot(n)).length());
+            let normal = arrive.cross(leave);
+            let (along, across) = split(normal, up);
+            // across / along is the sheet's climb, rise / run a tangent's.
+            let climbs = across > along
+                && [arrive, leave].iter().all(|d| {
+                    let (rise, run) = split(*d, up);
+                    across * run > CREASE_CLIMB * rise * along
+                });
+            if climbs { normal.length() } else { 0.0 }
+        })
+        .collect();
+    let small =
+        |turn: f64| turn > least || lifts.is_some_and(|(reach, least)| turn * reach > least);
+    if turns.iter().filter(|t| small(**t)).count() == 2 {
+        turns.into_iter().map(small).collect()
+    } else {
+        turns.into_iter().map(|t| t > least).collect()
+    }
+}
+
+/// How far the rim's points `rim`, each side's start and middle in turn, lie from their middle, and
+/// the least lift over that reach for which a small turn of the rim counts ([`creases`]), seen
+/// along `up`: [`CREASE_LIFT`] of the rim's rise, and more than its points' rounding. `None` where
+/// a side is shorter than [`CREASE_EDGE`] of the rim.
+fn lift_of(rim: &[Point3], up: Vec3) -> Option<(f64, f64)> {
+    let sum = rim.iter().fold(Vec3::ZERO, |sum, p| sum + p.to_vec());
+    let middle = (sum * (1.0 / rim.len() as f64)).to_point();
+    let (mut reach, mut low, mut high, mut far) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for p in rim {
+        let z = (*p - middle).dot(up);
+        (low, high) = (low.min(z), high.max(z));
+        reach = reach.max(p.distance(middle));
+        far = far.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+    }
+    let ends = rim.iter().step_by(2).cycle().skip(1);
+    let lengths = rim.chunks(2).zip(ends).map(|(side, end)| match side {
+        [start, middle] => start.distance(*middle) + middle.distance(*end),
+        _ => 0.0,
+    });
+    let (shortest, whole) = lengths.fold((f64::INFINITY, 0.0), |(short, all), x| {
+        (x.min(short), all + x)
+    });
+    let rounding = CREASE_ROUNDINGS * f64::EPSILON * far;
+    (shortest >= CREASE_EDGE * whole).then_some((reach, (CREASE_LIFT * (high - low)).max(rounding)))
+}
+
 /// What rounding may turn or lift a flat wall by, as a share of the loop's size.
 const FLAT: f64 = 1e-9;
 
@@ -1769,11 +1953,40 @@ fn place_matched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Placed>, Fail> {
-    let Asked {
-        continuity,
-        points,
-        crown,
-    } = asked;
+    match read_loop(body, runs, asked.continuity, asked.crown != 0.0)? {
+        Some(read) => place_read(body, t, &read, face_sides, asked, doc, budget, stop),
+        None => Ok(None),
+    }
+}
+
+/// A loop as [`place_matched`] reads it, once for every fill tried on it.
+struct LoopRead<'a> {
+    runs: &'a [Run],
+    sides: Vec<MatchSide<'a>>,
+    /// Whether the loop turns a corner where each side starts ([`corners`]).
+    corner: Vec<bool>,
+    /// Whether the loop is creased out of its plane there ([`creases`]), read for a plain G0 fill
+    /// alone: no other is laid out by it.
+    crease: Vec<bool>,
+    /// The fill's distance tolerance ([`fill_tolerance`]).
+    tol: f64,
+}
+
+impl LoopRead<'_> {
+    /// How many corners the loop turns.
+    fn corners(&self) -> usize {
+        self.corner.iter().filter(|c| **c).count()
+    }
+}
+
+/// The loop `runs` read for a fill of `continuity`; `None` where a side has no face across to
+/// read and the caller has another fill.
+fn read_loop<'a>(
+    body: &'a Brep,
+    runs: &'a [Run],
+    continuity: Continuity,
+    crown: bool,
+) -> Result<Option<LoopRead<'a>>, Fail> {
     let g2 = continuity == Continuity::G2;
     // G3 and G4 hold derivatives the matched height field does not: only the general fill
     // takes them (row PF3029), as the pin's `patch_edges_report` sends them to `general_fill`.
@@ -1783,7 +1996,7 @@ fn place_matched(
     // joins' certified tangency, which the pin does not prove (research 88 PF3029).
     let past_g2 = continuity.order() > 2;
     // A crown beside a G1 or G2 side is the general fill's; at G0 the height field's.
-    let crowned = crown != 0.0 && continuity != Continuity::G0;
+    let crowned = crown && continuity != Continuity::G0;
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     // G1 and G2 with no crown: as many sides as the matched fill reads, whichever fill is taken.
     let held = matches!(continuity, Continuity::G1 | Continuity::G2);
@@ -1793,7 +2006,6 @@ fn place_matched(
             cause: PatchError::Refused(PatchRefusal::Count { given: runs.len() }),
         }));
     }
-    let zone = doc.resolution().zone();
     let mut sides = Vec::with_capacity(runs.len());
     // The fill's distance tolerance, the pin's `face_tolerance`: 1e-6 of the body's size, at
     // least 1e-5 mm (the pin's constants). The size is the pin's `placed_size`: the diameter
@@ -1837,8 +2049,50 @@ fn place_matched(
             across,
         });
     }
-    let n = sides.len();
     let corner = corners(&sides)?;
+    Ok(Some(LoopRead {
+        runs,
+        crease: vec![false; sides.len()],
+        sides,
+        corner,
+        tol,
+    }))
+}
+
+/// [`place_matched`] on the loop as read.
+#[allow(clippy::too_many_arguments)]
+fn place_read(
+    body: &Brep,
+    t: &mut Draft,
+    read: &LoopRead<'_>,
+    face_sides: [scx_brep::ShellId; 2],
+    asked: Asked<'_>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Placed>, Fail> {
+    let Asked {
+        continuity,
+        points,
+        crown,
+        ring: ring_asked,
+    } = asked;
+    let LoopRead {
+        runs,
+        sides,
+        corner,
+        crease,
+        tol,
+    } = read;
+    let (runs, tol) = (*runs, *tol);
+    let g2 = continuity == Continuity::G2;
+    let past_g2 = continuity.order() > 2;
+    // A crown beside a G1 or G2 side is the general fill's; at G0 the height field's.
+    let crowned = crown != 0.0 && continuity != Continuity::G0;
+    let held = matches!(continuity, Continuity::G1 | Continuity::G2);
+    let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    let zone = doc.resolution().zone();
+    let n = sides.len();
     let no_station = |refusal: PatchRefusal| {
         Fail::Item(PatchCause::Patch {
             edges: edges.clone(),
@@ -1891,7 +2145,7 @@ fn place_matched(
     // patch about the middles' mean folds over a reflex corner, the dart's centre lying
     // outside the rim); where it does not, the caller's n-sided patch, decided from the loop
     // before any fill (the pin refuses such a loop).
-    let plain = continuity == Continuity::G0 && points.is_empty() && crown == 0.0;
+    let plain = continuity == Continuity::G0 && points.is_empty() && crown == 0.0 && !ring_asked;
     if plain && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))? {
         return Ok(None);
     }
@@ -1900,7 +2154,7 @@ fn place_matched(
         budget.charge(units as u64).map_err(PatchError::Exhausted)
     };
     // What the general fill takes whatever the loop is; the walls are not read for it.
-    let decided = crowned || past_g2 || g0_points;
+    let decided = crowned || past_g2 || g0_points || ring_asked;
     // G1 and G2 on a loop of fewer than three corners (a tube's or a cone's rim): the ring,
     // whichever way its walls lean, as the pin's `patch_edges_report` (row PF3321). A height
     // field that leaves a steep wall along it overshoots: over a cone's rim of radius 10 whose
@@ -1951,18 +2205,30 @@ fn place_matched(
         // length (the pin's `ring_sides`, #27981). Each edge is cut where a side starts inside
         // it, on its own knots where they are near: a cut at a quarter of its parameter left a
         // sliver of a span beside a knot, and equations no solve could take (row PF7479).
-        let breaks = ring_of(&sides, &corner, &mut pay).map_err(|e| failed(e, edges.clone()))?;
+        //
+        // The rim's creases are breaks too, where there are no more of both than a ring's corners.
+        let marked: Vec<bool> = corner.iter().zip(crease).map(|(a, b)| *a || *b).collect();
+        let marks = if marked.iter().filter(|c| **c).count() < 3 {
+            &marked
+        } else {
+            corner
+        };
+        let breaks = ring_of(sides, marks, &mut pay).map_err(|e| failed(e, edges.clone()))?;
         let mut pieces = Vec::with_capacity(n + 4);
         // The edge each piece is cut from, and the piece each of the ring's sides starts at.
         let mut per_edge = Vec::with_capacity(n);
         let mut ring = breaks.map(|_| [0usize; 4]);
         for (k, side) in sides.iter().enumerate() {
-            let on: Vec<RingBreak> = breaks
+            let mut on: Vec<RingBreak> = breaks
                 .iter()
                 .flatten()
                 .filter(|b| b.edge == k)
                 .copied()
                 .collect();
+            if ring_asked && breaks.is_some() {
+                side.add_joints(k, &mut on, &mut pay)
+                    .map_err(|e| failed(e, edges.clone()))?;
+            }
             let cut = side.cut(&on).ok_or_else(defect)?;
             per_edge.push(cut.len());
             for (at, mut piece) in cut {
@@ -1982,6 +2248,7 @@ fn place_matched(
                 pieces.push(piece);
             }
         }
+        pay(pieces.len()).map_err(|e| failed(e, edges.clone()))?;
         let piece_corner = corners(&pieces)?;
         let Some(layout) = IsoLayout::of(&piece_corner, ring) else {
             // A crown or points have no other fill: the general fill's refusal of the layout.
@@ -2376,6 +2643,7 @@ fn place_dome(
                 continuity: Continuity::G0,
                 points: &[],
                 crown,
+                ring: false,
             };
             let bump = place_matched(body, t, runs, face_sides, asked, doc, budget, stop)?;
             let edges = runs.iter().map(|r| r.edge).collect();
@@ -3530,6 +3798,122 @@ mod tests {
             interval: Extent1d::new(a, b).unwrap(),
             sense,
             across: None,
+        }
+    }
+
+    /// A cubic from `a` to `b` whose handles are `da` and `db`.
+    fn cubic(a: Vec3, da: Vec3, db: Vec3, b: Vec3) -> Curve {
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = [a, a + da, b - db, b].map(|p| [p.x, p.y, p.z]).to_vec();
+        Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+    }
+
+    /// Which joints of the loop `curves` are creased, the same with the loop run from any side and
+    /// the other way round.
+    fn creased(curves: &[Curve]) -> Vec<bool> {
+        let n = curves.len();
+        let run = |sense| -> Vec<MatchSide<'_>> {
+            curves.iter().map(|c| side(c, 0.0, 1.0, sense)).collect()
+        };
+        let got = creases(&run(Sense::Forward));
+        for from in 1..n {
+            let mut turned = run(Sense::Forward);
+            turned.rotate_left(from);
+            let mut want = got.clone();
+            want.rotate_left(from);
+            assert_eq!(creases(&turned), want, "from side {from}");
+        }
+        let mut back = run(Sense::Reversed);
+        back.reverse();
+        // Side k run back starts where side k + 1 started.
+        let want: Vec<bool> = (0..n).map(|i| got[(n - i) % n]).collect();
+        assert_eq!(creases(&back), want, "run back");
+        got
+    }
+
+    /// A slot in a hollow top of radius 20.5, 7 wide, its straight sides level along the hollow:
+    /// where an end turns off a side the two tangents span the hollow's own gentle slope, which one
+    /// smooth sheet touches, though the side itself doesn't climb at all. A round rim of two halves
+    /// that turn up by as little stands upright at its joints.
+    #[test]
+    fn a_slot_in_a_hollow_top_is_not_creased_and_a_tilted_rim_is() {
+        let (w, l, r) = (3.5, 3.8, 20.5_f64);
+        let slope = w / (r * r - w * w).sqrt();
+        for turn in [0.1_f64, 0.4, 2.0, 20.0] {
+            let a = turn.to_radians();
+            let (sin, cos) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+            // The end at y = l leaves (w, l) downhill, and comes up to (-w, l).
+            let out = Vec3::new(-sin, cos, -slope * sin) * 4.0;
+            let home = Vec3::new(-sin, -cos, slope * sin) * 4.0;
+            let at = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+            let along = Vec3::new(0.0, 2.0 * l / 3.0, 0.0);
+            let back = |d: Vec3| Vec3::new(-d.x, -d.y, d.z);
+            let slot = [
+                cubic(at(w, -l), along, along, at(w, l)),
+                cubic(at(w, l), out, home, at(-w, l)),
+                cubic(at(-w, l), -along, -along, at(-w, -l)),
+                cubic(at(-w, -l), back(out), back(home), at(w, -l)),
+            ];
+            assert_eq!(creased(&slot), [false; 4], "turn {turn}");
+        }
+        for climb in [0.001, 0.01, 0.1, 0.5] {
+            let (up, down) = (Vec3::new(0.0, 1.0, climb), Vec3::new(0.0, -1.0, -climb));
+            let at = |x: f64| Vec3::new(x, 0.0, 0.0);
+            let rim = [
+                cubic(at(10.0), up * 13.0, down * 13.0, at(-10.0)),
+                cubic(
+                    at(-10.0),
+                    Vec3::new(0.0, -13.0, 13.0 * climb),
+                    Vec3::new(0.0, 13.0, -13.0 * climb),
+                    at(10.0),
+                ),
+            ];
+            assert_eq!(creased(&rim), [true; 2], "climb {climb}");
+        }
+    }
+
+    /// Two halves that turn up count at any climb above their points' rounding, near the origin and
+    /// far from it, and with a joint inside one. A small turn in a rim that waves by itself
+    /// does not, which way ever it goes: the rim is no more creased than a smooth one.
+    #[test]
+    fn a_small_turn_counts_where_it_is_what_lifts_the_rim() {
+        let halves = |climb: f64, off: Vec3| {
+            let at = |x: f64| Vec3::new(x, 0.0, 0.0) + off;
+            let (up, down) = (Vec3::new(0.0, 1.0, climb), Vec3::new(0.0, -1.0, -climb));
+            let (on, home) = (Vec3::new(0.0, -1.0, climb), Vec3::new(0.0, 1.0, -climb));
+            [
+                cubic(at(10.0), up * 13.0, down * 13.0, at(-10.0)),
+                cubic(at(-10.0), on * 13.0, home * 13.0, at(10.0)),
+            ]
+        };
+        for climb in [1e-9, 1e-7, 1e-6, 1e-5, 4.363_3e-4, 4.363_4e-4, 1e-3] {
+            assert_eq!(creased(&halves(climb, Vec3::ZERO)), [true; 2], "{climb}");
+        }
+        let far = Vec3::new(3e5, -2e5, 1e5);
+        assert_eq!(creased(&halves(1e-6, far)), [true; 2]);
+        assert_eq!(creased(&halves(1e-10, far)), [false; 2]);
+        assert_eq!(creased(&halves(0.0, Vec3::ZERO)), [false; 2]);
+        // A rim level at its four joints and lower by 1 at every other one, as round a crossing
+        // tube. At the two high ones its next side leaves it up, out or both by `turn`.
+        for turn in [0.0, 1e-9, 1e-6, 1e-4, 6e-4] {
+            for to in [Vec3::Z, Vec3::new(1.0, 0.0, 1.0), Vec3::X] {
+                let at = |k: usize| {
+                    [
+                        Vec3::new(10.0, 0.0, 0.0),
+                        Vec3::new(0.0, 10.0, -1.0),
+                        Vec3::new(-10.0, 0.0, 0.0),
+                        Vec3::new(0.0, -10.0, -1.0),
+                    ][k % 4]
+                };
+                let on = |k: usize| [Vec3::Y, -Vec3::X, -Vec3::Y, Vec3::X][k % 4] * 5.5;
+                let rim: Vec<Curve> = (0..4)
+                    .map(|k| {
+                        let off = to * if k % 2 == 0 { 5.5 * turn } else { 0.0 };
+                        cubic(at(k), on(k) + off, on(k + 1), at(k + 1))
+                    })
+                    .collect();
+                assert_eq!(creased(&rim), [false; 4], "{turn} to {to:?}");
+            }
         }
     }
 
