@@ -265,6 +265,34 @@ fn a_leaning_profile_inside_an_arc_s_corner_is_refused_by_name() {
     }
 }
 
+/// What of a profile stands inside an arc's corner counts from the resolution on, measured in the
+/// profile's own plane whatever its lean: the cut crosses its edge that far from its end.
+#[test]
+fn a_leaning_profile_the_resolution_inside_an_arc_s_corner_is_inside() {
+    let (arc, c, line) = (Go::Arc(20.0, 1.0), Go::Corner(1.0), Go::Line(30.0));
+    for path in [[arc, c, line], [line, c, arc]] {
+        for lean in [-0.8, -0.5, 0.1, 0.5, 0.8] {
+            for under in [9e-6, 9.99e-6, 9.999_99e-6] {
+                right(&path, false, Shape::Bar(-4.0, under, 3.0), lean);
+            }
+            for inside in [1e-5, 1.1e-5, 1e-5 / fmath::cos(lean)] {
+                for proofs in MODES {
+                    let bar = Shape::Bar(-4.0, inside, 3.0);
+                    let made = built_leaning(&path, false, bar, lean, proofs);
+                    let named = matches!(
+                        made,
+                        Err(MakeError::Unsupported(Unsupported::CornerCurved {
+                            corner: 0
+                        }))
+                    );
+                    let made = made.map(|b| b.volume);
+                    assert!(named, "{proofs:?} {path:?} {lean} {inside}: {made:?}");
+                }
+            }
+        }
+    }
+}
+
 /// A profile whose plane holds the path's direction at the start sweeps nothing there.
 #[test]
 fn a_profile_along_the_arc_s_start_is_refused_by_name() {

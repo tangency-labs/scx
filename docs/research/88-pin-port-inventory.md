@@ -183405,9 +183405,11 @@ was refused (`TouchesBlend`); on a net it could cut the round instead, which was
   there, and so does a lead swept alone (`Cornered::carried`): that one was set square to the path, which made a D 9.6 % too large.
 - **Where it holds** (`Cornered::leans_clear`, decided before anything is swept). Outside a corner a point of the profile goes straight on past the
   joint from both sides, whatever its lean, and the runs meet on the plane that halves the corner. Inside a corner beside an arc it does not: `d` in
-  and `s` ahead, it goes round the arc at `hypot(r - d, s)` and along the line at `d`. A profile reaching in by more than the zone is refused
+  and `s` ahead, it goes round the arc at `hypot(r - d, s)` and along the line at `d`. A profile reaching in by the resolution or more, measured in its own plane, is refused
   `CornerCurved` with the corner's number, as is one beside an arc that bends out of the corner's plane. Cut on the square profile's curve such
   bodies came out up to 4.5 % off without a word. Where the profile reaches past a bend's axis, or outruns a line, a leaning one stays `Placement`: those routes read it as square.
+- **Just under the resolution inside.** Leaning in the path's plane (five paths, ten leans, both modes) a bar builds up to 9.999999e-6 and is refused from 1e-5 on. Leaning along
+  its height, or both ways, widths from 3e-6 (the least tried) to the resolution still end in some rows in `CornerJoin` or leave the full check with undecided pairs; no volume was wrong.
 - **Pipes.** A leaning disc turned about the arc is a spline wall, and the Boolean that cuts it does not always decide. Of 36 rows (a pipe and two rods, the D
   and an open path, three leans, both modes) 23 build at the volume by hand and 13 are refused by name (`not intersected`), none is wrong. Four of the 23 leave the full
   check with pairs or loops it does not decide.

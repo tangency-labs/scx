@@ -447,6 +447,20 @@ pub(crate) fn built_leaning(
     lean: f64,
     proofs: Proofs,
 ) -> Result<Built, MakeError> {
+    let (sin, cos) = fmath::sin_cos(lean);
+    let normal = Vec3::new(cos, -sin, 0.0);
+    let plane = Frame::new(Point3::ORIGIN, normal, Vec3::new(sin, cos, 0.0)).unwrap();
+    built_on(path, closed, shape, &plane, proofs)
+}
+
+/// `shape` on `plane` at the start of `path`.
+pub(crate) fn built_on(
+    path: &[Go],
+    closed: bool,
+    shape: Shape,
+    plane: &Frame,
+    proofs: Proofs,
+) -> Result<Built, MakeError> {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -482,12 +496,9 @@ pub(crate) fn built_leaning(
         })
         .collect();
     let path = Path::new(&pieces, doc.resolution()).unwrap();
-    let (sin, cos) = fmath::sin_cos(lean);
-    let normal = Vec3::new(cos, -sin, 0.0);
-    let plane = Frame::new(Point3::ORIGIN, normal, Vec3::new(sin, cos, 0.0)).unwrap();
     let made = sweep(
         &shape.region(doc.resolution()),
-        &plane,
+        plane,
         &path,
         &PathFrame::Shaped(scx_make::Shape::PLAIN),
         cx,

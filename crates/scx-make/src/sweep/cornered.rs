@@ -162,6 +162,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::tol;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -4029,8 +4030,8 @@ impl<'a> Cornered<'a> {
     ///
     /// # Errors
     ///
-    /// [`Unsupported::CornerCurved`] at a corner beside an arc that the profile reaches inside of,
-    /// or whose arc bends out of the corner's plane; [`Refusal::Placement`] where the path is cut at
+    /// [`Unsupported::CornerCurved`] at a corner beside an arc that the profile reaches inside of by
+    /// the resolution or more in its own plane, or whose arc bends out of the corner's plane; [`Refusal::Placement`] where the path is cut at
     /// its corners for what the profile reaches past a bend or a line, which is read for a square one
     /// alone; a spent budget and a stop.
     fn leans_clear(&self, meet: &[bool], asks: &mut Asks<'_>) -> Result<(), MakeError> {
@@ -4045,11 +4046,12 @@ impl<'a> Cornered<'a> {
                 tilt: (self.plane.z().as_vec() - first.tangent.as_vec()).length(),
             }));
         }
+        // a unit a piece for the corners, paid before they are listed, and the outline read once
+        let edges = self.outer.len() as u64;
+        crossing::charge(asks, self.pieces.len() as u64 + edges, self.stop)?;
         let Some(all) = cuts(self.path, self.res, &[], true) else {
             return Ok(());
         };
-        let edges = self.outer.len() as u64;
-        crossing::charge(asks, self.pieces.len() as u64 + edges, self.stop)?;
         let far = walls::farthest(self.outer) + self.offset;
         for i in 0..self.pieces.len() {
             let (Some(m), Some(before)) = (all.corner_at(i), self.before(i)) else {
@@ -4063,8 +4065,16 @@ impl<'a> Cornered<'a> {
             let (_, axis, ..) = m.frame()?;
             let section = self.placed(i)?;
             // the turn at the corner carries the arriving section onto this one, and its inside along
-            let inside = section.reach(m.at, axis.cross(m.to.as_vec()));
+            let inward = axis.cross(m.to.as_vec());
+            let inside = section.reach(m.at, inward);
             section.halted()?;
+            // a width of the profile's own plane is `share` of it across the path: that far from its
+            // corner the cut crosses the profile's edge. Exactly the resolution is inside; so far out
+            // that it cannot be told, more is
+            let share = fmath::hypot(section.x.dot(inward), section.y.dot(inward));
+            let at = [m.at.x, m.at.y, m.at.z].map(|c| c.abs() + far);
+            let least = tol::least_apart_along(self.res, inward, at);
+            let reaches = least.map_or(inside > self.zone * share, |l| inside >= l.mm() * share);
             // how far turning the arc's axis onto the corner's moves a point of the arc's sweep
             // ([`Section::axis_along`])
             let out_of_plane = arcs.iter().flatten().any(|&(centre, arc, _)| {
@@ -4072,7 +4082,7 @@ impl<'a> Cornered<'a> {
                 let chord = arc.cross(axis).length() * (2.0 / (1.0 + arc.dot(axis).abs())).sqrt();
                 chord * (m.at.distance(centre) + far) > self.zone
             });
-            if inside > self.zone || out_of_plane {
+            if reaches || out_of_plane {
                 return Err(MakeError::Unsupported(Unsupported::CornerCurved {
                     corner: m.corner,
                 }));
