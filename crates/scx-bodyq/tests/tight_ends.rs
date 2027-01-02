@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use scx_bodyq::{TightBox, tight_body_boxes, tight_box_charged};
+use scx_bodyq::{BodyqError, TightBox, tight_body_boxes, tight_box_charged};
 use scx_brep::iso_face::{box_loops, iso_sheet};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity};
@@ -183,6 +183,61 @@ fn a_face_of_many_equal_tops_is_boxed_near_them() {
             "side {k}: {out:?} {inn:?} {at:?}"
         );
     }
+    // All of it is paid for, the counting of the net's pieces too, and a short grant or a stop ends
+    // the search as such.
+    let face = Entity::Face(body.faces().next().unwrap().id());
+    let ask = |grant: u64, stop: &Stop| {
+        let mut budget = Budget::new(grant);
+        let got = tight_box_charged(&body, face, &mut Scratch::new(), &mut budget, stop);
+        (got, budget.used())
+    };
+    let (whole, used) = ask(MOST, &Stop::new());
+    assert_eq!(ask(used, &Stop::new()), (whole, used));
+    assert!(whole.is_ok());
+    for grant in [0, 4_096, 4_200, used / 2, used - 1] {
+        let short = ask(grant, &Stop::new()).0;
+        assert_eq!(short, Err(BodyqError::Exhausted { limit: grant }));
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(ask(MOST, &stop).0, Err(BodyqError::Cancelled));
+}
+
+/// A face whose top is a whole circle, `z = -10 (x^2 + y^2 - 1)^2` over the square of 4: every cell
+/// on the circle stays in question until it is far smaller than a search of one piece may go. The
+/// search ends at its limit, and its box holds the face and is near it.
+#[test]
+fn a_face_with_a_ring_of_tops_is_boxed_by_the_work_a_search_may_do() {
+    let bezier = || KnotVector::new(4, [[0.0; 5], [1.0; 5]].concat()).unwrap();
+    // The points of x^2 and of x^4 over -2 to 2, in degree 4.
+    let two = [4.0, 0.0, -4.0 / 3.0, 0.0, 4.0];
+    let four = [16.0, -16.0, 16.0, -16.0, 16.0];
+    let at = [-2.0, -1.0, 0.0, 1.0, 2.0];
+    let mut points = Vec::new();
+    for i in 0..5 {
+        for j in 0..5 {
+            let square = four[i] + four[j] + 2.0 * two[i] * two[j] - 2.0 * (two[i] + two[j]) + 1.0;
+            points.push([at[i], at[j], -10.0 * square]);
+        }
+    }
+    let net = NurbsSurface::<3>::new(bezier(), bezier(), Net::new(5, 5, points).unwrap(), None);
+    let net = net.unwrap();
+    let (loops, budget) = (box_loops(&net.domain()).unwrap(), &mut Budget::unlimited());
+    let on = Surface::Nurbs(Arc::new(net.clone()));
+    let body = iso_sheet(&on, &net, loops, true, budget, Document::default())
+        .unwrap()
+        .0;
+    let face = Entity::Face(body.faces().next().unwrap().id());
+    let mut budget = Budget::new(MOST);
+    tight_box_charged(&body, face, &mut Scratch::new(), &mut budget, &Stop::new()).unwrap();
+    // The limit for a net of one piece, and little for the other five sides.
+    let used = budget.used();
+    assert!((12_304..14_000).contains(&used), "{used}");
+    let got = boxed(&body).unwrap();
+    let (out, inn) = (got.outer.max().z, got.inner.max().z);
+    // By hand the top is at 0.
+    assert!(out >= 0.0 && inn <= 1e-12, "{out:e} {inn:e}");
+    assert!(out < 1e-2 && inn > -1e-2, "{out:e} {inn:e}");
 }
 
 /// Flat, nearly flat and bent nets, rational or not, moved to either side and turned: no point of

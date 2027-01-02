@@ -1773,9 +1773,8 @@ impl Run<'_> {
             } = next;
             if cells.farthest_first() {
                 if !cells.counted {
-                    let pieces = pieces(face.surface(), uv);
-                    self.charge(pieces.iter().copied().map(u64::from).sum())?;
-                    cells.allow(pieces);
+                    self.charge(knots_read(face.surface()))?;
+                    cells.allow(pieces(face.surface(), uv));
                 }
                 // No cell that waits may reach farther than this one.
                 let near = next.most <= best || next.most <= lower.max(reached) + tol;
@@ -2016,6 +2015,20 @@ impl Cells {
         self.by_reach.extend(self.waiting.drain(..));
         self.by_reach.pop()
     }
+}
+
+/// The work of counting a surface's [`pieces`], paid before it: one for each knot of its net.
+fn knots_read(surface: &Surface) -> u64 {
+    if let Surface::Procedural(p) = surface
+        && let Definition::Offset(o) = p.definition()
+    {
+        return knots_read(o.base());
+    }
+    let Surface::Nurbs(n) = surface else {
+        return 2;
+    };
+    let along = |axis| n.knot_vector(axis).knots().len() as u64;
+    along(ParamAxis::U) + along(ParamAxis::V)
 }
 
 /// How many pieces with a formula each `surface` has over `uv`, along u and along v: a net's
@@ -2887,6 +2900,31 @@ mod tests {
             }
             assert_eq!(read, MOST_CELLS + PIECE_CELLS * pieces[0] * pieces[1]);
         }
+    }
+
+    /// #1593: the search of an edge whose ranges stay a hundred tolerances wide however short the
+    /// cell ends. It takes cells at its own tolerance for [`SPANS`] of them, and at 4, 16, 64 and
+    /// 256 times as wide a one from there, [`SPANS_MORE`] apart.
+    #[test]
+    fn a_search_of_an_edge_that_is_never_done_ends_at_a_wider_tolerance() {
+        let (tol, wide) = (1e-8, 1e-6);
+        let (mut aim, mut waiting, mut read) = (Aim::new(tol), 1_u32, 0_u32);
+        while waiting > 0 {
+            let now = aim.next();
+            if read < SPANS {
+                assert_eq!(now.to_bits(), tol.to_bits());
+            }
+            read += 1;
+            // Taken whole, or both halves wait.
+            waiting = if wide <= now {
+                waiting - 1
+            } else {
+                waiting + 1
+            };
+            assert!(read < 200_000);
+        }
+        let wider = SPANS + 3 * SPANS_MORE;
+        assert_eq!(read, 2 * wider + 1);
     }
 
     /// Two arcs that meet at a double knot, at the control point `(h, 2, 0)` of weight 0.7: every
