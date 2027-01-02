@@ -589,8 +589,6 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
     if count != 1 {
         return Err(sheet(SheetWhy::Pieces { count }));
     }
-    // One more than the edges: a part of the budget is kept for what follows.
-    let each = budget.remaining() / (many.len() as u64 + 1);
     // At each edge, a face of every part that is there, once for each time it is.
     let mut there = Vec::with_capacity(many.len());
     let mut through_at = None;
@@ -602,7 +600,8 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
         };
         pay(e.fins().len(), budget, stop)?;
         let on = uses_at(e);
-        let read = partners(curve, *interval, &on, each, budget, stop);
+        // no share of its own: a budget that ends here is told as that, not as a sheet that is unclear
+        let read = partners(curve, *interval, &on, u64::MAX, budget, stop);
         let read = read.map_err(unread)?;
         if read.contains(&Partner::Unclear) {
             return Err(refused(SharedWhy::Unclear));

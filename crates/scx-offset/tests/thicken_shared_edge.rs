@@ -508,11 +508,6 @@ fn a_caller_is_told_the_work_and_a_grant_that_ends_ends_it() {
         let (made, spent) = granted(&sheet, both(1.0), grant);
         match made {
             Ok(done) => assert_eq!(done.body.faces().len(), 16, "{grant}"),
-            // an edge's share that is spent leaves its pairs open
-            Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Shared {
-                why: SharedWhy::Unclear,
-                ..
-            }))) => ended += 1,
             Err(e) if e.kind() == ErrorKind::Exhausted => ended += 1,
             Err(e) => panic!("{grant} of {told}: {e:?}"),
         }
@@ -520,6 +515,31 @@ fn a_caller_is_told_the_work_and_a_grant_that_ends_ends_it() {
         assert!(spent <= grant + told / 10, "{grant} of {told}: {spent}");
     }
     assert!(ended > 20, "{ended}");
+}
+
+/// A floor with its rib is clear, so a limit that is too small is what ends it: at every one below the
+/// first that builds it is out of budget, never a sheet of which it is not clear what runs on.
+#[test]
+fn a_floor_and_its_rib_end_as_out_of_budget_until_they_build() {
+    let sheet = tee(20.0, 0.0);
+    let whole = granted(&sheet, both(1.0), u64::MAX);
+    let told = whole.1;
+    let same = |(made, spent): (Result<Done<Thickened>, OffsetError>, u64)| {
+        let Done { body, report, .. } = made.unwrap();
+        let faces = body.faces().len();
+        (faces, vol(&body).to_bits(), report.work, spent)
+    };
+    let first = (0..4 * told).find_map(|grant| {
+        let (made, spent) = granted(&sheet, both(1.0), grant);
+        match made {
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e:?}");
+                None
+            }
+            made => Some((made, spent)),
+        }
+    });
+    assert_eq!(same(first.unwrap()), same(whole));
 }
 
 #[test]
@@ -564,7 +584,7 @@ fn a_fan_of_many_sheets_ends_with_its_grant() {
     let grant = told / 2;
     let (made, spent) = granted(&sheet, one, grant);
     let e = made.unwrap_err();
-    assert!(refused(&e, SharedWhy::Unclear), "{e:?}");
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
     assert!(spent <= grant + 2, "{grant}: {spent}");
     // the stitch asks the same: a grant that ends there gives a body or says so, and no more
     let refs: Vec<&Brep> = fan.iter().collect();
