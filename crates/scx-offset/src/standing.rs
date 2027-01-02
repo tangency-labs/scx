@@ -43,6 +43,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
+use crate::bend_holes::Look;
 use crate::error::{BlendWhy, OffsetError, OffsetUnsupported};
 use crate::join::Join;
 use crate::shell::solid_boolean;
@@ -175,12 +176,11 @@ fn rounds(body: &Brep, asked: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
         .collect()
 }
 
-/// Whether the faces across `edge` are tangent all along it (an undecided edge is not).
-pub(crate) fn tangent(body: &Brep, edge: EdgeId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
-    tangent_within(body, edge, &mut cx.budget(), cx.stop)
-}
-
-/// [`tangent`], charged to `budget`.
+/// Whether the faces across `edge` are tangent all along it (an undecided edge is not), on `budget`.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
 pub(crate) fn tangent_within(
     body: &Brep,
     edge: EdgeId,
@@ -198,12 +198,17 @@ pub(crate) fn tangent_within(
 /// A round of an asked face and a plane face that what stands on the plane reaches over, with
 /// what stands there (`None` where it cannot be told from the rest of the body). Only a body
 /// with a face on the plane facing the other way beside the round pays for more than a walk
-/// over the rounds' edges.
+/// over the rounds' edges: on `budget`, the proofs of tangency along them, each once.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
 pub(crate) fn over_round(
-    body: &Brep,
+    look: &mut Look<'_>,
     asked: &BTreeSet<FaceId>,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Option<(FaceId, Option<Standing>)>, OffsetError> {
+    let body = look.body;
     let rounds = rounds(body, asked);
     for &r in &rounds {
         let Some(round) = body.face(r) else { continue };
@@ -220,12 +225,12 @@ pub(crate) fn over_round(
             let Some(on) = OnPlane::of(body, stand, flats.iter().copied()) else {
                 continue;
             };
-            if on.under.is_empty() || !tangent(body, edge, cx)? {
+            if on.under.is_empty() || !look.tangent(edge, budget)? {
                 continue;
             }
             let mut rolls = false;
             for &(e, _) in near.iter().filter(|(_, f)| asked.contains(f)) {
-                rolls = rolls || tangent(body, e, cx)?;
+                rolls = rolls || look.tangent(e, budget)?;
             }
             if rolls {
                 return Ok(Some((r, standing_on(body, stand, asked, &rounds))));
@@ -240,11 +245,19 @@ pub(crate) fn over_round(
 /// its contact line (the pin's #22810). Returned with what stands on that plane
 /// ([`standing_on`]; `None` where it cannot be told from the rest of the body) and the
 /// plane's distance. The first asked plane in order that has one.
+///
+/// **Cost.** On `budget`, the proofs of tangency along the edges of the asked planes that a curved face is
+/// beside, each once.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
 pub(crate) fn over_moved_round(
-    body: &Brep,
+    look: &mut Look<'_>,
     asks: &[(FaceId, Length)],
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Option<(FaceId, Option<Standing>, Length)>, OffsetError> {
+    let body = look.body;
     let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     for &(p, d) in asks {
         let Some(face) = body.face(p).filter(|_| is_plane(body, p)) else {
@@ -254,7 +267,7 @@ pub(crate) fn over_moved_round(
         // feature's curved wall meets it at an angle, and stands).
         let mut rounds = BTreeSet::new();
         for (edge, r) in beside(face) {
-            if !asked.contains(&r) && !is_plane(body, r) && tangent(body, edge, cx)? {
+            if !asked.contains(&r) && !is_plane(body, r) && look.tangent(edge, budget)? {
                 rounds.insert(r);
             }
         }
@@ -743,6 +756,72 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(done.report.warnings.contains(&named), "{:?}", done.report);
+    }
+
+    /// A block whose top edge at the front is rounded, with a boss on the top out over the round. The boss is
+    /// found as the front drafts and as the top moves, on the budget: no edge is asked twice, each limit
+    /// short of it is spent and doesn't say that nothing stands there, and a stop is a stop.
+    #[test]
+    fn what_stands_over_a_round_is_looked_for_on_the_budget() {
+        type Ask<'a> = &'a dyn Fn(&mut Look<'_>, &mut Budget) -> Result<Option<usize>, OffsetError>;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let plate = block([0.0; 3], [30.0, 20.0, 10.0], cx);
+        let edge = plate.edges().find(|e| {
+            let on = |p: Point3| p.y == 0.0 && p.z == 10.0;
+            on(e.start().point()) && on(e.end().point())
+        });
+        let ask = scx_blend::BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: scx_blend::Size::Radius(Length::from_mm(2.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let round = scx_blend::blend(&plate, &[ask], cx).unwrap().done.body;
+        let boss = block([10.0, 1.0, 10.0], [5.0, 8.0, 4.0], cx);
+        let body = solid_boolean(&round, &boss, BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let facing = |n: Vec3, at: f64| {
+            let mut on = body.faces().filter(|f| {
+                outward_plane(&body, f.id()).is_ok_and(|p| {
+                    (p.outward - n).length() < 1e-9
+                        && ((p.point - Point3::ORIGIN).dot(n) - at).abs() < 1e-9
+                })
+            });
+            on.next().unwrap().id()
+        };
+        let (front, top) = (facing(-Vec3::Y, 0.0), facing(Vec3::Z, 10.0));
+        let asks = [(top, Length::from_mm(1.0))];
+        let drafts = |look: &mut Look<'_>, budget: &mut Budget| {
+            let over = over_round(look, &BTreeSet::from([front]), budget)?;
+            Ok(over.map(|(_, on)| on.unwrap().faces.len()))
+        };
+        let moves = |look: &mut Look<'_>, budget: &mut Budget| {
+            let over = over_moved_round(look, &asks, budget)?;
+            Ok(over.map(|(_, on, _)| on.unwrap().faces.len()))
+        };
+        let (stop, stopped) = (Stop::new(), Stop::new());
+        stopped.set();
+        for (ask, name) in [(&drafts as Ask<'_>, "draft"), (&moves, "move")] {
+            let run = |look: &mut Look<'_>, grant: u64| {
+                let mut budget = Budget::new(grant);
+                (ask(look, &mut budget), budget.used())
+            };
+            let mut look = Look::of_nets(&body, &stop);
+            let (found, whole) = run(&mut look, u64::MAX);
+            assert_eq!(found, Ok(Some(5)), "{name}");
+            assert!(whole > 0, "{name}");
+            assert_eq!(run(&mut look, 0), (Ok(Some(5)), 0), "{name}");
+            for grant in 0..whole {
+                let (short, _) = run(&mut Look::of_nets(&body, &stop), grant);
+                assert_eq!(short, Err(OffsetError::Exhausted), "{name}: {grant}");
+            }
+            let enough = run(&mut Look::of_nets(&body, &stop), whole);
+            assert_eq!(enough, (Ok(Some(5)), whole), "{name}");
+            let halted = run(&mut Look::of_nets(&body, &stopped), u64::MAX);
+            assert_eq!(halted.0, Err(OffsetError::Stopped), "{name}");
+        }
     }
 
     /// Short of budget at any step, the part comes off and goes back or the budget is what ends it:

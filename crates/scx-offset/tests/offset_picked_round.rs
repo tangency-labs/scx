@@ -428,6 +428,25 @@ fn a_picked_fillet_moves_with_a_top_a_pad_stands_on_over_its_round() {
     assert_eq!(counts(&m), counts(&b));
 }
 
+/// The work that move says is the least limit that makes it: the look for the pad over the round is in it, and
+/// ends with the limit rather than find nothing there.
+#[test]
+fn a_top_a_pad_stands_on_moves_on_the_work_it_says() {
+    let b = l_prism_with_a_pad_on_its_top_round();
+    let asks = [plane(&b, 2, 40.0), the_fillet(&b, 10.0)].map(|f| (f, Length::from_mm(2.0)));
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
+}
+
 /// The step z = 20 of [`l_prism_with_a_concave_fillet`] split by the plane x = 50 leaves the
 /// fillet's contact line on it in two pieces on two faces. They are one support (issue 1402):
 /// picked alone and moved +2, the fillet goes back at 12 as on the step whole, and the split
