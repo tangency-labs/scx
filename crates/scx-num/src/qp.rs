@@ -8,17 +8,23 @@
 // outcome ([`Solve`]); a dimension that does not match, or a table read past its end, is a
 // [`QpError`]. An infinite pivot of `G` is refused (the pin gives its unknown 0). A solution is
 // given only where each row meets a limit with no `y` in it (`shown`), and an infeasibility is
-// `proven` only where it excludes each `y` up to a size of 1000 (`SIZE`). The arithmetic of the
-// steps, and the order of every sum, are the pin's.
+// `proven` only where it excludes each `y` up to a size of 1000 (`SIZE`). Each step takes the
+// worst of a shortlist of the held rows, as the pin does beside a curved face alone, by its slack
+// over the row's length in the programme's metric (the pin: by the slack); a row joins by one
+// reflection (the pin: a rotation an unknown); `J` is kept by columns; a sum runs in eight lanes; a
+// solve may start from named rows. So the steps, and the last digits of a solution, are not the pin's.
 //! Strictly convex quadratic programmes, `min 1/2 y' G y + g' y` subject to `C y >= b`, by the
 //! dual active-set method of Goldfarb and Idnani: from the unconstrained minimum, the most
-//! violated row joins each step and rows whose multipliers would turn negative leave.
+//! violated row joins each step and rows whose multipliers would turn negative leave. The method
+//! ends at the one solution, or shows that there is none, whichever violated row joins; which one
+//! decides the number of steps and the last digits.
 //!
 //! [`dual_qp`] solves over a source of many rows of which few bind ([`QpRows`]): on a working
 //! set, the rows violated at its solution added (the most violated first, up to [`BLOCK`] at a
 //! time) until none is. Its answer is the full programme's: a solution meets every row, and a
 //! working set with no solution is one the full set has none of either. [`dual_qp_until`] is the
-//! same solve within a [`Budget`], which a [`Stop`] ends.
+//! same solve within a [`Budget`], which a [`Stop`] ends, and [`dual_qp_from`] that solve started
+//! from rows named by the caller.
 //!
 //! A solve charges one unit for its start, each step and each scan of the source (the
 //! [`QpWork::steps`] and the scans), and one for each
@@ -33,7 +39,7 @@
 //! | [`QpWork`] | `QpStats` |
 //! | [`QpRows`], [`DenseRows`] | `QpRows`, `DenseRows` |
 //! | [`dual_qp`] | `dual_qp_source` (and `dual_qp_source_inner`, `dual_qp_rows_with_stats`) |
-//! | `start`, `run`, `violation` (private) | `dual_start`, `dual_run`, `violation` |
+//! | `start`, `run`, `violation`, `Held` (private) | `dual_start`, `dual_run`, `violation`, `scan_rows` |
 
 use core::fmt;
 
@@ -42,6 +48,7 @@ use crate::dense::{CholeskyError, cholesky_factor};
 use crate::error::ErrorKind;
 use crate::fmath;
 use crate::matrix::Matrix;
+use crate::vector3d::sqrt;
 
 /// The most rows taken into the working set in one round (the pin's).
 pub const BLOCK: usize = 2000;
@@ -103,6 +110,9 @@ pub struct Solve {
     pub outcome: QpOutcome,
     /// The work it took.
     pub work: QpWork,
+    /// The slots of the rows that held it at the end: those a solution lies on, or those that show
+    /// there is none. A like programme solved from them takes fewer steps ([`dual_qp_from`]).
+    pub held_by: Vec<usize>,
 }
 
 /// A programme that could not be run.
@@ -192,49 +202,33 @@ fn violation(row: &[f64], b: f64, y: &[f64]) -> f64 {
     s + (y.len() + 1) as f64 * f64::EPSILON * size
 }
 
-/// The rows a scan sums side by side ([`scan`]).
-const LANES: usize = 4;
+/// The sums a [`dot`] runs side by side.
+const LANES: usize = 8;
 
-/// [`violation`] of rows `i .. i + lanes` of the row-major `C` with `n` columns
-/// (`lanes <= LANES`), each row summed in the same order with the same operations as
-/// [`violation`] sums it, so the values are the same bits. Only the rows' sums are
-/// interleaved, so the processor overlaps four dependent chains of additions instead of
-/// waiting on one (the pin's `scan_rows`).
-fn scan(
-    cm: &[f64],
-    b: &[f64],
-    y: &[f64],
-    i: usize,
-    lanes: usize,
-    n: usize,
-) -> Result<[f64; LANES]> {
-    let mut out = [0.0; LANES];
-    if lanes != LANES {
-        for (j, o) in out.iter_mut().enumerate().take(lanes) {
-            *o = violation(row_of(cm, i + j, n)?, at(b, i + j)?, y);
-        }
-        return Ok(out);
-    }
-    let (r0, r1, r2, r3) = (
-        row_of(cm, i, n)?,
-        row_of(cm, i + 1, n)?,
-        row_of(cm, i + 2, n)?,
-        row_of(cm, i + 3, n)?,
-    );
-    let bs = [at(b, i)?, at(b, i + 1)?, at(b, i + 2)?, at(b, i + 3)?];
-    let mut s = bs.map(|v| -v);
-    let mut size = bs.map(f64::abs);
-    for ((((&c0, &c1), &c2), &c3), &yk) in r0.iter().zip(r1).zip(r2).zip(r3).zip(y) {
-        let t = [c0 * yk, c1 * yk, c2 * yk, c3 * yk];
-        for ((sj, zj), tj) in s.iter_mut().zip(size.iter_mut()).zip(t) {
-            *sj += tj;
-            *zj += tj.abs();
+/// The sum of the products of `a` and `b`, in 8 sums side by side. Its rounding is within
+/// [`violation`]'s bound, `(n + 1) EPSILON` times the sum of the products' sizes, which holds in any order.
+/// The end of the longer one, past the other's, is left out.
+#[must_use]
+pub fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().min(b.len());
+    let (a, b) = (a.split_at(n).0, b.split_at(n).0);
+    let (a8, a_rest) = a.as_chunks::<LANES>();
+    let (b8, b_rest) = b.as_chunks::<LANES>();
+    let mut sums = [0.0; LANES];
+    for (x, y) in a8.iter().zip(b8) {
+        for ((s, x), y) in sums.iter_mut().zip(x).zip(y) {
+            *s += x * y;
         }
     }
-    for ((o, sj), zj) in out.iter_mut().zip(s).zip(size) {
-        *o = sj + (y.len() + 1) as f64 * f64::EPSILON * zj;
+    let rest: f64 = a_rest.iter().zip(b_rest).map(|(x, y)| x * y).sum();
+    sums.iter().sum::<f64>() + rest
+}
+
+/// `a += t b`.
+pub fn add(a: &mut [f64], t: f64, b: &[f64]) {
+    for (x, y) in a.iter_mut().zip(b) {
+        *x += t * y;
     }
-    Ok(out)
 }
 
 /// The rows of a programme, addressed by stable slots, some of which hold no row. A slot's
@@ -254,9 +248,28 @@ pub trait QpRows {
     /// programme has unknowns.
     fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64>;
 
-    /// The rows not `taken` violated at `y` by more than `tol` past their rounding bound, as
-    /// `(slack, slot)`. A source may skip building a row only where a bound proves it met. A row
-    /// whose slack is not finite is not shown met, so it is among them.
+    /// [`row`](QpRows::row), where building one makes more than a few products an unknown: `pay`
+    /// takes the count of those about to be made, and its error ends it. The solver pays for the
+    /// rest. Here none.
+    ///
+    /// # Errors
+    /// Those of `pay`; [`QpError::Defect`] for a source's own table read past its end.
+    fn row_paid(
+        &self,
+        slot: usize,
+        scratch: &mut Vec<f64>,
+        pay: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Option<f64>> {
+        let _ = pay;
+        Ok(self.row(slot, scratch))
+    }
+
+    /// Rows not `taken` violated at `y` by more than `tol` past their rounding bound, each as how
+    /// far it is from met and its slot; none only where every row is met. How far is the slack, or
+    /// another negative number of the source's own measure: the least joins first. A source of many
+    /// rows much alike may give the worst of each kind alone, as the others are seen once it is
+    /// held. It may skip building a row only where a bound proves it met. A row whose slack is not
+    /// finite is not shown met, so it is among them.
     ///
     /// # Errors
     /// [`QpError::Dimensions`] for a row not as long as `y`.
@@ -344,12 +357,155 @@ impl QpRows for DenseRows<'_> {
     }
 }
 
+/// How many of the most violated rows a scan of all of them leaves for the next steps to pick from
+/// (the pin's 1024, beside a curved face alone).
+///
+/// A fill beside a curved wall holds thousands of rows, and a step moves `y` by one of them: a scan
+/// of them all before every step was nearly all of the time. Any violated row is a right one to
+/// take (the method ends at the programme's one solution, or shows there is none, whichever it
+/// takes), and a round ends only after a scan of all rows finds none violated. The order in which
+/// the rows join changes the last digits of a solution.
+const SHORTLIST: usize = 256;
+/// The share of the last full scan's worst that the shortlist's worst must pass to be taken, else
+/// all rows are scanned again: a step for a row hardly violated is nearly wasted (the pin's).
+const FAR_LESS: f64 = 0.1;
+
+/// The rows of the working set, in the order they joined.
+///
+/// How far a row is from met is its slack times `weight`, about the way `y` has to go in the
+/// programme's own length `sqrt(y' G y)`: the slack alone says more of how the row is written.
+struct Held {
+    n: usize,
+    /// The rows, row-major, and their right-hand sides.
+    c: Vec<f64>,
+    b: Vec<f64>,
+    /// `1 / sqrt(sum_k c_k^2 (G^-1)_kk)`.
+    weight: Vec<f64>,
+    /// The shortlist, and the last full scan's worst.
+    near: Vec<usize>,
+    last: f64,
+    /// The largest `|c|` and `|b|`.
+    size: [f64; 2],
+}
+
+/// What a scan of the held rows found.
+enum Pick {
+    /// The row furthest from met.
+    Worst(usize),
+    /// No row is violated.
+    Met,
+    /// A number is not finite, which says nothing of a row.
+    Unknown,
+}
+
+impl Held {
+    const fn new(n: usize) -> Self {
+        Self {
+            n,
+            c: Vec::new(),
+            b: Vec::new(),
+            weight: Vec::new(),
+            near: Vec::new(),
+            last: 0.0,
+            size: [0.0; 2],
+        }
+    }
+
+    fn row(&self, i: usize) -> Result<&[f64]> {
+        row_of(&self.c, i, self.n)
+    }
+
+    /// Takes `row . y >= b` in, its [`State::length`] `length`.
+    fn push(&mut self, row: &[f64], b: f64, length: f64) {
+        self.c.extend_from_slice(row);
+        self.b.push(b);
+        self.near.clear();
+        // a row without a coefficient is met everywhere or nowhere; any weight is a right one, so a
+        // length past the numbers is none
+        let weighed = length > 0.0 && length.is_finite();
+        self.weight.push(if weighed { 1.0 / length } else { 1.0 });
+        let [c, r] = &mut self.size;
+        *c = c.max(largest(row));
+        *r = r.max(b.abs());
+    }
+
+    /// How far row `i` is from met where it is violated by more than `tol` past its rounding,
+    /// negative, else 0; `None` where its slack is not finite. A slack below `sure` is past any
+    /// held row's rounding; without a `sure` each row's own is asked for, which may be too large
+    /// for a number as well.
+    fn read(&self, i: usize, y: &[f64], tol: f64, sure: Option<f64>) -> Result<Option<f64>> {
+        let row = self.row(i)?;
+        let b = at(&self.b, i)?;
+        let slack = match sure {
+            Some(_) => dot(row, y) - b,
+            None => violation(row, b, y),
+        };
+        if !slack.is_finite() {
+            return Ok(None);
+        }
+        let past =
+            slack < -tol && (sure.is_none_or(|sure| slack < sure) || violation(row, b, y) < -tol);
+        // (a product too small for a number is a violated row's still)
+        Ok(Some(if past {
+            (slack * at(&self.weight, i)?).min(-f64::MIN_POSITIVE)
+        } else {
+            0.0
+        }))
+    }
+
+    /// The row furthest from met at `y`, of those violated by more than `tol` past their rounding.
+    fn worst(&mut self, y: &[f64], tol: f64, meter: &mut Meter<'_>) -> Result<Pick> {
+        meter.step(products(self.near.len() + 1, self.n))?;
+        // where no sum of sizes overflows, a finite slack has a finite bound
+        let reach = self.size[0] * y.iter().map(|v| v.abs()).sum::<f64>() + self.size[1];
+        let sure = -tol - 2.0 * (y.len() + 1) as f64 * f64::EPSILON * reach;
+        let sure = sure.is_finite().then_some(sure);
+        let mut worst = (0.0, usize::MAX);
+        for &i in &self.near {
+            let Some(s) = self.read(i, y, tol, sure)? else {
+                return Ok(Pick::Unknown);
+            };
+            if s < worst.0 {
+                worst = (s, i);
+            }
+        }
+        if worst.0 < FAR_LESS * self.last {
+            return Ok(Pick::Worst(worst.1));
+        }
+        meter.charge(products(self.b.len(), self.n))?;
+        // the order of slack, then of joining, is total on distinct rows
+        let mut violated = Vec::new();
+        for i in 0..self.b.len() {
+            let Some(s) = self.read(i, y, tol, sure)? else {
+                return Ok(Pick::Unknown);
+            };
+            if s < 0.0 {
+                violated.push((s, i));
+            }
+        }
+        let order = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        let Some(&worst) = violated.iter().min_by(|a, b| order(a, b)) else {
+            return Ok(Pick::Met);
+        };
+        if SHORTLIST < violated.len() {
+            violated.select_nth_unstable_by(SHORTLIST, order);
+            violated.truncate(SHORTLIST);
+        }
+        self.near = violated.iter().map(|v| v.1).collect();
+        self.last = worst.0;
+        Ok(Pick::Worst(worst.1))
+    }
+}
+
 /// The dual method's state: `J` (`J' G J = I`, turned as rows join), the solution, the active
 /// rows and their multipliers, and the triangle `R`; kept between rounds, it continues the
 /// method on the rows added.
 struct State {
     n: usize,
-    jm: Vec<f64>,
+    /// `J'`, row-major: its rows are `J`'s columns, which the method reads and turns.
+    jt: Vec<f64>,
+    /// The diagonal of `G^-1`.
+    inverse: Vec<f64>,
     y: Vec<f64>,
     active: Vec<usize>,
     u: Vec<f64>,
@@ -358,7 +514,8 @@ struct State {
 
 /// The start: `G = L L'`, `J = L^-T` and the unconstrained minimum `y = -J J' g`; `None` where
 /// `G` is not positive definite.
-fn start(gm: &[f64], g: &[f64], n: usize) -> Result<Option<State>> {
+fn start(gm: &[f64], g: &[f64], n: usize, meter: &mut Meter<'_>) -> Result<Option<State>> {
+    let square = n.saturating_mul(n);
     let mut l = gm.to_vec();
     match cholesky_factor(&mut l, n) {
         Ok(()) => {}
@@ -366,36 +523,49 @@ fn start(gm: &[f64], g: &[f64], n: usize) -> Result<Option<State>> {
         // [`dual_qp`] has refused a `G` of another size
         Err(CholeskyError::Shape { .. }) => return Err(QpError::Defect),
     }
-    let mut jm = vec![0.0; n * n];
-    for c in 0..n {
-        for i in (0..n).rev() {
-            let mut s = if i == c { 1.0 } else { 0.0 };
-            for k in i + 1..n {
-                s -= at(&l, k * n + i)? * at(&jm, k * n + c)?;
-            }
-            *at_mut(&mut jm, i * n + c)? = s / at(&l, i * n + i)?;
+    // J' = L^-1, a row at a time
+    let mut jt = vec![0.0; square];
+    for i in 0..n {
+        meter.charge(products(i + 1, i + 2) / 2)?;
+        let (above, rest) = jt.split_at_mut(i * n);
+        let row = rest.get_mut(..=i).ok_or(QpError::Defect)?;
+        for (k, done) in above.chunks_exact(n.max(1)).enumerate() {
+            let done = done.get(..=k).ok_or(QpError::Defect)?;
+            add(row, -at(&l, i * n + k)?, done);
+        }
+        *at_mut(row, i)? = 1.0;
+        let pivot = at(&l, i * n + i)?;
+        for x in row {
+            *x /= pivot;
         }
     }
-    let mut t = vec![0.0; n];
-    for (c, tc) in t.iter_mut().enumerate() {
-        for r in 0..n {
-            *tc += at(&jm, r * n + c)? * at(g, r)?;
-        }
-    }
+    meter.charge(products(square, 3))?;
     let mut y = vec![0.0; n];
-    for (r, yr) in y.iter_mut().enumerate() {
-        for (c, &tc) in t.iter().enumerate() {
-            *yr -= at(&jm, r * n + c)? * tc;
+    for column in jt.chunks_exact(n.max(1)) {
+        add(&mut y, -dot(column, g), column);
+    }
+    let mut inverse = vec![0.0; n];
+    for column in jt.chunks_exact(n.max(1)) {
+        for (sum, x) in inverse.iter_mut().zip(column) {
+            *sum += x * x;
         }
     }
     Ok(Some(State {
         n,
-        jm,
+        inverse,
+        jt,
         y,
         active: Vec::new(),
         u: Vec::new(),
-        rm: vec![0.0; n * n],
+        rm: vec![0.0; square],
     }))
+}
+
+/// The power of two that takes `x` to a size in `[1, 2)`; `x` not below the normal numbers, nor as
+/// large as `2^1023`.
+const fn to_unit(x: f64) -> f64 {
+    let exponent = (x.to_bits() >> 52) & 0x7ff;
+    f64::from_bits(0x7fe_u64.saturating_sub(exponent) << 52)
 }
 
 /// The rotation taking `(a, b)` to `(hypot, 0)`, its cosine and sine.
@@ -410,6 +580,19 @@ fn givens(a: &mut f64, b: &mut f64) -> (f64, f64) {
     (cs, sn)
 }
 
+/// The rotation of two rows: `(a, b)` to `(cs a + sn b, cs b - sn a)`.
+fn turn(a: &mut [f64], b: &mut [f64], (cs, sn): (f64, f64)) {
+    for (x, y) in a.iter_mut().zip(b) {
+        (*x, *y) = (cs * *x + sn * *y, -sn * *x + cs * *y);
+    }
+}
+
+/// Rows `i` and `i + 1` of the row-major `m` with `n` columns, to write.
+fn pair(m: &mut [f64], i: usize, n: usize) -> Result<(&mut [f64], &mut [f64])> {
+    let rows = m.get_mut(i * n..(i + 2) * n).ok_or(QpError::Defect)?;
+    Ok(rows.split_at_mut(n))
+}
+
 /// The largest size of a number of `v`; 0 for none.
 fn largest(v: &[f64]) -> f64 {
     let mut out = 0.0_f64;
@@ -420,22 +603,26 @@ fn largest(v: &[f64]) -> f64 {
 }
 
 impl State {
-    /// The method's steps over the held rows `C y >= b` (`C` `m x n`, row-major), a row taken as
-    /// violated only past its own rounding bound ([`violation`]). `meter` is asked before and after
-    /// each scan of them, and before each direction and each run of rotations.
+    /// About `sqrt(c' G^-1 c)`, by the diagonal of `G^-1` alone.
+    fn length(&self, row: &[f64]) -> f64 {
+        let squares = row.iter().zip(&self.inverse).map(|(c, d)| c * c * d);
+        sqrt(squares.sum())
+    }
+
+    /// The method's steps over the held rows, a row taken as violated only past its own rounding
+    /// bound ([`violation`]). `meter` is asked before each scan of them, each direction and each
+    /// turn of `J`.
     #[allow(clippy::many_single_char_names)]
     fn run(
         &mut self,
-        cm: &[f64],
-        b: &[f64],
+        held: &mut Held,
         tol: f64,
         steps: &mut usize,
         meter: &mut Meter<'_>,
     ) -> Result<QpOutcome> {
         let n = self.n;
-        let m = b.len();
         let Self {
-            jm,
+            jt,
             y,
             active,
             u,
@@ -445,70 +632,40 @@ impl State {
         let mut d = vec![0.0; n];
         let mut z = vec![0.0; n];
         let mut r = vec![0.0; n];
-        let slack = |y: &[f64], i: usize| -> Result<f64> {
-            let ci = row_of(cm, i, n)?;
-            let mut s = -at(b, i)?;
-            for (&c, &yk) in ci.iter().zip(y) {
-                s += c * yk;
-            }
-            Ok(s)
-        };
-        let max_steps = 50 * (m + n) + 1000;
+        let max_steps = 50 * (held.b.len() + n) + 1000;
         for _ in 0..max_steps {
-            meter.step(products(m, n))?;
             *steps = steps.saturating_add(1);
-            // perf: SD89, every held row is read again at each step (thousands of steps over
-            // thousands of rows on large degenerate programmes); the rows are summed four
-            // side by side ([`scan`]), as the pin's `scan_rows`
-            let mut p = m;
-            let mut worst = -tol;
-            let mut i = 0;
-            while i < m {
-                let lanes = LANES.min(m - i);
-                let values = scan(cm, b, y, i, lanes, n)?;
-                for (j, &s) in values.iter().take(lanes).enumerate() {
-                    if !s.is_finite() {
-                        return Ok(QpOutcome::Infeasible { proven: false });
-                    }
-                    if s < worst {
-                        worst = s;
-                        p = i + j;
-                    }
-                }
-                i += lanes;
+            let p = match held.worst(y, tol, meter)? {
+                Pick::Worst(p) => p,
+                Pick::Met => return Ok(QpOutcome::Solved(y.clone())),
+                Pick::Unknown => return Ok(QpOutcome::Infeasible { proven: false }),
+            };
+            // `J' c`, and the step in y, z = J2 d2: `J` once, and its columns past `q` again
+            meter.charge(products(n, 2 * n - active.len()))?;
+            let cp = held.row(p)?;
+            for (dc, column) in d.iter_mut().zip(jt.chunks_exact(n.max(1))) {
+                *dc = dot(column, cp);
             }
-            if p == m {
-                return Ok(QpOutcome::Solved(y.clone()));
+            z.fill(0.0);
+            for (&dc, column) in d.iter().zip(jt.chunks_exact(n.max(1))).skip(active.len()) {
+                add(&mut z, dc, column);
             }
             let mut up = 0.0;
             loop {
+                let (cm, b) = (&held.c, &held.b);
                 let q = active.len();
-                // `d`, `z`, `r`, and `y` with its slack. No count of a step is past a `usize`: each
-                // is at most six times the length of `J`, a table of eight bytes an element
-                meter.charge((n * (2 * n - q + 3) + q * q / 2) as u64)?;
-                for (c, dc) in d.iter_mut().enumerate() {
-                    let mut s = 0.0;
-                    for k in 0..n {
-                        s += at(jm, k * n + c)? * at(cm, p * n + k)?;
-                    }
-                    *dc = s;
-                }
-                // the step in y, z = J2 d2, and in the multipliers, r = R^-1 d1
-                let mut dz = 0.0_f64;
-                for (k, zk) in z.iter_mut().enumerate() {
-                    let mut s = 0.0;
-                    for c in q..n {
-                        s += at(jm, k * n + c)? * at(&d, c)?;
-                    }
-                    *zk = s;
-                    dz = dz.max(s.abs());
-                }
+                let dz = z.iter().fold(0.0_f64, |m, zk| m.max(zk.abs()));
+                // the step in the multipliers, r = R^-1 d1; no count of a step is past a `usize`:
+                // each is at most six times the length of `J`, a table of eight bytes an element
+                meter.charge((q * q / 2 + 4 * n) as u64)?;
                 for i in (0..q).rev() {
-                    let mut s = at(&d, i)?;
-                    for j in i + 1..q {
-                        s -= at(rm, i * n + j)? * at(&r, j)?;
-                    }
-                    *at_mut(&mut r, i)? = s / at(rm, i * n + i)?;
+                    let row = row_of(rm, i, n)?;
+                    let done = (row.get(i + 1..q), r.get(i + 1..q));
+                    let (Some(row_rest), Some(r_rest)) = done else {
+                        return Err(QpError::Defect);
+                    };
+                    let s = at(&d, i)? - dot(row_rest, r_rest);
+                    *at_mut(&mut r, i)? = s / at(row, i)?;
                 }
                 let mut t1 = f64::INFINITY;
                 let mut drop = q;
@@ -519,12 +676,13 @@ impl State {
                         drop = k;
                     }
                 }
-                let mut zn = 0.0;
-                for (k, &zk) in z.iter().enumerate() {
-                    zn += zk * at(cm, p * n + k)?;
+                let zn = dot(&z, cp);
+                // the square of the length of d[q ..]: past the numbers, it gives no step
+                if !zn.is_finite() {
+                    return Ok(QpOutcome::Infeasible { proven: false });
                 }
                 let t2 = if dz > NONE && zn > 0.0 {
-                    -slack(y, p)? / zn
+                    (at(b, p)? - dot(cp, y)) / zn
                 } else {
                     f64::INFINITY
                 };
@@ -536,8 +694,8 @@ impl State {
                     if dz > NONE {
                         return Ok(QpOutcome::Infeasible { proven: false });
                     }
-                    // (a positive r_k comes here where u_k / r_k overflows: it proves nothing)
                     meter.charge(products(n + 2, q))?;
+                    // (a positive r_k comes here where u_k / r_k overflows: it proves nothing)
                     let mut sound = true;
                     let (mut resid, mut scale, mut bound) = (0.0_f64, 1.0_f64, 0.0);
                     // the largest sum of sizes of the terms of an `s`, and that of `bound`
@@ -569,36 +727,47 @@ impl State {
                     let rounding = unit * (size + reach + bp.abs());
                     let most = (PROOF * (scale + bp.abs())).max(SIZE * (resid + unit * size));
                     let proven = sound && resid <= PROOF * scale && excess > most + rounding;
+                    active.push(p);
                     return Ok(QpOutcome::Infeasible { proven });
                 }
                 if t2 != f64::INFINITY {
-                    for (yk, &zk) in y.iter_mut().zip(&z) {
-                        *yk += t * zk;
-                    }
+                    add(y, t, &z);
                 }
                 for (uk, &rk) in u.iter_mut().zip(&r) {
                     *uk -= t * rk;
                 }
                 up += t;
+                // a multiplier that is no number, this row's or a held one's, could keep its row
+                // held past the least point
+                if !up.is_finite() || !u.iter().all(|uk| uk.is_finite()) {
+                    return Ok(QpOutcome::Infeasible { proven: false });
+                }
                 if t2 != f64::INFINITY && t == t2 {
-                    // p joins: d[q + 1 ..] rotated into d[q], J's columns alike
-                    let mut j = n.checked_sub(1).ok_or(QpError::Defect)?;
-                    meter.charge((4 * n * j.saturating_sub(q)) as u64)?;
-                    while j > q {
-                        let (mut dj1, mut dj) = (at(&d, j - 1)?, at(&d, j)?);
-                        let (cs, sn) = givens(&mut dj1, &mut dj);
-                        *at_mut(&mut d, j - 1)? = dj1;
-                        *at_mut(&mut d, j)? = dj;
-                        for k in 0..n {
-                            let (a, bb) = (at(jm, k * n + j - 1)?, at(jm, k * n + j)?);
-                            *at_mut(jm, k * n + j - 1)? = cs * a + sn * bb;
-                            *at_mut(jm, k * n + j)? = -sn * a + cs * bb;
-                        }
-                        j -= 1;
-                    }
-                    if at(&d, q)?.abs() <= NONE || at(&d, q)?.is_nan() {
+                    // p joins: a reflection takes d[q ..] to its length at q, J's columns alike
+                    meter.charge(products(n, n - q + 3))?;
+                    let free = d.get_mut(q..).ok_or(QpError::Defect)?;
+                    let head = at(free, 0)?;
+                    let end = -sqrt(dot(free, free)).copysign(head);
+                    if end.abs() <= NONE || !end.is_finite() {
                         return Ok(QpOutcome::Infeasible { proven: false });
                     }
+                    // scaled by a power of two, which changes no bit: `unit` is in [1, 2) and
+                    // `head` in [1, 4), so `by` is in (1/8, 1] and no product here overflows
+                    // that `J`'s own numbers leave room for; unscaled, `by` can be 0
+                    let scale = to_unit(end);
+                    *at_mut(free, 0)? = head - end;
+                    for v in free.iter_mut() {
+                        *v *= scale;
+                    }
+                    let unit = end * scale;
+                    let by = -1.0 / (unit * at(free, 0)?);
+                    for (zk, x) in z.iter_mut().zip(row_of(jt, q, n)?) {
+                        *zk = *zk * scale - unit * x;
+                    }
+                    for (&v, column) in free.iter().zip(jt.chunks_exact_mut(n.max(1)).skip(q)) {
+                        add(column, -by * v, &z);
+                    }
+                    *at_mut(&mut d, q)? = end;
                     for i in 0..=q {
                         *at_mut(rm, i * n + q)? = at(&d, i)?;
                     }
@@ -611,32 +780,37 @@ impl State {
                 if drop >= active.len() {
                     return Err(QpError::Defect);
                 }
-                let turns = q - 1 - drop;
-                meter.charge((4 * n * turns + 2 * turns * turns) as u64)?;
+                // two columns of `J` and two rows of the triangle for each row after it
+                meter.charge((4 * n * (q - drop) + q * q) as u64)?;
                 active.remove(drop);
                 u.remove(drop);
-                for i in 0..q {
-                    for j in drop..q.saturating_sub(1) {
-                        *at_mut(rm, i * n + j)? = at(rm, i * n + j + 1)?;
+                for row in rm.chunks_exact_mut(n.max(1)).take(q) {
+                    let row = row.get_mut(drop..q).ok_or(QpError::Defect)?;
+                    row.rotate_left(1);
+                    if let Some(last) = row.last_mut() {
+                        *last = 0.0;
                     }
-                    *at_mut(rm, i * n + q - 1)? = 0.0;
                 }
                 for j in drop..q.saturating_sub(1) {
-                    let (mut a, mut bb) = (at(rm, j * n + j)?, at(rm, (j + 1) * n + j)?);
-                    let (cs, sn) = givens(&mut a, &mut bb);
-                    *at_mut(rm, j * n + j)? = a;
-                    *at_mut(rm, (j + 1) * n + j)? = 0.0;
-                    for k in j + 1..q.saturating_sub(1) {
-                        let (x1, x2) = (at(rm, j * n + k)?, at(rm, (j + 1) * n + k)?);
-                        *at_mut(rm, j * n + k)? = cs * x1 + sn * x2;
-                        *at_mut(rm, (j + 1) * n + k)? = -sn * x1 + cs * x2;
-                    }
-                    for k in 0..n {
-                        let (x1, x2) = (at(jm, k * n + j)?, at(jm, k * n + j + 1)?);
-                        *at_mut(jm, k * n + j)? = cs * x1 + sn * x2;
-                        *at_mut(jm, k * n + j + 1)? = -sn * x1 + cs * x2;
-                    }
+                    let (upper, lower) = pair(rm, j, n)?;
+                    let (mut a, mut bb) = (at(upper, j)?, at(lower, j)?);
+                    let by = givens(&mut a, &mut bb);
+                    *at_mut(upper, j)? = a;
+                    *at_mut(lower, j)? = 0.0;
+                    let rest = (upper.get_mut(j + 1..q), lower.get_mut(j + 1..q));
+                    let (Some(upper), Some(lower)) = rest else {
+                        return Err(QpError::Defect);
+                    };
+                    turn(upper, lower, by);
+                    let (left, right) = pair(jt, j, n)?;
+                    turn(left, right, by);
+                    let (dj, dj1) = (at(&d, j)?, at(&d, j + 1)?);
+                    *at_mut(&mut d, j)? = by.0 * dj + by.1 * dj1;
+                    *at_mut(&mut d, j + 1)? = by.0 * dj1 - by.1 * dj;
                 }
+                // one column more is free
+                let free = q.checked_sub(1).ok_or(QpError::Defect)?;
+                add(&mut z, at(&d, free)?, row_of(jt, free, n)?);
             }
         }
         Ok(QpOutcome::Infeasible { proven: false })
@@ -669,6 +843,25 @@ pub fn dual_qp_until(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solve> {
+    dual_qp_from(gm, g, rows, tol, &[], budget, stop)
+}
+
+/// [`dual_qp_until`] with the rows of the slots `first` taken before any scan, such as those that
+/// held a like programme ([`Solve::held_by`]). They change the steps, and through them the last
+/// digits of a solution, not what is solved: the other rows are scanned as ever. A slot with no row,
+/// or named before, is passed over.
+///
+/// # Errors
+/// As for [`dual_qp_until`].
+pub fn dual_qp_from(
+    gm: &Matrix,
+    g: &[f64],
+    rows: &impl QpRows,
+    tol: f64,
+    first: &[usize],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solve> {
     let n = g.len();
     if gm.num_rows() != n || gm.num_columns() != n {
         return Err(QpError::Dimensions);
@@ -676,14 +869,18 @@ pub fn dual_qp_until(
     let before = rows.rows_built();
     let mut work = QpWork::default();
     let mut meter = Meter::new(budget, stop);
-    let outcome = solve(gm.as_slice(), g, rows, tol, &mut work, &mut meter)?;
+    let (outcome, held_by) = solve(gm.as_slice(), g, rows, tol, first, &mut work, &mut meter)?;
     // the one way out for a programme without a solution, whatever ended it: a stop set by now is
     // told, and not taken for what the programme came to
     if !matches!(outcome, QpOutcome::Solved(_)) {
         meter.poll()?;
     }
     work.rows_built = rows.rows_built().saturating_sub(before);
-    Ok(Solve { outcome, work })
+    Ok(Solve {
+        outcome,
+        work,
+        held_by,
+    })
 }
 
 /// Whether a row is met at `y` but for `tol` and [`LIMIT`], with all of its rounding against it.
@@ -735,7 +932,7 @@ fn shown(rows: &impl QpRows, y: &[f64], tol: f64, meter: &mut Meter<'_>) -> Resu
     let mut row = Vec::new();
     for slot in 0..rows.slot_count() {
         meter.charge(products(SHOWN, y.len()))?;
-        let Some(b) = rows.row(slot, &mut row) else {
+        let Some(b) = rows.row_paid(slot, &mut row, &mut |p| Ok(meter.charge(p)?))? else {
             continue;
         };
         if !kept(&row, b, y, tol) {
@@ -745,69 +942,86 @@ fn shown(rows: &impl QpRows, y: &[f64], tol: f64, meter: &mut Meter<'_>) -> Resu
     Ok(true)
 }
 
-/// [`dual_qp`]'s rounds.
+/// [`dual_qp`]'s rounds, and the slots of the rows that held the last.
 fn solve(
     gm: &[f64],
     g: &[f64],
     rows: &impl QpRows,
     tol: f64,
+    first: &[usize],
     work: &mut QpWork,
     meter: &mut Meter<'_>,
-) -> Result<QpOutcome> {
+) -> Result<(QpOutcome, Vec<usize>)> {
     let n = g.len();
-    // `L` a sixth of `n^3`, `J` a half, and the minimum
-    let square = products(n, n);
-    meter.step(square.saturating_mul(n as u64) / 3 * 2 + 2 * square)?;
+    // `L`; the rest of the start pays as it goes
+    meter.step(products(n, n).saturating_mul(n as u64) / 6)?;
     let slots = rows.slot_count();
     meter.charge(slots as u64)?;
     let mut taken = vec![false; slots];
-    let mut held = 0;
-    let Some(mut state) = start(gm, g, n)? else {
-        return Ok(QpOutcome::NotDefinite);
+    let Some(mut state) = start(gm, g, n, meter)? else {
+        return Ok((QpOutcome::NotDefinite, Vec::new()));
     };
     // the unconstrained minimum: one feasibility scan with no rows
     work.steps = work.steps.saturating_add(1);
     let mut y = state.y.clone();
-    let mut sc: Vec<f64> = Vec::new();
-    let mut sb: Vec<f64> = Vec::new();
+    let mut held = Held::new(n);
+    // the slots of the held rows
+    let mut held_slots: Vec<usize> = Vec::new();
+    let by = |state: &State, held_slots: &[usize]| -> Vec<usize> {
+        let of = state.active.iter();
+        of.filter_map(|&a| held_slots.get(a).copied()).collect()
+    };
     let mut row = Vec::new();
+    meter.charge(first.len() as u64)?;
+    let mut next = first.to_vec();
     for _ in 0..ROUNDS {
-        meter.step(0)?;
-        let mut violated = rows.violated_paid(&y, tol, &taken, &mut |p| Ok(meter.charge(p)?))?;
-        meter.poll()?;
-        if violated.is_empty() {
-            // an infinite `y` can meet a row, a NaN `tol` compares with no slack, and the rounding
-            // of a far `y` can hide a miss of any size
-            let finite = y.iter().all(|v| v.is_finite()) && !tol.is_nan();
-            return Ok(if finite && shown(rows, &y, tol, meter)? {
-                QpOutcome::Solved(y)
-            } else {
-                QpOutcome::Infeasible { proven: false }
-            });
+        if next.is_empty() {
+            meter.step(0)?;
+            let mut violated =
+                rows.violated_paid(&y, tol, &taken, &mut |p| Ok(meter.charge(p)?))?;
+            meter.poll()?;
+            if violated.is_empty() {
+                // an infinite `y` can meet a row, a NaN `tol` compares with no slack, and the
+                // rounding of a far `y` can hide a miss of any size
+                let finite = y.iter().all(|v| v.is_finite()) && !tol.is_nan();
+                let outcome = if finite && shown(rows, &y, tol, meter)? {
+                    QpOutcome::Solved(y)
+                } else {
+                    QpOutcome::Infeasible { proven: false }
+                };
+                return Ok((outcome, by(&state, &held_slots)));
+            }
+            // a sort looks at each pair about `log2` of their count times
+            let turns = violated.len().ilog2() as usize + 1;
+            meter.charge(products(violated.len(), turns))?;
+            // the pairs' order (slack, then slot) is total on distinct slots
+            violated.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            next.extend(violated.iter().take(BLOCK).map(|v| v.1));
         }
-        // a sort looks at each pair about `log2` of their count times
-        let turns = violated.len().ilog2() as usize + 1;
-        meter.charge(products(violated.len(), turns))?;
-        // the pairs' order (slack, then slot) is total on distinct slots
-        violated.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        meter.charge(products(violated.len().min(BLOCK), n))?;
-        for &(_, i) in violated.iter().take(BLOCK) {
-            *taken.get_mut(i).ok_or(QpError::Defect)? = true;
-            held += 1;
-            let b = rows.row(i, &mut row).ok_or(QpError::Defect)?;
+        for slot in next.drain(..) {
+            // (a slot past the last is none)
+            let Some(new) = taken.get_mut(slot).filter(|taken| !**taken) else {
+                continue;
+            };
+            *new = true;
+            // its length, its largest number and its two copies
+            meter.charge(products(6, n))?;
+            let Some(b) = rows.row_paid(slot, &mut row, &mut |p| Ok(meter.charge(p)?))? else {
+                continue;
+            };
             if row.len() != n {
                 return Err(QpError::Dimensions);
             }
-            sc.extend_from_slice(&row);
-            sb.push(b);
+            held.push(&row, b, state.length(&row));
+            held_slots.push(slot);
         }
-        work.peak_rows_held = work.peak_rows_held.max(held);
-        match state.run(&sc, &sb, tol, &mut work.steps, meter)? {
+        work.peak_rows_held = work.peak_rows_held.max(held_slots.len());
+        match state.run(&mut held, tol, &mut work.steps, meter)? {
             QpOutcome::Solved(next) => y = next,
-            other => return Ok(other),
+            other => return Ok((other, by(&state, &held_slots))),
         }
     }
-    Ok(QpOutcome::Infeasible { proven: false })
+    Ok((QpOutcome::Infeasible { proven: false }, Vec::new()))
 }
 
 #[cfg(test)]

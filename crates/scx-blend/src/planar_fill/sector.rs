@@ -14,13 +14,15 @@
 //! in it is left to the certificate ([`super::certify::certified_convex`]).
 //!
 //! The rows are many and few bind: [`SectorRows`] builds a row only when a scan cannot prove it
-//! met from a cheap bound ([`SectorRows::violated`]), as the pin's.
+//! met from a cheap bound ([`SectorRows::violated`]), as the pin's, and of a coefficient's violated
+//! rows gives the worst.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use scx_algo::bernstein::{Bernstein2, Nonneg};
 use scx_num::fmath;
-use scx_num::qp::{QpError, QpRows};
+use scx_num::qp::{QpError, QpRows, add, dot};
 use scx_num::vector3d::Vec3;
 
 use super::affine::{AffineFundamentals, AffinePatch};
@@ -69,29 +71,73 @@ pub(crate) fn curvatures(
 }
 
 /// One patch's pieces, before they are rows.
+///
+/// A patch beside a curved wall moves with its own unknown heights, fewer than the whole fill has
+/// free, so the coefficients are kept over those; one is put over the free unknowns where a row of
+/// it is asked for ([`Self::free`]), which most never are. Where the free unknowns are the fewer,
+/// as between planes, they stand for the heights.
 struct SectorPatch {
     start: usize,
     end: usize,
-    /// Coefficients per piece.
-    coefficients: usize,
     /// The direction pairs' weights on `l`, `m`, `n`.
     weights: Vec<[f64; 3]>,
     side: f64,
     scale: f64,
     inside: f64,
-    /// `l`, `m`, `n` at the particular solution, each piece's coefficients.
-    at_particular: [Vec<Vec<f64>>; 3],
-    /// Their change per free unknown: piece, coefficient, `l`, `m`, `n`, then unknown, the
-    /// last side by side as the scan reads them ([`Self::shares`]).
-    per_free: Vec<f64>,
+    /// Of `l`, `m` and `n`, every coefficient at the particular solution, piece by piece.
+    at_particular: [Vec<f64>; 3],
+    /// Of `l`, `m` and `n`, the change of every coefficient per height of the patch.
+    shares: [Vec<Vec<f64>>; 3],
+    /// The largest change of each coefficient's `l`, `m`, `n`.
+    largest: Vec<[f64; 3]>,
+    /// The patch's heights' change per free unknown, a row for each height.
+    ways: Vec<Vec<f64>>,
+    /// The coefficients over the free unknowns, of those asked for.
+    free: Vec<OnceLock<Free>>,
+}
+
+/// A coefficient's change per free unknown.
+struct Free {
+    /// Of `l`, then `m`, then `n`.
+    per_free: [Vec<f64>; 3],
+    /// The largest of each.
+    largest: [f64; 3],
+}
+
+/// The largest size in `x`, infinite where one is not a number.
+fn largest(x: &[f64]) -> f64 {
+    x.iter().fold(0.0_f64, |m, c| {
+        if c.is_nan() {
+            f64::INFINITY
+        } else {
+            m.max(c.abs())
+        }
+    })
 }
 
 impl SectorPatch {
-    /// The change of component `k` (`l`, `m`, `n`) of a piece's coefficient `i` per each of
-    /// the `free` unknowns.
-    fn shares(&self, free: usize, k: usize, piece: usize, i: usize) -> Option<&[f64]> {
-        let start = ((piece * self.coefficients + i) * 3 + k) * free;
-        self.per_free.get(start..start + free)
+    /// Coefficient `i` over the `free` unknowns, worked out the first time it is asked for.
+    fn free(
+        &self,
+        i: usize,
+        free: usize,
+        pay: &mut dyn FnMut(u64) -> Result<(), QpError>,
+    ) -> Result<&Free, QpError> {
+        let slot = self.free.get(i).ok_or(QpError::Defect)?;
+        if let Some(made) = slot.get() {
+            return Ok(made);
+        }
+        pay(count_of(&[3, self.ways.len(), free]))?;
+        let per_free = self.shares.each_ref().map(|shares| {
+            let mut out = vec![0.0; free];
+            for (share, way) in shares.iter().zip(&self.ways) {
+                // (no number is no row)
+                add(&mut out, share.get(i).copied().unwrap_or(f64::NAN), way);
+            }
+            out
+        });
+        let largest = per_free.each_ref().map(|x| largest(x));
+        Ok(slot.get_or_init(|| Free { per_free, largest }))
     }
 }
 
@@ -144,7 +190,8 @@ impl SectorRows {
             theta,
             scale,
             at_particular,
-            per_free,
+            shares,
+            ways,
         } = pieces;
         let mut weights = Vec::new();
         for pair in theta.windows(2) {
@@ -162,14 +209,19 @@ impl SectorRows {
             }
         }
         let [first, ..] = &at_particular;
-        let coefficients = first.first().map_or(0, Vec::len);
-        let count = first.len() * coefficients * weights.len();
-        let mut side_by_side = Vec::with_capacity(first.len() * coefficients * per_free.len());
-        for piece in 0..first.len() {
-            for i in 0..coefficients {
-                for unknown in &per_free {
-                    let c = unknown.get(piece).and_then(|c| c.get(i));
-                    side_by_side.push(*c.ok_or(defect("a sector's coefficients"))?);
+        let count = first.len() * weights.len();
+        let mut largest = vec![[0.0_f64; 3]; first.len()];
+        for (k, shares) in shares.iter().enumerate() {
+            for share in shares {
+                for (most, c) in largest.iter_mut().zip(share) {
+                    if let Some(m) = most.get_mut(k) {
+                        // (a NaN is no less than infinite)
+                        *m = if c.is_nan() {
+                            f64::INFINITY
+                        } else {
+                            m.max(c.abs())
+                        };
+                    }
                 }
             }
         }
@@ -178,13 +230,15 @@ impl SectorRows {
         self.patches.push(SectorPatch {
             start,
             end: self.slots,
-            coefficients,
             weights,
             side,
             scale,
             inside: INSIDE * factor * scale,
+            free: first.iter().map(|_| OnceLock::new()).collect(),
             at_particular,
-            per_free: side_by_side,
+            shares,
+            largest,
+            ways,
         });
         Ok(())
     }
@@ -204,33 +258,17 @@ impl SectorRows {
         self.slots += 1;
     }
 
-    /// The patch holding `slot`, and the piece, coefficient and weights it names.
-    fn locate(&self, slot: usize) -> Option<(&SectorPatch, usize, usize, [f64; 3])> {
+    /// The patch holding `slot`, and the coefficient and weights it names.
+    fn locate(&self, slot: usize) -> Option<(&SectorPatch, usize, [f64; 3])> {
         let patch = self
             .patches
             .iter()
             .find(|p| slot >= p.start && slot < p.end)?;
         let local = slot - patch.start;
         let directions = patch.weights.len();
-        let coefficient = local / directions;
         let w = *patch.weights.get(local % directions)?;
-        Some((
-            patch,
-            coefficient / patch.coefficients,
-            coefficient % patch.coefficients,
-            w,
-        ))
+        Some((patch, local / directions, w))
     }
-}
-
-/// A coefficient of a piece.
-fn coefficient(pieces: &[Vec<Vec<f64>>], component: usize, piece: usize, i: usize) -> f64 {
-    pieces
-        .get(component)
-        .and_then(|c| c.get(piece))
-        .and_then(|p| p.get(i))
-        .copied()
-        .unwrap_or(f64::NAN)
 }
 
 /// The slack `row . y - b` past its own rounding, as `qp` has it: not finite where a term or the sum
@@ -258,50 +296,59 @@ impl QpRows for SectorRows {
     }
 
     fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        // (nothing is charged, and a table read past its end is no row)
+        self.row_paid(slot, scratch, &mut |_| Ok(())).ok().flatten()
+    }
+
+    fn row_paid(
+        &self,
+        slot: usize,
+        scratch: &mut Vec<f64>,
+        pay: &mut dyn FnMut(u64) -> Result<(), QpError>,
+    ) -> Result<Option<f64>, QpError> {
+        scratch.clear();
         if let Some((row, b)) = self.held.as_ref().filter(|_| slot + 1 == self.slots) {
-            scratch.clear();
             scratch.extend_from_slice(row);
-            return Some(*b);
+            return Ok(Some(*b));
         }
-        let (patch, piece, i, w) = self.locate(slot)?;
+        let Some((patch, i, w)) = self.locate(slot) else {
+            return Ok(None);
+        };
+        // three weighted terms an unknown, and its size
+        pay(count_of(&[4, self.free]))?;
         self.built.fetch_add(1, Ordering::Relaxed);
         let mut cst = 0.0;
-        for (k, &wk) in w.iter().enumerate() {
-            let c = patch.at_particular.get(k)?.get(piece)?.get(i)?;
-            cst += patch.side * wk * c;
+        for (wk, at) in w.iter().zip(&patch.at_particular) {
+            cst += patch.side * wk * at.get(i).ok_or(QpError::Defect)?;
         }
-        scratch.clear();
         scratch.resize(self.free, 0.0);
-        let mut dmax = 0.0_f64;
-        for (k, &wk) in w.iter().enumerate() {
-            for (rf, c) in scratch
-                .iter_mut()
-                .zip(patch.shares(self.free, k, piece, i)?)
-            {
-                *rf += patch.side * wk * c;
-            }
+        let free = patch.free(i, self.free, pay)?;
+        for (&wk, per_free) in w.iter().zip(&free.per_free) {
+            add(scratch, patch.side * wk, per_free);
         }
-        for s in scratch.iter() {
-            dmax = dmax.max(s.abs());
-        }
+        let dmax = scratch.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
         // no free height in it: the certificate decides it (a NaN is no row either)
         let free = dmax > NO_FREE * patch.scale;
         if !free {
-            return None;
+            return Ok(None);
         }
         for rf in scratch.iter_mut() {
             *rf /= dmax;
         }
-        Some((-cst + patch.inside) / dmax)
+        Ok(Some((-cst + patch.inside) / dmax))
     }
 
+    /// A row is built only where a bound of both evaluation orders (the pin's) shows it neither met
+    /// nor violated; else it is measured by what its coefficient's `l`, `m`, `n` come to, over the
+    /// most its own could be. Of a coefficient's violated rows, one for each pair of directions,
+    /// the worst alone is given ([`QpRows::violated`]): the others lie close to it, and a fill has
+    /// hundreds of thousands. A coefficient whose numbers are too large for the bound gives all.
     fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> Result<Vec<(f64, usize)>, QpError> {
         self.violated_paid(y, tol, taken, &mut |_| Ok(()))
     }
 
-    /// The pin's scan: a row is built only where a bound of both evaluation orders cannot
-    /// show it met; the rest as [`QpRows::violated`]'s (module docs). How many are built shows only
-    /// as it goes, so each is paid for by itself, and a patch's bounds before its first.
+    /// How many rows are built shows only as it goes, so each is paid for by itself, and a patch's
+    /// bounds before its first.
     fn violated_paid(
         &self,
         y: &[f64],
@@ -312,107 +359,116 @@ impl QpRows for SectorRows {
         if y.len() != self.free || taken.len() != self.slots {
             return Err(QpError::Dimensions);
         }
-        // the size of `y`, and the row held beside the patches'
-        pay(3 * self.free as u64)?;
-        // Each affine component takes n products and sums, each exact row three weighted
-        // terms an unknown, its normalisation and n products and sums for its slack:
-        // 16 n + 64 bounds either path; four gamma factors cover both evaluations and the
-        // rounding of the absolute sum. The cheap bound is taken only where it is within
-        // the pin's 1e-10 relative bound, and the sizes keep its sums from overflow.
+        // Each affine component takes a product and a sum for each of the patch's h heights, and
+        // those n of them; each exact row as many, three weighted terms an unknown, its
+        // normalisation and n products and sums for its slack: 16 (n + h) + 64 bounds either
+        // path; four gamma factors cover both evaluations and the rounding of the sizes' sums.
+        // The cheap bound is taken only where it is within the pin's 1e-10 relative bound, and
+        // the sizes keep its sums from overflow.
+        let heights = self.patches.iter().map(|p| p.ways.len()).max();
         #[allow(clippy::cast_precision_loss)] // the count of unknowns
-        let operations = 16.0 * self.free as f64 + 64.0;
+        let operations = 16.0 * (self.free + heights.unwrap_or(0)) as f64 + 64.0;
         let roundoff = operations * f64::EPSILON;
-        let y_size = y.iter().fold(0.0, |s, v| s + v.abs());
-        let cheap = tol >= 0.0
-            && roundoff < 0.5
-            && 4.0 * roundoff / (1.0 - roundoff) <= 1.0e-10
-            && y_size.is_finite()
-            && y_size < f64::MAX / 16.0;
         let big = f64::MAX / 16.0;
+        let cheap = tol >= 0.0 && roundoff < 0.5 && 4.0 * roundoff / (1.0 - roundoff) <= 1.0e-10;
         let mut out = Vec::new();
         let mut scratch = Vec::new();
         for patch in &self.patches {
-            let mut slot = patch.start;
-            let pieces = patch.at_particular.first().map_or(0, Vec::len);
-            // `l`, `m`, `n` at `y` for each coefficient, and their weights for each slot
-            let coefficients = (pieces * patch.coefficients) as u64;
-            let bounds = (3 * (self.free + patch.weights.len())) as u64;
-            pay(coefficients.saturating_mul(bounds))?;
             let turned: Vec<[f64; 3]> = patch
                 .weights
                 .iter()
                 .map(|w| w.map(|wk| patch.side * wk))
                 .collect();
-            let tame = patch
-                .weights
-                .iter()
-                .flatten()
-                .all(|x| x.is_finite() && x.abs() <= 2.0);
-            for piece in 0..pieces {
-                for i in 0..patch.coefficients {
-                    let mut value = [0.0; 3];
-                    let mut magnitude = [0.0; 3];
-                    let mut raw_scale = 0.0_f64;
-                    let mut regular = cheap && patch.side.abs() == 1.0;
-                    if cheap {
-                        for (k, (v, a)) in value.iter_mut().zip(&mut magnitude).enumerate() {
-                            let c = coefficient(&patch.at_particular, k, piece, i);
-                            regular &= c.is_finite() && c.abs() <= big;
-                            *v = c;
-                            *a = c.abs();
-                            let Some(shares) = patch.shares(self.free, k, piece, i) else {
-                                regular = false;
-                                continue;
-                            };
-                            for (&c, &yf) in shares.iter().zip(y) {
-                                regular &= c.is_finite() && c.abs() <= big;
-                                raw_scale = raw_scale.max(c.abs());
-                                let term = yf * c;
-                                *v += term;
-                                *a += term.abs();
-                            }
-                        }
+            // the patch's heights, and the sum of their terms' sizes
+            pay(count_of(&[2, patch.ways.len(), self.free]))?;
+            let heights: Vec<f64> = patch.ways.iter().map(|way| dot(way, y)).collect();
+            let sizes = patch.ways.iter().flat_map(|way| way.iter().zip(y));
+            let reach: f64 = sizes.map(|(d, t)| (d * t).abs()).sum();
+            let tame = cheap
+                && reach < big
+                && patch.side.abs() == 1.0
+                && turned
+                    .iter()
+                    .flatten()
+                    .all(|x| x.is_finite() && x.abs() <= 2.0);
+            // `l`, then `m`, then `n` of every coefficient
+            let mut values = patch.at_particular.clone();
+            for (values, shares) in values.iter_mut().zip(&patch.shares) {
+                for (&h, share) in heights.iter().zip(shares) {
+                    pay(share.len() as u64)?;
+                    add(values, h, share);
+                }
+            }
+            let together = |[l, m, n]: &[Vec<f64>; 3]| -> Vec<[f64; 3]> {
+                let all = l.iter().zip(m).zip(n);
+                all.map(|((l, m), n)| [*l, *m, *n]).collect()
+            };
+            let (values, ats) = (together(&values), together(&patch.at_particular));
+            let slots = (patch.start..patch.end).step_by(turned.len().max(1));
+            let of = ats.iter().zip(&patch.largest);
+            for (i, (((at, most), value), first)) in of.zip(values).zip(slots).enumerate() {
+                // its rows' weights on its three components
+                pay(count_of(&[3, turned.len()]))?;
+                let mut magnitude = at.map(f64::abs);
+                for (a, m) in magnitude.iter_mut().zip(most) {
+                    *a += m * reach;
+                }
+                let regular =
+                    tame && magnitude.iter().all(|a| *a <= big) && most.iter().all(|m| *m <= big);
+                // the division by the row's size may underflow too: its absolute error scales
+                // with that size, at most six times the largest affine coefficient, itself no
+                // more than the sum of its terms
+                let raw_scale = most.iter().fold(0.0_f64, |m, x| m.max(*x));
+                let underflow =
+                    operations * f64::MIN_POSITIVE * (1.0 + raw_scale) * (1.0 + reach) * 8.0;
+                let mut worst: Option<(f64, usize)> = None;
+                for (slot, w) in (first..).zip(&turned) {
+                    if taken.get(slot).copied().ok_or(QpError::Defect)? {
+                        continue;
                     }
-                    // the division by the row's size may underflow too: its absolute
-                    // error scales with that size, at most six times the largest
-                    // affine coefficient
-                    let underflow =
-                        operations * f64::MIN_POSITIVE * (1.0 + raw_scale) * (1.0 + y_size) * 8.0;
-                    regular &= tame;
-                    for w in &turned {
-                        let current = slot;
-                        slot += 1;
-                        if taken.get(current).copied().ok_or(QpError::Defect)? {
-                            continue;
-                        }
-                        let mut v = 0.0;
-                        let mut a = patch.inside.abs();
-                        if cheap {
-                            for ((weight, value), size) in w.iter().zip(&value).zip(&magnitude) {
-                                v += weight * value;
-                                a += weight.abs() * size;
-                            }
-                            v -= patch.inside;
-                        }
-                        let bound = 1.0e-10 * a + underflow;
-                        if regular && v.is_finite() && a.is_finite() && v > bound {
-                            continue;
-                        }
-                        // three weighted terms an unknown, its size and its slack
-                        pay(5 * self.free as u64)?;
-                        let Some(b) = self.row(current, &mut scratch) else {
+                    let mut v = -patch.inside;
+                    let mut a = patch.inside.abs();
+                    for ((wk, v_k), a_k) in w.iter().zip(&value).zip(&magnitude) {
+                        v += wk * v_k;
+                        a += wk.abs() * a_k;
+                    }
+                    let bound = 1.0e-10 * a + underflow;
+                    let known = regular && v.is_finite() && a.is_finite();
+                    if known && v > bound {
+                        continue;
+                    }
+                    let free = patch.free(i, self.free, pay)?;
+                    // the most its largest coefficient can be
+                    let size: f64 = w.iter().zip(&free.largest).map(|(w, m)| w.abs() * m).sum();
+                    // no row ([`QpRows::row`])
+                    if known && size <= NO_FREE * patch.scale {
+                        continue;
+                    }
+                    let measure = if known && v < -bound - 2.0 * tol * size {
+                        v / size
+                    } else {
+                        let Some(b) = self.row_paid(slot, &mut scratch, pay)? else {
                             continue;
                         };
+                        pay(self.free as u64)?;
                         let slack = violation(&scratch, b, y);
-                        if slack < -tol || !slack.is_finite() {
-                            out.push((slack, current));
+                        if slack >= -tol && slack.is_finite() {
+                            continue;
                         }
+                        slack
+                    };
+                    if !known {
+                        out.push((measure, slot));
+                    } else if worst.is_none_or(|(least, _)| measure < least) {
+                        worst = Some((measure, slot));
                     }
                 }
+                out.extend(worst);
             }
         }
         if let Some((row, b)) = &self.held {
             let current = self.slots - 1;
+            pay(self.free as u64)?;
             let slack = violation(row, *b, y);
             if !taken.get(current).copied().ok_or(QpError::Defect)?
                 && (slack < -tol || !slack.is_finite())
@@ -430,8 +486,9 @@ struct Pieces {
     theta: Vec<f64>,
     /// The largest coefficient before the substitution.
     scale: f64,
-    at_particular: [Vec<Vec<f64>>; 3],
-    per_free: Vec<Vec<Vec<f64>>>,
+    at_particular: [Vec<f64>; 3],
+    shares: [Vec<Vec<f64>>; 3],
+    ways: Vec<Vec<f64>>,
 }
 
 /// `l`, `m`, `n` of a patch raised to one degree, the unknowns substituted and split into
@@ -461,63 +518,64 @@ fn pieces(
         dp = dp.max(p);
         dq = dq.max(q);
     }
-    let free = directions.len();
+    let (heights, free) = (patch.shares.len(), directions.len());
+    let count = (dp + 1) * (dq + 1);
     let mut scale = 0.0_f64;
-    let mut at_particular: [Vec<Vec<f64>>; 3] = Default::default();
-    let mut per_free = vec![Vec::new(); 3 * free];
-    let size = (dp + 1) * (dq + 1);
-    for (k, (zero, shares)) in f.at_zero.iter().zip(&f.per_unknown).enumerate() {
-        // for the patch's own part and each share: raised along `u` and `v`, and put over the free
-        // unknowns; then each of those halved along `u` and its halves along `v`, and the quarters
-        // copied twice
-        work.products(
-            count_of(&[shares.len() + 1, size, dp + dq + 2 + free + 1])
-                .saturating_add(count_of(&[free + 1, size, dp + dq + 8])),
-        )?;
-        let mut s0 = zero
-            .elevate(dp, dq)
-            .map_err(algebra)?
-            .coefficients()
-            .to_vec();
-        let mut sf = vec![vec![0.0; s0.len()]; free];
-        for ((unknown, _), share) in patch.shares.iter().zip(shares) {
-            let sj = share.elevate(dp, dq).map_err(algebra)?;
-            scale = scale.max(sj.max_abs_coefficient());
-            let yu = *particular
+    let mut at_particular: [Vec<f64>; 3] = Default::default();
+    let mut per_height: [Vec<Vec<f64>>; 3] = Default::default();
+    let (mut ways, mut at) = (Vec::with_capacity(heights), Vec::with_capacity(heights));
+    work.products(count_of(&[heights, free]))?;
+    for (unknown, _) in &patch.shares {
+        let way = directions.iter().map(|d| d.get(*unknown).copied());
+        ways.push(
+            way.collect::<Option<Vec<f64>>>()
+                .ok_or(defect("a free direction"))?,
+        );
+        at.push(
+            *particular
                 .get(*unknown)
-                .ok_or(defect("a particular height"))?;
-            for (a, &b) in s0.iter_mut().zip(sj.coefficients()) {
-                *a += yu * b;
-            }
-            for (sff, dir) in sf.iter_mut().zip(directions) {
-                let z = *dir.get(*unknown).ok_or(defect("a free direction"))?;
-                if z == 0.0 {
-                    continue;
+                .ok_or(defect("a particular height"))?,
+        );
+    }
+    // raised along `u` and `v`, then halved along `u` and its halves along `v`, and the quarters
+    // copied twice and added up
+    let mut split = |t: &Bernstein2| -> Result<Vec<f64>, FillError> {
+        work.products(count_of(&[count, 2 * (dp + dq) + 14]))?;
+        let raised = t.elevate(dp, dq).map_err(algebra)?;
+        scale = scale.max(raised.max_abs_coefficient());
+        Ok(quarters(&raised).concat())
+    };
+    let of = f.at_zero.iter().zip(&f.per_unknown);
+    let to = at_particular.iter_mut().zip(&mut per_height);
+    for ((zero, shares), (sum, out)) in of.zip(to) {
+        *sum = split(zero)?;
+        for (share, &yu) in shares.iter().zip(&at) {
+            let share = split(share)?;
+            add(sum, yu, &share);
+            out.push(share);
+        }
+    }
+    // perf: the scan reads the shares of each height, so the fewer are kept: here the free unknowns'
+    if free < heights {
+        for shares in &mut per_height {
+            let mut over = vec![vec![0.0; 4 * count]; free];
+            for (share, way) in shares.iter().zip(&ways) {
+                work.products(count_of(&[4, count, free]))?;
+                for (out, &z) in over.iter_mut().zip(way) {
+                    add(out, z, share);
                 }
-                for (a, &b) in sff.iter_mut().zip(sj.coefficients()) {
-                    *a += z * b;
-                }
             }
+            *shares = over;
         }
-        scale = scale.max(zero.max_abs_coefficient());
-        let split = |c: Vec<f64>| -> Result<Vec<Vec<f64>>, FillError> {
-            let t = Bernstein2::new(dp, dq, c).map_err(algebra)?;
-            Ok(quarters(&t))
-        };
-        if let Some(slot) = at_particular.get_mut(k) {
-            *slot = split(s0)?;
-        }
-        for (fi, sff) in sf.into_iter().enumerate() {
-            if let Some(slot) = per_free.get_mut(k * free + fi) {
-                *slot = split(sff)?;
-            }
-        }
+        let one = |a: usize| (0..free).map(move |b| f64::from(u8::from(a == b)));
+        ways = (0..free).map(|a| one(a).collect()).collect();
     }
     Ok(Pieces {
         theta,
         scale,
         at_particular,
-        per_free,
+        shares: per_height,
+        ways,
     })
 }
 

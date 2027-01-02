@@ -160,7 +160,8 @@ impl Part<'_> {
 
     /// The volume of the part whose pad is a column of its outline, 30 high and on nothing, rounded by
     /// `tops` and `uprights` (a corner and a radius each) in one request and cut off below its top at
-    /// the pad's height.
+    /// the pad's height. The block that keeps the rest stands clear of the column on all other sides: a
+    /// corner's patch is tangent to the column's own planes, where a Boolean often does not finish.
     fn clipped(&self, tops: &[(usize, f64)], uprights: &[(usize, f64)]) -> f64 {
         let tall = 30.0;
         let to = PLATE + self.high;
@@ -175,7 +176,8 @@ impl Part<'_> {
             )
             .collect();
         let column = self.rounded(&column, &picks, PAST).done.body;
-        let slab = self.prism(self.pad, PLATE, to);
+        let h = HALF;
+        let slab = self.prism(&[[-h, -h], [h, -h], [h, h], [-h, h]], PLATE, to + tall);
         let cut = with(|cx| {
             boolean(&column, &slab, BooleanOp::Intersect, cx)
                 .unwrap()
@@ -492,8 +494,17 @@ fn tops_of_two_radii_at_an_upright_are_not_kept_whichever_is_wider() {
         ..BlendOptions::default()
     };
     let mut built = 0;
-    // about the switch, and well over it
-    for (mid, d) in [(up, 2e-6), (up, 1e-5), (5.0, 1e-3)] {
+    // about the switch, and well over it, where about one in four is built: which ones changes with the
+    // last digits of the patch
+    for (mid, d) in [
+        (up, 2e-6),
+        (up, 1e-5),
+        (5.0, 1e-3),
+        (4.6, 0.1),
+        (5.0, 0.1),
+        (5.5, 0.1),
+        (6.0, 1e-4),
+    ] {
         for (ra, rb) in [(mid - d, mid + d), (mid + d, mid - d)] {
             let mut picks = [(a, ra), (b, rb), (u, mid)];
             for _ in 0..2 {

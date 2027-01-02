@@ -154,9 +154,15 @@ fn bicubic_product(a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]) -> Vec<f64> {
 // Inlined, the loops lose that the slices are apart, and take up to 1.7 times as long.
 #[inline(never)]
 fn accumulate<const N: usize>(a: &Bernstein2, b: &[f64], w: usize, out: &mut [f64]) {
+    let finite = b.iter().all(|y| y.is_finite());
     let (bu, bv) = (binomials(a.du), binomials(a.dv));
     for (ia, (ra, &bi)) in a.rows().zip(bu).enumerate() {
         for (ja, (&x, &bj)) in ra.iter().zip(bv).enumerate() {
+            // perf: a patch's share of one height is mostly zeros; the sums are the same bits, as
+            // none is `-0` and every number of `b` is finite
+            if x == 0.0 && finite {
+                continue;
+            }
             let x = x * bi * bj;
             for (ib, rb) in b.as_chunks::<N>().0.iter().enumerate() {
                 let at = (ia + ib) * w + ja;
@@ -181,13 +187,21 @@ fn accumulate_any(a: &[f64], b: &[f64], (wa, wb, w): (usize, usize, usize), out:
     if wa == 0 || wb == 0 {
         return;
     }
+    let finite = b.iter().all(|y| y.is_finite());
     for (ia, ra) in a.chunks_exact(wa).enumerate() {
+        // perf: a row of zeros, and a zero, as in [`accumulate`]
+        if finite && ra.iter().all(|x| *x == 0.0) {
+            continue;
+        }
         for (ib, rb) in b.chunks_exact(wb).enumerate() {
             let row = (ia + ib) * w;
             let Some(dst) = out.get_mut(row..row + w) else {
                 continue;
             };
             for (ja, &x) in ra.iter().enumerate() {
+                if x == 0.0 && finite {
+                    continue;
+                }
                 let Some(slots) = dst.get_mut(ja..ja + wb) else {
                     continue;
                 };

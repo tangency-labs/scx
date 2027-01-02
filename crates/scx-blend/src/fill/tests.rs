@@ -469,6 +469,7 @@ fn circular_rounds_beside_a_cylinder_take_the_curved_graph_fill() {
             hole,
             &curved,
             margin,
+            &mut Vec::new(),
             &mut Work {
                 budget: &mut budget,
                 stop: &stop,
@@ -791,7 +792,7 @@ fn a_short_budget_is_not_a_grown_scale_that_fails() {
         budget: &mut budget,
         stop: &stop,
     };
-    assert!(curved_graph(&body, hole, &curved, false, &mut work).is_err());
+    assert!(curved_graph(&body, hole, &curved, false, &mut Vec::new(), &mut work).is_err());
     // beside it a unit each: the hole for the springs, for that fill and for the rooms, and the
     // setbacks at the largest scale; the hole there is the next
     let limit = budget.used() + 4;

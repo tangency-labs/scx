@@ -44,7 +44,7 @@ use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg};
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
-use scx_num::qp::{QpOutcome, dual_qp_until};
+use scx_num::qp::{QpOutcome, add, dot, dual_qp_from};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::net_turns_back;
 
@@ -220,7 +220,11 @@ struct Ring {
 }
 
 /// The curved fill of `input` (module docs). The fill is one unit of `work`, and its programme
-/// what that charges ([`dual_qp_until`]).
+/// what that charges ([`dual_qp_from`]).
+///
+/// `like`: the rows that held the fills of this corner at other setbacks, empty at the first. Their
+/// programmes have the same rows at the same slots and nearly the same coefficients, so a solve
+/// from them takes a part of the steps. This fill's join them.
 ///
 /// # Errors
 ///
@@ -230,6 +234,7 @@ struct Ring {
 /// than three rounds or tables that do not match.
 pub(crate) fn curved_fill(
     input: &CurvedInput<'_>,
+    like: &mut Vec<usize>,
     work: &mut Work<'_>,
 ) -> Result<GraphFill, FillError> {
     let n = input.jets.len();
@@ -473,7 +478,7 @@ pub(crate) fn curved_fill(
     if directions.is_empty() {
         return not_certified();
     }
-    let (gm, g) = energy(&patches, e, unknowns, &origin, &directions, work)?;
+    let (gm, g) = energy(&patches, e, &origin, &directions, work)?;
     let mut curv = Vec::with_capacity(patches.len());
     for (patch, &kp) in patches.iter().zip(&ks) {
         curv.push(ruled(patch, e, kp, strict, work)?);
@@ -487,7 +492,13 @@ pub(crate) fn curved_fill(
         strict.factor,
         work,
     )?;
-    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.budget, work.stop).map_err(programme)?;
+    let solve = dual_qp_from(&gm, &g, &rows, QP_TOL, like, work.budget, work.stop);
+    let solve = solve.map_err(programme)?;
+    // each once, in the order of their slots
+    work.products(count_of(&[like.len() + solve.held_by.len(), 16]))?;
+    like.extend(&solve.held_by);
+    like.sort_unstable();
+    like.dedup();
     let QpOutcome::Solved(t) = solve.outcome else {
         return not_certified();
     };
@@ -902,35 +913,45 @@ fn put(rows: &mut [Vec<[f64; 4]>], i: usize, j: usize, h: [f64; 4]) -> Result<()
     Ok(())
 }
 
-/// A net's energy as rows whose squares sum to it: the planar fill's at its Gauss points
-/// (`R_uu^2 + 2 R_uv^2 + R_vv^2`, eight points each way) and its own thin-plate energy
-/// ([`fairness_rows`]).
-fn energy_rows(net: &HomNet) -> Result<Vec<f64>, FillError> {
-    let column = |c: usize| -> Vec<f64> {
-        net.pts
-            .iter()
-            .map(|h| h.get(c).copied().unwrap_or(0.0))
-            .collect()
-    };
-    let weights = column(3);
-    let xyz = [column(0), column(1), column(2)];
-    let mut rows = Vec::with_capacity(GAUSS.len() * GAUSS.len() * 9);
-    for (u, wu) in GAUSS {
-        let bu = basis(net.p, u);
-        for (v, wv) in GAUSS {
-            let bv = basis(net.q, v);
-            let jets = Jets::new(&bu, &bv, &weights);
-            let w = sqrt(wu * wv);
-            let second: Vec<[f64; 3]> = xyz.iter().map(|c| jets.second(c)).collect();
-            for r in &second {
-                rows.push(w * r[0]);
-                rows.push(w * core::f64::consts::SQRT_2 * r[1]);
-                rows.push(w * r[2]);
+/// The energy of one coordinate of a net of fixed weights, as rows whose squares sum to it: the
+/// planar fill's at its Gauss points (`R_uu^2 + 2 R_uv^2 + R_vv^2`, eight points each way) and
+/// its own thin-plate energy ([`fairness_rows`]). The rows are linear in the coordinate.
+struct EnergyRows {
+    net: HomNet,
+    jets: Vec<(f64, Jets)>,
+}
+
+impl EnergyRows {
+    fn new(net: &HomNet) -> Self {
+        let weights: Vec<f64> = net.pts.iter().map(|[.., w]| *w).collect();
+        let along = GAUSS.map(|(v, w)| (basis(net.q, v), w));
+        let mut jets = Vec::with_capacity(GAUSS.len() * GAUSS.len());
+        for (u, wu) in GAUSS {
+            let bu = basis(net.p, u);
+            for (bv, wv) in &along {
+                jets.push((sqrt(wu * wv), Jets::new(&bu, bv, &weights)));
             }
         }
+        Self {
+            net: net.clone(),
+            jets,
+        }
     }
-    rows.extend(fairness_rows(net)?);
-    Ok(rows)
+
+    /// The rows of the coordinate whose homogeneous values are `h`.
+    fn of(&mut self, h: &[f64]) -> Result<Vec<f64>, FillError> {
+        let mut rows = Vec::with_capacity(3 * (self.jets.len() + self.net.pts.len()));
+        for (w, jets) in &self.jets {
+            let [uu, uv, vv] = jets.second(h);
+            rows.extend([w * uu, w * core::f64::consts::SQRT_2 * uv, w * vv]);
+        }
+        for (pt, &h) in self.net.pts.iter_mut().zip(h) {
+            let [.., w] = *pt;
+            *pt = [h, 0.0, 0.0, w];
+        }
+        rows.extend(fairness_rows(&self.net)?.iter().step_by(3));
+        Ok(rows)
+    }
 }
 
 /// The energy as a programme in the free unknowns (the planar fill's, with the net's own
@@ -939,69 +960,55 @@ fn energy_rows(net: &HomNet) -> Result<Vec<f64>, FillError> {
 fn energy(
     patches: &[AffinePatch],
     e: Vec3,
-    unknowns: usize,
     origin: &[f64],
     directions: &[Vec<f64>],
     work: &mut Work<'_>,
 ) -> Result<(Matrix, Vec<f64>), FillError> {
     let free = directions.len();
-    let places = GAUSS.len() * GAUSS.len();
     let mut gm = vec![0.0; free * free];
     let mut g = vec![0.0; free];
-    let mut unit = vec![0.0; unknowns];
     for patch in patches {
-        // the rows of the net, and of it moved by each share: at each place six sums over it for
-        // each of four columns, and its own differences
-        let net = patch.base.pts.len();
-        work.products(count_of(&[patch.shares.len() + 1, net, 24 * places + 32]))?;
-        let base = energy_rows(&patch.base)?;
-        let le = base.len();
-        // each row put over the free unknowns, then over their pairs
-        work.products(count_of(&[le, free + 1, patch.shares.len() + free / 2 + 1]))?;
-        // B's rows and c over this patch's unknowns
-        let mut bm = vec![0.0; le * free];
-        let mut cv = base.clone();
-        for (u, _) in &patch.shares {
-            *unit.get_mut(*u).ok_or(defect("an unknown"))? = 1.0;
-            let rows = energy_rows(&patch.net(&unit, e)?)?;
-            *unit.get_mut(*u).ok_or(defect("an unknown"))? = 0.0;
-            let yu = get(origin, *u)?;
-            let zu: Vec<f64> = directions
-                .iter()
-                .map(|z| z.get(*u).copied().unwrap_or(0.0))
-                .collect();
-            for (i, (&r, &b0)) in rows.iter().zip(&base).enumerate() {
-                let a = r - b0;
-                if a == 0.0 {
-                    continue;
-                }
-                if let Some(c) = cv.get_mut(i) {
-                    *c += a * yu;
-                }
-                for (f, &z) in zu.iter().enumerate() {
-                    if let Some(slot) = bm.get_mut(i * free + f) {
-                        *slot += a * z;
-                    }
-                }
+        // the heights move the net along `e` alone, so its energy changes with its heights along
+        // `e`: their rows over the patch's own unknowns, and the rows at the particular solution.
+        // For each, and for the net's weights, six sums over the net at each place, and the net's
+        // own differences
+        let points = patch.base.pts.len();
+        let heights = patch.shares.len();
+        let places = GAUSS.len() * GAUSS.len();
+        work.products(count_of(&[heights + 4, points, 6 * places + 32]))?;
+        let mut energy = EnergyRows::new(&patch.base);
+        let height = |&[x, y, z, _]: &[f64; 4]| x * e.x + y * e.y + z * e.z;
+        let mut cv = energy.of(&patch.base.pts.iter().map(height).collect::<Vec<_>>())?;
+        let mut rows = Vec::with_capacity(heights);
+        let mut ways = Vec::with_capacity(heights);
+        for (u, z) in &patch.shares {
+            if z.coefficients().len() != points {
+                return Err(defect("an affine patch's share"));
+            }
+            work.products(free as u64)?;
+            let row = energy.of(z.coefficients())?;
+            add(&mut cv, get(origin, *u)?, &row);
+            rows.push(row);
+            let way = directions.iter().map(|z| z.get(*u).copied());
+            ways.push(way.map(|z| z.unwrap_or(0.0)).collect::<Vec<f64>>());
+        }
+        // 2 B'B and 2 B'c of these, then of the free unknowns
+        let mut over = vec![vec![0.0; free]; heights];
+        for (a, row) in rows.iter().enumerate() {
+            work.products(count_of(&[heights + 1, cv.len() + free]))?;
+            let along = 2.0 * dot(row, &cv);
+            add(&mut g, along, ways.get(a).ok_or(defect("energy"))?);
+            let to = over.get_mut(a).ok_or(defect("energy"))?;
+            for (other, way) in rows.iter().zip(&ways) {
+                add(to, 2.0 * dot(row, other), way);
             }
         }
-        for i in 0..le {
-            let row = bm
-                .get(i * free..(i + 1) * free)
-                .ok_or(defect("energy rows"))?;
-            let c = get(&cv, i)?;
-            for (a, &ba) in row.iter().enumerate() {
-                if ba == 0.0 {
-                    continue;
-                }
-                if let Some(slot) = g.get_mut(a) {
-                    *slot += 2.0 * ba * c;
-                }
-                for (b, &bb) in row.iter().enumerate().skip(a) {
-                    if let Some(slot) = gm.get_mut(a * free + b) {
-                        *slot += 2.0 * ba * bb;
-                    }
-                }
+        for (way, to) in ways.iter().zip(&over) {
+            work.products(count_of(&[free, free]))?;
+            for (a, &z) in way.iter().enumerate() {
+                let row = gm.get_mut(a * free + a..(a + 1) * free);
+                let rest = to.get(a..).ok_or(defect("energy"))?;
+                add(row.ok_or(defect("energy"))?, z, rest);
             }
         }
     }
