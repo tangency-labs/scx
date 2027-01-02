@@ -110,28 +110,26 @@ fn goes_through(measures: [([f64; 2], [f64; 2]); 2]) -> bool {
 }
 
 impl Foot {
-    /// Whether its fill goes over a point of the line `side`.
-    fn reaches(&self, side: [Point2; 2]) -> bool {
-        self.goes_past(side) || self.runs_over(side)
+    /// Whether its fill goes over a point within `slack` of the line `side`.
+    fn reaches(&self, side: [Point2; 2], slack: f64) -> bool {
+        self.goes_past(side, slack) || self.runs_over(side, slack)
     }
 
     /// Whether its fill past a corner with another edge of the foot does, where neither edge's own fill is.
-    fn goes_past(&self, side: [Point2; 2]) -> bool {
-        self.turns_over(side)
+    fn goes_past(&self, side: [Point2; 2], slack: f64) -> bool {
+        self.turns_over(side, slack)
             || self.past_ends().any(|(c, end)| match end {
-                End::Mitre(_, past) => {
-                    (ahead_of(c, past, side, self.near)).is_some_and(|s| self.runs_over(s))
-                }
+                End::Mitre(_, past) => (ahead_of(c, past, side, self.near - slack))
+                    .is_some_and(|s| self.runs_over(s, slack)),
                 End::Free | End::Joint | End::Ball(..) => false,
             })
     }
 
     /// Whether the fill of a ball that turns about one of its ends does.
-    fn turns_over(&self, side: [Point2; 2]) -> bool {
+    fn turns_over(&self, side: [Point2; 2], slack: f64) -> bool {
         self.past_ends().any(|(c, end)| match end {
-            End::Ball(r, past) => {
-                (ahead_of(c, past, side, self.near)).is_some_and(|s| off_point(c, s)[0] < r)
-            }
+            End::Ball(r, past) => (ahead_of(c, past, side, self.near - slack))
+                .is_some_and(|s| off_point(c, s)[0] < r + slack),
             End::Free | End::Joint | End::Mitre(..) => false,
         })
     }
@@ -146,8 +144,8 @@ impl Foot {
     }
 
     /// Whether the fill along it does.
-    fn runs_over(&self, side: [Point2; 2]) -> bool {
-        let far = self.far;
+    fn runs_over(&self, side: [Point2; 2], slack: f64) -> bool {
+        let far = self.far + slack;
         match &self.shape {
             Shape::Ring(c, r) => {
                 let [least, most] = off_point(*c, side);
@@ -169,7 +167,10 @@ impl Foot {
                 };
                 let [(u0, v0), (u1, v1)] = side.map(of);
                 let strip = [
-                    ([u0, u1], [-past(ends[0]), long + past(ends[1])]),
+                    (
+                        [u0, u1],
+                        [-past(ends[0]) - slack, long + past(ends[1]) + slack],
+                    ),
                     ([v0, v1], [-far, far]),
                 ];
                 goes_through(strip) || joint(*a, ends[0]) || joint(*b, ends[1])
@@ -298,7 +299,7 @@ impl Outline<'_> {
     fn reached(
         &self,
         seg: &Segment,
-        over: fn(&Foot, [Point2; 2]) -> bool,
+        over: fn(&Foot, [Point2; 2], f64) -> bool,
         walk: &mut Walk<'_>,
     ) -> Result<Option<EdgeId>, InsertError> {
         let chords = if let Segment::Line { start, end } = seg {
@@ -312,13 +313,37 @@ impl Outline<'_> {
                 None => return Ok(self.feet.first().map(|f| f.edge)),
             }
         };
+        // the chords of a large arc stand off it by more than the resolution: one a fill may go over is halved on the
+        // arc until it does not
+        let round = match *seg {
+            Segment::Arc { centre, start, .. } => Some((centre, (start - centre).length())),
+            Segment::Circle { centre, radius, .. } => Some((centre, radius)),
+            _ => None,
+        };
+        let halved = |[a, b]: [Point2; 2]| {
+            let (centre, r) = round?;
+            let half = 0.5 * (b - a).length();
+            let off = half * half / (r + (r * r - half * half).max(0.0).sqrt());
+            let out = unit(a + (b - a) * 0.5 - centre)?;
+            (off > self.near).then(|| (off, centre + out * r))
+        };
+        let mut left: Vec<[Point2; 2]> = Vec::new();
         for p in chords.windows(2) {
-            for foot in self.feet {
-                walk.step()?;
-                if let &[a, b] = p
-                    && over(foot, [a, b])
-                {
-                    return Ok(Some(foot.edge));
+            if let &[a, b] = p {
+                left.push([a, b]);
+            }
+            while let Some([a, b]) = left.pop() {
+                let more = halved([a, b]);
+                let slack = more.map_or(0.0, |(off, _)| off);
+                for foot in self.feet {
+                    walk.step()?;
+                    if over(foot, [a, b], slack) {
+                        let Some((_, middle)) = more else {
+                            return Ok(Some(foot.edge));
+                        };
+                        left.extend([[middle, b], [a, middle]]);
+                        break;
+                    }
                 }
             }
         }
@@ -333,7 +358,7 @@ impl Outline<'_> {
     fn any_reached(
         &self,
         segs: &[Segment],
-        over: fn(&Foot, [Point2; 2]) -> bool,
+        over: fn(&Foot, [Point2; 2], f64) -> bool,
         walk: &mut Walk<'_>,
     ) -> Result<Option<EdgeId>, InsertError> {
         for s in segs {

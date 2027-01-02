@@ -7,6 +7,7 @@ use scx_brep::op::PlainCx;
 use scx_make::{Span, extrude};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
+use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_surface::blend::Section;
 
@@ -135,7 +136,45 @@ fn a_ball_reaches_ahead_of_its_corner_only() {
         (at(9.0, -20.0), at(9.0, -30.0), false),
         (at(-20.0, -14.0), at(20.0, -14.0), true),
     ] {
-        assert_eq!(foot.turns_over([from, to]), over, "{from:?} {to:?}");
+        assert_eq!(foot.turns_over([from, to], 0.0), over, "{from:?} {to:?}");
+    }
+}
+
+/// A side on a circle of radius 1e6, whose polyline stands 0.125 off it: a ball of reach 10 about a corner 9.95 below
+/// the side goes over it, and one about a corner 10.01 below does not.
+#[test]
+fn a_side_that_is_a_large_arc_is_met_where_it_is() {
+    let big = 1e6_f64;
+    let y = |x: f64| x * x / (big + (big * big - x * x).sqrt());
+    let on = |x: f64| Point2::new(x, y(x));
+    let side = Segment::arc(
+        Point2::new(0.0, big),
+        on(-1000.0),
+        on(1000.0),
+        Sense::Forward,
+    );
+    let edge = comb(1).edges().next().unwrap().id();
+    for (below, met) in [(9.95, true), (10.01, false)] {
+        let c = Point2::new(-500.2, y(-500.2) - below);
+        let feet = [Foot {
+            edge,
+            shape: Shape::Line(
+                [Point2::new(c.x, c.y - 5.0), c],
+                [End::Free, End::Ball(10.0, [Vec2::new(0.0, 1.0); 2])],
+            ),
+            far: 10.0,
+            near: 1e-5,
+        }];
+        let outline = Outline {
+            sides: Vec::new(),
+            feet: &feet,
+            near: 1e-5,
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = outline
+            .reached(&side, Foot::goes_past, &mut Walk::new(&mut budget, &stop))
+            .unwrap();
+        assert_eq!(got.is_some(), met, "{below}");
     }
 }
 
