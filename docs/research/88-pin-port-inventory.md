@@ -182722,3 +182722,31 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF14030 as built (2027-01-01), PR #4716 (maxwxyz), issue #4426: a round along the chamfer of a block that widens upward
+
+- **The shape.** A block whose sides lean out, its uprights rounded, the edge round its small end chamfered, then one of the chamfer's two
+  edges rounded. The chamfer is one spline face for a side and half the bend, with a knot line inside it where the flat part ends.
+- **With sampled proofs** the first step from the middle of a side reached over that line, where the far piece has no station at the step's
+  start. #2892's rule (`JointRefused::nearer`) cures that on the way to this change. The pull request had a rule of its own for it, left out here:
+  on 625 rows the two give the same outcomes.
+- **With exact proofs, on the flat end,** the crossing stands where the edge's own spline goes from the straight into the bend and its curvature
+  jumps. One bound on the crossed rate over both sides held zero. Now (`rail_joint_to`) the rate is bounded on each side of that
+  knot in the same proved root box, and the two together must keep one sign.
+- **The full check** of those bodies left four pairs undecided: a run of 0.012 mm beside a corner wanted a ball of 0.31 mm where 0.125 mm is
+  proved. `cross/band.rs` searches the finer cuts at their full width as before, and only where that finds none whose runs are held, and neither
+  the edge's share nor a stop ended it, the same cuts once more with narrow tubes (`held_cut`), on what is left of the share. The pull
+  request tried narrow tubes first on every finer cut; that can replace a wider band that holds already. On the 324 blocks below the two orders
+  decide the same.
+- **Measured** on 216 widening blocks and 108 variants (spline copies, turned, far off, other orders and kinds), both modes, against the base
+  cd4fa6d5df9: 15 more build, 11 with a clean full check and 4 with two pairs left undecided; none is lost, and every body built before has the
+  same volume to the last bit. The checker alone: 9 bodies become clean, 4 go from four open pairs to two. The check's work is the same in the
+  median and at most 1.3 % more. On 301 tapered blocks of #2990's table one more is clean and nothing else differs. Of 2,039 spline copies of finished
+  bodies with one control point moved, which the base's checker and this one both read, none goes from a finding or an open pair to clean. Against 0.5.0 on 128 blocks: 62 clean on both, within 5e-7 mm3; 50 refused there are clean here; none is lost.
+- **A turned ball's spline copy** (`form_twin_kept.txt`) goes from three undecided pairs to one: two of its three rounds are decided.
+- **What it leaves.** With exact proofs 19 of the 324 are still refused on the flat end, among them the cured block turned by 30 degrees: the step
+  that locates the crossing (`pinned_over`) finds no box across that same jump, and whether it does depends on rounding.
+- sampled: none new. retries: none new; the second search is one more proof over a stated sizing, in the edge's share. slow-downs: none measured
+  past 1.3 % of a check. splits: none.
+- Tests: `scx-blend/tests/leaning_chamfer_bend.rs` (both edges, both modes, two sizes, mirrored and as splines, against an integral made without a
+  kernel); `cross::band` `narrow_cuts_are_searched_after_the_full_ones`.
