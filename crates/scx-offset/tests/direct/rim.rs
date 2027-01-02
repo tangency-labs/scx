@@ -706,6 +706,16 @@ fn a_taper_the_lid_does_not_pass_is_no_obstacle() {
             let by = crate::in_plane::offset_faces(&b, &ask, scx_offset::Join::Extend, cx).unwrap();
             assert!((valid(&by.body, cx) - want).abs() < 1e-7, "{d}");
         }
+        // By the plain call the countersink goes down with the lid at its size, 0.5 by 0.5.
+        let hole = core::f64::consts::PI * 9. * (h - 0.5) + frustum(3., 3.5, 0.5);
+        let want = frustum(12., 12. - 2. * h / 17., h) - hole;
+        let ask = [(lid, mm(-d))];
+        let by = scx_offset::offset_faces(&b, &ask, scx_offset::Join::Extend, cx).unwrap();
+        assert!(
+            (valid(&by.body, cx) - want).abs() < 1e-7,
+            "{d}, at its size"
+        );
+        assert_eq!(by.body.faces().len(), 5);
     }
 }
 
