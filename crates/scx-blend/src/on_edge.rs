@@ -2976,7 +2976,7 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
     // (a wall `T X` lower than the resolution is none: the cut runs on past it to `F`, by the
     // resolution's own depth at most)
     if let Some(Topped { t: top, x }) = t.topped
-        && top.distance(x) >= res.approx().mm()
+        && top.distance(x) >= res.zone().mm()
     {
         let cut = |a: Point2, b: Point2| {
             if t.chord {

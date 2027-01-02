@@ -15,7 +15,7 @@ use core::f64::consts::PI;
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, WallFoot, blend_with,
 };
-use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -148,8 +148,8 @@ fn a_round_wider_than_the_rail_keeps_its_foot_without_a_jump() {
 }
 
 /// Near the rail's width: the strip left of the top goes only where it is thinner than the resolution, and
-/// what is left of the far wall too. Every body is clean. The far wall stands at y 0, where a strip of 1e-5
-/// is no less by rounding.
+/// what is left of the far wall too. Every body is clean. (A strip of exactly 1e-5 is left out
+/// here: the Boolean takes its two edges for one, whatever the blend.)
 #[test]
 fn a_hair_about_the_rail_s_width_leaves_no_face_thinner_than_the_resolution() {
     let b = union(
@@ -158,7 +158,7 @@ fn a_hair_about_the_rail_s_width_leaves_no_face_thinner_than_the_resolution() {
     );
     let e = edge_at(&b, [25.0, WIDE, 16.0]);
     for off in [
-        -3e-5, -1.01e-5, -1e-5, -9e-6, -1e-6, 1e-6, 9e-6, 1.01e-5, 2.5e-5, 5.9e-5, 6.1e-5, 1e-4,
+        -3e-5, -1.01e-5, -9e-6, -1e-6, 1e-6, 9e-6, 1.01e-5, 2.5e-5, 5.9e-5, 6.1e-5, 1e-4,
     ] {
         // how far in the blend comes on the top
         let to = WIDE + off;
@@ -171,7 +171,7 @@ fn a_hair_about_the_rail_s_width_leaves_no_face_thinner_than_the_resolution() {
             let out = made(&b, e, size, &BlendOptions::default(), Proofs::Prove);
             // (the strip that goes is worth up to 1e-5 x 50 x 1)
             holds(&what, &out, PLATE + LONG * left);
-            let faces = if off < -0.99e-5 { 10 } else { 9 };
+            let faces = if off < -1e-5 { 10 } else { 9 };
             assert_eq!(out.unwrap().0.faces().count(), faces, "{what}");
         }
     }
@@ -326,5 +326,78 @@ fn the_other_settings_stay() {
             }
             other => panic!("past, {d}: {:?}", other.map(|x| x.1)),
         }
+    }
+}
+
+/// Two typed distances: the one along the top is as asked, past the top too; the one down the side stops at
+/// the foot. Named the other way round they are the same chamfer.
+#[test]
+fn a_chamfer_of_two_distances_keeps_the_foot_past_the_rail_s_width() {
+    let b = rail();
+    let e = edge_at(&b, [25.0, 24.0, 16.0]);
+    let level =
+        |f: &scx_brep::Face<'_>| f.edges().all(|x| (x.start().point().z - 16.0).abs() < 1e-9);
+    let top = b.faces().find(level).unwrap().id();
+    let side = (b.edge(e).unwrap().fins())
+        .map(|f| f.face)
+        .find(|f| *f != top)
+        .unwrap();
+    for (first, second, along) in [(8.0, 2.0, top), (2.0, 8.0, side)] {
+        let size = Size::Chamfer(Chamfer::Distances {
+            first: mm(first),
+            second: mm(second),
+            along,
+        });
+        let out = made(&b, e, size, &BlendOptions::default(), Proofs::Prove);
+        holds(
+            &format!("{first} by {second}"),
+            &out,
+            PLATE + LONG * under_chamfer(8.0),
+        );
+    }
+}
+
+/// However little of it there is, a budget gives the kept body or says it is spent, and a stop is a stop:
+/// neither comes out as another body or another refusal.
+#[test]
+fn a_spent_budget_is_no_other_answer() {
+    let b = rail();
+    let opts = BlendOptions::default();
+    for size in [chamfer(8.0), Size::Radius(mm(25.0))] {
+        let round = matches!(size, Size::Radius(_));
+        let ask = [BlendAsk {
+            edges: vec![edge_at(&b, [25.0, 24.0, 16.0])],
+            section: if round {
+                Section::Circle
+            } else {
+                Section::Chord
+            },
+            size,
+        }];
+        let volume = PLATE
+            + LONG
+                * if round {
+                    under_round(25.0)
+                } else {
+                    under_chamfer(8.0)
+                };
+        let doc = Document::default();
+        let mut whole = PlainCx::new();
+        blend_with(&b, &ask, &opts, &mut whole.cx(&doc)).unwrap();
+        let all = whole.charged();
+        for limit in (0..all).step_by(7).chain([all - 1, all]) {
+            let mut cx = PlainCx::with_budget(limit);
+            match blend_with(&b, &ask, &opts, &mut cx.cx(&doc)) {
+                Ok(d) => assert!((vol(&d.done.body) - volume).abs() < 1e-3, "{limit}"),
+                Err(InsertError::Exhausted(_)) => assert!(limit < all, "{limit} of {all}"),
+                Err(e) => panic!("{limit} of {all}: {e:?}"),
+            }
+        }
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        stop.stop();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend_with(&b, &ask, &opts, &mut cx).map(|_| ());
+        assert!(matches!(out, Err(InsertError::Stopped)), "{out:?}");
     }
 }
