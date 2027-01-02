@@ -160,12 +160,13 @@ pub(super) fn restore<K>(
     b: &Brep,
     c: &Carried,
     out: &mut Done<K>,
-    cx: &super::Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut super::Cx<'_>,
 ) -> Result<(), OffsetError> {
     if !matches!(c.size, AskSize::Chamfer(_)) {
         return Ok(());
     }
-    let square = super::flat_end::square(b, c, cx)?;
+    let square = super::flat_end::square(b, c, budget, cx)?;
     let mut old = ends(b, c.face, c.supports);
     old.retain(|e| !square.iter().any(|s| s.face == e.face));
     if old.is_empty() {
@@ -269,10 +270,11 @@ fn end_rounds<'a>(
     body: &Brep,
     c: &Carried,
     carried: &'a [Carried],
-    cx: &super::Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut super::Cx<'_>,
 ) -> Result<Vec<&'a Carried>, OffsetError> {
     let mut tips: BTreeSet<FaceId> = BTreeSet::new();
-    for end in super::flat_end::square(body, c, cx)? {
+    for end in super::flat_end::square(body, c, budget, cx)? {
         let at = body.vertex(end.tip);
         let edges = at.into_iter().flat_map(scx_brep::Vertex::edges);
         tips.extend(edges.flat_map(|e| e.fins().map(|n| n.face).collect::<Vec<_>>()));
@@ -457,7 +459,8 @@ pub(super) struct Layers<'a> {
 pub(super) fn layers<'a>(
     body: &Brep,
     carried: &'a [Carried],
-    cx: &super::Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut super::Cx<'_>,
 ) -> Result<Layers<'a>, OffsetError> {
     // A second round that is not carried here was not read as one, since a
     // third blend took its place on a wall. Its round can't come off alone.
@@ -479,7 +482,7 @@ pub(super) fn layers<'a>(
     let mut ending: BTreeMap<FaceId, Vec<&Carried>> = BTreeMap::new();
     if carried.len() > 1 {
         for c in carried {
-            let on = end_rounds(body, c, carried, cx)?;
+            let on = end_rounds(body, c, carried, budget, cx)?;
             if !on.is_empty() {
                 ending.insert(c.face, on);
             }
@@ -574,6 +577,7 @@ pub(super) fn under_square_ends(
     let on = |c: &Carried, f: FaceId| c.supports.contains(&f) && c.supports[0] != c.supports[1];
     // Two that part one round come off together: the flat of either hides it.
     let mut stopped: Vec<Carried> = Vec::new();
+    let mut budget = cx.budget();
     for c in carried.iter() {
         let round = match c.size {
             AskSize::Chamfer(_) => false,
@@ -583,7 +587,7 @@ pub(super) fn under_square_ends(
         if c.linked && !round {
             continue;
         }
-        let ends = super::flat_end::square(body, c, cx)?;
+        let ends = super::flat_end::square(body, c, &mut budget, cx)?;
         let at_round = |end| !super::flat_end::rounds_at(body, end).is_empty();
         // a chamfer that comes off with its rounds has none to be read without it
         if ends.iter().any(at_round) && (round || kept_corners(body, c.face) <= 1) {
@@ -610,7 +614,7 @@ pub(super) fn under_square_ends(
         return Ok(());
     }
     let mut without = |b: &Brep, layer: &[Carried]| {
-        let gone = super::with_ends(body, layer, picks, cx)?;
+        let gone = super::with_ends(body, layer, picks, &mut budget, cx)?;
         scx_local::delete_faces(b, &gone, cx)
             .map(|done| done.body)
             .map_err(OffsetError::Local)

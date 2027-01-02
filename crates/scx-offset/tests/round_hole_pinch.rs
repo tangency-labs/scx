@@ -18,10 +18,11 @@
 )]
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
-use scx_brep::Brep;
-use scx_brep::op::Scratch;
+use scx_brep::op::{Done, PlainCx, Scratch};
+use scx_brep::{Brep, Document};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{asin, cos, sin};
 use scx_offset::{Join, OffsetError, offset_sheet};
 use scx_planar::Segment;
@@ -275,4 +276,43 @@ fn an_elliptic_rim_grown_past_its_curvature_stays_refused() {
         &extrude_xy(ellipse, -1.0, 5.0),
     );
     assert!(grown(&x, 4.0).is_err());
+}
+
+/// The work a grown solid says is on the balance of a caller that meters it, once: one with a hole that fills, the
+/// reading of its dimples with it, and one grown piece by piece.
+#[test]
+fn a_grown_solid_is_paid_by_a_caller_that_meters_it() {
+    let doc = Document::default();
+    for x in [
+        holed(20.0, 4.0, 3.0, -5.0),
+        holed(20.0, 4.0, 3.0, 3.0),
+        block([0.0; 3], [20.0, 20.0, 4.0]),
+    ] {
+        let mut own = PlainCx::new();
+        let (cx, mut budget) = (&mut own.cx(&doc), Budget::unlimited());
+        let grown = cx.metered(&mut budget, |cx| offset_sheet(&x, mm(4.0), Join::Round, cx));
+        let Done { report, .. } = grown.unwrap();
+        assert!(report.work > 0);
+        assert_eq!(budget.used(), report.work);
+    }
+}
+
+/// The work such an outset says is the least limit that makes it, the plane found over each rim and the
+/// foot read on its skin with it: down to the apex, and down to a raised floor.
+#[test]
+fn a_hole_grown_past_its_radius_builds_on_the_work_it_says() {
+    let doc = Document::default();
+    for z0 in [-5.0, 3.0] {
+        let x = holed(20.0, 4.0, 3.0, z0);
+        let run = |grant: u64| {
+            let mut own = PlainCx::with_budget(grant);
+            let made = offset_sheet(&x, mm(4.0), Join::Round, &mut own.cx(&doc));
+            // counted only: nothing is made of the report here
+            made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+                .map_err(|e| e.kind())
+        };
+        let (whole, work) = run(u64::MAX).unwrap();
+        assert_eq!(run(work), Ok((whole, work)));
+        assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
+    }
 }

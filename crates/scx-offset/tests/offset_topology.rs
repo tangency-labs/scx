@@ -10,13 +10,15 @@ use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, Offset, OffsetError, offset_faces};
+use scx_offset::{Join, Offset, OffsetError, offset_faces, offset_sheet};
 use scx_planar::{Region, Segment};
 
 fn mm(v: f64) -> Length {
@@ -1605,4 +1607,92 @@ fn a_rim_meeting_its_top_in_an_ellipse_notched_shelled_past_its_offset_goes() {
             assert_eq!(done.body.faces().len(), faces, "{notch:?} {d}");
         }
     }
+}
+
+/// The cylinder of radius 10 and height 20 less a loft of degree 2 through three circles about the
+/// vertical through `(-30, 0)`, of radius 11 at `z = -1`, 15 at 11 and 23 at 23: a lens on the loft's
+/// net off the top rim, its material outside.
+fn rim_lofted() -> Brep {
+    let circles = [(-1.0, 11.0), (11.0, 15.0), (23.0, 23.0)].map(|(z, r)| {
+        let at = Frame::new(Point3::new(-30.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        Section::new(at, crate::sc_b11::circle([0.0; 2], r))
+    });
+    let core = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()));
+    let core = core.unwrap().body;
+    with_cx(|cx| {
+        let tool = loft(&circles, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(&core, &tool, scx_boolean::BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body
+}
+
+/// A notch in a rim whose lens goes as every face moves in: the search for it, and for a net the check of
+/// what is made without it, are in the work the offset says, which is the least limit that makes it.
+#[test]
+fn a_rims_lens_goes_on_the_work_the_offset_says() {
+    let doc = doc();
+    for (b, d) in [
+        (rim_coned(0.0), 4.0),
+        (rim_slant_notched(0.0), 4.0),
+        (rim_lofted(), 2.0),
+    ] {
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-d))).collect();
+        let run = |grant: u64| {
+            let mut own = PlainCx::with_budget(grant);
+            let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx(&doc));
+            made.map(|Done { body, report, .. }| (body.faces().len(), report.work))
+                .map_err(|e| e.kind())
+        };
+        let (faces, work) = run(u64::MAX).unwrap();
+        // the lens is gone
+        assert_eq!((b.faces().len(), faces), (4, 3));
+        assert_eq!(run(work), Ok((faces, work)));
+        assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
+    }
+}
+
+/// So it is where the whole body is moved as one ([`offset_sheet`]): the cut that takes the lens out is held to the
+/// limit with the look and the move, and told with them.
+#[test]
+fn a_rims_lens_goes_from_a_whole_body_on_the_work_it_says() {
+    let doc = doc();
+    for (b, d) in [
+        (rim_coned(0.0), 4.0),
+        (rim_slant_notched(0.0), 4.0),
+        (rim_lofted(), 2.0),
+    ] {
+        let run = |grant: u64| {
+            let mut own = PlainCx::with_budget(grant);
+            let made = offset_sheet(&b, mm(-d), Join::Extend, &mut own.cx(&doc));
+            let made = made.map(|Done { body, report, .. }| (body.faces().len(), report.work));
+            (made.map_err(|e| e.kind()), own.charged())
+        };
+        let (made, charged) = run(u64::MAX);
+        let (faces, work) = made.unwrap();
+        // the lens is gone
+        assert_eq!((b.faces().len(), faces), (4, 3));
+        assert_eq!(work, charged);
+        assert_eq!(run(work).0, Ok((faces, work)));
+        assert_eq!(run(work - 1).0, Err(ErrorKind::Exhausted));
+    }
+}
+
+/// And where the cavity of a closed shell loses it.
+#[test]
+fn a_rims_lens_goes_from_a_shells_cavity_on_the_work_it_says() {
+    let (doc, b) = (doc(), rim_coned(0.0));
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = scx_offset::shell(&b, &[], mm(-4.0), Join::Extend, &mut own.cx(&doc));
+        made.map(|Done { body, report, .. }| (body.faces().len(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (faces, work) = run(u64::MAX).unwrap();
+    // the four of the body, and a cavity of three
+    assert_eq!(faces, 7);
+    assert_eq!(run(work), Ok((faces, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }

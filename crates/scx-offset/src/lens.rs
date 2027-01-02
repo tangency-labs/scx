@@ -138,8 +138,9 @@
 
 use std::collections::BTreeSet;
 
+use scx_base::error::ErrorKind;
 use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point_under, convex_along};
-use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
+use scx_brep::op::{Closure, Cx, Done, Mm, Report, UsedUp};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
@@ -154,9 +155,10 @@ use scx_num::vector3d::{Alignment, Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
+use crate::blends::charged;
 use crate::consumed::extent;
 use crate::error::{OffsetError, OffsetUnsupported};
-use crate::join::Offset;
+use crate::join::{Offset, counted};
 use crate::thin::{net_cover, net_hull, outward_plane};
 use crate::used_up::{End, Left, Tip, spread};
 
@@ -476,9 +478,19 @@ pub(crate) fn bends(
     way: ConvexAlong,
     cx: &Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let mut budget = cx.budget();
+    bends_within(body, face, way, &mut cx.budget(), cx.stop)
+}
+
+/// [`bends`], charged to `budget`.
+fn bends_within(
+    body: &Brep,
+    face: Face<'_>,
+    way: ConvexAlong,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
-        match convex_along(body, u.edge().id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
+        match convex_along(body, u.edge().id(), EFF_ZERO_RAD, budget, stop) {
             Ok(found) if found == way => {}
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
@@ -514,7 +526,8 @@ fn line_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
 /// The body with its lens deleted, where `body` has a lens whose offset by `asks` is empty
 /// (module docs): its moved neighbours' meet lies wholly below its moved plane, by
 /// [`meet_top`], or within its moved sphere or cylinder, by [`round_lens`]. `None` where
-/// there is no such lens.
+/// there is no such lens. The look and the deletion are on `budget` and noted in the scratch, so the cut's
+/// own report says no work.
 ///
 /// # Errors
 ///
@@ -523,28 +536,31 @@ fn line_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
 pub(crate) fn empty(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Lens>, OffsetError> {
     let mut end = End::of(body, asks);
-    let mut budget = cx.budget();
-    let found = found(&mut end, &mut budget, cx);
-    let Some((lens, side)) = found.inspect_err(|_| cx.scratch.note_unreported(budget.used()))?
-    else {
-        cx.scratch.note_unreported(budget.used());
+    let found = charged(cx, budget, |budget, stop| found(&mut end, budget, stop))?;
+    let Some((lens, side)) = found else {
         return Ok(None);
     };
-    let deleted = scx_local::delete_picks_alone(body, &[lens], cx);
-    let closed = match body.face(lens) {
-        Some(f) => shut(&mut end, f, &mut budget, cx.stop),
+    let cut = |cx: &mut Cx<'_>| scx_local::delete_picks_alone(body, &[lens], cx);
+    let deleted = counted(budget, cx, cut, |d| Some(&d.report))?;
+    let closed = charged(cx, budget, |budget, stop| match body.face(lens) {
+        Some(f) => shut(&mut end, f, budget, stop),
         None => Ok(None),
-    };
-    cx.scratch.note_unreported(budget.used());
+    });
     let mut cut = deleted.map_err(|e| match e {
         LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
         LocalError::Stopped => OffsetError::Stopped,
+        e if e.kind() == ErrorKind::Exhausted => OffsetError::Exhausted,
         e => OffsetError::Local(e),
     })?;
     cut.report.closed = closed?.into_iter().collect();
+    cut.report = Report {
+        work: 0,
+        ..cut.report
+    };
     Ok(Some(Lens {
         cut,
         face: lens,
@@ -552,11 +568,11 @@ pub(crate) fn empty(
     }))
 }
 
-/// The lens of [`empty`], and its side.
+/// The lens of [`empty`], and its side, all of it read on `budget`.
 fn found(
     end: &mut End<'_>,
     budget: &mut Budget,
-    cx: &mut Cx<'_>,
+    stop: &Stop,
 ) -> Result<Option<(FaceId, Side)>, OffsetError> {
     let (body, asks) = (end.body, end.asks);
     let tol = body.resolution().xsect().mm();
@@ -568,29 +584,31 @@ fn found(
         // that first, so a long side beside many moved faces needs no search
         // for closing events. Curved tests can spend budget or fail, so keep
         // the exclusion ahead of those.
-        let closes = || crate::passes::closes(body, asks, f.id(), cx.stop);
+        let closes = || crate::passes::closes(body, asks, f.id(), stop);
         let side = match (outward_plane(f), f.surface()) {
             (Some((o, n)), _) => {
-                plane_lens(end, f, (o, n), tol, budget, cx.stop)?.filter(|_| !closes())
+                plane_lens(end, f, (o, n), tol, budget, stop)?.filter(|_| !closes())
             }
             (None, _) if closes() => continue,
-            (None, Surface::Nurbs(net)) => match spline_lens(body, f, net, asks, tol, cx)? {
-                None => {
-                    crate::used_up::shut_among_planes(end, f, tol, budget, cx.stop)?.map(Side::Tip)
+            (None, Surface::Nurbs(net)) => {
+                match spline_lens(body, f, net, asks, tol, budget, stop)? {
+                    None => {
+                        crate::used_up::shut_among_planes(end, f, tol, budget, stop)?.map(Side::Tip)
+                    }
+                    found => found,
                 }
-                found => found,
-            },
-            (None, _) => round_lens(body, f, asks, tol, cx)?,
+            }
+            (None, _) => round_lens(body, f, asks, tol, budget, stop)?,
         };
         if let Some(side) = side
-            && bends(body, f, side.bend(), cx)?
+            && bends_within(body, f, side.bend(), budget, stop)?
         {
             return Ok(Some((f.id(), side)));
         }
         if let Some((o, n)) = outward_plane(f)
             && let Some(bore) = ceiling_lens(body, f, asks, (o, n), tol)
             && !closes()
-            && under_skin(body, f, bore, cx)?
+            && under_skin(body, f, bore, budget, stop)?
         {
             return Ok(Some((f.id(), Side::Ceiling)));
         }
@@ -950,17 +968,22 @@ pub(crate) fn length(v: [Ivl; 3]) -> Ivl {
 }
 
 /// Whether the lens `f` meets its bore `hole` concave and its other neighbour convex, each
-/// edge along its whole length.
+/// edge along its whole length, read on `budget`.
 ///
 /// # Errors
 ///
 /// Those of [`bends`].
-fn under_skin(body: &Brep, f: Face<'_>, hole: FaceId, cx: &Cx<'_>) -> Result<bool, OffsetError> {
-    let mut budget = cx.budget();
+fn under_skin(
+    body: &Brep,
+    f: Face<'_>,
+    hole: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
     for u in f.loops().flat_map(scx_brep::Loop::uses) {
         let e = u.edge();
         let inner = e.fins().any(|x| x.face == hole);
-        match convex_along(body, e.id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
+        match convex_along(body, e.id(), EFF_ZERO_RAD, budget, stop) {
             Ok(ConvexAlong::Concave) if inner => {}
             Ok(ConvexAlong::Convex) if !inner => {}
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
@@ -988,7 +1011,8 @@ fn round_lens(
     f: Face<'_>,
     asks: &[(FaceId, Length)],
     tol: f64,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Side>, OffsetError> {
     let Some((about, radius, away)) = round_of(f) else {
         return Ok(None);
@@ -999,7 +1023,8 @@ fn round_lens(
         About::Point(_) | About::Line(..) => 1.0,
     };
     if away < 0.0 {
-        return hollow_lens(body, f, asks, (about, radius, stretch), tol, cx);
+        let about = (about, radius, stretch);
+        return hollow_lens(body, f, asks, about, tol, budget, stop);
     }
     if away <= 0.0 {
         return Ok(None);
@@ -1081,7 +1106,8 @@ fn hollow_lens(
     asks: &[(FaceId, Length)],
     (about, radius, stretch): (About, f64, f64),
     tol: f64,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Side>, OffsetError> {
     // The outward normal points to the centre or axis: an offset out (positive) shrinks it.
     let moved = radius - asked(asks, f.id()) * stretch;
@@ -1093,9 +1119,9 @@ fn hollow_lens(
     };
     // The meet before and after the move: a circle, read in closed form where one exists and
     // searched otherwise, or an ellipse (a plane at a slant to a cylinder), always searched.
-    let read = |asks: &[(FaceId, Length)], floor: f64| -> Result<Kept, OffsetError> {
-        let search = |oval: Option<Oval>| match oval {
-            Some(oval) => keeps_level(oval, about, floor, tol, cx),
+    let mut read = |asks: &[(FaceId, Length)], floor: f64| -> Result<Kept, OffsetError> {
+        let mut search = |oval: Option<Oval>| match oval {
+            Some(oval) => keeps_level(oval, about, floor, tol, budget, stop),
             None => Ok(Kept::Unknown),
         };
         if let Some(ring) = meet_circle(body, pair, asks) {
@@ -1159,7 +1185,7 @@ enum Kept {
 /// semi-axis), so over the arc the level is at least its value there less
 /// `√(1 + k²) max(|a|, |b|) Δ / 2`. An arc whose bound reaches `floor` is done; one whose bound
 /// would fall within `tol / 2` of its middle's value without reaching it is not shown. This
-/// refines by a stated error bound (not a retry), one unit of budget per arc, and stops as
+/// refines by a stated error bound (not a retry), one unit of `budget` per arc, and stops as
 /// soon as the answer is known.
 ///
 /// # Errors
@@ -1170,7 +1196,8 @@ fn keeps_level(
     about: About,
     floor: f64,
     tol: f64,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Kept, OffsetError> {
     let Oval { c, a, b } = oval;
     let at = |theta: f64| {
@@ -1182,11 +1209,10 @@ fn keeps_level(
         About::Point(_) | About::Line(..) => 1.0,
     };
     let lip = slope * a.length().max(b.length());
-    let mut budget = cx.budget();
     let (mut best, mut best_at) = (f64::INFINITY, 0.0);
     let mut arcs = vec![(0.0, core::f64::consts::TAU)];
     while let Some((lo, hi)) = arcs.pop() {
-        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
         let mid = 0.5 * (lo + hi);
         let level = about.from(at(mid));
@@ -1429,7 +1455,8 @@ fn spline_lens(
     net: &NurbsSurface<3>,
     asks: &[(FaceId, Length)],
     tol: f64,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Side>, OffsetError> {
     // Moved in (a negative ask), the far side grows by `keep`.
     let keep = -asked(asks, f.id());
@@ -1461,7 +1488,8 @@ fn spline_lens(
         uv,
         (least, tol),
         |lo, hi| meet.gap((lo, hi), least, tol),
-        cx,
+        budget,
+        stop,
     )?;
     Ok(clear.then(|| Side::Spline {
         net: Box::new(net.clone()),
@@ -1476,7 +1504,8 @@ fn spline_lens(
 /// [`box_gap`]), and every shell of `done` lies in `body`'s material. The second is read at
 /// one vertex of each shell ([`classify_point`]): a shell keeps off the face and, being an
 /// offset inward, off the rest of `body`'s boundary, so it never crosses that boundary and
-/// lies wholly on the side of its vertex. A shell with no vertex is not shown.
+/// lies wholly on the side of its vertex. A shell with no vertex is not shown. Both are read on `budget`,
+/// for the caller to note.
 ///
 /// # Errors
 ///
@@ -1485,6 +1514,7 @@ fn spline_clear(
     body: &Brep,
     done: &Brep,
     (net, uv, keep): (&NurbsSurface<3>, Extent2d, f64),
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
     let tol = done.resolution().xsect().mm();
@@ -1515,12 +1545,12 @@ fn spline_clear(
                     _ => g,
                 }
             },
-            cx,
+            budget,
+            cx.stop,
         )? {
             return Ok(false);
         }
     }
-    let mut budget = cx.budget();
     for shell in done.shells() {
         let vertex = shell
             .faces()
@@ -1534,7 +1564,7 @@ fn spline_clear(
             return Ok(false);
         };
         cx.rest_on_nets(body);
-        let solid = match classify_point_under(body, p, cx.settings.proofs, &mut budget, cx.stop) {
+        let solid = match classify_point_under(body, p, cx.settings.proofs, budget, cx.stop) {
             Ok(PointClass::In(r)) => body.region(r).is_some_and(scx_brep::Region::is_solid),
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
@@ -1674,8 +1704,8 @@ impl<'a> FaceCells<'a> {
 /// surface (a corner of the piece's net) nearer than `least`, or a piece whose box is within
 /// the resolution across, or that halves no further in `f64`. The
 /// stop is the definition's: an enclosure within the resolution is a point at the resolution,
-/// so the search is adaptive subdivision by a stated bound, not a retry. One unit of the
-/// context's budget a box.
+/// so the search is adaptive subdivision by a stated bound, not a retry. One unit of `budget`
+/// a box.
 ///
 /// # Errors
 ///
@@ -1685,7 +1715,8 @@ fn keeps_off(
     uv: Extent2d,
     (least, tol): (f64, f64),
     mut gap: impl FnMut(Point3, Point3) -> f64,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, OffsetError> {
     // The hull holds the surface only where every weight is positive.
     if !net
@@ -1694,13 +1725,12 @@ fn keeps_off(
     {
         return Ok(false);
     }
-    let mut budget = cx.budget();
     let Ok(whole) = net.restrict(&uv) else {
         return Ok(false);
     };
     let mut pieces = vec![(uv, whole)];
     while let Some((b, piece)) = pieces.pop() {
-        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
         let points = piece.points();
         let Some(held) = Extent3d::hull(points.points().iter().map(|&p| Point3::from(p))) else {
@@ -2246,7 +2276,8 @@ impl Lens {
 
     /// Checks that the offset `made` of the body without the lens lies on the inner side of
     /// the lens's moved surface, so the lens's offset cuts nothing from it. `body` is the body
-    /// with the lens, read for a NURBS lens ([`spline_lens`]).
+    /// with the lens, read for a NURBS lens ([`spline_lens`]). What is searched is on `budget` and noted in
+    /// the scratch.
     ///
     /// # Errors
     ///
@@ -2256,6 +2287,7 @@ impl Lens {
         &self,
         body: &Brep,
         made: &Done<Offset>,
+        budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<(), OffsetError> {
         let done = &made.body;
@@ -2276,7 +2308,10 @@ impl Lens {
                 .faces()
                 .all(|f| extent(f, n).is_some_and(|(lo, _)| lo >= level - tol)),
             Side::Spline { net, uv, keep } => {
-                spline_clear(body, done, (net.as_ref(), *uv, *keep), cx)?
+                let before = budget.used();
+                let clear = spline_clear(body, done, (net.as_ref(), *uv, *keep), budget, cx);
+                cx.scratch.note_charged(budget.used() - before);
+                clear?
             }
         };
         if shown {
@@ -2375,7 +2410,7 @@ mod tests {
     /// (or at a slant) through `(-12, 0, 22)` with slope 0.05: against a 200 000-point brute
     /// force's least level `L`, it is shown clear of `L - 1e-4` (the direction square to the
     /// axis, towards the circle) and below `L + 1e-4` at a resolution of 1e-5; at a resolution of
-    /// 1e-3 the 1e-4 margin is not shown either way; a spent budget is an error.
+    /// 1e-3 the 1e-4 margin is not shown either way. It is read on the budget given.
     #[test]
     fn a_circles_level_from_a_cone_across_it_is_bounded() {
         let ring = Ring {
@@ -2383,8 +2418,7 @@ mod tests {
             m: Vec3::Z,
             r: 7.0,
         };
-        let doc = Document::default();
-        let mut plain = PlainCx::new();
+        let (mut free, go) = (Budget::unlimited(), Stop::new());
         for w in [
             Vec3::Y,
             Vec3::new(0.0, -0.98, 0.2) * (1.0 / 1.0004_f64.sqrt()),
@@ -2399,7 +2433,7 @@ mod tests {
                 })
                 .fold(f64::INFINITY, f64::min);
             let oval = ring.oval(w).unwrap();
-            let mut keeps = |floor, tol| keeps_level(oval, cone, floor, tol, &plain.cx(&doc));
+            let mut keeps = |floor, tol| keeps_level(oval, cone, floor, tol, &mut free, &go);
             let Ok(Kept::Clear(u)) = keeps(least - 1e-4, 1e-5) else {
                 panic!("{w:?}: not clear below {least}");
             };
@@ -2407,17 +2441,13 @@ mod tests {
             assert_eq!(keeps(least + 1e-4, 1e-5), Ok(Kept::Below));
             assert_eq!(keeps(least - 1e-4, 1e-3), Ok(Kept::Unknown));
         }
-        let mut spent = PlainCx::with_budget(0);
-        assert_eq!(
-            keeps_level(
-                ring.oval(Vec3::Y).unwrap(),
-                About::Cone(Point3::ORIGIN, Vec3::Y, 0.05),
-                0.0,
-                1e-5,
-                &spent.cx(&doc)
-            ),
-            Err(OffsetError::Exhausted)
-        );
+        // its least level is `7.0587`, near `(-7, 0.5, 17)`
+        let oval = ring.oval(Vec3::Y).unwrap();
+        let cone = About::Cone(Point3::new(-12.0, 0.0, 22.0), Vec3::Y, 0.05);
+        on_its_budget(|budget, stop| {
+            let kept = keeps_level(oval, cone, 7.05, 1e-5, budget, stop)?;
+            Ok(matches!(kept, Kept::Clear(_)))
+        });
     }
 
     /// The ellipse a plane at a slant cuts from a cone (ledger-offset-37 slice 3), off its axis:
@@ -2483,9 +2513,8 @@ mod tests {
         let least = (0..200_000)
             .map(|i| about.from(at(f64::from(i) * core::f64::consts::TAU / 200_000.0)))
             .fold(f64::INFINITY, f64::min);
-        let doc = Document::default();
-        let mut plain = PlainCx::new();
-        let mut keeps = |floor, tol| keeps_level(oval, about, floor, tol, &plain.cx(&doc));
+        let (mut free, go) = (Budget::unlimited(), Stop::new());
+        let mut keeps = |floor, tol| keeps_level(oval, about, floor, tol, &mut free, &go);
         assert!(matches!(keeps(least - 1e-4, 1e-5), Ok(Kept::Clear(_))));
         assert_eq!(keeps(least + 1e-4, 1e-5), Ok(Kept::Below));
         assert_eq!(keeps(least - 1e-4, 1e-3), Ok(Kept::Unknown));
@@ -2557,22 +2586,26 @@ mod tests {
         }
     }
 
+    /// The square `[0, 10]²` at `z`, as a bilinear net.
+    fn flat_net(z: f64) -> NurbsSurface<3> {
+        let kv = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, 0.0, z],
+            [0.0, 10.0, z],
+            [10.0, 0.0, z],
+            [10.0, 10.0, z],
+        ];
+        let points = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+        NurbsSurface::new(kv.clone(), kv, points, None).unwrap()
+    }
+
     /// PF1651: the certified search on a flat patch (`z = 0` over `[0, 10]²`, a bilinear net)
     /// against a circle of radius 2 about `(5, 5, 3)` square to `z`, its distance 3 from the
     /// patch: shown at least 2.9, and not 3.5 (a point of the patch nearer), by the circle's
     /// bound ([`Ring::gap`]) or a box's ([`box_gap`]); and the search is charged to the budget.
     #[test]
     fn a_patchs_least_distance_is_bounded_by_halving() {
-        use scx_nurbs::KnotVector;
-        use scx_nurbs_surface::Net;
-        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let points = vec![
-            [0.0, 0.0, 0.0],
-            [0.0, 10.0, 0.0],
-            [10.0, 0.0, 0.0],
-            [10.0, 10.0, 0.0],
-        ];
-        let net = NurbsSurface::new(kv.clone(), kv, Net::new(2, 2, points).unwrap(), None).unwrap();
+        let net = flat_net(0.0);
         let uv = net.domain();
         let ring = Ring {
             c: Point3::new(5.0, 5.0, 3.0),
@@ -2580,28 +2613,87 @@ mod tests {
             r: 2.0,
         };
         let tol = 1e-5;
-        let doc = Document::default();
-        let mut plain = PlainCx::new();
-        let cx = plain.cx(&doc);
-        let by_ring = |least| keeps_off(&net, uv, (least, tol), |lo, hi| ring.gap(lo, hi), &cx);
+        let (mut free, go) = (Budget::unlimited(), Stop::new());
+        let mut by_ring = |least| {
+            let gap = |lo, hi| ring.gap(lo, hi);
+            keeps_off(&net, uv, (least, tol), gap, &mut free, &go)
+        };
         assert_eq!(by_ring(2.9), Ok(true));
         assert_eq!(by_ring(3.5), Ok(false));
         let lid = (Point3::new(1.0, 2.0, 3.0), Point3::new(4.0, 8.0, 5.0));
-        let by_box =
-            |least| keeps_off(&net, uv, (least, tol), |lo, hi| box_gap(lid, (lo, hi)), &cx);
+        let mut by_box = |least| {
+            let gap = |lo, hi| box_gap(lid, (lo, hi));
+            keeps_off(&net, uv, (least, tol), gap, &mut free, &go)
+        };
         assert_eq!(by_box(2.9), Ok(true));
         assert_eq!(by_box(3.5), Ok(false));
-        let mut spent = PlainCx::with_budget(0);
-        assert_eq!(
+        on_its_budget(|budget, stop| {
             keeps_off(
                 &net,
                 uv,
-                (1.0, tol),
+                (2.9, tol),
                 |lo, hi| ring.gap(lo, hi),
-                &spent.cx(&doc)
-            ),
-            Err(OffsetError::Exhausted)
-        );
+                budget,
+                stop,
+            )
+        });
+    }
+
+    /// That `look` holds, is charged to the budget it is given, and ends as it should on less than it takes
+    /// and at a stop: neither is an answer.
+    fn on_its_budget(mut look: impl FnMut(&mut Budget, &Stop) -> Result<bool, OffsetError>) {
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let mut read = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            (look(&mut budget, stop), budget.used())
+        };
+        let (held, cost) = read(u64::MAX, &go);
+        assert_eq!(held, Ok(true));
+        assert!(cost > 0);
+        assert_eq!(read(cost, &go), (Ok(true), cost));
+        for grant in 0..cost {
+            let short = read(grant, &go).0;
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
+        }
+        assert_eq!(read(cost, &halt).0, Err(OffsetError::Stopped));
+    }
+
+    /// A bore of radius 0.7 up into a ring of tube 8, 38 from its axis: its ceiling, 3 over the middle
+    /// plane, breaks out of the ring's skin. How its edges bend is read on the budget given.
+    #[test]
+    fn a_ceiling_under_a_skin_is_read_on_the_budget_given() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let cx = &mut PlainCx::new();
+        let ring = scx_make::torus(&Frame::WORLD, mm(30.0), mm(8.0), &mut cx.cx(&doc)).unwrap();
+        let at = Frame::new(Point3::new(38.0, 0.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let bore = scx_make::cylinder(&at, mm(0.7), mm(23.0), &mut cx.cx(&doc)).unwrap();
+        let op = scx_boolean::BooleanOp::Subtract;
+        let b = scx_boolean::boolean(&ring.body, &bore.body, op, &mut cx.cx(&doc));
+        let b = b.unwrap().body;
+        let of = |kind: fn(&Surface) -> bool| b.faces().find(|f| kind(f.surface())).unwrap();
+        let ceiling = of(|s| matches!(s, Surface::Plane(_)));
+        let wall = of(|s| matches!(s, Surface::Cylinder(_)));
+        on_its_budget(|budget, stop| under_skin(&b, ceiling, wall.id(), budget, stop));
+    }
+
+    /// Whether an offset keeps clear of a net's far side: a block of 6 by 6 by 4 in the middle of one of
+    /// 10, 3 under a flat net over its top. Its faces and its place in the material are read on one budget.
+    #[test]
+    fn an_offset_clear_of_a_net_is_read_on_the_budget_given() {
+        let doc = Document::default();
+        let made = |at: f64, size: [f64; 3]| {
+            let frame = Frame::new(Point3::new(at, at, at), Vec3::Z, Vec3::X).unwrap();
+            block(&frame, size.map(Length::from_mm), &doc).unwrap().body
+        };
+        let (body, done) = (made(0.0, [10.0; 3]), made(2.0, [6.0, 6.0, 4.0]));
+        let net = flat_net(9.0);
+        let mut own = PlainCx::with_budget(0);
+        on_its_budget(|budget, stop| {
+            let cx = &mut own.cx_stopping(&doc, stop);
+            spline_clear(&body, &done, (&net, net.domain(), 2.9), budget, cx)
+        });
     }
 
     /// PF1489: a block's faces are convex along every edge, read under the context's own
@@ -2623,6 +2715,87 @@ mod tests {
             bends(&b, face, ConvexAlong::Convex, &spent.cx(&doc)),
             Err(OffsetError::Exhausted)
         );
+    }
+
+    /// A pyramid of four sides cut off at 6 of its 10.
+    fn cut_pyramid() -> Brep {
+        let at = |w: f64, z: f64| [[-w, -w], [w, -w], [w, w], [-w, w]].map(|[x, y]| [x, y, z]);
+        let corners: Vec<Point3> = [at(5.0, 0.0), at(2.0, 6.0)]
+            .concat()
+            .into_iter()
+            .map(Point3::from)
+            .collect();
+        let sides = (0..4).map(|k| vec![k, (k + 1) % 4, 4 + (k + 1) % 4, 4 + k]);
+        let rings: Vec<_> = [vec![3, 2, 1, 0], vec![4, 5, 6, 7]]
+            .into_iter()
+            .chain(sides)
+            .collect();
+        let doc = Document::default();
+        let made = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc));
+        made.unwrap().body
+    }
+
+    /// Its top.
+    fn top_of(b: &Brep) -> FaceId {
+        let mut up = b
+            .faces()
+            .filter(|&f| outward_plane(f).is_some_and(|(_, n)| n.z > 0.5));
+        up.next().unwrap().id()
+    }
+
+    /// A lens is looked for on one budget, the read of its edges with it, and what the look takes is enough.
+    /// On any less the budget is spent, and a stop is a stop.
+    #[test]
+    fn a_lens_is_found_on_the_budget_of_the_look() {
+        let b = cut_pyramid();
+        let top = top_of(&b);
+        let asks = [(top, Length::from_mm(9.0))];
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let look = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let lens = found(&mut End::of(&b, &asks), &mut budget, stop);
+            (lens.map(|l| l.map(|(f, _)| f)), budget.used())
+        };
+        let (lens, cost) = look(u64::MAX, &go);
+        assert_eq!(lens, Ok(Some(top)));
+        assert_eq!(look(cost, &go), (Ok(Some(top)), cost));
+        for grant in 0..cost {
+            let short = look(grant, &go).0;
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
+        }
+        assert_eq!(look(cost, &halt).0, Err(OffsetError::Stopped));
+    }
+
+    /// So is the whole look, with how the lens closes: what it takes is told once, as charged, and not as
+    /// in no report.
+    #[test]
+    fn an_empty_lens_is_looked_for_on_the_budget_given() {
+        let (doc, b) = (Document::default(), cut_pyramid());
+        let asks = [(top_of(&b), Length::from_mm(9.0))];
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let look = |grant: u64, stop: &Stop| {
+            let (mut own, mut budget) = (PlainCx::new(), Budget::new(grant));
+            let cx = &mut own.cx_stopping(&doc, stop);
+            let lens = empty(&b, &asks, &mut budget, cx);
+            assert_eq!(cx.scratch.unreported(), 0);
+            // the deletion with it, which the cut's own report leaves out
+            assert_eq!(cx.scratch.charged(), budget.used());
+            if let Ok(Some(Lens { cut, .. })) = &lens {
+                let Report { work, .. } = cut.report;
+                assert_eq!(work, 0);
+            }
+            (lens.map(|l| l.map(|l| l.face)), budget.used())
+        };
+        let (lens, cost) = look(u64::MAX, &go);
+        assert_eq!(lens, Ok(Some(top_of(&b))));
+        assert_eq!(look(cost, &go), (lens, cost));
+        for grant in 0..cost {
+            let short = look(grant, &go).0;
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
+        }
+        assert_eq!(look(cost, &halt).0, Err(OffsetError::Stopped));
     }
 
     /// A ball of radius 10 kept under `z = -6` and inside `x = 7`: the small flat at `x = 7` has
@@ -2743,7 +2916,7 @@ mod tests {
                 let top = level(&b, 6.0);
                 let mut asks = rest.clone();
                 asks.push((top, Length::from_mm(19.0)));
-                let found = empty(&b, &asks, cx);
+                let found = empty(&b, &asks, &mut cx.budget(), cx);
                 let Some(want) = want else {
                     assert_eq!(found.err(), Some(refused(top)), "{sides} {i}");
                     continue;
@@ -2764,7 +2937,8 @@ mod tests {
                     lens.tip_clear(&b, &made, tip, tol),
                 ];
                 assert_eq!(got, want.map(Some), "{sides} {i}");
-                assert_eq!(lens.inside(&b, &made, cx).is_ok(), want == [true, true]);
+                let inside = lens.inside(&b, &made, &mut cx.budget(), cx);
+                assert_eq!(inside.is_ok(), want == [true, true]);
                 if i > 0 {
                     continue;
                 }

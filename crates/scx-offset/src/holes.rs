@@ -22,7 +22,8 @@
 //! **How.** The blends that follow the moved faces come off ([`crate::blends`]); on the body
 //! without them each plain hole is found again and its faces deleted (`scx_local`'s loop
 //! drop: the plane's own surface covers the mouth, exact, where the pin fills it with a
-//! planar cap it then lays on the plane); the faces move and the blends go back; each hole
+//! planar cap it then lays on the plane); where no blend comes off that is the body looked at
+//! before, and what was read of it then is not read again; the faces move and the blends go back; each hole
 //! is drilled again, from its floor to the plane's new place and on by its radius, by one
 //! Boolean difference with a cylinder on the wall's own frame (so the seams agree).
 //!
@@ -34,20 +35,21 @@ use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
 use scx_local::{Deleted, LocalError, Offsetting};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Surface, recognize};
+use scx_surface::Surface;
 
+use crate::bend_holes::{Found, Look, some};
 use crate::blends::PIN_TANGENCY_DEG;
 use crate::error::OffsetError;
 use crate::join::Offset;
 use crate::read_nets::OwnSurfaces;
 use crate::shell::solid_boolean;
-use crate::standing::{beside, tangent};
+use crate::standing::beside;
 
 /// A plain hole, as found before it is filled: its faces, and the cylinder that drills it
 /// again.
@@ -77,33 +79,27 @@ struct Wall {
 
 /// The cylinder wall face `f` lies on (the pin's `cylinder_of`): its own surface, or a NURBS
 /// or procedural surface proved within the body's resolution of one over the face's uv box
-/// ([`recognize`], where the pin proves a NURBS or swept face one by `analytic_of`). `None`
-/// for a face on another surface, or where the proof fails or is stopped (a stop is caught
-/// after, by [`plain_holes`]).
-fn wall_of(body: &Brep, f: FaceId, stop: &Stop) -> Option<Wall> {
-    let face = body.face(f)?;
-    let found;
-    let c = match face.surface() {
-        Surface::Cylinder(c) => c,
-        s @ (Surface::Nurbs(_) | Surface::Procedural(_)) => {
-            let zone = Accuracy::new(body.resolution().zone())?;
-            let over = face.uv_box()?;
-            // O(the face's patches): one certificate, a leaf query.
-            found = recognize(s, &over, zone, &mut Budget::unlimited(), stop).ok()??;
-            let Surface::Cylinder(c) = &found.surface else {
-                return None;
-            };
-            c
-        }
-        _ => return None,
+/// ([`Look::surface`], where the pin proves a NURBS or swept face one by `analytic_of`). `None`
+/// for a face on another surface, or where the proof fails.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn wall_of(
+    look: &mut Look<'_>,
+    f: FaceId,
+    budget: &mut Budget,
+) -> Result<Option<Wall>, OffsetError> {
+    let Some(Surface::Cylinder(c)) = look.surface(f, budget)? else {
+        return Ok(None);
     };
     let frame = c.frame();
-    Some(Wall {
+    Ok(Some(Wall {
         origin: frame.origin(),
         axis: frame.z().as_vec(),
         radius: c.radius().mm(),
         x: frame.x().as_vec(),
-    })
+    }))
 }
 
 /// The cosine of the pin's tangency (`TANGENCY_TOL_DEG`), the limit for parallel axes and
@@ -138,14 +134,23 @@ fn plane(body: &Brep, f: FaceId) -> Option<(Point3, Vec3)> {
 
 /// The faces a hole may open on beside `moved`: the moved face and the faces across its
 /// manifold tangent edges (its rounds).
-fn mouth_of(body: &Brep, moved: FaceId, cx: &mut Cx<'_>) -> Result<Vec<FaceId>, OffsetError> {
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn mouth_of(
+    look: &mut Look<'_>,
+    moved: FaceId,
+    budget: &mut Budget,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let body = look.body;
     let mut mouth = vec![moved];
     let Some(face) = body.face(moved) else {
         return Ok(mouth);
     };
     for (edge, g) in beside(face) {
         let manifold = body.edge(edge).is_some_and(|e| e.fins().count() == 2);
-        if manifold && !mouth.contains(&g) && tangent(body, edge, cx)? {
+        if manifold && !mouth.contains(&g) && look.tangent(edge, budget)? {
             mouth.push(g);
         }
     }
@@ -156,24 +161,25 @@ fn mouth_of(body: &Brep, moved: FaceId, cx: &mut Cx<'_>) -> Result<Vec<FaceId>, 
 /// `(origin, normal)`, or `None` for anything else (a boss, a groove, a pocket of another
 /// shape, a hole across the plane or not along its normal).
 fn hole_from(
-    body: &Brep,
+    look: &mut Look<'_>,
     start: FaceId,
     mouth: &[FaceId],
     (origin, normal): (Point3, Vec3),
     distance: Length,
-    stop: &Stop,
-) -> Option<Hole> {
+    budget: &mut Budget,
+) -> Found<Hole> {
+    let body = look.body;
     let tol = body.resolution().xsect().mm();
-    let wall = wall_of(body, start, stop)?;
+    let wall = some(wall_of(look, start, budget)?)?;
     if !parallel(wall.axis, normal) {
-        return None;
+        return Err(None);
     }
     let mut pieces = vec![start];
     let mut floor: Option<(FaceId, Point3)> = None;
     let mut ii = 0usize;
     while let Some(&f) = pieces.get(ii) {
         ii += 1;
-        for u in body.face(f)?.uses() {
+        for u in some(body.face(f))?.uses() {
             let e = u.edge();
             let mut across = e.fins().map(|n| n.face).filter(|&g| g != f);
             let Some(g) = across.next() else {
@@ -181,37 +187,37 @@ fn hole_from(
                 continue;
             };
             if across.next().is_some() {
-                return None;
+                return Err(None);
             }
             if pieces.contains(&g) || mouth.contains(&g) {
                 continue;
             }
-            if let Some(other) = wall_of(body, g, stop) {
+            if let Some(other) = wall_of(look, g, budget)? {
                 if same_wall(&wall, &other, tol) {
                     pieces.push(g);
                     continue;
                 }
-                return None;
+                return Err(None);
             }
             match (floor, plane(body, g)) {
                 (Some((had, _)), _) if had == g => {}
                 (None, Some((at, up))) if up.dot(normal) >= cos_tol() => floor = Some((g, at)),
-                _ => return None,
+                _ => return Err(None),
             }
         }
     }
-    let (floor, at) = floor?;
+    let (floor, at) = some(floor)?;
     // the floor bounded by the wall alone
-    for u in body.face(floor)?.uses() {
+    for u in some(body.face(floor))?.uses() {
         let mut across = u.edge().fins().map(|n| n.face).filter(|&g| g != floor);
         match (across.next(), across.next()) {
             (Some(g), None) if pieces.contains(&g) => {}
-            _ => return None,
+            _ => return Err(None),
         }
     }
     let depth = normal.dot(origin - at);
     if depth.is_nan() || depth <= tol {
-        return None;
+        return Err(None);
     }
     // the drill's frame: its origin the axis's foot on the floor, its z axis the plane's
     // outward normal, its x axis the wall's own
@@ -222,10 +228,10 @@ fn hole_from(
         wall.axis
     };
     let foot = wall.origin + axis * (normal.dot(at - wall.origin) / along.abs());
-    let frame = Frame::new(foot, axis, wall.x)?;
+    let frame = some(Frame::new(foot, axis, wall.x))?;
     let mut faces = pieces;
     faces.push(floor);
-    Some(Hole {
+    Ok(Hole {
         faces,
         frame,
         radius: wall.radius,
@@ -235,48 +241,55 @@ fn hole_from(
 }
 
 /// The plain holes opening on the asked planes of `asks` or on their rounds, each once.
-pub(crate) fn plain_holes(
-    body: &Brep,
+///
+/// **Cost.** On `budget`, the proofs of tangency along the planes' edges, and the nets among the faces
+/// beside those and among the walls they lead to: each once, and nothing that `look` has read before.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn plain_holes(
+    look: &mut Look<'_>,
     asks: &[(FaceId, Length)],
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Vec<Hole>, OffsetError> {
+    let body = look.body;
     let mut holes: Vec<Hole> = Vec::new();
     for &(f, d) in asks {
         let Some(on) = plane(body, f) else { continue };
-        let mouth = mouth_of(body, f, cx)?;
+        let mouth = mouth_of(look, f, budget)?;
         for &m in &mouth {
             let Some(face) = body.face(m) else { continue };
             for (_, g) in beside(face) {
                 if mouth.contains(&g) || holes.iter().any(|h| h.faces.contains(&g)) {
                     continue;
                 }
-                let hole = hole_from(body, g, &mouth, on, d, cx.stop);
-                // A wall whose proof was stopped is no hole: the stop is the answer.
-                cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-                holes.extend(hole);
+                look.stop().check().map_err(|_| OffsetError::Stopped)?;
+                match hole_from(look, g, &mouth, on, d, budget) {
+                    Ok(hole) => holes.push(hole),
+                    Err(None) => {}
+                    // no answer about a hole
+                    Err(Some(e)) => return Err(e),
+                }
             }
         }
     }
     Ok(holes)
 }
 
-/// A body with its holes deleted, and the holes as found.
-type Filled = (Done<Deleted>, Vec<Hole>);
-
-/// `body` with each plain hole of `asks`'s planes deleted (the plane's surface run across its
-/// mouth), and the holes as found; `None` where there is none or one does not come off.
+/// `body` with the plain holes `holes` deleted (the plane's surface run across its mouth);
+/// `None` where there is none or one does not come off.
 fn filled(
     body: &Brep,
-    asks: &[(FaceId, Length)],
+    holes: &[Hole],
     cx: &mut Cx<'_>,
-) -> Result<Option<Filled>, OffsetError> {
-    let holes = plain_holes(body, asks, cx)?;
+) -> Result<Option<Done<Deleted>>, OffsetError> {
     if holes.is_empty() {
         return Ok(None);
     }
     let faces: Vec<FaceId> = holes.iter().flat_map(|h| h.faces.iter().copied()).collect();
     match scx_local::delete_picks_alone(body, &faces, cx) {
-        Ok(done) => Ok(Some((done, holes))),
+        Ok(done) => Ok(Some(done)),
         Err(LocalError::Stopped) => Err(OffsetError::Stopped),
         Err(e) if e.spent() => Err(OffsetError::Local(e)),
         Err(_) => Ok(None),
@@ -303,8 +316,12 @@ const fn retried(e: &OffsetError) -> bool {
 
 /// The move of `asks` made again with their plain holes filled, after `first` refused it
 /// (module docs); `Err(first)` where it does not build. Stops and the budget are passed on.
+///
+/// `look` is the one at the body, with what was read of it for the move before. The looks for the holes, here
+/// and on the body without its blends, are on one budget. That work is noted as in no report
+/// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported)) and the caller's to tell.
 pub(crate) fn without_holes(
-    body: &Brep,
+    look: &mut Look<'_>,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
@@ -314,7 +331,23 @@ pub(crate) fn without_holes(
     // perf: SD151. A refusal with a plain hole runs the move again; where the second attempt
     // refuses where the first did (a hole clear of the round, PF1841), the refused case costs
     // about twice main's (frustum hole x 0.50: 50.2M -> 100.3M instructions).
-    if !retried(&first) || plain_holes(body, asks, cx)?.is_empty() {
+    if !retried(&first) {
+        return Err(first);
+    }
+    let mut budget = cx.budget();
+    let body = look.body;
+    let mut holes = |on: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>| {
+        let before = budget.used();
+        let found = if core::ptr::eq(on, body) {
+            plain_holes(look, asks, &mut budget)
+        } else {
+            // the blends are off: other faces, on another body
+            plain_holes(&mut Look::of_nets(on, cx.stop), asks, &mut budget)
+        };
+        cx.scratch.note_unreported(budget.used() - before);
+        found
+    };
+    if holes(body, asks, cx)?.is_empty() {
         return Err(first);
     }
     let mut drills: Vec<Hole> = Vec::new();
@@ -322,11 +355,8 @@ pub(crate) fn without_holes(
                     rest: &[(FaceId, Length)],
                     cx: &mut Cx<'_>|
      -> Result<Option<Done<Offset>>, OffsetError> {
-        let Some((done, holes)) = filled(removed, rest, cx)? else {
-            return Ok(None);
-        };
-        drills = holes;
-        Ok(Some(done.kind()))
+        drills = holes(removed, rest, cx)?;
+        Ok(filled(removed, &drills, cx)?.map(Done::kind))
     };
     let moved = match crate::blends::moved_prepared(body, own, asks, offsetting, &mut fill, cx) {
         Ok(Some(m)) => m,
@@ -386,6 +416,7 @@ mod tests {
 
     use scx_brep::op::{PlainCx, Removal, Report, Warning, WarningKind};
     use scx_brep::{Document, Entity};
+    use scx_num::budget::Stop;
 
     use super::*;
 
@@ -411,6 +442,57 @@ mod tests {
             assert!(!retried(&e), "{e:?}");
         }
         assert!(retried(&OffsetError::Reblend(InsertError::OtherDocument)));
+    }
+
+    /// A hole whose wall is a net, in the top of a block: the net is read once and each of the top's edges
+    /// asked once whether it is tangent, and nothing again when the holes are filled on the same body. Each limit short of that is spent, and is no hole that isn't there; a
+    /// stop is a stop.
+    #[test]
+    fn a_plain_hole_s_net_is_read_once_on_the_budget() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let size = [10.0; 3].map(Length::from_mm);
+        let block = scx_make::block(&Frame::WORLD, size, &mut cx).unwrap().body;
+        let at = Frame::new(Point3::new(5.0, 5.0, 7.0), Vec3::Z, Vec3::X).unwrap();
+        let (r, h) = (Length::from_mm(1.0), Length::from_mm(5.0));
+        let drill = scx_make::cylinder(&at, r, h, &mut cx).unwrap().body;
+        let holed = scx_boolean::boolean(&block, &drill, BooleanOp::Subtract, &mut cx).unwrap();
+        let of = |which: &dyn Fn(&Surface) -> bool| {
+            let mut of = holed.body.faces().filter(|f| which(f.surface()));
+            of.next().unwrap().id()
+        };
+        let wall = of(&|s| matches!(s, Surface::Cylinder(_)));
+        let top = of(&|s| matches!(s, Surface::Plane(p) if p.frame().origin().z == 10.0));
+        let b = scx_bodyq::nurbs_twin_of(&holed.body, &[wall]).unwrap().body;
+        let asks = [(top, Length::from_mm(1.0))];
+        let stop = Stop::new();
+        let run = |look: &mut Look<'_>, grant: u64| {
+            let mut budget = Budget::new(grant);
+            let made = plain_holes(look, &asks, &mut budget);
+            (made.map(|h| h.len()), budget.used())
+        };
+        let mut look = Look::of_nets(&b, &stop);
+        let (found, whole) = run(&mut look, u64::MAX);
+        assert_eq!(found, Ok(1));
+        let alone = &mut Budget::unlimited();
+        let read = Look::of_nets(&b, &stop).surface(wall, alone).unwrap();
+        assert!(matches!(read, Some(Surface::Cylinder(_))), "{read:?}");
+        // the rim and the four sides of the top
+        for (edge, _) in beside(b.face(top).unwrap()) {
+            crate::standing::tangent_within(&b, edge, alone, &stop).unwrap();
+        }
+        assert_eq!(whole, alone.used());
+        assert_eq!(run(&mut look, 0), (Ok(1), 0));
+        for grant in 0..whole {
+            let (short, _) = run(&mut Look::of_nets(&b, &stop), grant);
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {whole}");
+        }
+        assert_eq!(run(&mut Look::of_nets(&b, &stop), whole), (Ok(1), whole));
+        let stopped = Stop::new();
+        stopped.set();
+        let halted = run(&mut Look::of_nets(&b, &stopped), u64::MAX);
+        assert_eq!(halted, (Err(OffsetError::Stopped), 0));
     }
 
     /// Row PF3482: what the move with the holes filled says reaches the result once the
@@ -451,7 +533,6 @@ mod tests {
     #[test]
     fn a_stop_while_the_holes_are_drilled_again_is_the_answer() {
         use scx_brep::op::{NoTrace, Scratch, Settings};
-        use scx_num::budget::Stop;
         let doc = Document::default();
         let at = |z: f64| Frame::new(Point3::new(5.0, 5.0, z), Vec3::Z, Vec3::X).unwrap();
         let size = [10.0; 3].map(Length::from_mm);

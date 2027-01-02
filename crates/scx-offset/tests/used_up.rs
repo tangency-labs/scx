@@ -7,12 +7,15 @@
 
 use core::f64::consts::{PI, TAU};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Ended, Mm, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{
+    Cx, Done, Ended, Mm, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind,
+};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -347,11 +350,8 @@ fn a_boss_pushed_past_its_point_ends_short_on_a_body_that_is_not_convex() {
     short(&past, top, (apex, apex), (Some(4.0), 10.0), Ended::Part);
 }
 
-/// A three-sided block, 10 along two axes at its foot and 6 high, walls meeting 10 up at the
-/// origin's corner, alone and on a plate. Past the point the winding rule alone built the walls
-/// run on turned over as well, a second cone up to the height asked for (187.5 at 5 past it).
-#[test]
-fn a_three_sided_top_pushed_past_its_point_ends_there() {
+/// The corner of a cube cut off by `x + y + z = 10` and at 6 up: its top has three sides and closes at 10.
+fn three_sided() -> Brep {
     let p = Point3::new;
     let points = [
         p(0.0, 0.0, 0.0),
@@ -368,9 +368,17 @@ fn a_three_sided_top_pushed_past_its_point_ends_there() {
         vec![1, 2, 5, 4],
         vec![2, 0, 3, 5],
     ];
-    let boss = with_cx(|cx| scx_make::polyhedron(&points, &faces, cx))
+    with_cx(|cx| scx_make::polyhedron(&points, &faces, cx))
         .unwrap()
-        .body;
+        .body
+}
+
+/// A three-sided block, 10 along two axes at its foot and 6 high, walls meeting 10 up at the
+/// origin's corner, alone and on a plate. Past the point the winding rule alone built the walls
+/// run on turned over as well, a second cone up to the height asked for (187.5 at 5 past it).
+#[test]
+fn a_three_sided_top_pushed_past_its_point_ends_there() {
+    let boss = three_sided();
     let plate = cuboid([-15.0, -15.0, -5.0], [15.0, 15.0, 0.0]);
     let on_plate = op(&plate, &boss, BooleanOp::Union);
     let apex = [0.0, 0.0, 10.0];
@@ -381,6 +389,24 @@ fn a_three_sided_top_pushed_past_its_point_ends_there() {
         let past = moved(&b, &[(top, 9.0)], want);
         short(&past, top, (apex, apex), (Some(4.0), 9.0), Ended::Part);
     }
+}
+
+/// The work such a move says is the least limit that makes it, the look for the face that closes with it.
+#[test]
+fn a_top_goes_past_its_point_on_the_work_it_says() {
+    let b = three_sided();
+    let asks = [(level(&b, 6.0), mm(9.0))];
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (body.faces().count(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
 /// The same block's three walls pushed in by 1: its top, not asked of, is used up, where the

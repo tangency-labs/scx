@@ -28,12 +28,13 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_local::{Drafted, LocalError, LocalRefusal, ReplaceRefusal};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -633,4 +634,29 @@ fn a_blocks_mitred_rounds_beside_a_boss_delete_to_the_sharp_block() {
     let d = with_cx(|cx| scx_local::delete_faces(&b, &rounds, cx)).unwrap();
     assert_solid("deleted", &d.body, 60.0 * 40.0 * 25.0 + BOSS);
     assert_eq!(d.body.faces().count(), 8);
+}
+
+/// The draft under a boss is made on the work it says, in which the look for what stands over a round is. A
+/// limit that ends in that look is spent: it is not a top with nothing on it.
+#[test]
+fn a_draft_under_a_boss_is_made_on_the_work_it_says() {
+    let (b, _) = under_boss("block", [27.0, 0.0]);
+    let faces = sides(&b);
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let (by, to) = (
+            Plane::new(Frame::WORLD),
+            scx_local::DraftAngle::FromPull(THREE),
+        );
+        let made = draft_faces(&b, &faces, &by, UnitVec3::Z, to, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    for grant in 0..20 {
+        assert_eq!(run(grant), Err(ErrorKind::Exhausted), "{grant}");
+    }
 }
