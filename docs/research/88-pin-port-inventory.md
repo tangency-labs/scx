@@ -183132,3 +183132,55 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
 - pin-shape: none.
 - Tests: `foot_past_own_round.rs`.
+
+## PF14318 as built (2027-01-02): a line that touches an arc at its start
+
+- **What was wrong.** `TrimmedFace::v_spans` and the iso lines halve a pcurve where its piece neither misses the line, runs along it, nor goes
+  one way across it. At a touch that goes on until no float is left between the piece's ends. At the parameter 0 there are over 2^52 floats
+  below 1e-300, where the derivative's enclosure still holds zero, so it did not end. On a large face the piece counted as running along the
+  line before that: its limit goes by the face's largest coordinate, and a circle's enclosure is wider than it where that coordinate is under
+  about 2.1 radii.
+- **Now.** A piece no longer than the rounding of its range's largest parameter, over which the curve runs no farther along the line than the
+  rounding of the face's largest coordinate, is not halved; it is cut once, as a touch is, at the range's own end if it starts or stops there. No
+  meeting is lost: every piece ended so gets a cut, and a meeting in it is within that rounding of the cut. The run is bounded
+  by the curve's speed or by the box of its points, whichever is less. None is invented: a cut adds no span, the side of each stretch's middle
+  is still asked.
+- **A spline with a very short knot span** can run far over a piece that short, and cross the line twice in it. Such a piece is divided at a knot
+  inside it, or halved, until the run is that small. Two cases are not answered (`BodyqUnsupported::LineUndecided`): a spline that runs over
+  1.5e-8 of the face's largest coordinate between two neighbouring floats at a touch, and a curve whose speed has no bound (an angle round a
+  pole) that leaves over 4096 short pieces. Neither came up in the tables.
+- **The face of such an outline** was not read either, on main: the side of a point stayed `Near` where a span was shorter than about 2^-48 of the
+  range, and for shorter ones still the loop's area had no sign (`NoUvBox`). `boundary.rs` now divides a last piece at a knot inside it
+  before it says `Near`, and from the 24th round of the area does the same. Without a knot inside the piece nothing changes.
+- **Measured against the old rule of main f8248331d6**, work capped at 20,000. Curves alone (circles, ellipses, rational and plain splines, one
+  with a short span, a section on a cylinder's chart; touch at the start, the end and between; radii 0.01 to 1000, at 0 and at 9e6; 0, 1, 2
+  and 1000 floats beside): 5880 rows, 585 that did not end now do, in at most 223 pieces; in 678 others the inner cuts differ and the first and
+  last by at most 5e-16 of the size. Ring parts of 90, 143 and 229 degrees, turned six ways, both caps, along `u` and along `v`: 120,960 reads,
+  672 that did not end now do, in at most 130 units, and the other 120,288 are bit for bit the same. Splines out and back over a
+  first span of 2^-1 to 2^-1000, polynomial and rational, against crossings worked by hand: 21,735 rows, none that ended before is lost,
+  73 end now, each crossing is cut within rounding, and 300 end neither before nor now (the first listed have spans under 2^-960).
+- **Left.** A span that starts at a touch starts up to about `sqrt(16 r e)` beside it, `e` the rounding at the radius (6e-5 at radius 1000):
+  there the boundary's enclosures cannot tell the sides apart, as on main.
+- sampled: none. retries: none. slow-downs: none seen in the rows above.
+- Tests: `trimmed_face.rs` (`a_line_that_touches_an_arc_at_its_start_is_one_span`,
+  `a_line_across_a_short_knot_span_is_inside_between_its_two_crossings`),
+  `a_touch_is_read_in_a_few_hundred_pieces_wherever_it_lies`, `two_crossings_in_a_short_knot_span_are_both_cut`,
+  `a_span_with_no_float_inside_is_not_answered`.
+
+## PF14419 as built (2027-01-02): a touch at the parameter 0 in `property_zeros`
+
+- **What was wrong.** With a tolerance below the rounding of the points, a curve that touches a plane at its parameter 0 was halved through
+  the floats beside 0 (a circle of radius 2, tolerance 1e-15).
+- **Now.** A piece shorter than half an epsilon of its knot span's largest parameter, over which the curve runs no farther than its coordinates round,
+  is given as `Zero::Near`. Away from 0 the floats are no closer than that, so there it changes nothing but a last halving or two.
+- **Measured, old against new**, work capped at 20,000: 32,400 searches (circles, ellipses, rational arcs, splines with short spans; planes, spheres,
+  cylinders, feet, tangents, radius, speed; tolerances 1e-3 to 1e-17): 27,210 the same, 1,873 end that did not, none the other way
+  round, 427 give the places again within 3e-16 of the size (fewer of them, or one float over), 2,890 end neither before nor now. A few
+  stretches `Along` a span of 2^-300 at tolerance 1e-17 are now `Near`.
+- **Left.** Those that do not end either way: spheres and cylinders far off against their radius, a radius of curvature that is constant, the
+  speed's rate, a rational arc with a weight of 1e30. In the first three the enclosures hold zero over a stretch, not at a place.
+- **`line_test` in `pair/extremes.rs`** was run on a line's end against circles and ellipses, 180 searches down to a tolerance of
+  1e-15: `pair_extremes` asks `pair_extreme` first, and wherever that answered the whole search ended too, in at most 500 units. Below the
+  rounding `pair_extreme` itself gives up or runs out. Nothing is changed there.
+- sampled: none. retries: none. slow-downs: at most two more enclosures for a piece that short.
+- Tests: `a_touch_at_the_parameter_0_is_found_below_the_rounding`, `two_crossings_in_a_short_knot_span_are_two_zeros`.

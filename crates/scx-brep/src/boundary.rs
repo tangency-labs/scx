@@ -102,6 +102,9 @@ const ADAPT_EVEN: usize = 64;
 /// the four halvings from [`ADAPT_FROM`] to [`ADAPT_EVEN`].
 const ADAPT_ROUNDS: u32 = 40;
 const ADAPT_PARTS: usize = 4096;
+/// The round from which a spline's part is divided at a knot inside it, where it has one: a knot
+/// span far shorter than the range, with much of the curve in it, is not reached by halving.
+const ADAPT_KNOTS: u32 = 24;
 /// Poles read between two payments.
 const BLOCK: usize = 4096;
 /// The most whole turns a query's point is lifted by in one direction, and how far out a whole
@@ -110,7 +113,8 @@ const MOST_LIFTS: i64 = 1 << 16;
 const FAR_TURNS: f64 = 2_251_799_813_685_248.0;
 /// Pieces per leaf of the box tree.
 const LEAF: usize = 4;
-/// Halvings of one piece before a point meeting its box is [`UvSide::Near`].
+/// Halvings of one piece before a point meeting its box is [`UvSide::Near`], counted afresh from
+/// a spline's knot inside the last one.
 const DEPTH: u32 = 48;
 /// Halvings of one piece before a box of an [`OnChart`] pcurve meeting the ray is met with
 /// the mean value form ([`Seg::centred`]). Above it the plain box decides most queries
@@ -1067,7 +1071,7 @@ impl Tree {
         // The parts the rounds add, and the most they may.
         let mut added = 0_usize;
         let most = ADAPT_PARTS + curved.len() * (ADAPT_EVEN / ADAPT_FROM - 1);
-        for _ in 0..ADAPT_ROUNDS {
+        for round in 0..ADAPT_ROUNDS {
             // each round goes over all of them a few times
             if !pay.stores(|| 1 + curved.len() / 4) {
                 return None;
@@ -1096,7 +1100,13 @@ impl Tree {
                     next.push((curve, [a, b], rev, c, area));
                     continue;
                 }
-                let m = 0.5 * (a + b);
+                let knot = match curve {
+                    Curve2::Nurbs(n) if round >= ADAPT_KNOTS => {
+                        n.knot_vector().middle_between(a, b)
+                    }
+                    _ => None,
+                };
+                let m = knot.unwrap_or(0.5 * (a + b));
                 if !(a < m && m < b) {
                     return None;
                 }
@@ -1564,6 +1574,16 @@ fn halve(
                 return Step::Unpaid;
             }
             let (m, inside) = split(seg, a, b, r, q, kept);
+            // A spline may run its whole length over a knot span too short for `DEPTH` halvings of its
+            // range to reach: a last piece with knots inside is divided at one and halved afresh.
+            if !inside
+                && depth == 0
+                && let Seg::Part(Curve2::Nurbs(n), ..) = seg
+                && let Some(k) = n.knot_vector().middle_between(a, b)
+            {
+                return halve(seg, a, k, r, q, DEPTH, budget, kept, pay)
+                    .then(|| halve(seg, k, b, r, q, DEPTH, budget, kept, pay));
+            }
             if inside || depth == 0 || !(a < m && m < b) {
                 return Step::Near;
             }

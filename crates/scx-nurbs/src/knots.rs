@@ -257,6 +257,15 @@ impl KnotVector {
             .filter(move |&(k, _)| k > low && k < high)
     }
 
+    /// The middle one of the knots strictly between `a` and `b`, by binary search; `None` for none.
+    #[must_use]
+    pub fn middle_between(&self, a: f64, b: f64) -> Option<f64> {
+        let from = self.knots.partition_point(|&k| k <= a);
+        let to = self.knots.partition_point(|&k| k < b);
+        let inside = self.knots.get(from..to)?;
+        inside.get(inside.len() / 2).copied()
+    }
+
     /// [`KnotVector::breakpoints`] from the first at or above `x`: the same values and
     /// multiplicities, in increasing order, found by a binary search instead of a walk from the
     /// first knot (row PF3762: a march over a net of thousands of knots asks at every span).
