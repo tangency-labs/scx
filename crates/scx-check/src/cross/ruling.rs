@@ -530,8 +530,9 @@ fn lift_rounding(q: &Curve2, on: &Extent1d) -> Option<f64> {
 ///
 /// - A line's `u` is `o + d t`, at most `|o| + |d| |t|`.
 /// - An angle line's or wave's is the arcs' parameter of the angle `start + s t`. That parameter grows
-///   with the angle and is odd round a turn, so it is at most the parameter of `|start| + |t|`, over
-///   however many turns.
+///   with the angle and is odd round a whole turn, so it is at most the parameter of `|start| + |t|`,
+///   over however many turns. A half turn's or a single arc's has poles where that sum can lie past one
+///   though every angle of the image is small: `None`.
 /// - A chart curve's is the copy nearest a straight line in `t`, so within half a period of it
 ///   everywhere, wherever the poles of its space curve lie. The line is largest at an end of `on`, where
 ///   it is within half a period of the curve in turn: the larger end and one period more.
@@ -549,12 +550,10 @@ fn largest_u(q: &Curve2, on: &Extent1d) -> Option<f64> {
     };
     let u = match q {
         Curve2::Line(l) => l.origin().x.abs() + l.direction().x.abs() * t,
-        Curve2::AngleLine(a) if a.axis() == AngleAxis::U && a.arcs().mobius_span().is_none() => {
+        Curve2::AngleLine(a) if a.axis() == AngleAxis::U && a.arcs().is_turn() => {
             a.arcs().parameter(a.start().abs() + t)
         }
-        Curve2::AngleWave(a) if a.arcs().mobius_span().is_none() => {
-            a.arcs().parameter(a.start().abs() + t)
-        }
+        Curve2::AngleWave(a) if a.arcs().is_turn() => a.arcs().parameter(a.start().abs() + t),
         Curve2::AngleLine(_) | Curve2::AngleWave(_) => return None,
         Curve2::OnChart(o) => {
             let ends = [on.min(), on.max()].map(|t| o.point(t).x);
@@ -563,7 +562,7 @@ fn largest_u(q: &Curve2, on: &Extent1d) -> Option<f64> {
         Curve2::Nurbs(n) => n.points().iter().map(|p| p[0]).fold(0_f64, most),
         _ => q.enclose_over(on.min(), on.max()).x.mag(),
     };
-    u.is_finite().then_some(u)
+    (u.is_finite() && u >= 0.).then_some(u)
 }
 
 /// A ring and a ruled step along one shared trim (see `linear`), or

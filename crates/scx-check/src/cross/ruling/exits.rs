@@ -675,3 +675,39 @@ fn no_image_reaches_past_its_largest_u() {
         }
     }
 }
+
+/// The angle line and the wave of a half turn have no bound: here every angle is between -0.002 and
+/// 0, and the sum of start and end is just past the pole of the half turn's end arc, where its
+/// parameter is some -1e8. Taken for a bound, that lowered the gap under the edge's 2.7e-6 mm.
+#[test]
+fn a_half_turn_s_image_is_not_measured_short() {
+    use core::f64::consts::PI;
+    use scx_curve::{AngleLine2, AngleWave2, arcs::Arcs};
+    let wall = Cylinder::new(Frame::WORLD, Length::from_mm(6.), Sense::Forward).unwrap();
+    let wall = Surface::Cylinder(wall);
+    let half = Arcs::half();
+    for past in [1e-8, 1e-9] {
+        let t = (1.25 * PI + past) / 2.;
+        assert!(half.parameter(2. * t) < 0., "the sum is past the pole");
+        let on = Extent1d::new(t - 0.002, t).unwrap();
+        let line = AngleLine2::new(half, AngleAxis::U, -t, Sense::Forward, 0., 0.).unwrap();
+        let wave = AngleWave2::new(half, -t, Sense::Forward, 0., 0., 0.).unwrap();
+        for q in [Curve2::AngleLine(line), Curve2::AngleWave(wave)] {
+            let at = |t: f64| wall.point(q.point(t));
+            let d = (at(t) - at(t - 0.002)) / 0.002;
+            let o = at(t) - d * t + Vec3::new(0., 0., 2.7e-6);
+            let edge = Curve::Line(Line::new(o, d).unwrap());
+            let far = seen(&wall, &q, &edge, &on);
+            assert!(far > 2.6e-6, "{far}");
+            assert_eq!(largest_u(&q, &on), None, "{q:?}");
+            for goal in [2.5e-6, 1e-3] {
+                let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+                let bound = trim_gap(&wall, (&q, &edge, &on), goal, &mut budget, &stop);
+                assert!(
+                    bound.is_none_or(|b| b >= far),
+                    "{bound:?} under {far}: {q:?}"
+                );
+            }
+        }
+    }
+}
