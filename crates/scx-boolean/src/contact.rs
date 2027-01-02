@@ -4261,6 +4261,10 @@ pub(crate) fn part_either_way(
 /// side of each other ([`part_either_way`]), so it runs on. Two balls that dip into each other by less than
 /// `reach` bend apart every way: their section closes round a lens, which is one touch. A rod under a flat
 /// bends from it one way alone: what is between the two is a film along the rod.
+///
+/// The bends are read by their size alone here, not with their directions: this gives the edge a crossing of its own
+/// beside its end. Told at more ends, a bore's round cut first, with both seams 4.8e-6 rad from the crossing, had
+/// one piece of a face on both sides of the other solid (#4242).
 // perf: two closed-form feet, and three curvatures at each where the section is off.
 pub(crate) fn crosses_past(
     wall: &Surface,
@@ -4271,7 +4275,7 @@ pub(crate) fn crosses_past(
     stop: &Stop,
 ) -> bool {
     Beside::of(wall, other, p, read, budget, stop)
-        .is_some_and(|b| b.off_the_section(reach) && b.part_either_way())
+        .is_some_and(|b| b.off_by_size(reach) && b.part_either_way())
 }
 
 /// As [`crosses_past`], for the piece of the edge from `p` to its crossing `q`: `other` holds no such piece where
@@ -4286,13 +4290,23 @@ pub(crate) fn beside_a_crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> bool {
-    Beside::of(wall, other, p, read, budget, stop).is_some_and(|b| {
-        let along = p.distance(q);
-        let bent: Option<f64> = (b.of.iter())
-            .map(|f| Some(bend_bound(f.on, f.at, 2.0 * along)? * along * along / 2.0))
-            .sum();
-        b.off_the_section(reach) && b.part_either_way() && bent.is_some_and(|x| x < 2.0 * reach)
-    })
+    Beside::of(wall, other, p, read, budget, stop)
+        .is_some_and(|b| b.off_the_section(reach) && b.short_saddle(p.distance(q), reach))
+}
+
+/// [`beside_a_crossing`] where the section may run within `reach` of `p`: whether `wall` and `other` part to
+/// either side of each other from `p` on, and bend by less than twice `reach` over the piece to the crossing `q`.
+// perf: as `beside_a_crossing`.
+pub(crate) fn short_of_a_film(
+    wall: &Surface,
+    other: &Surface,
+    (p, q): (Point3, Point3),
+    (reach, read): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    Beside::of(wall, other, p, read, budget, stop)
+        .is_some_and(|b| b.short_saddle(p.distance(q), reach))
 }
 
 /// A point's foot on a surface.
@@ -4304,11 +4318,20 @@ struct Foot<'s> {
     normal: UnitVec3,
 }
 
+impl Foot<'_> {
+    /// Two axes of the tangent plane.
+    fn plane(&self) -> [Vec3; 2] {
+        let x = self.normal.any_perp().as_vec();
+        [x, self.normal.as_vec().cross(x)]
+    }
+}
+
 /// How two surfaces stand to each other beside a point of the first ([`passes_beside`]).
 struct Beside<'s> {
     /// The point's feet on the two surfaces.
     of: [Foot<'s>; 2],
-    /// The point's height over the second.
+    /// The point's height over the second, along that one's normal, and its size.
+    up: f64,
     h: f64,
     /// What is not known of the height: the readings' bound, the point's own distance from the first and
     /// the rounding of its coordinates.
@@ -4341,9 +4364,11 @@ impl<'s> Beside<'s> {
             })
         };
         let of @ [own, over] = [foot(wall)?, foot(other)?];
+        let up = (p - over.at).dot(over.normal.as_vec());
         Some(Self {
             of,
-            h: (p - over.at).dot(over.normal.as_vec()).abs(),
+            up,
+            h: up.abs(),
             slack: read + p.distance(own.at) + rounding_of_copies(size_of(&[p])).mm(),
             sin: own.normal.as_vec().cross(over.normal.as_vec()).length(),
         })
@@ -4360,9 +4385,18 @@ impl<'s> Beside<'s> {
         Some(of(wall, u)? + of(other, 1.3 * u)?)
     }
 
-    /// Whether the two are not tangent at the point, and the tilt and the bends within `reach` of it close
-    /// less than its height.
+    /// Whether the two are not tangent at the point, and the section of the two comes nowhere within `reach`
+    /// of it: the tilt and the bends there close less than its height. Where both bend, they are read with
+    /// their directions ([`Self::bent_off`]): a round whose rail another round's seam starts beside curves away
+    /// from it, and the ridge of the two is twice as far as the tilt and the size of the bends tell.
+    // perf: three curvatures on each and 40 steps in closed form where the first line does not tell.
     fn off_the_section(&self, reach: f64) -> bool {
+        self.off_by_size(reach)
+            || (self.sin > 0.0 && self.bent_off(reach).is_some_and(|left| left > 0.0))
+    }
+
+    /// [`Self::off_the_section`] told by the tilt and the size of the bends alone.
+    fn off_by_size(&self, reach: f64) -> bool {
         // A chord of `reach` is a tangent step of at most as much.
         self.sin > 0.0
             && self
@@ -4370,29 +4404,107 @@ impl<'s> Beside<'s> {
                 .is_some_and(|b| self.h > self.sin * reach + b + self.slack)
     }
 
-    /// Whether the height of the one surface over the other bends up one way and down another here, by more than
-    /// the rounding of their curvatures: a saddle.
-    fn part_either_way(&self) -> bool {
+    /// A lower bound of what is left of the point's height anywhere within `reach`, `None` where not bounded.
+    ///
+    /// A point `w` off this one and on both surfaces is over the tangent planes at the two feet, of the normals
+    /// `n` and `m` (turned to one side), by half the curvature form of each on `w`, to the third order. The
+    /// difference of the two is a quadratic of the part `u` of `w` along the first plane:
+    /// `h + (m - n) . u + (K(u, u) - K'(u, u)) / 2`, zero on the section. Its least value over the disc
+    /// `|u| <= reach` is bounded from below by its Lagrange dual, at any multiplier; what the quadratic leaves
+    /// out is taken off:
+    /// - the turn of each form along the step ([`bend_turn`]), at most `T reach^3 / 6`, and the slope's own part,
+    ///   at most `2 K^3 reach^4`, while `K reach` is at most a hundredth;
+    /// - the second form read along `u` in place of `w`, and `w` off the plane: at most
+    ///   `(K s^2 + 2 K^2 reach s) reach^2` with `s` the sine between the normals.
+    fn bent_off(&self, reach: f64) -> Option<f64> {
         let [own, over] = self.of;
-        let n = own.normal.as_vec();
-        let x = own.normal.any_perp().as_vec();
-        let y = n.cross(x);
-        let turn = over.normal.as_vec().dot(n).signum();
+        let (n, m) = (own.normal.as_vec(), over.normal.as_vec());
+        let ([xx, yy, xy], _) = self.apart()?;
+        let turn = m.dot(n).signum();
+        let (mut most, mut left_out) = (0.0_f64, 0.0);
+        for f in [own, over] {
+            let k = bend_bound(f.on, f.at, 2.6 * reach)?;
+            most = most.max(k);
+            left_out += bend_turn(f.on, k)? * reach * reach * reach / 5.0
+                + 2.0 * (k * reach) * (k * reach) * (k * reach) * reach;
+        }
+        if most * reach > 0.01 || self.sin > 0.5 {
+            return None;
+        }
+        left_out +=
+            (most * self.sin * self.sin + 2.0 * most * most * reach * self.sin) * reach * reach;
+        // The height's own sign: the point is over the second surface or under it.
+        let [x, y] = own.plane();
+        let side = turn * self.up.signum();
+        let tilt = (m * turn - n) * side;
+        let (bx, by) = (tilt.dot(x), tilt.dot(y));
+        let (xx, yy, xy) = (side * xx, side * yy, side * xy);
+        let steep = fmath::hypot(bx, by);
+        let least = f64::midpoint(xx, yy) - fmath::hypot((xx - yy) / 2.0, xy);
+        let from = (-least).max(0.0);
+        let dual = |by_how: f64| {
+            let (p, q) = (xx + by_how, yy + by_how);
+            let det = p * q - xy * xy;
+            let step = [(q * bx - xy * by) / det, (p * by - xy * bx) / det];
+            let value = self.h - (bx * step[0] + by * step[1]) / 2.0 - by_how * reach * reach / 2.0;
+            (value, fmath::hypot(step[0], step[1]))
+        };
+        // The step is within `reach` at the upper end, and the dual is greatest where it is `reach`.
+        let (mut lo, mut hi) = (from, from + steep / reach);
+        let mut best = if steep > 0.0 {
+            dual(hi).0
+        } else {
+            self.h - from * reach * reach / 2.0
+        };
+        for _ in 0..40 {
+            let mid = f64::midpoint(lo, hi);
+            if !(lo < mid && mid < hi) {
+                break;
+            }
+            let (value, step) = dual(mid);
+            best = best.max(value);
+            if step > reach { lo = mid } else { hi = mid }
+        }
+        let left = best - left_out - 1.02 * self.slack;
+        left.is_finite().then_some(left)
+    }
+
+    /// How the first surface bends away from the second, both about the first's normal: the form in the axes of
+    /// [`Foot::plane`], as `[xx, yy, xy]`, and the sum of the two largest curvatures.
+    fn apart(&self) -> Option<([f64; 3], f64)> {
+        let [own, over] = self.of;
+        let [x, y] = own.plane();
+        let turn = over.normal.as_vec().dot(own.normal.as_vec()).signum();
         let mut largest = 0.0;
-        // How the one bends away from the other along `d`.
-        let mut apart = |d: Vec3| {
+        let mut along = |d: Vec3| {
             let of = |f: Foot<'_>| f.on.normal_curvature(f.uv, [Approach::Above; 2], d);
             let (a, b) = (of(own)?, of(over)?);
             largest = a.largest + b.largest;
             Some(a.along - turn * b.along)
         };
-        let (Some(p), Some(q), Some(r)) = (apart(x), apart(y), apart(x + y)) else {
+        let (p, q, r) = (along(x)?, along(y)?, along(x + y)?);
+        let xy = r - f64::midpoint(p, q);
+        Some(([p, q, xy], largest))
+    }
+
+    /// Whether the two part to either side of each other here, and bend by less than twice `reach` over a step of
+    /// `along`.
+    fn short_saddle(&self, along: f64, reach: f64) -> bool {
+        let bent: Option<f64> = (self.of.iter())
+            .map(|f| Some(bend_bound(f.on, f.at, 2.0 * along)? * along * along / 2.0))
+            .sum();
+        self.part_either_way() && bent.is_some_and(|x| x < 2.0 * reach)
+    }
+
+    /// Whether the height of the one surface over the other bends up one way and down another here, by more than
+    /// the rounding of their curvatures: a saddle.
+    fn part_either_way(&self) -> bool {
+        let Some(([p, q, xy], largest)) = self.apart() else {
             return false;
         };
         // the mean of the two principal ones, and half their difference
-        let mean = (p + q) / 2.0;
-        let gap = fmath::hypot((p - q) / 2.0, r - mean);
-        gap - mean.abs() > 64.0 * f64::EPSILON * largest
+        let gap = fmath::hypot((p - q) / 2.0, xy);
+        gap - f64::midpoint(p, q).abs() > 64.0 * f64::EPSILON * largest
     }
 }
 
@@ -4425,6 +4537,23 @@ pub(crate) fn bend_bound(s: &Surface, at: Point3, span: f64) -> Option<f64> {
         _ => return None,
     };
     k.is_finite().then_some(k)
+}
+
+/// The most the curvature form of `s` along a unit step changes per length along it, where the curvatures are at most
+/// `k` ([`bend_bound`]); `None` as there. A plane, a cylinder and a ball bend alike all along.
+///
+/// A ring's round curvature is the same everywhere; the other one, `cos v / d` at the distance `d` from
+/// the axis, turns by `major sin v / (minor d^2)`, at most `(1 / minor + 1 / d) / d`. Both `1 / minor` and `1 / d`
+/// are at most `2 k`, so that is under `6 k^2`. A cone's turns by `k^2 tan a` along its rulings. By
+/// Codazzi's equation that one part is the whole of it, and on a unit step it counts
+/// `3 max(c s^2) = 1.155` times.
+fn bend_turn(s: &Surface, k: f64) -> Option<f64> {
+    match s {
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) => Some(0.0),
+        Surface::Torus(_) => Some(7.0 * k * k),
+        Surface::Cone(c) => Some(1.2 * k * k * fmath::tan(c.half_angle()).abs()),
+        _ => None,
+    }
 }
 
 /// PF1745: whether `p`, a point of an edge or vertex of `side` within `reach` of the planar
@@ -9224,3 +9353,7 @@ mod on_rails_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bent_off_tests.rs"]
+mod bent_off_tests;

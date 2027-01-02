@@ -139,6 +139,7 @@ mod touching;
 mod trim;
 mod trim_dropped;
 mod twin_faces;
+mod visits;
 mod weld;
 mod wires;
 mod witness;

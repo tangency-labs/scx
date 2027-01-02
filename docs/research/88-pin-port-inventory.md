@@ -182925,3 +182925,37 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - Tests: `scx-offset/tests/ridge_frame_shell.rs`: five frames open and four closed, both modes, upright and tilted; a roof with a
   split hip; the refusal by name. `draft/curve_join.rs`: a parabola on two records. `runs_back/tests.rs`: what is seen and what
   only the feature check has. `tests/thin_wedge_thicken.rs`: the clean sheets with a long wedge.
+
+## PF13531 as built (01-01): seams that start beside the crossing of two round rings (#4242)
+
+- **Was.** A disc with a bore off its centre, the ring of a round cut from each upper rim. Where the disc's or the bore's seam starts within
+  a few thousandths of a degree of the place the two rounds' end circles cross, the second ring's cut, union or common part was refused, or
+  built with a face that follows a seam 0.000013 mm beside the true cut, which the full check reports.
+- **Now.** Six rules, each for one way a seam was taken for the cut:
+  - `march.rs`: an arc that comes within a touch's reach across a seam is cut at the seam first. Joined at once, its trim ran the whole period
+    back. On that step it passes the places the touch's other arm has used, as the last span does.
+  - `bent_off` (contact.rs): a corner is told off a section by the directions of the two walls' bends, not by their size alone.
+  - `ends_short_of` (faceface.rs): at a touch, a corner proved farther than the reach from the curve doesn't end it where the corner's own edge crosses it.
+  - `beside_its_section` (faceface.rs): a seam's short piece that crosses the whole section cuts nothing off. A piece along a film (a rod under a
+    flat, two balls) still stands for it.
+  - `passing_seam` (build.rs): a seam that passes under a corner from which one edge is proved to run along the wall to a corner of it, and
+    another is proved farther from the wall than the resolution, isn't held to it. On doubt it is.
+  - `brief_spread` (guard.rs): a wall along a short piece of a round's rail is bounded by the piece's length.
+- **Measured** against join 1337 (f8248331d6) on 28,776 operations (six sizes of disc, seams at random places within 0.03 degrees and on a grid, a
+  leaning body far from the origin, both kinds of proof; spline copies sampled only), volumes by integration and the full check on each result. Plain walls:
+  22,283 clean, 20,312 before; 18 that were clean are refused, all sampled. Spline walls: 3,024 clean, 2,892 before; 1 that was clean is refused and 3 fail the
+  full check; 4 that were refused fail it too. No volume is wrong.
+- **The spline rows that fail the check.** Six of the seven are one trim, at disc 6 with the seams 0.0006395 and 0.0003241 degrees short: main has it
+  too in the six operations of the other order. The ridge's short piece starts 0.00000044 mm past the bore round's own seam. A spline copy's domain ends there, so
+  the sampled trace holds the trim's first control points to the domain, and the trim bends. It stands at most 0.00000276 mm off the edge's curve,
+  inside the resolution and its stated 0.0000322, and on both exact rounds to 2e-11; the other round's trim is within 2e-11. 398 spline results have such a bend before
+  the change, 404 after.
+  The seventh is the check's own: it says the top and the disc's round cross, and no control point of that round is over the top by more than
+  rounding (2e-15; the weights are positive, so the round isn't either).
+- **Left.** Of the 18, 12 are a disc of 10 with both seams about 0.001 to 0.002 degrees past the crossing, where exact proofs are refused too; 6 a disc of 15 whose
+  loop's trim is refused (`pcurve_loop_winds`), built with exact proofs.
+  `crosses_past` still reads the bends by their size alone: with their directions, a bore's round cut first was refused where it builds, one piece of a face
+  taken for both sides. Why is open. Three round rings that meet were not tried.
+- pin-shape: none. sampled: none new. retries: none. slow-downs: the work charged is the same at the median of the 24,118 operations that build on both; it rises by 0.3 %
+  at most on plain walls, and by 8.9 % at most on spline copies. Short scans (`Visits`) pay a unit for 16 places, what is left carried to the next.
+- Tests: `touch_past_seam.rs`, `bent_off_tests.rs`, `beside_seam_tests.rs`, `passing_seam_tests.rs`, `seam_in_a_ridge.rs`.
