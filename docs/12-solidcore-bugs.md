@@ -11502,3 +11502,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (b30d8bc706, run): 8420.165333, which is the first flat alone. Its round of 3 there is right, 8396.100133. With both flats cut up to their common line beforehand, it refuses the round and the chamfer (`TooLarge`).
 - scx: the truth in each of these, proved and sampled, Full clean. Until PF14242 it gave one flat's answer for the round too.
 - Row: PF14242. Evidence: scx-blend `tests/two_flats_at_inner_corner.rs`.
+
+### `lug-side-moved-out-leaves-a-step-at-the-tip`
+
+**One side of a nearly parallel lug moved out leaves a step at its round tip, and nothing is said.**
+
+- Input: a lug 8 thick, its flat base on x = 0, a round tip of radius 5 about (56, 0), its two sides tangent to the tip and leaning 1 degree each to the lug's axis; one side offset out by 1.5.
+- Truth: the tip was tangent to both sides. It follows the side, or the move is refused.
+- solidcore: builds a valid body whose tip stays. A new flat wall, 1.5 high, joins the tip to the moved side. The same at 0.5 degrees, and whether the tip is drawn, joined as a cylinder or rounded on.
+- scx: refuses the move.
+- Evidence: a run of the pin (b30d8bc706), the faces and corners of its body read.
+- Seen: current pin.
