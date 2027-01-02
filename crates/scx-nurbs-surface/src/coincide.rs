@@ -1318,24 +1318,33 @@ fn exact_cross_product_diff(a: &ExactBezCell, b: &ExactBezCell) -> Option<ExactC
     Some(ExactCrossDiff { comp })
 }
 
+/// Puts `vals` in ascending order and keeps one of each value, `None` if a comparison passes the
+/// size bound. Equal values are equal structurally, so it does not matter which of them stays.
+///
+/// perf: a grid's list has both ends of every cell, so it is long and nearly all duplicates. The
+/// distinct ones so far are kept in order at its front, and each value is looked up among them,
+/// the greatest first: a list that is in order takes one comparison a value. Nothing is copied,
+/// and `sort_by` is not used as it may panic where a comparison has no answer.
 fn sort_and_dedup_exact(vals: &mut Vec<Rational>) -> Option<()> {
-    // Deterministic insertion sort (exact knot grids are tiny, <= ~512 breakpoints, and avoids
-    // panicking inside `sort_by` if `cmp_val` hits the limb cap).
-    for i in 1..vals.len() {
-        let key = vals.get(i)?.clone();
-        let mut j = i;
-        while j > 0 {
-            let prev = vals.get(j - 1)?;
-            if prev.checked_cmp(&key)? == Ordering::Greater {
-                *vals.get_mut(j)? = prev.clone();
-                j -= 1;
-            } else {
-                break;
+    let mut distinct = 0_usize;
+    'vals: for i in 0..vals.len() {
+        let v = vals.get(i)?;
+        let (mut lo, mut hi) = (0, distinct);
+        let mut at = hi.saturating_sub(1);
+        while lo < hi {
+            match vals.get(at)?.checked_cmp(v)? {
+                Ordering::Less => lo = at + 1,
+                Ordering::Greater => hi = at,
+                Ordering::Equal => continue 'vals,
             }
+            at = lo.midpoint(hi);
         }
-        *vals.get_mut(j)? = key;
+        // behind the distinct ones lies a duplicate, or `v` itself
+        vals.swap(distinct, i);
+        vals.get_mut(lo..=distinct)?.rotate_right(1);
+        distinct += 1;
     }
-    vals.dedup();
+    vals.truncate(distinct);
     Some(())
 }
 
