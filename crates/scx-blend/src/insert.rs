@@ -10526,10 +10526,38 @@ fn blend_beside_openings(
     held(made, cx)
 }
 
+/// [`blend_ends_as_they_are`], on the part with the wedge filled at each end of a fill beside two unlike foot chamfers
+/// (row `PF14242`, [`crate::foot_wedge`]).
+fn blend_ends_read(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    high: &[crate::past_opening::slot::High],
+    charged: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let mut left = cx.budget();
+    let filled = crate::foot_wedge::filled(body, asks, &mut left, cx);
+    let read = left.used();
+    cx.scratch.note_charged(read);
+    let filled = filled?;
+    on_the_rest(left, read, cx, |cx| {
+        let charged = charged + read;
+        let Some((part, first)) = filled else {
+            return blend_ends_as_they_are(body, asks, opts, earlier, high, charged, cx);
+        };
+        let mut made = blend_ends_as_they_are(&part, asks, opts, earlier, high, charged, cx)?;
+        let changes = core::mem::take(&mut made.done.changes);
+        made.done.changes = crate::past_opening::then(Some(first), changes, &made.done.body);
+        Ok(made)
+    })
+}
+
 /// [`blend_uncut`] past the routes chosen before the blend that a pick's own ends decide.
 /// `charged` is the count in the scratch from which a route chosen after a refusal is charged, and
 /// `high` the openings round a circle that the blend is higher than.
-fn blend_ends_read(
+fn blend_ends_as_they_are(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -10648,7 +10676,7 @@ fn past_or_plain(
     crate::held_corner::blend(body, asks, opts, walls, cx, all)
 }
 
-/// The last step of [`blend_ends_read`]: the blend itself, and the routes tried after its refusal.
+/// The last step of [`blend_ends_as_they_are`]: the blend itself, and the routes tried after its refusal.
 fn blend_or_retried(
     body: &Brep,
     asks: &[BlendAsk],

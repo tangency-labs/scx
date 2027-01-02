@@ -11502,3 +11502,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin b30d8bc706, run): refuses both. Open at the large piece alone it builds 9943.203636 and 10025.053099.
 - scx: both, with a `Pinched` warning: the hollow touches itself in one point. Up to 0.11.0 it gave 12811.535092 and 12890.071841, which is wrong.
 - Row: PF14087. Evidence: scx-offset `tests/shell_cross_hole.rs`.
+
+### `chamfer-at-an-inner-corner-ends-on-one-foot-chamfer`
+
+- Input: an L 12 high, the box (-10, -10, 0) to (30, 30, 12) less the box (0, 0, -1) to (31, 31, 13). Its two bottom inside edges are chamfered by 1 and then by 0.8, and the upright of the inner corner by 3.
+- Truth: 8422.896. The chamfer of the upright ends on both flats, `z = 1 + y` and `z = 0.8 + x`, carried on to their common line. It adds 47.729333 over its footprint and 0.001333 beside it.
+- solidcore (b30d8bc706, run): 8420.165333, which is the first flat alone. Its round of 3 there is right, 8396.100133. With both flats cut up to their common line beforehand, it refuses the round and the chamfer (`TooLarge`).
+- scx: the truth in each of these, proved and sampled, Full clean. Until PF14242 it gave one flat's answer for the round too.
+- Row: PF14242. Evidence: scx-blend `tests/two_flats_at_inner_corner.rs`.

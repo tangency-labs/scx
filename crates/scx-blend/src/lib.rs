@@ -162,6 +162,7 @@ mod flat_end;
 mod floor_section;
 mod foot;
 mod foot_on_foot;
+mod foot_wedge;
 mod free_cap;
 mod full;
 pub mod full_exact;
