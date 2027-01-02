@@ -7414,7 +7414,8 @@ pub(crate) fn stepped_mitre(
         Extent2d::from_bounds(x - 2.0 * r, y - 2.0 * r, x + 2.0 * r, y + 2.0 * r)
             .ok_or(CornerError::Shape)?
     } else {
-        curved_split_end_support(body, n_plane.face, [q, own], res.zone().mm())?
+        let tol = res.zone().mm();
+        curved_split_end_support(body, n_plane.face, [q, own], tol, budget, stop)?
     };
     // the cut, its route chosen up front from the side face: a plane's section with the
     // analytic chamfer in closed form; a curved face's marched, as the pin intersects the
@@ -7601,16 +7602,24 @@ pub(crate) fn stepped_mitre(
 ///
 /// [`CornerError::SplitEndOffSupport`] where an end lies off the face, decided before any cut
 /// is sought (the pin's `SplitEndSupportNotPlanar`); [`CornerError::Faces`] where the face is
-/// not the body's; [`CornerError::Shape`] where it has no box of parameters.
+/// not the body's; [`CornerError::Shape`] where it has no box of parameters;
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
 fn curved_split_end_support(
     body: &Brep,
     face: FaceId,
     ends: [Point3; 2],
     tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Extent2d, CornerError> {
     let f = body.face(face).ok_or(CornerError::Faces)?;
     for end in ends {
-        if crate::tight::on_face(body, face, end, tol, false) != Some(true) {
+        let on = crate::tight::on_face_within(body, face, end, tol, false, budget, stop);
+        let on = on.map_err(|halt| match halt {
+            crate::flat::Halt::Exhausted(e) => CornerError::Exhausted(e),
+            crate::flat::Halt::Stopped => CornerError::Stopped,
+        })?;
+        if on != Some(true) {
             return Err(CornerError::SplitEndOffSupport { face });
         }
     }
@@ -9938,6 +9947,7 @@ mod split_end_tests {
     //! face's surface, so an end off the face is refused at it, no size deciding it.
 
     use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::Point3;
@@ -9960,14 +9970,33 @@ mod split_end_tests {
         let tol = body.resolution().zone().mm();
         let p = Point3::new;
         // one end on the wall, the other far above it
-        let got = curved_split_end_support(&body, wall, [p(5.0, 0.0, 2.0), p(0.0, 5.0, 13.0)], tol);
+        let ends = |ends, budget: &mut Budget, stop: &Stop| {
+            curved_split_end_support(&body, wall, ends, tol, budget, stop)
+        };
+        let (mut budget, go) = (Budget::unlimited(), Stop::new());
+        let got = ends([p(5.0, 0.0, 2.0), p(0.0, 5.0, 13.0)], &mut budget, &go);
         assert_eq!(got, Err(CornerError::SplitEndOffSupport { face: wall }));
         // an end off the wall's surface, beside it
-        let got = curved_split_end_support(&body, wall, [p(5.0, 0.0, 2.0), p(0.0, 5.5, 3.0)], tol);
+        let got = ends([p(5.0, 0.0, 2.0), p(0.0, 5.5, 3.0)], &mut budget, &go);
         assert_eq!(got, Err(CornerError::SplitEndOffSupport { face: wall }));
         // both on it, one on its rim: the wall's box
-        let got = curved_split_end_support(&body, wall, [p(5.0, 0.0, 2.0), p(0.0, 5.0, 10.0)], tol);
+        let on = [p(5.0, 0.0, 2.0), p(0.0, 5.0, 10.0)];
+        let mut all = Budget::unlimited();
+        let got = ends(on, &mut all, &go);
         assert_eq!(got.ok(), body.face(wall).unwrap().uv_box());
+        // the look is on the caller's budget, and hears its stop
+        for limit in 0..all.charged() {
+            let got = ends(on, &mut Budget::new(limit), &go);
+            assert!(
+                matches!(got, Err(CornerError::Exhausted(_))),
+                "{limit}: {got:?}"
+            );
+        }
+        assert!(ends(on, &mut Budget::new(all.charged()), &go).is_ok());
+        let stop = Stop::new();
+        stop.set();
+        let got = ends(on, &mut budget, &stop);
+        assert_eq!(got, Err(CornerError::Stopped));
     }
 }
 
