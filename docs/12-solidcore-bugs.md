@@ -4262,10 +4262,10 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 - Input: `solve_quadratic(&[1.0, 2.0, 0.0], 0.0)`, which is 1 + 2x, and the same with a tolerance of NaN.
 - Truth: -0.5, the one root of 1 + 2x. A constant has none.
-- solidcore: NaN twice. It drops the square term only where it is below the tolerance, and nothing is below 0 or NaN, so it divides by 0.
+- solidcore: NaN twice, and infinity and NaN where the square term is -0. It drops the square term only where it is below the tolerance, and nothing is below 0 or NaN, so it divides by 0. Its cubic gives one NaN for 1 + 2x with the higher terms 0, and its quartic no root.
 - scx: right. A leading coefficient of exactly 0 drops the degree whatever the tolerance.
-- Evidence: issue #5033. Solidcore's quadratic is the form scx had before: the comparison with it found the two the same to the bit. Not run again for this entry. scx-algo `a_zero_leading_coefficient_drops_the_degree_at_any_tolerance`.
-- Seen: earlier pin.
+- Evidence: issue #5033; solidcore run on 1 + 2x and on the constant 1, with tolerances of 0, -0, NaN and 1e-8 (at 1e-8 it is right). scx-algo `a_zero_leading_coefficient_drops_the_degree_at_any_tolerance`.
+- Seen: pin b30d8bc706.
 
 ### `sin-cos-reduction-by-point-tau`
 
