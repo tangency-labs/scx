@@ -572,15 +572,12 @@ impl EndSolid {
         let (mut near, mut spread) = (f64::INFINITY, 0.0_f64);
         for (i, a) in flat.iter().enumerate() {
             for b in flat.iter().skip(i) {
-                let ab = *b - *a;
-                let len2 = ab.dot(ab);
-                let s = if len2 > 0.0 {
-                    (-a.dot(ab) / len2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                near = near.min((*a + ab * s).length());
-                spread = spread.max(len2.sqrt());
+                near = near.min(scx_num::line::distance_to_segment(
+                    Point3::ORIGIN,
+                    a.to_point(),
+                    b.to_point(),
+                ));
+                spread = spread.max((*b - *a).length());
             }
         }
         near >= major && near > 0.5 * spread

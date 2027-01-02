@@ -12154,6 +12154,12 @@ reject than `apart` for curved end faces (a pair is asked whenever neither face 
 
 Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 row; 80 BL7a as built (open question 1). No outside source was read: the design reuses a certified test already ruled on, and the new reject (`apart`) is a plain half-space bound.
 
+**Amended 12-31 (row PF13345): no longer asked, in any build.** The debug-only question charged
+its work in debug builds alone, so the work of a call, and what a limit was enough for, differed
+between the builds, and tests of limits passed in debug that failed in release. It never fired.
+The room check now leaves neighbour pairs out everywhere; `tests/neighbour.rs` asks them of the
+finished body.
+
 ## BL36b as built (12-01)
 
 **Outcome: no code change. BL36e (80 BL36e as built) already builds the row's cases; BL36b adds the missing closed-form test and closes the row.**

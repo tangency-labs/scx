@@ -112,6 +112,56 @@ fn a_section_that_grows_lies_between_its_two_revolves() {
     assert!((got - mirror).abs() < 1e-8 * got, "{got} {mirror}");
 }
 
+/// The triangle on the axis growing from legs 5 to legs 8 round one, two and three quarter
+/// turns: an angle a few roundings to either side of them gives the same body, not one with an
+/// arc more. Over one quarter turn the hypotenuse's foot is the rational quadratic of the
+/// control points `(5, 0)`, `(6.5, 6.5)`, `(0, 8)` with the middle weight `cos 45`, its height
+/// the one of 5, 6.5, 8 (the module's definition), and the body the cone from the axis over
+/// that sweep, `1/6` of the integral of `height (x dy - y dx)`.
+#[test]
+fn a_rounding_past_a_quarter_turn_adds_no_arc() {
+    let small = polygon(&[(0.0, 0.0), (5.0, 0.0), (0.0, 5.0)]);
+    let large = polygon(&[(0.0, 0.0), (8.0, 0.0), (0.0, 8.0)]);
+    let at = |t: f64| -> [f64; 3] {
+        let b = [
+            (1.0 - t) * (1.0 - t),
+            2.0 * t * (1.0 - t) * FRAC_1_SQRT_2,
+            t * t,
+        ];
+        let w = b[0] + b[1] + b[2];
+        [
+            (5.0 * b[0] + 6.5 * b[1]) / w,
+            (6.5 * b[1] + 8.0 * b[2]) / w,
+            (5.0 * b[0] + 6.5 * b[1] + 8.0 * b[2]) / w,
+        ]
+    };
+    let n = 200_000;
+    let one: f64 = (0..n)
+        .map(|i| {
+            let [p, q] = [0.0, 1.0].map(|k| at((f64::from(i) + k) / f64::from(n)));
+            (p[0] * q[1] - p[1] * q[0]) * 0.5 * (p[2] + q[2]) / 6.0
+        })
+        .sum();
+    for quarters in [1.0, 2.0, 3.0] {
+        let whole = quarters * FRAC_PI_2;
+        let want = volume(&made(&small, &large, whole).unwrap());
+        if quarters == 1.0 {
+            assert!((want - one).abs() < 1e-8 * one, "{want} {one}");
+        }
+        let past = whole.next_up().next_up().next_up();
+        for angle in [whole.next_down(), whole.next_up(), past, whole + 1e-12] {
+            let b = made(&small, &large, angle).unwrap();
+            sound(&b);
+            let got = volume(&b);
+            assert!(
+                (got - want).abs() < 1e-8 * want,
+                "{quarters}, {:e} off: {got} {want}",
+                angle - whole
+            );
+        }
+    }
+}
+
 /// A quarter disc of radius 4 about `(2, 0)`: a line out along the bottom, the quarter
 /// `arc` from `(6, 0)` to `(2, 4)` and a line back down to the start.
 fn quarter_disc(arc: Segment) -> Region {

@@ -35,7 +35,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Sphere, Surface};
 
-use crate::error::LocalDefect;
+use crate::error::{LocalDefect, LocalError};
 
 /// A plane before and after the move: its origin and unit normal each.
 type Moved = [(Point3, Vec3); 2];
@@ -92,7 +92,15 @@ pub(crate) fn clear(
 /// face (the pin's `Leave::AlreadyClear`), and so do rims about several axes (the pin takes the
 /// area vector of any rim; a rim of arcs on several planes, as at a block's corner, is left
 /// here, which the pin's full check of that shell refuses in the end).
-pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<FaceId>)> {
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], or the budget spent ([`LocalError::spent`]), while a ball with several rims
+/// was read or written: no answer that none is placed.
+pub fn poles_off_rims(
+    body: &Brep,
+    cx: &Cx<'_>,
+) -> Result<Option<(Brep, Changes, Vec<FaceId>)>, LocalError> {
     let zone = cx.doc.resolution().zone().mm();
     let spheres: Vec<FaceId> = body
         .faces()
@@ -101,12 +109,15 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
         .collect();
     let mut out: Option<(Brep, Changes)> = None;
     let mut placed = Vec::new();
+    let mut budget = cx.budget();
     for g in spheres {
         let now = out.as_ref().map_or(body, |(b, _)| b);
         let Some(face) = now.face(g) else { continue };
-        let Some((made, changes)) = placed_about_rim(now, face, zone, cx)
-            .or_else(|| super::ball::about_rims(now, face, cx))
-        else {
+        let made = match placed_about_rim(now, face, zone, cx) {
+            Some(made) => Some(made),
+            None => super::ball::about_rims(now, face, &mut budget, cx)?,
+        };
+        let Some((made, changes)) = made else {
             continue;
         };
         placed.push(g);
@@ -118,7 +129,7 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
             }
         });
     }
-    out.map(|(b, c)| (b, c, placed))
+    Ok(out.map(|(b, c)| (b, c, placed)))
 }
 
 /// `body` with the sphere of `face` placed about the axis of the one circle its rims lie on

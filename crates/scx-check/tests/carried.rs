@@ -54,8 +54,8 @@ fn plain() -> Brep {
 fn step(now: &Brep, was: &Brep) -> Findings {
     let doc = Document::default();
     let mut plain = PlainCx::new();
-    let found = check_edit(now, was, &mut plain.cx(&doc), Scope::Feature).unwrap();
-    let since = check_since(now, was, &[], &mut plain.cx(&doc), Scope::Feature).unwrap();
+    let found = check_edit(now, was, None, &mut plain.cx(&doc), Scope::Feature).unwrap();
+    let since = check_since(now, was, None, &[], &mut plain.cx(&doc), Scope::Feature).unwrap();
     let feature = check_feature(now, was, &[], &mut plain.cx(&doc)).unwrap();
     for other in [&since, &feature] {
         assert_eq!((&other.list, &other.carried), (&found.list, &found.carried));

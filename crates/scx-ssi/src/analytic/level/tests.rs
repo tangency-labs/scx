@@ -7,6 +7,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -15,6 +16,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface, Torus};
 
+use super::Pair;
 use crate::SsiError;
 use crate::analytic::{Contact, Intersection, IntersectionCurve, intersect};
 
@@ -897,4 +899,33 @@ fn windows_that_do_not_hold_the_touch() {
             }
         }
     }
+}
+
+/// A cubic that stays at one place of the hyperbola, as near as a double comes: what `bent` allows is
+/// no less than it stands off, in exact arithmetic.
+#[test]
+fn a_place_beside_the_hyperbola_is_within_its_bound() {
+    let of = |x: f64| Expansion::of(x);
+    let mut hidden = 0;
+    for (big, d) in [(10.0, 17.3), (7.1, 12.9), (25.7, 31.3)] {
+        let (ta, tb) = (Ring::new(0.0, big, 1.0), Ring::new(d, 6.3, 1.0));
+        let (Surface::Torus(ta), Surface::Torus(tb)) = (ta.surface().0, tb.surface().0) else {
+            panic!("two tori");
+        };
+        let p = Pair::of(&ta, &tb, TOL).unwrap();
+        let (a2, b2) = (of(p.a).mul(&of(p.a)), of(p.b).mul(&of(p.b)));
+        for k in 0..400 {
+            let y = f64::from(k) * 0.0173;
+            let x = p.a * (1.0 + (y / p.b) * (y / p.b)).sqrt();
+            let bent = p.bent(&[[x, y, 0.0]; 4]);
+            // `|x^2 b^2 - a^2 b^2 - a^2 y^2|` against `bent |a| b^2`
+            let (x2, y2) = (of(x).mul(&of(x)), of(y).mul(&of(y)));
+            let off = x2.sub(&a2).mul(&b2).sub(&a2.mul(&y2));
+            let off = if off.sign() < 0 { off.neg() } else { off };
+            let most = of(bent).mul(&of(p.a.abs())).mul(&b2);
+            assert!(off.sub(&most).sign() <= 0, "{big} {d} {k}: {bent:e}");
+            hidden += usize::from(off.sign() > 0);
+        }
+    }
+    assert!(hidden > 0);
 }

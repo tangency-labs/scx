@@ -558,3 +558,47 @@ fn a_fitted_face_is_paid_from_the_mates_own_budget() {
         }
     }
 }
+
+/// A ball of 10 cut flat at `x = 4`, its round face alone, its rim moved onto `x = 0`, where both of
+/// its poles lie on the rim and the face's pcurves are fitted. A stop as that fit begins ends the call; the
+/// same call without one gives the half ball.
+#[test]
+fn a_stop_as_a_balls_rim_is_fitted_is_told() {
+    let document = doc();
+    let x = Vec3::new(fmath::cos(0.6131), fmath::sin(0.6131), 0.0);
+    let frame = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+    let sheet = with_cx(|cx| {
+        let whole = scx_make::sphere(&frame, mm(10.0), cx).unwrap().body;
+        let by = plane([4.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let sides = scx_boolean::split(&whole, &scx_boolean::Tool::Surface(&by), cx).unwrap();
+        let part = sides.done.body.part(&sides.back, &document).unwrap().0;
+        let flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
+        let flats: Vec<_> = part.faces().filter(flat).map(scx_brep::Face::id).collect();
+        scx_local::remove_faces(&part, &flats, cx)
+            .unwrap()
+            .done
+            .body
+    });
+    let middle = plane([0.0; 3], [1.0, 0.0, 0.0]);
+    let rim = |e: &scx_brep::Edge<'_>| {
+        e.fins().len() == 1 && !matches!(e.shape(), scx_brep::EdgeShape::Collapsed)
+    };
+    let onto: Vec<_> = (sheet.edges().filter(rim))
+        .map(|e| (e.id(), &middle))
+        .collect();
+    assert!(!onto.is_empty());
+    let on = |at_fit: bool| {
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let (watch, mut scratch) = (StopAtFit(&stop), Scratch::new());
+        let trace: &dyn Trace = if at_fit { &watch } else { &NoTrace };
+        let mut cx = Cx::new(&document, &settings, &mut scratch, &stop, trace);
+        let made = mate_sheet_edges(&sheet, &onto, &mut cx);
+        (made, stop.is_set())
+    };
+    let (made, _) = on(false);
+    let made = made.unwrap_or_else(|e| panic!("{e}"));
+    assert!(rel(total_area(&made.body), 200.0 * core::f64::consts::PI) < 1e-9);
+    let (made, told) = on(true);
+    assert!(told, "the fit was begun");
+    assert_eq!(made.err(), Some(LocalError::Stopped));
+}

@@ -110,6 +110,7 @@ use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Hull3d;
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
 use scx_num::units::{Accuracy, Length};
@@ -422,6 +423,7 @@ fn lone(
     // the curve across is constant along the sections, so a pace they share is none of it; weights
     // they share would scale its bulge
     run_by_length(&mut strands, over, zone, budget, stop)?;
+    joints_met(&mut strands, budget, stop)?;
     let accuracy = accuracy_of(strands.iter().chain([&across]), doc)?;
     let u0 = lone_mean(&strands);
     // The sections' parameters that matter: their ends and the crossing, where it is inside.
@@ -941,7 +943,7 @@ impl Holds<'_> {
             .and_then(|f| f.get(e))
             .copied()
             .flatten()
-            .map_or(1.0, |a| a.strength)
+            .map_or(1.0, |a| a.factor())
     }
 
     /// Family `family`'s held curve at end `e`: `Some(true)` held to G2, `Some(false)` to
@@ -970,7 +972,7 @@ impl Holds<'_> {
     fn at_one(&self) -> Self {
         let mut across = self.across;
         for a in across.iter_mut().flatten().flatten() {
-            a.strength = 1.0;
+            a.strength = Some(1.0);
         }
         Self {
             across,
@@ -1068,7 +1070,7 @@ fn places(
             .and_then(|x| x.get(e))
             .copied()
             .flatten()
-            .map_or(1.0, |a| a.strength)
+            .map_or(1.0, |a| a.factor())
     };
     Ok([
         places_of(&net.vs, &net.v_at, [strength(0, 0), strength(0, 1)])?,
@@ -1375,6 +1377,7 @@ pub(super) fn loft_strands(
         })
         .collect::<Result<_, PatchError>>()?;
     run_by_length(&mut strands, Across::Lines, zone, budget, stop)?;
+    joints_met(&mut strands, budget, stop)?;
     let shares: Vec<f64> = (0..=LOFT_SAMPLES)
         .map(|i| i as f64 / LOFT_SAMPLES as f64)
         .collect();
@@ -1606,6 +1609,112 @@ fn run_by_length(
     Ok(())
 }
 
+/// Gives the inner knots of different curves that are one place one value.
+///
+/// Two edges cut by one tool have their joints at the same shares of their lengths, each rounded
+/// on its own. The curves are blended over the knots of all of them ([`CompatibleCurves`]), which
+/// keeps two knots a rounding apart as two: between them the surface would have a span of no
+/// length, its control points on one another, where neither it nor its edges have a tangent that
+/// can be read.
+///
+/// Two knots are one only where they are a rounding apart, [`BREAK_GAP`] as a share of the curve:
+/// a share is a length over the whole length, each with the rounding of the coordinates it is
+/// summed from (a few `1e-15` of an edge 147 long, 200 from the origin). That is 1e-10 on a curve
+/// 100 long, so two joints drawn apart stay two. Knots that follow one another at no more than
+/// that are one place, whichever order the curves are in. It takes the value of the knot held most
+/// often, of those the least. The knots stay as they are where one curve has two of them, and
+/// where one would move by more than a quarter of a span beside it.
+///
+/// Only the form that is blended changes. A curve that runs by its length moves by no more than its
+/// knot, as a share of its length: 1e-7 on a curve 1e5 long, and that for each curve after the first
+/// in a chain. The sheet is proved against the curves as given, so its bounds hold the move.
+pub(super) fn one_knot_for_one_place(
+    family: &mut [&mut NurbsCurve<4>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    struct Inner {
+        at: f64,
+        held: usize,
+        curve: usize,
+        /// The most it may move: a quarter of the shorter span beside it.
+        reach: f64,
+    }
+    let Some((first, rest)) = family.split_first() else {
+        return Ok(());
+    };
+    let mut alike = true;
+    for s in rest {
+        pace::pay(budget, stop, s.knots().len())?;
+        alike &= s.knots() == first.knots();
+    }
+    if alike {
+        return Ok(());
+    }
+    let mut inner: Vec<Inner> = Vec::new();
+    for (curve, s) in family.iter().enumerate() {
+        pace::pay(budget, stop, 2 * s.knots().len())?;
+        let breaks: Vec<(f64, usize)> = s.knot_vector().breakpoints().collect();
+        inner.extend(breaks.windows(3).filter_map(|w| match *w {
+            [(a, _), (at, held), (b, _)] => Some(Inner {
+                at,
+                held,
+                curve,
+                reach: 0.25 * (at - a).min(b - at),
+            }),
+            _ => None,
+        }));
+    }
+    // sorted, then walked through
+    pace::pay(budget, stop, 2 * inner.len())?;
+    inner.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.curve.cmp(&b.curve)));
+    // for each curve its knots that move, rising: where from and where to
+    let mut moves: Vec<Vec<(f64, f64)>> = vec![Vec::new(); family.len()];
+    // the last place each curve has a knot at
+    let mut seen = vec![None; family.len()];
+    for (place, knots) in inner.chunk_by(|a, b| b.at - a.at <= BREAK_GAP).enumerate() {
+        pace::poll(stop)?;
+        let most = knots.iter().map(|i| i.held).max().unwrap_or(0);
+        let Some(to) = knots.iter().find(|i| i.held == most).map(|i| i.at) else {
+            continue;
+        };
+        let mut one = true;
+        for i in knots {
+            let last = seen.get_mut(i.curve).ok_or(defect("a knot's curve"))?;
+            one &= *last != Some(place) && (i.at - to).abs() <= i.reach;
+            *last = Some(place);
+        }
+        if !one {
+            continue;
+        }
+        for i in knots.iter().filter(|i| i.at != to) {
+            let of = moves.get_mut(i.curve).ok_or(defect("a knot's curve"))?;
+            of.push((i.at, to));
+        }
+    }
+    for (s, moves) in family.iter_mut().zip(moves) {
+        if moves.is_empty() {
+            continue;
+        }
+        pace::pay(budget, stop, 2 * s.knots().len())?;
+        let mut next = moves.iter().peekable();
+        let mut knots = Vec::with_capacity(s.knots().len());
+        for (t, held) in s.knot_vector().breakpoints() {
+            let to = next.next_if(|m| m.0 == t).map_or(t, |m| m.1);
+            knots.extend(core::iter::repeat_n(to, held));
+        }
+        let kv = KnotVector::new(s.degree(), knots).map_err(PatchError::Compatible)?;
+        **s = NurbsCurve::new(kv, s.points().to_vec(), None).map_err(PatchError::Compatible)?;
+    }
+    Ok(())
+}
+
+/// [`one_knot_for_one_place`] on the forms of `family` that are blended.
+fn joints_met(family: &mut [Strand], budget: &mut Budget, stop: &Stop) -> Result<(), PatchError> {
+    let mut works: Vec<_> = family.iter_mut().map(|s| &mut s.work).collect();
+    one_knot_for_one_place(&mut works, budget, stop)
+}
+
 /// What a sheet through `strands` is certified to: the zone, half of it with one that is a refit.
 fn accuracy_of<'s>(
     strands: impl IntoIterator<Item = &'s Strand>,
@@ -1834,6 +1943,8 @@ fn network(
         run_by_length(&mut us, over_u, zone, budget, stop)?;
         run_by_length(&mut vs, over_v, zone, budget, stop)?;
     }
+    joints_met(&mut us, budget, stop)?;
+    joints_met(&mut vs, budget, stop)?;
     // A point has no positions along it to average: it takes the common ones.
     let u_at = if n == 1 {
         vec![lone_mean(&us)]
@@ -3206,23 +3317,13 @@ impl Network {
     /// The network's size: the diagonal of the box of its curves' points at 17 samples each
     /// (the pin's `size`, which `CURVATURE_TOL` is a share of for flat faces).
     fn size(&self) -> Result<f64, PatchError> {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut hull = Hull3d::EMPTY;
         for s in self.us.iter().chain(&self.vs) {
             for i in 0..=SIZE_SAMPLES {
-                let p = s.point(i as f64 / SIZE_SAMPLES as f64)?.to_array();
-                for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(p) {
-                    *l = l.min(x);
-                    *h = h.max(x);
-                }
+                hull.add(s.point(i as f64 / SIZE_SAMPLES as f64)?);
             }
         }
-        Ok(lo
-            .iter()
-            .zip(&hi)
-            .map(|(l, h)| (h - l) * (h - l))
-            .sum::<f64>()
-            .sqrt())
+        Ok(hull.finish().map_or(f64::INFINITY, |b| b.size().length()))
     }
 
     /// Each curve's bound on the exact surface, between its crossings: u-curves first.
@@ -3864,7 +3965,9 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-    use super::{KNOT_ROUNDING, PatchError, crossings, samples, summed};
+    use super::{
+        BREAK_GAP, KNOT_ROUNDING, PatchError, Strand, crossings, joints_met, samples, summed,
+    };
 
     /// The Bezier curve of `points`.
     fn bezier(points: &[[f64; 3]]) -> NurbsCurve<3> {
@@ -3872,6 +3975,124 @@ mod tests {
         let mut knots = vec![0.0; p + 1];
         knots.extend(vec![1.0; p + 1]);
         NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points.to_vec(), None).unwrap()
+    }
+
+    /// A cubic on `[0, 1]` with the inner `knots`, each held as often as it says.
+    fn held_at(knots: &[(f64, usize)]) -> Strand {
+        let mut all = vec![0.0; 4];
+        for &(t, held) in knots {
+            all.extend(core::iter::repeat_n(t, held));
+        }
+        all.extend([1.0; 4]);
+        let kv = KnotVector::new(3, all).unwrap();
+        let n = kv.point_count();
+        let at = |i: usize| i as f64 / (n - 1) as f64;
+        let points = (0..n).map(|i| [at(i), at(i) * at(i), 0.0]).collect();
+        let rail = NurbsCurve::new(kv, points, None).unwrap();
+        Strand {
+            work: super::homogeneous(&rail).unwrap(),
+            rail,
+            own: vec![0.0, 1.0],
+            point: false,
+            given: None,
+        }
+    }
+
+    /// The inner knots of each of `family` once they are one where they are one place.
+    fn joined(family: &[&[(f64, usize)]]) -> Vec<Vec<(f64, usize)>> {
+        let mut strands: Vec<Strand> = family.iter().map(|k| held_at(k)).collect();
+        joints_met(&mut strands, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        for (s, given) in strands.iter().zip(family) {
+            let rail: Vec<_> = s.rail.knot_vector().breakpoints().collect();
+            assert_eq!(&rail[1..rail.len() - 1], *given, "the curve as given");
+            assert_eq!(s.work.points().len(), s.rail.points().len());
+        }
+        let inner = |s: &Strand| {
+            let all: Vec<_> = s.work.knot_vector().breakpoints().collect();
+            all[1..all.len() - 1].to_vec()
+        };
+        strands.iter().map(inner).collect()
+    }
+
+    #[test]
+    fn knots_a_rounding_apart_are_one_whatever_the_order_of_the_curves() {
+        let (a, g) = (0.375, 0.8 * BREAK_GAP);
+        // a chain: the first and the last lie further apart than a rounding
+        let chain = [a, a + g, a + 2.0 * g];
+        let held_of = |i: usize| if i == 1 { 3 } else { 1 };
+        for o in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let knots = o.map(|i| [(chain[i], 2), (0.75, 1)]);
+            let got = joined(&[&knots[0], &knots[1], &knots[2]]);
+            assert_eq!(got, vec![vec![(a, 2), (0.75, 1)]; 3], "{o:?}");
+            // the one held most often stays
+            let held = o.map(|i| [(chain[i], held_of(i))]);
+            let got = joined(&[&held[0], &held[1], &held[2]]);
+            let want = o.map(|i| vec![(chain[1], held_of(i))]);
+            assert_eq!(got, want, "{o:?}");
+        }
+    }
+
+    #[test]
+    fn knots_further_apart_or_of_one_curve_stay_as_they_are() {
+        let a = 0.375;
+        for (one, other) in [
+            (vec![(a, 2)], vec![(a + 1.1 * BREAK_GAP, 2)]),
+            // 1e-8 on a curve 100 long
+            (vec![(a, 2)], vec![(a + 1e-10, 2)]),
+            // a short piece of one curve, a knot of the other between its ends
+            (
+                vec![(a, 1), (a + BREAK_GAP, 1)],
+                vec![(a + 0.5 * BREAK_GAP, 1)],
+            ),
+            // a piece so short that a rounding is much of it
+            (
+                vec![(a, 1), (a + 3.0 * BREAK_GAP, 1)],
+                vec![(a - 0.9 * BREAK_GAP, 2)],
+            ),
+        ] {
+            let want = vec![one.clone(), other.clone()];
+            assert_eq!(joined(&[&one, &other]), want);
+            let want = vec![other.clone(), one.clone()];
+            assert_eq!(joined(&[&other, &one]), want);
+        }
+    }
+
+    #[test]
+    fn making_knots_one_is_paid_for_and_stopped() {
+        let cost = |n: usize| {
+            let at = |off: f64| -> Vec<_> {
+                let t = |i: usize| (i as f64 / n as f64 + off, 2);
+                (1..n).map(t).collect()
+            };
+            let (a, b) = (at(0.0), at(3e-15));
+            let family = || vec![held_at(&a), held_at(&b)];
+            let go = Stop::new();
+            let mut budget = Budget::unlimited();
+            joints_met(&mut family(), &mut budget, &go).unwrap();
+            let cost = budget.used();
+            let on =
+                |grant: u64, stop: &Stop| joints_met(&mut family(), &mut Budget::new(grant), stop);
+            assert!(on(cost, &go).is_ok());
+            for less in [cost - 1, cost / 2, 0] {
+                assert!(
+                    matches!(on(less, &go), Err(PatchError::Exhausted(_))),
+                    "{less} of {cost}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(on(u64::MAX, &stop), Err(PatchError::Stopped)));
+            cost
+        };
+        let (one, four) = (cost(100), cost(400));
+        assert!(3 * one < four && four < 5 * one, "{one}, {four}");
     }
 
     #[test]

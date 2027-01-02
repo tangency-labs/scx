@@ -23,8 +23,17 @@
 //! So the chamfers on curved walls go first, and two of them opposite each other are not
 //! turned.
 //!
-//! The pin's `touching_at_corners` (#42478) turns constant rounds only, after every other route
-//! refused. Here the choice is read from the corner before anything is built.
+//! **An inside and an outside edge** (row `PF12079`: a bar that kinks at a corner). Of two blends of
+//! opposite convexity at a vertex of four edges the outside one goes first, whatever its walls: the
+//! inside one then fills its corner down to what the outside one left of the faces past the vertex.
+//! No closed form takes the two together, as they meet on no face. Two chamfers there are turned
+//! where all their walls are flat. The inside one first leaves a sliver at the corner that the
+//! outside one does not take (0.0008 mm³ at 8 mm on a bar that kinks by 25 and 30 degrees), so
+//! they are not built the other way round, and a refusal of the one order is the answer.
+//!
+//! The pin's `touching_at_corners` (#42478, #43494) turns constant rounds only, after every other
+//! route refused, the outside edges first too. Here the choice is read from the corner before
+//! anything is built.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,19 +42,25 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::corner::{CornerRoute, classify_within, equal_sizes, plane_round, same_radius};
-use crate::plan::{BlendAsk, Character, Corner, CornerKind};
+use crate::flat_end::plane_of;
+use crate::plan::{Bend, BlendAsk, Character, Corner, CornerKind};
 use crate::{BlendOptions, Chamfer, InsertError, PlanError, Size, TurnChoice};
 
 /// How opposite edges are built one after the other.
 pub(crate) struct Turns {
     /// The asks of each turn, in the order they are built.
-    pub(crate) turns: Vec<Vec<BlendAsk>>,
+    pub(crate) asks: Vec<Vec<BlendAsk>>,
     /// Whether the turns may be built the other way round too: rounds, whose order does not
     /// change the body.
     pub(crate) either_way: bool,
+    /// Where two chamfers opposite each other are an inside and an outside one between flat walls:
+    /// the vertex, and the outside one's edge, then the inside one's. Where these turns are refused no
+    /// other route may answer: each of them cuts the two the other way round.
+    pub(crate) only: Option<(VertexId, [EdgeId; 2])>,
 }
 
 /// One unit of a walk over the picks, or `n` of them, paid and the stop polled.
@@ -157,13 +172,43 @@ fn at_once(body: &Brep, corner: &Corner, route: &CornerRoute, one_radius: bool) 
         && (one_radius || !corner.blended().iter().all(|&e| plane_round(body, e)))
 }
 
+/// Whether every wall of `edges` is flat, a plane or a spline net that lies in one.
+fn between_flats(
+    body: &Brep,
+    edges: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let tol = body.resolution().approx().mm();
+    for f in edges
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(scx_brep::Edge::fins)
+    {
+        let Some(face) = body.face(f.face) else {
+            return Ok(false);
+        };
+        let read = match face.surface() {
+            Surface::Nurbs(net) => net.points().points().len(),
+            _ => 1,
+        };
+        pay(budget, stop, read)?;
+        if plane_of(face.surface(), tol).is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The turns of `asks` where edges of it are opposite each other at a corner that is not
 /// built at once (the module docs). Every corner is read before any turn is chosen. Edges that meet
 /// at a corner built at once, or at one a corner style or a swept turn is asked for, are built
 /// together, so that what is asked there is honoured or refused and never lost between two turns.
 /// `None` where no corner needs turns, where the edges at one that does have to be built together
 /// for another corner's sake, where the asks are not all constant rounds or all equal chamfers, or
-/// where a setback or a swept turn is asked of the blend.
+/// where a setback or a swept turn is asked of the blend. Of an inside and an outside blend at a
+/// vertex of four edges the outside one's turn comes first; `None` where a group that has to be built
+/// together would be both.
 ///
 /// Its work is charged to `budget`, whichever way it ends.
 ///
@@ -237,7 +282,12 @@ pub(crate) fn turns(
     pay(budget, cx.stop, plan.corners().len())?;
     let corners: BTreeMap<VertexId, &Corner> =
         plan.corners().iter().map(|c| (c.vertex(), c)).collect();
-    let mut needs: Vec<Vec<usize>> = Vec::new();
+    let mut needs: Vec<(Vec<usize>, bool)> = Vec::new();
+    // each asked edge's bend, read where a corner of both bends is met, and the edges on either side
+    // of such a corner that wants turns
+    let mut bends: BTreeMap<EdgeId, Bend> = BTreeMap::new();
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    let mut only = None;
     for (v, here) in apart {
         // the route looks its edges up in the plan's chains, and its style among those asked
         let looked = plan.chains().len() + opts.corner_at.len() + opts.edge_turns.len();
@@ -254,16 +304,45 @@ pub(crate) fn turns(
                 },
                 _ => true,
             });
+        // an inside and an outside edge at a vertex of four, which no closed form takes: two chamfers
+        // only where all their walls are flat, as a chamfer on a curved one is another after the other's
+        let mixed = corner.kind() == CornerKind::Mixed
+            && here.len() == 2
+            && corner.others().len() == 2
+            && (!chamfers || between_flats(body, corner.blended(), budget, cx.stop)?);
         // a round running on into the other is a join, and three edges meet: not this rule's
-        let together = corner.kind() != CornerKind::Turn
+        let together = !(mixed || corner.kind() == CornerKind::Turn)
             || opts.corner_style(v) != crate::CornerChoice::Auto
             || opts.turn_at(corner.blended(), v) == TurnChoice::Swept
-            || {
+            || !mixed && {
                 let route = classify_within(body, &plan, asks, corner, opts, budget, cx.stop)?;
                 at_once(body, corner, &route, one_radius)
             };
         if !together {
-            needs.push(here);
+            if mixed {
+                if bends.is_empty() {
+                    for c in plan.chains() {
+                        for e in c.chain().links().iter().flat_map(|l| l.pieces().iter()) {
+                            pay(budget, cx.stop, 1)?;
+                            bends.insert(e, c.bend());
+                        }
+                    }
+                }
+                for &i in &here {
+                    match edges.get(i).and_then(|e| bends.get(e)) {
+                        Some(Bend::Concave) => inside.push(i),
+                        Some(Bend::Convex) => outside.push(i),
+                        None => return Ok(None),
+                    }
+                }
+                if let (true, None, Some(&i), Some(&o)) =
+                    (chamfers, only, inside.last(), outside.last())
+                    && let (Some(&i), Some(&o)) = (edges.get(i), edges.get(o))
+                {
+                    only = Some((v, [o, i]));
+                }
+            }
+            needs.push((here, mixed));
         } else if let Some((&first, rest)) = here.split_first() {
             for &i in rest {
                 join(&mut group, first, i);
@@ -280,7 +359,7 @@ pub(crate) fn turns(
         *plane.entry(root(&mut group, i)).or_insert(true) &= plane_round(body, e);
     }
     let mut corners_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (k, here) in needs.iter_mut().enumerate() {
+    for (k, (here, mixed)) in needs.iter_mut().enumerate() {
         pay(budget, cx.stop, here.len())?;
         for i in here.iter_mut() {
             *i = root(&mut group, *i);
@@ -290,29 +369,67 @@ pub(crate) fn turns(
         let flat = here.iter().filter(|g| plane.get(g) == Some(&true)).count();
         // two that are built together for another corner, or two chamfers neither of which goes first
         if here.windows(2).any(|w| matches!(w, [a, b] if a == b))
-            || (chamfers && (flat > 1 || here.len() - flat > 1))
+            || (chamfers && !*mixed && (flat > 1 || here.len() - flat > 1))
         {
             return Ok(None);
         }
     }
-    // each group takes the first turn that none opposite it has, those to go first before the
-    // rest and each kind in the body's edge order
-    let mut order: Vec<(bool, usize)> = plane.iter().map(|(&g, &p)| (p == chamfers, g)).collect();
+    // the groups inside and outside at a corner of both bends: none can be both
+    pay(budget, cx.stop, inside.len() + outside.len())?;
+    let mut groups = |of: Vec<usize>| -> BTreeSet<usize> {
+        of.into_iter().map(|i| root(&mut group, i)).collect()
+    };
+    let (inside, outside) = (groups(inside), groups(outside));
+    if !inside.is_disjoint(&outside) {
+        return Ok(None);
+    }
+    // each group takes the first turn that none opposite it has, an inside one after every outside
+    // one opposite it: those outside come first, then those to go first of the rest, and each kind in
+    // the body's edge order
+    let mut order: Vec<(bool, bool, usize)> = plane
+        .iter()
+        .map(|(&g, &p)| (inside.contains(&g), p == chamfers, g))
+        .collect();
     order.sort_unstable();
     let mut turn: BTreeMap<usize, usize> = BTreeMap::new();
-    for (_, g) in order {
+    for (_, _, g) in order {
         let mut taken: BTreeSet<usize> = BTreeSet::new();
+        let mut from = 0;
         for here in corners_of
             .get(&g)
             .into_iter()
             .flatten()
-            .filter_map(|&k| needs.get(k))
+            .filter_map(|&k| needs.get(k).map(|(here, _)| here))
         {
             pay(budget, cx.stop, here.len())?;
-            taken.extend(here.iter().filter_map(|x| turn.get(x)));
+            for x in here {
+                let Some(&t) = turn.get(x) else {
+                    continue;
+                };
+                taken.insert(t);
+                if inside.contains(&g) && outside.contains(x) {
+                    from = from.max(t + 1);
+                }
+            }
         }
-        let first = (0..=taken.len()).find(|t| !taken.contains(t)).unwrap_or(0);
+        // at most as many turns are taken as `taken` has, so one of these is free
+        let first = (from..=from + taken.len())
+            .find(|t| !taken.contains(t))
+            .unwrap_or(from);
         turn.insert(g, first);
+    }
+    // an inside chamfer's late turn can come after that of a flat one opposite it elsewhere, which it
+    // has to come before where its own wall is curved
+    if chamfers && !inside.is_empty() {
+        for (here, _) in needs.iter().filter(|(_, mixed)| !mixed) {
+            pay(budget, cx.stop, here.len())?;
+            let last_curved = here.iter().filter(|g| plane.get(g) == Some(&false));
+            let first_flat = here.iter().filter(|g| plane.get(g) == Some(&true));
+            let of = |g: &usize| turn.get(g).copied();
+            if last_curved.filter_map(of).max() > first_flat.filter_map(of).min() {
+                return Ok(None);
+            }
+        }
     }
     let count = turn.values().max().map_or(0, |&t| t + 1);
     let mut turns: Vec<Vec<BlendAsk>> = vec![Vec::new(); count];
@@ -337,8 +454,9 @@ pub(crate) fn turns(
         }
     }
     Ok(Some(Turns {
-        turns,
+        asks: turns,
         either_way: !chamfers,
+        only,
     }))
 }
 

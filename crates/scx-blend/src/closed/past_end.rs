@@ -611,15 +611,9 @@ fn sub_point(bx: Box3, o: Point3) -> Box3 {
     [x - Ivl::from(o.x), y - Ivl::from(o.y), z - Ivl::from(o.z)]
 }
 
-/// `x^2` over `x`, never below 0.
-fn sqr(x: Ivl) -> Ivl {
-    let (lo, hi) = (Ivl::from(x.mig()), Ivl::from(x.mag()));
-    Ivl::new((lo * lo).lo.max(0.0), (hi * hi).hi)
-}
-
 fn norm2(x: Box3) -> Ivl {
     let [a, b, e] = x;
-    sqr(a) + sqr(b) + sqr(e)
+    a.square() + b.square() + e.square()
 }
 
 /// An enclosure, over the box `c`, of the quadric `q` moved by `dist` along its normal, as
@@ -638,7 +632,7 @@ fn offset_value(q: &Surface, dist: f64, c: Box3) -> Option<Ivl> {
         }
         Surface::Sphere(s) => {
             let rho = Ivl::from(s.radius().mm()) + Ivl::from(s.sense().sign()) * dist;
-            norm2(sub_point(c, s.frame().origin())) - sqr(rho)
+            norm2(sub_point(c, s.frame().origin())) - rho.square()
         }
         Surface::Cylinder(cy) => {
             let (x, w, ww) = axis(cy.frame().origin(), cy.frame().z().as_vec());
@@ -646,7 +640,7 @@ fn offset_value(q: &Surface, dist: f64, c: Box3) -> Option<Ivl> {
             let along = idot(x, w) / ww;
             let [a, b, e] = x;
             let [w0, w1, w2] = w;
-            norm2([a - w0 * along, b - w1 * along, e - w2 * along]) - sqr(rho)
+            norm2([a - w0 * along, b - w1 * along, e - w2 * along]) - rho.square()
         }
         Surface::Cone(cn) => {
             // moved by `d`: radius `r + s d cos(h)` where the origin was moved `-d sin(h)`
@@ -662,7 +656,7 @@ fn offset_value(q: &Surface, dist: f64, c: Box3) -> Option<Ivl> {
             let along = idot(x, w) / ww;
             let [a, b, e] = x;
             let [w0, w1, w2] = w;
-            norm2([a - w0 * along, b - w1 * along, e - w2 * along]) - sqr(rho)
+            norm2([a - w0 * along, b - w1 * along, e - w2 * along]) - rho.square()
         }
         _ => return None,
     })

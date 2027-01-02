@@ -598,11 +598,12 @@ impl Target {
                 continue;
             };
             let widening = part.widening(uv);
-            let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-            for [u, v] in part.points() {
-                low = [low[0].min(u), low[1].min(v)];
-                high = [high[0].max(u), high[1].max(v)];
-            }
+            let Some(held) = Extent2d::hull(part.points().map(Point2::from)) else {
+                // A point is not finite: nothing tells how far the part reaches, so it counts.
+                out.push(id);
+                continue;
+            };
+            let (low, high) = (held.min().to_array(), held.max().to_array());
             let (wide, tall) = (uv[1] - uv[0], uv[3] - uv[2]);
             let (mu, mv) = (widening + UV_MARGIN * wide, widening + UV_MARGIN * tall);
             if high[0] + mu < uv[0]

@@ -542,7 +542,7 @@ fn tags_are_refused_unless_known() {
                     0,
                     ReadCause::BadTag {
                         record: "bool",
-                        found: code
+                        found: code.into()
                     }
                 )
             ),
@@ -557,7 +557,7 @@ fn tags_are_refused_unless_known() {
                     e.cause,
                     ReadCause::BadTag {
                         record: "shape",
-                        found: code
+                        found: code.into()
                     }
                 );
                 assert_eq!(e.kind(), ErrorKind::Refused);

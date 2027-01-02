@@ -562,6 +562,82 @@ fn a_margin_drops_exactly_the_cells_nearer_than_it() {
     assert!(none.cells.len() > plan.cells.len());
 }
 
+/// A square field with 5 x 5 square cells clear of its outline by 3.6, and a window in the
+/// place of the middle cell. The sides of the window lie in line with those of the four cells
+/// next to it, a web (1.2) away: 24 cells stay, and 20 when the window's margin is wider
+/// than the web. The same with the grid and the field turned together.
+#[test]
+fn a_window_in_the_place_of_a_cell_drops_the_cells_next_to_it_only_within_its_margin() {
+    let angles: Vec<f64> = (0..12).map(|k| f64::from(k) * PI / 24.0).collect();
+    for (outline, window, want) in [
+        (3.0, 0.5, 24),
+        (1.0, 1.0, 24),
+        (0.5, 0.5, 24),
+        (1.3, 1.3, 20),
+    ] {
+        let got: Vec<usize> = angles
+            .iter()
+            .map(|&angle| {
+                let (s, c) = fmath::sin_cos(angle);
+                let turned = |pts: Vec<Point2>| -> Vec<Point2> {
+                    pts.iter()
+                        .map(|q| p(c * q.x - s * q.y, s * q.x + c * q.y))
+                        .collect()
+                };
+                let outer = turned(rect_pts(-18.5, -18.5, 18.5, 18.5));
+                let mut hole = turned(rect_pts(-S / 2.0, -S / 2.0, S / 2.0, S / 2.0));
+                hole.reverse();
+                let l = Lattice::new(CellShape::Square, S, W, angle, p(0.0, 0.0)).unwrap();
+                let plan = run(
+                    &[region(poly(&outer), vec![poly(&hole)])],
+                    &l,
+                    clips(
+                        Clip::Whole { margin: outline },
+                        Clip::Whole { margin: window },
+                    ),
+                );
+                assert_eq!(plan.whole(), plan.cells.len());
+                plan.cells.len()
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![want; angles.len()],
+            "margins {outline} and {window}, by angle"
+        );
+    }
+}
+
+/// Unit cells whose whole lower sides lie on a side of the field 2e7 long keep no margin,
+/// however fine the resolution and the margin: a foot on so long a side is off by more than
+/// both. Raised by a thousandth, the three cells that fit are kept.
+#[test]
+fn a_cell_on_a_very_long_side_keeps_no_margin() {
+    let fine = Resolution::new(Length::from_mm(1e-10)).unwrap();
+    let pts = rect_pts(-1e7, 0.0, 1e7, 10.0);
+    let field = Region::new(poly(&pts), vec![], fine).unwrap();
+    let whole = Clip::Whole { margin: 1e-10 };
+    for (x, y, want) in [
+        (0.6, 0.499_999_999_999_999_9, 0),
+        (0.5, 0.499_999_999_999_999_9, 0),
+        (0.6, 0.501, 3),
+    ] {
+        let l = Lattice::new(CellShape::Square, 1.0, 5e6, 0.0, p(x, y)).unwrap();
+        let mut budget = Budget::new(50_000_000);
+        let field = core::slice::from_ref(&field);
+        let got = plan(
+            field,
+            &l,
+            clips(whole, whole),
+            fine,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(got.cells.len(), want, "about ({x}, {y})");
+    }
+}
+
 #[test]
 fn a_triangle_field_the_size_of_one_cell_gets_that_cell_even_a_little_larger() {
     let l = lattice(CellShape::Triangle);

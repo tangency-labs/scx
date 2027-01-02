@@ -100,7 +100,7 @@ pub(crate) fn reading<T>(
 ) -> Result<T, InsertError> {
     let mut budget = left(since, cx);
     let made = f(&mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     made
 }
 
@@ -1164,7 +1164,10 @@ fn met(
         boolean(body, &tool, BooleanOp::Intersect, cx)
     });
     let met = step(met, end, RunOnWhy::NotCut, cx)?;
-    let Some(piece) = piece_holding(&met.body, run.out.inside, run.out.edge, cx)? else {
+    let Some(piece) = reading(end.since, cx, |budget, cx| {
+        piece_holding(&met.body, run.out.inside, run.out.edge, budget, cx)
+    })?
+    else {
         return Err(refused(end, RunOnWhy::NotCut));
     };
     let solids = met.body.regions().filter(|r| r.is_solid()).count();
@@ -1224,7 +1227,10 @@ fn filled(
     });
     let left = step(left, end, RunOnWhy::NotCut, cx)?.body;
     let missed = || refused(end, RunOnWhy::NotCut);
-    let mut left = piece_holding(&left, p.inside, p.edge, cx)?.ok_or_else(missed)?;
+    let mut left = reading(end.since, cx, |budget, cx| {
+        piece_holding(&left, p.inside, p.edge, budget, cx)
+    })?
+    .ok_or_else(missed)?;
     let all = run.reach_along(far);
     let behind = [
         slab_behind(body, run, (0, all), end, cx)?,
@@ -1268,7 +1274,10 @@ fn filled(
         });
         left = step(met, end, RunOnWhy::NotCut, cx)?.body;
     }
-    piece_holding(&left, p.inside, p.edge, cx)?.ok_or_else(missed)
+    reading(end.since, cx, |budget, cx| {
+        piece_holding(&left, p.inside, p.edge, budget, cx)
+    })?
+    .ok_or_else(missed)
 }
 
 /// What stands behind the `k`th face of `run` ([`backing`]), `of` all of it there and `own` how far that
@@ -1360,7 +1369,10 @@ fn slab_behind(
     });
     let met = step(met, end, RunOnWhy::NotCut, cx)?.body;
     let under = p.origin + along * (0.5 * run.length) + into * (0.5 * band) - n * (0.5 * depth);
-    let behind = piece_holding(&met, under, p.edge, cx)?.ok_or_else(bare)?;
+    let behind = reading(end.since, cx, |budget, cx| {
+        piece_holding(&met, under, p.edge, budget, cx)
+    })?
+    .ok_or_else(bare)?;
     let slab = Slab {
         origin: p.origin,
         x: along,
@@ -1402,7 +1414,9 @@ fn backing(
     let p = &run.out;
     let bare = || refused(end, RunOnWhy::Unbacked);
     let zone = cx.doc.resolution().approx().mm();
-    let prism = slab_is_prism(behind, &of.slab, p.edge, cx)?;
+    let prism = reading(end.since, cx, |budget, cx| {
+        slab_is_prism(behind, &of.slab, p.edge, budget, cx)
+    })?;
     let [a, b] = p.normals;
     // Where the faces open wider than square, the slab square to one dips under the other.
     // perf: one Boolean more beside such an edge
@@ -1457,7 +1471,10 @@ fn apart(
     let (into, band) = of.band;
     let along = of.slab.x * (0.5 * run.length);
     let middle = p.origin + along + into * (0.5 * band) - of.slab.shift * 0.5;
-    piece_holding(&left, middle, p.edge, cx)?.ok_or_else(bare)
+    reading(end.since, cx, |budget, cx| {
+        piece_holding(&left, middle, p.edge, budget, cx)
+    })?
+    .ok_or_else(bare)
 }
 
 /// Whether `behind` is all of planes, each a cap on one level of its slab or a side with an edge on
@@ -1499,7 +1516,7 @@ fn flat_sided(behind: &Brep, of: &Behind, cx: &mut Cx<'_>) -> Result<bool, Inser
             break;
         }
     }
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     Ok(flat)
 }
 

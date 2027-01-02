@@ -37,12 +37,15 @@
 //!   round-trip `Display`, a tag as its variant's word.
 //!
 //! Both keep every bit, and both are canonical: each value has one spelling in each, and any
-//! other input is refused. So `encode(decode(x)) == x` for every `x` that decodes, and
-//! binary → text → binary gives the same bytes.
+//! other input is refused. So `encode(decode(x)) == x` for every `x` of the current
+//! [`FORMAT_VERSION`] that decodes, and binary → text → binary gives the same bytes. A record of an
+//! older version is written again in the current one, so its bytes change.
 //!
 //! - A top-level record opens with a [`Magic`] and the version ([`Sink::header`]); a
 //!   newer version is [`ReadCause::BadVersion`], kind `Unsupported`.
 //! - An enum is a [`Tag`], mapped by exhaustive matches; an unknown tag is refused.
+//! - The proof a record owes is its kind's number in two bytes ([`Sink::owed`]), one byte before
+//!   format 42; in text its word. A number no kind has is refused.
 //! - A list is its length, then its items ([`Sink::list`]).
 //! - A table by id keeps its ids (01 §2.2): live records, and runs of deleted slots as
 //!   counts ([`Sink::slots`]).

@@ -728,17 +728,8 @@ fn split<I: Copy + Ord, E>(
     });
     if end - first > LEAF {
         let mids = part.iter().map(|(_, b)| b.mid());
-        let (lo, hi) = mids.fold(
-            ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
-            |(lo, hi), m| {
-                let p = [m.x, m.y, m.z];
-                (
-                    [lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])],
-                    [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])],
-                )
-            },
-        );
-        let spread = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        let spread =
+            Extent3d::hull(mids).map_or([0.0; 3], |b| [b.x_length(), b.y_length(), b.z_length()]);
         let axis = if spread[0] >= spread[1] && spread[0] >= spread[2] {
             0
         } else if spread[1] >= spread[2] {

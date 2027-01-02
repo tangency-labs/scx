@@ -30,7 +30,7 @@ pt-04a84a31d1c7d123#0 built - pin=built -
 pt-04b37d2c717d0bad#0 unsupported - pin=refused blend_touching_faces
 pt-04bcbd76f0bda4a1#0 built - pin=built -
 pt-053405f2beab25e3#0 built - pin=built -
-pt-053cbd96a6325a8a#0 built - pin=built -
+pt-053cbd96a6325a8a#0 built sampled pin=built owed=TraceContraction
 pt-053f3c996fecb966#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6543571595102549 fits)
 pt-05f3106eeee19e7f#0 built - pin=built -
 pt-0608568c3da11c37#0 built sampled pin=built owed=ChamferAlong differs=1e-6
@@ -110,7 +110,7 @@ pt-130e05ba6695fcbb#0 built - pin=built -
 pt-1336caa09a2d8fb3#0 built - pin=built -
 pt-13494bec1c2e4148#0 built - pin=built -
 pt-139808ebc2b5c4e6#0 built - pin=built -
-pt-13a20d764d5c5b14#0 unsupported - pin=refused trace_stalled (along the edge the march stalls at t = 0.20688782597929645: its step has shrunk to 0.00000000000013755301788111834 and the leg takes too many spans)
+pt-13a20d764d5c5b14#0 refused - pin=refused blend_too_large
 pt-13aa8a3102f67432#0 refused - pin=refused blend_too_large
 pt-13d2f6e682a7698b#0 built sampled pin=built owed=ChamferAlong differs=1e-5
 pt-13e40f2bfbb1bf1f#0 built - pin=built -
@@ -397,7 +397,7 @@ pt-3f7ae0dd18cfc3ea#0 built sampled pin=built owed=ChamferAlong differs=1e-3
 pt-3f9d27bfddf0a07f#0 built sampled pin=built owed=RibTrace
 pt-3fc887db3a05c0d8#0 built - pin=built -
 pt-3fda36a3bf0ff26c#0 built sampled pin=built owed=ChamferAlong differs=1e-5
-pt-3fe3baa15d05cda6#0 built - pin=built -
+pt-3fe3baa15d05cda6#0 built sampled pin=built owed=TraceContraction
 pt-3fee1d9965a08eb6#0 built - pin=built -
 pt-4023d521f63c40a6#0 built - pin=built -
 pt-40523afb4e5ef95d#0 built - pin=built -
@@ -1172,7 +1172,7 @@ pt-af8d1a74904a100b#0 built - pin=built -
 pt-af906a0ca32384b8#0 built sampled pin=built owed=RailBand
 pt-afadb62df1a6422b#0 built - pin=built -
 pt-afbaf4c9f66c7d11#0 built - pin=built -
-pt-afc83a69b1cc450e#0 built - pin=built -
+pt-afc83a69b1cc450e#0 built sampled pin=built owed=TraceContraction
 pt-b00793ac010e1828#0 built - pin=built - differs=1e-6
 pt-b04595d097071db4#0 built - pin=built -
 pt-b051130b99b261ab#0 built - pin=refused -

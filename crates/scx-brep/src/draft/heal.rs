@@ -760,17 +760,10 @@ fn reached(gap: Result<Bracket, GapError>) -> Option<Bracket> {
 }
 
 fn unproved(r: &Recorded) -> Recorded {
-    let basis = match r.basis {
-        Basis::Certified(c) => Basis::Unproven(c),
-        other @ (Basis::Unproven(_)
-        | Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => other,
-    };
-    Recorded { acc: r.acc, basis }
+    Recorded {
+        acc: r.acc,
+        basis: r.basis.unproven(),
+    }
 }
 
 /// The record of an edge the join of two moved by up to `by`, `kept` being the larger of theirs:
@@ -820,20 +813,14 @@ fn moved(
 
 /// `r` stating `acc` in place of its own accuracy: no longer proved, its bound written anew.
 fn restated(r: &Recorded, acc: Accuracy) -> Recorded {
-    let basis = match unproved(r).basis {
-        Basis::Unproven(c) => Basis::Unproven(Cert {
-            bound: acc.length(),
-            ..c
-        }),
-        other @ (Basis::Certified(_)
-        | Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => other,
+    let anew = |c: Cert| Cert {
+        bound: acc.length(),
+        ..c
     };
-    Recorded { acc, basis }
+    Recorded {
+        acc,
+        basis: r.basis.unproven().map_cert(anew),
+    }
 }
 
 /// [`run_on`] for a join whose caller names no gap: the interval, and how far the joined edge

@@ -302,32 +302,11 @@ fn cutter_beyond(body: &Brep, p: Plane) -> Option<(Frame, [Length; 3])> {
     };
     let u = p.n.cross(reference).normalized()?.as_vec();
     let v = p.n.cross(u).normalized()?.as_vec();
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for i in 0..8 {
-        let pick = |bit: usize, a: f64, b: f64| if i & bit == 0 { a } else { b };
-        let corner = Point3::new(
-            pick(
-                1,
-                all.min_at(scx_num::vector3d::Axis::X),
-                all.max_at(scx_num::vector3d::Axis::X),
-            ),
-            pick(
-                2,
-                all.min_at(scx_num::vector3d::Axis::Y),
-                all.max_at(scx_num::vector3d::Axis::Y),
-            ),
-            pick(
-                4,
-                all.min_at(scx_num::vector3d::Axis::Z),
-                all.max_at(scx_num::vector3d::Axis::Z),
-            ),
-        );
+    let held = Extent3d::hull(all.corners().into_iter().map(|corner| {
         let d = corner - p.o;
-        for ((l, h), axis) in lo.iter_mut().zip(hi.iter_mut()).zip([u, v, p.n]) {
-            *l = l.min(axis.dot(d));
-            *h = h.max(axis.dot(d));
-        }
-    }
+        Point3::new(u.dot(d), v.dot(d), p.n.dot(d))
+    }))?;
+    let (lo, hi) = (held.min().to_array(), held.max().to_array());
     let reach = (hi[0] - lo[0]) + (hi[1] - lo[1]) + (hi[2] - lo[2]);
     let size = [
         hi[0] - lo[0] + 2.0 * reach,

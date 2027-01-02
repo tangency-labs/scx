@@ -43,7 +43,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Place, Region, RegionOp, Segment};
+use scx_planar::{Place, Region, RegionBooleanError, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::extrude::{Span, extrude};
@@ -268,22 +268,31 @@ pub(crate) fn turned(
     let refs: Vec<&Region> = all.iter().collect();
     let mut budget = cx.budget();
     let out = scx_planar::boolean(&refs, &[], RegionOp::Union, res, &mut budget, cx.stop)
-        .map_err(SweepSolidError::Planar)?;
+        .map_err(of_read)?;
     unpinched(out)
+}
+
+/// The error of a plane Boolean whose operands were read before as regions without a cubic or a
+/// Bézier. One among them is a fault of the sweep, and no limit of it; every other cause is kept.
+pub(crate) fn of_read(e: RegionBooleanError) -> SweepSolidError {
+    match e {
+        RegionBooleanError::GeneralCurve => SweepSolidError::Defect {
+            why: "a cubic in a region that was read without one",
+        },
+        e => SweepSolidError::Planar(e),
+    }
 }
 
 /// The regions of `pieces`, none of which touches itself at a point: its sweep would touch itself
 /// along a curve, and bound no solid.
 ///
 /// # Errors
-/// [`SweepSolidError::Planar`] of [`scx_planar::RegionBooleanError::Pinched`].
+/// [`SweepSolidError::Planar`] of [`RegionBooleanError::Pinched`].
 pub(crate) fn unpinched(
     pieces: Vec<scx_planar::RegionPiece>,
 ) -> Result<Vec<Region>, SweepSolidError> {
     if pieces.iter().any(|p| !p.region.pinches().is_empty()) {
-        return Err(SweepSolidError::Planar(
-            scx_planar::RegionBooleanError::Pinched,
-        ));
+        return Err(SweepSolidError::Planar(RegionBooleanError::Pinched));
     }
     Ok(pieces.into_iter().map(|p| p.region).collect())
 }
@@ -474,14 +483,7 @@ fn radii(seg: &Segment) -> Result<(f64, f64), SweepSolidError> {
     let (da, db) = (a.distance(o), b.distance(o));
     Ok(match arc_form(seg)? {
         None => {
-            let d = (b.x - a.x, b.y - a.y);
-            let l2 = d.0 * d.0 + d.1 * d.1;
-            let t = if l2 > 0.0 {
-                (-(a.x * d.0 + a.y * d.1) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let near = fmath::hypot(a.x + t * d.0, a.y + t * d.1);
+            let near = scx_num::line::distance_to_segment_2d(o, a, b);
             (near.min(da).min(db), da.max(db))
         }
         Some((c, rho, a0, sweep)) => {
@@ -553,6 +555,17 @@ fn annuli(regions: &[Region], res: Resolution) -> Result<Vec<Region>, SweepSolid
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cubic in a region read as lines and arcs is a defect. What a region of those can give is
+    /// kept as it is: an outline that touches itself is not supported.
+    #[test]
+    fn a_cubic_in_a_region_read_without_one_is_a_defect() {
+        let e = of_read(RegionBooleanError::GeneralCurve);
+        assert!(matches!(e, SweepSolidError::Defect { .. }), "{e:?}");
+        for cause in [RegionBooleanError::Undecided, RegionBooleanError::Pinched] {
+            assert_eq!(of_read(cause), SweepSolidError::Planar(cause));
+        }
+    }
 
     /// PF1260: a section segment the turned route does not read is refused naming its kind,
     /// not as a defect.

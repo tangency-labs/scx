@@ -21,6 +21,7 @@ use crate::*;
 
 mod chains;
 mod ports;
+mod stopped;
 
 fn unit() -> Extent1d {
     Extent1d::new(0.0, 1.0).unwrap()
@@ -1016,6 +1017,40 @@ fn the_index_of_the_changes_says_what_kept_does() {
     for limit in 0..used {
         assert_eq!(read(limit).0.err(), Some(limit + 1));
     }
+}
+
+/// The index says of every face of every operand what [`EntityChanges::from_operand`] does, in its
+/// order, and takes an operand's face for no other of the same number.
+#[test]
+fn the_index_of_the_changes_says_what_came_of_an_operand() {
+    let body = edit_of(4).1;
+    let f: Vec<FaceId> = body.faces().map(Face::id).collect();
+    let [a, b, c, d] = f[..] else { panic!("{f:?}") };
+    let [first, second] = [0, 1].map(Operand::from_raw);
+    let of = |operand, id: FaceId| Origin::Operand(operand, id.into());
+    let changes = EntityChanges {
+        merged: vec![Merge {
+            survivor: b,
+            absorbed: vec![],
+            taken: vec![of(second, a)],
+        }],
+        created: vec![
+            (c, Origins::new(vec![of(first, a), of(second, a)])),
+            (d, Origins::new(vec![Origin::Face(a), of(second, b)])),
+        ],
+        ..EntityChanges::default()
+    };
+    let index = changes.kept_index(|_| Ok::<_, ()>(())).unwrap();
+    for operand in [first, second] {
+        for &x in &f {
+            let want: Vec<_> = changes.from_operand(operand, x).collect();
+            assert_eq!(index.of_operand(operand, x).collect::<Vec<_>>(), want);
+        }
+    }
+    assert_eq!(index.of_operand(first, a).collect::<Vec<_>>(), [c]);
+    assert_eq!(index.of_operand(second, a).collect::<Vec<_>>(), [c, b]);
+    assert_eq!(index.of_operand(second, b).collect::<Vec<_>>(), [d]);
+    assert_eq!(index.of_operand(first, b).count(), 0);
 }
 
 /// [`Changes::map_operand_origins`] rewrites `created` and `merged.taken` across faces, edges

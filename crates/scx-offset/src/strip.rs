@@ -67,6 +67,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_local::TANGENT_ANGLE;
+use scx_num::budget::{Budget, Stop};
+use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -97,13 +99,25 @@ fn gamma_64() -> f64 {
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], from a ball's strip
-/// ([`ball::eliminated`]).
+/// ([`ball::eliminated`]) and from the question whether the offset takes such faces out itself.
 pub(crate) fn eliminated(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<(BTreeSet<FaceId>, BTreeSet<FaceId>), OffsetError> {
     let mut budget = cx.budget();
+    let found = found(body, asks, &mut budget, cx.stop);
+    cx.scratch.note_unreported(budget.used());
+    found
+}
+
+/// [`eliminated`] on `budget`.
+fn found(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(BTreeSet<FaceId>, BTreeSet<FaceId>), OffsetError> {
     // the pin's `b.tolerance()`, its zone
     let tol = body.resolution().zone().mm();
     let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
@@ -114,7 +128,6 @@ pub(crate) fn eliminated(
     for &(f, along) in asks.iter().filter(|&&(_, along)| along.mm() < 0.0) {
         match rails(body, f, -along.mm(), tol, &asked) {
             Some(Eliminated::Mated(beside)) => {
-                faces.insert(f);
                 mated.insert(f, (beside, -along.mm()));
             }
             Some(Eliminated::WithItsCylinder(c)) => {
@@ -122,7 +135,7 @@ pub(crate) fn eliminated(
                 cylinders.insert(c);
             }
             None => {
-                if ball::eliminated(body, f, -along.mm(), tol, &asked, (&mut budget, cx.stop))? {
+                if ball::eliminated(body, f, -along.mm(), tol, &asked, (budget, stop))? {
                     faces.insert(f);
                 } else if let Some(beside) = band(body, f, -along.mm(), tol, &asked) {
                     bands.push((f, beside));
@@ -130,6 +143,10 @@ pub(crate) fn eliminated(
             }
         }
     }
+    if !mated.is_empty() {
+        left_to_the_offset(body, asks, &mut mated, budget, stop)?;
+    }
+    faces.extend(mated.keys());
     for f in last_between_parallels(body, &mated, tol, &asked) {
         faces.remove(&f);
     }
@@ -141,6 +158,95 @@ pub(crate) fn eliminated(
         }
     }
     Ok((faces, cylinders))
+}
+
+/// Takes out of `mated`, faces with the two each closes between, those that the offset of `asks` is to take out
+/// itself. Where a strip between a corner that stands in and one that stands out closes on the way of a body of
+/// planes ([`crate::planar::strips_close`], #2899), a neighbour may close before the face does, and the face goes on
+/// beside the next one: such a face stays, and with it each that closes beside one that stays, whose gap would
+/// be closed over it.
+///
+/// perf: one raw offset more for a body of planes with such a face.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn left_to_the_offset(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    mated: &mut BTreeMap<FaceId, ([FaceId; 2], f64)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    let Some(closing) = crate::planar::strips_close(body, asks, budget, stop)? else {
+        return Ok(());
+    };
+    if !closing.told {
+        return Ok(());
+    }
+    crate::planar::spend(budget, stop, mated.len())?;
+    let by: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, along)| (f, along.mm())).collect();
+    let mut next_to: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    let mut stay = Vec::new();
+    for (&f, &(beside, _)) in mated.iter() {
+        for n in beside {
+            next_to.entry(n).or_default().push(f);
+        }
+        if !closing.outlived(f, beside) && !beside.iter().any(|n| both_go(body, f, *n, mated, &by))
+        {
+            stay.push(f);
+        }
+    }
+    while let Some(f) = stay.pop() {
+        crate::planar::spend(budget, stop, 1)?;
+        if mated.remove(&f).is_some() {
+            // each list is read once, as its face goes once
+            stay.extend(next_to.remove(&f).unwrap_or_default());
+        }
+    }
+    Ok(())
+}
+
+/// Whether `f` and `g`, two faces beside each other that both close, are gone together when the move is done: the
+/// corner that each makes with its other neighbour then lies behind the two walls at the other one's corner, so nothing
+/// of either is seen and those two neighbours meet. Each was read with the other in place, and the one that closes last
+/// may come out again beside the next wall; here it doesn't. Only for planes that stand on one way.
+fn both_go(
+    body: &Brep,
+    f: FaceId,
+    g: FaceId,
+    mated: &BTreeMap<FaceId, ([FaceId; 2], f64)>,
+    by: &BTreeMap<FaceId, f64>,
+) -> bool {
+    let beyond = |f: FaceId, g: FaceId| {
+        let (&([a, b], _), true) = (mated.get(&f)?, f != g) else {
+            return None;
+        };
+        if b == g {
+            Some(a)
+        } else {
+            (a == g).then_some(b)
+        }
+    };
+    let moved = |f: FaceId| {
+        let p = plane_of(body, f)?;
+        let along = by.get(&f).copied().unwrap_or(0.0);
+        Some((p.origin + p.outward * along, p.outward))
+    };
+    let gone = || {
+        let (a, c) = (beyond(f, g)?, beyond(g, f)?);
+        let [a, f, g, c] = [moved(a)?, moved(f)?, moved(g)?, moved(c)?];
+        let way = f.1.cross(g.1).normalized()?.as_vec();
+        let tol = body.resolution().zone().mm();
+        let level = (f.0, way);
+        let upright = [a, c].iter().all(|p| p.1.dot(way).abs() <= EFF_ZERO_RAD);
+        let hidden = |corner: [(Point3, Vec3); 2], walls: [(Point3, Vec3); 2]| {
+            let at = crate::features::planes_meet([corner[0], corner[1], level])?;
+            Some(walls.iter().all(|w| (at - w.0).dot(w.1) > tol))
+        };
+        Some(upright && hidden([a, f], [g, c])? && hidden([g, c], [a, f])?)
+    };
+    gone() == Some(true)
 }
 
 /// Steps of the bisection for the distance a strip closes at: as many as halve an interval of
@@ -280,7 +386,7 @@ fn neighbour(body: &Brep, p: FaceId, e: EdgeId) -> Option<FaceId> {
 /// What an inward offset makes of a face ([`rails`]) that is empty between its rails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Eliminated {
-    /// These neighbours' offsets meet across it.
+    /// These neighbours' offsets meet across it, if neither closes before it does.
     Mated([FaceId; 2]),
     /// A sector beside a cylinder (this face) as thin as the wall, which has no inset either:
     /// the corner is the cylinder's other neighbours' (module docs, "Sectors of a band").

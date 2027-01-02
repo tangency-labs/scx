@@ -36,6 +36,7 @@ use scx_num::eft::two_prod;
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::bezier::part;
 use scx_nurbs::{NurbsCurve, homogeneous_near_one};
 
 use crate::frames::{Corner, Rotation};
@@ -1739,8 +1740,8 @@ impl Pace {
         }
         let reach = NEARBY;
         let (lo, hi) = ((s - reach).max(0.0), (s + reach).min(1.0));
-        let part = cut_hom(&cut_hom(&self.hom, lo, true), (hi - lo) / (1.0 - lo), false);
-        self.within(&part, hi - lo)
+        near_first(&self.hom, [lo, hi])
+            .and_then(|near| self.within(&near, hi - lo))
             .map_or((FINEST, false), |by| (by.min(reach), true))
     }
 }
@@ -1896,13 +1897,8 @@ impl<'a> Off<'a> {
         if lo >= hi {
             return Some(Vec::new());
         }
-        let mut c: Vec<f64> = self.read.iter().map(|x| x.0).collect();
-        if lo > 0.0 {
-            c = cut(&c, lo, true);
-        }
-        if hi < 1.0 {
-            c = cut(&c, (hi - lo) / (1.0 - lo), false);
-        }
+        let c: Vec<[f64; 1]> = self.read.iter().map(|x| [x.0]).collect();
+        let c: Vec<f64> = near_first(&c, [lo, hi])?.iter().map(|x| x[0]).collect();
         let found = bernstein_roots(&c, lo, hi, RootLimits::DEFAULT);
         // perf: read only where there is a place to tell
         let told = found.isolated
@@ -1958,20 +1954,18 @@ impl<'a> Off<'a> {
     /// (t2 1259Y). Each is allowed its own rounding and that of the cut, and past the plane what the
     /// place's parameter, told to [`FINEST`], leaves over.
     fn nears(&self, last: bool, s: f64) -> bool {
-        let part = |c: Vec<f64>| cut(&c, s, last);
-        let read = part(self.read.iter().map(|x| x.0).collect());
-        let sizes = part(self.read.iter().map(|x| x.0.abs()).collect());
-        let offs = part(self.read.iter().map(|x| x.1).collect());
-        let weights = part(self.span.hom.iter().map(|h| h[3]).collect());
-        let rounding = gamma(8 * read.len());
+        // the distance, its size, how far it may be off and the weight, cut as one curve
+        let read = self.read.iter().zip(&self.span.hom);
+        let c: Vec<[f64; 4]> = read.map(|(x, h)| [x.0, x.0.abs(), x.1, h[3]]).collect();
+        let Ok(c) = part(&c, if last { [s, 1.0] } else { [0.0, s] }) else {
+            return false;
+        };
+        let rounding = gamma(8 * c.len());
         let most = self.read.iter().map(|x| x.0.abs()).fold(0.0, f64::max);
-        let beyond = FINEST * 2.0 * read.len() as f64 * most;
-        let each: Vec<(f64, f64, f64)> = read
+        let beyond = FINEST * 2.0 * c.len() as f64 * most;
+        let each: Vec<(f64, f64, f64)> = c
             .iter()
-            .zip(&sizes)
-            .zip(&offs)
-            .zip(&weights)
-            .map(|(((&d, &size), &off), &w)| (d, off + rounding * size, w))
+            .map(|&[d, size, off, w]| (d, off + rounding * size, w))
             .collect();
         let end = if last { each.last() } else { each.first() };
         end.is_some_and(|&(end, end_off, heavy)| {
@@ -1993,34 +1987,12 @@ fn beside(knots: Knotted) -> (f64, f64) {
     (first, 1.0 - last)
 }
 
-/// The homogeneous points of the part of a span past `s` where `on`, else up to it.
-fn cut_hom(hom: &[[f64; 4]], s: f64, on: bool) -> Vec<[f64; 4]> {
-    let [x, y, z, w] = [0, 1, 2, 3].map(|i| {
-        let c: Vec<f64> = hom.iter().filter_map(|h| h.get(i).copied()).collect();
-        cut(&c, s, on)
-    });
-    let xyz = x.into_iter().zip(y).zip(z).zip(w);
-    xyz.map(|(((x, y), z), w)| [x, y, z, w]).collect()
-}
-
-/// The Bernstein coefficients of the part of a polynomial past `s` where `on`, else up to it.
-fn cut(c: &[f64], s: f64, on: bool) -> Vec<f64> {
-    let mut work = c.to_vec();
-    let mut out = Vec::with_capacity(c.len());
-    while let Some(&end) = if on { work.last() } else { work.first() } {
-        out.push(end);
-        work = work
-            .windows(2)
-            .filter_map(|x| match *x {
-                [a, b] => Some(a * (1.0 - s) + b * s),
-                _ => None,
-            })
-            .collect();
-    }
-    if on {
-        out.reverse();
-    }
-    out
+/// The part `[lo, hi]` of a span, `lo` below 1, cut at `lo` first. [`part`] on its own cuts at `hi`
+/// first, which rounds differently, and where a rail only touches the plane the last bits decide
+/// whether a place is found.
+fn near_first<const D: usize>(c: &[[f64; D]], [lo, hi]: [f64; 2]) -> Option<Vec<[f64; D]>> {
+    let on = part(c, [lo, 1.0]).ok()?;
+    part(&on, [0.0, (hi - lo) / (1.0 - lo)]).ok()
 }
 
 /// The Bernstein coefficients over `[0, 1]` of a multiple of a span's signed distance from a plane, all

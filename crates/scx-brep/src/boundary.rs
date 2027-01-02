@@ -43,6 +43,8 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
 
 use crate::cells::parts;
 use crate::paying::{Counted, Free, Parts, Payer, READ_PER_UNIT, paid, paid_whole};
@@ -554,7 +556,8 @@ impl Boundary {
             tree.w_in = 1;
         }
         let decided = sign.is_some();
-        let uv_box = uncut(&tree, decided, window).map(|b| within_domain(&rec.surface, b));
+        let looped = decided && tree.w_in == 1;
+        let uv_box = uncut(&tree, decided, window).map(|b| within_domain(rec, b, looped, &mut pay));
         Self {
             uv_box,
             tree: Some(tree),
@@ -2014,16 +2017,24 @@ fn uv_box(p: P) -> Option<Extent2d> {
     Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
 }
 
-/// One period of each closed direction, the range of each bounded one; `None` when a
-/// direction is open.
-fn window(s: &scx_surface::Surface) -> Option<Extent2d> {
+/// One period of each closed direction, a net's up to its last knot ([`NurbsSurface::period_end`]),
+/// and the range of each bounded one; `None` when a direction is open.
+///
+/// [`NurbsSurface::period_end`]: scx_nurbs_surface::NurbsSurface::period_end
+fn window(s: &Surface) -> Option<Extent2d> {
     let d = s.domain();
-    let w = |d: ParamDomain| match d {
-        ParamDomain::Periodic { period, base, .. } => Some((base, base + period)),
+    let end = |along| match s {
+        Surface::Nurbs(net) => net.period_end(along),
+        _ => None,
+    };
+    let w = |along, d: ParamDomain| match d {
+        ParamDomain::Periodic { period, base, .. } => {
+            Some((base, end(along).unwrap_or(base + period)))
+        }
         ParamDomain::Bounded(e) => Some((e.min(), e.max())),
         _ => None,
     };
-    let (u, v) = (w(d.u)?, w(d.v)?);
+    let (u, v) = (w(ParamAxis::U, d.u)?, w(ParamAxis::V, d.v)?);
     Extent2d::from_bounds(u.0, v.0, u.1, v.1)
 }
 
@@ -2045,19 +2056,62 @@ fn uncut(tree: &Tree, decided: bool, window: Option<Extent2d>) -> Option<Extent2
 /// past it keeps its box, unless it runs less past it than that rounding's bar, which grows
 /// with the parameters ([`crate::Face::uv_cover`] keeps that too). A box that does not meet the domain, and an open direction or an
 /// analytic kind's turn, are left as they are.
-fn within_domain(s: &scx_surface::Surface, bx: Extent2d) -> Extent2d {
+///
+/// The cut of a closed net is at the first knot and the period. That sum is rounded, and can stand
+/// whole knot spans before the last knot. The box ends there only where the face does: where its
+/// loops alone bound it (`looped`) and each use is proved not to pass that place
+/// ([`UseGeom::stays`]). Any other keeps what it has up to the last knot, and no more
+/// ([`scx_surface::up_to_cut`]).
+///
+/// perf: the loops' stored numbers read once for a side that runs past a cut short of the last knot.
+fn within_domain(rec: &FaceRecord, bx: Extent2d, looped: bool, pay: &mut impl Payer) -> Extent2d {
+    let s = &rec.surface;
     let d = s.domain();
-    let net = matches!(s, scx_surface::Surface::Nurbs(_));
-    let cut = |d: ParamDomain, lo: f64, hi: f64| match d {
-        ParamDomain::Bounded(e) if e.min() <= hi && lo <= e.max() => {
-            (lo.max(e.min()), hi.min(e.max()))
-        }
-        ParamDomain::Periodic { .. } if net => d.up_to_cut(lo, hi),
-        _ => (lo, hi),
+    // up to the last knot, for a net alone
+    let net = match s {
+        Surface::Nurbs(_) => match scx_surface::up_to_cut(s, bx) {
+            None => return bx,
+            held => held,
+        },
+        _ => None,
     };
-    let (u0, u1) = cut(d.u, bx.min().x, bx.max().x);
-    let (v0, v1) = cut(d.v, bx.min().y, bx.max().y);
-    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(bx)
+    let mut cut = |along, d: ParamDomain, x: Extent1d, net: Option<Extent1d>| match (d, net) {
+        (ParamDomain::Bounded(e), _) if e.min() <= x.max() && x.min() <= e.max() => {
+            (x.min().max(e.min()), x.max().min(e.max()))
+        }
+        (ParamDomain::Periodic { .. }, Some(net)) => {
+            let (lo, hi) = d.up_to_cut(x.min(), x.max());
+            let ends = hi >= net.max() || (looped && ends_by(rec, along, hi, pay));
+            (lo, if ends { hi } else { net.max() })
+        }
+        _ => (x.min(), x.max()),
+    };
+    let u = cut(
+        ParamAxis::U,
+        d.u,
+        bx.x_interval(),
+        net.map(|n| n.x_interval()),
+    );
+    let v = cut(
+        ParamAxis::V,
+        d.v,
+        bx.y_interval(),
+        net.map(|n| n.y_interval()),
+    );
+    Extent2d::from_bounds(u.0, v.0, u.1, v.1).unwrap_or(bx)
+}
+
+/// Whether every use of `rec` is proved not to run past `knot` along `axis` ([`UseGeom::stays`]); the
+/// straight joins between them are then too. `false` too where `pay` ends it.
+fn ends_by(rec: &FaceRecord, axis: ParamAxis, knot: f64, pay: &mut impl Payer) -> bool {
+    let mut charge = |n: u64| {
+        let n = usize::try_from(n).unwrap_or(usize::MAX);
+        pay.takes(|| n).then_some(()).ok_or(())
+    };
+    rec.loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .all(|u| charge(1).is_ok() && u.geom.stays_by(axis, knot, false, &mut charge) == Ok(true))
 }
 
 /// Whether `x` is within a direction's ends: outside one, on one, or within.
@@ -2145,7 +2199,8 @@ mod tests {
     use scx_num::fmath;
     use scx_num::frame::{Frame, Frame2};
     use scx_num::units::Length;
-    use scx_surface::{Cylinder, Plane, Surface};
+    use scx_surface::{Cylinder, Plane};
+    use scx_testkit::bodies::{ROUNDED_LATE, ROUNDED_SHORT, quarter_arcs, round_net};
 
     use super::*;
     use crate::cells::FaceCell;
@@ -3715,6 +3770,167 @@ mod tests {
                     let p = Point2::new(r * fmath::cos(a), r * fmath::sin(a));
                     assert_eq!(b.side_kept(&f, p, Some(&mut kept)), b.side(&f, p), "{p:?}");
                 }
+            }
+        }
+    }
+
+    /// A face on a round net closed along `axis`, its knots `corners`, over `[lo, hi]` along it and the
+    /// whole of the other direction. Each side is a line that runs by its own parameter, so
+    /// its ends are `lo` and `hi` to the bit.
+    fn part_of_the_turn(axis: ParamAxis, corners: [f64; 5], [lo, hi]: [f64; 2]) -> FaceRecord {
+        let side = |along: bool, at: f64, [a, b]: [f64; 2], sense| {
+            // along the net's closed direction, or across it
+            let (o, d) = if along == (axis == ParamAxis::U) {
+                (Point2::new(0.0, at), Vec2::new(1.0, 0.0))
+            } else {
+                (Point2::new(at, 0.0), Vec2::new(0.0, 1.0))
+            };
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(Line2::new(o, d).unwrap()),
+                interval: Extent1d::new(a, b).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(0), sense, geom)
+        };
+        let (fwd, back) = (Sense::Forward, Sense::Reversed);
+        let mut ring = vec![
+            side(true, 0.0, [lo, hi], fwd),
+            side(false, hi, [0.0, 1.0], fwd),
+            side(true, 1.0, [lo, hi], back),
+            side(false, lo, [0.0, 1.0], back),
+        ];
+        if axis == ParamAxis::V {
+            // the two directions change places, and the way round with them
+            ring.reverse();
+            for u in &mut ring {
+                u.sense = u.sense.reversed();
+            }
+        }
+        face(round(axis, corners), vec![LoopRecord::new(ring)])
+    }
+
+    /// A round wall closed along `axis`, its knots `corners`, a quarter of the turn apart.
+    fn round(axis: ParamAxis, corners: [f64; 5]) -> Surface {
+        let rows = [0.0, 1.0].map(|z| quarter_arcs(1.0, 0).map(|[x, y]| [x, y, z]));
+        let net = round_net(axis, corners, &rows).unwrap();
+        Surface::Nurbs(std::sync::Arc::new(net))
+    }
+
+    fn along(axis: ParamAxis, b: Extent2d) -> Extent1d {
+        match axis {
+            ParamAxis::U => b.x_interval(),
+            ParamAxis::V => b.y_interval(),
+        }
+    }
+
+    /// The box of a face ends where the face does, wherever it starts: at the net's last knot, not
+    /// where the first knot and the period round to; and there where the face does end there. What
+    /// runs less past the last knot than the cut's rounding is taken off, and no more; a face that
+    /// runs on across the seam keeps its box.
+    #[test]
+    fn a_faces_box_on_a_closed_net_reaches_the_last_knot() {
+        let [first, second, third, rounded, last] = ROUNDED_SHORT;
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for ([lo, hi], end) in [
+                ([third, last], last),
+                ([rounded, last], last),
+                ([second, last], last),
+                ([first, last], last),
+                ([third, 1.25 * last], last),
+                ([third, 0.5 * last], 0.5 * last),
+                ([third, rounded], rounded),
+                ([second, rounded], rounded),
+                ([first, rounded], rounded),
+                ([third, 0.5 * third], 0.5 * third),
+                ([rounded, -second], -second),
+            ] {
+                let f = part_of_the_turn(axis, ROUNDED_SHORT, [lo, hi]);
+                let b = Boundary::build(&f);
+                assert!(b.is_decided(), "{axis:?} {lo} to {hi}");
+                let got = along(axis, b.uv_box().unwrap());
+                let near = |x: f64, y: f64| (x - y).abs() <= 1e-15 * y.abs() + 1e-18;
+                assert!(near(got.min(), lo), "{axis:?} {lo} to {hi}: {got:?}");
+                assert!(near(got.max(), end), "{axis:?} {lo} to {hi}: {got:?}");
+                if end == last || end == rounded {
+                    assert_eq!(got.max(), end, "{axis:?} {lo} to {hi}");
+                }
+                // what the proof of the end reads is paid for with the rest
+                let mut told = 0;
+                let paid = Boundary::made_by(&f, None, |w| {
+                    told += w;
+                    Ok::<(), ()>(())
+                });
+                let paid = paid.unwrap();
+                assert_eq!((paid.uv_box(), paid.work()), (b.uv_box(), told));
+            }
+        }
+    }
+
+    /// The box of a face starts where the face does, wherever it ends: at the first knot, which is the
+    /// cut itself and no rounded sum, also where the last knot less the period rounds to a place a
+    /// quarter after it; and there where the face does start there. What runs less before the first knot
+    /// than the cut's rounding is taken off; a face that starts further before it, and one that only
+    /// comes up to it from the other side of the seam, keep their boxes.
+    #[test]
+    fn a_faces_box_on_a_closed_net_starts_at_the_first_knot() {
+        let short = |x: [[f64; 2]; 2]| (ROUNDED_SHORT, x);
+        let late = |x: [[f64; 2]; 2]| (ROUNDED_LATE, x);
+        let [far, second, third, ..] = ROUNDED_SHORT;
+        let [first, after, next, fourth, last] = ROUNDED_LATE;
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for (corners, [[lo, hi], want]) in [
+                short([[far, second], [far, second]]),
+                short([[far, third], [far, third]]),
+                short([[far - 0.5, second], [far, second]]),
+                short([[far + 0.5, second], [far + 0.5, second]]),
+                short([[far - 9.0, second], [far - 9.0, second]]),
+                short([[far - 9.0, far], [far - 9.0, far]]),
+                late([[first, after], [first, after]]),
+                late([[first, next], [first, next]]),
+                late([[first, fourth], [first, fourth]]),
+                late([[first, last], [first, last]]),
+                late([[1.25 * first, next], [first, next]]),
+                late([[0.5 * first, next], [0.5 * first, next]]),
+                late([[after, next], [after, next]]),
+                late([[after, last], [after, last]]),
+                late([[fourth, last], [fourth, last]]),
+                late([[-9.0, next], [-9.0, next]]),
+                late([[-9.0, first], [-9.0, first]]),
+                // all of it in the rounding before the first knot: nothing is left, so it is as given
+                late([[4.0 * first, 2.0 * first], [4.0 * first, 2.0 * first]]),
+            ] {
+                let f = part_of_the_turn(axis, corners, [lo, hi]);
+                let b = Boundary::build(&f);
+                let what = format!("{axis:?} {corners:?}: {lo} to {hi}");
+                assert!(b.is_decided(), "{what}");
+                let got = along(axis, b.uv_box().unwrap());
+                let near = |x: f64, y: f64| (x - y).abs() <= 1e-15 * y.abs() + 1e-18;
+                assert!(near(got.min(), want[0]), "{what}: {got:?}");
+                assert!(near(got.max(), want[1]), "{what}: {got:?}");
+                let [start, .., end] = corners;
+                if want[0] == start {
+                    assert_eq!(got.min(), start, "{what}");
+                }
+                if want[1] == end {
+                    assert_eq!(got.max(), end, "{what}");
+                }
+                // what the cut takes off is not lost to whoever asks for all of the face
+                let all = along(axis, b.uncut_box(&f).unwrap());
+                assert!(all.min() <= lo && hi <= all.max(), "{what}: {all:?}");
+            }
+        }
+    }
+
+    /// A face with no outer loop is over the whole net, from its first knot to its last.
+    #[test]
+    fn the_box_of_a_whole_closed_net_reaches_the_last_knot() {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for corners in [ROUNDED_LATE, ROUNDED_SHORT] {
+                let f = face(round(axis, corners), Vec::new());
+                let b = Boundary::build(&f);
+                let got = along(axis, b.uv_box().unwrap());
+                let [first, .., last] = corners;
+                assert_eq!([got.min(), got.max()], [first, last], "{axis:?}");
+                assert_eq!(b.uncut_box(&f), b.uv_box());
             }
         }
     }

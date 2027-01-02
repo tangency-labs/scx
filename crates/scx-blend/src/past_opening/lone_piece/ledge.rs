@@ -97,7 +97,7 @@ pub(crate) fn held(
     let spent = cx.scratch.charged().saturating_sub(before);
     let mut budget = Budget::new(cx.settings.budget.saturating_sub(spent));
     let under = runs_under(body, &made, open, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     made.done.report.work += budget.used();
     match under? {
         None => Ok(made),
@@ -175,7 +175,7 @@ pub(crate) fn ledge_ends(
     let spent = cx.scratch.charged().saturating_sub(before);
     let mut budget = Budget::new(cx.settings.budget.saturating_sub(spent));
     let found = read(body, asks, known, forms, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     found
 }
 

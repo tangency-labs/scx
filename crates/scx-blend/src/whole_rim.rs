@@ -89,6 +89,7 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_make::{Span, Turn, extrude, revolve};
+use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -102,6 +103,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::Size;
+use crate::balance::{nested, nested_blend, noted, route, swept};
 use crate::flat::line_of;
 use crate::insert::{FitSite, blend_step, reported};
 use crate::keep_features::{KeepError, carry_made, operand_origins};
@@ -399,17 +401,21 @@ pub(crate) fn ahead(
     let Some(mut found) = shape(body, asks, size, tol) else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
-    let own = found.own.iter().flat_map(|(es, _)| es);
-    for &e in found.rim.iter().chain([&found.crease]).chain(own) {
-        match character(body, e, size.scale().mm(), &mut budget, cx.stop) {
-            Ok(Character::Sharp(Bend::Convex)) => {}
-            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-            _ => return Ok(None),
+    let convex = noted(&mut cx.budget(), cx, |budget, cx| {
+        let own = found.own.iter().flat_map(|(es, _)| es);
+        for &e in found.rim.iter().chain([&found.crease]).chain(own) {
+            match character(body, e, size.scale().mm(), budget, cx.stop) {
+                Ok(Character::Sharp(Bend::Convex)) => {}
+                Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+                _ => return Ok(false),
+            }
         }
+        Ok(true)
+    });
+    if !convex? {
+        return Ok(None);
     }
-    cx.scratch.note_charged(budget.used());
     // how far the axis wanders from F's normal over all the route builds
     let off = found.wall.tilt * found.reach(size).span();
     if !(off <= tol) {
@@ -999,7 +1005,7 @@ impl WholeRim {
                     | TraceError::Folds { .. },
                 ..
             }) if let Some(&edge) = self.rim.first() => self.refuse(KeepError::Planes { edge }),
-            e => e,
+            e => e.end_on_part_of(&self.rim),
         }
     }
 
@@ -1032,7 +1038,12 @@ impl WholeRim {
     }
 
     /// What the wall and `S` hold run on over `F`.
-    fn cap(&self, reach: &Reach, cx: &mut Cx<'_>) -> Result<Brep, InsertError> {
+    fn cap(
+        &self,
+        reach: &Reach,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Brep, InsertError> {
         let (r, k, t) = (self.form.radius.mid(), self.form.k.mid(), self.form.t.mid());
         let Wall {
             at: centre, seam, ..
@@ -1062,10 +1073,12 @@ impl WholeRim {
             Point2::new(reach.near.x, high),
             Point2::new(-reach.far, high),
         ];
-        let (above, _) = self.extruded(&above, None, reach.half, cx)?;
-        boolean(&post, &above, BooleanOp::Subtract, cx)
-            .map(|d| d.body)
-            .map_err(|e| self.refuse(KeepError::Boolean(e)))
+        let (above, _) = swept(budget, cx, |cx| self.extruded(&above, None, reach.half, cx))?;
+        nested(budget, cx, |cx| {
+            boolean(&post, &above, BooleanOp::Subtract, cx)
+        })
+        .map(|d| d.body)
+        .map_err(|e| self.refuse(KeepError::Boolean(e)))
     }
 
     /// The sliver the crease's band takes, its face on the band and the band's definition: the
@@ -1128,8 +1141,26 @@ pub(crate) fn ring(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    route(cx, |budget, cx| {
+        ring_of(body, asks, found, opts, budget, cx)
+    })
+}
+
+/// [`ring`] on `budget`, its report's work still to be stated.
+///
+/// # Errors
+///
+/// Those of [`ring`].
+fn ring_of(
+    body: &Brep,
+    asks: &[BlendAsk],
+    found: &WholeRim,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     if !found.aside {
-        return ring_alone(body, asks, found, opts, cx);
+        return ring_alone(body, asks, found, opts, budget, cx);
     }
     let others: Vec<RegionId> = body.lumps().filter(|r| !found.stock.contains(r)).collect();
     let own: Vec<RegionId> = found.stock.iter().copied().collect();
@@ -1149,27 +1180,13 @@ pub(crate) fn ring(
     if !carried {
         return Err(found.refuse(KeepError::Loose));
     }
-    // the lists are read on the step's budget, and what follows runs on what that left
-    let mut budget = cx.budget();
     let parts = body.removed_once(
         [post, rest],
         cx.doc,
-        &mut |n| crate::touch_strip::pay(n, &mut budget, cx.stop),
+        &mut |n| crate::touch_strip::pay(n, budget, cx.stop),
         |e| crate::pole_fault::unfinished(cx.doc.resolution())(e),
-    );
-    let spent = budget.used();
-    cx.scratch.note_charged(spent);
-    let made = parts.and_then(|parts| {
-        cx.metered(&mut budget, |cx| {
-            ring_beside(&parts, apart, asks, found, opts, cx)
-        })
-    });
-    if made.is_err() {
-        cx.scratch.note_unreported(spent);
-    }
-    let mut made = made?;
-    made.done.report.work = made.done.report.work.saturating_add(spent);
-    Ok(made)
+    )?;
+    ring_beside(&parts, apart, asks, found, opts, budget, cx)
 }
 
 /// [`ring`] of the picked post's part, which `apart` leads to from the body, with the part of the
@@ -1184,6 +1201,7 @@ fn ring_beside(
     asks: &[BlendAsk],
     found: &WholeRim,
     opts: &BlendOptions,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let Blended {
@@ -1191,10 +1209,11 @@ fn ring_beside(
         mut made,
         mut corners,
         ends: _,
-    } = ring_alone(post, asks, found, opts, cx)?;
-    let joined = boolean(&done.body, rest, BooleanOp::Union, cx)
-        .map_err(|e| found.refuse(KeepError::Boolean(e)))?;
-    let work = done.report.work + joined.report.work;
+    } = ring_alone(post, asks, found, opts, budget, cx)?;
+    let joined = nested(budget, cx, |cx| {
+        boolean(&done.body, rest, BooleanOp::Union, cx)
+    })
+    .map_err(|e| found.refuse(KeepError::Boolean(e)))?;
     // the join's changes of the post alone: a face of the others is no piece of a made one
     let own = operand_origins(joined.changes.clone(), |_| vec![Origin::Free]);
     carry_made(&mut made, &mut corners, &own, &joined.body);
@@ -1209,7 +1228,7 @@ fn ring_beside(
         Entity::Vertex(v) => vec![Origin::Vertex(v)],
         _ => vec![Origin::Free],
     });
-    let report = reported(&joined.body, work);
+    let report = reported(&joined.body, 0);
     Ok(Blended::new(
         Done::new(joined.body, changes, report),
         made,
@@ -1228,6 +1247,7 @@ fn ring_alone(
     asks: &[BlendAsk],
     found: &WholeRim,
     opts: &BlendOptions,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let failed = |e| found.refuse(KeepError::Boolean(e));
@@ -1238,9 +1258,9 @@ fn ring_alone(
     // perf: PF7156: a cap and its union, the ring's blend and one cut, where the corners refused
     // before; where the crease is picked, its band alone on a wedge and a second cut too, and the same for
     // F's own rim on a post
-    let cap = found.cap(&reach, cx)?;
-    let open = boolean(body, &cap, BooleanOp::Union, cx).map_err(failed)?;
-    let mut work = open.report.work;
+    let cap = found.cap(&reach, budget, cx)?;
+    let open =
+        nested(budget, cx, |cx| boolean(body, &cap, BooleanOp::Union, cx)).map_err(failed)?;
     let opened = free(open.changes);
     let slant = descends(&open.body, &opened, found.slant).ok_or(InsertError::Full)?;
     // the crease's old ends part the whole ellipse: beside the wall's seam they leave a link
@@ -1267,9 +1287,10 @@ fn ring_alone(
         mut made,
         corners,
         ends: _,
-    } = crate::insert::step_within(&whole_body, &[whole], opts, cx)
-        .map_err(|e| found.off_planes(e))?;
-    work += done.report.work;
+    } = nested_blend(budget, cx, |cx| {
+        crate::insert::step_within(&whole_body, &[whole], opts, cx)
+    })
+    .map_err(|e| found.off_planes(e))?;
     for m in &mut made {
         if !found.rim.contains(&m.edge) {
             m.edge = found.rim.first().copied().unwrap_or(m.edge);
@@ -1286,10 +1307,12 @@ fn ring_alone(
         Point2::new(-reach.far, reach.top),
         Point2::new(-reach.far, 0.0),
     ];
-    let (over, sides) = found.extruded(&over, None, reach.half, cx)?;
+    let (over, sides) = swept(budget, cx, |cx| found.extruded(&over, None, reach.half, cx))?;
     let flat = *sides.last().ok_or(InsertError::Full)?;
-    let cut = boolean(&done.body, &over, BooleanOp::Subtract, cx).map_err(failed)?;
-    work += cut.report.work;
+    let cut = nested(budget, cx, |cx| {
+        boolean(&done.body, &over, BooleanOp::Subtract, cx)
+    })
+    .map_err(failed)?;
     // what is left of the flat stands for the flat
     let mapped = operand_origins(cut.changes, |e| match e {
         Entity::Face(f) if f == flat => vec![Origin::Face(found.end)],
@@ -1306,17 +1329,23 @@ fn ring_alone(
     let mut bands = Vec::with_capacity(2);
     if let Some(crease_ask) = crease_ask {
         bands.push((
-            found.sliver(ask, &reach, cx)?,
+            swept(budget, cx, |cx| found.sliver(ask, &reach, cx))?,
             vec![found.crease],
             crease_ask,
         ));
     }
     if let Some((own, own_ask)) = &found.own {
-        bands.push((found.own_band(ask, cx)?, own.clone(), *own_ask));
+        bands.push((
+            swept(budget, cx, |cx| found.own_band(ask, cx))?,
+            own.clone(),
+            *own_ask,
+        ));
     }
     for ((tool, face, blend), stands_for, band_ask) in bands {
-        let cut = boolean(&at, &tool, BooleanOp::Subtract, cx).map_err(failed)?;
-        work += cut.report.work;
+        let cut = nested(budget, cx, |cx| {
+            boolean(&at, &tool, BooleanOp::Subtract, cx)
+        })
+        .map_err(failed)?;
         let from = Origin::Operand(Operand::from_raw(1), Entity::Face(face));
         let chain = made.iter().map(|m| m.chain + 1).max().unwrap_or(0);
         let band: Vec<FaceId> = cut
@@ -1346,7 +1375,8 @@ fn ring_alone(
         changes = changes.then(mapped, &cut.body, |o| o);
         at = cut.body;
     }
-    let report = reported(&at, work);
+    // (the route states the work)
+    let report = reported(&at, 0);
     Ok(Blended::new(Done::new(at, changes, report), made, corners))
 }
 
@@ -1428,11 +1458,10 @@ fn rim_record(within: f64, owes: Option<Basis>) -> Option<Arc<Recorded>> {
             method: Method::Interval,
             reads: Reads::NONE,
         }),
-        Some(Basis::Certified(c) | Basis::Unproven(c)) => Basis::Unproven(Cert {
+        Some(had) => had.unproven().map_cert(|c| Cert {
             bound: acc.length(),
             ..c
         }),
-        Some(owed) => owed,
     };
     Some(Arc::new(Recorded { acc, basis }))
 }

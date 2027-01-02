@@ -614,11 +614,11 @@ fn a_plane_a_part_of_the_tolerance_off_a_flat_span_shares_it_to_its_knot() {
 }
 
 /// A closed wall whose flat span, `d` off the plane over `x` in `[0, 2]`, ends at the wall's own seam
-/// (PF12662). Level there to a sine of 1e-12, the strip `2 x 2` is answered; sloping on through the seam
-/// by more, or standing still there, the pair is the general method's. The range is the same in all; the
-/// wall stands on one side of the plane, either one.
+/// (PF12662). The strip `2 x 2` is answered, as where a knot is there and no seam, level at the seam or sloping
+/// on through it. A wall that stands still there is the general method's. The wall stands on one side of the
+/// plane, either one.
 #[test]
-fn a_flat_span_that_ends_at_the_seam_is_answered_only_where_the_wall_is_level() {
+fn a_flat_span_that_ends_at_the_seam_is_answered_as_at_a_knot() {
     let over = |poles: &[[f64; 2]], up: f64, back: bool| {
         let mut points: Vec<[f64; 3]> = poles.iter().map(|&[x, z]| [x, 0.0, up * z]).collect();
         if back {
@@ -650,17 +650,11 @@ fn a_flat_span_that_ends_at_the_seam_is_answered_only_where_the_wall_is_level() 
         ]
     };
     for (up, back) in [(1.0, false), (1.0, true), (-1.0, false), (-1.0, true)] {
-        for (slope, level) in [0.0, 0.5e-12, -0.5e-12, 0.9e-12]
-            .map(|s| (s, true))
-            .into_iter()
-            .chain([1.1e-12, -1.1e-12, 2e-12, 1e-10].map(|s| (s, false)))
-        {
+        let level = [0.0, 0.5e-12, -0.5e-12, 0.9e-12];
+        let sloping = [1.1e-12, -1.1e-12, 2e-12, 1e-10];
+        for slope in level.into_iter().chain(sloping) {
             let got = over(&wall(slope, 1.0), up, back);
-            let what = format!("up {up}, slope {slope:e}, back {back}: {got:?}");
-            if !level {
-                assert!(general(&got), "{what}");
-                continue;
-            }
+            let what = format!("up {up}, back {back}, slope {slope:e}: {got:?}");
             let Closed::Solved(Intersection::Mixed { overlaps, .. }) = got else {
                 panic!("{what}");
             };
@@ -2601,4 +2595,265 @@ fn a_flat_wall_a_hair_beside_the_plane_all_the_way_is_in_it() {
             );
         }
     }
+}
+
+/// A wall flat a part of the tolerance beside the plane for two spans, a little farther off by the end of
+/// the third, that then goes through the plane: the search answers the crossing alone, for the strip is
+/// nowhere at the plane. The strip is told beside it, up to its knot, and the crossing at the place by hand,
+/// `h (1 - s^2) = s^2` on the last span. Either side of the plane, the wall run either way, and with
+/// such a crossing at both ends.
+#[test]
+fn a_strip_beside_the_plane_is_told_with_the_crossing_past_it() {
+    let (near, off) = (0.4 * TOL, 0.7 * TOL);
+    let s = (off / (1.0 + off)).sqrt();
+    let one = [
+        [0.0, near],
+        [0.5, near],
+        [1.5, near],
+        [2.5, off],
+        [3.5, off],
+        [4.0, -1.0],
+    ];
+    let both = [
+        [0.0, -1.0],
+        [0.5, off],
+        [1.5, off],
+        [2.5, off],
+        [3.5, off],
+        [4.0, -1.0],
+    ];
+    for (name, points, strip, met) in [
+        ("one end", one, [0.0, 3.0], vec![3.0 + s]),
+        ("both ends", both, [1.0, 3.0], vec![1.0 - s, 3.0 + s]),
+    ] {
+        for side in [1.0, -1.0] {
+            for back in [false, true] {
+                let mut poles = points.map(|[x, h]| [x, 0.0, side * h]).to_vec();
+                if back {
+                    poles.reverse();
+                }
+                let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0];
+                let c = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), poles, None);
+                let (wall, se) = swept(c.unwrap(), Vec3::Y, [0.0, 2.0]);
+                let got = intersect(
+                    &wall,
+                    &se,
+                    &ground(),
+                    &rect(-9.0, -9.0, 9.0, 9.0),
+                    acc(),
+                    res(),
+                );
+                let Closed::Solved(Intersection::Mixed {
+                    overlaps,
+                    curves,
+                    points,
+                }) = &got
+                else {
+                    panic!("{name} {side} {back}: {got:?}");
+                };
+                assert!(points.is_empty(), "{name} {side} {back}: {points:?}");
+                let shared: f64 = overlaps.iter().map(|x| area(&x.on_b).abs()).sum();
+                let wide = 2.0 * (strip[1] - strip[0]);
+                assert!(
+                    (shared - wide).abs() <= 1e-9,
+                    "{name} {side} {back}: {shared}"
+                );
+                // the lines past the strip, beside those that bound it at its knots
+                let mut at: Vec<f64> = (curves.iter())
+                    .map(|c| ends(c)[0].x)
+                    .filter(|x| *x < strip[0] - 1e-6 || strip[1] + 1e-6 < *x)
+                    .collect();
+                at.sort_by(f64::total_cmp);
+                assert!(
+                    at.len() == met.len()
+                        && at.iter().zip(&met).all(|(a, b)| (a - b).abs() <= 1e-9),
+                    "{name} {side} {back}: {at:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The width of the strip that a closed wall shares with the plane `z = 0`'s face over `x` from -3 to `end`, or
+/// from `-end` to 3 (`other`). The wall is flat from x = -3 to 1 and from there on `off / 2` over the plane at
+/// x = 3 and `off` at x = 5. It is cut a share `within` of a span past the knot after its control point
+/// `cut`.
+fn shared_to(
+    end: f64,
+    off: f64,
+    (cut, within): (usize, f64),
+    [other, below, swap]: [bool; 3],
+) -> f64 {
+    let poles = [
+        [-6.0, -2.0],
+        [-4.0, 0.0],
+        [-2.0, 0.0],
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [4.0, off],
+        [6.0, off],
+        [8.0, 4.0],
+        [8.0, 9.0],
+        [-8.0, 9.0],
+        [-8.0, -3.0],
+    ];
+    let n = poles.len();
+    let pole = |k: usize| {
+        let [x, z] = poles[(k + cut) % n];
+        let (x, z) = (if other { -x } else { x }, if below { -z } else { z });
+        [x, 0.0, z]
+    };
+    let mix = |a: [f64; 3], b: [f64; 3], t: f64| [0, 1, 2].map(|i| a[i] + t * (b[i] - a[i]));
+    // the points of the spline cut at `within`: its blossoms at the knots about the cut
+    let before = mix(pole(0), pole(1), 0.5 * (1.0 + within));
+    let after = mix(pole(1), pole(2), 0.5 * within);
+    let seam = mix(before, after, within);
+    let mut points = vec![seam, after];
+    points.extend((2..=n).map(pole));
+    points.extend([before, seam]);
+    let mut knots = vec![within; 3];
+    knots.extend((1..=n).map(|k| k as f64));
+    knots.extend([n as f64 + within; 3]);
+    if within == 0.0 {
+        // no second knot at the cut
+        points.remove(n + 1);
+        knots.remove(n + 2);
+    }
+    let c = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+    let (wall, se) = swept(c, Vec3::Y, [0.0, 2.0]);
+    let face = if other {
+        rect(-end, -9.0, 3.0, 9.0)
+    } else {
+        rect(-3.0, -9.0, end, 9.0)
+    };
+    let got = if swap {
+        intersect(&ground(), &face, &wall, &se, acc(), res())
+    } else {
+        intersect(&wall, &se, &ground(), &face, acc(), res())
+    };
+    let Closed::Solved(Intersection::Mixed { overlaps, .. } | Intersection::Coincident(overlaps)) =
+        &got
+    else {
+        panic!("end {end} off {off} cut {cut}+{within}: {got:?}");
+    };
+    let shared = |x: &Overlap| area(if swap { &x.on_a } else { &x.on_b }).abs();
+    0.5 * overlaps.iter().map(shared).sum::<f64>()
+}
+
+/// A face that ends past a strip's last knot, at x = 3, where the wall is within the tolerance of it to the
+/// face's own side: the strip goes on to that side, wherever the wall's cut is, at either end, from
+/// either side of the plane and in either order. A wall that is off by the tolerance itself at the side,
+/// or by a little more, leaves the strip at the knot.
+#[test]
+fn a_strip_goes_on_to_the_faces_side_where_the_wall_is_within_the_tolerance_all_the_way() {
+    // the wall's height at x = 4 is 7/8 of `off`
+    let at_side = TOL / 0.875;
+    for (end, off, wide) in [
+        (4.0, 0.99 * at_side, 7.0),
+        (4.0, at_side, 6.0),
+        (4.0, 1.01 * at_side, 6.0),
+        (4.0, 1.5 * at_side, 6.0),
+        (3.2, 1.6 * TOL, 6.2),
+        (2.5, 1.6 * TOL, 5.5),
+        (3.0, 1.6 * TOL, 6.0),
+        // the side at the knot but for the rounding of its place
+        (3.0 + 4e-15, 1.6 * TOL, 6.0),
+        (3.0 - 4e-15, 1.6 * TOL, 6.0),
+    ] {
+        for cut in 0..11 {
+            for within in [0.0, 0.3, 0.5, 0.75] {
+                for k in 0..8 {
+                    let how = [k & 1 == 1, k & 2 == 2, k & 4 == 4];
+                    let got = shared_to(end, off, (cut, within), how);
+                    assert!(
+                        (got - wide).abs() <= 1e-7,
+                        "end {end} off {off:e} cut {cut}+{within} {how:?}: {got} for {wide}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The runs of whole spans of the wall over `c` in the plane at the height `up` ([`super::lying`]), to 1e-5.
+fn runs_of(c: &NurbsCurve<3>, up: f64) -> Option<Vec<[f64; 2]>> {
+    let d = c.domain();
+    let wall = super::Sweep {
+        generator: c,
+        along: Vec3::Y,
+        u: [d.min(), d.max()],
+        v: [0.0, 1.0],
+        v_at: 0.0,
+        off: 0.0,
+        held: 0.0,
+        read: 0.0,
+        swapped: false,
+        net: None,
+    };
+    let pieces = super::WholePieces::new(c);
+    let at = (Vec3::Z, Point3::new(0.0, 0.0, up));
+    super::lying(&wall, &pieces, at, 1e-5, wall.u)
+}
+
+/// A curve of the degree `p` over the spans between the `ends`, through a corner at each, and the same run
+/// backwards over `[0, last - t]`.
+fn cornered(p: usize, points: &[[f64; 3]], ends: &[f64]) -> [NurbsCurve<3>; 2] {
+    let last = ends[ends.len() - 1];
+    let made = |points: Vec<[f64; 3]>, ends: Vec<f64>| {
+        let mut knots = vec![ends[0]];
+        for &t in &ends {
+            knots.extend(std::iter::repeat_n(t, p));
+        }
+        knots.push(last);
+        NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points, None).unwrap()
+    };
+    [
+        made(points.to_vec(), ends.to_vec()),
+        made(
+            points.iter().rev().copied().collect(),
+            ends.iter().rev().map(|t| last - t).collect(),
+        ),
+    ]
+}
+
+/// A flat span and one that bends off the plane by many tolerances, the two one polynomial to the rounding of a
+/// height of 1 km or of the degree 31: only the flat one is in the plane. The bend's middle is
+/// `0.001 * 924 / 4096` off it, and `C(31, 15) / 2^31`. With the flat span after the bent one, before it,
+/// and before it through the wall's seam, where a third span is off the plane.
+#[test]
+fn a_span_that_bends_within_the_rounding_of_its_piece_is_not_in_the_plane() {
+    for (p, up, bent, bend) in [(12, 1e6, 18, 1e-3), (31, 0.0, 46, 1.0)] {
+        let mut points: Vec<[f64; 3]> = (0..=2 * p).map(|i| [i as f64, 0.0, up]).collect();
+        points[bent][2] += bend;
+        let [forth, back] = cornered(p, &points, &[0.0, 1.0, 2.0]);
+        assert_eq!(runs_of(&forth, up), Some(vec![[0.0, 1.0]]), "{p}");
+        assert_eq!(runs_of(&back, up), Some(vec![[1.0, 2.0]]), "{p}");
+
+        // the bent span first, then the way round, then the flat one up to the seam
+        let n = p as f64;
+        let mut ring: Vec<[f64; 3]> = points[p..].to_vec();
+        for i in 1..p {
+            ring.push([2.0 * n - 2.0 * i as f64, 0.0, up + 5.0]);
+        }
+        ring.extend_from_slice(&points[..=p]);
+        let [forth, back] = cornered(p, &ring, &[0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(runs_of(&forth, up), Some(vec![[2.0, 3.0]]), "{p}, seam");
+        assert_eq!(runs_of(&back, up), Some(vec![[0.0, 1.0]]), "{p}, seam");
+    }
+}
+
+/// Two knots one step apart on a polyline: it falls a millimetre to the plane between them, and lies in the plane
+/// from the second one on alone.
+#[test]
+fn a_span_between_two_knots_a_step_apart_is_not_read_as_the_next() {
+    let points = [
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [2.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+    ];
+    let (a, b) = (1.0 + f64::EPSILON, 1.0 + 2.0 * f64::EPSILON);
+    let [forth, back] = cornered(1, &points, &[0.0, a, b, 2.0]);
+    assert_eq!(runs_of(&forth, 0.0), Some(vec![[b, 2.0]]));
+    assert_eq!(runs_of(&back, 0.0), Some(vec![[0.0, 2.0 - b]]));
 }

@@ -24,6 +24,7 @@ use core::fmt;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
+use scx_num::wrap_angle;
 
 /// Highest degree of a [`Bezier`].
 pub const MAX_BEZIER_DEGREE: usize = 9;
@@ -423,15 +424,22 @@ impl Seg2 {
     /// The segment with its start moved to `q`: a line's or a curve's end control, or the angle
     /// an arc starts at, turned the least way (its circle and its end are kept, so `q` is on
     /// its circle).
+    ///
+    /// Exactly half a turn away, where both ways are as long, the start goes clockwise, as the end
+    /// does in [`Seg2::with_end`]: its angle is π less. The end stays, so the sweep is π more: a
+    /// counter-clockwise arc gets longer and a clockwise one shorter.
     #[must_use]
     pub fn with_start(&self, q: Point2) -> Self {
         self.reversed().with_end(q).reversed()
     }
 
     /// The segment with its end moved to `q`, as [`Seg2::with_start`] moves its start.
+    ///
+    /// Exactly half a turn away, where both ways are as long, an arc's end goes clockwise,
+    /// whichever way the arc runs: the sweep is π less. Angles are compared as they round, so that
+    /// takes in a `q` nearer to the half turn than an `f64` angle can tell.
     #[must_use]
     pub fn with_end(&self, q: Point2) -> Self {
-        use core::f64::consts::{PI, TAU};
         match *self {
             Self::Line { a, .. } => Self::Line { a, b: q },
             Self::Arc {
@@ -445,7 +453,9 @@ impl Seg2 {
                     centre,
                     radius,
                     start,
-                    sweep: sweep + ((turn + PI).rem_euclid(TAU) - PI),
+                    // Without adding π first, which rounds a turn just short of π up to a half
+                    // turn. The signs bring the turn into [-π, π), so a half turn is -π.
+                    sweep: sweep - wrap_angle(-turn),
                 }
             }
             Self::Cubic { p0, p1, p2, .. } => Self::Cubic { p0, p1, p2, p3: q },

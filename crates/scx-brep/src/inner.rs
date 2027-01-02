@@ -14,6 +14,7 @@
 //! answer the same question; the point itself may differ.
 
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -307,15 +308,10 @@ fn scan_runs(
     mut take: impl FnMut(Point2) -> bool,
 ) {
     let rings: Vec<Vec<Point2>> = face.loops.iter().map(|lp| ring_of(lp, samples)).collect();
-    let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
-    let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for p in rings.iter().flatten() {
-        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
-    if !(lo.x <= hi.x && lo.y <= hi.y) {
+    let Some(over) = Extent2d::hull(rings.iter().flatten().copied()) else {
         return;
-    }
+    };
+    let (lo, hi) = (over.min(), over.max());
     for across in [false, true] {
         for &f in scans {
             let mut hits = Vec::new();

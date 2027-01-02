@@ -13,14 +13,14 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::part42::geom::{self, Trim, TrimPreference};
 use scx_surface::{
-    RevolvedHalf, Surface, SweptCurve, SweptError, extruded, parameter_of, revolved,
+    RevolvedHalf, Surface, SweptCurve, SweptError, extruded, parameter_of, revolved_apart,
     revolved_halves,
 };
 
 use super::trims::runs_as_made;
 use super::{NotMade, Recognize, curve, point, surface_err, vec};
 use crate::import::{GeomCause, Waits};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 
 type Made = Result<(Surface, Option<Length>), NotMade>;
 
@@ -195,8 +195,8 @@ pub(crate) fn revolution(
         Err(NotMade::Waits(Waits::OtherCurve)) => return Err(NotMade::Waits(Waits::Revolution)),
         other => other?,
     };
-    let acc = rec.accuracy.length();
-    revolved(&g, c, v, acc, reach, corners, rec.budget, rec.stop)
+    let acc = [rec.as_kind(), rec.accuracy].map(Accuracy::length);
+    revolved_apart(&g, c, v, acc, reach, corners, rec.budget, rec.stop)
         .map_err(|e| made(&e, Waits::Revolution))
 }
 
@@ -243,13 +243,13 @@ pub(crate) fn revolution_on(
     mid: f64,
 ) -> Made {
     let v = axis.direction.map_or(Vec3::Z, vec);
-    let acc = rec.accuracy.length();
+    let acc = [rec.as_kind(), rec.accuracy].map(Accuracy::length);
     let mut g = generator(profile)?;
     g.mid = Some(mid);
     // The axis as written, its point and ratios: [`scx_surface::revolved`] turns a conic
     // about the foot of its centre and reads its side from these (t2 1220zzL3, 1220zzL6).
     let c = point(axis.origin);
-    revolved(&g, c, v, acc, reach, corners, rec.budget, rec.stop)
+    revolved_apart(&g, c, v, acc, reach, corners, rec.budget, rec.stop)
         .map_err(|e| made(&e, Waits::Revolution))
 }
 
@@ -266,7 +266,7 @@ pub(crate) fn extrusion(
         Err(NotMade::Waits(Waits::OtherCurve)) => return Err(NotMade::Waits(Waits::Extrusion)),
         other => other?,
     };
-    let acc = rec.accuracy.length();
+    let acc = rec.as_kind().length();
     extruded(&g, a, acc, reach, rec.budget, rec.stop).map_err(|e| made(&e, Waits::Extrusion))
 }
 

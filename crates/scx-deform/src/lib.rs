@@ -383,15 +383,7 @@ fn scaled_use(
         c.bound = c.bound * k;
         c
     };
-    let basis = match rec.basis {
-        Basis::Certified(c) | Basis::Unproven(c) => Basis::Unproven(up(c)),
-        b @ (Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => b,
-    };
+    let basis = rec.basis.unproven().map_cert(up);
     let acc = Accuracy::new(acc).ok_or(())?;
     Ok(Some(Arc::new(Recorded { acc, basis })))
 }

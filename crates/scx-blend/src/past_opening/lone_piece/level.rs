@@ -197,9 +197,10 @@ pub(crate) fn level_ends(
 ) -> Result<(Vec<LoneEnd>, Vec<Unread>), InsertError> {
     let mut budget = cx.budget();
     budget.charge(cx.scratch.charged().saturating_sub(before))?;
-    let start = budget.used();
+    let start = budget.uncounted();
     let found = read(body, asks, known, forms, &mut budget, cx);
-    cx.scratch.note_charged(budget.used().saturating_sub(start));
+    cx.scratch
+        .note_charged(budget.uncounted().saturating_sub(start));
     found
 }
 

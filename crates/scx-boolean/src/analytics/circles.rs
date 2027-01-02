@@ -36,6 +36,7 @@
 //! corner on one circle and the planes parallel (The NURBS Book, Piegl and Tiller, §7.3 and
 //! §7.5): a proof by structure, where the pin's recognisers sample.
 
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::vector3d::{Point3, Vec3};
@@ -88,17 +89,8 @@ pub(super) fn scaled_zero(net: &NurbsSurface<3>) -> Option<f64> {
 /// Whether `c` is one point within `tol` (the pin's `is_ncrv_degenerate`): its control points'
 /// box no wider than `tol` or `EFF_ZERO` scaled by the box's size, whichever is larger.
 fn degenerate(c: &NurbsCurve<3>, tol: f64) -> bool {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in c.points() {
-        for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            *l = l.min(x);
-            *h = h.max(x);
-        }
-    }
-    let size = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
-    let tol = tol.max(EFF_ZERO * (1.0 + size));
-    lo.iter().zip(&hi).all(|(l, h)| h - l <= tol)
+    Extent3d::hull(c.points().iter().map(|&p| Point3::from(p)))
+        .is_some_and(|b| b.is_point_sized(tol.max(EFF_ZERO * (1.0 + b.max_dimension()))))
 }
 
 /// One Bezier segment of a rational quadratic: its Euclidean control points, half sweep and

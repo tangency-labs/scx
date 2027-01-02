@@ -95,7 +95,7 @@ fn feature(b: &Brep) -> Findings {
 
 fn since(b: &Brep, base: &Brep) -> Findings {
     cx_run(b, |cx| {
-        scx_check::check_since(b, base, &[], cx, Scope::Feature).unwrap()
+        scx_check::check_since(b, base, None, &[], cx, Scope::Feature).unwrap()
     })
 }
 
@@ -104,7 +104,9 @@ fn edit(b: &Brep, base: &Brep) -> Findings {
 }
 
 fn edit_at(b: &Brep, base: &Brep, scope: Scope) -> Findings {
-    cx_run(b, |cx| scx_check::check_edit(b, base, cx, scope).unwrap())
+    cx_run(b, |cx| {
+        scx_check::check_edit(b, base, None, cx, scope).unwrap()
+    })
 }
 
 /// The gap findings (an edge against its ends, its uses and its faces).
@@ -181,9 +183,11 @@ fn same_as_feature(b: &Brep, base: &Brep, want: &BTreeSet<EdgeId>, planted: bool
     );
     assert!(edited.spent.work <= scoped.spent.work);
     let whole = edit(b, &nothing());
+    // and a look over the edges, to tell what is left of the base, 64 to a unit
+    let looks = b.edges().len().div_ceil(64) as u64;
     assert_eq!(
         (&whole.list, &whole.undecided, whole.spent.work),
-        (&plain.list, &plain.undecided, plain.spent.work)
+        (&plain.list, &plain.undecided, plain.spent.work + looks)
     );
     scoped
 }

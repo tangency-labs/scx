@@ -15,15 +15,17 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceSide};
 use scx_check::{Contacts, contract};
 use scx_mass::{RelAccuracy, area, outward, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
 use scx_num::math::Affine;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{StitchError, Stitched, Want, stitch};
-use scx_testkit::bodies::{Kind, generate};
+use scx_testkit::bodies::{Kind, generate, made};
 use scx_testkit::relations::explode;
 
 /// The unit block scaled to `side` and moved to `lo` on each axis.
@@ -203,6 +205,36 @@ fn shuffled(n: usize, mut seed: u64) -> Vec<usize> {
         v.swap(i, j);
     }
     v
+}
+
+/// A box whose side lies on the wall of the box it is in: its faces and the outer one's don't bound
+/// the open pocket, whose outer face has a hole, so the stitch refuses (issue 3746). The Boolean
+/// makes it: 1000 - 216, the holed face among the outer six and five in the pocket.
+#[test]
+fn a_pocket_the_stitch_refuses_is_open_by_the_boolean() {
+    let doc = Document::default();
+    let at = |o: [f64; 3], side: f64| {
+        let f = Frame::new(Point3::from_array(o), Vec3::Z, Vec3::X).unwrap();
+        let size = [Length::from_mm(side); 3];
+        made::block(&f, size, &doc).unwrap().body
+    };
+    let (outer, inner) = (at([0.0; 3], 10.0), at([4.0, 2.0, 2.0], 6.0));
+    let sheets: Vec<Brep> = [&outer, &inner]
+        .iter()
+        .flat_map(|b| explode(b).unwrap())
+        .collect();
+    let e = run(&sheets.iter().collect::<Vec<_>>()).unwrap_err();
+    assert!(e.to_string().contains("Boolean"), "{e}");
+
+    let pocket = boolean_of(&outer, &inner, BooleanOp::Subtract);
+    assert_eq!(pocket.faces().count(), 11);
+    assert!((vol(&pocket) - 784.0).abs() < 1e-9, "{}", vol(&pocket));
+    let mut plain = PlainCx::new();
+    let found = scx_check::check(&pocket, &mut plain.cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
 }
 
 #[test]

@@ -3337,15 +3337,7 @@ fn concave(bad: &InsertError) -> InsertError {
 /// chamfer, row `PF7078`) across its section, the side the round is on.
 fn past_the_rim(surface: &Surface, fbox: Extent2d, d: f64) -> (Surface, Extent2d) {
     match surface {
-        Surface::Plane(_) => {
-            let wide = Extent2d::from_bounds(
-                fbox.x_min() - d,
-                fbox.y_min() - d,
-                fbox.x_max() + d,
-                fbox.y_max() + d,
-            );
-            (surface.clone(), wide.unwrap_or(fbox))
-        }
+        Surface::Plane(_) => (surface.clone(), fbox.expanded(d).unwrap_or(fbox)),
         Surface::Nurbs(_) => extend_by_margin(surface, fbox, d),
         Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
             let across = SideMargins {

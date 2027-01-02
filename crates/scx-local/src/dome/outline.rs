@@ -5,8 +5,8 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
-use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::quadrature::gauss_legendre;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::Surface;
@@ -172,7 +172,8 @@ fn arc_length(c: &NurbsCurve<3>, meter: &mut Meter<'_>) -> Result<Option<f64>, L
         let [a, b] = w else { continue };
         meter.spend(1)?;
         let (half, mid) = (0.5 * (b - a), 0.5 * (a + b));
-        for &(x, weight) in &nodes {
+        // from the span's end back
+        for &(x, weight) in nodes.iter().rev() {
             let Ok([_, d]) = c.derivs::<2>(mid + half * x, Approach::Above) else {
                 return Ok(None);
             };
@@ -243,7 +244,7 @@ fn centre_of(
             let [a, b] = w else { continue };
             meter.spend(1)?;
             let (half, mid) = (0.5 * (b - a), 0.5 * (a + b));
-            for &(x, weight) in &nodes {
+            for &(x, weight) in nodes.iter().rev() {
                 let t = mid + half * x;
                 let [p, d] = piece
                     .run
@@ -274,29 +275,4 @@ fn centre_of(
         first[2] + cx * ex[2] + cy * ey[2],
     ];
     Ok(centre)
-}
-
-/// The nodes and weights of the `n`-point Gauss-Legendre rule on `[-1, 1]`, by Newton's
-/// method on the Legendre polynomial from the usual starting guesses.
-fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut x = fmath::cos(core::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5));
-        let mut dp = 1.0;
-        for _ in 0..100 {
-            let (mut p0, mut p1) = (1.0, x);
-            for k in 2..=n {
-                let kf = k as f64;
-                (p0, p1) = (p1, ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf);
-            }
-            dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
-            let dx = p1 / dp;
-            x -= dx;
-            if dx.abs() < 1e-16 {
-                break;
-            }
-        }
-        out.push((x, 2.0 / ((1.0 - x * x) * dp * dp)));
-    }
-    out
 }

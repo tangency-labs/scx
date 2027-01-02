@@ -29,12 +29,11 @@ fn direction(v: Vec2) -> Option<UnitVec2> {
 pub fn nearest_on_polylines(lines: &[Vec<Point2>], to: Point2) -> Option<Point2> {
     let mut best: Option<(f64, Point2)> = None;
     for (&a, &b) in lines.iter().flat_map(|l| l.iter().zip(l.iter().skip(1))) {
-        let run = b - a;
-        let along = run.dot(run);
+        let along = (b - a).length_squared();
         if along.is_nan() || along < LEAST_PIECE_SQ {
             continue;
         }
-        let foot = a + run * ((to - a).dot(run) / along).clamp(0.0, 1.0);
+        let (foot, _) = scx_num::line::nearest_on_segment_2d(to, a, b);
         let away = foot.distance(to);
         if away.is_finite() && best.is_none_or(|(least, _)| away < least) {
             best = Some((away, foot));

@@ -667,14 +667,8 @@ impl Chain {
         for &Link { step, length } in &self.links {
             let points = shared(paths, step);
             for (&(a, ta), &(b, tb)) in points.iter().zip(points.iter().skip(1)) {
-                let d = b - a;
-                let dd = d.length_squared();
-                let s = if dd > 0.0 {
-                    ((p - a).dot(d) / dd).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let gap = a.lerp(b, s).distance(p);
+                let (near, s) = scx_num::line::nearest_on_segment(p, a, b);
+                let gap = near.distance(p);
                 if gap < best {
                     (best, place) = (gap, from + (ta + (tb - ta) * s) * length);
                 }

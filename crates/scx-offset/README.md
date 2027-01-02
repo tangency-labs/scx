@@ -19,6 +19,10 @@ Moves faces along their normals: offset faces, hollowed bodies, and sheets thick
 - `offset_surface`, `certified_offset_net`, `mid_surface`.
 - `OffsetError`: for example `OffsetError::WallTooThin`.
 
+A flat face moved past the end of the face beside it stops there and says so. To cut through to the
+next face, or to rebuild a feature saved before there was a choice, pass a `PastEnd` to
+`offset_faces_with`: see [scx-local](../scx-local/README.md).
+
 A positive distance in `offset_faces` moves a face away from the material. A negative thickness in
 `shell` puts the wall inside the body.
 

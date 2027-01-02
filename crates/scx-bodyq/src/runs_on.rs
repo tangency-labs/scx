@@ -80,7 +80,7 @@ enum Seen {
 /// # Errors
 ///
 /// [`BodyqError::Cancelled`] when `stop` is set, before a budget that ran out is told;
-/// [`BodyqError::Exhausted`] where `budget` had no more than the reading used up, whatever its share;
+/// [`BodyqError::Exhausted`] where `budget` had less than the reading used up, whatever its share;
 /// and [`tangent_between`]'s refusals. A pair whose surfaces it does not support is left open.
 pub fn partners(
     curve: &Curve,
@@ -90,22 +90,14 @@ pub fn partners(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Partner>, BodyqError> {
-    let alone = share < budget.remaining();
-    let mut own = Budget::new(share.min(budget.remaining()));
+    // the share is the same whatever is left, so its answer is too (row PF13345)
+    let mut own = budget.part(share);
     let found = read_pairs(curve, interval, uses, &mut own, stop);
-    budget.record(if alone {
-        own.used().min(own.limit())
-    } else {
-        own.used()
-    });
-    let (found, whole) = found?;
-    if whole || alone {
-        Ok(found)
-    } else {
-        Err(BodyqError::Exhausted {
-            limit: budget.limit(),
-        })
+    let paid = budget.charge(own.charged().min(share));
+    if !matches!(found, Err(BodyqError::Cancelled)) {
+        paid?;
     }
+    found
 }
 
 /// What reading two uses of the edge on `curve` costs before anything is read: a unit, and what is
@@ -132,14 +124,14 @@ pub(crate) fn pair_cost(curve: &Curve, a: &AtEdge<'_>, b: &AtEdge<'_>) -> usize 
         .saturating_add(1)
 }
 
-/// [`partners`] on `budget`, and whether it reached every pair.
+/// [`partners`] on `budget`.
 fn read_pairs(
     curve: &Curve,
     interval: Extent1d,
     uses: &[AtEdge<'_>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<Partner>, bool), BodyqError> {
+) -> Result<Vec<Partner>, BodyqError> {
     // perf: three readings for a T, six for a cross, one bracket each where two do not run on
     pair_off(uses, |a, b| {
         stop.check()?;
@@ -166,6 +158,7 @@ fn read_pairs(
             Err(e) => Err(e),
         }
     })
+    .map(|(found, _)| found)
 }
 
 /// [`partners`] of `uses` by what `ask` says of two of them, `None` where it can read no more: it
@@ -427,8 +420,8 @@ mod tests {
     }
 
     /// A round edge's pair costs a unit to begin and two in its proof (review 1381H). A share of two
-    /// ends in the proof: two are booked, not three, and the caller goes on with the rest. A caller
-    /// with no more than that has run out itself, and a stop is told before either.
+    /// ends in the proof: two are booked, not three, and the caller goes on with the rest, if any. A
+    /// caller with less than that has run out itself, and a stop is told before either.
     #[test]
     fn a_share_that_ends_in_a_proof_books_no_more_than_the_share() {
         let mm = scx_num::units::Length::from_mm;
@@ -448,11 +441,11 @@ mod tests {
         let clear = Stop::new();
         let (found, used) = ask(3, 9, &clear);
         assert_eq!((found.unwrap(), used), (vec![Partner::None; 2], 3));
-        for had in [3, 5, 1000] {
+        for had in [2, 3, 5, 1000] {
             let (found, used) = ask(2, had, &clear);
             assert_eq!((found.unwrap(), used), (vec![Partner::Unclear; 2], 2));
         }
-        for (share, had) in [(2, 2), (5, 2), (2, 1), (1, 0)] {
+        for (share, had) in [(3, 2), (5, 2), (2, 1), (1, 0)] {
             let found = ask(share, had, &clear).0;
             let out = matches!(found, Err(BodyqError::Exhausted { limit }) if limit == had);
             assert!(out, "{share} of {had}: {found:?}");

@@ -399,10 +399,19 @@ fn edits(part: Part, by: &Affine, nets: bool, cx: &mut Cx<'_>) -> Said {
                         r: part.r + d,
                         ..part
                     };
+                    // As large as the one upright between them, the two chamfers leave its top a face of its own, which
+                    // touches the lid in a point and stays. The lid stops on their planes: of the quarter disc by its way it
+                    // takes the pyramid between the two.
+                    let own = part.corners.len() == 1 && part.rims.len() == 2;
+                    let stays = if own && part.r == part.big && d < 0.0 {
+                        PI / 4.0 * part.big * part.big * -d + d * d * d / 3.0
+                    } else {
+                        0.0
+                    };
                     let got = direct::move_faces(&b, &[f], motion, cx);
                     said.push((
                         format!("{name} {d} unnamed"),
-                        holds(told(got, |m| m.body), slid.volume(to), cx),
+                        holds(told(got, |m| m.body), slid.volume(to) + stays, cx),
                     ));
                 }
                 if named.is_empty() {

@@ -22,6 +22,9 @@ scx-boolean's `interference::a_crevice_pair_the_check_cannot_settle_is_owed_unde
 A blend's room check owes it too, in every mode (`scx_blend`'s `room::breaks`, row PF7422): a
 round run on past its edge's end grows a wall beside it, and a pair of that wall and a face near
 it that the crossing test could not settle is noted on the wall, which is not proved clear.
+Under Prove a check of an edit owes it where it goes by an earlier result that left pairs out (issue #2468):
+`check_since` lists the faces of each pair of two faces the edit left alone that no check before has asked, and
+`check_edit`, which asks no pair, those of a pair the earlier result had open or wrong and the edit touched.
 Owed: the face-pair part of `Scope::Full` (`scx_check::faces_cross`) on the pairs of the
 listed faces, after which the body is proved not to cross itself as `Scope::Full` proves it.
 Twin: scx-check::check_feature::a_deferred_feature_check_owes_the_untouched_pairs

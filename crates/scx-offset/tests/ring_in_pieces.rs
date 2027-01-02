@@ -467,6 +467,39 @@ fn a_ring_cut_beside_its_axis_owes_no_retry() {
     );
 }
 
+/// Rings cut beside the axis and aslant, all pieces moved in and out: the whole ring's volume (Pappus), a clean
+/// full check, and little work. Each cut's new edge is proved once, on pieces about as long as its own spans
+/// (issue #4160: each proved twice, on thousands of pieces).
+#[test]
+fn a_ring_cut_beside_its_axis_takes_little_work() {
+    let beside = |x: f64| (Point3::new(x, 0., 0.), Vec3::X);
+    let aslant = (Point3::ORIGIN, Vec3::new(0.5, 0., 1.));
+    for (major, minor, (at, n), most) in [
+        (10., 3., beside(2.), 125_000),
+        (10., 3., aslant, 330_000),
+        (2000., 300., beside(400.), 550_000),
+    ] {
+        let ring = run(|cx| scx_make::torus(&Frame::WORLD, mm(major), mm(minor), cx));
+        let b = split_at(&ring.unwrap().body, at, n);
+        for by in [-0.17 * minor, 0.17 * minor] {
+            let asks: Vec<_> = all(&b).into_iter().map(|f| (f, mm(by))).collect();
+            let made = run(|cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+            let name = format!("{major} {minor} {n:?} by {by}");
+            let checked = run(|cx| scx_check::check(&made.body, cx, scx_check::Scope::Full));
+            assert!(checked.unwrap().list.is_empty(), "{name}");
+            assert_eq!(all(&made.body), all(&b), "{name}");
+            let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+            let v = scx_mass::volume(&made.body, acc, &mut scratch, &mut budget, &Stop::new());
+            let want = 2. * PI * PI * major * powi(minor + by, 2);
+            let v = v.unwrap().value;
+            assert!((v - want).abs() < 1e-9 * want, "{name}: {v} not {want}");
+            let work = made.report.work;
+            assert!(work <= most, "{name}: {work}");
+        }
+    }
+}
+
 /// The looks at a cut ring and the way they choose are on one balance: the report tells all that was charged and
 /// nothing is left untold, and one unit less is spent.
 #[test]

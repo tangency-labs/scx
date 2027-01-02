@@ -2020,15 +2020,7 @@ pub(super) fn nearest(pieces: &[Piece], before: &[f64], q: Point2, tie: f64) -> 
 /// the piece's nearest point and the length of the piece before it.
 fn landing(p: &Piece, q: Point2) -> (f64, f64) {
     let t = match *p {
-        Piece::Line { a, b } => {
-            let d = b - a;
-            let l2 = d.dot(d);
-            if l2 > 0.0 {
-                ((q - a).dot(d) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        }
+        Piece::Line { a, b } => scx_num::line::nearest_on_segment_2d(q, a, b).1,
         Piece::Arc { c, from, sweep, .. } => {
             let d = q - c;
             let ang = fmath::atan2(d.y, d.x);

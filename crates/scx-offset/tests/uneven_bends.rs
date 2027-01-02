@@ -159,8 +159,8 @@ fn the_body_keeps_the_sheets_names_and_its_record() {
     }
 }
 
-/// `sheet` by 1 to each side with the stop set before.
-fn stopped(sheet: &Brep) -> Result<Done<scx_offset::Thickened>, OffsetError> {
+/// `sheet` thickened with the stop set before.
+fn stopped(sheet: &Brep, how: Thicken) -> Result<Done<scx_offset::Thickened>, OffsetError> {
     let (doc, settings) = (
         Document::default(),
         Settings::new().with_proofs(Proofs::Prove),
@@ -168,20 +168,18 @@ fn stopped(sheet: &Brep) -> Result<Done<scx_offset::Thickened>, OffsetError> {
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     stop.set();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    thicken(sheet, both(1.0), Join::Extend, &mut cx)
+    thicken(sheet, how, Join::Extend, &mut cx)
 }
 
 /// The least grant that builds gives the same body, one unit less ends as a spent budget, and a set stop as
 /// a stop.
-#[test]
-fn a_grant_one_short_and_a_stop_end_by_name() {
-    let sheet = stitched(&[wall(0.0, 20.0, [0.0, 10.0]), wall(60.0, 15.0, [3.0, 6.0])]);
-    let (whole, told) = granted(&sheet, both(1.0), u64::MAX);
+pub fn ends_by_name(sheet: &Brep, how: Thicken) {
+    let (whole, told) = granted(sheet, how, u64::MAX);
     let whole = vol(&whole.unwrap().body);
     let (mut short, mut enough) = (0, 64 * told);
     while enough - short > 1 {
         let grant = short.midpoint(enough);
-        match granted(&sheet, both(1.0), grant).0 {
+        match granted(sheet, how, grant).0 {
             Ok(done) => {
                 assert!((vol(&done.body) - whole).abs() < 1e-9, "{grant}");
                 enough = grant;
@@ -192,9 +190,15 @@ fn a_grant_one_short_and_a_stop_end_by_name() {
             }
         }
     }
-    assert!(granted(&sheet, both(1.0), enough).1 <= enough, "{enough}");
-    let ended = stopped(&sheet).unwrap_err();
+    assert!(granted(sheet, how, enough).1 <= enough, "{enough}");
+    let ended = stopped(sheet, how).unwrap_err();
     assert_eq!(ended.kind(), ErrorKind::Cancelled, "{ended:?}");
+}
+
+#[test]
+fn a_grant_one_short_and_a_stop_end_by_name() {
+    let sheet = stitched(&[wall(0.0, 20.0, [0.0, 10.0]), wall(60.0, 15.0, [3.0, 6.0])]);
+    ends_by_name(&sheet, both(1.0));
 }
 
 /// Outside a sharp bend of 60 degrees no square end comes into the corner, so a falling top and a slanted foot

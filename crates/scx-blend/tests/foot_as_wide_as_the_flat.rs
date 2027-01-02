@@ -531,7 +531,9 @@ fn a_short_grant_and_a_stop_end_the_foot_s_round() {
             .report
             .work;
         assert!(with(work).is_ok());
-        for grant in (0..16).map(|k| work * k / 16) {
+        // and a little under it, where the blend has little left to read
+        let under = (1..=20).map(|k| work - 10 * k).filter(|_| !part.twin);
+        for grant in (0..16).map(|k| work * k / 16).chain(under) {
             match with(grant) {
                 Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e:?}"),
                 Ok(m) => assert!(

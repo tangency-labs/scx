@@ -53,6 +53,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::UnitVec3;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::Approach;
 use scx_surface::{Surface, TorusPart};
 
@@ -1107,7 +1108,7 @@ fn passes(p: &Piece, angle: f64, turn: f64) -> Option<i8> {
     let ([a, b], clear) = (p.arc, p.pad + turn);
     let middle = 0.5 * (a + b);
     // Each angle from the middle of the arc, which is under half a turn.
-    let from = |angle: f64| (angle - middle + PI).rem_euclid(TAU) - PI;
+    let from = |angle: f64| wrap_angle(angle - middle);
     let (at, [s, e]) = (from(angle), p.ends.map(from));
     let between = b - a < PI && s.min(e) + clear < at && at < s.max(e) - clear;
     between.then_some(if s < e { 1 } else { -1 })

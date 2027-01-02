@@ -10,14 +10,14 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Document, Entity, FaceId};
-use scx_local::{Goes, LocalError, Motion, move_faces, say_left_standing};
+use scx_local::{Goes, LocalError, Motion, move_faces, move_faces_with, say_left_standing};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath::acos;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces, shell};
+use scx_offset::{Join, direct, offset_faces, offset_faces_with, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -180,17 +180,35 @@ fn moved(b: &Brep, z: f64, by: f64, volume: f64, want: &[[f64; 2]], foot: Foot<'
     };
     for proofs in [Proofs::Prove, Proofs::Sample] {
         run(proofs, |cx| {
-            let d = offset_faces(b, &[(face, mm(by))], Join::Extend, cx)
-                .unwrap_or_else(|e| panic!("offset {z} by {by}: {e:?}"));
+            let d = offset_faces_with(
+                b,
+                &[(face, mm(by))],
+                Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap_or_else(|e| panic!("offset {z} by {by}: {e:?}"));
             check(&d.body, &d.changes, &d.report.warnings, "offset", cx);
         });
         run(proofs, |cx| {
-            let d = direct::move_faces(b, &[face], Motion::Translate(Vec3::Z * by), cx)
-                .unwrap_or_else(|e| panic!("move {z} by {by}: {e:?}"));
+            let d = direct::move_faces_with(
+                b,
+                &[face],
+                Motion::Translate(Vec3::Z * by),
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap_or_else(|e| panic!("move {z} by {by}: {e:?}"));
             check(&d.body, &d.changes, &d.report.warnings, "move", cx);
         });
         run(proofs, |cx| {
-            match move_faces(b, &[face], Motion::Translate(Vec3::Z * by), cx) {
+            match move_faces_with(
+                b,
+                &[face],
+                Motion::Translate(Vec3::Z * by),
+                scx_local::PastEnd::AsBefore,
+                cx,
+            ) {
                 Ok(d) => check(&d.body, &d.changes, &d.report.warnings, "plain move", cx),
                 Err(LocalError::Refused(_)) => {}
                 Err(e) => panic!("plain move {z} by {by}: {e:?}"),

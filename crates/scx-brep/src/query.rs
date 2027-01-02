@@ -8,7 +8,7 @@ use core::convert::Infallible;
 
 use scx_curve::{AngleAxis, Curve, Curve2, CurveError, ParamShift};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
@@ -26,6 +26,7 @@ use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box};
 use crate::content::{Pay, in_blocks};
 use crate::id::ShellId;
 use crate::paying::READ_PER_UNIT;
+use crate::pcurve::last_digits_past;
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, FaceSide, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage, Vertex};
@@ -128,6 +129,16 @@ impl FaceRecord {
     #[must_use]
     pub fn winding_box_of_lifts(&self) -> Option<Extent2d> {
         Boundary::of(self).winding_hull()
+    }
+
+    /// A box holding every pcurve of loop `lp` as it is drawn, where a read of the boundary or an edit
+    /// has left one: nothing is evaluated for it. A point has zero winding about the loop where no lift
+    /// of it, moved by whole periods, lies in the box, as for [`Self::winding_box_of_lifts`] of the loop
+    /// alone.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn kept_loop_box(&self, lp: usize) -> Option<Extent2d> {
+        self.cells.loop_box(lp)
     }
 
     /// The extent the face's region actually reaches in uv, where its loops bound it from
@@ -327,11 +338,15 @@ impl UseGeom {
         stays
     }
 
-    /// [`UseGeom::stays`], told by `charge` how many weights, control points or spans it reads next,
-    /// at most [`READ_AT_ONCE`] and one more; its error ends the read. A chart's spline whose knots
+    /// [`UseGeom::stays`], told by `charge` how many weights, control points or spans it reads next:
+    /// at most 256 weights or points, or 257 spans. Its error ends the read. A chart's spline whose knots
     /// crowd on the pcurve's parameter, so that a part of it takes in more, is not read and not said to
     /// stay.
-    fn stays_by<E>(
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn stays_by<E>(
         &self,
         axis: ParamAxis,
         knot: f64,
@@ -1094,6 +1109,49 @@ pub struct CellSides<'a> {
     kept: Enclosed,
 }
 
+/// Loops on a surface, read as a face's region that need not stand in a body: what
+/// [`Face::cell_sides`] asks of a face.
+///
+/// What a face record keeps of its region is not emptied when its public loops are written. This holds
+/// a record of its own, made with nothing kept and never written, so its answers are those of the loops
+/// it was given.
+#[derive(Debug)]
+pub struct LoopsRegion(FaceRecord);
+
+impl LoopsRegion {
+    /// The region of `loops` on `surface`, `charge` asked before each step of the read
+    /// ([`Face::read_region_within`]).
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn read_by<E>(
+        surface: Surface,
+        loops: Vec<LoopRecord>,
+        charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        // whose shells it lies between is not asked
+        let rec = FaceRecord::new(surface, [ShellId::from_raw(0); 2], loops);
+        rec.region_by(charge)?;
+        Ok(Self(rec))
+    }
+
+    /// The loops it was given.
+    #[must_use]
+    pub fn loops(&self) -> &[LoopRecord] {
+        &self.0.loops
+    }
+
+    /// [`Face::cell_sides`] of the region.
+    #[must_use]
+    pub fn cell_sides(&self) -> CellSides<'_> {
+        CellSides {
+            rec: &self.0,
+            kept: Enclosed::default(),
+        }
+    }
+}
+
 impl CellSides<'_> {
     /// [`Face::side_of_cell`] of `cell`.
     pub fn side_of(&mut self, cell: Extent2d) -> Option<UvSide> {
@@ -1263,11 +1321,28 @@ pub(crate) fn face_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
                 .and_then(|g| g.accuracy.as_deref())
                 .map(|r| r.acc);
             match (held, u.bound.as_deref()) {
-                (Some(e), Some(b)) => e < b.acc,
+                (Some(e), Some(b)) => past_its_edge(e, b),
                 _ => true,
             }
         })
         .fold(None, |acc, u| worse(acc, u.bound.as_deref()))
+}
+
+/// Whether the gap a use's record bounds may be past its edge's record `held`: by the bound proved of it,
+/// which its accuracy may be wider than, but for the last digits the two are rounded by.
+fn past_its_edge(held: Accuracy, of_use: &Recorded) -> bool {
+    let acc = of_use.acc.length().mm();
+    let bound = match of_use.basis {
+        Basis::Certified(c) => c.bound.mm().min(acc),
+        Basis::Unproven(_)
+        | Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }
+        | Basis::Several(_) => acc,
+    };
+    bound > last_digits_past(held.length().mm())
 }
 
 /// How far to grow a box for `acc` under `resolution`, rounded up.
@@ -1729,6 +1804,46 @@ mod tests {
                     assert!(!geom.stays(fixed, 1.0_f64.next_down(), false));
                 }
             }
+        }
+    }
+
+    /// A record asked once and then given a hole keeps what it read of its old loops. A region of loops
+    /// answers for those it is given: the same from that record, from a clone of it and from a new one.
+    #[test]
+    fn a_region_of_loops_answers_for_the_loops_it_is_given() {
+        use crate::{EdgeId, EdgeUse, LoopsRegion};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+
+        let square = |corners: [[f64; 2]; 4], first: u32| {
+            let uses = (0..4_u32).zip(corners).map(|(i, [x, y])| {
+                let [p, q] = corners[(i as usize + 1) % 4];
+                let (a, b) = (Point2::new(x, y), Point2::new(p, q));
+                let curve = Curve2::Line(scx_curve::Line2::through(a, b).unwrap());
+                let interval = Extent1d::new(0.0, 1.0).unwrap();
+                let geom = UseGeom::Pcurve { curve, interval };
+                EdgeUse::new(EdgeId::from_raw(first + i), Sense::Forward, geom)
+            });
+            LoopRecord::new(uses.collect())
+        };
+        let surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let outer = square(
+            [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]],
+            0,
+        );
+        let hole = square([[-2.0, -2.0], [-2.0, 2.0], [2.0, 2.0], [2.0, -2.0]], 4);
+        let free = |_: u64| Ok::<_, Infallible>(());
+        let asked = |rec: &FaceRecord| {
+            let Ok(region) = LoopsRegion::read_by(rec.surface.clone(), rec.loops.clone(), free);
+            region.cell_sides().side_of_point(Point2::new(0.0, 0.0))
+        };
+        let mut warm = FaceRecord::new(surface.clone(), [ShellId::from_raw(0); 2], vec![outer]);
+        let Ok(()) = warm.region_by(free);
+        assert_eq!(asked(&warm), Some(UvSide::Inside));
+        warm.loops.push(hole);
+        let fresh = FaceRecord::new(surface, warm.sides, warm.loops.clone());
+        for rec in [&warm, &warm.clone(), &fresh] {
+            assert_eq!(asked(rec), Some(UvSide::Outside));
         }
     }
 }

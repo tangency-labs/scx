@@ -32,12 +32,7 @@ impl Iv {
 
     /// `self^2`, never below 0.
     pub(crate) fn sq(self) -> Self {
-        let p = self.0.mul_ulp(self.0);
-        if self.0.lo <= 0.0 && self.0.hi >= 0.0 {
-            Self(Ivl::new(0.0, p.hi))
-        } else {
-            Self(p)
-        }
+        Self(self.0.square_ulp())
     }
 
     /// The square roots of its non-negative part.

@@ -95,7 +95,9 @@
 //! **Reading.** As the analytic arms ([`crate::intersect`]): the stretches within `tol`
 //! (turning and monotone pieces, and a tolerance-wide stretch about each proved crossing) that
 //! touch in `t` form runs. A run reaching the curve's ends or the surface extent's edge at
-//! both of its ends is an [`CurveSurfaceHit::Overlap`]; otherwise a run with a turning piece is
+//! both of its ends is an [`CurveSurfaceHit::Overlap`]. So is a line's run along a straight piece
+//! of the surface that bends away smoothly past it, from the piece's one side to its other
+//! ([`straight`], #1980); otherwise a run with a turning piece is
 //! one [`Contact::Tangent`] at its nearest possible turning point (the crossings inside are
 //! the same touch at the tolerance); otherwise its crossings are [`Contact::Crossing`], a run
 //! that is only a curve end a crossing at that end, also where its feet lie on a side line of the
@@ -164,6 +166,7 @@ mod over_seam;
 mod rim;
 pub(crate) mod seeded;
 mod side_touch;
+mod straight;
 mod stretches;
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
@@ -203,6 +206,19 @@ const ALONG_PIECES: u32 = 1 << 15;
 /// most. Past it the call is [`SurfaceError::Undecided`], as it was at the first such box. It bounds
 /// these boxes alone, not those a search cuts before it is at the floor.
 const FINE_BOXES: u32 = 256;
+
+/// The most boxes of one range of the curve whose feet are asked for over a box with room for their
+/// image ([`Search::foot_roomy`]) where no narrower one proves them. A weld's corner whose face ends on
+/// a side of 0.01 mm, a thousand tolerances, asks for some hundreds. Beside a side of a hundred
+/// tolerances each such proof settles so little that without a limit two million units ran out. Past it
+/// a box is cut on as if it had none.
+const ROOMS: u32 = 1 << 12;
+
+/// The widest image, in [`Search::finest`], of a box asked for its feet over the box with room for
+/// them: twice the widest such proof seen over the corners of 162 welds (32). Wider ones only failed
+/// there, and split for less. Measured at the resolution, not at a wider tolerance: a corner read at
+/// 0.01 (PF10217) asked at a thousand and proved none of 4,096.
+const ROOM_FLOORS: f64 = 64.0;
 
 /// The most bisections that place a crossing or a turning point by sign.
 const BISECTIONS: u32 = 64;
@@ -1787,16 +1803,8 @@ fn clamped_at(knots: &[f64], degree: usize, at_max: bool) -> bool {
 /// Whether `p` is certainly within `tol` of the segment `a b`: of its point at the clamped
 /// projection of `p`'s middle, each enclosed by intervals.
 fn near_segment(p: V3, a: V3, b: V3, tol: f64) -> bool {
-    let mid = |x: V3| x.map(Ivl::mid);
-    let ([px, py, pz], [ax, ay, az], [bx, by, bz]) = (mid(p), mid(a), mid(b));
-    let d = [bx - ax, by - ay, bz - az];
-    let e = [px - ax, py - ay, pz - az];
-    let dd = d.iter().map(|x| x * x).sum::<f64>();
-    let s = if dd > 0.0 {
-        (e.iter().zip(&d).map(|(x, y)| x * y).sum::<f64>() / dd).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let mid = |x: V3| Point3::from_array(x.map(Ivl::mid));
+    let (_, s) = scx_num::line::nearest_on_segment(mid(p), mid(a), mid(b));
     let s = Ivl::from(s);
     let [a0, a1, a2] = a;
     let [b0, b1, b2] = b;
@@ -1810,12 +1818,6 @@ fn near_segment(p: V3, a: V3, b: V3, tol: f64) -> bool {
 
 fn v3(v: Vec3<Ivl>) -> V3 {
     [v.x, v.y, v.z]
-}
-
-/// `x^2`, its least value 0 where `x` holds 0.
-fn square(x: Ivl) -> Ivl {
-    let m = Ivl::new(x.mig(), x.mag());
-    m * m
 }
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -1911,7 +1913,7 @@ fn width(x: Ivl) -> f64 {
 
 /// `m^-1 r` for a symmetric `m`, by Cramer's rule; `None` where its determinant may be 0.
 fn solved([[a, b], [_, d]]: [[Ivl; 2]; 2], [x, y]: [Ivl; 2]) -> Option<[Ivl; 2]> {
-    let det = a * d - square(b);
+    let det = a * d - b.square();
     excludes_zero(det).then(|| [(d * x - b * y) / det, (a * y - b * x) / det])
 }
 
@@ -2324,8 +2326,8 @@ struct Edge {
     /// Where `|delta|` is past this, the piece is farther than `tol` from the face. Negative
     /// where every `|delta|` is.
     far: f64,
-    /// Whether the feet's reach past the side is enclosed to a small part of `tol`
-    /// ([`EDGE_PARTS`]): cutting the piece tells no more.
+    /// Whether the feet's reach past the side is proved above 0 and enclosed to a small part of
+    /// `tol` ([`EDGE_PARTS`]): cutting the piece tells no more.
     narrow: bool,
 }
 
@@ -2883,7 +2885,12 @@ impl<'a> Search<'a> {
 
     /// Charges one step: the units of [`Self::step_cost`].
     fn tick(&self, budget: &mut Budget) -> Result<(), Halt> {
-        budget.charge(self.step_cost).map_err(Halt::Exhausted)?;
+        self.pay(self.step_cost, budget)
+    }
+
+    /// Charges `units` before the work they stand for, and asks the stop.
+    fn pay(&self, units: u64, budget: &mut Budget) -> Result<(), Halt> {
+        budget.charge(units).map_err(Halt::Exhausted)?;
         self.stop.check().map_err(|_| Halt::Stopped)
     }
 
@@ -3248,12 +3255,12 @@ impl<'a> Search<'a> {
         let axis = |a: Vec3| [Ivl::from(a.x), Ivl::from(a.y), Ivl::from(a.z)];
         let [a, b, h] = [*f.x(), *f.y(), *f.z()].map(|d| dot(w, axis(d)));
         let r = k.radius().mm();
-        let rho = (square(a) + square(b)).sqrt();
+        let rho = (a.square() + b.square()).sqrt();
         let off = rho - Ivl::from(r);
         // the frame's axes are unit and square to the rounding: a few ulps of the lengths
         let reach = w.iter().map(|c| c.mag()).sum::<f64>() + r;
         let far = self.tol + 8.0 * f64::EPSILON * reach;
-        (square(off) + square(h)).lo > far * far * (1.0 + 4.0 * f64::EPSILON)
+        (off.square() + h.square()).lo > far * far * (1.0 + 4.0 * f64::EPSILON)
     }
 
     /// Whether the patch over the box `x` is proved farther than `tol` from the curve over its
@@ -3274,7 +3281,7 @@ impl<'a> Search<'a> {
         let turn = cross(back, d).map(|c| c * dt);
         let [a, b, c] = cross(sub(e.s, on), d);
         let [p, q, r] = turn;
-        let across = square(a + p) + square(b + q) + square(c + r);
+        let across = (a + p).square() + (b + q).square() + (c + r).square();
         across.lo > (self.tol_squared() * dot(d, d)).hi
     }
 
@@ -3692,8 +3699,11 @@ impl<'a> Search<'a> {
     }
 
     /// A box about `y` with room for the operator's own rounding, and the box in it that holds
-    /// the foot in `y` of every `t` in `ts`, where that foot is already proved to be the only one
-    /// in `y` for a `t` range holding `ts`; `None` where the test proves none.
+    /// the one foot in that room of every `t` in `ts`; `None` where the test proves none.
+    ///
+    /// It is asked where a foot in `y` is already proved to be the only one there, for a `t` range
+    /// holding `ts`, and by [`Self::search_range`] before that is known. The first image only chooses
+    /// the room: that there is one foot, and only one, is what the test over the room proves.
     ///
     /// `y` is a proved foot box grown by a rounding. Where the curve runs along a parameter line it
     /// is as narrow across it as that proof's rounding, and Krawczyk's image, whose width there is
@@ -3883,6 +3893,8 @@ impl<'a> Search<'a> {
         let bend = self.bend(job, [cu, cv], t0);
         let mut proved: Vec<[Ivl; 3]> = Vec::new();
         let mut stack = vec![start];
+        // The feet still proved over a box with room for their image.
+        let mut rooms = ROOMS;
         while let Some(x) = stack.pop() {
             self.tick(budget)?;
             if proved.iter().any(|r| within(&x, r)) {
@@ -3941,15 +3953,16 @@ impl<'a> Search<'a> {
                 if self.clear_of(job, &x, &e) || self.off_tangent(&x, &e) || self.at_pole(job, &x) {
                     continue;
                 }
-                // The feet of `T` proved over up to three boxes, in a fixed order: the two of
-                // `foot_boxes`, then on small boxes the one about the feet's path. Refinement,
+                // The feet of `T` proved over up to four boxes, in a fixed order: the two of
+                // `foot_boxes`, then on small boxes the one about the feet's path, then
+                // the first with room for its image (`foot_roomy`). Refinement,
                 // not a retry (rf2 ruling, 12-05): 1. each box gets the same certified
                 // Krawczyk test (`foot_tight`), with no looser terms; 2. the boxes are stated
-                // up front and bounded (two, the path box only below `FOOT_PATH_FLOORS`
-                // floors); 3. the answer never leaves the patch's clip: feet are kept only
+                // up front and bounded (two, the other two only below `FOOT_PATH_FLOORS` and
+                // `ROOM_FLOORS` floors); 3. the answer never leaves the patch's clip: feet are kept only
                 // where `k` meets `U x V` here, and the pending analysis drops a foot box
                 // that misses `job.clip` (`Search::feet`).
-                let found = self
+                let mut found = self
                     .foot_boxes(job, &x)
                     .into_iter()
                     .flatten()
@@ -3963,6 +3976,21 @@ impl<'a> Search<'a> {
                         let y = self.foot_path(job, &x)?;
                         self.foot_tight(job, y, t).map(|k| Found::Feet(y, k))
                     });
+                // Beside a side of the patch hardly longer than `tol` the image of a small box is wider
+                // than the box, whatever it is cut to: it is proved over the box with room for
+                // that image, which holds `U x V` as the others do.
+                // perf: one image and one proof, charged as a box is, per small box that none of
+                // the three boxes settles, at most `ROOMS` a range; asked only at the floor, a
+                // weld's corner took 50 s for 0.5.
+                let small =
+                    e.reach.iter().fold(0.0_f64, |m, &r| m.max(r)) <= ROOM_FLOORS * self.finest;
+                if found.is_none() && small && rooms > 0 {
+                    rooms -= 1;
+                    self.tick(budget)?;
+                    found = (self.foot_boxes(job, &x).into_iter().flatten().next())
+                        .and_then(|y| self.foot_roomy(job, y, t))
+                        .map(|(room, k)| Found::Feet(room, k));
+                }
                 if let Some(Found::Empty) = found {
                     continue;
                 }
@@ -5653,8 +5681,8 @@ impl<'a> Search<'a> {
             let half = Ivl::from(0.5);
             let first = sum(times(fu, a), times(fv, b));
             let second = sum(
-                sum(times(suu, half * square(a)), times(suv, a * b)),
-                times(svv, half * square(b)),
+                sum(times(suu, half * a.square()), times(suv, a * b)),
+                times(svv, half * b.square()),
             );
             sub(first, second)
         };
@@ -5668,9 +5696,10 @@ impl<'a> Search<'a> {
         };
         let (g11, g12, g22) = (dot(su, su), dot(su, sv), dot(sv, sv));
         let (lu, lv) = (Ivl::from(du.lo), Ivl::from(dv.lo));
-        let mut least = square(lu * Ivl::from(hu))
+        let mut least = (lu * Ivl::from(hu))
+            .square()
             .lo
-            .max(square(lv * Ivl::from(hv)).lo);
+            .max((lv * Ivl::from(hv)).square().lo);
         if du.lo > 0.0 && dv.lo > 0.0 {
             let lean = g12 * Ivl::from(gu * gv);
             if (lean * lu + g22 * lv).lo >= 0.0 && (lean * lv + g11 * lu).lo >= 0.0 {
@@ -5691,7 +5720,7 @@ impl<'a> Search<'a> {
                 let rises = (dot(e, s) * g * Ivl::from(sign)).lo > 0.0;
                 let by = (dot(e, step) * g / dot(e, e).sqrt()).lo;
                 if rises && by > 0.0 {
-                    square(Ivl::from(by)).lo
+                    Ivl::from(by).square().lo
                 } else {
                     0.0
                 }
@@ -5735,7 +5764,7 @@ impl<'a> Search<'a> {
                     let rises = |s: V3, sign: f64| (dot(e, s) * Ivl::from(sign)).lo > 0.0;
                     let by = (dot(e, step) / dot(e, e).sqrt()).lo;
                     if by > 0.0 && rises(su, pu) && rises(sv, pv) {
-                        least = least.max(square(Ivl::from(by)).lo);
+                        least = least.max(Ivl::from(by).square().lo);
                     }
                     corners.push([a, b]);
                 }
@@ -5766,25 +5795,28 @@ impl<'a> Search<'a> {
         };
         let tol2 = self.tol_squared();
         // `x` with `x^2 + 2 x b = tol^2 - at^2`: from below with `b`, from above with `-b`
-        let up_to = |at: Ivl, b: f64| (tol2 - at + square(Ivl::from(b))).sqrt();
+        let up_to = |at: Ivl, b: f64| (tol2 - at + Ivl::from(b).square()).sqrt();
         let (mut out, mut near) = (f64::INFINITY, -1.0_f64);
         for [a, b] in corners.into_iter().chain([[a, b]]) {
             let by = long(a, b);
             out = out.min(by);
             if by <= self.tol {
                 let b = bend(a.mag(), b.mag());
-                near = near.max((up_to(square(Ivl::from(by)), b) - Ivl::from(b)).lo);
+                near = near.max((up_to(Ivl::from(by).square(), b) - Ivl::from(b)).lo);
             }
         }
         let far = most.map_or(self.tol, |[a, b]| {
             let b = bend(a, b);
-            if (Ivl::from(least) - square(Ivl::from(b))).lo > tol2.hi {
+            if (Ivl::from(least) - Ivl::from(b).square()).lo > tol2.hi {
                 -1.0
             } else {
                 (up_to(Ivl::from(least), b) + Ivl::from(b)).hi.min(self.tol)
             }
         });
-        let narrow = out - Ivl::from(least).sqrt().lo <= self.tol / EDGE_PARTS;
+        // With no least reach above 0 (feet on both sides of the side's line, or partials that
+        // give no height) the piece is cut on, however small the most is: its halves may lie on
+        // one side each.
+        let narrow = least > 0.0 && out - Ivl::from(least).sqrt().lo <= self.tol / EDGE_PARTS;
         let edge = (near.is_finite() && far.is_finite()).then_some(Edge { near, far, narrow });
         (edge, k)
     }
@@ -6014,6 +6046,7 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        self.join_along(&mut runs, budget)?;
         let (lo_end, hi_end) = if self.closed {
             (self.range.lo, self.range.hi)
         } else {
@@ -6144,6 +6177,31 @@ impl<'a> Search<'a> {
                 }
                 _ => (s_lo, s_hi),
             };
+            // #1980: a run that goes on past both ends of a straight piece of the surface, or past one
+            // of them, is the stretch along that piece and no touch: it ends where the surface
+            // starts to bend away, as at a crease. The run's crossings are that one contact, as
+            // they are a touch's: just past such an end the line stands off by the rounding alone,
+            // whose sign says nothing.
+            // A line's end on the span beside such a piece, where the surface already bends away, makes a
+            // run with no turn: the line lies along it there all the same (row PF13385).
+            // perf: not for the run about a place where the line only ends on the surface.
+            let starts = || {
+                (self.c.as_line()).is_some_and(|l| {
+                    (hi - lo) * l.direction().length() > 2.0 * flat::NEAR_TOLS * self.tol
+                }) && !self.closed
+                    && (reaches(run, true) || reaches(run, false))
+            };
+            let along = if !whole
+                && (s_lo.is_none() || s_hi.is_none())
+                && (run.iter().any(|s| s.turning) || starts())
+            {
+                self.lies_along(run, [s_lo.is_none(), s_hi.is_none()], budget)?
+            } else {
+                None
+            };
+            let (s_lo, s_hi) = along.map_or((s_lo, s_hi), |[from, to]| {
+                (s_lo.or(Some(Some(from))), s_hi.or(Some(Some(to))))
+            });
             // PF2712: a run from the curve's end whose feet are proved past the extent wherever
             // the curve is beyond the end's coincidence leaves the surface there: no overlap,
             // the end's own contact (a G1 profile's edge leaving its vertex over a wall's corner,
@@ -6250,9 +6308,9 @@ impl<'a> Search<'a> {
                 let (low, high) = (met().fold(low, f64::min), met().fold(high, f64::max));
                 let t = Extent1d::new(low, high).ok_or(Halt::Undecided(low))?;
                 // Only the crossings the overlap holds are part of it: one past its ends stays
-                // a hit of its own.
+                // a hit of its own, but for a stretch along a straight piece (above).
                 for &(j, at, _) in &of_run {
-                    if (low..=high).contains(&at)
+                    if (along.is_some() || (low..=high).contains(&at))
                         && let Some(a) = absorbed.get_mut(j)
                     {
                         *a = true;

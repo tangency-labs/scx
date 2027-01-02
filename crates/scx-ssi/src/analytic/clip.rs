@@ -1330,6 +1330,27 @@ impl<'a> Clip<'a> {
     /// The spans of the curve's parameter inside both extents, between the crossings
     /// `cuts`, neighbours merged.
     fn spans(&self, shape: &Shape, mut cuts: Vec<f64>) -> Vec<[f64; 2]> {
+        // A generator drawn from a cone's apex is a ray. An angular side
+        // nearly parallel to it can cut the line just past the apex by
+        // rounding. The middle of that extra span can pass the tolerance
+        // test below even when its end is well off the cone (issue 4164).
+        // Require the very origin used to construct the generator, not
+        // a point near it. The apex plane then cuts at exactly zero.
+        // On this nappe the radius k * t * (d . z) is non-negative.
+        if let Shape::Line { o, d } = *shape {
+            for part in [&self.a, &self.b] {
+                if let Region::Revolved {
+                    axes,
+                    kind: Revolved::Cone { r, k },
+                    ..
+                } = part.region
+                    && o == axes.point([0.0, 0.0, -r / k])
+                {
+                    let rise = k.signum() * d.dot(axes.z);
+                    cuts.retain(|&t| t * rise >= 0.0);
+                }
+            }
+        }
         cuts.sort_by(f64::total_cmp);
         // A crossing of two sides at once (as where two extents abut across the curve).
         let mut doubled: Vec<f64> = cuts

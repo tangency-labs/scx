@@ -328,7 +328,7 @@ fn side(
     {
         return None;
     }
-    let generator = clipped(whole, v)?;
+    let generator = whole.trimmed(v.intersect(whole.domain())?).ok()?;
     let radial: Vec<Vec3> = generator
         .points()
         .iter()
@@ -353,22 +353,6 @@ fn side(
         revolution,
         sense,
     })
-}
-
-/// `g` over `v` (inside its domain), split at `v`'s ends where they are inside.
-pub(super) fn clipped(g: NurbsCurve<3>, v: Extent1d) -> Option<NurbsCurve<3>> {
-    let d = g.domain();
-    let g = if v.min() > d.min() && v.min() < d.max() {
-        g.split(v.min()).ok()?.1
-    } else {
-        g
-    };
-    let d = g.domain();
-    if v.max() > d.min() && v.max() < d.max() {
-        Some(g.split(v.max()).ok()?.0)
-    } else {
-        Some(g)
-    }
 }
 
 /// How many turns from the base turn a face's angles are no longer read: the surface is evaluated

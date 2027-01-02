@@ -71,6 +71,7 @@ use core::fmt;
 use std::borrow::Cow;
 use std::collections::BinaryHeap;
 
+use scx_num::binomial::binomial;
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -320,17 +321,6 @@ fn blossom(
     })
 }
 
-/// The binomial coefficient, each step an integer and so exact.
-#[allow(clippy::cast_precision_loss)] // small counts
-fn binom(n: usize, k: usize) -> f64 {
-    let mut v = 1.0_f64;
-    for i in 0..k.min(n.saturating_sub(k)) {
-        v *= (n - i) as f64;
-        v /= (i + 1) as f64;
-    }
-    v
-}
-
 /// `2^64`.
 const FAR: f64 = 18_446_744_073_709_551_616.0;
 
@@ -424,17 +414,17 @@ impl Span {
         let n = 2 * p - 1;
         let cone = (0..=n)
             .map(|kk| {
-                let norm = binom(n, kk);
+                let norm = binomial(n, kk);
                 let lam = (0..p)
                     .filter_map(|i| {
                         let jj = kk.checked_sub(i).filter(|&jj| jj <= p)?;
-                        Some((i, jj, binom(p - 1, i) * binom(p, jj) / norm))
+                        Some((i, jj, binomial(p - 1, i) * binomial(p, jj) / norm))
                     })
                     .collect();
                 let mu = (0..=p)
                     .filter_map(|i| {
                         let jj = kk.checked_sub(i).filter(|&jj| jj < p)?;
-                        Some((i, jj, binom(p, i) * binom(p - 1, jj) / norm))
+                        Some((i, jj, binomial(p, i) * binomial(p - 1, jj) / norm))
                     })
                     .collect();
                 (lam, mu)

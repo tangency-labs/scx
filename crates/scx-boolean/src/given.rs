@@ -50,7 +50,8 @@
 //! `intersect_curve`. Everything else runs as in [`boolean`](crate::boolean). So with true
 //! facts the body and changes are [`boolean`](crate::boolean)'s; only the work charged is
 //! less (the bound's one unit against two root isolations per piece), and a budget too
-//! small for `boolean` may suffice here.
+//! small for `boolean` may suffice here. But for two flat faces that stand exactly the resolution apart:
+//! those [`boolean`](crate::boolean) reads as two places (#3964), and a `FaceOnFace` says that they are one.
 //!
 //! **A false fact changes nothing silently.** A stated fact is false exactly when the test
 //! it stands for disagrees: the roots find the edge leaving the surface, or stage 4 finds
@@ -655,6 +656,11 @@ impl Given {
             whole.extend(rails.into_iter().filter(|r| along.contains(&r.edge)));
         }
         Ok(Rails(whole))
+    }
+
+    /// The pairs of faces stated to lie on one another ([`Fact::FaceOnFace`]), `a`'s face first.
+    pub(crate) fn faces(&self) -> impl ExactSizeIterator<Item = (FaceId, FaceId)> + '_ {
+        self.faces.iter().map(|&(a, b, _)| (a, b))
     }
 
     /// How the test of `edge` of `side` against `face` is to be read, if a fact covers it.

@@ -30,6 +30,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Curve2;
@@ -547,12 +548,12 @@ pub(crate) fn chorded(
     let bound = |a: &Sample, b: &Sample| -> (f64, [f64; 2], Sample) {
         let m = 0.5 * (a.0 + b.0);
         let (q, dq) = at(m);
-        let mut sag = point_segment(q, a.1, b.1);
+        let mut sag = distance_to_segment_2d(q, a.1, b.1);
         let mut depth = [a.2.min(b.2).min(dq), a.2.max(b.2).max(dq)];
         if let Some(h) = spans.as_ref().and_then(|s| s.hull([a.0, b.0])) {
             for x in h {
                 let (p, d) = lens.image(x);
-                sag = sag.max(point_segment(p, a.1, b.1));
+                sag = sag.max(distance_to_segment_2d(p, a.1, b.1));
                 depth = [depth[0].min(d), depth[1].max(d)];
             }
         }
@@ -693,7 +694,8 @@ impl Spans {
     }
 
     /// Points whose hull holds the curve over `r`: the control points of its Bézier spans cut
-    /// to `r` (de Casteljau); `None` when no span holds any of `r` or a weight is not positive.
+    /// to `r` ([`scx_nurbs::bezier::part`]); `None` when no span holds any of `r` or a weight is
+    /// not positive.
     fn hull(&self, r: [f64; 2]) -> Option<Vec<Point3>> {
         let first = self.spans.partition_point(|(s, _)| s[1] <= r[0]);
         let mut out = Vec::new();
@@ -706,16 +708,11 @@ impl Spans {
             if !(b > a && len > 0.0) {
                 continue;
             }
-            let (fa, fb) = (
-                ((a - span[0]) / len).clamp(0.0, 1.0),
-                ((b - span[0]) / len).clamp(0.0, 1.0),
-            );
+            let (fa, fb) = ((a - span[0]) / len, (b - span[0]) / len);
             if fb <= fa {
                 continue;
             }
-            let (left, _) = scx_nurbs::bezier::split(ctrl, fb).ok()?;
-            let (_, part) = scx_nurbs::bezier::split(&left, fa / fb).ok()?;
-            for q in part {
+            for q in scx_nurbs::bezier::part(ctrl, [fa, fb]).ok()? {
                 if q[3] <= 0.0 || !q[3].is_finite() {
                     return None;
                 }
@@ -724,11 +721,6 @@ impl Spans {
         }
         (!out.is_empty()).then_some(out)
     }
-}
-
-/// The distance from `p` to the segment from `a` to `b`.
-pub(crate) fn point_segment(p: Point2, a: Point2, b: Point2) -> f64 {
-    p.distance(scx_num::line::nearest_on_segment_2d(p, a, b).0)
 }
 
 /// The distance between the segments `a0 a1` and `b0 b1` (0 when they cross).
@@ -742,10 +734,10 @@ pub(crate) fn segment_gap(a0: Point2, a1: Point2, b0: Point2, b1: Point2) -> f64
     if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
         return 0.0;
     }
-    point_segment(a0, b0, b1)
-        .min(point_segment(a1, b0, b1))
-        .min(point_segment(b0, a0, a1))
-        .min(point_segment(b1, a0, a1))
+    distance_to_segment_2d(a0, b0, b1)
+        .min(distance_to_segment_2d(a1, b0, b1))
+        .min(distance_to_segment_2d(b0, a0, a1))
+        .min(distance_to_segment_2d(b1, a0, a1))
 }
 
 /// A coordinate below `1e-100` in size is rounding noise around 0, which `scx_planar`'s
@@ -878,7 +870,10 @@ mod tests {
                 for i in 0..=8 {
                     let t = q.t[0] + (q.t[1] - q.t[0]) * f64::from(i) / 8.0;
                     let at = lens.image(c.point(t)).0;
-                    assert!(point_segment(at, start, end) <= q.sag + 1e-9, "{t}");
+                    assert!(
+                        distance_to_segment_2d(at, start, end) <= q.sag + 1e-9,
+                        "{t}"
+                    );
                 }
             }
         }
@@ -947,7 +942,10 @@ mod tests {
                 for i in 0..=16 {
                     let t = p.t[0] + (p.t[1] - p.t[0]) * f64::from(i) / 16.0;
                     let q = lens.image(curve.point(t)).0;
-                    assert!(point_segment(q, start, end) <= p.sag + 1e-12, "{t}: {p:?}");
+                    assert!(
+                        distance_to_segment_2d(q, start, end) <= p.sag + 1e-12,
+                        "{t}: {p:?}"
+                    );
                 }
             }
         }

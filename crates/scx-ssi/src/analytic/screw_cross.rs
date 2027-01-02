@@ -66,7 +66,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::bezier::{elevate, product_matrix, split};
+use scx_nurbs::bezier::{self, elevate, product_matrix};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Definition, Generator, Motion, Procedural, Surface};
 
@@ -261,7 +261,7 @@ fn spans_of(
     (o, z): (Point3, Vec3),
     r: f64,
 ) -> Option<Vec<Span>> {
-    let [so, sd] = rows.each_ref().map(scx_nurbs::bezier::bezier_spans);
+    let [so, sd] = rows.each_ref().map(bezier::bezier_spans);
     let (so, sd) = (so?, sd?);
     let knots: Vec<f64> = rows[0]
         .knot_vector()
@@ -436,7 +436,7 @@ impl Ctx<'_> {
             return Some(false);
         };
         let w = part(&s.w, x)?;
-        for rows in [part3(&s.x0, x)?, part3(&s.x1, x)?] {
+        for rows in [bezier::part(&s.x0, x).ok()?, bezier::part(&s.x1, x).ok()?] {
             let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
             for (p, &wk) in rows.iter().zip(&w) {
                 if !(wk > 0.0) {
@@ -498,8 +498,8 @@ impl Ctx<'_> {
                 a: lift(&s.a)?,
                 b: lift(&s.b)?,
                 c: lift(&s.c)?,
-                x0: part3(&s.x0, x)?,
-                x1: part3(&s.x1, x)?,
+                x0: bezier::part(&s.x0, x).ok()?,
+                x1: bezier::part(&s.x1, x).ok()?,
                 w: part(&s.w, x)?,
             };
             let [ta, tb] = s.t;
@@ -748,7 +748,7 @@ impl Polys {
     /// The two halves.
     fn halves(&self) -> Option<(Self, Self)> {
         let h = |c: &[f64]| Some((part(c, [0.0, 0.5])?, part(c, [0.5, 1.0])?));
-        let h3 = |c: &[[f64; 3]]| Some((part3(c, [0.0, 0.5])?, part3(c, [0.5, 1.0])?));
+        let h3 = |c: &[[f64; 3]]| bezier::split(c, 0.5).ok();
         let (a, b, c, x0, x1, w) = (
             h(&self.a)?,
             h(&self.b)?,
@@ -815,7 +815,7 @@ fn interpolate(nodes: &[f64], values: &[f64]) -> Option<Vec<f64>> {
         .zip(values)
         .map(|(&x, &y)| {
             let mut row: Vec<f64> = (0..=deg)
-                .map(|k| scx_nurbs::bezier::bernstein(deg, k, x).unwrap_or(f64::NAN))
+                .map(|k| bezier::bernstein(deg, k, x).unwrap_or(f64::NAN))
                 .collect();
             row.push(y);
             row
@@ -895,22 +895,8 @@ fn raise(c: &[f64], times: usize) -> Option<Vec<f64>> {
     Some(elevate(&pts, times).ok()?.iter().map(|x| x[0]).collect())
 }
 
-/// The part `[xa, xb]` of `[0, 1]` of a Bezier polynomial, on its own `[0, 1]`.
+/// The part `x` of `[0, 1]` of a Bezier polynomial, on its own `[0, 1]` ([`bezier::part`]).
 fn part(c: &[f64], x: [f64; 2]) -> Option<Vec<f64>> {
     let pts: Vec<[f64; 1]> = c.iter().map(|&v| [v]).collect();
-    Some(part3(&pts, x)?.iter().map(|p| p[0]).collect())
-}
-
-/// [`part`] of Bezier points of any dimension.
-fn part3<const D: usize>(c: &[[f64; D]], [xa, xb]: [f64; 2]) -> Option<Vec<[f64; D]>> {
-    let right = if xb < 1.0 {
-        split(c, xb).ok()?.0
-    } else {
-        c.to_vec()
-    };
-    Some(if xa > 0.0 {
-        split(&right, xa / xb).ok()?.1
-    } else {
-        right
-    })
+    Some(bezier::part(&pts, x).ok()?.iter().map(|p| p[0]).collect())
 }

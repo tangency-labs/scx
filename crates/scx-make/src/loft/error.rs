@@ -516,7 +516,19 @@ pub enum LoftRefusal {
     ///
     /// Or, on any planes, a solid loft's wall proved to have a point on an end face, off that
     /// face's own section (PF6872).
-    BackThroughEnd,
+    BackThroughEnd {
+        /// Which end.
+        end: End,
+    },
+    /// The wall of a loft that leaves an end at an angle, with a strength, square or drafted, and is
+    /// spaced by its curves ([`LoftRules::curve_spacing_at_ends`](super::LoftRules::curve_spacing_at_ends)), turns on
+    /// a radius too small for an edge: the check of a body refuses such an edge. Seen at a place of it.
+    HeldTooSharp {
+        /// The end to change: of those that ask for something the nearer one.
+        end: End,
+        /// About where.
+        place: Point3,
+    },
     /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
     /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
     /// sections' heights can place, within the zone of a point (PF6872); or its wall goes through
@@ -1043,7 +1055,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::NotJoined) => "loft_not_joined",
             Self::Refused(LoftRefusal::StationCount { .. }) => "loft_station_count",
             Self::Refused(LoftRefusal::StationMap { .. }) => "loft_station_map",
-            Self::Refused(LoftRefusal::BackThroughEnd) => "loft_back_through_end",
+            Self::Refused(LoftRefusal::BackThroughEnd { .. }) => "loft_back_through_end",
+            Self::Refused(LoftRefusal::HeldTooSharp { .. }) => "loft_held_too_sharp",
             Self::Refused(LoftRefusal::BackOnCap { .. }) => "loft_back_on_cap",
             Self::Refused(LoftRefusal::Pinched { .. }) => "loft_pinched",
             Self::Refused(LoftRefusal::TurnsOver { .. }) => "loft_turns_over",
@@ -1259,7 +1272,7 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::LeaveTurnedFlat { end }) => write!(
                 f,
-                "the {} section's angle turns the loft into the section's plane",
+                "the {} section's angle turns the loft into the section's plane: another angle or a free end may help",
                 end.name()
             ),
             Self::Refused(LoftRefusal::LeaveAlongSide { end }) => write!(
@@ -1275,7 +1288,7 @@ impl fmt::Display for LoftError {
                 };
                 write!(
                     f,
-                    "the loft's walls may fold with the angle and strength {at}: lower the strength or the angle"
+                    "the loft's walls may fold with the angle and strength {at}: lower the strength or the angle, or leave that end free"
                 )
             }
             Self::Refused(LoftRefusal::LeaveDegree { degree, sections }) => write!(
@@ -1396,10 +1409,19 @@ impl fmt::Display for LoftError {
                 f,
                 "section {section} reaches the plane of end section {end} inside it: the loft's wall would lie back on the end face"
             ),
-            Self::Refused(LoftRefusal::BackThroughEnd) => write!(
+            Self::Refused(LoftRefusal::BackThroughEnd { end }) => write!(
                 f,
-                "the loft's wall would come back through the inside of an end section"
+                "the loft's wall would come back through the inside of its {} section: where an end asks an angle, a strength or to be square, another one or a free end may help",
+                end.name()
             ),
+            Self::Refused(LoftRefusal::HeldTooSharp { end, place }) => {
+                let Point3 { x, y, z } = place;
+                write!(
+                    f,
+                    "the loft's wall turns too sharply near ({x}, {y}, {z}) with what its {} section asks: another angle, strength or weight there, or a free end, may help",
+                    end.name()
+                )
+            }
             Self::Refused(LoftRefusal::Pinched { at }) => write!(
                 f,
                 "the loft would thin to nothing between its ends, at v = {at}"
@@ -1440,7 +1462,7 @@ impl fmt::Display for LoftError {
                     ),
                     (Crossed::Centre, _) => write!(
                         f,
-                        "the loft wall runs through its own centre and back between sections, near ({x}, {y}, {z}), by about {by} mm"
+                        "the loft wall runs through its own centre and back between sections, near ({x}, {y}, {z}), by about {by} mm: where an end asks an angle, a strength or to be square, another one or a free end may help"
                     ),
                 }
             }

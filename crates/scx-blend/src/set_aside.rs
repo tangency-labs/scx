@@ -26,7 +26,7 @@ use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
-use crate::balance::on_balance;
+use crate::balance::{nested, noted, on_balance};
 use crate::crease::CreaseError;
 use crate::insert::{Blended, InsertError};
 
@@ -59,7 +59,7 @@ pub(crate) enum Way {
 /// perf: PF9243: a body of one solid is counted and no more; of several, their boxes are read, and
 /// where one meets a tool's, one part of the body and one Boolean of it a tool.
 ///
-/// The Booleans are on `on` where a caller shares its budget ([`crate::balance`]).
+/// The Booleans are on `budget` ([`crate::balance`]).
 ///
 /// # Errors
 ///
@@ -68,7 +68,7 @@ pub(crate) fn in_the_way(
     body: &Brep,
     picked: &impl Fn(EdgeId) -> bool,
     tools: &[&Brep],
-    mut on: Option<&mut Budget>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Way, BooleanError> {
     if body.lumps().nth(1).is_none() {
@@ -87,7 +87,7 @@ pub(crate) fn in_the_way(
     };
     let mut stands = false;
     for tool in tools {
-        stands = match booled((&others, tool, BooleanOp::Intersect), on.as_deref_mut(), cx) {
+        stands = match booled((&others, tool, BooleanOp::Intersect), budget, cx) {
             Ok(met) => met.body.faces().next().is_some(),
             Err(e) if crate::carry_on::stops(e.kind()) => return Err(e),
             // not told: as one that does
@@ -117,24 +117,22 @@ pub(crate) fn cut(
     body: &Brep,
     edge: EdgeId,
     tool: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<NoItems>>, BooleanError> {
-    cut_of(body, &|e| e == edge, tool, None, cx)
+    cut_of(body, &|e| e == edge, tool, budget, cx)
 }
 
-/// `a` with `b` by `op`, on the budget `on` where there is one, else on the context's own.
+/// `a` with `b` by `op`, on `budget`.
 ///
 /// # Errors
 ///
 /// The Boolean's.
 fn booled(
     (a, b, op): (&Brep, &Brep, BooleanOp),
-    on: Option<&mut Budget>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    let Some(budget) = on else {
-        return boolean(a, b, op, cx);
-    };
     on_balance(
         budget,
         cx,
@@ -144,7 +142,7 @@ fn booled(
     .map_err(|Exhausted { limit }| BooleanError::Exhausted { limit })?
 }
 
-/// [`cut`] from the solid the `picked` edges are on, its Booleans on `on` where a caller shares its budget.
+/// [`cut`] from the solid the `picked` edges are on, its Booleans on `budget`.
 ///
 /// # Errors
 ///
@@ -153,16 +151,16 @@ pub(crate) fn cut_of(
     body: &Brep,
     picked: &impl Fn(EdgeId) -> bool,
     tool: &Brep,
-    mut on: Option<&mut Budget>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<NoItems>>, BooleanError> {
     let op = BooleanOp::Subtract;
-    let parts = match in_the_way(body, picked, &[tool], on.as_deref_mut(), cx)? {
-        Way::Clear => return booled((body, tool, op), on, cx).map(Some),
+    let parts = match in_the_way(body, picked, &[tool], budget, cx)? {
+        Way::Clear => return booled((body, tool, op), budget, cx).map(Some),
         Way::Held => return Ok(None),
         Way::Aside(parts) => parts,
     };
-    let mut done = booled((&parts.part, tool, op), on, cx)?;
+    let mut done = booled((&parts.part, tool, op), budget, cx)?;
     Ok(match parts.put_back(&done.body, &mut done.changes, cx) {
         Ok(body) => {
             done.body = body;
@@ -211,7 +209,14 @@ pub(crate) fn around(
     };
     if adds && let Some(&edge) = picked.first() {
         let blocked = Err(InsertError::InTheWay { edge });
-        match boolean(&made.done.body, &parts.rest, BooleanOp::Intersect, cx) {
+        // on what the blend left, and in its report
+        let mut budget = cx.budget();
+        budget.record_counted(made.done.report.work);
+        let met = nested(&mut budget, cx, |cx| {
+            boolean(&made.done.body, &parts.rest, BooleanOp::Intersect, cx)
+        });
+        made.done.report.work = budget.charged();
+        match met {
             Ok(met) if met.body.faces().next().is_none() => {}
             Err(e) if crate::carry_on::stops(e.kind()) => {
                 return Err(crate::carry_on::stopped(e.kind(), cx));
@@ -237,27 +242,28 @@ fn goes_on(
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
-    let mut budget = cx.budget();
-    for &e in picked {
-        let Some(EdgeShape::Curve { curve, .. }) = body.edge(e).map(scx_brep::Edge::shape) else {
-            continue;
-        };
-        for at in rest.edges().map(scx_brep::Edge::id) {
-            // an edge collapsed to a point is no piece of one
-            let Some(at) = crate::past_opening::edge_middle(rest, at) else {
+    noted(&mut cx.budget(), cx, |budget, cx| {
+        for &e in picked {
+            let Some(EdgeShape::Curve { curve, .. }) = body.edge(e).map(scx_brep::Edge::shape)
+            else {
                 continue;
             };
-            match curve.invert_within(at, None, &mut budget, cx.stop) {
-                Ok(inv) if inv.foot().distance > tol => {}
-                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-                // not told: as one that does
-                Ok(_) | Err(_) => return Ok(true),
+            for at in rest.edges().map(scx_brep::Edge::id) {
+                // an edge collapsed to a point is no piece of one
+                let Some(at) = crate::past_opening::edge_middle(rest, at) else {
+                    continue;
+                };
+                match curve.invert_within(at, None, budget, cx.stop) {
+                    Ok(inv) if inv.foot().distance > tol => {}
+                    Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                    // not told: as one that does
+                    Ok(_) | Err(_) => return Ok(true),
+                }
             }
         }
-    }
-    cx.scratch.note_charged(budget.used());
-    Ok(false)
+        Ok(false)
+    })
 }
 
 /// Whether all that no `picked` edge is on is in `out`, a blend of `body`, as it was: the

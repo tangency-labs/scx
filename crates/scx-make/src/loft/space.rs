@@ -70,6 +70,7 @@ use std::sync::Arc;
 use scx_curve::{Curve, CurveError, Foot};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::line::nearest_on_segments;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
@@ -89,7 +90,7 @@ use super::guide::{
     rounds, smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::HeldSections;
-use super::rail_turns::{Along, COARSE};
+use super::rail_turns::{Along, COARSE, Walls};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, centroid_by, direction_at, in_slab,
     loft_side, may_straddle, met_on, one_way, owe_choices, section_normals, slab_between,
@@ -158,7 +159,8 @@ pub fn loft_rails_space(
 }
 
 /// [`loft_rails_space`] by `rules`: [`LoftRules::weighted_spacing`] spaces its wires and
-/// [`LoftRules::leaning_stations`] is for three rails or more.
+/// [`LoftRules::leaning_stations`] is for three rails or more, and
+/// [`LoftRules::mitre_chords`] follows a winding rail to a pipe's mitre.
 ///
 /// # Errors
 ///
@@ -423,7 +425,10 @@ fn held(
     // certificate (`through`).
     // perf: only for sections not already on one knot vector: their lengths, and each knot's
     // removal tried once.
-    let Unified { mut curves, moved } = unify_column(&curves)?;
+    let Unified {
+        mut curves,
+        mut moved,
+    } = unify_column(&curves)?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -613,6 +618,8 @@ fn held(
         }
         if !rules.weighted_spacing {
             rows = Along {
+                mitre_chords: (rules.mitre_chords && closed && fit == RailFit::Scale)
+                    .then_some(Walls::Fitted(tol)),
                 rail,
                 met: &met,
                 planes: &planes,
@@ -625,6 +632,14 @@ fn held(
         }
         if let Some(found) = &rows {
             compatible = found.curves(&compatible)?;
+            // The last circle drawn again as the first brought there: the rail is at one place on both.
+            if let Some(paired) = found.paired()
+                && let (Some(c), [first, .., last]) = (curves.last_mut(), per.as_mut_slice())
+            {
+                *c = paired.curve.clone();
+                last.u = first.u;
+                moved += paired.off;
+            }
             for (k, laid) in found.laid() {
                 let c = compatible
                     .curve(*k)
@@ -656,6 +671,15 @@ fn held(
                 );
                 planes.insert(k, Some(laid.normal));
                 normals.insert(k, laid.normal);
+                // The skin's own way over the whole loft can go back along a short leg of a wide bend, and
+                // faces that leg's section backwards. Both legs lean less than a right angle from the mitre.
+                if laid.winding.is_some() {
+                    for n in &mut normals {
+                        if n.dot(laid.normal) < 0.0 {
+                            *n = -*n;
+                        }
+                    }
+                }
                 curves.insert(k, c);
             }
             v = chord_lengths(&compatible, false, rules, stop)?;
@@ -727,6 +751,9 @@ fn held(
     };
     let guides = Railed::of(
         Parts {
+            winding: rows
+                .as_ref()
+                .and_then(|r| Some(r.laid().first()?.1.winding.as_ref()?.legs)),
             drawn: planes.iter().map(Option::is_some).collect(),
             corners,
             turned: (rows.is_some() || turns && !closed).then(|| shares.clone()),
@@ -1451,8 +1478,8 @@ pub struct SegmentsNearest {
 }
 
 /// The nearest points of the segments `p0 p1` and `q0 q1`: the share along the first, and
-/// their distance (Ericson, Real-Time Collision Detection §5.1.9). Where the segments are
-/// parallel the share is the one from the first's start (any share on the overlap is
+/// their distance ([`nearest_on_segments`]). Where the segments are parallel the share is the
+/// one from the first's start, unless rounding hides that they are (any share on the overlap is
 /// nearest); a segment of no length is its point.
 ///
 /// Public for SolidCraft's guide-rail lofts (kernel `loft_rails`: `rail_points` and
@@ -1460,38 +1487,10 @@ pub struct SegmentsNearest {
 /// pin's `sweep::railed::segment_segment_closest`; the space loft's rail stations use it here.
 #[must_use]
 pub fn segment_nearest(p0: Point3, p1: Point3, q0: Point3, q1: Point3) -> SegmentsNearest {
-    let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
-    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
-    let (s, t) = if a <= f64::MIN_POSITIVE && e <= f64::MIN_POSITIVE {
-        (0.0, 0.0)
-    } else if a <= f64::MIN_POSITIVE {
-        (0.0, (f / e).clamp(0.0, 1.0))
-    } else {
-        let c = d1.dot(r);
-        if e <= f64::MIN_POSITIVE {
-            ((-c / a).clamp(0.0, 1.0), 0.0)
-        } else {
-            let b = d1.dot(d2);
-            let denom = a * e - b * b;
-            let mut s = if denom > 0.0 {
-                ((b * f - c * e) / denom).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mut t = (b * s + f) / e;
-            if t < 0.0 {
-                t = 0.0;
-                s = (-c / a).clamp(0.0, 1.0);
-            } else if t > 1.0 {
-                t = 1.0;
-                s = ((b - c) / a).clamp(0.0, 1.0);
-            }
-            (s, t)
-        }
-    };
+    let [s, t] = nearest_on_segments([p0, p1], [q0, q1]);
     SegmentsNearest {
         along: s,
-        distance: (p0 + d1 * s).distance(q0 + d2 * t),
+        distance: (p0 + (p1 - p0) * s).distance(q0 + (q1 - q0) * t),
     }
 }
 

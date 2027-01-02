@@ -189,8 +189,9 @@ pub enum TessUnsupported {
         /// Its surface's kind.
         kind: SurfaceKind,
     },
-    /// A NURBS edge whose derivative enclosures bound no count: a speed that may vanish, or
-    /// an enclosure that is not finite.
+    /// An edge with no proved count: a NURBS edge's speed may vanish or an enclosure of it is not
+    /// finite, or a step of any edge is over its limits and no number lies inside it, on an interval
+    /// a few roundings wide.
     NoBound {
         /// The edge.
         edge: EdgeIndex,
@@ -528,11 +529,7 @@ impl fmt::Display for TessError {
                 write!(f, "f{}: no curvature bound for a {kind} face", face.raw())
             }
             Self::Unsupported(TessUnsupported::NoBound { edge }) => {
-                write!(
-                    f,
-                    "e{}: the derivative enclosures bound no count",
-                    edge.raw()
-                )
+                write!(f, "e{}: no count of segments is proved to hold", edge.raw())
             }
             Self::Unsupported(TessUnsupported::GuidedChart { face, fault }) => {
                 write!(f, "f{}: not a guided chart: {fault}", face.raw())
@@ -656,8 +653,9 @@ pub enum CurveSampleError {
         /// The segments it would need.
         needed: f64,
     },
-    /// A NURBS curve whose derivative enclosures bound no count: a speed that may vanish, or
-    /// an enclosure that is not finite.
+    /// A curve with no proved count: a NURBS curve's speed may vanish or an enclosure of it is not
+    /// finite, or a step of any curve is over its limits and no number lies inside it, on an interval
+    /// a few roundings wide.
     NoBound,
     /// A curve kind with no sampling rule: none of today's kinds.
     CurveKind {
@@ -711,7 +709,7 @@ impl fmt::Display for CurveSampleError {
             Self::TooFine { needed } => {
                 write!(f, "{needed} segments are more than a mesh indexes")
             }
-            Self::NoBound => f.write_str("the derivative enclosures bound no count"),
+            Self::NoBound => f.write_str("no count of segments is proved to hold"),
             Self::CurveKind { kind } => write!(f, "no sampling rule for a {kind} curve"),
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),

@@ -203,6 +203,24 @@ struct Space {
     foot: Option<Extent3d>,
 }
 
+impl Space {
+    /// Lets its sides on the faces `ends` stand in the result: the move stops there, as asked.
+    fn may_stand(&mut self, ends: &BTreeSet<FaceId>) {
+        let lies = &self.lies;
+        self.gaps
+            .retain(|side| lies.get(side).is_none_or(|on| !ends.contains(on)));
+    }
+}
+
+/// What the sides of a moved face's space may do beside [`PastEnd::Stop`](crate::PastEnd::Stop).
+#[derive(Clone, Copy)]
+struct Sides<'a> {
+    /// The faces whose planes run on past their ends ([`Search::ends`]).
+    ends: &'a BTreeSet<FaceId>,
+    /// The other pieces of the moved face, across lines drawn on it, that go where it goes.
+    level: &'a BTreeSet<FaceId>,
+}
+
 /// A face the way ends less than the zone short of, over all of the way: its plane and the most
 /// that is left, mm.
 type Landing = (Surface, f64);
@@ -373,7 +391,7 @@ fn space(
     body: &Brep,
     f: FaceId,
     to: &Surface,
-    land: Option<&Landing>,
+    (land, may): (Option<&Landing>, Sides<'_>),
     walls: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Space>, LocalError> {
@@ -397,7 +415,9 @@ fn space(
         return Ok(None);
     }
     // Its side beside the wall at a corner would run that wall on past the part (row PF9536).
-    if crate::corner_stop::uncovers_the_next(body, face, to, |_| false, zone) {
+    // Where the move stops at the end of that wall this is what is asked.
+    let runs_on = |g: FaceId| may.ends.contains(&g) || may.level.contains(&g);
+    if crate::corner_stop::uncovers_the_next(body, face, to, runs_on, zone) {
         return Ok(None);
     }
     // The cap goes on the plane asked for (or landed on); only a plane that is the extrusion's
@@ -446,6 +466,10 @@ fn space(
             let Some(next) = body.face(n).map(Face::surface) else {
                 return Ok(None);
             };
+            // Along a line drawn on the moved face its pieces' spaces meet, square to it.
+            if may.level.contains(&n) {
+                continue;
+            }
             let ends = [u.start().point(), u.end().point()];
             if beside_round(from, to, next, ends, zone) == Some(Beside::Step) {
                 continue;
@@ -502,7 +526,7 @@ fn space(
             let Some((area, thick)) = web_bound(&body, q.frame(), past.frame(), way, zone) else {
                 // The walls carry the way to where the web may be none, or a whole zone: it ends
                 // where it was asked.
-                return space(part, f, to, None, walls, cx);
+                return space(part, f, to, (None, may), walls, cx);
             };
             let how = if add {
                 Removal::Closed
@@ -1395,13 +1419,22 @@ pub(crate) struct Search {
     pub(crate) budget: StepBudget,
     /// The walls each face searched turns round ([`Passed::turned`]).
     turned: BTreeMap<FaceId, BTreeSet<FaceId>>,
+    /// The faces beside the moved ones at whose end the move stops ([`crate::PastEnd::Stop`]). Where there is one the
+    /// space is the move, whatever it passes, and a side of it on such a face may stand.
+    ends: BTreeSet<FaceId>,
 }
 
 impl Search {
     pub(crate) const fn new(budget: StepBudget) -> Self {
+        Self::stopping(budget, BTreeSet::new())
+    }
+
+    /// A search for a move that stops at the ends of the faces `ends`.
+    pub(crate) const fn stopping(budget: StepBudget, ends: BTreeSet<FaceId>) -> Self {
         Self {
             budget,
             turned: BTreeMap::new(),
+            ends,
         }
     }
 
@@ -2438,7 +2471,7 @@ fn in_turn<K>(
             && matches!(body.face(*f).map(Face::surface), Some(Surface::Plane(_)))
     });
     // `scx-offset`'s sweep reads the crossings of such faces itself.
-    if !flat || apart == Apart::Counted {
+    if !flat || apart == Apart::Counted && search.ends.is_empty() {
         return Ok(Swept::Unread);
     }
     let zone = cx.doc.resolution().zone().mm();
@@ -2462,6 +2495,17 @@ fn in_turn<K>(
         passed.extend(turned);
     }
     first.append(&mut last);
+    let none = BTreeSet::new();
+    let level = if search.ends.is_empty() {
+        BTreeMap::new()
+    } else {
+        pieces_of_one(
+            body,
+            &mut first,
+            zone,
+            &mut Meter::new(&mut search.budget, cx.stop),
+        )?
+    };
     let with = first;
     let with = with.as_slice();
     let mut spaces: Vec<Space> = Vec::with_capacity(with.len());
@@ -2473,7 +2517,11 @@ fn in_turn<K>(
     let mut read = cx.budget();
     for (i, (f, to)) in with.iter().enumerate() {
         let on = so_far.as_ref().unwrap_or(body);
-        let Some(mut s) = space(on, *f, to, None, &mut search.budget, cx)? else {
+        let sides = Sides {
+            ends: &search.ends,
+            level: level.get(f).unwrap_or(&none),
+        };
+        let Some(mut s) = space(on, *f, to, (None, sides), &mut search.budget, cx)? else {
             return Ok(Swept::Unread);
         };
         let Some(room) = s.body.bounding_box() else {
@@ -2487,6 +2535,7 @@ fn in_turn<K>(
             }
             _ => false,
         });
+        s.may_stand(&search.ends);
         // A step wall of a face moved before is no face of the body.
         s.lies.retain(|_, g| body.face(*g).is_some());
         let next = beside(on, *f);
@@ -2513,7 +2562,14 @@ fn in_turn<K>(
         if i + 1 == with.len() {
             break;
         }
-        match replace_step(on, &[(*f, to.clone())], cx) {
+        // The pieces of one face move as one, after the last of them.
+        let one = level.get(f).unwrap_or(&none);
+        if with.get(i + 1).is_some_and(|next| one.contains(&next.0)) {
+            continue;
+        }
+        let from = i.saturating_sub(one.len());
+        let step = with.get(from..=i).unwrap_or_default();
+        match replace_step(on, step, cx) {
             Ok((done, least)) => {
                 cx.scratch.note_unreported(done.report.work);
                 // A corner the resolution off another loop's side stays two with it (D190). The
@@ -2537,7 +2593,8 @@ fn in_turn<K>(
             Err(_) => return Ok(Swept::Unread),
         }
     }
-    if !mouth && passed.is_empty() {
+    let stops = !search.ends.is_empty();
+    if !stops && !mouth && passed.is_empty() {
         return Ok(Swept::Unread);
     }
     off_loose_lumps(body, &moved, &mut spaces, cx)?;
@@ -2550,7 +2607,8 @@ fn in_turn<K>(
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed)
+    if !stops
+        && !touches(&made.changes.faces, &passed)
         && (!mouth || stands.none())
         && !takes_away(
             body,
@@ -2565,6 +2623,64 @@ fn in_turn<K>(
         return Ok(Swept::Unread);
     }
     sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+}
+
+/// Puts the pieces of one plane that touch along an edge and go onto one plane next to one another in `with`: for each such
+/// piece the others.
+///
+/// # Errors
+///
+/// As [`Meter::spend`]: a unit for each face asked, and for each face beside one.
+fn pieces_of_one(
+    body: &Brep,
+    with: &mut Vec<(FaceId, Surface)>,
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<BTreeMap<FaceId, BTreeSet<FaceId>>, LocalError> {
+    let targets: BTreeMap<FaceId, Surface> = with.iter().cloned().collect();
+    let one = |a: Option<&Surface>, b: Option<&Surface>| match (a, b) {
+        (Some(Surface::Plane(a)), Some(Surface::Plane(b))) => {
+            let (m, n) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+            (same_way(m, n) || same_way(m, -n))
+                && (b.frame().origin() - a.frame().origin()).dot(m).abs() <= zone
+        }
+        _ => false,
+    };
+    let at = |f: &FaceId| body.face(*f).map(Face::surface);
+    let mut order = Vec::with_capacity(with.len());
+    let mut groups = BTreeMap::new();
+    let mut known: BTreeSet<FaceId> = BTreeSet::new();
+    for (f, _) in with.iter() {
+        meter.spend(1)?;
+        if !known.insert(*f) {
+            continue;
+        }
+        let mut group = vec![*f];
+        let mut i = 0;
+        while let Some(&g) = group.get(i) {
+            i += 1;
+            let next = beside(body, g);
+            meter.spend(next.len())?;
+            for h in next {
+                if one(at(&g), at(&h)) && one(targets.get(&g), targets.get(&h)) && known.insert(h) {
+                    group.push(h);
+                }
+            }
+        }
+        if group.len() > 1 {
+            for &g in &group {
+                let others = group.iter().copied().filter(|&h| h != g).collect();
+                groups.insert(g, others);
+            }
+        }
+        order.extend(group);
+    }
+    if !groups.is_empty() {
+        *with = (order.into_iter())
+            .filter_map(|f| Some((f, targets.get(&f)?.clone())))
+            .collect();
+    }
+    Ok(groups)
 }
 
 /// Whether the step `done` leaves an edge of one of the faces `later` of `on` no longer than the section
@@ -2934,15 +3050,23 @@ fn through<K>(
     }
     open.sort_unstable();
     open.dedup();
-    if open.is_empty() && !mouth && near.iter().all(BTreeSet::is_empty) {
+    let stops = !search.ends.is_empty();
+    if !stops && open.is_empty() && !mouth && near.iter().all(BTreeSet::is_empty) {
         return Ok(Swept::Clear);
     }
     let mut spaces = Vec::with_capacity(with.len());
     let mut passed = BTreeSet::new();
+    let none = BTreeSet::new();
     for (((f, to), near), land) in with.iter().zip(near).zip(&land) {
-        let Some(s) = space(body, *f, to, land.as_ref(), &mut search.budget, cx)? else {
+        let sides = Sides {
+            ends: &search.ends,
+            level: &none,
+        };
+        let Some(mut s) = space(body, *f, to, (land.as_ref(), sides), &mut search.budget, cx)?
+        else {
             return Ok(Swept::Unread);
         };
+        s.may_stand(&search.ends);
         let Some(room) = s.body.bounding_box() else {
             return Ok(Swept::Unread);
         };
@@ -2964,7 +3088,7 @@ fn through<K>(
             passed.extend([f.0, g.0]);
         }
     }
-    if !mouth && passed.is_empty() {
+    if !stops && !mouth && passed.is_empty() {
         return Ok(Swept::Clear);
     }
     off_loose_lumps(body, &moved, &mut spaces, cx)?;
@@ -2988,7 +3112,8 @@ fn through<K>(
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed)
+    if !stops
+        && !touches(&made.changes.faces, &passed)
         && (!mouth || stands.none())
         && !takes_away(
             body,

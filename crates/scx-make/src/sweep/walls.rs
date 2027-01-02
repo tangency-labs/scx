@@ -2572,8 +2572,8 @@ pub(super) fn unfolded(
             Segment::Line { start, end } => {
                 let (a, b) = (h(start), h(end));
                 let d = end - start;
-                let t = ((axis_at - start).dot(d) / d.dot(d)).clamp(0.0, 1.0);
-                near_axis = near_axis.min((start + d * t).distance(axis_at));
+                near_axis =
+                    near_axis.min(scx_num::line::distance_to_segment_2d(axis_at, start, end));
                 if a.abs() > zone && b.abs() > zone && (a < 0.0) != (b < 0.0) {
                     let m = start + d * (a / (a - b));
                     put(Segment::line(start, m), start.midpoint(m));

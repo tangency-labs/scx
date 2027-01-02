@@ -41,6 +41,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Vec3;
 
+use crate::balance::nested;
 use crate::keep_features::{KeepError, carry_made, operand_origins};
 use crate::pole_fault::unfinished;
 use crate::size::Chamfer;
@@ -311,12 +312,15 @@ pub(crate) fn blend_past(
     let (mut at, mut changes, mut report) = (done.body, done.changes, done.report);
     // perf: PF7217: one Boolean per cavity in reach, whether the band meets it or not; the
     // pin joins each, blends twice and cuts each again, only where its first blend is refused
+    let mut left = cx.budget();
     for v in &reached.0 {
         let first = v.faces.first().copied().unwrap_or(FaceId::from_raw(0));
         let tool = tool(body, v, cx)?;
-        let cut = boolean(&at, &tool, BooleanOp::Subtract, cx).map_err(|e| InsertError::Kept {
-            face: first,
-            cause: KeepError::Boolean(e),
+        let cut = nested(&mut left, cx, |cx| {
+            boolean(&at, &tool, BooleanOp::Subtract, cx).map_err(|e| InsertError::Kept {
+                face: first,
+                cause: KeepError::Boolean(e),
+            })
         })?;
         // the tool's walls are the body's own: gone where the cut remade them, and what it
         // made of them comes from them

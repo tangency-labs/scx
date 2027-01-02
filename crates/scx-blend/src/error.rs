@@ -585,6 +585,17 @@ impl TraceError {
         {
             *edge = to(*edge);
         }
+        if let Self::Grazing { boundary, .. }
+        | Self::Undecided { boundary, .. }
+        | Self::RollOn { boundary, .. }
+        | Self::CreaseOnClosed { boundary, .. }
+        | Self::ContinuesTangentially { boundary, .. } = &mut refused
+        {
+            *boundary = to(*boundary);
+        }
+        if let Self::ContinuesTangentially { next, .. } = &mut refused {
+            *next = to(*next);
+        }
         refused
     }
 
@@ -1228,6 +1239,25 @@ impl PlanError {
 }
 
 impl PlanError {
+    /// This refusal with the ask it names read by `given`.
+    pub(crate) fn ask_as(&mut self, given: impl FnOnce(usize) -> usize) {
+        match self {
+            Self::NoEdges { ask } | Self::SweptNotRound { ask } | Self::Trace { ask, .. } => {
+                *ask = given(*ask);
+            }
+            Self::EndChoice { .. }
+            | Self::Twice { .. }
+            | Self::NoVertex { .. }
+            | Self::NoBend { .. }
+            | Self::HoldUndecided { .. }
+            | Self::Read { .. }
+            | Self::IntoThePart { .. }
+            | Self::Exhausted(_)
+            | Self::Stopped
+            | Self::Foot(_) => {}
+        }
+    }
+
     /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
     /// the blend as the picked edge it is a piece of.
     #[must_use]
@@ -1250,6 +1280,7 @@ impl PlanError {
         if let Self::Twice { edge, .. }
         | Self::NoBend { edge, .. }
         | Self::EndChoice { edge, .. }
+        | Self::HoldUndecided { edge, .. }
         | Self::IntoThePart { edge, .. } = &mut refused
         {
             *edge = to(*edge);

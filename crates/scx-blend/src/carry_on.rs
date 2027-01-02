@@ -66,6 +66,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{Blend, Section, Side, Size as DefSize, Support};
 use scx_surface::{Surface, pcurve_of};
 
+use crate::balance::{on_balance, route_tried};
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
 use crate::past_wall::Meets;
 use crate::plan::{Character, character};
@@ -1046,6 +1047,7 @@ impl RunOut {
         &self,
         piece: &Brep,
         past: &[Protected],
+        budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Option<[f64; 2]>, InsertError> {
         let [mut from, mut to] = self.span;
@@ -1053,10 +1055,9 @@ impl RunOut {
             for (side, (stop, edges)) in on.line.stops.iter().zip(&on.past).enumerate() {
                 let Some(stop) = stop else { continue };
                 for &(_, probe) in edges {
-                    let mut budget = cx.budget();
                     cx.rest_on_nets(piece);
                     let proofs = cx.settings.proofs;
-                    match classify_witness_under(piece, probe, proofs, &mut budget, cx.stop) {
+                    match classify_witness_under(piece, probe, proofs, budget, cx.stop) {
                         Ok(PointClass::In(r))
                             if !piece.region(r).is_some_and(scx_brep::Region::is_solid) => {}
                         Ok(_) if side == 0 => {
@@ -1397,9 +1398,10 @@ pub(crate) fn failed(
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     let cause = why.into();
+    let unread = matches!(&cause, RunOutWhy::Blend(e) if e.end_unread());
     match cause.kind() {
         kind if stops(kind) => Err(stopped(kind, cx)),
-        ErrorKind::Defect => Err(InsertError::RunOutDefect {
+        kind if unread || kind == ErrorKind::Defect => Err(InsertError::RunOutDefect {
             edge,
             cause: Box::new(cause),
         }),
@@ -1576,6 +1578,7 @@ pub(crate) fn slab_is_prism(
     b: &Brep,
     s: &Slab,
     edge: EdgeId,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
     let normal = s.x.cross(s.y);
@@ -1587,7 +1590,7 @@ pub(crate) fn slab_is_prism(
     }
     let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
     for f in faces {
-        match face_straying(b, f, normal, cx) {
+        match on_balance(budget, cx, |cx| face_straying(b, f, normal, cx), |_| 0)? {
             Ok(Some(x)) if x <= approx => continue,
             Ok(_) => {}
             Err(e) => {
@@ -1603,16 +1606,14 @@ pub(crate) fn slab_is_prism(
         };
         // the pin's `plane_normal`: a plane within the approximation tolerance, a NURBS
         // plane too (row PF1926), proved as the run-out's faces are ([`Flats::plane`])
-        let mut budget = cx.budget();
         // perf: a NURBS face that is not a wall is proved a plane or not (PF1926); a plane
         // face is read as it is
-        let plane = crate::flat::Flats::default().plane(b, f, 0, &mut budget, cx);
-        cx.scratch.note_charged(budget.used());
+        let plane = crate::flat::Flats::default().plane(b, f, 0, budget, cx);
         let Some(p) = plane? else {
             return Ok(false);
         };
         let n = Vec3::from(p.frame().z());
-        let bounds = match tight_box(b, Entity::Face(f), cx) {
+        let bounds = match on_balance(budget, cx, |cx| tight_box(b, Entity::Face(f), cx), |_| 0)? {
             Ok(x) => x,
             Err(e) => {
                 failed(e, edge, cx)?;
@@ -1651,9 +1652,12 @@ fn op(
     b: &Brep,
     how: BooleanOp,
     edge: EdgeId,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<scx_boolean::NoItems>>, InsertError> {
-    step(boolean(a, b, how, cx), edge, cx)
+    let work = |r: &Result<Done<scx_boolean::NoItems>, _>| r.as_ref().map_or(0, |d| d.report.work);
+    let made = on_balance(budget, cx, |cx| boolean(a, b, how, cx), work)?;
+    step(made, edge, cx)
 }
 
 /// The prism of `section` in the plane through `origin` spanned by `x` and `y`, between
@@ -1667,6 +1671,7 @@ fn prism(
     outer: Vec<Segment>,
     span: [f64; 2],
     edge: EdgeId,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Step {
     let Some(frame) = Frame::new(origin, x.cross(y), x) else {
@@ -1676,7 +1681,12 @@ fn prism(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(span[0]), Length::from_mm(span[1]));
-    let made = scx_make::extrude(&region, &frame, span, cx);
+    let made = on_balance(
+        budget,
+        cx,
+        |cx| scx_make::extrude(&region, &frame, span, cx),
+        |_| 0,
+    )?;
     Ok(step(made, edge, cx)?.map(|made| made.body))
 }
 
@@ -1762,7 +1772,7 @@ impl RunOut {
     }
 
     /// The section carried along the edge's line.
-    fn prism(&self, cx: &mut Cx<'_>) -> Step {
+    fn prism(&self, budget: &mut Budget, cx: &mut Cx<'_>) -> Step {
         prism(
             self.origin,
             self.x,
@@ -1770,6 +1780,7 @@ impl RunOut {
             self.outline(),
             self.span,
             self.edge,
+            budget,
             cx,
         )
     }
@@ -2113,15 +2124,21 @@ impl RunOut {
 
     /// `prism` less what of it is past each of the planes `ends`, given by a point and the normal out
     /// of the part.
-    fn short_of(&self, prism: Brep, ends: &[(Point3, Vec3)], cx: &mut Cx<'_>) -> Step {
+    fn short_of(
+        &self,
+        prism: Brep,
+        ends: &[(Point3, Vec3)],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Step {
         let mut prism = prism;
         let along = self.x.cross(self.y);
         let long = self.span[1] - self.span[0] + self.reach;
         for &end in ends {
-            let Some(past) = beyond(end, (self.origin, along), long, self.edge, cx)? else {
+            let Some(past) = beyond(end, (self.origin, along), long, self.edge, budget, cx)? else {
                 return Ok(None);
             };
-            let Some(cut) = op(&prism, &past, BooleanOp::Subtract, self.edge, cx)? else {
+            let Some(cut) = op(&prism, &past, BooleanOp::Subtract, self.edge, budget, cx)? else {
                 return Ok(None);
             };
             prism = cut.body;
@@ -2138,6 +2155,7 @@ pub(crate) fn beyond(
     (origin, along): (Point3, Vec3),
     long: f64,
     edge: EdgeId,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Step {
     let (lean, off) = (along.dot(n), (o - origin).dot(n));
@@ -2157,6 +2175,7 @@ pub(crate) fn beyond(
         polygon(&corners),
         [0.0, wide],
         edge,
+        budget,
         cx,
     )
 }
@@ -2185,10 +2204,15 @@ fn boxed(b: &Brep) -> Option<Extent3d> {
 /// The piece of `within` that holds `p`, as a body of its own (the pin's `blend_pieces`):
 /// `None` where `p` is in no solid region of it or a piece is not parted from the others. The
 /// draft less the other pieces is this step's own: not finished, a defect.
-pub(crate) fn piece_holding(within: &Brep, p: Point3, edge: EdgeId, cx: &mut Cx<'_>) -> Step {
-    let mut budget = cx.budget();
+pub(crate) fn piece_holding(
+    within: &Brep,
+    p: Point3,
+    edge: EdgeId,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Step {
     cx.rest_on_nets(within);
-    let held = match classify_point_under(within, p, cx.settings.proofs, &mut budget, cx.stop) {
+    let held = match classify_point_under(within, p, cx.settings.proofs, budget, cx.stop) {
         Ok(PointClass::In(r)) => r,
         Ok(_) => return Ok(None),
         Err(e) => {
@@ -2338,15 +2362,16 @@ fn carried(
     (source, before): (&Brep, Option<&Changes>),
     body: &Brep,
     p: &RunOut,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<scx_boolean::NoItems>>, InsertError> {
     let (within, changes, mut prism) = if p.concave {
-        (backed(source, p, cx)?, Changes::default(), None)
+        (backed(source, p, budget, cx)?, Changes::default(), None)
     } else {
-        let Some(prism) = p.prism(cx)? else {
+        let Some(prism) = p.prism(budget, cx)? else {
             return Ok(None);
         };
-        let met = op(source, &prism, BooleanOp::Intersect, p.edge, cx)?;
+        let met = op(source, &prism, BooleanOp::Intersect, p.edge, budget, cx)?;
         let (met, changes) =
             met.map_or_else(|| (None, Changes::default()), |d| (Some(d.body), d.changes));
         (met, changes, Some(prism))
@@ -2354,16 +2379,14 @@ fn carried(
     let Some(mut within) = within else {
         return Ok(None);
     };
-    let Some(mut piece) = piece_holding(&within, p.inside, p.edge, cx)? else {
+    let Some(mut piece) = piece_holding(&within, p.inside, p.edge, budget, cx)? else {
         return Ok(None);
     };
     // what stands on the strip, in the band or on the part's end is none of the picks' to take
     // (row `PF8065`)
-    let mut budget = cx.budget();
     let steps: Vec<&Changes> = [Some(&changes), before].into_iter().flatten().collect();
-    let standing = p.standing(body, (&piece, &steps), &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let ends = match standing? {
+    let standing = p.standing(body, (&piece, &steps), budget, cx.stop)?;
+    let ends = match standing {
         Standing::Nothing => Vec::new(),
         Standing::On(ends) => ends,
         Standing::NotTold => return Ok(None),
@@ -2372,15 +2395,15 @@ fn carried(
         let Some(whole) = prism.take() else {
             return Ok(None);
         };
-        let Some(short) = p.short_of(whole, &ends, cx)? else {
+        let Some(short) = p.short_of(whole, &ends, budget, cx)? else {
             return Ok(None);
         };
-        let Some(met) = op(source, &short, BooleanOp::Intersect, p.edge, cx)? else {
+        let Some(met) = op(source, &short, BooleanOp::Intersect, p.edge, budget, cx)? else {
             return Ok(None);
         };
         within = met.body;
         prism = Some(short);
-        let Some(held) = piece_holding(&within, p.inside, p.edge, cx)? else {
+        let Some(held) = piece_holding(&within, p.inside, p.edge, budget, cx)? else {
             return Ok(None);
         };
         piece = held;
@@ -2392,26 +2415,26 @@ fn carried(
     };
     if !p.has_stops() {
         let tool = cutter(prism.as_ref(), &within, &piece);
-        return op(out, tool, how, p.edge, cx);
+        return op(out, tool, how, p.edge, budget, cx);
     }
     let past = p.protected(body);
-    let Some(span) = p.extent(&piece, &past, cx)? else {
+    let Some(span) = p.extent(&piece, &past, budget, cx)? else {
         return Ok(None);
     };
     if span != p.span {
         if !p.covers_pick(span) {
             return Ok(None);
         }
-        let Some(short) = RunOut { span, ..*p }.prism(cx)? else {
+        let Some(short) = RunOut { span, ..*p }.prism(budget, cx)? else {
             return Ok(None);
         };
-        let Some(short) = p.short_of(short, &ends, cx)? else {
+        let Some(short) = p.short_of(short, &ends, budget, cx)? else {
             return Ok(None);
         };
-        let Some(limited) = op(&within, &short, BooleanOp::Intersect, p.edge, cx)? else {
+        let Some(limited) = op(&within, &short, BooleanOp::Intersect, p.edge, budget, cx)? else {
             return Ok(None);
         };
-        let Some(held) = piece_holding(&limited.body, p.inside, p.edge, cx)? else {
+        let Some(held) = piece_holding(&limited.body, p.inside, p.edge, budget, cx)? else {
             return Ok(None);
         };
         piece = held;
@@ -2419,7 +2442,7 @@ fn carried(
         prism = prism.map(|_| short);
     }
     let tool = cutter(prism.as_ref(), &within, &piece);
-    let Some(done) = op(out, tool, how, p.edge, cx)? else {
+    let Some(done) = op(out, tool, how, p.edge, budget, cx)? else {
         return Ok(None);
     };
     Ok(p.preserves(out, &done.body, &past).then_some(done))
@@ -2437,22 +2460,25 @@ fn cutter<'a>(prism: Option<&'a Brep>, within: &Brep, piece: &'a Brep) -> &'a Br
 
 /// Whether `out` already holds the blend of `p`: an earlier pick's prism ran on across its edge
 /// (the pin's `RunOut::shared`).
-fn built_already(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
-    let mut budget = cx.budget();
+fn built_already(
+    out: &Brep,
+    p: &RunOut,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
     cx.rest_on_nets(out);
-    let filled =
-        match classify_witness_under(out, p.inside, cx.settings.proofs, &mut budget, cx.stop) {
-            Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
-            Ok(_) => return Ok(false),
-            Err(e) => {
-                failed(e, p.edge, cx)?;
-                return Ok(false);
-            }
-        };
+    let filled = match classify_witness_under(out, p.inside, cx.settings.proofs, budget, cx.stop) {
+        Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
+        Ok(_) => return Ok(false),
+        Err(e) => {
+            failed(e, p.edge, cx)?;
+            return Ok(false);
+        }
+    };
     if filled != p.concave {
         return Ok(false);
     }
-    match classify_witness_under(out, p.face_point, cx.settings.proofs, &mut budget, cx.stop) {
+    match classify_witness_under(out, p.face_point, cx.settings.proofs, budget, cx.stop) {
         Ok(at) => Ok(matches!(at, PointClass::On(_))),
         Err(e) => {
             failed(e, p.edge, cx)?;
@@ -2471,17 +2497,17 @@ fn solids(b: &Brep) -> usize {
 /// ([`slab_fill`]); else, or where that fill gives nothing, the faces moved out
 /// ([`moved_faces_fill`]). Which of the two parts is carried on is [`part_carried`]'s; nothing where
 /// it names none.
-fn backed(source: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
-    let which = part_carried(source, p, cx)?;
+fn backed(source: &Brep, p: &RunOut, budget: &mut Budget, cx: &mut Cx<'_>) -> Step {
+    let which = part_carried(source, p, budget, cx)?;
     if which == Carried::Neither {
         return Ok(None);
     }
-    if let Some((slab, behind)) = backing_slab(source, p, which, cx)?
-        && let Some(fill) = slab_fill(p, &slab, &behind, cx)?
+    if let Some((slab, behind)) = backing_slab(source, p, which, budget, cx)?
+        && let Some(fill) = slab_fill(p, &slab, &behind, budget, cx)?
     {
         return Ok(Some(fill));
     }
-    moved_faces_fill(source, p, which, cx)
+    moved_faces_fill(source, p, which, budget, cx)
 }
 
 /// Which of the parts behind a concave edge's two faces may be carried on past it
@@ -2515,11 +2541,15 @@ impl Carried {
 /// ([`crate::free_cap::one_wall`], the prism's corners) end the round alike, and either part is
 /// taken. Where neither or both hold, or the edge's two ends name different faces, no part is taken
 /// and the blend's own refusal stands.
-fn part_carried(out: &Brep, p: &RunOut, cx: &Cx<'_>) -> Result<Carried, InsertError> {
+fn part_carried(
+    out: &Brep,
+    p: &RunOut,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Carried, InsertError> {
     let Some(edge) = out.edge(p.edge) else {
         return Ok(Carried::Neither);
     };
-    let mut budget = cx.budget();
     let mut found = Carried::Either;
     let reached = p.corners();
     for v in [edge.start(), edge.end()] {
@@ -2534,8 +2564,7 @@ fn part_carried(out: &Brep, p: &RunOut, cx: &Cx<'_>) -> Result<Carried, InsertEr
         if ends.is_none_or(|ends| crate::free_cap::one_wall(out, ends, &reached)) {
             continue;
         }
-        let holds = match crate::free_cap::holding_ends(out, &others, p.faces, &mut budget, cx.stop)
-        {
+        let holds = match crate::free_cap::holding_ends(out, &others, p.faces, budget, cx.stop) {
             Ok(h) => h,
             Err(crate::PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(crate::PlanError::Stopped) => return Err(InsertError::Stopped),
@@ -2562,22 +2591,33 @@ fn backing_slab(
     out: &Brep,
     p: &RunOut,
     which: Carried,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Slab, Brep)>, InsertError> {
     for (k, s) in p.slabs().into_iter().enumerate() {
         // an opening in the face too shallow for the slab to show (#38102)
-        if !which.takes(k) || !shows_ends(out, p, &s, cx)? {
+        if !which.takes(k) || !shows_ends(out, p, &s, budget, cx)? {
             continue;
         }
         let [lo, hi] = s.levels;
         // the slab's plane: the rectangle in (x, y), extruded along the normal
-        let Some(slab) = prism(s.origin, s.x, s.y, polygon(&s.rect), [lo, hi], p.edge, cx)? else {
+        let Some(slab) = prism(
+            s.origin,
+            s.x,
+            s.y,
+            polygon(&s.rect),
+            [lo, hi],
+            p.edge,
+            budget,
+            cx,
+        )?
+        else {
             continue;
         };
-        let Some(behind) = op(out, &slab, BooleanOp::Intersect, p.edge, cx)? else {
+        let Some(behind) = op(out, &slab, BooleanOp::Intersect, p.edge, budget, cx)? else {
             continue;
         };
-        if slab_is_prism(&behind.body, &s, p.edge, cx)? {
+        if slab_is_prism(&behind.body, &s, p.edge, budget, cx)? {
             return Ok(Some((s, behind.body)));
         }
     }
@@ -2592,7 +2632,13 @@ fn backing_slab(
 /// reaches behind the slab's face by more than the zone, and into the slab by no more than that.
 /// It chooses the route and proves nothing: the depth is of a point reached on the face, so an
 /// opening whose depth is not resolved about the zone is not shown to be absent.
-fn shows_ends(out: &Brep, p: &RunOut, s: &Slab, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+fn shows_ends(
+    out: &Brep,
+    p: &RunOut,
+    s: &Slab,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
     let Some(edge) = out.edge(p.edge) else {
         return Ok(false);
     };
@@ -2618,7 +2664,12 @@ fn shows_ends(out: &Brep, p: &RunOut, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
         .map_err(unfinished(cx.doc.resolution()))?;
     for f in at_ends {
         // the values reached, not the box grown by the zone: a flush face has no depth
-        let depth = match scx_bodyq::tight_boxes(&turned, Entity::Face(f), cx) {
+        let depth = match on_balance(
+            budget,
+            cx,
+            |cx| scx_bodyq::tight_boxes(&turned, Entity::Face(f), cx),
+            |_| 0,
+        )? {
             Ok(b) => -b.inner.min().z,
             Err(e) => {
                 failed(e, p.edge, cx)?;
@@ -2634,7 +2685,7 @@ fn shows_ends(out: &Brep, p: &RunOut, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
 
 /// The air within the prism backed by `behind` moved past the face by the slab's depth (the
 /// pin's `slab_fill`): the part with the faces at the edge's ends carried on past the face.
-fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, cx: &mut Cx<'_>) -> Step {
+fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Step {
     let mut draft = behind.edit();
     let shifted = draft.transform(&Affine::translation(slab.shift), cx.doc);
     // where it does not move, the moved faces' fill (RD6, PF1205)
@@ -2645,36 +2696,47 @@ fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, cx: &mut Cx<'_>) -> Step {
     let (moved, _) = draft
         .finish(cx.doc)
         .map_err(unfinished(cx.doc.resolution()))?;
-    let Some(prism) = p.prism(cx)? else {
+    let Some(prism) = p.prism(budget, cx)? else {
         return Ok(None);
     };
-    Ok(op(&prism, &moved, BooleanOp::Intersect, p.edge, cx)?.map(|d| d.body))
+    Ok(op(&prism, &moved, BooleanOp::Intersect, p.edge, budget, cx)?.map(|d| d.body))
 }
 
 /// The air within the prism backed by each of the edge's faces moved out by the reach, the
 /// faces round it extended or trimmed to meet it, united, of those `which` allows (the pin's
 /// `moved_faces_fill` and `offset_face_at`): `None` where neither face moves or a Boolean gives nothing.
-fn moved_faces_fill(out: &Brep, p: &RunOut, which: Carried, cx: &mut Cx<'_>) -> Step {
+fn moved_faces_fill(
+    out: &Brep,
+    p: &RunOut,
+    which: Carried,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Step {
     let mut fill: Option<Brep> = None;
     for (k, (face, n)) in p.faces.into_iter().zip(p.normals).enumerate() {
         if !which.takes(k) {
             continue;
         }
         let motion = scx_local::Motion::Translate(n * p.reach);
-        let moved = scx_local::move_faces_unread(out, &[face], motion, cx);
+        let moved = on_balance(
+            budget,
+            cx,
+            |cx| scx_local::move_faces_unread(out, &[face], motion, cx),
+            |r| r.as_ref().map_or(0, |d| d.report.work),
+        )?;
         // where it does not move, the pin's next face (RD8, PF1205)
         let Some(moved) = step(moved, p.edge, cx)?.map(|done| done.body) else {
             continue;
         };
-        let Some(prism) = p.prism(cx)? else {
+        let Some(prism) = p.prism(budget, cx)? else {
             return Ok(None);
         };
-        let Some(within) = op(&prism, &moved, BooleanOp::Intersect, p.edge, cx)? else {
+        let Some(within) = op(&prism, &moved, BooleanOp::Intersect, p.edge, budget, cx)? else {
             continue;
         };
         fill = match fill {
             None => Some(within.body),
-            Some(f) => op(&f, &within.body, BooleanOp::Union, p.edge, cx)?.map(|d| d.body),
+            Some(f) => op(&f, &within.body, BooleanOp::Union, p.edge, budget, cx)?.map(|d| d.body),
         };
     }
     Ok(fill)
@@ -2703,6 +2765,20 @@ pub(crate) fn carry_on(
     route: Route,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    route_tried(cx, |budget, cx| {
+        carried_on(body, asks, opts, route, budget, cx)
+    })
+}
+
+/// [`carry_on`], all of it on `budget`.
+fn carried_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    route: Route,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
     let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
@@ -2724,13 +2800,11 @@ pub(crate) fn carry_on(
     // planes first ([`crate::flat::flatten`]), decided from the faces up front, and the
     // run-out stands on that body.
     let edges: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    let mut budget = cx.budget();
     // perf: proves each NURBS face about the edges a plane or not, only after the blend
     // refused (PF1926)
-    let with = crate::flat::run_on_flats(body, &edges, &mut budget, cx)?;
-    cx.scratch.note_charged(budget.used());
+    let with = crate::flat::run_on_flats(body, &edges, budget, cx)?;
     if with.is_empty() {
-        return run_on(body, asks, opts, route, cx);
+        return run_on(body, asks, opts, route, budget, cx);
     }
     // the first edge's start names a failed replacement, as an edge's end does at a run-out
     let Some(vertex) = edges
@@ -2739,7 +2813,12 @@ pub(crate) fn carry_on(
     else {
         return Ok(None);
     };
-    let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
+    let (flat, first) = match on_balance(
+        budget,
+        cx,
+        |cx| crate::flat::flatten(body, &with, tol, cx),
+        |_| 0,
+    )? {
         Ok(flat) => flat,
         // a vertex would move past the tolerance, or an edge that is no line would be met again
         // (`flatten` keeps lines and circles only): the blend's refusal stands
@@ -2748,7 +2827,7 @@ pub(crate) fn carry_on(
         }
         Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
     };
-    let Some(made) = run_on(&flat, asks, opts, route, cx)? else {
+    let Some(made) = run_on(&flat, asks, opts, route, budget, cx)? else {
         return Ok(None);
     };
     let Blended {
@@ -2798,16 +2877,16 @@ fn run_on(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     route: Route,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
     let planned = if route == Route::Swallowed {
-        crate::swallowed::plan(body, kind, &each, opts.chamfers_meet, &mut budget, cx)?
+        crate::swallowed::plan(body, kind, &each, opts.chamfers_meet, budget, cx)?
     } else {
-        plan(body, kind, &each, route, &mut budget, cx)?
+        plan(body, kind, &each, route, budget, cx)?
     };
     let Some(plans) = planned else {
         return Ok(None);
@@ -2829,7 +2908,7 @@ fn build(
     asks: &[BlendAsk],
     plans: &[RunOut],
     route: Route,
-    mut budget: scx_brep::op::StepBudget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mark = cx.scratch.owed_mark();
@@ -2863,7 +2942,7 @@ fn build(
                 ask.section,
                 tolerance,
                 &crate::closed::Rims::new(body),
-                &mut budget,
+                budget,
                 cx.stop,
             ) {
                 Ok(t) => t,
@@ -2883,7 +2962,7 @@ fn build(
     // the next run-out is last
     let mut runs: Vec<RunOut> = plans.iter().rev().copied().collect();
     while let Some(p) = runs.pop() {
-        if p.shared && built_already(&out, &p, cx)? {
+        if p.shared && built_already(&out, &p, budget, cx)? {
             continue;
         }
         // an earlier fill on the same line can have changed what stands behind this one
@@ -2892,7 +2971,7 @@ fn build(
         } else {
             (&out, changes.as_ref())
         };
-        let Some(done) = carried(&out, source, body, &p, cx)? else {
+        let Some(done) = carried(&out, source, body, &p, budget, cx)? else {
             return Ok(None);
         };
         // a fill never welds a loose solid on: it ends with its picks short of that solid's
@@ -2921,7 +3000,7 @@ fn build(
     let faces: Vec<FaceId> = out.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         for p in plans {
-            match face_contains(&out, f, p.face_point, &mut budget, cx.stop) {
+            match face_contains(&out, f, p.face_point, budget, cx.stop) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(e) => {
@@ -2958,7 +3037,7 @@ fn build(
             if !new || made.iter().any(|m: &MadeFace| m.face == f) {
                 continue;
             }
-            match face_uv(&out, f, p.face_point, &mut budget, cx.stop) {
+            match face_uv(&out, f, p.face_point, budget, cx.stop) {
                 Ok(foot) if foot.gap <= tolerance => made.push(MadeFace {
                     wedge: None,
                     face: f,
@@ -3001,7 +3080,7 @@ fn build(
     }
     let mut warnings = settle(&mut out, cx.scratch, mark);
     warnings.extend(crate::swallowed::warnings(plans, &gone));
-    let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
+    let report = Report::new(warnings, Vec::new(), Vec::new(), budget.charged());
     Ok(Some(Blended::new(
         Done::new(out, changes, report),
         made,
@@ -3046,7 +3125,7 @@ pub(crate) fn own_by<E>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
@@ -3428,7 +3507,9 @@ mod tests {
     #[test]
     fn a_box_is_a_prism_along_its_edges_and_not_askew() {
         let b = leaning_box(0.0);
-        let is = |s: &Slab| with_cx(|cx| slab_is_prism(&b, s, an_edge(&b), cx).unwrap());
+        let is = |s: &Slab| {
+            with_cx(|cx| slab_is_prism(&b, s, an_edge(&b), &mut cx.budget(), cx).unwrap())
+        };
         // along z: four walls straight, the top and bottom at the slab's two levels
         let along_z = slab(Point3::new(0.0, 0.0, 10.0), Vec3::X, Vec3::Y);
         assert!(is(&along_z));
@@ -3472,7 +3553,9 @@ mod tests {
         }
         assert_eq!(n, 2);
         let capped = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
-        let is = |s: &Slab| with_cx(|cx| slab_is_prism(&capped, s, an_edge(&capped), cx).unwrap());
+        let is = |s: &Slab| {
+            with_cx(|cx| slab_is_prism(&capped, s, an_edge(&capped), &mut cx.budget(), cx).unwrap())
+        };
         assert!(is(&slab(Point3::new(0.0, 0.0, 10.0), Vec3::X, Vec3::Y)));
         let h = 0.5_f64.sqrt();
         assert!(!is(&slab(
@@ -3492,7 +3575,7 @@ mod tests {
         assert!(zone > 0.0 && zone < 1e-3, "{zone}");
         let is = |lean: f64| {
             let b = leaning_box(lean);
-            with_cx(|cx| slab_is_prism(&b, &along_z, an_edge(&b), cx).unwrap())
+            with_cx(|cx| slab_is_prism(&b, &along_z, an_edge(&b), &mut cx.budget(), cx).unwrap())
         };
         assert!(is(zone * 1e-3));
         assert!(!is(zone * 50.0));
@@ -3504,7 +3587,7 @@ mod tests {
         std::sync::Mutex::new(Vec::new());
 
     /// `made`, or the failure asked for this step of the call `stop` is of ([`INJECT`]).
-    pub(super) fn injected<T>(made: Result<T, RunOutWhy>, stop: &Stop) -> Result<T, RunOutWhy> {
+    pub(crate) fn injected<T>(made: Result<T, RunOutWhy>, stop: &Stop) -> Result<T, RunOutWhy> {
         let mut asked = INJECT.lock().unwrap();
         let key = std::ptr::from_ref(stop) as usize;
         let Some(i) = asked.iter().position(|(k, _, _)| *k == key) else {
@@ -3519,7 +3602,11 @@ mod tests {
 
     /// `f` in a call whose step number `at` fails with `why`, and whether the call owes the
     /// pin's carry-on. The step is reached.
-    fn failing<T>(at: usize, why: RunOutWhy, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, bool) {
+    pub(crate) fn failing<T>(
+        at: usize,
+        why: RunOutWhy,
+        f: impl FnOnce(&mut Cx<'_>) -> T,
+    ) -> (T, bool) {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let key = std::ptr::from_ref(&stop) as usize;
@@ -3832,7 +3919,10 @@ mod tests {
                 ..p
             };
             for p in [&p, &turned] {
-                assert_eq!(with_cx(|cx| part_carried(&b, p, cx)).unwrap(), want);
+                assert_eq!(
+                    with_cx(|cx| part_carried(&b, p, &mut cx.budget(), cx)).unwrap(),
+                    want
+                );
             }
         }
     }
@@ -3844,7 +3934,7 @@ mod tests {
     #[test]
     fn a_defect_in_a_step_of_a_slab_fill_is_its_answer() {
         let (ell, p) = ell_run_out();
-        let filled = |cx: &mut Cx<'_>| carried(&ell, (&ell, None), &ell, &p, cx);
+        let filled = |cx: &mut Cx<'_>| carried(&ell, (&ell, None), &ell, &p, &mut cx.budget(), cx);
         assert!(with_cx(filled).unwrap().is_some());
         let [boolean, make, _, transform] = faults();
         // the slab, the part within it, that part moved, the prism, the prism within it
@@ -3862,11 +3952,12 @@ mod tests {
             assert!(owes, "step {at}");
         }
         // the moved part itself: refused, the slab gives nothing, and the moved faces answer
-        let (slab, behind) = with_cx(|cx| backing_slab(&ell, &p, Carried::Either, cx))
-            .unwrap()
-            .unwrap();
+        let (slab, behind) =
+            with_cx(|cx| backing_slab(&ell, &p, Carried::Either, &mut cx.budget(), cx))
+                .unwrap()
+                .unwrap();
         let [.., [defect, refusal]] = faults();
-        let slabbed = |cx: &mut Cx<'_>| slab_fill(&p, &slab, &behind, cx);
+        let slabbed = |cx: &mut Cx<'_>| slab_fill(&p, &slab, &behind, &mut cx.budget(), cx);
         assert!(with_cx(slabbed).unwrap().is_some());
         let (got, _) = failing(0, defect.clone(), slabbed);
         is_defect(&got.map(|_| ()), p.edge, &defect);
@@ -3881,7 +3972,8 @@ mod tests {
     fn a_defect_in_a_step_of_a_moved_faces_fill_is_its_answer() {
         let (ell, p) = ell_run_out();
         let e = p.edge;
-        let fill = |cx: &mut Cx<'_>| moved_faces_fill(&ell, &p, Carried::Either, cx);
+        let fill =
+            |cx: &mut Cx<'_>| moved_faces_fill(&ell, &p, Carried::Either, &mut cx.budget(), cx);
         assert!(with_cx(fill).unwrap().is_some());
         let [boolean, make, moved, _] = faults();
         // each face moved, the prism, the prism within it, the two united

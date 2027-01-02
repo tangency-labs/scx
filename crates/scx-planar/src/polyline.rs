@@ -210,14 +210,7 @@ pub fn polyline_closest(p: Point2, points: &[Point2]) -> Result<PolylineClosest,
         let (Some(&s), Some(&e)) = (w.first(), w.get(1)) else {
             continue;
         };
-        let d = e - s;
-        let len2 = d.dot(d);
-        let t = if len2 > 0.0 {
-            ((p - s).dot(d) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let at = s + d * t;
+        let (at, t) = scx_num::line::nearest_on_segment_2d(p, s, e);
         let dist = p.distance(at);
         if dist < best.distance {
             best = PolylineClosest {

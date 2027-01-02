@@ -106,7 +106,8 @@ impl<'a> Cx<'a> {
 
     /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
     /// the work the constructors inside charged: for a caller that meters its own budget across
-    /// several calls.
+    /// several calls. The scratch holds that work already, which `budget` keeps apart
+    /// ([`Budget::uncounted`]).
     pub fn metered<R>(&mut self, budget: &mut Budget, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
         let settings = self.settings.with_budget(budget.remaining());
         let before = self.scratch.charged();
@@ -117,7 +118,7 @@ impl<'a> Cx<'a> {
             self.stop,
             self.trace,
         ));
-        budget.record(self.scratch.charged().saturating_sub(before));
+        budget.record_counted(self.scratch.charged().saturating_sub(before));
         made
     }
 
@@ -1406,7 +1407,12 @@ pub enum WarningKind {
     /// The blend of the entity, a picked edge of the body the operation was given, stops at the edge's
     /// end `end`, on the plane of the level top the edge ends on, though beside the edge the top comes to rise
     /// within the blend's width (row `PF12983`, Brett D209). What it has not reached stays as it was: `left`.
-    /// Said once each end.
+    /// Said once each end. Said too of a blend with no style asked that ends square to its edge at the bend of an
+    /// end wall, where going on up that wall is not built (#3610): what is past the bend stays.
+    ///
+    /// The plane may lean: at the foot of a wall that runs on past the end of its plate, over an underside that
+    /// rises from there by more than 10 degrees, it is that of the plate's end face (row `PF13257`). `face` is the
+    /// underside, and `by` is `None` where the end face isn't square to the edge.
     BlendStoppedUnderRise {
         /// The end of the edge, a vertex of the body given.
         end: VertexId,
@@ -1612,6 +1618,15 @@ pub enum WarningKind {
     /// operand; its id may be gone from the result), each piece of a split round named (row
     /// `PF7356`).
     RoundOpenedAcross,
+    /// A hollow of a solid read from a file touches the wall it lies in, over an area, in a line or
+    /// in a point (issue 3746), and its regions had to be made from its faces: the hollow is kept as
+    /// the file has it, a closed one, but there it is open to the outside and the wall has no
+    /// thickness. The volume is right. The entity is a face of the hollow that touches. A stitch
+    /// asked for a new body refuses such a hollow.
+    HollowOnWall {
+        /// The wall's face that the hollow touches there.
+        wall: FaceId,
+    },
     /// The entity is a pick of the operation's ask (an entity of the operand, its id kept in
     /// the result where it survives) that no geometry honours: the operation built the rest
     /// of the ask, as if the pick had not been made, and says so here (12-12 pick-warnings
@@ -1807,6 +1822,30 @@ pub enum WarningKind {
         /// How many faces it had.
         faces: usize,
     },
+    /// A part of the face went at once while the rest of it stays: a flat face beside it was moved past
+    /// the place where the two last met near their edge, and now meets it farther on (row `PF13033`,
+    /// issue #3743). A bore's flat end moved in past the shallow groove beside it takes off the crest that
+    /// stands past the groove; moved out past the top of a ridge beside it, it fills the hollow behind. The
+    /// body is right: it is cut off, or filled, flat. The entity is the face, of the body given. One
+    /// warning for each such part, read at the corners of the moved face. Two walls with a part each give
+    /// two; where one part runs on over bent walls side by side it names one of them, the one with the most
+    /// edges there.
+    ///
+    /// The wall falls back behind the place by the resolution or more. One that falls back by between 62/64
+    /// of it and all of it may be said too, one by less never.
+    ///
+    /// A face of which nothing is left is [`FaceUsedUp`](WarningKind::FaceUsedUp) instead.
+    PartOfFaceGone {
+        /// About where the part stood farthest back against the moved face's way, on an edge of the face:
+        /// the top of the crest, x, y and z. Along the way it is read to a 64th of the resolution; across it
+        /// may be off by far more, as the wall is level there.
+        at: [Mm; 3],
+        /// How far the moved face had gone when the part went at that edge, in or out: by less it stays there. Read to
+        /// a 64th of the resolution. `None` where a face at that edge was moved as well.
+        after: Option<Mm>,
+        /// The moved face, an id of the body given.
+        by: FaceId,
+    },
     /// A Boolean's two operands touch along a line at the entity, a face of one of them, and the
     /// result does not join them there: a long wall leaning a hair from a flat face is within the
     /// coincidence of it over a part of its length only, and the solids are built as standing
@@ -1922,6 +1961,15 @@ pub enum WarningKind {
         /// The flat's width.
         has: Mm,
     },
+    /// A round of an upright edge and the short edge at its top, where a rim's rounds meet, was asked with
+    /// a ball too large to roll along the short edge (row `PF13349`): the upright was rounded first and
+    /// the rim's round goes about the new corner. The entity is the face made there.
+    RimBallTooLarge {
+        /// The radius asked.
+        asked: Mm,
+        /// The largest radius that rolls there, itself included; 0 where none does.
+        fits: Mm,
+    },
     /// A blend was asked to run on past the ends of its edges, and none of them has a choice: each
     /// runs out of the part there already, or has no end (row `PF7967`, Brett D166). The body is
     /// the one it would be without asking. The entity is the first picked edge by id, an id of the
@@ -1973,6 +2021,25 @@ pub enum WarningKind {
     /// wall, four faces at the corner), or the reading's own small grant ran out. Then the moved faces after it
     /// in the order asked were not read either.
     EndRunsOnUnread,
+    /// Whether the face that was moved goes past the end of a face beside it was not decided, so neither was whether something
+    /// stays there that the choice made for such an end (`scx_local::PastEnd`) would have named or taken away. The move was
+    /// made there as it was before there was a choice. It does not say that something stays. The entity is the moved face, an
+    /// id of the body given, and is named once, however many faces beside it are concerned:
+    /// [`Report::unread`] lists those. Said for `Stop` and `CutThrough`, never for `AsBefore`.
+    EndNotDecided,
+    /// The flat face that was moved went past the end of a face beside it, and stopped where that one
+    /// ends, as asked or by default (rows `PF12145` and `PF13035`, Brett's D211). It is where it was asked to go, and
+    /// reaches as far as the plane of the face beside it does. What lies past the end was left as it is: a lump, a
+    /// step or a lid of stock, or a gap. The entity is the moved face, an id of the body given. One warning for
+    /// each end and face past it. To take that away too, ask for the cut through to the next face.
+    StoppedAtEnd {
+        /// The face beside it that ended, an id of the body given.
+        beside: FaceId,
+        /// The face past that end, on which what is left stands, an id of the body given.
+        past: FaceId,
+        /// What is left there.
+        left: LeftAtEnd,
+    },
     /// The flat top of a block was turned below the face of the plate the block stands on and cut into the
     /// plate, where the caller did not say whether it should or should stop there (row `PF11756`, Brett's
     /// D199). Both bodies are right. The entity is the top, an id of the body given.
@@ -1988,6 +2055,15 @@ pub enum WarningKind {
     /// [`Draft::reverse_sheet`](crate::Draft::reverse_sheet) alone, one for a call, however few of the
     /// faces it turned; the body says nothing of it after. The entity is the region inside.
     InsideKept,
+}
+
+/// What a moved face left past the end of the face beside it ([`WarningKind::StoppedAtEnd`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LeftAtEnd {
+    /// Stock that a cut through to the next face would take away.
+    Stock,
+    /// A gap that a move on to the next face would fill: the moved face stands over it as a lip.
+    Gap,
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
@@ -2585,18 +2661,10 @@ pub fn spanning(
 ) -> Option<Arc<Recorded>> {
     let larger = crate::draft::larger(a, b)?;
     let acc = Accuracy::new(larger.acc.length().max(off))?;
-    let basis = match larger.basis {
-        Basis::Certified(c) | Basis::Unproven(c) => Basis::Unproven(Cert {
-            bound: c.bound.max(acc.length()),
-            ..c
-        }),
-        other @ (Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => other,
-    };
+    let basis = larger.basis.unproven().map_cert(|c| Cert {
+        bound: c.bound.max(acc.length()),
+        ..c
+    });
     Some(Arc::new(Recorded { acc, basis }))
 }
 
@@ -3089,6 +3157,10 @@ pub struct Report<C> {
     /// operation that is made of these steps, which says them or, where the faces are of a body
     /// its caller never saw, leaves them. No warning, and no part of [`Report::is_clean`].
     pub closed: Vec<Closure>,
+    /// The faces beside a moved one, ids of the body given and in their order, at which it was not told whether they end
+    /// on the way with something left past them, so that the choice asked for there may not have been kept
+    /// (`scx_local::PastEnd`). At many of them nothing is left. [`WarningKind::EndNotDecided`] names the moved faces concerned.
+    pub unread: Vec<FaceId>,
 }
 
 impl<C> Report<C> {
@@ -3101,6 +3173,7 @@ impl<C> Report<C> {
             raised: Vec::new(),
             work,
             closed: Vec::new(),
+            unread: Vec::new(),
         }
     }
 
@@ -3122,6 +3195,7 @@ impl<C> Report<C> {
             raised,
             work,
             closed: Vec::new(),
+            unread: Vec::new(),
         }
     }
 
@@ -3719,6 +3793,7 @@ impl<C: NoSkips> Report<C> {
             raised: self.raised,
             work: self.work,
             closed: self.closed,
+            unread: self.unread,
         }
     }
 }

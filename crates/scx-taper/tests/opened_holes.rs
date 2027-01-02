@@ -10,7 +10,7 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity};
-use scx_check::{Class, Finding, Scope};
+use scx_check::{Class, Finding, Scope, Undecided};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -89,6 +89,19 @@ fn sound_within(
     touches: usize,
     tag: &str,
 ) -> (usize, usize, usize) {
+    sound_beside(b, about, want, off, [touches, 0], tag)
+}
+
+/// [`sound_within`] of a body with `near` pairs of edges of two loops of a flat nearer than the resolution, each
+/// named by the check as a doubt.
+fn sound_beside(
+    b: &Brep,
+    about: Point3,
+    want: f64,
+    off: f64,
+    [touches, near]: [usize; 2],
+    tag: &str,
+) -> (usize, usize, usize) {
     let doc = Document::default();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let mut settings = Settings::new();
@@ -98,14 +111,18 @@ fn sound_within(
         let r = scx_check::check(b, &mut cx, Scope::Full).unwrap();
         let touch = |f: &Finding| matches!(f, Finding::VertexNotManifold { pieces: 2, .. });
         assert!(
-            r.class == Class::Solid && r.undecided.is_empty(),
+            r.class == Class::Solid
+                && r.undecided.len() == near
+                && r.undecided
+                    .iter()
+                    .all(|u| matches!(u, Undecided::LoopContact { .. })),
             "{tag}: {r:?}"
         );
         assert!(
             r.list.len() == touches && r.list.iter().all(touch),
             "{tag}: {r:?}"
         );
-        assert!(touches > 0 || r.is_clean(), "{tag}: {r:?}");
+        assert!(touches + near > 0 || r.is_clean(), "{tag}: {r:?}");
     }
     let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(about);
     let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
@@ -656,13 +673,18 @@ fn corners_out_of_a_touch_are_two_from_the_resolution_on() {
                         // narrowing, two corners leave the start face's touch alone at its vertex
                         let touches = usize::from(two && way > 0.0);
                         assert_eq!(faces.warnings.len(), touches, "{tag}");
+                        // Widening, the plate's corner and the hole's stand `apart` along the diagonal, so the
+                        // hole's corner only `apart / sqrt(2)` off each of the two sides: 7.07e-6 at the resolution.
+                        // Each of those with each of the two sides of the hole is a pair nearer than it.
+                        let thin = two && way < 0.0 && f == 9 && apart < 2.0_f64.sqrt();
+                        let near = if thin { 4 } else { 0 };
                         // walls 200 long moved a resolution at most, over half the height
-                        let n = sound_within(
+                        let n = sound_beside(
                             &b,
                             frame.origin(),
                             volume,
                             200.0 * 1e-5 * 2.5,
-                            touches,
+                            [touches, near],
                             &tag,
                         );
                         let one = usize::from(!two);

@@ -45,7 +45,9 @@ use core::fmt;
 
 use scx_algo::bernstein::binomial;
 use scx_num::certified::gamma;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
+use scx_num::vector3d::Point3;
 use scx_nurbs_surface::{EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 /// The rounded operations a stored homogeneous coordinate is taken to carry: one affine map of
@@ -596,17 +598,8 @@ fn crease_at(
 
 /// The centre of the box of the net's points.
 fn box_centre(surface: &NurbsSurface<3>) -> [f64; 3] {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in surface.points().points() {
-        for ((l, u), &c) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            *l = l.min(c);
-            *u = u.max(c);
-        }
-    }
-    let [l0, l1, l2] = lo;
-    let [h0, h1, h2] = hi;
-    [0.5 * (l0 + h0), 0.5 * (l1 + h1), 0.5 * (l2 + h2)]
+    Extent3d::hull(surface.points().points().iter().map(|&p| Point3::from(p)))
+        .map_or([f64::NAN; 3], |b| b.mid().to_array())
 }
 
 /// The stored homogeneous controls `(w P, w)`, rows along u: `w P` as stored for a rational

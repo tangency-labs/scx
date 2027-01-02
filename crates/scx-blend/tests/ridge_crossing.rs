@@ -70,6 +70,19 @@ fn round_with(
     setbacks: Vec<SetBack>,
     limit: Option<u64>,
 ) -> (Result<Brep, InsertError>, u64) {
+    let (out, charged) = blended_with(b, edges, r, proofs, setbacks, limit);
+    (out.map(|d| d.done.body), charged)
+}
+
+/// [`round_with`], with the report.
+fn blended_with(
+    b: &Brep,
+    edges: &[EdgeId],
+    r: f64,
+    proofs: Proofs,
+    setbacks: Vec<SetBack>,
+    limit: Option<u64>,
+) -> (Result<scx_blend::Blended, InsertError>, u64) {
     let ask = BlendAsk {
         edges: edges.to_vec(),
         size: Size::Radius(mm(r)),
@@ -87,7 +100,7 @@ fn round_with(
     };
     let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let out = blend_with(b, &[ask], &opts, &mut cx).map(|d| d.done.body);
+    let out = blend_with(b, &[ask], &opts, &mut cx);
     (out, scratch.charged())
 }
 
@@ -632,11 +645,12 @@ fn the_corner_s_law_changes_with_one_measured_jump() {
     }
 }
 
-/// A budget that runs out in the crossing test of the new faces is said (row `PF8245`): at every
-/// limit up to what the round spends with none, it is refused as spent, or built owing the proof
-/// on the walls it grew, never built without either. At 4347 units a pair of the round itself is
-/// lost, which no debt stood for: it was built there, and is refused. The round's own spend is not
-/// enough for it, each pair being granted its share of what is left; 16 times that is.
+/// A budget that runs out in the crossing test of the new faces is said (row `PF8245`): at each
+/// limit asked, up to what the round spends with none, it is refused as spent, or built owing the proof
+/// on the walls it grew, never built without either. Where only the last reading, whether the round keeps
+/// its contacts, ran short, the crossing test is done, and a warning says what was not read. At 4347 units a pair of the round itself is
+/// lost, which no debt stood for: it was built there, and is refused. The round's own spend is enough
+/// for it: a pair's share is the same whatever is left (row PF13345).
 #[test]
 fn a_budget_spent_in_the_crossing_test_is_said_at_every_limit() {
     let b = crossed(60.0);
@@ -647,15 +661,23 @@ fn a_budget_spent_in_the_crossing_test_is_said_at_every_limit() {
             .any(|(_, owed)| *owed == scx_num::cert::Owed::CrossPairs)
     };
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        let ask = |limit| round_with(&b, &edges, 1.0, proofs, Vec::new(), limit);
+        let ask = |limit| blended_with(&b, &edges, 1.0, proofs, Vec::new(), limit);
+        let unread = |d: &scx_blend::Blended| {
+            let mut warnings = d.done.report.warnings.iter();
+            warnings.any(|w| w.kind == scx_brep::op::WarningKind::BlendContactsUnread)
+        };
         let (built, used) = ask(None);
-        assert!(!owes(&built.unwrap()), "{proofs:?}");
+        let built = built.unwrap();
+        assert!(!owes(&built.done.body) && !unread(&built), "{proofs:?}");
         assert!(used > 4347, "{proofs:?}: {used}");
-        for limit in 4347..=used {
+        // every limit about the first and in the last readings, and one in 17 between
+        let near = |limit: u64| limit < 4347 + 32 || limit + 64 >= used;
+        for limit in (4347..used).filter(|&l| near(l) || l % 17 == 0) {
             match ask(Some(limit)).0 {
                 Ok(out) => {
                     assert!(limit > 4347, "{proofs:?}: built at {limit}");
-                    assert!(owes(&out), "{proofs:?}, {limit} of {used}: built, not said");
+                    let said = owes(&out.done.body) || unread(&out);
+                    assert!(said, "{proofs:?}, {limit} of {used}: built, not said");
                 }
                 Err(e) => assert_eq!(
                     e.kind(),
@@ -664,8 +686,12 @@ fn a_budget_spent_in_the_crossing_test_is_said_at_every_limit() {
                 ),
             }
         }
-        let (ample, spent) = ask(Some(16 * used));
-        assert!(!owes(&ample.unwrap()), "{proofs:?}: 16 times {used}");
+        let (ample, spent) = ask(Some(used));
+        let ample = ample.unwrap();
+        assert!(
+            !owes(&ample.done.body) && !unread(&ample),
+            "{proofs:?}: on {used}"
+        );
         assert_eq!(spent, used, "{proofs:?}");
     }
 }

@@ -36,7 +36,7 @@ fn g0(source: CurveSource) -> BoundaryCurve {
     BoundaryCurve {
         source,
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -212,7 +212,7 @@ fn a_strength_past_the_fold_names_the_largest_that_fits() {
             edge,
         },
         order: EndOrder::G1,
-        strength: sigma,
+        strength: Some(sigma),
     };
     let at = |y: f64| line(p(0.0, y, 12.0), p(10.0, y, 12.0));
     for sigma in [3.0, 2.5, 2.2] {

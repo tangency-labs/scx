@@ -25,13 +25,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_num::{Accuracy, Owed, Resolution};
 use scx_nurbs::Approach;
 use scx_surface::blend::ExactRound;
 use scx_surface::{
-    CurveKind, PcurveAim, PcurveError, PcurveFitError, Plane, Surface, SurfaceKind, circle_row_gap,
-    fit_pcurve,
+    CurveKind, PcurveAim, PcurveError, PcurveFitError, Plane, Surface, SurfaceError, SurfaceKind,
+    circle_row_gap, fit_pcurve,
 };
 
 use super::{
@@ -39,7 +39,10 @@ use super::{
     on_one, rail_foot, side_cut,
 };
 use crate::corner::CornerError;
-use crate::{BlendFace, Run};
+use crate::{BlendFace, PlanError, Run};
+
+/// Both parameters from above, as a face's normal is read elsewhere.
+const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// Whether the rib of the turn at `v` of rounds `[a, b]`, traced as `runs`, is [`mitre`]'s, across
 /// the edge `split` of the support they share. Read by the plan before any corner is solved, off
@@ -71,20 +74,9 @@ fn turns_at(
     edges: [EdgeId; 2],
     runs: [&Run; 2],
 ) -> Option<bool> {
-    let [ra, rb] = runs.map(|run| super::circle_of(run.blend()));
-    let (ra, rb) = (ra?, rb?);
-    // one radius asked for both, not two near each other
-    let one = ra.to_bits() == rb.to_bits();
-    let exact = runs.map(Run::exact);
-    let round = |e: &Option<ExactRound>| {
-        matches!(
-            e,
-            None | Some(ExactRound::Cylinder(_) | ExactRound::Torus(_))
-        )
-    };
-    if !one || !exact.iter().all(round) || exact.iter().all(Option::is_some) {
+    let Some(ra) = one_net_round(runs) else {
         return Some(false);
-    }
+    };
     let sides: Vec<FaceId> = body.edge(split)?.fins().map(|f| f.face).collect();
     let mut slots = [0; 2];
     for (slot, run) in slots.iter_mut().zip(runs) {
@@ -113,7 +105,130 @@ fn turns_at(
     )
 }
 
-/// The rib of a turn [`turns`] takes, from the shared rails' crossing to the side point:
+/// Whether the rib of the turn at `v` of rounds `[a, b]`, traced as `runs`, is [`mitre`]'s across
+/// the crease `side` of the faces they do not share (row `PF12088`): a chamfer round a tapered
+/// block's rounded upright is creased where its flat part runs on into the bend, by nothing at
+/// both ends of that crease and by a thousandth of a radian between. The rounds beside it share
+/// the wall and touch it at one point of their rib, and where the rib ends on the crease they
+/// still part by the crease's own small angle: no trace holds to it.
+///
+/// - two rounds of one constant radius `r` and a circle's section, at least one of them a net,
+///   on one support they share;
+/// - their edges tangent at `v`, `r (1 / cos a - 1)` of what they turn there within the pin's
+///   corner tolerance ([`corner_tol`]);
+/// - so slight a crease where their side rails reach it that the same measure of its angle is too:
+///   the two sections of the one ball that touches all three faces stand `r t` apart there at an
+///   angle `t`, and an arc of that ball between them off either round by less than `r t t / 2`.
+///   At a greater angle the rounds part fast enough for the trace.
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] and [`PlanError::Stopped`], from placing the two feet on the faces.
+pub(crate) fn beside_crease(
+    body: &Brep,
+    (v, side): (VertexId, EdgeId),
+    edges: [EdgeId; 2],
+    runs: [&Run; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let Some((radius, tol, beside)) = turns_slightly(body, v, side, edges, runs) else {
+        return Ok(false);
+    };
+    for (faces, foot) in beside {
+        let mut normals = [None; 2];
+        for (n, f) in normals.iter_mut().zip(faces) {
+            *n = normal_near(body, f, foot, budget, stop)?;
+        }
+        let [Some(m), Some(n)] = normals else {
+            return Ok(false);
+        };
+        if !slight_within(radius, m.dot(n).abs(), tol) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `radius (1 / cos - 1)` is within `tol`.
+fn slight_within(radius: f64, cos: f64, tol: f64) -> bool {
+    cos > 0.0 && radius * (1.0 - cos) <= tol * cos
+}
+
+/// The normal of face `f` at its point nearest `p`; `None` where it has none.
+fn normal_near(
+    body: &Brep,
+    f: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, PlanError> {
+    let Some(s) = body.face(f).map(scx_brep::Face::surface) else {
+        return Ok(None);
+    };
+    match s.invert(p, None, None, budget, stop) {
+        Ok(near) => Ok(s.normal(near.foot().at, ABOVE).map(UnitVec3::as_vec)),
+        Err(SurfaceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The two faces beside a crease, and the foot of one round's side rail on it.
+type BesideFoot = ([FaceId; 2], Point3);
+
+/// What [`beside_crease`] reads before the crease's own angle, where all of it holds: the radius,
+/// the corner tolerance and each round's foot at the crease with the crease's two faces.
+fn turns_slightly(
+    body: &Brep,
+    v: VertexId,
+    side: EdgeId,
+    edges: [EdgeId; 2],
+    runs: [&Run; 2],
+) -> Option<(f64, f64, [BesideFoot; 2])> {
+    let radius = one_net_round(runs)?;
+    let beside: Vec<FaceId> = body.edge(side)?.fins().map(|f| f.face).collect();
+    let mut slots = [0; 2];
+    for (slot, run) in slots.iter_mut().zip(runs) {
+        *slot = run.faces().iter().position(|f| beside.contains(f))?;
+    }
+    let [ja, jb] = slots;
+    let [run_a, run_b] = runs;
+    let (fa, fb) = (*run_a.faces().get(ja)?, *run_b.faces().get(jb)?);
+    let shared = [*run_a.faces().get(1 - ja)?, *run_b.faces().get(1 - jb)?];
+    if fa == fb || !(shared[0] == shared[1] || on_one(body, shared[0], shared[1])) {
+        return None;
+    }
+    let tol = corner_tol(body, edges);
+    let [a, b] = edges;
+    let turned = -crate::runout::leaving(body, a, v)?.dot(crate::runout::leaving(body, b, v)?);
+    if !slight_within(radius, turned, tol) {
+        return None;
+    }
+    let at = body.vertex(v)?.point();
+    let foot = |run: &Run, j: usize| foot_at(body, run, j, v, at);
+    let feet = [foot(run_a, ja)?, foot(run_b, jb)?];
+    Some((radius, tol, feet.map(|foot| ([fa, fb], foot))))
+}
+
+/// The radius of two rounds of one constant radius and a circle's section, at least one of them a
+/// net: two analytic ones have their own mitre.
+fn one_net_round(runs: [&Run; 2]) -> Option<f64> {
+    let [ra, rb] = runs.map(|run| super::circle_of(run.blend()));
+    let (ra, rb) = (ra?, rb?);
+    // one radius asked for both, not two near each other
+    let one = ra.to_bits() == rb.to_bits();
+    let exact = runs.map(Run::exact);
+    let round = |e: &Option<ExactRound>| {
+        matches!(
+            e,
+            None | Some(ExactRound::Cylinder(_) | ExactRound::Torus(_))
+        )
+    };
+    (one && exact.iter().all(round) && !exact.iter().all(Option::is_some)).then_some(ra)
+}
+
+/// The rib of a turn [`turns`] or [`beside_crease`] takes, from the shared rails' crossing to the side point:
 /// the cut of one round, the analytic one where there is one, by the plane through both ends
 /// along the support's normal, its pcurves on both rounds within the pin's corner tolerance
 /// ([`corner_tol`]), proved span by span. How far it stands off the two rounds as their faces

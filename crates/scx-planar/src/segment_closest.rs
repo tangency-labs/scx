@@ -12,7 +12,8 @@
 
 use core::f64::consts::{FRAC_PI_2, TAU};
 
-use scx_algo::bernstein::{RootLimits, bernstein_roots, binomial};
+use scx_algo::bernstein::{RootLimits, bernstein_roots};
+use scx_num::binomial::{bernstein_product, binomial};
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::Segment;
@@ -82,8 +83,11 @@ impl Segment {
                 let mut f = vec![0.0; 6];
                 for gx in [g(|q| q.x), g(|q| q.y)] {
                     // (A - p W) . (A' W - A W'), the numerator of (P - p) . P' over W^3.
-                    let k = sub(&mul(&deriv(&gx), &w), &mul(&gx, &deriv(&w)));
-                    add_to(&mut f, &mul(&gx, &k));
+                    let k = sub(
+                        &bernstein_product(&deriv(&gx), &w),
+                        &bernstein_product(&gx, &deriv(&w)),
+                    );
+                    add_to(&mut f, &bernstein_product(&gx, &k));
                 }
                 self.nearest_of(p, &zeros(&f)?)
             }
@@ -129,7 +133,7 @@ fn polynomial_stationary(controls: &[Point2], p: Point2) -> Option<Vec<f64>> {
     let mut f = Vec::new();
     for at in [|q: Point2| q.x, |q: Point2| q.y] {
         let h: Vec<f64> = controls.iter().map(|&q| at(q) - at(p)).collect();
-        let term = mul(&h, &deriv(&h));
+        let term = bernstein_product(&h, &deriv(&h));
         if f.is_empty() {
             f = term;
         } else {
@@ -200,20 +204,6 @@ fn ellipse_stationary(d: Vec2, major: Vec2, ratio: f64, from: f64, sweep: f64) -
         k += 1.0;
     }
     Some(out)
-}
-
-/// The product of two polynomials in Bernstein form (degree the sum of theirs).
-fn mul(f: &[f64], g: &[f64]) -> Vec<f64> {
-    let (n, m) = (f.len().saturating_sub(1), g.len().saturating_sub(1));
-    let mut out = vec![0.0; n + m + 1];
-    for (i, &a) in f.iter().enumerate() {
-        for (j, &b) in g.iter().enumerate() {
-            if let Some(o) = out.get_mut(i + j) {
-                *o += binomial(n, i) * binomial(m, j) / binomial(n + m, i + j) * a * b;
-            }
-        }
-    }
-    out
 }
 
 /// The derivative of a polynomial in Bernstein form (one degree lower; a constant's is 0).

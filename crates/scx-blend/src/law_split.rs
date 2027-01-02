@@ -337,7 +337,7 @@ pub(crate) fn cut(
         ask.size = Size::law(placed_law);
         ask.edges = pieces;
     }
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     let (body, changes) = draft
         .finish(cx.doc)
         .map_err(unfinished(cx.doc.resolution()))?;

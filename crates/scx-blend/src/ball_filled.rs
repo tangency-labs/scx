@@ -906,7 +906,7 @@ pub(crate) fn blend(
         }),
         Err(e) => Err(e),
     };
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     let Some(Caps {
         filled: found,
         gone,

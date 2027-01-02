@@ -29,10 +29,10 @@ pub(super) fn fill(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Filled>, BetweenError> {
-    let before = budget.used();
+    let before = budget.uncounted();
     let read = copies(body, sides, budget, cx);
     cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
+        .note_charged(budget.uncounted().saturating_sub(before));
     if let Some((on, changes)) = read? {
         // No asked face is a net now. The rewrite kept their ids.
         let mut done = super::fill_as_asked(&on, sides, gap, asks, budget, cx)?;
@@ -52,10 +52,10 @@ pub(super) fn fill(
     if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
         return Err(BetweenError::SizeKind { ask: a.ask });
     }
-    let before = budget.used();
+    let before = budget.uncounted();
     let done = profile::fill(body, sides, gap, asks, budget, cx);
     cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
+        .note_charged(budget.uncounted().saturating_sub(before));
     done.map(Some)
 }
 

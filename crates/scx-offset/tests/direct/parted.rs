@@ -90,7 +90,13 @@ fn ends_that_met_come_apart_in_any_place() {
                     for f in [lo, hi] {
                         assert_eq!(made.changes.faces.kept(f), [f]);
                     }
-                    assert!(made.report.warnings.is_empty(), "{:?}", made.report);
+                    // The wall between two ends that both turn is not read.
+                    let mut said = made.report.warnings.iter().map(|w| w.kind);
+                    assert!(
+                        said.all(|k| k == WarningKind::EndNotDecided),
+                        "{:?}",
+                        made.report
+                    );
                 }
             }
         }

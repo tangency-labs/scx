@@ -91,6 +91,20 @@ pub(crate) fn image(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted, Why> {
+    let on = Surface::Nurbs(Arc::clone(net));
+    image_on((net, &on), pcurve, over, aim, budget, stop)
+}
+
+/// [`image`] on `surface`, whose exact form in the same uv `net` is: the fit reads the net, and its
+/// gap is proved on `surface` itself.
+pub(super) fn image_on(
+    (net, surface): (&Arc<NurbsSurface<3>>, &Surface),
+    pcurve: &Curve2,
+    over: Extent1d,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fitted, Why> {
     if let Curve2::Line(_) = pcurve
         && exact(net, pcurve, over)
     {
@@ -122,9 +136,8 @@ pub(crate) fn image(
         start: None,
         end: None,
     };
-    let surface = Surface::Nurbs(Arc::clone(net));
     let mut gap = Gap {
-        surface: &surface,
+        surface,
         pcurve,
         width: aim / 8.0,
     };

@@ -59,14 +59,14 @@ impl Place<'_> {
             return Ok(out);
         }
         let body = floors.body();
-        let before = budget.used();
+        let before = budget.uncounted();
         let mut work = Work {
             budget: &mut *budget,
             stop: cx.stop,
         };
         let others = self.others(floors, reach, &mut work);
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         let others = others?;
         for (out, free) in out.iter_mut().zip(&self.frees) {
             if let Free::Curve(bow) = free {
@@ -160,7 +160,7 @@ impl Place<'_> {
         let outline = corners.iter().zip(next).map(|(p, q)| Segment::line(*p, *q));
         let made = prism(&self.seat, outline.collect(), heights, budget, cx)?;
         let region: Vec<FaceId> = made.body.faces().map(Face::id).collect();
-        let before = budget.used();
+        let before = budget.uncounted();
         let mut work = Work {
             budget: &mut *budget,
             stop: cx.stop,
@@ -173,7 +173,7 @@ impl Place<'_> {
             &mut work,
         );
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         clear
     }
 

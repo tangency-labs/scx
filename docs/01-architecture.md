@@ -1126,6 +1126,12 @@ impl Document {
   proved between the samples, and nothing is said of the clearance from the faces that meet at the
   edge. An older header with that kind in it is refused. A held blend that is
   not a face's has no record.
+- A proof that is owed (`scx_num::cert::Owed`) is stored by the fixed number of its kind, in two bytes
+  from format version 42 and in one before it; the text form stores its word. The numbers run to 65535,
+  are never reused, and those given before version 42 are unchanged. A new kind needs no new format
+  version: a reader without it refuses the record, naming `owed` and, in bytes, the number. The set of
+  proofs one entity owes (`Debts`) has room in memory for 384 kinds; a table with more doesn't build until
+  that room is raised, which changes no file.
 
 **C9. Session or no session.**
 

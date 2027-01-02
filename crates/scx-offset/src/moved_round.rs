@@ -127,7 +127,7 @@ pub(crate) fn moved_round(
         .uv_box()
         .and_then(|b| {
             let margin = extension_margin(face, distances).unwrap_or(0.0);
-            clamped(scx_surface::grown_by(round, b, margin), &round.domain())
+            clamped(scx_surface::grown_by(round, b, margin), round)
         })
         .ok_or(OffsetSurfaceError::NoBox)?;
     if let Some(net) = crate::surface::revolved_round(round, d, AIM * aim, budget, stop)? {

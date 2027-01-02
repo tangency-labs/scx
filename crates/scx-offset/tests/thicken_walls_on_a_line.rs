@@ -998,26 +998,6 @@ fn a_ring_with_one_higher_wall_is_built() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// The first wall's top falls to the others' on its way round, so one bend alone is uneven, and its two
-/// walls hang together round the ring: refused at the bend's end.
-#[test]
-fn a_ring_with_one_uneven_bend_is_refused_at_its_corner() {
-    let sheet = ring([6.0, 10.0]);
-    for how in [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0)), both(0.5)] {
-        for proofs in BOTH {
-            let made = made(&sheet, how, proofs);
-            let Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner {
-                vertex,
-            }))) = made
-            else {
-                panic!("{how:?} {proofs:?}: {:?}", made.map(|m| vol(&m.body)));
-            };
-            let at = sheet.vertex(vertex).unwrap().point();
-            assert!(at.distance(Point3::new(20.0, 0.0, 6.0)) < 1e-9, "{at:?}");
-        }
-    }
-}
-
 /// The lower wall is shorter than the higher one is thick: its end would be inside the higher one's, or
 /// that one's square end stand out past it. Refused at the bend's end; 3 long it is built.
 #[test]

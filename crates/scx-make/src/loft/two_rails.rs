@@ -43,6 +43,7 @@ use scx_num::budget::{Budget, Stop};
 use std::sync::Arc;
 
 use scx_brep::{Document, FaceId};
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
@@ -231,17 +232,9 @@ impl<'a> Birail<'a> {
         if s0.d.dot(s1.d) <= 0.0 {
             return Err(refused(LoftRefusal::RailsOpposite));
         }
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for q in &points {
-            let q = q.to_array();
-            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(q.iter()) {
-                *l = l.min(x);
-                *h = h.max(x);
-            }
-        }
         let chord = s1.p - s0.p;
-        let size = Point3::from_array(lo)
-            .distance(Point3::from_array(hi))
+        let size = Extent3d::hull(points.iter().copied())
+            .map_or(f64::INFINITY, |b| b.size().length())
             .max(chord.length());
         let (across, along) = chord_frame(chord, s0.d, s1.d, size, 0.0)?;
         Ok(Self {

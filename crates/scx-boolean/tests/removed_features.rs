@@ -272,6 +272,30 @@ fn thin() -> [f64; 4] {
     [0.5 * zone, zone.next_down(), zone, zone.next_up()]
 }
 
+/// The same for a web a cut leaves: one of the resolution, to the rounding of the places, stays
+/// (#3964), so the thickest that goes is a millionth of it thinner.
+fn thin_web() -> [f64; 2] {
+    let [half, _, zone, _] = thin();
+    [half, zone * (1.0 - 1e-6)]
+}
+
+/// A web of the resolution, or a rounding off it, stays: nothing is recorded as gone, and the volume is the
+/// `plate`'s less the whole of the pocket's, `pocket(g)`.
+#[track_caller]
+fn stays(plate: &Brep, tool: impl Fn(f64) -> Brep, pocket: impl Fn(f64) -> f64) {
+    let [_, under, zone, over] = thin();
+    for g in [under, zone, over] {
+        let done = run(plate, &tool(g), BooleanOp::Subtract);
+        assert!(
+            done.body.removed().is_empty(),
+            "{g}: {:?}",
+            done.body.removed()
+        );
+        let (v, exact) = (volume(&done.body), volume(plate) - pocket(g));
+        assert!((v - exact).abs() < 1e-6, "{g}: {v} against {exact}");
+    }
+}
+
 /// PF7541: the walls beside a film lean, so it is wider on one side than on the other, and the
 /// record covers the whole of it whichever side its area is read on. A pocket 10 deep whose
 /// sides lean by `lean` each, its floor `g` over a plate's underside: the web is 40 wide at the
@@ -286,19 +310,21 @@ fn a_film_between_leaning_walls_is_bounded_over_its_whole_footprint() {
         Vec3::X,
     )
     .unwrap();
-    for g in thin() {
-        for lean in [-0.25, 0.0, 0.25, 0.4] {
-            let up = 20.0 - g;
-            let tool = prism(
-                &[
-                    [10.0, g],
-                    [50.0, g],
-                    [50.0 - lean * up, 20.0],
-                    [10.0 + lean * up, 20.0],
-                ],
-                &side,
-                [0.0, 10.0],
-            );
+    let tool = |g: f64, lean: f64| {
+        let up = 20.0 - g;
+        let wall = [
+            [10.0, g],
+            [50.0, g],
+            [50.0 - lean * up, 20.0],
+            [10.0 + lean * up, 20.0],
+        ];
+        prism(&wall, &side, [0.0, 10.0])
+    };
+    for lean in [-0.25, 0.0, 0.25, 0.4] {
+        let pocket = |g: f64| 10.0 * (20.0 - g) * (40.0 - lean * (20.0 - g));
+        stays(&plate, |g| tool(g, lean), pocket);
+        for g in thin_web() {
+            let tool = tool(g, lean);
             let done = run(&plate, &tool, BooleanOp::Subtract);
             let tag = format!("web {g} lean {lean}");
             let wide = (40.0 + 2.0 * f64::max(lean, 0.0) * g).next_up();
@@ -342,15 +368,17 @@ fn a_film_that_ends_in_an_acute_corner_is_bounded_over_its_whole_footprint() {
     )
     .unwrap()
     .body;
-    for g in thin() {
+    let tool = |g: f64| {
         let up = 20.0 - g;
         let wall = [[10.0, g], [50.0, g], [50.0, 20.0], [10.0 + lean * up, 20.0]];
-        let tool = run(
-            &prism(&wall, &side, [0.0, 10.0]),
-            &half,
-            BooleanOp::Intersect,
-        );
-        let done = run(&plate, &tool.body, BooleanOp::Subtract);
+        let whole = prism(&wall, &side, [0.0, 10.0]);
+        run(&whole, &half, BooleanOp::Intersect).body
+    };
+    // The tip draws back by `lean / tan` a height, and is at the base under the pocket's top.
+    let pocket = |_| 125.0 * turn.tan().powi(2) / (6.0 * lean);
+    stays(&plate, tool, pocket);
+    for g in thin_web() {
+        let done = run(&plate, &tool(g), BooleanOp::Subtract);
         // The sections' integral: tan / 2 (5 + lean d / tan)^2 over the depth d.
         let tan = turn.tan();
         let gone = tan / 2.0 * 25.0 * g + 2.5 * lean * g * g;
@@ -737,9 +765,12 @@ fn a_strip_saved_before_debts_were_stays_unproved() {
     // Version 38 added the empty list of crossings' runs.
     assert_eq!(bytes.split_off(bytes.len() - 4), [0; 4]);
     // The debt, before the note, the flag and the empty list of contacts.
-    let at = bytes.len() - 4 - 1 - (4 + 2) - 2;
-    let gone: Vec<u8> = bytes.drain(at..at + 2).collect();
-    assert_eq!(gone, [1, 192]);
+    let at = bytes.len() - 4 - 1 - (4 + 3) - 3;
+    let gone: Vec<u8> = bytes.drain(at..at + 3).collect();
+    assert_eq!(gone, [1, 192, 0]);
+    // The note's code took one byte until version 42.
+    let high = bytes.len() - 4 - 1 - 1;
+    assert_eq!((bytes[high - 1], bytes.remove(high)), (192, 0));
     bytes[4..6].copy_from_slice(&33_u16.to_le_bytes());
     let text = scx_record::write_text(&b).unwrap();
     let now = format!("SCXB {} ", scx_record::FORMAT_VERSION);

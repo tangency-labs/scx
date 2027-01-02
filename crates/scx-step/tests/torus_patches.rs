@@ -12,6 +12,7 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::fmt::Write as _;
 
@@ -24,7 +25,9 @@ use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 use scx_step::write::{Body as WriteBody, WriteOptions, write_bodies};
-use scx_step::{Blocked, BuildError, Import, Note, ReadOptions, SolidOrSheet, Waits, import};
+use scx_step::{
+    Blocked, BuildError, GapKind, Import, Note, ReadOptions, SolidOrSheet, Waits, import,
+};
 
 const FIXTURE: &str = include_str!("data/b19_torus_patch_and_rest.step");
 
@@ -864,7 +867,7 @@ fn wide(what: &str, text: &str, proofs: Proofs) -> (Brep, f64) {
 
 /// PF9173: the faces round these edges are on one ring, so they meet however far the edges lie off
 /// it and whatever the ring's size. It was refused `step_gap_past_body` from 3.4e-3 on; the pin
-/// builds it (0.789568 mm3). Each edge says how far off it is, and the file written of the body
+/// builds it (0.789568 mm3). The report says how far off each edge is, and the file written of the body
 /// reads back to the same.
 #[test]
 fn a_small_ring_is_the_whole_ring_however_far_its_edges_lie_off_it() {
@@ -885,15 +888,19 @@ fn a_small_ring_is_the_whole_ring_however_far_its_edges_lie_off_it() {
             let (body, v) = wide(&what, &ring.text(), proofs);
             let truth = ring.volume();
             assert!((v - truth).abs() <= 1e-6 * truth, "{what}: {v}");
-            // The file's four edges; the ring's own seams are exact.
-            let stated: Vec<f64> = body
-                .edges()
-                .filter_map(|e| e.accuracy())
-                .map(|r| r.acc.length().mm())
+            // The file's four edges, each named with its gap; the ring's own seams are exact. They bound
+            // no material and are laid on the ring (PF13126), so nothing in the body stands off.
+            let imp = read(&ring.text(), proofs);
+            let stated: BTreeMap<u64, f64> = imp.built[0]
+                .raised
+                .iter()
+                .filter(|r| r.gap == GapKind::EdgeToFace)
+                .map(|r| (r.entity, r.after))
                 .collect();
             assert_eq!(stated.len(), 4, "{what}: {stated:?}");
+            assert!(body.edges().all(|e| e.accuracy().is_none()), "{what}");
             let gap = off.abs();
-            for a in stated {
+            for a in stated.into_values() {
                 assert!((gap..gap + 1e-4).contains(&a), "{what}: {a}");
             }
             let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());

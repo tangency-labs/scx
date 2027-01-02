@@ -274,14 +274,7 @@ fn past(
                     w - d * w.dot(d)
                 };
                 let (a, b) = (off(a), off(b));
-                let span = b - a;
-                let dd = span.dot(span);
-                let t = if dd > 0.0 {
-                    (-a.dot(span) / dd).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                (a + span * t).length() > far
+                scx_num::line::distance_to_segment(Point3::ORIGIN, a.to_point(), b.to_point()) > far
             }
             Across::Turn(o, z) => {
                 // a circle about the axis is one point of the meridian section: its height

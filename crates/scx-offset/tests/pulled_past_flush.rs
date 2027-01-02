@@ -19,7 +19,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::{Join, direct, offset_faces, offset_faces_with};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -122,10 +122,19 @@ fn pulled(b: &Brep, picks: &[FaceId], by: f64) -> Made {
 /// not the record of every edge beside the end.
 fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
     let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-by))).collect();
-    let moved = run(|cx| direct::move_faces(b, picks, Motion::Offset(mm(-by)), cx))
-        .unwrap_or_else(|e| panic!("move by {by}: {e:?}"));
-    let offset = run(|cx| offset_faces(b, &asks, Join::Extend, cx))
-        .unwrap_or_else(|e| panic!("offset by {by}: {e:?}"));
+    let moved = run(|cx| {
+        direct::move_faces_with(
+            b,
+            picks,
+            Motion::Offset(mm(-by)),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+    })
+    .unwrap_or_else(|e| panic!("move by {by}: {e:?}"));
+    let offset =
+        run(|cx| offset_faces_with(b, &asks, Join::Extend, scx_local::PastEnd::AsBefore, cx))
+            .unwrap_or_else(|e| panic!("offset by {by}: {e:?}"));
     near(
         volume(&moved.body),
         volume(&offset.body),
@@ -143,6 +152,11 @@ fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
     let c = run(|cx| scx_check::check(&moved.body, cx, scx_check::Scope::Full)).unwrap();
     assert!(c.list.is_empty(), "by {by}: {:?}", c.list);
     let said = moved.warnings();
+    let rounded = b.faces().any(|f| match f.surface() {
+        Surface::Torus(_) => true,
+        Surface::Cylinder(c) => c.radius() == mm(1.),
+        _ => false,
+    });
     let mut left = Vec::new();
     let mut used = Vec::new();
     for w in said.iter() {
@@ -152,6 +166,9 @@ fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
             }
             WarningKind::PieceGone { faces, .. } => used.push((None, faces)),
             WarningKind::LeftStanding { above, .. } => left.push(above.mm()),
+            // Past the wall the round at its foot takes over, though the wall run on would leave it standing.
+            // That it does is not decided beforehand.
+            WarningKind::EndNotDecided if by > 6. && rounded => {}
             _ => panic!("by {by}: {w:?}"),
         }
     }

@@ -604,15 +604,8 @@ fn net_patch(
     let g = copy.weighted_points().unwrap_or_else(|| copy.points());
     let weights = net.weights().map(scx_nurbs_surface::Net::points);
     // The middle of the points' box: the derivative of a rational net is read about it.
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in net.points().points() {
-        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            *l = l.min(*x);
-            *h = h.max(*x);
-        }
-    }
-    let ([x0, y0, z0], [x1, y1, z1]) = (lo, hi);
-    let c = Vec3::new(0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1));
+    let bx = Extent3d::hull(net.points().points().iter().map(|&p| Point3::from(p)))?;
+    let c = bx.mid().to_vec();
     // Each point's homogeneous place about the middle, its difference and that one's slack.
     let mut at = Vec::with_capacity(rows * cols);
     for (i, (&p, &q)) in h.points().iter().zip(g.points()).enumerate() {
@@ -628,7 +621,7 @@ fn net_patch(
         let [x, y, z] = p;
         at.push((Vec3::new(x, y, z) - c * w, d, slack, w));
     }
-    let size = Vec3::new(x1 - x0, y1 - y0, z1 - z0).length() + c.length();
+    let size = bx.size().length() + c.length();
     let gap = |axis: ParamAxis, i: usize| -> Option<f64> {
         let (k, p) = (net.knots(axis), net.degree(axis));
         Some((k.get(i + p + 1)? - k.get(i + 1)?) / p as f64)

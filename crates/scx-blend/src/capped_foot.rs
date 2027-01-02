@@ -37,6 +37,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+use crate::balance::{nested, on_balance};
 use crate::crease_trim::Creased;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, fronted_region};
 use crate::unroll::Moves;
@@ -739,12 +740,16 @@ fn fill(
     // nothing, and leaves one side empty
     let by = some(cap(body, foot, &reaches)).map_err(|h| h.laid(FootPart::Top))?;
     let up = some(outward(body, foot.top)).map_err(|h| h.laid(FootPart::Top))? == Sense::Forward;
-    let halves =
-        split(&w, &Tool::Surface(&by), cx).map_err(|e| Halt::No(CappedFootError::Split(e)))?;
-    if let Err(e) = halves.all_on_a_side() {
-        cx.scratch.note_unreported(halves.done.report.work);
-        return Err(Halt::No(CappedFootError::Split(e)));
-    }
+    let halves = on_balance(
+        budget,
+        cx,
+        |cx| split(&w, &Tool::Surface(&by), cx),
+        |r| r.as_ref().map_or(0, |h| h.done.report.work),
+    )?
+    .map_err(|e| Halt::No(CappedFootError::Split(e)))?;
+    halves
+        .all_on_a_side()
+        .map_err(|e| Halt::No(CappedFootError::Split(e)))?;
     if halves.front.is_empty() || halves.back.is_empty() {
         return Err(Halt::No(CappedFootError::NotCut));
     }
@@ -786,8 +791,13 @@ fn fill(
     else {
         return Err(Halt::Not.laid(FootPart::Base));
     };
-    let cut = scx_local::split_edge(body, seam, at, cx)
-        .map_err(|e| Halt::No(CappedFootError::Seam(e)))?;
+    let cut = on_balance(
+        budget,
+        cx,
+        |cx| scx_local::split_edge(body, seam, at, cx),
+        |r| r.as_ref().map_or(0, |c| c.done.report.work),
+    )?
+    .map_err(|e| Halt::No(CappedFootError::Seam(e)))?;
     // a fill that ends within the vertex at the seam's end cuts nothing: the two are near, not
     // one, and are not stated so
     let made = matches!(cut.at, scx_local::SplitAt::Made { .. });
@@ -796,8 +806,10 @@ fn fill(
         (Some(a), Some(b)) if made => [Fact::SameEdge { a, b }].into_iter().collect(),
         _ => Incidences::NONE,
     };
-    let done = boolean_given(&cut.body, &part, BooleanOp::Union, &facts, cx)
-        .map_err(|e| Halt::No(CappedFootError::Union(e)))?;
+    let done = nested(budget, cx, |cx| {
+        boolean_given(&cut.body, &part, BooleanOp::Union, &facts, cx)
+    })
+    .map_err(|e| Halt::No(CappedFootError::Union(e)))?;
     let (changes, rounds) = crate::crease::own_region(
         done.changes,
         owner.iter().map(|(f, e)| (*f, *e)).collect(),

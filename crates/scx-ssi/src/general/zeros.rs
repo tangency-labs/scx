@@ -776,7 +776,9 @@ fn split1(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
     (left, right)
 }
 
-/// The 1D polynomial `c` on `[a, b]` of `[0, 1]`, reparametrised to `[0, 1]`.
+/// The 1D polynomial `c` on `[a, b]` of `[0, 1]`, reparametrised to `[0, 1]`: as
+/// [`scx_nurbs::bezier::part`], but on plain numbers and cut at `a` first. The proofs here read
+/// a polynomial piece by piece, and would copy it into points and back for each.
 pub(super) fn restrict1(c: &[f64], a: f64, b: f64) -> Vec<f64> {
     let mut p = c.to_vec();
     if a > 0.0 {
@@ -5202,8 +5204,9 @@ pub(super) const RIM_ULPS: f64 = 64.0;
 /// leave a piece's far edge within it too), the match is the one across the same edge, on
 /// the neighbour's side of it: a curve leaves a piece only through the edge it shares with
 /// the next. At a corner of four pieces, where that still leaves two, the match is the one
-/// on a segment sharing a length of the port's own whose arc is of no length (a piece the
-/// curve only grazes at its corner). No port is taken for being the nearest: where none, or more than one, is across
+/// on a segment sharing a length of the port's own, where it is the only one there and either's
+/// arc only turns the corner, its ends one place to their slack (a piece the curve only grazes
+/// at its corner). No port is taken for being the nearest: where none, or more than one, is across
 /// the edge, or the one that is has been matched already, the crossing is refused.
 /// When only the cell across the other edge of a grazed corner is present, this
 /// end stays loose. The caller must account for it before accepting the chain.
@@ -5526,6 +5529,22 @@ fn pair(
         let hi = a[0].max(a[1]).min(s[0].max(s[1]));
         lo < hi
     };
+    // Whether the arc at port `i` only turns a corner of its cell: it runs from this edge to the
+    // one beside it, and its ends are one place, to the bit or within the slack either is known
+    // to. Where a curve touches a knot line at a knot the arc's length is the rounding of its
+    // ends, nothing or some of that slack by the last digits (PF11615).
+    let turns = |i: usize| {
+        let (Some((ki, (pi, si, _))), Some((km, (pm, sm, _)))) =
+            (info(i), other.get(i).copied().flatten().and_then(info))
+        else {
+            return false;
+        };
+        same_bits(pi, pm)
+            || !km.is_node()
+                && outer(&km)
+                && km.horizontal != ki.horizontal
+                && (pi.x - pm.x).abs() + (pi.y - pm.y).abs() <= si.max(sm)
+    };
     let mut pairs: Vec<[usize; 2]> = Vec::new();
     let mut crowds: Vec<Crowd> = Vec::new();
     let mut crowded = vec![false; keys.len()];
@@ -5649,17 +5668,21 @@ fn pair(
                     .collect();
                 if through.len() == 1 {
                     found = through;
-                } else if grazes(i, pi) {
+                } else {
                     // The port's own cell is the one grazed: the curve passes the corner
                     // from the cell across this edge, on the segment the two share over a
                     // length, to the cell across the other edge, never to the one across
-                    // the corner (PF2456).
+                    // the corner (PF2456). The same from the other side, where the cell across is
+                    // grazed by an arc with some length (`turns`): the one crossing on that
+                    // segment, and no other there, is this one (PF11615).
                     let across: Vec<usize> = found
                         .iter()
                         .copied()
                         .filter(|&j| info(j).is_some_and(|(_, (_, _, s))| shares(span_i, s)))
                         .collect();
-                    if across.len() == 1 {
+                    if let [j] = across.as_slice()
+                        && (turns(i) || turns(*j))
+                    {
                         found = across;
                     }
                 }
@@ -5789,21 +5812,21 @@ fn pair(
                 }
             }
         }
-        // A cell just grazed at a knot has two ends at one point.
+        // A cell just grazed at a knot has two ends at one place (`turns`).
         // If the cell across one side was screened out, the sole
         // candidate can belong to the other side of this same arc.
         // Leave this end loose for the field trim. A loose end on
         // the face still refuses the chain.
         if let [j] = found.as_slice()
-            && let Some((kj, (pj, _, sj))) = info(*j)
+            && let Some((kj, (pj, dj, sj))) = info(*j)
             && ki.horizontal != kj.horizontal
-            && same_bits(pi, pj)
-            && let Some((km, (pm, _, sm))) = other.get(i).copied().flatten().and_then(info)
+            && turns(i)
+            && let Some((km, (pm, dm, sm))) = other.get(i).copied().flatten().and_then(info)
             && km.cell == ki.cell
             && km.horizontal == kj.horizontal
             && km.line != kj.line
             && outer(&km)
-            && same_bits(pm, pj)
+            && (pm.x - pj.x).abs() + (pm.y - pj.y).abs() <= dm.max(dj)
             && shares(sm, sj)
         {
             continue;

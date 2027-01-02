@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -115,4 +116,64 @@ fn a_crossing_touching_a_knot_line_at_a_knot_passes_the_corner() {
             );
         }
     }
+}
+
+/// Row PF11615: the same crossing with the plane moved a hair along the net's `u`, `u = v^2 + d`.
+/// Short of the knot line (`d > 0`) it meets neither piece before it; past it (`d < 0`) each of
+/// the two holds a short arc round the corner, `sqrt(-d)` long, which near the corner is less
+/// than its ends are known to: refused at some `d` and built at others, by the last digits. One
+/// branch from rim to rim at each.
+#[test]
+fn a_crossing_a_hair_past_a_knot_line_at_a_knot_passes_the_corner() {
+    let be = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let ae = Extent2d::from_bounds(-4.0, -4.0, 4.0, 4.0).unwrap();
+    let acc = [Accuracy::new(Length::from_mm(0.0)).unwrap(); 2];
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let mut wrong = Vec::new();
+    for times in [1, 2] {
+        let b = net(times);
+        for (tens, m) in (7..=17).flat_map(|t| [1.0, 0.6, 0.3, 0.2].map(|m| (t, m))) {
+            let size = m * fmath::powi(10.0, -tens);
+            for d in [-size, size] {
+                let a = Surface::Plane(Plane::new(frame(
+                    [d, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                )));
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let survey = Survey::new(&a, &ae, &b, &be, acc, res, &mut budget, &stop).unwrap();
+                let found = survey.candidates();
+                let f = field::trace(
+                    found,
+                    [&a, &b],
+                    [&ae, &be],
+                    found.floor(),
+                    5e-6,
+                    &[],
+                    &mut budget,
+                    &stop,
+                );
+                let ok = matches!(&f, Ok(Some(f)) if f.branches.len() == 1 && {
+                    let br = &f.branches[0];
+                    let t = br.curve.domain();
+                    let at = |i: u32| {
+                        let s = t.min() + (t.max() - t.min()) * f64::from(i) / 400.0;
+                        br.curve.point(s, Approach::Above).unwrap()
+                    };
+                    let (e0, e1) = (at(0)[1], at(400)[1]);
+                    // from side to side of the net, `v = +-sqrt(1 - d)` where that is nearer
+                    ((e0 - e1).abs() - 2.0).abs() <= 1e-9 + 2.0 * size
+                        && (0..=400).map(at).all(|p| {
+                            (p[0] - d).abs() <= 1e-5
+                                && (p[2] - p[1] * p[1] - d - p[1]).abs() <= 1e-5
+                        })
+                });
+                if !ok {
+                    let said = format!("{f:?}").chars().take(90).collect::<String>();
+                    wrong.push(format!("{times} {d:e}: {said}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }

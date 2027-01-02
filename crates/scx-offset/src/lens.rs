@@ -145,6 +145,7 @@ use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
@@ -1702,17 +1703,10 @@ fn keeps_off(
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
         let points = piece.points();
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in points.points() {
-            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                *l = l.min(x);
-                *h = h.max(x);
-            }
-        }
-        let (lo, hi) = (
-            Point3::new(lo[0], lo[1], lo[2]),
-            Point3::new(hi[0], hi[1], hi[2]),
-        );
+        let Some(held) = Extent3d::hull(points.points().iter().map(|&p| Point3::from(p))) else {
+            return Ok(false);
+        };
+        let (lo, hi) = (held.min(), held.max());
         if !(hi - lo).length().is_finite() {
             return Ok(false);
         }

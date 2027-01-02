@@ -94,6 +94,7 @@ use scx_ssi::SsiError;
 use scx_surface::blend::{Blend, Section, Side, Support};
 use scx_surface::{Surface, SurfaceError, pcurve_of};
 
+use crate::balance::nested;
 use crate::carry_on::{own, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::faces_of;
@@ -949,8 +950,8 @@ fn sound(
         .collect();
     let mut share = Budget::new(budget.remaining());
     let asked = scx_check::faces_cross_pairs(body, &pairs, &mut share, cx.stop);
-    cx.scratch.note_charged(share.used());
-    budget.record(share.used());
+    cx.scratch.note_charged(share.uncounted());
+    budget.record_counted(share.charged());
     let (found, undecided) = asked.map_err(GrooveTipError::Check)?;
     // a pair the share ran out on is undecided for the allowance, not for the geometry
     if !undecided.is_empty() && share.remaining() == 0 {
@@ -1006,9 +1007,7 @@ fn kept(r: &Rim, s: f64, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<Brep, G
     Ok(booled(&tool, &half, BooleanOp::Intersect, budget, cx)?.body)
 }
 
-/// The Boolean `op` of `a` and `b` on what `budget` has left, charging it the work the
-/// Boolean reports (it meters its own budget, so the scratch does not carry that work) and
-/// noting that work in the scratch.
+/// The Boolean `op` of `a` and `b` on what `budget` has left ([`nested`]).
 ///
 /// # Errors
 ///
@@ -1020,22 +1019,7 @@ fn booled(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_boolean::NoItems>, GrooveTipError> {
-    let before = budget.used();
-    let done = cx
-        .metered(budget, |cx| boolean(a, b, op, cx))
-        .map_err(GrooveTipError::Boolean)?;
-    // the work the Boolean reports and its scratch did not carry: charged here and noted in
-    // the scratch too, so a caller metering this route sees it once (as `scx_offset`'s stages)
-    let noted = budget.used().saturating_sub(before);
-    let extra = done.report.work.saturating_sub(noted);
-    cx.scratch.note_charged(extra);
-    budget.record(extra);
-    if budget.used() > budget.limit() {
-        return Err(GrooveTipError::Boolean(BooleanError::Exhausted {
-            limit: budget.limit(),
-        }));
-    }
-    Ok(done)
+    nested(budget, cx, |cx| boolean(a, b, op, cx)).map_err(GrooveTipError::Boolean)
 }
 
 /// Rim `r`'s section ([`Rim::section`]) turned the whole way about its axis: the bevel run on

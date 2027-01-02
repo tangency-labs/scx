@@ -93,7 +93,7 @@ impl Surface {
                 let f = s.frame();
                 let (rho, h) = about_axis(&at(f.origin()), f.z().as_vec());
                 let (big, small) = (Ivl::from(s.major().mm()), Ivl::from(s.minor().mm()));
-                let to = |c: Ivl| (sq(c) + sq(h)).sqrt() - small;
+                let to = |c: Ivl| (c.square() + h.square()).sqrt() - small;
                 Some(floor(to(rho - big))?.min(floor(to(rho + big))?))
             }
             Self::Nurbs(_) | Self::Procedural(_) => self.hull_floor(p, uv, want),
@@ -217,16 +217,10 @@ fn box_floor(hull: &Hull, p: Point3) -> Option<f64> {
         } else {
             0.0
         };
-        sum = sum + sq(Ivl::from(gap));
+        sum = sum + Ivl::from(gap).square();
     }
     let d = sum.sqrt();
     d.is_finite().then_some(d.lo.max(0.0))
-}
-
-/// `x` squared, as an interval that never dips below zero.
-fn sq(x: Ivl) -> Ivl {
-    let m = Ivl::new(x.mig(), x.mag());
-    m * m
 }
 
 /// `v . n` with `v` given by its coordinates as intervals.
@@ -238,12 +232,12 @@ fn dot(v: &[Ivl], n: Vec3) -> Ivl {
 
 /// The length of `n`, as an interval.
 fn length(n: Vec3) -> Ivl {
-    (sq(Ivl::from(n.x)) + sq(Ivl::from(n.y)) + sq(Ivl::from(n.z))).sqrt()
+    (Ivl::from(n.x).square() + Ivl::from(n.y).square() + Ivl::from(n.z).square()).sqrt()
 }
 
 /// The length of the vector of interval coordinates `v`.
 fn norm(v: &[Ivl]) -> Ivl {
-    v.iter().fold(Ivl::from(0.0), |s, &a| s + sq(a)).sqrt()
+    v.iter().fold(Ivl::from(0.0), |s, &a| s + a.square()).sqrt()
 }
 
 /// The distance `rho` of the vector `v` from the axis along `z` and its height `h` along it
@@ -251,8 +245,8 @@ fn norm(v: &[Ivl]) -> Ivl {
 fn about_axis(v: &[Ivl], z: Vec3) -> (Ivl, Ivl) {
     let len = length(z);
     let h = dot(v, z) / len;
-    let whole = v.iter().fold(Ivl::from(0.0), |s, &a| s + sq(a));
-    let rho = (whole - sq(h)).sqrt();
+    let whole = v.iter().fold(Ivl::from(0.0), |s, &a| s + a.square());
+    let rho = (whole - h.square()).sqrt();
     (Ivl::new(rho.lo.max(0.0), rho.hi), h)
 }
 

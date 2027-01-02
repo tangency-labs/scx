@@ -887,6 +887,8 @@ impl Reading<'_> {
         let (basis, _) = crate::geom::untrimmed(&read);
         let mut rec = crate::geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget,
             stop,

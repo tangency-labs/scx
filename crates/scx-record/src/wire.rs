@@ -11,6 +11,7 @@
 //! before anything is allocated.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::units::Resolution;
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
@@ -182,7 +183,16 @@ pub(crate) const ROOM: usize = 1024;
 /// - 41: adds the surface kind 17, `blend_hold_line` (`SurfaceKind::BlendHoldLine`), a round held
 ///   on a sharp edge (`scx_surface::blend::HoldLine`, #4362). Earlier versions wrote none, so
 ///   their layout is the same, and the kind is refused under their headers.
-pub const FORMAT_VERSION: u16 = 41;
+/// - 42: the code of an owed proof ([`Owed`]) takes two bytes in binary, where it took one: the
+///   first 256 were used up (row PF13705). The seventh version whose body layout differs, and only
+///   in bytes: text names a proof by its word, as it did. The codes given before are the same numbers.
+pub const FORMAT_VERSION: u16 = 42;
+
+/// The first format version whose binary form holds an [`Owed`]'s code in two bytes.
+pub(crate) const OWED_WIDE_SINCE: u16 = 42;
+
+/// What a refusal of an owed proof's code or word names.
+pub(crate) const OWED: &str = "owed";
 
 /// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
 /// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for
@@ -284,6 +294,9 @@ pub trait Sink {
     fn f64(&mut self, v: f64) -> Result<(), WriteError>;
     /// Write an enum's tag.
     fn tag<T: Tag>(&mut self, t: T);
+    /// Write the proof a record owes: its code ([`Owed::record_code`]) as a `u16`, in text its word
+    /// ([`Owed::record_word`]).
+    fn owed(&mut self, owed: Owed);
     /// How many surfaces the next field lies inside, kept by [`Surface`](scx_surface::Surface)'s
     /// record alone; 0 in a new sink.
     fn depth(&mut self) -> &mut u32;
@@ -411,6 +424,10 @@ pub trait Source {
     fn f64(&mut self) -> Result<f64, ReadError>;
     /// Read an enum's tag, refusing one that names no variant.
     fn tag<T: Tag>(&mut self) -> Result<T, ReadError>;
+    /// Read the proof a record owes ([`Sink::owed`]). Before format 42 its code is one byte; a record
+    /// read without a header is taken as written in the newest form. A code or word of no kind is
+    /// refused where it stands, as a tag is, under the name `owed`.
+    fn owed(&mut self) -> Result<Owed, ReadError>;
     /// How many surfaces the next field lies inside, kept by [`Surface`](scx_surface::Surface)'s
     /// record alone; 0 in a new source.
     fn depth(&mut self) -> &mut u32;

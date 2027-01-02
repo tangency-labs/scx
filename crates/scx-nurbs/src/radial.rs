@@ -85,7 +85,7 @@ fn squares<const N: usize>(
             let (i2, j2) = (t / (q + 1), t % (q + 1));
             let c = *bu.get(i1)? * *bu.get(i2)? * *bv.get(j1)? * *bv.get(j2)?;
             let (n, d) = if s == t {
-                (sum(a1.map(sq))?, sq(w1))
+                (sum(a1.map(Ivl::square))?, w1.square())
             } else {
                 // the pairs (s, t) and (t, s) land on one coefficient: counted twice
                 let two = Ivl::from(2.0);
@@ -111,16 +111,6 @@ fn squares<const N: usize>(
     }
     let out = Ivl::new(lo.max(0.0), hi);
     out.is_finite().then_some(out)
-}
-
-/// `x^2` as an interval, at least 0.
-fn sq(x: Ivl) -> Ivl {
-    let m = x * x;
-    if x.lo <= 0.0 && x.hi >= 0.0 {
-        Ivl::new(0.0, m.hi)
-    } else {
-        m
-    }
 }
 
 /// The pieces `[lo, hi]` is cut into at those of `breaks`, in increasing order from `lo` on, that lie
@@ -169,7 +159,7 @@ impl NurbsCurve<3> {
         ];
         let size = z
             .to_array()
-            .map(|c| sq(Ivl::from(c)))
+            .map(|c| Ivl::from(c).square())
             .into_iter()
             .reduce(|a, b| a + b)?;
         if !size.is_positive() {

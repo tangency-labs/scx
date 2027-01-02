@@ -78,7 +78,7 @@ fn given(source: CurveSource) -> BoundaryCurve {
     BoundaryCurve {
         source,
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -292,7 +292,7 @@ fn sides_drawn_past_a_held_one_end_there() {
     let held = BoundaryCurve {
         source: CurveSource::Edge { body: sheet, edge },
         order: EndOrder::G1,
-        strength: 1.0,
+        strength: None,
     };
     // the arcs leave the sheet along it, about a centre 10 above
     let (sin, cos) = (fmath::sin(0.8), fmath::cos(0.8));

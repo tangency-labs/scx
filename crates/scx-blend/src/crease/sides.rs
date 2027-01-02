@@ -875,7 +875,17 @@ mod tests {
                     let w = bar([10.0, y, 0.0], [14.0, 2.0, 1.0], &mut cx);
                     let at = Point3::new(off, 0.0, 0.0);
                     let size = (20.0 + off, 0.0);
-                    let cut = super::super::cut_by_cone(&w, at, at, Vec3::Z, size, true, &mut cx);
+                    let mut all = Budget::unlimited();
+                    let cut = super::super::cut_by_cone(
+                        &w,
+                        at,
+                        at,
+                        Vec3::Z,
+                        size,
+                        true,
+                        &mut all,
+                        &mut cx,
+                    );
                     let cut = cut.unwrap().unwrap();
                     let mut walled = Walled::default();
                     // (the second's is another region's side, no wall's)

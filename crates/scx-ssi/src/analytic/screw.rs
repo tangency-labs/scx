@@ -124,13 +124,7 @@ pub(super) fn screw_cylinder(
         let Some(spans) = straight_spans(g, at.range) else {
             return quadratic_crossings(at);
         };
-        let roots = crossings(&spans, at.o, at.k, at.radius, at.window, tol)?;
-        // No crossing, and the profile clear of the radius by more than the tolerance over
-        // the window: the wall stands that far from the cylinder everywhere (PF1572).
-        // perf: pairs that were refused at once are now answered, and the check scores their
-        // helices (+3.4% instructions over the scx-make screw filters, ssi39 slice report).
-        (!roots.is_empty() || clear_of(&spans, at.o, at.k, at.radius, at.window, at.clear))
-            .then_some(roots)
+        straight_crossings(&spans, at, tol)
     })
 }
 
@@ -906,6 +900,18 @@ pub(super) fn crossings(
     }
     roots.sort_by(|x, y| x.v.total_cmp(&y.v));
     Some(roots)
+}
+
+/// The crossings of the radius by a profile of the straight `spans`, for [`helices`]: none
+/// only for a profile clear of the radius, else `None` (the general way).
+pub(super) fn straight_crossings(spans: &[Span], at: &Asked, tol: f64) -> Option<Vec<Root>> {
+    let roots = crossings(spans, at.o, at.k, at.radius, at.window, tol)?;
+    // No crossing, and the profile clear of the radius by more than the tolerance over
+    // the window: the wall stands that far from the cylinder everywhere (PF1572).
+    // perf: pairs that were refused at once are now answered, and the check scores their
+    // helices (+3.4% instructions over the scx-make screw filters, ssi39 slice report).
+    (!roots.is_empty() || clear_of(spans, at.o, at.k, at.radius, at.window, at.clear))
+        .then_some(roots)
 }
 
 /// Whether the profile over `[lo, hi]` stands farther than `clear` from the radius

@@ -4,15 +4,17 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use scx_brep::op::{Cx, Event, NoTrace, PlainCx, Scratch, Settings, Trace};
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::op::{Cx, Event, NoTrace, PlainCx, Scratch, Settings, Trace, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -953,5 +955,423 @@ fn a_side_moved_into_a_hole_is_refused() {
     for d in [-7.0, -8.0, -10.0, -13.0, -15.0] {
         let (_, named, _) = corner(moved_by(&part.body, &[(top, -1.0), (side, d)]).unwrap_err());
         assert_eq!(named, [top, side], "by {d}");
+    }
+}
+
+/// The part of `body` behind each of the planes through `n * h` square to `n`, in turn.
+fn behind(body: &Brep, planes: &[(Vec3, f64)]) -> Brep {
+    let doc = Document::default();
+    let mut body = body.clone();
+    for &(n, h) in planes {
+        let x = if n.x.abs() < 0.9 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let frame = Frame::new(Point3::new(n.x * h, n.y * h, n.z * h), n, x).unwrap();
+        let by = Surface::Plane(Plane::new(frame));
+        let sides = scx_boolean::split(
+            &body,
+            &scx_boolean::Tool::Surface(&by),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        body = sides.done.body.part(&sides.back, &doc).unwrap().0;
+    }
+    body
+}
+
+/// A ball of 10 about the origin, its seam `turn` radians round from x.
+fn ball_turned(turn: f64) -> Brep {
+    let doc = Document::default();
+    let x = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+    let frame = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+    scx_make::sphere(&frame, mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// A ball of 10 about the origin, cut flat square to `n` at `h` from its middle, with its faces.
+fn cut_ball(turn: f64, planes: &[(Vec3, f64)]) -> (Brep, Vec<FaceId>) {
+    let body = behind(&ball_turned(turn), planes);
+    let all = body.faces().map(scx_brep::Face::id).collect();
+    (body, all)
+}
+
+/// The turns of the seam about the ball's poles from x: none, the place a cylinder's seam is often
+/// put at, and half a turn.
+const TURNS: [f64; 3] = [0.0, 0.6131, PI];
+
+/// Checks the area, that the full check finds nothing, and whether the result is a solid.
+fn right(what: &str, made: &OffsetSheets, want: f64, to: f64, class: Class) {
+    let b = &made.done.body;
+    let got = area_of(b);
+    assert!((got / want - 1.0).abs() < to, "{what}: {got} for {want}");
+    let doc = Document::default();
+    let report = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(
+        report.is_clean() && report.class == class,
+        "{what}: {report:?}"
+    );
+}
+
+/// `asks` on `body` under each proof mode and in both orders.
+fn each_way(
+    body: &Brep,
+    asks: &[(FaceId, f64)],
+    mut with: impl FnMut(&str, Result<OffsetSheets, OffsetSheetsError>),
+) {
+    let doc = Document::default();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for turned in [false, true] {
+            let mut asks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
+            if turned {
+                asks.reverse();
+            }
+            let (settings, stop) = (Settings::new().with_proofs(proofs), Stop::new());
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = offset_sheets_with(body, &asks, SheetCorners::Extended, 1e-2, &mut cx);
+            with(&format!("{proofs:?} turned {turned}"), made);
+        }
+    }
+}
+
+/// A ball of 10 cut flat: across its poles, square to them and at a slant, with more than half of it
+/// left, half and less. Moved by `d` it is a ball of `10 + d` cut at `h + d`. Its poles may
+/// come into the round face, leave it, or lie on the rim (`h + d = 0`), and its seam may cross the rim
+/// where it didn't; where the flat is moved off the ball the call is refused by the edge.
+#[test]
+fn a_cut_balls_rim_passes_over_its_poles() {
+    let s = 0.5_f64.sqrt();
+    let v = Vec3::new;
+    let ways = [
+        ("x", v(1.0, 0.0, 0.0)),
+        ("xy", v(s, s, 0.0)),
+        ("xz", v(s, 0.0, s)),
+        ("z", v(0.0, 0.0, 1.0)),
+    ];
+    for turn in TURNS {
+        for (way, n) in ways {
+            for h in [4.0, 0.0, -4.0] {
+                let (body, all) = cut_ball(turn, &[(n, h)]);
+                for d in [2.0, -2.0, -4.0, -5.0, -6.0] {
+                    let asks: Vec<_> = all.iter().map(|&f| (f, d)).collect();
+                    let (r, a) = (10.0 + d, h + d);
+                    let want = 2.0 * PI * r * (r + a) + PI * (r * r - a * a);
+                    each_way(&body, &asks, |how, made| {
+                        let what = format!("seam {turn} {way} at {h} by {d} {how}");
+                        if a.abs() < r {
+                            let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                            right(&what, &made, want, 1e-9, Class::Solid);
+                        } else {
+                            let (_, _, why) = corner(made.unwrap_err());
+                            assert!(matches!(why, NotJoined::Mate(_)), "{what}: {why}");
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The flat of a cut ball moved to a hair from the poles, on either side: it is joined, or the edge is
+/// refused by name where the pole's side of the rim can't be told. No fault of the operation's own.
+#[test]
+fn a_cut_balls_rim_stops_a_hair_from_a_pole() {
+    for turn in TURNS {
+        let (body, all) = cut_ball(turn, &[(Vec3::new(1.0, 0.0, 0.0), 4.0)]);
+        for hair in [1e-9, 1e-6, 4e-6, 1e-5, 2e-5, 1e-4, 1e-3, 0.02] {
+            for a in [hair, -hair] {
+                let d = a - 4.0;
+                let r = 10.0 + d;
+                let want = 2.0 * PI * r * (r + a) + PI * (r * r - a * a);
+                match moved(&body, &all, d) {
+                    Ok(made) => {
+                        let what = format!("seam {turn} at {a}");
+                        right(&what, &made, want, 1e-6, Class::Solid);
+                    }
+                    Err(e) => {
+                        // (the sheets are stitched at 0.01, so a pole nearer than that is the rim's)
+                        assert!(hair < 1e-2, "seam {turn} at {a}: {e}");
+                        assert_ne!(e.kind(), ErrorKind::Defect, "seam {turn} at {a}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A pocket: a ball of 10 taken out of a block, open at the block's side `x = h`. The round face is
+/// turned inside out: moved by `d` it is a ball of `10 - d`, the side at `h + d`.
+#[test]
+fn a_pockets_rim_passes_over_its_poles() {
+    let doc = Document::default();
+    for turn in TURNS {
+        for h in [4.0, 0.0, -4.0] {
+            let at = Frame::new(
+                Point3::new(h - 30.0, -15.0, -15.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let block = scx_make::block(&at, [mm(30.0); 3], &mut PlainCx::new().cx(&doc)).unwrap();
+            let body = scx_boolean::boolean(
+                &block.body,
+                &ball_turned(turn),
+                scx_boolean::BooleanOp::Subtract,
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body;
+            let open = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Sphere(_) => true,
+                Surface::Plane(p) => {
+                    p.frame().z().as_vec().x.abs() > 0.5 && (p.frame().origin().x - h).abs() < 1e-6
+                }
+                _ => false,
+            };
+            let faces: Vec<_> = body.faces().filter(open).map(scx_brep::Face::id).collect();
+            assert_eq!(faces.len(), 2);
+            for d in [1.0, -1.0, 4.0, -4.0, 5.0, -5.0] {
+                let (r, a) = (10.0 - d, h + d);
+                if a.abs() >= r {
+                    continue;
+                }
+                let want = 2.0 * PI * r * (r + a) + 900.0 - PI * (r * r - a * a);
+                let asks: Vec<_> = faces.iter().map(|&f| (f, d)).collect();
+                each_way(&body, &asks, |how, made| {
+                    let what = format!("seam {turn} at {h} by {d} {how}");
+                    let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    right(&what, &made, want, 1e-9, Class::Sheet);
+                });
+            }
+        }
+    }
+}
+
+/// Balls of 10 and 14 joined, their middles 9 apart along x: by -3 and -4.5 the rim has gone over the
+/// smaller one's poles.
+#[test]
+fn two_joined_balls_rim_passes_over_a_pole() {
+    let doc = Document::default();
+    let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let at = Frame::new(Point3::new(9.0, 0.0, 0.0), z, x).unwrap();
+    let other = scx_make::sphere(&at, mm(14.0), &mut PlainCx::new().cx(&doc)).unwrap();
+    for turn in TURNS {
+        let body = scx_boolean::boolean(
+            &ball_turned(turn),
+            &other.body,
+            scx_boolean::BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        for d in [1.0, -1.0, -3.0, -4.5] {
+            let (r, s) = (10.0 + d, 14.0 + d);
+            let x = (r * r - s * s + 81.0) / 18.0;
+            let want = 2.0 * PI * (r * (r + x) + s * (s + 9.0 - x));
+            let asks: Vec<_> = all.iter().map(|&f| (f, d)).collect();
+            each_way(&body, &asks, |how, made| {
+                let what = format!("seam {turn} by {d} {how}");
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                right(&what, &made, want, 1e-9, Class::Solid);
+            });
+        }
+    }
+}
+
+/// A slice of a ball, 5 thick from `x = h` down: two rims, either of which may go over the poles.
+#[test]
+fn a_slices_two_rims_pass_over_the_poles() {
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    for turn in TURNS {
+        for h in [4.0, 2.0, -1.0] {
+            let (body, all) = cut_ball(turn, &[(x, h), (-x, 5.0 - h)]);
+            for d in [1.0, -1.0, -2.0, 3.0] {
+                let (r, a, b) = (10.0 + d, h + d, h - 5.0 - d);
+                let want = 2.0 * PI * r * (a - b) + PI * (2.0 * r * r - a * a - b * b);
+                let asks: Vec<_> = all.iter().map(|&f| (f, d)).collect();
+                each_way(&body, &asks, |how, made| {
+                    let what = format!("seam {turn} at {h} by {d} {how}");
+                    let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    right(&what, &made, want, 1e-9, Class::Solid);
+                });
+            }
+        }
+    }
+}
+
+/// The area of a disc of radius `r` on the side `y <= b` of a line.
+fn segment(r: f64, b: f64) -> f64 {
+    let b = b.clamp(-r, r);
+    PI * r * r - (r * r * fmath::acos(b / r) - b * (r * r - b * b).sqrt())
+}
+
+/// The area of a ball of `r` about the origin where `x <= a` and `y <= b`, by latitudes.
+fn two_sided(r: f64, a: f64, b: f64) -> f64 {
+    let n = 400_000;
+    let mut sum = 0.0;
+    for i in 0..n {
+        let z = r * fmath::cos((f64::from(i) + 0.5) / f64::from(n) * PI);
+        let w = (r * r - z * z).sqrt();
+        // the angles where x <= a, as an arc about pi, and where y <= b, about 3 pi / 2
+        let (p, q) = (
+            PI - fmath::acos((a / w).clamp(-1.0, 1.0)),
+            PI - fmath::acos((b / w).clamp(-1.0, 1.0)),
+        );
+        let mut shared = 0.0;
+        for k in [-1.0, 0.0, 1.0] {
+            let c = 1.5 * PI + k * 2.0 * PI;
+            shared += ((PI + p).min(c + q) - (PI - p).max(c - q)).max(0.0);
+        }
+        sum += shared * w * r;
+    }
+    sum * PI / f64::from(n)
+}
+
+/// A ball cut by `x <= a` and `y <= b`, whose flats share an edge where the two cuts cross: joined
+/// with the right area wherever its seam lies, or, where a pole comes into the round face or leaves
+/// it, refused by the edge.
+#[test]
+fn a_ball_cut_twice_is_joined_or_refused_by_its_edge() {
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    for turn in TURNS {
+        for (a, b) in [
+            (0.0, 0.0),
+            (3.0, 3.0),
+            (-3.0, 3.0),
+            (-3.0, -3.0),
+            (8.0, 8.0),
+        ] {
+            let (body, all) = cut_ball(turn, &[(x, a), (y, b)]);
+            for d in [1.0, -1.0, 4.0, -4.0] {
+                let what = format!("seam {turn} at {a} and {b} by {d}");
+                let (r, p, q) = (10.0 + d, a + d, b + d);
+                let flat = |a: f64, b: f64| segment((r * r - a * a).max(0.0).sqrt(), b);
+                let want = two_sided(r, p, q) + flat(p, q) + flat(q, p);
+                // the poles are on the same side of both cuts as before
+                let stays = a * p > 0.0 && b * q > 0.0;
+                match moved(&body, &all, d) {
+                    Ok(made) => right(&what, &made, want, 1e-5, Class::Solid),
+                    Err(e) => {
+                        assert_ne!(e.kind(), ErrorKind::Defect, "{what}: {e}");
+                        assert!(!stays || p * p + q * q > r * r || a > 7.0, "{what}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same cut balls with every face on its exact spline: joined with the same area, or refused by
+/// name. Most are refused: a ball's spline is not read as a ball here yet.
+#[test]
+fn a_cut_ball_of_splines_is_joined_alike_or_refused_by_name() {
+    for turn in TURNS {
+        for (n, h) in [
+            (Vec3::new(1.0, 0.0, 0.0), 4.0),
+            (Vec3::new(1.0, 0.0, 0.0), -4.0),
+            (Vec3::new(0.0, 0.0, 1.0), 4.0),
+        ] {
+            let (body, _) = cut_ball(turn, &[(n, h)]);
+            let body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+            let all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+            for d in [1.0, -1.0, -5.0, 5.0] {
+                let (r, a) = (10.0 + d, h + d);
+                let want = 2.0 * PI * r * (r + a) + PI * (r * r - a * a);
+                let what = format!("seam {turn} along {n:?} at {h} by {d}");
+                match moved(&body, &all, d) {
+                    Ok(made) => right(&what, &made, want, 1e-5, Class::Solid),
+                    Err(e) => {
+                        assert_ne!(e.kind(), ErrorKind::Defect, "{what}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Work and stops on a ball whose poles leave the face: exactly what the call reports is enough, less
+/// ends as spent, and a stop as itself.
+#[test]
+fn a_cut_balls_joint_is_paid_for_and_stops() {
+    let doc = Document::default();
+    let (body, all) = cut_ball(0.6131, &[(Vec3::new(1.0, 0.0, 0.0), 4.0)]);
+    let asks: Vec<_> = all.iter().map(|&f| (f, mm(-5.0))).collect();
+    let run = |grant: u64, stopped: bool| {
+        let (settings, stop) = (Settings::new().with_budget(grant), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        offset_sheets_with(&body, &asks, SheetCorners::Extended, 1e-2, &mut cx)
+    };
+    let all = run(u64::MAX, false).unwrap().done.report.work;
+    assert_eq!(run(all, false).unwrap().done.report.work, all);
+    for grant in (1..all).step_by(7).chain([all - 1]) {
+        let e = run(grant, false).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {all}: {e}");
+    }
+    assert_eq!(
+        run(u64::MAX, true).unwrap_err().kind(),
+        ErrorKind::Cancelled
+    );
+}
+
+/// The edges of `body` between a round face and a flat one.
+fn rim_edges(body: &Brep) -> BTreeSet<EdgeId> {
+    let round = |f: FaceId| matches!(body.face(f).unwrap().surface(), Surface::Sphere(_));
+    let between = |e: &scx_brep::Edge<'_>| {
+        let on: Vec<bool> = e.fins().map(|f| round(f.face)).collect();
+        on.len() == 2 && on[0] != on[1]
+    };
+    body.edges()
+        .filter(between)
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// A ball's rim on one flat is as many edges as the ball's seam makes of it where it lies after the move:
+/// two arcs become one edge, one edge two, and with both poles on the rim two arcs meet there. The
+/// report's warnings name the edges the result has.
+#[test]
+fn a_cut_balls_rim_is_cut_where_its_seam_now_lies() {
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    for (h, d, edges) in [
+        (4.0, -5.0, [2, 1]),
+        (-4.0, 5.0, [1, 2]),
+        (4.0, -4.0, [2, 2]),
+    ] {
+        let (body, all) = cut_ball(0.6131, &[(x, h)]);
+        assert_eq!(rim_edges(&body).len(), edges[0], "at {h}");
+        let asks: Vec<_> = all.iter().map(|&f| (f, d)).collect();
+        each_way(&body, &asks, |how, made| {
+            let what = format!("at {h} by {d} {how}");
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let (r, a) = (10.0 + d, h + d);
+            let want = 2.0 * PI * r * (r + a) + PI * (r * r - a * a);
+            right(&what, &made, want, 1e-9, Class::Solid);
+            let out = &made.done.body;
+            let rim = rim_edges(out);
+            assert_eq!(rim.len(), edges[1], "{what}");
+            // the stitch says of each rim edge that it joined it, and nothing of an edge that is gone
+            let mut joined = BTreeSet::new();
+            for w in &made.done.report.warnings {
+                let there = match w.entity {
+                    Entity::Edge(e) => out.edge(e).is_some(),
+                    Entity::Vertex(v) => out.vertex(v).is_some(),
+                    Entity::Face(f) => out.face(f).is_some(),
+                    _ => true,
+                };
+                assert!(there, "{what}: {w:?}");
+                if let (Entity::Edge(e), WarningKind::Coincident) = (w.entity, w.kind) {
+                    joined.insert(e);
+                }
+            }
+            assert_eq!(joined, rim, "{what}");
+        });
     }
 }

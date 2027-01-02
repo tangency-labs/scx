@@ -287,7 +287,9 @@ fn the_reading_is_carried_into_the_next_method() {
     let pull = scx_num::vector3d::UnitVec3::X;
     let mut turn = |limit| {
         let mut plain = PlainCx::with_budget(limit);
-        crate::move_faces(&b, &[lid], by, &mut plain.cx(&doc)).map(|d| d.report.work)
+        // As before there was a choice past an end: that one reads no ends first.
+        let past = crate::PastEnd::AsBefore;
+        crate::move_faces_with(&b, &[lid], by, past, &mut plain.cx(&doc)).map(|d| d.report.work)
     };
     let mut draft = |limit| {
         let mut plain = PlainCx::with_budget(limit);

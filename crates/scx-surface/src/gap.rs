@@ -89,7 +89,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down, round_up};
-use scx_num::jet::{CurveJet, Jet2, chord, norm, square as sq, vector_bound, vector_bound_kinked};
+use scx_num::jet::{CurveJet, Jet2, chord, norm, vector_bound, vector_bound_kinked};
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
 use scx_num::units::Length;
@@ -1976,7 +1976,7 @@ const THIN: f64 = 0.0625;
 fn by_both(l: &Loc, rho: &Jet2, major: f64) -> Jet2 {
     let across = *rho - Jet2::lift(major);
     let near = across * across + l.z * l.z;
-    let far = l.q - rho.scale(2.0 * major) + Jet2::lift_ivl(sq(Ivl::from(major)));
+    let far = l.q - rho.scale(2.0 * major) + Jet2::lift_ivl(Ivl::from(major).square());
     Jet2::new(
         near.f.narrowed(far.f),
         near.d1.narrowed(far.d1),
@@ -4384,6 +4384,12 @@ fn analytic_gap(
         },
         why: Short::Stopped,
     };
+    // A circle's image round the surface is a circle, and how far it is, a closed form.
+    if let Some(b) = round::gap(surface, pcurve, curve, (lo, hi), budget, stop)
+        && aim.met(b)
+    {
+        return Ok(b);
+    }
     let spans = chart::spans_in(curve, (lo, hi), || stop.check()).map_err(stopped)?;
     // The splines are compared and gathered once for the pass and the search after it.
     let own = chart::OnOwnChart::of(surface, pcurve, curve, (lo, hi), || stop.check())
@@ -4433,6 +4439,9 @@ fn analytic_gap(
     };
     if let Some(section) = cubic::Quartic::new(&field, aim) {
         return distance(search(&section, &section.cuts(lo, hi), aim, budget, stop));
+    }
+    if let Some(carried) = carried::Carried::new(&field, (lo, hi), aim) {
+        return distance(search(&carried, &carried.cuts(lo, hi), aim, budget, stop));
     }
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
@@ -5404,7 +5413,7 @@ impl CurveCurve<'_> {
         let (s0, s1) = (sa.min(sb), sa.max(sb));
         if let Some((bp, b1, b2)) = jet2_over(self.b, s0, s1) {
             let k = (Ivl::from(sb) - Ivl::from(sa)) / (Ivl::from(tb) - Ivl::from(ta));
-            let k2 = sq(k);
+            let k2 = k.square();
             let b = jets3(bp, b1, b2).map(|j| Jet2::new(j.f, j.d1 * k, j.d2 * k2));
             best = best.min(vector_bound(minus(b), ends, h));
         }
@@ -5490,7 +5499,7 @@ impl CurveCurve<'_> {
             }
             let (_, _, d2) = jet2_over(self.b, lo, hi)?;
             let m = norm([d2.x, d2.y, d2.z].map(|c| Ivl::from(c.mag())));
-            Some((sq(Ivl::from(hi) - Ivl::from(lo)) * m / Ivl::from(8.0)).hi)
+            Some(((Ivl::from(hi) - Ivl::from(lo)).square() * m / Ivl::from(8.0)).hi)
         };
         if let Some(d) = plain(s0, s1) {
             return Some(d);
@@ -5519,25 +5528,9 @@ impl CurveCurve<'_> {
 /// float projection gives (clamped to the chord), rounded up: a bound on `p`'s distance
 /// from the chord, as any point of it bounds that.
 fn to_chord(p: [Ivl; 3], b0: [Ivl; 3], b1: [Ivl; 3]) -> f64 {
-    let [x0, y0, z0] = b0;
-    let [x1, y1, z1] = b1;
-    let [px, py, pz] = p;
-    let d = Vec3::new(
-        x1.mid() - x0.mid(),
-        y1.mid() - y0.mid(),
-        z1.mid() - z0.mid(),
-    );
-    let len2 = d.dot(d);
-    let lam = if len2 > 0.0 {
-        let v = Vec3::new(
-            px.mid() - x0.mid(),
-            py.mid() - y0.mid(),
-            pz.mid() - z0.mid(),
-        );
-        (v.dot(d) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let mid = |q: [Ivl; 3]| Point3::from_array(q.map(Ivl::mid));
+    let (_, lam) = scx_num::line::nearest_on_segment(mid(p), mid(b0), mid(b1));
+    let ([x0, y0, z0], [x1, y1, z1]) = (b0, b1);
     let l = Ivl::from(if lam.is_finite() { lam } else { 0.0 });
     let q = [x0 + (x1 - x0) * l, y0 + (y1 - y0) * l, z0 + (z1 - z0) * l];
     norm(sub3(p, q)).hi
@@ -5600,7 +5593,7 @@ impl CurveCurve<'_> {
         }
         let (bp, bd1, bd2) = jet2_over(self.b, f.lo, f.hi)?;
         let (p, b1, b2) = (ivl3(bp), ivl3v(bd1), ivl3v(bd2));
-        let d1s = sq(d1);
+        let d1s = d1.square();
         let jet = |p, b1, b2| Jet2::new(p, b1 * d1, b2 * d1s + b1 * d2);
         let ([p0, p1, p2], [u0, u1, u2], [v0, v1, v2]) = (p, b1, b2);
         Some([jet(p0, u0, v0), jet(p1, u1, v1), jet(p2, u2, v2)])
@@ -6515,11 +6508,14 @@ pub use sampled::{
     knot_span_sample_params, sampled_curve_curve_gap, sampled_curve_surface_gap,
 };
 
+mod carried;
 mod chart;
 mod compose;
 mod cubic;
 mod moved;
 mod nurbs;
+mod round;
+pub use round::image_of_feet_gap;
 mod sampled;
 mod seam;
 mod sheet;

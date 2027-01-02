@@ -6,7 +6,6 @@ doubt concave_square_loft leave_first
 doubt concave_square_loft leave_first_nurbs
 doubt concave_square_loft saved_seams
 doubt concave_square_loft saved_seams_nurbs
-doubt concave_square_loft seams_base_nurbs
 doubt concave_square_loft seams_from_mx
 doubt concave_square_loft seams_from_mx_nurbs
 doubt concave_square_loft seams_from_x
@@ -124,6 +123,7 @@ scx column_on_round round_9_9999
 scx column_on_round round_9_9999_nurbs
 scx column_on_round round_9_nurbs
 scx concave_square_loft design_base
+scx concave_square_loft design_base_nurbs
 scx concave_square_loft limited_sag2
 scx concave_square_loft limited_sag2_nurbs
 scx concave_square_loft loft
@@ -135,6 +135,7 @@ scx concave_square_loft saved_base_nurbs
 scx concave_square_loft saved_rule
 scx concave_square_loft saved_rule_nurbs
 scx concave_square_loft seams_base
+scx concave_square_loft seams_base_nurbs
 scx cone_flat_rim inside_round_10
 scx cone_flat_rim inside_round_5
 scx cone_flat_rim outside_round_10

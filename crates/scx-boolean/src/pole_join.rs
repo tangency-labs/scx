@@ -103,6 +103,23 @@ pub(crate) fn find(
     }
 }
 
+/// Takes those of `joins` from the place `before` on out for which `parted` holds. The ones before it, which an
+/// earlier section left, are not asked again: a pass of `n` sections with a join each asks `n` times.
+pub(crate) fn drop_new<E>(
+    joins: &mut Vec<Join>,
+    before: usize,
+    mut parted: impl FnMut(&Join) -> Result<bool, E>,
+) -> Result<(), E> {
+    if joins.len() > before {
+        for join in joins.split_off(before) {
+            if !parted(&join)? {
+                joins.push(join);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Joins each pair of `joins` into one point of `points`, the `b` point removed, and gives the
 /// joined points' places (for [`seams`]). A point in
 /// two pairs would hold two vertices of one operand, which no merged point does: the
@@ -256,4 +273,43 @@ pub(crate) fn seams(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pass of many sections with a join each asks of each join once, and of none again where a section adds none.
+    /// What is parted goes and the rest keeps its order; the first refusal ends the look.
+    #[test]
+    fn only_the_joins_a_section_adds_are_asked_of() {
+        let join = |k: usize| Join {
+            points: [k, k + 1000],
+            faces: [FaceId::from_raw(0), FaceId::from_raw(1)],
+            reach: 1e-5,
+        };
+        for n in [16, 64] {
+            let (mut joins, mut asked) = (Vec::new(), Vec::new());
+            for k in 0..n {
+                let before = joins.len();
+                joins.push(join(k));
+                for before in [before, joins.len()] {
+                    let kept = drop_new(&mut joins, before, |j| {
+                        asked.push(j.points[0]);
+                        Ok::<_, ()>(j.points[0] % 4 == 1)
+                    });
+                    assert_eq!(kept, Ok(()));
+                }
+            }
+            assert_eq!(asked, (0..n).collect::<Vec<_>>());
+            let left: Vec<usize> = joins.iter().map(|j| j.points[0]).collect();
+            assert_eq!(left, (0..n).filter(|k| k % 4 != 1).collect::<Vec<_>>());
+            let mut looks = 0;
+            let ended = drop_new(&mut joins, 2, |_| {
+                looks += 1;
+                Err::<bool, _>("stop")
+            });
+            assert_eq!((ended, looks), (Err("stop"), 1));
+        }
+    }
 }

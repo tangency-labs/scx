@@ -5,7 +5,9 @@
 //! over the gap of an open rim, a short edge at the joint of one, a wall of no width along a closed spline, closed shells of one model
 //! that touch. Read as surfaces, such a body was the sheet of those of its
 //! faces that build alone, and they had the numbers 0, 1, 2 and so on. Which ones these are only a
-//! build says. So the body is built a second time by the reader's rules of 0.8.0
+//! build says. Other surfaces it read as another kind, and a small rim as a point, as far as the
+//! file's stated accuracy went, and which faces that left only a build says too. So the body is built
+//! a second time by the reader's rules of 0.8.0
 //! ([`BodySource::as_in_0_8`](crate::BodySource)), and each face it then has is found again by its
 //! place in the file. The body given out is the first one: of the second only the places are kept.
 //!
@@ -40,7 +42,7 @@ use scx_p21::error::Limit;
 use scx_p21::{Exchange, P21Error};
 use scx_surface::Surface;
 
-use super::{Result, as_surfaces, built, closing, healed, on_one_budget};
+use super::{Result, as_asked, as_surfaces, healed, on_one_budget};
 use crate::import::{BuildError, Built};
 use crate::places::{Made, Numbering, OldFace, OldFaces, Unresolved};
 use crate::{ImportedBody, ReadOptions, ShellPlan, solids};
@@ -168,13 +170,7 @@ fn given(
         (copy, work.used().min(work.limit()))
     });
     let old = copy.map_err(unknown)?;
-    let first = on_one_budget(cx, |cx, work| {
-        if opts.close_gaps {
-            closing(ex, &old, cx, work)
-        } else {
-            built(ex, &old, cx, work)
-        }
-    });
+    let first = on_one_budget(cx, |cx, work| as_asked(ex, &old, opts, cx, work, None));
     let made = match first {
         Ok(b) => b,
         Err(e) if e.kind() == ErrorKind::Cancelled => return Err(unknown(e)),
@@ -376,16 +372,27 @@ fn found(
     })
 }
 
-/// Whether two faces have the same surface and the same loops, edge by edge, to the bit. What is
-/// compared is paid for first.
-fn same_shape(a: Face<'_>, b: Face<'_>, work: &mut Budget, stop: &Stop) -> Result<bool> {
-    let points = match a.surface() {
+/// Whether two surfaces are equal, number by number: none is allowed to differ by a little, and 0 and
+/// -0 are one number. What is compared is paid for first.
+pub(super) fn same_surface(
+    a: &Surface,
+    b: &Surface,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<bool> {
+    let points = match a {
         Surface::Nurbs(n) => n.points().points().len(),
         Surface::Procedural(p) => p.net().points().points().len(),
         _ => 0,
     };
     pay(1 + points.div_ceil(POINTS_A_UNIT), work, stop)?;
-    if a.surface() != b.surface() || a.loops().len() != b.loops().len() {
+    Ok(a == b)
+}
+
+/// Whether two faces have the same surface and the same loops, edge by edge, as [`same_surface`]
+/// compares. What is compared is paid for first.
+fn same_shape(a: Face<'_>, b: Face<'_>, work: &mut Budget, stop: &Stop) -> Result<bool> {
+    if !same_surface(a.surface(), b.surface(), work, stop)? || a.loops().len() != b.loops().len() {
         return Ok(false);
     }
     for (a, b) in a.loops().zip(b.loops()) {
@@ -420,6 +427,7 @@ mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings, Trace};
 
     use super::*;
+    use crate::build::built;
     use crate::{FaceOrigin, Note, read};
 
     /// A rod of radius 3 and height 7, listed as wall, floor and top. The wall and the top stand 0.09
@@ -468,7 +476,7 @@ mod tests {
     #[test]
     fn a_stop_after_the_build_is_heard() {
         with(|ex, body, opts, cx, stop| {
-            let made = on_one_budget(cx, |cx, work| built(ex, body, cx, work)).unwrap();
+            let made = on_one_budget(cx, |cx, work| built(ex, body, cx, work, None)).unwrap();
             assert!(made.read_since_0_8);
             stop.set();
             let got = numbered(ex, body, opts, made, cx);
@@ -481,7 +489,7 @@ mod tests {
     #[test]
     fn a_short_grant_leaves_the_numbers_out_of_budget() {
         with(|ex, body, opts, cx, stop| {
-            let made = on_one_budget(cx, |cx, work| built(ex, body, cx, work)).unwrap();
+            let made = on_one_budget(cx, |cx, work| built(ex, body, cx, work, None)).unwrap();
             let floor = made.origins.iter().find(|o| o.place == 1).unwrap().face;
             let doc = Document::default();
             let on = |limit| {
@@ -524,7 +532,7 @@ mod tests {
     #[test]
     fn an_old_face_is_found_whole_or_by_its_shape_or_not_at_all() {
         with(|ex, body, opts, cx, stop| {
-            let made = on_one_budget(cx, |cx, work| built(ex, body, cx, work)).unwrap();
+            let made = on_one_budget(cx, |cx, work| built(ex, body, cx, work, None)).unwrap();
             let old = given(ex, body, opts, cx).unwrap();
             assert_eq!(old.origins.iter().map(|o| o.place).collect::<Vec<_>>(), [1]);
             let find = |old: &Built, made: &Built, limit: u64| {
@@ -722,7 +730,9 @@ mod tests {
             Note::VoidNotInside { .. }
             | Note::VoidsNotPlaced { .. }
             | Note::VoidsNotApart { .. }
-            | Note::VoidsNotHeld { .. } => Since::Told,
+            | Note::VoidsNotHeld { .. }
+            | Note::HollowOnWall { .. }
+            | Note::NotSewn { .. } => Since::Told,
             Note::LocalRefinementLost { .. }
             | Note::CurveRefinementLost { .. }
             | Note::TurnedFace { .. }

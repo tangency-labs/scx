@@ -39,7 +39,7 @@ use scx_num::fmath::{atan2, cos, sin};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Vec2;
 
-use super::{Cone, Corner, arc_box, linear_term, sq};
+use super::{Cone, Corner, arc_box, linear_term};
 
 /// How finely the arcs beyond `far` are spaced: each radius is this times the last.
 const ARC_STEP: f64 = 1.189_207_115_002_721; // 2^(1/4)
@@ -117,7 +117,9 @@ impl Corner<'_> {
             for (ib, hb) in &qb {
                 let l = linear_term(na.quads.get(*ia)?.grad, nb.quads.get(*ib)?.grad, x);
                 let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
-                let q = m[0] * sq(x[0]) + Ivl::from(2.0) * m[1] * x[0] * x[1] + m[2] * sq(x[1]);
+                let q = m[0] * x[0].square()
+                    + Ivl::from(2.0) * m[1] * x[0] * x[1]
+                    + m[2] * x[1].square();
                 pairs.push((l, q));
                 for h in ha.iter().chain(hb) {
                     hmag = hmag.max(h.mag());

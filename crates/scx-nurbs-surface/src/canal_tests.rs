@@ -3,11 +3,13 @@
 //! about its centre circle, and moved to `r'` it is the torus of tube `r'`, point by point at
 //! the same parameters (the pin's `canal_of_radius`, row PF4452).
 
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
-use crate::NurbsSurface;
 use crate::canal::{CanalError, SpineMap};
+use crate::{Net, NurbsSurface};
 
 const AT: [Approach; 2] = [Approach::Above, Approach::Above];
 const CENTRE: f64 = 10.0;
@@ -128,6 +130,111 @@ fn a_torus_is_proved_on_its_canal_and_its_offset_is_the_moved_canal() {
     }
     // the moved net is a new surface: no canal of its own
     assert!(out.canal().is_none());
+}
+
+/// The proof within a budget is the proof without one; one unit short of it, or once stopped, it
+/// tells nothing of the net.
+#[test]
+fn a_canal_is_proved_within_the_budget() {
+    let (net, spine) = torus(3.0);
+    let prove = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let net = net.clone();
+        let made = net.with_proved_canal_within(spine.clone(), ALONG_V, 3.0, &mut budget, stop);
+        (made, budget.used())
+    };
+    let (go, set) = (Stop::new(), Stop::new());
+    set.set();
+    let (made, used) = prove(u64::MAX, &go);
+    let want = (net.clone().with_proved_canal(spine.clone(), ALONG_V, 3.0)).unwrap();
+    assert_eq!(made.unwrap().canal(), want.canal());
+    // sixteen patches of degree 2 by 2 over a spine of degree 2, whose twelve knots and nine points
+    // are its pieces' already, read twice, and the net's twelve knots each way
+    assert_eq!(used, 16 * 9 * 5 + 2 * (12 + 9) + 2 * 12);
+    assert!(prove(used, &go).0.is_ok());
+    let kind = |made: Result<NurbsSurface<3>, CanalError>| made.unwrap_err().kind();
+    assert_eq!(kind(prove(used - 1, &go).0), ErrorKind::Exhausted);
+    assert_eq!(kind(prove(u64::MAX, &set).0), ErrorKind::Cancelled);
+    for limit in 0..used {
+        assert_eq!(kind(prove(limit, &go).0), ErrorKind::Exhausted, "{limit}");
+    }
+    // a spine the net is not paired with is not read past a stop either
+    let apart = SpineMap { a: 5.0, ..ALONG_V };
+    let off = |stop: &Stop| {
+        let (net, spine) = (net.clone(), spine.clone());
+        net.with_proved_canal_within(spine, apart, 3.0, &mut Budget::unlimited(), stop)
+    };
+    assert_eq!(off(&go).unwrap_err(), CanalError::NotPaired);
+    assert_eq!(kind(off(&set)), ErrorKind::Cancelled);
+    // nor one refused before anything is paid: a spine not clamped, and a radius of zero
+    let knots = spine.knots().iter().enumerate();
+    let loose: Vec<f64> = knots
+        .map(|(i, &k)| if i == 0 { k - 1.0 } else { k })
+        .collect();
+    let loose = KnotVector::new(2, loose).unwrap();
+    let loose = NurbsCurve::new(
+        loose,
+        spine.points().to_vec(),
+        spine.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap();
+    for (spine, radius, want) in [
+        (&loose, 3.0, CanalError::NotPaired),
+        (&spine, 0.0, CanalError::Radius),
+    ] {
+        let read = |stop: &Stop| {
+            let (net, spine) = (net.clone(), spine.clone());
+            net.with_proved_canal_within(spine, ALONG_V, radius, &mut Budget::new(0), stop)
+        };
+        assert_eq!(read(&go).unwrap_err(), want);
+        assert_eq!(kind(read(&set)), ErrorKind::Cancelled);
+    }
+}
+
+/// What is walked before the first patch is paid before it is walked: a net of `n` patches along its
+/// spine, all straight, ends on a budget short of each walk, and the walks cost in step with `n`.
+#[test]
+fn a_long_canals_walks_are_paid_before_they_are_made() {
+    let clamped = |n: u32| {
+        let ends = (0..=n).map(f64::from);
+        let knots = [0.0].into_iter().chain(ends).chain([f64::from(n)]);
+        KnotVector::new(1, knots.collect()).unwrap()
+    };
+    let used = [16_u32, 64].map(|n| {
+        let line = vec![[0.0, 0.0, 0.0], [f64::from(n), 0.0, 0.0]];
+        let end = f64::from(n);
+        let spine = NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, end, end]).unwrap(),
+            line,
+            None,
+        )
+        .unwrap();
+        let rows = (0..=n).flat_map(|i| [[f64::from(i), 1.0, 0.0]; 2]);
+        let points = Net::new(n as usize + 1, 2, rows.collect()).unwrap();
+        let net = NurbsSurface::new(clamped(n), clamped(1), points, None).unwrap();
+        let along_u = SpineMap {
+            a: 0.0,
+            b: 1.0,
+            along_v: false,
+        };
+        let prove = |limit: u64| {
+            let (net, spine) = (net.clone(), spine.clone());
+            let mut budget = Budget::new(limit);
+            let made = net.with_proved_canal_within(spine, along_u, 1.0, &mut budget, &Stop::new());
+            (made, budget.used())
+        };
+        let (made, used) = prove(u64::MAX);
+        assert!(made.unwrap().canal().is_some());
+        // the spine's four knots and two points twice, the net's knots, then the patches' 5 by 3
+        let (n, spine) = (u64::from(n), 2 * (4 + 2));
+        assert_eq!(used, spine + (n + 3) + 4 + 15 * n);
+        for limit in [0, 6, spine, spine + n + 2, spine + n + 3, spine + n + 7] {
+            let e = prove(limit).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}");
+        }
+        used
+    });
+    assert!(used[1] < 4 * used[0], "{used:?}");
 }
 
 #[test]

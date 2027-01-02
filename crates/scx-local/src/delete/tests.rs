@@ -2563,10 +2563,10 @@ fn a_trim_over_the_cut_of_a_closed_wall_is_read_past_it() {
 
 /// A face whose loop runs over its closed net's cut by less than the uv box's allowance there is
 /// read past the cut (1264P on row PF7689). The net's knots run from -2^34 to about 0.1, where the
-/// first knot and the period fall short of the last knot by the period's rounding and the
-/// allowance is 0.034; the loop runs over the cut by 1/128, where the polygon's first side has
-/// come from (4, 0) to 3.875 from the hole's axis, all of its last side 4 or more. Both sides run
-/// at one speed, so the trim's edges are lines.
+/// allowance is 0.017 and the first knot and the period fall 2^-22 short of the last knot, by the
+/// period's rounding. The uv box ends at the last knot, and the loop 1/128 past it, where the polygon's
+/// first side has come from (4, 0) to 3.875 from the hole's axis, all of its last side 4 or more. Both
+/// sides run at one speed, so the trim's edges are lines.
 #[test]
 fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
     let first = -17_179_869_184.0; // -2^34
@@ -2603,18 +2603,19 @@ fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
     .unwrap()
     .with_period(ParamAxis::U)
     .unwrap();
-    assert!(first + net.period(ParamAxis::U).unwrap() < last);
+    let rounded = first + net.period(ParamAxis::U).unwrap();
+    assert!(rounded < last);
 
     let tol = Document::default().resolution().xsect().mm();
     let clear = |end: f64, r: f64| wall_clear(&net, ParamAxis::U, [-0.1, end], r, tol);
     let past = last + 1.0 / 128.0;
     let (boxed, off) = clear(past, 3.95);
-    assert!(boxed < last, "the uv box is cut at {boxed}");
+    assert_eq!(boxed, last, "the uv box is cut at the last knot");
     assert!(!off);
     // Short of the cut only the last side is read; up to it, or between its two places, the
     // whole turn.
     assert!(clear(0.05, 3.95).1);
-    for end in [boxed, 0.5 * (boxed + last), last] {
+    for end in [rounded, 0.5 * (rounded + last), last] {
         assert!(!clear(end, 3.95).1, "{end}");
     }
     assert!(clear(past, 1.9).1);
@@ -2763,7 +2764,7 @@ fn read_flat(
 
 /// A net's face is read as a plane only where all of it is on one (row PF9445). The wall is closed and
 /// cut far from zero, flat up to the cut and 8e-6 off that plane where the face ends, past the cut by
-/// less than the uv box's allowance: the uv box shows only the flat side.
+/// less than the uv box's allowance: the uv box ends at the last knot and shows only the flat side.
 #[test]
 fn a_face_over_a_far_nets_cut_is_read_as_a_plane_with_its_strip() {
     let first = -17_179_869_184.0; // -2^34
@@ -2804,7 +2805,9 @@ fn a_face_over_a_far_nets_cut_is_read_as_a_plane_with_its_strip() {
     assert!(rim.is_some());
     let end = last + 1.0 / 128.0;
     let (body, id) = laid_on(&net, ParamAxis::U, [-0.1, end]);
-    assert!(body.face(id).unwrap().uv_box().unwrap().x_max() < last);
+    let face = body.face(id).unwrap();
+    assert_eq!(face.uv_box().unwrap().x_max(), last);
+    assert!(face.uv_cover().unwrap().x_max() >= end);
     assert_eq!(read_flat(&net, ParamAxis::U, [-0.1, end]), (None, None));
 }
 
