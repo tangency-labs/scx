@@ -1400,6 +1400,7 @@ fn a_lead_in_starts_where_its_length_says_and_touches_its_circle() {
 fn a_lead_in_between_two_sides_is_the_blends_section() {
     let r = 1.5;
     let corner = Point2::new(-7.0, 3.0);
+    let power = |x: f64, k: usize| (0..k).fold(1.0, |p, _| p * x);
     for degrees in [30.0_f64, 90.0, 135.0, 170.0] {
         let w = wedge_of(degrees);
         let sides = [Vec2::new(1.0, 0.0), Vec2::new(w.cos, w.sin)].map(|v| v.normalized().unwrap());
@@ -1414,9 +1415,9 @@ fn a_lead_in_between_two_sides_is_the_blends_section() {
                     let t = f64::from(i) / 16.0;
                     let (mut sum, mut weight) = (Vec2::new(0.0, 0.0), 0.0);
                     let choose = [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0];
-                    for (k, ((p, w), n)) in (0_i32..).zip(net.iter().zip(choose)) {
-                        let share = n * w * t.powi(k) * (1.0 - t).powi(6 - k);
-                        sum = sum + (*p - corner) * share;
+                    for (k, ((p, w), n)) in (0_usize..).zip(net.iter().zip(choose)) {
+                        let share = n * w * power(t, k) * power(1.0 - t, 6 - k);
+                        sum += (*p - corner) * share;
                         weight += share;
                     }
                     let got = sum * (1.0 / weight);
