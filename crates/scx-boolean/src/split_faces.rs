@@ -871,7 +871,13 @@ fn merged(points: &mut Vec<Point>, p: &Point, coin: f64) -> usize {
 /// `c + p cos s + q sin s = 0`, `s = atan2(q, p) +- acos(-c / hypot(p, q))`).
 /// `Meet::Along` when the curve lies in the plane; `None` for a kind with no closed form.
 /// A NURBS section is taken by [`spline_roots`].
-fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Option<Meet<f64>> {
+pub(crate) fn plane_roots(
+    curve: &Curve,
+    t: Extent1d,
+    o: Point3,
+    n: Vec3,
+    coin: f64,
+) -> Option<Meet<f64>> {
     if let Curve::Nurbs(spline) = curve {
         return spline_roots(curve, spline.points(), t, o, n, coin);
     }
@@ -986,7 +992,7 @@ fn on_cut(
 }
 
 /// Where a cut meets a plane or another cut.
-enum Meet<T> {
+pub(crate) enum Meet<T> {
     /// At these.
     At(Vec<T>),
     /// Along a stretch: the cut lies in the plane, or the cuts overlap.

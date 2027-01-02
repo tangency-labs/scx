@@ -322,7 +322,9 @@ fn slit(
         many => {
             let rec = m.draft.face(p).ok_or_else(defect)?.record();
             let first = lr.uses.first().ok_or_else(defect)?;
-            let mut takes = many.iter().filter(|at| corner_takes(rec, **at, first));
+            let mut takes = many
+                .iter()
+                .filter(|at| corner_takes(&rec.loops, **at, first));
             let (Some(at), None) = (takes.next(), takes.next()) else {
                 return Ok(false);
             };
@@ -2433,8 +2435,7 @@ fn selected(
     // `mixed` are the parts of one that a merge made: each may hold more than one operand face.
     let mut mixed: BTreeSet<FaceId> = BTreeSet::new();
     if !cellular {
-        let zone = ops.a.resolution().zone();
-        for p in closed_gap::part(&mut m.draft, &shares, zone, budget, stop)? {
+        for p in closed_gap::part(&mut m.draft, &shares, (doc, m.proofs), budget, stop)? {
             let of = (p.faces.first()).and_then(|f| shares.get(f));
             let shares = of.map_or(&[][..], Vec::as_slice);
             if !shares.is_empty() {
@@ -3027,7 +3028,7 @@ struct Joined {
 }
 
 /// Merges the kept faces that are one face, returning the faces absorbed, and each group
-/// merged where a stage-2 span was bridged ([`Joined`]), and what each flat face it made is made of.
+/// merged where a stage-2 span was bridged ([`Joined`]), and what each face it made is made of.
 ///
 /// With [`MergeFaces::KeepOperandEdges`] two pieces of different faces of one operand stay
 /// apart across the edge between them (`PF1686`): two faces of one operand meet only along
@@ -3286,16 +3287,14 @@ fn merge(
                 (core::mem::replace(&mut r.loops, loops), r.sides)
             })
             .ok_or_else(defect)?;
-        // read where the face is parted again, which a flat one alone is ([`closed_gap`])
-        if matches!(on, Surface::Plane(_)) {
-            let k = kept.get(&survivor).ok_or_else(defect)?;
-            made_of.push(Share {
-                id: survivor,
-                of: (k.side, k.of),
-                rec: FaceRecord::new(on, sides, was),
-            });
-            shares.insert(survivor, made_of);
-        }
+        // read where the face is parted again ([`closed_gap`])
+        let k = kept.get(&survivor).ok_or_else(defect)?;
+        made_of.push(Share {
+            id: survivor,
+            of: (k.side, k.of),
+            rec: FaceRecord::new(on, sides, was),
+        });
+        shares.insert(survivor, made_of);
     }
     Ok((absorbed, joined, shares))
 }
@@ -6173,14 +6172,14 @@ fn use_dir(u: &EdgeUse, end: bool) -> Option<Vec2> {
     Some(if forward { d } else { -d })
 }
 
-/// Whether `cut`, a use leaving the vertex the use `(l, i)` of `rec` arrives at, leaves it into
+/// Whether `cut`, a use leaving the vertex the use `(l, i)` of `loops` arrives at, leaves it into
 /// the face there: between that use's way back and the next use of its loop, counter-clockwise
 /// in uv from the next one (a face lies left of its uses). Not within [`pinch::TIED`] of either,
 /// where a rounding would say which side it is on. Two sides within it of each other are a
 /// spur's tip, the face all round it, only where they are one edge there and back on one image;
 /// otherwise a wedge too narrow to tell from a slit, which takes nothing.
-fn corner_takes(rec: &FaceRecord, (l, i): (usize, usize), cut: &EdgeUse) -> bool {
-    let Some(uses) = rec.loops.get(l).map(|lp| &lp.uses) else {
+fn corner_takes(loops: &[LoopRecord], (l, i): (usize, usize), cut: &EdgeUse) -> bool {
+    let Some(uses) = loops.get(l).map(|lp| &lp.uses) else {
         return false;
     };
     let (Some(here), Some(next)) = (uses.get(i), uses.get(i + 1).or_else(|| uses.first())) else {
