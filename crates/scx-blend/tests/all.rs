@@ -725,6 +725,7 @@ mod sc_repin_c42_blends;
 mod sc_repin_c44_blends;
 mod sc_repin_c45_blends;
 mod sc_repin_c46_blends;
+mod sc_repin_c47_blends;
 mod sc_round_fit;
 mod sc_sides;
 mod sc_size;
