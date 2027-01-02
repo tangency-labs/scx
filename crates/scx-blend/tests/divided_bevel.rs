@@ -517,11 +517,12 @@ fn past_bottom(r: f64) -> f64 {
     800.0 - (r * 20.0 - (under(r) - under(r - 20.0)))
 }
 
-/// Two unlike rounds that use the bevel up, the larger higher than the block, are under `RollPast` the one
-/// round of the larger size that rolls on past the bottom edge (row `PF14577`, issue #5212): cut one after
-/// the other they left 22999.1662 at 22 and 16.5. Under `KeepEdges` that round rests on the edge as before.
+/// Two rounds that use the bevel up, the larger higher than the block, are under `RollPast` the one round of
+/// the larger size that rolls on past the bottom edge (row `PF14577`, issue #5212): cut one after the other
+/// they left 22999.1662 at 22 and 16.5, and two of 22 were refused. So they are where the one asked on the
+/// side's edge comes past the bottom by itself. Under `KeepEdges` the round rests on the edge as before.
 #[test]
-fn two_unlike_rounds_higher_than_the_block_roll_past_as_the_larger() {
+fn two_rounds_higher_than_the_block_roll_past_as_the_larger() {
     for line in [Line::None, Line::Across(12.0), Line::Along, Line::AllRound] {
         for nets in [false, true] {
             let b = part(line);
@@ -532,6 +533,9 @@ fn two_unlike_rounds_higher_than_the_block_roll_past_as_the_larger() {
                 (20.5, 12.0),
                 (26.0, 20.0),
                 (34.0, 9.0),
+                (9.0, 34.0),
+                (22.0, 22.0),
+                (34.0, 34.0),
             ] {
                 for proofs in MODES {
                     let mut asks = rounds(&b, r, s);
@@ -548,20 +552,11 @@ fn two_unlike_rounds_higher_than_the_block_roll_past_as_the_larger() {
                         assert!((is - want).abs() < 1e-5, "{what}: {is} {want}");
                         assert!(clean(out), "{what}");
                         assert_eq!(out.faces().count(), 6, "{what}");
-                        assert_eq!(smaller(&got), 1, "{what}");
+                        let unlike = usize::from(r.to_bits() != s.to_bits());
+                        assert_eq!(smaller(&got), unlike, "{what}");
                         asks.reverse();
                     }
                 }
-            }
-            // the larger asked on the side's edge comes past the bottom by itself: refused by name
-            let wide = rounds(&b, 9.0, 34.0);
-            for proofs in MODES {
-                let roll = BlendOptions {
-                    edge_overflow: EdgeOverflow::RollPast,
-                    ..BlendOptions::default()
-                };
-                let e = blended(&b, &wide, &roll, proofs).unwrap_err();
-                refused_past(&b, &wide, &e, &format!("{line:?} {nets} {proofs:?}"));
             }
             let kept = blended(
                 &b,
@@ -588,63 +583,125 @@ fn refused_past(b: &Brep, asks: &[BlendAsk], e: &InsertError, what: &str) {
     }
 }
 
-/// A side as wide as the bevel is no narrower one, whatever rounding says: three frames of one block whose
-/// bevel and lower side are both 125/16 wide, every coordinate an exact binary fraction. The lower round is
-/// wider than the side by itself, so the pair is refused in each. A side shown narrower keeps the two rounds
-/// built before, one shown wider is refused.
+/// The block of #5048 and #5212, 13 high with a bevel 4 across and 6 down, by the volumes worked out there.
 #[test]
-fn a_side_as_wide_as_the_bevel_is_not_called_narrower() {
-    let roll = BlendOptions {
+fn two_equal_rounds_roll_past_on_a_bevel_of_another_slope() {
+    let (top, side) = ([4.0, 13.0], [0.0, 7.0]);
+    let b = pulled_by(&[[0.0, 0.0], [26.0, 0.0], [26.0, 13.0], top, side], 24.0);
+    for nets in [false, true] {
+        let b = if nets { as_nets(&b) } else { b.clone() };
+        for (r, want) in [(14.0, 7_102.798_9), (18.0, 6_471.364_6)] {
+            let asks = [ask(
+                [pieces(&b, top), pieces(&b, side)].concat(),
+                Size::Radius(mm(r)),
+            )];
+            for proofs in MODES {
+                let what = format!("nets {nets} {r} {proofs:?}");
+                let got = blended(&b, &asks, &rolling(), proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let is = vol(&got.done.body);
+                assert!((is - want).abs() < 1e-3, "{what}: {is}");
+                assert!(clean(&got.done.body), "{what}");
+            }
+        }
+    }
+}
+
+/// A notch in the wall's foot leaves the wall no one width. Where a round does not fit it by itself, the one
+/// round is refused by name.
+#[test]
+fn a_wall_with_a_notched_foot_is_refused_by_name() {
+    let notch = pulled_by(&[[-5.0, -5.0], [5.0, -5.0], [5.0, 3.0], [-5.0, 3.0]], 10.0);
+    let notch = moved(&notch, &Affine::translation(Vec3::new(0.0, 0.0, 10.0)));
+    let doc = Document::default();
+    let cut = boolean(
+        &block(),
+        &notch,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    );
+    let b = cut.unwrap().body;
+    for (r, s) in [(9.0, 34.0), (34.0, 34.0)] {
+        let asks = rounds(&b, r, s);
+        for proofs in MODES {
+            let what = format!("{r}/{s} {proofs:?}");
+            match blended(&b, &asks, &rolling(), proofs) {
+                Err(e) => refused_past(&b, &asks, &e, &what),
+                Ok(got) => panic!("{what}: built {}", vol(&got.done.body)),
+            }
+        }
+    }
+}
+
+/// The options that roll past a far edge.
+fn rolling() -> BlendOptions {
+    BlendOptions {
         edge_overflow: EdgeOverflow::RollPast,
         ..BlendOptions::default()
-    };
-    let try_all =
-        |b: &Brep, [top, side]: [[f64; 2]; 2], [r, s]: [f64; 2], kept: bool, what: &str| {
-            let mut asks = vec![
-                ask(pieces(b, top), Size::Radius(mm(r))),
-                ask(pieces(b, side), Size::Radius(mm(s))),
-            ];
-            assert!(asks.iter().all(|a| a.edges.len() == 1), "{what}");
-            for _ in 0..2 {
-                for proofs in MODES {
-                    let what = format!("{what} {proofs:?}");
-                    match blended(b, &asks, &roll, proofs) {
-                        Ok(got) if kept => {
-                            // the two rounds cut one after the other left 25452.4122 at the tie itself
-                            let is = vol(&got.done.body);
-                            assert!((is - 25_452.412).abs() < 1.0, "{what}: {is}");
-                            assert!(clean(&got.done.body), "{what}");
-                            assert_eq!(smaller(&got), 0, "{what}");
-                        }
-                        Err(e) if !kept => refused_past(b, &asks, &e, &what),
-                        Ok(got) => panic!("{what}: built {}", vol(&got.done.body)),
-                        Err(e) => panic!("{what}: {e}"),
-                    }
-                }
-                asks.reverse();
+    }
+}
+
+/// A side as wide as the bevel is no narrower one, whatever rounding says: three frames of one block whose
+/// bevel and lower side are both 125/16 wide, every coordinate an exact binary fraction. The lower round is
+/// wider than the side by itself, and the pair is the one round the block drawn without the bevel gets. A
+/// side shown narrower keeps the two rounds built before.
+#[test]
+fn a_side_as_wide_as_the_bevel_is_not_called_narrower() {
+    // the outline's corners, the bevel's top and side edge and the corner it cuts off, mapped
+    let try_all = |map: &dyn Fn([f64; 2]) -> [f64; 2],
+                   ([across, down], low): ([f64; 2], f64),
+                   [r, s]: [f64; 2],
+                   kept: Option<f64>,
+                   what: &str| {
+        let high = low + down;
+        let foot = [[0.0, 0.0], [40.0, 0.0], [40.0, high]].map(map);
+        let (top, side, corner) = (map([across, high]), map([0.0, low]), map([0.0, high]));
+        let b = pulled(&[foot.as_slice(), &[top, side]].concat());
+        let sharp = pulled(&[foot.as_slice(), &[corner]].concat());
+        let one = [ask(pieces(&sharp, corner), Size::Radius(mm(r.max(s))))];
+        let twin = blended(&sharp, &one, &rolling(), Proofs::Sample).unwrap();
+        let want = kept.unwrap_or_else(|| vol(&twin.done.body));
+        let within = if kept.is_some() { 1.0 } else { 1e-3 };
+        let mut asks = vec![
+            ask(pieces(&b, top), Size::Radius(mm(r))),
+            ask(pieces(&b, side), Size::Radius(mm(s))),
+        ];
+        assert!(asks.iter().all(|a| a.edges.len() == 1), "{what}");
+        for _ in 0..2 {
+            for proofs in MODES {
+                let what = format!("{what} {proofs:?}");
+                let got = blended(&b, &asks, &rolling(), proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let is = vol(&got.done.body);
+                assert!((is - want).abs() < within, "{what}: {is} {want}");
+                assert!(clean(&got.done.body), "{what}");
+                assert_eq!(smaller(&got), usize::from(kept.is_none()), "{what}");
             }
-        };
+            asks.reverse();
+        }
+        want
+    };
     for (a, b) in [(25.0, 0.0), (15.0, 20.0), (7.0, 24.0)] {
         for by in [-1e-4, 0.0, 1e-4] {
             let map = |[x, y]: [f64; 2]| [(a * x - b * y) / 16.0, (b * x + a * y) / 16.0];
-            let (top, side) = ([3.0, 9.0 + by], [0.0, 5.0 + by]);
-            let at = [[0.0, 0.0], [40.0, 0.0], [40.0, 9.0 + by], top, side].map(map);
-            let what = format!("frame {a} {b} by {by}");
+            // the two rounds cut one after the other leave 25452.4122 at the tie itself
+            let kept = (by < 0.0).then_some(25_452.412);
             let sizes = [225.0 / 16.0, 475.0 / 16.0];
-            try_all(&pulled(&at), [map(top), map(side)], sizes, by < 0.0, &what);
+            let what = format!("frame {a} {b} by {by}");
+            let want = try_all(&map, ([3.0, 4.0], 5.0 + by), sizes, kept, &what);
+            if by == 0.0 {
+                assert!((want - 21_365.259_064).abs() < 1e-3, "{what}: {want}");
+            }
         }
     }
-    let low = 72.0_f64.sqrt();
     for off in [0.0, 1000.0] {
         let map = |[x, y]: [f64; 2]| [x + off, y + off];
-        let (top, side) = ([6.0, 6.0 + low], [0.0, low]);
-        let at = [[0.0, 0.0], [40.0, 0.0], [40.0, 6.0 + low], top, side].map(map);
         let what = format!("moved by {off}");
         try_all(
-            &pulled(&at),
-            [map(top), map(side)],
+            &map,
+            ([6.0, 6.0], 72.0_f64.sqrt()),
             [9.0, 22.0],
-            false,
+            None,
             &what,
         );
     }

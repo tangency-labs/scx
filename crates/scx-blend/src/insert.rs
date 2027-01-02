@@ -1474,9 +1474,9 @@ pub enum InsertError {
         /// The two edges.
         edges: [EdgeId; 2],
     },
-    /// Two rounds of unlike sizes use up a flat and roll past the far edge of a face beside it, and one of them
-    /// is wider than that face by itself. By hand they are one round of the larger size, which is not built
-    /// there (row `PF14577`).
+    /// Two rounds use up a flat and roll past the far edge of a face beside it, one of them does not fit that
+    /// face by itself, and the face has no one width there: more than one line stands in the round's way. They
+    /// are one round of the larger size, which is not built there (row `PF14577`).
     FlatPast {
         /// The flat.
         face: FaceId,
@@ -3285,7 +3285,7 @@ impl fmt::Display for InsertError {
             ),
             Self::FlatPast { .. } => write!(
                 f,
-                "two rounds of unlike sizes use up the flat between their edges, and one of them is wider than the face beside its own edge: one round of the larger size belongs there, which is not built (row PF14577)"
+                "two rounds use up the flat between their edges, and one of them does not fit the face beside its own edge, which has no one width there: one round of the larger size belongs there, which is not built (row PF14577)"
             ),
             Self::FlatTouch { .. } => write!(
                 f,
@@ -9352,7 +9352,7 @@ fn blend_beside(
             corners,
         ));
     }
-    // two unlike rounds that use up a flat and roll past the far edge of a face beside it (row `PF14577`),
+    // two rounds that use up a flat and roll past the far edge of a face beside it (row `PF14577`),
     // read on the blend's budget whether or not they are one corner
     if opts.edge_overflow == crate::EdgeOverflow::RollPast {
         let mut own = cx.budget();

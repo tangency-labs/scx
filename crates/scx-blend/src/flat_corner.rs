@@ -68,10 +68,10 @@
 //! two meet as one there too. Read before the rounds that keep an edge are cut each alone
 //! ([`over_far_edge`]): cut so, the first left the second no flat to stand on. Bands that take the flat
 //! exactly are two rounds, there and wherever two bands are read against a flat ([`Fit`]). Under
-//! [`crate::EdgeOverflow::RollPast`] two unlike rounds that each fit the face beside their own edge are
-//! one of the larger radius that rolls on past the far edge, as one picked at `K` does (row `PF14577`,
-//! [`over`]). Where one is wider by itself than that face, they are refused by name, or, where the face is
-//! narrower than the flat, answered as before, as two of one size are: the shape a design drawn with it has. Not taken where the one ball would have to rest on a far edge of both sides, where a far edge is
+//! [`crate::EdgeOverflow::RollPast`] the two are one round of the larger radius that rolls on past the far
+//! edge, as one picked at `K` does (rows `PF14577`, [`over`]). Where one is wider by itself than a face
+//! beside the flat that is narrower than the flat, they are answered as before, the shape a design drawn
+//! with it has. Not taken where the one ball would have to rest on a far edge of both sides, where a far edge is
 //! picked itself, or in a run of several flats.
 //!
 //! **A run of flats** (row `PF7483`). Where the bands overlap on several flats in a row, each
@@ -188,7 +188,7 @@ pub(crate) struct FlatCorner {
 enum FarSide {
     /// Its far edge holds the round.
     Kept,
-    /// The round rolls on past its far edge: for two unlike ones, [`over`] (row `PF14577`).
+    /// The round rolls on past its far edge: [`over`] (row `PF14577`).
     Past,
     /// No side of a corner.
     None,
@@ -247,7 +247,7 @@ pub(crate) struct Lines<'a> {
     /// A flat and the two picks on it whose bands overlap by more than `tol`, and by no more than the
     /// coordinates are known to there ([`Fit::Untold`]).
     untold: Option<(FaceId, [EdgeId; 2])>,
-    /// A flat and two unlike picks on it, the larger first, that are one corner whose round is not built
+    /// A flat and two picks on it, the larger first, that are one corner whose round is not built
     /// ([`Over::Refused`]).
     unbuilt: Option<(FaceId, [EdgeId; 2])>,
 }
@@ -825,8 +825,8 @@ fn side(body: &Brep, flat: FaceId, e: EdgeId) -> Option<FaceId> {
 }
 
 /// The flat corner of two asked rounds whose round, picked at the corner, is to rest on the far edge of a
-/// side narrower than it (module docs, row `PF13149`), or under [`crate::EdgeOverflow::RollPast`], of two
-/// unlike ones, rolls on past it ([`over`], row `PF14577`), or `None`. The flats are read in the edges' order,
+/// side narrower than it (module docs, row `PF13149`), or under [`crate::EdgeOverflow::RollPast`]
+/// rolls on past it ([`over`], row `PF14577`), or `None`. The flats are read in the edges' order,
 /// so the answer does not hang on the picks'.
 ///
 /// # Errors
@@ -884,11 +884,13 @@ pub(crate) fn over_far_edge(
             // what the read of one flat looks at: the asks for each edge of its two sides, and every
             // face of the body for the sliver
             let sides = [side(body, flat, e1), side(body, flat, e2)];
-            let edges: usize = (sides.into_iter().flatten())
+            for l in (sides.into_iter().flatten())
                 .filter_map(|f| body.face(f))
-                .flat_map(|f| f.loops().map(|l| l.uses().len()))
-                .sum();
-            lines.steps(edges.saturating_mul(asked.len()))?;
+                .flat_map(scx_brep::Face::loops)
+            {
+                lines.steps(1)?;
+                lines.steps(l.uses().len().saturating_mul(asked.len()))?;
+            }
             lines.steps(body.faces().len())?;
             let found = flat_at(
                 &mut lines,
@@ -1188,17 +1190,16 @@ impl Beside {
     }
 }
 
-/// What two unlike rounds on a flat are that roll past a far edge ([`over`]).
+/// What two rounds on a flat are that roll past a far edge ([`over`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Over {
     /// Each is cut as it was asked: one of them runs past the far edge of a face narrower than the flat by
     /// itself, or they are no corner within reach.
     AsAsked,
-    /// One round of the larger radius: each asked one fits the face beside its own edge, and only the
-    /// corner's runs past a far edge.
+    /// One round of the larger radius.
     Larger,
-    /// One round too, which is not built: an asked one is wider by itself than the face beside it, and that
-    /// face no narrower than the flat.
+    /// One round too, which is not built: an asked one does not fit the face beside it, and that face has no
+    /// one width to hold against the flat's.
     Refused,
 }
 
@@ -1224,13 +1225,13 @@ fn over(
         if s.holds(lines, strip, foot)? {
             continue;
         }
-        out = Over::Refused;
-        // narrower only where rounding cannot make it so: a tie is refused. (A face with more than one line
-        // in the way has no one width, and is not called narrow)
-        if let Some((_, far)) = s.far(lines, strip, foot)
-            && width(own, &far, s.on_side, sizes)[1] < flat[0]
-        {
-            return Some(Over::AsAsked);
+        match s.far(lines, strip, foot) {
+            // narrower only where rounding cannot make it so: at a tie the two are one
+            Some((_, far)) if width(own, &far, s.on_side, sizes)[1] < flat[0] => {
+                return Some(Over::AsAsked);
+            }
+            Some(_) => {}
+            None => out = Over::Refused,
         }
     }
     Some(out)
@@ -1387,9 +1388,9 @@ fn flat_at(
                             _ => return None,
                         };
                     }
-                    // rolled past: what the two unlike rounds are, by the widths beside the flat (row PF14577)
+                    // rolled past: what the two rounds are, by the widths beside the flat (row PF14577)
                     FarSide::Past => {
-                        if run.flats.len() > 1 || (r1 - r2).abs() <= tol {
+                        if run.flats.len() > 1 {
                             return None;
                         }
                         let leans = n_a.dot(n_b) < -tol;
