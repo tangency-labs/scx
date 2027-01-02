@@ -46,12 +46,22 @@ fn made(
     opts: &BlendOptions,
     proofs: Proofs,
 ) -> Result<(Brep, Vec<NotHonoured>), InsertError> {
+    made_on(b, vec![e], size, opts, proofs)
+}
+
+fn made_on(
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    size: Size,
+    opts: &BlendOptions,
+    proofs: Proofs,
+) -> Result<(Brep, Vec<NotHonoured>), InsertError> {
     let section = match size {
         Size::Radius(_) => Section::Circle,
         _ => Section::Chord,
     };
     let ask = BlendAsk {
-        edges: vec![e],
+        edges,
         size,
         section,
     };
@@ -269,6 +279,38 @@ fn nothing_past_the_rail_is_cut() {
                 &out,
                 PLATE + beside + LONG * under_chamfer(d),
             );
+        }
+    }
+}
+
+/// A floor 5 deep before a wall, on a front 10 high, with two posts and two openings to the front, each 10
+/// long between posts: the floor ends at the wall's foot and the front at its lower edge, so a chamfer deeper
+/// than the front keeps the foot and passes the lower edge, over one opening or both in one call.
+#[test]
+fn a_floor_before_a_wall_keeps_its_foot_where_the_chamfer_passes_the_front() {
+    let mut b = block([0.0, -5.0, 0.0], [6.0, 42.0, 20.0]);
+    b = cut(&b, &block([1.0, 2.5, 10.0], [4.0, 27.0, 11.0]));
+    for y in [4.0, 18.0] {
+        b = cut(&b, &block([-1.0, y, 10.0], [2.0, 10.0, 11.0]));
+    }
+    b = union(&b, &block([1.0, 15.5, 10.0], [2.0, 1.0, 10.0]));
+    let all = [9.0, 23.0].map(|y| edge_at(&b, [0.0, y, 10.0]));
+    for picks in [&all[..1], &all] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for d in [9.0, 10.0, 10.1, 11.0, 50.0] {
+                // the section taken: a triangle on the floor's 5, and less its tip below the front
+                let taken = 2.5 * d
+                    - if d > 10.0 {
+                        2.5 * (d - 10.0) * (d - 10.0) / d
+                    } else {
+                        0.0
+                    };
+                let opts = BlendOptions::default();
+                let out = made_on(&b, picks.to_vec(), chamfer(d), &opts, proofs);
+                let n = [0.0, 1.0, 2.0][picks.len()];
+                let what = format!("{n} picks, {proofs:?}, chamfer {d}");
+                holds(&what, &out, 3780.0 - n * 10.0 * taken);
+            }
         }
     }
 }

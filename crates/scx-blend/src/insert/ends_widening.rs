@@ -32,7 +32,9 @@ use super::{InsertError, feet_behind, over_the_opening, step_read, step_within, 
 use crate::ends::{Openings, in_order};
 use crate::flat::Halt;
 use crate::outline::line_edge_paid;
-use crate::{BlendAsk, BlendEnd, BlendOptions, Chamfer, EndAt, EndStyle, RunOnWhy, Size};
+use crate::{
+    BlendAsk, BlendEnd, BlendOptions, Chamfer, EdgeOverflow, EndAt, EndStyle, RunOnWhy, Size,
+};
 
 const fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -448,9 +450,10 @@ fn a_refusal_after_the_ends_are_read_tells_their_work() {
             vertex,
             style: EndStyle::AsBefore,
         }],
+        edge_overflow: EdgeOverflow::RollPast,
         ..square()
     };
-    // deeper than the part: nothing builds it
+    // deeper than the part, and no edge is kept: nothing builds it
     let asks = [chamfer(picks, 50.0)];
     let (_, [asked, wide]) = read(&b, &asks, &opts, u64::MAX).unwrap();
     assert!(asked > 0 && wide > 0);
