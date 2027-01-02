@@ -10364,6 +10364,20 @@ fn blend_uncut_apart(
         made.done.report.work += read;
         return Ok(made);
     }
+    // a blend in an inside corner whose side ends beside it on a rim that bulges out, an older round's:
+    // filled up to where both sides' outlines end, carried on (row PF12080). Its contact is off the side
+    // at the edge's middle, where no rail starts, and the crease trim's walls are planes and hollows
+    // perf: PF12080: on equal chamfers and constant rounds only, a read of the curves' kinds round the
+    // picked edges' faces; where one is bent, the plan's reads; where it applies, a prism, two slabs and
+    // five Booleans per edge instead of the blend
+    let read = cx.scratch.charged().saturating_sub(before);
+    let made = cx.metered(&mut rest, |cx| {
+        crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::PastBulge, cx)
+    });
+    if let Some(mut made) = made.map_err(|e| of_the_whole(e, read))? {
+        made.done.report.work += read;
+        return Ok(made);
+    }
     // two edges opposite each other at a corner, with no wall in common, that the corner's closed
     // form does not take: one after the other ([`crate::opposite`], row `PF11575`), read from the
     // corner before the build. What the routes above spent and declined, the reading, the turns and,
@@ -27443,12 +27457,13 @@ fn once_on_one(
     // cuts them where that face ends. A part it does not take ([`InsertError::Unrolled`]) goes to the
     // routes below, which refuse the rail that leaves the face, by the size that keeps to it where one
     // does; there a turn the corner's own tests take is built or refused as ever, and one only the trim
-    // builds is refused as a corner no closed form takes
-    // perf: PF12247: at a turn of two straight chamfers only: their two sections and one point told
-    // against the face; where the rails meet off it, the trim's Booleans
+    // builds is refused as a corner no closed form takes. So is a rail of two straight blends that
+    // passes the far end of the corner's third edge, a side shorter than it reaches (row PF12081)
+    // perf: PF12247, PF12081: at a turn of two straight blends only: their two sections, and one point
+    // of two chamfers told against the face; where a rail is off, the trim's Booleans
     if built
         && two.is_none()
-        && let Some(o) = crate::crease::mitre_off(body, plan, asks, budget, cx)?
+        && let Some(o) = crate::crease::turn_off(body, plan, asks, budget, cx)?
     {
         let mark = cx.scratch.owed_mark();
         match crate::crease::crease(body, plan, asks, o, budget, cx) {

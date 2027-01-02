@@ -97,6 +97,12 @@ pub(crate) enum Route {
     /// whose bands take a strip or a short edge between them whole ([`crate::swallowed`]), their
     /// prisms cut together.
     Swallowed,
+    /// Chosen from the geometry before the blend is built: a concave edge in a corner whose side
+    /// ends, beside the edge, on a rim that bulges out of it, as where an older round of the part
+    /// stops at the corner ([`RunOut::past_bulge`], row `PF12080`). The blend's contact leaves the
+    /// side over that rim before the edge's middle, and what ends the blend is the side's outline
+    /// carried on ([`backed_by_both`]).
+    PastBulge,
 }
 
 /// A blend's section square to its edge, in the plan's frame (x along [`RunOut::x`], y along
@@ -172,6 +178,10 @@ pub(crate) struct RunOut {
     pub(crate) strip: Option<Strip>,
     /// Where the definition of a blend that takes no strip for two picks is read.
     pub(crate) definition: Definition,
+    /// Where a concave edge's fill ends where either of the parts behind its two faces does, not on one
+    /// of them alone ([`backed_by_both`]): which of the two faces, in the order of [`Self::faces`], is cut
+    /// at last, the one whose outline bulges.
+    both: Option<usize>,
 }
 
 /// Where a blend's definition is read.
@@ -574,6 +584,129 @@ pub(crate) fn plan(
     Ok(Some(plans))
 }
 
+/// The run-outs of [`Route::PastBulge`]: every asked edge concave with a [`wedge_on_line`], an outline at each
+/// of its ends ([`ends_outlined`]), one at least past a bulging rim of a face of its own
+/// ([`RunOut::past_bulge`]) and the band of every other on its faces ([`band_fits`]), no two within
+/// reach of each other. `None` for any other asks.
+///
+/// # Errors
+///
+/// [`InsertError`] only where the budget runs out or the call is stopped.
+fn plan_past_bulge(
+    body: &Brep,
+    kind: Kind,
+    each: &[(EdgeId, f64)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Vec<RunOut>>, InsertError> {
+    let mut wedges = Vec::with_capacity(each.len());
+    let mut plans = Vec::with_capacity(each.len());
+    let mut found = false;
+    for &(e, d) in each {
+        // along the line it lies on: a tab a hair past the round's end shares a vertex with it, and
+        // the edge's own ends then lean by more than square faces may
+        let Some(w) = wedge_on_line(body, e, d, budget, cx)?.filter(|w| w.concave) else {
+            return Ok(None);
+        };
+        let Some(p) = one(&w, kind, d) else {
+            return Ok(None);
+        };
+        let past = p.past_bulge(body, budget, cx)?;
+        if past.is_none() && !band_fits(body, &w, p.reach, &[], budget, cx)? {
+            return Ok(None);
+        }
+        found |= past.is_some();
+        wedges.push(w);
+        plans.push(RunOut {
+            definition: Definition::Lines,
+            both: Some(past.unwrap_or(0)),
+            ..p
+        });
+    }
+    if !found {
+        return Ok(None);
+    }
+    // the boxes not read yet are paid for first
+    body.read_boxes_by(|n| {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        budget.charge(n).map_err(InsertError::Exhausted)
+    })?;
+    let Some(bounds) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let size = bounds.size().length();
+    if !(size > 0.0 && size.is_finite()) {
+        return Ok(None);
+    }
+    let tolerance = (size * 1e-9).max(1e-9);
+    for p in &mut plans {
+        p.run_on(size, tolerance);
+    }
+    for (i, (a, pa)) in wedges.iter().zip(&plans).enumerate() {
+        for (c, pc) in wedges.iter().zip(&plans).skip(i + 1) {
+            crate::opening::pay(budget, cx.stop)?;
+            if Apart::edges([a, c]).least <= pa.reach + pc.reach + tolerance {
+                return Ok(None);
+            }
+        }
+    }
+    for (w, &(_, d)) in wedges.iter().zip(each) {
+        if !ends_outlined(body, w, d, budget, cx)? {
+            return Ok(None);
+        }
+    }
+    for (p, w) in plans.iter_mut().zip(&wedges) {
+        bound_run(body, &wedges, w, p);
+    }
+    Ok(Some(plans))
+}
+
+/// Whether an outline of one of `w`'s two faces ends the edge at each end, so that the fill behind
+/// both ([`backed_by_both`]) ends there too: every other edge at the end convex or smooth
+/// ([`ends_convex`]), or one of them concave, beside one of the two faces, and a convex one beside the
+/// other, as where a tab's underside stands against the side its front stands against. Two concave
+/// ones are a floor's: both parts go on through it, and nothing here says where the fill ends.
+fn ends_outlined(
+    body: &Brep,
+    w: &Wedge,
+    size: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    for v in w.vertices {
+        let Some(vertex) = body.vertex(v) else {
+            return Ok(false);
+        };
+        // beside each of the two faces, whether a concave edge is at the end, and a convex or smooth one
+        let (mut concave, mut ended) = ([false; 2], [false; 2]);
+        for other in vertex.edges() {
+            crate::opening::pay(budget, cx.stop)?;
+            if other.id() == w.edge {
+                continue;
+            }
+            let on = w.faces.map(|f| other.fins().any(|u| u.face == f));
+            let Some(bends_in) = concave_edge(body, other.id(), size, budget, cx)? else {
+                return Ok(false);
+            };
+            // a concave edge of neither face is none of the outlines'
+            if bends_in && on == [false; 2] {
+                return Ok(false);
+            }
+            for (i, on) in on.into_iter().enumerate() {
+                let told = if bends_in { &mut concave } else { &mut ended };
+                if let Some(t) = told.get_mut(i) {
+                    *t |= on;
+                }
+            }
+        }
+        if concave == [true; 2] || (concave[0] && !ended[1]) || (concave[1] && !ended[0]) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether every other edge at `w`'s ends is convex or smooth (the pin's `straight_wedge`
 /// refuses another concave edge there), its bend read at the size `size`.
 pub(crate) fn ends_convex(
@@ -721,6 +854,7 @@ fn laid(w: &Wedge, kind: Kind, sizes: [f64; 2]) -> Option<RunOut> {
         cut_together: false,
         strip: None,
         definition: Definition::Traced,
+        both: None,
     })
 }
 
@@ -1521,6 +1655,104 @@ impl Apart {
 }
 
 impl RunOut {
+    /// Which of the edge's two faces the blend's contact leaves over a rim that bulges, the first where
+    /// both are so: at the edge's middle the contact stands past the face's outline or on it, within twice
+    /// the resolution, and a rim of that outline bulges out of the face beside the edge, within the blend's
+    /// reach of it, as an older round's section does. `None` where a hollow or a straight rim lies within that reach too: the crease
+    /// trim's walls end a blend at a hollow one, and a blend wider than its side is to keep the side's far
+    /// edge, a straight one, not its own width.
+    ///
+    /// Read from the outline alone, whatever surface lies across it, each rim paid for before it is read.
+    fn past_bulge(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<usize>, InsertError> {
+        let along = self.x.cross(self.y);
+        let length = self.picks[1];
+        let res = body.resolution();
+        let (tol, zone) = (res.approx().mm(), res.zone().mm());
+        for (i, (f, foot)) in self.faces.into_iter().zip(self.feet()).enumerate() {
+            let Some(face) = body.face(f) else { continue };
+            let Surface::Plane(plane) = face.surface() else {
+                continue;
+            };
+            let normal = Vec3::from(plane.normal(Point2::ORIGIN));
+            let into = (foot - self.origin) * (1.0 / self.reach);
+            // a point's places along the edge and in from it
+            let seen = |p: Point3| {
+                let d = p - self.origin;
+                [d.dot(along), d.dot(into)]
+            };
+            // strictly beside the edge and before the contact
+            let beside = |p: Point3| {
+                let [s, h] = seen(p);
+                s > zone && s < length - zone && h > zone && h < self.reach - zone
+            };
+            let (from, to) = (
+                self.origin + along * zone,
+                self.origin + along * (length - zone),
+            );
+            let (near, far) = (into * zone, into * (self.reach - zone));
+            // across from the edge's middle to the contact, then the sides of that strip
+            let middle = self.origin + along * (0.5 * length);
+            let lines = [
+                (middle + near, middle + into * self.reach),
+                (from + near, from + far),
+                (from + far, to + far),
+                (to + far, to + near),
+            ]
+            .map(|(a, b)| Line::through(a, b).map(Curve::Line));
+            let [Ok(across), Ok(first), Ok(rail), Ok(last)] = lines else {
+                continue;
+            };
+            let Some(over) = Extent1d::new(0.0, 1.0) else {
+                continue;
+            };
+            let (mut off, mut bulges, mut other) = (false, false, false);
+            for u in face.uses() {
+                crate::opening::pay(budget, cx.stop)?;
+                let e = u.edge();
+                if e.id() == self.edge {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                let mut meets = |line: &Curve, tol: f64| match line
+                    .meetings(over, curve, *interval, tol, budget, cx.stop)
+                {
+                    Ok(met) => Ok(!met.meets.is_empty()),
+                    Err(e) => failed(e, self.edge, cx).map(|()| false),
+                };
+                // a strip of the side twice the resolution wide is as good as none: the blend's own
+                // rail on it has its ends within reach of the rim's
+                off |= meets(&across, 2.0 * tol)?;
+                // how far the rim bows out of the face from its own chord
+                let [a, b] = [e.start().point(), e.end().point()];
+                let mid = curve.point(interval.mid());
+                let way = if u.sense() == Sense::Forward {
+                    b - a
+                } else {
+                    a - b
+                };
+                let bow = (mid - a.midpoint(b)).dot(way.cross(normal));
+                let within = [a, b, mid].into_iter().any(beside)
+                    || meets(&first, tol)?
+                    || meets(&rail, tol)?
+                    || meets(&last, tol)?;
+                let bulge = bow > tol * way.length();
+                bulges |= within && bulge;
+                other |= within && !bulge;
+            }
+            if off && bulges && !other {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
     /// The slabs behind a concave edge's two faces, the first face's first (the pin's
     /// `RunOut::backing_slabs`); none for a convex edge.
     pub(crate) fn slabs(&self) -> Vec<Slab> {
@@ -1710,7 +1942,7 @@ impl RunOut {
     /// edge.
     fn corners(&self) -> [Point3; 8] {
         let section = match self.section {
-            Cut::Triangle(corners) => corners.to_vec(),
+            Cut::Triangle(corners) => self.backed_corners(corners),
             Cut::Round { t0, t1, behind, .. } => vec![t0, t1, behind[0], behind[1], behind[2]],
         };
         let bound = |axis: usize| {
@@ -1735,11 +1967,31 @@ impl RunOut {
         .map(|(x, y, z)| self.origin + self.x * x + self.y * y + along * z)
     }
 
+    /// A chamfer's section `[edge, first contact, second contact]`. One that ends where both parts do
+    /// ([`Self::both`]) has a strip behind the two faces in the edge's place, a tenth of the reach deep as
+    /// a round's is: a side of the prism on a face stands beside what else ends there, an older round's
+    /// seam with the top a hair in front of it, which the Booleans cannot tell apart.
+    fn backed_corners(&self, corners: [[f64; 2]; 3]) -> Vec<[f64; 2]> {
+        let [edge, a, b] = corners;
+        let along = |p: [f64; 2]| {
+            let l = scx_num::fmath::hypot(p[0], p[1]);
+            (l > 0.0).then(|| [p[0] / l, p[1] / l])
+        };
+        let (Some(u), Some(w), Some(_)) = (along(a), along(b), self.both) else {
+            return corners.to_vec();
+        };
+        let h = 0.1 * self.reach;
+        // out of the air between the two faces: `a` lies clockwise of `b`
+        let (m, n) = ([u[1] * h, -u[0] * h], [-w[1] * h, w[0] * h]);
+        let add = |p: [f64; 2], q: [f64; 2]| [p[0] + q[0], p[1] + q[1]];
+        vec![a, b, add(b, n), add(add(edge, m), n), add(a, m)]
+    }
+
     /// The section's loop (the pin's `Prism::of`).
     pub(crate) fn outline(&self) -> Vec<Segment> {
         let p = |c: [f64; 2]| Point2::new(c[0], c[1]);
         match self.section {
-            Cut::Triangle(corners) => polygon(&corners),
+            Cut::Triangle(corners) => polygon(&self.backed_corners(corners)),
             Cut::Round {
                 t0,
                 t1,
@@ -2498,16 +2750,73 @@ fn solids(b: &Brep) -> usize {
 /// ([`moved_faces_fill`]). Which of the two parts is carried on is [`part_carried`]'s; nothing where
 /// it names none.
 fn backed(source: &Brep, p: &RunOut, budget: &mut Budget, cx: &mut Cx<'_>) -> Step {
+    if p.both.is_some() {
+        return backed_by_both(source, p, budget, cx);
+    }
     let which = part_carried(source, p, budget, cx)?;
     if which == Carried::Neither {
         return Ok(None);
     }
     if let Some((slab, behind)) = backing_slab(source, p, which, budget, cx)?
-        && let Some(fill) = slab_fill(p, &slab, &behind, budget, cx)?
+        && let Some(fill) = slab_fill(p, &slab, &behind, None, budget, cx)?
     {
         return Ok(Some(fill));
     }
     moved_faces_fill(source, p, which, budget, cx)
+}
+
+/// The air within the prism of `p` where the part behind each of the edge's two faces, carried on past
+/// that face, holds it ([`Route::PastBulge`]): each side's outline ends the fill where that side ends,
+/// the side's over the rim it has beside the edge and the other's where the edge itself ends. Each part
+/// is a slab as deep as the blend reaches and a quarter more, moved out past its face by that; `None`
+/// where a slab is no uniform prism there ([`slab_is_prism`]): a wall across the side's outline leans,
+/// and nothing says where the blend ends.
+///
+/// The prism is cut by the one and what is left of it by the other, the bulging side's last: a tab a hair
+/// past the older round's end leaves a hair of a straight rim on that side, and of two bodies that both
+/// have the prism's faces the Booleans cannot tell which corner is which there.
+fn backed_by_both(source: &Brep, p: &RunOut, budget: &mut Budget, cx: &mut Cx<'_>) -> Step {
+    let depth = 1.25 * p.reach;
+    let mut fill: Option<Brep> = None;
+    let mut slabs = p.slabs();
+    if p.both == Some(0) {
+        slabs.reverse();
+    }
+    for s in slabs {
+        let [_, hi] = s.levels;
+        let s = Slab {
+            levels: [hi - depth, hi],
+            shift: s.x.cross(s.y) * depth,
+            ..s
+        };
+        if !shows_ends(source, p, &s, budget, cx)? {
+            return Ok(None);
+        }
+        let Some(slab) = prism(
+            s.origin,
+            s.x,
+            s.y,
+            polygon(&s.rect),
+            s.levels,
+            p.edge,
+            budget,
+            cx,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(behind) = op(source, &slab, BooleanOp::Intersect, p.edge, budget, cx)? else {
+            return Ok(None);
+        };
+        if !slab_is_prism(&behind.body, &s, p.edge, budget, cx)? {
+            return Ok(None);
+        }
+        fill = slab_fill(p, &s, &behind.body, fill, budget, cx)?;
+        if fill.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(fill)
 }
 
 /// Which of the parts behind a concave edge's two faces may be carried on past it
@@ -2684,8 +2993,16 @@ fn shows_ends(
 }
 
 /// The air within the prism backed by `behind` moved past the face by the slab's depth (the
-/// pin's `slab_fill`): the part with the faces at the edge's ends carried on past the face.
-fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Step {
+/// pin's `slab_fill`): the part with the faces at the edge's ends carried on past the face. Of `within`,
+/// where a part of the prism is given, in the prism's place.
+fn slab_fill(
+    p: &RunOut,
+    slab: &Slab,
+    behind: &Brep,
+    within: Option<Brep>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Step {
     let mut draft = behind.edit();
     let shifted = draft.transform(&Affine::translation(slab.shift), cx.doc);
     // where it does not move, the moved faces' fill (RD6, PF1205)
@@ -2696,10 +3013,14 @@ fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, budget: &mut Budget, cx: &m
     let (moved, _) = draft
         .finish(cx.doc)
         .map_err(unfinished(cx.doc.resolution()))?;
-    let Some(prism) = p.prism(budget, cx)? else {
-        return Ok(None);
+    let within = match within {
+        Some(within) => within,
+        None => match p.prism(budget, cx)? {
+            Some(prism) => prism,
+            None => return Ok(None),
+        },
     };
-    Ok(op(&prism, &moved, BooleanOp::Intersect, p.edge, budget, cx)?.map(|d| d.body))
+    Ok(op(&within, &moved, BooleanOp::Intersect, p.edge, budget, cx)?.map(|d| d.body))
 }
 
 /// The air within the prism backed by each of the edge's faces moved out by the reach, the
@@ -2794,6 +3115,9 @@ fn carried_on(
     if route == Route::Swallowed && !crate::swallowed::may(body, asks, tol) {
         return Ok(None);
     }
+    if route == Route::PastBulge && !beside_a_bend(body, asks, budget, cx)? {
+        return Ok(None);
+    }
     // row PF1926: the pin reads each face of the edges, and each at their ends, as a plane
     // where it is planar within the tolerance (`plane_normal`), a NURBS plane too. The
     // Booleans cannot meet a NURBS face with a plane on it, so such faces are put on their
@@ -2871,6 +3195,29 @@ fn beside_a_curve(body: &Brep, asks: &[BlendAsk]) -> bool {
         })
 }
 
+/// Whether a face of an asked edge has a rim that is no line as written, or a spline: without one there
+/// is no [`RunOut::past_bulge`]. A read of the curves' kinds alone, each rim paid for.
+fn beside_a_bend(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    for e in asks.iter().flat_map(|a| &a.edges) {
+        for f in body.edge(*e).into_iter().flat_map(scx_brep::Edge::fins) {
+            for u in body.face(f.face).into_iter().flat_map(scx_brep::Face::uses) {
+                crate::opening::pay(budget, cx.stop)?;
+                let shape = u.edge().shape();
+                if matches!(shape, EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// [`carry_on`] on a body whose faces about the edges are read as they are.
 fn run_on(
     body: &Brep,
@@ -2883,10 +3230,12 @@ fn run_on(
     let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
-    let planned = if route == Route::Swallowed {
-        crate::swallowed::plan(body, kind, &each, opts.chamfers_meet, budget, cx)?
-    } else {
-        plan(body, kind, &each, route, budget, cx)?
+    let planned = match route {
+        Route::Swallowed => {
+            crate::swallowed::plan(body, kind, &each, opts.chamfers_meet, budget, cx)?
+        }
+        Route::PastBulge => plan_past_bulge(body, kind, &each, budget, cx)?,
+        Route::PinRetry | Route::NarrowEnd => plan(body, kind, &each, route, budget, cx)?,
     };
     let Some(plans) = planned else {
         return Ok(None);
@@ -2894,8 +3243,8 @@ fn run_on(
     let made = build(body, asks, &plans, route, budget, cx)?;
     // the pin's fall-through: a chosen run-out a step cannot build leaves the blend, capped in
     // the narrow face's plane, to answer (`Ok(None) | Err(_) => blend`), its result owing the
-    // retry
-    if made.is_none() && route != Route::PinRetry {
+    // retry; past a bulging rim nothing else builds the blend, so its own refusal answers
+    if made.is_none() && !matches!(route, Route::PinRetry | Route::PastBulge) {
         cx.scratch.owe(Owed::PinRetry, None);
     }
     Ok(made)
@@ -3957,7 +4306,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .unwrap();
         let [.., [defect, refusal]] = faults();
-        let slabbed = |cx: &mut Cx<'_>| slab_fill(&p, &slab, &behind, &mut cx.budget(), cx);
+        let slabbed = |cx: &mut Cx<'_>| slab_fill(&p, &slab, &behind, None, &mut cx.budget(), cx);
         assert!(with_cx(slabbed).unwrap().is_some());
         let (got, _) = failing(0, defect.clone(), slabbed);
         is_defect(&got.map(|_| ()), p.edge, &defect);
