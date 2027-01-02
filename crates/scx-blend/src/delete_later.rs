@@ -979,6 +979,18 @@ mod tests {
     use super::*;
     use crate::{PlanError, TraceError, Unread};
 
+    /// [`corner_patches`] on the context's own budget, as the deletion asks it.
+    fn patches(
+        body: &Brep,
+        picks: &BTreeSet<FaceId>,
+        tol: f64,
+        cx: &mut Cx<'_>,
+    ) -> Result<LaterRounds, LocalError> {
+        read(cx, |budget, cx| {
+            corner_patches(body, picks, tol, budget, cx)
+        })
+    }
+
     /// What stops a read of the later round's ends reaches the caller as what it is.
     #[test]
     fn a_stop_a_spent_budget_and_a_fault_are_told_apart() {
@@ -1010,11 +1022,11 @@ mod tests {
         let edge = body.edges().next().unwrap().id();
         let p = Point3::new(1.0, 2.0, 30.0);
         assert!(matches!(
-            distance_to_edge(&body, edge, p, &plain.cx(&doc)),
+            distance_to_edge(&body, edge, p, &mut plain.cx(&doc)),
             Ok(Some(_))
         ));
         let mut none = PlainCx::with_budget(0);
-        let e = distance_to_edge(&body, edge, p, &none.cx(&doc)).unwrap_err();
+        let e = distance_to_edge(&body, edge, p, &mut none.cx(&doc)).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
         let cx = &plain.cx(&doc);
         let stopped = answered::<()>(Err(BodyqError::Cancelled), cx);
@@ -1075,8 +1087,14 @@ mod tests {
         let (body, picks) = under_a_rim();
         let doc = Document::default();
         let tol = doc.resolution().zone().mm();
-        let read =
-            |limit: u64| corner_patches(&body, &picks, tol, &PlainCx::with_budget(limit).cx(&doc));
+        let read = |limit: u64| {
+            patches(
+                &body,
+                &picks,
+                tol,
+                &mut PlainCx::with_budget(limit).cx(&doc),
+            )
+        };
         let all = read(1 << 40).unwrap();
         assert_eq!((all.patches.len(), all.rounds.len()), (4, 1));
         assert!(all.patches.iter().all(|p| p.ring));
@@ -1098,8 +1116,8 @@ mod tests {
 
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         stop.set();
-        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let stopped = corner_patches(&body, &picks, tol, &cx).map(|_| ());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let stopped = patches(&body, &picks, tol, &mut cx).map(|_| ());
         assert_eq!(stopped, Err(LocalError::Stopped));
     }
 
@@ -1149,7 +1167,12 @@ mod tests {
             let picks = BTreeSet::from([by]);
             assert!(across(&body, by).len() >= n as usize + 3);
             let read = |limit: u64| {
-                corner_patches(&body, &picks, tol, &PlainCx::with_budget(limit).cx(&doc))
+                patches(
+                    &body,
+                    &picks,
+                    tol,
+                    &mut PlainCx::with_budget(limit).cx(&doc),
+                )
             };
             let all = read(1 << 40).unwrap();
             assert_eq!((all.patches.len(), all.rounds.len()), (n as usize, 1));
