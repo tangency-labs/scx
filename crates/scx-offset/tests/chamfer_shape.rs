@@ -1046,6 +1046,151 @@ fn a_round_ends_where_it_runs_into_the_face_and_not_where_its_edge_is_written() 
     assert!(open >= 80, "{open}");
 }
 
+/// What `asked` says of the bevel `strip` with the wall's edge `e` written `y` and `z` off, as a line and as a spline.
+fn both_ways(b: &Brep, e: EdgeId, [y, z]: [f64; 2], faces: [FaceId; 2]) -> [String; 2] {
+    [line_off(b, e, y, z), written_off(b, e, y, z)].map(|b| {
+        let [got, _] = asked(&b, faces);
+        got
+    })
+}
+
+/// The edge where a round runs out into a wall, written off along the wall and off it at once. Each error alone says where the
+/// round ends; together the edge is a little off both faces at a small angle to both, as a strip's would be. The round is still
+/// one, and counts up to half of the wall. First a wall 0.012 high with a round of 0.006005, one millionth under the limit, and
+/// a bevel of 0.0032. Then the limits of the test above in its five sizes.
+#[test]
+fn a_round_is_not_taken_for_a_strip_where_its_edge_is_off_both_ways() {
+    let mut wrong = Vec::new();
+    let b = along_x(&[
+        [0.0032, 0.012],
+        [0.0, 0.0088],
+        [0.0, 0.0],
+        [0.024, 0.0],
+        [0.024, 0.012],
+    ]);
+    let r = 0.006_005;
+    let b = fillet(&b, &[[20.0, 0.0, 0.0]], r);
+    let strip = face_at(&b, [20.0, 0.0016, 0.0104]);
+    let wall = face_at(&b, [20.0, 0.0, 0.007]);
+    let s = r * (1.0 - 0.5f64.sqrt());
+    let e = between(&b, wall, face_at(&b, [20.0, s, s]));
+    for y in [0.0, 1e-7, -1e-7, 1e-6, -1e-6] {
+        for z in [0.0, 7e-6, -7e-6] {
+            for got in both_ways(&b, e, [y, z], [strip, wall]) {
+                let sure = y == 0.0 && z == 0.0;
+                if got != EQUAL_OR_NOT && (sure || got != "uncertain") {
+                    wrong.push(format!("{y:e} {z:e}: {got}"));
+                }
+            }
+        }
+    }
+    let (mut open, mut all) = (0, 0);
+    for scale in [1.0, 0.1, 0.01, 5e-4, 1e-4] {
+        for (a, past, right) in [
+            (8.0, -1e-6, EQUAL_OR_NOT),
+            (8.0, 1e-6, "other"),
+            (6.0, -1e-6, EQUAL_OR_NOT),
+            (6.0, 1e-6, "wide"),
+        ] {
+            let (a, h) = (a * scale, 30.0 * scale);
+            let r = 15.015 * scale + past;
+            let bar = along_x(&[
+                [a, h],
+                [0.0, h - a],
+                [0.0, 0.0],
+                [2.0 * h, 0.0],
+                [2.0 * h, h],
+            ]);
+            let b = fillet(&bar, &[[20.0, 0.0, 0.0]], r);
+            let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            for (kind, b) in [("exact", b), ("net", net)] {
+                let strip = face_at(&b, [20.0, 0.5 * a, h - 0.5 * a]);
+                let wall = face_at(&b, [20.0, 0.0, 0.5 * (r + h - a)]);
+                let s = r * (1.0 - 0.5f64.sqrt());
+                let e = between(&b, wall, face_at(&b, [20.0, s, s]));
+                // a pcurve on a net is not fitted to an edge 1.5e-5 away
+                let most = if kind == "net" { 2 } else { 3 };
+                let offs = [(1e-7, 7e-6), (1e-6, 3e-6), (4e-6, 1.5e-5)];
+                for (y, z) in offs.into_iter().take(most) {
+                    for [y, z] in [[y, z], [-y, z], [y, -z], [-y, -z]] {
+                        for got in both_ways(&b, e, [y, z], [strip, wall]) {
+                            all += 1;
+                            open += usize::from(got == "uncertain");
+                            if got != right && got != "uncertain" {
+                                wrong.push(format!(
+                                    "{scale} {a} {past:e} {y:e} {z:e} {kind}: {got}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("uncertain: {open} of {all}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same round of 0.006005 let into the wall a little, so that it crosses it at an angle just over the one that counts as
+/// smooth, 1 in 1000, or just under it. Over it, it is a strip of more than a third of the wall, and doesn't count; under it, a
+/// round of less than half, and does. No error of the edge turns one into the other.
+#[test]
+fn a_round_that_crosses_the_wall_is_a_strip_or_a_round_wherever_its_edge_is_written() {
+    let (mut wrong, r) = (Vec::new(), 0.006_005_f64);
+    for (sin, right) in [(0.000_95_f64, EQUAL_OR_NOT), (0.001_05, "other")] {
+        // the centre stands `r cos` from the wall, and the arc ends on it `r sin` below the centre
+        let y = r * (1.0 - sin * sin).sqrt();
+        let end = r - r * sin;
+        let mut profile = polygon(&[
+            [0.0032, 0.012],
+            [0.0, 0.0088],
+            [0.0, end],
+            [y, 0.0],
+            [0.024, 0.0],
+            [0.024, 0.012],
+        ]);
+        let p = |y: f64, z: f64| scx_num::vector2d::Point2::new(y, z);
+        profile[2] = Segment::arc(p(y, r), p(0.0, end), p(y, 0.0), Sense::Forward);
+        let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let b = extrude_in(&f, profile, Vec::new(), 0.0, 40.0);
+        let strip = face_at(&b, [20.0, 0.0016, 0.0104]);
+        let wall = face_at(&b, [20.0, 0.0, 0.007]);
+        let s = r * 0.5f64.sqrt();
+        let e = between(&b, wall, face_at(&b, [20.0, y - s, r - s]));
+        for z in [0.0, 3e-6, -3e-6, 7e-6, -7e-6] {
+            for y in [0.0, 1e-7, -1e-7] {
+                for got in both_ways(&b, e, [y, z], [strip, wall]) {
+                    let sure = y == 0.0 && z == 0.0;
+                    if got != right && (sure || got != "uncertain") {
+                        wrong.push(format!("{sin} {y:e} {z:e}: {got}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A bar only 0.0002 long with a bevel of 0.006, one end of an edge written 1.5e-5 off: the edge leans by more than 1 in 20, and
+/// that is its error, not the strip's.
+#[test]
+fn a_short_strip_is_not_told_from_the_lean_of_an_edge() {
+    let (a, w) = (0.006, 0.03);
+    let profile = polygon(&[[a, w], [0.0, w - a], [0.0, 0.0], [w, 0.0], [w, w]]);
+    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let b = extrude_in(&f, profile, Vec::new(), 0.0, 2e-4);
+    let strip = face_at(&b, [1e-4, 0.5 * a, w - 0.5 * a]);
+    let top = face_at(&b, [1e-4, 0.5 * w, w]);
+    assert_eq!(asked(&b, [strip, top])[0], EQUAL_OR_NOT);
+    for off in [1.5e-5, -1.5e-5] {
+        let b = curved(&b, between(&b, strip, top), |p, q| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            NurbsCurve::new(knots, vec![[p.x, p.y, p.z], [q.x, q.y + off, q.z]], None).unwrap()
+        });
+        assert_eq!(asked(&b, [strip, top])[0], "uncertain", "{off:e}");
+    }
+}
+
 /// A plate 10 thick whose end is one half round: its side runs out into the round 18 from the top, and there is no
 /// corner to add. A bevel 1 by `a` is known or not by that edge, written in its place or 3e-6 off.
 #[test]
