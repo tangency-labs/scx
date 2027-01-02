@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, PointClass};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, UvSide};
 use scx_curve::CurveError;
-use scx_mass::{MassError, MassUnsupported, Sign};
+use scx_mass::{MassDefect, MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::{EPS_REL, PARALLEL_ANGLE_RAD};
 use scx_num::frame::Sense;
@@ -4168,7 +4168,8 @@ pub(crate) fn near_faces(ff: &FaceFace) -> BTreeSet<(Side, FaceId)> {
 ///
 /// # Errors
 ///
-/// [`BooleanDefect::NoVolume`]; the budget and the stop flag.
+/// [`BooleanDefect::NoVolume`]; [`BooleanDefect::Build`] where scx-mass's two enclosures of a
+/// shell contradict each other ([`MassDefect::RangesApart`]); the budget and the stop flag.
 pub(crate) fn encloses_volume(
     body: &Brep,
     near: impl Fn(FaceId) -> bool,
@@ -4202,6 +4203,10 @@ pub(crate) fn encloses_volume(
                     return Err(BooleanError::Exhausted { limit });
                 }
                 Err(MassError::Cancelled) => return Err(BooleanError::Cancelled),
+                // Two enclosures that contradict each other: no sign, and no body to pass.
+                Err(MassError::Defect(MassDefect::RangesApart)) => {
+                    return Err(BooleanError::Defect(BooleanDefect::Build));
+                }
                 Err(_) => return Ok(()),
             }
         }

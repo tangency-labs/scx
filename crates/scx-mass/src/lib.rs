@@ -41,7 +41,9 @@
 //!   proved bounds (interval Taylor series over each face's uv, strips over the gaps
 //!   between trims and edges); [`volume_sign`] is a shell's certified sign and [`outward`]
 //!   checks every shell against its region. [`outer_shell`] tells a region's outer shell from
-//!   the linings of its voids by those signs. See the `enclose` module.
+//!   the linings of its voids by those signs. Where the closed forms do not decide, the cells
+//!   alone run too; two enclosures with no common part are [`MassDefect::RangesApart`], never a
+//!   range. One that decides by itself is not compared. See the `enclose` module.
 //! - **The guard.** [`volume`] and [`mass`] keep the region sign, and read their estimate
 //!   per shell: a shell whose sum contradicts its region by more than its error calls
 //!   [`outward`], which refuses the body ([`MassRefusal::NotOutward`]) or, when it is

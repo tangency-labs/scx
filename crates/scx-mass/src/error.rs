@@ -141,6 +141,9 @@ pub enum MassDefect {
         /// The shell.
         shell: ShellId,
     },
+    /// Two enclosures of one volume have no number in common. Each holds the volume, so at
+    /// least one of them is wrong: no volume and no sign is read from either.
+    RangesApart,
 }
 
 impl MassError {
@@ -180,6 +183,7 @@ impl MassError {
             Self::Defect(MassDefect::StepControl { .. }) => "step_control",
             Self::Defect(MassDefect::IntegrandNotFinite { .. }) => "integrand_not_finite",
             Self::Defect(MassDefect::EstimateMissed { .. }) => "estimate_missed",
+            Self::Defect(MassDefect::RangesApart) => "ranges_apart",
         }
     }
 }
@@ -248,6 +252,9 @@ impl fmt::Display for MassError {
                     "{shell}: the volume estimate's error misses the certified sign"
                 )
             }
+            Self::Defect(MassDefect::RangesApart) => {
+                f.write_str("two enclosures of one volume have no common part")
+            }
         }
     }
 }
@@ -258,7 +265,7 @@ impl scx_brep::Located for MassDefect {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::StepControl { at } | Self::IntegrandNotFinite { at } => at.loci(),
-            Self::EstimateMissed { .. } => Vec::new(),
+            Self::EstimateMissed { .. } | Self::RangesApart => Vec::new(),
         }
     }
 }
