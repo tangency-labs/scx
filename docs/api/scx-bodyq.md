@@ -5,7 +5,7 @@
 
 **Purpose:** Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2).
 
-**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 623 (623 with a doc comment)
+**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 624 (624 with a doc comment)
 
 ### Entry-point functions
 
@@ -300,6 +300,7 @@
 | `ChainWalk::new` | `fn new(body: &'a Brep, passed_over: &[EdgeId], angles: ChainAngles) -> Result<Self, BodyqError>` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | A walk on `body` that never runs on into an edge of `passed_over`. |
 | `ChainWalk::read` | `const fn read(&self) -> u64` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | The edges read so far: those passed over, once, and each edge met at a vertex. A caller with many walks charges its budget by it. |
 | `ChainWalk::on_from` | `fn on_from(&mut self, e: EdgeId, seen: &BTreeSet<EdgeId>, budget: &mut Budget, stop: &Stop) -> Result<EdgeChain, BodyqError>` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | The edges that continue `e` itself, none of them `e` or in `seen`, in the order met; with those that are neither smooth nor proved not (or whose convexity is not read). |
+| `scx_bodyq::ChamferSection` | `struct ChamferSection` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | One section of a strip, square to its virtual edge. |
 | `scx_bodyq::ChamferShape` | `struct ChamferShape` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | A strip and the two faces it runs between. |
 | `scx_bodyq::ChamferShapes` | `struct ChamferShapes<'a>` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | `chamfer_shape` for several faces of one body: what one answer reads of the body the next one does not pay for again. The answers are the same. |
 | `ChamferShapes::new` | `fn new(body: &'a Brep) -> Self` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | Nothing is read yet. |
@@ -690,6 +691,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::Catch` | `Catch` | [pull_side.rs](../../crates/scx-bodyq/src/pull_side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ChainAngles` | `ChainAngles` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ChainWalk` | `ChainWalk` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ChamferSection` | `ChamferSection` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ChamferShape` | `ChamferShape` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ChamferShapes` | `ChamferShapes` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ChamferSide` | `ChamferSide` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |

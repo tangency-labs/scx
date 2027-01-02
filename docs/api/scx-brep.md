@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 895 (895 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 896 (896 with a doc comment)
 
 ### Entry-point functions
 
@@ -700,6 +700,7 @@
 | `scx_brep::op::Mm` | `struct Mm` | [op.rs](../../crates/scx-brep/src/op.rs) | A length a warning reports, in millimetres (`NotHonoured::CornerAtLarger`). Compared, ordered and hashed by its bits (`f64::total_cmp`), so the warnings stay `Eq`, `Ord` and `Hash`. |
 | `Mm::new` | `const fn new(mm: f64) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | The length `mm` millimetres. |
 | `Mm::mm` | `const fn mm(self) -> f64` | [op.rs](../../crates/scx-brep/src/op.rs) | The length in millimetres. |
+| `scx_brep::op::NoChamfer` | `enum NoChamfer` | [op.rs](../../crates/scx-brep/src/op.rs) | Why a strip is not taken for a chamfer (`WarningKind::StripKeptPlane`). |
 | `scx_brep::op::NoFlatCorner` | `enum NoFlatCorner` | [op.rs](../../crates/scx-brep/src/op.rs) | Why no flat face closes the corner of a filling and a cutting chamfer (`NotHonoured::FlatChamferCorner`, row `PF7424`). |
 | `scx_brep::op::NoTrace` | `struct NoTrace` | [op.rs](../../crates/scx-brep/src/op.rs) | The sink that drops every event. |
 | `scx_brep::op::NotHonoured` | `enum NotHonoured` | [op.rs](../../crates/scx-brep/src/op.rs) | Why a pick is not honoured (`WarningKind::PickNotHonoured`). |
