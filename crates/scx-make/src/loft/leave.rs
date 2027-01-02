@@ -516,11 +516,11 @@ fn conditions(
 /// interpolating skins have single ones, and two sections none.
 pub(super) fn of_cubics(s: &NurbsSurface<3>) -> bool {
     let knots = s.knot_vector(ParamAxis::V);
-    let mut inner = knots.breakpoints().skip(1).map(|(_, times)| times);
-    // (the last is the end's own)
-    inner.next_back();
-    let mut inner = inner.peekable();
-    knots.degree() == DEGREE && inner.peek().is_some() && inner.all(|times| times == 2)
+    let times: Vec<usize> = knots.breakpoints().map(|(_, times)| times).collect();
+    let [_, inner @ .., _] = times.as_slice() else {
+        return false;
+    };
+    knots.degree() == DEGREE && !inner.is_empty() && inner.iter().all(|&times| times == 2)
 }
 
 /// The control columns of `s` across its sections, the first section first, as curves along them.
