@@ -209,9 +209,9 @@ fn an_edge_not_told_to_leave_the_wall_keeps_the_seam() {
                 [2.0 + 2.0 * scale * side * ZONE, 0.0, 0.75],
                 [2.0, 0.0, 1.0],
             ];
-            let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
             let bow = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
-            let bow = c.add(Curve::Nurbs(std::sync::Arc::new(bow)), 1.0, c.top);
+            let bow = c.add(Curve::Nurbs(Arc::new(bow)), 1.0, c.top);
             let mut edges = vec![bow];
             // (the chord is rounded at the resolution itself, to either side of it)
             if scale != 1.0 {
