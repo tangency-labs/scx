@@ -6731,7 +6731,9 @@ fn a_stop_during_a_finer_reading_is_never_an_answer() {
         (Finer::TooDear, "reread"),
         (Finer::Narrow, "cut"),
     ] {
-        for grant in [5, 100, 1_000_000] {
+        let plain = [5, 100, 1_000_000].map(Budget::new);
+        let short = [5, 100].map(|payer| Budget::within(1_000_000, payer));
+        for grant in plain.into_iter().chain(short) {
             let stop = Stop::new();
             let field = Rereads {
                 bound: 1.05,
@@ -6740,7 +6742,7 @@ fn a_stop_during_a_finer_reading_is_never_an_answer() {
                 stop: &stop,
                 set_in: Some(set_in),
             };
-            let mut budget = Budget::new(grant);
+            let mut budget = grant;
             let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
             assert!(
                 matches!(
@@ -6750,8 +6752,62 @@ fn a_stop_during_a_finer_reading_is_never_an_answer() {
                         ..
                     })
                 ),
-                "{finer:?} {set_in} {grant}: {got:?}"
+                "{finer:?} {set_in} {grant:?}: {got:?}"
             );
+        }
+    }
+}
+
+/// A budget whose payer has less than its limit ([`Budget::within`]) ends a search where the payer
+/// has no more, one unit past it at the most, also once the search works under a limit of its own or
+/// reads a point finer, and whatever it has reached by then. With enough to pay from it is the search
+/// of a budget of that limit, bit for bit and unit for unit.
+#[test]
+fn a_search_ends_where_its_payer_has_no_more() {
+    let stop = Stop::new();
+    for (bound, cut, finer) in [
+        // no answer before the search's own limit, or its last place
+        (1.15, 1, Finer::Narrow),
+        (1.15, 3_000, Finer::Narrow),
+        // an answer kept while a better one is looked for
+        (1.05, 9_000, Finer::Narrow),
+        // a reading that takes all of its share
+        (1.15, 1, Finer::TooDear),
+    ] {
+        let field = Rereads {
+            bound,
+            cut,
+            finer,
+            stop: &stop,
+            set_in: None,
+        };
+        let ask = |mut budget: Budget| {
+            let got = search(&field, &[0.0, 1.0], REREAD_AIM, &mut budget, &stop);
+            (got, budget.charged())
+        };
+        for limit in [100, 8_193, 1_000_000] {
+            let whole = ask(Budget::new(limit));
+            // the last unit may be one that was refused
+            let work = whole.1.min(limit);
+            for payer in [0, 2, 3, 4, 5, 90, 200, 259, 260, 4_000, work - 1] {
+                if payer >= work {
+                    continue;
+                }
+                let case = format!("{bound} {cut} {finer:?}, {payer} of {limit}");
+                let (got, charged) = ask(Budget::within(limit, payer));
+                let Err(GapError::Undecided { why, .. }) = got else {
+                    panic!("{case}: {got:?}");
+                };
+                assert!(
+                    matches!(why, Short::Exhausted(e) if e.limit == limit),
+                    "{case}: {why:?}"
+                );
+                assert_eq!(charged, payer + 1, "{case}");
+            }
+            for payer in [work, work + 1, limit] {
+                let got = ask(Budget::within(limit, payer));
+                assert_eq!(got, whole, "{bound} {cut} {finer:?}, {payer} of {limit}");
+            }
         }
     }
 }

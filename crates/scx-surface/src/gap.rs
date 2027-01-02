@@ -897,13 +897,15 @@ impl<M: Copy> Open<M> {
         let most = used.saturating_sub(self.spent).max(REFINE);
         let share = most.saturating_sub(self.spent);
         let short = budget.remaining() < share;
-        let mut own = Budget::new(share.min(budget.remaining()));
+        let mut own = budget.part(share.min(budget.remaining()));
         let got = field.refined(p.a.0, p.a.1, &mut own, stop);
         // The unit that did not fit was not done: it is charged only where `budget` refused it.
         let took = own.used().min(own.limit());
         self.spent = self.spent.saturating_add(took);
-        budget.record(took);
+        let paid = budget.charge(took);
         stop.check().map_err(|_| Short::Stopped)?;
+        // Refused where who pays for `budget` has less than its limit, and no more.
+        paid.map_err(Short::Exhausted)?;
         match got {
             Ok(b) => Ok(b.filter(|&b| !field.open(b))),
             Err(Short::Exhausted(_)) if short => {
@@ -1088,8 +1090,11 @@ impl<F: Field> Search<F> {
     /// bracket that already meets the aim is the answer, and the unit that did not fit is not
     /// charged: an answer never uses more than it was granted. Without one it ends
     /// [`Short::Exhausted`] where the caller's limit was the one, else [`Short::Precision`].
-    /// A stop is a stop, whatever was reached. Such a search may end inside a cut, the piece
-    /// taken, so it is not run again; only curve pairs have such points, each run once.
+    /// Where who pays for `budget` has less than its limit ([`Budget::within`]) and no more, the
+    /// search ends there [`Short::Exhausted`] too, whatever was reached: with more to pay from it
+    /// would have gone on. A stop is a stop, whatever was reached. Such a search may end inside a
+    /// cut, the piece taken, so it is not run again; only curve pairs have such points, each run
+    /// once.
     fn run(
         &mut self,
         aim: Aim,
@@ -1109,16 +1114,17 @@ impl<F: Field> Search<F> {
         let private = own.limit() < budget.limit();
         match (why, met) {
             (Short::Precision | Short::Exhausted(_), Some(met)) => {
-                budget.record(fits);
-                if stop.is_set() {
-                    let why = Short::Stopped;
-                    return Err(GapError::Undecided { reached, why });
-                }
-                Ok(met)
+                let paid = budget.charge(fits);
+                let why = match paid {
+                    _ if stop.is_set() => Short::Stopped,
+                    Ok(()) => return Ok(met),
+                    Err(e) => Short::Exhausted(e),
+                };
+                Err(GapError::Undecided { reached, why })
             }
             (Short::Exhausted(_), None) if private => {
-                budget.record(fits);
-                let why = Short::Precision;
+                let paid = budget.charge(fits);
+                let why = paid.map_or_else(Short::Exhausted, |()| Short::Precision);
                 Err(GapError::Undecided { reached, why })
             }
             _ => {
@@ -1235,8 +1241,10 @@ impl<F: Field> Search<F> {
                 if open.first == f64::NEG_INFINITY {
                     let past = aim.unbounded_meets_past().is_some_and(|a| largest > a);
                     let end = began.saturating_add(Open::<F::Mark>::end(used, past));
-                    let mut own = Budget::new(end.min(budget.limit()));
-                    own.record(budget.used());
+                    // The count goes on, and what was done before is paid for already.
+                    let mut own = budget.part(end.min(budget.limit()));
+                    own.hold(budget.used())
+                        .map_err(|e| undecided(Short::Exhausted(e)))?;
                     *budget = own;
                 }
                 if let Some(b) = open
