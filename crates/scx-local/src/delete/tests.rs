@@ -5153,8 +5153,9 @@ fn a_mouths_net_is_paid_before_it_is_read() {
 }
 
 /// PF14096. The mouth as a spline turned about the hole's axis, its generator of 0, 20 or 90 knots more: the net
-/// it is turned into is paid for before it is made, whether the face lies over the net the surface stores or
-/// past its cut, where one is built anew. No grant short of its control points starts it.
+/// it is turned into is paid for before it is made. The face's box passes the cut of the net the surface stores,
+/// by a rounding or by a good part of a turn, so one is built anew. The payment covers the stored one as well,
+/// and no grant short of it starts the work.
 #[test]
 fn a_turned_mouth_is_paid_before_it_is_made_a_net() {
     use super::chord::clear_by_pieces;
@@ -5189,7 +5190,10 @@ fn a_turned_mouth_is_paid_before_it_is_made_a_net() {
                 panic!("a turned spline");
             };
             let over = face.uv_cover().unwrap();
-            assert_eq!(p.net_over(&over).is_some(), start == 0., "{over:?}");
+            assert!(p.net_over(&over).is_none(), "{over:?}");
+            let past = (-over.x_min()).max(over.x_max() - 1.);
+            assert_eq!(past > 0.2, start > 0., "{over:?}");
+            let stored = p.net().points().points().len() as u64;
             let over = crate::blend::one_turn(face.surface(), over);
             let made = face.surface().to_nurbs(&over).unwrap();
             let poles = made.points().points().len() as u64;
@@ -5205,7 +5209,10 @@ fn a_turned_mouth_is_paid_before_it_is_made_a_net() {
             };
             let (out, most) = run(u64::MAX);
             assert!(out.unwrap().contains(&cone), "{start} {knots}");
-            assert!(most >= poles, "{most} paid for {poles}");
+            assert!(
+                most >= poles.max(stored),
+                "{most} paid for {poles}, {stored}"
+            );
             for limit in [0, 14, 32, poles / 2, poles, most - 1, most] {
                 let (out, made) = run(limit);
                 assert!(out.unwrap_err().spent() && made == 0, "{knots}: {limit}");
