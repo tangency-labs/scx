@@ -110,6 +110,10 @@ The cases:
 
 In the third case both are sound. That is why this is a choice and not only a repair.
 
+"As in solidcore" holds for ordinary lofts like the third and the fourth. In the first two solidcore's own wall
+swings past its sections, and it doesn't give the figures of the column "By control points". scx's figures
+there, by the curves, are right.
+
 **Known when it was decided**, and no reason to ask again by itself:
 - 15 of 1,302 trial lofts given curve by curve get thinner than a tenth of the drawn width, as in solidcore.
 - Some sound waists get narrower, as in the last two rows of circles.

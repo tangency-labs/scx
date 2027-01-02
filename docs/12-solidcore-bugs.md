@@ -20,6 +20,11 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`slot-over-a-bore-ends-the-blend-at-its-walls`](#slot-over-a-bore-ends-the-blend-at-its-walls): an edge with a slot and a narrower bore down through the slot, its two pieces chamfered: the wedge under the slot's floor is left.
+- [`two-bores-at-a-slot-s-sides-end-the-blend-at-its-walls`](#two-bores-at-a-slot-s-sides-end-the-blend-at-its-walls): an edge with a slot and a bore at each side of it: a chamfer or round of its pieces leaves material beside the bores.
+- [`chamfer-on-a-twisted-wall-off-its-distance`](#chamfer-on-a-twisted-wall-off-its-distance): a chamfer by one distance along a level edge beside a twisted wall comes out too small, more the stronger the twist.
+- [`equal-round-at-a-slot-mouth-too-large-on-a-spline-copy`](#equal-round-at-a-slot-mouth-too-large-on-a-spline-copy): the round of a step's two foot edges beside an upright round of the same radius is off where that round is a spline face.
+
 - [`part-a-sheet-misses-given-on-both-sides`](#part-a-sheet-misses-given-on-both-sides): a body of several parts split by a sheet that misses one of them gives that part twice, once with each side.
 
 - [`chamfer-beside-a-post-that-widens-upwards`](#chamfer-beside-a-post-that-widens-upwards): a plate's edge chamfered beside a post whose wall is a cone that widens upwards ends in the wrong place, and the result is called valid.
@@ -11379,6 +11384,39 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (b30d8bc706, run): 108.75 for both of (a). 181.25 for the noses and for 1.5 deep as far as 0.3, and 77.793166 for every round: the blend ends on the walls. At 10 deep as far as 0.5 and 1.0 it refuses the chamfer (`RunsIntoMaterial`).
 - scx: the truth, proved and sampled, Full clean. Until #4684 and #4685 it gave the walls' answer or refused.
 - Row: PF13960, PF13961. Evidence: scx-blend `tests/slot_steps.rs`.
+
+### `slot-over-a-bore-ends-the-blend-at-its-walls`
+
+- Input: a block 60 x 30 x 20 with a slot 2 wide (x from 29 to 31) and 1 deep across its edge, and a bore of radius 0.9 down through it, its middle on the edge at x = 30. Both pieces of the edge get a chamfer of 2.5.
+- Truth: 35733.747962, by hand: the whole edge chamfered takes 187.5, the slot then 56, and the half of the bore that lies in the block 22.752038.
+- solidcore (pin b30d8bc706, run in the case lab): 35734.575445, valid, 0.827482 too much.
+- scx: 35733.747962, Full clean.
+- Row: PF14011. Evidence: scx-blend `tests/slot_steps.rs` holds its neighbours; this size was run in the case lab.
+
+### `two-bores-at-a-slot-s-sides-end-the-blend-at-its-walls`
+
+- Input: a block 60 x 30 x 20 with a slot 8 wide (x from 26 to 34) and 1 deep across its edge, and two bores of radius 1.5 down through the block, their middles on the edge at x = 26 and x = 34. Both pieces of the edge get a chamfer or a round of 1.3, 2.5 or 4.
+- Truth: the whole edge blended first and the slot and the bores cut after. For the chamfers 2.5 and 4 by hand: 35460.299789 and 35190.402664.
+- solidcore (pin b30d8bc706, run in the case lab), too much by: chamfers 0.225452, 5.948562 and 39.759958; rounds 0.017449, 1.200871 and 6.459950. All valid.
+- scx (0.13.0): the same, but 27.647125 for the chamfer of 4. Issue #4789.
+- Row: PF14060. Evidence: the case lab, both bodies built in both kernels.
+
+### `chamfer-on-a-twisted-wall-off-its-distance`
+
+- Input: a bar 5 wide whose bottom is twisted, its far corner lifted by 1 over a length of 20, with a chamfer of 14.9 along a level edge of it.
+- Truth: 7549.2452, integrated slice by slice with the distance held square to the edge in each slice.
+- solidcore (run in the case lab on 2027-01-01): 7558.3304, 9.0852 too much, valid. With a twist of 0.01 it is 0.0010 too much, and on a bar 20 wide with a twist of 1 and a chamfer of 9 0.0526.
+- scx: within 0.0003 of the integral in the seven compared.
+- Not read in solidcore's source. It looks like one pair of offsets kept along the edge while the angle between the walls changes.
+- Row: PF13931. Evidence: issue #4649.
+
+### `equal-round-at-a-slot-mouth-too-large-on-a-spline-copy`
+
+- Input: a box 20 x 40 x 10 with its corner at (-20, -20, -10), joined with a box 20 x 20 x 10 with its corner at (-20, 0, 0). The upright edge at (0, 0, 5) is rounded by 2 and that round turned into a spline face. Then the edges at (0, -10, 0) and (-11, 0, 0) are rounded in one call.
+- Truth: 11988.9321491 at 2 and 11988.9344407 at 1.999, by hand.
+- solidcore (run on 2027-01-01): 11991.5504186 and 11990.9037567, and its own check passes both. With the round as a cylinder it gives the truth.
+- scx: the truth at both sizes with the cure for the equal round; 0.13.0 refuses 2.
+- Row: PF14103. Evidence: scx-blend `tests/mouth_by_own_round.rs`.
 
 ### `ball-at-a-block-s-edge-shell-refused`
 
