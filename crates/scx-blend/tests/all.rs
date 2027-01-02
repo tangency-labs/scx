@@ -523,6 +523,7 @@ mod plate_extended_up;
 mod plate_round_into_wall;
 mod pocket_corner;
 mod pocket_floor_corner_nets;
+mod pocket_open_at_side;
 mod pocket_rim_on_outer_rounds;
 mod pocket_rims;
 mod pocket_uprights;
