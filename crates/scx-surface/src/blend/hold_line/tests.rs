@@ -719,7 +719,7 @@ fn a_net_of_another_shape_is_refused() {
 /// planar strip (axis-aligned and double-turned) and a curved `Cylinder` kept support (`m' != 0`
 /// and `r' != 0`): verifies exact analytic `r'(t)` and `C'(t)` against finite differences,
 /// verifies both contacts and all `point_at(v)` points lie on both the sphere and envelope plane,
-/// and verifies `char_radius == r sqrt(1 - (r'/|C'|)^2) < r`.
+/// and verifies `section_radius == r sqrt(1 - (r'/|C'|)^2) < r`.
 #[test]
 fn varying_radius_characteristic_circle_plane_and_cylinder() {
     use scx_num::math::Affine;
@@ -1309,4 +1309,125 @@ fn reversing_ball_great_circle_accepted_and_envelope_not_no_arc() {
     assert!((st_env.effective_r - 1.0).abs() < 1e-6);
     assert!(st_env.effective_r_deriv.is_some());
     assert!(st_env.center_deriv.is_some());
+}
+
+/// The rim at z = 2 of a slot, two straight legs and the half circle of radius `end` between them
+/// as one curve, held by a ball outside it: the floor's contact is 1.5 further out all along.
+fn slot(leg: f64, end: f64) -> Case {
+    let quarter = core::f64::consts::FRAC_PI_2 * end;
+    let [a, b, c, d] = [
+        leg,
+        leg + quarter,
+        leg + 2.0 * quarter,
+        2.0 * (leg + quarter),
+    ];
+    let knots = vec![0.0, 0.0, 0.0, a, a, b, b, c, c, d, d, d];
+    let rim = |r: f64| {
+        let half = 0.5 * leg;
+        [
+            [0.0, -r],
+            [half, -r],
+            [leg, -r],
+            [leg + r, -r],
+            [leg + r, 0.0],
+            [leg + r, r],
+            [leg, r],
+            [half, r],
+            [0.0, r],
+        ]
+    };
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let weights = || Some(vec![1.0, 1.0, 1.0, w, 1.0, w, 1.0, 1.0, 1.0]);
+    let on = || KnotVector::new(2, knots.clone()).unwrap();
+    let flat = |r: f64| {
+        let c = NurbsCurve::new(on(), rim(r).to_vec(), weights()).unwrap();
+        Curve2::Nurbs(Arc::new(c))
+    };
+    let edge = rim(end).map(|[x, y]| [x, y, 2.0]).to_vec();
+    let edge = NurbsCurve::new(on(), edge, weights()).unwrap();
+    let at = |z: f64| plane(Point3::new(0.0, 0.0, z), Vec3::X, Vec3::Z);
+    Case {
+        sides: [
+            Support::new(at(0.0), Side::Front, flat(end + 1.5)),
+            Support::new(at(2.0), Side::Front, flat(end)),
+        ],
+        edge: Curve::Nurbs(Arc::new(edge)),
+        span: [0.0, d],
+    }
+}
+
+/// Round the end of a long slot the section turns by more than a right angle from one of the 65
+/// stations to the next. The centre's path turns with it, so the arc has not changed sides.
+#[test]
+fn a_hairpin_between_two_stations_is_held() {
+    for (leg, end) in [(10.0, 5.0), (100.0, 2.0), (100.0, 1.0), (200.0, 3.0)] {
+        let case = slot(leg, end);
+        for section in [HoldSection::Envelope, HoldSection::GreatCircle] {
+            let line = case
+                .line_with(0, section)
+                .unwrap_or_else(|e| panic!("leg {leg}, end {end}, {section:?}: {e}"));
+            assert!((line.min_effective_r.mm() - 1.5625).abs() < 1e-12);
+            attach(case.blend(0), line).unwrap();
+        }
+    }
+}
+
+/// A ball whose centre moves 1e-5 mm while the edge climbs over it by 37 degrees. The edge is no
+/// more than 1e-5 mm off square, yet the section's plane would miss it by 0.16 mm: refused. The
+/// great arc ends on the edge.
+#[test]
+fn a_section_that_misses_the_edge_is_refused() {
+    // with `u = 1 + t` and `r = 1 + 1e-6 t`: x = 1e-5 t, y = 2 r u / (1 + u^2),
+    // z = 2 r u^2 / (1 + u^2), as sums of powers of t over the weight 1 + u^2
+    let (slow, grow) = (1e-5, 1e-6);
+    let powers = [
+        [0.0, 2.0 * slow, 2.0 * slow, slow],
+        [2.0, 2.0 + 2.0 * grow, 2.0 * grow, 0.0],
+        [2.0, 4.0 + 2.0 * grow, 2.0 + 4.0 * grow, 2.0 * grow],
+        [2.0, 2.0, 1.0, 0.0],
+    ];
+    let bernstein =
+        powers.map(|[a, b, c, d]| [a, a + b / 3.0, a + 2.0 * b / 3.0 + c / 3.0, a + b + c + d]);
+    let weights = bernstein[3];
+    let points: Vec<[f64; 3]> = (0..4)
+        .map(|i| [0, 1, 2].map(|k| bernstein[k][i] / weights[i]))
+        .collect();
+    let knots = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let wall = points
+        .iter()
+        .flat_map(|&[x, y, z]| [[x, y, z], [x + 1.0, y, z]])
+        .collect();
+    let wall = NurbsSurface::new(
+        knots(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 2, wall).unwrap(),
+        Some(Net::new(4, 2, weights.iter().flat_map(|&w| [w, w]).collect()).unwrap()),
+    )
+    .unwrap();
+    let edge = NurbsCurve::new(knots(), points, Some(weights.to_vec())).unwrap();
+    let case = Case {
+        sides: [
+            Support::new(
+                plane(Point3::ORIGIN, Vec3::X, Vec3::Z),
+                Side::Front,
+                line2([0.0, 0.0], [slow, 0.0]),
+            ),
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Front,
+                line2([0.0, 0.0], [1.0, 0.0]),
+            ),
+        ],
+        edge: Curve::Nurbs(Arc::new(edge)),
+        span: [0.0, 1.0],
+    };
+    let got = case.line_with(0, HoldSection::Envelope);
+    assert!(
+        matches!(got, Err(HoldLineError::NoSection { .. })),
+        "{got:?}"
+    );
+    let great = case.line_with(0, HoldSection::GreatCircle).unwrap();
+    let held = attach(case.blend(0), great).unwrap();
+    let s = held.hold_line_station(1.0).unwrap();
+    assert!(s.point_at(1.0).unwrap().distance(s.cliff_point) < 1e-12);
 }

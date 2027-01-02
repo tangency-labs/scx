@@ -32,8 +32,9 @@
 //!   with `c_hat = C' / |C'|`. Where the radius is constant (`r' = 0`) this reduces to the shorter
 //!   great arc about `C` of radius `r`. Where the ball's path has a corner (disagreeing one-sided
 //!   sections) the station is refused with [`HoldLineError::PathCorner`]; where no real section
-//!   circle exists it is refused with [`HoldLineError::NoSection`]; where the shorter arc jumps
-//!   across 180 degrees to the opposite side it is refused with [`HoldLineError::NoArc`]. Whether
+//!   circle exists it is refused with [`HoldLineError::NoSection`]; where the shorter arc is on
+//!   the other side from one station read to the next it is refused with
+//!   [`HoldLineError::NoArc`], which says nothing of the stretch between them. Whether
 //!   neighbouring balls fold over one another is still not decided here.
 //! - [`HoldSection::GreatCircle`]: the shorter great arc of the ball from `K` to `P`, preserved
 //!   for faces saved under format versions 41 and 42 so previously saved records read back with
@@ -42,7 +43,8 @@
 //! **Sensitivity note:** where the ball's centre hardly moves relative to the edge's speed
 //! (`|C'| << |P'|`), the characteristic plane `(X - C) . C' + r r' = 0` is sensitive to small
 //! perturbations in the contact curve, which can tilt the section noticeably even for a small
-//! radius variation.
+//! radius variation. A section whose plane misses the edge's contact by more than 1e-5 mm is
+//! refused ([`HoldLineError::NoSection`]).
 //!
 //! Such a blend is no blend of two tangent supports ([`Blend::two_sided`]): what solves, fits,
 //! offsets or recognises those refuses it, or has no answer for it. Its net is made elsewhere and
@@ -226,7 +228,8 @@ pub enum HoldLineError {
         t: f64,
     },
     /// The envelope equation `(X - C) . C' + r r' = 0` yields no real section circle on the ball
-    /// (`|r'(t)| >= |C'(t)|`).
+    /// (`|r'(t)| >= |C'(t)|`), or one whose plane misses the edge's contact by more than 1e-5 mm:
+    /// where the centre hardly moves, an edge a little off square tilts the plane that far.
     NoSection {
         /// The parameter.
         t: f64,
@@ -378,6 +381,9 @@ struct HeldArc {
 impl HeldArc {
     /// `None` where the contacts give no arc ([`HoldLineError::NoArc`]).
     fn of(s: &HoldLineEval) -> Option<Self> {
+        if s.center_deriv.is_none() {
+            return Self::great(s);
+        }
         let r = s.section_radius;
         if !r.is_finite() || r <= 0.0 {
             return None;
@@ -406,6 +412,28 @@ impl HeldArc {
             radius: r,
             axes: [x, y, z],
             turn: fmath::atan2(sine, cosine),
+        })
+    }
+
+    /// The great arc of a [`HoldSection::GreatCircle`] station, in the steps versions 41 and 42 of
+    /// the format read it in: a saved net may lie exactly its tolerance off, and is then within it
+    /// to the last bit only so.
+    fn great(s: &HoldLineEval) -> Option<Self> {
+        let r = s.effective_r;
+        let x = (s.kept_point - s.center) * (1.0 / r);
+        let to = (s.cliff_point - s.center) * (1.0 / r);
+        let z = x.cross(to);
+        let sine = z.length();
+        if sine.is_nan() || sine <= LEAST_SINE {
+            return None;
+        }
+        let z = z * (1.0 / sine);
+        Some(Self {
+            ends: [s.kept_point, s.cliff_point],
+            centre: s.center,
+            radius: r,
+            axes: [x, z.cross(x), z],
+            turn: fmath::atan2(sine, x.dot(to)),
         })
     }
 
@@ -551,6 +579,12 @@ fn side_section(
         if !(section_center.is_finite() && section_radius.is_finite() && section_radius > 0.0) {
             return Err(HoldLineError::NoSection { t });
         }
+        // The plane misses the edge's point by how far the ball is off square, times `|P'| / |C'|`:
+        // far, where the centre hardly moves. Such a circle is not the one the contacts are on.
+        let miss = (cliff_point - section_center).dot(c_hat).abs();
+        if !is_within(miss, WITHIN) {
+            return Err(HoldLineError::NoSection { t });
+        }
         let inv_sr = 1.0 / section_radius;
         let raw_cross =
             ((kept_point - section_center) * inv_sr).cross((cliff_point - section_center) * inv_sr);
@@ -571,14 +605,17 @@ fn side_section(
     })
 }
 
-/// Tracks continuous orientation of the shorter section arc along a run for
-/// [`HoldSection::Envelope`], refusing any jump to the opposite side of the section circle (when
-/// the turn passes 180 degrees between samples) without comparing against the edge or centre
-/// direction (which may reverse on a ball that rolls out and back).
+/// Compares the side the shorter section arc is on from one station read to the next, for
+/// [`HoldSection::Envelope`]. The arc changes sides where its turn passes 180 degrees: its normal
+/// turns over, and the centre's path does not. On a path that bends, both turn together; where the
+/// ball runs back, the path turns over and the normal does not. Neither is refused.
+///
+/// It says nothing of what lies between two stations: an arc that changes sides twice between
+/// them, or while the path bends by more than a right angle, is not seen.
 #[derive(Default)]
 struct ArcSideTracker {
-    /// Previous station's unit `section_normal`.
-    prev_normal: Option<Vec3>,
+    /// The station before: its unit section normal, and on which side of it the centre moves.
+    before: Option<(Vec3, f64)>,
 }
 
 impl ArcSideTracker {
@@ -591,13 +628,15 @@ impl ArcSideTracker {
         if section == HoldSection::GreatCircle {
             return Ok(());
         }
-        let z = s.section_normal;
-        if let Some(prev) = self.prev_normal
-            && prev.dot(z) < 0.0
-        {
-            return Err(HoldLineError::NoArc { t });
+        let normal = s.section_normal;
+        let along = s.center_deriv.map_or(0.0, |c| normal.dot(c));
+        if let Some((had, had_along)) = self.before {
+            let bent = along * had_along > 0.0;
+            if had.dot(normal) < 0.0 && !bent {
+                return Err(HoldLineError::NoArc { t });
+            }
         }
-        self.prev_normal = Some(z);
+        self.before = Some((normal, along));
         Ok(())
     }
 }

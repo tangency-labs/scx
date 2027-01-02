@@ -471,9 +471,9 @@ fn reading_a_held_face_is_paid_for() {
     assert!(*e == BlendError::HoldLine(HoldLineError::Stopped) && used == 0);
 }
 
-/// The face format version 41 keeps in both encodings: mirrored and twice the size, over a part of its
-/// section, its parameters running back along the edge.
-fn kept_face() -> Surface {
+/// `blend`'s face mirrored and twice the size, over a part of its section, its parameters running
+/// back along the edge, through a net of `n` rows.
+fn kept_face_of(blend: &Blend, n: usize) -> Surface {
     let place = Affine::from_axes(
         Vec3::X * 2.0,
         Vec3::Y * 2.0,
@@ -481,8 +481,17 @@ fn kept_face() -> Surface {
         Point3::new(5.0, -7.0, 11.0),
     );
     let part = Extent1d::new(0.25, 1.0);
-    let net = net(&on_a_line_with(0.0, 1, HoldSection::GreatCircle), 1);
-    face(BlendSurface::placed_across(net, &place, [true, false], part).unwrap())
+    face(BlendSurface::placed_across(net(blend, n), &place, [true, false], part).unwrap())
+}
+
+/// The face format version 41 keeps in both encodings ([`kept_face_of`]).
+fn kept_face() -> Surface {
+    kept_face_of(&on_a_line_with(0.0, 1, HoldSection::GreatCircle), 1)
+}
+
+/// The face format version 43 keeps in both encodings ([`kept_face_of`]): its radius varies.
+fn kept_envelope_face() -> Surface {
+    kept_face_of(&on_a_line_with(0.1, 1, HoldSection::Envelope), 64)
 }
 
 /// The record of a held face as format version 41 first wrote it reads with the values it had, and
@@ -589,6 +598,52 @@ fn a_varying_radius_v42_great_circle_face_survives_read_and_rewrite() {
             HoldSection::GreatCircle
         );
         assert!(reread.point(Point2::new(5.0, 0.5)).distance(expected_mid) < 1e-12);
+    }
+}
+
+/// A face written by version 0.13.0 (format 42) whose tolerance is exactly how far its net was
+/// measured off: the great arcs are read in the same steps, so it is still within it.
+#[test]
+fn a_held_face_of_version_42_reads_at_its_own_tolerance() {
+    let bytes: &[u8] = include_bytes!("../data/face_v42_held_at_its_tolerance.bin");
+    let read = from_bin::<Surface>(bytes).unwrap();
+    let blend = blend_of(&read).base().blend();
+    assert_eq!(blend.hold_line().unwrap().section, HoldSection::GreatCircle);
+    assert_eq!(bin(&read), bytes);
+}
+
+/// The record of a held face with the envelope's sections as format version 43 first wrote it reads
+/// with the values it had, and is written again the same.
+#[test]
+fn a_held_face_of_version_43_reads_with_its_values() {
+    let magic = scx_record::Magic::new(*b"TEST").unwrap();
+    let bytes: &[u8] = include_bytes!("../data/face_v43_held_envelope.bin");
+    let text = include_str!("../data/face_v43_held_envelope.txt");
+    let mut r = Reader::new(bytes);
+    assert_eq!(r.header(magic).unwrap(), 43);
+    let from_bytes = Surface::take(&mut r).unwrap();
+    r.finish().unwrap();
+    let mut r = TextReader::new(text);
+    assert_eq!(r.header(magic).unwrap(), 43);
+    let from_text = Surface::take(&mut r).unwrap();
+    r.finish().unwrap();
+    for s in [from_bytes, from_text] {
+        let b = blend_of(&s);
+        assert!(b.flip() == [true, false] && b.across() == Extent1d::new(0.25, 1.0));
+        assert_eq!(b.scale(), Some(2.0));
+        let line = b.base().blend().hold_line().unwrap();
+        assert!(line.kept_support == 1 && line.cliff_span == [0.0, 10.0]);
+        assert_eq!(line.section, HoldSection::Envelope);
+        assert_eq!(line.min_effective_r, mm(1.5625));
+        // the floor's contact is 2 from the edge's foot at x = 5: r = (2^2 + 2^2) / 4, r' = 0.1
+        // and C' = (1, 0.1, 0.1)
+        let st = b.base().blend().hold_line_station(5.0).unwrap();
+        assert!((st.effective_r - 2.0).abs() < 1e-12);
+        let want = 2.0 * (1.0 - 0.01 / 1.02_f64).sqrt();
+        assert!((st.section_radius - want).abs() < 1e-12);
+        assert!(s == kept_envelope_face());
+        assert!(bytes[6..] == bin(&s)[..], "the binary record changed");
+        assert!(text.ends_with(&txt(&s)), "the text record changed");
     }
 }
 
