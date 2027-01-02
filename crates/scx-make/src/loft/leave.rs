@@ -341,7 +341,7 @@ pub(super) fn left(
         raised,
         free: on_rows,
         off,
-    } = conditions(wires, free, leaves, rule, built)?;
+    } = conditions(wires, free, leaves, rule, built.then_some(v))?;
     let [first, last] = leaves.map(|l| !l.is_default());
     let folds = LoftError::Refused(LoftRefusal::LeaveFolds { first, last });
     let mut made = if built && of_cubics(&free.surface) {
@@ -395,13 +395,13 @@ struct Conditions {
 }
 
 /// The rows and the end conditions of the skin through `wires` turned as `leaves` say by `rule`, and,
-/// where the free skin is the one `built`, that surface on them.
+/// where the free skin is the one built, that surface on them, measured at the sections' parameters `built`.
 fn conditions(
     wires: &CompatibleCurves<3>,
     free: &Skinned<3>,
     leaves: [Leave; 2],
     rule: LeaveRule,
-    built: bool,
+    built: Option<&[f64]>,
 ) -> Result<Conditions, LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
     let count = wires.count();
@@ -487,7 +487,7 @@ fn conditions(
         return Ok(at_control_points(held, off));
     }
     let (rows, edges) = along::raised(wires, &lines).ok_or_else(defect)?;
-    let free = if built {
+    let free = if let Some(v) = built {
         // Its control columns, the first and the last the end sections, are raised as the rows are.
         let columns = columns(&free.surface).ok_or_else(defect)?;
         let (columns, _) = along::lines(&columns, &held)
@@ -495,10 +495,7 @@ fn conditions(
             .ok_or_else(defect)?;
         let across = free.surface.knot_vector(ParamAxis::V);
         let surface = of_columns(&columns, across).ok_or_else(defect)?;
-        Some(Skinned {
-            surface,
-            through: free.through,
-        })
+        Some(measured(surface, &rows, v)?)
     } else {
         None
     };

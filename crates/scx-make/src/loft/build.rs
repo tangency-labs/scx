@@ -1627,7 +1627,8 @@ impl Plan {
     ///
     /// A free wall made again by the heights rises from the first section to the last. Turned it is
     /// taken only where it is proved to do so still ([`rises`]), as one with square ends is: where the free
-    /// wall runs almost flat to a near section, an angle that stands it up takes it past that one and back.
+    /// wall runs almost flat to a near section, an angle that stands it up can take it past that one and
+    /// back. What isn't proved is refused, whether or not it does.
     pub(super) fn turn(
         &mut self,
         leaves: Leaves,

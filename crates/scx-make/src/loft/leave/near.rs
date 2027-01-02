@@ -495,7 +495,7 @@ mod tests {
         let turned = left.unwrap();
         assert_eq!(turned.limited, None);
         let turned = turned.skin;
-        let on = conditions(&wires, &free, leaves, LeaveRule::AlongEnd, false).unwrap();
+        let on = conditions(&wires, &free, leaves, LeaveRule::AlongEnd, None).unwrap();
         let free = if on.raised {
             free_on(&on.rows, v, &free).unwrap()
         } else {
