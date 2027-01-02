@@ -393,7 +393,7 @@ fn a_spent_budget_is_no_other_answer() {
             match blend_with(&b, &ask, &opts, &mut cx.cx(&doc)) {
                 Ok(d) => assert!((vol(&d.done.body) - volume).abs() < 1e-3, "{limit}"),
                 Err(e) if e.kind() == ErrorKind::Exhausted => {
-                    assert!(limit < all, "{limit} of {all}")
+                    assert!(limit < all, "{limit} of {all}");
                 }
                 Err(e) => panic!("{limit} of {all}: {e:?}"),
             }
