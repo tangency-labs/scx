@@ -3269,7 +3269,32 @@ struct Patch {
     to: f64,
     way: f64,
     far: f64,
+    /// The chord in place of the arc.
+    straight: bool,
+    frames: Frames,
 }
+
+/// What of a patch is drawn in a frame of its own that mirrors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Frames {
+    /// Nothing.
+    Plain,
+    /// The arcs: their frames' third axes, which an arc does not use, are turned over.
+    Arcs,
+    /// The turn: about the axis the other way, in a frame with y turned over. The same patch.
+    Turn,
+    /// The whole shell, with this coordinate turned over.
+    Shell(usize),
+}
+
+const FRAMES: [Frames; 6] = [
+    Frames::Plain,
+    Frames::Arcs,
+    Frames::Turn,
+    Frames::Shell(0),
+    Frames::Shell(1),
+    Frames::Shell(2),
+];
 
 impl Patch {
     /// How far off the axis the arc is at the angle `t`, towards +x.
@@ -3279,12 +3304,30 @@ impl Patch {
 
     /// Whether the normal of the 120 is outward by the standard. Along the arc goes
     /// `T = (-sin t, 0, cos t)`, round the axis `V = way off (0, 1, 0)`, and
-    /// `T x V = -way off (cos t, 0, sin t)`: against the radius where `way off` is positive.
+    /// `T x V = -way off (cos t, 0, sin t)`: against the radius where `way off` is positive. A mirror
+    /// of the shell takes `T` and `V` along, and the cross product of the two images is the other
+    /// way from the image of theirs, which is the radius' side.
     fn outward(&self) -> bool {
-        self.way * self.off(0.5 * (self.from + self.to)) < 0.0
+        let plain = self.way * self.off(0.5 * (self.from + self.to)) < 0.0;
+        plain != matches!(self.frames, Frames::Shell(_))
+    }
+
+    /// Whether the normal of the 120 by the standard is the one STEP's surface has that is made for
+    /// it: of an arc, outward. Of a chord it is `(D x q) x T` with `D` the placed axis, so the other
+    /// one, but where the turn is mirrored.
+    fn agrees(&self) -> bool {
+        if self.straight {
+            matches!(self.frames, Frames::Turn | Frames::Shell(_))
+        } else {
+            self.outward()
+        }
     }
 
     fn area(&self) -> f64 {
+        if self.straight {
+            let chord = 2.0 * self.r * fmath::sin(0.5 * (self.to - self.from));
+            return 0.5 * chord * (self.off(self.from) + self.off(self.to)).abs();
+        }
         let sines = fmath::sin(self.to) - fmath::sin(self.from);
         self.r * (self.middle * (self.to - self.from) + self.r * sines).abs()
     }
@@ -3300,7 +3343,32 @@ impl Patch {
         };
         let [near, next] = [0.0, self.way].map(|turn| {
             let (s, c) = fmath::sin_cos(turn);
-            let m = [c, 0., s, self.far, s, 0., -c, 0., 0., 1., 0., 0.];
+            let over = if self.frames == Frames::Arcs {
+                -1.0
+            } else {
+                1.0
+            };
+            let m = [
+                c,
+                0.,
+                s * over,
+                self.far,
+                s,
+                0.,
+                -c * over,
+                0.,
+                0.,
+                1.,
+                0.,
+                0.,
+            ];
+            if self.straight {
+                let [a, b] = [self.from, self.to].map(|t| {
+                    let (off, z) = (self.off(t), self.r * fmath::sin(t));
+                    [self.far + off * c, off * s, z]
+                });
+                return f.line(a, b);
+            }
             let xf = f.add(124, 0, 0, &Iges::reals(&m));
             f.add(100, 0, xf, &arc)
         });
@@ -3325,10 +3393,16 @@ impl Patch {
                 &Iges::reals(&[a[2], self.far, 0.0, a[0], a[1], b[0], b[1]]),
             )
         });
-        let axis = f.line([self.far, 0.0, 0.0], [self.far, 0.0, self.way]);
+        let (way, placed) = if self.frames == Frames::Turn {
+            let over = [1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1., 0.];
+            (-self.way, f.add(124, 0, 0, &Iges::reals(&over)))
+        } else {
+            (self.way, 0)
+        };
+        let axis = f.line([self.far, 0.0, 0.0], [self.far, 0.0, way]);
         let mut turned = vec![axis.to_string(), near.to_string()];
         turned.extend(Iges::reals(&[0.0, 1.0]));
-        let wall = f.add(120, 0, 0, &turned);
+        let wall = f.add(120, 0, placed, &turned);
         let mut ends = vec!["4".to_owned()];
         ends.extend(Iges::reals(&corners.concat()));
         let v = f.add(502, 1, 0, &ends);
@@ -3357,36 +3431,66 @@ impl Patch {
         uses.extend(ring.iter().flat_map(|&(e, along)| [0, list, e, along, 0]));
         let ring = whole(508, 1, &uses);
         let face = whole(510, 1, &[wall, 1, 1, ring]);
-        whole(514, 2, &[1, face, 1]);
+        let shell = whole(514, 2, &[1, face, 1]);
+        if let Frames::Shell(k) = self.frames {
+            let side = |i: usize| if i == k { -1.0 } else { 1.0 };
+            let m = [
+                side(0),
+                0.,
+                0.,
+                0.,
+                0.,
+                side(1),
+                0.,
+                0.,
+                0.,
+                0.,
+                side(2),
+                0.,
+            ];
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            f.ents[(shell as usize - 1) / 2].2 = xf;
+        }
         f
     }
 }
 
-/// The patches: a ball either side of its axis, up to its pole, and a ring's outside and inside.
-fn patches(r: f64, half: f64) -> impl Iterator<Item = (String, Patch)> {
-    let arcs = [
+/// The patches: a ball either side of its axis, up to its pole, and a ring's outside and inside,
+/// and the cones on their chords, each in every frame.
+fn patches(r: f64, half: f64) -> Vec<(String, Patch)> {
+    let mut all = Vec::new();
+    for (name, middle, from, to) in [
         ("ball", 0.0, -half, half),
         ("ball, other side", 0.0, PI - half, PI + half),
         ("ball to its pole", 0.0, 0.5 * PI - half, 0.5 * PI),
         ("ring", 3.0 * r, -half, half),
         ("ring, inside", 3.0 * r, PI - half, PI + half),
         ("ring, its arc past the axis", -3.0 * r, -half, half),
-    ];
-    arcs.into_iter().flat_map(move |(name, middle, from, to)| {
-        [1.0, -1.0].into_iter().flat_map(move |way| {
-            [0.0, 9e6].map(|far| {
-                let patch = Patch {
-                    r,
-                    middle,
-                    from,
-                    to,
-                    way,
-                    far,
-                };
-                (format!("{name}, r {r}, way {way}, at {far}"), patch)
-            })
-        })
-    })
+    ] {
+        for way in [1.0, -1.0] {
+            for far in [0.0, 9e6] {
+                for straight in [false, true] {
+                    for frames in FRAMES {
+                        let name = format!(
+                            "{name}, r {r}, way {way}, at {far}, straight {straight}, {frames:?}"
+                        );
+                        let patch = Patch {
+                            r,
+                            middle,
+                            from,
+                            to,
+                            way,
+                            far,
+                            straight,
+                            frames,
+                        };
+                        all.push((name, patch));
+                    }
+                }
+            }
+        }
+    }
+    all
 }
 
 /// The one face `text` gives: its surface's kind, and whether its normal is the surface's.
@@ -3400,7 +3504,11 @@ fn face_side(name: &str, text: &str) -> (&'static str, bool) {
         panic!("{name}: {} faces", faces.len());
     };
     let of = face.split(';').next().unwrap();
-    let kinds = ["SPHERICAL_SURFACE", "TOROIDAL_SURFACE"];
+    let kinds = [
+        "SPHERICAL_SURFACE",
+        "TOROIDAL_SURFACE",
+        "SURFACE_OF_REVOLUTION",
+    ];
     let kind = kinds.into_iter().find(|k| flat.contains(k));
     (kind.unwrap_or("none"), of.ends_with(",.T.)"))
 }
@@ -3413,11 +3521,10 @@ fn face_side(name: &str, text: &str) -> (&'static str, bool) {
 fn a_turned_arcs_side_is_by_the_standard_wherever_it_is() {
     for (r, half) in [(1.0, 0.00482), (10.0, 0.5)] {
         for (name, patch) in patches(r, half) {
-            let ball = patch.middle == 0.0;
-            let kind = if ball {
-                "SPHERICAL_SURFACE"
-            } else {
-                "TOROIDAL_SURFACE"
+            let kind = match (patch.straight, patch.middle == 0.0) {
+                (true, _) => "SURFACE_OF_REVOLUTION",
+                (false, true) => "SPHERICAL_SURFACE",
+                (false, false) => "TOROIDAL_SURFACE",
             };
             for (writer, theirs) in [
                 ("test", false),
@@ -3430,9 +3537,105 @@ fn a_turned_arcs_side_is_by_the_standard_wherever_it_is() {
             ] {
                 let text = patch.file(theirs).text_by(writer, "2,2HMM", "1.0E-6");
                 let name = format!("{name} by {writer:?}");
-                let side = patch.outward() != theirs;
+                let side = patch.agrees() != theirs;
                 assert_eq!(face_side(&name, &text), (kind, side), "{name}");
             }
+        }
+    }
+}
+
+/// A shell mirrored in y is the patch turned the other way, and its face is on the same side as
+/// that one drawn as it is.
+#[test]
+fn a_mirrored_turn_is_the_turn_drawn_the_other_way() {
+    for (r, half) in [(1.0, 0.00482), (10.0, 0.5)] {
+        for (name, patch) in patches(r, half) {
+            if patch.frames != Frames::Shell(1) || patch.straight {
+                continue;
+            }
+            for (writer, theirs) in [("test", false), ("SolidCraft IGES 5.3", true)] {
+                let drawn = Patch {
+                    way: -patch.way,
+                    frames: Frames::Plain,
+                    ..patch
+                };
+                let [a, b] = [&patch, &drawn].map(|p| {
+                    let text = p.file(theirs).text_by(writer, "2,2HMM", "1.0E-6");
+                    face_side(&name, &text)
+                });
+                assert_eq!(a, b, "{name} by {writer:?}");
+            }
+        }
+    }
+}
+
+/// Half a ball, its dome written as an arc turned about the axis (120) and the whole solid (186)
+/// placed by a mirror: its volume, and nothing for the full check to find. The arc runs up from the
+/// rim, so the turn goes down for the dome's normal to be outward by the standard, and up by
+/// solidcore's files.
+#[test]
+fn a_mirrored_solid_with_a_turned_arc_keeps_its_volume() {
+    let frame = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let dome = {
+        let ball = run(|cx| scx_make::sphere(&frame(0.0), mm(2.0), cx)).unwrap();
+        let can = run(|cx| scx_make::cylinder(&frame(0.0), mm(3.0), mm(3.0), cx)).unwrap();
+        let common = scx_boolean::BooleanOp::Intersect;
+        run(|cx| scx_boolean::boolean(&ball.body, &can.body, common, cx))
+            .unwrap()
+            .body
+    };
+    let text = write(&dome, "Dome");
+    for frames in [None, Some(0), Some(1), Some(2)] {
+        for (writer, theirs) in [("test", false), ("SolidCraft IGES 5.3", true)] {
+            let name = format!("mirror {frames:?} by {writer:?}");
+            let mut f = entities_of(&text);
+            let up = if theirs { 1.0 } else { -1.0 };
+            let axis = f.line([0.0; 3], [0.0, 0.0, up]);
+            let xf = f.add(
+                124,
+                0,
+                0,
+                &Iges::reals(&[1., 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0.]),
+            );
+            let arc = f.add(
+                100,
+                0,
+                xf,
+                &Iges::reals(&[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0]),
+            );
+            let walls: Vec<usize> = (0..f.ents.len()).filter(|&i| f.ents[i].0 == 196).collect();
+            let [wall] = walls[..] else {
+                panic!("{name}: {walls:?}");
+            };
+            f.ents[wall] = (120, 0, 0, format!("120,{axis},{arc},0.0,{:?};", 2.0 * PI));
+            if let Some(k) = frames {
+                let side = |i: usize| if i == k { -1.0 } else { 1.0 };
+                let m = [
+                    side(0),
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                    side(1),
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                    side(2),
+                    0.,
+                ];
+                let xf = f.add(124, 0, 0, &Iges::reals(&m));
+                f.ents.iter_mut().find(|e| e.0 == 186).unwrap().2 = xf;
+            }
+            let (imp, tr) = import_all(&f.text_by(writer, "2,2HMM", "1.0E-6"));
+            assert!(tr.skipped.is_empty(), "{name}: {:?}", tr.skipped);
+            let [built] = &imp.built[..] else {
+                panic!("{name}: {:?}", imp.unbuilt);
+            };
+            close(vol(&built.body), 16.0 * PI / 3.0, 1e-9);
+            let full = run(|cx| scx_check::check(&built.body, cx, scx_check::Scope::Full));
+            assert!(full.as_ref().unwrap().list.is_empty(), "{name}: {full:?}");
         }
     }
 }
@@ -3440,7 +3643,7 @@ fn a_turned_arcs_side_is_by_the_standard_wherever_it_is() {
 /// The patches near the origin build as they are: their closed forms' areas.
 #[test]
 fn a_turned_arcs_sheet_has_its_closed_form_area() {
-    for (name, patch) in patches(10.0, 0.5).filter(|(_, p)| p.far == 0.0) {
+    for (name, patch) in patches(10.0, 0.5).into_iter().filter(|(_, p)| p.far == 0.0) {
         for (writer, theirs) in [("test", false), ("SolidCraft IGES 5.3", true)] {
             let text = patch.file(theirs).text_by(writer, "2,2HMM", "1.0E-6");
             let (imp, tr) = import_all(&text);
@@ -3471,6 +3674,8 @@ fn a_turned_arc_past_its_axis_is_refused_by_name() {
             to,
             way: 1.0,
             far,
+            straight: false,
+            frames: Frames::Plain,
         };
         let f = read(&patch.file(false).text(), 1 << 20).unwrap();
         let said = match to_step(&f) {

@@ -1001,22 +1001,30 @@ impl<'f> Tr<'f> {
     /// side is the one of the axis the arc lies on in its plane. It is taken from the placed
     /// directions, not from points: far out those keep nothing of a short arc's bend.
     ///
+    /// A placement of the turn that mirrors (the entity's own and those round it) carries the way
+    /// round to the one against a right-handed turn about the placed axis, which is how STEP turns.
+    /// It counts once, whatever the generatrix is. The generatrix' own frame does not count: where
+    /// that one mirrors, `T` and `n` have it.
+    ///
     /// solidcore writes a revolution's faces about STEP's normal. Its files say so by their
     /// preprocessor ([`SOLIDCORE`]), and are read as they are meant.
     ///
     /// # Errors
     ///
-    /// [`IgesError::Unsupported`] for a sphere's arc that is on both sides of the axis, or nowhere off
-    /// it, by more than the sewing tolerance: its normal has no one side.
+    /// [`IgesError::Unsupported`] for a sphere's arc that genuinely crosses the axis, as its normal is
+    /// outward on one side and inward on the other, and for one that is nowhere off the axis. An
+    /// excursion to a side within the larger of the sewing tolerance and the radius times 1e-9 is
+    /// neglected, so an arc may end at a pole.
     fn other_way_round(&self, seq: i64, xf: &Xf, made: &Surface) -> R<bool> {
         if self.de(seq)?.typ != 120 {
             return Ok(false);
         }
-        let theirs = self.f.global.preprocessor == SOLIDCORE;
-        if !matches!(made, Surface::Sphere { .. } | Surface::Torus { .. }) {
-            return Ok(!theirs);
-        }
         let x = xf.then(&self.own_xf(seq)?);
+        // solidcore's normal and a mirrored turn's are each the other one.
+        let turned = (self.f.global.preprocessor == SOLIDCORE) != x.mirrors();
+        if !matches!(made, Surface::Sphere { .. } | Surface::Torus { .. }) {
+            return Ok(!turned);
+        }
         let (axis, generatrix) = (self.i(seq, 1)?, self.i(seq, 2)?);
         let ax_x = x.then(&self.own_xf(axis)?);
         let d = ax_x.dir(sub(self.pt(axis, 4)?, self.pt(axis, 1)?));
@@ -1038,7 +1046,7 @@ impl<'f> Tr<'f> {
                 _ => return Err(self.unsupported(generatrix)),
             }
         };
-        Ok(inward != theirs)
+        Ok(inward != turned)
     }
 
     /// A surface of revolution (120) whose generatrix is the circular arc `seq`, about the axis
