@@ -27955,10 +27955,6 @@ pub(crate) fn once_general_hole(
 
 /// [`once`] past its corner refusals.
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one pass of the blend: corners, chains and caps, then the draft they are written in"
-)]
 fn once_routed(
     body: &Brep,
     plan: &Plan,
@@ -27985,6 +27981,10 @@ fn once_routed(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass of the blend: corners, chains and caps, then the draft they are written in"
+)]
 fn once_routed_with(
     body: &Brep,
     plan: &Plan,

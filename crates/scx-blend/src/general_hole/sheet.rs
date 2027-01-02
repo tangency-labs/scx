@@ -22,7 +22,7 @@
 //! - **Stage 2 (same-sign convexity height QP + SIP exchange):** on same-sign corners
 //!   (`bulge_away_from`), elevates the Stage 1 nets identically to degree `(7, 7)`, freezes
 //!   Stage 1's smooth transverse parameterization and outer rows `6..=7`, and solves a strictly
-//!   convex interior height QP (`scx_num::qp::dual_qp` over exact affine second-fundamental-form
+//!   convex interior height QP (`scx_num::qp::dual_qp_until` over exact affine second-fundamental-form
 //!   rows with deterministic Bernstein SIP cutting-plane refinement) so every sector bends
 //!   strictly one way with zero hollow and zero overhang.
 
@@ -43,7 +43,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::matrix::Matrix;
-use scx_num::qp::{DenseRows, QpError, QpOutcome, QpRows, dual_qp};
+use scx_num::qp::{DenseRows, QpError, QpOutcome, QpRows, dual_qp_until};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector};
@@ -1252,12 +1252,12 @@ struct SolvedNets {
 /// shifted, normalized coordinates and returns both the final world-space homogeneous [`HomNet`]s
 /// and the full-precision pre-shift corner-local nets:
 /// - **Stage 1 (degree `(5, 5)`):** global exact-`G^1` 3D thin-plate + light membrane energy QP
-///   (`dual_qp`), subject to positive cylinder steps and supporting face/cylinder half-spaces on
+///   (`dual_qp_until`), subject to positive cylinder steps and supporting face/cylinder half-spaces on
 ///   same-sign corners.
 /// - **Stage 2 (same-sign corners only, elevated to degree `(7, 7)`):** raises the exact Stage 1
 ///   rational nets identically to degree `(7, 7)`, freezes Stage 1's transverse `(X, Y)`
 ///   parameterization and outer rows `6..=7`, and solves a strictly convex height QP
-///   ([`PointConvexRows`] + [`dual_qp`] with deterministic Bernstein SIP refinement) so every
+///   ([`PointConvexRows`] + [`dual_qp_until`] with deterministic Bernstein SIP refinement) so every
 ///   sector bends strictly one way.
 #[allow(clippy::too_many_lines)]
 fn solve_control_nets(
@@ -2090,8 +2090,14 @@ fn solve_control_nets(
     let Some(dense_rows) = DenseRows::new(&c_mat, &b_vals) else {
         return Err(GeneralHoleError::DegenerateBoundary { side: 0 });
     };
-    let stage1 = dual_qp(&g_mat, &g_vec, &dense_rows, 1.0e-12)
-        .map_err(|_| GeneralHoleError::DegenerateBoundary { side: 0 })?;
+    let stage1 = match dual_qp_until(&g_mat, &g_vec, &dense_rows, 1.0e-12, stop) {
+        Ok(s) => s,
+        Err(QpError::Stopped) => return Err(GeneralHoleError::Stopped),
+        Err(QpError::Dimensions | QpError::Defect) => {
+            return Err(GeneralHoleError::DegenerateBoundary { side: 0 });
+        }
+    };
+    budget.charge(stage1.work.steps as u64)?;
     let QpOutcome::Solved(x_sol) = stage1.outcome else {
         return Err(GeneralHoleError::DegenerateBoundary { side: 0 });
     };
@@ -2116,7 +2122,7 @@ fn solve_control_nets(
     // 5. Stage 2 (same-sign corners only): elevate Stage 1 nets identically from degree (5, 5)
     //    to degree (STAGE2_DEG, STAGE2_DEG), freeze Stage 1's transverse (X, Y) parameterization
     //    and exact outer rows/cols (deg - 1)..=deg, and solve a strictly convex interior height
-    //    QP using `PointConvexRows` + `dual_qp` with deterministic Bernstein SIP refinement.
+    //    QP using `PointConvexRows` + `dual_qp_until` with deterministic Bernstein SIP refinement.
     let final_deg = if let Some(e_away) = input.bulge_away_from {
         for hnet in &mut norm_hom {
             for _ in 5..STAGE2_DEG {
@@ -2305,8 +2311,8 @@ fn add_g1_station_energy(
 
 /// Stage 2 (same-sign corners): solves a strictly convex interior height QP over the `G^1` height
 /// degrees of freedom of the degree-`(deg, deg)` elevated rational nets (outer rows and cols
-/// `(deg - 1)..=deg` fixed, exact spoke `G^1` preserved) using [`PointConvexRows`] + [`dual_qp`]
-/// and deterministic Bernstein SIP cutting-plane refinement.
+/// `(deg - 1)..=deg` fixed, exact spoke `G^1` preserved) using [`PointConvexRows`] +
+/// [`dual_qp_until`] and deterministic Bernstein SIP cutting-plane refinement.
 #[allow(clippy::too_many_lines)]
 fn solve_stage2_convex_heights(
     deg: usize,
@@ -2571,9 +2577,12 @@ fn solve_stage2_convex_heights(
     for round in 0..MAX_SIP_ROUNDS {
         stop.check()?;
         budget.charge(n as u64)?;
-        let Ok(solve) = dual_qp(&gz_mat, &gz_vec, &rows, 1.0e-12) else {
-            break;
+        let solve = match dual_qp_until(&gz_mat, &gz_vec, &rows, 1.0e-12, stop) {
+            Ok(s) => s,
+            Err(QpError::Stopped) => return Err(GeneralHoleError::Stopped),
+            Err(QpError::Dimensions | QpError::Defect) => break,
         };
+        budget.charge(solve.work.steps as u64)?;
         let QpOutcome::Solved(dz) = solve.outcome else {
             break;
         };
@@ -2908,16 +2917,17 @@ struct ConvexSample {
 
 /// Lazy [`QpRows`] source enforcing `side * d^T Q(u, v; dz) d - t * margin >= 0` with
 /// `0 <= t <= 1` over all Stage 2 sample points and directions.
-struct PointConvexRows {
+struct PointConvexRows<'a> {
     /// Index of the soft-margin variable `t` (total unknowns = `t_var + 1`).
     t_var: usize,
     dirs: Vec<[f64; 3]>,
     samples: Vec<ConvexSample>,
     sector_signs: Vec<f64>,
     built: AtomicUsize,
+    stop: &'a Stop,
 }
 
-impl QpRows for PointConvexRows {
+impl QpRows for PointConvexRows<'_> {
     fn slot_count(&self) -> usize {
         self.samples.len() * self.dirs.len() + 2
     }
@@ -3003,6 +3013,7 @@ impl QpRows for PointConvexRows {
         let mut scratch = Vec::new();
 
         for (s_idx, sample) in self.samples.iter().enumerate() {
+            self.stop.check().map_err(|_| QpError::Stopped)?;
             let mut lmn = sample.base;
             let mut mag = [lmn[0].abs(), lmn[1].abs(), lmn[2].abs()];
             for &(var, g) in &sample.grad {
@@ -3384,15 +3395,15 @@ fn build_convex_sample(
 
 /// Builds the exact affine [`PointConvexRows`] for all `N` sectors on `STAGE2_GRID`.
 /// Returns `Ok(None)` if any sector's orientation `o` changes sign across the sample grid.
-fn build_point_convex_rows(
+fn build_point_convex_rows<'a>(
     deg: usize,
     e_vec: Vec3,
     norm_hom: &[HomNet],
     z_nets: &[Vec<LinScalar>],
     t_var: usize,
     budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<PointConvexRows>, GeneralHoleError> {
+    stop: &'a Stop,
+) -> Result<Option<PointConvexRows<'a>>, GeneralHoleError> {
     let n = norm_hom.len();
     let jets: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = STAGE2_GRID
         .iter()
@@ -3450,6 +3461,7 @@ fn build_point_convex_rows(
         samples,
         sector_signs,
         built: AtomicUsize::new(0),
+        stop,
     }))
 }
 
@@ -3621,4 +3633,33 @@ fn line_use(
 
 fn make_err(e: impl Into<MakeError>) -> GeneralHoleError {
     GeneralHoleError::Sheet(Box::new(PatchError::Make(e.into())))
+}
+
+#[cfg(test)]
+mod qp_stop_tests {
+    use super::*;
+
+    #[test]
+    fn point_convex_rows_violated_honours_stop() {
+        let stop = Stop::new();
+        stop.set();
+        let rows = PointConvexRows {
+            t_var: 1,
+            dirs: vec![[1.0, 0.0, 0.0]],
+            samples: vec![ConvexSample {
+                side: 1.0,
+                base: [-1.0, 0.0, -1.0],
+                grad: vec![(0, [1.0, 0.0, 1.0])],
+                ctrl_gram: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                margin: 1.0e-3,
+                scale: 1.0,
+            }],
+            sector_signs: vec![1.0],
+            built: AtomicUsize::new(0),
+            stop: &stop,
+        };
+        let taken = vec![false; rows.slot_count()];
+        let res = rows.violated(&[0.0, 0.0], 1.0e-12, &taken);
+        assert_eq!(res, Err(QpError::Stopped));
+    }
 }

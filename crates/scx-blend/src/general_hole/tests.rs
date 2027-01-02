@@ -4853,3 +4853,73 @@ fn review5_point4_chamfer_beside_rounds_1_2_3_skipped_halves() {
         gh.outer_seams.skipped_g1_halves, blended.done.report.work
     );
 }
+
+/// Review #5 Point 1 (`dual_qp_until` on Release 0.14.0):
+/// 1. A triggered `Stop` returns `GeneralHoleError::Stopped` from `build_sheet` (with 0 work
+///    charged) and `InsertError::Stopped` from `blend_with_general_hole`, never `DegenerateBoundary`
+///    or `BulgeUndecided`.
+/// 2. `build_sheet` charges the `dual_qp_until` active-set steps on both Stage 1 and Stage 2, and
+///    short-circuits with `GeneralHoleError::Exhausted` when the budget is one unit short.
+#[test]
+fn review5_point1_dual_qp_until_stop_and_budget() {
+    use crate::InsertError;
+
+    let clear = Stop::new();
+    let set = Stop::new();
+    set.set();
+    let doc = Document::default();
+    let (cube, asks, _hole, input) = box_corner_hole([1.0, 2.0, 3.0]);
+    let eval = HoleEvaluator::new(&input).unwrap();
+
+    // 1. Triggered Stop on `build_sheet` and `blend_with_general_hole`.
+    let mut b_stop = Budget::new(100_000);
+    let err_sheet = build_sheet(&input, &eval, doc, &mut b_stop, &set).unwrap_err();
+    assert!(
+        matches!(err_sheet, GeneralHoleError::Stopped),
+        "expected GeneralHoleError::Stopped, got {err_sheet:?}"
+    );
+    assert_eq!(b_stop.used(), 0, "stopped build_sheet must charge 0 work");
+
+    let opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+    let mut b_bl_stop = Budget::new(100_000);
+    let err_bl_stop = PlainCx::metered(&mut b_bl_stop, &doc, &set, |cx| {
+        blend_with_general_hole(&cube, &asks, &opts, cx)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err_bl_stop, InsertError::Stopped),
+        "expected InsertError::Stopped, got {err_bl_stop:?}"
+    );
+
+    // 2. Measure exact `build_sheet` cost (including Stage 1 + Stage 2 `dual_qp_until` steps)
+    //    and verify a limit 1 unit short returns `Exhausted` rather than `DegenerateBoundary`.
+    let mut b_full = Budget::unlimited();
+    let built = build_sheet(&input, &eval, doc, &mut b_full, &clear).unwrap();
+    assert_eq!(built.surfaces.len(), 6);
+    let exact_cost = b_full.used();
+    assert!(
+        exact_cost > 100,
+        "build_sheet must charge Stage 1 + Stage 2 QP steps, got {exact_cost}"
+    );
+
+    let mut b_short = Budget::new(exact_cost - 1);
+    let err_short = build_sheet(&input, &eval, doc, &mut b_short, &clear).unwrap_err();
+    assert!(
+        matches!(err_short, GeneralHoleError::Exhausted(_)),
+        "expected GeneralHoleError::Exhausted at limit {}, got {err_short:?}",
+        exact_cost - 1
+    );
+
+    // Exact budget succeeds.
+    let mut b_exact = Budget::new(exact_cost);
+    let built_exact = build_sheet(&input, &eval, doc, &mut b_exact, &clear).unwrap();
+    assert_eq!(built_exact.surfaces.len(), 6);
+    assert_eq!(b_exact.used(), exact_cost);
+
+    eprintln!(
+        "[Review5 Point 1 dual_qp_until] build_sheet exact_cost={exact_cost} (stop+budget OK)"
+    );
+}
