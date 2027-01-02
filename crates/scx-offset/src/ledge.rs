@@ -24,8 +24,8 @@
 //! **How.** Between a flat ledge, side and opening with no curved face at the place, the missing piece is worked out
 //! from the planes and added to the shell by itself ([`Piece`]), as the reference closes its hollow there: the rest of the
 //! part is not built again and its faces, curved or not, do not matter (row `PF14065`). Else the second shell is made and united
-//! with the first (row `PF13047`): nothing in that reads the kind of a surface. Inwards, where a curved face is at the place and
-//! the side is flat with every face beside it square to it, as the end of a round bar that leans out of the opening, the wall
+//! with the first (row `PF13047`): nothing in that reads the kind of a surface. Inwards, where the ledge is a cylinder and the
+//! side its flat end with every face beside it square to it, as a round bar that leans out of the opening has, the wall
 //! behind the side is the straight prism over it ([`whole_wall`], row `PF10439`): the side's inset may run past the opening where
 //! the side did not, which the second shell has no faces for. Which one is told from the part, before any of them.
 //!
@@ -76,7 +76,7 @@ pub(crate) struct Ledge {
     under: Vec<Under>,
     /// What can be lacking under it, where that is between planes alone.
     piece: Option<Piece>,
-    /// Whether the side is flat and every face beside it stands square to it ([`Flats::straight`]).
+    /// Whether it is round and the side is its flat end, every face beside which stands square to it ([`Flats::straight`]).
     straight: bool,
 }
 
@@ -1253,8 +1253,8 @@ impl Flats {
         Ok(Some((piece, stands < Curved::Touches)))
     }
 
-    /// Whether the side `f` is flat and every face beside it a plane or a cylinder that stands square to it, as the flat
-    /// end of a round bar: the wall behind it is then the straight prism over it, as far as the body goes.
+    /// Whether the ledge `l` is a cylinder and the side `f` its flat end, every face beside that a plane or a cylinder that
+    /// stands square to it: the wall behind the side is then the straight prism over it, as far as the body goes.
     ///
     /// # Errors
     ///
@@ -1262,10 +1262,13 @@ impl Flats {
     fn straight(
         &mut self,
         body: &Brep,
-        f: FaceId,
+        [l, f]: [FaceId; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
+        if !matches!(body.face(l).map(Face::surface), Some(Surface::Cylinder(_))) {
+            return Ok(false);
+        }
         let (Some(side), Some((_, n))) = (body.face(f), self.of(body, f, budget, stop)?) else {
             return Ok(false);
         };
@@ -1433,8 +1436,9 @@ pub(crate) fn narrow(
                         }
                         None => None,
                     };
-                    let straight =
-                        piece.is_none() && turn > 0.0 && flats.straight(body, f, budget, stop)?;
+                    let straight = piece.is_none()
+                        && turn > 0.0
+                        && flats.straight(body, [l, f], budget, stop)?;
                     out.push(Ledge {
                         face: l,
                         beside: [f, o],
