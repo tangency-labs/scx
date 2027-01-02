@@ -45,7 +45,7 @@ use scx_curve::CurveError;
 use scx_nurbs_surface::net_edit::{Index, MAX_NET_POINTS, NetEditError};
 use scx_nurbs_surface::offset_field::{FieldError, Locks, OffsetField, moved_sides};
 
-use scx_nurbs_surface::{Boundary, NurbsSurface};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 
 use super::{
     FaceNet, Form, NetMoved, NetRefusal, NetUnsupported, edit_net, follow_and_splice, on_side, zone,
@@ -148,7 +148,7 @@ pub fn field_face(
     let after = displaced.points();
     let (rows, cols) = (after.nrows(), after.ncols());
     let other_net = (rows, cols) != net.dims();
-    if other_net && !alone(body, &net, form, &moved) {
+    if other_net && !alone(body, &net, form, &moved, cx)? {
         return Err(NetUnsupported::NetChanged(face).into());
     }
     let sides = [
@@ -187,49 +187,74 @@ pub fn field_face(
     follow_and_splice(body, face, (net, form), displaced, &picked, cx)
 }
 
-/// Pays a unit for each point of the net `field` and `surface` make together, before it is
-/// built, and refuses one of more than [`MAX_NET_POINTS`]. A field on the surface's own net adds
-/// none, and a rational surface takes no other ([`OffsetField::apply`]).
+/// Pays a unit for each knot of both nets before they are read, and one for each point of the net
+/// `field` and `surface` make together before it is built, and refuses one of more than
+/// [`MAX_NET_POINTS`]. A field on the surface's own net adds none, and a rational surface takes no
+/// other ([`OffsetField::apply`]).
 fn pay(field: &OffsetField, surface: &NurbsSurface<3>, cx: &mut Cx<'_>) -> Result<(), LocalError> {
     if surface.is_rational() || field.on_net(surface) {
         return Ok(());
     }
+    let knots = [ParamAxis::U, ParamAxis::V].map(|a| surface.knots(a).len() + field.knots(a).len());
+    charge(knots.iter().sum(), cx)?;
     let [rows, cols] = field.joint_dims(surface).unwrap_or([usize::MAX; 2]);
     let points = rows.checked_mul(cols).filter(|&n| n <= MAX_NET_POINTS);
     let Some(points) = points else {
         return Err(NetEditError::NetSize { rows, cols }.into());
     };
+    charge(points, cx)
+}
+
+/// Pays `units` before the work they stand for, and looks at the stop.
+fn charge(units: usize, cx: &mut Cx<'_>) -> Result<(), LocalError> {
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget = cx.budget();
-    let paid = budget.charge(points as u64);
+    let paid = budget.charge(units as u64);
     cx.scratch.note_charged(budget.used());
     // No report carries it, as for the picks of a draft.
     cx.scratch.note_unreported(budget.used());
-    paid.map_err(|e| LocalDefect::Curve(CurveError::from(e)))?;
-    cx.stop.check().map_err(|_| LocalError::Stopped)
+    paid.map_err(|e| LocalDefect::Curve(CurveError::from(e)).into())
 }
 
 /// Whether the sides `moved` of the face of `net` can take a displacement on another net: each is
 /// one edge that only this face uses, and where a corner moves (both sides at it do) no edge but
 /// the face's own ends at its vertex. Only a face on a NURBS surface of its own: an analytic
-/// face's form is rational as a rule, and a plane's spline is made of its edges.
-fn alone(body: &Brep, net: &FaceNet, form: Form, moved: &[Boundary]) -> bool {
-    form == Form::Own
-        && moved.iter().all(|side| {
-            let mut on = net.sides.iter().filter(|(_, s)| s == side);
-            let (Some(&(id, _)), None) = (on.next(), on.next()) else {
-                return false;
-            };
-            let Some(edge) = body.edge(id) else {
-                return false;
-            };
-            let single = edge.uses().count() == 1 && !matches!(edge.shape(), EdgeShape::Collapsed);
-            single
-                && edge.ends().iter().all(|&v| {
-                    let mut at = body.edges().filter(|e| e.ends().contains(&v));
-                    let still = net.sides.iter().any(|&(e, s)| {
-                        !moved.contains(&s) && body.edge(e).is_some_and(|e| e.ends().contains(&v))
-                    });
-                    still || at.all(|e| net.side(e.id()).is_some())
-                })
-        })
+/// face's form is rational as a rule, and a plane's spline is made of its edges. The body's edges
+/// are paid for each time they are read.
+fn alone(
+    body: &Brep,
+    net: &FaceNet,
+    form: Form,
+    moved: &[Boundary],
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    if form != Form::Own {
+        return Ok(false);
+    }
+    for side in moved {
+        let mut on = net.sides.iter().filter(|(_, s)| s == side);
+        let (Some(&(id, _)), None) = (on.next(), on.next()) else {
+            return Ok(false);
+        };
+        let Some(edge) = body.edge(id) else {
+            return Ok(false);
+        };
+        if edge.uses().count() != 1 || matches!(edge.shape(), EdgeShape::Collapsed) {
+            return Ok(false);
+        }
+        for v in edge.ends() {
+            let still = net.sides.iter().any(|&(e, s)| {
+                !moved.contains(&s) && body.edge(e).is_some_and(|e| e.ends().contains(&v))
+            });
+            if still {
+                continue;
+            }
+            charge(body.edges().len(), cx)?;
+            let mut at = body.edges().filter(|e| e.ends().contains(&v));
+            if at.any(|e| net.side(e.id()).is_none()) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }

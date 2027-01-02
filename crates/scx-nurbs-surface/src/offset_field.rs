@@ -309,19 +309,44 @@ fn multiplicities(knots: &[f64], tol: f64) -> Vec<(f64, usize)> {
     out
 }
 
+/// [`multiplicities`] of the knots raised by `more` degrees: every distinct value is held `more`
+/// times more.
+fn raised_multiplicities(knots: &[f64], tol: f64, more: usize) -> Vec<(f64, usize)> {
+    let mut all = multiplicities(knots, tol);
+    for (value, count) in &mut all {
+        let from = knots.partition_point(|k| k < value);
+        let own = knots.get(from..from + *count).unwrap_or_default();
+        let steps = own.iter().zip(own.iter().skip(1));
+        *count += more * (1 + steps.filter(|(a, b)| a < b).count());
+    }
+    all
+}
+
 /// The inner knots `a` lacks to hold every knot of `b` at its multiplicity in `b` (a value
 /// within `tol` of one of `a`'s taken as `a`'s own), each value with how many times.
 fn missing(a: &[f64], b: &[f64], tol: f64) -> Vec<(f64, usize)> {
-    let have = multiplicities(a, tol);
     let (Some(&first), Some(&last)) = (a.first(), a.last()) else {
         return Vec::new();
     };
+    let (have, needed) = (multiplicities(a, tol), multiplicities(b, tol));
+    lacking(&have, &needed, [first, last], tol)
+}
+
+/// [`missing`] for knots given by their [`multiplicities`]. Within `tol` of an end, `first` or
+/// `last`, nothing is lacking, however many knots are needed there.
+fn lacking(
+    have: &[(f64, usize)],
+    needed: &[(f64, usize)],
+    [first, last]: [f64; 2],
+    tol: f64,
+) -> Vec<(f64, usize)> {
     let mut out = Vec::new();
-    for (value, need) in multiplicities(b, tol) {
+    for &(value, need) in needed {
         if (value - first).abs() <= tol || (value - last).abs() <= tol {
             continue;
         }
-        let own = have.iter().find(|(v, _)| (v - value).abs() <= tol);
+        let at = have.partition_point(|&(v, _)| value - v > tol);
+        let own = have.get(at).filter(|(v, _)| (v - value).abs() <= tol);
         let at = own.map_or(value, |&(v, _)| v);
         let count = own.map_or(0, |&(_, c)| c);
         let times = need.saturating_sub(count);
@@ -432,18 +457,16 @@ impl OffsetField {
     }
 
     /// Whether the field is known to be made on another parameter box than `base` has: an end
-    /// farther off than the knots' rounding. `false` for a field that holds no box, whatever
-    /// `base`'s is.
+    /// farther off than [`KNOT_TOL`] of the box's width along that axis, the narrower of the two,
+    /// wherever the box lies. `false` for a field that holds no box, whatever `base`'s is.
     #[must_use]
     pub fn range_changed(&self, base: &NurbsSurface<3>) -> bool {
         let (Some(was), Some(now)) = (self.range, range_of(base)) else {
             return false;
         };
-        was.iter().zip(&now).any(|(was, now)| {
-            let scale = now.iter().chain(was).fold(1.0_f64, |m, x| m.max(x.abs()));
-            was.iter()
-                .zip(now)
-                .any(|(x, y)| (x - y).abs() > KNOT_TOL * scale)
+        was.iter().zip(&now).any(|(&[a, b], &[c, d])| {
+            let tol = KNOT_TOL * (b - a).min(d - c);
+            (a - c).abs() > tol || (b - d).abs() > tol
         })
     }
 
@@ -691,43 +714,25 @@ impl OffsetField {
     }
 
     /// How many points the net of [`Self::apply`] on a polynomial `base` has, `[rows, columns]`,
-    /// counted from both nets' knots before any is inserted: along each axis, at the higher of
-    /// both degrees `p`, `p + 1` and each inner knot of either at the higher of its
-    /// multiplicities there. `None` past the count's range.
+    /// counted from both nets' knots before any is raised or inserted: along each axis the knots
+    /// of either at the higher of both degrees, and those it lacks of the other's. Where the two
+    /// don't come out alike, and [`Self::apply`] refuses them, it is the longer one. `None` past
+    /// the count's range.
     #[must_use]
     pub fn joint_dims(&self, base: &NurbsSurface<3>) -> Option<[usize; 2]> {
         let along = |axis: ParamAxis, mine: &KnotVector| -> Option<usize> {
             let theirs = base.knot_vector(axis);
-            let (lo, hi) = (*theirs.knots().first()?, *theirs.knots().last()?);
-            let tol = KNOT_TOL * (hi - lo).abs().max(1.0);
+            let ends = [*theirs.knots().first()?, *theirs.knots().last()?];
+            let tol = KNOT_TOL * (ends[1] - ends[0]).abs().max(1.0);
             let p = theirs.degree().max(mine.degree());
-            let inner = |knots: &[f64], degree: usize| {
-                let mut all = multiplicities(knots, tol);
-                all.retain(|&(k, _)| (k - lo).abs() > tol && (k - hi).abs() > tol);
-                for (_, m) in &mut all {
-                    *m += p - degree;
-                }
-                all
+            let a = raised_multiplicities(theirs.knots(), tol, p - theirs.degree());
+            let b = raised_multiplicities(&mapped(mine.knots(), ends), tol, p - mine.degree());
+            let held = |own: &[(f64, usize)], other: &[(f64, usize)]| {
+                let more = lacking(own, other, ends, tol);
+                let mut all = own.iter().chain(&more).map(|&(_, m)| m);
+                all.try_fold(0_usize, usize::checked_add)
             };
-            let mut all = inner(theirs.knots(), theirs.degree());
-            all.extend(inner(&mapped(mine.knots(), [lo, hi]), mine.degree()));
-            all.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut count = p.checked_add(1)?;
-            let mut last: Option<(f64, usize)> = None;
-            for (k, m) in all {
-                match last {
-                    // One knot of both: the higher of the two multiplicities, once.
-                    Some((at, had)) if (k - at).abs() <= tol => {
-                        count = count.checked_add(m.saturating_sub(had))?;
-                        last = Some((at, had.max(m)));
-                    }
-                    _ => {
-                        count = count.checked_add(m)?;
-                        last = Some((k, m));
-                    }
-                }
-            }
-            Some(count)
+            held(&a, &b)?.max(held(&b, &a)?).checked_sub(p + 1)
         };
         let [u, v] = &self.knots;
         Some([along(ParamAxis::U, u)?, along(ParamAxis::V, v)?])

@@ -464,3 +464,82 @@ fn points_moved_by_their_weights_add_up() {
     }
     assert_eq!(still.plus(&weights, up, locks).unwrap(), one);
 }
+
+/// A flat sheet of degree 1 both ways on the knots `u` and `v` (ends once), one point for each.
+fn flat(u: &[f64], v: &[f64]) -> NurbsSurface<3> {
+    let clamped = |k: &[f64]| {
+        let k = [&k[..1], k, &k[k.len() - 1..]].concat();
+        KnotVector::new(1, k).unwrap()
+    };
+    let points = (0..u.len()).flat_map(|i| (0..v.len()).map(move |j| [i as f64, j as f64, 0.0]));
+    let net = Net::new(u.len(), v.len(), points.collect()).unwrap();
+    NurbsSurface::new(clamped(u), clamped(v), net, None).unwrap()
+}
+
+/// The net's size is told as it is built, also where a whole group of knots lies within their
+/// rounding of an end: a range 5e-13 long, and a range of 1 with every inner knot in its first
+/// 5e-13. None of these knots is put in from the other net, but each net has its own.
+#[test]
+fn the_size_of_a_net_counts_the_knots_within_rounding_of_an_end() {
+    let even = |n: usize| move |k: usize| k as f64 / (n - 1) as f64;
+    let evenly = |n: usize| (0..n).map(even(n)).collect::<Vec<f64>>();
+    let other = |n: usize| {
+        let mut k = evenly(n);
+        k[n / 2 - 1] += 1e-4;
+        k
+    };
+    let short = |n: usize| evenly(n).iter().map(|t| 5e-13 * t).collect::<Vec<f64>>();
+    let bunched = |n: usize| {
+        let mut k: Vec<f64> = (0..n).map(|k| 5e-13 * even(n)(k)).collect();
+        k[n - 1] = 1.0;
+        k
+    };
+    let field = |u: &[f64], v: &[f64]| {
+        OffsetField::from_moves(&flat(u, v), &[((1, 1), [0.0, 0.0, 1.0])], Locks::default())
+            .unwrap()
+    };
+    let large = flat(&other(1024), &short(1024));
+    let on = field(&evenly(1024), &evenly(1024));
+    assert_eq!(on.joint_dims(&large), Some([1025, 1024]));
+    for (base, on, dims) in [
+        (
+            flat(&other(32), &short(32)),
+            field(&evenly(32), &evenly(32)),
+            [33, 32],
+        ),
+        (
+            flat(&evenly(2), &bunched(512)),
+            field(&evenly(3), &bunched(512)),
+            [3, 512],
+        ),
+    ] {
+        assert_eq!(on.joint_dims(&base), Some(dims));
+        let built = on.apply(&base).unwrap();
+        assert_eq!([built.points().nrows(), built.points().ncols()], dims);
+        // and with one of them raised first
+        let raised = base.elevate(ParamAxis::V, 2).unwrap();
+        let built = on.apply(&raised).unwrap();
+        let dims = [built.points().nrows(), built.points().ncols()];
+        assert_eq!(on.joint_dims(&raised), Some(dims));
+    }
+}
+
+/// Another range is told in units of its width, wherever it lies and however narrow it is.
+#[test]
+fn another_range_is_told_by_its_width() {
+    let on = |v: [f64; 2]| flat(&[0.0, 1.0], &v);
+    for (was, now, changed) in [
+        ([0.0, 1.0], [0.0, 1.5], true),
+        ([1e12, 1e12 + 1.0], [1e12, 1e12 + 1.5], true),
+        ([1e12, 1e12 + 1.0], [1e12, 1e12 + 1.0], false),
+        ([1e12, 1e12 + 1.0], [1e12 + 1.0, 1e12 + 2.0], true),
+        ([0.0, 1e-13], [0.0, 1.5e-13], true),
+        ([0.0, 1e-13], [0.0, 1e-13], false),
+        ([3.0, 5.0], [3.0, 5.0 + 1e-12], false),
+        ([3.0, 5.0], [3.0, 5.0 + 4e-12], true),
+    ] {
+        let moves = [((0, 0), [0.0, 0.0, 1.0])];
+        let field = OffsetField::from_moves(&on(was), &moves, Locks::default()).unwrap();
+        assert_eq!(field.range_changed(&on(now)), changed, "{was:?} {now:?}");
+    }
+}

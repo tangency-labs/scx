@@ -511,7 +511,42 @@ fn the_net_of_both_is_paid_for_before_it_is_built() {
     let (made, charged) = run(u64::MAX);
     let net = nurbs_of(&made.unwrap().body, g);
     assert_eq!((net.points().nrows(), net.points().ncols()), (20, 30));
-    assert!(charged >= 20 * 30, "{charged}");
+    // the points, and before them the knots of both nets
+    assert!(charged >= 20 * 30 + (4 + 32) + (22 + 4), "{charged}");
+}
+
+/// A range far from 0 is known to have changed as well as one at it: the free side of the panel moved
+/// on `v` from 1e12 to 1e12 + 1 is refused on 1e12 to 1e12 + 1.5, and a move of the inside is named.
+#[test]
+fn a_range_that_changed_far_from_zero_is_not_missed() {
+    let on = |wide: f64| {
+        let low = panel_surface(20.0);
+        let b = 1e12;
+        let v = KnotVector::new(2, vec![b, b, b, b + wide, b + wide, b + wide]).unwrap();
+        let u = low.knot_vector(ParamAxis::U).clone();
+        sheet(NurbsSurface::new(u, v, low.points().clone(), None).unwrap())
+    };
+    let (was, now) = (on(1.0), on(1.5));
+    for (at, named) in [((0, 1), None), ((1, 1), Some(1))] {
+        let moves = [(at, [1.0, 2.0, -3.0])];
+        let face = only_face(&was);
+        let field = with_cx(|cx| field_of_moves(&was, face, &moves, Locks::default(), cx).unwrap());
+        let said = |b: &Brep| {
+            let done = with_cx(|cx| field_face(b, only_face(b), &field, cx));
+            done.map(|d| {
+                let kinds = d.report.warnings.iter().map(|w| w.kind);
+                kinds.filter(|k| *k == WarningKind::EditStretched).count()
+            })
+        };
+        assert_eq!(said(&was).unwrap(), 0);
+        match named {
+            Some(n) => assert_eq!(said(&now).unwrap(), n),
+            None => assert!(matches!(
+                said(&now).unwrap_err(),
+                LocalError::Refused(LocalRefusal::Net(NetRefusal::RangeChanged { .. }))
+            )),
+        }
+    }
 }
 
 /// A cylinder of radius 10 and height 20 on the plain frame.
