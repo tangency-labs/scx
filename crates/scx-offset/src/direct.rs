@@ -72,7 +72,6 @@ use scx_local::{
     ReplaceRefusal,
 };
 use scx_num::{
-    budget::Budget,
     expansion::{Expansion, difference3, dot3, vec3},
     math::Affine,
     units::{Length, Resolution},
@@ -504,7 +503,7 @@ fn edit(
                         .metered(&mut budget, |cx| {
                             let mut stays =
                                 |f: FaceId, cx: &mut Cx<'_>| stands(body, f, request, cx);
-                            let mut by = |budget: &mut Budget, cx: &mut Cx<'_>| {
+                            let mut by = |budget: &mut scx_num::budget::Budget, cx: &mut Cx<'_>| {
                                 levels(body, rest, request, budget, cx)
                             };
                             crate::blends::prepare_turn(body, rest, &[], &mut stays, &mut by, cx)
@@ -601,8 +600,9 @@ fn as_faces(
 
     let turn = cx.metered(&mut budget, |cx| {
         let mut stays = |f: FaceId, cx: &mut Cx<'_>| stands(body, f, request, cx);
-        let mut by =
-            |budget: &mut Budget, cx: &mut Cx<'_>| levels(body, faces, request, budget, cx);
+        let mut by = |budget: &mut scx_num::budget::Budget, cx: &mut Cx<'_>| {
+            levels(body, faces, request, budget, cx)
+        };
         let turn = crate::blends::prepare_turn(body, faces, &[], &mut stays, &mut by, cx)?;
         let relied = all_follow(body, faces, turn.as_ref(), request, cx)?;
         Ok((turn, relied))
@@ -1429,8 +1429,9 @@ fn replace_chain(
             // one collected for its round alone is not asked to move
             let mut stays =
                 |f: FaceId, cx: &mut Cx<'_>| Ok(!ids.contains(&f) || stands(body, f, request, cx)?);
-            let mut by =
-                |budget: &mut Budget, cx: &mut Cx<'_>| levels(body, &ids, request, budget, cx);
+            let mut by = |budget: &mut scx_num::budget::Budget, cx: &mut Cx<'_>| {
+                levels(body, &ids, request, budget, cx)
+            };
             let mut turn =
                 crate::blends::prepare_turn(body, &collect, &[], &mut stays, &mut by, cx)?;
             // the radii they go back on at, by which a mitre is told
@@ -1616,7 +1617,7 @@ pub fn prepare_with_chamfers<'a>(
         // nor is it known here how far the faces go
         let (stays, by) = (
             &mut |_, _: &mut Cx<'_>| Ok(false),
-            &mut |_: &mut Budget, _: &mut Cx<'_>| Ok(None),
+            &mut |_: &mut scx_num::budget::Budget, _: &mut Cx<'_>| Ok(None),
         );
         crate::blends::prepare_turn(body, &faces, chamfers, stays, by, cx)
     });
@@ -1812,7 +1813,7 @@ impl Prepared<'_> {
             && self.chamfers.is_empty()
         {
             let request = Request::Motion(by);
-            let mut by = |budget: &mut Budget, cx: &mut Cx<'_>| {
+            let mut by = |budget: &mut scx_num::budget::Budget, cx: &mut Cx<'_>| {
                 levels(body, &self.faces, request, budget, cx)
             };
             if cx.metered(&mut budget, |cx| {
@@ -3189,7 +3190,7 @@ fn a_disc_stays_only_with_all_of_its_rim() {
             let at = Frame::new(Point3::new(3.0, 0.0, z), n, Vec3::X).unwrap();
             let with = [(lid.id(), Surface::Plane(scx_surface::Plane::new(at)))];
             let request = Request::Supports(&with);
-            let budget = &mut Budget::unlimited();
+            let budget = &mut scx_num::budget::Budget::unlimited();
             stays(&post.body, lid.id(), request, budget, &Stop::new()).unwrap()
         };
         assert!(stands(20.0, Vec3::Z) && stands(20.0, Vec3::Z * -1.0));
