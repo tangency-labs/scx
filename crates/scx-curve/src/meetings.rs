@@ -1146,6 +1146,78 @@ mod tests {
         }
     }
 
+    /// A line along x, and a polyline that runs along it twice, its last piece first, and crosses it
+    /// at (4, 0) in between. The two stretches follow each other on the line; on the polyline they
+    /// leave out the part that crosses. That part is still searched: the crossing is found as under
+    /// Prove, whichever curve is asked, whichever way each runs, and for a line of any short range.
+    #[test]
+    fn a_crossing_between_two_stretches_that_follow_each_other_is_found() {
+        let line = |knots: Vec<f64>, points: Vec<[f64; 3]>| {
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let back = |mut points: Vec<[f64; 3]>, on: bool| {
+            if on {
+                points.reverse();
+            }
+            points
+        };
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        for long in [5e-6, 5e-5, 1.0] {
+            let over = Extent1d::new(0.0, long).unwrap();
+            for (a_back, b_back) in [(false, false), (true, false), (false, true), (true, true)] {
+                let a = line(
+                    vec![0.0, 0.0, long, long],
+                    back(vec![[-1.0, 0.0, 0.0], [9.0, 0.0, 0.0]], a_back),
+                );
+                let knots = [0.0, 0.0, 0.375, 0.4, 0.44, 0.56, 0.625, 1.0, 1.0];
+                let b = line(
+                    if b_back {
+                        knots.iter().rev().map(|k| 1.0 - k).collect()
+                    } else {
+                        knots.to_vec()
+                    },
+                    back(
+                        vec![
+                            [2.0, 1e-6, 0.0],
+                            [1.0, 1e-6, 0.0],
+                            [0.8, 1.0, 0.0],
+                            [4.0, 2.0, 0.0],
+                            [4.0, -2.0, 0.0],
+                            [1.0, -1e-6, 0.0],
+                            [0.0, -1e-6, 0.0],
+                        ],
+                        b_back,
+                    ),
+                );
+                let (a, b) = ((a, over), (b, unit));
+                for swap in [false, true] {
+                    let case = format!("{long} {a_back} {b_back} {swap}");
+                    let met = if swap {
+                        both_modes(&b, &a)
+                    } else {
+                        both_modes(&a, &b)
+                    };
+                    for (mode, met) in met.iter().enumerate() {
+                        let crossings: Vec<_> = met
+                            .iter()
+                            .filter_map(|m| match m {
+                                Meeting::Point { t, .. } => Some(*t),
+                                Meeting::Overlap { .. } => None,
+                            })
+                            .collect();
+                        let [t] = crossings[..] else {
+                            panic!("{case} {mode}: {met:?}");
+                        };
+                        let t = if swap { [t[1], t[0]] } else { t };
+                        assert!((t[0] / long - 0.5).abs() < 1e-6, "{case} {mode}: {met:?}");
+                        assert!((t[1] - 0.5).abs() < 1e-6, "{case} {mode}: {met:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Under `Proofs::Sample`, a line tangent to a quadratic NURBS parabola at its interior
     /// (`t = 0.5`) returns a single point meeting at `(0.5, 0.5)` matching `Proofs::Prove`,
     /// never a spurious overlap range.

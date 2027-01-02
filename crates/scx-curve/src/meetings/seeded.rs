@@ -1208,6 +1208,66 @@ mod tests {
         }
     }
 
+    /// Two ranges that follow each other on the first curve cover the second only where they leave no
+    /// part of it out: with a hole between them, or a part at its end, there is more to solve. Both
+    /// ways along the second curve, and both orders of adding.
+    #[test]
+    fn ranges_with_a_hole_on_the_second_curve_do_not_cover_it() {
+        let line = |to: f64| {
+            let knots = vec![0.0, 0.0, to, to];
+            let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let (a, b) = (line(3.0), line(1.0));
+        let whole = [e(0.0, 3.0), e(0.0, 1.0)];
+        // the two ranges on the second curve, and whether they cover it
+        let cases = [
+            ([[0.625, 1.0], [0.0, 0.375]], false),
+            ([[0.625, 1.0], [0.0, 0.625]], true),
+            ([[0.0, 0.5], [0.5, 1.0]], true),
+            ([[0.0, 0.5], [0.5, 0.9]], false),
+            ([[0.0, 0.5], [0.5 + 1e-9, 1.0]], false),
+        ];
+        for (k, (on_b, covers)) in cases.into_iter().enumerate() {
+            for mirrored in [false, true] {
+                for swapped in [false, true] {
+                    let at = |t: f64, s: f64| Pair {
+                        t: [t, if mirrored { 1.0 - s } else { s }],
+                        gap: 5e-6,
+                    };
+                    let [x, y] = on_b;
+                    let mut parts: Vec<_> = [
+                        [at(1.0, x[0]), at(1.5, x[1])],
+                        [at(1.5, y[0]), at(2.0, y[1])],
+                    ]
+                    .into_iter()
+                    .map(|r| Coincidence {
+                        points: vec![],
+                        ranges: vec![r],
+                        more: true,
+                    })
+                    .collect();
+                    if swapped {
+                        parts.reverse();
+                    }
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let mut search = Search {
+                        c: [
+                            Ranged::new(&a, whole[0], 1e-5),
+                            Ranged::new(&b, whole[1], 1e-5),
+                        ],
+                        reach: 1e-5,
+                        budget: &mut budget,
+                        stop: &stop,
+                    };
+                    let out = search.merged(parts, whole).unwrap();
+                    assert_eq!(out.more, !covers, "{k} {mirrored} {swapped}: {out:?}");
+                }
+            }
+        }
+    }
+
     /// Many ranges in three parts: 4,096 apart, one of them 65 times more, and one new. The repeats
     /// cost their scans, and the new range no walk over all the pairs. A grant that is too small and
     /// a stop are errors.
