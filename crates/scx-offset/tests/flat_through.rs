@@ -505,7 +505,15 @@ fn no_offset_reports_more_work_than_its_limit() {
         let look = if entry == "move" { 14 } else { 4 };
         // The reading of the ends that the flat goes past (D211).
         let ends = if name == "pocket past a bore" { 31 } else { 52 };
-        (name, entry, work + shelf + look + ends, extra)
+        // An offset inwards: a unit for each face it made, looked at for a round between two bars (#4755).
+        let faces = match (entry, name) {
+            ("move", _) => 0,
+            (_, "slot past a bore") => 12,
+            (_, "pocket past a bore") => 13,
+            (_, "slot over a bore") => 11,
+            _ => 10,
+        };
+        (name, entry, work + shelf + look + ends + faces, extra)
     });
     assert_eq!(costs, pinned);
 }

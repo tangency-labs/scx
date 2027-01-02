@@ -702,6 +702,13 @@ pub enum ShellWhy {
         /// One of the thread's flanks.
         face: FaceId,
     },
+    /// An inward move of two bars that cross, past the wall at which their sides no longer meet: the round
+    /// between them, moved with them, comes to another face it is not trimmed against (the end of a
+    /// short bar), or is not shown clear of it (issue #4755, `crate::parted_bars`).
+    RoundMeets {
+        /// That face.
+        face: FaceId,
+    },
     /// A pocket's wall in one plane with the outside of the body beside it (row `PF11361`), such that
     /// its thickness is not told apart from the cavity over that outside: no prism is made for it, as
     /// beside a wall that is not square to it, and the pocket grown whole would take out both.
@@ -907,6 +914,9 @@ impl fmt::Display for OffsetUnsupported {
             }
             Self::Shell(ShellWhy::HollowTouches { .. }) => {
                 "the hollow would touch itself along a line, because the body does"
+            }
+            Self::Shell(ShellWhy::RoundMeets { .. }) => {
+                "the round between two crossing bars would run into another face"
             }
             Self::Shell(_) => "this shell is not built yet",
             Self::Sheet(SheetWhy::Shared { why, .. }) => why.words(),
@@ -1764,6 +1774,7 @@ impl scx_brep::Located for ShellWhy {
             | Self::LandedCut { face }
             | Self::ThreadTurnsMeet { face }
             | Self::WallInCap { face }
+            | Self::RoundMeets { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::HollowTouches { edge } => edge.loci(),

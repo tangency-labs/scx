@@ -595,8 +595,9 @@ pub(crate) fn offset_faces_by(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let read = flanks_apart(body, asks, cx)?;
-    past_notches(body, asks, (join, true), read, cx)
-        .inspect_err(|_| cx.scratch.note_unreported(read))
+    let done = past_notches(body, asks, (join, true), read, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(read))?;
+    apart(body, asks, done, cx)
 }
 
 /// [`offset_faces_by`] with [`Join::Extend`] as a route of the direct move, which has looked for a
@@ -607,8 +608,9 @@ pub(crate) fn offset_faces_looked(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let read = flanks_apart(body, asks, cx)?;
-    past_notches(body, asks, (Join::Extend, false), read, cx)
-        .inspect_err(|_| cx.scratch.note_unreported(read))
+    let done = past_notches(body, asks, (Join::Extend, false), read, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(read))?;
+    apart(body, asks, done, cx)
 }
 
 /// [`offset_faces_by`] past the reading of the threads, which took `read`. It looks for a notched bevel
@@ -716,7 +718,30 @@ pub(crate) fn offset_faces_opened(
     )
     .inspect_err(|_| cx.scratch.note_unreported(read))?;
     made.done.report.extend(Report::empty(read));
+    made.done = apart(body, asks, made.done, cx)?;
     Ok(made)
+}
+
+/// `done`, the offset of `asks` of `body`, where no round it moved between two parted bars runs into another
+/// face ([`crate::parted_bars::rounds_clear`]), with that reading in its report. Only an offset with every
+/// distance inward is read.
+fn apart(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    mut done: Done<Offset>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    if asks.iter().any(|&(_, d)| d.mm() >= 0.0) {
+        return Ok(done);
+    }
+    let Done { report, .. } = &done;
+    let made = report.work;
+    let read = crate::shell::on_the_rest(made, cx, |cx| {
+        crate::parted_bars::rounds_clear(body, &done.body, cx)
+    })
+    .inspect_err(|_| cx.scratch.note_unreported(made))?;
+    done.report.extend(Report::empty(read));
+    Ok(done)
 }
 
 /// That no two flanks of a thread of `body` come together as its faces move by `asks` (row

@@ -64,6 +64,7 @@ use scx_bodyq::{BodyqError, ConvexAlong, TubeRegularity, convex_along, tube_regu
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
 use scx_local::Offsetting;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::tan;
 use scx_num::units::Length;
 use scx_surface::Surface;
@@ -71,6 +72,7 @@ use scx_surface::blend::Section;
 
 use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
 use crate::join::{Offset, extend, gate_as};
+use crate::terms::pay;
 
 /// The angle (radians) below which two faces across an edge are tangent and their offsets
 /// do not part. A gap left unrounded below it is at most `d (1 / cos(a / 2) - 1)`, about
@@ -109,11 +111,20 @@ pub(crate) fn round_some(
     }
     let mut ext = extend(body, asks, cx)?;
     ext.report.extend(Report::empty(read.work));
-    let mut tubes = gaps(body, asks, cx)?;
-    if let Some(only) = only {
-        tubes.retain(|(e, ..)| only.contains(e));
-    }
-    tubes_regular(body, &tubes, cx)?;
+    // what the looks at the edges take is the operation's, and in its report
+    let mut budget = cx.budget();
+    let mut look = || -> Result<_, OffsetError> {
+        let mut tubes = gaps(body, asks, &mut budget, cx.stop)?;
+        if let Some(only) = only {
+            tubes.retain(|(e, ..)| only.contains(e));
+        }
+        tubes_regular(body, &tubes, &mut budget, cx.stop)?;
+        Ok(tubes)
+    };
+    let looked = look();
+    cx.scratch.note_charged(budget.used());
+    let tubes = looked.inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
+    ext.report.extend(Report::empty(budget.used()));
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
     if tubes.is_empty() {
         gate_as(&mut ext.body, offsetting, cx)?;
@@ -232,7 +243,8 @@ fn apex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
 fn gaps(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<(EdgeId, f64, bool)>, OffsetError> {
     let dist: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let join = |edge, why| {
@@ -242,8 +254,8 @@ fn gaps(
         })
     };
     let mut out = Vec::new();
-    let mut budget = cx.budget();
     for edge in body.edges() {
+        pay(budget, stop, 1)?;
         let e = edge.id();
         let Some([fa, fb]) = body.edge_face_pair(e) else {
             continue;
@@ -258,7 +270,7 @@ fn gaps(
         if da == 0.0 && db == 0.0 {
             continue;
         }
-        let bend = match convex_along(body, e, SMOOTH, &mut budget, cx.stop) {
+        let bend = match convex_along(body, e, SMOOTH, budget, stop) {
             Ok(ConvexAlong::Convex) => Bend::Convex,
             Ok(ConvexAlong::Concave) => Bend::Concave,
             Ok(ConvexAlong::Tangent) => Bend::Tangent,
@@ -288,11 +300,12 @@ fn gaps(
 pub(crate) fn tubes_regular(
     body: &Brep,
     tubes: &[(EdgeId, f64, bool)],
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), OffsetError> {
-    let mut budget = cx.budget();
     for &(edge, r, outward) in tubes {
-        match tube_regularity(body, edge, r, outward, &mut budget, cx.stop) {
+        pay(budget, stop, 1)?;
+        match tube_regularity(body, edge, r, outward, budget, stop) {
             Ok(TubeRegularity::Regular) => {}
             Ok(TubeRegularity::Folds { largest }) => {
                 return Err(OffsetError::TubeFolds {

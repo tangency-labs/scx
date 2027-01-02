@@ -21,6 +21,12 @@
 //! refused ([`OffsetError::TubeFolds`]), also where the way between the bars has closed, as a strip of
 //! it stays along the edge.
 //!
+//! **Where the round would run into another face.** The round moves as it stands, so nothing trims it against
+//! a face it has no edge with: the end of a short bar, moved in, can pass into it, and the wall there is
+//! thinner than asked. So each round that lies between two parted bars is shown clear of every face it
+//! shares no edge with ([`rounds_clear`]), by boxes that hold its pieces, or the move is refused
+//! ([`ShellWhy::RoundMeets`]). A round and a face that come within the resolution are refused too.
+//!
 //! solidcore rounds the same edges (`find_parted_edges`), in one step, and refuses the same walls.
 //!
 //! **When it is asked.** Once the sides have parted the extended offset has no edge there and refuses the change of
@@ -36,15 +42,22 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, Face, FaceId};
 use scx_local::Offsetting;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{RecognizeKinds, Surface, SurfaceError, recognize_kinds};
 
-use crate::error::{OffsetError, OffsetFacesError, OffsetSurfaceError};
+use crate::error::{
+    OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
+};
 use crate::join::{Join, Offset, offset_faces_opened};
 use crate::regions::outward;
 use crate::round::{SMOOTH, round_some, tubes_regular};
 use crate::terms::{pay, rounding};
+use crate::thin::{net_cover, outward_plane};
 
 /// Under this sine two axes run one way: their moved sides are read in a section (`crate::terms`).
 const ONE_WAY: f64 = 1e-12;
@@ -185,11 +198,12 @@ pub(crate) fn hollow(
             *spent = spent.saturating_add(budget.used());
             return Ok(None);
         };
-        let looked = budget.used();
         // the whole tube is asked first, on the edge itself, so a wall at which it folds is told as such
+        pay(budget, cx.stop, edges.len())?;
         let tubes: Vec<(EdgeId, f64, bool)> = edges.iter().map(|&e| (e, -t, false)).collect();
-        pay(budget, cx.stop, tubes.len())?;
-        cx.metered(budget, |cx| tubes_regular(body, &tubes, cx))?;
+        tubes_regular(body, &tubes, budget, cx.stop)?;
+        // what is counted here and in no step's report
+        let mut looked = budget.used();
         let first = 0.25 * overlap;
         let by = |faces: &mut dyn Iterator<Item = FaceId>, d: f64| -> Vec<(FaceId, Length)> {
             faces.map(|f| (f, Length::from_mm(-d))).collect()
@@ -202,7 +216,9 @@ pub(crate) fn hollow(
         let rounded = cx.metered(budget, |cx| {
             round_some(body, &asked, Some(&edges), whole, cx)
         })?;
-        pay(budget, cx.stop, rounded.body.faces().len())?;
+        let faces = rounded.body.faces().len();
+        pay(budget, cx.stop, faces)?;
+        looked = looked.saturating_add(u64::try_from(faces).unwrap_or(u64::MAX));
         let rest = by(
             &mut (rounded.body.faces().map(Face::id)).filter(|f| !opened.contains(f)),
             -t - first,
@@ -216,6 +232,192 @@ pub(crate) fn hollow(
         made.report.extend(Report::empty(looked));
         Ok(Some(made))
     })
+}
+
+/// That every round of `body` that lies between two bars whose sides do not meet, moved there as it
+/// stood, keeps clear of each face it shares no edge with (module docs); what the reading took. `body`
+/// is an inward offset of `input`, which the refusal names a face of.
+///
+/// # Errors
+///
+/// [`ShellWhy::RoundMeets`]; [`OffsetError::Exhausted`] or [`OffsetError::Stopped`].
+pub(crate) fn rounds_clear(input: &Brep, body: &Brep, cx: &mut Cx<'_>) -> Result<u64, OffsetError> {
+    let zone = body.resolution().zone_accuracy();
+    let least = body.resolution().zone().mm() - rounding(body);
+    let mut budget = cx.budget();
+    let read = clear_rounds(input, body, (zone, least), &mut budget, cx.stop);
+    // all it took is told on whichever way out, and where it refuses, as in no report
+    cx.scratch.note_charged(budget.used());
+    if read.is_err() {
+        cx.scratch.note_unreported(budget.used());
+    }
+    read.map(|()| budget.used())
+}
+
+/// [`rounds_clear`] on `budget`.
+fn clear_rounds(
+    input: &Brep,
+    body: &Brep,
+    (zone, least): (scx_num::units::Accuracy, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    pay(budget, stop, body.faces().len())?;
+    for f in body.faces() {
+        let Surface::Nurbs(net) = f.surface() else {
+            continue;
+        };
+        let (mut beside, mut moved) = (BTreeSet::from([f.id()]), false);
+        for u in f.uses() {
+            pay(budget, stop, 1)?;
+            let edge = u.edge();
+            moved |= edge.accuracy().is_some_and(|r| {
+                matches!(
+                    r.basis.lead(),
+                    Basis::Sampled {
+                        owed: Owed::MovedRound
+                    }
+                )
+            });
+            beside.extend(edge.fins().map(|fin| fin.face));
+        }
+        if !moved {
+            continue;
+        }
+        let mut bars: Vec<Bar> = Vec::new();
+        for g in beside.iter().filter(|g| **g != f.id()) {
+            pay(budget, stop, 1)?;
+            let Some(g) = body.face(*g) else { continue };
+            bars.extend(Bar::of(g, zone, budget, stop)?);
+        }
+        pay(budget, stop, bars.len().saturating_mul(bars.len()))?;
+        let apart = bars.iter().enumerate().any(|(i, a)| {
+            (bars.iter().skip(i + 1)).any(|b| {
+                a.z.cross(b.z).length() > ONE_WAY
+                    && a.overlap(b).is_none_or(|by| parted(by, 0.0, least))
+            })
+        });
+        if !apart {
+            continue;
+        }
+        for g in body.faces().filter(|g| !beside.contains(&g.id())) {
+            if !clear(f, net, g, zone.length().mm(), budget, stop)? {
+                // the face by a name the input has, else the round
+                let face = if input.face(g.id()).is_some() {
+                    g.id()
+                } else {
+                    f.id()
+                };
+                let why = ShellWhy::RoundMeets { face };
+                return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(why)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How often a piece of a round is cut in four before it is given up as not clear.
+const CUTS: u32 = 10;
+
+/// Whether the face `f` on `net` is shown more than `zone` from the face `g`. Each piece of the net is
+/// held by the box of its control points. It is clear where that box stands off the box of `g`, where
+/// `g` is a plane and the box lies on its hollow side, or where a bound of the distance from `g`'s
+/// surface says so; a piece that is not is cut in four. Against a net the two are cut by turns.
+fn clear(
+    f: Face<'_>,
+    net: &NurbsSurface<3>,
+    g: Face<'_>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    pay(budget, stop, 1)?;
+    let (Some((over, past)), Some(box_g)) = (net_cover(f, net), g.bounding_box()) else {
+        return Ok(false);
+    };
+    if f.bounding_box()
+        .is_some_and(|b| b.min_distance(&box_g) > zone)
+    {
+        return Ok(true);
+    }
+    let plane = outward_plane(g);
+    let other = match g.surface() {
+        Surface::Nurbs(n) => net_cover(g, n).map(|(over, past)| (&**n, over, past)),
+        _ => None,
+    };
+    let far = zone + past + other.map_or(0.0, |o| o.2);
+    let mut left = vec![(over, other.map(|o| o.1), 0_u32)];
+    while let Some((uv, uv_g, cuts)) = left.pop() {
+        let Some(piece) = hull(net, &uv, budget, stop)? else {
+            return Ok(false);
+        };
+        let c = piece.mid();
+        let r = 0.5 * (piece.max() - piece.min()).length() + far;
+        let off = piece.min_distance(&box_g) > far
+            || plane.is_some_and(|(o, n)| {
+                let half = (piece.max() - piece.min()) * 0.5;
+                let reach = half.x * n.x.abs() + half.y * n.y.abs() + half.z * n.z.abs();
+                n.dot(c - o) + reach < -far
+            })
+            || match (other, uv_g) {
+                (Some((n, ..)), Some(uv_g)) => {
+                    hull(n, &uv_g, budget, stop)?.is_some_and(|b| b.min_distance(&piece) > far)
+                }
+                // a closed form's bound is one evaluation
+                _ => {
+                    !matches!(g.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+                        && plane.is_none()
+                        && (g.surface().distance_floor(c, None, r)).is_some_and(|d| d > r)
+                }
+            };
+        if off {
+            continue;
+        }
+        let most = if uv_g.is_some() { 2 * CUTS } else { CUTS };
+        if cuts == most {
+            return Ok(false);
+        }
+        let quarters = |uv: &Extent2d| {
+            let (u, v) = (
+                0.5 * (uv.x_min() + uv.x_max()),
+                0.5 * (uv.y_min() + uv.y_max()),
+            );
+            [
+                (uv.x_min(), uv.y_min(), u, v),
+                (u, uv.y_min(), uv.x_max(), v),
+                (uv.x_min(), v, u, uv.y_max()),
+                (u, v, uv.x_max(), uv.y_max()),
+            ]
+            .map(|(a, b, c, d)| Extent2d::from_bounds(a, b, c, d))
+        };
+        let of_g = uv_g.filter(|_| cuts % 2 == 1);
+        for part in quarters(of_g.as_ref().unwrap_or(&uv)) {
+            let Some(part) = part else { return Ok(false) };
+            left.push(match of_g {
+                Some(_) => (uv, Some(part), cuts + 1),
+                None => (part, uv_g, cuts + 1),
+            });
+        }
+    }
+    Ok(true)
+}
+
+/// The box of the control points of `net` over `uv`, which holds the net there; `None` where a weight is
+/// not above zero or the piece cannot be cut out.
+fn hull(
+    net: &NurbsSurface<3>,
+    uv: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent3d>, OffsetError> {
+    pay(budget, stop, net.points().points().len())?;
+    if net
+        .weights()
+        .is_some_and(|w| w.points().iter().any(|w| w.is_nan() || *w <= 0.0))
+    {
+        return Ok(None);
+    }
+    Ok(crate::thin::net_hull(net, *uv, 1).and_then(Extent3d::hull))
 }
 
 /// `e`, a refusal of the move on from `first`, with the distance at which a face collapses told from the
@@ -352,6 +554,89 @@ mod tests {
         }
         for left in [0, 1, 5] {
             let halted = payments::stopped_after(left, |stop| run(u64::MAX, stop).0);
+            assert!(
+                matches!(halted, Err(OffsetError::Stopped)),
+                "{left}: {halted:?}"
+            );
+        }
+    }
+
+    /// The proof that the whole tube does not fold is on the budget of the operation: on just what it takes the
+    /// fold is found, with one unit less, or stopped, it is not.
+    #[test]
+    fn the_proof_of_the_tube_is_paid_to_the_unit() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        let (body, none, doc) = (bars(false), BTreeSet::new(), Document::default());
+        let asks: Vec<(FaceId, Length)> = (body.faces())
+            .map(|f| (f.id(), Length::from_mm(-3.5)))
+            .collect();
+        let run = |grant: u64, stop: &Stop| {
+            let (settings, mut scratch) = (Settings::new().with_budget(grant), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let made = hollow(&body, &none, &asks, -3.5, &mut 0, &mut cx).map(|d| d.is_some());
+            (made, scratch.unreported())
+        };
+        let (made, need) = run(u64::MAX, &Stop::new());
+        assert!(
+            matches!(made, Err(OffsetError::TubeFolds { .. })),
+            "{made:?}"
+        );
+        let mut looked = Budget::unlimited();
+        parting(&body, &none, 3.5, &mut looked, &Stop::new()).unwrap();
+        assert!(need > looked.used() + 1000, "{need}");
+        let made = run(need, &Stop::new()).0;
+        assert!(
+            matches!(made, Err(OffsetError::TubeFolds { .. })),
+            "{made:?}"
+        );
+        // the last but one and the last but 1000 run out within the proof
+        for grant in [need - 1, need - 1000, need / 2, looked.used(), 0] {
+            let short = run(grant, &Stop::new()).0;
+            assert!(
+                matches!(short, Err(OffsetError::Exhausted)),
+                "{grant} of {need}: {short:?}"
+            );
+        }
+        let edges = body.edges().len();
+        for left in [0, 1, edges] {
+            let halted =
+                payments::stopped_after(left.try_into().unwrap(), |stop| run(u64::MAX, stop).0);
+            assert!(
+                matches!(halted, Err(OffsetError::Stopped)),
+                "{left}: {halted:?}"
+            );
+        }
+    }
+
+    /// The look at the moved rounds of a hollow: paid to the unit, and stopped at each of its first payments.
+    #[test]
+    fn the_look_at_the_rounds_is_paid_to_the_unit_and_stops_on_the_way() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        let (body, none, doc) = (bars(false), BTreeSet::new(), Document::default());
+        let asks: Vec<(FaceId, Length)> = (body.faces())
+            .map(|f| (f.id(), Length::from_mm(-1.5)))
+            .collect();
+        let mut p = PlainCx::new();
+        let made = hollow(&body, &none, &asks, -1.5, &mut 0, &mut p.cx(&doc));
+        let made = made.unwrap().unwrap().body;
+        let run = |grant: u64, stop: &Stop| {
+            let (settings, mut scratch) = (Settings::new().with_budget(grant), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            rounds_clear(&body, &made, &mut cx)
+        };
+        let need = run(u64::MAX, &Stop::new()).unwrap();
+        println!("{need} for {} faces", made.faces().len());
+        assert!(need > 2 * u64::try_from(made.faces().len()).unwrap());
+        assert_eq!(run(need, &Stop::new()).unwrap(), need);
+        for grant in [need - 1, need / 2, 0] {
+            let short = run(grant, &Stop::new());
+            assert!(
+                matches!(short, Err(OffsetError::Exhausted)),
+                "{grant} of {need}: {short:?}"
+            );
+        }
+        for left in [0, 1, 5, 9] {
+            let halted = payments::stopped_after(left, |stop| run(u64::MAX, stop));
             assert!(
                 matches!(halted, Err(OffsetError::Stopped)),
                 "{left}: {halted:?}"

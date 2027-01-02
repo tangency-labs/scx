@@ -440,9 +440,10 @@ fn an_end_used_up_costs_what_it_reports() {
     // and four edges (PF10696); nine of the move's the look for rounds in an S beside it: the pick, and its
     // four edges twice (#3771); five more the look for a short wall on nets: the pick and its four edges (#3892);
     // two of all three are their Boolean's look for a place that an edge running along another lacks (PF13477)
+    // eight of all three a unit for each face made, looked at for a round between two bars (#4755)
     assert_eq!(
         costs,
-        [("move", 1267, 0), ("replace", 1253, 0), ("offset", 1058, 0)]
+        [("move", 1275, 0), ("replace", 1261, 0), ("offset", 1066, 0)]
     );
 }
 

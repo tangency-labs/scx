@@ -12,10 +12,12 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
 use scx_num::units::Length;
-use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_num::vector3d::Point3;
+use scx_offset::{Join, OffsetError, OffsetUnsupported, ShellWhy, offset_faces, shell};
 
 use crate::sc_b11::{cylinder, frame, shelled, union, vol, with_cx};
 use crate::shell_parted_edges::on_nets;
@@ -283,4 +285,125 @@ fn the_hollow_does_not_turn_on_the_seams_or_the_proofs() {
         }
     }
     all_right(rows);
+}
+
+/// Bars of radius 5, 8 apart, the lower one from x = -20 to `end`.
+fn short_bar(end: f64) -> Brep {
+    let x = cylinder([-20.0, 0.0, 0.0], ALONG_X, 5.0, 20.0 + end);
+    union(&x, &bar([0.0, 0.0, 8.0], [0.0, 1.0, 0.0], 5.0))
+}
+
+fn with_proofs(b: &Brep, wall: f64, proofs: Proofs) -> Result<Brep, OffsetError> {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    shell(b, &[], Length::from_mm(-wall), Join::Extend, &mut cx).map(|d| d.body)
+}
+
+/// The round stands out to x = 4 along the lower bar, where the edge between the bars ends. The bar's
+/// end, moved in by the wall, comes to it: with the end at 5 and a wall of 3.4 the round would leave only
+/// 3 and 2.5 of wall at (2, 0.05, 2) and (2.5, 0.05, 1.8). Refused by name, with proofs and without.
+/// As long as the moved end stands clear of the round the shell is the long bars' less the straight
+/// piece that is gone.
+#[test]
+fn a_bar_end_that_comes_to_the_round_is_refused_by_name() {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (end, wall) in [(5.0, 1.5), (5.0, 2.0), (5.0, 3.4), (7.3, 3.4), (7.399, 3.4)] {
+            // the moved side's own rims cross where the end cuts them, which the offset sees first
+            match with_proofs(&short_bar(end), wall, proofs) {
+                Err(e) => {
+                    println!("{proofs:?} {end} {wall}: {e:?}");
+                    let named = [ErrorKind::Unsupported, ErrorKind::Refused];
+                    assert!(named.contains(&e.kind()), "{proofs:?} {end} {wall}: {e:?}");
+                }
+                Ok(made) => {
+                    let at = |[x, y, z]: [f64; 3]| {
+                        let p = Point3::new(x, y, z);
+                        let free = &mut Budget::unlimited();
+                        scx_bodyq::classify_point(&made, p, free, &Stop::new())
+                    };
+                    let places = [[2.0, 0.05, 2.0], [2.5, 0.05, 1.8]].map(at);
+                    panic!("{proofs:?} {end} {wall}: {} {places:?}", vol(&made));
+                }
+            }
+        }
+        for (end, (wall, long)) in [(7.41, CLOSED[5]), (8.0, CLOSED[5]), (6.1, CLOSED[2])] {
+            let inner = 5.0 - wall;
+            let want = long - PI * (25.0 - inner * inner) * (20.0 - end);
+            let got = with_proofs(&short_bar(end), wall, proofs).map(|b| vol(&b));
+            println!("{proofs:?} {end} {wall}: {got:?} for {want}");
+            assert!(
+                (got.as_ref()).is_ok_and(|got| (got - want).abs() < 1e-6 * want),
+                "{proofs:?} {end} {wall}: {got:?} for {want}"
+            );
+        }
+    }
+}
+
+/// The same where the edge between the bars is rounded by 0.5 already, so that the round is one of the
+/// body's own faces and moves with it.
+#[test]
+fn a_bar_end_that_comes_to_a_round_the_body_has_is_refused_by_name() {
+    let rounded = |end: f64| {
+        let x = cylinder([-20.5, 0.0, 0.0], ALONG_X, 5.5, 21.0 + end);
+        let y = cylinder([0.0, -20.5, 8.0], [0.0, 1.0, 0.0], 5.5, 41.0);
+        let thick = union(&x, &y);
+        let asks: Vec<(FaceId, Length)> = (thick.faces())
+            .map(|f| (f.id(), Length::from_mm(-0.5)))
+            .collect();
+        with_cx(|cx| offset_faces(&thick, &asks, Join::Round, cx))
+            .unwrap()
+            .body
+    };
+    let made = shelled(&rounded(5.0), &[], 2.9);
+    assert!(
+        matches!(
+            made,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                ShellWhy::RoundMeets { .. }
+            )))
+        ),
+        "{:?}",
+        made.map(|b| vol(&b))
+    );
+    let [short, long] = [rounded(9.0), rounded(20.0)].map(|b| vol(&shelled(&b, &[], 2.0).unwrap()));
+    let want = long - PI * (25.0 - 9.0) * 11.0;
+    assert!((short - want).abs() < 1e-6 * want, "{short} for {want}");
+}
+
+/// Two bars across a third, their rounds 0.9 apart along it: each way is the one it is alone.
+#[test]
+fn two_bars_across_a_third_have_each_its_own_round() {
+    let long = cylinder([-25.0, 0.0, 0.0], ALONG_X, 5.0, 60.0);
+    let across = |x: f64| bar([x, 0.0, 7.0], [0.0, 1.0, 0.0], 5.0);
+    let first = union(&long, &across(0.0));
+    let second = union(&long, &across(10.02));
+    let both = union(&first, &across(10.02));
+    for wall in [2.0, 3.0] {
+        let of = |b: &Brep| vol(&shelled(b, &[], wall).unwrap());
+        let want = of(&first) + of(&second) - of(&long);
+        all_right([wrong("two across", &both, &[], wall, want)]);
+    }
+}
+
+/// On half of what its report says, or less, the shell is `Exhausted`, never another refusal.
+#[test]
+fn a_shell_of_bars_on_a_short_budget_says_so() {
+    let b = equal_bars();
+    let run = |wall: f64, grant: u64| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(grant));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        (shell(&b, &[], Length::from_mm(-wall), Join::Extend, &mut cx))
+            .map(|d| d.report.work)
+            .map_err(|e| e.kind())
+    };
+    for wall in [1.5, 3.4] {
+        let work = run(wall, u64::MAX).unwrap();
+        for part in [2, 4, 16, 256, 4096] {
+            let short = run(wall, work / part);
+            assert_eq!(short, Err(ErrorKind::Exhausted), "{wall}: {work} / {part}");
+        }
+        assert_eq!(run(wall, 0), Err(ErrorKind::Exhausted), "{wall}: 0");
+    }
 }
