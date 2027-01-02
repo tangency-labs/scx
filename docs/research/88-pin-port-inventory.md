@@ -169909,6 +169909,15 @@ On an arc that place can lie past the closing extension, half the turn the arc l
   1,288,597), its body as before.
 - Test: scx-blend `rim_middle_over_round::a_chamfer_as_large_as_its_wall_is_high_is_not_traced_again_to_the_same_end` holds the work under 6 million units, and the volume to the mean of the sizes 0.001 to either side.
   There the first ends all four. The decision itself (`trace::stands`) is pinned without a trace by `trace::tests::a_run_is_asked_on_only_where_it_may_come_further`.
+### #2080, slice 2 as built (01-02): a rail that closes in on its edge is compared with it
+
+- Where a round vanishes its rails close in on the edge it is on. Each closing piece was told from that edge by boxes, as short as the two are apart there: in the rounds from where a torus and a cone touch some 500 cells for each
+  first cut, 44,000 in one blend, 86 % of Prove's instructions and 78 % of Sample's. A first cut that reads near is now asked whole (`Tracer::closing_side`, `CellSides::side_of_way_by`, slice 1's comparison of the two along each other).
+- The comparison reads an edge seen through its wall's chart (`OnChart`), which it gave up on. Such a pcurve changes its formula where the chart's arcs meet (`Chart::breaks`) and at a knot of its curve: the way is cut beside those, and that the
+  stretch compared has one formula is proved by an enclosure, not taken from where the break was found.
+- A closing piece is told from the pcurve as it stands, as the cells it replaces are, and not from the pcurve's recorded bound: with the bound no way is told from the edge it ends on.
+- `Curve::comes_within` asks whether a curve comes within a distance of a point without polishing its foot, and the side an edge's wedge was proved to hold is kept on the body, its work charged again each time it is asked.
+- Tests: scx-brep `boundary::clear::tests::a_way_beside_an_edge_on_a_chart_is_told` and `a_way_that_closes_in_on_an_edges_end_on_the_seam_is_told`; the bound left out is held in `the_ways_tube_and_the_rims_own_bound_are_kept_clear`.
 ## PF9183 as built (2026-12-25): the free curves and face-based surface models of a STEP file are read (PR #527, #427, #436)
 
 Not a port: scx's own, by maxwxyz. The pin reads neither entity.

@@ -17344,7 +17344,13 @@ impl<'a> Tracer<'a> {
         let Some((whole, _)) = self.uv_way_of(j, controls, off, budget, stop)? else {
             return Ok(UvSide::Near);
         };
-        let way = scx_brep::UvWay { over, ..whole };
+        // the cells this stands for are told from the edge as its pcurve has it, and so is this: with the
+        // pcurve's own bound on it, no way would be told from the edge it ends on
+        let way = scx_brep::UvWay {
+            over,
+            per_length: [0.0; 2],
+            ..whole
+        };
         let side = self.sides.of(self.face(j)?, |s| {
             s.side_of_way_by(&way, |n| paid(budget, stop, n))
         })?;

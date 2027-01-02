@@ -4,12 +4,13 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use core::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
-use scx_curve::{Circle2, Line2};
+use scx_curve::{Chart, ChartKind, Circle2, Ellipse, Line2};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
 use super::*;
@@ -183,6 +184,12 @@ fn the_ways_tube_and_the_rims_own_bound_are_kept_clear() {
                 ..way(w, 1e-6)
             };
             assert_eq!(asked(&f, &wide).0, Some(UvSide::Near), "{bound}");
+            // and with none the rim is read as it stands, as by a cell
+            let bare = UvWay {
+                per_length: [0.0; 2],
+                ..way(w, 1e-6)
+            };
+            assert_eq!(asked(&f, &bare).0, Some(UvSide::Inside), "{bound}");
         }
     }
 }
@@ -495,4 +502,145 @@ fn a_way_along_the_boundary_is_told_on_it() {
         "{}",
         most_paid.load(Relaxed)
     );
+}
+
+/// The cut of a cylinder of radius 10 by the plane `z = x / 2`, from the angle `a` on in the cylinder's own
+/// parameters, as an edge has it: the ellipse seen through the cylinder's chart, or a spline of it.
+fn cut(splined: bool, [a, b]: [f64; 2]) -> Curve2 {
+    let x = Vec3::new(1.0, 0.0, 0.5);
+    let curve = if splined {
+        let w = fmath::cos(0.25 * core::f64::consts::PI);
+        let corner = [
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (1, 0),
+        ];
+        let points = corner.map(|(x, y)| [x, y].map(|c| 10.0 * f64::from(c)));
+        let points = points.map(|[x, y]| [x, y, 0.5 * x]).to_vec();
+        let weights = (0..9).map(|i| if i % 2 == 0 { 1.0 } else { w }).collect();
+        let knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4].map(f64::from).to_vec();
+        let n = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, Some(weights));
+        Curve::Nurbs(Arc::new(n.unwrap()))
+    } else {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::new(-0.5, 0.0, 1.0), x).unwrap();
+        let long = Length::from_mm(10.0 * x.length());
+        Curve::Ellipse(Ellipse::new(frame, long, Length::from_mm(10.0), Sense::Forward).unwrap())
+    };
+    let radius = Length::from_mm(10.0);
+    let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Cylinder { radius }).unwrap();
+    let over = Extent1d::new(a, b).unwrap();
+    let turn = if splined { 4.0 } else { TAU };
+    let ends = [a, b].map(|t| {
+        let p = chart.inverse(curve.point(t));
+        let u = 20.0 * core::f64::consts::PI * (t / turn);
+        // the lift nearest the even one
+        let turns = ((u - p.x) / (20.0 * core::f64::consts::PI)).round();
+        Point2::new(p.x + turns * 20.0 * core::f64::consts::PI, p.y)
+    });
+    Curve2::from(OnChart::new(curve, chart, over, ends).unwrap())
+}
+
+/// The part of the cylinder's wall under `top` over `over`, its parameter running with `u`.
+fn under(top: &Curve2, over: [f64; 2]) -> FaceRecord {
+    let [p, q] = over.map(|t| top.point(t));
+    let line = |p: Point2, q: Point2| {
+        let l = Line2::through(p, q).unwrap();
+        used(Curve2::Line(l), [0.0, 1.0], Sense::Forward)
+    };
+    let (low, high) = (Point2::new(p.x, -20.0), Point2::new(q.x, -20.0));
+    face(vec![vec![
+        line(p, low),
+        line(low, high),
+        line(high, q),
+        used(top.clone(), over, Sense::Reversed),
+    ]])
+}
+
+/// A way beside an edge seen through its wall's chart is told as one beside a plain curve is, also where the
+/// chart goes over from one of its four arcs to the next beside it and where the curve has a knot there.
+#[test]
+fn a_way_beside_an_edge_on_a_chart_is_told() {
+    for splined in [false, true] {
+        let quarter = if splined { 1.0 } else { FRAC_PI_2 };
+        let over = [0.1 * quarter, 3.9 * quarter];
+        let top = cut(splined, over);
+        let f = under(&top, over);
+        for at in [0.5, 0.99, 1.0, 1.3, 2.01, 2.7, 2.995, 3.4] {
+            // 0.03 of a quarter, its ends' own tangents: 1e-8 off at most
+            let ends = [at - 0.015, at + 0.015].map(|t| top.jet::<1>(t * quarter, Approach::Above));
+            let third = 0.01 * quarter;
+            let [p, q] = ends.map(|j| j.point);
+            let [d, e] = ends.map(|CurveJet2 { d: [d], .. }| d * third);
+            // `u`'s second derivative leaps where the chart goes over, and a cubic over that keeps to the edge
+            // within 1e-3 only
+            let over = (at - f64::round(at)).abs() < 0.015;
+            for gap in [1e-1, 1e-2, 1e-3, 1e-5]
+                .into_iter()
+                .take(if over { 2 } else { 4 })
+            {
+                for (v, want) in [(-gap, UvSide::Inside), (gap, UvSide::Outside)] {
+                    let by = Vec2::new(0.0, v);
+                    let w = way([p + by, p + d + by, q - e + by, q + by], 1e-8);
+                    let (side, paid) = asked(&f, &w);
+                    assert_eq!(side, Some(want), "{splined} {at} {v:e}");
+                    // at most 220 off a break, up to 328 beside one
+                    assert!(paid <= 400, "{splined} {at} {v:e}: {paid}");
+                }
+            }
+        }
+    }
+}
+
+/// A rail that closes in on the edge's end at a flat angle, the end on the wall's seam, is told from it in
+/// one question for each half of what is left, down to where the two are a tube's width apart.
+#[test]
+fn a_way_that_closes_in_on_an_edges_end_on_the_seam_is_told() {
+    for splined in [false, true] {
+        let quarter = if splined { 1.0 } else { FRAC_PI_2 };
+        for end in [0, 1] {
+            let over = [0.0, 4.0 * quarter];
+            let top = cut(splined, over);
+            let f = under(&top, over);
+            let (from, to) = if end == 0 { (0.03, 0.0) } else { (3.97, 4.0) };
+            let ends = [from, to].map(|t| {
+                top.jet::<1>(
+                    t * quarter,
+                    if t == 4.0 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    },
+                )
+            });
+            let third = (to - from) * quarter / 3.0;
+            let [p, q] = ends.map(|j| j.point);
+            let [d, e] = ends.map(|CurveJet2 { d: [d], .. }| d * third);
+            // 1e-3 under it where it starts, and nearer evenly
+            let by = |s: f64| Vec2::new(0.0, -1e-3 * (1.0 - s));
+            let (third, two) = (by(1.0 / 3.0), by(2.0 / 3.0));
+            let whole = way([p + by(0.0), p + d + third, q - e + two, q], 1e-8);
+            let mut left = 1.0;
+            while left > 1e-3 {
+                let w = UvWay {
+                    over: [1.0 - left, 1.0 - 0.5 * left],
+                    ..whole
+                };
+                let (side, paid) = asked(&f, &w);
+                assert_eq!(side, Some(UvSide::Inside), "{splined} {end} {left}");
+                assert!(paid <= 250, "{splined} {end} {left}: {paid}");
+                left *= 0.5;
+            }
+            let last = UvWay {
+                over: [1.0 - left, 1.0],
+                ..whole
+            };
+            assert_eq!(asked(&f, &last).0, Some(UvSide::Near));
+        }
+    }
 }
