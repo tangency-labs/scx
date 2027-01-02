@@ -426,3 +426,47 @@ fn a_hole_square_through_a_leaning_wall_is_the_same_before_and_after_the_blend()
         }
     }
 }
+
+/// A hole in a floor that leans beside the straight part of a wall's foot, which goes on as a spline and is blended all
+/// along: the fill on the spline is not read by its section, and the hole still goes on along its own walls, so the part
+/// is the same whichever is made first.
+#[test]
+fn a_leaning_hole_goes_on_beside_a_fill_on_a_spline_edge() {
+    use crate::sc::b3::{block, p2};
+    use scx_planar::Segment;
+    let wall = vec![
+        Segment::line(p2(17.0, 0.0), p2(30.0, 0.0)),
+        Segment::line(p2(30.0, 0.0), p2(30.0, 30.0)),
+        Segment::line(p2(30.0, 30.0), p2(15.0, 30.0)),
+        Segment::line(p2(15.0, 30.0), p2(15.0, 12.0)),
+        Segment::Cubic {
+            start: p2(15.0, 12.0),
+            c1: p2(15.0, 8.0),
+            c2: p2(17.0, 4.0),
+            end: p2(17.0, 0.0),
+        },
+    ];
+    let wall = extrude_on(&crate::sc::b3::plane_xy(), wall, vec![], 0.0, 18.0);
+    let part = union(&wall, &block([0.0, 0.0, 0.0], [30.0, 30.0, 10.0]));
+    let blend = |b: &Brep, round: bool| {
+        let at = [p3(15.0, 29.0, 10.0), p3(16.0, 6.0, 10.0)];
+        if round {
+            fillet(b, &at, 5.0)
+        } else {
+            chamfer(b, &at, 4.0)
+        }
+    };
+    for (x, slope) in [(13.0, -0.5), (13.0, -0.2), (12.5, 0.1)] {
+        for round in [true, false] {
+            let what = format!("x {x}, slope {slope}, round {round}");
+            let d = Vec3::new(slope, 0.1, 1.0);
+            let c = p3(x, 22.0, 10.0);
+            let hole = rod(c - d * 15.0, c + d * 12.0, 0.6, 25.0);
+            let first = cut(&blend(&part, round).unwrap(), &hole);
+            let made = blend(&cut(&part, &hole), round).unwrap_or_else(|e| panic!("{what}: {e}"));
+            full_clean(&made, &what);
+            close(vol(&made), vol(&first), 1e-8, &what);
+            assert_eq!(made.faces().count(), first.faces().count(), "{what}");
+        }
+    }
+}

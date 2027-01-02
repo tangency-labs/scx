@@ -1921,7 +1921,7 @@ fn open_into_others(
                 if let Some(middle) = mouth.middle
                     && prism.base == g.support
                 {
-                    budget.charge(1)?;
+                    Walk::new(budget, cx.stop).steps(prism.segs.len())?;
                     if in_footprint(prism, middle, res).map_err(not_told)? {
                         ending.push(i);
                     }
@@ -4433,7 +4433,7 @@ fn through(
 /// along it over the body's whole length.
 ///
 /// perf: scx issue 4036: a certificate for each net at the mouth, and for `n` walls the lines of all pairs, each
-/// against the walls until one departs too far.
+/// against the walls until one departs too far: up to `n³ / 2` comparisons for a straight hole.
 ///
 /// # Errors
 ///
@@ -4446,90 +4446,227 @@ fn own_run(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<(Vec3, bool)>, InsertError> {
-    let zone = body.resolution().zone().mm();
+    let mut walk = Walk::new(budget, cx.stop);
+    for &w in walls {
+        walk.step()?;
+        if let Some(face) = body.face(w) {
+            pay_range(face, &mut walk)?;
+        }
+    }
     let near = read_walls(body, walls, budget, cx)?;
     if near.len() != walls.len() {
         return Ok(None);
     }
-    let mut lines = vec![normal];
-    for (i, (_, s)) in near.iter().enumerate() {
-        match s {
-            Surface::Cylinder(c) => lines.push(c.frame().z().into()),
-            Surface::Nurbs(n) => lines.extend(rulings_of(n)),
-            Surface::Plane(p) => {
-                let n = Vec3::from(p.frame().z());
-                for (_, t) in near.iter().skip(i + 1) {
-                    if let Surface::Plane(q) = t {
-                        let line = n.cross(q.frame().z().into());
-                        lines.extend((line.length() > 1e-6).then(|| line * (1.0 / line.length())));
+    let surfaces = near.iter().map(|(_, s)| s);
+    let zone = body.resolution().zone().mm();
+    line_of(
+        surfaces,
+        normal,
+        ahead,
+        zone,
+        &mut Walk::new(budget, cx.stop),
+    )
+}
+
+/// What a wall at a mouth says of the lines along it.
+enum Ways {
+    /// A plane's normal.
+    Across(Vec3),
+    /// A cylinder's axis.
+    Axis(Vec3),
+    /// The ways of a swept net's rulings.
+    Rulings(Vec<Vec3>),
+}
+
+impl Ways {
+    /// Those of `s`; `None` for a surface that is no plane, cylinder or swept net.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn of(s: &Surface, walk: &mut Walk<'_>) -> Result<Option<Self>, InsertError> {
+        walk.step()?;
+        Ok(match s {
+            Surface::Plane(p) => Some(Self::Across(p.frame().z().into())),
+            Surface::Cylinder(c) => Some(Self::Axis(c.frame().z().into())),
+            Surface::Nurbs(n) => {
+                walk.steps(n.points().points().len())?;
+                let mut ways = Vec::new();
+                let swept = swept_along(n, |d| {
+                    ways.push(d);
+                    true
+                });
+                swept.then_some(Self::Rulings(ways))
+            }
+            _ => None,
+        })
+    }
+
+    /// How far the wall departs from the line `run` over a length of `far`, or a part of it above `enough` where that is
+    /// reached first.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn departs(
+        &self,
+        run: Vec3,
+        (far, enough): (f64, f64),
+        walk: &mut Walk<'_>,
+    ) -> Result<f64, InsertError> {
+        walk.step()?;
+        Ok(match self {
+            Self::Across(n) => n.dot(run).abs() * far,
+            Self::Axis(z) => z.cross(run).length() * far,
+            Self::Rulings(ways) => {
+                let mut most = 0.0_f64;
+                for d in ways {
+                    walk.step()?;
+                    most = most.max(d.cross(run).length() * far);
+                    if most > enough {
+                        break;
+                    }
+                }
+                most
+            }
+        })
+    }
+}
+
+/// The lines tried for [`own_run`], and those that hold.
+struct Tried<'a> {
+    walls: &'a [Ways],
+    normal: Vec3,
+    ahead: &'a FillAhead,
+    zone: f64,
+    /// The smallest greatest departure so far, the zone at most.
+    least: f64,
+    /// The runs that held when they were tried, each with its greatest departure.
+    told: Vec<(f64, Vec3)>,
+}
+
+impl Tried<'_> {
+    /// How far two departures may differ and count as alike: nearer than the prism's own rounding may put them.
+    fn same(&self) -> f64 {
+        1e-3 * self.zone
+    }
+
+    /// Tries `line`, a unit way.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn line(&mut self, line: Vec3, walk: &mut Walk<'_>) -> Result<(), InsertError> {
+        // the fills asked for its length, and the run itself
+        walk.steps(1 + self.ahead.fills.len())?;
+        let up = line.dot(self.normal);
+        if up.abs() <= self.zone {
+            return Ok(());
+        }
+        let run = if up < 0.0 { -line } else { line };
+        let far = self.ahead.length(run);
+        let most = self.least + self.same();
+        let mut departs = 0.0_f64;
+        for wall in self.walls {
+            departs = departs.max(wall.departs(run, (far, most), walk)?);
+            if departs > most {
+                return Ok(());
+            }
+        }
+        if departs <= self.zone {
+            self.least = self.least.min(departs);
+            self.told.push((departs, run));
+        }
+        Ok(())
+    }
+}
+
+/// [`own_run`] for the surfaces of the walls.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn line_of<'a>(
+    surfaces: impl Iterator<Item = &'a Surface>,
+    normal: Vec3,
+    ahead: &FillAhead,
+    zone: f64,
+    walk: &mut Walk<'_>,
+) -> Result<Option<(Vec3, bool)>, InsertError> {
+    let mut walls = Vec::new();
+    for s in surfaces {
+        let Some(ways) = Ways::of(s, walk)? else {
+            return Ok(None);
+        };
+        walls.push(ways);
+    }
+    let mut tried = Tried {
+        walls: &walls,
+        normal,
+        ahead,
+        zone,
+        least: zone,
+        told: Vec::new(),
+    };
+    tried.line(normal, walk)?;
+    for (i, wall) in walls.iter().enumerate() {
+        walk.step()?;
+        match wall {
+            Ways::Axis(z) => tried.line(*z, walk)?,
+            Ways::Rulings(ways) => {
+                for d in ways {
+                    tried.line(*d, walk)?;
+                }
+            }
+            Ways::Across(n) => {
+                for other in walls.iter().skip(i + 1) {
+                    walk.step()?;
+                    if let Ways::Across(m) = other {
+                        let line = n.cross(*m);
+                        if line.length() > 1e-6 {
+                            tried.line(line * (1.0 / line.length()), walk)?;
+                        }
                     }
                 }
             }
-            _ => {}
         }
     }
-    // alike: nearer than the prism's own rounding may put them
-    let same = 1e-3 * zone;
-    let mut told: Vec<(f64, Vec3)> = Vec::new();
-    let mut least = zone;
-    for line in lines {
-        budget.charge(1)?;
-        if cx.stop.is_set() {
-            return Err(InsertError::Stopped);
-        }
-        let up = line.dot(normal);
-        if up.abs() <= zone {
-            continue;
-        }
-        let run = if up < 0.0 { -line } else { line };
-        let far = ahead.length(run);
-        let mut most = 0.0_f64;
-        for (_, s) in &near {
-            most = most.max(leans_by(s, run).map_or(f64::INFINITY, |sin| sin * far));
-            if most > least + same {
-                break;
-            }
-        }
-        if most <= zone {
-            least = least.min(most);
-            told.push((most, run));
-        }
-    }
-    let run = (told.into_iter())
-        .filter(|(most, _)| *most <= least + same)
-        .map(|(_, run)| run)
+    let same = tried.same();
+    walk.steps(tried.told.len())?;
+    let run = (tried.told.iter())
+        .filter(|(departs, _)| *departs <= tried.least + same)
+        .map(|(_, run)| *run)
         .max_by(|a, b| {
             (a.dot(normal).total_cmp(&b.dot(normal)))
                 .then(a.x.total_cmp(&b.x))
                 .then(a.y.total_cmp(&b.y))
                 .then(a.z.total_cmp(&b.z))
         });
-    let reach = (body.bounding_box()).map_or(f64::INFINITY, |b| b.max_length());
-    let all_along = |run: Vec3| {
-        (near.iter()).all(|(_, s)| leans_by(s, run).is_some_and(|sin| sin * reach <= same))
+    let Some(run) = run.filter(|run| run.cross(normal).length() * ahead.length(*run) > same) else {
+        return Ok(None);
     };
-    Ok(run
-        .filter(|run| run.cross(normal).length() * ahead.length(*run) > same)
-        .map(|run| (run, all_along(run))))
+    // behind the mouth the walls are in the body
+    let reach = ahead.across.max(ahead.length(run));
+    let mut all_along = true;
+    for wall in &walls {
+        if wall.departs(run, (reach, same), walk)? > same {
+            all_along = false;
+            break;
+        }
+    }
+    Ok(Some((run, all_along)))
 }
 
-/// The sine of the most the wall `s` leans from the line `run`: a plane, a cylinder or a swept NURBS; `None` for any
-/// other.
-fn leans_by(s: &Surface, run: Vec3) -> Option<f64> {
-    match s {
-        Surface::Plane(p) => Some(Vec3::from(p.frame().z()).dot(run).abs()),
-        Surface::Cylinder(c) => Some(Vec3::from(c.frame().z()).cross(run).length()),
-        Surface::Nurbs(n) => {
-            let mut most = 0.0_f64;
-            let swept = swept_along(n, |d| {
-                most = most.max(d.cross(run).length());
-                true
-            });
-            swept.then_some(most)
-        }
-        _ => None,
-    }
+/// More than the distance between any two points of the body: the diagonal of its box, rounded up.
+fn diagonal(body: &Brep) -> f64 {
+    let across = |b: Extent3d| squares(from_to(b.max(), b.min())).sqrt().hi;
+    let own = body.bounding_box().map_or(f64::MAX, across);
+    own.max(body.resolution().zone().mm()).min(f64::MAX)
 }
+
+/// How many body's diagonals a run is taken for where nothing bounds it: so far only walls along one line to rounding
+/// stay by it, and all others count as a taper.
+const NO_BOUND: f64 = 1e3;
 
 /// What is ahead of a cut's mouth in the fills of the asked concave edges round its support, to tell how far it runs
 /// through them.
@@ -4538,33 +4675,47 @@ struct FillAhead {
     up: Vec3,
     /// The fills, each by its section.
     fills: Vec<FillSection>,
-    /// Where a fill is not read: more than any run of the body.
+    /// The body's [`diagonal`]: no run from one point of it to another is longer.
+    across: f64,
+    /// Where the fills are not read: the length taken for every run.
     whole: Option<f64>,
 }
 
 /// One fill in its section, as a mouth sees it.
 struct FillSection {
-    /// How high it stands over the support, at most.
+    /// How high its blend stands over the support, at most.
     height: f64,
+    /// How far a run goes that ends on the edge's other face, at most, where that may stand higher than the blend;
+    /// else 0.
+    beside: f64,
     /// For a straight edge between planes: the way from the edge along the support, how far from the edge the mouth
     /// begins, and the blend's feet, each along that way and up; with the ball's radius for a round.
     flat: Option<(Vec3, f64, [Vec2; 2], Option<f64>)>,
 }
 
 impl FillAhead {
-    /// The whole body's size, for a cut whose fills are not read.
+    /// For a cut that runs from one point of the body to another, as a bore across the corner, or meets no fill.
     fn whole(body: &Brep) -> Self {
+        let across = diagonal(body);
         Self {
             up: Vec3::Z,
             fills: Vec::new(),
-            whole: Some(body.bounding_box().map_or(f64::MAX, |b| {
-                b.max_length().max(body.resolution().zone().mm())
-            })),
+            across,
+            whole: Some(across),
+        }
+    }
+
+    /// For a support not read: [`NO_BOUND`].
+    fn unread(body: &Brep) -> Self {
+        let whole = Self::whole(body);
+        Self {
+            whole: Some((NO_BOUND * whole.across).min(f64::MAX)),
+            ..whole
         }
     }
 
     /// Reads the fills of `asks` on `support` over a mouth in the box of corners `mouth`: a straight edge between
-    /// planes, or a plane's rim with a cylinder or a cone about its axis. With any other there, [`Self::whole`].
+    /// planes, or a plane's rim with a cylinder or a cone about its axis; any other by its size ([`FillSection::by_size`]).
     ///
     /// # Errors
     ///
@@ -4583,17 +4734,18 @@ impl FillAhead {
                 .map_err(|h| InsertError::Plan(h.into()))
         };
         let Some(Surface::Plane(floor)) = read(support, budget)? else {
-            return Ok(Self::whole(body));
+            return Ok(Self::unread(body));
         };
         let Some(up) = crate::runout::outward_of(body, support, &floor) else {
-            return Ok(Self::whole(body));
+            return Ok(Self::unread(body));
         };
+        let across = diagonal(body);
         let mut fills = Vec::new();
         for (ask, &e) in asks
             .iter()
             .flat_map(|a| a.edges.iter().map(move |e| (a, e)))
         {
-            budget.charge(1)?;
+            Walk::new(budget, cx.stop).pay(1)?;
             let Some(edge) = body.edge(e) else { continue };
             let faces: Vec<_> = edge.fins().map(|fin| fin.face).collect();
             let &[a, b] = faces.as_slice() else { continue };
@@ -4611,10 +4763,7 @@ impl FillAhead {
                 let on = (e, [a, b], usize::from(b == support));
                 FillSection::of(body, on, (up, other, &wall), mouth, ask)
             });
-            let Some(fill) = fill else {
-                return Ok(Self::whole(body));
-            };
-            fills.push(fill);
+            fills.push(fill.unwrap_or_else(|| FillSection::by_size(ask, across)));
         }
         if fills.is_empty() {
             return Ok(Self::whole(body));
@@ -4622,6 +4771,7 @@ impl FillAhead {
         Ok(Self {
             up,
             fills,
+            across,
             whole: None,
         })
     }
@@ -4635,6 +4785,28 @@ impl FillAhead {
 }
 
 impl FillSection {
+    /// The fill of `ask` on an edge of a flat support that is not read, in a body `across` large. A ball of radius `r`
+    /// on the support and all feet on it lie within `2 r` of its plane, and so does what runs between the feet and the
+    /// support; a chord's ends and a chamfer's feet lie within the lengths asked. So a run that ends on the blend is
+    /// told by its rise, and one that ends on the other face is no longer than `across`. An angle bounds nothing
+    /// ([`NO_BOUND`]).
+    fn by_size(ask: &BlendAsk, across: f64) -> Self {
+        let size = match ask.size {
+            Size::Chamfer(Chamfer::DistanceAngle { .. }) => None,
+            Size::Touches(circle) => Size::ball_touching(circle, ask.section).ok(),
+            _ => Some(ask.size.scale()),
+        };
+        Self {
+            height: size.map_or(0.0, |s| 2.0 * s.mm()),
+            beside: if size.is_some() {
+                across
+            } else {
+                (NO_BOUND * across).min(f64::MAX)
+            },
+            flat: None,
+        }
+    }
+
     /// The fill of `ask` on the edge `e` of `faces`, the support the one at `at`, with the other face's surface `wall`.
     fn of(
         body: &Brep,
@@ -4679,6 +4851,7 @@ impl FillSection {
                 };
                 Some(Self {
                     height: feet[1].y,
+                    beside: 0.0,
                     flat: flat.map(|ball| (into, begins, feet, ball)),
                 })
             }
@@ -4701,7 +4874,11 @@ impl FillSection {
                 let wedge = core::f64::consts::FRAC_PI_2 - half.abs();
                 let high = |wedge: f64| Some(back(wedge)?[1] * fmath::sin(wedge));
                 let height = high(wedge)?.max(high(core::f64::consts::PI - wedge)?);
-                Some(Self { height, flat: None })
+                Some(Self {
+                    height,
+                    beside: 0.0,
+                    flat: None,
+                })
             }
             _ => None,
         }
@@ -4711,7 +4888,7 @@ impl FillSection {
     /// to the edge, where it is longest. By the blend's section for a flat one, else by the fill's height.
     fn length(&self, run: Vec3, up: Vec3) -> f64 {
         let rise = run.dot(up).abs();
-        let most = self.height / rise;
+        let most = (self.height / rise).max(self.beside);
         let Some((into, begins, [a, b], ball)) = self.flat else {
             return most;
         };
@@ -4763,14 +4940,6 @@ fn whole_circle(segs: Vec<Segment>) -> Vec<Segment> {
     }
     let circle = Segment::circle_seamed_at(centre, (start - centre).length(), start, sense);
     circle.map_or(segs, |c| vec![c])
-}
-
-/// The ways from the one row of a ruled net to the other, along each of its rulings with a length.
-fn rulings_of(n: &scx_nurbs_surface::NurbsSurface<3>) -> Vec<Vec3> {
-    let at = |(i, j): (usize, usize)| n.points().get(i, j).map(|p| Vec3::new(p[0], p[1], p[2]));
-    (n.ruling_pairs().into_iter().flatten())
-        .filter_map(|[p, q]| (at(q)? - at(p)?).normalized().map(Vec3::from))
-        .collect()
 }
 
 /// The refusal of a bore that is not carried across the corner.
@@ -12273,6 +12442,264 @@ mod tests {
             Surface::Nurbs(n) => n,
             _ => panic!("a net"),
         }
+    }
+
+    /// The plane through the origin square to `n`.
+    fn flat(n: [f64; 3]) -> Surface {
+        let n = Vec3::new(n[0], n[1], n[2]);
+        let x = n.cross(Vec3::new(0.3, 0.5, 0.8));
+        let at = Frame::new(Point3::ORIGIN, n, x * (1.0 / x.length())).unwrap();
+        Surface::Plane(scx_surface::Plane::new(at))
+    }
+
+    /// The walls of a square hole along (0, 1, 1), the last leaning from it by the sine `off`.
+    fn square_hole(off: f64) -> [Surface; 4] {
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let side = [1.0, 0.0, 0.0];
+        let up = [0.0, h, -h];
+        [
+            flat(side),
+            flat(up),
+            flat(side),
+            flat([0.0, h + off * h, -h + off * h]),
+        ]
+    }
+
+    fn told(walls: &[Surface], ahead: &FillAhead) -> Option<(Vec3, bool)> {
+        let (stop, mut all) = (Stop::new(), Budget::unlimited());
+        line_of(
+            walls.iter(),
+            Vec3::Z,
+            ahead,
+            1e-5,
+            &mut Walk::new(&mut all, &stop),
+        )
+        .unwrap()
+    }
+
+    /// From (0.25, 0.4, 0) along (0, 1, 1) a line is still in a cube of 10 at (0.25, 9.4, 9), 12.728 on. A wall that
+    /// leans from it by 9e-7 is off by 1.15e-5 there, though by 9e-6 only after the cube's 10.
+    #[test]
+    fn a_run_aslant_through_a_box_is_longer_than_its_sides() {
+        let cube = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let cube = prism_of(&cube, Point3::ORIGIN, Vec3::Z, 10.0);
+        let run = Vec3::new(0.0, 1.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+        let ahead = FillAhead::whole(&cube);
+        assert!(ahead.length(run) >= 9.0 * core::f64::consts::SQRT_2);
+        assert!(diagonal(&cube) >= 300.0_f64.sqrt());
+        assert!(told(&square_hole(9e-7), &ahead).is_none());
+        let (way, all_along) = told(&square_hole(0.0), &ahead).unwrap();
+        assert!((way - run).length() < 1e-15 && all_along);
+    }
+
+    /// A floor 1 thick in a cube of 10 with a wall on it whose foot is a spline. Its fill is not read by its section, so
+    /// it is bounded by the size asked and by the cube's diagonal: the same wall off by 9e-7 is a taper, for a round as
+    /// for every chamfer.
+    #[test]
+    fn a_fill_on_a_spline_edge_is_bounded_by_its_size_and_the_body() {
+        use scx_surface::blend::Section;
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let p = Point2::new;
+        let foot = Segment::Cubic {
+            start: p(5.0, 0.0),
+            c1: p(6.0, 3.0),
+            c2: p(4.0, 7.0),
+            end: p(5.0, 10.0),
+        };
+        let outline = vec![
+            foot,
+            Segment::line(p(5.0, 10.0), p(0.0, 10.0)),
+            Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+            Segment::line(p(0.0, 0.0), p(5.0, 0.0)),
+        ];
+        let mm = Length::from_mm;
+        let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+        let wall = extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(mm(0.0), mm(10.0)),
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        let floor = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let floor = prism_of(&floor, Point3::ORIGIN, Vec3::Z, 1.0);
+        let body = boolean(&wall, &floor, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let level = |f: &scx_brep::Face<'_>| match f.surface() {
+            Surface::Plane(s) => {
+                Vec3::from(s.frame().z()).z.abs() > 0.5 && (s.frame().origin().z - 1.0).abs() < 1e-9
+            }
+            _ => false,
+        };
+        let support = body.faces().find(level).unwrap().id();
+        let edge = body
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, .. } = e.shape() else {
+                    return false;
+                };
+                matches!(curve, Curve::Nurbs(_)) && e.fins().any(|f| f.face == support)
+            })
+            .unwrap();
+        let wall = (edge.fins().map(|f| f.face).find(|f| *f != support)).unwrap();
+        let mouth =
+            [[6.0, 0.4], [6.5, 0.4], [6.5, 0.9], [6.0, 0.9]].map(|[x, y]| Point3::new(x, y, 1.0));
+        let run = Vec3::new(0.0, 1.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+        let angled = Chamfer::DistanceAngle {
+            distance: mm(3.0),
+            angle: 1.5,
+            along: support,
+        };
+        let uneven = Chamfer::Distances {
+            first: mm(1.0),
+            second: mm(8.5),
+            along: support,
+        };
+        assert_ne!(wall, support);
+        for (size, section, rise) in [
+            (Size::Radius(mm(8.0)), Section::Circle, 8.0),
+            (Size::Radius(mm(1.0)), Section::Circle, 1.0),
+            (Size::ChordWidth(mm(4.0)), Section::Chord, 8.0_f64.sqrt()),
+            (Size::Chamfer(uneven), Section::Chord, 8.5),
+            (Size::Chamfer(angled), Section::Chord, 3.0 * fmath::tan(1.5)),
+        ] {
+            let ask = BlendAsk {
+                edges: vec![edge.id()],
+                size,
+                section,
+            };
+            let mut all = Budget::unlimited();
+            let ahead = FillAhead::of(
+                &body,
+                support,
+                mouth,
+                core::slice::from_ref(&ask),
+                &mut all,
+                &cx,
+            )
+            .unwrap();
+            let far = ahead.length(run);
+            assert!(ahead.whole.is_none() && ahead.fills.len() == 1, "{ask:?}");
+            assert!(far >= rise * core::f64::consts::SQRT_2, "{ask:?}: {far}");
+            assert!(far >= 300.0_f64.sqrt(), "{ask:?}: {far}");
+            assert!(told(&square_hole(9e-7), &ahead).is_none(), "{ask:?}");
+            assert!(told(&square_hole(0.0), &ahead).is_some(), "{ask:?}");
+        }
+    }
+
+    /// Every pair of walls, every wall a line is held against and every ruling of a net is paid for before it is read,
+    /// also where the walls are parallel and give no line at all.
+    #[test]
+    fn the_lines_of_a_hole_s_walls_are_paid_for_and_stopped() {
+        let cube = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let cube = prism_of(&cube, Point3::ORIGIN, Vec3::Z, 10.0);
+        let ahead = FillAhead::whole(&cube);
+        let round = |n: u32| -> Vec<Surface> {
+            (0..n)
+                .map(|i| {
+                    let a = f64::from(i) * 2.0 * core::f64::consts::PI / f64::from(n);
+                    flat([fmath::cos(a), fmath::sin(a), 0.0])
+                })
+                .collect()
+        };
+        let level = |n: usize| vec![flat([1.0, 0.0, 0.0]); n];
+        let net = |n: u32| {
+            let row: Vec<_> = (0..n)
+                .map(|i| [f64::from(i), f64::from(i % 2), 0.0])
+                .collect();
+            vec![swept(&row, [0.0, 3.0, 4.0]); 2]
+        };
+        let per = u64::from(READ_PER_UNIT);
+        // the pairs, and for the net each ruling against all of both
+        let least = [
+            (round(7), 0),
+            (round(40), 40 * 39 / 2),
+            (level(40), 40 * 39 / 2),
+            (level(160), 160 * 159 / 2),
+            (net(5), 2 * 5 * 10),
+            (net(20), 2 * 20 * 40),
+            ([level(3), net(9), round(5)].concat(), 0),
+        ];
+        for (i, (walls, reads)) in least.iter().enumerate() {
+            let read = |w: &mut Walk<'_>| line_of(walls.iter(), Vec3::Z, &ahead, 1e-5, w);
+            let (stop, mut all) = (Stop::new(), Budget::unlimited());
+            let whole = read(&mut Walk::new(&mut all, &stop)).unwrap();
+            let work = all.used();
+            assert!(work * per >= *reads, "{i}: {work}");
+            let mut exact = Budget::new(work);
+            let again = read(&mut Walk::new(&mut exact, &stop)).unwrap();
+            assert_eq!(again, whole, "{i}");
+            for k in [0, 1, work / 2, work - 1] {
+                let out = read(&mut Walk::new(&mut Budget::new(k), &stop));
+                assert!(
+                    matches!(out, Err(InsertError::Exhausted(_))),
+                    "{i}: {k} of {work}"
+                );
+            }
+            assert!(every_stop(read) > 1, "{i}");
+            let set = Stop::new();
+            set.set();
+            let mut none = Budget::unlimited();
+            let out = read(&mut Walk::new(&mut none, &set));
+            assert!(
+                matches!(out, Err(InsertError::Stopped)) && none.used() == 0,
+                "{i}"
+            );
+        }
+    }
+
+    /// The same from the body's own faces: a stop set before, and a budget of nothing, end it before a wall is read.
+    #[test]
+    fn a_hole_s_own_run_is_paid_for_from_its_first_wall() {
+        let n = 24;
+        let ring: Vec<_> = (0..n)
+            .map(|i| {
+                let a = f64::from(i) * 2.0 * core::f64::consts::PI / f64::from(n);
+                [fmath::cos(a), fmath::sin(a)]
+            })
+            .collect();
+        let up = Vec3::new(0.0, 0.6, 0.8);
+        let post = prism_of(&ring, Point3::ORIGIN, up, 3.0);
+        let along = |f: &scx_brep::Face<'_>| match f.surface() {
+            Surface::Plane(s) => Vec3::from(s.frame().z()).dot(up).abs() < 0.5,
+            _ => false,
+        };
+        let walls: BTreeSet<_> = post.faces().filter(along).map(scx_brep::Face::id).collect();
+        assert_eq!(walls.len(), 24);
+        let doc = scx_brep::Document::default();
+        let ahead = FillAhead::whole(&post);
+        let read = |budget: &mut Budget, stop: &Stop| {
+            let mut plain = scx_brep::op::PlainCx::new();
+            own_run(
+                &post,
+                &walls,
+                Vec3::Z,
+                &ahead,
+                budget,
+                &plain.cx_stopping(&doc, stop),
+            )
+        };
+        let mut all = Budget::unlimited();
+        let (run, all_along) = read(&mut all, &Stop::new()).unwrap().unwrap();
+        assert!((run - up).length() < 1e-12 && all_along);
+        let work = all.used();
+        assert!(
+            read(&mut Budget::new(work), &Stop::new())
+                .unwrap()
+                .is_some()
+        );
+        for k in [0, 1, work / 2, work - 1] {
+            let out = read(&mut Budget::new(k), &Stop::new());
+            assert!(matches!(out, Err(InsertError::Exhausted(_))), "{k}");
+        }
+        let (stop, mut none) = (Stop::new(), Budget::unlimited());
+        stop.set();
+        let out = read(&mut none, &stop);
+        assert!(matches!(out, Err(InsertError::Stopped)) && none.used() == 0);
     }
 
     /// Every ruling of a net counts as it is, however far out it stands: 0.00036 to 1 off z at home and 2^35 up, where it is a
