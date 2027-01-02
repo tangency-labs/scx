@@ -14,6 +14,7 @@ mod ball_strip;
 mod band_rims;
 mod bar_a_hair_over_a_bottom;
 mod barrel_end_moved;
+mod bent_by_a_hair;
 mod bent_rod_shell;
 mod between_faces_shelled;
 mod bevel_run_past;
