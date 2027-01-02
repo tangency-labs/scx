@@ -191,6 +191,43 @@ fn non_finite_and_far_end_angles_are_rejected() {
     assert_eq!(c.knots().len(), 12);
 }
 
+/// Each angle that is not finite is named as such, the start as the end, by the ellipse as by
+/// the circle.
+#[test]
+fn an_angle_that_is_not_finite_is_named() {
+    for (start, end, bad) in [
+        (f64::NAN, 90.0, f64::NAN),
+        (f64::INFINITY, 90.0, f64::INFINITY),
+        (f64::NEG_INFINITY, 90.0, f64::NEG_INFINITY),
+        (0.0, f64::NAN, f64::NAN),
+        (0.0, f64::INFINITY, f64::INFINITY),
+        (0.0, f64::NEG_INFINITY, f64::NEG_INFINITY),
+    ] {
+        let e = EllipticalArc {
+            center: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            major: 3.0,
+            minor: 1.5,
+            start,
+            end,
+        };
+        for degree in DEGREES {
+            let circle = NurbsCurve::circular_arc(&unit_arc(start, end), DEFAULT_ANGLE_TOL, degree);
+            let ellipse = [EllipseAngle::Circle, EllipseAngle::Polar]
+                .map(|angle| NurbsCurve::elliptical_arc(&e, DEFAULT_ANGLE_TOL, angle, degree));
+            for got in ellipse.into_iter().chain([circle]) {
+                match got {
+                    Err(ConicError::AngleNotFinite { angle }) => {
+                        assert_eq!(angle.to_bits(), bad.to_bits(), "{start} to {end}");
+                    }
+                    got => panic!("{start} to {end}, {degree:?}: {got:?}"),
+                }
+            }
+        }
+    }
+}
+
 /// The pin's `NL_*_ERR` number of an error.
 fn status(e: &ConicError) -> f64 {
     match e {
