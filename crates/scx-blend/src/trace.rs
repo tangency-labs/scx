@@ -361,6 +361,9 @@ pub struct Run {
     /// Per end, where the march came to the end of the curve its walls, continued, meet in with a
     /// rail still on its face ([`Run::walls_end`], row PF8817).
     walls_end: Stops,
+    /// Per end, where the march came to the farthest place past a turning edge that a run may be
+    /// asked on to, with a rail still on its face ([`Run::turn_ended`]).
+    turn_end: [Option<f64>; 2],
     /// Per end, whether its march ended there at the boundary hit, handed over to the roll-on
     /// past a rail's exit ([`Run::handed`], row PF5642).
     handed: [bool; 2],
@@ -636,6 +639,14 @@ impl Run {
         let at = self.walls_end.get(end).copied().flatten();
         let short = |t: f64| if end == 0 { want > t } else { want < t };
         at.is_some_and(|at| at.ended && !short(at.t))
+    }
+
+    /// Whether the run came, at `end`, to the farthest place past a turning edge that one is traced
+    /// to, no nearer than `want`: asked on to `want` it would be held at the same place. Said for
+    /// the turn shared between the two ends as it was for this run ([`crate::runout::turn_shared`]).
+    fn turn_ended(&self, end: usize, want: f64) -> bool {
+        let short = |t: f64| if end == 0 { want > t } else { want < t };
+        (self.turn_end.get(end).copied().flatten()).is_some_and(|t| !short(t))
     }
 
     /// Per support, where the support is the pin's net of a closed chamfer on an offset
@@ -2283,6 +2294,8 @@ fn ran_on_out(
     budget: &mut Budget,
 ) -> Result<(Run, [Option<f64>; 2]), TraceError> {
     let mut on = [None; 2];
+    let gap = crate::runout::open_turn(ask.body, &ask.e, ask.joins, tv);
+    let turn_shared = |on: [Option<f64>; 2]| crate::runout::turn_shared(gap, tv, on);
     for _ in 0..most_on {
         let want = crate::runout::run_on(
             ask.body,
@@ -2306,8 +2319,17 @@ fn ran_on_out(
         // nor where each end asked on is at a side of a wall's continued domain: the whole run was
         // traced again, up to three times, to the same end (row PF9315). An end run on before
         // counts as asked: the two share an arc's open turn
+        //
+        // Nor where an end is asked on to the very place it was asked before, which is the same trace
+        // again, or came to the farthest place a turning edge lets a run be traced to (row PF14226).
+        // That place hangs on whether the two ends share the turn, so it has to be shared, or not, as
+        // it was. An end that stopped short of another place is asked: other lengths take other steps
+        let asked_on = [want[0].or(on[0]), want[1].or(on[1])];
+        let as_before = turn_shared(asked_on) == turn_shared(on);
         let stays = |(end, (w, o)): (usize, (&Option<f64>, &Option<f64>))| {
-            w.or(*o).is_none_or(|to| r.walls_ended(end, to))
+            w.or(*o).is_none_or(|to| {
+                r.walls_ended(end, to) || (as_before && (*o == Some(to) || r.turn_ended(end, to)))
+            })
         };
         if want.iter().zip(&on).enumerate().all(stays) {
             break;
@@ -6517,6 +6539,9 @@ struct Sides<'a> {
     followed: [bool; 2],
     /// Where that curve ends, at an end its walls were continued past.
     stops: Stops,
+    /// The farthest place past the edge's start and end a run may be asked on to, where the edge
+    /// turns and the end is open, and where a run asked on is no other than this one otherwise.
+    turn_ends: [Option<f64>; 2],
     /// The spans past the edge's ends taken with their wedge not proved kept
     /// ([`Tracer::held`]), by their parameters: a run owes the proof only where it keeps one.
     unproved: Arc<Mutex<Vec<[f64; 2]>>>,
@@ -9098,6 +9123,16 @@ fn run<R: Reach>(
             stop.ended &= as_asked && !held;
         }
     }
+    tracer.sides.turn_ends = core::array::from_fn(|i| {
+        let (closing, own, join, t, dir) = if i == 0 {
+            (closing_low, own_low, start_join, ta, -1.0)
+        } else {
+            (closing_high, own_high, end_join, tb, 1.0)
+        };
+        let by = if shared { own } else { closing };
+        by.filter(|_| as_asked && join.is_none())
+            .map(|by| t + dir * by)
+    });
     // a chamfer held up to a tangent end the crease runs on through is capped in the plane square to
     // the edge there; past it the wedge has turned over and holds no section. So is one whose crease
     // dies out in a smooth body, with no face to run on to. Where the crease ends
@@ -9400,6 +9435,7 @@ fn run<R: Reach>(
                 continued: tracer.continued,
                 stalls: [None; 2],
                 walls_end: [None; 2],
+                turn_end: [None; 2],
                 handed: [false; 2],
                 rolls_on: [false; 2],
                 chain_on: joins.map(|j| j.is_some()),
@@ -12755,6 +12791,12 @@ fn march_run<R: Reach>(
         before.filter(|at| on_face(&bwd) && bwd.reached <= at.t),
         after.filter(|at| on_face(&fwd) && fwd.reached >= at.t),
     ];
+    // a run held short of the farthest place, by another limit or by its march, may go on
+    let [first, last] = tracer.sides.turn_ends;
+    let turn_end = [
+        first.filter(|&t| on_face(&bwd) && lims[0] == t && bwd.reached == t),
+        last.filter(|&t| on_face(&fwd) && lims[1] == t && fwd.reached == t),
+    ];
 
     let mut spans: Vec<RailSpan> = bwd.spans.iter().rev().copied().collect();
     spans.extend(fwd.spans.iter().copied());
@@ -12870,6 +12912,7 @@ fn march_run<R: Reach>(
         continued: tracer.continued,
         stalls: [bwd.stall, fwd.stall],
         walls_end,
+        turn_end,
         handed: [bwd.handed, fwd.handed],
         rolls_on: tracer.runs_out,
         chain_on: joins.map(|j| j.is_some()),

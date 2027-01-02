@@ -169893,6 +169893,18 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   1.5e-10 where 1.3e-9 is asked. Tests: scx-surface `a_torus_net_leans_by_its_own_place_not_by_the_place_allowed`, scx-blend `the_rims_of_a_groove_written_as_nets_are_chamfered_on_its_torus`.
 - What a chamfer solved on the nets loses there, 3.4e-4 mm3 of 104.24, is lost in the net fitted to it, not in its feet: with the fit held to a quarter of its 5e-6 mm the loss is 4.7e-5, and 2.6e-5 where the feet are read on the quadrics. The
   face is within its tolerance, but errs to one side all along (row PF9596).
+### PF14226 as built (01-02)
+
+**A run is not traced again to the place it was asked for before, nor past the farthest place a turning edge lets it come to.** Scx's own. Since #4026 a rail that runs out at an open end is asked on to where it meets the side edge's curve or passes nearest to it (`runout::run_on`), up to three times.
+On an arc that place can lie past the closing extension, half the turn the arc leaves or less, where every run is held. The run stood there already, and came out of each repeat as it went in.
+
+- A run now says per end whether its march came to that farthest place with a rail still on its face (`Run::turn_ended`), and `ran_on_out` does not ask it past there. It asks as before where the two ends would share the turn otherwise than they did (`runout::turn_shared`), and where a net with its period would be
+  unrolled for the longer run.
+- An end asked on to the very place it was asked before is not traced again either: that is the same call. One that stopped short of a different place is asked as before (PF9315: another length takes other steps).
+- `hole_rim_over_round`, R 10, hole at 10, chamfer 10, Prove: the twelve repeats are gone, two arcs of three each in two passes. The lab's whole case takes 5,011,691 units for 14,464,773 (Sample 1,222,923 for
+  1,288,597), its body as before.
+- Test: scx-blend `rim_middle_over_round::a_chamfer_as_large_as_its_wall_is_high_is_not_traced_again_to_the_same_end` holds the work under 6 million units, and the volume to the mean of the sizes 0.001 to either side.
+  No test reaches the second rule (the same place asked twice) alone: here the first ends all four.
 ## PF9183 as built (2026-12-25): the free curves and face-based surface models of a STEP file are read (PR #527, #427, #436)
 
 Not a port: scx's own, by maxwxyz. The pin reads neither entity.

@@ -1484,6 +1484,7 @@ fn march_piece(
             continued: tracer.continued,
             stalls: [None; 2],
             walls_end: [None; 2],
+            turn_end: [None; 2],
             handed: [false; 2],
             // a roll-on piece is the roll-on's own (its rails the march past the rollover)
             rolls_on: [true; 2],
