@@ -1726,6 +1726,126 @@ fn a_quarter_half_and_three_quarter_rim_keep_the_same_dimple() {
     }
 }
 
+/// #2064. The round's rail on the drum crosses the ball's mouth. Two vertices
+/// must join the piece of the mouth still on the cylinder to the new section
+/// on the round. Check the two curves themselves as well as their ends.
+fn crossing_mouth(body: &Brep, roll: scx_brep::FaceId, r: f64, end: f64) {
+    use scx_surface::Surface;
+    use std::collections::BTreeSet;
+
+    let tol = body.resolution().zone().mm();
+    let ball = Point3::new(0.0, 0.0, 17.0);
+    let at = |p: Point3| (p.y - end).abs() - r;
+    let rho = |p: Point3| Vec3::new(p.x + 10.0, 0.0, p.z + 10.0).length();
+    let mut on_wall = BTreeSet::new();
+    let mut on_roll = BTreeSet::new();
+    for e in body.edges() {
+        let faces = || e.fins().filter_map(|fin| body.face(fin.face));
+        if !faces().any(|f| matches!(f.surface(), Surface::Sphere(_))) {
+            continue;
+        }
+        let rolled = faces().any(|f| f.id() == roll);
+        if rolled {
+            on_roll.extend(e.ends());
+        } else if faces().any(|f| matches!(f.surface(), Surface::Cylinder(_))) {
+            on_wall.extend(e.ends());
+        } else {
+            // A seam of the ball is not a section.
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("expected a curve along the dimple")
+        };
+        for i in 1..8 {
+            let p = curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
+            assert!((p.distance(ball) - 10.0).abs() <= tol, "{p:?}");
+            if rolled {
+                assert!(at(p) <= tol, "{p:?}");
+                let q = Vec3::new(rho(p) - (20.0 - r), at(p), 0.0);
+                assert!((q.length() - r).abs() <= tol, "{p:?}");
+            } else {
+                assert!(at(p) >= -tol && (rho(p) - 20.0).abs() <= tol, "{p:?}");
+            }
+        }
+    }
+    let joins: Vec<_> = on_wall
+        .intersection(&on_roll)
+        .map(|&v| body.vertex(v).unwrap().point())
+        .collect();
+    assert_eq!(joins.len(), 2, "{joins:?}");
+    // At the contact height the cylinder and the ball cut the plane in
+    // circles of radii 20 and sqrt(100 - y²), their centres sqrt(829) apart.
+    let y = end - end.signum() * r;
+    let d = 829.0_f64.sqrt();
+    let along = (400.0 + 829.0 - (100.0 - y * y)) / (2.0 * d);
+    let across = (400.0 - along * along).sqrt();
+    for h in [-across, across] {
+        let p = Point3::new(
+            -10.0 + (10.0 * along - 27.0 * h) / d,
+            y,
+            -10.0 + (27.0 * along + 10.0 * h) / d,
+        );
+        assert!(
+            joins.iter().any(|q| p.distance(*q) <= tol),
+            "{p:?} {joins:?}"
+        );
+    }
+}
+
+/// Volumes by independent slices normal to y. At distance s from the rim
+/// the disc radius is 20 - r + sqrt(s(2r - s)) until s = r, then 20.
+/// Remove its lens with the ball's disc (centres sqrt(829) apart).
+#[test]
+fn the_contact_circle_crosses_a_drums_dimple_twice() {
+    use scx_brep::op::{Cx, NoTrace, Proofs, Settings};
+
+    let doc = Document::default();
+    let ball = dimple(10.0, 17.0);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for (r, end, seam, want) in [
+            (12.0, -10.0, 0.0, 21_745.993_272_415),
+            (13.0, -10.0, 0.0, 21_217.660_265_069),
+            (14.7, -10.0, 0.0, 20_251.244_385_403),
+            (14.76, -10.0, 0.0, 20_215.635_876_006),
+            (13.0, 10.0, crate::sc::SEAM_ANGLE, 21_217.660_265_069),
+        ] {
+            let x = Vec3::X * fmath::cos(seam) - Vec3::Z * fmath::sin(seam);
+            let f = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Y, x).unwrap();
+            let drum = scx_make::cylinder(&f, mm(20.0), mm(20.0), &mut cx)
+                .unwrap()
+                .body;
+            let roll = |b: &Brep, cx: &mut Cx<'_>| {
+                let edge = crate::sc::edge_at(b, [2.0, end, 6.0]);
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let out =
+                    blend(b, &[ask], cx).unwrap_or_else(|e| panic!("{r} {end} {proofs:?}: {e}"));
+                assert_eq!(out.made.len(), 1);
+                assert_eq!(out.made[0].edge(), edge);
+                out
+            };
+            let cut = |b: &Brep, cx: &mut Cx<'_>| {
+                boolean(b, &ball, BooleanOp::Subtract, cx).unwrap().body
+            };
+            let first = roll(&cut(&drum, &mut cx), &mut cx);
+            let last = cut(&roll(&drum, &mut cx).done.body, &mut cx);
+            for b in [&first.done.body, &last] {
+                let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+                assert_eq!(report.class, Class::Solid);
+                assert!(report.is_clean(), "{r} {end} {proofs:?}: {report:?}");
+                assert_near_closed_form(volume_of(b), want);
+            }
+            crossing_mouth(&first.done.body, first.made[0].face(), r, end);
+        }
+    }
+}
+
 /// A 20 x 10 cylinder with a blind radial hole r `r` along +y at height `zc`, from y 17 out
 /// through the side, its top rim rounded r 3.
 fn ring_with_radial_hole(zc: f64, r: f64) -> Result<Blended, InsertError> {

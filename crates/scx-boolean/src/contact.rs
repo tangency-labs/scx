@@ -5208,6 +5208,8 @@ fn served(due: Vec<Due>, hits: &[Point3]) -> bool {
     left.is_empty()
 }
 
+mod outer_rim;
+
 /// An edge of `side` against a face of the other: along the rails of the stated tangent
 /// contacts where they say it can meet the face nowhere else (row PF6586, [`on_rails`]), else
 /// read on the face ([`on_face`]).
@@ -5225,6 +5227,12 @@ fn ef(
     stop: &Stop,
 ) -> Result<EdgeFace, BooleanError> {
     let rails = rails.of(ops, side, e, f);
+    if rails.is_empty()
+        && given.edge(side, e, f).is_none()
+        && let Some(met) = outer_rim::meet(ops, side, e, f, budget, stop)?
+    {
+        return Ok((met, Vec::new(), None));
+    }
     let railed = if rails.is_empty() {
         OnRails::Ordinary
     } else {
