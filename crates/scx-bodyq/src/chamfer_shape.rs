@@ -1376,14 +1376,15 @@ impl<'a> Work<'a, '_> {
     }
 
     /// The point where `a` and `b` meet whose section, square to both, holds `p`; the section's
-    /// normal there; and the sine of the angle the two meet at.
+    /// normal there; and the sine of the angle the two meet at. The search starts at `from`.
     fn meet(
         &mut self,
         a: &Surface,
         b: &Surface,
         p: Point3,
+        from: Point3,
     ) -> Result<Option<(Point3, Vec3, f64)>, BodyqError> {
-        let (mut at, mut near) = (p, [None, None]);
+        let (mut at, mut near) = (from, [None, None]);
         let scale = 1.0 + p.to_vec().length();
         for _ in 0..STEPS {
             let (Some((qa, ua)), Some((qb, ub))) =
@@ -1498,7 +1499,12 @@ impl<'a> Work<'a, '_> {
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         let mut before: Option<Met> = None;
         for &place in places {
-            let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
+            // as far from this place as it was from the one before: one or two steps are left
+            let from = before
+                .as_ref()
+                .map_or(place.at, |last| place.at + (last.v - last.at));
+            let met = self.meet(&own.surface, &other.surface, place.at, from)?;
+            let Some((v, along, sin)) = met else {
                 // two faces that meet in an edge do so all along the strip; and on a net every miss is dear
                 return Ok(None);
             };
