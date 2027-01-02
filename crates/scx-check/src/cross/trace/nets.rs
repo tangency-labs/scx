@@ -4,17 +4,18 @@
 
 use core::f64::consts::FRAC_PI_2;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
-use scx_brep::{EdgeId, FaceId};
+use scx_brep::EdgeId;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, coincident};
 use scx_ssi::SsiError;
 use scx_surface::Surface;
 
-use crate::cross::meeting::{Ended, Kept, Meeting};
-use crate::cross::{RIM, band, flank, grown, kept_net, net_accuracy, net_room, searched_accuracy};
+use crate::cross::meeting::{Ended, Kept, KeptAxes, Meeting};
+use crate::cross::{
+    RIM, band, box_key, flank, grown, kept_net, net_accuracy, net_room, searched_accuracy,
+};
 use crate::findings::Undecided;
 use crate::gaps::Found;
 
@@ -170,7 +171,7 @@ fn definitions(
     meeting: &Meeting<'_>,
     shared: &[EdgeId],
     (accs, pads, on_net): ([Accuracy; 2], [f64; 2], [f64; 2]),
-    speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
+    speeds: &mut KeptAxes,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -220,7 +221,7 @@ fn definitions(
             && grown >= allowed
             && acc.length().mm() < allowed
             && flank::is_meridian(f.surface(), zone);
-        let key = (f.id(), true);
+        let key = (f.id(), true, box_key(bx));
         *own = match speeds.get(&key) {
             Some(&kept) if by_definition || wall => kept,
             None if by_definition => *speeds

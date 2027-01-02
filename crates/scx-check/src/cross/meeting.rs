@@ -20,9 +20,9 @@ use scx_ssi::general::{self, March};
 use scx_surface::Surface;
 
 use super::{
-    AskedNets, Bound, Bounds, Corner, Halt, Joints, KeptFace, NarrowEnds, Read, Rim, Touching,
-    apart_shells, band, bounds, cone, corner, corners_in, halt, pair_box, records_near_in,
-    round_axis, whole,
+    AskedNets, Bound, Bounds, BoxKey, Corner, Halt, Joints, KeptFace, NarrowEnds, Read, Rim,
+    Touching, apart_shells, band, bounds, cone, corner, corners_in, halt, pair_box,
+    records_near_in, round_axis, whole,
 };
 use crate::clearance::{Extent, Limit};
 use crate::error::CheckError;
@@ -43,17 +43,21 @@ impl From<CheckError> for Ended {
     }
 }
 
+/// The speeds of faces by the face, whether they are its definition's, and the box they are over.
+pub(super) type KeptAxes = BTreeMap<(FaceId, bool, BoxKey), Option<band::AxisSpeeds>>;
+
 /// What the pairs of a list keep of their faces for the pairs after them.
 pub(super) struct Kept<'n, 'b> {
     /// Each face's surface as the general intersector is asked it ([`as_asked`](super::as_asked)),
     /// made at its first pair that asks and kept for the rest (row PF3955): the same net in every
     /// pair, so `cells` keeps a net's cells for its other pairs as it keeps a face's own surface's.
     pub(super) asked: &'n AskedNets<'b>,
-    /// Each face's speeds over its box, worked out at its first pair and kept for the rest
-    /// ([`band::AxisSpeeds`]): a face is asked as the same surface over the same box in every
-    /// pair it is in, and its bands read the same surface in every pair (its definition or
-    /// its net, module doc, "Procedural faces as their nets"), keyed by whether it is the definition.
-    pub(super) speeds: BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
+    /// Each face's speeds over a box it is asked over, worked out at its first pair with that box and
+    /// kept for the rest ([`band::AxisSpeeds`]): a face is asked as the same surface in every pair it
+    /// is in, but its box can differ with its partner ([`pair_box`]). Its bands read the same surface
+    /// in every pair (its definition or its net, module doc, "Procedural faces as their nets"), keyed
+    /// by whether it is the definition.
+    pub(super) speeds: KeptAxes,
     /// Each NURBS face's plane or cylinder where it is proved on one
     /// ([`read_as`](super::read_as)), read at its first pair that asks and kept for the rest.
     pub(super) flats: BTreeMap<(FaceId, Read), Option<Surface>>,
@@ -80,7 +84,7 @@ pub(super) struct Kept<'n, 'b> {
     /// for every pair; row PF4464: the face's box reads every record of its rim).
     pub(super) edges: BTreeMap<FaceId, KeptFace<'b>>,
     /// Each face's bounds over the narrow ends it tries ([`super::narrow::ends_kept`]), kept for its
-    /// other pairs at any room (row PF3955).
+    /// other pairs over the same box, at any room (row PF3955).
     pub(super) narrows: NarrowEnds,
     /// Each net read about a circle's axis ([`round_axis`], row PF12382), kept for the face's other
     /// pairs.

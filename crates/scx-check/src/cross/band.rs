@@ -1445,7 +1445,7 @@ struct Piece {
 /// box, a dense net's thousands of knot-span parts, at every corner of every pair. A face
 /// read on another surface (its net, a plane it is proved on) is worked out each time.
 #[derive(Default)]
-pub(super) struct KeptSpeeds(BTreeMap<(FaceId, [u64; 4]), Option<[f64; 2]>>);
+pub(super) struct KeptSpeeds(BTreeMap<(FaceId, super::BoxKey), Option<[f64; 2]>>);
 
 impl KeptSpeeds {
     /// [`speeds`] of `s` (as the general intersector is asked it, [`super::as_asked`]) over
@@ -1456,10 +1456,7 @@ impl KeptSpeeds {
         if !own {
             return speeds(&asked, uv);
         }
-        let key = (
-            f.id(),
-            [uv.x_min(), uv.y_min(), uv.x_max(), uv.y_max()].map(f64::to_bits),
-        );
+        let key = (f.id(), super::box_key(uv));
         *self.0.entry(key).or_insert_with(|| speeds(s, uv))
     }
 }
@@ -1472,8 +1469,8 @@ pub(crate) fn speeds(s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
 
 /// The largest magnitudes of `d . S_u` and `d . S_v` over a box, `d` each of [`axes`] in
 /// turn: what [`speeds`] and the strips' widths (`super::inner`) read. Worked out once per
-/// face box by a pair's search and kept for every pair the face is in (a dense net's box is
-/// thousands of knot-span parts).
+/// face box by a pair's search and kept for every pair that asks the face over that box (a dense
+/// net's box is thousands of knot-span parts).
 pub(super) type AxisSpeeds = [[f64; 2]; 3];
 
 /// [`AxisSpeeds`] over `uv`: [`Surface::along_form`]'s parts taken once and read along the

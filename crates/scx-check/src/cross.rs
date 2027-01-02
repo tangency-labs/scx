@@ -1770,12 +1770,12 @@ pub(crate) fn pairs_at_by<'b, E>(
     Ok(set.into_iter().collect())
 }
 
-/// Each face's bounds over the narrow ends it tries ([`narrow::Reads`]), for the face's
-/// other pairs: its net and uv box are the face's own in every pair, and a bound does not
-/// depend on the room, so every pair reads the ends a fresh read would at its own room, and
-/// is charged the same work (`narrow` module doc, "Bounds kept").
+/// Each face's bounds over the narrow ends it tries ([`narrow::Reads`]), by the uv box it is asked
+/// over ([`pair_box`]), for the face's other pairs over that box: its net is the face's own in every
+/// pair, and a bound does not depend on the room, so every pair reads the ends a fresh read would at
+/// its own room, and is charged the same work (`narrow` module doc, "Bounds kept").
 #[derive(Default)]
-struct NarrowEnds(BTreeMap<FaceId, narrow::Reads>);
+struct NarrowEnds(BTreeMap<(FaceId, BoxKey), narrow::Reads>);
 
 impl NarrowEnds {
     fn ends(
@@ -1786,7 +1786,7 @@ impl NarrowEnds {
         room: f64,
         budget: &mut Budget,
     ) -> Vec<Extent2d> {
-        let reads = self.0.entry(face.id()).or_default();
+        let reads = self.0.entry((face.id(), box_key(uv))).or_default();
         narrow::ends_kept(face, surface, uv, room, reads, budget)
     }
 }

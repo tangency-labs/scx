@@ -10,7 +10,7 @@ use scx_surface::Surface;
 use crate::cross::joints::Joints;
 use crate::cross::meeting::{Ended, Kept, Meeting};
 use crate::cross::trace::nets::Nets;
-use crate::cross::{band, inner, narrow, parted, rims_touch, ruling};
+use crate::cross::{band, box_key, inner, narrow, parted, rims_touch, ruling};
 use crate::gaps::Found;
 
 /// Each face's box less its strips, and what the bands and the asks read of how they were cut.
@@ -74,10 +74,10 @@ impl Strips {
         // before anything is asked: no common point with its parameters there crosses.
         let ends = [(a, &nets[0], ea, on_net[0]), (b, &nets[1], eb, on_net[1])]
             .map(|(f, net, bx, acc)| narrows.ends(f, net, bx, (allowed - acc).max(0.0), budget));
-        // Each face's speeds over its box, as asked (the same net and box in every pair).
+        // Each face's speeds over its box, as asked (the same net in every pair).
         let face_speeds = [(a, &nets[0], ea), (b, &nets[1], eb)].map(|(f, net, bx)| {
             *speeds
-                .entry((f.id(), false))
+                .entry((f.id(), false, box_key(bx)))
                 .or_insert_with(|| band::axis_speeds(net, bx))
         });
         // On a pair meeting only at shared vertices, the sides along the curve edges that end
