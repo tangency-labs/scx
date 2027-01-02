@@ -113,6 +113,9 @@ struct Reading<'a> {
     asm: Assembler<'a>,
     /// The vertices made one and the edges collapsed ([`Reading::joins`]).
     joins: Joins,
+    /// The edges left where slivers went, whose two faces may lie on each other
+    /// ([`slivers::on_one_side`]).
+    left: BTreeSet<u64>,
     /// The key of each `POLY_LOOP` side, by its two `CARTESIAN_POINT`s (lower id first):
     /// sides no entity names, so each is keyed past the file's last entity
     /// ([`Reading::poly_loop`]).
@@ -1638,6 +1641,7 @@ fn run_under(
                 }
             },
             joins: Joins::default(),
+            left: BTreeSet::new(),
             poly_sides: BTreeMap::new(),
             next_side: past_last_entity(ex),
             short_side: f64::INFINITY,
@@ -1784,6 +1788,9 @@ fn run_under(
             return Err(BuildError::Cancelled);
         }
         let (made, mut parts) = finished?;
+        if let Some([face, beside]) = slivers::on_one_side(&made, &mut parts, &b.left, cx, work)? {
+            return Err(BuildError::Folded { face, beside });
+        }
         parts.met_nesting_limit = b.reader.met_nesting_limit();
         for (k, o) in parts.origins.iter_mut().enumerate() {
             geom::poll(k, cx.stop).map_err(|_| BuildError::Cancelled)?;
@@ -2624,6 +2631,10 @@ impl Reading<'_> {
                 stop.check().map_err(|_| BuildError::Cancelled)?;
                 budget.charge(work).map_err(BuildError::Exhausted)
             })?;
+            // Faces read one by one, as surfaces, need not bound anything.
+            if !self.asm.joins_near() {
+                self.left = self.joins.left_by_slivers(budget, stop)?;
+            }
         }
         for n in self.joins.notes.clone() {
             self.asm.note(n);

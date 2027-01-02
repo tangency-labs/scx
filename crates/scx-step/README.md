@@ -96,7 +96,10 @@ them.
 - The accuracy a file states may close gaps. It takes no side out of a polygon: a `POLY_LOOP` side
   from the resolution (1e-5 mm) up is an edge, and the two ends of a thinner one are one corner in
   every face, with `Note::EdgeCollapsed`. A face with no area left goes with `Note::SliverDropped`.
-  For an `EDGE_CURVE` it is the same.
+  For an `EDGE_CURVE` it is the same. A plate, fin or slit thinner than that is refused
+  (`BuildError::Folded`, with its two faces; `BuildError::Degenerate` for polygons).
+- A spline surface whose ends lie within the stated accuracy of each other is closed there, both
+  ways for a ring, and `Note::Recognized` says how far it moved.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces. A
   face that cannot be read then costs itself alone: the others come in as a sheet, and
   `Built::surfaces` lists each one left out with its cause.
@@ -190,8 +193,8 @@ are the same.
 faces where the caller asked for that: one with a wide gap, with a cone placed from past
 its apex, with a `FACE` of polygons beside other faces, with a face on a scaled
 `SURFACE_REPLICA`, with an edge over the gap of a rim that is not quite closed, with a
-`POLY_LOOP` side no longer than the accuracy the file states, or with a wall of no width along
-a closed spline. A void outside its solid was kept: the numbers of its
+`POLY_LOOP` side no longer than the accuracy the file states, with a wall of no width along
+a closed spline, or on a spline ring whose ends don't quite meet. A void outside its solid was kept: the numbers of its
 faces name none now. A surface model whose closed shells touch was one body. To find which
 faces the sheet had, such a body or model is built again by the reader's rules of 0.8.0,
 and so is each body that is surfaces now. So is a body with a face whose surface 0.8.0 read

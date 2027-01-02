@@ -734,6 +734,7 @@ mod tests {
             | Note::VoidsNotApart { .. }
             | Note::VoidsNotHeld { .. }
             | Note::HollowOnWall { .. }
+            | Note::MayLieTogether { .. }
             | Note::NotSewn { .. } => Since::Told,
             Note::LocalRefinementLost { .. }
             | Note::CurveRefinementLost { .. }

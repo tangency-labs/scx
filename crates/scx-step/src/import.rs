@@ -358,7 +358,9 @@ pub enum BuildError {
     },
     /// Two faces on one closed surface lie on the same side of an edge they alone share: the
     /// shell is folded back on itself there, for one of them has its loops the wrong way round and
-    /// nothing says which (rows PF8246, PF9043).
+    /// nothing says which (rows PF8246, PF9043). Or the face between the two is thinner than the
+    /// document's resolution and was left out, and the two lie back to back there: a plate, a fin or a
+    /// slit that thin (#4952).
     Folded {
         /// The first face.
         face: u64,
@@ -632,7 +634,7 @@ impl fmt::Display for BuildError {
             ),
             Self::Folded { face, beside } => write!(
                 f,
-                "faces #{face} and #{beside} lie on one side of an edge they share on one closed surface"
+                "faces #{face} and #{beside} lie on each other, on one side of an edge they share"
             ),
             Self::Unfinished { face, cause } => {
                 write!(f, "the body is not valid: ")?;
@@ -1451,6 +1453,16 @@ pub enum Note {
         /// The pairs of long edges made one (none for a face of short edges alone), or the
         /// edges that stand for the one they run along.
         pairs: usize,
+    },
+    /// The face between these two was left out as narrower than the document's zone, and they meet
+    /// there on one side of an edge. Whether they lie on each other, which would leave nothing
+    /// between them ([`BuildError::Folded`]), was not settled: there is no proof either way
+    /// within the work set aside for the question. Check the body.
+    MayLieTogether {
+        /// The one of the lower entity number.
+        face: u64,
+        /// The other.
+        beside: u64,
     },
     /// The face is two edges between the same two vertices that run alongside each other
     /// within the file's allowance (a lens wider than the zone, which the body's check finds
