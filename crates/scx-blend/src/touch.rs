@@ -2089,9 +2089,14 @@ impl Meeting {
     /// Whether the two rails can be split at one vertex here. At an end of either the other is
     /// split at that end's vertex, so there the two are to be within `vertex` of each other, the
     /// distance within which two points are one: rails that overlap by more are left to the band
-    /// test, which refuses them by name.
+    /// test, which refuses them by name. The finished body holds the other rail's new edge ends to
+    /// `vertex` from that end's vertex, so a gap of `vertex` itself is left out: a rounding takes it
+    /// past.
     fn one_vertex(&self, vertex: f64) -> bool {
-        (self.a.end.is_none() && self.b.end.is_none()) || 2.0 * self.gap <= vertex
+        /// The part of `vertex` left for the rounding of the points.
+        const ROUNDING: f64 = 1e-4;
+        (self.a.end.is_none() && self.b.end.is_none())
+            || 2.0 * self.gap <= vertex * (1.0 - ROUNDING)
     }
 
     /// The same meeting with the rails named the other way round, where `turned`.
@@ -2147,7 +2152,8 @@ fn met_on_run(
         return Ok(short);
     }
     pay.take(Pay::LONG_RUN)?;
-    Ok(met_about(a, b, ta, foot, reach, true).filter(|m| 2.0 * m.gap <= vertex))
+    Ok(met_about(a, b, ta, foot, reach, true)
+        .filter(|m| m.one_vertex(vertex) && 2.0 * m.gap <= vertex))
 }
 
 /// The nearest point of `b` to `p`, about `b`'s sample nearest it: its parameter and its distance.

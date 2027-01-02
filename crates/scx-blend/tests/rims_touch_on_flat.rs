@@ -284,6 +284,30 @@ fn a_touch_that_is_off_by_a_rounding_is_the_same_touch() {
     }
 }
 
+/// Rims apart by the reach of a vertex itself, 0.00002 mm, with the boss's seam at the place: a
+/// vertex there would stand a rounding too far from the rim's split edge, which the finished body
+/// refuses. The flat stays a ring, as it does just past that gap.
+#[test]
+fn a_gap_of_a_vertexs_reach_at_a_seam_leaves_the_ring() {
+    for bar in [0.0, 90.0] {
+        let b = bossed(bar, 180.0);
+        for round in [false, true] {
+            for gap in [2e-5, 2.01e-5] {
+                let asks = [
+                    ask(round, rim(&b, [0.0, 24.0], 12.0), 8.0 - gap),
+                    ask(round, rim(&b, [-0.5, 24.0], 3.0), 0.5),
+                ];
+                let case = format!("gap {gap}, seam {bar}, round {round}");
+                let m = blended(&b, &asks, Proofs::default()).unwrap();
+                sound(&case, &m);
+                let (got, want) = (vol(&m), holds(round, 8.0 - gap, 0.5));
+                assert!(rel(got, want) < 1e-9, "{case}: {got}, not {want}");
+                meets_at(&case, &m, 24.0, &[]);
+            }
+        }
+    }
+}
+
 /// Rims that lie over each other by more than that with a seam at the touch: refused by name.
 #[test]
 fn an_overlap_at_a_seam_is_refused_by_name() {
