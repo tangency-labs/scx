@@ -663,7 +663,9 @@ mod tests {
         let mut b = Budget::unlimited();
         let mut meter = Meter::new(&mut b, &stop);
         assert_eq!((meter.charge(1), meter.charge(u64::MAX)), (Ok(()), Ok(())));
+        assert_eq!(meter.poll(), Ok(()));
         stop.set();
+        assert_eq!(meter.poll(), Err(Halted::Stopped));
         assert_eq!(meter.step(u64::MAX), Err(Halted::Stopped));
         assert_eq!(b.charged(), u64::MAX / PRODUCTS_A_UNIT);
         assert_eq!(
