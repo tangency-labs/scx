@@ -83,6 +83,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::binomial::bernstein_product;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -91,9 +92,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface, Torus};
 
 use super::clip::{Axes, Clip, FULL_TURN, Part};
-use super::crossing::{
-    Cubic, Place, ROUND, Run, TURN, clipped, hermite, norm, sub, times, written,
-};
+use super::crossing::{Cubic, Place, ROUND, Run, TURN, clipped, hermite, norm, sub, written};
 use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint};
 
 /// The deepest halving of a quarter turn of `s`.
@@ -525,12 +524,16 @@ impl Pair {
         if a == 0.0 || xs.iter().any(|x| x * a <= 0.0) {
             return either;
         }
-        let (xx, yy) = (times(&xs, &xs), times(&ys, &ys));
+        let (xx, yy) = (bernstein_product(&xs, &xs), bernstein_product(&ys, &ys));
         let off = xx
             .iter()
             .zip(&yy)
             .map(|(x, y)| x - a * a - y * (a / b) * (a / b));
-        either.min(most(&mut { off }) / a.abs())
+        // what the squares and their sum round by, which the difference may hide
+        let size = most(&mut xx.iter().copied())
+            + a * a
+            + most(&mut yy.iter().copied()) * (a / b) * (a / b);
+        either.min((most(&mut { off }) + ROUND * size) / a.abs())
     }
 
     /// The cubics from `s[0]` to `s[1]`, each within `goal` of the tubes and `stray` of their section; the last ends where the first starts
@@ -606,7 +609,7 @@ impl Pair {
     /// How far `q` may stand off the tube about the circle of radius `m` centred at `x`.
     fn off(&self, q: &[[f64; 3]; 4], m: f64, x: f64) -> Option<f64> {
         let r = self.r;
-        let square = |c: [f64; 4]| times(&c, &c);
+        let square = |c: [f64; 4]| bernstein_product(&c, &c);
         let (xx, yy, ww) = (
             square(q.map(|[px, _, _]| px - x)),
             square(q.map(|[_, py, _]| py)),
@@ -618,8 +621,8 @@ impl Pair {
             .zip(&ww)
             .map(|(f, w)| f + w + (m - r) * (m + r))
             .collect();
-        let raised = times(&flat, &[1.0; 7]);
-        let most = times(&whole, &whole)
+        let raised = bernstein_product(&flat, &[1.0; 7]);
+        let most = bernstein_product(&whole, &whole)
             .iter()
             .zip(&raised)
             .map(|(p, f)| (p - 4.0 * m * m * f).abs())

@@ -555,6 +555,7 @@ mod tests {
             trimmed: Vec::new(),
             looks: BTreeMap::new(),
             since: BTreeMap::new(),
+            roofs: BTreeSet::new(),
         }
     }
 

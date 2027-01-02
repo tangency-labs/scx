@@ -72,8 +72,10 @@
 
 use scx_forms::fill::linkage::Jet;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::ordered_solve::Band;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -1219,32 +1221,19 @@ fn fit_round(
     } else {
         MAX_MATCHED_SPANS
     };
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for q in &uv {
-        for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip(q) {
-            *l = l.min(*c);
-            *h = h.max(*c);
-        }
-    }
+    let over = Extent2d::hull(uv.iter().map(|&q| Point2::from(q))).ok_or_else(unsupported_shape)?;
     // The pin's matched fill pads each way by a hundredth of its extent; its general fill
     // (through points) by a twentieth of the longer extent.
-    let longest = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-    for (l, h) in lo.iter_mut().zip(hi.iter_mut()) {
-        let pad = if spec.points.is_empty() {
-            0.01 * (*h - *l)
-        } else {
-            0.05 * longest
-        };
-        *l -= pad;
-        *h += pad;
-    }
-    if !(lo[0] < hi[0]
-        && lo[1] < hi[1]
-        && (hi[0] - lo[0]).is_finite()
-        && (hi[1] - lo[1]).is_finite())
-    {
-        return Err(unsupported_shape());
-    }
+    let pad = if spec.points.is_empty() {
+        Vec2::new(0.01 * over.x_length(), 0.01 * over.y_length())
+    } else {
+        let by = 0.05 * over.x_length().max(over.y_length());
+        Vec2::new(by, by)
+    };
+    let (lo, hi) = (over.expanded_vec(pad))
+        .filter(|b| b.x_length() > 0.0 && b.y_length() > 0.0 && b.size().is_finite())
+        .map(|b| (b.min().to_array(), b.max().to_array()))
+        .ok_or_else(unsupported_shape)?;
     // The fitted stations' largest step each way: a grid finer than half of it waits for
     // denser sampling.
     let fq: Vec<[f64; 2]> = rows.iter().filter(|r| r.fitted).map(|r| r.q).collect();

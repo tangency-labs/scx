@@ -40,6 +40,7 @@
 //! The vertex clearance of one operand is checked only where the other operand meets it:
 //! two close vertices nothing meets cannot change the result.
 
+use core::convert::Infallible;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
@@ -47,6 +48,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Stage, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::cert::EdgeEnd;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -735,6 +737,11 @@ pub(crate) fn face_touch_of_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<VertexTouch>, BooleanError> {
+    if c.tangent
+        && let Some(touch) = touch_from_end(ops, touched, contacts, c, budget, stop)?
+    {
+        return Ok(Some(touch));
+    }
     // PF12791: where a ball and a wall cross in a circle, their seams do: no end's touch.
     if c.by_section || (c.tangent && !given.states_edges()) {
         return Ok(None);
@@ -836,6 +843,106 @@ pub(crate) fn face_touch_of_vertex(
                 removes,
                 corner,
             }));
+        }
+    }
+    Ok(None)
+}
+
+/// The end of an edge that the touch `c` of the edge with a flat face of the other side is, if any: the end's
+/// vertex has a contact with that face or its boundary, and the edge is proved within a rounding of the
+/// face's plane all the way from the vertex to the touch. Every place of that stretch touches the plane as
+/// well as the one found, so the touch says nothing the vertex's contact doesn't.
+///
+/// The rounding is that of the operands' numbers ([`rounding_of_copies`](scx_num::tol::rounding_of_copies))
+/// and of the edge's own evaluation ([`crate::round_start::level_within`]). No recorded accuracy counts, so
+/// nothing is removed. A touch the edge has to leave the plane to reach is a place of its own, as before.
+///
+/// Issue 4648: the edge between a curvature-continuous round and the round over its end leaves the flat top
+/// both start at by a high power of the way. Moved and turned, it is within a rounding of the plane of a
+/// pad's underside there for some 1e-4 mm, and the last digits of the plane say where in that stretch the
+/// nearest place is found. Kept as a place of its own, it cut the edge there, and the piece before it lay in
+/// the underside as a slit.
+// perf: for a touch on a face, whether that is flat, a net's uses paid and the stop polled as they are read;
+// where it is, the heights of the edge between the touch
+// and each of its ends, and for an end proved, one pass over the contacts. All charged.
+pub(crate) fn touch_from_end(
+    ops: Operands<'_>,
+    touched: &Touched,
+    contacts: &[Contact],
+    c: &Contact,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexTouch>, BooleanError> {
+    let within = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let approx = ops.a.resolution().approx().mm();
+    for side in Side::BOTH {
+        let other = side.other();
+        let (On::Edge { edge: g, t: tg }, On::Face { face: f, .. }) =
+            (member(c, side).on, member(c, other).on)
+        else {
+            continue;
+        };
+        let (Some(ge), Some(face), Some(parts)) = (
+            ops.of(side).edge(g),
+            ops.of(other).face(f),
+            touched.parts(other, f),
+        ) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = ge.shape() else {
+            continue;
+        };
+        if own_end(ops, side, c).is_some() {
+            continue;
+        }
+        // the points of a net, before they are read; its uses are paid as they are
+        let points = match face.surface() {
+            Surface::Nurbs(net) => net.points().points().len() as u64,
+            _ => 0,
+        };
+        stop.check()?;
+        budget.charge(1 + points / 64)?;
+        let Some(plane) = flat_by(ops, face, &mut |n| {
+            stop.check()?;
+            Ok::<_, BooleanError>(budget.charge(n.div_ceil(64))?)
+        })?
+        else {
+            continue;
+        };
+        let ends = [
+            (EdgeEnd::Start, interval.min()),
+            (EdgeEnd::End, interval.max()),
+        ];
+        for (v, (end, tv)) in ge.ends().into_iter().zip(ends) {
+            let near =
+                crate::round_start::level_within(curve, [tv, tg], &plane, within, budget, stop)?;
+            // as near as [`piece_touches_face`] asks of a vertex
+            if near.is_none_or(|d| d * 4.0 * (1.0 + 4.0 * f64::EPSILON) > approx) {
+                continue;
+            }
+            budget.charge(contacts.len().div_ceil(64) as u64)?;
+            stop.check()?;
+            let held = contacts.iter().any(|k| {
+                member(k, side).on == On::Vertex(v)
+                    && match member(k, other).on {
+                        On::Face { face, .. } => face == f,
+                        On::Edge { edge, .. } => parts.edges.contains(&edge),
+                        On::Vertex(u) => parts.vertices.contains(&u),
+                    }
+            });
+            if held {
+                return Ok(Some(VertexTouch {
+                    side,
+                    edge: g,
+                    vertex: v,
+                    end,
+                    t: tg,
+                    faces: vec![f],
+                    at: member(c, side).point,
+                    removes: false,
+                    corner: None,
+                }));
+            }
         }
     }
     Ok(None)
@@ -997,23 +1104,41 @@ pub(crate) struct SharedWall {
 /// face is proved to lie in it to the rounding of copies ([`net_in_plane`]). `None` for any other
 /// surface.
 pub(crate) fn flat<S: Stage>(ops: Operands<'_>, f: scx_brep::Face<'_, S>) -> Option<Plane> {
-    match f.surface() {
-        Surface::Plane(p) => Some(*p),
-        Surface::Nurbs(net) => {
-            let points = net.points();
-            let (rows, cols) = (points.rows().len(), points.rows().next()?.len());
-            let at = |i: usize, j: usize| {
-                let [x, y, z] = *points.get(i, j)?;
-                Some(Point3::new(x, y, z))
-            };
-            let (a, c) = (at(0, 0)?, at(rows - 1, cols - 1)?);
-            let across = at(0, cols - 1)? - at(rows - 1, 0)?;
-            let plane = Plane::new(Frame::new(a, (c - a).cross(across), c - a)?);
-            let near = scx_num::tol::rounding_of_copies(ops.size());
-            net_in_plane(f, net, &plane, near).then_some(plane)
-        }
-        _ => None,
-    }
+    let Ok(plane) = flat_by(ops, f, &mut |_| Ok::<_, Infallible>(()));
+    plane
+}
+
+/// [`flat`], told by `charge` what it reads next of a net's uses: 1 for each side of each use, and the numbers
+/// of its pcurve, some hundreds at once ([`scx_brep::UseGeom::stays_by`]). The net's own points are the
+/// caller's to pay before. The error `charge` gives ends the read.
+pub(crate) fn flat_by<S: Stage, E>(
+    ops: Operands<'_>,
+    f: scx_brep::Face<'_, S>,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Plane>, E> {
+    let net = match f.surface() {
+        Surface::Plane(p) => return Ok(Some(*p)),
+        Surface::Nurbs(net) => net,
+        _ => return Ok(None),
+    };
+    let Some(plane) = plane_of_corners(net) else {
+        return Ok(None);
+    };
+    let near = scx_num::tol::rounding_of_copies(ops.size());
+    Ok(net_in_plane_by(f, net, &plane, near, charge)?.then_some(plane))
+}
+
+/// The plane through the corners of `net`'s control points, if they have one.
+fn plane_of_corners(net: &NurbsSurface<3>) -> Option<Plane> {
+    let points = net.points();
+    let (rows, cols) = (points.rows().len(), points.rows().next()?.len());
+    let at = |i: usize, j: usize| {
+        let [x, y, z] = *points.get(i, j)?;
+        Some(Point3::new(x, y, z))
+    };
+    let (a, c) = (at(0, 0)?, at(rows - 1, cols - 1)?);
+    let across = at(0, cols - 1)? - at(rows - 1, 0)?;
+    Some(Plane::new(Frame::new(a, (c - a).cross(across), c - a)?))
 }
 
 /// Whether the face `f` on `net` is proved to lie within `near` of the plane `on`: the net's
@@ -1027,17 +1152,37 @@ fn net_in_plane<S: Stage>(
     on: &Plane,
     near: Length,
 ) -> bool {
+    let Ok(held) = net_in_plane_by(f, net, on, near, &mut |_| Ok::<_, Infallible>(()));
+    held
+}
+
+/// [`net_in_plane`], with each use's read told to `charge` as [`flat_by`] says.
+fn net_in_plane_by<S: Stage, E>(
+    f: scx_brep::Face<'_, S>,
+    net: &NurbsSurface<3>,
+    on: &Plane,
+    near: Length,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
+    if !on.holds(net, near) {
+        return Ok(false);
+    }
     let domain = net.domain();
     let ends = [
         (ParamAxis::U, domain.x_interval()),
         (ParamAxis::V, domain.y_interval()),
     ];
-    on.holds(net, near)
-        && f.uses().all(|x| {
-            ends.iter().all(|&(axis, e)| {
-                x.geom().stays(axis, e.min(), true) && x.geom().stays(axis, e.max(), false)
-            })
-        })
+    for x in f.uses() {
+        for (axis, e) in ends {
+            for (end, above) in [(e.min(), true), (e.max(), false)] {
+                charge(1)?;
+                if !x.geom().stays_by(axis, end, above, charge)? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the flat face `f` is proved to lie within `reach` of the plane `on`: a plane face over
@@ -1358,7 +1503,7 @@ pub(crate) fn own_accuracies(
         v.and_then(|v| ops.of(side).vertex(v))
             .and_then(scx_brep::Vertex::accuracy),
     )));
-    let near = scx_num::extent3d::Extent3d::from_corners(at, at)
+    let near = Extent3d::from_corners(at, at)
         .and_then(|b| b.expanded(length))
         .map_or_else(|| face.accuracy(), |b| crate::geom::accuracy_near(face, &b));
     edge + mm(near) + scx_num::tol::rounding_of_copies(ops.size()).mm()
@@ -1869,11 +2014,15 @@ pub(crate) fn as_vertex(ops: Operands<'_>, side: Side, c: &Contact) -> Option<Ve
 
 /// The vertex of `side` contact `c`'s member there stands at, read alone: its own (no distance
 /// off), or an end of its edge within coincidence of it ([`end_near`]) with its distance.
-fn own_end<'b>(ops: Operands<'b>, side: Side, c: &Contact) -> Option<(scx_brep::Vertex<'b>, f64)> {
+pub(crate) fn own_end<'b>(
+    ops: Operands<'b>,
+    side: Side,
+    c: &Contact,
+) -> Option<(scx_brep::Vertex<'b>, f64)> {
     let m = member(c, side);
     match m.on {
         On::Vertex(v) => Some((ops.of(side).vertex(v)?, 0.0)),
-        On::Edge { edge, .. } if c.off_end != Some(side) => {
+        On::Edge { edge, .. } if !c.is_off_end(side) => {
             let end = end_near(ops, side, edge, m.point)?;
             Some((end, m.point.distance(end.point())))
         }
@@ -2637,15 +2786,8 @@ fn spread(ops: Operands<'_>, group: &[usize], contacts: &[Contact]) -> Result<()
             })
         })
         .collect();
-    let (mut lo, mut hi) = (
-        Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
-        Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for &(p, _) in &places {
-        lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-        hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-    }
-    if places.len() < 2 || lo.distance(hi) <= cap {
+    let wide = Extent3d::hull(places.iter().map(|&(p, _)| p)).map(|b| b.size().length());
+    if places.len() < 2 || wide.is_some_and(|d| d <= cap) {
         return Ok(());
     }
     let mut far: Option<(f64, usize, usize)> = None;
@@ -3150,7 +3292,7 @@ fn joined(
         tangent: false,
         sampled: [None, None],
         banded: false,
-        off_end: None,
+        off_end: [false; 2],
         placed_by: None,
         closing: false,
         by_section: false,
@@ -3565,7 +3707,7 @@ mod rim_touch_tests {
             tangent: false,
             sampled: [None, None],
             banded: false,
-            off_end: None,
+            off_end: [false; 2],
             placed_by: None,
             closing: false,
             by_section: false,
@@ -3761,7 +3903,7 @@ mod rim_touch_tests {
             tangent: false,
             sampled: [None, None],
             banded: false,
-            off_end: None,
+            off_end: [false; 2],
             placed_by: None,
             closing: false,
             by_section: false,
@@ -3984,7 +4126,7 @@ mod rim_touch_tests {
                     tangent: false,
                     sampled: [None, None],
                     banded: false,
-                    off_end: None,
+                    off_end: [false; 2],
                     placed_by: None,
                     closing: false,
                     by_section: false,

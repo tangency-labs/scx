@@ -13,7 +13,7 @@
 //! crossing, a [`Zero::Near`] a zero not ruled out (a touch), a [`Zero::Along`] a stretch
 //! enclosed within `room` of the plane. A stretch of a NURBS generator in the plane is whole
 //! spans (a polynomial or rational span in a plane over an interval is in it everywhere), so
-//! the ranges are the whole spans inside an `Along` stretch whose control points are within
+//! the ranges are the whole spans inside an `Along` stretch whose own Bézier points are within
 //! `room` ([`lying`], the in-plane answer's bound); an `Along` stretch holding none is a
 //! touch, at its extreme height ([`Fine::turns`]), or, with places on both
 //! sides of the plane, each of its crossings ([`Heights::met`]): a dip past the plane and back
@@ -63,6 +63,7 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::whole_pieces::WholePieces;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::bezier::{Hb, spans};
@@ -158,19 +159,97 @@ pub(super) fn parallel(
         return Some(Intersection::Empty);
     }
 
+    let pieces = WholePieces::new(c);
+    // Every run of whole spans, carried on to the side of the plane's face, where one is.
+    let whole_spans = lying(sweep, &pieces, (n, p0), room, [u0, u1])?;
+    let onward = if whole_spans.is_empty() {
+        None
+    } else {
+        onward::Onward::new(sweep, at.closed(), (plane, pe), room)
+    };
+    let carried = onward.and_then(|on| on.carried(&whole_spans));
+    let strips_in = |over: [f64; 2]| match &carried {
+        Some(all) => Some(
+            (all.iter().copied())
+                .filter(|r| r[0] < over[1] && over[0] < r[1])
+                .collect(),
+        ),
+        None => lying(sweep, &pieces, (n, p0), room, over),
+    };
+
     // Whole spans within the tolerance that stay a hair to one side of the plane have no zero for
     // the search to answer, and are in it all the same: no one ruling, the nearest, stands for them
     // (PF9176: a tool's flat side 8e-10 beside the block's, whose nearest ruling was past the block's
     // face, read as nothing met).
     let (mut flat, mut beside) = (Vec::new(), Vec::new());
+    let mut whole: Vec<[f64; 2]> = Vec::new();
     for &[a, b] in &close {
-        if zeros.iter().any(|z| z.start() <= b && a <= z.end()) {
+        let met: Vec<Zero> = (zeros.iter().copied())
+            .filter(|z| z.start() <= b && a <= z.end())
+            .collect();
+        if !met.is_empty() {
+            // Beside a crossing whole spans may lie within the tolerance all the same, on one side of the
+            // plane, for the search answers every zero: they are the strip, and what the search found is
+            // told by itself. The crossing alone said nothing of the strip (#1980).
+            let runs = strips_in([a, b])?;
+            let inside = |z: &Zero| runs.iter().any(|&[x, y]| z.start() < y && x < z.end());
+            // Of a run it finds itself on the search answers the spans that may hold a zero, and no
+            // span that only stays beside the plane: which these are hangs on where the seam cuts the
+            // wall. The strip is the whole run.
+            if met.iter().any(inside) {
+                for &[x, y] in &runs {
+                    let on = |z: &Zero| matches!(z, Zero::Along(e) if e.min() < y && x < e.max());
+                    let mut over = [x, y];
+                    for z in met.iter().filter(|z| on(z)) {
+                        over = [over[0].min(z.start()), over[1].max(z.end())];
+                    }
+                    if met.iter().any(on) {
+                        whole.push(over);
+                    }
+                }
+                continue;
+            }
+            let mut from = a;
+            for to in met.iter().map(Zero::start).chain([b]) {
+                let mut here = runs.iter().filter(|&&[x, y]| from <= x && y <= to);
+                if let Some(&[x, y]) = here.next() {
+                    let y = here.next_back().map_or(y, |r| r[1]);
+                    flat.push(Zero::Along(Extent1d::new(x, y)?));
+                }
+                from = to;
+            }
             continue;
         }
-        if lying(sweep, n, p0, room, [a, b])?.is_empty() {
+        if lying(sweep, &pieces, (n, p0), room, [a, b])?.is_empty() {
             beside.push([a, b]);
         } else {
             flat.push(Zero::Along(Extent1d::new(a, b)?));
+        }
+    }
+    // A run carried on is told whole, with its rest past a closed wall's cut.
+    if let Some(all) = &carried {
+        flat.retain(|z| !all.iter().any(|r| r[0] < z.end() && z.start() < r[1]));
+        whole.extend(all);
+        whole.sort_by(|x, y| x[0].total_cmp(&y[0]));
+    }
+    // A stretch found over two runs joins them, as it did alone.
+    let mut strips: Vec<[f64; 2]> = Vec::new();
+    for [x, y] in whole {
+        match strips.last_mut() {
+            Some(last) if x < last[1] => last[1] = last[1].max(y),
+            _ => strips.push([x, y]),
+        }
+    }
+    if !strips.is_empty() {
+        // one proved at a strip's end stays: at the seam no other line stands for the end
+        zeros.retain(|z| {
+            !strips.iter().any(|&[x, y]| match z {
+                Zero::Along(e) => x <= e.min() && e.max() <= y,
+                Zero::At(t) | Zero::Near(t) => x < *t && *t < y,
+            })
+        });
+        for &[x, y] in &strips {
+            flat.push(Zero::Along(Extent1d::new(x, y)?));
         }
     }
     if !flat.is_empty() {
@@ -191,7 +270,7 @@ pub(super) fn parallel(
             Zero::At(t) => roots.push(Found::at(t)),
             Zero::Near(t) => touches.push(Met::at(t)),
             Zero::Along(e) => {
-                let mut runs = lying(sweep, n, p0, room, [e.min(), e.max()])?;
+                let mut runs = strips_in([e.min(), e.max()])?;
                 // Whole spans proved no longer than the tolerance are one place of the generator, no
                 // strip of the plane: the generator meets the plane there, or comes by it, on one
                 // ruling. As a strip each of its two ends gave one, within the tolerance of each
@@ -210,8 +289,8 @@ pub(super) fn parallel(
                     _ => false,
                 });
                 if apart
-                    || !at.ends(a, [e.min(), a], &mut budget)
-                    || !at.ends(b, [b, e.max()], &mut budget)
+                    || !at.ends(a, [e.min().min(a), a], &mut budget)
+                    || !at.ends(b, [b, e.max().max(b)], &mut budget)
                 {
                     return None;
                 }
@@ -220,22 +299,11 @@ pub(super) fn parallel(
             }
         }
     }
-    // The ranges and their ends stand as told above. One question is left at the seam of a closed wall,
-    // where no line is given for a range's end, the seam being the edge there: a range that ends at it
-    // off the plane, on a wall not read as level there, is the general method's. It may end there by the
-    // cut alone. How the wall goes on past the seam is not told by this ([`LEVEL_SINE`]).
+    // At the cut of a closed wall no line is given for a range's end: the cut is the edge there. A range
+    // does not end at it by the cut alone, for the polynomial pieces are read through it ([`WholePieces`]):
+    // where it ends there, the wall leaves the plane there as at any knot.
     let at_start = ranges.iter().any(|r| r[0] <= u0);
     let at_end = ranges.iter().any(|r| r[1] >= u1);
-    if at.closed() && at_start != at_end {
-        let (seam, into) = if at_start {
-            (u0, Approach::Above)
-        } else {
-            (u1, Approach::Below)
-        };
-        if at.place([seam, seam]).side().is_some() && !level_at(&curve, seam, into, n) {
-            return None;
-        }
-    }
     let told = at.told((roots, touches), slopes, &ranges, |e| {
         at.turns(e, &mut budget)
     });
@@ -262,6 +330,12 @@ pub(super) fn parallel(
         Err(Left::Sign) => at.closer([u0, u1], &held, &mut budget).ok()?,
         Err(_) => return None,
     };
+    // A strip through the cut of a closed wall is a range at either end of the generator. The cut's ruling
+    // is inside it, as one at a knot within a range is, and bounds nothing: the least height
+    // of a wall that leaves the plane past the cut is found there by the cut alone.
+    if at.closed() && at_start && at_end {
+        sols.retain(|m| u0 < m.t && m.t < u1);
+    }
     sols.sort_by(|x, y| x.t.total_cmp(&y.t));
     let uv = |q: Point3| at.uv(q);
     let ev = at.slope();
@@ -438,10 +512,7 @@ fn stands_alone(
 
 /// The distance of `q` from the segment `a` to `b`.
 fn off(q: Point3, [a, b]: [Point3; 2]) -> f64 {
-    let d = b - a;
-    let s = ((q - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
-    let s = if s.is_nan() { 0.0 } else { s };
-    (q - (a + d * s)).length()
+    scx_num::line::distance_to_segment(q, a, b)
 }
 
 /// Where `sweep`, along the plane, comes within `tol` of it on rulings both extents may keep some
@@ -552,20 +623,6 @@ impl Found {
     const fn at(t: f64) -> Self {
         Self { t, over: [t, t] }
     }
-}
-
-/// The sine of the angle to the plane up to which a wall is read as level at its seam: far over the
-/// rounding of its control points' differences, and the working precision the pin reads a span in the
-/// plane to. It chooses who answers a range that ends there, no more: it bounds neither the range nor the
-/// wall past the seam.
-const LEVEL_SINE: f64 = 1e-12;
-
-/// Whether `curve` runs level with the plane of unit normal `n` at `t`, by its first derivative on the side
-/// `into`. One that stands still there has no direction and is not told level.
-fn level_at(curve: &Curve, t: f64, into: Approach, n: Vec3) -> bool {
-    let [way] = curve.jet::<1>(t, into).d;
-    let speed = way.length();
-    speed > 0.0 && way.dot(n).abs() <= LEVEL_SINE * speed
 }
 
 /// A place where the generator's height may turn, or an end of the stretch looked at: a
@@ -1660,21 +1717,24 @@ fn lean(sweep: &Sweep<'_>, n: Vec3) -> f64 {
 }
 
 /// The runs of whole spans of `sweep`'s generator inside `[a, b]` (cut at the range's ends
-/// where those are the extent's) whose control points are all within `room` of the plane
-/// `(n, p0)` (positive weights: the span lies in their hull). A polynomial or rational span
+/// where those are the extent's) whose own Bézier points are within `room` of the plane `(n, p0)`, rounding
+/// added (positive weights: the span lies in their hull), and whose polynomial piece (`pieces`, of the
+/// generator) is told to have none farther off. The first is the proof. The second takes spans away alone: by
+/// the piece the strips are the same wherever the wall's seam or a knot put into it lies, where by
+/// each span's own points the same wall would lie along the plane farther or less far. Where the piece's points
+/// are too rough to tell, the spans' own decide. A polynomial or rational span
 /// within the plane over a stretch is within it everywhere, so a stretch of the generator
 /// in the plane is whole spans. `None` for a weight that is not positive, and for a span that
 /// the rounding of the coordinates leaves in doubt.
 fn lying(
     sweep: &Sweep<'_>,
-    n: Vec3,
-    p0: Point3,
+    pieces: &WholePieces,
+    (n, p0): (Vec3, Point3),
     room: f64,
     [a, b]: [f64; 2],
 ) -> Option<Vec<[f64; 2]>> {
     let c = sweep.generator;
     let [u0, u1] = sweep.u;
-    let p = c.degree();
     let knots = c.knots();
     let mut cuts: Vec<f64> = Vec::new();
     if a <= u0 {
@@ -1696,25 +1756,43 @@ fn lying(
         if s >= t {
             continue;
         }
-        let (mut within, mut may) = (true, true);
-        for (i, q) in c.points().iter().enumerate() {
-            let (lo, hi) = (*knots.get(i)?, *knots.get(i + p + 1)?);
-            if hi <= s || lo >= t {
-                continue;
-            }
-            if let Some(w) = c.weights().and_then(|w| w.get(i))
-                && !(*w > 0.0 && w.is_finite())
-            {
+        // how far off the plane a point is, and the rounding of that
+        let height = |([x, y, z, w], [ex, ey, ez, ew]): &Hb| {
+            let least = w - ew;
+            if least.is_nan() || least <= 0.0 {
                 return None;
             }
+            let q = Point3::new(x / w, y / w, z / w);
             // The coordinates the normal does not read are not in the height, nor their
             // rounding: a slide along the plane changes nothing here (PF7486).
-            let slack = REL_SLACK
-                * [(n.x, q[0], p0.x), (n.y, q[1], p0.y), (n.z, q[2], p0.z)]
-                    .iter()
-                    .map(|(n, q, o)| n.abs() * ((q - o).abs() + q.abs() + o.abs()))
-                    .sum::<f64>();
-            let h = n.dot(Point3::new(q[0], q[1], q[2]) - p0).abs();
+            let slack: f64 = [
+                (n.x, q.x, p0.x, ex),
+                (n.y, q.y, p0.y, ey),
+                (n.z, q.z, p0.z, ez),
+            ]
+            .iter()
+            .map(|(n, q, o, e)| {
+                let stored = REL_SLACK * ((q - o).abs() + q.abs() + o.abs());
+                n.abs() * (stored + (*e + q.abs() * ew) / least)
+            })
+            .sum();
+            Some((n.dot(q - p0).abs(), slack))
+        };
+        let of = pieces.over([s, t])?;
+        let mut off = false;
+        for q in of.whole {
+            let ([_, _, _, w], _) = q;
+            if w.is_nan() || *w <= 0.0 {
+                return None;
+            }
+            off |= height(q).is_some_and(|(h, slack)| h - slack > room);
+        }
+        if off {
+            continue;
+        }
+        let (mut within, mut may) = (true, true);
+        for q in of.own {
+            let (h, slack) = height(q)?;
             within &= h + slack <= room;
             may &= h <= room + slack;
         }
@@ -1844,5 +1922,6 @@ fn clip_line(
 
 pub(in crate::analytic) mod beside;
 pub(in crate::analytic) mod fine;
+mod onward;
 #[cfg(test)]
 mod tests;

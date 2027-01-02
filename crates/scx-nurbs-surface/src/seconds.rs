@@ -202,10 +202,12 @@ fn forms(points: &[Point], columns: usize, err: (f64, f64)) -> (Form<Vec3>, Form
 type Point = [f64; 4];
 
 /// `f` of each coordinate of `a` and `b`.
+#[inline]
 fn each([ax, ay, az, aw]: Point, [bx, by, bz, bw]: Point, f: impl Fn(f64, f64) -> f64) -> Point {
     [f(ax, bx), f(ay, by), f(az, bz), f(aw, bw)]
 }
 
+#[inline]
 fn mix(a: Point, b: Point, t: f64) -> Point {
     each(a, b, |a, b| (1.0 - t) * a + t * b)
 }
@@ -216,35 +218,48 @@ fn restrict(p: &mut [Point], t: &[f64], a: f64, b: f64) -> Option<()> {
     let n = p.len() - 1;
     // At `a`: `p[i]` becomes the blossom at `a` `n - i` times and the `i` knots from `t[n]` on.
     for r in 1..=n {
+        let t_lo = t.get(r - 1..n)?;
+        let t_hi = t.get(n..2 * n - r + 1)?;
         for i in 0..=n - r {
-            let (lo, hi) = (*t.get(i + r - 1)?, *t.get(i + n)?);
-            let next = *p.get(i + 1)?;
-            let x = p.get_mut(i)?;
-            *x = mix(*x, next, ((a - lo) / (hi - lo)).clamp(0.0, 1.0));
+            let (lo, hi) = (*t_lo.get(i)?, *t_hi.get(i)?);
+            let frac = ((a - lo) / (hi - lo)).clamp(0.0, 1.0);
+            let (head, tail) = p.split_at_mut_checked(i + 1)?;
+            let x = head.last_mut()?;
+            let next = *tail.first()?;
+            *x = mix(*x, next, frac);
         }
     }
     // At `b`: `p[i]` becomes the one at `a` `n - i` times and `b` `i` times.
+    let ba = b - a;
     for r in 1..=n {
+        let t_hi = t.get(n..2 * n - r + 1)?;
         for i in (r..=n).rev() {
-            let hi = *t.get(n + i - r)?;
-            let before = *p.get(i - 1)?;
-            let x = p.get_mut(i)?;
-            *x = mix(before, *x, ((b - a) / (hi - a)).clamp(0.0, 1.0));
+            let hi = *t_hi.get(i - r)?;
+            let frac = (ba / (hi - a)).clamp(0.0, 1.0);
+            let (head, tail) = p.split_at_mut_checked(i)?;
+            let before = *head.last()?;
+            let x = tail.first_mut()?;
+            *x = mix(before, *x, frac);
         }
     }
     Some(())
 }
 
 /// The Bezier points `net`, `(p + 1)` by `(q + 1)`, of `w S` and `w`, as those of
-/// `w (S - flat)` and `w`, a degree up each way: the product of `w` and an affine function
-/// takes, at each end of a step, `w`'s point and the function's value at that corner.
-fn about(net: &[Point], (p, q): (usize, usize), flat: Form<Vec3>) -> Option<Vec<Point>> {
+/// `w (S - flat)` and `w`, a degree up each way, written into `out`.
+fn about(
+    net: &[Point],
+    (p, q): (usize, usize),
+    flat: Form<Vec3>,
+    out: &mut Vec<Point>,
+) -> Option<()> {
     let at = |x: f64, y: f64| flat.at + flat.dx * x + flat.dy * y;
     let ends = [
         [at(-1.0, -1.0), at(-1.0, 1.0)],
         [at(1.0, -1.0), at(1.0, 1.0)],
     ];
-    let mut out = Vec::with_capacity((p + 2) * (q + 2));
+    out.clear();
+    out.reserve((p + 2) * (q + 2));
     for i in 0..=p + 1 {
         let a = i as f64 / (p + 1) as f64;
         for j in 0..=q + 1 {
@@ -265,9 +280,10 @@ fn about(net: &[Point], (p, q): (usize, usize), flat: Form<Vec3>) -> Option<Vec<
             out.push(to);
         }
     }
-    Some(out)
+    Some(())
 }
 
+#[inline]
 fn sub(a: Point, b: Point) -> Point {
     each(a, b, |a, b| a - b)
 }
@@ -324,6 +340,14 @@ fn partial(
     Some(forms(points, q + 1 - n, (s * err.0, s * err.1)))
 }
 
+/// Reusable scratch buffers across pieces of [`NurbsSurface::second_partials_most`].
+struct SecondsScratch {
+    net: Vec<Point>,
+    line: Vec<Point>,
+    shifted: Vec<Point>,
+    points: Vec<Point>,
+}
+
 impl NurbsSurface<3> {
     /// Upper bounds on `|S_uu|`, `|S_uv|` and `|S_vv|` over the box `uv` of the domain, from
     /// either side of a knot line in it, then a length each has about somewhere in it, or 0.
@@ -340,11 +364,16 @@ impl NurbsSurface<3> {
         let [u, v] = uv;
         let us = cuts(ParamAxis::U, ku, u, 0).ok()?;
         let vs = cuts(ParamAxis::V, kv, v, 0).ok()?;
-        let mut net = Vec::with_capacity((ku.degree() + 1) * (kv.degree() + 1));
+        let mut scratch = SecondsScratch {
+            net: Vec::with_capacity((ku.degree() + 1) * (kv.degree() + 1)),
+            line: Vec::with_capacity(ku.degree() + 1),
+            shifted: Vec::with_capacity((ku.degree() + 2) * (kv.degree() + 2)),
+            points: Vec::with_capacity((ku.degree() + 2) * (kv.degree() + 2)),
+        };
         let mut most = [[0.0f64; 3]; 2];
         for (ur, su) in us {
             for (vr, sv) in vs.clone() {
-                let piece = self.piece_most([su, sv], [ur, vr], &mut net)?;
+                let piece = self.piece_most([su, sv], [ur, vr], &mut scratch)?;
                 for (m, p) in most.as_flattened_mut().iter_mut().zip(piece.as_flattened()) {
                     *m = m.max(*p);
                 }
@@ -359,8 +388,14 @@ impl NurbsSurface<3> {
         &self,
         [su, sv]: [usize; 2],
         [u, v]: [Ivl; 2],
-        net: &mut Vec<Point>,
+        scratch: &mut SecondsScratch,
     ) -> Option<[[f64; 3]; 2]> {
+        let SecondsScratch {
+            net,
+            line,
+            shifted,
+            points: pts_buf,
+        } = scratch;
         let (ku, kv) = (
             self.knot_vector(ParamAxis::U),
             self.knot_vector(ParamAxis::V),
@@ -402,12 +437,11 @@ impl NurbsSurface<3> {
             restrict(row, tv, c, d)?;
         }
         let tu = ku.knots().get(su + 1 - p..=su + p)?;
-        let mut line = Vec::with_capacity(p + 1);
         for j in 0..=q {
             line.clear();
             line.extend(net.iter().skip(j).step_by(q + 1));
-            restrict(&mut line, tu, a, b)?;
-            for (x, l) in net.iter_mut().skip(j).step_by(q + 1).zip(&line) {
+            restrict(line, tu, a, b)?;
+            for (x, l) in net.iter_mut().skip(j).step_by(q + 1).zip(line.iter()) {
                 *x = *l;
             }
         }
@@ -430,10 +464,11 @@ impl NurbsSurface<3> {
             dy: s01 + s11 - s00 - s10,
             off: 0.0,
         };
-        let net = about(net, (p, q), flat)?;
+        about(net, (p, q), flat, shifted)?;
+        let net = shifted.as_slice();
         let (p, q) = (p + 1, q + 1);
         let mut reach = 0.0f64;
-        for &[x, y, z, w] in &net {
+        for &[x, y, z, w] in net {
             reach = reach.max(Vec3::new(x, y, z).size() / w);
         }
         let err = (
@@ -441,8 +476,7 @@ impl NurbsSurface<3> {
             ulps * heavy,
         );
 
-        let mut points = Vec::with_capacity(net.len());
-        let mut part = |m, n| partial(&net, (p, q), (m, n), h, err, &mut points);
+        let mut part = |m, n| partial(net, (p, q), (m, n), h, err, pts_buf);
         let (x, w) = part(0, 0)?;
         let (x_u, w_u) = part(1, 0)?;
         let (x_v, w_v) = part(0, 1)?;

@@ -14,7 +14,10 @@ use scx_boolean::{BooleanOp, Cut, CutRegion, boolean, imprint_curves};
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
 use scx_curve::{Curve, Line};
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
+use scx_local::{
+    LocalError, LocalRefusal, Motion, MoveOptions, MoveRefusal, PastEnd, move_faces,
+    move_faces_with,
+};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -69,12 +72,18 @@ fn up(b: &Brep, out: f64, z: f64, by: f64) -> Brep {
 }
 
 fn tried(b: &Brep, out: f64, z: f64, by: f64) -> Result<Brep, LocalError> {
+    tried_past(PastEnd::Stop, b, out, z, by)
+}
+
+/// [`tried`], with the choice past an end.
+fn tried_past(past: PastEnd, b: &Brep, out: f64, z: f64, by: f64) -> Result<Brep, LocalError> {
     let at = |f: &scx_brep::Face<'_>| {
         f.outward_flat()
             .is_some_and(|(p, n)| n.z * out > 0.999_999_9 && (p.z - z).abs() < 1e-7)
     };
     let f = b.faces().find(at).unwrap().id();
-    with_cx(|cx| move_faces(b, &[f], Motion::Translate(Vec3::Z * by), cx)).map(|m| m.body)
+    let (by, options) = (Motion::Translate(Vec3::Z * by), MoveOptions::from(past));
+    with_cx(|cx| move_faces_with(b, &[f], by, options, cx)).map(|m| m.body)
 }
 
 /// A little past the place the first step leaves a strip of the bar's end below the underside; the second goes on
@@ -162,8 +171,8 @@ fn an_underside_does_not_stop_a_hair_short_of_a_bar_as_wide_as_the_block() {
         (0.2, -5e-7, 1e-5, true),
         (0.2, least, 0.0, true),
         (0.2, -least, 1e-5, true),
-        // Past the bar's higher end: only a strip of its own end is left upright there.
-        (0.4, -2e-6, -5e-6, true),
+        // Past the place by 5e-6 at the bar's higher end and 2.9e-5 at the other: it stops, and every next step is right.
+        (0.4, -2e-6, -5e-6, false),
         (0.2, least, 2e-6, false),
         (0.2, -least, 1.2e-5, false),
     ] {
@@ -344,7 +353,8 @@ fn an_underside_that_stands_on_a_bar_at_both_ends_is_trimmed_past_the_side_betwe
 
 /// A step 12 x 12 on ground that climbs from its foot at 0.4 and rises by `tilt` along y, its top at 12 `tilt`: its
 /// upright side tapers from there to nothing. Lowered to where the ground's low end meets the side, the top of a
-/// step of 0.12 um is made; lowered past that by 0.02 or 1 any is refused by name. It ran on down along the ground.
+/// step of 0.12 um is made. Lowered past that by 0.02 or 1 it stops on the plane of the side and leaves the ground whole: a pit
+/// 12 x 12. In a saved feature any is refused by name. It ran on down along the ground.
 #[test]
 fn a_step_is_not_lowered_along_the_ground_past_a_side_that_tapers() {
     for tilt in [1e-5_f64, 1e-3, 0.1] {
@@ -370,7 +380,12 @@ fn a_step_is_not_lowered_along_the_ground_past_a_side_that_tapers() {
             assert!(off.abs() < 1e-6, "{off}");
         }
         for more in [0.02, 1.0] {
-            let got = tried(&step, 1.0, high, -high - more);
+            let off = size(&up(&step, 1.0, high, -high - more)) - size(&step);
+            assert!(
+                (off + 144.0 * (high + more)).abs() < 1e-6,
+                "{tilt} {more}: {off}"
+            );
+            let got = tried_past(PastEnd::AsBefore, &step, 1.0, high, -high - more);
             assert!(
                 matches!(got, Err(LocalError::Refused(_))),
                 "{tilt} {more}: {got:?}"
@@ -511,7 +526,8 @@ fn a_patch_of_a_divided_end_moves_where_the_division_turns_in_line_with_a_side()
 }
 
 /// The bar goes on past the block's top as well, so no wall stands over it. Past the place by the resolution, told only
-/// by the rounding, the first step is refused by name, or every step after it is right.
+/// by the rounding, the first step is refused by name, or every step after it is right. The second stops on the plane of the
+/// bar's end, 8 wide in the block: the wedge between that and the bar's underside stays open. In a saved feature it is closed.
 #[test]
 fn an_underside_does_not_stop_a_hair_past_a_bar_with_no_wall_over_it() {
     let mut bad: Vec<String> = Vec::new();
@@ -532,15 +548,18 @@ fn an_underside_does_not_stop_a_hair_past_a_bar_with_no_wall_over_it() {
                 there => there.unwrap(),
             };
             for by in [0.02, 0.3] {
-                match tried(&there, -1.0, first, by) {
-                    Ok(made) => {
-                        let off = size(&made) - size(&block) + 144.0 * (first + by);
-                        if off.abs() > 1e-6 {
-                            bad.push(format!("{slope} {past} {by}: {off}"));
+                let open = 4.0 * (past + by) * (past + by) / fmath::tan(slope);
+                for (way, open) in [(PastEnd::Stop, open), (PastEnd::AsBefore, 0.0)] {
+                    match tried_past(way, &there, -1.0, first, by) {
+                        Ok(made) => {
+                            let off = size(&made) - size(&block) + 144.0 * (first + by) + open;
+                            if off.abs() > 1e-6 {
+                                bad.push(format!("{way:?} {slope} {past} {by}: {off}"));
+                            }
                         }
+                        Err(LocalError::Refused(_)) => {}
+                        Err(e) => bad.push(format!("{way:?} {slope} {past} {by}: {e:?}")),
                     }
-                    Err(LocalError::Refused(_)) => {}
-                    Err(e) => bad.push(format!("{slope} {past} {by}: {e:?}")),
                 }
             }
         }

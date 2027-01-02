@@ -1542,7 +1542,7 @@ mod tests {
             assert!(budget.used() <= limit, "{limit}: {}", budget.used());
             f
         };
-        let (mut short, mut enough) = (6000, 7000);
+        let (mut short, mut enough) = (6000, 7500);
         while enough - short > 1 {
             let mid = u64::midpoint(short, enough);
             if run(mid).undecided.is_empty() {

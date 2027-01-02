@@ -38,7 +38,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent2d::Extent2d;
+use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -285,24 +285,22 @@ impl<'a> Outline<'a> {
         let each = POINTS.1.max(POINTS.0.div_ceil(segments.len()));
         let mut boxes = Vec::with_capacity(segments.len());
         let mut params = Vec::with_capacity(segments.len() * each);
-        let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
-        let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut hull = Hull2d::EMPTY;
         for (i, s) in segments.iter().enumerate() {
             spend.steps(1)?;
             let Some(e) = s.bounds() else {
                 return Ok(None);
             };
-            (lo.x, lo.y) = (lo.x.min(e.min().x), lo.y.min(e.min().y));
-            (hi.x, hi.y) = (hi.x.max(e.max().x), hi.y.max(e.max().y));
+            hull.add_extent(e);
             boxes.push(e);
             params.extend((0..each).map(|j| i as f64 + j as f64 / each as f64));
         }
-        Ok(Some(Self {
+        Ok(hull.finish().map(|b| Self {
             segments,
             boxes,
             params,
-            lo,
-            hi,
+            lo: b.min(),
+            hi: b.max(),
         }))
     }
 }

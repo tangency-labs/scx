@@ -66,6 +66,7 @@ use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::cert::Recorded;
 use scx_num::certified::{Bounded, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
@@ -1900,22 +1901,14 @@ pub(super) fn sections_apart(
     // the in-plane offsets' box along the plane's axes, from the hull and tips (which hold
     // the profile)
     let (ux, uy) = (plane.x().as_vec(), plane.y().as_vec());
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for &q in hull.iter().chain(tips) {
-        let d = q - foot;
-        for (k, v) in [d.dot(ux), d.dot(uy)].into_iter().enumerate() {
-            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                *l = l.min(v);
-                *h = h.max(v);
-            }
-        }
-    }
-    let ([l0, l1], [h0, h1]) = (lo, hi);
-    let spread = (l0 <= h0 && l1 <= h1).then_some(super::Spread {
+    let offsets = (hull.iter().chain(tips))
+        .map(|&q| q - foot)
+        .map(|d| Point2::new(d.dot(ux), d.dot(uy)));
+    let spread = Extent2d::hull(offsets).map(|b| super::Spread {
         x: ux,
         y: uy,
-        lo,
-        hi,
+        lo: b.min().to_array(),
+        hi: b.max().to_array(),
     });
     let sections = super::Sections {
         reach,

@@ -23,7 +23,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, PastEnd, offset_faces_with};
 use scx_surface::{Plane, Surface};
 
 use super::clip::{From, Labels, solids, traced};
@@ -495,7 +495,7 @@ impl Moved {
             // is not square to it.
             let asks: Vec<(FaceId, Length)> =
                 wall.iter().map(|&f| (f, Length::from_mm(-depth))).collect();
-            let inner = offset_faces(body, &asks, Join::Extend, cx)
+            let inner = offset_faces_with(body, &asks, Join::Extend, PastEnd::AsBefore, cx)
                 .map_err(|e| fail(Stage::Make, EmbossCause::Offset(e)))?
                 .body;
             boolean(body, &inner, BooleanOp::Subtract, cx)

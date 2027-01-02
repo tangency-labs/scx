@@ -15,6 +15,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::ParamAxis;
 
 use crate::Surface;
 use crate::error::SurfaceError;
@@ -120,8 +121,12 @@ impl<'a> Turns<'a> {
         }
         let d = surface.domain();
         let lost = SurfaceError::Undecided { t: 0.0 };
-        let u = axis(d.u, uv.x_interval()).ok_or(lost)?;
-        let v = axis(d.v, uv.y_interval()).ok_or(lost)?;
+        let end = |along| match surface {
+            Surface::Nurbs(net) => net.period_end(along),
+            _ => None,
+        };
+        let u = axis(d.u, end(ParamAxis::U), uv.x_interval()).ok_or(lost)?;
+        let v = axis(d.v, end(ParamAxis::V), uv.y_interval()).ok_or(lost)?;
         let window = Extent2d::from_bounds(u.home.min(), v.home.min(), u.home.max(), v.home.max())
             .ok_or(lost)?;
         Ok(Self {
@@ -221,21 +226,25 @@ impl<'a> Turns<'a> {
     }
 }
 
-/// How the range `x` is read on a direction `d`; `None` where it cannot be covered.
+/// How the range `x` is read on a direction `d`; `None` where it cannot be covered. `end` is where a
+/// net's own period ends ([`NurbsSurface::period_end`]); any other's ends at its base and the period.
+///
+/// [`NurbsSurface::period_end`]: scx_nurbs_surface::NurbsSurface::period_end
 ///
 /// A box that runs past the seam by anything at all is read over the whole period: the stretch
 /// past it, however short in the parameter, is at the period's other end, and how long it is in
 /// space is not known here. Rounding only ever widens what is read.
 // perf: a face that ends on the seam, its box rounded an ulp past it, is read over the whole
 // period where a part would do.
-fn axis(d: ParamDomain, x: Extent1d) -> Option<Axis> {
+fn axis(d: ParamDomain, end: Option<f64>, x: Extent1d) -> Option<Axis> {
     let ParamDomain::Periodic { period, base, .. } = d else {
         return Some(Axis {
             home: x,
             turned: None,
         });
     };
-    if x.min() >= base && x.max() <= base + period {
+    let end = end.unwrap_or(base + period);
+    if x.min() >= base && x.max() <= end {
         return Some(Axis {
             home: x,
             turned: None,
@@ -250,10 +259,10 @@ fn axis(d: ParamDomain, x: Extent1d) -> Option<Axis> {
     let slack = slack(x, period);
     let turn = ((x.min() - base) / period).floor() * period;
     let (lo, hi) = (x.min() - turn - slack, x.max() - turn + slack);
-    let home = if lo >= base && hi <= base + period {
+    let home = if lo >= base && hi <= end {
         Extent1d::new(lo, hi)?
     } else {
-        Extent1d::new(base, base + period)?
+        Extent1d::new(base, end)?
     };
     Some(Axis {
         home,
@@ -334,7 +343,7 @@ mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{Approach, KnotVector};
-    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
     use crate::intersect::intersect_curve;
@@ -342,6 +351,7 @@ mod tests {
     fn at(lo: f64, hi: f64) -> Option<Axis> {
         axis(
             ParamDomain::periodic(1.0, 0.0).unwrap(),
+            None,
             Extent1d::new(lo, hi).unwrap(),
         )
     }
@@ -537,6 +547,7 @@ mod tests {
         let lo = turns * turn - 1.0;
         let a = axis(
             ParamDomain::periodic(turn, 0.0).unwrap(),
+            None,
             Extent1d::new(lo, lo + 3.0).unwrap(),
         )
         .unwrap();

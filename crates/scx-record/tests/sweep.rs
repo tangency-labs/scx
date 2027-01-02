@@ -341,12 +341,44 @@ fn an_axis_the_reader_would_normalize_is_not_canonical() {
     let line = text.lines().find(|l| l.starts_with("screw")).unwrap();
     let doubled = line.replacen(" 0 0 1 ", " 0 0 2 ", 1);
     assert_ne!(doubled, line, "{line}");
-    let e = from_txt::<Surface>(&text.replacen(line, &doubled, 1)).unwrap_err();
+    let text = text.replacen(line, &doubled, 1);
+    let e = from_txt::<Surface>(&text).unwrap_err();
     assert!(
         matches!(e.cause, ReadCause::NonCanonical { .. }),
         "{:?}",
         e.cause
     );
+    // judged once the pitch is read: a record cut off before it is truncated
+    let pitch = text.find(" 0 0 2 ").unwrap() + " 0 0 2".len();
+    let e = from_txt::<Surface>(&text[..pitch]).unwrap_err();
+    assert_eq!(e.cause, ReadCause::Truncated);
+}
+
+/// Every record that reads is the writer's: each sweep's record with its reversals restated is
+/// refused as not canonical or reads as a face written as that same record. The screws are
+/// stored without their net, the path with it.
+#[test]
+fn every_sweep_record_that_reads_is_the_writers() {
+    let states = ["false false", "true false", "false true", "true true"];
+    let mut refused = [0, 0];
+    let mut all = sweeps();
+    all.push(("path".to_owned(), cubic_sweep(0.18)));
+    for (name, s) in all {
+        let t = txt(&s);
+        let made = states.iter().find(|f| t.contains(*f)).unwrap();
+        for f in states.iter().filter(|f| *f != made) {
+            let restated = t.replacen(made, f, 1);
+            match from_txt::<Surface>(&restated) {
+                Ok(back) => assert_eq!(txt(&back), restated, "{name} {f}"),
+                Err(e) => {
+                    let want = ReadCause::NonCanonical { record: "sweep" };
+                    assert_eq!(e.cause, want, "{name} {f}");
+                    refused[usize::from(name == "path")] += 1;
+                }
+            }
+        }
+    }
+    assert!(refused.iter().all(|&n| n > 0), "{refused:?}");
 }
 
 /// A body record written before the sweep kind (format version 1) loads unchanged: versions 2

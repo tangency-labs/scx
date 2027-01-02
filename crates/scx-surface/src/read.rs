@@ -13,7 +13,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
-use scx_nurbs_surface::{About, NurbsSurface};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use crate::Surface;
 use crate::error::SurfaceError;
@@ -44,8 +44,8 @@ use crate::error::SurfaceError;
 /// The period of a NURBS surface ends at its last knot, read from the knots: `base + period` is
 /// rounded twice, and where the numbers about the last knot are further apart than its last spans
 /// are wide it stands before them, so a period ending there left those spans out. A window shorter
-/// than the period is as given, also one that ends at that rounded end: whether a box was cut there
-/// ([`ParamDomain::up_to_cut`]) or is meant to end there, only the caller knows.
+/// than the period is as given, also one that ends at that rounded end: a face's box ends there only
+/// where the face does ([`up_to_cut`]).
 #[must_use]
 pub fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
     let d = s.domain();
@@ -93,6 +93,37 @@ pub fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
         knots.as_ref().map(Extent2d::y_interval),
     );
     Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap_or(uv)
+}
+
+/// `uv` without what its ends pass the cut of a direction with a period by only a rounding
+/// ([`ParamDomain::up_to_cut`]). A direction with no period is as given.
+///
+/// `None` where nothing is left: the whole box lies past one cut, before the first knot or after the
+/// end of the period, by no more than that rounding. It does not say that what was boxed is empty:
+/// that lies just past the seam, on the next copy of the surface. A caller that can read any copy keeps
+/// the box it has; one that reads within the surface's own knots has no box to read there, and must
+/// refuse or leave it undecided, not take it for a face with nothing on it. A box that reaches from
+/// there to the cut is not `None`: it is left with no width, on the cut.
+///
+/// The upper cut of a NURBS surface is where its own copy ends ([`NurbsSurface::period_end`]): at its
+/// last knot, where the base and the period round to less. What lies between the two is on the
+/// surface's own knots and is kept, so a box cut once ends where it did when it is cut again.
+#[must_use]
+pub fn up_to_cut(s: &Surface, uv: Extent2d) -> Option<Extent2d> {
+    let d = s.domain();
+    let axis = |along: ParamAxis, dom: ParamDomain, e: Extent1d| {
+        let (lo, hi) = dom.up_to_cut(e.min(), e.max());
+        let end = match s {
+            Surface::Nurbs(net) if hi < e.max() => net.period_end(along),
+            _ => None,
+        };
+        (lo, end.map_or(hi, |end| e.max().min(end)))
+    };
+    let (u, v) = (
+        axis(ParamAxis::U, d.u, uv.x_interval()),
+        axis(ParamAxis::V, d.v, uv.y_interval()),
+    );
+    Extent2d::from_bounds(u.0, v.0, u.1, v.1)
 }
 
 /// The surface a curve or another face is intersected with for `surface` over `uv`, and the
@@ -202,7 +233,6 @@ fn through_net<'s>(
 /// the wall there as it is on its knots, and a reader of a repeating net takes such a box as it is
 /// (row `PF11101`).
 fn on_its_copies(net: &NurbsSurface<3>, uv: &Extent2d) -> bool {
-    use scx_nurbs_surface::ParamAxis;
     let (u, v) = (uv.x_interval(), uv.y_interval());
     [(ParamAxis::U, u), (ParamAxis::V, v)]
         .into_iter()
@@ -266,7 +296,6 @@ fn whole_periods(
     p: &crate::Procedural,
     uv: Extent2d,
 ) -> Option<(NurbsSurface<3>, f64)> {
-    use scx_nurbs_surface::ParamAxis;
     let d = surface.domain();
     let net = p.net();
     let have = net.domain();
@@ -394,7 +423,6 @@ mod tests {
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_nurbs_surface::ParamAxis;
 
     /// PF1280: an analytic kind's or a NURBS surface's window a rounding across its seam
     /// is kept (a procedural one's is cut: scx-surface `eval_tp`
@@ -471,6 +499,135 @@ mod tests {
                 let corners = [a, a.next_up(), 0.0, z / 2.0, z];
                 let got = read_along(axis, corners, [from, cut]);
                 assert_eq!(got, [from, cut], "{axis:?}: last knot {z}");
+            }
+        }
+    }
+
+    /// The box from `lo` to `hi` along `axis`, over the whole of [`tube`]'s other direction.
+    fn strip(axis: ParamAxis, [lo, hi]: [f64; 2]) -> Extent2d {
+        match axis {
+            ParamAxis::U => Extent2d::from_bounds(lo, 0.0, hi, 1.0),
+            ParamAxis::V => Extent2d::from_bounds(0.0, lo, 1.0, hi),
+        }
+        .unwrap()
+    }
+
+    /// What of a box lies past the net's own copy by a rounding is taken off, and nothing before its
+    /// last knot: also where the first knot and the period round to an end short of that. A box that
+    /// runs on past the seam is as given.
+    #[test]
+    fn a_box_is_cut_no_sooner_than_the_last_knot() {
+        let (a, unit) = (-fmath::powi(2.0, 40), fmath::powi(2.0, -14));
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for (z, from, to, cut) in [
+                // the sum rounds to 0
+                (unit, -1.0, unit, unit),
+                (unit, -1.0, 1.5 * unit, unit),
+                (unit, -1.0, unit / 2.0, unit / 2.0),
+                (unit, -1.0, 0.0, 0.0),
+                (unit, a, unit, unit),
+                (unit, -1.0, 9.0, 9.0),
+                // and to 4 units, past the last knot
+                (3.0 * unit, -1.0, 3.0 * unit, 3.0 * unit),
+                (3.0 * unit, -1.0, 5.0 * unit, 4.0 * unit),
+            ] {
+                let on = tube(axis, [a, a / 2.0, 0.0, z / 2.0, z]);
+                let once = up_to_cut(&on, strip(axis, [from, to])).unwrap();
+                assert_eq!(once, strip(axis, [from, cut]), "{axis:?}: {z} {to}");
+                assert_eq!(up_to_cut(&on, once), Some(once), "{axis:?}: {z} {to}");
+            }
+        }
+    }
+
+    /// At the first knot, which is stored as it is, the cut is that knot: what a box has before it by a
+    /// rounding is taken off, nothing after it is, and one that starts further before it is as given. So
+    /// too where the last knot less the period rounds to a place a quarter of the turn after the first:
+    /// a box that starts there still does, and one from the first knot is not cut there.
+    #[test]
+    fn a_box_is_cut_at_the_first_knot() {
+        let (far, unit) = (fmath::powi(2.0, 40), fmath::powi(2.0, -14));
+        let (short, late) = (
+            [-far, -far / 2.0, -unit, 0.0, unit],
+            [-unit, 0.0, unit, far / 2.0, far],
+        );
+        assert_eq!(late[4] - (late[4] - late[0]), 0.0);
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for (corners, from, to, cut) in [
+                (short, -far, -unit, -far),
+                (short, -far - 0.5, -unit, -far),
+                (short, -far + 0.5, -unit, -far + 0.5),
+                (short, -far - 9.0, -unit, -far - 9.0),
+                (short, -far - 9.0, -far, -far - 9.0),
+                (late, -unit, 0.0, -unit),
+                (late, -1.5 * unit, 0.0, -unit),
+                (late, -0.5, unit, -unit),
+                (late, -0.5 * unit, unit, -0.5 * unit),
+                (late, 0.0, unit, 0.0),
+                (late, 0.0, far, 0.0),
+                (late, -unit, far, -unit),
+                (late, -9.0, unit, -9.0),
+                (late, -9.0, -unit, -9.0),
+            ] {
+                let on = tube(axis, corners);
+                let once = up_to_cut(&on, strip(axis, [from, to])).unwrap();
+                assert_eq!(once, strip(axis, [cut, to]), "{axis:?}: {from} to {to}");
+                assert_eq!(up_to_cut(&on, once), Some(once), "{axis:?}: {from} to {to}");
+            }
+        }
+    }
+
+    /// Nothing is left of a box that lies past a cut by only a rounding, at either end; one that ends on
+    /// the cut has no width left, and one that lies further past it is as given.
+    #[test]
+    fn nothing_is_left_of_a_box_in_the_rounding_past_a_cut() {
+        let (far, unit) = (fmath::powi(2.0, 40), fmath::powi(2.0, -14));
+        for corners in [
+            [0.0, 1.0, 2.0, 3.0, 4.0],
+            [-far, -far / 2.0, -unit, 0.0, unit],
+            [-unit, 0.0, unit, far / 2.0, far],
+        ] {
+            let [first, .., last] = corners;
+            let bar = scx_num::domain::cut_rounding(last - first, 0.0);
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let on = tube(axis, corners);
+                let cut = |from: f64, to: f64| up_to_cut(&on, strip(axis, [from, to]));
+                let past = |k: f64| (first - k * bar, last + k * bar);
+                let ((near, after), (far_off, beyond)) = (past(0.25), past(0.5));
+                assert_eq!(cut(far_off, near), None, "{axis:?} {corners:?}");
+                assert_eq!(cut(after, beyond), None, "{axis:?} {corners:?}");
+                let none = |at: f64| Some(strip(axis, [at, at]));
+                assert_eq!(cut(near, first), none(first), "{axis:?} {corners:?}");
+                assert_eq!(cut(last, after), none(last), "{axis:?} {corners:?}");
+                let (before, behind) = (past(8.0), past(4.0));
+                for [from, to] in [[before.0, behind.0], [behind.1, before.1]] {
+                    let given = Some(strip(axis, [from, to]));
+                    assert_eq!(cut(from, to), given, "{axis:?} {corners:?}");
+                }
+            }
+        }
+    }
+
+    /// A box up to a net's last knot is read where it is, and one across the seam over the whole
+    /// period, to that knot, also where the first knot and the period round to an end short of it. So too
+    /// one from the first knot, where the last less the period rounds to a place after it.
+    #[test]
+    fn a_box_up_to_the_last_knot_is_in_the_nets_own_period() {
+        let (a, z) = (-fmath::powi(2.0, 40), fmath::powi(2.0, -14));
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let on = tube(axis, [a, a / 2.0, 0.0, z / 2.0, z]);
+            for (asked, read) in [([-1.0, z], [-1.0, z]), ([-1.0, 9.0], [a, z])] {
+                let turns = crate::Turns::of(&on, &strip(axis, asked)).unwrap();
+                assert_eq!(*turns.window(), strip(axis, read), "{axis:?}: {asked:?}");
+            }
+            let on = tube(axis, [-z, 0.0, z, -a / 2.0, -a]);
+            for (asked, read) in [
+                ([-z, z], [-z, z]),
+                ([0.0, z], [0.0, z]),
+                ([-1.5 * z, z], [-z, -a]),
+                ([-9.0, -z], [-z, -a]),
+            ] {
+                let turns = crate::Turns::of(&on, &strip(axis, asked)).unwrap();
+                assert_eq!(*turns.window(), strip(axis, read), "{axis:?}: {asked:?}");
             }
         }
     }

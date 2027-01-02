@@ -1006,18 +1006,6 @@ fn on_knots(c: &NurbsCurve<3>, to: impl Fn(f64) -> f64) -> Option<NurbsCurve<3>>
     .ok()
 }
 
-/// `c` over `over`, a part of its domain or all of it.
-fn cut_to(c: &NurbsCurve<3>, over: Extent1d) -> Option<NurbsCurve<3>> {
-    let mut c = c.clone();
-    if over.min() > c.domain().min() {
-        c = c.split(over.min()).ok()?.1;
-    }
-    if over.max() < c.domain().max() {
-        c = c.split(over.max()).ok()?.0;
-    }
-    Some(c)
-}
-
 /// The image of an edge that two pieces of one revolution share, both of them
 /// moved, with its record (row `PF7043`): a net's own row at the edge's turn. Each side's net is
 /// its face's offset at the same `uv` and its pcurve a line along the meridians, so at every
@@ -1051,7 +1039,7 @@ fn moved_meridian(
     // the bound recorded is past the gap by at most this
     let aim = Aim::Width(tol / 64.0);
     sides.iter().find_map(|from| {
-        let image = Curve::Nurbs(Arc::new(cut_to(&from.row, over)?));
+        let image = Curve::Nurbs(Arc::new(from.row.trimmed(over).ok()?));
         let mut bound = 0.0_f64;
         for on in sides {
             let gap = pcurve_edge_gap(on.new, on.pcurve, &image, &over, aim, budget, stop).ok()?;

@@ -1922,10 +1922,12 @@ pub struct BoundaryCurve {
     pub source: CurveSource,
     /// The continuity with the face beside it, for an edge.
     pub order: EndOrder,
-    /// The tangent strength across it, for a curve held G1 or G2 (1 otherwise): a factor on
-    /// the length of the surface's tangent across the curve
-    /// ([`scx_make::AcrossFace::strength`]).
-    pub strength: f64,
+    /// The tangent strength across it, for a curve held G1 or G2: a factor on the length of the
+    /// surface's tangent across the curve ([`scx_make::AcrossFace::strength`]). `None` where
+    /// none is given: the natural tangent, shortened where a surface through curves one way
+    /// folds ([`BoundaryFace::shortened`]). One given, 1 too, is kept or refused. For a 1 saved
+    /// before the two were told apart an application passes `None`; one that folded then changes.
+    pub strength: Option<f64>,
 }
 
 /// Most points a curve through points follows; a longer list is resampled (the pin's
@@ -2019,7 +2021,7 @@ fn side_of(k: usize, c: &BoundaryCurve, doc: Document) -> Result<PatchSide, Brid
                                 edge: *e,
                             },
                             order: EndOrder::G0,
-                            strength: 1.0,
+                            strength: None,
                         },
                         doc,
                     )
@@ -2063,6 +2065,27 @@ pub struct BoundaryFace {
     /// the curve: an arc opposite a line, or opposite an arc of another sweep, is no longer kept
     /// exactly, and nothing else says so (no `basis`, no warning). `None` for a plane face.
     pub off: Option<SpanBound>,
+    /// For the first and the last curve of a surface through curves one way, the strength its
+    /// tangent was shortened to because the surface folds at the natural one
+    /// (`scx_make::HeldLoftFaces::shortened`). `None` where it wasn't.
+    pub shortened: [Option<f64>; 2],
+    /// Whether a surface through curves one way is shown locally regular, without a fold in a small
+    /// neighbourhood of any of its points: not that it can't meet itself, nor that the full check
+    /// finds nothing (`scx_make::HeldLoftFaces::unfolded`); `None` where that isn't checked.
+    pub unfolded: Option<bool>,
+}
+
+impl BoundaryFace {
+    /// A face whose tangents are not checked for a fold; `off` as in [`Self::off`].
+    const fn of(face: FaceId, basis: Option<Basis>, off: Option<SpanBound>) -> Self {
+        Self {
+            face,
+            basis,
+            off,
+            shortened: [None; 2],
+            unfolded: None,
+        }
+    }
 }
 
 /// The largest of the curves' `bounds`; unbounded where one is.
@@ -2244,15 +2267,11 @@ fn boundary_surface_within(
 ) -> Result<Made<BoundaryFace>, BridgeError> {
     pay_for_curves(u.iter().chain(v), budget, cx.stop)?;
     let doc = cx.doc;
-    let plain = |face: FaceId, off| BoundaryFace {
-        face,
-        basis: None,
-        off,
-    };
+    let plain = |face: FaceId, off| BoundaryFace::of(face, None, off);
     if let Some(curve) = u
         .iter()
         .chain(v)
-        .position(|c| c.strength != 1.0 && c.order == EndOrder::G0)
+        .position(|c| c.strength.is_some_and(|s| s != 1.0) && c.order == EndOrder::G0)
     {
         return Err(BridgeError::StrengthUnheld { curve });
     }
@@ -2320,6 +2339,8 @@ fn boundary_surface_within(
                 face: m.faces.face,
                 basis: m.faces.basis,
                 off: largest(&m.faces.curves),
+                shortened: m.faces.shortened,
+                unfolded: Some(m.faces.unfolded),
             },
         });
     }
@@ -2536,11 +2557,11 @@ fn tube_of(
     })?;
     Ok(Some(Made {
         body: m.body,
-        faces: BoundaryFace {
-            face: m.faces.face,
-            basis: None,
-            off: largest(m.faces.us.iter().chain(&m.faces.vs)),
-        },
+        faces: BoundaryFace::of(
+            m.faces.face,
+            None,
+            largest(m.faces.us.iter().chain(&m.faces.vs)),
+        ),
     }))
 }
 
@@ -3044,11 +3065,7 @@ impl PlaneLoop {
         };
         Ok(Made {
             body: m.body,
-            faces: BoundaryFace {
-                face: *face,
-                basis: None,
-                off: None,
-            },
+            faces: BoundaryFace::of(*face, None, None),
         })
     }
 }
@@ -3550,7 +3567,7 @@ fn held_network(
     };
     let strength = |cs: &[BoundaryCurve], e: usize| {
         let c = if e == 0 { cs.first() } else { cs.last() };
-        c.map_or(1.0, |c| c.strength)
+        c.and_then(|c| c.strength)
     };
     let mut across: [[Option<AcrossFace<'_>>; 2]; 2] = [[None, None], [None, None]];
     for ((f, cs), slots) in faces.iter().zip([hu, hv]).zip(&mut across) {
@@ -3570,11 +3587,11 @@ fn held_network(
     })?;
     let made = Made {
         body: m.body,
-        faces: BoundaryFace {
-            face: m.faces.face,
-            basis: m.faces.basis,
-            off: largest(m.faces.us.iter().chain(&m.faces.vs)),
-        },
+        faces: BoundaryFace::of(
+            m.faces.face,
+            m.faces.basis,
+            largest(m.faces.us.iter().chain(&m.faces.vs)),
+        ),
     };
     network.unfolded(made, budget, cx)
 }
@@ -3713,11 +3730,7 @@ mod tests {
             let m = scx_make::gordon_or_flat(&us, &vs, &mut cx).unwrap();
             let made = Made {
                 body: m.body,
-                faces: BoundaryFace {
-                    face: m.faces.face,
-                    basis: None,
-                    off: None,
-                },
+                faces: BoundaryFace::of(m.faces.face, None, None),
             };
             if stopped {
                 stop.set();
@@ -3773,11 +3786,7 @@ mod tests {
         let (stop, mut scratch, all) = (Stop::new(), Scratch::new(), Settings::new());
         let mut cx = Cx::new(&doc, &all, &mut scratch, &stop, &NoTrace);
         let m = scx_make::coons(sides, &mut cx).unwrap();
-        let faces = BoundaryFace {
-            face: m.faces.face,
-            basis: None,
-            off: None,
-        };
+        let faces = BoundaryFace::of(m.faces.face, None, None);
         let patch = m.body.face(m.faces.face).unwrap().surface().clone();
         let Surface::Nurbs(net) = &patch else {
             panic!("{patch:?}");

@@ -27,7 +27,7 @@
 use core::cmp::Ordering;
 
 use scx_num::extent2d::Extent2d;
-use scx_num::extent3d::Extent3d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::interval::Ivl;
 
 /// One face's boxes in a group, each with its path ([`Asks`] module doc, "The order").
@@ -279,20 +279,14 @@ impl Asks {
 
 /// The axis (0, 1, 2) along which `boxes` spread widest; the first where none is had.
 fn widest(boxes: &[Option<Extent3d>]) -> usize {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for e in boxes.iter().flatten() {
-        let (a, b) = (e.min(), e.max());
-        for (k, (x, y)) in [(a.x, b.x), (a.y, b.y), (a.z, b.z)].into_iter().enumerate() {
-            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                *l = l.min(x);
-                *h = h.max(y);
-            }
-        }
+    let mut hull = Hull3d::EMPTY;
+    for &e in boxes.iter().flatten() {
+        hull.add_extent(e);
     }
+    let wide = (hull.finish()).map_or([0.0; 3], |b| [b.x_length(), b.y_length(), b.z_length()]);
     (0..3)
         .max_by(|&x, &y| {
-            let w = |k: usize| hi.get(k).zip(lo.get(k)).map_or(0.0, |(h, l)| h - l);
+            let w = |k: usize| wide.get(k).copied().unwrap_or(0.0);
             w(x).total_cmp(&w(y)).then(y.cmp(&x))
         })
         .unwrap_or(0)

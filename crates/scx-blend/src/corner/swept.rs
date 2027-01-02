@@ -127,6 +127,18 @@ pub enum SweptRefusal {
 }
 
 impl SweptRefusal {
+    /// This refusal with each edge it names read by `to`.
+    pub(crate) fn edges_as(&mut self, to: &dyn Fn(EdgeId) -> EdgeId) {
+        if let Self::NoRoom { edge, .. } | Self::ShortRound { edge, .. } = self {
+            *edge = to(*edge);
+        }
+        if let Self::NoRoom { side, .. } = self {
+            *side = to(*side);
+        }
+    }
+}
+
+impl SweptRefusal {
     /// What kind of failure: [`SweptRefusal::NoRoom`] refuses the asks (their size is not
     /// the cause, the sharp edge is), the rest are not built yet.
     #[must_use]

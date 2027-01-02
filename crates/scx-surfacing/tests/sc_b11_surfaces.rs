@@ -66,7 +66,7 @@ fn side(curve: Curve, lo: f64, hi: f64) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Side(PatchSide::new(curve, Extent1d::new(lo, hi).unwrap())),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -88,7 +88,7 @@ fn line(a: Point3, b: Point3) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Points(vec![a, b]),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -206,7 +206,7 @@ fn a_three_sided_loop_with_a_tangent_corner_is_its_flat_face() {
     let apex = BoundaryCurve {
         source: CurveSource::Point(p(10.0, 8.0, 0.0)),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     };
     let (b, f) = network(
         &[arc(p(5.0, 0.0, 0.0), 5.0, PI, PI), apex],
@@ -339,7 +339,7 @@ fn a_three_sided_loop_keeps_the_patch_normal_with_its_families_swapped() {
     let apex = || BoundaryCurve {
         source: CurveSource::Point(p(10.0, 8.0, 0.0)),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     };
     let half = || arc(p(5.0, 0.0, 0.0), 5.0, PI, PI);
     let lines = || {
@@ -454,7 +454,7 @@ fn arcs_past_a_quarter_turn_build_on_their_circle() {
             edge: edge_through(&wall, p(end(0.75 * PI).x, end(0.75 * PI).y, z)),
         },
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     };
     let (edged, f) = network(&[rim(0.0), rim(200.0)], &[]);
     on_face(&edged, 1.5 * PI, 0.0);

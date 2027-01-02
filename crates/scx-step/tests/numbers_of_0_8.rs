@@ -29,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 7] = [
+const FILES: [Known; 10] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
@@ -119,6 +119,44 @@ const FILES: [Known; 7] = [
         gone: &[],
         kind: SolidOrSheet::Sheet,
         faces: 2,
+    },
+    // A pin 4 high, its side (#41) a cone from radius 1.5 to 1.506, its upper rim of radius 1.514, in
+    // a file that states 0.01. 0.8.0 took the cone for the cylinder of radius 1.5, which the rim lies
+    // 0.014 off, refused the solid and gave the sheet of its two flats: number 1 was the top (#43),
+    // which is face 2 of the solid now. The cone lies 0.008 off the rim, within what the file states.
+    Known {
+        name: "shallow_cone_off_its_rim",
+        text: include_str!("numbers_of_0_8/shallow_cone_off_its_rim.step"),
+        shells: &[&[41, 42, 43]],
+        had: &[42, 43],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 3,
+    },
+    // The same with the cone written as a spline, which 0.8.0 took for the cylinder half way.
+    Known {
+        name: "shallow_spline_off_its_rim",
+        text: include_str!("numbers_of_0_8/shallow_spline_off_its_rim.step"),
+        shells: &[&[41, 42, 43]],
+        had: &[42, 43],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 3,
+    },
+    // A cone written as a spline, from radius 5 to 0.004, and the flat (#43) at its tip, in a file that
+    // states 0.01. 0.8.0 drew the side (#41) to a point and had the flat all the same: each number
+    // names the face it had, the side's the side alone, not the flat beside it.
+    Known {
+        name: "cut_tip_within_the_accuracy",
+        text: include_str!("numbers_of_0_8/cut_tip_within_the_accuracy.step"),
+        shells: &[&[41, 42, 43]],
+        had: &[41, 42, 43],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 3,
     },
 ];
 

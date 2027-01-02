@@ -134,12 +134,6 @@ pub enum BodyqRefusal {
     },
     /// A coordinate past ±1e9 (#23124).
     OutOfRange,
-    /// A region Boolean of circle joint `circle` could not be decided at the resolution
-    /// (`join_on_circles`).
-    Joint {
-        /// The circle, an index into those given.
-        circle: usize,
-    },
     /// An item whose axis is not parallel to the first item's (#23124).
     NotParallel {
         /// The item, an index into those given.
@@ -339,6 +333,18 @@ pub enum BodyqUnsupported {
         /// The face searched.
         face: FaceId,
     },
+    /// A region Boolean of circle joint `circle` cannot be decided at the resolution
+    /// ([`join_on_circles`](crate::join_on_circles)).
+    Joint {
+        /// The circle, an index into those given.
+        circle: usize,
+    },
+    /// At circle joint `circle` a sheet touches itself at a point, and no face is made of it
+    /// ([`join_on_circles`](crate::join_on_circles)).
+    JointPinched {
+        /// The circle, an index into those given.
+        circle: usize,
+    },
 }
 
 /// Why a trimmed spline distance search could not start.
@@ -506,7 +512,6 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::Singular { .. }) => "singular",
             Self::Refused(BodyqRefusal::Items { .. }) => "items",
             Self::Refused(BodyqRefusal::OutOfRange) => "out_of_range",
-            Self::Refused(BodyqRefusal::Joint { .. }) => "joint_undecided",
             Self::Refused(BodyqRefusal::NotParallel { .. }) => "not_parallel",
             Self::Refused(BodyqRefusal::SharedCentre { .. }) => "shared_centre",
             Self::Refused(BodyqRefusal::PickNone { .. }) => "pick_none",
@@ -536,6 +541,8 @@ impl BodyqError {
             Self::Unsupported(BodyqUnsupported::NotSettled { .. }) => "not_settled",
             Self::Unsupported(BodyqUnsupported::NeedsFitter { .. }) => "needs_fitter",
             Self::Unsupported(BodyqUnsupported::Fitter { .. }) => "fitter",
+            Self::Unsupported(BodyqUnsupported::Joint { .. }) => "joint_undecided",
+            Self::Unsupported(BodyqUnsupported::JointPinched { .. }) => "joint_pinched",
             Self::Defect(BodyqDefect::Moved) => "moved",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -654,10 +661,6 @@ impl fmt::Display for BodyqError {
             Self::Refused(BodyqRefusal::OutOfRange) => {
                 f.write_str("a coordinate is past the limit of 1e9")
             }
-            Self::Refused(BodyqRefusal::Joint { circle }) => write!(
-                f,
-                "circle joint {circle}: a region Boolean could not be decided at the resolution"
-            ),
             Self::Refused(BodyqRefusal::NotParallel { item }) => {
                 write!(f, "item {item}: its axis is not parallel to the first")
             }
@@ -780,6 +783,14 @@ impl fmt::Display for BodyqError {
                     "{face}: the projection's fitter did not answer ({cause})"
                 )
             }
+            Self::Unsupported(BodyqUnsupported::Joint { circle }) => write!(
+                f,
+                "circle joint {circle}: where the sheet meets it cannot be decided at the resolution"
+            ),
+            Self::Unsupported(BodyqUnsupported::JointPinched { circle }) => write!(
+                f,
+                "circle joint {circle}: a sheet that touches itself at a point there is not joined"
+            ),
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
             Self::Defect(BodyqDefect::NoFaceBox { face }) => write!(f, "{face}: no box"),
@@ -896,7 +907,6 @@ impl scx_brep::Located for BodyqRefusal {
             | Self::Count
             | Self::Items { .. }
             | Self::OutOfRange
-            | Self::Joint { .. }
             | Self::NotParallel { .. }
             | Self::SharedCentre { .. }
             | Self::PickNone { .. }
@@ -923,7 +933,9 @@ impl scx_brep::Located for BodyqUnsupported {
             | Self::Fitter { face, .. }
             | Self::ExtentUndecided { face }
             | Self::NotSettled { face } => face.loci(),
-            Self::Probe | Self::ProbeCurve => Vec::new(),
+            Self::Probe | Self::ProbeCurve | Self::Joint { .. } | Self::JointPinched { .. } => {
+                Vec::new()
+            }
         }
     }
 }

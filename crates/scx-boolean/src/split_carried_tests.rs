@@ -144,7 +144,7 @@ fn the_walk_over_a_result_is_paid_for_by_its_slots() {
         }
         let run = |limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
-            let sides = sheet_sides(made(), &sheet, facing, &mut budget, stop);
+            let sides = sheet_sides(made(), &sheet, facing, Alone::Yes, &mut budget, stop);
             let count = sides.map(|s| (s.front.len(), s.back.len()));
             (count, budget.used())
         };

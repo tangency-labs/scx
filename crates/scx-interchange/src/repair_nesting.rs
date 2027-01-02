@@ -20,6 +20,7 @@ use super::{MOST_FILL_WORK, Tri, cross, dot, pieces, runs_forward, sorted_tri, s
 use crate::Map;
 use crate::difference;
 use crate::error::RepairRefusal;
+use scx_num::extent2d::Hull2d;
 use scx_num::fmath as det;
 use scx_num::predicates::{orient2d, orient3d};
 use scx_num::vector2d::Point2;
@@ -1309,16 +1310,14 @@ impl FacetGrid {
         stop: &dyn Fn() -> Result<(), RepairRefusal>,
     ) -> Result<Self, RepairRefusal> {
         // Long: a sixty-fourth of the longer side of the shell's shadow (the pin's share).
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
+        let mut shadow = Hull2d::EMPTY;
         for t in facets {
             charge(work, 1, stop)?;
             for p in t.iter().filter_map(|i| points.get(*i as usize)) {
-                lo = [lo[0].min(p.x), lo[1].min(p.y)];
-                hi = [hi[0].max(p.x), hi[1].max(p.y)];
+                shadow.add(Point2::new(p.x, p.y));
             }
         }
-        let long = (hi[0] - lo[0]).max(hi[1] - lo[1]) / 64.0;
+        let long = (shadow.finish()).map_or(0.0, |b| b.x_length().max(b.y_length()) / 64.0);
         let mut shadows = Vec::new();
         for (i, t) in facets.iter().enumerate() {
             charge(work, 1, stop)?;

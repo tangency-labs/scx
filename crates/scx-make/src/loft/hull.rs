@@ -9,7 +9,12 @@
 //!
 //! - **a side of either section** at an angle is a flat wall: a trapezoid when the other
 //!   section has a side there too (the two are parallel), else a triangle to the other's
-//!   corner or arc point;
+//!   corner or arc point. Two sides turned from each other by next to nothing are one wall too,
+//!   where its four corners are within the resolution of one plane: the wall, its plane and the
+//!   gap recorded on its edges are those of [`loft`](super::loft), which makes a
+//!   [`polyhedron`](crate::polyhedron) there. Past the resolution they are two triangles.
+//!   Beside an arc's wall they are two triangles already where the turn is more than the
+//!   resolution over the sections' reach;
 //! - **an arc of either section** over an interval of angles is a ruled wall to the other's
 //!   corner (an oblique cone, its apex the corner) or to its arc over the same angles (a
 //!   cone or cylinder through two parallel circles);
@@ -28,7 +33,11 @@
 //! turning left or running on smoothly, and the loop going round once) and the two planes
 //! parallel; collinear neighbouring sides are joined into one.
 //!
-//! The work is linear in the sections' pieces, plus a binary search per angle.
+//! Normals closer than the resolution over the sections' reach are one. That is decided once, when
+//! they are put in order, and the walls are read off it. An arc is not cut closer than the
+//! resolution to its ends or to the cut before, as an edge that short is none.
+//!
+//! The work is linear in the sections' pieces, plus the sort of their normals.
 //!
 //! **To a point** ([`loft_hull_to_point`], task `CO32b`): the hull of one convex section and
 //! an apex off its plane, the apex taken as a collapsed second section, a corner holding every
@@ -39,8 +48,10 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_brep::op::Cx;
 use std::sync::Arc;
 
-use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_brep::{EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -56,6 +67,7 @@ use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
 use crate::face_nurbs::face_surface;
+use crate::polyhedron::RingPlane;
 
 /// The faces of a [`loft_hull`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +92,12 @@ pub struct ApexFaces {
 /// The convex hull of two convex sections on parallel planes (the [module](self)'s walls),
 /// capped by both sections.
 ///
+/// Two sides, one of each section, that are turned a little from each other are one flat wall as
+/// long as its four corners are within the resolution of its plane, and two triangles past that.
+/// Where the wall is beside an arc's, it is two triangles as soon as the turn, in radians, is more
+/// than the resolution over the sections' reach: the distance of their farthest point from the
+/// first section's origin, or 1 where that is less.
+///
 /// # Errors
 ///
 /// [`MakeError::Loft`] with a [`LoftError`]: refused for a section open, degenerate or not
@@ -87,6 +105,18 @@ pub struct ApexFaces {
 /// [`LoftRefusal::StepInPlane`] when the second plane is within the resolution of the
 /// first; the constructor's defects.
 pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = hull_within(sections, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_hull`] under the caller's `budget`.
+fn hull_within(
+    sections: &[Section; 2],
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<HullFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     let res = doc.resolution().zone().mm();
@@ -97,10 +127,7 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
         }
         closed(k, &s.segments, res)?;
     }
-    let mut budget = cx.budget();
-    let kept = [first, second].map(|s| s.without_points(res, &mut budget, cx.stop));
-    cx.scratch.note_charged(budget.used());
-    let [below, above] = kept;
+    let [below, above] = [first, second].map(|s| s.without_points(res, budget, cx.stop));
     let kept = [below?, above?];
     for (k, own) in kept.iter().enumerate() {
         still_closed(k, own, res)?;
@@ -117,6 +144,7 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
     let h = rise.abs();
     let s = n.cross(a);
     let [lower, own] = &kept;
+    pay([lower, own], budget, cx.stop)?;
     let (lower, own) = (hull_pieces(0, lower, a, s)?, hull_pieces(1, own, a, s)?);
     // The second plane tilts by the sine between the normals; over its own reach that is
     // how far its points leave the plane parallel to the first.
@@ -129,14 +157,14 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
     let shift = Vec2::new(step.dot(a), step.dot(s));
     let upper: Vec<Piece> = own.iter().map(|p| p.shifted(shift)).collect();
     let reach = lower.iter().chain(&upper).map(radius).fold(1.0, f64::max);
-    // Two normal directions closer than this are one: their rulings part by less than the
-    // resolution over the sections' reach.
+    // Two normal directions closer than this are one: a point no farther out than the reach
+    // moves by less than the resolution between them.
     let eps = res / reach;
     let lo = Support::new(0, &ccw(lower), eps)?;
     let hi = Support::new(1, &ccw(upper), eps)?;
-    let walls = walls(&lo, &hi, eps);
     let place = Place { o, a, s, n, h };
-    let built = build(&walls, &place, *doc)?;
+    let walls = walls(&lo, &hi, eps, &place, res);
+    let built = build(&walls, &place, cx, budget)?;
     let end = built
         .end
         .ok_or(MakeError::Loft(LoftError::Defect(LoftDefect::Matching)))?;
@@ -166,6 +194,19 @@ pub fn loft_hull_to_point(
     apex: Point3,
     cx: &mut Cx<'_>,
 ) -> Result<Made<ApexFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = hull_to_point_within(section, apex, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_hull_to_point`] under the caller's `budget`.
+fn hull_to_point_within(
+    section: &Section,
+    apex: Point3,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<ApexFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     let res = doc.resolution().zone().mm();
@@ -186,11 +227,9 @@ pub fn loft_hull_to_point(
     }
     let n = if rise > 0.0 { n0 } else { -n0 };
     let s = n.cross(a);
-    let mut budget = cx.budget();
-    let kept = section.without_points(res, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let kept = kept?;
+    let kept = section.without_points(res, budget, cx.stop)?;
     still_closed(0, &kept, res)?;
+    pay([&kept], budget, cx.stop)?;
     let lower = hull_pieces(0, &kept, a, s)?;
     let tip = Point2::new(step.dot(a), step.dot(s));
     let reach = lower
@@ -199,8 +238,7 @@ pub fn loft_hull_to_point(
         .fold(tip.to_vec().length().max(1.0), f64::max);
     let eps = res / reach;
     let lo = Support::new(0, &ccw(lower), eps)?;
-    let hi = Support::apex(tip, lo.base, eps);
-    let walls = walls(&lo, &hi, eps);
+    let hi = Support::apex(tip, lo.base);
     let place = Place {
         o,
         a,
@@ -208,7 +246,8 @@ pub fn loft_hull_to_point(
         n,
         h: rise.abs(),
     };
-    let built = build(&walls, &place, *doc)?;
+    let walls = walls(&lo, &hi, eps, &place, res);
+    let built = build(&walls, &place, cx, budget)?;
     Ok(Made {
         body: built.body,
         faces: ApexFaces {
@@ -216,6 +255,19 @@ pub fn loft_hull_to_point(
             walls: built.walls,
         },
     })
+}
+
+/// Pays for the walls of the `kept` sections: some passes over their pieces, and the sort of their
+/// normals.
+fn pay<const N: usize>(
+    kept: [&Kept<'_>; N],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LoftError> {
+    stop.check().map_err(LoftError::Stopped)?;
+    let pieces: u64 = kept.iter().map(|k| k.section.segments.len() as u64).sum();
+    let work = pieces.saturating_mul(u64::from(pieces.max(1).ilog2()) + 1);
+    budget.charge(work).map_err(LoftError::Exhausted)
 }
 
 /// Refuses the section `i` where what is `kept` of it does not close within `res`: each segment left
@@ -301,55 +353,31 @@ impl Feat {
             Self::Arc { lo, .. } | Self::Corner { lo, .. } => lo,
         }
     }
+
+    /// Whether `later`, a feature of the same section further round, can't start at the same
+    /// station: it would leave out this arc, or a side.
+    const fn parts_from(&self, later: &Self) -> bool {
+        matches!(
+            (self, later),
+            (Self::Arc { .. }, _) | (Self::Side { .. }, Self::Side { .. })
+        )
+    }
 }
 
 /// A section's support: what it holds at each outward normal.
 struct Support {
+    /// In order round. A side's normal is the next feature's too.
     feats: Vec<Feat>,
-    /// The first feature's `lo`; the features run over `[base, base + TAU)`.
+    /// The normal the features start from; they run over `[base, base + TAU)`.
     base: f64,
-    eps: f64,
-}
-
-/// What a section holds at one normal: a side, or a point.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum At {
-    Side(Point2, Point2),
-    Point(Point2),
-}
-
-impl At {
-    /// The end met first going counter-clockwise, and the last.
-    const fn ends(self) -> (Point2, Point2) {
-        match self {
-            Self::Side(p, q) => (p, q),
-            Self::Point(p) => (p, p),
-        }
-    }
-}
-
-/// What a section holds over an open interval of normals.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Over {
-    Corner(Point2),
-    /// An arc about `c` of radius `r` from the angle `t0` through `sweep`, from `p` to `q`.
-    Arc {
-        c: Point2,
-        r: f64,
-        t0: f64,
-        sweep: f64,
-        p: Point2,
-        q: Point2,
-    },
 }
 
 impl Support {
     /// A collapsed section: one corner at `p` holding every normal from `base` round.
-    fn apex(p: Point2, base: f64, eps: f64) -> Self {
+    fn apex(p: Point2, base: f64) -> Self {
         Self {
             feats: vec![Feat::Corner { p, lo: base }],
             base,
-            eps,
         }
     }
 
@@ -368,16 +396,23 @@ impl Support {
                 Piece::Arc { .. } | Piece::Free { .. } => Err(bent()),
             }
         };
-        // Start at a corner when there is one, so collinear sides never straddle the start.
-        let mut start = 0;
+        // Start at a corner when there is one, else not between two lines: collinear sides never
+        // straddle the start.
+        let mut corner = None;
         for i in 0..m {
             let prev = pieces.get((i + m - 1) % m).ok_or_else(bent)?;
             let here = pieces.get(i).ok_or_else(bent)?;
             if wrap(ends(here)?.0 - ends(prev)?.1) > eps {
-                start = i;
+                corner = Some(i);
                 break;
             }
         }
+        let line = |i: usize| matches!(pieces.get(i % m), Some(Piece::Line { .. }));
+        let start = match corner {
+            Some(i) => i,
+            None if line(0) && line(m - 1) => (1..m).find(|&i| !line(i - 1)).unwrap_or(0),
+            None => 0,
+        };
         let mut feats: Vec<Feat> = Vec::with_capacity(2 * m);
         let first = pieces.get(start).ok_or_else(bent)?;
         let base = ends(first)?.0;
@@ -429,21 +464,26 @@ impl Support {
                 Piece::Free { .. } => return Err(bent()),
             }
         }
-        // The closing turn back to the start, which must bring the normal round exactly once.
+        // The closing turn back to the start, which must bring the normal round once. `cur` stands
+        // off the last piece's normal by the turns under `eps` that were left out, so `round` is
+        // whole turns only to within that.
         let last = pieces.get((start + m - 1) % m).ok_or_else(bent)?;
         let turn = wrap(base - ends(last)?.1);
         let round = cur + turn - base;
         let off = (round - TAU).abs();
-        if turn < -eps || off > 1e-6 || off.is_nan() {
+        if turn < -eps || off > PI || off.is_nan() {
             return Err(bent());
         }
         if turn > eps {
             feats.push(Feat::Corner { p: joint, lo: cur });
+        } else if let [_, .., Feat::Side { .. }] = feats.as_slice() {
+            // A side that runs smoothly into the first arc has that one's first normal.
+            feats.rotate_right(1);
         }
         if feats.is_empty() {
             return Err(bent());
         }
-        Ok(Self { feats, base, eps })
+        Ok(Self { feats, base })
     }
 
     /// `angle` brought into `[base, base + TAU)`.
@@ -451,90 +491,211 @@ impl Support {
         self.base + (angle - self.base).rem_euclid(TAU)
     }
 
-    /// The index of the feature whose `lo` is the last at or below `t` (local).
-    fn index(&self, t: f64) -> usize {
+    /// The normal each feature starts at, in `[from, from + TAU)`. A side or a corner that
+    /// rounding puts past the next feature starts where that one does: they are at most half a
+    /// turn apart.
+    fn breaks(&self, from: f64) -> Vec<f64> {
+        let at: Vec<f64> = self
+            .feats
+            .iter()
+            .map(|f| from + (f.lo() - from).rem_euclid(TAU))
+            .collect();
+        let next = at.iter().cycle().skip(1);
         self.feats
-            .partition_point(|f| f.lo() <= t)
-            .saturating_sub(1)
-    }
-
-    /// The side at `angle` within `eps`, if any.
-    fn side(&self, angle: f64) -> Option<(Point2, Point2)> {
-        let t = self.local(angle);
-        let i = self.index(t + self.eps);
-        let near = |f: &Feat| match *f {
-            Feat::Side { p, q, at } => {
-                let d = wrap(t - at).abs();
-                (d <= self.eps).then_some((p, q))
-            }
-            _ => None,
-        };
-        let n = self.feats.len();
-        // The side just below (or, across the wrap, the last feature).
-        self.feats
-            .get(i)
-            .and_then(near)
-            .or_else(|| self.feats.get((i + n - 1) % n).and_then(near))
-            .or_else(|| self.feats.first().and_then(near))
-    }
-
-    /// What the section holds at `angle`.
-    fn at(&self, angle: f64) -> At {
-        if let Some((p, q)) = self.side(angle) {
-            return At::Side(p, q);
-        }
-        At::Point(self.point(angle))
-    }
-
-    /// The point the section holds at `angle`, where it holds no side.
-    fn point(&self, angle: f64) -> Point2 {
-        let t = self.local(angle);
-        let n = self.feats.len();
-        let i = self.index(t);
-        let f = self.feats.get(i % n.max(1)).copied();
-        match f {
-            Some(Feat::Corner { p, .. }) => p,
-            Some(Feat::Side { q, .. }) => q,
-            Some(Feat::Arc {
-                c, r, lo, hi, p, q, ..
-            }) => {
-                if (t - lo).abs() <= self.eps {
-                    p
-                } else if (hi - t).abs() <= self.eps {
-                    q
+            .iter()
+            .zip(at.iter().zip(next))
+            .map(|(f, (&t, &next))| {
+                // Past it over `from` too, where the next one is nearly a turn further on.
+                let past = t - next;
+                let past = (0.0..FRAC_PI_2).contains(&past) || past < FRAC_PI_2 - TAU;
+                if past && !matches!(f, Feat::Arc { .. }) {
+                    next
                 } else {
-                    on_circle(c, r, t)
+                    t
+                }
+            })
+            .collect()
+    }
+
+    /// What the section holds at each of the stations at the normals `at` and on from it to the
+    /// next, where feature `i` starts at the station `starts[i]`.
+    ///
+    /// Each stretch starts at the point the one before ends at. Along an arc the section steps on
+    /// only to a point at least `res` from where it stands and from the arc's end: a shorter edge
+    /// is none.
+    fn stretches(&self, starts: &[usize], at: &[f64], res: f64) -> Vec<Stretch> {
+        let count = at.len();
+        let start = at.first().copied().unwrap_or(self.base);
+        let normal = |j: usize| at.get(j).copied().unwrap_or(start + TAU);
+        let nowhere = Part::Point(Point2::new(0.0, 0.0));
+        let unset = Stretch {
+            at: nowhere,
+            on: nowhere,
+        };
+        let mut out = vec![unset; count];
+        for (i, (feat, &from)) in self.feats.iter().zip(starts).enumerate() {
+            let to = starts.get(i + 1).or_else(|| starts.first());
+            let to = to.copied().unwrap_or(from);
+            // From a station to the same one an arc goes right round, and so does a lone feature.
+            let round = matches!(feat, Feat::Arc { .. }) || self.feats.len() == 1;
+            let steps = if to < from || (to == from && round) {
+                to + count - from
+            } else {
+                to - from
+            };
+            // Where the section comes to the station, unless it runs along a side there.
+            if let Some(s) = out.get_mut(from) {
+                match *feat {
+                    Feat::Side { p, q, .. } => s.at = Part::Side(p, q),
+                    Feat::Arc { p, .. } | Feat::Corner { p, .. } => {
+                        if !matches!(s.at, Part::Side(..)) {
+                            s.at = Part::Point(p);
+                        }
+                    }
                 }
             }
-            None => Point2::new(0.0, 0.0),
+            let mut here = match *feat {
+                Feat::Side { q, .. } => q,
+                Feat::Arc { p, .. } | Feat::Corner { p, .. } => p,
+            };
+            // How far along an arc that is.
+            let mut gone = 0.0;
+            for k in 0..steps {
+                let j = (from + k) % count;
+                let on = if let Feat::Arc {
+                    c, r, lo, hi, q, ..
+                } = *feat
+                {
+                    let whole = hi - lo;
+                    let (point, along) = if k + 1 == steps {
+                        (q, whole)
+                    } else {
+                        let t = normal((j + 1) % count);
+                        let along = (t - lo).rem_euclid(TAU).min(whole);
+                        let point = on_circle(c, r, self.local(t));
+                        // Near along the arc too: one that goes nearly round ends near its start.
+                        if along - gone < PI && point.distance(here) < res {
+                            (here, gone)
+                        } else if whole - along < PI && point.distance(q) < res {
+                            (q, whole)
+                        } else {
+                            (point, along)
+                        }
+                    };
+                    let (p, before) = (here, gone);
+                    (here, gone) = (point, along);
+                    if along == before {
+                        Part::Point(p)
+                    } else {
+                        let t0 = normal(j);
+                        Part::Arc {
+                            c,
+                            r,
+                            t0,
+                            sweep: normal(j + 1) - t0,
+                            p,
+                            q: point,
+                        }
+                    }
+                } else {
+                    Part::Point(here)
+                };
+                if let Some(s) = out.get_mut(j) {
+                    s.on = on;
+                }
+                if k + 1 < steps
+                    && let Some(s) = out.get_mut((j + 1) % count)
+                {
+                    s.at = Part::Point(here);
+                }
+            }
         }
+        out
     }
+}
 
-    /// What the section holds over the angles from `from` to `to`, between breaks; `p` and
-    /// `q` are its points at the two breaks.
-    fn over(&self, from: f64, to: f64, p: Point2, q: Point2) -> Over {
-        let mid = self.local((from + to) / 2.0);
-        let n = self.feats.len();
-        match self.feats.get(self.index(mid) % n.max(1)).copied() {
-            Some(Feat::Arc { c, r, .. }) => Over::Arc {
-                c,
-                r,
-                t0: from,
-                sweep: to - from,
-                p,
-                q,
-            },
-            Some(Feat::Corner { p, .. }) => Over::Corner(p),
-            // A side holds one angle; between breaks it can only be a rounding's sliver.
-            Some(Feat::Side { q: e, .. }) => Over::Corner(e),
-            None => Over::Corner(p),
+/// The normals at which a feature of either section starts, those within `eps` of the first of
+/// them as one.
+struct Stations {
+    /// Increasing over less than a turn, from about the first section's base: from the first of
+    /// the normals that run up to it in steps within `eps`. Of several as one, the first at which
+    /// an arc starts or ends, so that its wall is tangent to the side beside it; else the first.
+    at: Vec<f64>,
+    /// For each section, the station each of its features starts at.
+    starts: [Vec<usize>; 2],
+}
+
+impl Stations {
+    /// The stations of the sections `lo` and `hi`. No station holds two sides of one section, or
+    /// the start of an arc and its end.
+    fn new(lo: &Support, hi: &Support, eps: f64) -> Self {
+        let breaks = |s: usize, of: &Support| -> Vec<(f64, usize, usize, Feat)> {
+            let at = of.breaks(lo.base);
+            let feats = of.feats.iter().copied().enumerate();
+            at.into_iter()
+                .zip(feats)
+                .map(|(t, (i, f))| (t, s, i, f))
+                .collect()
+        };
+        let mut all = breaks(0, lo);
+        all.extend(breaks(1, hi));
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Which normals are one is asked from one that none stands close before, so the answer is
+        // the same wherever the first section's drawing starts.
+        let before = all.iter().rev().zip(all.iter().rev().skip(1));
+        let gap = before.take_while(|(b, a)| b.0 - a.0 <= eps).count() + 1;
+        if let (Some(a), Some(b)) = (all.first(), all.last())
+            && a.0 + TAU - b.0 <= eps
+            && gap < all.len()
+        {
+            all.rotate_right(gap);
+            for (t, ..) in all.iter_mut().take(gap) {
+                *t -= TAU;
+            }
         }
+        let arc = |s: usize, i: usize| {
+            let feats = if s == 0 { &lo.feats } else { &hi.feats };
+            let before = i.checked_sub(1).or_else(|| feats.len().checked_sub(1));
+            let held = |i: usize| matches!(feats.get(i), Some(Feat::Arc { .. }));
+            held(i) || before.is_some_and(held)
+        };
+        let mut at: Vec<f64> = Vec::with_capacity(all.len());
+        // The first normal of the last station so far, and whether it stands at an arc's.
+        let (mut from, mut ruled) = (f64::NEG_INFINITY, false);
+        // What that station holds.
+        let mut last: Vec<(usize, Feat)> = Vec::new();
+        // Each feature's section, index and station.
+        let mut placed: Vec<(usize, usize, usize)> = Vec::with_capacity(all.len());
+        for (t, s, i, f) in all {
+            if t - from > eps || last.iter().any(|(o, e)| *o == s && e.parts_from(&f)) {
+                at.push(t);
+                last.clear();
+                (from, ruled) = (t, arc(s, i));
+            } else if !ruled
+                && arc(s, i)
+                && let Some(l) = at.last_mut()
+            {
+                (*l, ruled) = (t, true);
+            }
+            last.push((s, f));
+            placed.push((s, i, at.len() - 1));
+        }
+        placed.sort_unstable();
+        let starts = [0, 1].map(|s| {
+            let own = placed.iter().filter(|(o, _, _)| *o == s);
+            own.map(|&(_, _, k)| k).collect()
+        });
+        Self { at, starts }
     }
+}
 
-    /// Every break of the section: each feature's lowest normal.
-    fn breaks(&self) -> impl Iterator<Item = f64> + '_ {
-        self.feats.iter().map(Feat::lo)
-    }
+/// What a section holds at a station, and on from it to the next one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stretch {
+    /// A side or a point.
+    at: Part,
+    /// An arc or a point.
+    on: Part,
 }
 
 /// A side of a wall: one section's part of it.
@@ -570,38 +731,6 @@ impl Part {
     }
 }
 
-impl From<At> for Part {
-    fn from(a: At) -> Self {
-        match a {
-            At::Side(p, q) => Self::Side(p, q),
-            At::Point(p) => Self::Point(p),
-        }
-    }
-}
-
-impl From<Over> for Part {
-    fn from(o: Over) -> Self {
-        match o {
-            Over::Corner(p) => Self::Point(p),
-            Over::Arc {
-                c,
-                r,
-                t0,
-                sweep,
-                p,
-                q,
-            } => Self::Arc {
-                c,
-                r,
-                t0,
-                sweep,
-                p,
-                q,
-            },
-        }
-    }
-}
-
 /// A wall: the first section's part and the second's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Wall {
@@ -613,53 +742,124 @@ impl Wall {
     const fn flat(&self) -> bool {
         !matches!(self.lower, Part::Arc { .. }) && !matches!(self.upper, Part::Arc { .. })
     }
+
+    /// The plane of a flat wall. With one side it is through that and the other section's point;
+    /// with two it is the one its four corners are held to.
+    fn plane(&self, place: &Place) -> Result<Plane, MakeError> {
+        let none = || MakeError::Defect(Defect::PlaneFrame);
+        let start = place.world(self.lower.start(), false);
+        let frame = match (self.lower, self.upper) {
+            (Part::Side(p, q), Part::Side(..)) => {
+                let held = self.held(place).ok_or_else(none)?;
+                Frame::new(held.origin, held.normal, place.dir(q - p))
+            }
+            (Part::Side(p, q), _) | (_, Part::Side(p, q)) => {
+                let along = place.dir(q - p);
+                let across = place.world(self.upper.start(), true) - start;
+                Frame::new(start, along.cross(across), along)
+            }
+            _ => return Err(LoftError::Defect(LoftDefect::Matching).into()),
+        };
+        frame.map(Plane::new).ok_or_else(none)
+    }
+
+    /// The plane the four corners of a wall with two sides are held to.
+    fn held(&self, place: &Place) -> Option<RingPlane> {
+        let ring = [
+            place.world(self.lower.start(), false),
+            place.world(self.lower.end(), false),
+            place.world(self.upper.end(), true),
+            place.world(self.upper.start(), true),
+        ];
+        RingPlane::of(ring.into_iter(), place.world(self.lower.start(), false))
+    }
+
+    /// This triangle and the `next` one as one wall, and the turn between their sides; `None`
+    /// where they aren't two triangles on a side of each section.
+    fn with(&self, next: &Self) -> Option<(Self, f64)> {
+        let ((l @ Part::Side(..), Part::Point(_), Part::Point(_), u @ Part::Side(..))
+        | (Part::Point(_), u @ Part::Side(..), l @ Part::Side(..), Part::Point(_))) =
+            (self.lower, self.upper, next.lower, next.upper)
+        else {
+            return None;
+        };
+        let (d, e) = (l.end() - l.start(), u.end() - u.start());
+        let turn = fmath::atan2(d.cross(e), d.dot(e)).abs();
+        let one = Self { lower: l, upper: u };
+        Some((one, turn))
+    }
 }
 
 /// The walls, counter-clockwise round the normal.
-fn walls(lo: &Support, hi: &Support, eps: f64) -> Vec<Wall> {
-    let base = lo.base;
-    let mut breaks: Vec<f64> = lo
-        .breaks()
-        .chain(hi.breaks())
-        .map(|t| base + (t - base).rem_euclid(TAU))
+fn walls(lo: &Support, hi: &Support, eps: f64, place: &Place, zone: f64) -> Vec<Wall> {
+    let Stations { at, starts } = Stations::new(lo, hi, eps);
+    let [below, above] = starts;
+    let below = lo.stretches(&below, &at, zone);
+    let above = hi.stretches(&above, &at, zone);
+    let mut out = Vec::with_capacity(2 * at.len());
+    for (a, b) in below.iter().zip(&above) {
+        // Two sides at one station are in one plane to half the resolution: no side is longer
+        // than twice the reach, and the corners stand off by a quarter of side times turn.
+        let wall = Wall {
+            lower: a.at,
+            upper: b.at,
+        };
+        if !(a.at.is_point() && b.at.is_point()) {
+            out.push(wall);
+        }
+        let on = Wall {
+            lower: a.on,
+            upper: b.on,
+        };
+        if !on.flat() {
+            out.push(on);
+        }
+    }
+    joined(&out, place, zone)
+}
+
+/// The `walls` with two triangles side by side made one wall where a plane takes its corners
+/// within `zone`. Of a side between two others, with the one that turns less from it.
+///
+/// Not beside a ruled wall. That one is tangent to the sides, so a plane that stands off their common
+/// edge by `d` meets it again at the root of `2 r d` from there, far past the zone for a large arc.
+fn joined(walls: &[Wall], place: &Place, zone: f64) -> Vec<Wall> {
+    let count = walls.len();
+    let flat = |j: usize| walls.get(j % count).is_some_and(Wall::flat);
+    let pairs = walls.iter().zip(walls.iter().cycle().skip(1)).enumerate();
+    let mut pairs: Vec<(f64, usize, Wall)> = pairs
+        .filter(|(j, _)| flat(j + count - 1) && flat(j + 2))
+        .filter_map(|(j, (wall, next))| {
+            let (one, turn) = wall.with(next)?;
+            (one.held(place)?.off <= zone).then_some((turn, j, one))
+        })
         .collect();
-    breaks.sort_by(f64::total_cmp);
-    let mut merged: Vec<f64> = Vec::with_capacity(breaks.len());
-    for t in breaks {
-        match merged.last() {
-            Some(&l) if t - l <= eps => {}
-            _ => merged.push(t),
+    // Of two that turn alike the first one round, counted from a pair with none before it: the
+    // same one wherever the walls start.
+    let mut alone = vec![true; count];
+    for (_, j, _) in &pairs {
+        if let Some(a) = alone.get_mut((j + 1) % count) {
+            *a = false;
         }
     }
-    if let (Some(&f), Some(&l)) = (merged.first(), merged.last())
-        && merged.len() > 1
-        && f + TAU - l <= eps
-    {
-        merged.pop();
-    }
-    let count = merged.len();
-    let first = merged.first().copied().unwrap_or(base);
-    let mut out = Vec::with_capacity(2 * count);
-    for (k, &t) in merged.iter().enumerate() {
-        let next = merged.get(k + 1).copied().unwrap_or(first + TAU);
-        let (a, b) = (lo.at(t), hi.at(t));
-        if matches!(a, At::Side(..)) || matches!(b, At::Side(..)) {
-            out.push(Wall {
-                lower: a.into(),
-                upper: b.into(),
-            });
+    let first = alone.iter().position(|&a| a).unwrap_or(0);
+    let round = |j: usize| (j + count - first) % count;
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(round(a.1).cmp(&round(b.1))));
+    let mut out: Vec<Option<Wall>> = walls.iter().copied().map(Some).collect();
+    let mut free = vec![true; count];
+    for (_, j, one) in pairs {
+        let next = (j + 1) % count;
+        if free.get(j) != Some(&true) || free.get(next) != Some(&true) {
+            continue;
         }
-        let (na, nb) = (lo.at(next), hi.at(next));
-        let lower = lo.over(t, next, a.ends().1, na.ends().0);
-        let upper = hi.over(t, next, b.ends().1, nb.ends().0);
-        if matches!(lower, Over::Arc { .. }) || matches!(upper, Over::Arc { .. }) {
-            out.push(Wall {
-                lower: lower.into(),
-                upper: upper.into(),
-            });
+        for (k, wall) in [(j, Some(one)), (next, None)] {
+            if let (Some(slot), Some(free)) = (out.get_mut(k), free.get_mut(k)) {
+                *slot = wall;
+                *free = false;
+            }
         }
     }
-    out
+    out.into_iter().flatten().collect()
 }
 
 /// Where the sections lie: the first's origin, the shared axes and the rise `h` along `n`.
@@ -751,7 +951,13 @@ struct Built {
 }
 
 /// The body of `walls` between the two caps (one, when the second section is a point).
-fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Built, MakeError> {
+fn build(
+    walls: &[Wall],
+    place: &Place,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Built, MakeError> {
+    let doc = *cx.doc;
     let count = walls.len();
     let bad = || MakeError::from(LoftError::Defect(LoftDefect::Matching));
     if count == 0 {
@@ -821,6 +1027,7 @@ fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Built, MakeErro
     let mut rims: [Vec<Option<EdgeId>>; 2] = [vec![None; count], vec![None; count]];
     let mut nets: Vec<Option<Rows>> = Vec::with_capacity(count);
     for j in 0..count {
+        cx.stop.check()?;
         let w = wall(j)?;
         let rws = if w.flat() {
             None
@@ -859,19 +1066,10 @@ fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Built, MakeErro
     let rim = |side: usize, j: usize| rims.get(side).and_then(|l| l.get(j)).copied().flatten();
     let mut faces = Vec::with_capacity(count);
     for j in 0..count {
+        cx.stop.check()?;
         let w = wall(j)?;
         let face = match nets.get(j).and_then(Option::as_ref) {
             None => {
-                // Flat: along a side, across the rulings.
-                let along = match (w.lower, w.upper) {
-                    (Part::Side(p, q), _) | (_, Part::Side(p, q)) => place.dir(q - p),
-                    _ => return Err(bad()),
-                };
-                let across =
-                    place.world(w.upper.start(), true) - place.world(w.lower.start(), false);
-                let normal = along.cross(across);
-                let frame = Frame::new(place.world(w.lower.start(), false), normal, along)
-                    .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
                 let mut lp = Vec::with_capacity(4);
                 if let Some(e) = rim(0, j) {
                     lp.push((e, Sense::Forward));
@@ -881,7 +1079,15 @@ fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Built, MakeErro
                     lp.push((e, Sense::Reversed));
                 }
                 lp.push((ruling(j)?, Sense::Reversed));
-                asm.face(Surface::Plane(Plane::new(frame)), &[lp])?
+                // An edge more than half the resolution off the plane has no exact pcurve there.
+                asm.face_fitted(
+                    Surface::Plane(w.plane(place)?),
+                    &[lp],
+                    &[],
+                    Proofs::Prove,
+                    budget,
+                    cx.stop,
+                )?
             }
             Some(r) => {
                 let [low, high] = &r.points;

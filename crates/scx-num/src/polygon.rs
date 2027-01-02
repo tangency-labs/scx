@@ -12,21 +12,25 @@ use crate::predicates::orient2d;
 use crate::vector2d::Point2;
 use crate::vector3d::{Point3, Vec3};
 
-/// The signed area of the closed ring `ring`: `½ Σ (p_i × p_{i+1})`, summed in the ring's
-/// order, positive when it runs counter-clockwise. 0 for fewer than three points.
+/// The signed area of the closed ring `ring`, positive when it runs counter-clockwise (the
+/// shoelace sum). 0 for fewer than three points.
+///
+/// The points are taken from the first one, `½ Σ (p_i - p_0) × (p_{i+1} - p_0)` in the ring's
+/// order: the products stay at the ring's own size, so a small ring far from the origin keeps
+/// its area and its sign.
 #[must_use]
 pub fn signed_area<P: Copy + Into<Point2>>(ring: &[P]) -> f64 {
-    if ring.len() < 3 {
+    let Some((&first, rest)) = ring.split_first() else {
         return 0.0;
-    }
-    0.5 * ring
+    };
+    let first: Point2 = first.into();
+    let from_first = |p: P| p.into() - first;
+    0.5 * rest
         .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .map(|(&p, &q)| {
-            let (p, q) = (p.into(), q.into());
-            p.x * q.y - q.x * p.y
+        .zip(rest.iter().skip(1))
+        .fold(0.0, |sum, (&p, &q)| {
+            sum + from_first(p).cross(from_first(q))
         })
-        .sum::<f64>()
 }
 
 /// Even-odd containment: whether a ray from `p` along +x crosses the closed ring `ring` an
@@ -45,15 +49,20 @@ pub fn contains<P: Copy + Into<Point2>>(ring: &[P], p: Point2) -> bool {
     inside
 }
 
-/// The vector area of the closed ring `ring` in space (Newell's method): `½ Σ p_i × p_{i+1}`.
-/// Its direction is the normal the ring turns about and its length the area it encloses when
-/// flat; its dot with a unit vector is the area seen along it, positive where the ring runs
-/// counter-clockwise about that vector.
+/// The vector area of the closed ring `ring` in space (Newell's method), zero for fewer than
+/// three points. Its direction is the normal the ring turns about and its length the area it
+/// encloses when flat; its dot with a unit vector is the area seen along it, positive where the
+/// ring runs counter-clockwise about that vector.
+///
+/// The points are taken from the first one, as in [`signed_area`].
 #[must_use]
 pub fn vector_area(ring: &[Point3]) -> Vec3 {
-    ring.iter()
-        .zip(ring.iter().cycle().skip(1))
-        .fold(Vec3::ZERO, |s, (a, b)| s + a.to_vec().cross(b.to_vec()))
+    let Some((&first, rest)) = ring.split_first() else {
+        return Vec3::ZERO;
+    };
+    rest.iter()
+        .zip(rest.iter().skip(1))
+        .fold(Vec3::ZERO, |s, (&a, &b)| s + (a - first).cross(b - first))
         * 0.5
 }
 
@@ -104,6 +113,7 @@ pub fn convex_hull<P: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fmath;
 
     /// The corners of `points`' hull.
     fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
@@ -194,6 +204,54 @@ mod tests {
         let far = [[1e200, 1e200], [-1e200, 1e200], [0.0, 0.0]];
         for n in 0..3 {
             assert_eq!(signed_area(&far[..n]).to_bits(), 0, "{n}");
+        }
+    }
+
+    /// A small ring keeps its area and its turn at map coordinates, where one product of two
+    /// coordinates rounds by more than the whole area.
+    #[test]
+    fn a_small_ring_far_out_keeps_its_area() {
+        let square = [[95.0, 95.0], [105.0, 95.0], [105.0, 105.0], [95.0, 105.0]];
+        let circle: Vec<[f64; 2]> = (0..32)
+            .map(|k| {
+                let a = core::f64::consts::TAU * f64::from(k) / 32.0;
+                [0.123 + 5.0 * fmath::cos(a), 0.457 + 5.0 * fmath::sin(a)]
+            })
+            .collect();
+        for near in [&square[..], &circle] {
+            let mut far: Vec<[f64; 2]> = near
+                .iter()
+                .map(|[x, y]| [450_000_000.0 + x, 5_500_000_000.0 + y])
+                .collect();
+            let area = signed_area(near);
+            assert!(area > 75.0);
+            let there = signed_area(&far);
+            assert!((there - area).abs() < 1e-3, "{there}, not {area}");
+            far.reverse();
+            let back = signed_area(&far);
+            assert!((back + area).abs() < 1e-3, "{back}, not {}", -area);
+        }
+    }
+
+    /// The same for a ring in space, on each of the three coordinate planes: a 10 mm square
+    /// seen from either side.
+    #[test]
+    fn a_small_ring_far_out_keeps_its_vector_area() {
+        let (far, flat) = ([450_000_095.0, 5_500_000_095.0], 1_200_000_000.0);
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+            .map(|[x, y]| [far[0] + x, far[1] + y]);
+        // the plane's two axes and its normal, a right-handed turn of x, y and z
+        for turn in 0..3 {
+            let place = |u: f64, v: f64, w: f64| {
+                let mut at = [u, v, w];
+                at.rotate_right(turn);
+                at
+            };
+            let mut ring = square.map(|[u, v]| Point3::from(place(u, v, flat)));
+            let normal = Vec3::from(place(0.0, 0.0, 100.0));
+            assert_eq!(vector_area(&ring), normal);
+            ring.reverse();
+            assert_eq!(vector_area(&ring), -normal);
         }
     }
 

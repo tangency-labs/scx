@@ -17,11 +17,11 @@ use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
 use scx_num::Proofs;
 use scx_num::budget::Stop;
 use scx_num::fmath::{asin, powi};
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError, PastEnd, direct, offset_faces, offset_faces_with};
 
 use crate::sc_b12::{
     block, chamfer, common, cut, cylinder, extrude_in, face_at, fillet, frame, mm, polygon, rel,
-    sound, union, vol,
+    sound, union, vol, with_cx,
 };
 
 /// A block 40 x 40 x 20 from the origin.
@@ -86,6 +86,7 @@ fn passed(b: &Brep, at: [f64; 3], said: &[Warning]) -> Vec<FaceId> {
     let floor = Entity::Face(face_at(b, at));
     let of = |w: &Warning| match w.kind {
         WarningKind::EndRunsOn { beside } if w.entity == floor => Some(beside),
+        WarningKind::StoppedAtEnd { past, .. } if w.entity == floor => Some(past),
         _ => None,
     };
     said.iter().filter_map(of).collect()
@@ -322,14 +323,33 @@ fn flat_walls_aslant_to_a_round_say_so_too() {
     }
 }
 
-/// Flat walls: the far wall ends on the chamfer at 14, 8 over the floor. Past that the floor ends on the
-/// chamfer's plane, in the hollow and out of it.
+/// Flat walls: the far wall ends on the chamfer at 14, 8 over the floor. Past that the floor stops on the far wall's
+/// plane, as a round hole's does on its wall, and what stands out over the chamfer is said (Brett's D211). In a saved feature
+/// it ends on the chamfer's plane, in the hollow and out of it, as before.
 #[test]
-fn a_pockets_floor_past_the_rim_ends_on_the_chamfer() {
+fn a_pockets_floor_past_the_rim_stops_over_the_chamfer() {
     let (b, at) = (pocket(&bevelled(), [14.0, 26.0]), [30.0, 20.0, 6.0]);
+    for h in [1.0, 7.9] {
+        builds("pocket", &b, at, h, 144.0 * h);
+    }
+    for h in [8.1, 9.0, 12.0, 13.9] {
+        stands_over("pocket", &b, at, (h, 144.0 * h), &[BEVEL]);
+    }
+    // Out over the top as well it would stand past two ends, and is refused.
+    for (how, made) in raised(&b, at, 16.0) {
+        let e = made.map(|_| ()).unwrap_err();
+        assert!(format!("{e:?}").contains("PassesEnd"), "{how}: {e:?}");
+    }
     for h in [1.0, 7.9, 8.1, 9.0, 12.0, 13.9, 16.0] {
         let past = (h - 8.0_f64).max(0.0);
-        builds("pocket", &b, at, h, 144.0 * h - 6.0 * past * past);
+        let by = [(face_at(&b, at), mm(h))];
+        let before = PastEnd::AsBefore;
+        let made = with_cx(|cx| offset_faces_with(&b, &by, Join::Extend, before, cx)).unwrap();
+        let (got, volume) = (vol(&made.body), vol(&b) + 144.0 * h - 6.0 * past * past);
+        assert!(
+            rel(got, volume) < 1e-9,
+            "as before by {h}: {got} for {volume}"
+        );
     }
 }
 

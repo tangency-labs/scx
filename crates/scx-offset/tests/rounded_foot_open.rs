@@ -9,10 +9,11 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Event, NoTrace, PlainCx, Proofs, Scratch, Settings, Trace};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Changes, Document, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -239,9 +240,9 @@ fn upright_sides_are_shelled_open_at_a_rounded_foot() {
 }
 
 /// The uprights' rounds lean with the sides, so the foot's round turns each corner on no torus: it is a
-/// stored blend, moved in place, and the step under it stands on a spline. With exact proofs the same
-/// shells build too, but tracing the cavity against the body then takes minutes. One upright alone, for
-/// the time.
+/// stored blend, moved in place, and the step under it stands on a spline. With exact proofs, on the
+/// tighter normal of a cylinder's foot (row PF9430), leaning by 2 degrees at a wall of 0.5. One upright
+/// alone, for the time.
 #[test]
 fn leaning_sides_are_shelled_open_at_a_rounded_foot() {
     for (lean, wall) in [(-2.0, 0.5), (2.0, 1.5)] {
@@ -252,6 +253,12 @@ fn leaning_sides_are_shelled_open_at_a_rounded_foot() {
         };
         opens(part, wall, 27, &[Proofs::Sample]);
     }
+    let part = Part {
+        lean: 2.0,
+        count: 1,
+        ..PART
+    };
+    opens(part, 0.5, 27, &[Proofs::Prove]);
 }
 
 /// One upright rounded, or two: the foot's round meets itself in a mitre at the sharp ones.
@@ -342,21 +349,20 @@ fn a_foot_cut_just_above_its_end_is_refused_by_name() {
 
 /// `body` with a bore of radius `r` along the axis, right through it.
 fn bored(body: &Brep, r: f64) -> Brep {
+    bored_at(body, [0.0, 0.0, r])
+}
+
+/// `body` with a bore of radius `r` right through it, along the line at `x`, `y`.
+fn bored_at(body: &Brep, [x, y, r]: [f64; 3]) -> Brep {
     let (doc, mut plain) = (Document::default(), PlainCx::new());
     let span = [mm(r), mm(3.0 * HIGH)];
-    let tool = scx_make::cylinder(
-        &at([0.0, 0.0, -HIGH]),
-        span[0],
-        span[1],
-        &mut plain.cx(&doc),
-    );
+    let tool = scx_make::cylinder(&at([x, y, -HIGH]), span[0], span[1], &mut plain.cx(&doc));
     let tool = tool.unwrap().body;
     let cut = boolean(body, &tool, BooleanOp::Subtract, &mut plain.cx(&doc));
     cut.unwrap().body
 }
 
-/// A bore through the opening: a ring of the opening stays round it, so the opening does not go whole
-/// and the cavity is cut from the body. The wall round the bore is a tube as high as the cavity, with the
+/// A bore through the opening of an upright box: a ring of the opening stays round it. The wall round the bore is a tube as high as the cavity, with the
 /// top's plate over it.
 #[test]
 fn a_bore_through_the_opening_keeps_its_ring() {
@@ -373,8 +379,165 @@ fn a_bore_through_the_opening_keeps_its_ring() {
     }
 }
 
+/// What bores of these radii, shelled `wall` inward with the foot open, add to the box's own shell: a
+/// tube each as high as the cavity, less the bore.
+fn tubes(bores: &[[f64; 3]], wall: f64) -> f64 {
+    let tube = |r: f64| PI * ((r + wall) * (r + wall) * (HIGH - wall) - r * r * HIGH);
+    bores.iter().map(|b| tube(b[2])).sum()
+}
+
+/// Notes whether the shell was cut by a Boolean.
+#[derive(Default)]
+struct Cut(AtomicBool);
+
+impl Trace for Cut {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("shell: the cut") {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// `body` shelled `wall` inward with `open` open, by which way, and the work it told.
+fn told(body: &Brep, open: FaceId, wall: f64, proofs: Proofs) -> (Brep, Changes, bool, u64) {
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let cut = Cut::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &cut);
+    let d = shell(body, &[open], mm(-wall), Join::Extend, &mut cx).unwrap();
+    let was_cut = cut.0.load(Ordering::Relaxed);
+    (d.body, d.changes, was_cut, d.report.work)
+}
+
+/// Bores through the opening of a box with leaning sides (row `PF13391`, #4117): the opening's outline is
+/// the cavity's own and round each bore a ring is left, a piece of the opening. No Boolean is asked, which
+/// takes minutes with exact proofs, and the work stays near that of the box without bores.
+#[test]
+fn bores_through_a_leaning_opening_leave_a_ring_each() {
+    let three = [[-12.0, 3.0, 4.0], [0.0, -5.0, 3.0], [14.0, 4.0, 2.5]];
+    for (lean, bores, modes) in [
+        (2.0, &[[0.0, 0.0, 4.0]][..], &BOTH[..]),
+        (2.0, &three[..], &BOTH[..1]),
+        (-2.0, &three[..], &BOTH[1..]),
+    ] {
+        let part = Part { lean, ..PART };
+        let plain = part.build();
+        let body = bores.iter().fold(plain.clone(), |b, &at| bored_at(&b, at));
+        let open = face_at(&body, [20.0, -10.0, 0.0]);
+        for &proofs in modes {
+            let case = format!("{part:?}, {} bores, {proofs:?}", bores.len());
+            let settings = Settings::new().with_proofs(proofs);
+            let want = part.shelled(0.5) + tubes(bores, 0.5);
+            let made = holds(&case, &body, open, 0.5, want, &settings);
+            let (same, changes, cut, work) = told(&body, open, 0.5, proofs);
+            assert!(!cut, "{case}");
+            let (_, _, _, alone) = told(&plain, face_at(&plain, [0.0; 3]), 0.5, proofs);
+            assert!(work < 2 * alone, "{case}: {work}, {alone} without a bore");
+            assert_eq!(vol(&same), vol(&made), "{case}");
+            let mut kept = 0;
+            for &[x, y, r] in bores {
+                let ring = face_at(&made, [x + r + 0.25, y, 0.0]);
+                assert_eq!(made.face(ring).unwrap().loops().count(), 2, "{case}");
+                if ring == open {
+                    kept += 1;
+                } else {
+                    let from: Vec<_> = changes
+                        .faces
+                        .origins(ring)
+                        .unwrap()
+                        .iter()
+                        .copied()
+                        .collect();
+                    assert_eq!(from, [Origin::Face(open)], "{case}");
+                }
+            }
+            assert_eq!(kept, 1, "{case}");
+            let flat = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z.abs() < 1e-9);
+            assert_eq!(made.faces().filter(flat).count(), bores.len(), "{case}");
+        }
+    }
+}
+
+/// A bore whose mouth is rounded runs smoothly into the opening as the foot does: nothing of the opening
+/// is left round it, beside a sharp one that keeps its ring.
+#[test]
+fn a_bore_with_a_rounded_mouth_leaves_no_ring() {
+    let (r, mouth, wall) = (4.0, 1.0, 0.5);
+    let part = Part { lean: 2.0, ..PART };
+    let round = fillet(&bored(&part.build(), r), &[[r, 0.0, 0.0]], mouth);
+    // what a round of `m` about a bore of `r` takes beside the bore
+    let taken = |r: f64, m: f64| {
+        let c = r + m;
+        PI * ((c * c - r * r) * m - 2.0 * c * 0.25 * PI * m * m + 2.0 / 3.0 * m * m * m)
+    };
+    let (wide, c) = (r + wall, r + mouth);
+    let step = PI * (c * c - wide * wide) * wall;
+    let one = taken(wide, mouth - wall) + step - taken(r, mouth) + tubes(&[[0.0, 0.0, r]], wall);
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let open = face_at(&round, [20.0, 0.0, 0.0]);
+    let made = holds(
+        "round",
+        &round,
+        open,
+        wall,
+        part.shelled(wall) + one,
+        &settings,
+    );
+    assert!(made.face(open).is_none());
+    let second = [14.0, 4.0, 2.5];
+    let both = bored_at(&round, second);
+    let open = face_at(&both, [20.0, -10.0, 0.0]);
+    let want = part.shelled(wall) + one + tubes(&[second], wall);
+    let made = holds("both", &both, open, wall, want, &settings);
+    assert_eq!(face_at(&made, [14.0 + 2.75, 4.0, 0.0]), open);
+    assert_eq!(made.face(open).unwrap().loops().count(), 2);
+}
+
+/// Bored, and open at the smooth foot and at the sharp top: the top is cut down to a ring along its edge
+/// and one round the bore, and the bore's tube stands on its own inside the box's. An upright box, which
+/// the Boolean cuts, comes out alike.
+#[test]
+fn a_bored_part_open_at_both_ends_is_two_solids() {
+    for (lean, by_boolean) in [(0.0, true), (2.0, false)] {
+        open_at_both_ends(Part { lean, ..PART }, by_boolean);
+    }
+}
+
+fn open_at_both_ends(part: Part, by_boolean: bool) {
+    let (r, wall) = (4.0, 0.5);
+    let body = bored(&part.build(), r);
+    let foot = face_at(&body, [20.0, 0.0, 0.0]);
+    let top = face_at(&body, [20.0, 0.0, HIGH]);
+    let plate = gauss(HIGH - wall, HIGH, 4, |z| part.area(wall, z));
+    let want = part.shelled(wall) - plate + PI * ((r + wall) * (r + wall) - r * r) * HIGH;
+    for open in [[foot, top], [top, foot]] {
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        let cut = Cut::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &cut);
+        let made = shell(&body, &open, mm(-wall), Join::Extend, &mut cx)
+            .unwrap()
+            .body;
+        assert_eq!(cut.0.load(Ordering::Relaxed), by_boolean);
+        assert_eq!(made.regions().filter(|r| r.is_solid()).count(), 2);
+        let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert!(
+            report.is_clean() && report.class == Class::Solid,
+            "{report:?}"
+        );
+        let got = vol(&made);
+        assert!((got - want).abs() < 1e-4, "{got} for {want}");
+        let edge = HALF[0] + HIGH * tan(part.lean * (PI / 180.0));
+        let rim = face_at(&made, [edge - 0.25, 0.0, HIGH]);
+        let ring = face_at(&made, [r + 0.25, 0.0, HIGH]);
+        assert_ne!(rim, ring);
+        assert!(rim == top || ring == top);
+    }
+}
+
 /// A stop set while leaning walls are cut with exact proofs, which takes minutes, ends the cut itself.
-/// A bore through the opening keeps the shell on that cut.
+/// Two bores so near each other that the walls round them run together are left to that cut: no ring stands
+/// alone there.
 #[test]
 fn a_stop_inside_the_slow_cut_ends_it() {
     /// Sets the stop half a second into the cut.
@@ -392,11 +555,11 @@ fn a_stop_inside_the_slow_cut_ends_it() {
     }
     let part = Part {
         lean: 2.0,
-        count: 1,
+        count: 4,
         ..PART
     };
-    let body = bored(&part.build(), 4.0);
-    let open = face_at(&body, [20.0, 0.0, 0.0]);
+    let body = bored_at(&bored(&part.build(), 4.0), [8.6, 0.0, 4.0]);
+    let open = face_at(&body, [-20.0, 0.0, 0.0]);
     let settings = Settings::new().with_proofs(Proofs::Prove);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let made = std::thread::scope(|threads| {
@@ -420,9 +583,17 @@ fn a_shell_needs_the_work_it_tells() {
         count: 1,
         ..PART
     };
-    for (part, z, wall) in [(PART, HIGH, 0.5), (PART, 0.0, 0.5), (leaning, 0.0, 1.5)] {
-        let body = part.build();
-        let open = face_at(&body, [0.0, 0.0, z]);
+    for (part, z, wall, bore) in [
+        (PART, HIGH, 0.5, false),
+        (PART, 0.0, 0.5, false),
+        (leaning, 0.0, 1.5, false),
+        (leaning, 0.0, 1.5, true),
+    ] {
+        let mut body = part.build();
+        if bore {
+            body = bored_at(&bored(&body, 4.0), [12.0, 3.0, 3.0]);
+        }
+        let open = face_at(&body, [20.0, -10.0, z]);
         let run = |limit: u64| {
             let settings = Settings::new()
                 .with_proofs(Proofs::Sample)

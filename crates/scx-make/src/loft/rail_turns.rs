@@ -66,7 +66,7 @@ use scx_curve::{Curve, Foot};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::bezier::{bezier_spans, split};
+use scx_nurbs::bezier::{bezier_spans, bezier_spans_paid, binomial, split};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
@@ -127,8 +127,35 @@ const OWN: usize = 5;
 /// The least cosine between the rail and the normal of a plane that a section is carried along it to.
 const ALONG: f64 = 1e-3;
 
+/// How a wall runs between its stations, for how near a leg may come to crossing itself
+/// ([`Along::winding`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Walls {
+    /// A curve's, fitted through them to this tolerance, the whole of the one asked for.
+    Fitted(f64),
+    /// An outline's, straight from one to the next.
+    Straight,
+}
+
+impl Walls {
+    /// What a wall has to go on by at the waist of a leg of a tube of `radius`, so as not to fold over by
+    /// being off the true one. Stations stand about `sqrt(tol / radius)` of the way round apart, so a fitted
+    /// wall within `tol` leaves about `sqrt(tol radius)` off in its slope. An outline's has no stations, and is
+    /// off by the same at every tolerance. The factors are measured, on pipes of 5 with bends of 60 to 130
+    /// degrees and tolerances of 0.0003 to 0.1: the last fitted wall to fold had 0.92 of that root, the last
+    /// outline 1 / 250 of the radius.
+    fn room(self, radius: f64) -> f64 {
+        match self {
+            Self::Fitted(tol) => 1.25 * (tol * radius).sqrt(),
+            Self::Straight => radius / 160.0,
+        }
+    }
+}
+
 /// A loft's sections and its one rail.
 pub(super) struct Along<'a> {
+    /// Whether to follow the chords at a winding pipe's mitre, and then with which walls.
+    pub(super) mitre_chords: Option<Walls>,
     pub(super) rail: &'a NurbsCurve<3>,
     /// Where the rail meets each section.
     pub(super) met: &'a [f64],
@@ -142,9 +169,32 @@ pub(super) struct Along<'a> {
     pub(super) up: Option<Vec3>,
 }
 
+/// A pipe that one rail winds round over a mitre ([`Along::winding`]).
+#[derive(Clone, Debug)]
+pub(super) struct Winding {
+    /// How far the rail goes round on each leg, in radians.
+    pub(super) legs: [f64; 2],
+    /// The last section as the first one brought there, for a loft of curves.
+    pub(super) last: Option<Paired>,
+}
+
+/// A circle drawn again as another one of its size brought onto it, the rail on the one to the rail on the
+/// other. Their points at one parameter then stand as far round from the rail on both, wherever the circles
+/// start, whichever way they run and however fast their parameters do: the curves alone decide.
+#[derive(Clone, Debug)]
+pub(super) struct Paired {
+    pub(super) curve: NurbsCurve<3>,
+    /// Where the rail is on it, as on the other.
+    pub(super) on: f64,
+    /// How far it is at most from the circle as drawn.
+    pub(super) off: f64,
+}
+
 /// A section laid in.
 #[derive(Clone, Debug)]
 pub(super) struct Laid {
+    /// The winding pipe whose mitre it is.
+    pub(super) winding: Option<Winding>,
     /// The rail's parameter there.
     pub(super) t: f64,
     /// A point of its plane, on the rail or within the tolerance of it, and the plane's normal, on along
@@ -202,7 +252,12 @@ impl Rows {
         &self.legs
     }
 
-    /// `curves` with the sections laid in.
+    /// The last section drawn again to pair with the first ([`Winding::last`]).
+    pub(super) fn paired(&self) -> Option<&Paired> {
+        self.laid.first()?.1.winding.as_ref()?.last.as_ref()
+    }
+
+    /// `curves` with the sections laid in, and the last [`Rows::paired`].
     pub(super) fn curves(
         &self,
         curves: &CompatibleCurves<3>,
@@ -211,6 +266,9 @@ impl Rows {
         let mut rows = Vec::with_capacity(self.at.len());
         for k in 0..curves.count() {
             rows.push(curves.curve(k).ok_or(bad)?);
+        }
+        if let (Some(last), Some(paired)) = (rows.last_mut(), self.paired()) {
+            *last = paired.curve.clone();
         }
         for (k, laid) in &self.laid {
             if *k > rows.len() {
@@ -1501,6 +1559,9 @@ struct OnEnds {
     middles: [Point3; 2],
     /// Its parameter on each section laid in between them.
     on: Vec<f64>,
+    /// Past which turn the sections between these don't say which way they go: [`HALF_ROUND`], and no limit
+    /// where [`Along::winding`] has decided it.
+    most: f64,
 }
 
 /// The sections laid in on a span, each with its share of the way.
@@ -2305,6 +2366,7 @@ impl Along<'_> {
     /// So if the sections are turned about the rail as their middles are, both are first turned to where the
     /// one between is; and then that is moved so that its place between the two the rail is at is where
     /// those two are.
+    #[allow(clippy::too_many_arguments)] // what stands there and the two sections
     fn laid_at(
         &self,
         span: usize,
@@ -2313,6 +2375,7 @@ impl Along<'_> {
         rows: [&[Point3]; 2],
         u: f64,
         share: f64,
+        most: f64,
     ) -> Result<(NurbsCurve<3>, f64), LoftError> {
         let bad = LoftError::Defect(LoftDefect::Matching);
         let (Some((_, [foot_a, rail_a, middle_a])), Some((_, [foot_b, rail_b, middle_b]))) = (
@@ -2359,7 +2422,7 @@ impl Along<'_> {
                 off += (p - q).length_squared();
             }
             if turn.abs() > CORNER && turned_off < off {
-                if turn.abs() > HALF_ROUND {
+                if turn.abs() > most {
                     return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
                 }
                 by = turn;
@@ -2401,7 +2464,6 @@ impl Along<'_> {
         &self,
         span: usize,
         at: [Point3; 2],
-        shares: &[f64],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<OnEnds, LoftError> {
@@ -2417,7 +2479,8 @@ impl Along<'_> {
         let [(a, m), (b, n)] = [one(span, at[0])?, one(span + 1, at[1])?];
         Ok(OnEnds {
             rail: at,
-            on: self.on_way(span, shares, [a.at, b.at], budget, stop)?,
+            most: HALF_ROUND,
+            on: Vec::new(),
             feet: [a, b],
             middles: [m, n],
         })
@@ -2496,7 +2559,52 @@ impl Along<'_> {
         let shares = 1..found.stands.len().saturating_sub(1);
         let shares: Option<Vec<f64>> = shares.map(|i| found.share(i)).collect();
         let shares = shares.ok_or(LoftError::Defect(LoftDefect::Matching))?;
-        let ends = self.on_ends(span, [from, to], &shares, budget, stop)?;
+        let mut ends = self.on_ends(span, [from, to], budget, stop)?;
+        // Only the station at a known mitre changes. Its plane bisects
+        // the two legs of the pipe, not the chords of the rail.
+        let normals = given.map(|g| g.normal);
+        if let Some(walls) = self.mitre_chords
+            && self.curves.count() == 2
+            && corners == [false, true, false]
+            && let Some(winding) =
+                self.winding(span, walls, &here.stretches, normals, &ends, budget, stop)?
+        {
+            ends.most = f64::INFINITY;
+            let ways = normals.map(Some);
+            let mut run = if let Some(last) = &winding.last {
+                let first = self.curves.curve(span);
+                let first = first.ok_or(LoftError::Defect(LoftDefect::Matching))?;
+                pay(self.curves.points().len(), budget, stop)?;
+                let curves = CompatibleCurves::from_curves(&[first, last.curve.clone()])?;
+                let [_, foot] = &mut ends.feet;
+                foot.at = last.on;
+                ends.on = vec![last.on; shares.len()];
+                let along = Along {
+                    curves: &curves,
+                    ..*self
+                };
+                along.laid_by(
+                    span,
+                    found,
+                    (given, corners, &ends),
+                    &ways,
+                    least,
+                    budget,
+                    stop,
+                )?
+            } else {
+                ends.on = self.on_way(span, &shares, ends.feet.map(|f| f.at), budget, stop)?;
+                let to = (given, corners, &ends);
+                self.laid_by(span, found, to, &ways, least, budget, stop)?
+            };
+            if let Run::Rows(rows) = &mut run
+                && let Some((_, laid)) = rows.first_mut()
+            {
+                laid.winding = Some(winding);
+            }
+            return Ok(run);
+        }
+        ends.on = self.on_way(span, &shares, ends.feet.map(|f| f.at), budget, stop)?;
         let to = (given, corners, &ends);
         let mut run = self.laid_by(span, found, to, &[], least, budget, stop)?;
         let long: f64 = here.stretches.iter().map(|s| s.long).sum();
@@ -2517,6 +2625,134 @@ impl Along<'_> {
             before = ways;
         }
         Ok(run)
+    }
+
+    /// After finding a corner, check whether the end normals of two equal
+    /// circles give the directions of the two legs. Project the rail joint
+    /// along each end normal. The two radii must agree when the bend is opened
+    /// out, and the rail must have wound by its share of the way on each leg.
+    ///
+    /// The circles may start anywhere and be written in any way: for a loft of curves the last is taken as
+    /// the first brought onto it ([`Paired`]). An outline's points are paired before, by its own rules, and
+    /// where they do not stand as far round from the rail on both circles nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// [`LoftRefusal::TurnsWithin`] where the wall that follows the chords would cross itself, or comes too
+    /// near to it to be told from one that does, and [`LoftRefusal::TurnUndecided`] where the rail winds by
+    /// more than [`HALF_ROUND`] in all.
+    #[allow(clippy::too_many_arguments)] // what stands at the corner and the run's
+    fn winding(
+        &self,
+        span: usize,
+        walls: Walls,
+        stretches: &[Stretch],
+        [a, b]: [Vec3; 2],
+        ends: &OnEnds,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Winding>, LoftError> {
+        let [first, last] = stretches else {
+            return Ok(None);
+        };
+        pay(1, budget, stop)?;
+        if !first.plain() || !last.plain() || lean(a, b) <= CORNER {
+            return Ok(None);
+        }
+        let joint = first.ends[1];
+        let [x, y] = ends.middles;
+        let [left, right] = &ends.feet;
+        let (p, q) = (left.point - x, right.point - y);
+        let radius = p.length();
+        let flat = |d: Vec3, n: Vec3| d - n * d.dot(n);
+        let u = flat(joint - x, a);
+        let v = flat(joint - y, b);
+        let (into, out) = ((joint - x).dot(a), (y - joint).dot(b));
+        if radius <= self.tol
+            || into <= self.tol
+            || out <= self.tol
+            || (q.length() - radius).abs() > self.res
+            || (u.length() - radius).abs() > self.tol
+            || (v.length() - radius).abs() > self.tol
+            || (turned(&map(turn(a, b)), u) - v).length() > self.tol
+        {
+            return Ok(None);
+        }
+        let before = fmath::atan2(p.cross(u).dot(a), p.dot(u));
+        let after = fmath::atan2(v.cross(q).dot(b), v.dot(q));
+        // The turn is shared by the advances along the legs. The chord
+        // lengths include the turn itself, which matters on unequal legs.
+        let share = into / (into + out);
+        let whole = before + after;
+        if whole.abs() * radius <= self.tol || (before - share * whole).abs() * radius > self.tol {
+            return Ok(None);
+        }
+        // (the rail's foot on the last is there to the last digit, so the curve stays on that circle's radius)
+        let by = q.length() / radius;
+        let mut circles = Vec::with_capacity(2);
+        let mut off = (q.length() - radius).abs();
+        for (k, (centre, dir, grown)) in [(x, a, by), (y, b, 1.0)].into_iter().enumerate() {
+            pay(self.curves.points().len(), budget, stop)?;
+            let curve = self
+                .curves
+                .curve(k)
+                .ok_or(LoftError::Defect(LoftDefect::Matching))?;
+            let Some(stray) = off_circle(&curve, centre, dir, radius, self.res, budget, stop)?
+            else {
+                return Ok(None);
+            };
+            off += grown * stray;
+            circles.push(curve);
+        }
+        let [one, other] = circles.as_slice() else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
+        pay(one.points().len(), budget, stop)?;
+        let bent = map(turn(a, b));
+        let there = turned(&bent, p);
+        let round = about(b, fmath::atan2(there.cross(q).dot(b), there.dot(q)));
+        let brought = one.points().iter().map(|&c| {
+            let out = turned(&round, turned(&bent, Point3::from_array(c) - x));
+            (y + out * by).to_array()
+        });
+        let brought = NurbsCurve::new(
+            one.knot_vector().clone(),
+            brought.collect(),
+            one.weights().map(<[f64]>::to_vec),
+        )?;
+        let last = match walls {
+            Walls::Fitted(_) => Some(Paired {
+                curve: brought,
+                on: left.at,
+                off,
+            }),
+            Walls::Straight if alike(&brought, other, radius, self.tol) => None,
+            Walls::Straight => return Ok(None),
+        };
+        // Past it the sections alone could as well have gone the other way round, and where the circles start
+        // then decided which: some came out at half the pipe's size.
+        // The angle is read off the circles as they are written, so just at the limit it has room for what that
+        // is off: the resolution, round the pipe.
+        if (whole.abs() - HALF_ROUND) * radius > self.res {
+            return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
+        }
+        // Seen along a leg the tube is narrowest halfway, `cos(w / 2)` of its radius for a rail that winds by
+        // `w` there, and about that waist it goes on by `L - r tan(bend / 2) / cos(w / 2)` where it goes on
+        // least, for a leg `L` long along its axis. From nought down the wall crosses itself there, and with
+        // less than its `room` the wall made may, which is off that one.
+        if let Some(n) = (a + b).normalized().map(UnitVec3::as_vec) {
+            let slope = |d: Vec3| flat(n, d).length() / n.dot(d);
+            let leg = |height: f64, foot: Vec3, d: Vec3| height + foot.dot(n) / n.dot(d);
+            for (long, d, w) in [(leg(into, u, a), a, before), (leg(out, -v, b), b, after)] {
+                if long * fmath::cos(0.5 * w) - radius * slope(d) <= walls.room(radius) {
+                    return Err(LoftError::Refused(LoftRefusal::TurnsWithin { span }));
+                }
+            }
+        }
+        Ok(Some(Winding {
+            legs: [before.abs(), after.abs()],
+            last,
+        }))
     }
 
     /// The way the sections `rows` laid in on `found` go themselves on each of its straight stretches, where the
@@ -2700,11 +2936,13 @@ impl Along<'_> {
             ) else {
                 return Err(bad);
             };
-            let (curve, by) = self.laid_at(span, post, [&first, &last], [a, b], on, share)?;
+            let (curve, by) =
+                self.laid_at(span, post, [&first, &last], [a, b], on, share, ends.most)?;
             let (at, normal) = (post.at, post.normal);
             out.push((
                 share,
                 Laid {
+                    winding: None,
                     t,
                     at,
                     normal,
@@ -2727,6 +2965,69 @@ impl Along<'_> {
         }
         Ok(Run::Rows(out))
     }
+}
+
+/// Whether two curves on one knot vector, of a size of about `radius`, are at one place at each parameter
+/// within about `tol`: their poles are, and their weights are in one proportion.
+fn alike(a: &NurbsCurve<3>, b: &NurbsCurve<3>, radius: f64, tol: f64) -> bool {
+    let weight = |c: &NurbsCurve<3>, i: usize| c.weights().and_then(|w| w.get(i)).copied();
+    let parts = |i: usize| weight(b, i).unwrap_or(1.0) / weight(a, i).unwrap_or(1.0);
+    let first = parts(0);
+    let (p, q) = (a.points(), b.points());
+    p.len() == q.len()
+        && p.iter().zip(q).enumerate().all(|(i, (&p, &q))| {
+            let apart = Point3::from_array(p).distance(Point3::from_array(q));
+            apart + radius * (parts(i) / first - 1.0).abs() <= tol
+        })
+}
+
+/// How far `curve` is at most from the circle of `radius` about `centre` across `dir`, to rounding, if that
+/// is within about `res`, whatever its degree and its weights. With `p` its poles from the centre times their weights `w`, `|p|^2` and `w^2`
+/// are polynomials: where each Bernstein coefficient of `|p|^2 - radius^2 w^2` is within `2 radius res` of
+/// nought, times that of `w^2`, so is the whole of it. The weights are positive, so the poles hold the curve
+/// to its plane.
+fn off_circle(
+    curve: &NurbsCurve<3>,
+    centre: Point3,
+    dir: Vec3,
+    radius: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, LoftError> {
+    let Some(spans) = bezier_spans_paid(curve, &mut |k| pay(k, budget, stop))? else {
+        return Ok(None);
+    };
+    let n = curve.degree();
+    let within = 2.0 * radius * res;
+    let (mut out, mut aside) = (0.0_f64, 0.0_f64);
+    for span in spans {
+        pay(span.len().saturating_mul(span.len()), budget, stop)?;
+        let mut poles = Vec::with_capacity(span.len());
+        for (k, (x, w)) in span.into_iter().enumerate() {
+            let p = Vec3::from_array(x) - centre.to_vec() * w;
+            let Some(times) = binomial(n, k).filter(|_| w > 0.0 && p.dot(dir).abs() <= res * w)
+            else {
+                return Ok(None);
+            };
+            aside = aside.max(p.dot(dir).abs() / w);
+            poles.push((p * times, w * times));
+        }
+        // The coefficients times one binomial each, the same on both sides.
+        let mut sums = vec![(0.0, 0.0); 2 * n + 1];
+        for (i, &(p, v)) in poles.iter().enumerate() {
+            for (sum, &(q, w)) in sums.iter_mut().skip(i).zip(&poles) {
+                sum.0 += p.dot(q) - radius * radius * (v * w);
+                sum.1 += v * w;
+            }
+        }
+        if !sums.iter().all(|(off, by)| off.abs() <= within * by) {
+            return Ok(None);
+        }
+        out = sums.iter().fold(out, |m, (off, by)| m.max(off.abs() / by));
+    }
+    // (`||p| - r|` is `||p|^2 - r^2|` over `|p| + r`, and that is not under `r`)
+    Ok(Some(out / radius + aside))
 }
 
 /// The curve `share` of the way from the first of `rows` to the second, each a curve's knots and weights at
@@ -2791,6 +3092,42 @@ mod tests {
         (line(&points), Vec3::new(-s, c, 0.0))
     }
 
+    /// A quarter circle with its true weights, at degree 2 and raised to 4, and split into uneven parts, is
+    /// one. With the end weights far apart its middle alone is within `res` of the circle, and a quarter of
+    /// the way it is 0.3 inside or beside it. Nor is it one off its plane, with a weight below nought, or
+    /// with a budget for less than all of it.
+    #[test]
+    fn a_circle_is_one_all_along_whatever_its_weights() {
+        let on = |c: &NurbsCurve<3>, budget: &mut Budget, stop: &Stop| {
+            let off = off_circle(c, Point3::ORIGIN, Vec3::Z, 5.0, 1e-5, budget, stop);
+            off.map(|off| off.is_some())
+        };
+        let is = |c: &NurbsCurve<3>| on(c, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let arc = |w: [f64; 3], up: f64| {
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![[5.0, 0.0, 0.0], [5.0, 5.0, up], [0.0, 5.0, 0.0]],
+                Some(w.to_vec()),
+            )
+            .unwrap()
+        };
+        let half = 0.5_f64.sqrt();
+        let circle = arc([1.0, half, 1.0], 0.0);
+        assert!(is(&circle));
+        assert!(is(&circle.elevate(2).unwrap()));
+        assert!(is(&arc([10.0, half, 0.1], 0.0)), "gone along unevenly");
+        assert!(!is(&arc([1e3, 1.0, 1e-3], 0.0)), "only its middle");
+        assert!(!is(&arc([1.0, half, 1.0], 1e-3)), "off its plane");
+        assert!(!is(&line(&[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0]])), "a chord");
+        let halted = |r: Result<bool, LoftError>| {
+            matches!(r, Err(LoftError::Exhausted(_) | LoftError::Stopped(_)))
+        };
+        assert!(halted(on(&circle, &mut Budget::new(3), &Stop::new())));
+        let stop = Stop::new();
+        stop.set();
+        assert!(halted(on(&circle, &mut Budget::unlimited(), &stop)));
+    }
+
     /// Two circles on the same knots, of which only the first is gone round evenly at each quarter: half their
     /// lengths up to a parameter is the angle there, wherever they begin, and the parameter there is the one asked
     /// for. A parameter past the last knot is the last.
@@ -2848,6 +3185,7 @@ mod tests {
         met: Vec<f64>,
         planes: Vec<Option<Vec3>>,
         curves: CompatibleCurves<3>,
+        chords: Option<Walls>,
     }
 
     impl Case {
@@ -2861,6 +3199,49 @@ mod tests {
                 met: on.iter().map(|&(k, _)| k as f64 / last).collect(),
                 planes: ways.into_iter().map(Some).collect(),
                 curves: CompatibleCurves::from_curves(&curves).unwrap(),
+                chords: None,
+            }
+        }
+
+        /// A pipe of radius 5 with legs of 10 that turns left by 60 degrees, and a rail from -67 degrees to
+        /// over it at the mitre and 67 on. Its second circle starts at `seam`, runs back if `back`, and is
+        /// gone along unevenly for a `k` other than 1.
+        fn pipe(seam: f64, k: f64, back: bool) -> Self {
+            let (s, c) = fmath::sin_cos(PI / 3.0);
+            let w = 0.5_f64.sqrt();
+            let knots = [
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ];
+            let circle = |[x, y]: [f64; 2], [s, c]: [f64; 2], seam: f64, k: f64, back: bool| {
+                let way = if back { -0.25 * PI } else { 0.25 * PI };
+                let points = (0..9).map(|i| {
+                    let a = seam + f64::from(i) * way;
+                    let r = if i % 2 == 1 { 5.0 / w } else { 5.0 };
+                    let out = r * fmath::cos(a);
+                    [x + out * c, y + out * s, r * fmath::sin(a)]
+                });
+                let uneven = [1.0, k, k * k, k, 1.0, k, k * k, k, 1.0];
+                let weights = uneven.iter().enumerate();
+                let weights = weights.map(|(i, u)| if i % 2 == 1 { w * u } else { *u });
+                let knots = KnotVector::new(2, knots.to_vec()).unwrap();
+                NurbsCurve::new(knots, points.collect(), Some(weights.collect())).unwrap()
+            };
+            let end = [-10.0 * s, 10.0 + 10.0 * c];
+            let (up, out) = fmath::sin_cos(67.0 * PI / 180.0);
+            let (out, up) = (5.0 * out, 5.0 * up);
+            let rail = line(&[
+                [out, 0.0, -up],
+                [5.0, 10.0 + 5.0 * fmath::tan(PI / 6.0), 0.0],
+                [end[0] + out * c, end[1] + out * s, up],
+            ]);
+            let first = circle([0.0, 0.0], [0.0, 1.0], 0.0, 1.0, false);
+            Self {
+                rail,
+                met: vec![0.0, 1.0],
+                planes: vec![Some(Vec3::Y), Some(Vec3::new(-s, c, 0.0))],
+                curves: CompatibleCurves::from_curves(&[first, circle(end, [s, c], seam, k, back)])
+                    .unwrap(),
+                chords: Some(Walls::Fitted(TOL)),
             }
         }
 
@@ -2868,6 +3249,7 @@ mod tests {
             let (rail, met, planes, curves) = (&self.rail, &self.met, &self.planes, &self.curves);
             let (tol, res) = (TOL, 1e-5);
             Along {
+                mitre_chords: self.chords,
                 rail,
                 met,
                 planes,
@@ -2994,6 +3376,69 @@ mod tests {
             let stopped = case.rows(&mut Budget::unlimited(), &stop).map(|_| ());
             assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
         }
+    }
+
+    /// The section at the mitre of a pipe is where the second circle's start, way round and weights put it
+    /// with the first's: at each parameter as far round from the rail as on the first circle, so 5 from the
+    /// leg's axis seen along it.
+    #[test]
+    fn a_mitre_does_not_depend_on_how_its_circles_are_written() {
+        let mitre = |case: &Case| {
+            let rows = case.found().unwrap();
+            let [(1, laid)] = rows.laid() else {
+                panic!("{:?}", rows.laid().len())
+            };
+            assert!(rows.paired().is_some_and(|p| p.off < 1e-12 && p.on < 1.0));
+            laid.curve.clone()
+        };
+        let as_first = mitre(&Case::pipe(67.0 * PI / 90.0, 1.0, false));
+        for (seam, k, back) in [
+            (0.0, 1.0, false),
+            (0.6131, 1.0, false),
+            (1.3, 1.0, false),
+            (PI, 1.0, false),
+            (5.0, 1.0, false),
+            (0.0, 1.5, false),
+            (1.3, 0.6, false),
+            (0.6131, 1.0, true),
+        ] {
+            let laid = mitre(&Case::pipe(seam, k, back));
+            for i in 0..=64 {
+                let u = f64::from(i) / 64.0;
+                let at =
+                    |c: &NurbsCurve<3>| Point3::from_array(c.point(u, Approach::Above).unwrap());
+                let (p, q) = (at(&laid), at(&as_first));
+                assert!(
+                    p.distance(q) < 1e-9,
+                    "{seam}, {k}, {back} at {u}: {p:?} {q:?}"
+                );
+                assert!(
+                    (fmath::hypot(p.x, p.z) - 5.0).abs() < 1e-9,
+                    "{seam} at {u}: {p:?}"
+                );
+            }
+        }
+    }
+
+    /// Bringing the one circle onto the other is paid for too: any less than all of it is named as that.
+    #[test]
+    fn pairing_two_circles_is_charged_and_polled() {
+        let case = Case::pipe(1.3, 1.5, false);
+        let mut budget = Budget::new(1 << 30);
+        assert!(case.rows(&mut budget, &Stop::new()).unwrap().is_some());
+        let used = budget.used();
+        for part in (0..used).step_by(7).chain([used - 1]) {
+            let short = case.rows(&mut Budget::new(part), &Stop::new()).map(|_| ());
+            assert!(
+                matches!(short, Err(LoftError::Exhausted(_))),
+                "{part}: {short:?}"
+            );
+        }
+        assert!(case.rows(&mut Budget::new(used), &Stop::new()).is_ok());
+        let stop = Stop::new();
+        stop.set();
+        let stopped = case.rows(&mut Budget::unlimited(), &stop).map(|_| ());
+        assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
     }
 
     // A refusal names the sections given: row 2 of a loft with a section laid in between its two is the

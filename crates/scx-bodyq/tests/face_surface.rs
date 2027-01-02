@@ -20,8 +20,10 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, SurfaceKind};
 use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::{ROUNDED_LATE, ROUNDED_SHORT, quarter_arcs, round_net, round_sheet};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -174,5 +176,39 @@ fn a_point_on_a_cylinders_seam_is_its_own_nearest_from_the_middle() {
             (near.distance.mm() - (rho - 10.0_f64).abs()).abs() <= bound,
             "{q:?}: {near:?}"
         );
+    }
+}
+
+/// A wall's surface is read over all of the wall, from the first knot of its closed net and up to the
+/// last, also where the first and the period, or the last less the period, round to a place a quarter of
+/// the turn inside; and a wall that ends or starts at that place is read up to there.
+#[test]
+fn a_wall_on_a_closed_net_is_read_from_end_to_end() {
+    let rows = [0.0, 10.0].map(|z| quarter_arcs(12.0, 0).map(|[x, y]| [x, y, z]));
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        for (corners, [from, to]) in [
+            (ROUNDED_SHORT, [2, 4]),
+            (ROUNDED_SHORT, [3, 4]),
+            (ROUNDED_SHORT, [2, 3]),
+            (ROUNDED_SHORT, [0, 2]),
+            (ROUNDED_LATE, [0, 2]),
+            (ROUNDED_LATE, [0, 1]),
+            (ROUNDED_LATE, [1, 2]),
+            (ROUNDED_LATE, [2, 4]),
+        ] {
+            let net = round_net(axis, corners, &rows).unwrap();
+            let over = [corners[from], corners[to]];
+            let (body, face) = round_sheet(&net, axis, over, &doc()).unwrap();
+            let read = face_surface(&body, face).unwrap().box_read().unwrap();
+            let read = match axis {
+                ParamAxis::U => read.x_interval(),
+                ParamAxis::V => read.y_interval(),
+            };
+            let what = format!("{axis:?} {corners:?}: {over:?} is read over {read:?}");
+            for (got, want) in [(read.min(), over[0]), (read.max(), over[1])] {
+                let near = 1e-15 * want.abs() + 1e-18;
+                assert!((got - want).abs() <= near, "{what}");
+            }
+        }
     }
 }

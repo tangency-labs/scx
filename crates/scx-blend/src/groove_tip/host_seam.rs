@@ -35,6 +35,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Surface, Torus};
 
 use super::GrooveTipError;
+use crate::balance::on_balance;
 use crate::insert::Blended;
 
 /// A seam of the part's host: its edge, and the curve over the stretch it has there.
@@ -349,7 +350,13 @@ fn imprinted(
             let mut cuts = chain.clone();
             while !cuts.is_empty() {
                 let body = done.as_ref().map_or(united, |d| &d.body);
-                let made = cx.metered(budget, |cx| imprint_curves(body, f, &cuts, cx));
+                let made = on_balance(
+                    budget,
+                    cx,
+                    |cx| imprint_curves(body, f, &cuts, cx),
+                    |r| r.as_ref().map_or(0, |i| i.done.report.work),
+                )
+                .map_err(|e| GrooveTipError::Boolean(BooleanError::Exhausted { limit: e.limit }))?;
                 match made {
                     Ok(i) => {
                         done = Some(after(done.take(), i.done));

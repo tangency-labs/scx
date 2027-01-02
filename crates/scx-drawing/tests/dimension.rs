@@ -3,7 +3,7 @@
 //! SolidCraft's `cad_geom::{annotation, dimension, circle_points}` for them, on scx's types, and
 //! the kinds of dimension those leave out.
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_drawing::dimension::{
     DimensionKind, DimensionStyle, along, dimension_lines, handle_end, moved_along, nearest_within,
@@ -202,6 +202,15 @@ fn a_radial_line_runs_straight_out_through_its_point() {
         assert_eq!(radial_through(centre, p(bad, 0.0), 1.0), None);
         assert_eq!(radial_through(p(bad, 0.0), Point2::ORIGIN, 1.0), None);
         assert_eq!(radial_through(centre, Point2::ORIGIN, bad), None);
+    }
+}
+
+/// A hole straight to the left of the centre, its height written as 0 or as -0.
+#[test]
+fn a_radial_line_to_the_left_stands_at_pi() {
+    for zero in [0.0, -0.0] {
+        let (_, angle) = radial_through(p(10.0, 0.0), p(9.0, zero), 0.5).unwrap();
+        assert_eq!(angle, PI, "{zero:?}");
     }
 }
 

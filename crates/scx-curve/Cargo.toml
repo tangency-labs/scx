@@ -13,10 +13,10 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # scx-algo (01's crate row): the ellipse foot's quartic seed (CU4).
 [dependencies]
-scx-algo = { path = "../scx-algo", version = "=0.11.0" }
-scx-base = { path = "../scx-base", version = "=0.11.0" }
-scx-num = { path = "../scx-num", version = "=0.11.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.11.0" }
+scx-algo = { path = "../scx-algo", version = "=0.13.0" }
+scx-base = { path = "../scx-base", version = "=0.13.0" }
+scx-num = { path = "../scx-num", version = "=0.13.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.13.0" }
 
 # The double-double references the unit tests check against (layers.txt [testkit]).
 [dev-dependencies]

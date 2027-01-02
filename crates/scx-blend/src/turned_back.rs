@@ -598,17 +598,12 @@ impl Cylinder {
     pub(crate) fn holds_segment(&self, a: Point3, b: Point3, tol: f64) -> bool {
         let square = |v: Vec3| v - self.axis * v.dot(self.axis);
         let (p, q) = (square(a - self.origin), square(b - a));
-        let qq = q.dot(q);
-        let t = if qq > 0.0 {
-            (-p.dot(q) / qq).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let (near, _) = scx_num::line::nearest_on_run(Point3::ORIGIN, p.to_point(), q);
         let size = (a - self.origin).length() + (b - a).length() + self.radius;
         let slack = tol - gamma(16) * size;
         p.length() - self.radius <= slack
             && (p + q).length() - self.radius <= slack
-            && self.radius - (p + q * t).length() <= slack
+            && self.radius - near.to_vec().length() <= slack
     }
 }
 

@@ -198,15 +198,8 @@ impl TracedSilhouette {
                 continue;
             };
             let (a, b) = (to_point(*a), to_point(*b));
-            let ab = b - a;
-            let l2 = ab.length_squared();
-            let lam = if l2 > 0.0 {
-                ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let q = a + ab * lam;
-            let d = p.distance(q);
+            let (near, lam) = scx_num::line::nearest_on_segment(p, a, b);
+            let d = p.distance(near);
             if d < best.1 {
                 best = (ta + (tb - ta) * lam, d);
             }

@@ -86,6 +86,7 @@ use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Hull3d;
 use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -302,17 +303,12 @@ fn clusters(body: &Brep) -> Vec<Cluster> {
 /// The cluster of `vertices` (in id order).
 fn cluster(body: &Brep, vertices: Vec<VertexId>, res: Resolution) -> Option<Cluster> {
     let members: BTreeSet<VertexId> = vertices.iter().copied().collect();
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut hull = Hull3d::EMPTY;
     let mut survivor: Option<(VertexId, f64)> = None;
     let mut edges = BTreeSet::new();
     for &id in &vertices {
         let v = body.vertex(id)?;
-        let p = v.point();
-        for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip([p.x, p.y, p.z]) {
-            *l = l.min(c);
-            *h = h.max(c);
-        }
+        hull.add(v.point());
         let r = reach(v.accuracy(), res);
         if survivor.is_none_or(|(_, best)| r > best) {
             survivor = Some((id, r));
@@ -325,16 +321,18 @@ fn cluster(body: &Brep, vertices: Vec<VertexId>, res: Resolution) -> Option<Clus
         }
     }
     let (survivor, r) = survivor?;
-    let [x, y, z] = [0, 1, 2].map(|k| match (lo.get(k), hi.get(k)) {
-        (Some(&l), Some(&h)) => l + 0.5 * (h - l),
-        _ => f64::NAN,
-    });
+    let held = hull.finish()?;
+    let middle = |x: Extent1d| x.min() + 0.5 * x.length();
     Some(Cluster {
         vertices,
         edges: edges.into_iter().collect(),
         survivor,
         reach: Length::from_mm(r),
-        target: Point3::new(x, y, z),
+        target: Point3::new(
+            middle(held.x_interval()),
+            middle(held.y_interval()),
+            middle(held.z_interval()),
+        ),
     })
 }
 

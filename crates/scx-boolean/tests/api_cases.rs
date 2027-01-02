@@ -632,7 +632,8 @@ fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(
             continue;
         };
         let out = &done.body;
-        let absent = s < res;
+        // `s` is read off two heights, a rounding of theirs short of the resolution
+        let absent = s < res - 1e-12;
         let strip = if absent { taken / 2.0 * s } else { 0.0 };
         holds(
             out,

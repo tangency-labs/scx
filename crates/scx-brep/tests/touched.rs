@@ -23,6 +23,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeId, FaceId, FaceSide, FinishCause, RegionId, ShellId, ShellRecord,
     VertexId, VertexRecord,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
@@ -435,6 +436,13 @@ fn rounds(
                     }
                     (Err(a), Err(b)) => assert_eq!(a, b, "{label}"),
                     _ => panic!("scheduling changed the outcome of {label}"),
+                }
+                let mut budget = Budget::unlimited();
+                let paid = outcome(d.clone().finish_within(&doc, &mut budget, &Stop::new()));
+                match (&touched, &paid) {
+                    (Ok(a), Ok(b)) => assert!(a.same_content(b), "{label}"),
+                    (Err(a), Err(b)) => assert_eq!(a, b, "{label}"),
+                    _ => panic!("a budget changed the outcome of {label}"),
                 }
                 let all = outcome(d.finish_checking_all(&doc));
                 match (touched, all) {

@@ -17,7 +17,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError, PastEnd, direct, offset_faces, offset_faces_with};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -109,6 +109,17 @@ fn each(
                             assert_eq!(faces.first(), Some(&end), "{what}");
                             told(&what, on, d, side, None);
                         }
+                        // To stop where the face beside it ends is not built there either.
+                        Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                            MoveRefusal::PastFold {
+                                face,
+                                way: PastEnd::Stop,
+                                ..
+                            },
+                        )))) => {
+                            assert_eq!(face, end, "{what}");
+                            told(&what, on, d, side, None);
+                        }
                         Err(e) => panic!("{what}: {e:?}"),
                     }
                 }
@@ -176,7 +187,7 @@ fn an_end_wholly_past_the_other_face_is_past_a_second_stop() {
 /// the flat beside it at x = -8 with nothing left of the wall there, which alone would be a second stop. The wall
 /// at x = 8 has some left, and over the same flats' level and the side y = 20 the end runs on along it. Those
 /// lips are said and the move stands: the groove's strip up to the plane, over the plate and out past y = 20,
-/// down to the plane of the plate's bottom.
+/// down to the plane of the plate's bottom. Where it stopped past the flat at x = -8 is said as well.
 #[test]
 fn a_lip_with_some_of_its_wall_left_keeps_an_end_past_a_second_stop() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -213,6 +224,7 @@ fn a_lip_with_some_of_its_wall_left_keeps_an_end_past_a_second_stop() {
                 .iter()
                 .filter_map(|w| match w.kind {
                     WarningKind::EndRunsOn { beside } => Some(beside),
+                    WarningKind::StoppedAtEnd { past, .. } => Some(past),
                     _ => None,
                 })
                 .collect();
@@ -221,7 +233,7 @@ fn a_lip_with_some_of_its_wall_left_keeps_an_end_past_a_second_stop() {
             let over = |of: &[FaceId]| said.iter().filter(|f| of.contains(f)).count();
             assert_eq!(
                 (said.len(), over(&flats), over(&side)),
-                (2, 1, 1),
+                (3, 2, 1),
                 "{said:?}"
             );
             // The strip is 40 long and 30.4 high in the middle; past y = 20 it is 18.4 - x / 5 high at the side.
@@ -310,6 +322,7 @@ fn an_end_past_one_face_is_said_and_past_two_is_refused() {
                 .body
         });
         assert_eq!(two.faces().len(), one.faces().len() + 1);
+        let whole = one.faces().len();
         for body in [one, two] {
             let end = looking(
                 &body,
@@ -336,6 +349,18 @@ fn an_end_past_one_face_is_said_and_past_two_is_refused() {
                         let made =
                             with_cx(proofs, |cx| offset_faces(&body, &asks, Join::Extend, cx));
                         if d > 8.0 {
+                            // To stop at the front's end is not built round two faces either.
+                            let stopped = matches!(
+                                made,
+                                Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                                    MoveRefusal::PastFold { face, way: PastEnd::Stop, .. },
+                                )))) if face == end
+                            );
+                            assert!(stopped, "{what}");
+                            let before = PastEnd::AsBefore;
+                            let made = with_cx(proofs, |cx| {
+                                offset_faces_with(&body, &asks, Join::Extend, before, cx)
+                            });
                             let Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
                                 MoveRefusal::PassesEnd { faces },
                             )))) = made
@@ -354,14 +379,22 @@ fn an_end_past_one_face_is_said_and_past_two_is_refused() {
                             .iter()
                             .filter_map(|w| match w.kind {
                                 WarningKind::EndRunsOn { beside } => Some((w.entity, beside)),
+                                WarningKind::StoppedAtEnd { past, .. } => Some((w.entity, past)),
                                 WarningKind::EndRunsOnUnread => panic!("{what}: unread"),
                                 _ => None,
                             })
                             .collect();
-                        let [(scx_brep::Entity::Face(f), beside)] = said[..] else {
-                            panic!("{what}: {said:?}");
+                        // Where the front is in two pieces, `StoppedAtEnd` may name the one and `EndRunsOn` the other.
+                        let most = if body.faces().len() == 1 + whole {
+                            2
+                        } else {
+                            1
                         };
-                        assert!(f == end && fronts.contains(&beside), "{what}: {said:?}");
+                        assert!((1..=most).contains(&said.len()), "{what}: {said:?}");
+                        let ours = |&(f, beside): &(scx_brep::Entity, FaceId)| {
+                            f == scx_brep::Entity::Face(end) && fronts.contains(&beside)
+                        };
+                        assert!(said.iter().all(ours), "{what}: {said:?}");
                         if asks.len() > 1 {
                             continue;
                         }

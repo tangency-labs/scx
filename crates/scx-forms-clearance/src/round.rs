@@ -13,6 +13,8 @@
 //! curve. They prove nothing.
 
 use scx_num::certified::{above, gamma};
+use scx_num::line::nearest_on_segment_2d;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -209,15 +211,8 @@ fn frustum_nearest(
     }
     // in the half plane of x: (height, radius), the profile's side and its two ends
     let on = |from: [f64; 2], to: [f64; 2]| -> [f64; 2] {
-        let d = [to[0] - from[0], to[1] - from[1]];
-        let whole = d[0] * d[0] + d[1] * d[1];
-        let t = if whole > 0.0 {
-            ((up - from[0]) * d[0] + (across - from[1]) * d[1]) / whole
-        } else {
-            0.0
-        };
-        let t = t.clamp(0.0, 1.0);
-        [from[0] + t * d[0], from[1] + t * d[1]]
+        let [at, from, to] = [[up, across], from, to].map(Point2::from_array);
+        nearest_on_segment_2d(at, from, to).0.to_array()
     };
     let apart = |q: [f64; 2]| (up - q[0]) * (up - q[0]) + (across - q[1]) * (across - q[1]);
     let side = on([0.0, ra], [long, rb]);

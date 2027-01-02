@@ -2,6 +2,9 @@
 //! What stands in a hole and touches its wall, where the face round the hole is moved in past its top
 //! (row PF8789): it keeps its height, above the hole's floor and past it. A ledge of the hole goes
 //! along with the face as before. The volumes are by hand, from the sections' areas.
+//!
+//! These hold what a saved move does past an end ([`scx_local::PastEnd::AsBefore`]): what a hole holds goes along. By default it stays
+//! (Brett's D211 and D212, `stops_at_an_end.rs`).
 #![allow(clippy::unwrap_used)]
 
 use std::f64::consts::PI;

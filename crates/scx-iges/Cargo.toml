@@ -13,12 +13,12 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 # PT20/PT24 (research 88): the writer maps faces and edges with scx-step's ISO 10303-42 mapping
 # and the reader restates the file as a STEP exchange that scx-step imports, as the pin does.
 [dependencies]
-scx-base = { path = "../scx-base", version = "=0.11.0" }
-scx-brep = { path = "../scx-brep", version = "=0.11.0" }
-scx-num = { path = "../scx-num", version = "=0.11.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.11.0" }
-scx-p21 = { path = "../scx-p21", version = "=0.11.0" }
-scx-step = { path = "../scx-step", version = "=0.11.0" }
+scx-base = { path = "../scx-base", version = "=0.13.0" }
+scx-brep = { path = "../scx-brep", version = "=0.13.0" }
+scx-num = { path = "../scx-num", version = "=0.13.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.13.0" }
+scx-p21 = { path = "../scx-p21", version = "=0.13.0" }
+scx-step = { path = "../scx-step", version = "=0.13.0" }
 
 [dev-dependencies]
 scx-make = { path = "../scx-make" }

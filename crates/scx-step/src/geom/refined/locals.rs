@@ -110,6 +110,8 @@ impl Locals {
     ) -> Result<(), BuildError> {
         let mut rec = Recognize {
             accuracy: Accuracy::ZERO,
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget,
             stop,

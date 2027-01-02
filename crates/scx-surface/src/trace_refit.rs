@@ -49,6 +49,7 @@
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
+use scx_num::vector2d::Point2;
 use scx_nurbs::fit::{HeldKnot, fit_shared_knots_spaced};
 use scx_nurbs::short_runs::{
     CollapsedRun, SmoothedWindow, collapse_run, short_run, smooth_joints, smooth_window, up,
@@ -473,18 +474,12 @@ fn refit_family(members: &[TraceMember<'_>], budget: f64, min_span: f64) -> Opti
                 if !c.points().iter().all(|q| inside(&axes, *q)) {
                     return None;
                 }
-                let mut hull = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-                for q in c.points() {
-                    for (h, &x) in hull.iter_mut().zip(q) {
-                        h[0] = h[0].min(x);
-                        h[1] = h[1].max(x);
-                    }
-                }
-                let g = GROW_SHARE * (hull[0][1] - hull[0][0]).max(hull[1][1] - hull[1][0]);
+                let hull = Extent2d::hull(c.points().iter().map(|&p| Point2::from(p)))?;
+                let g = GROW_SHARE * hull.x_length().max(hull.y_length());
                 if !(g > 0.0 && g.is_finite()) {
                     return None;
                 }
-                let mut grown = hull;
+                let mut grown = [[hull.x_min(), hull.x_max()], [hull.y_min(), hull.y_max()]];
                 for (h, axis) in grown.iter_mut().zip(&axes) {
                     let (lo, hi) = bounds_of(axis);
                     *h = [(h[0] - g).max(lo), (h[1] + g).min(hi)];

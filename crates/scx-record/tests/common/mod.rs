@@ -16,7 +16,7 @@ use std::sync::Arc;
 use scx_brep::{
     Brep, Document, EdgeId, EntityKind, FaceId, RegionId, ShellId, VertexId, VertexRecord,
 };
-use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_record::{FORMAT_VERSION, Limits, ReadError, decode, encode, read_text, write_text};
@@ -58,6 +58,10 @@ pub const ALONG_SINCE: u16 = 27;
 /// vertices (#652), after the contacts.
 pub const RUNS_SINCE: u16 = 38;
 
+/// The first format version whose binary form holds the code of an owed proof in two bytes
+/// (PF13705).
+pub const OWED_WIDE_SINCE: u16 = 42;
+
 /// What a record of version `v` lacks at its end, in the order this version writes it, each as
 /// it reads (binary, text): the empty removed list, the empty list of notes, sides that hold,
 /// the empty list of contacts and the empty list of runs.
@@ -75,15 +79,89 @@ fn missing(v: u16) -> impl DoubleEndedIterator<Item = (&'static [u8], &'static s
     .map(|(_, tail)| tail)
 }
 
+/// The marks of the proofs `b` owes as a record spells them with codes of `width` bytes, each with
+/// the field before it: the accuracies, the features left out, and last the whole list of notes.
+fn owed_marks(b: &Brep, width: usize) -> Vec<Vec<u8>> {
+    let code = |o: Owed| o.record_code().to_le_bytes()[..width].to_vec();
+    let tagged = |d: Basis, tags: [u8; 3]| match d {
+        Basis::Sampled { owed } => [vec![tags[0]], code(owed)].concat(),
+        Basis::Decided { owed } => [vec![tags[1]], code(owed)].concat(),
+        Basis::Deferred { owed } => [vec![tags[2]], code(owed)].concat(),
+        _ => unreachable!("no debt"),
+    };
+    let list = |of: &[Basis]| {
+        let count = u32::try_from(of.len()).unwrap().to_le_bytes().to_vec();
+        let each = of.iter().flat_map(|&d| tagged(d, [0, 1, 2]));
+        count.into_iter().chain(each).collect::<Vec<u8>>()
+    };
+    let edges = b.edges().map(|e| e.geometry().accuracy.as_deref().copied());
+    let vertices = b
+        .vertices()
+        .map(|v| v.record().accuracy.as_deref().copied());
+    let uses = b.faces().flat_map(|f| {
+        let loops = f.record().loops.iter();
+        loops.flat_map(|l| l.uses.iter().map(|u| u.bound.as_deref().copied()))
+    });
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for r in edges.chain(vertices).chain(uses).flatten() {
+        let mark = match r.basis {
+            Basis::Several(s) => {
+                let debts: Vec<Basis> = s.debts().iter().collect();
+                [vec![7], list(&debts)].concat()
+            }
+            d if d.owes().is_some() => tagged(d, [4, 6, 5]),
+            _ => continue,
+        };
+        out.push([&[1][..], &r.acc.length().mm().to_le_bytes(), &mark].concat());
+    }
+    for r in b.removed() {
+        if let Some(owed) = r.owed {
+            let figures = [r.area.to_le_bytes(), r.bound.to_le_bytes()].concat();
+            out.push([figures, vec![1], code(owed)].concat());
+        }
+    }
+    out.push(list(b.noted()));
+    out
+}
+
+/// `bytes`, a body record whose codes of owed proofs are `from` bytes wide, with codes of `to`.
+fn with_codes(bytes: &[u8], from: usize, to: usize) -> Vec<u8> {
+    let b = dec(bytes).unwrap();
+    let mut out = bytes.to_vec();
+    let mut pairs: Vec<_> = owed_marks(&b, from)
+        .into_iter()
+        .zip(owed_marks(&b, to))
+        .collect();
+    let (old, new) = pairs.pop().unwrap();
+    if !b.noted().is_empty() {
+        // The notes stand after everything that could look like them.
+        let at = out.windows(old.len()).rposition(|w| w == old).unwrap();
+        out.splice(at..at + old.len(), new);
+    }
+    pairs.sort();
+    pairs.dedup();
+    for (old, new) in pairs {
+        let mut at = 0;
+        while let Some(i) = out[at..].windows(old.len()).position(|w| w == old) {
+            out.splice(at + i..at + i + old.len(), new.iter().copied());
+            at += i + new.len();
+        }
+    }
+    out
+}
+
 /// `bytes` as this version writes them: an earlier version's header is the one spelling a
 /// body record may change on a read and write, and a record of an earlier layout gains what it
 /// read as: empty lists, and the flag `true` (it was read with the orientation check).
 pub fn current(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
-    if let Some(v) = out.get_mut(4..6) {
-        let found = u16::from_le_bytes([v[0], v[1]]);
+    if let Some(&[lo, hi]) = bytes.get(4..6) {
+        let found = u16::from_le_bytes([lo, hi]);
         if (1..FORMAT_VERSION).contains(&found) {
-            v.copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+            if found < OWED_WIDE_SINCE {
+                out = with_codes(bytes, 1, 2);
+            }
+            out[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
             for (tail, _) in missing(found) {
                 out.extend_from_slice(tail);
             }
@@ -107,6 +185,9 @@ pub fn current_text(text: &str) -> String {
 /// write (a list that is not empty, sides that do not hold), as version `v` wrote it.
 pub fn as_version(bytes: &[u8], v: u16) -> Vec<u8> {
     let mut out = bytes.to_vec();
+    if v < OWED_WIDE_SINCE {
+        out = with_codes(bytes, 2, 1);
+    }
     out[4..6].copy_from_slice(&v.to_le_bytes());
     for (tail, _) in missing(v).rev() {
         assert!(out.ends_with(tail), "version {v} could not write this");

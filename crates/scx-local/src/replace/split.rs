@@ -871,7 +871,7 @@ impl Work<'_, '_> {
         Ok(match held {
             Held::One(c, i, taken) => Some(Ridge {
                 curve: (c, i),
-                taken,
+                taken: taken.map(|t| *t),
                 looped,
             }),
             Held::None | Held::Two => None,
@@ -1583,7 +1583,7 @@ pub(super) enum Held {
     None,
     /// The one piece holding both, run from the first corner to the second over the interval.
     /// The run, and the piece's record where a sampled trace made it.
-    One(Curve, Extent1d, Option<Taken>),
+    One(Curve, Extent1d, Option<Box<Taken>>),
     /// Two pieces or more hold both: the new edge is ambiguous.
     Two,
 }
@@ -1654,7 +1654,7 @@ fn held_piece(
         }
         found = Some((piece.0, piece.1, record_of(c, taken)));
     }
-    Ok(found.map_or(Held::None, |(c, i, t)| Held::One(c, i, t)))
+    Ok(found.map_or(Held::None, |(c, i, t)| Held::One(c, i, t.map(Box::new))))
 }
 
 /// The record of the section's piece `c` where a sampled trace made it, by the curve itself.
@@ -1733,7 +1733,7 @@ fn looped_piece(
         Extent1d::new(-to, -from).map(|i| (c.reversed(), i))
     };
     Ok(piece.map_or(Held::None, |(run, i)| {
-        Held::One(run, i, record_of(c, taken))
+        Held::One(run, i, record_of(c, taken).map(Box::new))
     }))
 }
 

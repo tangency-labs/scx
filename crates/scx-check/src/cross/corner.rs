@@ -544,7 +544,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::polygon::convex_hull;
 use scx_num::trig::Ranged;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::point_rounding;
@@ -1241,7 +1241,7 @@ fn graph_over(
         .flatten()
         .or_else(|| {
             let domain = near()?;
-            let whole = span(&domain)?;
+            let whole = Extent2d::hull(domain.iter().copied())?;
             // Over the polygon's least box at once first: a chart there ([`graph_whole`],
             // its Jacobian's enclosure holds no singular matrix) is one to one over the
             // whole (convex) box, so over the polygon too (row `PF2923`).
@@ -1490,7 +1490,7 @@ fn domain_growth(
     [e1, e2]: [Vec3; 2],
 ) -> Option<(f64, f64)> {
     let least = (LEAST_GROWTH * cell.0, LEAST_GROWTH * cell.1);
-    let Some(j) = span(u0)
+    let Some(j) = Extent2d::hull(u0.iter().copied())
         .and_then(|b| Extent2d::from_bounds(b.mid().x, b.mid().y, b.mid().x, b.mid().y))
         .and_then(|m| s.jet1_over(m))
     else {
@@ -1764,16 +1764,10 @@ fn inside(poly: &[Point2], q: Point2) -> bool {
     if poly.len() < 3 || !(q.x.is_finite() && q.y.is_finite()) {
         return false;
     }
-    let (mut x0, mut y0, mut x1, mut y1) = (
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for p in poly {
-        (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
-    }
-    let margin = 1e-9 * ((x1 - x0) + (y1 - y0));
+    let Some(b) = Extent2d::hull(poly.iter().copied()) else {
+        return false;
+    };
+    let margin = 1e-9 * (b.x_length() + b.y_length());
     let n = poly.len();
     (0..n).all(|i| {
         let (Some(&a), Some(&b)) = (poly.get(i), poly.get((i + 1) % n)) else {
@@ -1805,13 +1799,10 @@ fn covers(s: &Surface, u: &[Point2], k: &[Point2], v: Point3, frame: [Vec3; 2]) 
         let mut todo = vec![(0.0, 1.0)];
         while let Some((t0, t1)) = todo.pop() {
             let (a, b) = (at(t0), at(t1));
-            let Some(img) = Extent2d::from_bounds(
-                a.x.min(b.x) - pad,
-                a.y.min(b.y) - pad,
-                a.x.max(b.x) + pad,
-                a.y.max(b.y) + pad,
-            )
-            .and_then(|piece| plane_of(s, piece, v, frame)) else {
+            let Some(img) = Extent2d::spanning(a, b)
+                .and_then(|e| e.expanded(pad))
+                .and_then(|piece| plane_of(s, piece, v, frame))
+            else {
                 return false;
             };
             if meets(k, img) {
@@ -1879,38 +1870,16 @@ fn graph_domain(
     // and their holes cut; rig booleans/4431 +1.61% (92.95e9 -> 94.45e9 instructions),
     // docs/research/88 "check-undecided-1 slice 1".
     let (gu, gv) = growth(&u0, cell)?;
-    let grow = |c: Extent2d| {
-        Extent2d::from_bounds(
-            c.x_min() - gu,
-            c.y_min() - gv,
-            c.x_max() + gu,
-            c.y_max() + gv,
-        )
-    };
     let mut grown = Vec::with_capacity(4 * cells.len() + 4);
     for c in cells
         .iter()
         .map(|&(c, _)| c)
         .chain(Extent2d::from_bounds(foot.x, foot.y, foot.x, foot.y))
     {
-        grown.extend(corners_of(grow(c)?));
+        grown.extend(corners_of(c.expanded_vec(Vec2::new(gu, gv))?));
     }
     let u = convex_hull(grown, |q| q);
     covers(&u).then_some(u)
-}
-
-/// The least uv box holding `poly`; `None` for no points.
-fn span(poly: &[Point2]) -> Option<Extent2d> {
-    let (mut x0, mut y0, mut x1, mut y1) = (
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for p in poly {
-        (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
-    }
-    Extent2d::from_bounds(x0, y0, x1, y1)
 }
 
 /// How many times [`near_cells`] halves a box each way at most: a choice of method, as
@@ -4958,12 +4927,7 @@ fn period_past(s: &Surface, own: Option<Extent2d>) -> Option<Extent2d> {
     let own = own?;
     let d = s.domain();
     let [pu, pv] = [d.u.period(), d.v.period()].map(|p| p.unwrap_or(0.0));
-    Extent2d::from_bounds(
-        own.x_min() - pu,
-        own.y_min() - pv,
-        own.x_max() + pu,
-        own.y_max() + pv,
-    )
+    own.expanded_vec(Vec2::new(pu, pv))
 }
 
 /// The ends at `vertex` of each of face's passes `ways` ([`Walk::passes`]): each pass's out use's
@@ -7725,14 +7689,8 @@ fn run_box<'b>(
 /// axis by its length along the other, both ways; itself where it is one value across both.
 fn squared(run: Extent2d, uv: Extent2d, p: usize) -> Extent2d {
     let grown = match thin_axes(run, uv, p) {
-        [true, false] => {
-            let l = run.y_length();
-            Extent2d::from_bounds(run.x_min() - l, run.y_min(), run.x_max() + l, run.y_max())
-        }
-        [false, true] => {
-            let l = run.x_length();
-            Extent2d::from_bounds(run.x_min(), run.y_min() - l, run.x_max(), run.y_max() + l)
-        }
+        [true, false] => run.expanded_vec(Vec2::new(run.y_length(), 0.0)),
+        [false, true] => run.expanded_vec(Vec2::new(0.0, run.x_length())),
         _ => None,
     };
     grown.unwrap_or(run)
@@ -9281,7 +9239,7 @@ mod tests {
             let Some(boxed) = plane_of(&cyl, cell, v, frame) else {
                 panic!("a cylinder's cell is enclosed")
             };
-            let Some(tight) = span(&hull) else {
+            let Some(tight) = Extent2d::hull(hull.iter().copied()) else {
                 panic!("a hull")
             };
             assert!(

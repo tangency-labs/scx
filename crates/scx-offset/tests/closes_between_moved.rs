@@ -16,7 +16,10 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, direct, offset_faces};
+use scx_offset::{
+    Join, OffsetError, OffsetUnsupported, PastEnd, TopologyCause, direct, offset_faces,
+    offset_faces_with,
+};
 use scx_planar::{Region, Segment};
 
 const DEPTH: f64 = 11.0;
@@ -78,6 +81,18 @@ fn side(b: &Brep, at: &Frame, m: [f64; 2]) -> FaceId {
 /// clean solid of as many faces as wanted, and each face of `gone` said to be used up after so far,
 /// or to have ended short of its own plane having come so far.
 fn moves(b: &Brep, faces: &[FaceId], d: f64, want: (f64, usize), gone: &[(FaceId, Gone)]) {
+    moves_past(PastEnd::Stop, b, faces, d, want, gone);
+}
+
+/// [`moves`], with the choice past an end.
+fn moves_past(
+    past: PastEnd,
+    b: &Brep,
+    faces: &[FaceId],
+    d: f64,
+    want: (f64, usize),
+    gone: &[(FaceId, Gone)],
+) {
     let mut back = faces.to_vec();
     back.reverse();
     for ids in [faces.to_vec(), back] {
@@ -86,11 +101,11 @@ fn moves(b: &Brep, faces: &[FaceId], d: f64, want: (f64, usize), gone: &[(FaceId
                 let name = format!("by {d}, {ids:?}, {proofs:?}, direct {direct}");
                 let (body, warnings) = with_cx(proofs, |cx| {
                     if direct {
-                        direct::move_faces(b, &ids, Motion::Offset(mm(d)), cx)
+                        direct::move_faces_with(b, &ids, Motion::Offset(mm(d)), past, cx)
                             .map(|m| (m.body, m.report.warnings))
                     } else {
                         let asks: Vec<_> = ids.iter().map(|&f| (f, mm(d))).collect();
-                        offset_faces(b, &asks, Join::Extend, cx)
+                        offset_faces_with(b, &asks, Join::Extend, past, cx)
                             .map(|m| (m.body, m.report.warnings))
                     }
                 })
@@ -420,6 +435,15 @@ fn a_riser_that_stays_closes_the_same_with_a_bore_far_from_it() {
                 gone.push((riser, Gone::UsedUp(3.0)));
             }
             let want = (area(&end) * DEPTH - less, end.len() + 2 + more);
+            if d > 3.0 {
+                // The tread stops on the plane of the riser, run on over its top: the gap between that and the slant stays,
+                // as high as the tread has gone on and twice as wide. A saved feature closes it.
+                moves_past(PastEnd::AsBefore, b, &[tread], d, want, &gone);
+                let gap = (d - 3.0) * (d - 3.0) * DEPTH;
+                // `StoppedAtEnd` names the riser, whose plane is the gap's far wall now, so it is not said to be used up.
+                moves(b, &[tread], d, (want.0 - gap, want.1 + 1), &[]);
+                continue;
+            }
             moves(b, &[tread], d, want, &gone);
         }
     }

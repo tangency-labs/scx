@@ -164,6 +164,8 @@ impl Reading<'_> {
             other => {
                 let mut rec = geom::Recognize {
                     accuracy: scx_num::units::Accuracy::ZERO,
+                    kind: geom::KIND,
+                    rims: Vec::new(),
                     hull: None,
                     budget: &mut *budget,
                     stop,
@@ -365,6 +367,8 @@ impl Reading<'_> {
         let (basis, turned) = geom::untrimmed(&read);
         let mut rec = geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
+            kind: geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget,
             stop,

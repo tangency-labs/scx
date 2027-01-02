@@ -123,6 +123,16 @@ impl Vertices {
         self.point.get(&v).copied()
     }
 
+    /// Puts each vertex that `to` names at its place there, in one pass over the vertices.
+    pub(super) fn move_to(&mut self, to: &BTreeMap<VertexId, Point3>) {
+        for x in &mut self.list {
+            if let Some(&p) = to.get(&x.1) {
+                x.2 = p;
+                self.point.insert(x.1, p);
+            }
+        }
+    }
+
     /// Keeps only the vertices `keep` takes, in order; the index is read again from the list.
     pub(super) fn retain(&mut self, keep: impl FnMut(&(u64, VertexId, Point3)) -> bool) {
         self.list.retain(keep);

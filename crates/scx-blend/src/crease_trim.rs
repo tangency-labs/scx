@@ -71,9 +71,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Plane, Surface, SurfaceError};
 
-use crate::balance::Share;
+use crate::balance::on_balance;
 use crate::crease::{oriented, own};
 use crate::trace::Chord;
 use crate::{Bend, InsertError, MadeCorner, MadeFace, Plan};
@@ -192,21 +192,12 @@ pub(crate) fn crease_trim(
         all,
         middle,
         off,
-    }) = sheet(
-        body,
-        &runs,
-        stations,
-        &corners,
-        SHARES,
-        (tol, Share::Apart),
-        budget,
-        cx,
-    )?
+    }) = sheet(body, &runs, stations, &corners, SHARES, tol, budget, cx)?
     else {
         return Ok(None);
     };
 
-    let Some(w) = between_ends(&lofted.body, &all, [p0, p1], Share::Apart, budget, cx)? else {
+    let Some(w) = between_ends(&lofted.body, &all, [p0, p1], budget, cx)? else {
         return Ok(None);
     };
     let Some(round) = chord_wall(&w, middle, false, tol, budget, cx)? else {
@@ -214,7 +205,7 @@ pub(crate) fn crease_trim(
     };
     budget.charge(1)?;
     cx.stop.check()?;
-    let done = match crate::set_aside::cut(body, first.lead(), &w, cx) {
+    let done = match crate::set_aside::cut(body, first.lead(), &w, budget, cx) {
         Ok(done) => done,
         Err(e) if crate::carry_on::stops(e.kind()) => {
             return Err(crate::carry_on::stopped(e.kind(), cx));
@@ -300,7 +291,6 @@ fn between_ends(
     lofted: &Brep,
     all: &[Point3],
     [p0, p1]: [Cut; 2],
-    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
@@ -308,7 +298,7 @@ fn between_ends(
         return Ok(None);
     };
     // the maker charges the scratch itself
-    let slab = match share.run(budget, cx, |cx| polyhedron(&at, &rings, cx), |_| 0)? {
+    let slab = match on_balance(budget, cx, |cx| polyhedron(&at, &rings, cx), |_| 0)? {
         Ok(made) => made.body,
         Err(e) if crate::carry_on::stops(e.kind()) => {
             return Err(crate::carry_on::stopped(e.kind(), cx));
@@ -317,7 +307,7 @@ fn between_ends(
     };
     budget.charge(1)?;
     cx.stop.check()?;
-    let kept = share.run(
+    let kept = on_balance(
         budget,
         cx,
         |cx| boolean(lofted, &slab, BooleanOp::Intersect, cx),
@@ -738,7 +728,7 @@ fn sheet(
     mut stations: Vec<Vec<(f64, Chord)>>,
     corners: &[Vec<f64>],
     shares: Shares,
-    (tol, share): (f64, Share),
+    tol: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Sheet>, InsertError> {
@@ -749,7 +739,7 @@ fn sheet(
     for round in 0..ROUNDS {
         let chords = in_order(runs, &stations, tol);
         let at = corners_in_order(runs, &stations, corners, tol);
-        let Some((lofted, all, middle)) = lofted(&chords, &at, shares, share, budget, cx)? else {
+        let Some((lofted, all, middle)) = lofted(&chords, &at, shares, budget, cx)? else {
             return Ok(None);
         };
         // the chord wall: the last wall, one face per piece between corners. A wall collapsed
@@ -1122,7 +1112,6 @@ fn lofted(
     chords: &[Chord],
     corners: &[usize],
     shares: Shares,
-    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<
@@ -1183,7 +1172,7 @@ fn lofted(
     cx.stop.check()?;
     budget.charge(chords.len() as u64)?;
     let rule = Loft::new(LoftRules::as_saved()).with_corners(corners.to_vec());
-    let lofted = match share.run(budget, cx, |cx| loft(&sections, &rule, cx), |_| 0)? {
+    let lofted = match on_balance(budget, cx, |cx| loft(&sections, &rule, cx), |_| 0)? {
         Ok(lofted) => lofted,
         Err(e) if crate::carry_on::stops(e.kind()) => {
             return Err(crate::carry_on::stopped(e.kind(), cx));
@@ -1255,17 +1244,27 @@ pub(crate) fn end_face_plane(
     keep: Point3,
 ) -> Option<(FaceId, Cut)> {
     let end = end_face(body, v, chain_faces)?;
+    plane_cut(body, end, keep).map(|cut| (end, cut))
+}
+
+/// The plane of the face `end`, its normal turned toward `keep`; `None` where it is not a plane.
+pub(crate) fn plane_cut(body: &Brep, end: FaceId, keep: Point3) -> Option<Cut> {
     let face = body.face(end)?;
     let Surface::Plane(p) = face.surface() else {
         return None;
     };
+    Some(turned(p, keep))
+}
+
+/// `p` as a cut, its normal turned toward `keep`.
+pub(crate) fn turned(p: &Plane, keep: Point3) -> Cut {
     let frame = p.frame();
     let at = frame.origin();
     let mut normal: Vec3 = frame.z().into();
     if (keep - at).dot(normal) < 0.0 {
         normal *= -1.0;
     }
-    Some((end, Cut { at, normal }))
+    Cut { at, normal }
 }
 
 /// The one face at `v` that is not among `chain_faces`; `None` where there is not one.
@@ -1483,16 +1482,9 @@ mod tests {
             let doc = Document::default();
             let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let (made, _, _) = lofted(
-                &chords,
-                &[],
-                SHARES,
-                Share::Apart,
-                &mut Budget::unlimited(),
-                &mut cx,
-            )
-            .unwrap()
-            .unwrap();
+            let (made, _, _) = lofted(&chords, &[], SHARES, &mut Budget::unlimited(), &mut cx)
+                .unwrap()
+                .unwrap();
             let wall = made.body.face(*made.faces.walls.last().unwrap()).unwrap();
             for c in &chords {
                 let on = wall
@@ -1514,16 +1506,9 @@ mod tests {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let (made, _, _) = lofted(
-            &chords,
-            &[4],
-            SHARES,
-            Share::Apart,
-            &mut Budget::unlimited(),
-            &mut cx,
-        )
-        .unwrap()
-        .unwrap();
+        let (made, _, _) = lofted(&chords, &[4], SHARES, &mut Budget::unlimited(), &mut cx)
+            .unwrap()
+            .unwrap();
         // three walls (the triangle's sides), each cut at the corner
         let walls = &made.faces.walls;
         assert_eq!(walls.len(), 6);

@@ -1157,8 +1157,9 @@ fn a_leaning_ball_pocket_s_rim_in_nets_is_chamfered_in_little_work() {
         .collect();
     let nets = scx_bodyq::nurbs_twin(&plain, &sphere).unwrap().body;
     for (d, truth) in [(0.5, 3.979_316), (2.0, 63.692_195)] {
-        // 1,963 and 22,825 as counted for the wider; the span run back took 3,344,573 under Sample.
-        for (proofs, most) in [(Proofs::Sample, 10_000), (Proofs::Prove, 50_000)] {
+        // 7,179 and 51,254 as counted for the narrower; the span run back took 3,344,573 under Sample.
+        // 50,000 under Prove before the work inside a blend was told (row PF13345), the same work.
+        for (proofs, most) in [(Proofs::Sample, 10_000), (Proofs::Prove, 60_000)] {
             let name = format!("{d} {proofs:?}");
             let settings = Settings::new().with_proofs(proofs);
             let doc = scx_brep::Document::default();

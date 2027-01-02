@@ -112,6 +112,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -1435,20 +1436,9 @@ fn match_cross_derivative(f: &mut Crv, cd: [Vec3; 2], mtol: f64) -> Result<bool,
 /// The largest dimension of the box of the sides' control points (the pin's boundaries'
 /// bounding box in `corner_blend_4`).
 fn box_size(sides: &[&Crv; 4]) -> Result<f64, MixedStep> {
-    let mut lo = Vec3::splat(f64::INFINITY);
-    let mut hi = Vec3::splat(f64::NEG_INFINITY);
-    for q in sides.iter().flat_map(|c| c.seg.iter().flatten()) {
-        let p = algebra::project(*q);
-        lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-        hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-    }
-    let d = hi - lo;
-    let size = d.x.max(d.y).max(d.z);
-    if size.is_finite() {
-        Ok(size)
-    } else {
-        Err(MixedStep::Table)
-    }
+    let points = (sides.iter()).flat_map(|c| c.seg.iter().flatten().map(|q| algebra::project(*q)));
+    let size = Extent3d::hull(points).map(|b| b.max_length());
+    size.filter(|s| s.is_finite()).ok_or(MixedStep::Table)
 }
 
 /// How [`pin_fill`] blends its sides and fields.

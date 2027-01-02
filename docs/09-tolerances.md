@@ -178,7 +178,15 @@ small part of the resolution, it is that of the two sides' own places in space. 
 and an arc's radius are all read so, however many of them are that near.
 Where the body one step of a move leaves keeps two loops exactly the resolution apart on a face the step changed, it is not
 handed on to a Boolean: the move is made in one.
-Not yet (later slices of PF10945): the cuts, joins, rounds and direct edits still read two places exactly the
+A Boolean keeps a strip exactly the resolution wide between two flat faces, one of each body, plain or nets (#3964,
+`scx-boolean` `clear.rs`): a boss beside a hole, a wall or a floor a pocket leaves. The two face the same way, and one of the two
+faces has to have all the faces about it on its own side of the other's plane, so that the strip ends where the bodies do.
+Left out near flush: where a face about the one of the two and a face about the other face the same way, lean by no more than 1e-3
+from each other and lie nearer than the resolution at the one place looked at, the pair is read as before, whether or not the two are
+in one plane all over. A cube less itself moved by the resolution is so refused, and a step exactly the resolution high with its
+sides flush is still lost: nothing is gained there.
+Not yet (later slices of PF10945): those, two walls that face each other, over a gap or an overlap of exactly the resolution, a strip
+an overhang passes over, and every curved wall. There the cuts and joins, and everywhere the rounds and direct edits, still read two places exactly the
 resolution apart as one. A body with such a wall that the check calls clean is no promise for a later edit: a Boolean on
 it fails today, with `Piece` or `Trace`; a cut that leaves a floor of it opens it; a move of exactly the resolution
 makes no swept tool. A flat profile's own edge of exactly the resolution, and so a block or an extrusion that wide
@@ -330,6 +338,26 @@ A raise is an increase of an entity's accuracy after it was set. It is legitimat
    spline between the five points. Only a round that runs smoothly into a side found flat there by its sag needs no joint, and may
    stand off it by at most half its radius.
    Farther off, or in a sheet past a thousandth, the body is refused by name.
+   A seam drawn off its wall (a line between two uses on one surface, past the zone from it) bounds no
+   material, and is laid on the wall at the same place round it (PF13126). Its ends stay at the rims'
+   vertices, which record how far off them it ends; the report names the gap as the file has it. A
+   vertex that only such edges end at, and no face names as a point, is laid on the wall with them.
+   A seam without the room for the move stays as drawn, with its gap recorded: one no longer than twice
+   its gap; one whose line on the wall is not proved, each way, to be no farther from the line as drawn
+   than the gap and the zone; one with another edge of the body, or a point that bounds a face, nearer than twice the move
+   to the line as drawn or to the new one; one with a neighbour that leaves their corner at under 45
+   degrees, whose turning there is not proved small, that is not proved to meet the moved line at most
+   once there, for the line may start beside the corner, or that comes near the two lines again past
+   it; and one that ends that near a pole and not at it. What surface the other edge's face lies on is not
+   asked: two that are not proved the same may be so. Two seams that are both to be laid from one corner
+   are also compared as laid, before any is moved: where the two are not proved to leave each other there
+   and meet nowhere else, both stay.
+   How far a circle's image round a wall is from the circle is a closed form; any other use's bound comes
+   from a search that may end a 64th of the zone past the gap. A bound that ends just past its edge's
+   record stays the use's accuracy, which its readers measure against, and its certificate states a closer
+   one where that is proved: an image at the circle's feet is as far from it as the wall is, and any other
+   is searched against the record. The face's accuracy reads the certificate. A use not proved within its
+   edge's record is the face's accuracy: nothing tells the search's width from a gap.
 4. **It is recorded** as a `Raise { entity, before, after, cert }` in the body's import report, and
    in the `Record` when the body is written back.
 

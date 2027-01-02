@@ -108,7 +108,7 @@ pub(crate) fn without_branches(
 }
 
 /// A face's plane with its normal turned out of the solid.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Halfspace {
     pub(crate) origin: Point3,
     pub(crate) outward: Vec3,

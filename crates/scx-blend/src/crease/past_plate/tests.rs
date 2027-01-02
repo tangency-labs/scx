@@ -350,7 +350,7 @@ fn a_walk_pays_for_the_slots_left_empty() {
 #[test]
 fn a_step_is_paid_for_once_inside_and_out() {
     let doc = Document::default();
-    // what the budget and the scratch hold after, the blend's own note made
+    // what the budget holds after, and the scratch the same
     let run = |grant: u64, fails: bool| {
         let (settings, mut scratch) = (scx_brep::op::Settings::new(), scx_brep::op::Scratch::new());
         let stop = Stop::new();
@@ -361,8 +361,9 @@ fn a_step_is_paid_for_once_inside_and_out() {
             cx.scratch.note_unreported(2);
             if fails { Err(()) } else { Ok(()) }
         };
-        let made = on_rest(&mut budget, &mut cx, step, |()| 10);
-        assert_eq!(cx.scratch.charged(), 3);
+        let made = on_balance(&mut budget, &mut cx, step, |r| r.map_or(0, |()| 10));
+        assert_eq!(cx.scratch.charged(), budget.used());
+        assert_eq!(budget.uncounted(), 0);
         assert_eq!(cx.scratch.unreported(), 0);
         (made, budget.used())
     };

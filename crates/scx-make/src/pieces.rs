@@ -61,6 +61,38 @@ pub fn joins_of_chain<'a>(chain: &Polycurve, joins: &'a [bool]) -> Cow<'a, [bool
     }
 }
 
+/// For each segment `merged` holds, by loop, the segments given to `profile` it was made of (a
+/// merged region holds each segment as it was made, none split):
+/// `from` is, for each loop of `profile`, each segment's place in the merged loop, both counted the
+/// way the loop was given.
+pub(crate) fn given_of_merged(
+    profile: &Region,
+    merged: &Region,
+    from: &[Vec<usize>],
+) -> Vec<Vec<Vec<usize>>> {
+    maps(merged)
+        .zip(maps(profile))
+        .zip(from)
+        .map(|((new, old), from)| {
+            let mut given = vec![Vec::new(); from.len()];
+            for (built, &run) in from.iter().enumerate() {
+                if let (Some(of), Some(g)) = (given.get_mut(run), old.given_of_built(built))
+                    // the pieces of one segment come one after another
+                    && of.last() != Some(&g)
+                {
+                    of.push(g);
+                }
+            }
+            (0..new.given_len())
+                .map(|k| {
+                    let run = new.given_index(k).and_then(|m| given.get_mut(m));
+                    run.map_or_default(core::mem::take)
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// The walls of a region's pieces, by loop, as each given segment's.
 pub(crate) fn walls_of_region(region: &Region, built: Vec<Vec<Wall>>) -> Vec<Vec<Wall>> {
     let maps = maps(region);

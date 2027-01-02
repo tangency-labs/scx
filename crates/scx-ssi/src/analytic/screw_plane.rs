@@ -84,7 +84,7 @@ use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::bezier::{elevate, product_matrix, split};
+use scx_nurbs::bezier::{self, elevate, product_matrix};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{
     Cone, Cylinder, Definition, Generator, Motion, Plane, Procedural, Screw, Surface,
@@ -181,20 +181,11 @@ impl Span {
     }
 }
 
-/// The part `[xa, xb]` of `[0, 1]` of a Bezier polynomial, divided by `s` where `left` and by
-/// `1 - s` where `right` (a ruling's end, where every coordinate vanishes) and raised back to
-/// its degree.
-fn part_of(c: &[[f64; 4]], [xa, xb]: [f64; 2], [left, right]: [bool; 2]) -> Option<Vec<[f64; 4]>> {
-    let right_part = if xb < 1.0 {
-        split(c, xb).ok()?.0
-    } else {
-        c.to_vec()
-    };
-    let mut part = if xa > 0.0 {
-        split(&right_part, xa / xb).ok()?.1
-    } else {
-        right_part
-    };
+/// The part `x` of `[0, 1]` of a Bezier polynomial ([`bezier::part`]), divided by `s` where
+/// `left` and by `1 - s` where `right` (a ruling's end, where every coordinate vanishes) and
+/// raised back to its degree.
+fn part_of(c: &[[f64; 4]], x: [f64; 2], [left, right]: [bool; 2]) -> Option<Vec<[f64; 4]>> {
+    let mut part = bezier::part(c, x).ok()?;
     let mut dropped = 0;
     if left {
         part = divide_left(&part);
@@ -540,7 +531,9 @@ fn cut(
     // The rounding of the rows' points and of the cutter's offset: what a value tested
     // against zero carries. The rows turn their points by the angle itself, rounded to its
     // own size, so a point at the angle `t` stands off by up to `|t|` roundings of its
-    // reach: a ruling a hundred turns on is in the plane only to that (row PF3298).
+    // reach: a ruling a hundred turns on is in the plane only to that (row PF3298). Whether a
+    // whole ruling lies in the cutter is asked here only: `screw_cross` has no such question,
+    // and leaves this to the wall's own bound.
     let reach = [origin, origin + direction]
         .iter()
         .map(|p| p.to_vec().length())
@@ -854,7 +847,7 @@ impl Placed {
 /// The rows' spans with the cutter's scalars `g = n . X_h + c_row w` (`c` per row); `None`
 /// where the rows do not split alike.
 fn spans_of(rows: &[NurbsCurve<3>; 2], n: Vec3, c: [f64; 2]) -> Option<Vec<Span>> {
-    let [so, sd] = rows.each_ref().map(scx_nurbs::bezier::bezier_spans);
+    let [so, sd] = rows.each_ref().map(bezier::bezier_spans);
     let (so, sd) = (so?, sd?);
     let knots: Vec<f64> = rows[0]
         .knot_vector()
@@ -1456,7 +1449,7 @@ pub(super) fn clip_curve(
     let sides = |slack: f64| cutter.sides(slack);
     let (wide, core) = (sides(tol), sides(0.0));
     let o = core.o;
-    let spans = scx_nurbs::bezier::bezier_spans(curve)?;
+    let spans = bezier::bezier_spans(curve)?;
     let knots: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
     let mut cuts = vec![a, b];
     for (i, s) in spans.iter().enumerate() {
@@ -1584,7 +1577,7 @@ fn on_plane(plane: &Plane, pts: &[[f64; 4]], knots: KnotVector) -> Option<NurbsC
 /// coefficients over each piece of the bit all carry the sign of moving out. A sufficient
 /// test, exact in the control data; `None` where a piece cannot be split.
 fn leaves(
-    spans: &[scx_nurbs::bezier::HomogeneousSpan<3>],
+    spans: &[bezier::HomogeneousSpan<3>],
     knots: &[f64],
     (o, (e, at, sg)): (Point3, (Vec3, f64, f64)),
     [from, to]: [f64; 2],
@@ -1601,13 +1594,8 @@ fn leaves(
             .iter()
             .map(|(p, w)| [(Vec3::from_array(*p) - o.to_vec() * *w).dot(e) - at * w, *w])
             .collect();
-        let (xa, xb) = ((lo.max(ta) - ta) / (tb - ta), (hi.min(tb) - ta) / (tb - ta));
-        let right = if xb < 1.0 { split(&hw, xb).ok()?.0 } else { hw };
-        let part = if xa > 0.0 {
-            split(&right, xa / xb).ok()?.1
-        } else {
-            right
-        };
+        let x = [(lo.max(ta) - ta) / (tb - ta), (hi.min(tb) - ta) / (tb - ta)];
+        let part = bezier::part(&hw, x).ok()?;
         let n = part.len().checked_sub(1)?;
         if n == 0 {
             return Some(false);

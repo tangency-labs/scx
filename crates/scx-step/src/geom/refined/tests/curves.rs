@@ -14,6 +14,8 @@ fn made(data: &str, tol: f64) -> std::result::Result<(BSplineCurve, f64), BuildE
     let ex = file(data, 3);
     let mut rec = Recognize {
         accuracy: Accuracy::new(Length::from_mm(tol)).unwrap(),
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget: &mut Budget::unlimited(),
         stop: &Stop::new(),
@@ -349,6 +351,8 @@ fn the_steps_of_a_high_degree_have_a_limit() {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut budget,
             stop: &stop,

@@ -486,3 +486,102 @@ fn a_sampled_round_turns_as_well() {
         faultless("sampled", &got);
     }
 }
+
+/// A ball so large that the crease's end is within its reach of the climbing arc's middle too:
+/// the climbing part is no strip for that, and its round takes the whole edge (row PF13600). Up
+/// to 1.629: at 1.62998 the ball's foot on the wall comes to the block's side at `y = 3.5` all along
+/// the tunnel's straight side.
+#[test]
+fn a_wide_round_beside_the_strip_is_the_climbing_ones() {
+    let q = SHAPE;
+    let shapes = [
+        ("own", q, vec![0.3, 1.0, 1.629]),
+        ("vertex 0.8", Shape { turn: 0.8, ..q }, vec![0.12, 0.6]),
+        ("vertex 1.6", Shape { turn: 1.6, ..q }, vec![0.6]),
+        ("climb 1", Shape { climb: 1.0, ..q }, vec![0.2, 0.6]),
+        ("lean 0.16", Shape { lean: 0.16, ..q }, vec![0.4, 1.6]),
+        // the last sections touch the straight side, below the circle
+        ("bottom 0", Shape { bottom: 0.0, ..q }, vec![0.1, 0.6, 1.6]),
+    ];
+    for (what, s, sizes) in shapes {
+        let b = s.bent(0.0);
+        let edges = s.rim(&b);
+        for r in sizes {
+            let want = s.taken(r);
+            for how in [PROVED, (Proofs::Sample, PROVED.1)] {
+                let got = takes(what, &b, &edges, r, want, how);
+                sound(&format!("{what} r {r} {:?}", how.0), &got);
+            }
+        }
+    }
+}
+
+/// The wide round with the circle's seam elsewhere, the picks in another order, the body turned
+/// and on nets.
+#[test]
+fn a_wide_round_does_not_turn_on_seams_orders_places_or_nets() {
+    let (s, r) = (SHAPE, 0.6);
+    let want = s.taken(r);
+    let one = |what: &str, b: &Brep, edges: &[EdgeId]| {
+        sound(what, &takes(what, b, edges, r, want, PROVED));
+    };
+    for seam in [35.128, 90.0, 180.0] {
+        let b = s.bent(seam);
+        one(&format!("seam {seam}"), &b, &s.rim(&b));
+    }
+    let b = s.bent(0.0);
+    let e = s.rim(&b);
+    assert_eq!(e.len(), 3);
+    for order in [[1, 0, 2], [2, 1, 0]] {
+        one(&format!("order {order:?}"), &b, &order.map(|i| e[i]));
+    }
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, -0.7), 0.937).unwrap();
+    one("turned", &moved(&b, &turn), &e);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    one("nets", &twin, &s.rim(&twin));
+}
+
+/// A thin slot along the tunnel that ends near the place where the last balls' contact leaves the
+/// circle for the straight side: short of the round it changes nothing; where it ends in what the
+/// round takes the answer is a refusal or a sound body with the same volume taken, but for the
+/// slot's own part of it, which is under a millionth.
+#[test]
+fn a_thin_slot_that_ends_at_the_last_contact_gives_no_wrong_round() {
+    let (s, r) = (
+        Shape {
+            bottom: 0.0,
+            ..SHAPE
+        },
+        0.6,
+    );
+    let want = s.taken(r);
+    // the last contact is (x, 2, 0); the nearest point to it of the line (x, 2, x / 5)
+    let x = s.centre(0.0, s.climb, r)[0];
+    let q = x / (1.0 + s.climb * s.climb);
+    let z = s.climb * q;
+    for (what, end, clear) in [
+        ("short of the round", x + 1e-3, true),
+        ("in the round", x - 1e-3, false),
+        ("5e-6 past the place", q + 5e-6, false),
+        ("at the place", q, false),
+        ("5e-6 before the place", q - 5e-6, false),
+    ] {
+        let slot = block([end, 1.9, z - 1e-3], [3.0, 0.2, 2e-3]);
+        let b = cut(&s.bent(0.0), &slot);
+        let edges = s.rim(&b);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{what} {proofs:?}");
+            match round(&b, &edges, r, proofs) {
+                Ok(got) => {
+                    let took = vol(&b) - vol(&got);
+                    assert!(
+                        (took - want).abs() < 1e-4 * want,
+                        "{what}: {took}, not {want}"
+                    );
+                    faultless(&what, &got);
+                }
+                Err(e) => assert!(!clear, "{what}: {e:?}"),
+            }
+        }
+    }
+}

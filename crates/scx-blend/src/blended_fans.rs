@@ -108,7 +108,7 @@ pub(crate) fn paid<T>(
 ) -> Result<T, InsertError> {
     let mut budget = cx.budget();
     let made = f(&mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     made
 }
 

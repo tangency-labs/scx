@@ -16,7 +16,7 @@ mod common;
 use common::fixtures::*;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{
-    Brep, Document, Entity, FinishCause, GeometryCause, OrientationCause, PcurveWriteError,
+    Brep, Document, Entity, FaceId, FinishCause, GeometryCause, OrientationCause, PcurveWriteError,
 };
 use scx_import_sc::build::BuildCause;
 use scx_import_sc::record::{self, Loop, Region, Site, StructureCause};
@@ -30,6 +30,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
+use scx_stitch::{SolidFault, StitchError, StitchRefusal};
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -764,6 +765,117 @@ fn a_void_turned_inside_out_is_refused_exactly_and_reversed_in_place_by_a_heal()
     let right = opened(&hollow(), Trust::Exact).unwrap();
     assert_eq!(o.index.faces, right.index.faces);
     near(measures(&o.body).0, (1.0 - 1e-3) / 6.0, 1e-12, "volume");
+}
+
+/// A 10 mm box and a hollow in it, `points` and `cycles` with their normals out of the hollow, the
+/// two shells written beside each other with no void (issue 3746): its regions have to be made again.
+fn hollow_without_its_void(
+    points: &[[f64; 3]],
+    cycles: &[Vec<usize>],
+    inward: bool,
+) -> record::Brep {
+    let mut all = corners([0.0; 3], [10.0; 3]).to_vec();
+    all.extend(points);
+    let outer = box_cycles(0);
+    let mut inner: Vec<Vec<usize>> = cycles
+        .iter()
+        .map(|c| c.iter().map(|i| i + 8).collect())
+        .collect();
+    if inward {
+        for c in &mut inner {
+            c.reverse();
+        }
+    }
+    let [outer, inner] =
+        [&outer, &inner].map(|s| s.iter().map(Vec::as_slice).collect::<Vec<&[usize]>>());
+    let solid = Region {
+        shells: vec![0, 1],
+        void: false,
+    };
+    faceted(&all, &[&outer, &inner], vec![infinite(vec![0, 1]), solid])
+}
+
+/// A box saved with a hollow that touches its wall at `x = 10` (issue 3746): a heal makes the
+/// regions again and keeps the hollow, whichever way its faces were turned, and warns of the two
+/// faces that touch. A new stitch refuses it. Flush: `10^3 - 6^3 = 784`. An edge of a prism on a
+/// square of diagonal 6 on the wall: `10^3 - 6 * 6^2 / 2 = 892`. The tip of a pyramid of base `6^2`
+/// and height 6: `10^3 - 6^2 * 6 / 3 = 928`. A hollow 1 mm clear, `10^3 - 5 * 6^2 = 820`, is not
+/// warned of, and one that goes 2 mm through the wall is refused as before.
+#[test]
+fn a_saved_hollow_on_the_wall_opens_by_a_heal_with_a_warning() {
+    let boxy = |x1: f64| corners([4.0, 2.0, 2.0], [x1, 8.0, 8.0]).to_vec();
+    let square = [[10.0, 5.0], [7.0, 8.0], [4.0, 5.0], [7.0, 2.0]];
+    let on_edge: Vec<[f64; 3]> = [2.0, 8.0]
+        .iter()
+        .flat_map(|&z| square.map(|[x, y]| [x, y, z]))
+        .collect();
+    let tip = vec![
+        [4.0, 2.0, 2.0],
+        [4.0, 8.0, 2.0],
+        [4.0, 8.0, 8.0],
+        [4.0, 2.0, 8.0],
+        [10.0, 5.0, 5.0],
+    ];
+    let pyramid = vec![
+        vec![0, 3, 2, 1],
+        vec![0, 1, 4],
+        vec![1, 2, 4],
+        vec![2, 3, 4],
+        vec![3, 0, 4],
+    ];
+    for (what, points, cycles, volume, touches) in [
+        ("flush", boxy(10.0), box_cycles(0), 784.0, true),
+        ("on an edge", on_edge, box_cycles(0), 892.0, true),
+        ("on a tip", tip, pyramid, 928.0, true),
+        ("clear", boxy(9.0), box_cycles(0), 820.0, false),
+    ] {
+        for inward in [true, false] {
+            let what = format!("{what}, inward {inward}");
+            let r = hollow_without_its_void(&points, &cycles, inward);
+            let o = opened(&r, Trust::Heal).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(o.stitched.is_some(), "{what}: its regions are made again");
+            let solids = o.body.regions().filter(|r| r.is_solid()).count();
+            assert_eq!(solids, 1, "{what}");
+            near(measures(&o.body).0, volume, 1e-9, &what);
+            let told: Vec<_> = o
+                .report
+                .warnings
+                .iter()
+                .filter_map(|w| match (w.entity, w.kind) {
+                    (Entity::Face(own), WarningKind::HollowOnWall { wall }) => Some([own, wall]),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(told.len(), usize::from(touches), "{what}: {told:?}");
+            for [own, wall] in told {
+                near(greatest_x(&o.body, own), 10.0, 1e-9, &what);
+                near(greatest_x(&o.body, wall), 10.0, 1e-9, &what);
+            }
+        }
+    }
+    for inward in [true, false] {
+        let r = hollow_without_its_void(&boxy(12.0), &box_cycles(0), inward);
+        let e = opened(&r, Trust::Heal).unwrap_err();
+        assert!(
+            matches!(
+                e.cause,
+                OpenCause::Stitch(StitchError::Refused(StitchRefusal::NotSolid {
+                    why: SolidFault::Crossing,
+                    ..
+                }))
+            ),
+            "{e:?}"
+        );
+    }
+}
+
+/// The greatest x of the corners of `f`.
+fn greatest_x(b: &Brep, f: FaceId) -> f64 {
+    let face = b.face(f).unwrap();
+    let uses = face.record().loops.iter().flat_map(|l| &l.uses);
+    uses.flat_map(|u| b.edge(u.edge).unwrap().ends())
+        .map(|v| b.vertex(v).unwrap().point().x)
+        .fold(f64::MIN, f64::max)
 }
 
 /// The eight corners of the box `lo` to `hi`, bottom then top, each counter-clockwise from `lo`.

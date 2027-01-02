@@ -24,6 +24,7 @@ use std::rc::Rc;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::extent3d::Hull3d;
 use scx_num::key_bits;
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_p21::part42::geom as file;
@@ -352,8 +353,7 @@ impl<'a> Voids<'a> {
         {
             return Ok(None);
         }
-        let mut lower = [f64::INFINITY; 3];
-        let mut upper = [f64::NEG_INFINITY; 3];
+        let mut hull = Hull3d::EMPTY;
         let mut seen = BTreeSet::new();
         let mut keep = BTreeSet::new();
         for f in &outer.faces {
@@ -361,15 +361,16 @@ impl<'a> Voids<'a> {
                 return Ok(None);
             };
             for p in corners {
-                for ((lo, hi), x) in lower.iter_mut().zip(&mut upper).zip(p.to_array()) {
-                    *lo = lo.min(x);
-                    *hi = hi.max(x);
-                }
+                hull.add(p);
             }
             if seen.insert(triangle_key(corners)) {
                 keep.insert(f.entity);
             }
         }
+        let Some(held) = hull.finish() else {
+            return Ok(None);
+        };
+        let (lower, upper) = (held.min().to_array(), held.max().to_array());
         let tol = self.tol;
         let mut doubled: Vec<Vec<(TriangleKey, u64)>> = Vec::with_capacity(voids.len());
         let mut seeds = Vec::new();

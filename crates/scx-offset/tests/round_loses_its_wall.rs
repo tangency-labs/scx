@@ -127,22 +127,31 @@ fn told(made: Result<(Brep, Vec<scx_brep::op::Warning>), String>) -> Told {
 
 /// The asks in both orders, both modes and, for one distance, both operations.
 fn moves(b: &Brep, asks: &[(FaceId, f64)]) -> Vec<(String, Told)> {
+    moves_with(b, asks, scx_local::PastEnd::default())
+}
+
+/// The same with the choice `past` an end.
+fn moves_with(b: &Brep, asks: &[(FaceId, f64)], past: scx_local::PastEnd) -> Vec<(String, Told)> {
     let mut all = Vec::new();
     let mut turned = asks.to_vec();
     turned.reverse();
     for proofs in MODES {
         for asks in [asks, &turned] {
             let by: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(-d))).collect();
-            let made = under(proofs, |cx| offset_faces(b, &by, Join::Extend, cx))
-                .map(|d| (d.body.clone(), d.warnings().to_vec()))
-                .map_err(|e| format!("{e:?}").chars().take(240).collect());
+            let made = under(proofs, |cx| {
+                scx_offset::offset_faces_with(b, &by, Join::Extend, past, cx)
+            })
+            .map(|d| (d.body.clone(), d.warnings().to_vec()))
+            .map_err(|e| format!("{e:?}").chars().take(240).collect());
             all.push((format!("offset {proofs:?} {by:?}"), told(made)));
             if asks.iter().all(|a| a.1 == asks[0].1) {
                 let picks: Vec<_> = asks.iter().map(|a| a.0).collect();
                 let by = Motion::Offset(mm(-asks[0].1));
-                let made = under(proofs, |cx| direct::move_faces(b, &picks, by, cx))
-                    .map(|d| (d.body.clone(), d.warnings().to_vec()))
-                    .map_err(|e| format!("{e:?}").chars().take(240).collect());
+                let made = under(proofs, |cx| {
+                    direct::move_faces_with(b, &picks, by, past, cx)
+                })
+                .map(|d| (d.body.clone(), d.warnings().to_vec()))
+                .map_err(|e| format!("{e:?}").chars().take(240).collect());
                 all.push((format!("move {proofs:?} {picks:?}"), told(made)));
             }
         }
@@ -216,7 +225,7 @@ fn a_round_whose_wall_is_gone_goes_with_it() {
     }
 }
 
-/// The same with a blind hole in the top, whose floor the top takes along (row PF8500).
+/// The same with a blind hole in the top, whose floor the top of a saved move takes along (row PF8500). By default the stock under it stays.
 #[test]
 fn a_round_goes_where_the_top_takes_a_hole_s_floor_along() {
     let axis = Frame::new(Point3::new(10., 10., 16.), Vec3::Z, Vec3::X).unwrap();
@@ -228,7 +237,7 @@ fn a_round_goes_where_the_top_takes_a_hole_s_floor_along() {
         _ => false,
     });
     let over = over.unwrap().id();
-    for (how, t) in moves(&part, &[(top(&part), 7.)]) {
+    for (how, t) in moves_with(&part, &[(top(&part), 7.)], scx_local::PastEnd::AsBefore) {
         let (v, _, said) = t.unwrap_or_else(|e| panic!("{how}: {e}"));
         assert!((v - 21600.).abs() < 1e-7, "{how}: {v}");
         assert!(said.contains(&over), "{how}: {said:?}");
@@ -749,7 +758,7 @@ fn a_move_in_two_steps_that_fails_tells_all_it_did() {
     let (whole, told, _) = run(u64::MAX, &Stop::new(), none);
     let whole = whole.unwrap();
     assert_eq!(told, 0);
-    for grant in [5500, 6000, 8000] {
+    for grant in [6000, 7000, 8000] {
         assert!(grant < whole, "{whole}");
         let (made, told, charged) = run(grant, &Stop::new(), none);
         assert!(

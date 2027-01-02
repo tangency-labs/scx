@@ -12,7 +12,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
-use scx_num::vector3d::Vec3;
+use scx_num::line::distance_to_segment;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::error::BooleanError;
@@ -230,13 +231,7 @@ impl Tube {
                     p + (q - p) * w.clamp(0.0, 1.0)
                 };
                 let (p, q) = if t == s { (p, q) } else { (part(s), part(t)) };
-                let d = q - p;
-                let foot = if d.dot(d) > 0.0 {
-                    (-p.dot(d) / d.dot(d)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                (p + d * foot).length() > near
+                distance_to_segment(Point3::ORIGIN, p.to_point(), q.to_point()) > near
             }
             Curve::Ellipse(c) => self.beside(c.frame(), near),
             Curve::Circle(c) => {
@@ -289,17 +284,12 @@ fn clear_of_face(
                 let v = x - o;
                 v - z * v.dot(z)
             });
-            let d = b - a;
-            let foot = if d.dot(d) > 0.0 {
-                (-a.dot(d) / d.dot(d)).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
             // A rod no wider than the tube is no wall along it.
             if r <= 8.0 * w {
                 return Ok(false);
             }
-            [(a + d * foot).length() - r, a.length().max(b.length()) - r]
+            let near = distance_to_segment(Point3::ORIGIN, a.to_point(), b.to_point());
+            [near - r, a.length().max(b.length()) - r]
         }
         _ => return Ok(false),
     };

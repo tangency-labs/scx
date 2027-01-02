@@ -30,7 +30,8 @@
 use scx_num::budget::Budget;
 use scx_num::certified::gamma;
 use scx_num::eft::less_product;
-use scx_num::vector3d::Vec3;
+use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::curved::{CLEAR, Cone, crossed, narrow};
 use super::local::blossomed;
@@ -311,13 +312,11 @@ impl NurbsSurface<3> {
             }
         };
         let more = if spread > 0.0 {
-            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-            for p in self.points().points() {
-                for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip(p) {
-                    (*lo, *hi) = (lo.min(*x), hi.max(*x));
-                }
-            }
-            let wide: f64 = lo.iter().zip(&hi).map(|(lo, hi)| hi - lo).sum();
+            let points = self.points().points().iter();
+            let wide = Extent3d::hull(points.map(|&p| Point3::from(p)))
+                .map_or(f64::INFINITY, |b| {
+                    b.x_length() + b.y_length() + b.z_length()
+                });
             let w = self.weights().map_or(&[][..], |w| w.points());
             let (least, most) = w
                 .iter()

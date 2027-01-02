@@ -382,7 +382,8 @@ fn a_width_at_a_corner_has_that_width_beside_a_post() {
 
 /// The look for the width is part of the blend's one budget and of its report, once. What builds is told
 /// at what it took, never more than was granted. Where the width is not there the refusal needs every unit
-/// it takes, one less runs out, and all of them are said to be in no report.
+/// it takes, one less runs out, and the scratch is charged for all of them: none is told beside that as in no
+/// report, for a caller adds the two up (row PF13345).
 #[test]
 fn a_width_at_a_corner_is_looked_for_on_what_the_blend_left() {
     let (b, edges) = beside_a_post(1.);
@@ -421,7 +422,7 @@ fn a_width_at_a_corner_is_looked_for_on_what_the_blend_left() {
             matches!(got, Err(InsertError::TooLarge { .. })),
             "{proofs:?}"
         );
-        assert_eq!(unreported, all, "{proofs:?}");
+        assert!(all > 0 && unreported == 0, "{proofs:?}: {all} {unreported}");
         let got = run(3.0004, proofs, all).0;
         assert!(
             matches!(got, Err(InsertError::TooLarge { .. })),
@@ -429,7 +430,10 @@ fn a_width_at_a_corner_is_looked_for_on_what_the_blend_left() {
         );
         let (got, charged, unreported) = run(3.0004, proofs, all - 1);
         assert!(matches!(got, Err(InsertError::Exhausted(_))), "{proofs:?}");
-        assert_eq!(unreported, charged, "{proofs:?}");
+        assert!(
+            charged >= all && unreported == 0,
+            "{proofs:?}: {charged} {unreported}"
+        );
     }
 }
 

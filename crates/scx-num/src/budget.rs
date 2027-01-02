@@ -50,6 +50,9 @@ pub struct Budget {
     /// The work the payer is asked for: `used` without what was set aside ([`Budget::hold`]). Counted
     /// by itself, so that a count at its end (`u64::MAX`) hides nothing of a finite payer.
     asked: u64,
+    /// What of `asked` the caller's own count of the operation's work holds already
+    /// ([`Budget::record_counted`]).
+    counted: u64,
 }
 
 impl Budget {
@@ -76,6 +79,7 @@ impl Budget {
             used: 0,
             payer,
             asked: 0,
+            counted: 0,
         }
     }
 
@@ -133,6 +137,25 @@ impl Budget {
         self.asked
     }
 
+    /// What of [`charged`](Budget::charged) no count but this one holds: the work still to be told
+    /// where the operation's is added up. The rest came by [`record_counted`](Budget::record_counted).
+    #[must_use]
+    pub const fn uncounted(&self) -> u64 {
+        self.asked.saturating_sub(self.counted)
+    }
+
+    /// What of [`charged`](Budget::charged) the operation's own count holds already.
+    #[must_use]
+    pub const fn counted(&self) -> u64 {
+        self.counted
+    }
+
+    /// States that `work` units of what was charged are counted already, for a step that told the
+    /// operation's count of its own charges here.
+    pub const fn set_counted(&mut self, work: u64) {
+        self.counted = work;
+    }
+
     /// The units left before the budget runs out: 0 once it has.
     #[must_use]
     pub const fn remaining(&self) -> u64 {
@@ -179,6 +202,14 @@ impl Budget {
     pub const fn record(&mut self, work: u64) {
         self.used = self.used.saturating_add(work);
         self.asked = self.asked.saturating_add(work);
+    }
+
+    /// Records `work` units, as [`record`](Budget::record) does, that the operation's own count of
+    /// its work holds already, so that they are not told there again
+    /// ([`uncounted`](Budget::uncounted)).
+    pub const fn record_counted(&mut self, work: u64) {
+        self.record(work);
+        self.counted = self.counted.saturating_add(work);
     }
 }
 
@@ -313,6 +344,22 @@ mod tests {
         assert_eq!(b.charge(0), Err(Exhausted { limit: 10 }));
         b.record(u64::MAX);
         assert_eq!(b.used(), u64::MAX);
+    }
+
+    #[test]
+    fn work_counted_elsewhere_is_paid_for_and_not_told_again() {
+        let mut b = Budget::new(10);
+        assert_eq!(b.charge(2), Ok(()));
+        b.record_counted(3);
+        assert_eq!((b.used(), b.charged(), b.uncounted()), (5, 5, 2));
+        // what is set aside is no work, and what runs out is still told apart
+        assert_eq!(b.hold(1), Ok(()));
+        assert_eq!((b.charged(), b.uncounted()), (5, 2));
+        b.record_counted(5);
+        assert_eq!(b.charge(0), Err(Exhausted { limit: 10 }));
+        assert_eq!((b.charged(), b.uncounted()), (10, 2));
+        // a new part has nothing counted
+        assert_eq!((b.part(5).charged(), b.part(5).uncounted()), (0, 0));
     }
 
     #[test]

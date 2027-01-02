@@ -6,6 +6,8 @@ use scx_brep::{Brep, EdgeShape, Entity};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::line::nearest_on_segment_2d;
+use scx_num::vector2d::Point2;
 use scx_tess::{MeshTolerance, display_mesh, display_plan, edge_id, extent, face_id};
 
 use crate::section::Section;
@@ -631,16 +633,9 @@ fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// The distance from `p` to the segment `ab`, in the plane, and the parameter along `ab`
 /// (0 at `a`, 1 at `b`) of its nearest point.
 pub(crate) fn segment_nearest(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
-    let ab = [b[0] - a[0], b[1] - a[1]];
-    let ap = [p[0] - a[0], p[1] - a[1]];
-    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
-    let t = if len2 > 0.0 {
-        ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let q = [a[0] + t * ab[0] - p[0], a[1] + t * ab[1] - p[1]];
-    ((q[0] * q[0] + q[1] * q[1]).sqrt(), t)
+    let [p, a, b] = [p, a, b].map(Point2::from_array);
+    let (near, t) = nearest_on_segment_2d(p, a, b);
+    (p.distance(near), t)
 }
 
 #[cfg(test)]

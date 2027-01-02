@@ -520,9 +520,8 @@ fn highest_crossing(a: Vec2, b: Vec2, g: ArcParts, n: Vec2, eps: f64) -> Option<
 
 /// The point of the line from `a` to `b` nearest `p`.
 fn nearest_on_line(a: Vec2, b: Vec2, p: Vec2) -> Vec2 {
-    let d = b - a;
-    let t = ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
-    a + d * t
+    let [a, b, p] = [a, b, p].map(Vec2::to_point);
+    scx_num::line::nearest_on_segment_2d(p, a, b).0.to_vec()
 }
 
 /// Where a wall meets the line `n . p = level`: an arc where its circle crosses it within the

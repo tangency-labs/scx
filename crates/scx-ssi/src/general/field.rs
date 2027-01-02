@@ -212,7 +212,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::eft::two_sum;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
-use scx_num::extent3d::Extent3d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::invert::{Foot, Inversion};
@@ -2243,12 +2243,7 @@ impl FieldRules<'_> {
         if out.is_empty() && self.field_slack > 0.0 {
             let r = self.field_slack;
             let fe = self.fe;
-            if let Some(grown) = Extent2d::from_bounds(
-                fe.x_min() - r,
-                fe.y_min() - r,
-                fe.x_max() + r,
-                fe.y_max() + r,
-            ) {
+            if let Some(grown) = fe.expanded(r) {
                 for &du in &su {
                     for &dv in &sv {
                         let clipped = clip_rect(&moved(du, dv), &grown);
@@ -3046,16 +3041,7 @@ impl Out<'_> {
                 hi = mid;
             }
         }
-        let d = b.p - a.p;
-        let dd = d.dot(d);
-        let off = |p: Point3| {
-            let t = if dd > 0.0 {
-                ((p - a.p).dot(d) / dd).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            (p - (a.p + d * t)).length()
-        };
+        let off = |p: Point3| scx_num::line::distance_to_segment(p, a.p, b.p);
         if let Some(on) = self.on_rim(&best)
             && off(on.p) <= sag
         {
@@ -4447,16 +4433,10 @@ fn pole_on(
     if !(pu.is_some_and(|p| step > 0.125 * p) || pv.is_some_and(|p| step > 0.125 * p)) {
         return None;
     }
-    let d = b.p - a.p;
-    let dd = d.dot(d);
     let reach = up(a.err.max(b.err) + sag);
     field_poles(out.fs).into_iter().find_map(|pole| {
-        let t = if dd > 0.0 {
-            ((pole.point - a.p).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let dist = (a.p + d * t - pole.point).length();
+        let (near, t) = scx_num::line::nearest_on_segment(pole.point, a.p, b.p);
+        let dist = near.distance(pole.point);
         (dist <= reach).then_some((pole, t, dist))
     })
 }
@@ -5595,7 +5575,7 @@ const RUN_BLOCK: usize = 1024;
 /// The least radius the curve check allows the run through `vs`, as near as its vertices tell: its
 /// box over its length. A unit of work, and the stop polled, for each [`RUN_BLOCK`] of them begun.
 fn least_radius(vs: &[Placed], budget: &mut Budget, stop: &Stop) -> Result<f64, SsiError> {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut hull = Hull3d::EMPTY;
     let mut len = 0.0;
     let mut last: Option<Point3> = None;
     for block in vs.chunks(RUN_BLOCK) {
@@ -5604,12 +5584,10 @@ fn least_radius(vs: &[Placed], budget: &mut Budget, stop: &Stop) -> Result<f64, 
         for v in block {
             len += last.map_or(0.0, |p| (v.p - p).length());
             last = Some(v.p);
-            for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(v.p.to_array()) {
-                (*l, *h) = (l.min(x), h.max(x));
-            }
+            hull.add(v.p);
         }
     }
-    let size = (Point3::from_array(hi) - Point3::from_array(lo)).length();
+    let size = (hull.finish()).map_or(f64::INFINITY, |b| b.size().length());
     Ok(scx_curve::bounded_radius_tol(size, len))
 }
 
@@ -8770,9 +8748,13 @@ pub(super) fn traced(
     let sector = fs.sector(fe);
     // The pin's resolution, of the pair's size (the diagonal of both faces' boxes): the band
     // of a valley piece's contact curves of higher order.
-    let contact_res = match (ns.box_over(*ne), fs.box_over(*fe)) {
-        (Some(a), Some(b)) => valley::CONTACT_RES * diagonal(&a.union(b)),
-        _ => 0.0,
+    // Read by a valley piece alone, and then once.
+    let contact_kept = OnceCell::new();
+    let contact_res = || {
+        *contact_kept.get_or_init(|| match (ns.box_over(*ne), fs.box_over(*fe)) {
+            (Some(a), Some(b)) => valley::CONTACT_RES * diagonal(&a.union(b)),
+            _ => 0.0,
+        })
     };
     let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, ..)| (*uv, *b)).collect();
     let mut arcs = Vec::new();
@@ -8984,7 +8966,7 @@ pub(super) fn traced(
             rim: *ne,
             j,
             partners: piece.partners.clone(),
-            res: contact_res,
+            res: &contact_res,
         };
         let first = match &undivided {
             Some(g) => valley::piece(&uv, g, &wk, &margins(), None, budget, stop)
@@ -9289,6 +9271,7 @@ pub(super) fn traced(
             &floors,
             |e| node_join(e, &abouts, &chains, base),
             |e| out.apart_over(*e).is_some(),
+            |q, work| valley::beside_rim(ns, ne, q, tol, work),
             &mut Meter { budget, stop },
         )?
     };
@@ -9304,6 +9287,7 @@ pub(super) fn traced(
             &floors,
             |e| node_join(e, &abouts, &chains, base).or_else(|| knot.at(e)),
             |e| out.apart_over(*e).is_some(),
+            |q, work| valley::beside_rim(ns, ne, q, tol, work),
             &mut Meter { budget, stop },
         )?;
     }

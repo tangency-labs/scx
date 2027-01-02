@@ -1414,7 +1414,7 @@ fn a_capsule_whose_ball_poles_sit_at_its_touch_opens_as_one_turned_does() {
 }
 
 /// PF10175: two blind holes of one radius from both faces of a block, on one axis or `d` off it,
-/// their floors `g` apart. The floor between them is opened within the zone and kept past it.
+/// their floors `g` apart. The floor between them is opened under the zone and kept from it on (#3964).
 /// Their walls end `g` apart too: at the zone to a rounding (`12.5 -+ 5e-6`), and with the axes
 /// apart from well under it to past it, that pair was left to the general intersector, which
 /// took seconds to minutes to find nothing, and marked the body as sampled for it. No search and
@@ -1455,7 +1455,7 @@ fn two_blind_holes_whose_floors_end_the_zone_apart_need_no_search() {
                 // The floor that is kept is `g` thick; the one opened, `g` of the hole's area.
                 let kept = PI * 64.0 * g;
                 let v = volume(&two.body);
-                if g > ZONE * 1.01 {
+                if g > ZONE * 0.99 {
                     assert!((v - through - kept).abs() < 1e-7, "{tag}: {v}");
                     assert!(two.body.removed().is_empty(), "{tag}");
                 } else {

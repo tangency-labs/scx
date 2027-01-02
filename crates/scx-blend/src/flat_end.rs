@@ -259,7 +259,7 @@ fn with_ends_that(
             None => Ok(out),
         }
     });
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     out
 }
 
@@ -520,6 +520,35 @@ fn in_plane_of(body: &Brep, f: FaceId, g: FaceId, e: EdgeId) -> bool {
         && [edge.start(), edge.end()]
             .iter()
             .all(|v| (v.point() - o).dot(n).abs() <= tol)
+}
+
+/// Whether `s` is a plane, or a net that lies within `tol` of one all over ([`plane_of`]): a unit before the
+/// surface is looked at, and a net's control points before each walk over them, the stop heard with every payment.
+///
+/// # Errors
+///
+/// [`GeomError::Exhausted`](crate::GeomError::Exhausted) and [`GeomError::Stopped`](crate::GeomError::Stopped).
+pub(crate) fn is_flat_paid(
+    s: &Surface,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, crate::GeomError> {
+    use crate::GeomError;
+    #[cfg(test)]
+    crate::end_unread::note_flat_read(stop);
+    let mut pay = |units: u64| {
+        stop.check().map_err(|_| GeomError::Stopped)?;
+        budget.charge(units).map_err(GeomError::Exhausted)
+    };
+    pay(1)?;
+    let Surface::Nurbs(net) = s else {
+        return Ok(matches!(s, Surface::Plane(_)));
+    };
+    let form = Implicit::planar_paid(s, &net.domain(), &mut pay)?;
+    Ok(form
+        .and_then(|f| f.plane())
+        .is_some_and(|(_, _, within)| within <= tol))
 }
 
 /// A point and the unit normal of the plane `s` is, or, a net, lies within `tol` of all over.

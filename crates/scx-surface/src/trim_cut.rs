@@ -75,6 +75,27 @@ pub fn cut_margin(
     keep: Extent2d,
     other: OtherSides,
 ) -> Result<MarginCut, MarginKept> {
+    cut(n, keep, other, false)
+}
+
+/// [`cut_margin`] with every side cut as [`OtherSides::Inside`] cuts one, also a side that has a place
+/// where nothing changes: that place may be spans past the part, where the net need not be sound.
+///
+/// # Errors
+///
+/// [`MarginKept`], the net as it was.
+// perf: as `cut_margin` with a side cut inside a span
+pub fn cut_margin_at_part(n: &NurbsSurface<3>, keep: Extent2d) -> Result<MarginCut, MarginKept> {
+    cut(n, keep, OtherSides::Inside, true)
+}
+
+/// [`cut_margin`], or [`cut_margin_at_part`] for `every` side.
+fn cut(
+    n: &NurbsSurface<3>,
+    keep: Extent2d,
+    other: OtherSides,
+    every: bool,
+) -> Result<MarginCut, MarginKept> {
     if !core::ptr::eq(n.formula(), n) {
         return Err(MarginKept::Piece);
     }
@@ -92,7 +113,7 @@ pub fn cut_margin(
             n.knots(axis),
             n.knot_vector(axis).degree(),
             [lo, hi],
-            inside,
+            (inside, every),
         )
     };
     let u = run(ParamAxis::U, keep.x_min(), keep.x_max()).ok_or(MarginKept::Changed)?;
@@ -156,8 +177,14 @@ struct Read {
 
 impl Run {
     /// Of the clamped `knots` of degree `p`, for the part `lo..=hi`, with the snap of a cut inside
-    /// a span where one may be made. `None` for a list too short.
-    fn of(knots: &[f64], p: usize, [lo, hi]: [f64; 2], inside: Option<f64>) -> Option<Self> {
+    /// a span where one may be made, and whether it is made where another could be. `None` for a
+    /// list too short.
+    fn of(
+        knots: &[f64],
+        p: usize,
+        [lo, hi]: [f64; 2],
+        (inside, every): (Option<f64>, bool),
+    ) -> Option<Self> {
         let (&a, &b) = (knots.first()?, knots.last()?);
         let below = |t: f64| knots.partition_point(|&k| k < t);
         let to = |t: f64| knots.partition_point(|&k| k <= t);
@@ -195,19 +222,19 @@ impl Run {
         let [from, up] = &mut at;
         if let Some((_, t)) = low {
             *from = match inside {
-                _ if t > a => t,
+                _ if t > a && !every => t,
                 None => a,
                 Some(snap) => inner_low(lo, snap)?,
             };
-            read &= t > a || *from <= a;
+            read &= (t > a && !every) || *from <= a;
         }
         if let Some((_, t)) = high {
             *up = match inside {
-                _ if t < b => t,
+                _ if t < b && !every => t,
                 None => b,
                 Some(snap) => inner_high(hi, snap)?,
             };
-            read &= t < b || *up >= b;
+            read &= (t < b && !every) || *up >= b;
         }
         let (low, high) = (low.filter(|&(_, t)| t > a), high.filter(|&(_, t)| t < b));
         let count = knots.len().checked_sub(p + 1)?;

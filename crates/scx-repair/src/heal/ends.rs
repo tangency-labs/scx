@@ -47,6 +47,7 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -175,17 +176,9 @@ pub(super) fn empty_pieces(body: &Brep) -> Vec<EmptyPieces> {
         .collect()
 }
 
-/// `curve` over `interval` alone: split where the interval ends inside the domain.
+/// `curve` over the part of `interval` inside its domain.
 pub(crate) fn trim(curve: &NurbsCurve<3>, interval: Extent1d) -> Option<NurbsCurve<3>> {
-    let domain = curve.domain();
-    let mut out = curve.clone();
-    if interval.min() > domain.min() {
-        out = out.split(interval.min()).ok()?.1;
-    }
-    if interval.max() < out.domain().max() {
-        out = out.split(interval.max()).ok()?.0;
-    }
-    Some(out)
+    curve.trimmed(interval.intersect(curve.domain())?).ok()
 }
 
 /// `curve` with its first and last control points moved where `to` says, weights kept;
@@ -290,16 +283,8 @@ fn diameter(curve: &Curve, n: &NurbsCurve<3>) -> Option<Bracket> {
             }
         }
     }
-    let mut lo3 = [f64::INFINITY; 3];
-    let mut hi3 = [f64::NEG_INFINITY; 3];
-    for c in n.points() {
-        for ((l, h), &x) in lo3.iter_mut().zip(hi3.iter_mut()).zip(c) {
-            *l = l.min(x);
-            *h = h.max(x);
-        }
-    }
-    let [a, b] = [lo3, hi3].map(|[x, y, z]| Point3::new(x, y, z));
-    let upper = distance(a, b)?.upper();
+    let held = Extent3d::hull(n.points().iter().map(|&p| Point3::from(p)))?;
+    let upper = distance(held.min(), held.max())?.upper();
     Bracket::new(lower, upper.max(lower))
 }
 

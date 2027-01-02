@@ -686,6 +686,41 @@ fn a_plane_a_hair_off_square_cuts_its_circle_in_the_plane() {
 
 // ---------------------------------------------------------------- cones
 
+/// The plane ends just past the apex. The middle of the extra length is within
+/// the tolerance, but the generator ends at the apex (issue 4164).
+#[test]
+fn a_generator_stops_at_the_apex() {
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for sign in [-1.0, 1.0] {
+            let along = v(0.0, 0.0, sign * sense.sign());
+            let heights = if sign > 0.0 { [0.0, 4.0] } else { [-4.0, 0.0] };
+            let wall = cone(world(), 0.0, sign * 0.4, sense, TURN, heights);
+            let cut = plane_side(
+                frame(Point3::ORIGIN, Vec3::X, along),
+                [-1.5 * TOL, 3.0],
+                [-3.0, 3.0],
+            );
+            let Some(Intersection::Pieces { curves, points }) = analytic_empty(&wall, &cut) else {
+                panic!("expected two generators")
+            };
+            assert!(points.is_empty());
+            assert_eq!(curves.len(), 2);
+            for c in curves {
+                assert_eq!(
+                    (class(&c.curve), c.contact),
+                    (Class::Line, Contact::Transversal)
+                );
+                let [a, b] =
+                    [c.span.min(), c.span.max()].map(|t| c.curve.point(t).to_vec().dot(along));
+                assert!(
+                    a.min(b).abs() <= ON && (a.max(b) - 3.0).abs() <= ON,
+                    "{a}, {b}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn cone_sections() {
     for sense in [Sense::Forward, Sense::Reversed] {

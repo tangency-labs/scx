@@ -3339,12 +3339,8 @@ pub(crate) fn curved_face(
     close_sphere_chart(mesh, face, rules, s, budget, stop)?;
 
     // The box, and the scale that makes `uv` about isometric at its centre.
-    let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
-    let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for p in &s.uv {
-        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
+    let over = Extent2d::hull(s.uv.iter().copied()).ok_or_else(lost)?;
+    let (lo, hi) = (over.min(), over.max());
     let first = s.uv.len();
     s.interior.division = None;
     let chart = if rules.ring_grid
@@ -7306,14 +7302,14 @@ pub(crate) fn flat_rows(
     stop: &Stop,
 ) -> Result<(), TessError> {
     let mut cost = Cost { face, budget, stop };
-    let (mut lo, mut hi) = (
-        Point2::new(f64::INFINITY, f64::INFINITY),
-        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for q in &s.uv {
-        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
-        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
-    }
+    let Some(over) = Extent2d::hull(s.uv.iter().copied()) else {
+        if s.uv.is_empty() {
+            return Ok(());
+        }
+        // A place past every number: no count of rows holds it.
+        return check_walk(f64::INFINITY, u64::MAX, &mut cost);
+    };
+    let (lo, hi) = (over.min(), over.max());
     let dx = SIDE * e;
     let dy = ROW * dx;
     let sites = ((hi.x - lo.x) / dx).ceil();
@@ -8851,6 +8847,21 @@ mod tests {
             run(1e-4, &mut Budget::unlimited(), &go),
             (Err(TessError::Refused(TessRefusal::FaceTooFine { .. })), 0)
         ));
+        // a place past every number is refused, and a face with no places has no rows
+        let places = [Point2::new(0., 0.), Point2::new(1., f64::INFINITY)];
+        for (uv, refused) in [(places.to_vec(), true), (Vec::new(), false)] {
+            let mut s = Points {
+                uv,
+                ..Points::default()
+            };
+            let mut all = Budget::unlimited();
+            let done = flat_rows(1.5, &surface, &mut s, FaceIndex::new(7), &mut all, &go);
+            let fine = matches!(
+                done,
+                Err(TessError::Refused(TessRefusal::FaceTooFine { .. }))
+            );
+            assert_eq!((fine, done.is_ok()), (refused, !refused));
+        }
         let halt = Stop::new();
         halt.set();
         assert_eq!(

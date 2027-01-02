@@ -92,6 +92,7 @@ mod lens;
 mod partition;
 mod run_on;
 mod seam_off;
+mod slit_order;
 mod wafer;
 mod wedge;
 mod whole;
@@ -2249,7 +2250,7 @@ fn selected(
             at: Entity::Face(at),
         }))
     };
-    let mut slits: Vec<(EdgeId, FaceId, FaceId, Side)> = Vec::new();
+    let mut slits: Vec<slit_order::Lost> = Vec::new();
     for (i, s) in ff.sections.iter().enumerate() {
         let e = *m.sections.get(i).ok_or_else(defect)?;
         if s.contact != analytic::Contact::Tangent || !keeps(s.faces) {
@@ -2284,10 +2285,13 @@ fn selected(
             let (Some(p), true) = (lose, other_along) else {
                 continue;
             };
-            if !slit(&mut m, ops, (side, of), e, p, doc, budget, stop)? {
-                return lost(of);
-            }
-            slits.push((e, p, of, side));
+            slits.push(slit_order::Lost {
+                edge: e,
+                piece: p,
+                of,
+                side,
+                pairs: vec![s.faces],
+            });
         }
     }
     for (i, l) in ff.lying.iter().enumerate() {
@@ -2321,10 +2325,32 @@ fn selected(
             continue;
         }
         if let Some(p) = loses(&m, e, other, l.face, budget, stop)? {
-            if !slit(&mut m, ops, (other, l.face), e, p, doc, budget, stop)? {
-                return lost(l.face);
-            }
-            slits.push((e, p, l.face, other));
+            let pairs = ops.of(l.side).edge(l.edge).into_iter().flat_map(|x| {
+                x.fins().map(|f| match l.side {
+                    Side::A => [f.face, l.face],
+                    Side::B => [l.face, f.face],
+                })
+            });
+            slits.push(slit_order::Lost {
+                edge: e,
+                piece: p,
+                of: l.face,
+                side: other,
+                pairs: pairs.collect(),
+            });
+        }
+    }
+    let slits = slit_order::ordered(ops, &m, slits, budget, stop)?;
+    for &slit_order::Lost {
+        edge: e,
+        piece: p,
+        of,
+        side,
+        ..
+    } in &slits
+    {
+        if !slit(&mut m, ops, (side, of), e, p, doc, budget, stop)? {
+            return lost(of);
         }
     }
     // A slit is a contact only beside two faces of the other side: else the line bounds
@@ -2334,7 +2360,14 @@ fn selected(
     // slit's two is a kept face of the other side, an even count. Their radial order is
     // then the Boolean's certified one ([`pinch::order_fins`] in [`edges`]), which refuses
     // faces it cannot tell apart; any other count stays refused.
-    for &(e, p, of, side) in &slits {
+    for &slit_order::Lost {
+        edge: e,
+        piece: p,
+        of,
+        side,
+        ..
+    } in &slits
+    {
         let fins: Vec<_> = m.draft.edge(e).ok_or_else(defect)?.fins().collect();
         let twice = fins.iter().filter(|f| f.face == p).count() == 2;
         let joins = fins.len() > 4
@@ -4083,11 +4116,7 @@ impl Parting {
     /// How near this parting and `o`, parallel to rounding, come: the least distance of an end of
     /// one from the other.
     fn gap(&self, o: &Self) -> f64 {
-        let from = |p: Point3, [a, b]: [Point3; 2]| {
-            let d = b - a;
-            let t = ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
-            p.distance(a + d * t)
-        };
+        let from = |p: Point3, [a, b]: [Point3; 2]| scx_num::line::distance_to_segment(p, a, b);
         let ours = self.ends.map(|p| from(p, o.ends));
         let theirs = o.ends.map(|p| from(p, self.ends));
         ours.into_iter().chain(theirs).fold(f64::INFINITY, f64::min)

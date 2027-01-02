@@ -1047,9 +1047,7 @@ fn beyond(
     pay_edge(e, cx, budget)?;
     if straight(e) {
         let (a, b) = (e.start().point(), e.end().point());
-        let ab = b - a;
-        let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0., 1.);
-        return Ok((a + ab * t - p).length() > reach);
+        return Ok(scx_num::line::distance_to_segment(p, a, b) > reach);
     }
     Ok(e.bounding_box()
         .is_some_and(|b| b.min_distance_to_point(p) > reach))

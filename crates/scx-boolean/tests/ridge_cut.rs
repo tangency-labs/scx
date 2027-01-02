@@ -323,9 +323,11 @@ fn a_cut_over_a_crease_is_named_for_the_crease_alone() {
                 let made = combined(a, b, op, proofs);
                 let whole = scx_check::check(&made, &mut cx, full).unwrap();
                 assert_eq!(listed(whole), (1, vec![]), "{proofs:?} {at} {op:?}");
-                let since_tent = scx_check::check_edit(&made, &tent, &mut cx, edited).unwrap();
+                let since_tent =
+                    scx_check::check_edit(&made, &tent, None, &mut cx, edited).unwrap();
                 assert_eq!(listed(since_tent), (0, vec![]), "{proofs:?} {at} {op:?}");
-                let since_block = scx_check::check_edit(&made, &block, &mut cx, edited).unwrap();
+                let since_block =
+                    scx_check::check_edit(&made, &block, None, &mut cx, edited).unwrap();
                 assert_eq!(listed(since_block), (1, vec![]), "{proofs:?} {at} {op:?}");
             }
         }
@@ -451,7 +453,7 @@ fn a_flat_cut_across_slight_creases_is_clean() {
             let full = scx_check::check(&piece, &mut cx, scx_check::Scope::Full);
             assert_eq!(listed(full.unwrap()), (0, vec![]), "{rows} {c} {proofs:?}");
             let edited = scx_check::Scope::Feature;
-            let since = scx_check::check_edit(&piece, &body, &mut cx, edited);
+            let since = scx_check::check_edit(&piece, &body, None, &mut cx, edited);
             assert_eq!(listed(since.unwrap()), (0, vec![]), "{rows} {c} {proofs:?}");
         }
     }

@@ -13,7 +13,8 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Flaw, MarginCut, MarginKept, OtherSides, Surface, cut_margin, net_turns_back, nurbs_health,
+    Flaw, MarginCut, MarginKept, OtherSides, Surface, cut_margin, cut_margin_at_part,
+    net_turns_back, nurbs_health,
 };
 
 /// The surface of degree `p` along u on `knots` and one along v, its row for each `x` running from
@@ -73,6 +74,22 @@ fn a_part_kept_just_past_a_knot_keeps_the_span_it_reaches() {
     same_over(&n, &cut, 0.0, end);
     let x = cut.point([end, 0.5], [Approach::Above; 2]).unwrap()[0];
     assert!((x - 10.000_04).abs() < 1e-9, "{x}");
+}
+
+/// Row PF12647: the place past the part kept where nothing changes is a span on, and the net folds
+/// before it. Cut at the part's own end as every other side may be, it does not.
+#[test]
+fn a_net_that_folds_short_of_the_next_place_is_cut_at_the_part() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0];
+    let n = strip(2, &knots, &[0.0, 1.0, 2.0, -5.0, -9.0], None);
+    let part = keep(0.0, 0.5);
+    let near = cut_margin(&n, part, OtherSides::Inside);
+    for (cut, end) in [(near, 2.0), (cut_margin_at_part(&n, part), 0.5)] {
+        let MarginCut { net: cut, moved } = cut.unwrap();
+        assert_eq!(cut.knot_vector(ParamAxis::U).ends(), (0.0, end));
+        assert_eq!(folds(&cut), end > 0.5);
+        assert!(moved < 1e-14, "{moved}");
+    }
 }
 
 /// Far from the origin a new row at 0.02 is rounded, and moves a straight use inside the part kept

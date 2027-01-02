@@ -255,3 +255,40 @@ fn a_bend_is_cut_on_the_piece_of_the_law_that_holds_it() {
         }
     }
 }
+
+/// Two changes of slope along the curved front, before the jump and after it. 0.02 of the edge's
+/// parameter apart (0.56 in x) the piece between keeps its middle and the round builds. 0.006
+/// apart (0.17) the crossing at one change lies past the zone's circle at the other there, and
+/// the round is refused by that (row `PF13656`), on planes and on spline faces. The volumes are
+/// the module's integral of these laws by Gauss' rule, its last two answers 6e-6 apart; a law with
+/// corners inside the edge runs evenly in the edge's parameter, here x.
+#[test]
+fn two_changes_of_slope_on_a_bend_build_or_are_refused_by_name() {
+    for (side, at, want) in [
+        (1.0, 0.34, 3_541.226_027),
+        (1.0, 0.82, 3_534.765_469),
+        (-1.0, 0.34, 9_187.881_288),
+        (-1.0, 0.82, 9_180.694_488),
+    ] {
+        for (proofs, twin) in [
+            (Proofs::Sample, false),
+            (Proofs::Prove, false),
+            (Proofs::Sample, true),
+            (Proofs::Prove, true),
+        ] {
+            let run = |g: f64| {
+                let knots = [0.0, 0.0, at, at + g, 1.0, 1.0];
+                by_law(side, 1, &knots, &[3.5, 3.5, 3.3, 3.0], false, proofs, twin)
+            };
+            let (near, apart) = (run(0.006), run(0.02));
+            assert!(
+                near.as_ref().is_err_and(|e| e.contains("LawCornersCross")),
+                "{side} {at} {proofs:?}, twin {twin}: {near:?}"
+            );
+            assert!(
+                apart.as_ref().is_ok_and(|(v, _)| (v - want).abs() < 5e-5),
+                "{side} {at} {proofs:?}, twin {twin}: want {want}, got {apart:?}"
+            );
+        }
+    }
+}

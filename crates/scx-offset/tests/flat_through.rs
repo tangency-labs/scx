@@ -442,6 +442,8 @@ fn no_offset_reports_more_work_than_its_limit() {
     // one side of a cut is made, which looks through its sections for a ring's strip: one unit for
     // up to 64 looks (PF9842). It also looks through them for a strip beside a corner: one unit for up to 64
     // looks (PF12521). It reads both for the circles a ball crosses a wall in, one unit each (PF12791).
+    // And it looks at what each of its points is on, for a place that an edge running along another lacks: a
+    // unit for 64 looks (PF13477), 2 for the slot and 1 for the pocket.
     // Each move also checks the flat rim: one pick, one cap and four edges.
     // An offset looks for rounds that rest on an edge along the floor, 5 units: the pick and its 4 uses,
     // and past its uses for one a hole parts from it, 4.
@@ -477,10 +479,10 @@ fn no_offset_reports_more_work_than_its_limit() {
     // Past a bore each reads the faces the move made, and those beside them, for a foot left hanging (row PF13159):
     // 116 units, or 84 in a pocket. That is more than the 12 the check at the end wanted there beyond the work.
     let pinned = [
-        ("slot past a bore", "offset", 2164, 0),
-        ("slot past a bore", "move", 2127, 0),
-        ("pocket past a bore", "offset", 1804, 0),
-        ("pocket past a bore", "move", 1686, 0),
+        ("slot past a bore", "offset", 2166, 0),
+        ("slot past a bore", "move", 2129, 0),
+        ("pocket past a bore", "offset", 1805, 0),
+        ("pocket past a bore", "move", 1687, 0),
         ("slot over a bore", "offset", 1788, 0),
         ("slot over a bore", "move", 1455, 0),
         ("slot", "offset", 1382, 0),
@@ -501,7 +503,9 @@ fn no_offset_reports_more_work_than_its_limit() {
             _ => 8,
         };
         let look = if entry == "move" { 14 } else { 4 };
-        (name, entry, work + shelf + look, extra)
+        // The reading of the ends that the flat goes past (D211).
+        let ends = if name == "pocket past a bore" { 31 } else { 52 };
+        (name, entry, work + shelf + look + ends, extra)
     });
     assert_eq!(costs, pinned);
 }

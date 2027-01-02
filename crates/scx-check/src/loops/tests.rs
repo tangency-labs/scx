@@ -2119,3 +2119,326 @@ fn the_sheet_proof_pays_for_the_knot_cells_it_reads() {
         assert_eq!(exact.used(), work);
     }
 }
+
+/// `b`, or a plate 100 by 100, with a square hole of side 1 more about each of `at`.
+fn with_squares(b: Option<&Brep>, at: &[[f64; 2]]) -> Brep {
+    let doc = scx_brep::Document::default();
+    let on = Surface::Plane(Plane::new(Placed::WORLD));
+    let mut d = b.map_or_else(Draft::new, |b| b.clone().into_draft());
+    let mut rings: Vec<Vec<[f64; 2]>> = Vec::new();
+    if b.is_none() {
+        rings.push(vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]);
+    }
+    rings.extend(at.iter().map(|&[x, y]| {
+        let (l, r, lo, hi) = (x - 0.5, x + 0.5, y - 0.5, y + 0.5);
+        vec![[l, lo], [l, hi], [r, hi], [r, lo]]
+    }));
+    let mut loops = Vec::new();
+    for ring in rings {
+        let p: Vec<Point3> = (ring.iter())
+            .map(|&[x, y]| Point3::new(x, y, 0.0))
+            .collect();
+        let v: Vec<VertexId> = (p.iter())
+            .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+            .collect();
+        let n = p.len();
+        loops.push(
+            (0..n)
+                .map(|i| {
+                    let j = (i + 1) % n;
+                    let shape = EdgeShape::Curve {
+                        curve: Curve::Line(Line::new(p[i], p[j] - p[i]).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    };
+                    let e = scx_brep::EdgeGeom::new(shape, [v[i], v[j]]);
+                    (d.add_edge(e).unwrap(), Sense::Forward)
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    let loops = d.exact_loops(&on, &loops, &doc).unwrap();
+    if let Some(b) = b {
+        let f = b.faces().next().unwrap().id();
+        d.edit_face(f, |r| r.loops.extend(loops)).unwrap();
+    } else {
+        let shell = scx_brep::ShellRecord::new(scx_brep::RegionId::OUTSIDE);
+        let shell = d.add_shell(shell).unwrap();
+        d.add_face(scx_brep::FaceRecord::new(on, [shell, shell], loops))
+            .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// What the edit from `base` to `now` asks of the one face, `None` where it asks it nothing, and the work of it.
+fn after(base: &Brep, now: &Brep) -> (Option<Asked>, u64) {
+    let since = now.changed_since(base).unwrap();
+    let edges = now.edges_since(base, &since);
+    let faces = crate::touched_faces(now, &since);
+    let edit = Edited::new(now, base, &faces, &edges);
+    let (mut budget, stop) = (Budget::new(1 << 32), Stop::new());
+    let found = run(now, Some(&edit), None, &mut budget, &stop).unwrap();
+    assert!(found.list.is_empty() && found.undecided.is_empty());
+    let face = now.faces().next().unwrap();
+    let asked = (faces_after(&edit).contains(&face.id())).then(|| {
+        Asked::after(&edit, face, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap()
+    });
+    (asked, budget.used())
+}
+
+/// After one more hole its own loop is read and those beside it, however many the face has (issue #2468).
+#[test]
+fn one_more_hole_reads_its_own_loop_and_those_beside_it() {
+    let grid = |n: u32| -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|k| [2.0 + 2.0 * f64::from(k % 40), 2.0 + 2.0 * f64::from(k / 40)])
+            .collect()
+    };
+    let read = |a: &Asked| -> Vec<usize> {
+        (a.loops.iter().enumerate())
+            .filter_map(|(k, read)| read.then_some(k))
+            .collect()
+    };
+    let mut work = Vec::new();
+    for n in [40, 400] {
+        let base = with_squares(None, &grid(n));
+        let holes = n as usize;
+        let (far, used) = after(&base, &with_squares(Some(&base), &[[90.0, 90.0]]));
+        let far = far.unwrap();
+        assert_eq!(read(&far), [holes + 1]);
+        assert_eq!(far.fresh.len(), 4);
+        work.push(used);
+        let two = with_squares(Some(&base), &[[90.0, 90.0], [50.0, 60.0]]);
+        let (two, _) = after(&base, &two);
+        assert_eq!(read(&two.unwrap()), [holes + 1, holes + 2]);
+        // nothing changed, nothing read
+        let (same, none) = after(&base, &base.clone());
+        assert!(same.is_none() && none == 0);
+    }
+    // how far out the body's places stand is a unit for each vertex and edge, where it is asked, and each old edge is
+    // held against the boxes of the four new ones, a look a level, paid by the block
+    let looks = (360_u64 * 4 * 3).div_ceil(BLOCK as u64) + 1;
+    assert!(work[1] - work[0] <= 8 * 360 + looks, "{work:?}");
+}
+
+/// A loop whose edge's box meets a new one's is read whole.
+#[test]
+fn a_loop_near_a_new_one_is_read() {
+    let base = with_squares(None, &[[10.0, 10.0], [20.0, 10.0]]);
+    let zone = base.resolution().zone().mm();
+    // its left side beside the first hole's right one
+    let read = |off: f64| {
+        let now = with_squares(Some(&base), &[[11.0 + off, 10.2]]);
+        let since = now.changed_since(&base).unwrap();
+        let (edges, faces) = (
+            now.edges_since(&base, &since),
+            crate::touched_faces(&now, &since),
+        );
+        let edit = Edited::new(&now, &base, &faces, &edges);
+        let face = now.faces().next().unwrap();
+        Asked::after(&edit, face, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap()
+            .loops
+    };
+    assert_eq!(read(1.5 * zone), [false, true, false, true]);
+    assert_eq!(read(1e-2), [false, false, false, true]);
+}
+
+fn round_at(r: f64) -> Circle {
+    Circle::new(Placed::WORLD, Length::from_mm(r), Sense::Forward).unwrap()
+}
+
+/// What a walk does on a grant, and with a stop set once so many units are asked for; and the units it took.
+fn paid<T>(
+    grant: u64,
+    stop_at: u64,
+    walk: impl Fn(&mut dyn FnMut(u64) -> Result<(), CurveError>) -> Result<T, CurveError>,
+) -> (Result<T, CurveError>, u64) {
+    let (mut budget, stop, mut asked) = (Budget::new(grant), Stop::new(), 0);
+    if stop_at == 0 {
+        stop.set();
+    }
+    let told = walk(&mut |units| {
+        stop.check()?;
+        budget.charge(units)?;
+        asked += units;
+        if asked >= stop_at {
+            stop.set();
+        }
+        Ok(())
+    });
+    (told, asked)
+}
+
+/// A circle written as a spline of many spans is read no further than it is paid for and than the stop is clear,
+/// and a stop is told as one.
+#[test]
+fn a_dense_round_rim_is_read_no_further_than_a_stop() {
+    let over = Extent1d::new(0.0, TAU).unwrap();
+    let mut took = Vec::new();
+    for cuts in [64_u32, 256] {
+        let mut n = Curve::Circle(round_at(3.0)).nurbs_over(over).unwrap();
+        for k in 1..cuts {
+            n = n
+                .insert_knot(TAU * (f64::from(k) + 0.37) / f64::from(cuts), 1)
+                .unwrap();
+        }
+        let rim = Curve::Nurbs(Arc::new(n));
+        let read = |grant, stop_at| {
+            paid(grant, stop_at, |mut pay| {
+                as_circle(&rim, over, 1e-5, &mut pay)
+            })
+        };
+        let (found, whole) = read(u64::MAX, u64::MAX);
+        let (c, _, off) = found.unwrap().unwrap();
+        assert!((c.radius().mm() - 3.0).abs() < 1e-12 && off < 1e-12);
+        assert_eq!(read(whole, u64::MAX).0.map(|c| c.is_some()), Ok(true));
+        assert!(matches!(
+            read(whole - 1, u64::MAX),
+            (Err(CurveError::Exhausted(_)), _)
+        ));
+        for at in [0, whole / 2] {
+            let (told, asked) = read(u64::MAX, at);
+            assert!(matches!(told, Err(CurveError::Stopped)));
+            assert!(asked <= at + 1 + u64::from(cuts) / 32, "{asked} past {at}");
+        }
+        took.push(whole);
+    }
+    assert!(took[1] >= 3 * took[0], "{took:?}");
+}
+
+fn oval_at(x: f64, turn: f64, a: f64, b: f64) -> Curve {
+    let (s, c) = fmath::sin_cos(turn);
+    let f = Placed::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+    let [a, b] = [a, b].map(Length::from_mm);
+    Curve::Ellipse(scx_curve::Ellipse::new(f, a, b, Sense::Forward).unwrap())
+}
+
+/// The oval a whole circle or ellipse is, read as it is or as its spline.
+fn whole_oval(c: &Curve) -> Oval {
+    let over = Extent1d::new(0.0, TAU).unwrap();
+    let (found, off) = Oval::of(c, over, &Placed::WORLD, 1e-6, &mut |_| Ok(()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(off + found.play, 0.0);
+    found
+}
+
+/// An ellipse written as a spline is read as it, whole or in part, to a few roundings, whichever knots it has; one with a
+/// point moved by 1e-9 is never read as on it, and with a point moved far or another curve not at all. Nothing is read past a grant or
+/// a stop.
+#[test]
+fn a_spline_along_an_ellipse_is_read_as_it() {
+    let f = Placed::WORLD;
+    let read = |c: &Curve, over, grant, stop_at| {
+        paid(grant, stop_at, |mut pay| {
+            Oval::of(c, over, &f, 1e-6, &mut pay)
+        })
+    };
+    for (turn, a, b) in [
+        (0.0, 3.0, 2.4),
+        (0.6131, 300.0, 60.0),
+        (2.0, 3.0, 3.0 - 1.3e-6),
+    ] {
+        for end in [TAU, 2.0] {
+            let over = Extent1d::new(0.0, end).unwrap();
+            let n = oval_at(5.0, turn, a, b).nurbs_over(over).unwrap();
+            let dense = (1..40).fold(n.clone(), |n, k| {
+                n.insert_knot(end * (f64::from(k) + 0.37) / 40.0, 1)
+                    .unwrap()
+            });
+            for (n, fine) in [(n, 1e-14), (dense, 1e-12)] {
+                let over = n.domain();
+                let curve = Curve::Nurbs(Arc::new(n.clone()));
+                let (found, whole) = read(&curve, over, u64::MAX, u64::MAX);
+                let (oval, off) = found.unwrap().unwrap();
+                let off = off + oval.play * a;
+                assert!(off < fine * a, "{turn} {a} {end}: {off:e}");
+                assert!(matches!(read(&curve, over, whole, u64::MAX).0, Ok(Some(_))));
+                assert!(matches!(
+                    read(&curve, over, whole - 1, u64::MAX).0,
+                    Err(CurveError::Exhausted(_))
+                ));
+                for at in [0, whole / 2] {
+                    let (told, asked) = read(&curve, over, u64::MAX, at);
+                    assert!(matches!(told, Err(CurveError::Stopped)) && asked == at);
+                }
+                for (by, told) in [(1e-9, true), (1e-2, false)] {
+                    let mut points = n.points().to_vec();
+                    points[1][0] += by;
+                    let bent = NurbsCurve::new(
+                        n.knot_vector().clone(),
+                        points,
+                        n.weights().map(<[f64]>::to_vec),
+                    );
+                    let bent = Curve::Nurbs(Arc::new(bent.unwrap()));
+                    let (found, _) = read(&bent, over, u64::MAX, u64::MAX);
+                    // A short span moved is another ellipse's, far off the rest.
+                    let off = found.unwrap().map(|(oval, off)| off + oval.play * a);
+                    assert!(off.is_none_or(|off| told && off > 1e-11), "{by}: {off:?}");
+                    assert!(off.is_some() || !told || fine > 1e-13, "{by}");
+                }
+            }
+        }
+    }
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for c in [
+        dense(4),
+        Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+    ] {
+        assert!(read(&c, over, u64::MAX, u64::MAX).0.unwrap().is_none());
+    }
+}
+
+/// One oval in another is `gap` off it from exactly its distance on, in both orders, and never on a short grant or past a
+/// stop. Two beside each other or across are never told. The nearest place is a tip in each.
+#[test]
+fn an_oval_in_another_is_as_far_off_as_it_reaches() {
+    let circle = |r| Curve::Circle(round_at(r));
+    for (name, a, b, truth) in [
+        ("in a circle", circle(3.0), oval_at(0.0, 0.3, 2.9, 2.0), 0.1),
+        (
+            "round a circle",
+            oval_at(0.0, 1.3, 3.0, 2.0),
+            circle(1.99),
+            0.01,
+        ),
+        (
+            "off its centre",
+            oval_at(0.0, 0.0, 3.0, 2.0),
+            oval_at(0.5, 0.0, 2.4, 0.5),
+            0.1,
+        ),
+    ] {
+        let f = Placed::WORLD;
+        let [a, b] = [a, b].map(|c| whole_oval(&c));
+        for [a, b] in [[a, b], [b, a]] {
+            let ask = |gap, grant, stop_at| {
+                paid(grant, stop_at, |mut pay| {
+                    ovals::apart(&a, &b, &f, gap, &mut pay)
+                })
+            };
+            let (told, whole) = ask(truth - 1e-9, u64::MAX, u64::MAX);
+            assert_eq!(told, Ok(true), "{name}");
+            assert_eq!(ask(truth + 1e-9, u64::MAX, u64::MAX).0, Ok(false), "{name}");
+            assert_eq!(ask(truth - 1e-9, whole, u64::MAX).0, Ok(true), "{name}");
+            let short = ask(truth - 1e-9, whole - 1, u64::MAX).0;
+            assert!(matches!(short, Err(CurveError::Exhausted(_))), "{name}");
+            for at in [0, whole / 2] {
+                let stopped = (Err(CurveError::Stopped), at);
+                assert_eq!(ask(truth - 1e-9, u64::MAX, at), stopped, "{name}");
+            }
+        }
+    }
+    let f = Placed::WORLD;
+    let one = whole_oval(&oval_at(0.0, 0.0, 3.0, 2.0));
+    for x in [1.0, 6.5] {
+        let other = whole_oval(&oval_at(x, 0.0, 3.0, 2.0));
+        let (told, _) = paid(u64::MAX, u64::MAX, |mut pay| {
+            ovals::apart(&one, &other, &f, 1e-5, &mut pay)
+        });
+        assert_eq!(told, Ok(false));
+    }
+}

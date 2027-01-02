@@ -53,9 +53,10 @@ use scx_brep::op::Cx;
 use scx_make::{Made, MakeError, PrismFaces, Span, Unsupported, prism};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{atan2, cos};
 use scx_num::frame::{Frame, Sense};
-use scx_num::line::nearest_on_segment_2d;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::polygon::convex_hull;
 use scx_num::predicates::orient2d;
 use scx_num::units::Length;
@@ -623,22 +624,8 @@ fn rounding(mesh: &TriMesh, turn: f64) -> f64 {
     if acc == 0.0 && turn == 0.0 {
         return 0.0;
     }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in mesh.positions() {
-        for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
-            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                *l = l.min(c);
-                *h = h.max(c);
-            }
-        }
-    }
-    let diagonal = lo
-        .iter()
-        .zip(&hi)
-        .map(|(l, h)| (h - l) * (h - l))
-        .sum::<f64>()
-        .sqrt();
+    let diagonal = Extent3d::hull(mesh.positions().iter().copied())
+        .map_or(f64::INFINITY, |b| b.size().length());
     let tan = turn / (1.0 - turn * turn).sqrt();
     2.0 * 3f64.sqrt() * acc + diagonal * tan
 }
@@ -1029,7 +1016,7 @@ fn segment_box(s: &Segment) -> Option<Extent2d> {
 /// The distance from `p` to a segment.
 pub(crate) fn segment_distance(s: &Segment, p: Point2) -> f64 {
     match *s {
-        Segment::Line { start, end } => p.distance(nearest_on_segment_2d(p, start, end).0),
+        Segment::Line { start, end } => distance_to_segment_2d(p, start, end),
         Segment::Arc {
             centre,
             start,

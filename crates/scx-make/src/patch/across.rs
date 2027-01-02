@@ -87,7 +87,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::SpanBound;
 use scx_surface::{KeptSide, NoSide, Surface};
 
-use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
+use super::folds::{Doubled, FOLD_EXTRA_CELLS, FoldCheck, check_folds, doubled, regular, turns};
 use super::gordon::{
     CROSS_DEGREE, LOFT_NODES, Strand, loft_curves_within, loft_face_of, loft_strands, met_ends,
     skin_surface,
@@ -109,8 +109,22 @@ pub struct AcrossFace<'a> {
     /// The tangent strength (G1 and G2, the pin's `Condition::strength`, #24168): a factor on
     /// the length of the surface's tangent across the curve, 1 for the natural one, from
     /// [`MIN_STRENGTH`] to [`MAX_STRENGTH`]. The direction it leaves the face is the same at
-    /// any strength; above 1 the surface is checked not to fold (`folds`).
-    pub strength: f64,
+    /// any strength. `None`, not given: the natural one, which [`loft_curves_across`] shortens
+    /// where the surface folds ([`HeldLoftFaces::shortened`]). A strength given, 1 too, is kept,
+    /// and refused where the surface folds. On a network `None` is 1, and only strengths above
+    /// 1 are checked (`folds`).
+    ///
+    /// A loft saved before 1 and not given were told apart has a 1 that nobody gave: to open it,
+    /// an application passes `None`. It opens as it was where it didn't fold; one that folded
+    /// changes, as its tangent is shortened, or is refused where no strength fits.
+    pub strength: Option<f64>,
+}
+
+impl AcrossFace<'_> {
+    /// The strength asked for: 1 where none is given.
+    pub(super) fn factor(&self) -> f64 {
+        self.strength.unwrap_or(1.0)
+    }
 }
 
 /// The smallest tangent strength (the pin's `MIN_STRENGTH`): across two curves the section's
@@ -125,12 +139,12 @@ pub const MAX_STRENGTH: f64 = super::monotone::MAX_END_FACTOR;
 /// `Some` refusal where a held face's strength is out of range (the pin's
 /// `StrengthOutOfRange`); `curve` numbers the held curve.
 pub(super) fn strength_out_of_range(a: &AcrossFace<'_>, curve: usize) -> Result<(), PatchError> {
-    if (MIN_STRENGTH..=MAX_STRENGTH).contains(&a.strength) {
+    if (MIN_STRENGTH..=MAX_STRENGTH).contains(&a.factor()) {
         Ok(())
     } else {
         Err(PatchError::Refused(PatchRefusal::StrengthOutOfRange {
             curve,
-            strength: a.strength,
+            strength: a.factor(),
         }))
     }
 }
@@ -147,7 +161,26 @@ pub struct HeldLoftFaces {
     /// `Some(Basis::Sampled { owed: Owed::BoundaryContinuity })` where a curve is held G1 or
     /// G2 (the fit's continuity); `None` for a loft holding nothing.
     pub basis: Option<Basis>,
+    /// For the first and the last curve, the strength its tangent was shortened to, where none
+    /// was given and the surface folds at the natural one. Where one is shortened, it is the
+    /// largest the search found to fit: one larger by at most [`STRENGTH_STEP`] is not shown to, but
+    /// a stretch of larger ones that fit can lie between its steps. Where both
+    /// are, that holds for one strength at both ends; each is then let out further with the
+    /// other at that strength, where the two found so fit together.
+    pub shortened: [Option<f64>; 2],
+    /// Whether the surface is shown locally regular: no fold in a small neighbourhood of any of its
+    /// points. It doesn't say that the surface can't meet itself farther on, nor that the full check
+    /// of the face finds nothing. `false` where the check could not decide, which a caller should
+    /// show, and for a loft holding nothing, which isn't checked.
+    pub unfolded: bool,
 }
+
+/// How finely a shortened tangent's strength is found ([`HeldLoftFaces::shortened`]).
+pub const STRENGTH_STEP: f64 = 1e-3;
+/// The halvings from [`MIN_STRENGTH`] to [`MAX_STRENGTH`] that reach [`STRENGTH_STEP`].
+const STRENGTH_TRIES: usize = 12;
+/// The strengths tried where the least one folds the loft ([`Tries::stepped`]).
+const STRENGTH_SCAN: usize = 12;
 
 /// Samples of each edge the nearest edge to a point is chosen by.
 const EDGE_SAMPLES: usize = 16;
@@ -206,6 +239,8 @@ fn loft_curves_across_within(
                 face: m.faces.face,
                 curves: m.faces.curves,
                 basis: None,
+                shortened: [None; 2],
+                unfolded: false,
             },
         });
     }
@@ -220,17 +255,26 @@ fn loft_curves_across_within(
         }
     }
     let zone = doc.resolution().zone().mm();
-    let HeldSkin { skin, tols, joined } = held_skin(&strands, &v_at, &across, zone, budget, stop)?;
-    let surface = met_ends(skin_surface(&skin)?, &strands, [true; 2], zone)?;
+    let build = |across: &[Option<AcrossFace<'_>>; 2], budget: &mut Budget| {
+        let HeldSkin { skin, tols, joined } =
+            held_skin(&strands, &v_at, across, zone, budget, stop)?;
+        let surface = met_ends(skin_surface(&skin)?, &strands, [true; 2], zone)?;
+        Ok(HeldSurface {
+            surface,
+            tols,
+            joined,
+        })
+    };
+    let first = build(&across, budget)?;
     let mut checks = Vec::new();
-    for (e, (a, tol)) in across.iter().zip(tols).enumerate() {
+    for (e, (a, tol)) in across.iter().zip(first.tols).enumerate() {
         let (Some(a), Some(tol)) = (a, tol) else {
             continue;
         };
-        if a.strength > 1.0 {
+        if a.factor() > 1.0 {
             checks.push(FoldCheck {
                 curve: if e == 0 { 0 } else { m - 1 },
-                strength: a.strength,
+                strength: a.factor(),
                 along_u: true,
                 end: e,
                 tol,
@@ -240,15 +284,30 @@ fn loft_curves_across_within(
     if !checks.is_empty() {
         let one = across.map(|a| {
             a.map(|mut a| {
-                a.strength = 1.0;
+                a.strength = Some(1.0);
                 a
             })
         });
-        let mut at_one = || {
-            held_skin(&strands, &v_at, &one, zone, budget, stop).and_then(|h| skin_surface(&h.skin))
-        };
-        check_folds(&surface, &checks, &mut at_one, FOLD_EXTRA_CELLS, stop)?;
+        let mut at_one = || build(&one, budget).map(|h| h.surface);
+        check_folds(&first.surface, &checks, &mut at_one, FOLD_EXTRA_CELLS, stop)?;
     }
+    let Settled {
+        surface,
+        joined,
+        shortened,
+        unfolded,
+    } = unfold(
+        first,
+        Tries {
+            across: &across,
+            last: m - 1,
+            build: &mut { build },
+            shown: true,
+            zone,
+            budget,
+            stop,
+        },
+    )?;
     let nodes = if let Some(joined) = &joined {
         let corners = corners_of(&strands, joined, budget, stop)?;
         smooth_at_joints(&surface, corners.into_iter(), joined.gap, budget, stop)?;
@@ -265,8 +324,430 @@ fn loft_curves_across_within(
             basis: Some(Basis::Sampled {
                 owed: Owed::BoundaryContinuity,
             }),
+            shortened,
+            unfolded,
         },
     })
+}
+
+/// A held loft.
+struct HeldSurface {
+    surface: NurbsSurface<3>,
+    /// The tolerance each held end's derivatives were fitted to.
+    tols: [Option<f64>; 2],
+    /// What became of its curves' breaks, where they were brought to one weight.
+    joined: Option<Joined>,
+}
+
+/// The finer of the tolerances the derivatives of `made` were fitted to.
+fn tolerance(made: &HeldSurface) -> f64 {
+    made.tols
+        .iter()
+        .flatten()
+        .copied()
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A held loft with its tangents shortened as far as it folds.
+struct Settled {
+    surface: NurbsSurface<3>,
+    joined: Option<Joined>,
+    shortened: [Option<f64>; 2],
+    unfolded: bool,
+}
+
+impl Settled {
+    /// A loft built with its tangents shortened; `unfolded` as in [`Self::unfolded`].
+    fn shortened((shortened, made): (Strengths, HeldSurface), unfolded: bool) -> Self {
+        Self {
+            surface: made.surface,
+            joined: made.joined,
+            shortened,
+            unfolded,
+        }
+    }
+}
+
+/// A loft built at other strengths.
+enum Tried {
+    /// It is shown not to fold, as [`Tries::shown`] asks.
+    Fits(HeldSurface),
+    /// It isn't.
+    Folds(HeldSurface),
+    /// It isn't built.
+    Refused,
+}
+
+/// The held curves' strengths, where they are not the ones asked for.
+type Strengths = [Option<f64>; 2];
+
+/// A held loft built again at other strengths.
+struct Tries<'t, 'a> {
+    across: &'t [Option<AcrossFace<'a>>; 2],
+    /// The last curve's number.
+    last: usize,
+    build: &'t mut Build<'t, 'a>,
+    /// Whether a loft that fits has to be shown regular too; that the full check doesn't call it
+    /// folded is asked either way.
+    shown: bool,
+    /// The resolution, in mm.
+    zone: f64,
+    budget: &'t mut Budget,
+    stop: &'t Stop,
+}
+
+/// Builds the loft held as given.
+type Build<'t, 'a> =
+    dyn FnMut(&[Option<AcrossFace<'a>>; 2], &mut Budget) -> Result<HeldSurface, PatchError> + 't;
+
+impl Tries<'_, '_> {
+    /// Whether `made` is shown regular ([`regular`]).
+    fn regular(&mut self, made: &HeldSurface) -> Result<bool, PatchError> {
+        regular(&made.surface, tolerance(made), self.budget, self.stop)
+    }
+
+    /// Whether the full check names `made` as folded ([`doubled`]).
+    fn doubled(&mut self, made: &HeldSurface) -> Result<Doubled, PatchError> {
+        doubled(&made.surface, self.zone, self.budget, self.stop)
+    }
+
+    /// The loft at the strengths `at`, where it is shown not to fold. A stop and a spent budget
+    /// go up as they are.
+    fn fits(&mut self, at: Strengths) -> Result<Option<HeldSurface>, PatchError> {
+        Ok(match self.tried(at)? {
+            Tried::Fits(made) => Some(made),
+            Tried::Folds(_) | Tried::Refused => None,
+        })
+    }
+
+    /// The loft at the strengths `at`, and whether it is shown not to fold.
+    fn tried(&mut self, at: Strengths) -> Result<Tried, PatchError> {
+        self.stop.check().map_err(|_| PatchError::Stopped)?;
+        let mut across = *self.across;
+        for (a, s) in across.iter_mut().zip(at) {
+            if let (Some(a), Some(s)) = (a, s) {
+                a.strength = Some(s);
+            }
+        }
+        let made = match (self.build)(&across, self.budget) {
+            Ok(made) => made,
+            Err(PatchError::Refused(_) | PatchError::Unsupported(_)) => return Ok(Tried::Refused),
+            Err(e) => return Err(e),
+        };
+        // a regular loft can still bend back tighter than the resolution, which the full check
+        // names as folded, so that one is asked too
+        let fits = (!self.shown || self.regular(&made)?) && self.doubled(&made)? == Doubled::No;
+        Ok(if fits {
+            Tried::Fits(made)
+        } else {
+            Tried::Folds(made)
+        })
+    }
+
+    /// A strength between `lo` and `hi` that fits at the curve `end` with the other at `base`, the
+    /// loft there, and the least strength tried above it. Neither `lo` nor `hi` fits, and `folded`
+    /// is the loft at `lo`.
+    ///
+    /// A tangent can be too short as well as too long: where the two curves' tangents lead the
+    /// surface opposite ways, each holds back the other's fold. So a fold beside the other curve
+    /// alone asks for a larger strength, and one that isn't beside it for a smaller one. The other
+    /// curve's own strength is asked first: what fits may be a narrow stretch about it, as where a
+    /// refusal named the largest strength for both.
+    fn between(
+        &mut self,
+        base: Strengths,
+        end: usize,
+        [mut lo, mut hi]: [f64; 2],
+        mut folded: HeldSurface,
+    ) -> Result<Option<(f64, HeldSurface, f64)>, PatchError> {
+        let least = lo;
+        let mut s = lo;
+        let mut first_try = self.across.get(1 - end).and_then(|a| {
+            let a = a.as_ref()?;
+            Some(
+                base.get(1 - end)
+                    .copied()
+                    .flatten()
+                    .unwrap_or_else(|| a.factor()),
+            )
+        });
+        for _ in 0..STRENGTH_TRIES {
+            let [first, _, last] =
+                turns(&folded.surface, tolerance(&folded), self.budget, self.stop)?;
+            let (own, other) = if end == 0 {
+                (first, last)
+            } else {
+                (last, first)
+            };
+            match (own, other) {
+                (false, true) => lo = s,
+                (_, false) if s > least => hi = s,
+                _ => break,
+            }
+            if hi - lo <= STRENGTH_STEP {
+                break;
+            }
+            s = first_try
+                .take()
+                .filter(|s| (lo..hi).contains(s))
+                .unwrap_or_else(|| f64::midpoint(lo, hi));
+            let mut at = base;
+            if let Some(x) = at.get_mut(end) {
+                *x = Some(s);
+            }
+            folded = match self.tried(at)? {
+                Tried::Fits(made) => return Ok(Some((s, made, hi))),
+                Tried::Folds(made) => made,
+                Tried::Refused => break,
+            };
+        }
+        Ok(None)
+    }
+
+    /// The largest of [`STRENGTH_SCAN`] strengths spread evenly between `lo` and `hi` that fits, the
+    /// loft there, and the next one above it: weak tangents can fold a loft that stronger ones
+    /// don't, so that `lo` doesn't fit says nothing of those above it.
+    fn stepped(
+        &mut self,
+        at: &dyn Fn(f64) -> Strengths,
+        [lo, hi]: [f64; 2],
+    ) -> Result<Option<(f64, HeldSurface, f64)>, PatchError> {
+        let step = (hi - lo) / (STRENGTH_SCAN + 1) as f64;
+        let mut above = hi;
+        for k in (1..=STRENGTH_SCAN).rev() {
+            let s = lo + step * k as f64;
+            if let Some(made) = self.fits(at(s))? {
+                return Ok(Some((s, made, above)));
+            }
+            above = s;
+        }
+        Ok(None)
+    }
+
+    /// The largest strength from `lo` to `hi` that fits at the curves `ends`, none of them above
+    /// the one asked for there, the others at `base`, and the loft there: `hi` is not shown to
+    /// fit, and in the end nor is a strength [`STRENGTH_STEP`] larger than the one found. Where
+    /// `lo` doesn't fit either, one between them is looked for ([`Self::between`] at one curve,
+    /// else [`Self::stepped`]); `None` where none is found.
+    fn largest(
+        &mut self,
+        base: Strengths,
+        ends: [bool; 2],
+        [mut lo, mut hi]: [f64; 2],
+    ) -> Result<Option<(f64, HeldSurface)>, PatchError> {
+        let most = self
+            .across
+            .each_ref()
+            .map(|a| a.as_ref().map_or(1.0, AcrossFace::factor));
+        let at = |s: f64| -> Strengths {
+            let [a, b] = base;
+            [
+                if ends[0] { Some(s.min(most[0])) } else { a },
+                if ends[1] { Some(s.min(most[1])) } else { b },
+            ]
+        };
+        let mut best = match self.tried(at(lo))? {
+            Tried::Fits(made) => made,
+            weakest => {
+                let end = match ends {
+                    [true, false] => Some(0),
+                    [false, true] => Some(1),
+                    _ => None,
+                };
+                let found = match (weakest, end) {
+                    (Tried::Folds(made), Some(end)) => self.between(base, end, [lo, hi], made)?,
+                    _ => None,
+                };
+                let found = match found {
+                    None => self.stepped(&at, [lo, hi])?,
+                    found => found,
+                };
+                let Some((s, made, above)) = found else {
+                    return Ok(None);
+                };
+                (lo, hi) = (s, above);
+                made
+            }
+        };
+        for _ in 0..STRENGTH_TRIES {
+            if hi - lo <= STRENGTH_STEP {
+                break;
+            }
+            let mid = f64::midpoint(lo, hi);
+            if let Some(made) = self.fits(at(mid))? {
+                (lo, best) = (mid, made);
+            } else {
+                hi = mid;
+            }
+        }
+        Ok(Some((lo, best)))
+    }
+
+    /// The loft with the tangents at the curves `ends` shortened until it doesn't fold: both to
+    /// one strength, then each let out as far as it goes with the other at that one, where the
+    /// two fit together. Where one's natural tangent fits then, that one isn't shortened (`None`),
+    /// and the other is let out as far as it goes with it.
+    fn shorten(&mut self, ends: [bool; 2]) -> Result<Option<(Strengths, HeldSurface)>, PatchError> {
+        let Some((s, made)) = self.largest([None; 2], ends, [MIN_STRENGTH, 1.0])? else {
+            return Ok(None);
+        };
+        let one = ends.map(|e| e.then_some(s));
+        if ends != [true; 2] {
+            return Ok(Some((one, made)));
+        }
+        let out = [
+            self.let_out([None, Some(s)], [true, false], s)?,
+            self.let_out([Some(s), None], [false, true], s)?,
+        ];
+        // one end's natural tangent fits: the other is the one that folds, and is let out alone
+        if let Some(end) = match out {
+            [None, Some(_)] => Some([false, true]),
+            [Some(_), None] => Some([true, false]),
+            _ => None,
+        } && let Some((s, made)) = self.largest([None; 2], end, [s, 1.0])?
+        {
+            return Ok(Some((end.map(|e| e.then_some(s)), made)));
+        }
+        if out != one
+            && let Some(made) = self.fits(out)?
+        {
+            return Ok(Some((out, made)));
+        }
+        Ok(Some((one, made)))
+    }
+
+    /// The largest strength from `s` that fits at the curve `end`, whose place in `natural` is
+    /// `None`, the other at the strength it has there; `None` where the natural tangent fits.
+    fn let_out(
+        &mut self,
+        natural: Strengths,
+        end: [bool; 2],
+        s: f64,
+    ) -> Result<Option<f64>, PatchError> {
+        if self.fits(natural)?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.largest(natural, end, [s, 1.0])?.map_or(s, |(s, _)| s),
+        ))
+    }
+}
+
+/// The loft held as asked, with the tangents shortened that make it fold.
+///
+/// A fold that reaches the third of the surface nearest a held curve is that curve's; one that
+/// lies in the middle third alone is both curves', and with one curve held every fold is that
+/// one's. Of those curves the ones with no strength given are shortened ([`Tries::shorten`]);
+/// where that isn't enough, every curve with none given is, and then each of them alone. The order
+/// the curves are given in changes nothing, but where either alone fits at the very same strength:
+/// then the first is shortened. A fold that is a curve's with a strength given, or that the weakest tangents
+/// leave, is refused.
+///
+/// A loft folds where that is proved, or where the full check names it as folded for its net
+/// ([`doubled`]) and its normal turns over ([`turns`]). A proved fold whose place isn't found is
+/// taken as one in the middle. Any other is given back as it is, whether it was shown regular or
+/// not. Where a loft can't be shown regular even at the weakest tangents (one side a point,
+/// say), one the full check doesn't name as folded fits, and is not said to be unfolded.
+fn unfold(made: HeldSurface, mut tries: Tries<'_, '_>) -> Result<Settled, PatchError> {
+    let unfolded = tries.regular(&made)?;
+    let doubled = if unfolded {
+        Doubled::No
+    } else {
+        tries.doubled(&made)?
+    };
+    let found = if doubled == Doubled::No {
+        [false; 3]
+    } else {
+        turns(&made.surface, tolerance(&made), tries.budget, tries.stop)?
+    };
+    if doubled == Doubled::No || (doubled == Doubled::Net && found == [false; 3]) {
+        return Ok(Settled {
+            surface: made.surface,
+            joined: made.joined,
+            shortened: [None; 2],
+            unfolded,
+        });
+    }
+    let across = tries.across;
+    let held = across.each_ref().map(Option::is_some);
+    let both = held == [true; 2];
+    let own = [
+        held[0] && (found[0] || !both),
+        held[1] && (found[2] || !both),
+    ];
+    let folds = if own == [false; 2] { held } else { own };
+    let given = across
+        .each_ref()
+        .map(|a| a.as_ref().is_some_and(|a| a.strength.is_some()));
+    let free = [held[0] && !given[0], held[1] && !given[1]];
+    let kept = [own[0] && given[0], own[1] && given[1]];
+    let near = [folds[0] && free[0], folds[1] && free[1]];
+    if kept == [false; 2] {
+        for shown in [true, false] {
+            tries.shown = shown;
+            for (ends, again) in [(near, false), (free, near == free)] {
+                if again || ends == [false; 2] {
+                    continue;
+                }
+                if let Some(found) = tries.shorten(ends)? {
+                    return Ok(Settled::shortened(found, shown));
+                }
+            }
+            // at one strength, neither end helps the other where their tangents lead the surface
+            // opposite ways: each alone then, and of two that fit the one shortened less
+            if free == [true; 2] {
+                let first = tries.shorten([true, false])?;
+                let last = tries.shorten([false, true])?;
+                let of = |x: &Option<(Strengths, HeldSurface)>| {
+                    x.as_ref()
+                        .and_then(|(s, _)| s.iter().flatten().copied().next())
+                };
+                let found = if of(&last) > of(&first) { last } else { first };
+                if let Some(found) = found {
+                    return Ok(Settled::shortened(found, shown));
+                }
+            }
+        }
+    }
+    // the curve named: a given strength's that folds, else one that folds, else, for a fold in
+    // the middle, a given one's
+    let end = [kept, own, given, held]
+        .iter()
+        .find_map(|which| which.iter().position(|w| *w))
+        .unwrap_or(0);
+    // The largest there with the other tangent as it is. Where the other folds the loft too, none
+    // fits so, and it is the largest with both brought down to it; else the largest of the other
+    // alone, which is the one named then.
+    let strength_of = |end: usize| {
+        across
+            .get(end)
+            .and_then(Option::as_ref)
+            .map_or(1.0, AcrossFace::factor)
+    };
+    let mut named = (end, 0.0);
+    'found: for (which, ends) in [
+        (end, [end == 0, end == 1]),
+        (end, held),
+        (1 - end, [end == 1, end == 0]),
+    ] {
+        for shown in [true, false] {
+            tries.shown = shown;
+            let range = [MIN_STRENGTH, strength_of(which)];
+            if let Some((s, _)) = tries.largest([None; 2], ends, range)? {
+                named = (which, s);
+                break 'found;
+            }
+        }
+        if !both {
+            break;
+        }
+    }
+    let (end, largest) = named;
+    Err(PatchError::Refused(PatchRefusal::StrengthFolds {
+        curve: if end == 0 { 0 } else { tries.last },
+        strength: strength_of(end),
+        largest,
+    }))
 }
 
 /// What became of the breaks of a loft's curves that were brought to one weight ([`one_weight`]).
@@ -775,7 +1256,7 @@ fn held_skin(
             end,
             face,
             second: a.order == EndOrder::G2,
-            strength: a.strength,
+            strength: a.factor(),
             fix: None,
         };
         let (fits, tol) = if one.is_some() {
@@ -1881,7 +2362,7 @@ pub(super) fn network_holds(
             end,
             face: FaceAlong::new(a, own + k)?,
             second: a.order == EndOrder::G2,
-            strength: a.strength,
+            strength: a.factor(),
             fix: None,
         };
         let side = if end == 0 {
@@ -2174,5 +2655,176 @@ mod mesh_tests {
         assert_eq!(b, [false, false]);
         assert!(breaks_at_joint(&mut jump, &joints, tol, 0, 0.25, 0.5).unwrap());
         assert!(!breaks_at_joint(&mut jump, &joints, tol, 0, 0.0, 0.25).unwrap());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_planar::{Region, Segment};
+
+    use super::{AcrossFace, HeldSurface, PatchError, STRENGTH_STEP, Tries};
+    use crate::blend::EndOrder;
+
+    /// A flat strip 10 wide whose section runs from y = 0 to 10 with the slopes `10 a` and
+    /// `80 b` at its ends, so `a` and `8 b` times the mean one. With `a = 1` the cubic goes one
+    /// way as long as `(8 b - 1)^2 <= 3 (8 b - 1)` (Fritsch and Carlson), so up to `b = 0.5`;
+    /// with both at one strength only up to `(54 + sqrt(288)) / 146 = 0.486`.
+    fn strip(a: f64, b: f64) -> NurbsSurface<3> {
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for x in [0.0, 10.0] {
+            for y in [0.0, 10.0 * a / 3.0, 10.0 - 80.0 * b / 3.0, 10.0] {
+                points.push([x, y, 0.0]);
+            }
+        }
+        NurbsSurface::new(ku, kv, Net::new(2, 4, points).unwrap(), None).unwrap()
+    }
+
+    fn any_body() -> Brep {
+        let doc = Document::default();
+        let at = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)].map(|(x, y)| Point2::new(x, y));
+        let around = vec![
+            Segment::line(at[0], at[1]),
+            Segment::line(at[1], at[2]),
+            Segment::line(at[2], at[0]),
+        ];
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let region = Region::new(around, vec![], doc.resolution()).unwrap();
+        crate::sheet(&[region], &frame, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// A stop set while the strengths are tried goes up as a stop.
+    #[test]
+    fn a_stop_during_the_tries_is_a_stop() {
+        let body = any_body();
+        let held = AcrossFace {
+            body: &body,
+            edges: &[],
+            order: EndOrder::G1,
+            strength: None,
+        };
+        for last_try in [1, 4, 9] {
+            let (mut budget, stop) = (Budget::new(u64::MAX), Stop::new());
+            let mut count = 0;
+            let mut build = |across: &[Option<AcrossFace<'_>>; 2],
+                             _: &mut Budget|
+             -> Result<HeldSurface, PatchError> {
+                count += 1;
+                if count == last_try {
+                    stop.set();
+                }
+                let [a, b] = across.map(|a| a.map_or(1.0, |a| a.factor()));
+                Ok(HeldSurface {
+                    surface: strip(a, b),
+                    tols: [Some(1e-6); 2],
+                    joined: None,
+                })
+            };
+            let mut tries = Tries {
+                across: &[Some(held); 2],
+                last: 1,
+                build: &mut build,
+                shown: true,
+                zone: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let r = tries.shorten([true; 2]);
+            assert!(matches!(r, Err(PatchError::Stopped)), "at {last_try}");
+            assert_eq!(count, last_try);
+        }
+    }
+
+    /// Both ends of the strip are asked to be shortened, but only the last one folds it: with
+    /// that one shortened the first keeps its natural tangent, and the last is let out against it.
+    #[test]
+    fn an_end_whose_natural_tangent_fits_is_let_out_whole() {
+        let body = any_body();
+        let held = AcrossFace {
+            body: &body,
+            edges: &[],
+            order: EndOrder::G1,
+            strength: None,
+        };
+        let mut build = |across: &[Option<AcrossFace<'_>>; 2],
+                         _: &mut Budget|
+         -> Result<HeldSurface, PatchError> {
+            let [a, b] = across.map(|a| a.map_or(1.0, |a| a.factor()));
+            Ok(HeldSurface {
+                surface: strip(a, b),
+                tols: [Some(1e-6); 2],
+                joined: None,
+            })
+        };
+        let (mut budget, stop) = (Budget::new(u64::MAX), Stop::new());
+        let mut tries = Tries {
+            across: &[Some(held); 2],
+            last: 1,
+            build: &mut build,
+            shown: true,
+            zone: 1e-5,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let ([first, last], _) = tries.shorten([true; 2]).unwrap().unwrap();
+        assert_eq!(first, None);
+        let last = last.unwrap();
+        assert!(
+            (last - 0.5).abs() < 2.0 * STRENGTH_STEP,
+            "{last}, by hand 0.5"
+        );
+    }
+
+    /// A loft that folds at weak tangents and at strong ones, and not from 0.65 to 0.75: the
+    /// strengths between are looked through, at both curves and at one.
+    #[test]
+    fn a_strength_between_two_that_fold_is_found() {
+        let body = any_body();
+        let held = AcrossFace {
+            body: &body,
+            edges: &[],
+            order: EndOrder::G1,
+            strength: None,
+        };
+        for ends in [[true; 2], [true, false], [false, true]] {
+            let mut build = |across: &[Option<AcrossFace<'_>>; 2],
+                             _: &mut Budget|
+             -> Result<HeldSurface, PatchError> {
+                let [a, b] = across.map(|a| a.map_or(1.0, |a| a.factor()));
+                let s = if ends[0] { a } else { b };
+                Ok(HeldSurface {
+                    surface: strip(1.0, 0.4 + 2.0 * (s - 0.7).abs()),
+                    tols: [Some(1e-6); 2],
+                    joined: None,
+                })
+            };
+            let (mut budget, stop) = (Budget::new(u64::MAX), Stop::new());
+            let mut tries = Tries {
+                across: &[Some(held); 2],
+                last: 1,
+                build: &mut build,
+                shown: true,
+                zone: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let (s, _) = tries.largest([None; 2], ends, [0.1, 1.0]).unwrap().unwrap();
+            assert!(
+                (s - 0.75).abs() < 2.0 * STRENGTH_STEP,
+                "{ends:?}: {s}, by hand 0.75"
+            );
+        }
     }
 }

@@ -88,6 +88,7 @@ use crate::edge_reach::{Framed, PIECES, knots_met, parts, poles, spans_met};
 use crate::geom::GeomError;
 use crate::insert::{InsertError, asks_as_given};
 use crate::keep_features::stored;
+use crate::refusal_names::Name;
 use crate::wedge::Sides;
 use crate::{BlendAsk, Blended, Chamfer, PlanError, RollWhy, Size, TraceError};
 use scx_brep::op::{Cx, settle};
@@ -1490,21 +1491,22 @@ impl Read {
 
     /// The sizes `e` names, as the asks given name them.
     fn radii(&self, e: &mut InsertError) {
-        match e {
-            InsertError::TooLarge { edge, fits, .. } | InsertError::TooSmall { edge, fits, .. } => {
-                *fits = self.asked(*edge, *fits);
+        e.names(&mut |name| match name {
+            Name::TooLarge(edge, fits, site) => {
+                *fits = self.asked(edge, *fits);
+                if let Some(site) = site {
+                    site.from = site.from.map(|s| self.asked(edge, s)).filter(|&s| s > 0.0);
+                }
             }
-            InsertError::Plan(e) => self.plan_radii(e),
-            InsertError::Unrolled {
-                why:
-                    RollWhy::StripBelowResolution {
-                        edge,
-                        fits: Some(fits),
-                        ..
-                    },
+            Name::TooSmall(edge, fits) => *fits = self.asked(edge, *fits),
+            Name::Beside(edge, fits) => *fits = Length::from_mm(self.asked(edge, fits.mm())),
+            Name::Plan(e) => self.plan_radii(e),
+            Name::Roll(RollWhy::StripBelowResolution {
+                edge,
+                fits: Some(fits),
                 ..
-            } => *fits = self.asked(*edge, *fits),
-            InsertError::Geom { cause, .. } => match cause {
+            }) => *fits = self.asked(*edge, *fits),
+            Name::Geom(cause) => match cause {
                 GeomError::Grazes { edge, fits, .. }
                 | GeomError::PastSideEdge { edge, fits, .. }
                 | GeomError::OverflowsSideEdge { edge, fits, .. }
@@ -1517,16 +1519,17 @@ impl Read {
                 GeomError::RollOn { cause } => self.trace_radii(cause),
                 _ => {}
             },
-            InsertError::EndFaces { cause, .. } => self.radii(cause),
-            InsertError::RailsCross { rolled, .. }
-            | InsertError::MixedRounds { rolled, .. }
-            | InsertError::MixedOfFourEdges { rolled, .. } => {
-                if let Some(rolled) = rolled {
-                    self.radii(rolled);
-                }
-            }
-            _ => {}
-        }
+            Name::Carried(carried) | Name::Alone(carried) => self.radii(carried),
+            // a round's radius is one already where it breaks through
+            Name::Crossing(_)
+            | Name::Edge(_)
+            | Name::Corner(_)
+            | Name::Fill(_)
+            | Name::Turn(_)
+            | Name::Over(_)
+            | Name::Roll(_)
+            | Name::Boss(_) => {}
+        });
     }
 
     /// The sizes a plan's refusal names, as the asks given name them.

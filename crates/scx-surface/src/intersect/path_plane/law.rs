@@ -612,25 +612,29 @@ fn blurred(net: &[Hb]) -> bool {
     far.fold(0.0, f64::max) <= error
 }
 
-/// How far `p` is at least from every point of the net's curve; none where a weight may be zero.
+/// How far `p` is at least from every point of the net's curve; none where a weight may be zero, or
+/// where a length or its square is past the largest double.
 fn tube(net: &[Hb], p: Vec3) -> Option<f64> {
     let places: Vec<(Vec3, Vec3)> = net.iter().map(placed).collect::<Option<_>>()?;
     let (a, b) = (places.first()?.0, places.last()?.0);
     let chord = b - a;
+    let square = chord.length_squared();
+    // From `a`, not from the nearest point itself: the shares of rounding below are of lengths along
+    // the net, not of its place. `None` where the nearest point isn't known: a distance to another is
+    // no least one, and the greatest of some would pass over one that is no number.
     let from_chord = |q: Vec3| {
-        let u = (q - a).dot(chord) / chord.length_squared();
-        let u = if u.is_finite() {
-            u.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (q - a - chord * u).length()
+        if !(square.is_finite() && (q - a).dot(chord).is_finite()) {
+            return None;
+        }
+        let (_, u) = scx_num::line::nearest_on_run(q.to_point(), a.to_point(), chord);
+        let off = (q - a - chord * u).length();
+        off.is_finite().then_some(off)
     };
-    let radius = places
-        .iter()
-        .map(|(q, e)| from_chord(*q) + e.length())
-        .fold(0.0, f64::max);
-    Some(from_chord(p) * (1.0 - 8.0 * EPS) - radius * (1.0 + 8.0 * EPS))
+    let radius = places.iter().try_fold(0.0_f64, |most, (q, e)| {
+        let off = from_chord(*q)? + e.length();
+        off.is_finite().then(|| most.max(off))
+    })?;
+    Some(from_chord(p)? * (1.0 - 8.0 * EPS) - radius * (1.0 + 8.0 * EPS))
 }
 
 /// Weights the net so that its first and last weights are 1, each point `i` by `r^i`: the same

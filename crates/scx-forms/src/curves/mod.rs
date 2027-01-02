@@ -143,13 +143,11 @@ pub fn winding_normal(
 /// The fraction and distance of the closest point on a usable boundary segment.
 #[must_use]
 pub fn segment_proximity(point: Point3, start: Point3, end: Point3) -> Option<(f64, f64)> {
-    let delta = end - start;
-    let squared = delta.length_squared();
-    if squared < SEGMENT_FLOOR {
+    if (end - start).length_squared() < SEGMENT_FLOOR {
         return None;
     }
-    let t = ((point - start).dot(delta) / squared).clamp(0.0, 1.0);
-    Some((t, (start + delta * t).distance(point)))
+    let (near, t) = scx_num::line::nearest_on_segment(point, start, end);
+    Some((t, near.distance(point)))
 }
 
 /// Normalize a finite editing direction without squaring its original scale.

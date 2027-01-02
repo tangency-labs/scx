@@ -14,7 +14,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, FaceId, Origin, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, FaceId, KeptIndex, Origin, VertexId};
 use scx_num::vector3d::Point3;
 use scx_surface::certificate::SpanBound;
 
@@ -215,6 +215,32 @@ impl MadeCorner {
                 pay(1)?;
                 if out.face(p).is_some() {
                     faces.push(p);
+                }
+            }
+        }
+        self.faces = faces;
+        Ok(())
+    }
+
+    /// This corner's faces on `out` by what an edit kept of each (`kept`), a face another took in included; `pay`
+    /// is told of each before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, the corner as it was.
+    pub(crate) fn followed<E>(
+        &mut self,
+        kept: &KeptIndex<FaceId>,
+        out: &Brep,
+        pay: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let (mut faces, mut listed) = (Vec::with_capacity(self.faces.len()), BTreeSet::new());
+        for &f in &self.faces {
+            pay(1)?;
+            for to in kept.of(f) {
+                pay(1)?;
+                if out.face(to).is_some() && listed.insert(to) {
+                    faces.push(to);
                 }
             }
         }

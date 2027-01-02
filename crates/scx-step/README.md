@@ -189,8 +189,12 @@ its apex, with a `FACE` of polygons beside other faces, with a face on a scaled
 wall of no width along a closed spline. A void outside its solid was kept: the numbers of its
 faces name none now. A surface model whose closed shells touch was one body. To find which
 faces the sheet had, such a body or model is built again by the reader's rules of 0.8.0,
-and so is each body that is surfaces now. That is under this rule only: up to two more builds, each with the
-work allowed for one, as the search for the faces has. The body you get is the same as
+and so is each body that is surfaces now. So is a body with a face whose surface 0.8.0 read
+as another kind, or whose small rim it took for a point, within the accuracy the file states:
+another face of it may have been gone for that. The surface is read twice to see it. That is
+under this rule only: the second reading of all surfaces has once the work allowed for one
+build, and so has each of up to two more builds and the search for the faces. All of it is in
+the work counted for the body. The body you get is the same as
 without it. The rules are the reader's: what a change in the kernel below does to a face
 is not seen.
 

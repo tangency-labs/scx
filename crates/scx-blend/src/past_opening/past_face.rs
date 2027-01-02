@@ -389,7 +389,7 @@ pub(crate) fn carried(
         Ok(Some(done))
     };
     let done = on_columns();
-    budget.record(meter.used().saturating_sub(budget.used()));
+    meter.settle(budget);
     done
 }
 

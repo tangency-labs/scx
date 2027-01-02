@@ -40,7 +40,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQRT;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
@@ -288,7 +288,9 @@ impl Piece {
     }
 }
 
-/// The cubic Bézier `k` over `[s0, s1]` of its own `[0, 1]`, as a cubic Bézier.
+/// The cubic Bézier `k` over `[s0, s1]` of its own `[0, 1]`, as a cubic Bézier. Not
+/// `scx_nurbs::bezier::part`: a coordinate that two neighbours share stays as it is to the bit
+/// here ([`split`]), so a rail along a domain's side is not read a rounding outside it.
 fn sub_bezier(k: [Point2; 4], s0: f64, s1: f64) -> [Point2; 4] {
     // the part `[0, s1]`, then of it the part `[s0 / s1, 1]`
     let left = split(k, s1).0;
@@ -485,12 +487,7 @@ pub(crate) fn flat_past(
     let size = d.max() - d.min();
     let by = [(size.x, du), (size.y, dv)].map(|(w, l)| w * SURFACE_EXTENSION.max(past / l));
     let [bu, bv] = by;
-    let Some(to) = Extent2d::from_bounds(
-        d.min().x - bu,
-        d.min().y - bv,
-        d.max().x + bu,
-        d.max().y + bv,
-    ) else {
+    let Some(to) = d.expanded_vec(Vec2::new(bu, bv)) else {
         return Ok(None);
     };
     let Ok((net, Some(within))) = n.extended_within(to) else {
@@ -519,13 +516,10 @@ pub(crate) fn continued(n: &NurbsSurface<3>) -> Option<Extent2d> {
             w * SURFACE_EXTENSION
         }
     };
-    let (bu, bv) = (by(ParamAxis::U, size.x), by(ParamAxis::V, size.y));
-    Extent2d::from_bounds(
-        d.min().x - bu,
-        d.min().y - bv,
-        d.max().x + bu,
-        d.max().y + bv,
-    )
+    d.expanded_vec(Vec2::new(
+        by(ParamAxis::U, size.x),
+        by(ParamAxis::V, size.y),
+    ))
 }
 
 /// The surface `s` a chamfer held from its edge rolls off, for the lead that measures over it
@@ -796,7 +790,7 @@ fn turned_past([lo, hi]: [f64; 2], period: f64) -> [f64; 2] {
 }
 
 /// The edge `e`'s pcurve tangent on face `f` at its middle, where it has one.
-fn trim_tangent(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<scx_num::vector2d::Vec2> {
+fn trim_tangent(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<Vec2> {
     let (_, [lo, hi]) = e.curve(body).ok()?;
     let (e, t) = e.at(0.5 * (lo + hi));
     let edge = body.edge(e)?;

@@ -176,3 +176,85 @@ fn a_segments_end_moves_alone() {
         assert!(moved.start().expect("a start").distance(q) < 1e-14);
     }
 }
+
+/// Arcs of the unit circle with an end about half a turn from where it is moved to. Each is the
+/// place it is moved to, the angle that end is at, the angle the other end stays at, and the angle
+/// the moved end has to come to: π, or -π where the way there is clockwise.
+fn ends_moved_about_half_a_turn() -> Vec<(Point2, f64, f64, f64)> {
+    use core::f64::consts::PI;
+    // The step between the doubles beside π. The point (-1, y) is at the angle π - y, so the
+    // point opposite is at -y: at 0 to an angle's rounding for a y of 1e-17, and two steps off 0
+    // for one of 1e-15.
+    let step = 2.0 * f64::EPSILON;
+    let places = [
+        (0.0, 0.0),
+        (-0.0, 0.0),
+        (1e-17, 0.0),
+        (-1e-17, 0.0),
+        (1e-15, -2.0 * step),
+        (-1e-15, 2.0 * step),
+    ];
+    let mut cases = Vec::new();
+    for (y, opposite) in places {
+        // From before the point opposite the way back is the shorter one, from past it the way on.
+        // From the point itself both are as long, and the end goes clockwise.
+        for (was, to) in [
+            (opposite - step, -PI),
+            (opposite, -PI),
+            (opposite + step, PI),
+        ] {
+            // the other end a radian before it or after it: a counter-clockwise arc and a clockwise
+            for stays in [-1.0, 1.0] {
+                cases.push((p(-1.0, y), was, stays, to));
+            }
+        }
+    }
+    cases
+}
+
+/// `s` is an arc of `sweep`, but for the 1e-15 that a place is off the half turn and rounding.
+fn sweeps(s: &Seg2, sweep: f64) -> bool {
+    matches!(s, Seg2::Arc { sweep: got, .. } if (got - sweep).abs() < 4e-15)
+}
+
+/// An arc's end moved about half a turn goes the shorter way, and clockwise from exactly opposite.
+#[test]
+fn an_arcs_end_moved_about_half_a_turn_goes_the_shorter_way() {
+    for (q, was, stays, to) in ends_moved_about_half_a_turn() {
+        let arc = Seg2::Arc {
+            centre: p(0.0, 0.0),
+            radius: 1.0,
+            start: stays,
+            sweep: was - stays,
+        };
+        let moved = arc.with_end(q);
+        assert!(
+            sweeps(&moved, to - stays),
+            "{arc:?} to {q:?}: {moved:?}, not to {to}"
+        );
+        assert_eq!(moved.start(), arc.start());
+        assert!(moved.end().expect("an end").distance(q) < 4e-15);
+    }
+}
+
+/// An arc's start moved about half a turn goes the shorter way, and clockwise from exactly
+/// opposite, so that the sweep is half a turn more there.
+#[test]
+fn an_arcs_start_moved_about_half_a_turn_goes_the_shorter_way() {
+    for (q, was, stays, to) in ends_moved_about_half_a_turn() {
+        let arc = Seg2::Arc {
+            centre: p(0.0, 0.0),
+            radius: 1.0,
+            start: was,
+            sweep: stays - was,
+        };
+        let moved = arc.with_start(q);
+        assert!(
+            sweeps(&moved, stays - to),
+            "{arc:?} to {q:?}: {moved:?}, not to {to}"
+        );
+        assert!(moved.start().expect("a start").distance(q) < 4e-15);
+        let (end, was_end) = (moved.end().expect("an end"), arc.end().expect("an end"));
+        assert!(end.distance(was_end) < 4e-15);
+    }
+}

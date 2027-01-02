@@ -298,6 +298,41 @@ impl Basis {
         }
     }
 
+    /// The basis with its certificate, proved or not, taken through `f`; a basis that carries
+    /// none stays as it is. Whether what `f` states still holds is the caller's to know: a
+    /// certificate that the change leaves unproved goes through [`Basis::unproven`] first.
+    #[must_use]
+    pub fn map_cert(self, f: impl FnOnce(Cert) -> Cert) -> Self {
+        // every kind by name, so that a new one has to say whether it carries a certificate
+        match self {
+            Self::Certified(c) => Self::Certified(f(c)),
+            Self::Unproven(c) => Self::Unproven(f(c)),
+            kept @ (Self::Measured
+            | Self::Stated
+            | Self::Sampled { .. }
+            | Self::Deferred { .. }
+            | Self::Decided { .. }
+            | Self::Several(_)) => kept,
+        }
+    }
+
+    /// The basis with nothing proved by its certificate any more: [`Basis::Certified`] becomes
+    /// [`Basis::Unproven`] with the same certificate, the one that would prove it. Any other
+    /// basis stays as it is.
+    #[must_use]
+    pub const fn unproven(self) -> Self {
+        match self {
+            Self::Certified(c) => Self::Unproven(c),
+            kept @ (Self::Unproven(_)
+            | Self::Measured
+            | Self::Stated
+            | Self::Sampled { .. }
+            | Self::Deferred { .. }
+            | Self::Decided { .. }
+            | Self::Several(_)) => kept,
+        }
+    }
+
     /// The basis itself, the leading debt of one that owes several ([`Debts::lead`]).
     #[must_use]
     pub fn lead(self) -> Self {
@@ -372,9 +407,9 @@ macro_rules! owed_kinds {
                 }
             }
 
-            /// The kind's byte in a body record (`scx-record`): fixed once given, never reused.
+            /// The kind's number in a body record (`scx-record`): fixed once given, never reused.
             #[must_use]
-            pub const fn record_code(self) -> u8 {
+            pub const fn record_code(self) -> u16 {
                 match self {
                     $( Self::$name => $code, )+
                 }
@@ -388,9 +423,9 @@ macro_rules! owed_kinds {
                 }
             }
 
-            /// The kind with record byte `code`, the inverse of [`Owed::record_code`].
+            /// The kind with record number `code`, the inverse of [`Owed::record_code`].
             #[must_use]
-            pub const fn from_record_code(code: u8) -> Option<Self> {
+            pub const fn from_record_code(code: u16) -> Option<Self> {
                 match code {
                     $( $code => Some(Self::$name), )+
                     _ => None,
@@ -433,12 +468,12 @@ macro_rules! owed_kinds {
         // constant `owed_unique::code::<Name>` failed`) and the message the check.
         #[allow(non_upper_case_globals)]
         mod owed_unique {
-            const CODES: [u8; [$( $code ),+].len()] = [$( $code ),+];
+            const CODES: [u16; [$( $code ),+].len()] = [$( $code ),+];
             const WORDS: [&str; [$( $word ),+].len()] = [$( $word ),+];
             pub mod code {
                 $(
                     pub const $name: () = assert!(
-                        super::super::unique::count_u8(&super::CODES, $code) == 1,
+                        super::super::unique::count_code(&super::CODES, $code) == 1,
                         "two lines of cert/owed.rs share this kind's record code (a union merge of edits to one line keeps both): remove the stale duplicate line"
                     );
                 )+
@@ -463,7 +498,7 @@ macro_rules! owed_kinds {
 /// The uniqueness checks of `owed_kinds!`, `const` so the build runs them.
 mod unique {
     /// How many of `all` equal `x`.
-    pub(super) const fn count_u8(all: &[u8], x: u8) -> usize {
+    pub(super) const fn count_code(all: &[u16], x: u16) -> usize {
         let mut n = 0;
         let mut rest = all;
         while let [first, tail @ ..] = rest {
@@ -504,12 +539,13 @@ mod unique {
 
     #[cfg(test)]
     mod tests {
-        use super::{count_str, count_u8};
+        use super::{count_code, count_str};
 
         #[test]
         fn counts_find_a_duplicate() {
-            assert_eq!(count_u8(&[1, 2, 3], 2), 1);
-            assert_eq!(count_u8(&[1, 2, 2], 2), 2);
+            assert_eq!(count_code(&[1, 2, 3], 2), 1);
+            assert_eq!(count_code(&[1, 2, 2], 2), 2);
+            assert_eq!(count_code(&[1, 257, 258], 2), 0);
             assert_eq!(count_str(&["a", "ab", "b"], "ab"), 1);
             assert_eq!(count_str(&["ab", "ab"], "ab"), 2);
             assert_eq!(count_str(&["abc"], "ab"), 0);
@@ -803,6 +839,67 @@ mod tests {
             basis: Basis::Certified(cert),
         };
         assert!(matches!(rec.basis, Basis::Certified(c) if c.reads.keys() == [10, 11]));
+    }
+
+    /// Every kind of basis without a certificate.
+    fn without_certificate() -> [Basis; 6] {
+        let [rib, seam] = [Owed::RibTrace, Owed::TraceAtSeam];
+        let several = Basis::Sampled { owed: rib }.join(Basis::Sampled { owed: seam });
+        assert!(matches!(several, Basis::Several(_)));
+        [
+            Basis::Measured,
+            Basis::Stated,
+            Basis::Sampled { owed: rib },
+            Basis::Deferred { owed: rib },
+            Basis::Decided { owed: rib },
+            several,
+        ]
+    }
+
+    #[test]
+    fn a_certificate_is_changed_in_place_and_nothing_else_is() {
+        let cert = Cert {
+            claim: Claim::CurveToIntersection,
+            bound: Length::from_mm(1.0e-6),
+            method: Method::Krawczyk,
+            reads: Reads::new(&[10, 11]).unwrap(),
+        };
+        let wider = |c: Cert| Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: c.bound * 2.0,
+            ..c
+        };
+        let want = Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: Length::from_mm(2.0e-6),
+            ..cert
+        };
+        assert_eq!(
+            Basis::Certified(cert).map_cert(wider),
+            Basis::Certified(want)
+        );
+        assert_eq!(Basis::Unproven(cert).map_cert(wider), Basis::Unproven(want));
+        for basis in without_certificate() {
+            let same = basis.map_cert(|_| panic!("{basis:?} has no certificate"));
+            assert_eq!(same, basis);
+        }
+    }
+
+    #[test]
+    fn a_basis_made_unproven_keeps_its_certificate_and_every_debt() {
+        let cert = Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: Length::from_mm(1.0e-7),
+            method: Method::Bernstein,
+            reads: Reads::new(&[7]).unwrap(),
+        };
+        for had in [Basis::Certified(cert), Basis::Unproven(cert)] {
+            assert_eq!(had.unproven(), Basis::Unproven(cert));
+            assert_eq!(had.unproven().proof(), None);
+        }
+        for basis in without_certificate() {
+            assert_eq!(basis.unproven(), basis);
+        }
     }
 
     /// A zero beside a debt states no accuracy; any other number, and a zero that owes

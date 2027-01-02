@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 4: surface-surface intersection (research 63 §5, research 73).
 
-**Layer:** 4 · **Path:** `scx_ssi` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 264 (264 with a doc comment)
+**Layer:** 4 · **Path:** `scx_ssi` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 265 (265 with a doc comment)
 
 ### Entry-point functions
 
@@ -163,6 +163,7 @@
 | `Implicit::axial` | `fn axial(&self) -> Option<Axial>` | [implicit.rs](../../crates/scx-ssi/src/general/implicit.rs) | The form as an `Axial`: a cylinder or cone about its frame's sensed z row, a sphere about its origin; `None` for a plane, a torus or a fitted form. |
 | `Implicit::of` | `fn of(s: &Surface) -> Option<Self>` | [implicit.rs](../../crates/scx-ssi/src/general/implicit.rs) | The form of an analytic kind; `None` for a NURBS surface (no form is proved for one) or a frame too far from orthonormal for `Self::shift`'s bound (`eta` above `1e-6`, which no frame the kinds build reaches). |
 | `Implicit::planar` | `fn planar(s: &Surface, e: &Extent2d) -> Option<Self>` | [implicit.rs](../../crates/scx-ssi/src/general/implicit.rs) | The plane of a NURBS patch over `e` whose control points all lie in one plane, to the pin's fit check (row PF2068): the pin fits a degree-1 form to every pair of NURBS patches up front (`patches::algebraic`, taken at a residual within `PROOF` of the patch's scale), which scx takes only on the Sampled tier (`Owed::FittedForm`). |
+| `Implicit::planar_paid` | `fn planar_paid<E>(s: &Surface, e: &Extent2d, pay: &mut dyn FnMut(u64) -> Result<(), E>) -> Result<Option<Self>, E>` | [implicit.rs](../../crates/scx-ssi/src/general/implicit.rs) | `Self::planar` for a caller that pays for the read or may stop it: `pay` is asked for the control points of each walk over the net before they are read, by blocks of a few hundred, by the patch and by the cell. |
 | `Implicit::plane` | `fn plane(&self) -> Option<(Point3, Vec3, f64)>` | [implicit.rs](../../crates/scx-ssi/src/general/implicit.rs) | A plane form's plane, a point of it and its unit normal (the frame's third row), with the distance within which its zero set holds the surface (the plane's `Self::shift`); `None` for any other kind. |
 | `Implicit::shift` | `fn shift(&self, rho: f64) -> f64` | [implicit.rs](../../crates/scx-ssi/src/general/implicit.rs) | A bound of the distance, in space, between the zero set of `f_used` and the kind's surface, over points within `rho` of the origin: `4 eta rho`, rounded up. |
 | `Implicit::reach` | `fn reach(&self, b: &Extent3d) -> f64` | [implicit.rs](../../crates/scx-ssi/src/general/implicit.rs) | The largest distance from the origin to a point of `b`, an upper bound. |

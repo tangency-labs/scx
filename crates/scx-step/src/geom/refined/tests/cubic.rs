@@ -99,6 +99,8 @@ fn the_corner_and_both_slopes_survive_simple_and_triple_insertion() {
         let mut reader = Reader::new(&ex, Units::default());
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::new(805),
             stop: &Stop::new(),
@@ -195,6 +197,8 @@ fn charge_the_expanded_cubic_grid_before_reading_any_control_point() {
     let mut reader = Reader::new(&ex, Units::default());
     let mut rec = Recognize {
         accuracy: Accuracy::ZERO,
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget: &mut Budget::new(804),
         stop: &Stop::new(),
@@ -343,6 +347,8 @@ fn a_long_row_of_coefficients_is_paid_for_and_can_be_stopped() {
         let axis = grid(&ex, &[901], &knots, [0.0, 1.0]).unwrap();
         let mut rec = Recognize {
             accuracy: Accuracy::ZERO,
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::new(limit),
             stop,

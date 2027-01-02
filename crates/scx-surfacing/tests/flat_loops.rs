@@ -133,7 +133,7 @@ impl Place {
         BoundaryCurve {
             source,
             order: EndOrder::G0,
-            strength: 1.0,
+            strength: None,
         }
     }
 }
@@ -597,7 +597,7 @@ fn reading_a_flat_loop_is_paid_for_by_what_its_curves_store() {
         let a = BoundaryCurve {
             source: CurveSource::Side(PatchSide::new(Curve::Nurbs(Arc::new(line)), over)),
             order: EndOrder::G0,
-            strength: 1.0,
+            strength: None,
         };
         let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
         if stopped {
@@ -934,7 +934,7 @@ fn sheet_beside(
     let curve = BoundaryCurve {
         source,
         order,
-        strength: 1.0,
+        strength: None,
     };
     (b, curve, drawn)
 }
@@ -1084,7 +1084,7 @@ fn raised(place: &Place, a: P, b: P, degree: usize) -> BoundaryCurve {
             Extent1d::new(0.0, 1.0).unwrap(),
         )),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 

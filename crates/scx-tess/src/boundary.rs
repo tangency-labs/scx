@@ -649,7 +649,7 @@ fn node_on(
     let (Some(p), Some(a), Some(b)) = (at(v), at(on.ends[0]), at(on.ends[1])) else {
         return Ok(None);
     };
-    if (scx_num::line::nearest_on_segment(p, a, b).0 - p).length() > sag + 2.0 * zone.mm() {
+    if scx_num::line::distance_to_segment(p, a, b) > sag + 2.0 * zone.mm() {
         return Ok(None);
     }
     vertex_on(on, v, wire, zone, budget, stop)

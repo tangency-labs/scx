@@ -40,6 +40,8 @@
 //!   ([`crate::crease`]'s `line_cap`).
 //!   A curved `F` is read by its normal at `v'` and takes this cap alone, where it leaves `E` at
 //!   a corner (row `PF8446`): its plane there is no face of the body to lie flush on.
+//!   Where `F` stands across the run-out and leans out further than `E`, an end wall that bends, the
+//!   finished blend is taken on up `F` from this cap, where a run-on is built there ([`crate::crease::rising`], #3610).
 //! - (3) Where no edge of `E` from `v` ends inside the band, or the face beyond is not one
 //!   plane square to `G` or leaning back, the pin's cut on `E`'s plane stands (the caller's).
 //! - An end that meets another chamfer of the same request across `E`

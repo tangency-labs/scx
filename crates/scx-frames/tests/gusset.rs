@@ -29,12 +29,13 @@ use scx_frames::gusset::{
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Region, RegionBooleanError, Segment};
 
 fn res() -> Resolution {
     Document::default().resolution()
@@ -449,6 +450,28 @@ fn split_faces_cover_as_their_union_and_a_strip_flush_with_the_edge_is_covered()
         panic!("{e:?}")
     };
     close(area, 4.0 * 10.0, "gap");
+}
+
+/// A floor with one side a cubic is valid material that the contact test does not take yet: not
+/// supported, and no defect.
+#[test]
+fn a_support_with_a_cubic_side_is_not_supported() {
+    let sides = vec![
+        Segment::line(p2(0.0, 0.0), p2(100.0, 0.0)),
+        Segment::line(p2(100.0, 0.0), p2(100.0, 100.0)),
+        Segment::cubic(
+            p2(100.0, 100.0),
+            p2(70.0, 110.0),
+            p2(30.0, 110.0),
+            p2(0.0, 100.0),
+        ),
+        Segment::line(p2(0.0, 100.0), p2(0.0, 0.0)),
+    ];
+    let a = floor(vec![Region::new(sides, Vec::new(), res()).unwrap()]);
+    let b = wall(PI / 2.0, vec![rect(0.0, 0.0, 100.0, 100.0)]);
+    let e = proved(&a, &b, dims(60.0, 40.0, 10.0), Placement::Centre).unwrap_err();
+    assert_eq!(e, GussetError::Region(RegionBooleanError::GeneralCurve));
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
 }
 
 #[test]

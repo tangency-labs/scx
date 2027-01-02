@@ -58,13 +58,11 @@ use scx_num::cert::{
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use crate::binary::{Reader, Writer};
-use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
-use crate::geom::{Record, put_all, put_sense, take_sense};
-use crate::tag::Tag;
+use crate::error::{ReadCause, ReadError, WriteError};
+use crate::geom::{Record, no_record, put_all, put_point, put_sense, take_point, take_sense};
 use crate::tags;
 use crate::text::{TextReader, TextWriter};
 use crate::wire::{Magic, Sink, Source, WrittenBy};
@@ -144,10 +142,11 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 }
 
 /// [`decode`] whose proofs and fits charge `budget` and end when `stop` is set: a record states
-/// surfaces that are proved, or built, again as they are read. Not yet within the budget nor ended
-/// by `stop`: path sweeps, canals, tapered walls, the check of a stored blend net
-/// ([`scx_surface::blend::BlendNet::from_parts`]) and the body's own finish. Reading the numbers
-/// themselves charges nothing and does not look at `stop`.
+/// surfaces that are proved, or built, again as they are read, and the body is finished within the same
+/// budget ([`scx_brep::Draft::finish_within`]). Not yet within the budget nor ended by `stop`: path
+/// sweeps, tapered walls, the check of a stored blend net
+/// ([`scx_surface::blend::BlendNet::from_parts`]), and the finish's checks of the body's geometry and
+/// orientation. Reading the numbers themselves charges nothing and does not look at `stop`.
 ///
 /// # Errors
 ///
@@ -319,30 +318,6 @@ tags! {
     }
 }
 
-/// [`Owed`] on the wire: the proof a [`Basis::Sampled`] record owes, a [`Basis::Deferred`]
-/// one skipped, or the site a [`Basis::Decided`] one was decided at. Each kind's byte and word
-/// are fixed in `scx-num`'s table of kinds (`Owed::record_code`, `Owed::record_word`), so a new
-/// kind needs nothing here.
-impl Tag for Owed {
-    const RECORD: &'static str = "owed";
-
-    fn code(self) -> u8 {
-        self.record_code()
-    }
-
-    fn from_code(code: u8) -> Option<Self> {
-        Self::from_record_code(code)
-    }
-
-    fn name(self) -> &'static str {
-        self.record_word()
-    }
-
-    fn from_name(name: &str) -> Option<Self> {
-        Self::from_record_word(name)
-    }
-}
-
 tags! {
     /// [`Claim`] on the wire, the edge end folded in.
     enum ClaimKind: "claim" {
@@ -402,7 +377,7 @@ fn put_body<S: Sink>(b: &Brep, w: &mut S) -> Result<(), WriteError> {
             .map(scx_brep::Vertex::record)
     });
     w.slots(vertices, |w, v| {
-        put_point3(w, v.point)?;
+        put_point(w, v.point)?;
         put_recorded(w, v.accuracy.as_deref())
     })?;
     w.line();
@@ -427,7 +402,7 @@ fn put_body<S: Sink>(b: &Brep, w: &mut S) -> Result<(), WriteError> {
         w.u32(*i);
         w.tag(ContactKind::LinePiece);
         for p in piece.ends() {
-            put_point3(w, p)?;
+            put_point(w, p)?;
         }
         let edges: Vec<EdgeId> = b.removed_along(*i as usize).collect();
         w.list(&edges, |w, e| {
@@ -444,7 +419,7 @@ fn put_body<S: Sink>(b: &Brep, w: &mut S) -> Result<(), WriteError> {
         w.line();
         w.u32(*i);
         w.list(runs, |w, r| {
-            put_point3(w, r.at())?;
+            put_point(w, r.at())?;
             for wall in r.walls() {
                 Surface::Cylinder(wall).put(w)?;
             }
@@ -457,11 +432,11 @@ fn put_note<S: Sink>(w: &mut S, n: Basis) -> Result<(), WriteError> {
     match n {
         Basis::Sampled { owed } => {
             w.tag(NoteKind::Sampled);
-            w.tag(owed);
+            w.owed(owed);
         }
         Basis::Decided { owed } => {
             w.tag(NoteKind::Decided);
-            w.tag(owed);
+            w.owed(owed);
         }
         // `Brep::noted` holds no other basis.
         Basis::Measured
@@ -470,10 +445,7 @@ fn put_note<S: Sink>(w: &mut S, n: Basis) -> Result<(), WriteError> {
         | Basis::Stated
         | Basis::Deferred { .. }
         | Basis::Several(_) => {
-            return Err(WriteError::new(
-                w.at(),
-                WriteCause::NoRecord { record: "note" },
-            ));
+            return Err(no_record(w, "note"));
         }
     }
     Ok(())
@@ -487,16 +459,13 @@ fn put_removed<S: Sink>(w: &mut S, r: &Removed) -> Result<(), WriteError> {
         Removal::Rounded => RemovalKind::Rounded,
         // A way out added to `scx-brep` after this format.
         _ => {
-            return Err(WriteError::new(
-                w.at(),
-                WriteCause::NoRecord { record: "removal" },
-            ));
+            return Err(no_record(w, "removal"));
         }
     });
     put_all(w, &[r.area, r.bound])?;
     w.bool(r.owed.is_some());
     if let Some(owed) = r.owed {
-        w.tag(owed);
+        w.owed(owed);
     }
     Ok(())
 }
@@ -564,14 +533,6 @@ fn put_edge<S: Sink>(w: &mut S, g: &EdgeGeom, fins: &[Fin]) -> Result<(), WriteE
     })
 }
 
-fn put_point3<S: Sink>(w: &mut S, p: Point3) -> Result<(), WriteError> {
-    put_all(w, &[p.x, p.y, p.z])
-}
-
-fn take_point3<R: Source>(r: &mut R) -> Result<Point3, ReadError> {
-    Ok(Point3::new(r.f64()?, r.f64()?, r.f64()?))
-}
-
 fn put_interval<S: Sink>(w: &mut S, e: Extent1d) -> Result<(), WriteError> {
     put_all(w, &[e.min(), e.max()])
 }
@@ -596,15 +557,15 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
         }
         Basis::Sampled { owed } => {
             w.tag(BasisKind::Sampled);
-            w.tag(owed);
+            w.owed(owed);
         }
         Basis::Deferred { owed } => {
             w.tag(BasisKind::Deferred);
-            w.tag(owed);
+            w.owed(owed);
         }
         Basis::Decided { owed } => {
             w.tag(BasisKind::Decided);
-            w.tag(owed);
+            w.owed(owed);
         }
         Basis::Several(several) => {
             w.tag(BasisKind::Several);
@@ -627,14 +588,11 @@ fn put_debt<S: Sink>(w: &mut S, debt: Basis) -> Result<(), WriteError> {
         | Basis::Unproven(_)
         | Basis::Stated
         | Basis::Several(_) => {
-            return Err(WriteError::new(
-                w.at(),
-                WriteCause::NoRecord { record: "debt" },
-            ));
+            return Err(no_record(w, "debt"));
         }
     };
     w.tag(kind);
-    w.tag(owed);
+    w.owed(owed);
     Ok(())
 }
 
@@ -728,7 +686,7 @@ fn take_body<R: Source + Clone>(
             let bad = || ReadError::new(at, ReadCause::BadRemoved);
             let feature = r.u32()?;
             let ends = match r.tag()? {
-                ContactKind::LinePiece => [take_point3(r)?, take_point3(r)?],
+                ContactKind::LinePiece => [take_point(r)?, take_point(r)?],
             };
             let named = r.list(|r| r.u32().map(EdgeId::from_raw))?;
             // A feature, a piece of a line and edges the body has.
@@ -816,10 +774,11 @@ fn take_body<R: Source + Clone>(
     }
     // A claim that the sides hold is proved here, as by any `finish`; a body that makes none
     // is checked for everything else and keeps making none.
+    let (budget, stop) = r.work();
     let finished = if sides_hold {
-        d.finish(&doc)
+        d.finish_within(&doc, budget, stop)
     } else {
-        d.finish_unoriented(&doc)
+        d.finish_unoriented_within(&doc, budget, stop)
     };
     match finished {
         Ok((body, _)) => Ok(body),
@@ -916,7 +875,7 @@ fn take_edge<R: Source>(r: &mut R) -> Result<EdgeEntry, ReadError> {
 }
 
 fn take_vertex<R: Source>(r: &mut R) -> Result<VertexRecord, ReadError> {
-    let mut v = VertexRecord::new(take_point3(r)?);
+    let mut v = VertexRecord::new(take_point(r)?);
     v.accuracy = take_recorded(r)?;
     Ok(v)
 }
@@ -952,7 +911,7 @@ fn take_crossing_runs<R: Source>(
         let runs = r.list(|r| {
             let at = r.at();
             let bad = || ReadError::new(at, ReadCause::BadCrossingRun);
-            let point = take_point3(r)?;
+            let point = take_point(r)?;
             let mut wall = || match Surface::take(r)? {
                 Surface::Cylinder(c) => Ok(c),
                 _ => Err(bad()),
@@ -987,8 +946,8 @@ fn take_crossing_runs<R: Source>(
 fn take_note<R: Source>(r: &mut R) -> Result<(usize, Basis), ReadError> {
     let at = r.at();
     let note = match r.tag()? {
-        NoteKind::Sampled => Basis::Sampled { owed: r.tag()? },
-        NoteKind::Decided => Basis::Decided { owed: r.tag()? },
+        NoteKind::Sampled => Basis::Sampled { owed: r.owed()? },
+        NoteKind::Decided => Basis::Decided { owed: r.owed()? },
     };
     Ok((at, note))
 }
@@ -1007,7 +966,7 @@ fn take_removed<R: Source>(r: &mut R, version: u16) -> Result<Removed, ReadError
         return Err(ReadError::new(at, ReadCause::BadRemoved));
     }
     let owed = if version >= REMOVED_OWED_SINCE {
-        if r.bool()? { Some(r.tag()?) } else { None }
+        if r.bool()? { Some(r.owed()?) } else { None }
     } else {
         // Known exact: the flat is the round's.
         (how != Removal::Rounded).then_some(Owed::LegacyRemoved)
@@ -1046,9 +1005,9 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
         BasisKind::Stated => Basis::Stated,
         BasisKind::Certified => Basis::Certified(take_cert(r)?),
         BasisKind::Unproven => Basis::Unproven(take_cert(r)?),
-        BasisKind::Sampled => Basis::Sampled { owed: r.tag()? },
-        BasisKind::Deferred => Basis::Deferred { owed: r.tag()? },
-        BasisKind::Decided => Basis::Decided { owed: r.tag()? },
+        BasisKind::Sampled => Basis::Sampled { owed: r.owed()? },
+        BasisKind::Deferred => Basis::Deferred { owed: r.owed()? },
+        BasisKind::Decided => Basis::Decided { owed: r.owed()? },
         BasisKind::Several => take_several(r)?,
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))
@@ -1060,9 +1019,9 @@ fn take_several<R: Source>(r: &mut R) -> Result<Basis, ReadError> {
     let at = r.at();
     let read = r.list(|r| {
         Ok(match r.tag()? {
-            DebtKind::Sampled => Basis::Sampled { owed: r.tag()? },
-            DebtKind::Decided => Basis::Decided { owed: r.tag()? },
-            DebtKind::Deferred => Basis::Deferred { owed: r.tag()? },
+            DebtKind::Sampled => Basis::Sampled { owed: r.owed()? },
+            DebtKind::Decided => Basis::Decided { owed: r.owed()? },
+            DebtKind::Deferred => Basis::Deferred { owed: r.owed()? },
         })
     })?;
     let debts = (read.iter()).fold(Debts::default(), |all, b| all.with(b.debts()));

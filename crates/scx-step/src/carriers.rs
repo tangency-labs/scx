@@ -2,7 +2,7 @@
 //! Part 42 curves and surfaces, as `scx-p21` holds them, into the kernel's kinds: the STEP
 //! build's own conversion, public for another front end whose carriers are the same (scx-cadir's
 //! neutral model, research 86 CD2), so a body read from either source is made of the same
-//! geometry: the same quadric recognition within the allowance, the same swept and offset
+//! geometry: the same quadric recognition within the resolution, the same swept and offset
 //! closed forms, a cone kept a cone, and the same typed refusals.
 //!
 //! Values are in millimetres (the p21 reader scales a file's lengths before this step). An
@@ -15,7 +15,7 @@ use scx_p21::part42::geom;
 use scx_surface::Surface;
 
 use crate::BuildError;
-pub use crate::geom::{Hull, Recognize};
+pub use crate::geom::{Hull, Recognize, Rim};
 use crate::write::Unwritable;
 
 /// The curve `c` is, named `entity` in an error.
@@ -42,7 +42,7 @@ pub fn edge_curve(entity: u64, c: &geom::Curve) -> Result<(Curve, bool), BuildEr
 }
 
 /// The surface `s` is, and where it is built as another kind than written (a B-spline proved a
-/// quadric within `rec.accuracy`), the proved deviation from the written one; named `entity`
+/// quadric within `rec.kind`), the proved deviation from the written one; named `entity`
 /// in an error.
 ///
 /// # Errors
