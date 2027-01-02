@@ -10616,6 +10616,8 @@ struct Heights {
 /// past it, and `None` says that the fill ends below the bore's floor, so nothing stands in it. That is so of a
 /// boss `put_back` with its bores open; in one that stayed on the body the deletion filled the bore, and the prism
 /// always goes.
+/// The prism of a cut that leans along its own walls ([`Through::slants`]) goes past the front of its walls' boxes at least:
+/// its mouth may reach further out than the fill.
 /// A hole in a round rolled onto ([`rolled`]) is read from its mouth: the prism always goes, past the front of
 /// its walls' certified boxes, which hold the whole mouth.
 ///
@@ -10650,6 +10652,7 @@ fn fill_heights(
         blind,
         base,
         along,
+        slants,
         ..
     }) = &f.through
     else {
@@ -10757,6 +10760,9 @@ fn fill_heights(
     let fill = if on_boss {
         let mouth = if on_round { front } else { 0.0 };
         fill.max(mouth + PAST_MOUTH * body.resolution().zone().mm())
+    } else if *slants && front >= fill {
+        // the mouth leans to the run, and its upper rim may lie past the fill: the run clears all of it
+        front + PAST_MOUTH * body.resolution().zone().mm()
     } else {
         fill
     };
