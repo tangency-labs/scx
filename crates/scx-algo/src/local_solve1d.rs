@@ -688,6 +688,10 @@ impl<C: Converged1d> LocalSolve1d<C> {
     /// (`SolveByBisection`). `f` returns `F`. A midpoint that [converges](Converged1d) or
     /// has `F = 0` ends the search.
     ///
+    /// Where no float is left between the two ends, the end with the smaller `|F|` is the answer.
+    /// Where both are as far from 0, it is their middle with the mean of their values, 0: there
+    /// [`Sample::f`] is not `F(t)`, and a jump over 0 by equal amounts reads like a root.
+    ///
     /// # Errors
     ///
     /// A failed evaluation ([`SolveError::call`]).
@@ -1636,6 +1640,9 @@ mod tests {
                 assert!(calls <= most, "{at} {below}: {calls} calls");
                 let near = [at.next_down(), at, at.next_up()];
                 assert!(near.contains(&r.t), "{at} {below}: {}", r.t);
+                // equally far from 0 on both sides: the mean, which `F` never takes
+                let f = if below == -1.0 { 0.0 } else { 1.0 };
+                assert_eq!(r.f, f, "{at} {below}");
             }
         }
     }
