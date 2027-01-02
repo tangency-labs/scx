@@ -3750,7 +3750,8 @@ fn joints_meeting_end_to_end_are_one_stretch() {
 /// The joint line of a web on a base (x = 45, z = 10, y from 0 to 100), one or both of the
 /// edges along it in two pieces. Pieces that end at the same places are one joint each; those
 /// that end elsewhere share a stretch without being one joint, and are refused, whichever part
-/// comes first: weld beads along both would run twice over that stretch.
+/// comes first: weld beads along both would run twice over that stretch. A piece that lies
+/// along a longer one of the other part is that joint, found once.
 #[test]
 fn joints_overlapping_only_in_part_are_refused() {
     let d = doc();
@@ -3769,23 +3770,28 @@ fn joints_overlapping_only_in_part_are_refused() {
     };
     let base = slab([0.0; 3], [45.0, LENGTH, 10.0]);
     let web = slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]);
-    // the cuts of the web's edge and of the base's (in y), and the joints or none
+    // the cuts of the web's edge and of the base's (in y), and where one joint found ends and
+    // the next begins, or none
     for (on_web, on_base, want) in [
-        (&[][..], &[][..], Some(1)),
-        (&[30.0][..], &[30.0][..], Some(2)),
-        (&[30.0, 70.0][..], &[30.0, 70.0][..], Some(3)),
+        (&[][..], &[][..], Some(&[][..])),
+        (&[30.0][..], &[30.0][..], Some(&[30.0][..])),
+        (
+            &[30.0, 70.0][..],
+            &[30.0, 70.0][..],
+            Some(&[30.0, 70.0][..]),
+        ),
         (&[30.0][..], &[60.0][..], None),
-        (&[30.0][..], &[][..], None),
-        (&[][..], &[30.0][..], None),
-        (&[30.0, 70.0][..], &[30.0][..], None),
-        (&[30.0, 70.0][..], &[70.0][..], None),
+        (&[30.0][..], &[][..], Some(&[][..])),
+        (&[][..], &[30.0][..], Some(&[][..])),
+        (&[30.0, 70.0][..], &[30.0][..], Some(&[30.0][..])),
+        (&[30.0, 70.0][..], &[70.0][..], Some(&[70.0][..])),
     ] {
         let (w, b) = (split(&web, on_web), split(&base, on_base));
         let side = face_at(&w, [45.0, 0.0, 0.0], Vec3::X);
         let top = face_at(&b, [0.0, 0.0, 10.0], Vec3::Z);
         for (parts, faces) in [([&w, &b], [side, top]), ([&b, &w], [top, side])] {
             let got = joints_between(parts, faces, &cx);
-            let Some(count) = want else {
+            let Some(between) = want else {
                 assert_eq!(
                     got.err(),
                     Some(JointError::OverlapInPart),
@@ -3803,10 +3809,10 @@ fn joints_overlapping_only_in_part_are_refused() {
                 })
                 .collect();
             spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            assert_eq!(spans.len(), count, "{on_web:?} {on_base:?}");
+            assert_eq!(spans.len(), between.len() + 1, "{on_web:?} {on_base:?}");
             let stops: Vec<f64> = [0.0]
                 .into_iter()
-                .chain(on_web.iter().copied())
+                .chain(between.iter().copied())
                 .chain([LENGTH])
                 .collect();
             for (span, stop) in spans.iter().zip(stops.windows(2)) {

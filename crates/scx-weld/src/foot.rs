@@ -66,6 +66,7 @@ use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::onward::FacesWithHoles;
 use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
 use crate::section::{Crown, Legs};
+use crate::stretch::{Cuts, cuts_on};
 
 mod bound;
 mod clear;
@@ -424,12 +425,8 @@ pub(crate) fn end_of_faces(
         return Err(BeadError::Unsupported(BeadUnsupported::FacesLegs));
     };
     let sagitta = legs_and_sagitta(l, crown, cx.doc.resolution().zone())?;
-    Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?.end_reading(
-        at_start,
-        sagitta,
-        &mut budget,
-        cx,
-    )
+    let (joint, _) = Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?;
+    joint.end_reading(at_start, sagitta, &mut budget, cx)
 }
 
 /// Which toes of the bead along `asked.edge` of `body` (its legs, two distances) lie over a
@@ -467,7 +464,7 @@ pub(crate) fn holes_under_faces(
     cx: &Cx<'_>,
 ) -> Result<[bool; 2], BeadError> {
     let mut budget = cx.budget();
-    let joint = Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?;
+    let (joint, _) = Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?;
     let plan = joint.plan(run);
     joint.strips_over_holes(&plan.within, &mut budget, cx)
 }
@@ -835,12 +832,13 @@ fn in_domain(domain: &ParamDomain, t: f64) -> bool {
 /// share no edge. The first leg runs along the first face. Both parts are only read.
 ///
 /// Each toe's side is read from its own face at the middle of the joint: the side `s` of
-/// `s (n × e)` (`n` the surface's normal, `e` the joint's tangent) along which the face
-/// holds the point [`FIT`] from the joint; where it holds both (the joint runs inside it),
-/// the side heading to the other face's outer side. Then at 11 stations, the ends included,
-/// each face holds its side's step and each toe heads to the other face's outer side past
-/// the angle zero (an inside corner). Read at stations, not proved between them: the bead's
-/// fitted edges are recorded owed [`Owed::FacesJoint`]. A joint whose ends meet within the
+/// `s (n × e)` (`n` the surface's normal, `e` the joint's tangent) heading to the other face's
+/// outer side where the face lies beside the joint there, else the other
+/// ([`Joint::side_beside`]). Then at 11 stations, the ends included, each toe heads to the
+/// other face's outer side past the angle zero (an inside corner). Read at stations, not proved
+/// between them: the bead's fitted edges are recorded owed [`Owed::FacesJoint`]. An opening of
+/// either face under a span is found from where the joint meets the face's boundary, not at the
+/// stations ([`Joint::on_faces_over`]), and refused. A joint whose ends meet within the
 /// resolution's zone is a ring. The joint must lie on each surface within the zone at the
 /// stations.
 ///
@@ -869,9 +867,10 @@ pub(crate) fn bead_between(
         return Err(BeadError::Unsupported(BeadUnsupported::FacesLegs));
     };
     let sagitta = legs_and_sagitta(l, crown, zone)?;
-    let mut joint = Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?;
+    let (mut joint, on) = Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?;
     joint.cuts = cuts.to_vec();
     let plan = joint.plan(run);
+    joint.on_faces_over(&plan.within, &on, &mut budget, cx)?;
     joint.within.clone_from(&plan.within);
     if let Err(refused) = joint.check(sagitta, &plan, true, &mut budget, cx) {
         // a toe off its flat face over a round: carried over it where nothing else shapes
@@ -942,21 +941,32 @@ fn carried_between(
 }
 
 /// Whether `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` meet along `curve` over
-/// `interval` in an inside corner a bead can fill (the pin's `FootBlend::of_faces` as its
-/// `joints_between` asks it): `Ok` when they do; a refusal is the statement that they do not.
+/// `interval`, a piece of an edge that no boundary of theirs crosses
+/// ([`crate::stretch::cuts_on`]), in an inside corner a bead can fill (the pin's
+/// `FootBlend::of_faces` as its `joints_between` asks it). Each face has to lie immediately
+/// beside the piece on its toe's side ([`Cuts::sides`] of `cuts`, each face's own).
 ///
 /// # Errors
 ///
-/// Those of [`bead_between`] before its legs and toes are read.
+/// The budget's and the caller's stop, and a defect of the joint's reading; a refusal is the
+/// answer that they do not meet.
 pub(crate) fn faces_meet(
     parts: [&Brep; 2],
     faces: [FaceId; 2],
     curve: &Curve,
     interval: Extent1d,
+    cuts: [&Cuts; 2],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<(), BeadError> {
-    Joint::sides_of_faces(parts, faces, curve, interval, budget, cx).map(|_| ())
+) -> Result<bool, BeadError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let read = Joint::between_faces(parts, faces, curve, interval, budget, cx)
+        .and_then(|mut joint| joint.read_sides(zone, cuts, budget, cx));
+    match read {
+        Ok(()) => Ok(true),
+        Err(BeadError::Refused(_) | BeadError::Unsupported(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// The angle (radians, in `(0, π)`) between `faces[0]` of `parts[0]` and `faces[1]` of
@@ -975,7 +985,7 @@ pub(crate) fn faces_angle(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<f64, BeadError> {
-    let joint = Joint::sides_of_faces(parts, faces, curve, interval, budget, cx)?;
+    let (joint, _) = Joint::sides_of_faces(parts, faces, curve, interval, budget, cx)?;
     let zone = cx.doc.resolution().zone().mm();
     let (root, tangent) = joint
         .root_at(0.5 * (joint.lo + joint.hi))
@@ -990,7 +1000,8 @@ pub(crate) fn faces_angle(
 
 impl<'a> Joint<'a> {
     /// The joint between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` along `curve`
-    /// over `interval`, its sides read ([`bead_between`] says which errors).
+    /// over `interval`, its sides read, and where each face's boundary meets it
+    /// ([`bead_between`] says which errors).
     fn of_faces(
         parts: [&'a Brep; 2],
         faces: [FaceId; 2],
@@ -999,22 +1010,38 @@ impl<'a> Joint<'a> {
         interval: Extent1d,
         budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<Self, BeadError> {
+    ) -> Result<(Self, [Cuts; 2]), BeadError> {
         let Legs::Distances(legs) = legs else {
             return Err(BeadError::Unsupported(BeadUnsupported::FacesLegs));
         };
-        let mut joint = Self::sides_of_faces(parts, faces, curve, interval, budget, cx)?;
+        let (mut joint, cuts) = Self::sides_of_faces(parts, faces, curve, interval, budget, cx)?;
         let [first, second] = &mut joint.supports;
         let [l1, l2] = legs;
         first.leg = l1.mm();
         second.leg = l2.mm();
-        Ok(joint)
+        Ok((joint, cuts))
     }
 
     /// [`Joint::of_faces`] before its legs are set (each 0, as [`Joint::of_edge`] reads its
-    /// sides): whether the faces meet along `curve` in an inside corner, the pin's
-    /// `FootBlend::of_faces` as `joints_between` asks it.
+    /// sides), with each face's cuts: whether the faces meet along `curve` in an inside corner,
+    /// the pin's `FootBlend::of_faces` as `joints_between` asks it.
     fn sides_of_faces(
+        parts: [&'a Brep; 2],
+        faces: [FaceId; 2],
+        curve: &'a Curve,
+        interval: Extent1d,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(Self, [Cuts; 2]), BeadError> {
+        let mut joint = Self::between_faces(parts, faces, curve, interval, budget, cx)?;
+        let cuts = joint.cuts_of_faces(budget, cx)?;
+        let zone = cx.doc.resolution().zone().mm();
+        joint.read_sides(zone, cuts.each_ref(), budget, cx)?;
+        Ok((joint, cuts))
+    }
+
+    /// The joint between two faces along `curve` over `interval`, its sides not read.
+    fn between_faces(
         parts: [&'a Brep; 2],
         faces: [FaceId; 2],
         curve: &'a Curve,
@@ -1069,7 +1096,7 @@ impl<'a> Joint<'a> {
         }
         let [first, second] = <[Support<'_>; 2]>::try_from(supports)
             .map_err(|_| BeadError::Defect(BeadDefect::Station))?;
-        let mut joint = Joint {
+        let joint = Joint {
             edge: None,
             curve,
             lo,
@@ -1081,7 +1108,6 @@ impl<'a> Joint<'a> {
             cuts: Vec::new(),
             owed: Owed::FacesJoint,
         };
-        joint.read_sides(zone.mm(), budget, cx)?;
         Ok(joint)
     }
 }
@@ -1536,39 +1562,154 @@ impl Joint<'_> {
         Ok((uv, n.cross(tangent), out))
     }
 
-    /// Whether support `i`'s face holds the point of its surface [`FIT`] from `root` along
-    /// `dir` (`uv` the root's parameters there).
-    fn holds(
-        &self,
-        i: usize,
-        root: Point3,
-        uv: Point2,
-        dir: Vec3,
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<bool, BeadError> {
-        let (Some(sup), Some(step)) = (self.supports.get(i), dir.normalized()) else {
-            return Ok(false);
-        };
-        let point = root + step.as_vec() * FIT;
-        let Some(q) = dropped(sup.surface, point, Some(uv), budget, cx)? else {
-            return Ok(false);
-        };
-        // the drop stops at the surface's domain: a step past its rim lands back on the rim
-        // (on the face's edge, held), so the step must be where it was dropped from
-        let Some((p, _, _)) = partials(sup.surface, q) else {
-            return Ok(false);
-        };
-        // on the face, its edges included (the pin's `face_holds`): a step at the joint's end
-        // lands on the face's end edge, which the uv test alone may read a rounding outside
-        // (a part turned and read back)
-        Ok(p.distance(point) <= 0.5 * FIT && !Self::toe_outside(sup, q, p, false, budget, cx)?)
+    /// Where each face's boundary, and that of the faces it runs on onto past a split, meets
+    /// the joint ([`crate::stretch::cuts_on`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::onward_of`] and [`crate::stretch::cuts_on`].
+    fn cuts_of_faces(&self, budget: &mut Budget, cx: &Cx<'_>) -> Result<[Cuts; 2], BeadError> {
+        let over =
+            Extent1d::new(self.lo, self.hi).ok_or(BeadError::Refused(BeadRefusal::JointCurve))?;
+        let [first, second] = self.supports.each_ref().map(|sup| {
+            let mut rims = vec![sup.face];
+            rims.extend(Self::onward_of(sup, budget, cx)?.iter().map(|(f, _)| *f));
+            cuts_on(sup.body, &rims, self.curve, over, budget, cx)
+        });
+        Ok([first?, second?])
     }
 
-    /// Reads each support's side from its face at the joint's middle, then checks at the
-    /// side stations that each face holds its side's step and that each toe heads to the
+    /// The side support `i` lies on: `heading` (the way its toe has to go) where its face lies
+    /// on that hand of a piece of the joint between two of `cuts`, the other where it lies only
+    /// there, and `None` where it lies beside no piece. The pieces are read from the joint's
+    /// middle outwards, so a joint asked over spans that leave an opening out has its side
+    /// wherever the opening lies.
+    fn side_beside(
+        &self,
+        i: usize,
+        heading: f64,
+        cuts: &Cuts,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<f64>, BeadError> {
+        let Some(sup) = self.supports.get(i) else {
+            return Ok(None);
+        };
+        if cuts.past_seam(self.hi) {
+            // a piece over the seam of the closed edge it is asked of, as [`Cuts::pieces`] has it
+            let [left, right] = cuts.sides(sup.body, self.curve, [self.lo, self.hi], budget, cx)?;
+            let on = |left_hand: bool| if left_hand { left } else { right };
+            return Ok(if on(heading > 0.0) {
+                Some(heading)
+            } else {
+                on(heading <= 0.0).then_some(-heading)
+            });
+        }
+        let middle = 0.5 * (self.lo + self.hi);
+        let next = cuts.at.partition_point(|&t| t <= middle);
+        let (below, above) = cuts.at.split_at(next);
+        let mut above = above.iter().copied();
+        let mut below = below.iter().rev().copied();
+        let (mut lo, mut hi) = (middle, middle);
+        let mut piece = below.next().zip(above.next());
+        let mut up = true;
+        let mut other = false;
+        while let Some((a, b)) = piece {
+            cx.stop.check().map_err(|_| BeadError::Stopped)?;
+            budget.charge(1)?;
+            (lo, hi) = (lo.min(a), hi.max(b));
+            let (a, b) = (a.max(self.lo), b.min(self.hi));
+            if b - a > self.gap() {
+                let [left, right] = cuts.sides(sup.body, self.curve, [a, b], budget, cx)?;
+                let (held, beside) = if heading > 0.0 {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                if held {
+                    return Ok(Some(heading));
+                }
+                other |= beside;
+            }
+            let mut step = |up: bool| {
+                if up {
+                    above.next().filter(|_| hi < self.hi).map(|t| (hi, t))
+                } else {
+                    below.next().filter(|_| lo > self.lo).map(|t| (t, lo))
+                }
+            };
+            piece = step(up).or_else(|| step(!up));
+            up = !up;
+        }
+        Ok(other.then_some(-heading))
+    }
+
+    /// Checks that both faces lie beside the joint, each on its support's side, all along the
+    /// spans `within`: each piece between two of `cuts` ([`Self::cuts_of_faces`]) that a span
+    /// reaches is read once ([`Cuts::sides`]), so an opening is found however narrow. A span
+    /// that reaches into a piece by less than the zone does not reach it, and a piece at an end
+    /// of an open joint no longer than four margins is the end's own rounding and is let be.
+    ///
+    /// # Errors
+    ///
+    /// [`BeadRefusal::JointOffFace`] with the face that is missing beside a piece; those of the
+    /// reading.
+    fn on_faces_over(
+        &self,
+        within: &[[f64; 2]],
+        cuts: &[Cuts; 2],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
+        for (sup, cuts) in self.supports.iter().zip(cuts) {
+            let end = 4.0 * crate::stretch::margin(sup.body);
+            let zone = crate::stretch::ONE_CUT * sup.body.resolution().zone().mm();
+            budget.charge((cuts.at.len() + 2 * within.len()) as u64)?;
+            // on a closed joint the spans are there a round on too, for the piece over its seam,
+            // and the two that meet at the seam are one
+            let mut spans = within.to_vec();
+            if let (true, Some(&first), Some(&last)) = (cuts.ring, within.first(), within.last()) {
+                let round = self.hi - self.lo;
+                if self.is_ring(first) || self.meets_across_seam(within) {
+                    spans.push([last[0], first[1] + round]);
+                }
+                spans.extend(within.iter().map(|s| s.map(|t| t + round)));
+            }
+            for [a, b] in cuts.pieces() {
+                cx.stop.check().map_err(|_| BeadError::Stopped)?;
+                budget.charge(spans.len() as u64)?;
+                let at_end = !cuts.ring && (a == self.lo || b == self.hi);
+                if at_end && crate::stretch::shorter(self.curve, a, b, end) {
+                    continue;
+                }
+                let reached = spans
+                    .iter()
+                    .map(|&[from, to]| [a.max(from), b.min(to)])
+                    .any(|[from, to]| to > from && !cuts.shorter(self.curve, [from, to], zone));
+                if !reached {
+                    continue;
+                }
+                let [left, right] = cuts.sides(sup.body, self.curve, [a, b], budget, cx)?;
+                if !(if sup.side > 0.0 { left } else { right }) {
+                    return Err(BeadError::Refused(BeadRefusal::JointOffFace {
+                        face: sup.face,
+                    }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads each support's side ([`Self::side_beside`], on `cuts` of its face), then checks at
+    /// the side stations that the joint lies on both surfaces and that each toe heads to the
     /// other face's outer side (the pin's `of_faces`, [`bead_between`]).
-    fn read_sides(&mut self, tol: f64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), BeadError> {
+    fn read_sides(
+        &mut self,
+        tol: f64,
+        cuts: [&Cuts; 2],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
         let faces = self.supports.each_ref().map(|s| s.face);
         let off = |i: usize| {
             BeadError::Refused(BeadRefusal::JointOffFace {
@@ -1583,25 +1724,17 @@ impl Joint<'_> {
         let r1 = self.read_support(0, root, tangent, None, tol, budget, cx)?;
         let r2 = self.read_support(1, root, tangent, None, tol, budget, cx)?;
         let mut sides = [1.0_f64; 2];
-        for (i, (side, ((uv, a, _), (_, _, other)))) in
-            sides.iter_mut().zip([(r1, r2), (r2, r1)]).enumerate()
+        for (i, ((side, cuts), ((_, a, _), (_, _, other)))) in sides
+            .iter_mut()
+            .zip(cuts)
+            .zip([(r1, r2), (r2, r1)])
+            .enumerate()
         {
-            *side = match (
-                self.holds(i, root, uv, a, budget, cx)?,
-                self.holds(i, root, uv, -a, budget, cx)?,
-            ) {
-                (true, false) => 1.0,
-                (false, true) => -1.0,
-                // the joint runs inside the face: the toe heads to the other face's outer side
-                (true, true) => {
-                    if a.dot(other) < 0.0 {
-                        -1.0
-                    } else {
-                        1.0
-                    }
-                }
-                (false, false) => return Err(off(i)),
-            };
+            // a toe heads to the other face's outer side
+            let heading = if a.dot(other) < 0.0 { -1.0 } else { 1.0 };
+            *side = self
+                .side_beside(i, heading, cuts, budget, cx)?
+                .ok_or_else(|| off(i))?;
         }
         let [mut near1, mut near2] = [Some(r1.0), Some(r2.0)];
         for j in 0..=SIDE_STATIONS {
@@ -1612,13 +1745,8 @@ impl Joint<'_> {
             let r1 = self.read_support(0, root, tangent, near1, tol, budget, cx)?;
             let r2 = self.read_support(1, root, tangent, near2, tol, budget, cx)?;
             (near1, near2) = (Some(r1.0), Some(r2.0));
-            for (i, (side, ((uv, a, _), (_, _, other)))) in
-                sides.iter().zip([(r1, r2), (r2, r1)]).enumerate()
-            {
+            for (side, ((_, a, _), (_, _, other))) in sides.iter().zip([(r1, r2), (r2, r1)]) {
                 let into = a * *side;
-                if !self.holds(i, root, uv, into, budget, cx)? {
-                    return Err(off(i));
-                }
                 // the sine of the toe's heading off the other face, out of its material
                 let rise = into
                     .normalized()
@@ -2147,7 +2275,7 @@ impl Joint<'_> {
             else {
                 continue;
             };
-            if !self.excused(at, legs) && Self::toe_outside(sup, uv, at, true, budget, cx)? {
+            if !self.excused(at, legs) && Self::toe_outside(sup, uv, at, budget, cx)? {
                 return Err(self.toe_off(i, leg, at, plan, budget, cx)?);
             }
         }
@@ -2478,26 +2606,19 @@ impl Joint<'_> {
     /// and off every face it runs on onto past a split of it ([`Self::onward_of`], their
     /// holes left out). A toe at a corner's end lies on the neighbouring wall's foot, the
     /// face's edge, which the uv test alone may read a rounding error outside. The edges are
-    /// read only for a toe the uv test puts outside. With `over_holes`, a toe over a hole of
-    /// the face ([`Self::holes_of`]) is on it (the pin's station toes, `face_holds_except`,
-    /// #29090); without, the face's holes count (the side's step beside the root, read as
-    /// the pin's `of_faces` reads it).
+    /// read only for a toe the uv test puts outside. A toe over a hole of the face
+    /// ([`Self::holes_of`]) is on it (the pin's station toes, `face_holds_except`, #29090).
     pub(super) fn toe_outside(
         sup: &Support<'_>,
         uv: Point2,
         at: Point3,
-        over_holes: bool,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<bool, BeadError> {
         if !Self::toe_off_face(sup, uv) {
             return Ok(false);
         }
-        let holes = if over_holes {
-            Self::holes_of(sup, budget, cx)?
-        } else {
-            &[]
-        };
+        let holes = Self::holes_of(sup, budget, cx)?;
         if crate::onward::on_face_over_holes(sup.body, sup.face, holes, at, budget, cx.stop)? {
             return Ok(false);
         }

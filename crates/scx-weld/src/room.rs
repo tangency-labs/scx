@@ -22,7 +22,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::corner::WallCut;
@@ -316,43 +316,117 @@ fn waves(
     Some((line, s, w, lo, hi))
 }
 
+/// What [`crossings`] finds of a face's trims on the joint line.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Crossings {
+    /// Where the trims meet the line, as values of `s`.
+    pub at: Vec<f64>,
+    /// The uses whose trims come within the zone of the line over some length of it, each
+    /// with a range of `s` that holds all of that length (it may hold more).
+    pub near: Vec<(EdgeId, Sense, [f64; 2])>,
+}
+
 /// Where the trims of `face` meet the joint line `strip.start + s strip.along` in the face's
 /// plane, as values of `s`, in closed form (the pin's `stretches_on` reads 65 stations for
 /// them, #27265): the roots of each trim's `w`, and each trim end within the zone of the
 /// line (a vertex on it, or a trim along it); a free-form trim's by its hulls
-/// ([`free_crossings`]). `None` where a free-form trim has no hull.
+/// ([`free_crossings`]); and the trims that may run along the line ([`Crossings::near`]).
+/// `None` where a free-form trim has no hull.
 ///
 /// # Errors
 ///
-/// [`BeadError::Exhausted`], one unit per trim read.
+/// [`BeadError::Exhausted`], one unit per trim and per piece of a free-form one, and
+/// [`BeadError::Stopped`], polled before each.
 pub(crate) fn crossings(
     face: Face<'_>,
     strip: &Strip,
     budget: &mut Budget,
-) -> Result<Option<Vec<f64>>, BeadError> {
-    let mut out = Vec::new();
+    stop: &Stop,
+) -> Result<Option<Crossings>, BeadError> {
+    let mut out = Crossings::default();
     let mut roots = Vec::new();
     for u in face.uses() {
-        budget.charge(1)?;
+        pay(budget, stop)?;
         let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
             continue;
         };
-        let Some((_, s, w, lo, hi)) = waves(curve, *interval, strip) else {
-            if !free_crossings(curve, *interval, strip, budget, &mut out)? {
-                return Ok(None);
+        let near = if let Some((_, s, w, lo, hi)) = waves(curve, *interval, strip) {
+            roots.clear();
+            w.roots(0.0, lo, hi, &mut roots);
+            for t in [lo, hi] {
+                if w.at(t).abs() <= strip.zone {
+                    roots.push(t);
+                }
             }
-            continue;
+            out.at.extend(roots.iter().map(|&t| s.at(t)));
+            near_line([s, w], [lo, hi], strip.zone, &mut roots)
+        } else {
+            match free_crossings(curve, *interval, strip, budget, stop, &mut out.at)? {
+                Free::NoHull => return Ok(None),
+                Free::Apart => None,
+                Free::Near(over) => Some(over),
+            }
         };
-        roots.clear();
-        w.roots(0.0, lo, hi, &mut roots);
-        for t in [lo, hi] {
-            if w.at(t).abs() <= strip.zone {
-                roots.push(t);
-            }
+        // what crosses the line runs along no piece of it: pieces are no shorter than the zone
+        if let Some(over) = near.filter(|[a, b]| b - a >= 0.25 * strip.zone) {
+            out.near.push((u.edge().id(), u.sense(), over));
         }
-        out.extend(roots.iter().map(|&t| s.at(t)));
     }
     Ok(Some(out))
+}
+
+/// One unit of `budget` for a step of [`crossings`] or of a passing ([`crate::stretch`]), `stop` polled before it.
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), BeadError> {
+    #[cfg(test)]
+    tests::sets_the_stop(stop, budget.used());
+    stop.check().map_err(|_| BeadError::Stopped)?;
+    budget.charge(1)?;
+    Ok(())
+}
+
+/// A range of `s` that holds all of the trim `[s, w]` over `[lo, hi]` within `zone` of the
+/// line `w = 0`: for a line that part itself, for a conic the whole trim where any of it is.
+/// `None` where none is. `ts` is scratch.
+fn near_line(
+    [s, w]: [Wave; 2],
+    [lo, hi]: [f64; 2],
+    zone: f64,
+    ts: &mut Vec<f64>,
+) -> Option<[f64; 2]> {
+    ts.clear();
+    let (mut from, mut to) = (lo, hi);
+    match w {
+        Wave::Linear { k, a } if a != 0.0 => {
+            let [p, q] = [(-zone - k) / a, (zone - k) / a];
+            (from, to) = (lo.max(p.min(q)), hi.min(p.max(q)));
+        }
+        Wave::Linear { k, .. } if k.abs() > zone => return None,
+        Wave::Linear { .. } => {}
+        Wave::Sinusoid { .. } => {
+            ts.extend([lo, hi]);
+            w.turns(lo, hi, ts);
+            let [least, most] = range(w, ts);
+            if least > zone || most < -zone {
+                return None;
+            }
+        }
+    }
+    if from > to {
+        return None;
+    }
+    ts.clear();
+    ts.extend([from, to]);
+    s.turns(from, to, ts);
+    Some(range(s, ts))
+}
+
+/// The least and the greatest value of `wave` at `ts`.
+fn range(wave: Wave, ts: &[f64]) -> [f64; 2] {
+    ts.iter()
+        .map(|&t| wave.at(t))
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[least, most], v| {
+            [least.min(v), most.max(v)]
+        })
 }
 
 /// The box of `s` and `w` (the module docs) over the hull of `curve` over `[a, b]`
@@ -434,34 +508,52 @@ fn free_room(
     Ok(Some(best))
 }
 
+/// How a free-form trim lies to the joint line ([`free_crossings`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Free {
+    /// A piece of it has no hull.
+    NoHull,
+    /// Its hull stays further from the line than the zone.
+    Apart,
+    /// Its hull comes within the zone of the line, over this range of `s`.
+    Near([f64; 2]),
+}
+
 /// [`crossings`] of a free-form trim over `interval`, pushed onto `out`: each end within the
 /// zone of the joint line, and where a piece's hull ([`hull_box`]) holds `w = 0`, halved
 /// until its `w` lies within the zone of the line, the ends of its `s` (a run along the line
-/// gives its two ends, a crossing a cut within the zone of it). Returns `false` where a piece
-/// has no hull.
+/// gives its two ends, a crossing a cut within the zone of it). Returns whether the
+/// trim's hull comes within the zone of the line.
 ///
 /// # Errors
 ///
-/// [`BeadError::Exhausted`], one unit per piece read.
+/// [`BeadError::Exhausted`], one unit per piece read, and [`BeadError::Stopped`], polled
+/// before each.
 fn free_crossings(
     curve: &Curve,
     interval: Extent1d,
     strip: &Strip,
     budget: &mut Budget,
+    stop: &Stop,
     out: &mut Vec<f64>,
-) -> Result<bool, BeadError> {
+) -> Result<Free, BeadError> {
     for t in [interval.min(), interval.max()] {
         let rel = curve.point(t) - strip.start;
         if rel.dot(strip.into).abs() <= strip.zone {
             out.push(rel.dot(strip.along));
         }
     }
-    let mut left = vec![(interval.min(), interval.max())];
+    let whole = (interval.min(), interval.max());
+    let mut near = Free::Apart;
+    let mut left = vec![whole];
     while let Some((a, b)) = left.pop() {
-        budget.charge(1)?;
+        pay(budget, stop)?;
         let Some([s, w]) = hull_box(curve, a, b, strip) else {
-            return Ok(false);
+            return Ok(Free::NoHull);
         };
+        if (a, b) == whole && w[0] <= strip.zone && w[1] >= -strip.zone {
+            near = Free::Near(s);
+        }
         if w[0] > 0.0 || w[1] < 0.0 {
             continue;
         }
@@ -473,7 +565,7 @@ fn free_crossings(
         left.push((mid, b));
         left.push((a, mid));
     }
-    Ok(true)
+    Ok(near)
 }
 
 /// `s` and `w` of the conic `centre + rx cos t x + ry sin t y` over `frame`.
@@ -490,18 +582,48 @@ fn conic(frame: &Frame, rx: f64, ry: f64, strip: &Strip) -> (Wave, Wave) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
 
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_make::{Span, extrude};
-    use scx_num::frame::Sense;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
 
     use super::*;
+
+    /// The stops (by address) that are set once so many units are spent ([`stopped_at`]).
+    static STOPS: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
+
+    fn key(stop: &Stop) -> usize {
+        core::ptr::from_ref(stop).addr()
+    }
+
+    /// Sets `stop` once `used` units are spent, where a test asked for it.
+    pub(super) fn sets_the_stop(stop: &Stop, used: u64) {
+        let at = STOPS.lock().unwrap().get(&key(stop)).copied();
+        if at.is_some_and(|at| used >= at) {
+            stop.set();
+        }
+    }
+
+    /// What `ask` answers with a stop that is set once `at` units are spent, and the units
+    /// spent then.
+    pub(crate) fn stopped_at<T>(
+        at: u64,
+        ask: impl FnOnce(&mut Budget, &Stop) -> Result<T, BeadError>,
+    ) -> (Result<T, BeadError>, u64) {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        STOPS.lock().unwrap().insert(key(&stop), at);
+        let got = ask(&mut budget, &stop);
+        STOPS.lock().unwrap().remove(&key(&stop));
+        (got, budget.used())
+    }
 
     /// The cap of a profile whose top is an arc dipping toward its bottom edge: the room
     /// beside the bottom edge is the arc's lowest point, `9 - √50`, at a turn of `w` inside
@@ -560,6 +682,26 @@ mod tests {
         assert!((got - want).abs() < 1e-12, "{got} {want}");
         // One unit per trim read: the three trims besides the joint.
         assert_eq!(budget.used(), 3);
+
+        // the line of the bottom edge meets the two sides at its ends and runs along the
+        // bottom edge: one unit a trim, the stop found before the unit it falls on
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let met = crossings(cap, &strip, &mut budget, &stop).unwrap().unwrap();
+        assert!(
+            met.at
+                .iter()
+                .all(|s| s.abs() < 1e-12 || (s - 10.0).abs() < 1e-12)
+        );
+        let [(along, _, [from, to])] = met.near[..] else {
+            panic!("{met:?}")
+        };
+        assert_eq!(along, joint);
+        assert!(from.abs() < 1e-12 && (to - 10.0).abs() < 1e-12, "{met:?}");
+        assert_eq!(budget.used(), 4);
+        for at in 0..4 {
+            let got = stopped_at(at, |budget, stop| crossings(cap, &strip, budget, stop));
+            assert_eq!(got, (Err(BeadError::Stopped), at));
+        }
     }
 
     /// The Bezier `(0,-2) (1,2) (2,2) (3,-2)` against the line `y = 0`:
@@ -593,7 +735,29 @@ mod tests {
         let over = Extent1d::new(0.0, 1.0).unwrap();
         let mut budget = Budget::unlimited();
         let mut out = Vec::new();
-        assert!(free_crossings(&curve, over, &strip, &mut budget, &mut out).unwrap());
+        let stop = Stop::new();
+        let near = free_crossings(&curve, over, &strip, &mut budget, &stop, &mut out).unwrap();
+        // the hull's range of s is the controls', 0 to 3
+        let Free::Near([from, to]) = near else {
+            panic!("{near:?}")
+        };
+        assert!(from.abs() <= 1e-9 && (to - 3.0).abs() <= 1e-9, "{near:?}");
+        // the stop is found before the unit it falls on is spent, wherever that is, and a
+        // grant one short is told as short
+        let units = budget.used();
+        assert!(units > 8, "{units}");
+        for at in 0..units {
+            let (got, used) = stopped_at(at, |budget, stop| {
+                free_crossings(&curve, over, &strip, budget, stop, &mut Vec::new())
+            });
+            assert_eq!((got, used), (Err(BeadError::Stopped), at));
+        }
+        let ask = |grant: u64| {
+            let mut budget = Budget::new(grant);
+            free_crossings(&curve, over, &strip, &mut budget, &stop, &mut Vec::new())
+        };
+        assert!(ask(units).is_ok());
+        assert!(matches!(ask(units - 1), Err(BeadError::Exhausted(_))));
         let h = (1.0_f64 / 12.0).sqrt();
         for want in [3.0 * (0.5 - h), 3.0 * (0.5 + h)] {
             assert!(
