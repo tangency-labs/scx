@@ -38,7 +38,8 @@ impl<const D: usize> NurbsCurve<D> {
     ///
     /// Where an end of `range` is a knot of multiplicity `p` (or the domain's end), nothing
     /// is inserted there, and the piece evaluates bit for bit as the curve does on `range`;
-    /// elsewhere the inserted points round once per level of A5.1.
+    /// elsewhere the inserted points round once per level of A5.1. The work is that of the spans
+    /// in `range` and one past each cut, not of the whole curve.
     ///
     /// # Errors
     ///
@@ -75,11 +76,13 @@ impl<const D: usize> NurbsCurve<D> {
         if lo == hi {
             return Err(NurbsError::EmptyDomain { at: lo });
         }
+        let near = self.around(lo, hi)?;
+        let of = near.as_ref().unwrap_or(self);
         // Only the cuts needed, and no copy before a single cut (the same work as two splits).
         match (lo > domain.min(), hi < domain.max()) {
-            (true, true) => Ok(self.split_with(lo, factors)?.1.split_with(hi, factors)?.0),
-            (true, false) => Ok(self.split_with(lo, factors)?.1),
-            (false, true) => Ok(self.split_with(hi, factors)?.0),
+            (true, true) => Ok(of.split_with(lo, factors)?.1.split_with(hi, factors)?.0),
+            (true, false) => Ok(of.split_with(lo, factors)?.1),
+            (false, true) => Ok(of.split_with(hi, factors)?.0),
             (false, false) => Ok(self.clone()),
         }
     }
@@ -424,7 +427,98 @@ fn zip<const D: usize>(a: [f64; D], b: [f64; D], f: impl Fn(f64, f64) -> f64) ->
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_base::hash::Rng;
+
     use super::*;
+
+    /// A curve of `degree` on `n` spans, its inner knots of any multiplicity up to the degree; its
+    /// ends clamped or not.
+    fn wild(
+        rng: &mut Rng,
+        degree: usize,
+        n: usize,
+        rational: bool,
+        clamped: bool,
+    ) -> NurbsCurve<3> {
+        let mut knots = Vec::new();
+        let mut at = 0.1;
+        let mut push = |times: usize, step: f64| {
+            at += step;
+            knots.extend(core::iter::repeat_n(at, times));
+        };
+        for i in 0..=n {
+            let end = i == 0 || i == n;
+            let times = match (end, clamped) {
+                (true, true) => degree + 1,
+                _ => 1 + (rng.next_u64() % degree as u64) as usize,
+            };
+            push(times, 0.05 + rng.next_f64());
+        }
+        if !clamped {
+            for _ in 0..2 * degree {
+                push(1, 0.1 + rng.next_f64());
+            }
+        }
+        let knots = KnotVector::new(degree, knots).unwrap();
+        let count = knots.point_count();
+        let points = (0..count)
+            .map(|i| [i as f64, 9.0 * rng.next_f64(), 1e3 + rng.next_f64()])
+            .collect();
+        let weights = rational.then(|| (0..count).map(|_| 0.3 + rng.next_f64()).collect());
+        NurbsCurve::new(knots, points, weights).unwrap()
+    }
+
+    /// A trim reads only the spans it keeps and one past each cut, and has the bits of two splits
+    /// of the whole curve: cuts at full knots, at lesser ones and between them, on rational and
+    /// polynomial curves with and without clamped ends.
+    #[test]
+    fn a_trim_is_two_splits_of_the_whole_to_the_bit() {
+        let mut rng = Rng::new(12183);
+        let mut short = 0;
+        for i in 0..400 {
+            let (degree, n) = (1 + i % 5, 3 + (i / 5) % 40);
+            let c = wild(&mut rng, degree, n, i % 2 == 0, i % 3 != 0);
+            let d = c.domain();
+            let inner: Vec<f64> = c
+                .knot_vector()
+                .interior_breakpoints()
+                .map(|b| b.0)
+                .collect();
+            let pick = |rng: &mut Rng| match rng.next_u64() % 4 {
+                0 | 1 if !inner.is_empty() => inner[rng.next_u64() as usize % inner.len()],
+                2 => [d.min(), d.max()][rng.next_u64() as usize % 2],
+                _ => d.min() + (d.max() - d.min()) * rng.next_f64(),
+            };
+            let (a, b) = (pick(&mut rng), pick(&mut rng));
+            let (lo, hi) = (a.min(b), a.max(b));
+            if lo == hi {
+                continue;
+            }
+            let right = if lo > d.min() {
+                c.split(lo).unwrap().1
+            } else {
+                c.clone()
+            };
+            let whole = if hi < d.max() {
+                right.split(hi).unwrap().0
+            } else {
+                right
+            };
+            assert_eq!(
+                c.trimmed(Extent1d::new(lo, hi).unwrap()).unwrap(),
+                whole,
+                "{i}"
+            );
+            if let Some(near) = c.around(lo, hi).unwrap() {
+                short += 1;
+                let inside = c.knots().iter().filter(|k| (lo..=hi).contains(*k)).count();
+                assert!(near.points().len() <= inside + 2 * degree + 2, "{i}");
+            }
+        }
+        assert!(short > 100, "{short}");
+    }
 
     /// The points a cut keeps are the trimmed curve's to the bit, for every pair of knots: the
     /// domain's ends (clamped or not) and knots of full multiplicity, and none where a cut inserts.

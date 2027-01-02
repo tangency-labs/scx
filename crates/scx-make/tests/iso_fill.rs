@@ -43,7 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::certificate::SpanBound;
 use scx_surface::{Sphere, Surface};
 
@@ -1159,6 +1159,154 @@ fn a_round_rim_creased_out_of_its_opening_is_filled_beside_it() {
             lo >= least - 1e-3 && hi <= most + 1e-3,
             "{rise:?}: {lo}..{hi}"
         );
+    }
+}
+
+/// Two half rims of radius 10 that climb at 0.01 from their chord, each one rational spline of `n`
+/// equal arcs with a full knot between them, a side of the loop on every arc; and where the ring's
+/// sides start.
+fn many_arcs(n: usize) -> (Vec<PatchSide>, [usize; 4]) {
+    let step = core::f64::consts::PI / n as f64;
+    let mut sides = Vec::new();
+    for half in 0..2 {
+        let mut knots = vec![0.0; 3];
+        for i in 1..n {
+            knots.extend([i as f64; 2]);
+        }
+        knots.extend([n as f64; 3]);
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for i in 0..=2 * n {
+            let a = core::f64::consts::PI * f64::from(half) + 0.5 * step * i as f64;
+            let w = if i % 2 == 0 {
+                1.0
+            } else {
+                scx_num::fmath::cos(0.5 * step)
+            };
+            let (x, y) = (
+                10.0 * scx_num::fmath::cos(a) / w,
+                10.0 * scx_num::fmath::sin(a) / w,
+            );
+            points.push([x, y, 20.0 + 0.01 * y.abs()]);
+            weights.push(w);
+        }
+        // Both halves end on the same two points.
+        let ends = [[10.0, 0.0, 20.0], [-10.0, 0.0, 20.0]];
+        points[0] = ends[half as usize];
+        points[2 * n] = ends[1 - half as usize];
+        let knots = KnotVector::new(2, knots).unwrap();
+        let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let c = Curve::Nurbs(std::sync::Arc::new(c));
+        sides.extend((0..n).map(|i| {
+            let on = Extent1d::new(i as f64, i as f64 + 1.0).unwrap();
+            PatchSide::new(c.clone(), on)
+        }));
+    }
+    (sides, [0, n / 2, n, 3 * n / 2])
+}
+
+/// The sides of a rim in many pieces are paid for, and the stop asked, before they are read: no
+/// reading on no grant, one where the first sets the stop, and as much to pay again for every
+/// further piece of the same spline, however long it is.
+#[test]
+fn a_rim_in_many_pieces_is_paid_before_it_is_read() {
+    let mut least = Vec::new();
+    for n in [16, 64, 256] {
+        let (sides, ring) = many_arcs(n);
+        let spec = IsoSpec {
+            tol: TOL,
+            angle_tol: ANGLE,
+            corner_turn: 1f64.to_radians(),
+            points: &[],
+            crown: 0.0,
+            arcs: ArcForm::Exact,
+            ring: Some(ring),
+        };
+        // How many readings are made on `grant`, the stop set at the first where `stopped`.
+        let run = |grant: u64, stopped: bool| {
+            let (stop, mut read) = (Stop::new(), 0);
+            let mut of = plain(&sides);
+            let mut st = |k: usize, ts: &[f64]| {
+                read += 1;
+                if stopped {
+                    stop.set();
+                }
+                of(k, ts)
+            };
+            let made =
+                PlainCx::metered(&mut Budget::new(grant), &Document::default(), &stop, |cx| {
+                    iso_fill(&sides, &mut st, &spec, cx)
+                });
+            (made.map(|m| m.faces.layout), read)
+        };
+        let (made, read) = run(0, false);
+        assert!(
+            matches!(made, Err(PatchError::Exhausted(_))),
+            "{n}: {made:?}"
+        );
+        assert_eq!(read, 0, "{n}");
+        let (made, read) = run(u64::MAX, true);
+        assert_eq!((made, read), (Err(PatchError::Stopped), 1), "{n}");
+        // The least grant that reads at all, and what each further unit reads.
+        let (mut none, mut some) = (0, 1 << 30);
+        while some - none > 1 {
+            let mid = none + (some - none) / 2;
+            if run(mid, false).1 == 0 {
+                none = mid;
+            } else {
+                some = mid;
+            }
+        }
+        for more in 0..8 {
+            let (made, read) = run(some + more, false);
+            assert!(matches!(made, Err(PatchError::Exhausted(_))), "{n}");
+            assert_eq!(read as u64, 1 + more, "{n}");
+        }
+        least.push(some);
+    }
+    for w in least.windows(2) {
+        assert!(w[1] <= 4 * w[0], "{least:?}");
+    }
+}
+
+/// A stop set at any reading of the rim of such a ring ends its fill as a stop.
+#[test]
+fn a_stop_in_the_middle_of_a_creased_ring_is_heard() {
+    let sides = halves(Point3::new(40.0, -25.0, 60.0), askew(), 12.0, [0.15, 0.15]);
+    let spec = IsoSpec {
+        tol: TOL,
+        angle_tol: ANGLE,
+        corner_turn: 1f64.to_radians(),
+        points: &[],
+        crown: 0.0,
+        arcs: ArcForm::Exact,
+        ring: None,
+    };
+    // The fill with the stop set at the reading `at`, and how many readings it made.
+    let run = |at: usize| {
+        let (stop, mut read) = (Stop::new(), 0);
+        let mut of = plain(&sides);
+        let mut st = |k: usize, ts: &[f64]| {
+            read += 1;
+            if read == at {
+                stop.set();
+            }
+            of(k, ts)
+        };
+        let made = PlainCx::metered(
+            &mut Budget::unlimited(),
+            &Document::default(),
+            &stop,
+            |cx| iso_fill(&sides, &mut st, &spec, cx),
+        );
+        (made.map(|m| m.faces.layout), read)
+    };
+    let (made, all) = run(usize::MAX);
+    assert_eq!(made.unwrap(), IsoLayout::Ring);
+    assert!(all >= sides.len(), "{all}");
+    for at in 1..=all {
+        let (made, read) = run(at);
+        assert_eq!(made.unwrap_err(), PatchError::Stopped, "{at} of {all}");
+        assert!(read <= all);
     }
 }
 
