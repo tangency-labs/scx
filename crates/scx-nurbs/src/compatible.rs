@@ -113,6 +113,7 @@ pub(crate) fn map_domain<const D: usize>(
 
 /// The knots strictly inside the domain with the largest multiplicity any curve has, in
 /// increasing order.
+/// The values are compared by `==`, so `-0.0` and `0.0` are one knot.
 fn knot_union<const D: usize>(curves: &[Cow<'_, NurbsCurve<D>>]) -> Vec<(f64, usize)> {
     let mut all: Vec<(f64, usize)> = Vec::new();
     for c in curves {
@@ -123,7 +124,12 @@ fn knot_union<const D: usize>(curves: &[Cow<'_, NurbsCurve<D>>]) -> Vec<(f64, us
                 .filter(|&(k, _)| a < k && k < b),
         );
     }
-    all.sort_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)));
+    // `-0.0 + 0.0` is `0.0`: the two zeros are one knot, and the larger multiplicity comes first.
+    // Between equal multiplicities `-0.0` comes first.
+    all.sort_by(|x, y| {
+        let by_value = (x.0 + 0.0).total_cmp(&(y.0 + 0.0));
+        by_value.then(y.1.cmp(&x.1)).then(x.0.total_cmp(&y.0))
+    });
     all.dedup_by(|later, kept| later.0 == kept.0);
     all
 }
@@ -331,6 +337,64 @@ mod tests {
             .point(0.5 * g, Approach::Above)
             .unwrap();
         assert!(x - y <= 0.5 * l + 1e-9, "{x} {y}");
+    }
+
+    /// `-0.0` and `0.0` are one knot, which gets the larger multiplicity of the two. A curve
+    /// that is reversed has `-0.0` in place of `0.0`.
+    #[test]
+    fn a_zero_knot_of_either_sign_gets_the_largest_multiplicity() {
+        let curve = |inner: &[f64], ys: &[f64]| {
+            let knots = [&[-1.0; 3], inner, &[1.0; 3]].concat();
+            let points = (0_u8..).zip(ys).map(|(x, &y)| [f64::from(x), y]).collect();
+            NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap()
+        };
+        let twice = curve(&[0.0, 0.0], &[0.0, 1.0, 2.0, 1.0, 0.0]);
+        let once = curve(&[0.0], &[0.0, 1.0, 1.0, 0.0]).reversed();
+        let none = curve(&[], &[0.0, 1.0, 0.0]);
+        assert!(once.knots()[3].is_sign_negative());
+        for family in [
+            vec![&twice, &once],
+            vec![&once, &twice],
+            vec![&none, &once, &twice],
+            vec![&twice, &none, &once],
+            vec![&once, &twice, &none],
+        ] {
+            let family: Vec<_> = family.into_iter().cloned().collect();
+            let cc = CompatibleCurves::from_curves(&family).unwrap();
+            assert_eq!(
+                cc.knot_vector().knots(),
+                [-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+            );
+            for (i, src) in family.iter().enumerate() {
+                let c = cc.curve(i).unwrap();
+                for t in [-1.0, -0.5, -0.0, 0.0, 0.25, 1.0] {
+                    let [got, want] = [&c, src].map(|c| c.point(t, Approach::Above).unwrap());
+                    assert!((0..2).all(|k| (got[k] - want[k]).abs() < 1e-15), "{i} {t}");
+                }
+            }
+        }
+    }
+
+    /// Where the zeros of both signs have one multiplicity, the knot that is inserted is `-0.0`,
+    /// in each order of the curves.
+    #[test]
+    fn zero_knots_of_one_multiplicity_insert_the_negative_zero() {
+        let line = |inner: &[f64]| {
+            let knots = [&[-1.0; 2], inner, &[1.0; 2]].concat();
+            let points = (0_u8..)
+                .take(inner.len() + 2)
+                .map(|x| [f64::from(x)])
+                .collect();
+            NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap()
+        };
+        let (none, plus, minus) = (line(&[]), line(&[0.0]), line(&[-0.0]));
+        for family in [
+            [none.clone(), plus.clone(), minus.clone()],
+            [none, minus, plus],
+        ] {
+            let cc = CompatibleCurves::from_curves(&family).unwrap();
+            assert_eq!(cc.knot_vector().knots()[2].to_bits(), (-0.0_f64).to_bits());
+        }
     }
 
     #[test]
