@@ -5412,17 +5412,32 @@ fn touch(
                 budget,
                 stop,
             )?;
-            match contact_on_face(
-                body,
-                kept,
-                (e, r),
-                (contact, du),
-                span,
-                (!ball || topped.is_some(), &closed_by),
-                tol,
-                budget,
-                stop,
-            )? {
+            let stands = |ends_there: bool, budget: &mut Budget| {
+                contact_on_face(
+                    body,
+                    kept,
+                    (e, r),
+                    (contact, du),
+                    span,
+                    (ends_there, &closed_by),
+                    tol,
+                    budget,
+                    stop,
+                )
+            };
+            let mut beside = stands(!ball || topped.is_some(), budget)?;
+            // a round that keeps a foot may use its kept face up exactly, as a chamfer may (row PF14278)
+            let on_rim = |rims: &Vec<Point2>| rims.iter().any(|x| x.distance(f) <= tol);
+            if beside == Beside::Crossed
+                && ball
+                && topped.is_none()
+                && rims.get(kk).is_some_and(on_rim)
+                && let Some(far) = far_of(body, off, q, &sect, spine, tol)
+                && !crate::plan::convex(body, far, r, budget, stop).map_err(InsertError::Plan)?
+            {
+                beside = stands(true, budget)?;
+            }
+            match beside {
                 Beside::Clear => {}
                 Beside::Left if !uncut => return Ok(None),
                 Beside::Left => left = true,

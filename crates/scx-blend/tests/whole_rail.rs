@@ -148,21 +148,32 @@ fn a_round_wider_than_the_rail_keeps_its_foot_without_a_jump() {
 }
 
 /// Near the rail's width: the strip left of the top goes only where it is thinner than the resolution, and
-/// what is left of the far wall too. Every body is clean.
+/// what is left of the far wall too. Every body is clean. The far wall stands at y 0, where a strip of 1e-5
+/// is no less by rounding.
 #[test]
 fn a_hair_about_the_rail_s_width_leaves_no_face_thinner_than_the_resolution() {
-    let b = rail();
+    let b = union(
+        &block([0.0, -10.0, 0.0], [50.0, 50.0, 15.0]),
+        &block([0.0, 0.0, 15.0], [LONG, WIDE, HIGH]),
+    );
+    let e = edge_at(&b, [25.0, WIDE, 16.0]);
     for off in [
         -3e-5, -1.01e-5, -1e-5, -9e-6, -1e-6, 1e-6, 9e-6, 1.01e-5, 2.5e-5, 5.9e-5, 6.1e-5, 1e-4,
     ] {
-        let d = WIDE + off;
-        let what = format!("chamfer 6 {off:+e}");
-        let e = edge_at(&b, [25.0, 24.0, 16.0]);
-        let out = made(&b, e, chamfer(d), &BlendOptions::default(), Proofs::Prove);
-        // (the strip that goes is worth up to 1e-5 x 50 x 1)
-        holds(&what, &out, PLATE + LONG * under_chamfer(d));
-        let faces = if off < -0.99e-5 { 10 } else { 9 };
-        assert_eq!(out.unwrap().0.faces().count(), faces, "{what}");
+        // how far in the blend comes on the top
+        let to = WIDE + off;
+        let r = 0.5 * (to * to + HIGH * HIGH) / HIGH;
+        for (kind, size, left) in [
+            ("chamfer", chamfer(to), under_chamfer(to)),
+            ("round", Size::Radius(mm(r)), under_round(r)),
+        ] {
+            let what = format!("{kind} to 6 {off:+e}");
+            let out = made(&b, e, size, &BlendOptions::default(), Proofs::Prove);
+            // (the strip that goes is worth up to 1e-5 x 50 x 1)
+            holds(&what, &out, PLATE + LONG * left);
+            let faces = if off < -0.99e-5 { 10 } else { 9 };
+            assert_eq!(out.unwrap().0.faces().count(), faces, "{what}");
+        }
     }
 }
 
