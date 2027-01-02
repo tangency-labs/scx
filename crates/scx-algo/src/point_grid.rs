@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use scx_base::hash::FixedState;
+use scx_base::union_find;
 use scx_num::vector3d::Point3;
 
 // perf: a tuple is hashed as its three words, an array with its length and byte count too.
@@ -76,9 +77,137 @@ fn cell(p: Point3, side: f64) -> Option<Cube> {
     Some((k(p.x)?, k(p.y)?, k(p.z)?))
 }
 
+/// Which points lie close together: for each point the index of the first point of its group.
+/// Two points no more than `reach` apart are of one group, and so are points that a chain of such
+/// pairs links, so a group can be far longer than `reach`. A point that is not finite is alone.
+/// The groups do not depend on the points' order; the index named is the group's lowest.
+///
+/// Each point is measured against those before it in its own cube of a [`PointGrid`] and the
+/// cubes round it: a step for each. Points spread out cost a few steps each, `n` of them within
+/// one reach `n (n - 1) / 2`.
+///
+/// # Errors
+///
+/// What `go_on` fails with. It is asked before each point is read and before each step, so a
+/// caller that counts its calls bounds the work and can stop it.
+pub fn groups_within<E>(
+    points: &[Point3],
+    reach: f64,
+    mut go_on: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<usize>, E> {
+    let mut finite = Vec::new();
+    let mut size = 0.0_f64;
+    for (i, p) in points.iter().enumerate() {
+        go_on()?;
+        if p.is_finite() {
+            finite.push((i, *p));
+            size = size.max(p.max_dimension());
+        }
+    }
+    // Cubes no finer than an index can count: with no reach, equal points still share one.
+    let side = reach.max(size * 1e-12).max(f64::MIN_POSITIVE);
+    let grid = PointGrid::new(finite.iter().map(|f| f.1), side);
+    let mut parent: Vec<usize> = (0..points.len()).collect();
+    for (k, &(i, p)) in finite.iter().enumerate() {
+        for other in grid.near(p) {
+            go_on()?;
+            if let Some(&(j, q)) = finite.get(other).filter(|_| other < k)
+                && p.distance(q) <= reach
+            {
+                union_find::join(&mut parent, j, i);
+            }
+        }
+    }
+    Ok((0..points.len())
+        .map(|i| union_find::root(&mut parent, i))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn groups(points: &[Point3], reach: f64) -> Vec<usize> {
+        groups_within(points, reach, || Ok::<(), ()>(())).unwrap()
+    }
+
+    /// Points 1 apart in a row are one group at a reach of exactly 1 and apart just under it; the
+    /// pair far off and the point that is no number stay out of it.
+    #[test]
+    fn a_chain_of_near_points_is_one_group() {
+        let at = |x: f64| Point3::new(x, 0.0, 0.0);
+        let points = [
+            at(3.0),
+            at(1.0),
+            at(40.0),
+            at(f64::NAN),
+            at(2.0),
+            at(0.0),
+            at(40.5),
+        ];
+        assert_eq!(groups(&points, 1.0), [0, 0, 2, 3, 0, 0, 2]);
+        assert_eq!(groups(&points, 0.999), [0, 1, 2, 3, 4, 5, 2]);
+        assert_eq!(groups(&points, 0.0), [0, 1, 2, 3, 4, 5, 6]);
+        assert!(groups(&[], 1.0).is_empty());
+    }
+
+    /// The groups are those of measuring every pair, in any order of the points, beside a point
+    /// very far out too.
+    #[test]
+    fn groups_are_those_of_every_pair() {
+        let mut points: Vec<Point3> = (0..120_u32)
+            .map(|i| {
+                let c = |k: u32| f64::from((i * k + i * i) % 101) * 0.1 - 5.0;
+                Point3::new(c(37), c(53), c(71))
+            })
+            .collect();
+        points.extend([points[3], Point3::new(1e30, 0.0, 0.0), points[3]]);
+        for _ in 0..2 {
+            for reach in [0.0, 0.5, 1.2, 2.5] {
+                let mut slow: Vec<usize> = (0..points.len()).collect();
+                for i in 0..points.len() {
+                    for j in 0..i {
+                        if points[i].distance(points[j]) <= reach {
+                            union_find::join(&mut slow, j, i);
+                        }
+                    }
+                }
+                let slow: Vec<usize> = (0..points.len())
+                    .map(|i| union_find::root(&mut slow, i))
+                    .collect();
+                assert_eq!(groups(&points, reach), slow, "{reach}");
+            }
+            points.reverse();
+        }
+    }
+
+    /// The work is asked for before it is done: the exact grant is enough, one short or none
+    /// fails, and four times the points, as far apart, cost about four times as much.
+    #[test]
+    fn work_is_asked_for_first_and_grows_with_the_points() {
+        let row = |n: u32| -> Vec<Point3> {
+            (0..n)
+                .map(|i| Point3::new(f64::from(i), 0.0, 0.0))
+                .collect()
+        };
+        let run = |points: &[Point3], grant: u64| {
+            let mut used = 0;
+            let out = groups_within(points, 0.5, || {
+                if used == grant {
+                    return Err(());
+                }
+                used += 1;
+                Ok(())
+            });
+            (out, used)
+        };
+        let short = run(&row(100), u64::MAX).1;
+        let long = run(&row(400), u64::MAX).1;
+        assert!(long <= 4 * short + 16, "{short} {long}");
+        assert!(run(&row(100), short).0.is_ok());
+        assert_eq!(run(&row(100), short - 1).0, Err(()));
+        assert_eq!(run(&row(100), 0), (Err(()), 0));
+    }
 
     /// Every point within the reach is among those named, wherever the cubes' sides fall, and
     /// far ones are not.

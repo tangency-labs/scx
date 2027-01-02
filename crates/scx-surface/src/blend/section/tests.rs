@@ -1393,6 +1393,53 @@ fn a_lead_in_starts_where_its_length_says_and_touches_its_circle() {
     }
 }
 
+/// The section given in the plane, by its controls, is the blend's between the planes that stand on
+/// the sides, point for point, on either order of the sides and about any corner; where there is
+/// no corner, or no radius, there is none.
+#[test]
+fn a_lead_in_between_two_sides_is_the_blends_section() {
+    let r = 1.5;
+    let corner = Point2::new(-7.0, 3.0);
+    for degrees in [30.0_f64, 90.0, 135.0, 170.0] {
+        let w = wedge_of(degrees);
+        let sides = [Vec2::new(1.0, 0.0), Vec2::new(w.cos, w.sin)].map(|v| v.normalized().unwrap());
+        for length in LEAD_INS {
+            let lead = LeadIn::new(length).unwrap();
+            let c = lead_in_section(w, SmoothOrder::G2, length, r);
+            for turned in [false, true] {
+                let [a, b] = sides;
+                let asked = if turned { [b, a] } else { [a, b] };
+                let net = lead.between(corner, asked, mm(r)).unwrap();
+                for i in 0..=16 {
+                    let t = f64::from(i) / 16.0;
+                    let (mut sum, mut weight) = (Vec2::new(0.0, 0.0), 0.0);
+                    let choose = [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0];
+                    for (k, ((p, w), n)) in (0_i32..).zip(net.iter().zip(choose)) {
+                        let share = n * w * t.powi(k) * (1.0 - t).powi(6 - k);
+                        sum = sum + (*p - corner) * share;
+                        weight += share;
+                    }
+                    let got = sum * (1.0 / weight);
+                    let want = at(c.curve(), if turned { 1.0 - t } else { t });
+                    let gap = (got - Vec2::new(want.y, want.z)).length();
+                    assert!(
+                        gap < 1e-12 * r * 40.0,
+                        "{degrees} {length} {turned} {t}: {gap}"
+                    );
+                }
+            }
+        }
+    }
+    let (x, back) = (Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0));
+    let [x, back] = [x, back].map(|v| v.normalized().unwrap());
+    let lead = LeadIn::USUAL;
+    assert_eq!(lead.between(corner, [x, x], mm(r)), None);
+    assert_eq!(lead.between(corner, [x, back], mm(r)), None);
+    for radius in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(lead.between(corner, [x, x.perp()], mm(radius)), None);
+    }
+}
+
 /// The curvature of a second-order lead-in leaves both planes at zero and climbs to one peak, in
 /// the middle, on edges up to a right angle. On a square edge the peak is 1.178 / r for the usual
 /// length and 1.078 / r for half of it. On an edge of 150 degrees there are two faint peaks: the

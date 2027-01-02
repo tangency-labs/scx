@@ -49,7 +49,7 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 
@@ -824,6 +824,24 @@ impl LeadIn {
     #[must_use]
     pub fn touched(self, ball: Length) -> Length {
         Length::from_mm(ball.mm() / self.reach())
+    }
+
+    /// The second-order ([`SmoothOrder::G2`]) section between two straight sides in the plane,
+    /// for a drawing or a profile: the controls and weights of a rational Bézier curve of degree 6
+    /// from side `a` to side `b`, where the sides leave `corner` along `a` and `b` and the
+    /// section touches the circular round of radius `touched` in its middle. Between the planes
+    /// standing on the sides the blend's own section is this curve, up to rounding.
+    ///
+    /// `None` where there is no corner to round, the sides within 2e-6 radians of folding back on
+    /// each other or of running straight on, and for a radius that is not positive and finite.
+    #[must_use]
+    pub fn between(
+        self,
+        corner: Point2,
+        sides: [UnitVec2; 2],
+        touched: Length,
+    ) -> Option<[(Point2, f64); 7]> {
+        section::lead_in::between(self.0, corner, sides, touched.mm())
     }
 }
 
