@@ -112,7 +112,9 @@ const ALONG: f64 = 1e-9;
 ///
 /// That end face, where its plane closes the end and no cap on it is proved: the round's
 /// rails do not both reach it on their faces, or a face of the body is in its way, or a rail is not
-/// proved to come to that plane first where it ends ([`walked_to`]). The outer error is [`Halt`]:
+/// proved to come to that plane first where it ends ([`walked_to`]). So too the cliff's end face where the
+/// end is on the supports' side edges ([`past_smooth_side`]) and no cap there is proved, as beside a
+/// wall with a draft, whose round is a cone. The outer error is [`Halt`]:
 /// the budget ran out or the call was stopped.
 pub(crate) fn free_cap(
     body: &Brep,
@@ -232,6 +234,14 @@ fn unwalked_cap(
                     Ok(Some((cap, walked)))
                 }
                 _ => Err(on.face),
+            });
+        }
+        Some(Walls::Sides(on, cliff)) => {
+            let cap = corner::cap_by(body, plan, v, e, corner::Next::One, on);
+            return Ok(match cap.filter(|cap| sections_straight(body, cap)) {
+                Some(cap) if proved_by(body, e, &cap, true, meter)? => Ok(Some((cap, None))),
+                // never the cut by both end faces: it takes the corner off
+                _ => Err(cliff),
             });
         }
         Some(Walls::Cut) => return Ok(Ok(None)),
@@ -4095,11 +4105,13 @@ pub(crate) fn stands_off(
 enum Walls {
     /// On one end face's plane ([`end_plane`]).
     Plane(EndPlane),
+    /// On the plane of the supports' side edges, beside that cliff's end face ([`past_smooth_side`]).
+    Sides(corner::CapOn, FaceId),
     /// One edge joins the end faces, and the end is row `BL14h`'s cut by both.
     Cut,
 }
 
-/// How the round of `e` ends at `v` between two plane end faces; `None` for any other end.
+/// How the round of `e` ends at `v` between two end faces, one of them a plane; `None` for any other end.
 fn walls(
     body: &Brep,
     plan: &Plan,
@@ -4127,6 +4139,13 @@ fn walls(
     let tol = body.resolution().approx().mm();
     let straight =
         supports.iter().all(|&f| planar(f)) && body.edge(e).is_some_and(|g| is_line(g, tol));
+    if straight
+        && middle.len() == 1
+        && let Some(bend) = corner::bend_of(plan, e)
+        && let Some((on, cliff)) = past_smooth_side(body, (v, e, bend), supports, ends, net)
+    {
+        return Some(Walls::Sides(on, cliff));
+    }
     let flat = ends.map(planar);
     // a curved round, or one along a curved support (row PF9632): the pin asks nothing of either,
     // so where faces stand between the two end faces the cliff's plane closes it as it does a round
@@ -4176,6 +4195,72 @@ fn walls(
         Some(on) => Some(Walls::Plane(on)),
         None => (middle.len() == 1).then_some(Walls::Cut),
     }
+}
+
+/// The plane of both side edges, and the cliff's end face, at the end `v` of the blend of `e` (of bend `bend`), where one
+/// support runs on smoothly into a curved wall and the other stops at a cliff's flat end face (row
+/// `PF14202`): the foot of a wall whose upright corner is round, where a chamfer along the floor's side
+/// took the floor off exactly up to that round. `None` for any other end.
+///
+/// The cliff's end face falls away under the blend, and the curved wall only touches it, so neither face
+/// ends the blend past the vertex. The cliff's plane carried on above the floor would end it, but short of
+/// the vertex: it takes a corner off what the floor carries. The supports end at the vertex, each
+/// along its own side edge, and the blend ends with them, as it does where the floor goes on beside the round
+/// by any width ([`EndKind::AtSmooth`]). The pin ends it there too (`make_nx1_corner_topology`, its
+/// `seam_side`, and `square_end_past_seam`).
+///
+/// **Smooth** is the pin's tangency, as in [`end_plane`]. A flat end face past a shallow crease (row
+/// `PF963`) keeps the cliff's plane, as in the pin. So do side edges that are no lines, or that leave
+/// the vertex away from the blend: they span no plane that holds both ends of it.
+fn past_smooth_side(
+    body: &Brep,
+    (v, e, bend): (VertexId, EdgeId, Bend),
+    supports: [FaceId; 2],
+    ends: [FaceId; 2],
+    net: bool,
+) -> Option<(corner::CapOn, FaceId)> {
+    let tol = body.resolution().approx().mm();
+    let sides = side_edges(body, v, e, supports)?;
+    let mut smooth = [false; 2];
+    for (((s, end), (side, tau)), smooth) in
+        supports.into_iter().zip(ends).zip(sides).zip(&mut smooth)
+    {
+        let on = outward_at(body, s, v)?;
+        let n = tangent_outward(body, end, v, Some(side))?;
+        *smooth = on.cross(n).length() <= corner::PIN_TANGENCY_SIN && on.dot(n) > 0.0;
+        let across = into_side(body, s, side, v, net)?.dot(n);
+        let cliff = on.cross(n).length() > corner::PIN_TANGENCY_SIN
+            && match bend {
+                Bend::Convex => across > 0.0,
+                Bend::Concave => across < 0.0,
+            };
+        if !(*smooth || cliff)
+            || !(tau.dot(into_support(body, s, e, v)?) > ALONG)
+            || !is_line(body.edge(side)?, tol)
+        {
+            return None;
+        }
+    }
+    let (wall, cliff) = match smooth {
+        [true, false] => (ends[0], ends[1]),
+        [false, true] => (ends[1], ends[0]),
+        _ => return None,
+    };
+    // perf: a net's control points read last, only where the directions agree
+    if is_flat(body, wall) || !is_flat(body, cliff) {
+        return None;
+    }
+    let out = -leaving(body, e, v)?;
+    let n = sides[0].1.cross(sides[1].1).normalized()?.as_vec();
+    let n = if n.dot(out) < 0.0 { -n } else { n };
+    let on = if n.cross(out).length() <= corner::FLUSH {
+        corner::CapOn::Square
+    } else if n.dot(out) > ALONG {
+        corner::CapOn::Tangent(n)
+    } else {
+        return None;
+    };
+    Some((on, cliff))
 }
 
 /// The end plane ([`cliff_and_same`]) of a round along a curved edge or a curved support, `ends` two
