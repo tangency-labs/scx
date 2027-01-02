@@ -182749,7 +182749,7 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   A strip of a 1024th of the resolution along the rim is not asked, so that a ring that ends exactly on its highest circle is cut off. A plane that
   is not shown so passes where all of the flat lies on one side of it. A face that has only a corner of
   the rim, as the wall of a second pin that touches the first along a line, may also lie past an upright plane. Left refused though it may fit: a net
-  whose slopes turn round near the flat, and a round of a radius wider than its pin's that ends exactly on its top (its slopes are read too wide).
+  whose slopes turn round near the flat, and a round that ends exactly on its top where its centre is nearer to the axis than its radius (radius 20 on a pin of 23; not looked into).
 - **Sampled:** which picks the rule is for (corners and a few points inside each face, as the pin reads corners and one point). The closed body does
   not rest on it: its flat lies in a plane proved to hold the rim, and clears what stays.
 - **One grant (01-02).** The cap goes on with what the refused deletion and the look for a later round left (`Cx::left_since`), and the report's work is
