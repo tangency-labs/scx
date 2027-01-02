@@ -967,7 +967,9 @@ fn a_sheet_that_would_fold_is_refused_and_one_that_does_not_is_built() {
     let plate = sheet(flat_plate());
     let beside = |fold: f64| {
         let mut cvs = flat_plate().points().points().to_vec();
-        cvs.iter_mut().for_each(|p| p[1] += 10.0);
+        for p in &mut cvs {
+            p[1] += 10.0;
+        }
         cvs[14][0] += fold;
         sheet(
             flat_plate()
