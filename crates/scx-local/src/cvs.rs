@@ -1838,7 +1838,7 @@ fn splice(
     })?;
     let fits = budget.used();
     rest::stays_sound(body, &made, &mut budget, cx)?;
-    let mut said = rest::creases(edits, &mut budget, cx)?;
+    let mut said = rest::creases(body, edits, &mut budget, cx)?;
     steps += budget.used() - fits;
     for e in edits {
         steps += e.points.len() as u64;

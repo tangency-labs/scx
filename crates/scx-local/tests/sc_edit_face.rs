@@ -1053,11 +1053,11 @@ fn an_inner_move_that_folds_a_sheet_is_refused_on_a_plane_and_on_its_spline_copy
 /// Issue 4981: a field of degree 1 with a knot in the middle raises the plate's middle to a tent of
 /// height `h`. Beside the middle the two halves climb by `h / 5` and fall by it, one along x and one
 /// along y, so the normals across the crease part by `acos(1 / (1 + 2 (h / 5)^2))`. The sheet
-/// carries a warning with that angle and the place (5, 5, h), and so does a block 10 high whose top
-/// is raised, by `25 h` of volume. Under one degree nothing is said; the same crease left as it was
+/// carries a warning with that angle and the place (5, 5, h). A block 10 high whose top is raised
+/// so, by `25 h` of volume, is a solid, and is not told. Under one degree nothing is said; the same crease left as it was
 /// by a later edit is not told again, one made sharper is, and one taken back leaves nothing.
 #[test]
-fn a_face_that_an_edit_creases_says_where_and_how_sharply() {
+fn a_sheet_that_an_edit_creases_says_where_and_how_sharply() {
     let tent = |h: f64| {
         let mut by = [[0.0; 3]; 9];
         by[4] = [0.0, 0.0, h];
@@ -1078,32 +1078,27 @@ fn a_face_that_an_edit_creases_says_where_and_how_sharply() {
     };
     let block = with_cx(|cx| scx_make::block(&plain(), [mm(10.0); 3], cx).unwrap());
     let plate = sheet(flat_plate());
-    for (b, f, z) in [
-        (&plate, only_face(&plate), 0.0),
-        (&block.body, block.faces.top, 10.0),
-    ] {
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            for h in [-1.0, 0.5, 1.0, 4.0] {
-                let r = taken(b, f, &tent(h), proofs).unwrap();
-                let (at, angle) = said(&r, f).unwrap();
-                let want = scx_num::vector3d::acos(1.0 / (1.0 + 0.08 * h * h));
-                assert!((angle - want).abs() < 1e-9, "{h}: {angle} {want}");
-                let mid = b.face(f).unwrap().bounding_box().unwrap().mid();
-                assert!(near(at, [mid.x, mid.y, z + h], 1e-9), "{at:?}");
-                if z > 0.0 {
-                    assert!((vol(&r.body) - (1000.0 + 25.0 * h)).abs() < 1e-6);
-                }
-                // as it was, sharper, and taken back
-                let again = taken(&r.body, f, &tent(0.0), proofs).unwrap();
-                assert_eq!(said(&again, f), None, "{h}");
-                let more = taken(&r.body, f, &tent(h), proofs).unwrap();
-                assert!(said(&more, f).unwrap().1 > angle, "{h}");
-                let back = taken(&r.body, f, &tent(-h), proofs).unwrap();
-                assert_eq!(said(&back, f), None, "{h}");
-            }
-            let small = taken(b, f, &tent(0.01), proofs).unwrap();
-            assert_eq!(said(&small, f), None);
+    let (f, top) = (only_face(&plate), block.faces.top);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for h in [-1.0, 0.5, 1.0, 4.0] {
+            let r = taken(&plate, f, &tent(h), proofs).unwrap();
+            let (at, angle) = said(&r, f).unwrap();
+            let want = scx_num::vector3d::acos(1.0 / (1.0 + 0.08 * h * h));
+            assert!((angle - want).abs() < 1e-9, "{h}: {angle} {want}");
+            assert!(near(at, [5.0, 5.0, h], 1e-9), "{at:?}");
+            // as it was, sharper, and taken back
+            let again = taken(&r.body, f, &tent(0.0), proofs).unwrap();
+            assert_eq!(said(&again, f), None, "{h}");
+            let more = taken(&r.body, f, &tent(h), proofs).unwrap();
+            assert!(said(&more, f).unwrap().1 > angle, "{h}");
+            let back = taken(&r.body, f, &tent(-h), proofs).unwrap();
+            assert_eq!(said(&back, f), None, "{h}");
+            let solid = taken(&block.body, top, &tent(h), proofs).unwrap();
+            assert_eq!(said(&solid, top), None, "{h}");
+            assert!((vol(&solid.body) - (1000.0 + 25.0 * h)).abs() < 1e-6);
         }
+        let small = taken(&plate, f, &tent(0.01), proofs).unwrap();
+        assert_eq!(said(&small, f), None);
     }
 }
 

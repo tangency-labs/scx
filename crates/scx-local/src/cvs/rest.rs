@@ -15,8 +15,8 @@
 //!    plane; asked on the draft, since a loop that crosses itself has no side to finish.
 //!
 //! A refusal needs the fault proved and the body before proved free of it; what is not settled
-//! leaves the body standing, owing [`Owed::EditPairs`]. A face the edit creased stands with a
-//! warning that says where ([`creases`]).
+//! leaves the body standing, owing [`Owed::EditPairs`]. A face of an open body that the edit
+//! creased stands with a warning that says where ([`creases`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -301,17 +301,24 @@ pub(super) fn stays_sound(
 }
 
 /// A warning for each face of `edits` that the edit creased, at its sharpest place
-/// ([`sharpest_crease`]): on a solid as on a sheet, since a crease is a shape the edit may make
-/// and the caller may not expect (issue 4981). A crease the face had already is not told again
-/// unless the edit made it sharper.
+/// ([`sharpest_crease`]), where `body` is open (issue 4981). A crease the face had already is not
+/// told again unless the edit made it sharper.
+///
+/// A solid is not told of one, as the pin allows it a kink: the exact net of a cylinder has a full
+/// knot at each quarter turn, so nearly every point moved there creases it. Nor is a refit, which
+/// creases only on a net of degree 1, asked for as such.
 pub(super) fn creases(
+    body: &Brep,
     edits: &[Edit],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<Warning>, LocalError> {
+    if body.regions().any(scx_brep::Region::is_solid) {
+        return Ok(Vec::new());
+    }
     let limit = budget.limit();
     let mut said = Vec::new();
-    for e in edits {
+    for e in edits.iter().filter(|e| !e.whole) {
         let found =
             sharpest_crease(&e.net.surface, &e.moved, budget, cx.stop).map_err(|e| match e {
                 Short::Stopped => LocalError::Stopped,

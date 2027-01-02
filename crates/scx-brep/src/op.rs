@@ -1643,9 +1643,9 @@ pub enum WarningKind {
     /// than when the edit was made. The edit is read in fractions of the range, so it has stretched
     /// with the face. Said only where the edit holds the range it was made on.
     EditStretched,
-    /// A control-point edit creased the entity, a face of the result: across a knot line of its
+    /// A control-point edit creased the entity, a face of an open body (a solid is not told): across a knot line of its
     /// surface the normals on the two sides part by more than one degree, and by more than they
-    /// did before the edit. Said once for a face, at its sharpest place.
+    /// did there before the edit. Said once for a face, at its sharpest place.
     ///
     /// It records an angle that was read. No warning is no assurance that the face is smooth.
     FaceCreased {

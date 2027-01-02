@@ -182992,11 +182992,12 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 ## PF14225 as built (2027-01-02), issue #4981: a control-point edit of a sheet is checked, and a crease is told
 
 - **Cause.** `cvs/rest.rs` asked the check of an edit's result only where the body held a solid, as the pin's `stays_solid` does. A sheet came back unasked.
-  A crease was passed over on both, as one of the pin's `KINKS`.
+  A crease was passed over, as one of the pin's `KINKS`.
 - **Cure.** `stays_sound` asks the same questions of every body and refuses by the same names (`FaceFolds`, `FacesCross`, `EdgeCrossed`, `Unsound`). It serves
   `field_face`, `move_face_cvs`, `move_face_net`, `rebuild_face` and `edit_faces`, which share the splice, and the fairing of a face, which calls `move_face_cvs`.
   A body that had a fault before is not judged, as before, but for a fold on a face that had none itself: that is refused, on a solid too.
-- **Crease.** `WarningKind::FaceCreased { at, angle }`, one for each face the edit creased, at the sharpest place read, on a solid as on a sheet. It is said where the
+- **Crease.** `WarningKind::FaceCreased { at, angle }`, one for each face of an open body the edit creased, at the sharpest place read. A solid is not told: a cylinder's exact net
+  has a full knot at each quarter turn, so nearly every point moved there creases it. Nor is a refit, creased only at degree 1, which is asked for. It is said where the
   two normals part by more than one degree, and by more than one degree over what the face had at that place before. `scx_surface::sharpest_crease` reads
   each full knot at the Greville abscissa of every control point across it; the surface check's own test reads five lines of a large net and can pass
   between them. It is a reading, not a proof: no warning is no assurance.
