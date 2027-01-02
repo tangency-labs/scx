@@ -32,7 +32,7 @@
 //! | `Ruled`, `RuledMode`, `RuledCorners` | [`RuledStrip`], [`Rulings`], [`Corners`] |
 //! | `Field::ruling`, `Rulings::at`, `Sampled::of`, `affine`, `Affine` | `ruling`, `reading`, `sampled`, `affine` (whole) |
 //! | `base_curve`, `cubic_if_straight`, `without_smooth_joints`, `halved`, `halved_to` | `base_form` over [`scx_curve::Curve::nurbs_over`]; `cubic_if_straight` by exact degree elevation; `without_smooth_joints` by the certified knot removal; `follow`'s rounds and `knots_for`, by Boehm insertion |
-//! | `followed`, `far_curves` with `close`, `rational_basis` (#40705) | [`follow`] (Sampled): banded, one strip at a time, more knots beside the edge's own than elsewhere |
+//! | `followed`, `far_curves` with `close`, `rational_basis` (#40705) | [`follow`] (Sampled): banded, one strip at a time, more knots at a joint of the edge where the far edge needs them |
 //! | `far_curves` faired, `chosen`'s smoother strip where one that follows folds or crosses itself | not ported: that strip is not as wide as asked and nothing says so. Refused: [`StripRefusal::Folds`], [`StripRefusal::CrossesItself`] |
 //! | `fold_limit` (#41196): the widest strip and where, a note on a strip that is built | [`fold_measured`]: the same two values for a strip that is refused, from the edge's bend itself |
 //! | `turns_back` (#42061), `crossed_face_loops` | [`clear`]: a flat strip's rows and outline, a strip along one direction by its edge seen along it, any other by samples ([`Owed::RuledStripClear`]) |
@@ -239,6 +239,15 @@ pub enum StripRefusal {
         /// Where it does.
         at: Point3,
     },
+    /// A free strip that neither folds nor crosses itself is so near the width at which its rulings
+    /// meet, or they turn such a corner, that its far edge turns with a radius below the resolution
+    /// whatever its knots (try a shorter distance or a smaller angle).
+    BendsTooTightly {
+        /// The strip's place in the chain.
+        strip: usize,
+        /// Where it does.
+        at: Point3,
+    },
 }
 
 /// What this build does not make yet.
@@ -336,6 +345,12 @@ impl fmt::Display for StripRefusal {
                 f,
                 "strip {strip} would lie on itself or pass through itself at ({}, {}, {}): use a \
                  shorter distance or another direction",
+                at.x, at.y, at.z
+            ),
+            Self::BendsTooTightly { strip, at } => write!(
+                f,
+                "strip {strip}'s far edge would bend more tightly than the resolution at \
+                 ({}, {}, {}): use a shorter distance or a smaller angle",
                 at.x, at.y, at.z
             ),
         }
@@ -1959,6 +1974,7 @@ fn planned(
     }
     let zone = res.zone().mm();
     let mut far = Vec::with_capacity(n);
+    let mut tight = vec![None; n];
     for (k, (((form, _, _), s), (side, watch))) in forms
         .iter()
         .zip(&readings)
@@ -1987,7 +2003,7 @@ fn planned(
         let needed = without_smooth_joints(&own, eps.min(tol), budget, stop)?;
         let ends = [s.first, s.last];
         far.push(if let Some(given) = given {
-            let base = follow::knots_for(&own, &needed, given.len() + 2, budget, stop)?
+            let base = follow::knots_for(side, &own, &needed, given.len() + 2, budget, stop)?
                 .ok_or_else(|| {
                     StripError::Refused(StripRefusal::Handles {
                         strip: k,
@@ -2010,7 +2026,11 @@ fn planned(
                 ends,
                 watch,
             };
-            follow::followed(&free, &needed, tol, budget, stop)?
+            let found = follow::followed(&free, &needed, tol, zone, budget, stop)?;
+            if let Some(t) = tight.get_mut(k) {
+                *t = found.tight;
+            }
+            (found.base, found.top)
         });
     }
     let mut strips = Vec::with_capacity(n);
@@ -2054,6 +2074,10 @@ fn planned(
             budget,
             stop,
         )?);
+        // a strip that folds or crosses itself has been refused as that
+        if let Some(at) = tight.get(k).copied().flatten() {
+            return refused(StripRefusal::BendsTooTightly { strip: k, at });
+        }
         strips.push(strip);
     }
     Ok(Plan {
@@ -2252,7 +2276,8 @@ impl scx_brep::Located for StripRefusal {
             Self::FarEdgesApart(c0)
             | Self::StripsCross(c0)
             | Self::TurnBack(c0)
-            | Self::CrossesItself { at: c0, .. } => c0.loci(),
+            | Self::CrossesItself { at: c0, .. }
+            | Self::BendsTooTightly { at: c0, .. } => c0.loci(),
             Self::Distance(..)
             | Self::Angle(..)
             | Self::NoDirection

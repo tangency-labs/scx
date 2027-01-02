@@ -183132,3 +183132,38 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
 - pin-shape: none.
 - Tests: `foot_past_own_round.rs`.
+
+## PF14067 as built (01-02): no spans of a rounding's length beside a joint of a strip's far edge (#4796)
+
+A strip 6 wide off a horseshoe had a far edge of 466 spans, 74 of them under 1e-5, and the full check
+read a radius of 0.0003 where the rulings' ends bend with 0.25.
+
+- **Cause** (`ruled/follow.rs`). Each round halved the parts beside every joint of the edge three more times towards it, down to 6e-8 of a span,
+  whether the error was there or not. The horseshoe's joints are held as often as the degree, and the edge runs smoothly through them: the far
+  curve could follow there without one more knot. In spans 4e-7 long the rounding of the fitted control points is as large as their bend.
+- **Now.** A round cuts the spans evenly and sees to each joint as it needs (`Need`). Held seldom, it is held once more. Where edge and face run
+  smoothly through, however often it is held, nothing. Where the bend or the turning of the face's normal jumps (`turns`), it depends on whether
+  the rulings' ends go straight on (`straight_on`, read at three places on either side). If they do, the joint is held once more, which is as often
+  as the degree, and one control point is moved, by no more than the tolerance, to keep the curve straight through it (`straightened`). If they
+  turn a corner, the parts beside the joint are halved towards it, but to no less than 1e-4 mm in the first six rounds; each round after halves that.
+- **Handles.** Lists saved with the old knots are still found by their length (`Way::Closing`). Near a joint held as often as the degree, a handle
+  that is moved can now make a corner.
+- **The bend** (`tight`). A far curve within the tolerance of the rulings' ends can turn far more tightly than they do. Near the width at which
+  they come to a point, rounds within the tolerance turned with radii of 5.08e-6, 1.81e-6 and 5.98e-10 mm, and the caller heard only the usual fit
+  debt. The radius is now read at both ends of each span and at 15 places between. A round under the resolution is not taken, and more knots follow.
+  Where no round is better, the strip is refused (`StripRefusal::BendsTooTightly`), unless it folds or crosses itself, which is said first.
+- **Measured** against f8248331d6 on 1,914 strips (four edges, as drawn, 12,345 from the origin, 50 times and a twentieth the size, turned
+  round; two bent nets; five kinds of rulings; widths to 2e-6 short of the edge's radius), each with the full check: 89 findings are gone, and every
+  strip without one (1,167) stays so. 102 are reported both times. Of the strips that were built and reported, 10 are refused by the new name and
+  4 as lying on themselves. 13 that were refused are built, all within 1e-3 of the width at which the rulings meet; the check reports their bend,
+  which is really tight, and its radius is not under the resolution where it is read. One refusal becomes the new name, 18 change between folding
+  and lying on itself. Areas agree to 2e-5 of themselves.
+- **The review's four strips** (1449F): the two small walls (0.31128163624 wide) and the leaning net at 8.05783783642 are built, with radii over
+  the resolution at 64 places a span. The leaning net at 8.05873783642 is refused by the new name.
+- **Left.** Where the rulings' ends turn a corner (a slanted reference off an edge whose bend jumps), the far edge rounds it off in the short parts,
+  and the check reports the radius there in most rows, as before. The strip is not divided there.
+- **Tried.** Every joint held as often as the degree: the far edge then has those corners (`a_far_curve_is_smooth_where_its_edge_repeats_a_knot`
+  forbids it). Parts down to 2e-5 mm in the place of 1e-4: the curve turns tighter in them, and 8 strips more are reported.
+
+- sampled: as before (`RuledFarCurve`, `SurfaceHealth`); the bend is read at places too. retries: none. slow-downs: a strip whose bend is too tight takes more rounds, up to all ten. splits: none. solidcore bugs: none.
+- Tests: `ruled_width.rs` (`a_far_edge_has_no_false_corner_at_a_joint`, `no_far_edge_turns_more_tightly_than_the_resolution`), `ruled/follow/tests.rs`.

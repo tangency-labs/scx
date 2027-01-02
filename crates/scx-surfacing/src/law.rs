@@ -439,6 +439,7 @@ const fn folds(e: &LawError) -> bool {
             StripError::Refused(
                 StripRefusal::Folds { .. }
                     | StripRefusal::CrossesItself { .. }
+                    | StripRefusal::BendsTooTightly { .. }
                     | StripRefusal::CutAway { .. },
             ) | StripError::Make(MakeError::Refused(Refusal::Profile(
                 PlanarError::Degenerate {

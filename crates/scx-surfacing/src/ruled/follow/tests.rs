@@ -2,12 +2,18 @@
 //! The work before the first ruling is read: paid for, and ended by a short grant or a stop.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::Brep;
+use scx_brep::op::PlainCx;
 use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use super::super::clear::{Asked, clear};
-use super::super::{RuledStrip, Rulings, StripError, StripRefusal, planned, without_smooth_joints};
-use super::knots_for;
+use super::super::{
+    Edge, RuledStrip, Rulings, StripError, StripRefusal, planned, without_smooth_joints,
+};
+use super::{Knots, Way, knots_for, rung};
 
 /// A grant of all there is less this much or less sets the stop on the way ([`late`]).
 const LATE: u64 = 1 << 32;
@@ -38,6 +44,25 @@ fn dense(count: u32, jointed: bool, up: f64) -> NurbsCurve<3> {
     NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
 }
 
+/// A block 1 wide.
+fn block() -> Brep {
+    let sides = [Length::from_mm(1.0); 3];
+    let doc = scx_brep::Document::default();
+    scx_make::block(&Frame::WORLD, sides, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// An edge of `body` and a face.
+fn beside(body: &Brep) -> Edge<'_> {
+    Edge {
+        id: body.edges().next().unwrap().id(),
+        body,
+        face: body.faces().next().unwrap().id(),
+        runs: true,
+    }
+}
+
 type Did = Result<bool, StripError>;
 
 /// What `run` charges with no limit. Every grant short of that ends it, and so does every stop set
@@ -62,18 +87,43 @@ fn ends_where_told(most: u64, run: &dyn Fn(&mut Budget, &Stop) -> Did) -> u64 {
 }
 
 /// A list of handles of a length no round has, for an edge of 4000 knots: the edge's knots are read
-/// once and not for each round.
+/// once and its joints once more, not for each round.
 #[test]
 fn a_list_no_round_has_costs_one_reading_of_the_knots() {
     let c = dense(4000, false, 0.0);
+    // none of its joints is one the face beside it is asked about
+    let body = block();
+    let edge = beside(&body);
     let used = ends_where_told(c.knots().len() as u64 / 16 + 1, &|budget, stop| {
-        Ok(knots_for(&c, &c, 5, budget, stop)?.is_some())
+        Ok(knots_for(&edge, &c, &c, 5, budget, stop)?.is_some())
     });
-    assert!(used <= c.knots().len() as u64 / 16 + 1, "{used}");
+    assert!(used <= 2 * (c.knots().len() as u64 / 16 + 1), "{used}");
     // one that a round has is made, a payment a knot
     let two = c.points().len() + 4000;
-    let made = knots_for(&c, &c, two, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let made = knots_for(&edge, &c, &c, two, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(made.unwrap().points().len(), two);
+}
+
+/// A list of handles saved before the joints were held once more (until 0.12.0) has the knots it was
+/// made for, and one of a round of today's has that round's.
+#[test]
+fn a_list_of_an_earlier_release_keeps_its_knots() {
+    let c = dense(4, false, 0.0);
+    let body = block();
+    let edge = beside(&body);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut knots = Knots::of(&c, &mut budget, &stop).unwrap();
+    knots.ask(&c, &edge, &mut budget, &stop).unwrap();
+    for (way, k, points) in [
+        (Way::Closing, 6, 367),
+        (Way::Closing, 2, 55),
+        (Way::Straight, 3, 38),
+    ] {
+        let made = rung(&c, &knots, k, way, &mut budget, &stop).unwrap();
+        assert_eq!(made.points().len(), points);
+        let read = knots_for(&edge, &c, &c, points, &mut budget, &stop).unwrap();
+        assert_eq!(read.unwrap().knots(), made.knots(), "{way:?} {k}");
+    }
 }
 
 /// The joints of a dense edge are taken out a payment each, and asking whether a dense strip lies on
@@ -106,15 +156,7 @@ fn preparation_of_a_dense_strip_ends_where_told() {
 /// before the edges, of which there are none, are looked at.
 #[test]
 fn a_long_list_of_no_handles_is_paid_for() {
-    use scx_brep::op::PlainCx;
-    use scx_num::frame::Frame;
-    use scx_num::units::Length;
-
-    let doc = scx_brep::Document::default();
-    let sides = [Length::from_mm(1.0); 3];
-    let body = scx_make::block(&Frame::WORLD, sides, &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body;
+    let (doc, body) = (scx_brep::Document::default(), block());
     for list in [None, Some(Vec::new())] {
         let r = RuledStrip {
             handles: vec![list; 10_000],

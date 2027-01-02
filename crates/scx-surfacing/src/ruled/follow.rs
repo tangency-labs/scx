@@ -9,13 +9,34 @@
 //! the edge is taken with more knots (the same curve, exactly). A far curve that cannot follow
 //! is refused, never built wide or narrow.
 //!
-//! **The knots** ([`rung`]). Round `k` cuts every span of the edge in `2^k`, and, unlike the
-//! pin's halving, closes in on each knot the edge has: the direction square to an edge is one
-//! order less smooth there than the edge is, so an even halving gains a fourth of the error a
-//! round there (a half where the edge's curvature jumps, which the pin ends off the rulings)
-//! while it gains a sixteenth elsewhere. The rounds depend on the edge alone, never on the strip's
-//! width or angle, so a list of handles still finds its knots by its length when those change
-//! ([`knots_for`]).
+//! **The knots** ([`rung`]). Round `k` cuts every span of the edge in `2^k` even parts, as the pin
+//! does. Alone that closes in on the rulings' ends slowly beside a joint of the edge: a ruling
+//! follows the edge's direction and the face's normal, so the far edge is one order less smooth at
+//! a joint than the edge is. What a round does there is what the joint needs ([`Need`]). One held
+//! so seldom that the curve keeps its bend there is held once more, and the far curve can do what
+//! the rulings' ends do. One the edge and the face run through smoothly, however often it is held,
+//! needs nothing. Where the bend jumps, the speed of the rulings' ends jumps, and it depends on
+//! whether they go straight on there ([`straight_on`]):
+//!
+//! - They do ([`Way::Straight`]): the joint is held once more, which is as often as the degree, and
+//!   the far curve is kept straight through it ([`straightened`]).
+//! - They turn a corner ([`Way::Smooth`]), which the far curve must not get: the parts beside the
+//!   joint are halved towards it, but to no less than [`LEAST_PART`] before the last rounds.
+//!
+//! **The bend** ([`tight`]). The fit answers for its places, not for its bend. Near the width at
+//! which the rulings' ends come to a point, a round within the tolerance can turn with a radius
+//! below the resolution, far tighter than they do; rounds of more knots come nearer to them. So a
+//! round that turns so tightly is not taken. Where no round is better, the strip is refused
+//! ([`StripRefusal::BendsTooTightly`]) unless it folds or crosses itself, which is said first.
+//!
+//! Until 0.12.0 the parts beside every joint were halved towards it three times a round, whatever
+//! it needed. That left spans under `1e-6` long with the rounding of their control points in their
+//! bend, and the full check read a tight corner there (#4796). Lists of handles saved for such
+//! knots still fit ([`Way::Closing`]).
+//!
+//! Which knots a round of either way has depends on the body alone, and no two that are used have
+//! equally many unless they are the same ([`taken`]). So a list of handles still finds its knots by
+//! its length when the strip's width or angle changes ([`knots_for`]).
 //!
 //! **Work** is paid and polled before it is done ([`pay`]), the lists of knots included.
 
@@ -23,22 +44,40 @@ use scx_bodyq::BodyqError;
 use scx_num::banded::solve_banded_many;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::vector3d::Point3;
-use scx_nurbs::NurbsCurve;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, NurbsCurve};
 
 use super::{
-    CLOSE_PER_SPAN, Edge, Field, MAX_FREE, Reading, StripError, StripRefusal, point,
-    rational_basis, refused, with_points,
+    CLOSE_PER_SPAN, Edge, Field, MAX_FREE, Reading, StripError, StripRefusal, face_normal_at,
+    point, rational_basis, refused, unit, with_points,
 };
 
 /// Rounds of more knots. The pin's `MAX_HALVINGS`, 6, are of a far curve within `1e-5` of the body's
 /// size; this one is held to the approximation tolerance.
 const ROUNDS: u32 = 9;
-/// Rounds that close in on the knots: past them the spans there would be shorter than rounding.
+/// Rounds that close in on the knots by [`CLOSER`]; those of [`Way::Smooth`] past it go below
+/// [`LEAST_PART`], each to half the length of the one before.
 const CLOSING: u32 = 6;
-/// How many halvings a round closes in on a knot by, over halving the spans: there the error falls
-/// with the span's length alone, elsewhere with its fourth power.
+/// The most halvings a round closes in on a knot by, over halving the spans: where a bend jumps the
+/// error falls with the span's length alone, elsewhere with its fourth power.
 const CLOSER: u32 = 3;
+/// The length along the edge (mm) the parts beside a joint are kept to at least in the first
+/// [`CLOSING`] rounds of [`Way::Smooth`]: ten resolutions. The shorter they are, the tighter the far
+/// curve turns in them. Where a strip needs shorter ones, the rounds go on.
+const LEAST_PART: f64 = 1e-4;
+/// The sine of the angle up to which two directions read at [`TURN_STEP`] are one.
+const SAME_WAY: f64 = 1e-6;
+/// Edge and face run smoothly through a joint where their directions turn at the same rate before
+/// and after it, within this many radians over the shorter span beside it. A strip `d` wide is off by
+/// less than an eighth of `d` times that, over the parts a span is cut in.
+const SAME_TURN: f64 = 1e-6;
+/// The step, as a share of a span, the face's normal is read at to see how fast it turns.
+const TURN_STEP: f64 = 1e-4;
+/// The shares of the values at a place and one and two steps on that make the rate there, right to
+/// the second order.
+const ONE_SIDED: [f64; 3] = [-1.5, 2.0, -0.5];
+/// The parts of a span between the places its bend is read at ([`tight`]).
+const BENDS_PER_SPAN: usize = 16;
 /// The least share of the largest diagonal number a pivot of the fit may be.
 const LEAST_PIVOT: f64 = 1e-14;
 /// Numbers read, copied or sorted for a unit of the budget.
@@ -63,19 +102,75 @@ pub(super) fn spans(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<[f64; 2]>, StripError> {
-    Ok(Knots::of(c, budget, stop)?
-        .spans
-        .into_iter()
-        .map(|(s, _)| s)
+    pay_list(c.knots().len(), budget, stop)?;
+    let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(t, _)| t).collect();
+    Ok(breaks
+        .windows(2)
+        .filter_map(|w| match *w {
+            [a, z] => Some([a, z]),
+            _ => None,
+        })
         .collect())
+}
+
+/// How a round's knots are laid over those of the edge ([`rung`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// The spans cut evenly, as the pin lists them.
+    Even,
+    /// The parts beside each joint halved towards it as well: what was listed until 0.12.0.
+    Closing,
+    /// Each joint that needs it held once more.
+    Straight,
+    /// The same, but where the bend jumps the parts beside the joint halved towards it.
+    Smooth,
+}
+
+/// A knot inside a curve, held less often than its degree: the curve has a direction there.
+struct Joint {
+    at: f64,
+    held: usize,
+    /// The shorter span beside it.
+    beside: f64,
+    need: Need,
+}
+
+/// What the far edge needs at a joint of the edge ([`Knots::ask`]).
+#[derive(Clone, Copy)]
+enum Need {
+    Nothing,
+    /// The joint held once more.
+    Once,
+    /// What the rulings' ends do there tells: the bend jumps. The shorter span beside it is this
+    /// long (mm) at the edge's speed there.
+    Jump(f64),
+}
+
+impl Need {
+    /// How often round `k` of [`Way::Smooth`] halves the parts beside the joint towards it.
+    fn halvings(self, k: u32) -> u32 {
+        let Self::Jump(beside) = self else {
+            return 0;
+        };
+        let mut part = beside * fmath::powi(0.5, k as i32);
+        let mut halved = 0;
+        while halved < closings(k) && part >= 2.0 * LEAST_PART {
+            part *= 0.5;
+            halved += 1;
+        }
+        halved + k.saturating_sub(CLOSING)
+    }
 }
 
 /// A curve's knots, read once for all its rounds ([`rung`]).
 struct Knots {
-    /// Its spans, and which of their two ends are knots to close in on: inside the curve, and
-    /// smooth there (not a corner of it, at its degree).
-    spans: Vec<([f64; 2], [bool; 2])>,
-    joints: usize,
+    /// Its spans, and the joints at their two ends, by their place in `joints`.
+    spans: Vec<([f64; 2], [Option<usize>; 2])>,
+    /// What each needs is known once it is asked ([`Self::ask`]).
+    joints: Vec<Joint>,
+    /// How many knots each round of [`Way::Straight`] and of [`Way::Smooth`] has more than an even
+    /// one, once it is asked.
+    more: [[usize; 2]; ROUNDS as usize + 1],
     points: usize,
 }
 
@@ -83,68 +178,178 @@ impl Knots {
     fn of(c: &NurbsCurve<3>, budget: &mut Budget, stop: &Stop) -> Result<Self, StripError> {
         pay_list(c.knots().len(), budget, stop)?;
         let (d, p) = (c.domain(), c.degree());
-        let (mut spans, mut joints) = (Vec::new(), 0);
-        let mut before: Option<(f64, bool)> = None;
+        let (mut spans, mut joints) = (Vec::new(), Vec::<Joint>::new());
+        let mut before: Option<(f64, Option<usize>)> = None;
         for (t, m) in c.knot_vector().breakpoints() {
-            let here = t > d.min() && t < d.max() && m < p;
-            joints += usize::from(here);
-            if let Some((a, there)) = before
-                && a >= d.min()
-                && t <= d.max()
-            {
+            let here = (t > d.min() && t < d.max() && m < p).then_some(joints.len());
+            if let Some((a, there)) = before {
                 spans.push(([a, t], [there, here]));
+                if there.is_some()
+                    && let Some(j) = joints.last_mut()
+                {
+                    j.beside = j.beside.min(t - a);
+                }
+                if here.is_some() {
+                    joints.push(Joint {
+                        at: t,
+                        held: m,
+                        beside: t - a,
+                        need: Need::Nothing,
+                    });
+                }
             }
             before = Some((t, here));
         }
         Ok(Self {
             spans,
             joints,
+            more: [[0; 2]; ROUNDS as usize + 1],
             points: c.points().len(),
         })
     }
 
+    /// Finds what the far edge needs at each joint of `c`, whose knots these are.
+    fn ask(
+        &mut self,
+        c: &NurbsCurve<3>,
+        edge: &Edge<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), StripError> {
+        pay_list(self.joints.len(), budget, stop)?;
+        for j in &mut self.joints {
+            j.need = if j.held + 1 < c.degree() {
+                Need::Once
+            } else if turns(c, j, edge, budget, stop)? {
+                pay(1, budget, stop)?;
+                let [_, v] = c.derivs::<2>(j.at, Approach::Above)?;
+                Need::Jump(j.beside * Vec3::from(v).length())
+            } else {
+                Need::Nothing
+            };
+            for (k, more) in (0..).zip(&mut self.more).skip(1) {
+                let [straight, smooth] = match j.need {
+                    Need::Nothing => [0, 0],
+                    Need::Once => [1, 1],
+                    need @ Need::Jump(_) => [1, 2 * need.halvings(k) as usize],
+                };
+                more[0] += straight;
+                more[1] += smooth;
+            }
+        }
+        Ok(())
+    }
+
+    /// How often round `k` halves the parts beside the joint `j` towards it.
+    fn halvings(&self, j: Option<usize>, k: u32, way: Way) -> u32 {
+        let joint = j.and_then(|j| self.joints.get(j));
+        match (joint, way) {
+            (None, _) | (_, Way::Even | Way::Straight) => 0,
+            (_, Way::Closing) => closings(k),
+            (Some(j), Way::Smooth) => j.need.halvings(k),
+        }
+    }
+
+    /// The joints a round past the first holds once more.
+    fn once(&self, way: Way) -> impl Iterator<Item = &Joint> {
+        self.joints.iter().filter(move |j| match j.need {
+            Need::Nothing => false,
+            Need::Once => matches!(way, Way::Straight | Way::Smooth),
+            Need::Jump(_) => way == Way::Straight,
+        })
+    }
+
     /// How many control points [`rung`] `k` has.
-    fn count(&self, k: u32, close_in: bool) -> usize {
-        let near = if close_in {
-            2 * closings(k) as usize * self.joints
-        } else {
-            0
+    fn count(&self, k: u32, way: Way) -> usize {
+        let more = match way {
+            Way::Even => 0,
+            Way::Closing => 2 * closings(k) as usize * self.joints.len(),
+            Way::Straight => self.more.get(k as usize).map_or(0, |m| m[0]),
+            Way::Smooth => self.more.get(k as usize).map_or(0, |m| m[1]),
         };
-        self.points + self.spans.len() * ((1_usize << k) - 1) + near
+        self.points + self.spans.len() * ((1_usize << k) - 1) + more
+    }
+
+    /// The round and way a list for `count` control points was made by, the older ways first.
+    fn listed(&self, count: usize, ways: &[Way]) -> Option<(u32, Way)> {
+        ways.iter()
+            .flat_map(|&w| (0..=ROUNDS).map(move |k| (k, w)))
+            .find(|&(k, w)| self.count(k, w) == count)
     }
 }
 
-/// How often round `k` halves the part beside a knot towards it.
+/// Whether `c` or the face beside `edge`, whose form it is, turns at another rate before the joint
+/// `j` than after it ([`SAME_TURN`]). The edge's rate is read from its derivatives, the face's from
+/// its normal at three places on either side.
+fn turns(
+    c: &NurbsCurve<3>,
+    j: &Joint,
+    edge: &Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, StripError> {
+    let no_tangent = || StripError::Refused(StripRefusal::NoTangent(edge.id));
+    let jumps = |a: Vec3, b: Vec3| {
+        // a rate that is not a number jumps
+        ((a - b).length() * j.beside).partial_cmp(&SAME_TURN) != Some(core::cmp::Ordering::Less)
+    };
+    let mut bends = [Vec3::default(); 2];
+    for (bend, side) in bends.iter_mut().zip([Approach::Below, Approach::Above]) {
+        pay(1, budget, stop)?;
+        let [_, v, a] = c.derivs::<3>(j.at, side)?.map(Vec3::from);
+        *bend = v.cross(a) * (1.0 / v.dot(v));
+    }
+    if jumps(bends[0], bends[1]) {
+        return Ok(true);
+    }
+    let step = TURN_STEP * j.beside;
+    let d = c.domain();
+    let mut rates = [Vec3::default(); 2];
+    for (rate, by) in rates.iter_mut().zip([-step, step]) {
+        for (k, share) in ONE_SIDED.into_iter().enumerate() {
+            pay(1, budget, stop)?;
+            let f = (j.at + by * k as f64 - d.min()) / (d.max() - d.min());
+            let p = point(c, f).ok_or_else(no_tangent)?;
+            let n = face_normal_at(edge.body, edge.face, p, budget, stop)?
+                .and_then(unit)
+                .ok_or(StripError::Refused(StripRefusal::NoNormal(edge.id)))?;
+            *rate += n * (share / by);
+        }
+    }
+    Ok(jumps(rates[0], rates[1]))
+}
+
+/// How often round `k` of [`Way::Closing`] halves the part beside a knot towards it, and any round
+/// at most.
 fn closings(k: u32) -> u32 {
     CLOSER * k.min(CLOSING)
 }
 
-/// `c`, whose knots are `of`, with each span cut in `2^k` even parts, and, to `close_in` on its
-/// knots, the part on either side of each knot it is smooth at halved [`closings`] times towards
-/// it (Boehm's insertion: the same curve).
+/// `c`, whose knots are `of`, with each span cut in `2^k` even parts and, from the first round on,
+/// its joints seen to as `way` says (Boehm's insertion: the same curve).
 fn rung(
     c: &NurbsCurve<3>,
     of: &Knots,
     k: u32,
-    close_in: bool,
+    way: Way,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<NurbsCurve<3>, StripError> {
-    let count = of.count(k, close_in);
+    let count = of.count(k, way);
     pay_list(count, budget, stop)?;
     let parts = 1_u32 << k;
-    let near = if close_in { closings(k) } else { 0 };
     let mut knots: Vec<f64> = Vec::with_capacity(count.saturating_sub(of.points));
+    if k > 0 {
+        knots.extend(of.once(way).map(|j| j.at));
+    }
     for &([a, z], [from, to]) in &of.spans {
         let part = (z - a) / f64::from(parts);
         let by = |halving: u32| part * fmath::powi(0.5, halving as i32);
-        if from {
-            knots.extend((1..=near).rev().map(|h| a + by(h)));
-        }
+        let near = of.halvings(from, k, way);
+        knots.extend((1..=near).rev().map(|h| a + by(h)));
         knots.extend((1..parts).map(|i| a + (z - a) * f64::from(i) / f64::from(parts)));
-        if to {
-            knots.extend((1..=near).map(|h| z - by(h)));
-        }
+        let near = of.halvings(to, k, way);
+        knots.extend((1..=near).map(|h| z - by(h)));
     }
     let mut out = c.clone();
     for t in knots {
@@ -156,9 +361,10 @@ fn rung(
 
 /// The edge a list of handles for `count` control points was given for, by its length alone: the
 /// edge as it is (`own`), then `needed` (its joints less those it does not need) with its spans
-/// halved evenly, as the pin lists them, then one of [`followed`]'s rounds. `None` for a length
-/// none of them has.
+/// halved evenly, as the pin lists them, then a round of the releases until 0.12.0, then one of
+/// [`followed`]'s. `None` for a length none of them has.
 pub(super) fn knots_for(
+    edge: &Edge<'_>,
     own: &NurbsCurve<3>,
     needed: &NurbsCurve<3>,
     count: usize,
@@ -169,24 +375,27 @@ pub(super) fn knots_for(
         pay_list(count, budget, stop)?;
         return Ok(Some(own.clone()));
     }
-    let knots = Knots::of(needed, budget, stop)?;
-    for close_in in [false, true] {
-        for k in 0..=ROUNDS {
-            if knots.count(k, close_in) == count {
-                return rung(needed, &knots, k, close_in, budget, stop).map(Some);
-            }
-        }
+    let mut knots = Knots::of(needed, budget, stop)?;
+    let mut round = knots.listed(count, &[Way::Even, Way::Closing]);
+    if round.is_none() {
+        knots.ask(needed, edge, budget, stop)?;
+        round = knots.listed(count, &[Way::Straight, Way::Smooth]);
     }
-    Ok(None)
+    let Some((k, way)) = round else {
+        return Ok(None);
+    };
+    rung(needed, &knots, k, way, budget, stop).map(Some)
 }
 
-/// Whether [`knots_for`] would read a list of handles for round `k` as another edge's.
-fn taken(own: &NurbsCurve<3>, needed: &Knots, k: u32) -> bool {
-    let count = needed.count(k, true);
+/// Whether [`knots_for`] would read a list of handles for round `k` of `way` as another edge's.
+fn taken(own: &NurbsCurve<3>, needed: &Knots, k: u32, way: Way) -> bool {
+    let count = needed.count(k, way);
+    let order = [Way::Even, Way::Closing, Way::Straight, Way::Smooth];
     k > 0
         && (own.points().len() == count
-            || (needed.count(k, false) != count
-                && (0..=ROUNDS).any(|j| needed.count(j, false) == count)))
+            || needed
+                .listed(count, &order)
+                .is_some_and(|(j, w)| j != k || (w != way && w != Way::Even)))
 }
 
 /// A free strip to be followed.
@@ -211,13 +420,25 @@ impl Free<'_> {
     }
 }
 
+/// What [`followed`] finds.
+pub(super) struct Followed {
+    /// The strip's edge on the knots its far curve needs.
+    pub(super) base: NurbsCurve<3>,
+    /// The far curve.
+    pub(super) top: NurbsCurve<3>,
+    /// Where it turns with a radius below the resolution, and no round's does not.
+    pub(super) tight: Option<Point3>,
+}
+
 /// The strip's edge on the knots its far curve needs, and that far curve: within `tol` of the
 /// rulings' ends, and its edge of the body's, at [`CLOSE_PER_SPAN`] places a span and at every
 /// place watched (module docs).
 /// Sampled between them ([`scx_num::cert::Owed::RuledFarCurve`]).
 ///
 /// More knots by a stated rule while a measured distance is past its bound, not a retry; past
-/// [`ROUNDS`] or [`MAX_FREE`] the strip is refused ([`StripRefusal::FarStrays`]).
+/// [`ROUNDS`] or [`MAX_FREE`] the strip is refused ([`StripRefusal::FarStrays`]). The same where the
+/// far curve turns with a radius under `least` ([`tight`]), but the first such round is given back
+/// then, with the place.
 // perf: some tens of ms for a wavy edge of four spans, one or two before (PF10352), when it missed.
 // Each round reads the face at some 13 places a span; a round costs about twice the one
 // before it. The fit is banded: its cost runs with the control points.
@@ -225,28 +446,97 @@ pub(super) fn followed(
     free: &Free<'_>,
     needed: &NurbsCurve<3>,
     tol: f64,
+    least: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(NurbsCurve<3>, NurbsCurve<3>), StripError> {
-    let knots = Knots::of(needed, budget, stop)?;
-    for k in (0..=ROUNDS).filter(|&k| !taken(free.own, &knots, k)) {
-        let count = knots.count(k, true);
+) -> Result<Followed, StripError> {
+    let mut knots = Knots::of(needed, budget, stop)?;
+    knots.ask(needed, free.edge, budget, stop)?;
+    let way = if straight_on(free, needed, &knots, budget, stop)? {
+        Way::Straight
+    } else {
+        Way::Smooth
+    };
+    let mut first = None;
+    for k in (0..=ROUNDS).filter(|&k| !taken(free.own, &knots, k, way)) {
+        let count = knots.count(k, way);
         if count > MAX_FREE {
             if k == 0 {
                 return refused(StripRefusal::TooManyFree(count));
             }
             break;
         }
-        let base = rung(needed, &knots, k, true, budget, stop)?;
-        let top = fitted(free, &base, budget, stop)?;
-        if !strays(free, &base, &top, tol, budget, stop)? {
-            return Ok((base, top));
+        let base = rung(needed, &knots, k, way, budget, stop)?;
+        let mut top = fitted(free, &base, budget, stop)?;
+        if way == Way::Straight && k > 0 {
+            top = straightened(&top, &knots, tol, budget, stop)?;
+        }
+        if strays(free, &base, &top, tol, budget, stop)? {
+            continue;
+        }
+        let tight = tight(&base, &top, least, budget, stop)?;
+        let Some(Tight { at, back }) = tight else {
+            return Ok(Followed {
+                base,
+                top,
+                tight: None,
+            });
+        };
+        first = first.or(Some(Followed {
+            base,
+            top,
+            tight: Some(at),
+        }));
+        if back {
+            // the rulings cross: no round mends that
+            break;
         }
     }
-    refused(StripRefusal::FarStrays {
+    first.ok_or(StripError::Refused(StripRefusal::FarStrays {
         strip: free.place,
         tol,
-    })
+    }))
+}
+
+/// A place where a far curve turns too tightly.
+struct Tight {
+    at: Point3,
+    /// Whether the far curve runs back against its edge somewhere: the strip folds.
+    back: bool,
+}
+
+/// The first place where `top`, the far curve of `base`, turns with a radius under `least`, read at
+/// both ends of each span, from inside it, and at [`BENDS_PER_SPAN`]` - 1` places between. Sampled,
+/// as the whole far curve is ([`scx_num::cert::Owed::RuledFarCurve`]).
+fn tight(
+    base: &NurbsCurve<3>,
+    top: &NurbsCurve<3>,
+    least: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Tight>, StripError> {
+    let mut first = None;
+    let mut back = false;
+    for [a, z] in spans(top, budget, stop)? {
+        for q in 0..=BENDS_PER_SPAN {
+            pay(2, budget, stop)?;
+            let (t, side) = if q == BENDS_PER_SPAN {
+                (z, Approach::Below)
+            } else {
+                let t = a + (z - a) * q as f64 / BENDS_PER_SPAN as f64;
+                (t, Approach::Above)
+            };
+            let [p, v, w] = top.derivs::<3>(t, side)?.map(Vec3::from);
+            let [_, along] = base.derivs::<2>(t, side)?.map(Vec3::from);
+            back |= v.dot(along) < 0.0;
+            // a far curve that stands still has no radius there, and is no bend
+            let speed = v.length();
+            if first.is_none() && speed * speed * speed < least * v.cross(w).length() {
+                first = Some(Point3::from_array(p.to_array()));
+            }
+        }
+    }
+    Ok(first.map(|at| Tight { at, back }))
 }
 
 /// The far curve on `base`'s knots and weights nearest the rulings' ends in least squares, at the
@@ -313,6 +603,79 @@ fn fitted(
         .chain([b])
         .collect();
     with_points(base, &points)
+}
+
+/// Whether the rulings' ends go straight on through every joint of the edge where its bend jumps:
+/// their direction before it and after it, read at three places on either side, is one
+/// ([`SAME_WAY`]).
+fn straight_on(
+    free: &Free<'_>,
+    c: &NurbsCurve<3>,
+    knots: &Knots,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, StripError> {
+    pay_list(knots.joints.len(), budget, stop)?;
+    let d = c.domain();
+    for j in &knots.joints {
+        if !matches!(j.need, Need::Jump(_)) {
+            continue;
+        }
+        let step = TURN_STEP * j.beside;
+        let mut ways = [Vec3::default(); 2];
+        for (way, by) in ways.iter_mut().zip([-step, step]) {
+            for (k, share) in ONE_SIDED.into_iter().enumerate() {
+                pay(1, budget, stop)?;
+                let f = (j.at + by * k as f64 - d.min()) / (d.max() - d.min());
+                let [_, end] = free.at(f, budget, stop)?;
+                *way += end.to_vec() * (share / by);
+            }
+        }
+        let [Some(before), Some(after)] = ways.map(unit) else {
+            return Ok(false);
+        };
+        if before.dot(after) <= 0.0 || before.cross(after).length() > SAME_WAY {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `top` going straight on through each joint it holds as often as its degree where the bend jumps:
+/// the control point there is put on the line between the two beside it, where that is no more than
+/// `tol` away. [`strays`] measures what comes out.
+fn straightened(
+    top: &NurbsCurve<3>,
+    knots: &Knots,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NurbsCurve<3>, StripError> {
+    let p = top.degree();
+    pay_list(top.knots().len() + 3 * top.points().len(), budget, stop)?;
+    let mut points: Vec<Point3> = top
+        .points()
+        .iter()
+        .map(|q| Point3::from_array(*q))
+        .collect();
+    let mut joints = knots.once(Way::Straight).peekable();
+    // the knots before the one looked at
+    let mut before = 0_usize;
+    for (t, m) in top.knot_vector().breakpoints() {
+        if joints.next_if(|j| j.at == t).is_some()
+            && m == p
+            && let Some(i) = before.checked_sub(2)
+            && let Some([a, q, b]) = points.get_mut(i..i + 3)
+        {
+            let along = *b - *a;
+            let foot = *a + along * ((*q - *a).dot(along) / along.dot(along));
+            if foot.distance(*q) <= tol {
+                *q = foot;
+            }
+        }
+        before += m;
+    }
+    with_points(top, &points)
 }
 
 /// Whether `top` is more than `tol` from a ruling's end, or `base` from the body's edge, where
