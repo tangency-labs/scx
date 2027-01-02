@@ -61,7 +61,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -133,12 +133,12 @@ pub struct HoldLineEval {
     pub center: Point3,
     /// The ball's radius, in millimetres.
     pub effective_r: f64,
-    /// Rate of change of the ball's radius along the spine parameter, `r'(t)` (`0.0` for
-    /// [`HoldSection::GreatCircle`]).
-    pub effective_r_deriv: f64,
-    /// Velocity of the ball's centre along the spine parameter, `C'(t)` (zero vector for
-    /// [`HoldSection::GreatCircle`]).
-    pub center_deriv: Vec3,
+    /// Rate of change of the ball's radius along the spine parameter, `r'(t)`, or `None` for
+    /// [`HoldSection::GreatCircle`] where no envelope rate is computed.
+    pub effective_r_deriv: Option<f64>,
+    /// Velocity of the ball's centre along the spine parameter, `C'(t)`, or `None` for
+    /// [`HoldSection::GreatCircle`] where no envelope rate is computed.
+    pub center_deriv: Option<Vec3>,
     /// Centre of the section circle on the ball (`C - (r r' / |C'|) c_hat` for
     /// [`HoldSection::Envelope`], `C` for [`HoldSection::GreatCircle`]).
     pub section_center: Point3,
@@ -571,14 +571,13 @@ fn side_section(
     })
 }
 
-/// Tracks continuous orientation of the shorter section arc along a run, refusing any jump to the
-/// opposite side of the section circle (when the turn passes 180 degrees between samples).
+/// Tracks continuous orientation of the shorter section arc along a run for
+/// [`HoldSection::Envelope`], refusing any jump to the opposite side of the section circle (when
+/// the turn passes 180 degrees between samples) without comparing against the edge or centre
+/// direction (which may reverse on a ball that rolls out and back).
 #[derive(Default)]
 struct ArcSideTracker {
-    /// Sign of `section_normal . ref_dir` (`c_hat` for moving-centre `Envelope`, `edge_dir` for
-    /// `GreatCircle`), constant along any continuous arc side even over a full 360-degree loop.
-    ref_sign: Option<f64>,
-    /// Previous station's unit `section_normal`, fallback when `ref_dir` is nearly orthogonal.
+    /// Previous station's unit `section_normal`.
     prev_normal: Option<Vec3>,
 }
 
@@ -587,38 +586,13 @@ impl ArcSideTracker {
         &mut self,
         s: &HoldLineEval,
         section: HoldSection,
-        edge: &Curve,
-        span: [f64; 2],
         t: f64,
     ) -> Result<(), HoldLineError> {
-        let z = s.section_normal;
-        let ref_dir = match section {
-            HoldSection::Envelope => s.center_deriv.normalized().map(UnitVec3::as_vec),
-            HoldSection::GreatCircle => {
-                let side = if t >= span[1] {
-                    Approach::Below
-                } else {
-                    Approach::Above
-                };
-                edge.jet::<1>(t, side).d[0]
-                    .normalized()
-                    .map(UnitVec3::as_vec)
-            }
-        };
-        let mut checked_ref = false;
-        if let Some(rdir) = ref_dir {
-            let dot = z.dot(rdir);
-            if dot.abs() > 0.5 {
-                checked_ref = true;
-                let sign = if dot > 0.0 { 1.0 } else { -1.0 };
-                if self.ref_sign.is_some_and(|prev| prev * sign < 0.0) {
-                    return Err(HoldLineError::NoArc { t });
-                }
-                self.ref_sign = Some(sign);
-            }
+        if section == HoldSection::GreatCircle {
+            return Ok(());
         }
-        if !checked_ref
-            && let Some(prev) = self.prev_normal
+        let z = s.section_normal;
+        if let Some(prev) = self.prev_normal
             && prev.dot(z) < 0.0
         {
             return Err(HoldLineError::NoArc { t });
@@ -730,8 +704,8 @@ fn station(
                 cliff_point,
                 center,
                 effective_r,
-                effective_r_deriv: 0.0,
-                center_deriv: Vec3::new(0.0, 0.0, 0.0),
+                effective_r_deriv: None,
+                center_deriv: None,
                 section_center: center,
                 section_radius: effective_r,
                 section_normal,
@@ -745,8 +719,8 @@ fn station(
                 cliff_point,
                 center,
                 effective_r,
-                effective_r_deriv: ch.r_deriv,
-                center_deriv: ch.c_deriv,
+                effective_r_deriv: Some(ch.r_deriv),
+                center_deriv: Some(ch.c_deriv),
                 section_center: ch.section_center,
                 section_radius: ch.section_radius,
                 section_normal: ch.section_normal,
@@ -884,7 +858,7 @@ impl Blend {
             };
             let s = station(sides, cliff_curve, cliff_span, section, t)?;
             HeldArc::of(&s).ok_or(HoldLineError::NoArc { t })?;
-            tracker.check(&s, section, cliff_curve, cliff_span, t)?;
+            tracker.check(&s, section, t)?;
             least = least.min(s.effective_r);
         }
         Ok(Length::from_mm(least))
@@ -980,9 +954,7 @@ impl Blend {
                     }));
                 }
                 let arc = HeldArc::of(&s).ok_or_else(|| refused(HoldLineError::NoArc { t }))?;
-                tracker
-                    .check(&s, h.section, &h.cliff_curve, h.cliff_span, t)
-                    .map_err(refused)?;
+                tracker.check(&s, h.section, t).map_err(refused)?;
                 most = most.max(row_off(&arc, h.kept_support, net, t, tolerance, stop)?);
             }
             out.push(([a, b], most));

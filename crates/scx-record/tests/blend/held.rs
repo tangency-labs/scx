@@ -519,16 +519,18 @@ fn a_held_face_of_version_41_reads_with_its_values() {
     }
 }
 
-/// A varying-radius held face saved under format version 42 (`blend_hold_line`, `grow = 0.1`,
-/// great-circle sections) still reads back as [`HoldSection::GreatCircle`] with the exact
-/// mid-point it was saved with, and stays [`HoldSection::GreatCircle`] when rewritten and read
-/// again under format version 43.
+/// A varying-radius held face (`grow = 0.1`, great-circle sections) written by `main` at
+/// `9a18bf7e7f` under format version 42 (`face_v42_held_grow0_1.bin`, 7,312 bytes) still reads
+/// back as [`HoldSection::GreatCircle`] with the exact mid-point it was saved with, writes back
+/// to the exact same bytes, and stays [`HoldSection::GreatCircle`] when rewritten under format
+/// version 43.
 #[test]
 fn a_varying_radius_v42_great_circle_face_survives_read_and_rewrite() {
     let magic = scx_record::Magic::new(*b"TEST").unwrap();
-    let legacy_blend = on_a_line_with(0.1, 0, HoldSection::GreatCircle);
-    let legacy_face = face(BlendSurface::from(net(&legacy_blend, 64)));
-    let expected_mid = legacy_face.point(Point2::new(5.0, 0.5));
+    let v42_raw: &[u8] = include_bytes!("../data/face_v42_held_grow0_1.bin");
+    assert_eq!(v42_raw.len(), 7312);
+    let expected_mid = Point3::new(5.0, 0.585786437626905, 0.5857864376269047);
+
     // Verify the great-circle mid-point differs measurably from the envelope section (> 0.05 mm).
     let env_mid = on_a_line(0.1, 0)
         .hold_line_station(5.0)
@@ -537,40 +539,46 @@ fn a_varying_radius_v42_great_circle_face_survives_read_and_rewrite() {
         .unwrap();
     assert!(expected_mid.distance(env_mid) > 0.05);
 
-    // Frame the exact v42 record (header version 42, surface kind 17 `blend_hold_line`).
-    let mut v42_bin = b"TEST".to_vec();
-    v42_bin.extend(42_u16.to_le_bytes());
-    v42_bin.extend(bin(&legacy_face));
-    let v42_txt = format!("TEST 42 {}", txt(&legacy_face));
-    assert!(txt(&legacy_face).starts_with("blend_hold_line\n"));
+    // Read the raw v42 Surface record directly and also framed under a v42 file header.
+    let mut r_raw = Reader::new(v42_raw);
+    let read_raw = Surface::take(&mut r_raw).unwrap();
+    r_raw.finish().unwrap();
 
-    let mut rb = Reader::new(&v42_bin);
-    assert_eq!(rb.header(magic).unwrap(), 42);
-    let read_bin = Surface::take(&mut rb).unwrap();
-    rb.finish().unwrap();
+    let mut v42_framed = b"TEST".to_vec();
+    v42_framed.extend(42_u16.to_le_bytes());
+    v42_framed.extend(v42_raw);
+    let mut r_framed = Reader::new(&v42_framed);
+    assert_eq!(r_framed.header(magic).unwrap(), 42);
+    let read_framed = Surface::take(&mut r_framed).unwrap();
+    r_framed.finish().unwrap();
 
-    let mut rt = TextReader::new(&v42_txt);
-    assert_eq!(rt.header(magic).unwrap(), 42);
-    let read_txt = Surface::take(&mut rt).unwrap();
-    rt.finish().unwrap();
-
-    for read in [read_bin, read_txt] {
-        assert!(read == legacy_face);
-        assert_eq!(
-            blend_of(&read).base().blend().hold_line().unwrap().section,
-            HoldSection::GreatCircle
+    for read in [read_raw, read_framed] {
+        let blend = blend_of(&read).base().blend();
+        assert_eq!(blend.hold_line().unwrap().section, HoldSection::GreatCircle);
+        let st = blend.hold_line_station(5.0).unwrap();
+        assert!(st.effective_r_deriv.is_none());
+        assert!(st.center_deriv.is_none());
+        assert!(
+            read.point(Point2::new(5.0, 0.5)).distance(expected_mid) < 1e-12,
+            "got {:?}",
+            read.point(Point2::new(5.0, 0.5))
         );
-        assert!(read.point(Point2::new(5.0, 0.5)).distance(expected_mid) < 1e-12);
+        // Rewriting raw Surface bytes reproduces the exact 7,312 v42 bytes bit-for-bit.
+        assert_eq!(bin(&read), v42_raw, "the binary record changed");
+        assert!(txt(&read).starts_with("blend_hold_line\n"));
+        assert!(from_txt::<Surface>(&txt(&read)).unwrap() == read);
+
         // Rewriting under current format (43) preserves GreatCircle (`blend_hold_line`).
         let mut wb = Writer::new();
         wb.header(magic);
         read.put(&mut wb).unwrap();
         let rewritten_bin = wb.finish();
+        assert_eq!(&rewritten_bin[6..], v42_raw);
         let mut r2 = Reader::new(&rewritten_bin);
         assert_eq!(r2.header(magic).unwrap(), 43);
         let reread = Surface::take(&mut r2).unwrap();
         r2.finish().unwrap();
-        assert!(reread == legacy_face);
+        assert!(reread == read);
         assert_eq!(
             blend_of(&reread)
                 .base()
@@ -626,12 +634,12 @@ fn a_varying_radius_envelope_face_round_trips_in_v43() {
         for u in [0.5, 2.5, 4.5] {
             let st = back_blend.hold_line_station(u).unwrap();
             assert!(st.section_radius < st.effective_r - 0.05);
+            let r_d = st.effective_r_deriv.unwrap();
+            let c_d = st.center_deriv.unwrap();
             for v in [0.0, 0.25, 0.5, 0.75, 1.0] {
                 let p = back.point(Point2::new(u, v));
                 let sphere_err = (p.distance(st.center) - st.effective_r).abs();
-                let env_err = ((p - st.center).dot(st.center_deriv)
-                    + st.effective_r * st.effective_r_deriv)
-                    .abs();
+                let env_err = ((p - st.center).dot(c_d) + st.effective_r * r_d).abs();
                 assert!(
                     sphere_err <= 1.1e-4 && env_err <= 2e-4,
                     "u={u} v={v}: sphere={sphere_err:e} env={env_err:e}"

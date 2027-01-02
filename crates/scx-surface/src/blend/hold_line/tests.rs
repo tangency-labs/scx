@@ -733,22 +733,22 @@ fn varying_radius_characteristic_circle_plane_and_cylinder() {
             let s_hi = blend.hold_line_station(t + eps).unwrap();
 
             // 1. Exact analytic r'(t) and C'(t) vs central finite difference (< 1e-9).
+            let r_d = s.effective_r_deriv.unwrap();
+            let c_d = s.center_deriv.unwrap();
             let r_fd = (s_hi.effective_r - s_lo.effective_r) / (2.0 * eps);
             let c_fd = (s_hi.center - s_lo.center) * (1.0 / (2.0 * eps));
             assert!(
-                (s.effective_r_deriv - r_fd).abs() < 1e-9,
-                "{label} t={t}: r' analytic={} fd={r_fd}",
-                s.effective_r_deriv
+                (r_d - r_fd).abs() < 1e-9,
+                "{label} t={t}: r' analytic={r_d} fd={r_fd}"
             );
             assert!(
-                (s.center_deriv - c_fd).length() < 1e-9,
-                "{label} t={t}: C' analytic={:?} fd={c_fd:?}",
-                s.center_deriv
+                (c_d - c_fd).length() < 1e-9,
+                "{label} t={t}: C' analytic={c_d:?} fd={c_fd:?}"
             );
 
             // 2. Varying radius shrinks section circle: rho = r sqrt(1 - (r'/|C'|)^2) < r.
-            let vc = s.center_deriv.length();
-            let ratio = s.effective_r_deriv / vc;
+            let vc = c_d.length();
+            let ratio = r_d / vc;
             assert!(
                 ratio.abs() > 0.05,
                 "{label} t={t}: expected strong taper, ratio={ratio}"
@@ -764,7 +764,7 @@ fn varying_radius_characteristic_circle_plane_and_cylinder() {
 
             // 3. Both contacts lie on `(X - C) . C' + r r' = 0` and on the section circle.
             for (name, pt) in [("kept", s.kept_point), ("cliff", s.cliff_point)] {
-                let env = (pt - s.center).dot(s.center_deriv) + s.effective_r * s.effective_r_deriv;
+                let env = (pt - s.center).dot(c_d) + s.effective_r * r_d;
                 assert!(
                     env.abs() < 1e-11,
                     "{label} t={t} {name}: envelope residual {env:e}"
@@ -788,9 +788,7 @@ fn varying_radius_characteristic_circle_plane_and_cylinder() {
                 let v = f64::from(k) / 10.0;
                 let x = s.point_at(v).unwrap();
                 let sphere_err = (x.distance(s.center) - s.effective_r).abs();
-                let env_err = ((x - s.center).dot(s.center_deriv)
-                    + s.effective_r * s.effective_r_deriv)
-                    .abs();
+                let env_err = ((x - s.center).dot(c_d) + s.effective_r * r_d).abs();
                 assert!(
                     sphere_err < 1e-11 && env_err < 1e-11,
                     "{label} t={t} v={v}: sphere={sphere_err:e} env={env_err:e}"
@@ -964,7 +962,8 @@ fn constant_radius_characteristic_matches_great_circle() {
         let b = case.held(0);
         let t = 0.5 * (case.span[0] + case.span[1]);
         let s = b.hold_line_station(t).unwrap();
-        assert!(s.effective_r_deriv.abs() < 1e-14, "{s:?}");
+        assert!(s.effective_r_deriv.unwrap().abs() < 1e-14, "{s:?}");
+        assert!(s.center_deriv.is_some(), "{s:?}");
         assert!(s.section_center.distance(s.center) < 1e-14, "{s:?}");
         assert!((s.section_radius - s.effective_r).abs() < 1e-14, "{s:?}");
         let mid = s.point_at(0.5).unwrap();
@@ -1197,10 +1196,117 @@ fn path_corner_is_refused_by_name_and_legacy_great_circle_still_reads() {
     assert_eq!(err.kind(), ErrorKind::Refused);
     assert!(err.to_string().contains("corner"));
 
-    // Legacy GreatCircle (v41-42 compatibility) accepts the same piecewise rail without error.
+    // Legacy GreatCircle (v41-42 compatibility) accepts the same piecewise rail without error
+    // and leaves envelope derivatives as None.
     let legacy = corner.line_with(0, HoldSection::GreatCircle).unwrap();
     let held_legacy = attach(corner.blend(0), legacy).unwrap();
     let st = held_legacy.hold_line_station(5.0).unwrap();
     assert_eq!(st.section_center, st.center);
     assert_eq!(st.section_radius, st.effective_r);
+    assert!(st.effective_r_deriv.is_none());
+    assert!(st.center_deriv.is_none());
+}
+
+/// PR #4848 Review Pass-2 Point 1: a ball of radius 1 rolling along x on the floor `z = 0` and
+/// then back (`x = sin(pi (t - 0.003))`) while the edge climbs from 60 to 80 degrees never nears
+/// 180 degrees. `HoldSection::GreatCircle` must accept it just like `main` (v41/v42 compatibility),
+/// and `HoldSection::Envelope` must not misclassify the reversing centre velocity as `NoArc`.
+#[test]
+fn reversing_ball_great_circle_accepted_and_envelope_not_no_arc() {
+    use scx_nurbs::fit::{End, interpolate};
+
+    let n = 64_usize;
+    let pi = core::f64::consts::PI;
+    let ts: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
+    let x_at = |t: f64| fmath::sin(pi * (t - 0.003));
+    let dx_at = |t: f64| pi * fmath::cos(pi * (t - 0.003));
+    let theta_at = |t: f64| (60.0 + 20.0 * t).to_radians();
+    let dtheta = 20.0_f64.to_radians();
+
+    let rail_pts: Vec<[f64; 2]> = ts.iter().map(|&t| [x_at(t), 0.0]).collect();
+    let rail_curve = interpolate(
+        &rail_pts,
+        &ts,
+        3,
+        &End::Tangent {
+            d1: [dx_at(0.0), 0.0],
+        },
+        &End::Tangent {
+            d1: [dx_at(1.0), 0.0],
+        },
+    )
+    .unwrap()
+    .into_curve()
+    .unwrap();
+
+    let edge_pt = |t: f64| {
+        let th = theta_at(t);
+        [x_at(t), fmath::sin(th), 1.0 - fmath::cos(th)]
+    };
+    let edge_vel = |t: f64| {
+        let th = theta_at(t);
+        [dx_at(t), fmath::cos(th) * dtheta, fmath::sin(th) * dtheta]
+    };
+    let edge_pts: Vec<[f64; 3]> = ts.iter().map(|&t| edge_pt(t)).collect();
+    let edge_nurbs = interpolate(
+        &edge_pts,
+        &ts,
+        3,
+        &End::Tangent { d1: edge_vel(0.0) },
+        &End::Tangent { d1: edge_vel(1.0) },
+    )
+    .unwrap()
+    .into_curve()
+    .unwrap();
+
+    // Ruled surface along +Z through the edge curve so across_rail(t) = (t, 0) lies on the edge.
+    let e_pts = edge_nurbs.points();
+    let mut surf_pts = Vec::with_capacity(e_pts.len() * 2);
+    for p in e_pts {
+        surf_pts.push(*p);
+        surf_pts.push([p[0], p[1], p[2] + 1.0]);
+    }
+    let across_surf = Arc::new(Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            edge_nurbs.knot_vector().clone(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(e_pts.len(), 2, surf_pts).unwrap(),
+            None,
+        )
+        .unwrap(),
+    )));
+
+    let case = Case {
+        sides: [
+            Support::new(
+                plane(Point3::ORIGIN, Vec3::X, Vec3::Z),
+                Side::Front,
+                Curve2::Nurbs(Arc::new(rail_curve)),
+            ),
+            Support::new(across_surf, Side::Front, line2([0.0, 0.0], [1.0, 0.0])),
+        ],
+        edge: Curve::Nurbs(Arc::new(edge_nurbs)),
+        span: [0.0, 1.0],
+    };
+
+    // GreatCircle must accept it cleanly (matching `main` / v41-42 saved files).
+    let gc_line = case.line_with(0, HoldSection::GreatCircle).unwrap();
+    let gc_held = attach(case.blend(0), gc_line).unwrap();
+    let st_gc = gc_held.hold_line_station(0.53125).unwrap();
+    assert!((st_gc.effective_r - 1.0).abs() < 1e-6);
+    assert!(st_gc.effective_r_deriv.is_none());
+    assert!(st_gc.center_deriv.is_none());
+
+    // Envelope compares consecutive section normals directly (not against C'/P'), so a reversing
+    // path whose arc stays on the same side (60..80 deg) is NOT refused as NoArc.
+    let env_res = case.line_with(0, HoldSection::Envelope);
+    assert!(
+        !matches!(env_res, Err(HoldLineError::NoArc { .. })),
+        "reversing 60..80 deg ball must not fail with NoArc, got {env_res:?}"
+    );
+    let env_held = attach(case.blend(0), env_res.unwrap()).unwrap();
+    let st_env = env_held.hold_line_station(0.53125).unwrap();
+    assert!((st_env.effective_r - 1.0).abs() < 1e-6);
+    assert!(st_env.effective_r_deriv.is_some());
+    assert!(st_env.center_deriv.is_some());
 }
