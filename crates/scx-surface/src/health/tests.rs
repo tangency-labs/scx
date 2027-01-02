@@ -940,7 +940,7 @@ fn the_crease_named_does_not_depend_on_the_directions_or_on_an_old_one_beside_it
 fn strip(knots: &[f64], slopes: &[f64], back: bool) -> NurbsSurface<3> {
     let mut at = vec![[0.0, 0.0]];
     for (x, a) in (1_u32..).zip(slopes) {
-        let z = at.last().unwrap()[1] + a.tan();
+        let z = at.last().unwrap()[1] + scx_num::fmath::tan(*a);
         at.push([f64::from(x), z]);
     }
     let knots = if back {
@@ -972,7 +972,11 @@ fn a_crease_is_held_against_the_old_one_on_its_own_knot_alone() {
             (made.angle - 20.0_f64.to_radians()).abs() < 1e-9,
             "{made:?}"
         );
-        assert!(made.at.distance(Point3::new(2.0, 0.0, up.tan())) < 1e-9);
+        assert!(
+            made.at
+                .distance(Point3::new(2.0, 0.0, scx_num::fmath::tan(up)))
+                < 1e-9
+        );
     }
     let second = strip(&pair, &[flat, flat, up], false);
     for s in [&was, &now, &second] {

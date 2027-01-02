@@ -1108,7 +1108,7 @@ fn strip(knots: &[f64], slopes: &[f64]) -> Brep {
     let mut pts = vec![[0.0; 3], [0.0, 1.0, 0.0]];
     let mut z = 0.0;
     for (x, a) in (1_u32..).zip(slopes) {
-        z += a.to_radians().tan();
+        z += scx_num::fmath::tan(a.to_radians());
         pts.extend([0.0, 1.0].map(|y| [f64::from(x), y, z]));
     }
     let along = [&[0.0; 2], knots, &[1.0; 2]].concat();
@@ -1125,7 +1125,7 @@ fn strip(knots: &[f64], slopes: &[f64]) -> Brep {
 #[test]
 fn a_crease_an_edit_makes_beside_an_old_one_is_told_and_the_old_one_is_not() {
     let pair = [0.5, 0.5 + 5e-10];
-    let tan = |a: f64| a.to_radians().tan();
+    let tan = |a: f64| scx_num::fmath::tan(a.to_radians());
     let said = |b: &Brep, to: [f64; 2]| {
         let moves = [0.0, 1.0].map(|y| ((3, usize::from(y > 0.5)), [to[0], y, to[1]]));
         let r = with_cx(|cx| move_face_cvs(b, only_face(b), &moves, cx).unwrap());
