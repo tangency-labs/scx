@@ -4246,6 +4246,87 @@ fn foot_of_two(
     })
 }
 
+/// The refusal `refused` of a lone chamfer that runs past the foot of one of its faces (no wall: the floor
+/// that face stands on) and past the outer edge of the other, so far that nothing of what it is cut from
+/// would be left above that floor (row `PF14278`): too large, naming the width at which the cut comes to
+/// the far wall's own foot, less [`crate::plan::FIT_MARGIN`]. Any other refusal comes back as it is.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn nothing_left(
+    body: &Brep,
+    asks: &[BlendAsk],
+    refused: InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<InsertError, InsertError> {
+    let (InsertError::IntoMaterial { edge, across, .. }, [ask]) = (&refused, asks) else {
+        return Ok(refused);
+    };
+    let (&[e], crate::Size::Chamfer(c)) = (ask.edges.as_slice(), &ask.size) else {
+        return Ok(refused);
+    };
+    if e != *edge {
+        return Ok(refused);
+    }
+    let (across, d) = (*across, ask.size.scale().mm());
+    budget.charge(1)?;
+    let Some(s) = setup(body, None, e, d, budget, stop)? else {
+        return Ok(refused);
+    };
+    let [r0, r1] = &s.rims;
+    let Some((at, sides, _)) = sides_at(s.lines, s.c2, [r0, r1], s.tol) else {
+        return Ok(refused);
+    };
+    let Some(back) = setbacks(*c, s.rd.faces, [sides[0].along, sides[1].along]) else {
+        return Ok(refused);
+    };
+    let Some((off, top)) = foot_of_two(body, &s, &sides, (back, d), budget, stop)? else {
+        return Ok(refused);
+    };
+    let (Some(leave), Some(side), Some(&face), Some(&below)) = (
+        sides.get(off),
+        sides.get(1 - off),
+        s.rd.faces.get(1 - off),
+        s.rd.faces.get(off),
+    ) else {
+        return Ok(refused);
+    };
+    let (Some((q, _)), Some((t, _))) = (leave.rim, side.rim) else {
+        return Ok(refused);
+    };
+    if far_of(body, below, q, &s.sect, s.spine, s.tol) != Some(across) {
+        return Ok(refused);
+    }
+    let Some(wall) = faces_of(body, top).into_iter().find(|g| *g != face) else {
+        return Ok(refused);
+    };
+    let Some(ends) = body.edge(top).map(|x| [x.start().point(), x.end().point()]) else {
+        return Ok(refused);
+    };
+    // the far wall's own foot, nearest the edge it goes down from
+    let feet = rims_of_face(
+        body, top, ends, wall, s.spine, &s.sect, d, s.tol, budget, stop,
+    )?;
+    let Some(z) =
+        (feet.into_iter().map(|x| x.1)).min_by(|a, b| a.distance(t).total_cmp(&b.distance(t)))
+    else {
+        return Ok(refused);
+    };
+    // the section's place of `z` along the two sides, in the chamfer's distances: the cut that comes to it
+    // is as many times the one asked as they add up to
+    let [u, v] = [sides[0].along, sides[1].along];
+    let (w, det) = (z - at, u.cross(v));
+    let share = w.cross(v) / det / back[0] + u.cross(w) / det / back[1];
+    let fits = d * share - crate::plan::FIT_MARGIN * body.resolution().approx().mm();
+    Ok(if share <= 1.0 && fits > 0.0 {
+        InsertError::too_large(e, fits)
+    } else {
+        refused
+    })
+}
+
 /// A kept face a blend uses up, and the wall across it ([`topped`]).
 struct UsedUp {
     topped: Topped,

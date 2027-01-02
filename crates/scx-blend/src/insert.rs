@@ -10808,7 +10808,17 @@ fn blend_or_retried(
                     }
                     made => made,
                 };
-                return angle_into_wall(body, asks, opts, made.ok_or(refused), cx);
+                let made = match made {
+                    Some(made) => Ok(made),
+                    None => Err(crate::outline::nothing_left(
+                        body,
+                        asks,
+                        refused,
+                        &mut cx.budget(),
+                        cx.stop,
+                    )?),
+                };
+                return angle_into_wall(body, asks, opts, made, cx);
             }
             // a rail passing over its end face where that face is the wall of an opening cut
             // through the part (row PF6211; the pin refuses it TooLarge, docs/12
