@@ -955,9 +955,20 @@ enum Back {
     Stayed,
 }
 
+/// Read-only hit recorded by [`ahead`] naming the asked edge, support face, and feature kind
+/// (`is_boss`: `true` for a boss with a column, `false` for a hole/cut).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct KeptHit {
+    pub(crate) edge: scx_brep::EdgeId,
+    pub(crate) support: FaceId,
+    pub(crate) is_boss: bool,
+}
+
 /// The features `asks` keep on `body` (module docs), decided before the blend.
 pub(crate) struct Kept {
     features: Vec<Feature>,
+    /// The asked edge whose band each feature in `features` was found in (1-to-1 with `features`).
+    of_edge: Vec<scx_brep::EdgeId>,
     /// The rims whose ball stands still on the bar's axis inside the foot of a boss that goes round
     /// the axis, with one of the boss's faces: that foot is a far edge the round rolls past
     /// ([`goes_round`], row `PF9074`), unless it ends there ([`Self::at_feet`]).
@@ -973,6 +984,30 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
+    /// Read-only list of `(edge, support, is_boss)` hits discovered by [`ahead`].
+    #[must_use]
+    pub(crate) fn hits(&self) -> Vec<KeptHit> {
+        self.features
+            .iter()
+            .zip(&self.of_edge)
+            .map(|(f, &edge)| KeptHit {
+                edge,
+                support: f.support,
+                is_boss: f.column.is_some(),
+            })
+            .collect()
+    }
+
+    /// If `face` belongs to a feature already identified by [`ahead`], returns `Some(is_boss)`
+    /// (`true` for a boss with a column, `false` for a kept cut/pocket).
+    #[must_use]
+    pub(crate) fn face_kind(&self, face: FaceId) -> Option<bool> {
+        self.features
+            .iter()
+            .find(|f| f.faces.contains(&face))
+            .map(|f| f.column.is_some())
+    }
+
     /// The features left where the round ends at the feet it passes else (row `PF9277`): such a boss
     /// stays on the body, as under a narrower round. `None` where that is all of them.
     pub(crate) fn at_feet(mut self) -> Option<Self> {
@@ -983,7 +1018,12 @@ impl Kept {
         let off: BTreeSet<FaceId> = (self.features.iter().filter(|k| !stays(k)))
             .flat_map(|k| k.faces.iter().copied())
             .collect();
-        (self.features).retain(|k| stays(k) && !off.contains(&k.support));
+        (self.features, self.of_edge) = self
+            .features
+            .into_iter()
+            .zip(self.of_edge)
+            .filter(|(k, _)| stays(k) && !off.contains(&k.support))
+            .unzip();
         (!self.features.is_empty()).then_some(self)
     }
 }
@@ -1648,6 +1688,7 @@ pub(crate) fn ahead(
         value: Ahead {
             kept: (!features.is_empty()).then_some(Kept {
                 features,
+                of_edge,
                 past,
                 ending,
                 adding,

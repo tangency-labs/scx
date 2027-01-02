@@ -1678,10 +1678,16 @@ pub fn project_point_onto_surface_fast(
 pub fn edge_to_edge_lower_bound(body: &Brep, a: EdgeId, b: EdgeId) -> Option<f64> {
     let ea = body.edge(a)?;
     let eb = body.edge(b)?;
-    let base = match (line_segment_of(ea), line_segment_of(eb)) {
-        (Some((a0, a1)), Some((b0, b1))) => segment_to_segment_distance(a0, a1, b0, b1),
-        (Some((a0, a1)), None) => segment_to_box_distance(a0, a1, &eb.bounding_box()?),
-        (None, Some((b0, b1))) => segment_to_box_distance(b0, b1, &ea.bounding_box()?),
+    let base = match (line_segment_with_pad_of(ea), line_segment_with_pad_of(eb)) {
+        (Some((a0, a1, pa)), Some((b0, b1, pb))) => {
+            (segment_to_segment_distance(a0, a1, b0, b1) - pa - pb).max(0.0)
+        }
+        (Some((a0, a1, pa)), None) => {
+            (segment_to_box_distance(a0, a1, &eb.bounding_box()?) - pa).max(0.0)
+        }
+        (None, Some((b0, b1, pb))) => {
+            (segment_to_box_distance(b0, b1, &ea.bounding_box()?) - pb).max(0.0)
+        }
         (None, None) => extent3d_to_extent3d_distance(&ea.bounding_box()?, &eb.bounding_box()?),
     };
     let mut lb = base;
@@ -2138,15 +2144,20 @@ fn shares_end_edge_encroaches(
         return Ok(true);
     }
 
-    // O(1) fast proof for straight perpendicular/obtuse end edges (including a half-disc diameter
-    // sharing both endpoints with a semicircular arc) lying entirely behind a proved end plane.
-    if let Curve::Line(b_line) = b_curve {
-        let q0 = b_line.point(b_ivl.min());
-        let q1 = b_line.point(b_ivl.max());
+    // O(1) fast proof for straight perpendicular/obtuse end edges (including straight NURBS
+    // twins and half-disc diameters) lying entirely behind a proved end plane.
+    let line_pad = match b_curve {
+        Curve::Line(_) => Some(0.0),
+        Curve::Nurbs(nc) if nc.is_line(res * 0.25) => Some(res * 0.25),
+        _ => None,
+    };
+    if let Some(pad) = line_pad {
+        let q0 = b_curve.point(b_ivl.min());
+        let q1 = b_curve.point(b_ivl.max());
         for &(vp, u_in, blend_on_pos_side) in &shared_ends {
             if blend_on_pos_side {
                 let s_max = (q0 - vp).dot(u_in).max((q1 - vp).dot(u_in));
-                if s_max <= res {
+                if s_max + pad <= res {
                     return Ok(false);
                 }
             }
@@ -2248,6 +2259,23 @@ fn line_segment_of(ev: scx_brep::Edge<'_>) -> Option<(Point3, Point3)> {
         return None;
     };
     Some((line.point(interval.min()), line.point(interval.max())))
+}
+
+/// Certified straight-segment enclosure `(p0, p1, pad)` for `Curve::Line` (`pad = 0`) and
+/// provably linear `Curve::Nurbs` (`pad = 1e-7`), keeping lower bounds rotation-invariant.
+fn line_segment_with_pad_of(ev: scx_brep::Edge<'_>) -> Option<(Point3, Point3, f64)> {
+    let EdgeShape::Curve { curve, interval } = ev.shape() else {
+        return None;
+    };
+    match curve {
+        Curve::Line(line) => Some((line.point(interval.min()), line.point(interval.max()), 0.0)),
+        Curve::Nurbs(nc) if nc.is_line(1.0e-7) => Some((
+            curve.point(interval.min()),
+            curve.point(interval.max()),
+            1.0e-7,
+        )),
+        _ => None,
+    }
 }
 
 /// Exact Euclidean distance from point `p` to closed line segment `[a, b]`.
@@ -3190,7 +3218,7 @@ fn compute_single_end_extension(
                 let mut plane_ext = 0.0_f64;
                 for &vc in &wedge_corners {
                     let ext_k = -vc.dot(n_end) / denom;
-                    if ext_k.is_finite() && ext_k > 0.0 {
+                    if ext_k.is_finite() && ext_k > 1.0e-9 {
                         plane_ext = plane_ext.max(ext_k);
                     }
                 }

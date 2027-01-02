@@ -200,6 +200,24 @@ pub struct LowStepPairEvent {
     pub riser_height: f64,
 }
 
+/// Confirmed exact full-round touch event where two opposing same-bend selected blends meet
+/// tangentially across a shared face (`|combined_reach - face_width| <= 10 * res`, rule `F3`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FullRoundTouchEvent {
+    /// First selected edge (`edge_a < edge_b`).
+    pub edge_a: EdgeId,
+    /// Second selected edge.
+    pub edge_b: EdgeId,
+    /// Shared face exactly consumed by the two tangent blends.
+    pub consumed_face: FaceId,
+    /// Whether both edges are convex (`true`) or concave (`false`).
+    pub is_convex: bool,
+    /// Measured face width between `edge_a` and `edge_b`.
+    pub face_width: f64,
+    /// Combined setback reach of both blends across `consumed_face`.
+    pub combined_reach: f64,
+}
+
 /// Confirmed non-local foreign boss/wall obstruction event (`§4.1` role 5).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeignObstructionEvent {
@@ -299,6 +317,8 @@ pub struct RefinedPlan {
     pub colliding_ribs: Vec<CollidingRibEvent>,
     /// Opposite-convexity colliding step pairs (convex top + concave foot on a low riser).
     pub low_step_pairs: Vec<LowStepPairEvent>,
+    /// Exact full-round touches (`|combined_reach - face_width| <= 10 * res`, rule `F3`).
+    pub full_round_touches: Vec<FullRoundTouchEvent>,
     /// Exact-verified non-local foreign face obstructions.
     pub foreign_obstructions: Vec<ForeignObstructionEvent>,
     /// Geometric facts that could not be read during Gear-1, snapshot, or refinement.
@@ -318,6 +338,7 @@ impl RefinedPlan {
             || !self.swallowtails.is_empty()
             || !self.colliding_ribs.is_empty()
             || !self.low_step_pairs.is_empty()
+            || !self.full_round_touches.is_empty()
             || !self.foreign_obstructions.is_empty()
             || !self.unread_facts.is_empty()
             || !self.undecided.is_empty()
@@ -476,10 +497,11 @@ pub fn refine_candidates(
                 continue;
             };
             // Exact tangent full-rounds (e.g. `2 * r == wall_width` on `tube_on_leg` or
-            // `cylinder_out_of_nowhere`) are handled cleanly by the core tangent-join engine;
-            // only strictly overlapping competing blends (`combined_reach > face_width + 10*res`)
-            // form a head-on collision.
-            if combined_reach <= face_width + 10.0 * res {
+            // `cylinder_out_of_nowhere`) are recorded as `FullRoundTouchEvent` (`F3` rule)
+            // while strictly overlapping competing blends (`combined_reach > face_width + 10*res`)
+            // form a head-on collision (`F2` rule).
+            let is_exact_full_round = combined_reach <= face_width + 10.0 * res;
+            if is_exact_full_round && (face_width - combined_reach).abs() > 10.0 * res {
                 continue;
             }
             // Confirm the two edges actually march head-on toward each other across `shared_face`
@@ -541,6 +563,19 @@ pub fn refine_candidates(
                 }
                 continue;
             }
+            if is_exact_full_round {
+                if ia.is_convex == ib.is_convex {
+                    plan.full_round_touches.push(FullRoundTouchEvent {
+                        edge_a,
+                        edge_b,
+                        consumed_face: shared_face,
+                        is_convex: ia.is_convex,
+                        face_width,
+                        combined_reach,
+                    });
+                }
+                continue;
+            }
             if ia.is_convex != ib.is_convex {
                 let (top_info, foot_info) = if ia.is_convex { (ia, ib) } else { (ib, ia) };
                 plan.low_step_pairs.push(LowStepPairEvent {
@@ -595,18 +630,16 @@ pub fn refine_candidates(
     for step in &plan.low_step_pairs {
         rib_faces.insert(step.riser_face);
     }
-    let sliver_faces: BTreeSet<FaceId> = plan
-        .smooth_slivers
-        .iter()
-        .flat_map(|s| s.consumed_slivers.iter().copied())
-        .collect();
+    for fr in &plan.full_round_touches {
+        rib_faces.insert(fr.consumed_face);
+    }
     let mut seen_cliffs: BTreeSet<(EdgeId, EdgeId)> = BTreeSet::new();
 
     for group in &scene.smooth_groups {
         let Some(&info) = edge_by_id.get(&group.blend_edge) else {
             continue;
         };
-        if rib_faces.contains(&group.primary_face) || sliver_faces.contains(&group.primary_face) {
+        if rib_faces.contains(&group.primary_face) {
             continue;
         }
         let kept_face = if info.faces[0] == group.primary_face {
@@ -2663,6 +2696,7 @@ fn obstacle_clearance_bounds_on_curve(
             (base_lb, best_w)
         }
         Surface::Nurbs(ns) => {
+            let curve_mid = curve.point(0.5 * (interval.min() + interval.max()));
             let hull_lb = uvb_opt.and_then(|uvb| {
                 let mut best = f64::INFINITY;
                 let mut count = 0_usize;
@@ -2672,7 +2706,34 @@ fn obstacle_clearance_bounds_on_curve(
                         return None;
                     }
                     let hb = hull.bbox()?;
-                    let d = curve_to_box_lower_bound(curve, interval, hb.min(), hb.max())?;
+                    let mut d = curve_to_box_lower_bound(curve, interval, hb.min(), hb.max())?;
+                    // Rotation-invariant certified separating-slab lower bounds via
+                    // `Hull::range_along` (outward-rounded over every Bézier control point).
+                    let hc = Point3::new(
+                        0.5 * (hb.min().x + hb.max().x),
+                        0.5 * (hb.min().y + hb.max().y),
+                        0.5 * (hb.min().z + hb.max().z),
+                    );
+                    let sep_dir = (hc - curve_mid)
+                        .normalized()
+                        .map(scx_num::vector3d::UnitVec3::as_vec);
+                    for dir in [hull.axis(), sep_dir].into_iter().flatten() {
+                        let len = dir.length();
+                        if !len.is_finite() || len <= 1.0e-12 {
+                            continue;
+                        }
+                        let unit = dir * (1.0 / len);
+                        let s_ivl = hull.range_along(unit);
+                        if s_ivl.lo.is_finite()
+                            && s_ivl.hi.is_finite()
+                            && let Some((c_lo, c_hi)) = curve_range_along(curve, interval, unit)
+                        {
+                            let slab_d = (s_ivl.lo - c_hi).max(c_lo - s_ivl.hi).max(0.0);
+                            if slab_d.is_finite() {
+                                d = d.max(slab_d);
+                            }
+                        }
+                    }
                     if d < best {
                         best = d;
                     }
@@ -3667,6 +3728,80 @@ fn curve_to_box_lower_bound(
         best = best.min(d);
     }
     best.is_finite().then_some(best)
+}
+
+/// Certified scalar projection interval `[min, max]` of `curve(t) · unit_dir` over `interval`,
+/// widened outward by floating-point / linear-NURBS error so separating-slab lower bounds stay
+/// strictly certified and rotation-invariant.
+fn curve_range_along(
+    curve: &scx_curve::Curve,
+    interval: scx_num::extent1d::Extent1d,
+    unit_dir: Vec3,
+) -> Option<(f64, f64)> {
+    let dot_pt = |p: Point3| p.x * unit_dir.x + p.y * unit_dir.y + p.z * unit_dir.z;
+    if let scx_curve::Curve::Line(line) = curve {
+        let d0 = dot_pt(line.point(interval.min()));
+        let d1 = dot_pt(line.point(interval.max()));
+        let scale = 1.0 + d0.abs().max(d1.abs());
+        let pad = 32.0 * f64::EPSILON * scale;
+        let lo = d0.min(d1) - pad;
+        let hi = d0.max(d1) + pad;
+        return (lo.is_finite() && hi.is_finite()).then_some((lo, hi));
+    }
+    if let scx_curve::Curve::Nurbs(nc) = curve
+        && nc.is_line(1.0e-7)
+    {
+        let d0 = dot_pt(curve.point(interval.min()));
+        let d1 = dot_pt(curve.point(interval.max()));
+        let pad = 1.0e-7 + 32.0 * f64::EPSILON * (1.0 + d0.abs().max(d1.abs()));
+        let lo = d0.min(d1) - pad;
+        let hi = d0.max(d1) + pad;
+        return (lo.is_finite() && hi.is_finite()).then_some((lo, hi));
+    }
+    if let scx_curve::Curve::Circle(circ) = curve {
+        let r = circ.radius().mm();
+        let subs = 16_u32;
+        let lo_t = interval.min();
+        let span = interval.max() - lo_t;
+        let dt = (span / f64::from(subs)).abs();
+        let half_rad = if dt >= 2.0 * std::f64::consts::PI {
+            2.0 * r
+        } else {
+            2.0 * r * scx_num::fmath::sin(0.25 * dt)
+        };
+        let mut min_v = f64::INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+        for k in 0..subs {
+            let tm = lo_t + span * ((f64::from(k) + 0.5) / f64::from(subs));
+            let d = dot_pt(circ.point(tm));
+            min_v = min_v.min(d - half_rad);
+            max_v = max_v.max(d + half_rad);
+        }
+        return (min_v.is_finite() && max_v.is_finite()).then_some((min_v, max_v));
+    }
+    let subs = 16_u32;
+    let lo_t = interval.min();
+    let span = interval.max() - lo_t;
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for k in 0..subs {
+        let t0 = lo_t + span * (f64::from(k) / f64::from(subs));
+        let t1 = lo_t + span * (f64::from(k + 1) / f64::from(subs));
+        let enc = curve.enclose_over(t0, t1);
+        let c = Point3::new(
+            0.5 * (enc.x.lo + enc.x.hi),
+            0.5 * (enc.y.lo + enc.y.hi),
+            0.5 * (enc.z.lo + enc.z.hi),
+        );
+        let hx = 0.5 * (enc.x.hi - enc.x.lo).abs();
+        let hy = 0.5 * (enc.y.hi - enc.y.lo).abs();
+        let hz = 0.5 * (enc.z.hi - enc.z.lo).abs();
+        let rad = hx * unit_dir.x.abs() + hy * unit_dir.y.abs() + hz * unit_dir.z.abs();
+        let dc = dot_pt(c);
+        min_v = min_v.min(dc - rad);
+        max_v = max_v.max(dc + rad);
+    }
+    (min_v.is_finite() && max_v.is_finite()).then_some((min_v, max_v))
 }
 
 fn curve_to_plane_lower_bound(

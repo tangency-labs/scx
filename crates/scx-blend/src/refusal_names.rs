@@ -198,6 +198,26 @@ impl InsertError {
             | Self::AtPole { cause, .. }
             | Self::BesidePole { cause, .. }
             | Self::RibUse { cause, .. } => see(Name::Carried(cause)),
+            Self::RuleRefusal(cause) => match &mut **cause {
+                crate::RuleRefusal::MixedBandOverlap { edges, .. }
+                | crate::RuleRefusal::MixedCorner { edges, .. }
+                | crate::RuleRefusal::TightCurvatureUnbuildable { edges }
+                | crate::RuleRefusal::EndsCrossOnStrip { edges } => {
+                    for e in edges {
+                        see(Name::Edge(e));
+                    }
+                }
+            },
+            Self::UnreadFact(cause) => match &mut **cause {
+                crate::rules::UnreadFact::MissingEdge(edge)
+                | crate::rules::UnreadFact::NonManifoldEdge { edge, .. }
+                | crate::rules::UnreadFact::NoEdgeCurve(edge)
+                | crate::rules::UnreadFact::ConvexityUnread(edge)
+                | crate::rules::UnreadFact::SupportFaceUnread { edge, .. }
+                | crate::rules::UnreadFact::SeamCrossingUnread { edge, .. }
+                | crate::rules::UnreadFact::EndUnread { edge, .. } => see(Name::Edge(edge)),
+                crate::rules::UnreadFact::CornerBallUnread { .. } => {}
+            },
             // (the edge beside a pole, `PoleLink::Over`, is the draft's and not a pick)
             // the cause of a capped foot is of the walls continued, a part of its own
             Self::CappedFoot { .. }
