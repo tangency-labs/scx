@@ -147,6 +147,8 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, cmax, norm3_upper};
+use scx_num::jet::Jet2;
+use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -183,6 +185,9 @@ const SQUARE: f64 = 1.0e-9;
 
 /// The degree of the fitted meridian.
 const DEGREE: usize = 3;
+
+/// The highest degree of a generator read in Taylor form ([`Meridian::taylor`]).
+const TAYLOR: usize = 7;
 
 /// How much of the asked bound a net's, or a meridian's arcs', distance from what it is read as
 /// may each take, its points' and its turned normals' (module docs, "A net's normals"). The
@@ -264,7 +269,8 @@ pub enum RevolvedError {
         /// offset was cut at, that cut.
         at: f64,
     },
-    /// The checks were not decided within their halvings ([`MAX_PIECES`]). `Exhausted`.
+    /// The checks were not decided within their own halvings ([`MAX_PIECES`]), which no budget raises.
+    /// `Unsupported`.
     Undecided {
         /// The middle of the first piece left undecided.
         at: f64,
@@ -273,7 +279,7 @@ pub enum RevolvedError {
     /// [`std::error::Error::source`].
     Fit(FitError),
     /// The meridian's fit stopped past its aim, or the offset's whole bound is past the one
-    /// asked. `Exhausted`.
+    /// asked. `Unsupported`.
     NotWithin {
         /// The fit's bound when it stopped, or the whole.
         bound: f64,
@@ -295,14 +301,16 @@ impl RevolvedError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::OffPlane | Self::Periodic | Self::Apex { .. } => ErrorKind::Unsupported,
+            Self::OffPlane
+            | Self::Periodic
+            | Self::Apex { .. }
+            | Self::Undecided { .. }
+            | Self::NotWithin { .. } => ErrorKind::Unsupported,
             Self::NoTangent { .. }
             | Self::Fold { .. }
             | Self::Collapses { .. }
             | Self::CrossesAxis { .. } => ErrorKind::Refused,
-            Self::Undecided { .. } | Self::NotWithin { .. } | Self::Exhausted => {
-                ErrorKind::Exhausted
-            }
+            Self::Exhausted => ErrorKind::Exhausted,
             Self::Fit(e) => e.kind(),
             Self::Built(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -1010,6 +1018,8 @@ struct Meridian<'a> {
     /// root), added to the fit's bound.
     cut_gap: f64,
     breaks: Vec<f64>,
+    /// Whether the generator is a spline with no weights, or one and the same everywhere.
+    polynomial: bool,
 }
 
 impl<'a> Meridian<'a> {
@@ -1026,6 +1036,7 @@ impl<'a> Meridian<'a> {
             range: r.profile.range,
             cut_gap: 0.0,
             breaks: Vec::new(),
+            polynomial: polynomial(&r.profile),
         }
     }
 
@@ -1073,6 +1084,7 @@ impl<'a> Meridian<'a> {
             range,
             cut_gap: 0.0,
             breaks,
+            polynomial: polynomial(profile),
         };
         for (k, (end, side)) in [
             (range.min(), Approach::Above),
@@ -1163,7 +1175,7 @@ impl<'a> Meridian<'a> {
             };
             let (a, b) = if high { (far, near) } else { (near, far) };
             let mid = 0.5 * (a + b);
-            let (lam, _, slope) = self.factors(Ivl::new(a, b), (a, b));
+            let (lam, _, slope) = self.factors_over(a, b, (a, b));
             if lam.is_positive() && (slope * Ivl::from(sense)).is_positive() {
                 if rho(far, (a, b)) > 0.0 {
                     break (near, far);
@@ -1446,7 +1458,7 @@ impl<'a> Meridian<'a> {
         while let Some((a, b)) = queue.pop_front() {
             stop.check().map_err(|_| RevolvedError::Stopped)?;
             budget.charge(1).map_err(|_| RevolvedError::Exhausted)?;
-            let (lam, _, _) = self.factors(Ivl::new(a, b), (a, b));
+            let (lam, _, _) = self.factors_over(a, b, (a, b));
             if lam.hi < 0.0 {
                 radius = radius.max(self.d.abs() / (1.0 - lam.hi));
                 continue;
@@ -1466,7 +1478,7 @@ impl<'a> Meridian<'a> {
 
     /// Whether the piece `[a, b]` is proved regular: `λ > 0` and the radius condition.
     fn clear(&self, a: f64, b: f64) -> bool {
-        let (lam, rho, slope) = self.factors(Ivl::new(a, b), (a, b));
+        let (lam, rho, slope) = self.factors_over(a, b, (a, b));
         lam.is_positive() && self.radius_holds(a, b, rho, slope)
     }
 
@@ -1506,6 +1518,58 @@ impl<'a> Meridian<'a> {
         Ok(())
     }
 
+    /// The generator and its derivative over `[a, b]`, inside one of its `piece`s, in Taylor form
+    /// about the middle `m`: `g(s) = sum_k g^(k)(m) (s - m)^k / k!`, exact on one polynomial span,
+    /// each `g^(k)(m)` enclosed at the point. The basis form's second derivative is too wide by about
+    /// the first over the span's length, whatever the curve does, so on a meridian that is a fit
+    /// already, hundreds of short spans, each had to be halved many times to be decided (row
+    /// `PF14321`). `None` where the generator is no polynomial spline of degree [`TAYLOR`] or less:
+    /// it is read in the basis form.
+    fn taylor(&self, a: f64, b: f64, piece: (f64, f64)) -> Option<(Point3<Jet2>, Vec3<Jet2>)> {
+        let super::Shape::Nurbs(n) = &self.profile.shape else {
+            return None;
+        };
+        let p = n.degree();
+        if !self.polynomial || p > TAYLOR || !(piece.0 <= a && a < b && b <= piece.1) {
+            return None;
+        }
+        let knots = n.knot_vector();
+        let span = knots.span(piece.0, Approach::Above).ok()?;
+        if span != knots.span(piece.1, Approach::Below).ok()? {
+            return None;
+        }
+        let m = a + 0.5 * (b - a);
+        let (at, ds) = n.jet_on_piece::<Ivl, TAYLOR>(span, Ivl::from(m))?;
+        let s = Jet2::variable(Ivl::new(a, b)) - Jet2::lift_ivl(Ivl::from(m));
+        // Horner's rule on the derivatives from the `first` on
+        let sum = |first: usize| {
+            let mut acc = [Jet2::lift_ivl(Ivl::from(0.0)); 3];
+            for k in (first..=p).rev() {
+                let d = match k {
+                    0 => at,
+                    k => *ds.get(k - 1)?,
+                };
+                let by = Jet2::lift_ivl(Ivl::from(1.0 + (k - first) as f64));
+                for (x, d) in acc.iter_mut().zip(d) {
+                    *x = Jet2::lift_ivl(d) + s * *x / by;
+                }
+            }
+            Some(Point3::from_array(acc))
+        };
+        Some((sum(0)?, sum(1)?.to_vec()))
+    }
+
+    /// `(λ, ρ~, ρ')` over `[a, b]` inside `piece`, from the generator's Taylor form where it has one
+    /// ([`Meridian::taylor`]).
+    fn factors_over(&self, a: f64, b: f64, piece: (f64, f64)) -> (Ivl, Ivl, Ivl) {
+        match self.taylor(a, b, piece) {
+            Some((g, dg)) => {
+                self.factors_of(g.map(|c| c.f).to_vec(), dg.map(|c| c.f), dg.map(|c| c.d1))
+            }
+            None => self.factors(Ivl::new(a, b), piece),
+        }
+    }
+
     /// `(λ, ρ~, ρ')` over `s` (module docs), the generator read in a dual of a dual for its
     /// first two derivatives, on the span of the knots `piece` lies in alone: `s` is inside
     /// `piece`, and nothing is defined where a break lies inside that ([`Meridian::pieces`]).
@@ -1515,6 +1579,11 @@ impl<'a> Meridian<'a> {
         let p = g.map(|c| c.v.v).to_vec();
         let g1 = g.map(|c| c.v.du).to_vec();
         let g2 = g.map(|c| c.du.du).to_vec();
+        self.factors_of(p, g1, g2)
+    }
+
+    /// `(λ, ρ~, ρ')` from the generator's point and first two derivatives.
+    fn factors_of<T: Trig>(&self, p: Vec3<T>, g1: Vec3<T>, g2: Vec3<T>) -> (T, T, T) {
         let lift = |v: Vec3| v.map(T::lift);
         let (xx, tt) = (lift(self.x), lift(self.t));
         let w2 = g1.x.sqr() + g1.y.sqr() + g1.z.sqr();
@@ -1568,6 +1637,27 @@ impl CurveFn<3> for Meridian<'_> {
         let len = (n.x.sqr() + n.y.sqr() + n.z.sqr()).sqrt();
         (p + n * (T::lift(self.d) / len)).to_array()
     }
+
+    // perf: on a meridian moved already, of many short spans, the basis form's excess had every span
+    // of the fit halved to hundreds of pieces (row `PF14321`).
+    fn jet(&self, a: f64, b: f64) -> Option<[Jet2; 3]> {
+        let n = &self.breaks;
+        let next = n.partition_point(|&k| k <= a);
+        let piece = (*n.get(next.checked_sub(1)?)?, *n.get(next)?);
+        let (g, dg) = self.taylor(a, b, piece)?;
+        let n = self.t.map(Jet2::lift).cross(dg);
+        let len = (n.x.sqr() + n.y.sqr() + n.z.sqr()).sqrt();
+        Some((g.to_vec() + n * (Jet2::lift(self.d) / len)).to_array())
+    }
+}
+
+/// Whether `profile` is a spline with no weights, or one and the same everywhere.
+fn polynomial(profile: &Profile) -> bool {
+    let super::Shape::Nurbs(n) = &profile.shape else {
+        return false;
+    };
+    n.weights()
+        .is_none_or(|w| w.iter().all(|x| Some(x) == w.first()))
 }
 
 /// The parameters where a generator may fail to be twice differentiable: a NURBS curve's

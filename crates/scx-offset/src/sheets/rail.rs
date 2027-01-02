@@ -26,6 +26,11 @@
 //! within the aim, certified, otherwise. One fit per behaviour: the edge's image on a net
 //! that shares the source's `uv` is that one.
 //!
+//! A cone's or torus's offset is one again ([`Route::Closed`]), on the source's `uv` but for a shift:
+//! there an edge that is no line or circle has the image of its pcurve on the moved surface's net,
+//! its gap proved on the surface itself ([`kept_image`]).
+//!
+//! [`Route::Closed`]: crate::surface::Route::Closed
 //! [`Route::Revolved`]: crate::surface::Route::Revolved
 
 use std::sync::Arc;
@@ -41,12 +46,13 @@ use scx_num::jet::Jet2;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
+use scx_nurbs::NurbsCurve;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, Joined, fit_within};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Procedural, Smoothness, Surface, UvMap};
 
 use crate::error::OffsetError;
-use crate::spline_rim::Why;
+use crate::spline_rim::{Why, kept_image};
 
 /// The fit's degree: the pin's `ApproximateCurve` makes cubic rails, as [`VolumeMap`]'s
 /// fitted images are.
@@ -60,8 +66,8 @@ const DEGREE: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Rail {
-    /// The offset surface is neither procedural nor a NURBS net on the source's `uv`: its
-    /// edges are images in closed form or none.
+    /// The offset surface is neither procedural nor a cone or torus nor a NURBS net on the
+    /// source's `uv`: its edges are images in closed form or none.
     NotProcedural,
     /// The pcurve has no image of its own kind under the surface step's uv map.
     Unmapped,
@@ -74,8 +80,9 @@ pub enum Rail {
     },
     /// The fitter refused, ran out of budget or was stopped.
     Fit(FitError),
-    /// On a NURBS net on the source's `uv` (a revolution's offset), the image has neither its
-    /// exact restriction nor a fit certified within the aim. A spent budget or a stop there is [`Self::Fit`].
+    /// On a NURBS net on the source's `uv` (a revolution's offset), or on a cone or torus, the image
+    /// has neither its exact restriction nor a fit certified within the aim. A spent budget or a stop
+    /// there is [`Self::Fit`].
     OnNet,
 }
 
@@ -252,17 +259,27 @@ pub(super) fn image(
             let fit =
                 crate::spline_rim::image(net, pcurve, over, aim, budget, stop).map_err(|why| {
                     match why {
-                        Why::Spent(OffsetError::Stopped) => Rail::Fit(Stopped.into()),
-                        Why::Spent(_) => {
-                            let limit = budget.limit();
-                            Rail::Fit(Exhausted { limit }.into())
-                        }
+                        Why::Spent(e) => spent(&e, budget),
                         Why::Line | Why::Fit | Why::Unproven => Rail::OnNet,
                     }
                 })?;
             return Ok(Image {
                 curve: fit.curve,
                 pcurve: pcurve.clone(),
+                recorded: fit.bound,
+            });
+        }
+        s if super::bends(s) => {
+            let moved = carried(map, pcurve, budget)
+                .map_err(|e| Rail::Fit(e.into()))?
+                .ok_or(Rail::Unmapped)?;
+            let on = [(s, moved.clone())];
+            let fit = kept_image(&on, over, (aim, aim), (budget, stop))
+                .map_err(|e| spent(&e, budget))?
+                .ok_or(Rail::OnNet)?;
+            return Ok(Image {
+                curve: fit.curve,
+                pcurve: moved,
                 recorded: fit.bound,
             });
         }
@@ -341,6 +358,43 @@ pub(super) fn image(
             basis: Basis::Certified(cert),
         })),
     })
+}
+
+/// What a fit on a net ended on: the stop, else the budget.
+fn spent(e: &OffsetError, budget: &Budget) -> Rail {
+    Rail::Fit(match e {
+        OffsetError::Stopped => Stopped.into(),
+        _ => Exhausted {
+            limit: budget.limit(),
+        }
+        .into(),
+    })
+}
+
+/// `pcurve` under `map` ([`UvMap::carried`]), a NURBS pcurve by its control points: an affine map
+/// keeps its knots and weights, and so its parameter. Another kind the map does not keep has none.
+///
+/// # Errors
+///
+/// [`Exhausted`]: every control point moved is one unit of the budget.
+pub(crate) fn carried(
+    map: &UvMap,
+    pcurve: &Curve2,
+    budget: &mut Budget,
+) -> Result<Option<Curve2>, Exhausted> {
+    let n = match pcurve {
+        Curve2::Nurbs(n) if *map != UvMap::IDENTITY => n,
+        _ => return Ok(map.carried(pcurve)),
+    };
+    budget.charge(n.points().len() as u64)?;
+    let at = |p: &[f64; 2]| {
+        let q = map.apply(Point2::new(p[0], p[1]));
+        [q.x, q.y]
+    };
+    let points = n.points().iter().map(at).collect();
+    let weights = n.weights().map(<[f64]>::to_vec);
+    let moved = NurbsCurve::new(n.knot_vector().clone(), points, weights);
+    Ok(moved.ok().map(|c| Curve2::Nurbs(Arc::new(c))))
 }
 
 /// Cuts close on each side of where a straight `moved` crosses one of the `corners`' lines, so
@@ -462,7 +516,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::vector2d::Vec2;
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Definition, Offset, Plane, Revolution};
 

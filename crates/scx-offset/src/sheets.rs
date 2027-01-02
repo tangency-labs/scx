@@ -23,8 +23,10 @@
 //! route is on a procedural offset: each edge's image is the certified cubic fit of
 //! `t -> S(map(p(t)))` over its pcurve `p`, and the pcurve under the map is kept (the pin's
 //! `offset_surface_rail`, row PF1107; [`rail`]). A seam's two sides stay one edge where the
-//! offset still closes there, and are two edges where it does not ([`Sheet::seams`]). An edge
-//! of a closed-form offset whose image is neither a line nor a circle is refused by name.
+//! offset still closes there, and are two edges where it does not ([`Sheet::seams`]). On a cone
+//! or torus, whose offsets are in closed form, an edge that is neither a line nor a circle (a
+//! hole's rim) is fitted from its pcurve the same way ([`is_bent`]). Any other edge of a
+//! closed-form offset whose image has no closed form is refused by name.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,6 +71,7 @@ mod rail;
 use apex_rim::{Rim, RimEdge};
 pub use corner::{NotJoined, SheetCorners};
 pub use rail::Rail;
+pub(crate) use rail::carried;
 
 /// How closely a curve must keep to the structure the image proof needs (parallel to the
 /// axis, on it, through the apex, in a meridian plane), relative to its size (at least 1 mm).
@@ -730,7 +733,9 @@ fn sheet_of(
         ready: BTreeMap::new(),
         rims: BTreeMap::new(),
         arcs: Vec::new(),
-        rails: matches!(route, Route::Defined | Route::Identity | Route::Revolved).then_some(aim),
+        rails: (matches!(route, Route::Defined | Route::Identity | Route::Revolved)
+            || route == Route::Closed && bends(&rec.surface))
+        .then_some(aim),
         route,
         given: Vec::new(),
     };
@@ -778,9 +783,12 @@ fn sheet_of(
     let records = if route == Route::Unmoved {
         copied
     } else {
-        let written = if route == Route::Revolved {
-            // A fitted meridian's revolution: a fitted edge's use takes its image's pcurve and
-            // record; a closed-form image's use is fitted onto the surface.
+        let written = if route == Route::Closed && sheet.given.is_empty() {
+            sheet.draft.exact_loops(&surface, &loops, &doc)
+        } else if matches!(route, Route::Revolved | Route::Closed) {
+            // A fitted meridian's revolution, or a cone or torus with an edge that is no line or
+            // circle: a fitted edge's use takes its image's pcurve and record; a closed-form
+            // image's use is fitted onto the surface.
             let fitted = sheet.draft.fitted_loops(
                 &surface,
                 &loops,
@@ -1265,7 +1273,8 @@ impl Sheet<'_> {
 
 /// Whether an edge on `curve` over `interval` of the face on `surface` takes the fitted image
 /// of its pcurve ([`rail::image`]) on an offset by `d` mm made by `route`: every curve on a
-/// procedural offset (`Defined`, `Identity`); on a fitted revolution (`Revolved`) every curve
+/// procedural offset (`Defined`, `Identity`); in closed form (`Closed`) the curves of a cone or torus
+/// its offset bends ([`is_bent`]); on a fitted revolution (`Revolved`) every curve
 /// but a circle and a line the offset is proved to translate ([`translated`]), whose images are
 /// in closed form or refused by name ([`certified_image`]). Any other line on a revolution (a
 /// ruling of a hyperboloid) has normals that turn along it, so its image is no line. Decided
@@ -1284,8 +1293,22 @@ pub(crate) fn fitted_on(
             Curve::Line(l) => !translated(surface, l, interval, d),
             _ => true,
         },
+        Route::Closed => is_bent(surface, curve),
         _ => false,
     }
+}
+
+/// Whether the offset of `surface`, an analytic one, is no affine map of space on it: a cone's or a
+/// torus's.
+const fn bends(surface: &Surface) -> bool {
+    matches!(surface, Surface::Cone(_) | Surface::Torus(_))
+}
+
+/// Whether the offset of `surface` bends `curve`, an edge on it: one that is neither a line nor a
+/// circle on a cone or torus, a hole's rim say. Its image has no closed form and is fitted from its
+/// pcurve ([`spline_rim::kept_image`](crate::spline_rim::kept_image)).
+pub(crate) const fn is_bent(surface: &Surface, curve: &Curve) -> bool {
+    bends(surface) && !matches!(curve, Curve::Line(_) | Curve::Circle(_))
 }
 
 /// Whether the offset by `d` mm of a revolution ([`revolution_axis`]) is proved to move every

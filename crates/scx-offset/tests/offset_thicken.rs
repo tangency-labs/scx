@@ -628,10 +628,26 @@ mod circular_sections {
             for off in [outside, 1e-9, 1e-7, 1e-6, 1e-5] {
                 assert!(!cone(&pair(at, off).0), "{at:?} {off}");
             }
-            // Refused by the thicken, as before the cone (its reader takes the net for one).
-            let how = Thicken::Out(Length::from_mm(2.0));
+            // The thicken's reader takes the net for a cone: the layer is a cone's, L = 20 long at the mean
+            // radius 14, its normal 0.8 across the axis: 2 pi L (14 w + 0.8 w^2 / 2) by hand.
             let sheet = pair(at, 1e-9).0;
-            assert!(with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)).is_err());
+            for (how, w) in [
+                (Thicken::Out(Length::from_mm(2.0)), 2.0),
+                (Thicken::In(Length::from_mm(2.0)), -2.0_f64),
+            ] {
+                let made = with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)).unwrap();
+                let want = (40.0 * core::f64::consts::PI * (14.0 * w + 0.4 * w * w)).abs();
+                let got = vol(&made.body);
+                let found = with_cx(|cx| scx_check::check(&made.body, cx, Scope::Full).unwrap());
+                assert!(
+                    (got - want).abs() < 1e-8 * want,
+                    "{at:?} {how:?}: {got} {want}"
+                );
+                assert!(
+                    found.is_clean() && found.class == Class::Solid,
+                    "{at:?}: {found:?}"
+                );
+            }
         }
     }
 

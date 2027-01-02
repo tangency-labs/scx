@@ -270,6 +270,33 @@ fn same(a: &Surface, b: &Surface) -> bool {
     }
 }
 
+/// How far to one side of an iso line the net it is read on reaches ([`net_about`]), in `uv`: within half of
+/// every analytic surface's range, so that one of the two sides is on the surface.
+const BESIDE: f64 = 0.125;
+
+/// The net of the analytic `s` over `on`. A box of one value along a direction, an iso line's, has no net
+/// ([`Surface::to_nurbs`]): it is widened by [`BESIDE`] to the side that is on the surface, the line staying an
+/// edge of the net.
+fn net_about(s: &Surface, on: &Extent2d) -> Option<NurbsSurface<3>> {
+    let wide = |e: Extent1d, by: f64| {
+        let at = e.min();
+        if at < e.max() {
+            return Some(e);
+        }
+        Extent1d::new(at.min(at + by), at.max(at + by))
+    };
+    [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+        .into_iter()
+        .find_map(|(u, v)| {
+            let (x, y) = (
+                wide(on.x_interval(), u * BESIDE)?,
+                wide(on.y_interval(), v * BESIDE)?,
+            );
+            s.to_nurbs(&Extent2d::from_bounds(x.min(), y.min(), x.max(), y.max())?)
+                .ok()
+        })
+}
+
 /// The control points a comparison of `pcurve` with another reads, at least one.
 fn points_of(pcurve: &Curve2) -> u64 {
     let points = match pcurve {
@@ -309,7 +336,7 @@ pub(crate) fn kept_image(
                 Ok(on) => on,
                 Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
             };
-            let Some(net) = on.and_then(|on| s.to_nurbs(&on).ok()) else {
+            let Some(net) = on.and_then(|on| net_about(s, &on)) else {
                 return Ok(None);
             };
             Arc::new(net)
