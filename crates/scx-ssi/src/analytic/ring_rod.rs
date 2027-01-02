@@ -145,9 +145,9 @@ impl Gap<'_> {
     /// `B` the axis point's part in the torus's plane, `C` and `D` the direction's, `s = big (C
     /// cos + D sin) - k`, `k` the axis point's run along the direction. With `t` the tangent of
     /// half the angle, times `(1 + t^2)^2`, it is a quartic. The half turn itself is no `t`, and
-    /// where the rod's line touches the flat circle just there only `t = 0` is left of the quartic, a line the
-    /// solver does not read. So both are always asked beside the roots: a place that is no least one is passed
-    /// over later.
+    /// where the rod's line touches the flat circle just there only `t = 0` is left of the quartic, a line whose
+    /// root is that one. Both are always asked beside the roots: a place that is no least one is passed over
+    /// later.
     fn turns(&self) -> Vec<f64> {
         let k = self.p.dot(self.d);
         let (c, d) = (self.d.x, self.d.y);

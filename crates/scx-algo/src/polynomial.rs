@@ -69,8 +69,12 @@
 //!   Upstream's unused tail slots (zeroed or left uninitialised) are not exposed.
 //! - [`solve_cubic`] and [`solve_quartic`] are not upstream's method (above). Their roots
 //!   are ascending, not in upstream's order; roots closer than `zero_tol` are not merged
-//!   (upstream's `sm_AddSolution`); a coefficient that is not finite gives no roots; a
+//!   (upstream's `sm_AddSolution`); a coefficient that is not finite gives no roots, whatever the
+//!   degree drops to, and so for [`solve_quadratic`]; a
 //!   zero leading coefficient drops the degree even when `zero_tol` is zero or NaN.
+//! - [`solve_quadratic`] drops the degree for a zero leading coefficient at such a `zero_tol`
+//!   too, where upstream divides by it and answers NaN
+//!   (bug:quadratic-without-a-square-answers-nan).
 //! - The `SM_DEBUG_CODE` self-checks (disabled upstream) are not ported.
 
 use core::ops::Deref;
@@ -156,15 +160,21 @@ impl Deref for Roots {
 /// Returns no roots for imaginary roots or a constant equation, one root for a
 /// linear equation or a (near-)double root, and two otherwise (`sqrt(disc) - p`
 /// first). `zero_tol` is the largest value treated as zero (typically `1e-8` to
-/// `1e-12`). From Graphics Gems I.
+/// `1e-12`). A leading coefficient that is exactly zero drops the degree whatever `zero_tol` is,
+/// zero or NaN too. A coefficient that is not finite gives no roots. From Graphics Gems I.
 #[must_use]
 pub fn solve_quadratic(coefficients: &[f64; 3], zero_tol: f64) -> Roots {
     let [c0, c1, c2] = *coefficients;
     let mut roots = Roots::new();
+    if !coefficients.iter().all(|c| c.is_finite()) {
+        return roots;
+    }
+    // as the cubic and the quartic drop their leading coefficient
+    let none = |c: f64| c.abs() < zero_tol || c == 0.0;
 
-    if c2.abs() < zero_tol {
+    if none(c2) {
         // No quadratic term: constant (no meaningful solution) or linear.
-        if c1.abs() < zero_tol {
+        if none(c1) {
             // Independent of x.
         } else {
             roots.push(-c0 / c1);
@@ -205,11 +215,11 @@ pub fn solve_quadratic(coefficients: &[f64; 3], zero_tol: f64) -> Roots {
 #[must_use]
 pub fn solve_cubic(coefficients: &[f64; 4], zero_tol: f64) -> Roots {
     let [c0, c1, c2, c3] = *coefficients;
-    if c3.abs() < zero_tol || c3 == 0.0 {
-        return solve_quadratic(&[c0, c1, c2], zero_tol);
-    }
     if !coefficients.iter().all(|c| c.is_finite()) {
         return Roots::new();
+    }
+    if c3.abs() < zero_tol || c3 == 0.0 {
+        return solve_quadratic(&[c0, c1, c2], zero_tol);
     }
     scaled_roots(coefficients, cubic)
 }
@@ -223,11 +233,11 @@ pub fn solve_cubic(coefficients: &[f64; 4], zero_tol: f64) -> Roots {
 #[must_use]
 pub fn solve_quartic(coefficients: &[f64; 5], zero_tol: f64) -> Roots {
     let [c0, c1, c2, c3, c4] = *coefficients;
-    if c4.abs() < zero_tol || c4 == 0.0 {
-        return solve_cubic(&[c0, c1, c2, c3], zero_tol);
-    }
     if !coefficients.iter().all(|c| c.is_finite()) {
         return Roots::new();
+    }
+    if c4.abs() < zero_tol || c4 == 0.0 {
+        return solve_cubic(&[c0, c1, c2, c3], zero_tol);
     }
     scaled_roots(coefficients, quartic_roots)
 }
@@ -1348,6 +1358,54 @@ mod tests {
         );
         // Slightly negative discriminant above the tolerance but below sqrt(eff zero).
         assert_eq!(solve_quadratic(&[1.0 + 1e-8, 2.0, 1.0], EFF_ZERO).len(), 1);
+    }
+
+    /// A leading coefficient of exactly zero, of either sign, drops the degree at a tolerance that
+    /// is zero or NaN too: `1 + 2x` has one root and a constant none, for all three solvers.
+    #[test]
+    fn a_zero_leading_coefficient_drops_the_degree_at_any_tolerance() {
+        for tol in [0.0, -0.0, f64::NAN, EFF_ZERO] {
+            for z in [0.0, -0.0] {
+                for y in [0.0, -0.0] {
+                    let name = format!("{tol} {z:?} {y:?}");
+                    for (c, roots) in [([1.0, 2.0], &[-0.5][..]), ([1.0, y], &[])] {
+                        let [a, b] = c;
+                        let two = solve_quadratic(&[a, b, z], tol);
+                        let three = solve_cubic(&[a, b, z, y], tol);
+                        let four = solve_quartic(&[a, b, z, y, z], tol);
+                        for got in [two, three, four] {
+                            assert_eq!(got.as_slice(), roots, "{c:?} {name}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A coefficient that is not finite gives no roots at any place, also where the degree drops.
+    #[test]
+    fn a_coefficient_that_is_not_finite_gives_no_roots() {
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            for tol in [0.0, f64::NAN, EFF_ZERO] {
+                for top in 0..5 {
+                    // `1 + x + …` up to the degree `top`, zero above it
+                    let whole: [f64; 5] = core::array::from_fn(|i| f64::from(i <= top));
+                    for at in 0..5 {
+                        let mut c = whole;
+                        c[at] = bad;
+                        let [a, b, d, e, _] = c;
+                        let name = format!("{c:?} at {tol}");
+                        assert!(solve_quartic(&c, tol).is_empty(), "{name}");
+                        if at < 4 {
+                            assert!(solve_cubic(&[a, b, d, e], tol).is_empty(), "{name}");
+                        }
+                        if at < 3 {
+                            assert!(solve_quadratic(&[a, b, d], tol).is_empty(), "{name}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

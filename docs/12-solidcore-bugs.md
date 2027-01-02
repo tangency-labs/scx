@@ -445,6 +445,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`almost-parallel-planes-line-off-both`](#almost-parallel-planes-line-off-both): the line of two almost parallel planes lies off both.
 - [`far-solution-hides-a-contradiction`](#far-solution-hides-a-contradiction): a quadratic programme with no solution can be reported as solved.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
+- [`quadratic-without-a-square-answers-nan`](#quadratic-without-a-square-answers-nan): a quadratic equation whose square term is exactly 0 gets NaN for its roots when the tolerance is 0 or NaN.
 - [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
 **Differences by choice**
@@ -4256,6 +4257,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: right; all 34 recorded failures pass.
 - Evidence: research 71 (summary and §5); research 87, QK11.
 - Seen: earlier pin. One case, #22595, has since been fixed in solidcore.
+
+### `quadratic-without-a-square-answers-nan`
+
+**A quadratic equation whose square term is exactly 0 gets NaN for its roots when the tolerance is 0 or NaN.**
+
+- Input: `solve_quadratic(&[1.0, 2.0, 0.0], 0.0)`, which is 1 + 2x, and the same with a tolerance of NaN.
+- Truth: -0.5, the one root of 1 + 2x. A constant has none.
+- solidcore: NaN twice, and infinity and NaN where the square term is -0. It drops the square term only where it is below the tolerance, and nothing is below 0 or NaN, so it divides by 0. Its cubic gives one NaN for 1 + 2x with the higher terms 0, and its quartic no root.
+- scx: right. A leading coefficient of exactly 0 drops the degree whatever the tolerance.
+- Evidence: issue #5033; solidcore run on 1 + 2x and on the constant 1, with tolerances of 0, -0, NaN and 1e-8 (at 1e-8 it is right). scx-algo `a_zero_leading_coefficient_drops_the_degree_at_any_tolerance`.
+- Seen: pin b30d8bc706.
 
 ### `sin-cos-reduction-by-point-tau`
 
