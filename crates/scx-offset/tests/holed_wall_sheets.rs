@@ -46,8 +46,8 @@ struct Wall {
     out: bool,
     /// How near the volume is held, as a part of it.
     within: f64,
-    /// Whether the Full check may leave pairs of its walls undecided.
-    unsure: bool,
+    /// How many pairs of its walls the Full check leaves undecided, thickened out and in.
+    unsure: [usize; 2],
 }
 
 /// A hole of radius `a` from the axis outward along x at the height `h`.
@@ -288,7 +288,7 @@ fn wall(name: &'static str, holes: Vec<(Brep, Hole)>) -> Wall {
         holes: angles,
         out,
         // two walls 0.6 apart, a spline's each within a tenth of the resolution
-        unsure: false,
+        unsure: [0, 0],
         within: if name.starts_with("spline") {
             3e-6
         } else {
@@ -417,32 +417,34 @@ fn holds(w: &Wall, d: f64) -> Vec<String> {
         Ok(s) => s.done.body,
         Err(e) => return vec![format!("{name}: {e}: {e:?}")],
     };
-    let clean = |b: &Brep, class| {
+    let clean = |b: &Brep, class, left: usize| {
         let found = with_cx(|cx| check(b, cx, Scope::Full).unwrap());
         if !found.is_clean() {
             println!("{name}: {found:?}");
         }
-        // the check may leave the meeting of two walls at a hole's rim undecided, no defect found
-        let unsure = |u: &Undecided| w.unsure && matches!(u, Undecided::SsiRefused { .. });
+        // the check leaves the meeting of two walls at a hole's rim undecided, no defect found: the
+        // pairs are counted, so that one more is seen
+        let unsure = |u: &Undecided| matches!(u, Undecided::SsiRefused { .. });
         let sure = found.list.is_empty() && found.carried.is_empty();
-        sure && found.undecided.iter().all(unsure) && found.class == class
+        let counted = found.undecided.len() == left && found.undecided.iter().all(unsure);
+        sure && counted && found.class == class
     };
-    if !clean(&sheet, Class::Sheet) {
+    if !clean(&sheet, Class::Sheet, 0) {
         wrong.push(format!("{name}: the sheet is not clean"));
     }
     // `Out` is the surface's own normal's side, which is the body's inside where the face is turned over
     let front = w.body.face(w.face()).unwrap().shell(FaceSide::Front);
     let turned = !front.region().is_outside();
     let way = if turned { -THICK } else { THICK };
-    for (how, to) in [
-        (Thicken::Out(mm(THICK)), d + way),
-        (Thicken::In(mm(THICK)), d - way),
+    for (how, to, left) in [
+        (Thicken::Out(mm(THICK)), d + way, w.unsure[0]),
+        (Thicken::In(mm(THICK)), d - way, w.unsure[1]),
     ] {
         let right = w.between(d.min(to), d.max(to));
         match with_cx(|cx| thicken(&sheet, how, Join::Extend, cx)) {
             Err(e) => wrong.push(format!("{name} {how:?}: {e}: {e:?}")),
             Ok(t) => {
-                let (got, whole) = (vol(&t.body), clean(&t.body, Class::Solid));
+                let (got, whole) = (vol(&t.body), clean(&t.body, Class::Solid, left));
                 println!("{name} {how:?}: {got:.6}, right {right:.6}, clean {whole}");
                 if (got - right).abs() > right * w.within || !whole {
                     wrong.push(format!("{name} {how:?}: {got} for {right}, clean {whole}"));
@@ -471,7 +473,7 @@ fn a_cones_wall_with_holes_is_moved_and_thickened() {
     ];
     all_right(&walls, &[1.0, -1.0]);
     let walls = walls.map(|w| Wall {
-        unsure: w.holes.len() == 2,
+        unsure: if w.holes.len() == 2 { [1, 0] } else { [0, 0] },
         ..w
     });
     all_right(&walls, &[0.0]);
@@ -674,7 +676,11 @@ fn a_spline_copy_of_each_wall_is_moved_and_thickened_as_the_wall_is() {
     ]
     .map(|w| Wall {
         body: scx_bodyq::nurbs_twin(&w.body, &[]).unwrap().body,
-        unsure: !w.holes.is_empty(),
+        unsure: match (w.name, w.holes.len()) {
+            ("cone", 1) => [5, 4],
+            ("waist", 1) => [2, 2],
+            _ => [0, 0],
+        },
         ..w
     });
     all_right(&walls, &[1.0]);

@@ -269,9 +269,9 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
         );
         assert!(miss.used() > 0 && split.used() > 0);
         // The shell looks at the edges for a touch before its own offset too, and at the edges and corners for
-        // a split. With a pin taken off, each face is looked at for a dome instead.
+        // a split. With a pin taken off, neither is asked.
         let before = if pins {
-            body.faces().len()
+            0
         } else {
             body.edge_slots() + body.edges().count() + body.vertices().count()
         } as u64;
