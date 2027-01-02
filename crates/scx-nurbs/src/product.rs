@@ -111,12 +111,25 @@ impl<const D: usize> NurbsCurve<D> {
     /// The distance is measured on the product and includes what the measuring rounds, about
     /// `50 (p + q)` roundings of the largest product of two coefficients.
     ///
+    /// The two curves have to share their domain and their breakpoints, at any multiplicity.
+    /// [`NurbsCurve::times`] brings others to that first, which rounds their knots and points, and the
+    /// distance would leave that out.
+    ///
     /// # Errors
     ///
-    /// As [`NurbsCurve::times`]; [`NurbsError::Rational`] for a rational curve too.
+    /// As [`NurbsCurve::times`]; [`NurbsError::Rational`] for a rational curve too;
+    /// [`NurbsError::BreakpointsDiffer`] where the domains or the breakpoints are not the same.
     pub fn times_with_distance(&self, f: &NurbsCurve<1>) -> Result<(Self, f64)> {
         if self.is_rational() {
             return Err(NurbsError::Rational);
+        }
+        // the ends of the domain are breakpoints too
+        let (a, b) = (
+            f.knot_vector().breakpoints(),
+            self.knot_vector().breakpoints(),
+        );
+        if !a.map(|(u, _)| u).eq(b.map(|(u, _)| u)) {
+            return Err(NurbsError::BreakpointsDiffer);
         }
         let (f, c) = prepared(f, self)?;
         let (knots, h, [far, _]) = multiply(&f, &c, |c| c.points().to_vec(), scaled, true)?;

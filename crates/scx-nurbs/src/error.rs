@@ -150,6 +150,9 @@ pub enum NurbsError {
     /// ([`NurbsCurve::embed`](crate::NurbsCurve::embed)): another domain, a lower degree,
     /// or a knot of the curve (at its multiplicity once the degree is raised) missing.
     NotContained,
+    /// Two curves that have to share their domain and their breakpoints don't: a product that comes
+    /// with its distance ([`NurbsCurve::times_with_distance`](crate::NurbsCurve::times_with_distance)).
+    BreakpointsDiffer,
     /// A knot difference the basis divides by rounded to zero or overflowed (a span far
     /// shorter than the parameter's magnitude, or a parameter far outside the domain).
     Degenerate {
@@ -238,6 +241,7 @@ impl NurbsError {
             | Self::RemovalMultiplicity { .. }
             | Self::Unclamped
             | Self::NotContained
+            | Self::BreakpointsDiffer
             | Self::NoCurves
             | Self::Rational
             | Self::EndsApart { .. }
@@ -268,6 +272,7 @@ impl NurbsError {
             Self::DerivativeOrder { .. } => "derivative_order",
             Self::Unclamped => "unclamped",
             Self::NotContained => "not_contained",
+            Self::BreakpointsDiffer => "breakpoints_differ",
             Self::NoCurves => "no_curves",
             Self::Rational => "rational",
             Self::EndsApart { .. } => "ends_apart",
@@ -345,6 +350,9 @@ impl fmt::Display for NurbsError {
             }
             Self::Unclamped => f.write_str("the end knots are not of multiplicity degree + 1"),
             Self::NotContained => f.write_str("the target space does not contain the curve's"),
+            Self::BreakpointsDiffer => {
+                f.write_str("the two curves differ in their domain or their breakpoints")
+            }
             Self::NoCurves => f.write_str("no curves to make compatible"),
             Self::Rational => f.write_str("a rational curve where a polynomial one is needed"),
             Self::EndsApart { distance, gap } => {
@@ -450,6 +458,7 @@ mod tests {
             NurbsError::DerivativeOrder { order: 0, max: 0 },
             NurbsError::Unclamped,
             NurbsError::NotContained,
+            NurbsError::BreakpointsDiffer,
             NurbsError::Rational,
             NurbsError::NoCurves,
             NurbsError::EndsApart {

@@ -357,33 +357,62 @@ fn a_weight_is_measured_against_the_weights() {
     }
 }
 
-/// The distance that comes with a product is never below its error: where that is a few roundings,
-/// where the joining loses digits, and where a span is very short. The product is the one of `times`.
+/// The distance that comes with a product is never below its error, and no wide guess: also for high
+/// degrees and where a span is very short. The product is the one of `times`.
 #[test]
 fn the_distance_of_a_product_bounds_its_error() {
     let close = [0.9, 0.9 + 1e-9];
-    for (p, q, inner, both, most) in [
-        (3, 3, &even(10)[..], true, 1e-12),
-        (3, 2, &close, true, 1e-12),
-        (7, 7, &close, true, 1e-12),
-        (9, 2, &even(5), false, 1e-10),
-        (20, 2, &even(5), false, 1e-7),
-        (24, 6, &even(5), false, 1e-7),
+    for (p, q, inner) in [
+        (3, 3, &even(10)[..]),
+        (3, 2, &close),
+        (7, 7, &close),
+        (9, 2, &even(5)),
+        (15, 15, &even(5)),
+        (25, 6, &close),
     ] {
         for seed in 1..=6 {
-            let other = if both { inner } else { &[] };
-            let (f, g) = (mixed(p, inner, seed), mixed(q, other, 10 * seed));
+            let (f, g) = (mixed(p, inner, seed), mixed(q, inner, 10 * seed));
             let (h, far) = g.times_with_distance(&f).unwrap();
             assert_eq!(h, g.times(&f).unwrap());
             let (off, limit) = off(&h, &f, &g);
             assert!(off <= far, "{p} by {q}, {seed}: {off:e} past {far:e}");
-            // and it is no wide guess
-            assert!(far <= 1e7 * limit * most, "{p} by {q}, {seed}: {far:e}");
+            assert!(far <= 1e-5 * limit, "{p} by {q}, {seed}: {far:e}");
         }
     }
     let f = wavy::<1>(2, &[], false);
     let arc = wavy::<2>(2, &[], true);
     assert_eq!(arc.times_with_distance(&f), Err(NurbsError::Rational));
+}
+
+/// A factor on another domain would have its knots rounded there, which the distance leaves out. It
+/// is refused, whichever of the two is longer, also where the domains differ in the last digit.
+#[test]
+fn a_product_with_its_distance_refuses_another_domain() {
+    let on = |to: f64| func(&[1.0, 2.0], 1, &[0.0, 0.0, to, to]);
+    let f = on(1.0);
+    assert!(f.times_with_distance(&on(1.0)).is_ok());
+    for to in [3.0, 0.5, 1.0_f64.next_up(), 1.0_f64.next_down()] {
+        assert!(f.times(&on(to)).is_ok());
+        let got = f.times_with_distance(&on(to));
+        assert_eq!(got, Err(NurbsError::BreakpointsDiffer), "{to}");
+    }
+}
+
+/// A breakpoint that only one of them has would be put into the other, which rounds its points. It is
+/// refused, whichever of the two has it. Its multiplicity may differ.
+#[test]
+fn a_product_with_its_distance_refuses_other_breakpoints() {
+    let with = |inner: &[f64]| wavy::<1>(3, inner, false);
+    let f = with(&[0.5, 1.0]);
+    for other in [&[][..], &[0.5], &[0.5, 1.0, 1.5], &[0.5, 1.0_f64.next_up()]] {
+        let g = with(other);
+        for (a, b) in [(&f, &g), (&g, &f)] {
+            assert!(a.times(b).is_ok());
+            let got = a.times_with_distance(b);
+            assert_eq!(got, Err(NurbsError::BreakpointsDiffer), "{other:?}");
+        }
+    }
+    assert!(f.times_with_distance(&with(&[0.5, 0.5, 1.0])).is_ok());
 }
 
 /// A rational factor and unclamped knots are refused.
