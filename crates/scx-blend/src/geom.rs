@@ -392,6 +392,7 @@ pub(crate) use groups::EndSlots;
 mod other_way;
 mod plane_side;
 mod sampled;
+mod turns_back;
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -1530,6 +1531,15 @@ pub enum GeomError {
         /// The edge the face blends.
         edge: EdgeId,
     },
+    /// A chamfer held from the edge turns back on itself just past the edge's end: its foot keeps its
+    /// distance from an edge that bends as tightly as that, and runs back (row `PF14361`). Either no
+    /// section gets past the end faces before it does, or the strip ends near there and the surface built
+    /// for it, or a curve fitted to an edge of it, is not shown to pass the full check's tests. That
+    /// does not say that no such chamfer exists: the exact one may still have room there.
+    TurnsBack {
+        /// The traced edge.
+        edge: EdgeId,
+    },
     /// A support has no implicit form and is neither NURBS nor procedural, so no certified
     /// trace gives its pcurves: they wait for the fitter (row `BL8n`'s open item; NURBS and
     /// procedural supports are built, row `PF1739`).
@@ -1909,6 +1919,7 @@ impl GeomError {
     pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
         if let Self::DebtLost { edge, .. }
         | Self::RibNeedsGeneral { edge, .. }
+        | Self::TurnsBack { edge }
         | Self::PastFace { edge, .. }
         | Self::Crossing { edge, .. }
         | Self::RibTrace { edge, .. }
@@ -1965,6 +1976,7 @@ impl GeomError {
             | Self::Tolerance
             | Self::Empty { .. }
             | Self::Grazes { .. }
+            | Self::TurnsBack { .. }
             | Self::MidRun { .. }
             | Self::EndsCross { .. }
             | Self::PastSideEdge { .. }
@@ -2028,6 +2040,7 @@ impl GeomError {
             Self::RunOut { .. } => "geom_run_out",
             Self::EndUnread { .. } => "geom_end_unread",
             Self::Grazes { .. } => "geom_grazes",
+            Self::TurnsBack { .. } => "geom_turns_back",
             Self::EndsCross { .. } => "geom_ends_cross",
             Self::PastSideEdge { .. } => "geom_past_side_edge",
             Self::RailPastEndFace { .. } => "geom_rail_past_end_face",
@@ -2142,6 +2155,10 @@ impl fmt::Display for GeomError {
                 f,
                 "where the rail along the edge ends on the end face was not told: the search along its \
                  support's edge there could not finish"
+            ),
+            Self::TurnsBack { .. } => f.write_str(
+                "the chamfer is too wide for how tightly its edge bends at the end of the part: it turns \
+                 back on itself there before it is clear of the end face",
             ),
             Self::Grazes { gap, fits, .. } if *fits > 0.0 => write!(
                 f,
@@ -5485,6 +5502,8 @@ fn build_face(
     let (mut run_ahead, mut wide) = (run.clone(), along);
     // the net is kept to each end's planned end past the end faces' cut ([`planned_until`])
     let inner = run.blend().spine().point(along.mid());
+    // whether the strip turns back near where its net ends ([`turns_back`])
+    let mut turned_back = false;
     for (end, far) in ahead.into_iter().enumerate() {
         let Some(far) = far else {
             continue;
@@ -5494,9 +5513,10 @@ fn build_face(
             None => Vec::new(),
         };
         let planned = (planes.as_slice(), inner);
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, (end, far), planned, budget, stop)?
-        {
-            (run_ahead, wide) = (r, over);
+        let on = run_on(&ctx, &run_ahead, wide, (end, far), planned, budget, stop)?;
+        let turned;
+        if let Some(on) = on {
+            (run_ahead, wide, turned) = on;
         } else {
             // the run's spans already run on past the rails' ends: a smooth vertex's cap
             // whose rails cross its plane apart (row `PF973`; its cut bows past the rails'
@@ -5506,8 +5526,9 @@ fn build_face(
             // span). The net covers them as far as they keep both feet in their supports'
             // grown domains (row PF1992, [`spans_on`]); spans that end at the rails' ends
             // leave it as it is
-            wide = spans_on(run, wide, along, end, planned);
+            (wide, turned) = spans_on(run, [wide, along], end, planned, tol, budget, stop)?;
         }
+        turned_back |= turned;
     }
     // a lens end (row PF997) is the run's own end at the join the trace ran on to: the face
     // keeps the net up to it
@@ -5535,14 +5556,13 @@ fn build_face(
     let mut keep = keep;
     let valleys = cap_rule(&on, &ends, overs, &mut wide, &mut keep)?;
     if valleys.is_empty() {
-        return Ok(vec![on.on_net(
-            wide,
-            keep,
-            overs,
-            (ends, caps),
-            budget,
-            stop,
-        )?]);
+        let made = on.on_net(wide, keep, overs, (ends, caps), budget, stop);
+        let face = turns_back::told(made, turned_back, run.lead())?;
+        if on.blend.held_along() && (turned_back || wide != along) {
+            let edge = run.lead();
+            turns_back::refuse_folded(&face, turned_back, edge, res, budget, stop)?;
+        }
+        return Ok(vec![face]);
     }
     let vertex = |end: &EndAt| match end {
         EndAt::Square(v, ..) | EndAt::Swept(v, ..) | EndAt::OnPlane(v, _) => Some(*v),
@@ -6269,7 +6289,8 @@ fn edge_past(curve: &Curve, interval: Extent1d, past: impl Fn(Point3) -> bool) -
 }
 
 /// `run` traced on past its `end`, to hold a crossing `far` past it ([`crate::trace::past_end`]),
-/// and the net's span `wide` grown to where it reached. `None` where it does not run on.
+/// the net's span `wide` grown to where it reached, and whether the strip turns back near there
+/// ([`Planned::turned`]). `None` where it does not run on.
 fn run_on(
     ctx: &Ctx<'_>,
     run: &Run,
@@ -6278,9 +6299,11 @@ fn run_on(
     planned: (&[Frame], Point3),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Run, Extent1d)>, GeomError> {
+) -> Result<Option<(Run, Extent1d, bool)>, GeomError> {
     // the march stops at the planned end, as the pin's sections past an end do
-    let cut = crate::trace::room::EndCut::new(planned.0, planned.1);
+    let cut = crate::trace::room::EndCut::paid_for(planned.0, planned.1, |n| {
+        crate::flat::pay(n, budget, stop)
+    })?;
     let on = crate::trace::past_end(
         ctx.body,
         [run, ctx.run],
@@ -6298,26 +6321,35 @@ fn run_on(
     // domains, proved over each span (t2 1221zzRL): the march's clipped predictor does not
     // establish the corrected span's containment, and the same rule reads reused spans
     // ([`spans_on`])
-    Ok(on.map(|on| {
-        // a ball's net runs as far as its march went ([`crate::trace::past_end`])
-        if !run.blend().held_along() {
-            let wide = marched(&on, wide, end).unwrap_or(wide);
-            return (on, wide);
-        }
-        let from = if end == 0 { wide.min() } else { wide.max() };
-        let to = on
-            .room()
-            .and_then(|room| room.spans_until(on.spans(), from, end));
-        // the net kept to the planned end, however far the search reached
-        let pl = planned_until(on.blend(), on.spans(), from, end, planned.0, planned.1);
-        let to = kept_to(to, pl, end);
-        let over = match to {
-            Some(to) if end == 0 => Extent1d::new(to.min(wide.min()), wide.max()),
-            Some(to) => Extent1d::new(wide.min(), to.max(wide.max())),
-            None => None,
-        };
-        (on, over.unwrap_or(wide))
-    }))
+    let Some(on) = on else {
+        return Ok(None);
+    };
+    // a ball's net runs as far as its march went ([`crate::trace::past_end`])
+    if !run.blend().held_along() {
+        let wide = marched(&on, wide, end).unwrap_or(wide);
+        return Ok(Some((on, wide, false)));
+    }
+    let from = if end == 0 { wide.min() } else { wide.max() };
+    let to = on
+        .room()
+        .and_then(|room| room.spans_until(on.spans(), from, end));
+    // the net kept to the planned end, however far the search reached
+    let pl = planned_until(
+        on.blend(),
+        on.spans(),
+        (from, end),
+        planned,
+        ctx.tol,
+        budget,
+        stop,
+    )?;
+    let to = kept_to(to, pl.to, end);
+    let over = match to {
+        Some(to) if end == 0 => Extent1d::new(to.min(wide.min()), wide.max()),
+        Some(to) => Extent1d::new(wide.min(), to.max(wide.max())),
+        None => None,
+    };
+    Ok(Some((on, over.unwrap_or(wide), pl.turned)))
 }
 
 /// `wide` run on at `end` to where `on`'s spans end.
@@ -6337,14 +6369,16 @@ fn marched(on: &Run, wide: Extent1d, end: usize) -> Option<Extent1d> {
 /// the net's room does not depend on whether the trace already reached it (t2 1221zzQZ).
 fn spans_on(
     run: &Run,
-    wide: Extent1d,
-    along: Extent1d,
+    [wide, along]: [Extent1d; 2],
     end: usize,
     planned: (&[Frame], Point3),
-) -> Extent1d {
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Extent1d, bool), GeomError> {
     if !run.blend().held_along() {
         let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
-            return wide;
+            return Ok((wide, false));
         };
         let most = crate::trace::EXTENSION * along.length();
         // no farther round an arc than leaves the net's two ends apart (row PF8856)
@@ -6358,25 +6392,33 @@ fn spans_on(
             let to = last.t()[1].min(along.max() + most).min(high);
             Extent1d::new(wide.min(), to.max(wide.max()))
         };
-        return over.unwrap_or(wide);
+        return Ok((over.unwrap_or(wide), false));
     }
     let Some(room) = run.room() else {
-        return wide;
+        return Ok((wide, false));
     };
     let from = if end == 0 { along.min() } else { along.max() };
     let (rm, pl) = (
         room.spans_until(run.spans(), from, end),
-        planned_until(run.blend(), run.spans(), from, end, planned.0, planned.1),
+        planned_until(
+            run.blend(),
+            run.spans(),
+            (from, end),
+            planned,
+            tol,
+            budget,
+            stop,
+        )?,
     );
-    let Some(to) = kept_to(rm, pl, end) else {
-        return wide;
+    let Some(to) = kept_to(rm, pl.to, end) else {
+        return Ok((wide, pl.turned));
     };
     let over = if end == 0 {
         Extent1d::new(to.min(wide.min()), wide.max())
     } else {
         Extent1d::new(wide.min(), to.max(wide.max()))
     };
-    over.unwrap_or(wide)
+    Ok((over.unwrap_or(wide), pl.turned))
 }
 
 /// Whether the turn at `v` lies past the rails' end at `end`, the station `t` of `spine`, by
@@ -6448,63 +6490,110 @@ fn end_planes(
 /// radius). The pin's trace searches over the supports' grown domains but keeps only the net to
 /// that end (t2 1221zzRL, search vs keep). The section at a station lies within its chord `w`
 /// of either foot (a round's arc is at most a half turn, inside the circle on its chord; a
-/// chamfer is its chord), so both feet past each plane by more than `w` hold it past. `None`
-/// where `planes` is empty or no span's end is past.
+/// chamfer is its chord), so both feet past each plane by more than `w` hold it past.
+///
+/// **A strip that folds first** (row `PF14361`). A flat cut into a cone, or leaning in a shaft,
+/// narrows to a tip, and its edge turns round that tip just past the end face. The foot on the flat
+/// keeps its distance from the edge, so where the edge bends as tightly as that distance the foot
+/// runs back, and the strip folds over itself ([`turns_back::first`]). Where that comes before the
+/// section is a chord past the planes, the net ends half as far past them as the section gets, where that
+/// is more than `tol` farther than where it starts: the end faces cut it short of there all the same, and
+/// the fold, which is no part of the face, stays off it. Where the section gets no farther than that, no net
+/// is planned to end before the fold: the strip is planned as one that does not fold. Either way the
+/// faces are checked once they are built ([`Planned::turned`]). A section that only turns away from
+/// the planes as its edge bends, no foot running back, ends no net.
+///
+/// `to` is `None` where `planes` is empty or the section is never past.
 fn planned_until(
     blend: &Blend,
     spans: &[RailSpan],
-    from: f64,
-    end: usize,
-    planes: &[Frame],
-    inner: Point3,
-) -> Option<f64> {
-    let cut = crate::trace::room::EndCut::new(planes, inner)?;
+    (from, end): (f64, usize),
+    (planes, inner): (&[Frame], Point3),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Planned, GeomError> {
+    let none = |turned| Planned { to: None, turned };
+    let mut pay = |n: u64| crate::flat::pay(n, budget, stop);
+    let paid: &mut turns_back::Paid<'_> = &mut pay;
+    let Some(cut) = crate::trace::room::EndCut::paid_for(planes, inner, &mut *paid)? else {
+        return Ok(none(false));
+    };
     let sign = if end == 0 { -1.0 } else { 1.0 };
     let [s0, s1] = blend.supports();
-    // whether the section at `t` lies wholly past every plane, its feet read on the rails
-    let past = |t: f64| {
-        cut.past(
-            s0.surface().point(s0.rail().point(t)),
-            s1.surface().point(s1.rail().point(t)),
-        )
+    // how far the chord at `t`, its feet read on the rails, is past the planes, and whether the section
+    // there lies wholly past every one: a held chamfer's section is that chord
+    let read = |t: f64, paid: &mut turns_back::Paid<'_>| {
+        let feet = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));
+        cut.past_by(feet, paid)
     };
-    let ordered: Vec<&RailSpan> = if end == 0 {
-        spans.iter().rev().collect()
-    } else {
-        spans.iter().collect()
-    };
-    for span in ordered {
+    let past = |t: f64, paid: &mut turns_back::Paid<'_>| Ok(read(t, paid)?.1);
+    // the spans' parts read so far, in traversal order
+    let mut seen: Vec<[f64; 2]> = Vec::new();
+    let mut turned = false;
+    for k in 0..spans.len() {
+        paid(1)?;
+        let k = if end == 0 { spans.len() - 1 - k } else { k };
+        let Some(span) = spans.get(k) else { continue };
         let [a, b] = span.t();
         let (near, far) = if end == 0 { (b, a) } else { (a, b) };
         if (far - from) * sign <= 0.0 {
             continue;
         }
-        if !past(far) {
-            continue;
-        }
-        // the first station past, to the spine's resolution: bisected over the span's part
-        // past `from` (a span is the trace's step, not a section: a long leg is one span)
-        let mut lo = if (near - from) * sign < 0.0 {
+        // a span is the trace's step, not a section: a long leg is one span
+        let lo = if (near - from) * sign < 0.0 {
             from
         } else {
             near
         };
-        if past(lo) {
-            return Some(lo);
-        }
-        let mut hi = far;
-        let res = 1e-9 * (1.0 + far.abs().max(lo.abs()));
-        while (hi - lo).abs() > res {
-            let mid = 0.5 * (lo + hi);
-            if past(mid) {
-                hi = mid;
+        // the first station past, to the spine's resolution
+        let hit = if past(far, paid)? {
+            Some(turns_back::first_held([lo, far], past, paid)?)
+        } else {
+            None
+        };
+        if !turned {
+            let over = [lo, hit.unwrap_or(far)];
+            if let Some(fold) = turns_back::first(
+                blend,
+                over,
+                |j, part| turns_back::foot_box(span, j, part),
+                paid,
+            )? {
+                seen.push([lo, fold]);
+                let start = read(from, paid)?.0.max(0.0);
+                let (at, most) = turns_back::farthest(&seen, |t, paid| Ok(read(t, paid)?.0), paid)?;
+                if past(at, paid)? {
+                    let to = Some(turns_back::first_held([from, at], past, paid)?);
+                    return Ok(Planned { to, turned });
+                }
+                turned = true;
+                if most > start + tol {
+                    let half = 0.5 * (start + most);
+                    let held =
+                        |t: f64, paid: &mut turns_back::Paid<'_>| Ok(read(t, paid)?.0 >= half);
+                    let to = Some(turns_back::first_held([from, at], held, paid)?);
+                    return Ok(Planned { to, turned });
+                }
             } else {
-                lo = mid;
+                seen.push(over);
             }
         }
-        return Some(hi);
+        if hit.is_some() {
+            return Ok(Planned { to: hit, turned });
+        }
     }
-    None
+    Ok(none(turned))
+}
+
+/// Where a held strip's net ends past an end ([`planned_until`]).
+struct Planned {
+    /// The station, where the end faces plan one.
+    to: Option<f64>,
+    /// Whether the strip turns back on itself before a section is a whole chord past the end faces: the
+    /// net ends close before that, or runs on through it, and what is built on it is checked
+    /// ([`turns_back::refuse_folded`]).
+    turned: bool,
 }
 
 /// The nearer to `along` at `end` of the room's extent `room` and the planned end `planned`
@@ -17083,6 +17172,7 @@ impl scx_brep::Located for GeomError {
             | Self::Surface { edge, .. }
             | Self::Orient { edge }
             | Self::Station { edge, .. }
+            | Self::TurnsBack { edge }
             | Self::Valley { edge, .. }
             | Self::ValleyInCap { edge, .. }
             | Self::DebtLost { edge }
