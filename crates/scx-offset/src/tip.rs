@@ -42,24 +42,28 @@ use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Mm};
 use scx_brep::{Brep, Entity, Face, FaceId, Origin};
 use scx_local::{LocalError, Meter};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::atan2;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::bend_holes::paid;
 use crate::consumed::extent;
 use crate::error::OffsetError;
-use crate::join::Offset;
+use crate::join::{Offset, counted, settled};
 use crate::lens::{apart, bends, clear_of, dot, enclosed, length, refused, shut};
 use crate::shell::{operands_as, solid_boolean};
-use crate::used_up::{End, shut_among_planes};
+use crate::used_up::{End, Tip as Shape, shut_among_planes};
 
 pub(crate) mod end;
 
 /// `body` with the tip over the one face `asks` moves joined to it, or cut from it, where that face
 /// closes by the end of the move and the tip does not stand alone (module docs); `None` elsewhere.
+///
+/// The looks at the face and its tip, and what is made, come out of `budget`, however it ends. The body made
+/// reports all that is on it.
 ///
 /// # Errors
 ///
@@ -70,6 +74,19 @@ pub(crate) mod end;
 pub(crate) fn joined(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let before = budget.used();
+    joined_on(body, asks, budget, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(budget.used() - before))
+}
+
+/// [`joined`], what a failure spent not yet noted as in no report.
+fn joined_on(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let mut moved = asks.iter().filter(|a| a.1.mm() != 0.0);
@@ -81,19 +98,12 @@ pub(crate) fn joined(
     };
     let tol = body.resolution().xsect().mm();
     let mut end = End::of(body, asks);
-    let mut budget = cx.budget();
-    let shape = shut_among_planes(&mut end, face, tol, &mut budget, cx.stop);
-    cx.scratch.note_unreported(budget.used());
-    let Some(shape) = shape? else {
+    let stop = cx.stop;
+    let found = paid(cx, budget, |b| closing_tip(&mut end, face, tol, b, stop))?;
+    let Some((shape, tip)) = found else {
         return Ok(None);
     };
     let side = shape.side;
-    // perf: the walk asks the stop. What it costs is not in this route's account.
-    let mut free = Budget::unlimited();
-    let tip = Tip::over(body, face, side, &mut Meter::new(&mut free, cx.stop));
-    let Some(tip) = tip.map_err(OffsetError::of_read)? else {
-        return Ok(None);
-    };
     let (way, op) = if side > 0.0 {
         (ConvexAlong::Convex, BooleanOp::Union)
     } else {
@@ -112,11 +122,14 @@ pub(crate) fn joined(
     if !tip.within(d.mm() * side, tol) {
         return Err(refused(id));
     }
-    let (mut done, _) = tip.with(body, id, op, cx)?;
-    let mut budget = cx.budget();
-    let closed = shut(&mut end, face, &mut budget, cx.stop);
-    cx.scratch.note_unreported(budget.used());
-    done.report.closed = closed?.into_iter().collect();
+    let (mut done, _) = counted(
+        budget,
+        cx,
+        |cx| tip.with(body, id, op, cx),
+        |(done, _)| Some(&done.report),
+    )??;
+    let closed = paid(cx, budget, |b| shut(&mut end, face, b, stop))?;
+    done.report.closed = closed.into_iter().collect();
     // Walls that met in a point no longer do where it is inside the arm, or out in the open.
     let level = |at: Point3| shape.n.dot(at.to_vec()) + tol;
     let mut left = false;
@@ -142,7 +155,28 @@ pub(crate) fn joined(
     if left {
         done.report.closed.clear();
     }
-    Ok(Some(done))
+    settled(done, budget).map(Some)
+}
+
+/// Where the move that `end` is of closes the flat face `face`, how ([`shut_among_planes`]), and the tip over
+/// it. The closing test and the walk over the tip are both on `budget`.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]; the closing test's.
+fn closing_tip(
+    end: &mut End<'_>,
+    face: Face<'_>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Shape, Tip)>, OffsetError> {
+    let Some(shape) = shut_among_planes(end, face, tol, budget, stop)? else {
+        return Ok(None);
+    };
+    let tip = Tip::over(end.body, face, shape.side, &mut Meter::new(budget, stop));
+    let tip = tip.map_err(OffsetError::of_read)?;
+    Ok(tip.map(|tip| (shape, tip)))
 }
 
 /// Two directions square to `n` and to each other.
@@ -400,4 +434,102 @@ fn round(ring: &mut [usize], corners: &[Point3], m: Vec3) -> Option<()> {
     };
     ring.sort_by(|a, b| angle(a).total_cmp(&angle(b)));
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+
+    use super::*;
+    use crate::join::Join;
+
+    /// The walk over a tip is on the caller's balance with the test that the face closes: the offset
+    /// reports it, and a grant short of it or a set stop ends the look as such, never as a face with no
+    /// tip over it.
+    #[test]
+    fn the_walk_over_a_tip_is_paid_from_the_callers_balance() {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let cx = &mut own.cx(&doc);
+        let mm = Length::from_mm;
+        // a pyramid cut off at 6 of its 10 under a block that its point would stand in
+        let at = |w: f64, z: f64| [[-w, -w], [w, -w], [w, w], [-w, w]].map(|[x, y]| [x, y, z]);
+        let corners: Vec<Point3> = [at(5.0, 0.0), at(2.0, 6.0)]
+            .concat()
+            .into_iter()
+            .map(Point3::from)
+            .collect();
+        let sides = (0..4).map(|k| vec![k, (k + 1) % 4, 4 + (k + 1) % 4, 4 + k]);
+        let rings: Vec<_> = [vec![3, 2, 1, 0], vec![4, 5, 6, 7]]
+            .into_iter()
+            .chain(sides)
+            .collect();
+        let boss = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
+        let mut block = |from: [f64; 3], size: [f64; 3]| {
+            let at = Frame::new(from.into(), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(mm), cx).unwrap().body
+        };
+        let parts = [
+            block([-20.0, -20.0, -5.0], [40.0, 40.0, 5.0]),
+            block([12.0, -5.0, 0.0], [5.0, 10.0, 12.0]),
+            block([-5.0, -5.0, 8.0], [17.0, 10.0, 4.0]),
+        ];
+        let body = parts.iter().fold(boss, |body, part| {
+            let both = scx_boolean::boolean(&body, part, BooleanOp::Union, cx);
+            both.unwrap().body
+        });
+        let top = (body.faces()).find(|f| {
+            let on = f.outward_flat();
+            on.is_some_and(|(o, n)| n.z > 0.9 && (o.z - 6.0).abs() < 1e-9)
+        });
+        let top = top.unwrap();
+        let asks = [(top.id(), mm(9.0))];
+        let tol = body.resolution().xsect().mm();
+
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        let look = |grant: u64, stop: &Stop| {
+            let mut left = Budget::new(grant);
+            let found = closing_tip(&mut End::of(&body, &asks), top, tol, &mut left, stop);
+            (found.map(|t| t.is_some()), left.used())
+        };
+        let (found, cost) = look(u64::MAX, &go);
+        assert_eq!(found, Ok(true));
+        let test = &mut Budget::unlimited();
+        let end = &mut End::of(&body, &asks);
+        assert!(
+            shut_among_planes(end, top, tol, test, &go)
+                .unwrap()
+                .is_some()
+        );
+        assert!(cost > test.used(), "{cost}: the walk costs nothing");
+        assert_eq!(look(cost, &go).0, Ok(true));
+        for grant in 0..cost {
+            let short = look(grant, &go).0;
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
+        }
+        assert_eq!(look(u64::MAX, &set).0, Err(OffsetError::Stopped));
+
+        // and through the offset
+        let run = |grant: u64, stop: &Stop| {
+            let mut own = PlainCx::with_budget(grant);
+            let cx = &mut own.cx_stopping(&doc, stop);
+            let made = crate::offset_faces(&body, &asks, Join::Extend, cx);
+            // counted only: nothing is made of the report here
+            made.map(|Done { report, .. }| report.work)
+                .map_err(|e| e.kind())
+        };
+        let whole = run(u64::MAX, &go).unwrap();
+        assert!(whole > cost);
+        assert_eq!(run(whole, &go), Ok(whole));
+        for grant in (0..20).map(|k| whole * k / 20).chain([whole - 1]) {
+            let short = run(grant, &go);
+            let spent = Err(scx_num::error::ErrorKind::Exhausted);
+            assert_eq!(short, spent, "{grant} of {whole}");
+        }
+    }
 }

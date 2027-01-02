@@ -44,7 +44,7 @@ use std::collections::BTreeSet;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Edge, EdgeShape, Entity, Face, FaceId, Origin, Use};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -62,7 +62,8 @@ type Plane = (Point3, Vec3);
 /// What says which features land: [`landed`], or a test's own answer. A cut [`landed`] takes leaves
 /// some of the cavity by its own conditions, so what follows the choice where none is left is
 /// asked with a cut it would not take.
-pub(crate) type Choose = fn(&Brep, &BTreeSet<FaceId>, f64, &Cx<'_>) -> Vec<Landed>;
+pub(crate) type Choose =
+    fn(&Brep, &BTreeSet<FaceId>, f64, &mut Budget, &Stop) -> Result<Vec<Landed>, OffsetError>;
 
 /// A feature whose floor lands on the face below it or passes it (module docs).
 pub(crate) struct Landed {
@@ -267,13 +268,23 @@ fn feet(body: &Brep, floor: Face<'_>, opened: &BTreeSet<FaceId>, t: f64) -> Opti
 /// The features of `body` whose floor, moved in by the wall `t > 0` with the faces `opened`
 /// open, lands on the face below or passes it (module docs). Empty where there is none, or
 /// where a floor lands and anything about its feature is not of the kind read here: the
-/// ordinary route runs.
-pub(crate) fn landed(body: &Brep, opened: &BTreeSet<FaceId>, t: f64, cx: &Cx<'_>) -> Vec<Landed> {
+/// ordinary route runs. The features are read out of `look`.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+pub(crate) fn landed(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Landed>, OffsetError> {
     if body
         .faces()
         .all(|f| matches!(f.surface(), Surface::Plane(_)))
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     // perf: the floors are read first, in closed form, each side's edges once per floor edge
     // on it; the features' convexity is asked only where a strip closes.
@@ -283,10 +294,10 @@ pub(crate) fn landed(body: &Brep, opened: &BTreeSet<FaceId>, t: f64, cx: &Cx<'_>
         .filter_map(|f| Some((f.id(), feet(body, f, opened, t)?)))
         .collect();
     if floors.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Some(found) = features::pockets(body, cx) else {
-        return Vec::new();
+    let Some(found) = features::pockets(body, look, stop)? else {
+        return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for feature in found {
@@ -298,7 +309,7 @@ pub(crate) fn landed(body: &Brep, opened: &BTreeSet<FaceId>, t: f64, cx: &Cx<'_>
             out.push(l);
         }
     }
-    out
+    Ok(out)
 }
 
 /// `feature` with the floor `floor` over `feet` as a landed feature, where it is of the kind
@@ -463,10 +474,8 @@ pub(crate) fn cavity(
     look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let found = choose(body, opened, -thickness.mm(), cx);
-    if cx.stop.is_set() {
-        return Err(OffsetError::Stopped);
-    }
+    let found = choose(body, opened, -thickness.mm(), look, cx.stop)?;
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
     if found.is_empty() {
         return Ok(None);
     }
@@ -558,8 +567,8 @@ mod tests {
     /// The pocket of `b`, its floor and four walls; `meets` every other
     /// face where `all`, else the one it opens through.
     fn pocket(b: &Brep, all: bool) -> Landed {
-        let doc = Document::default();
-        let feature = features::pockets(b, &PlainCx::new().cx(&doc))
+        let feature = features::pockets(b, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
             .unwrap()
             .into_iter()
             .find(|x| {
@@ -647,7 +656,7 @@ mod tests {
     #[test]
     fn an_empty_cavity_past_the_choice_is_the_shells_refusal() {
         for b in [cup(), rounded_cup()] {
-            let e = shelled(&b, 2.0, |b, _, _, _| vec![pocket(b, true)]);
+            let e = shelled(&b, 2.0, |b, _, _, _, _| Ok(vec![pocket(b, true)]));
             assert!(matches!(e, Err(OffsetError::NoSolid)), "{e:?}");
         }
     }
@@ -661,7 +670,7 @@ mod tests {
         for b in [cup(), rounded_cup()] {
             let retried = shelled(&b, 1.0, landed).unwrap();
             assert!(!retried);
-            let near = shelled(&b, 2.0, |b, _, _, _| vec![pocket(b, false)]);
+            let near = shelled(&b, 2.0, |b, _, _, _, _| Ok(vec![pocket(b, false)]));
             assert!(
                 matches!(
                     near,
@@ -671,11 +680,11 @@ mod tests {
                 ),
                 "{near:?}"
             );
-            let gap = shelled(&b, 1.0, |b, _, _, _| {
+            let gap = shelled(&b, 1.0, |b, _, _, _, _| {
                 let mut l = pocket(b, true);
                 let keep: Vec<FaceId> = l.feature.faces().iter().copied().skip(1).collect();
                 l.feature = Feature::of(keep);
-                vec![l]
+                Ok(vec![l])
             });
             assert!(matches!(gap, Err(OffsetError::Local(_))), "{gap:?}");
         }

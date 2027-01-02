@@ -2175,8 +2175,7 @@ fn without_corners(
         // With another part of the body in its tip, the tip is joined to the body as the face
         // offset joins it (`crate::tip`).
         if let Some(asks) = &asks
-            && let Some(mut made) =
-                cx.metered(remaining, |cx| crate::tip::joined(body, asks, cx))?
+            && let Some(mut made) = crate::tip::joined(body, asks, remaining, cx)?
         {
             cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
             made.report = scx_brep::op::Report {

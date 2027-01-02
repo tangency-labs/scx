@@ -203,6 +203,7 @@ use crate::join::{
     Join, Offset, counted, offset_body_by, offset_faces_opened, plane_loops_reading,
 };
 use crate::landing::Landed;
+use crate::open_lens::answered;
 use crate::shell::{Outer, Shelled, no_new_contact, opened_a_line, solid_boolean};
 use crate::thin::outward_plane;
 use crate::thread_bands::{Groove, Turns, Work, band_of, turns};
@@ -299,20 +300,6 @@ impl Feature {
     }
 }
 
-/// The faces of each feature of `body` (module docs); empty where there is none. `None` where
-/// a piece runs through to a far rim that is not convex along its whole length: such a piece
-/// is no through feature, and the split declines rather than offsetting it as part of `A`
-/// (the shell's refusal stands).
-///
-/// On no budget. A stop gives `None`, so the caller asks for it.
-pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
-    let work = &mut CapWork {
-        budget: &mut Budget::unlimited(),
-        stop: cx.stop,
-    };
-    pockets_on(body, work).ok().flatten()
-}
-
 /// The pockets a split takes off, and the body they are read on. Where the body touches itself along an
 /// edge that is a copy with the touches parted ([`scx_local::touches_apart`]): holes that touch are a
 /// feature each there, as their materials are two lumps that share no more than the line (row
@@ -325,8 +312,7 @@ pub(crate) struct Pockets {
 }
 
 impl Pockets {
-    /// Reads them. The look for a touch comes out of `look`, and so does the whole reading of a body that
-    /// has one.
+    /// Reads them, all of it out of `look`.
     ///
     /// # Errors
     ///
@@ -334,12 +320,8 @@ impl Pockets {
     fn of(body: &Brep, look: &mut Budget, cx: &Cx<'_>) -> Result<Self, OffsetError> {
         let apart = scx_local::touches_apart(body, look, cx).map_err(OffsetError::of_read)?;
         let Some((apart, _)) = apart else {
-            let found = pockets(body, cx);
-            // The convexity reads give up on a stop as on an undecided edge; a stop set while they
-            // ran is the split's (row `PF5346`), not a decline.
-            if cx.stop.is_set() {
-                return Err(OffsetError::Stopped);
-            }
+            // a stop set while it is read is the split's (row `PF5346`), not a decline
+            let found = pockets(body, look, cx.stop)?;
             return Ok(Self { apart: None, found });
         };
         Self::on_copy(apart, look, cx)
@@ -347,11 +329,7 @@ impl Pockets {
 
     /// [`Pockets::of`] a body whose touches are parted in `apart`.
     fn on_copy(apart: Brep, look: &mut Budget, cx: &Cx<'_>) -> Result<Self, OffsetError> {
-        let work = &mut CapWork {
-            budget: look,
-            stop: cx.stop,
-        };
-        let found = pockets_on(&apart, work)?;
+        let found = pockets(&apart, look, cx.stop)?;
         Ok(Self {
             apart: Some(apart),
             found,
@@ -376,23 +354,35 @@ fn convex(
 }
 
 /// How `body` turns along `e`, `None` where it is not read.
+///
+/// # Errors
+///
+/// As [`answered`].
 fn side_along(
     body: &Brep,
     e: EdgeId,
     work: &mut CapWork<'_>,
 ) -> Result<Option<ConvexAlong>, OffsetError> {
-    match convex_along(body, e, EFF_ZERO_RAD, work.budget, work.stop) {
-        Ok(is) => Ok(Some(is)),
-        Err(e) => OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
-    }
+    let turns = convex_along(body, e, EFF_ZERO_RAD, work.budget, work.stop);
+    answered(turns, work.budget, work.stop)
 }
 
-/// [`pockets`], a unit of `work` for each edge use looked at, and what the convexity of an edge costs.
+/// The faces of each feature of `body` (module docs); empty where there is none. `None` where
+/// a piece runs through to a far rim that is not convex along its whole length: such a piece
+/// is no through feature, and the split declines rather than offsetting it as part of `A`
+/// (the shell's refusal stands).
+///
+/// A unit of `budget` for each edge use looked at, and what the convexity of an edge costs.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
-fn pockets_on(body: &Brep, work: &mut CapWork<'_>) -> Result<Option<Vec<Feature>>, OffsetError> {
+pub(crate) fn pockets(
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Feature>>, OffsetError> {
+    let work = &mut work_of(budget, stop);
     let mut found: Vec<Feature> = Vec::new();
     let mut outlines = Outlines::default();
     let mut seen: BTreeMap<EdgeId, bool> = BTreeMap::new();
@@ -3322,14 +3312,17 @@ pub(crate) fn touching(
 /// floors, each by its own margin of a zone ([`witness`]). The nearest points of the two axes
 /// only say where the search for it starts.
 ///
+/// What is read of the body's edges comes out of `look`.
+///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the convexity reads.
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 pub(crate) fn bores_meet(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     t: f64,
-    cx: &Cx<'_>,
+    look: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, OffsetError> {
     // The pairs near enough, from the faces alone, before any edge's convexity is read: most
     // bodies stop here.
@@ -3357,11 +3350,7 @@ pub(crate) fn bores_meet(
     if near.peek().is_none() {
         return Ok(false);
     }
-    let found = pockets(body, cx);
-    if cx.stop.is_set() {
-        return Err(OffsetError::Stopped);
-    }
-    let Some(found) = found else {
+    let Some(found) = pockets(body, look, stop)? else {
         return Ok(false);
     };
     // Each plain bore's limits, and the faces of them all: any other feature's faces are read
@@ -3396,7 +3385,7 @@ pub(crate) fn bores_meet(
     if !overlap {
         return Ok(false);
     }
-    convex_without(body, &of_bores, &mut cx.budget(), cx.stop)
+    convex_without(body, &of_bores, look, stop)
 }
 
 /// The cavity of `body`'s inward shell by the wall `thickness` (negative), open through `opened`,
@@ -3485,10 +3474,7 @@ pub(crate) fn banded_pocket(
     let Some(Turns::Meet { flanks, .. }) = turns(body, Groove::Space, moved, work)? else {
         return Ok(None);
     };
-    let found = pockets(body, cx);
-    if cx.stop.is_set() {
-        return Err(OffsetError::Stopped);
-    }
+    let found = pockets(body, look, cx.stop)?;
     let pieces: Vec<Feature> = (found.into_iter().flatten())
         .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
         .collect();
@@ -3514,16 +3500,17 @@ const HALVINGS: usize = 24;
 /// point was found; the offset face by face is asked then, and its gate refuses such a body.
 ///
 /// perf: 64 points of each face for each bore, and a descent from the nearest, on every cavity
-/// source with rounds taken off; the features read once, and only where a point is found.
+/// source with rounds taken off; the features read once, out of `look`, and only where a point is found.
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`].
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 pub(crate) fn breaks_out(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     t: f64,
-    cx: &Cx<'_>,
+    look: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, OffsetError> {
     if t >= 0.0 {
         return Ok(false);
@@ -3543,18 +3530,12 @@ pub(crate) fn breaks_out(
             .faces()
             .filter(|f| !opened.contains(&f.id()) && !beside.contains(&f.id()))
         {
-            if cx.stop.is_set() {
-                return Err(OffsetError::Stopped);
-            }
+            stop.check().map_err(|_| OffsetError::Stopped)?;
             let Some(p) = sunk_within(body, face, &b, wall, b.radius + wall - zone) else {
                 continue;
             };
             if found.is_none() {
-                let read = pockets(body, cx);
-                if cx.stop.is_set() {
-                    return Err(OffsetError::Stopped);
-                }
-                found = Some(read.unwrap_or_default());
+                found = Some(pockets(body, look, stop)?.unwrap_or_default());
             }
             let features = found.as_deref().unwrap_or_default();
             // the one feature that holds the bore, as `grown` asks
@@ -3918,6 +3899,12 @@ mod tests {
             let tool = scx_make::cylinder(&at, mm(r), mm(deep), cx).unwrap().body;
             boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body
         })
+    }
+
+    /// The pockets of `body`, which are read to the end.
+    fn pockets_of(body: &Brep) -> Vec<Feature> {
+        let read = pockets(body, &mut Budget::unlimited(), &Stop::new());
+        read.unwrap().unwrap()
     }
 
     /// A bore of radius 2 along x to a flat floor at the block's middle, x = 20, and one of
@@ -4304,7 +4291,7 @@ mod tests {
         let cx = &mut plain.cx(&doc);
         for (post, square) in [(true, None), (true, Some(BESIDE)), (false, Some(BESIDE))] {
             let body = leaning_pocket(post, square, cx);
-            let pocket = pockets(&body, cx).unwrap().remove(0).faces;
+            let pocket = pockets_of(&body).remove(0).faces;
             let filled = scx_local::delete_picks_alone(&body, &pocket, cx).unwrap();
             let inner: Vec<_> = (filled.body.faces()).map(|f| (f.id(), mm(-0.75))).collect();
             let inner = offset_body_by(&filled.body, &inner, Join::Extend, cx).unwrap();
@@ -4675,7 +4662,7 @@ mod tests {
             })
             .unwrap();
         let opened: BTreeSet<FaceId> = [middle.id()].into();
-        let faces: Vec<FaceId> = (pockets(&body, cx).unwrap().into_iter())
+        let faces: Vec<FaceId> = (pockets_of(&body).into_iter())
             .filter(|f| scx_local::delete_picks_alone(&body, &f.faces, cx).is_ok())
             .flat_map(|f| f.faces)
             .collect();
@@ -5091,7 +5078,7 @@ mod tests {
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
         let body = under_bar(true, cx);
-        let gone: Vec<FaceId> = (pockets(&body, cx).unwrap().into_iter())
+        let gone: Vec<FaceId> = (pockets_of(&body).into_iter())
             .filter(|f| scx_local::delete_picks_alone(&body, &f.faces, cx).is_ok())
             .flat_map(|f| f.faces)
             .collect();
@@ -5466,7 +5453,14 @@ mod tests {
             (5.0, true),
         ] {
             let body = floored_beside_through(off, cx);
-            let got = bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap();
+            let got = bores_meet(
+                &body,
+                &BTreeSet::new(),
+                -2.0,
+                &mut Budget::unlimited(),
+                cx.stop,
+            )
+            .unwrap();
             assert_eq!(got, want, "second axis {off} past the floor");
         }
     }
@@ -5487,7 +5481,7 @@ mod tests {
             (10.0, 20.0, false),
         ] {
             let body = drilled(&[([20.0, 20.0, 0.0], Vec3::Z, r, deep)], cx);
-            let got = breaks_out(&body, &none, -1.0, cx).unwrap();
+            let got = breaks_out(&body, &none, -1.0, &mut Budget::unlimited(), cx.stop).unwrap();
             assert_eq!(got, want, "bore {r}, {deep} deep");
         }
         let blind = drilled(&[([20.0, 20.0, 0.0], Vec3::Z, 10.0, 20.0)], cx);
@@ -5501,8 +5495,90 @@ mod tests {
             .collect();
         assert_eq!(top.len(), 1);
         for opened in [&none, &top] {
-            assert!(!breaks_out(&body, opened, -1.0, cx).unwrap());
+            assert!(!breaks_out(&body, opened, -1.0, &mut Budget::unlimited(), cx.stop).unwrap());
         }
+    }
+
+    /// What the choice of the split reads of a body's features comes out of the caller's balance. Any grant
+    /// short of it ends the look as a spent budget and a set stop as a stop, never as a body without
+    /// features.
+    #[test]
+    fn a_look_at_the_features_is_paid_from_the_callers_balance() {
+        type Look<'a> = &'a dyn Fn(&mut Budget, &Stop) -> Result<bool, OffsetError>;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let meeting = floored_beside_through(5.0, cx);
+        let wide = drilled(&[([20.0, 20.0, 0.0], Vec3::Z, 19.5, 20.0)], cx);
+        // a plate with a round along its foot, and a slot whose floor is 6 over the plate's
+        let from = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&from(-30.0, -20.0, 0.0), [60.0, 40.0, 12.0].map(mm), cx);
+        let plate = plate.unwrap().body;
+        let low = |p: Point3| p.z.abs() < 1.0e-9 && (p.y + 20.0).abs() < 1.0e-9;
+        let foot = (plate.edges()).find(|e| low(e.start().point()) && low(e.end().point()));
+        let ask = scx_blend::BlendAsk {
+            edges: vec![foot.unwrap().id()],
+            size: scx_blend::Size::Radius(mm(4.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let plate = scx_blend::blend(&plate, &[ask], cx).unwrap().done.body;
+        let slot = scx_make::block(&from(-7.5, -24.0, 6.0), [15.0, 12.0, 7.0].map(mm), cx);
+        let slot = slot.unwrap().body;
+        let slotted = boolean(&plate, &slot, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let none = BTreeSet::new();
+        let looks: [(&str, Look<'_>); 3] = [
+            ("bores that meet", &|look, stop| {
+                bores_meet(&meeting, &none, -2.0, look, stop)
+            }),
+            ("a bore that breaks out", &|look, stop| {
+                breaks_out(&wide, &none, -1.0, look, stop)
+            }),
+            ("a floor that lands", &|look, stop| {
+                crate::landing::landed(&slotted, &none, 2.0, look, stop).map(|l| l.len() == 1)
+            }),
+        ];
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        for (what, ask) in looks {
+            let all = &mut Budget::unlimited();
+            assert_eq!(ask(all, &go), Ok(true), "{what}");
+            let cost = all.used();
+            assert!(cost > 0, "{what}");
+            assert_eq!(ask(&mut Budget::new(cost), &go), Ok(true), "{what}");
+            for grant in 0..cost {
+                let short = ask(&mut Budget::new(grant), &go);
+                let spent = Err(OffsetError::Exhausted);
+                assert_eq!(short, spent, "{what}: {grant} of {cost}");
+            }
+            let stopped = ask(&mut Budget::unlimited(), &set);
+            assert_eq!(stopped, Err(OffsetError::Stopped), "{what}");
+        }
+    }
+
+    /// The same through the shell: on a grant short of all its work it says so, whatever step that is in.
+    #[test]
+    fn a_shell_split_by_its_features_says_that_its_grant_is_spent() {
+        let doc = Document::default();
+        let body = floored_beside_through(5.0, &mut PlainCx::new().cx(&doc));
+        let run = |grant: u64, stop: &Stop| {
+            let mut own = PlainCx::with_budget(grant);
+            let cx = &mut own.cx_stopping(&doc, stop);
+            let made = crate::shell(&body, &[], mm(-2.0), Join::Extend, cx);
+            // counted only: nothing is made of the report here
+            made.map(|Done { report, .. }| report.work)
+                .map_err(|e| e.kind())
+        };
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        let whole = run(u64::MAX, &go).unwrap();
+        assert_eq!(run(whole, &go), Ok(whole));
+        for grant in (0..20).map(|k| whole * k / 20).chain([whole - 1]) {
+            let short = run(grant, &go);
+            assert_eq!(short, Err(ErrorKind::Exhausted), "{grant} of {whole}");
+        }
+        assert_eq!(run(u64::MAX, &set), Err(ErrorKind::Cancelled));
     }
 
     /// Row PF7690: a depth is a lower bound that pays for the rounding of its place. The point
@@ -5537,7 +5613,10 @@ mod tests {
             let at = Frame::new(corner.into(), Vec3::Z, Vec3::X).unwrap();
             let tool = scx_make::block(&at, [mm(size); 3], cx).unwrap().body;
             let cut = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
-            assert!(!bores_meet(&cut, &none, -2.0, cx).unwrap(), "{corner:?}");
+            assert!(
+                !bores_meet(&cut, &none, -2.0, &mut Budget::unlimited(), cx.stop).unwrap(),
+                "{corner:?}"
+            );
         }
     }
 
@@ -5586,10 +5665,13 @@ mod tests {
         for [a, b] in pairs {
             for bores in [[a, b], [b, a]] {
                 let body = drilled(&bores, cx);
-                let found = pockets(&body, cx).unwrap();
+                let found = pockets_of(&body);
                 let sizes: Vec<_> = found.iter().map(|f| (f.faces.len(), f.through)).collect();
                 assert_eq!(sizes, [(2, false); 2], "{bores:?}");
-                assert!(bores_meet(&body, &none, -2.0, cx).unwrap(), "{bores:?}");
+                assert!(
+                    bores_meet(&body, &none, -2.0, &mut Budget::unlimited(), cx.stop).unwrap(),
+                    "{bores:?}"
+                );
             }
         }
     }
@@ -5610,12 +5692,19 @@ mod tests {
         ] {
             for bores in [[floored, through], [through, floored]] {
                 let body = drilled(&bores, cx);
-                let found = pockets(&body, cx).unwrap();
+                let found = pockets_of(&body);
                 let mut sizes: Vec<_> = found.iter().map(|f| (f.faces.len(), f.through)).collect();
                 sizes.sort_unstable();
                 assert_eq!(sizes, [(1, true), (2, false)], "{bores:?}");
                 assert!(
-                    bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap(),
+                    bores_meet(
+                        &body,
+                        &BTreeSet::new(),
+                        -2.0,
+                        &mut Budget::unlimited(),
+                        cx.stop
+                    )
+                    .unwrap(),
                     "{bores:?}"
                 );
             }

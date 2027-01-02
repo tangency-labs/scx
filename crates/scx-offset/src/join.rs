@@ -1052,18 +1052,19 @@ fn joined(
     }
     // A flat face alone pushed to where its walls close it, or past, with another part of the
     // body in the tip they make: the tip is joined to the body, or cut from it (`crate::tip`).
+    // What it and the looks below read is on one balance with the routes they leave the move to.
+    let mut budget = cx.budget();
     if join == Join::Extend
-        && let Some(done) = crate::tip::joined(body, asks, cx)?
+        && let Some(done) = crate::tip::joined(body, asks, &mut budget, cx)?
     {
         return Ok(Gated::unpassed(done));
     }
-    // What the looks below read is on one balance with the routes they leave the move to.
-    let mut budget = cx.budget();
     let made = looked(body, own, asks, offsetting, join, &mut budget, cx);
     made.inspect_err(|_| cx.scratch.note_unreported(budget.used()))
 }
 
-/// [`joined`] with every branch and tip off, on `budget`, which a refusal has yet to note.
+/// [`joined`] with every branch and tip off, on `budget`, which a refusal has yet to note: with what the look
+/// for a tip took.
 fn looked(
     body: &Brep,
     own: &OwnSurfaces,
