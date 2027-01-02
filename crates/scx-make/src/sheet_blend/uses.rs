@@ -26,6 +26,10 @@ pub(super) struct Work<'w> {
 /// [`ChainLine::even`]: super::chain::ChainLine::even
 pub(super) const READ: u64 = 4;
 
+/// How many of a spline's knots a unit of the budget looks over: each is a few comparisons, some
+/// nanoseconds against a unit's microsecond ([`Budget`]).
+pub(super) const KNOTS_A_UNIT: usize = 64;
+
 /// `f` with work nobody pays for and nobody stops, for a caller that has no grant to give.
 pub(super) fn unpaid<R>(f: impl FnOnce(&mut Work<'_>) -> R) -> R {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());

@@ -763,3 +763,39 @@ fn a_slot_between_spline_walls_holds_their_bend() {
         }
     }
 }
+
+/// Slots in one spline edge take as many stations as the same slots in four edges, at every size:
+/// an edge's arc length is read from knot to knot, so the stations beside a joint are even.
+#[test]
+fn a_slot_in_one_spline_edge_takes_the_stations_of_its_four_edges() {
+    for k in [1.0, 3.0, 10.0] {
+        let (zl, zh) = (10.0 * k, 15.0 * k);
+        let read = |low: &Brep, high: &Brep| {
+            let (rl, rh) = (ring(low, zl), ring(high, zh));
+            let out = blend(
+                &side(low, &rl, EndOrder::G1, Some(Point3::new(0.0, -5.0 * k, zl))),
+                &side(
+                    high,
+                    &rh,
+                    EndOrder::G1,
+                    Some(Point3::new(0.0, -3.0 * k, zh)),
+                ),
+            )
+            .unwrap();
+            assert!(out.gap.upper() <= zone(), "{k}: {:?}", out.gap);
+            out.faces[0].stations
+        };
+        let four = [
+            open_at(&slot(4.0 * k, 5.0 * k).prism(0.0, zl), zl),
+            open_at(&slot(8.0 * k, 3.0 * k).prism(zh, 10.0 * k), zh),
+        ];
+        let one = [
+            spline_wall(2.0 * k, 5.0 * k, [0.0, zl], 1.0, 0.0),
+            spline_wall(4.0 * k, 3.0 * k, [zh, 25.0 * k], 1.0, 0.0),
+        ];
+        let want = read(&four[0], &four[1]);
+        for (low, high) in [(&one[0], &one[1]), (&one[0], &four[1]), (&four[0], &one[1])] {
+            assert_eq!(read(low, high), want, "{k}");
+        }
+    }
+}

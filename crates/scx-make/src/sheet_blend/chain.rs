@@ -30,12 +30,8 @@ use scx_surface::{KeptSide, Surface};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 use super::frames::{Leave, Station, Walk, across, frame_and_sides, frame_at};
-use super::uses::{READ, Uses, Work, unpaid};
+use super::uses::{KNOTS_A_UNIT, READ, Uses, Work, unpaid};
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
-
-/// How many of a spline's knots a unit of the budget looks over: each is a few comparisons, some
-/// nanoseconds against a unit's microsecond ([`Budget`]).
-const KNOTS_A_UNIT: usize = 64;
 
 /// A point of a chain: where it lies along it and the point there.
 #[derive(Debug, Clone, Copy, PartialEq)]

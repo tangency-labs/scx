@@ -31,10 +31,10 @@ use scx_nurbs::Approach;
 use scx_surface::{KeptSide, Leaving, Surface};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
-use super::uses::{Uses, Work};
+use super::uses::{KNOTS_A_UNIT, Uses, Work};
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
-/// Pieces of an edge's interval its arc length is summed over.
+/// The even pieces of an edge's interval its arc length is summed over, besides those its knots cut.
 const PIECES: usize = 16;
 /// The five-point Gauss-Legendre nodes on `[-1, 1]` and their weights.
 const GAUSS: [(f64, f64); 5] = [
@@ -489,8 +489,8 @@ pub(super) struct Run {
     pub(super) backwards: bool,
     /// The faces bounding this edge, in id order.
     faces: Vec<FaceId>,
-    /// The arc length at each piece's end, from the run's start in the chain's direction.
-    lengths: [f64; PIECES],
+    /// The pieces its arc length is summed over, from the run's start in the chain's direction.
+    pieces: Vec<Piece>,
 }
 
 /// A station of a chain: its run, the edge's parameter and the point.
@@ -593,7 +593,7 @@ impl Walk {
                 curve: curve.clone(),
                 interval: *interval,
                 backwards,
-                lengths: piece_lengths(curve, *interval, backwards),
+                pieces: pieces_of(curve, *interval, backwards, work)?,
             };
             length += run.length();
             runs.push(run);
@@ -721,7 +721,7 @@ impl Walk {
             #[allow(clippy::cast_precision_loss)] // a count of stations
             let want = total * i as f64 / last;
             while let Some(r) = self.runs.get(run) {
-                let l = r.lengths.last().copied().unwrap_or(0.0);
+                let l = r.length();
                 if walked + l < want && run + 1 < self.runs.len() {
                     walked += l;
                     run += 1;
@@ -835,21 +835,23 @@ impl Run {
 
     /// Its arc length.
     pub(super) fn length(&self) -> f64 {
-        self.lengths.last().copied().unwrap_or(0.0)
+        self.pieces.last().map_or(0.0, |p| p.length)
     }
 
     /// The arc length from its chain start to the parameter `t` ([`Run::parameter_at`]'s
-    /// inverse).
+    /// inverse), held to the run's ends.
     pub(super) fn length_to(&self, t: f64) -> f64 {
-        let mut before = 0.0;
-        for (k, &l) in self.lengths.iter().enumerate() {
-            let (a, b) = piece_ends(self.interval, self.backwards, k);
-            if (t - a) * (t - b) <= 0.0 {
-                return before + arc(&self.curve, a, t);
-            }
-            before = l;
-        }
-        before
+        let t = t.clamp(self.interval.min(), self.interval.max());
+        let passed = |p: &Piece| if self.backwards { p.end > t } else { p.end < t };
+        let k = self.pieces.partition_point(passed);
+        let (a, before) = self.piece_start(k);
+        before + arc(&self.curve, a, t)
+    }
+
+    /// Where piece `k` starts, and the arc length up to there.
+    fn piece_start(&self, k: usize) -> (f64, f64) {
+        let before = k.checked_sub(1).and_then(|k| self.pieces.get(k));
+        before.map_or_else(|| (self.chain_start(), 0.0), |p| (p.end, p.length))
     }
 
     pub(super) const fn chain_start(&self) -> f64 {
@@ -870,16 +872,10 @@ impl Run {
 
     /// The parameter `length` along the run from its chain start.
     pub(super) fn parameter_at(&self, length: f64) -> f64 {
-        let piece = self
-            .lengths
-            .iter()
-            .position(|&l| l >= length)
-            .unwrap_or(PIECES - 1);
-        let before = match piece {
-            0 => 0.0,
-            k => self.lengths.get(k - 1).copied().unwrap_or(0.0),
-        };
-        let (a, b) = piece_ends(self.interval, self.backwards, piece);
+        let last = self.pieces.len().saturating_sub(1);
+        let piece = (self.pieces.partition_point(|p| p.length < length)).min(last);
+        let (a, before) = self.piece_start(piece);
+        let b = (self.pieces.get(piece)).map_or_else(|| self.chain_end(), |p| p.end);
         let (mut lo, mut hi) = (a, b);
         for _ in 0..BISECTIONS {
             let mid = 0.5 * (lo + hi);
@@ -893,27 +889,55 @@ impl Run {
     }
 }
 
-/// Piece `k`'s parameters, in the chain's direction.
-fn piece_ends(interval: Extent1d, backwards: bool, k: usize) -> (f64, f64) {
-    let (t0, t1) = if backwards {
-        (interval.max(), interval.min())
-    } else {
-        (interval.min(), interval.max())
-    };
-    #[allow(clippy::cast_precision_loss)] // small counts
-    let at = |i: usize| t0 + (t1 - t0) * (i as f64 / PIECES as f64);
-    (at(k), at(k + 1))
+/// A piece of an edge's interval, without a knot inside.
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    /// Its end, in the chain's direction.
+    end: f64,
+    /// The arc length from the chain's start of the edge to there.
+    length: f64,
 }
 
-fn piece_lengths(curve: &Curve, interval: Extent1d, backwards: bool) -> [f64; PIECES] {
-    let mut out = [0.0; PIECES];
-    let mut sum = 0.0;
-    for (k, o) in out.iter_mut().enumerate() {
-        let (a, b) = piece_ends(interval, backwards, k);
-        sum += arc(curve, a, b);
-        *o = sum;
+/// The edge's interval in [`PIECES`] even pieces, cut also at a spline's knots: across one the
+/// speed may turn sharply, which the rule over a piece misreads, and the stations beside it would
+/// stand unevenly (#2637). Every 64 knots and every [`PIECES`] pieces past the first are paid for
+/// before they are read.
+fn pieces_of(
+    curve: &Curve,
+    interval: Extent1d,
+    backwards: bool,
+    work: &mut Work<'_>,
+) -> Result<Vec<Piece>, SheetBlendError> {
+    let (min, max) = (interval.min(), interval.max());
+    let (t0, t1) = if backwards { (max, min) } else { (min, max) };
+    #[allow(clippy::cast_precision_loss)] // small counts
+    let even = |i: usize| t0 + (t1 - t0) * (i as f64 / PIECES as f64);
+    let mut ends: Vec<f64> = (1..=PIECES).map(even).collect();
+    if let Curve::Nurbs(c) = curve {
+        for (k, (t, _)) in c.knot_vector().interior_breakpoints().enumerate() {
+            if k > 0 && k.is_multiple_of(KNOTS_A_UNIT) {
+                work.charge(1)?;
+            }
+            if t > min && t < max {
+                ends.push(t);
+            }
+        }
+        ends.sort_by(f64::total_cmp);
+        ends.dedup();
+        if backwards {
+            ends.reverse();
+        }
     }
-    out
+    let (mut out, mut from, mut length) = (Vec::with_capacity(ends.len()), t0, 0.0);
+    for (k, end) in ends.into_iter().enumerate() {
+        if k > 0 && k.is_multiple_of(PIECES) {
+            work.charge(1)?;
+        }
+        length += arc(curve, from, end);
+        out.push(Piece { end, length });
+        from = end;
+    }
+    Ok(out)
 }
 
 /// The arc length from `a` to `b` (either order), by the five-point Gauss rule.

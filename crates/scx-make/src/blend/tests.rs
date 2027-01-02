@@ -1114,7 +1114,7 @@ fn a_seam_lost_where_the_slopes_cancel_is_refused() {
 /// squares are none.
 #[test]
 fn two_slopes_are_compared_along_the_whole_seam() {
-    let line = |a: f64, h: f64| vec![[1.0 * a, h * a, 0.0], [-1.0 * a, h * a, 0.0]];
+    let line = |a: f64, h: f64| vec![[a, h * a, 0.0], [-a, h * a, 0.0]];
     for a in [1.0, 1e-200, 1e200] {
         // at the middle the slope is `h` of that at the ends
         for (h, off, one) in [
@@ -1174,7 +1174,7 @@ fn a_bend_lost_in_rounding_is_refused() {
                 partial::<2>(&b, 0.0, v, 1, 0),
                 partial::<2>(&b, 0.0, v, 2, 0),
             );
-            let bend = v3(d2).length() / v3(d1).length().powi(2);
+            let bend = v3(d2).length() / v3(d1).dot(v3(d1));
             assert!((bend - 0.05).abs() < 1e-6, "{gap} {by} {v}: {bend}");
         }
     }
