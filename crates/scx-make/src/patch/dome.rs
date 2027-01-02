@@ -11,6 +11,19 @@
 //! `phi = (R^2 - r^2) / 4`, and the dome is the surface of revolution `H (1 - r^2 / R^2)^(k + 1)`,
 //! a polynomial the spline holds exactly.
 //!
+//! A corner of the loop that opens past 180 degrees inside, to an angle `w`, needs a higher power.
+//! There `phi` leaves the corner only as `r^(pi / w)`, so `phi^(k + 1)` bends without bound beside
+//! it, and a spline held to that ripples. A surface whose derivatives up to order `k + 1` are
+//! continuous, and which touches the plane to order `k` along two lines that cross, has all of
+//! them zero at the crossing, so it leaves it as `r^(k + 2)` at least. The power that does is
+//! `(k + 2) w / pi`, and the next whole number is taken ([`corner_power`]).
+//!
+//! Beside such a corner `phi` has no square-integrable second derivatives, so the least squares
+//! below don't come to the solution itself, as they do over other loops: the dome is smooth and
+//! keeps its loop, but it is fuller than `phi`'s power (over an L of two arms 20 wide and 40 long
+//! its mean height is 1.43 times that), and how much depends on the grid, so on the crown and on
+//! how the box lies. The pin's dome is the same.
+//!
 //! Both steps are linear least squares on one biquintic B-spline grid over the loop's box: first
 //! `phi` (its Poisson residual at points inside the loop, its value along it), then `h` (the
 //! power of `phi` inside, zero derivatives up to order `k` along the loop). Where the loop leaves
@@ -18,10 +31,14 @@
 //! knots continues the neighbouring polynomial (Eilers and Marx, *Flexible smoothing with
 //! B-splines and penalties*, 1996); it is zero for every biquintic polynomial. In the box's
 //! corners past the loop, which the trimmed face has none of but an offset of the whole surface
-//! reads, the dome is asked, lightly, to lie flat on the plane and to bend little.
+//! reads, `phi` is asked, lightly, to bend little, and the dome to lie flat on the plane too.
 //!
 //! **Sampled** (`Owed::MatchedFill`): the closeness to the loop and to `phi`'s power is read at
 //! points, twice as dense along the loop as those fitted. The caller proves the edges' gaps.
+
+use core::f64::consts::PI;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -32,7 +49,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::matched::{LoopFrame, MAX_LOOP_POINTS, check_projectable, inside, sided_frame};
+use super::matched::{LoopFrame, MAX_LOOP_POINTS, check_projectable, sided_frame};
 use super::{PatchError, PatchRefusal, PatchUnsupported, defect};
 
 /// The highest order of contact with the loop's plane a dome is made for.
@@ -57,6 +74,8 @@ struct Level {
     hold: f64,
     /// The weight of the second derivatives past the loop, in cells, against the height inside.
     bend: f64,
+    /// The power of `phi` where it isn't the contact's own, for a loop with an inward corner.
+    power: Option<usize>,
 }
 
 impl Level {
@@ -65,6 +84,7 @@ impl Level {
             spans,
             hold,
             bend: 1e-3,
+            power: None,
         }
     }
 
@@ -72,10 +92,19 @@ impl Level {
     const fn lighter(self) -> Self {
         Self { bend: 1e-4, ..self }
     }
+
+    /// Its work, in units of the budget: 1 up to 48 spans, past that in step with the solution of
+    /// its equations, which grows as the fourth power of the spans.
+    const fn work(self) -> u64 {
+        let spans = self.spans as u64;
+        let (whole, unit) = (spans * spans * spans * spans, 48 * 48 * 48 * 48);
+        whole.div_ceil(unit)
+    }
 }
 
 /// The grids tried, coarse to fine; the last gives up some closeness to `phi`'s power inside for
-/// a loop held ten times closer.
+/// a loop held ten times closer. Beside an inward corner that shows, as ripples all over the dome,
+/// so a loop with one takes [`CORNER_SPANS`] instead.
 const LEVELS: [Level; 5] = [
     Level::new(8, 1e3),
     Level::new(16, 1e3),
@@ -86,6 +115,16 @@ const LEVELS: [Level; 5] = [
 /// [`Level::lighter`] is tried too where one of the finest grids does not keep the loop, or misses
 /// [`CLOSE`] by no more than this many times.
 const NEARLY: f64 = 3.0;
+/// The spans of the grids tried with the power an inward corner needs. The last takes most of the
+/// work, and is for a loop the others leave without a dome.
+const CORNER_SPANS: [usize; 4] = [48, 64, 96, MAX_SPANS];
+/// How far a corner has to open past 180 degrees to count as an inward one: 1 degree. Under it
+/// `phi^2` still leaves the corner as `r^1.98`, which the grids hold as they hold a smooth side.
+const INWARD: f64 = PI / 180.0;
+/// How far from a corner, in parts of its sides, their directions there are read.
+const CORNER_STEP: f64 = 1.0 / 1024.0;
+/// [`SAME`] for a corner's angle, which is read from chords a [`CORNER_STEP`] long.
+const SAME_ANGLE: f64 = 1e-6;
 /// Most spans along the box's longer side.
 const MAX_SPANS: usize = 128;
 /// The weight of `phi = 0` along the loop against its Poisson residual inside.
@@ -95,8 +134,8 @@ const EDGE_WEIGHT: f64 = 30.0;
 /// on the jumps alone leaves `phi` so loose there that rounding decides whether its equations have an
 /// answer: the finest grid was then lost from some of the loop's lines and not from others.
 const PAST: f64 = 1e-4;
-/// The second derivatives held to zero past the loop.
-const SECOND: [[usize; 2]; 3] = [[2, 0], [1, 1], [0, 2]];
+/// The second derivatives, a row each.
+const SECOND: [&[[usize; 2]]; 3] = [&[[2, 0]], &[[1, 1]], &[[0, 2]]];
 /// The weights of the fifth derivative's jumps for `phi` and for the dome.
 const JUMPS: [f64; 2] = [1e-6, 1e-10];
 /// The weight of the points past the loop against those inside.
@@ -113,7 +152,8 @@ const ASTRAY: f64 = 0.1;
 const SHARPEST: f64 = -0.94;
 
 /// Counts of cells and of points that come out at a limit but for this much go one way: rounding,
-/// which follows the line the loop starts with, must not choose between two grids.
+/// which follows the line the loop starts with, must not choose between two grids. In the box's unit
+/// it is how near a point of the grid is to the loop to count as on it, too.
 const SAME: f64 = 1e-9;
 
 /// A dome over a loop ([`dome_loop`]).
@@ -153,7 +193,12 @@ pub type LoopPointFn<'a> = dyn Fn(usize, f64) -> Option<Point3> + 'a;
 /// The box is the smallest one with a side along the loop, so a rectangle's sides run along the
 /// grid; of several as small, the one turned least from the direction of the loop's farthest
 /// point. Grids are tried from coarse to fine until every loop point read is within `tol` of the
-/// surface and the inside is close to the dome's own shape; each is one unit of `budget`.
+/// surface and the inside is close to the dome's own shape; each is one unit of `budget`, and more
+/// past 48 spans, in step with its work.
+///
+/// A loop with a corner that opens past 180 degrees inside, by more than 1 degree, takes the
+/// power of the dome's shape that corner needs, on finer grids (module docs): that dome leaves the
+/// plane more slowly along the whole loop.
 ///
 /// # Errors
 ///
@@ -162,6 +207,8 @@ pub type LoopPointFn<'a> = dyn Fn(usize, f64) -> Option<Point3> + 'a;
 /// finite; [`PatchUnsupported::NotHeightField`] for a loop that encloses no area or crosses
 /// itself; [`PatchUnsupported::MatchShort`] for a loop no grid follows within `tol`, or
 /// whose every dome that does is more than a tenth of its height off the shape inside;
+/// [`PatchUnsupported::InwardCorner`] instead where that loop has a corner that opens past 180
+/// degrees;
 /// [`PatchError::Exhausted`], [`PatchError::Stopped`].
 pub fn dome_loop(
     sides: usize,
@@ -182,15 +229,35 @@ pub fn dome_loop(
     let contact = contact.clamp(1, MAX_CONTACT);
     let seats = sample(&vec![FRAME_POINTS; sides], point)?;
     let plan = Plan::new(&seats)?;
+    let height = crown * plan.size;
+    let corner = inward_corner(&plan, sides, point)?;
+    // What the levels of one grid share is made once, `phi` above all.
+    let mut grounds: BTreeMap<usize, Option<Ground>> = BTreeMap::new();
     let mut fit = |level: Level| {
         stop.check().map_err(|_| PatchError::Stopped)?;
-        budget.charge(1).map_err(PatchError::Exhausted)?;
-        fit(&plan, &seats, point, crown * plan.size, contact, level)
+        budget.charge(level.work()).map_err(PatchError::Exhausted)?;
+        let ground = match grounds.entry(level.spans) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => new.insert(Ground::new(&plan, &seats, point, level.spans, stop)?),
+        };
+        match ground {
+            Some(ground) => fit(&plan, ground, height, contact, level, stop),
+            None => Ok(None),
+        }
     };
     let mut off = f64::INFINITY;
+    // The finest dome so far that keeps the loop without folding, or the closest inside of those
+    // made for an inward corner: what is left where no grid is as close as asked inside.
     let mut kept = None;
     let coarse = LEVELS.len() - 2;
-    for (index, &level) in LEVELS.iter().enumerate() {
+    // The pin tries the coarse grids with the contact's own power on a loop with an inward corner
+    // too. None was seen to take one, and where one did, the crown would choose between two shapes.
+    let levels = if corner.is_some() {
+        &[][..]
+    } else {
+        &LEVELS[..]
+    };
+    for (index, &level) in levels.iter().enumerate() {
         let Some(made) = fit(level)? else { continue };
         off = off.min(made.short());
         let keeps = made.stands(tol);
@@ -215,7 +282,32 @@ pub fn dome_loop(
             return Ok(made.dome);
         }
     }
+    if let Some(angle) = corner {
+        let power = Some(corner_power(contact, angle));
+        let mut least = f64::INFINITY;
+        for spans in CORNER_SPANS {
+            if spans == MAX_SPANS && kept.is_some() {
+                break;
+            }
+            let level = Level {
+                power,
+                ..Level::new(spans, 1e3)
+            };
+            let Some(made) = fit(level)? else { continue };
+            off = off.min(made.short());
+            if made.stands(tol) && !made.folds {
+                if made.miss <= CLOSE {
+                    return Ok(made.dome);
+                }
+                if made.miss < least {
+                    least = made.miss;
+                    kept = Some(made.dome);
+                }
+            }
+        }
+    }
     if kept.is_none()
+        && corner.is_none()
         && let Some(made) = fit(Level::new(32, 1e3).lighter())?
     {
         off = off.min(made.short());
@@ -223,10 +315,16 @@ pub fn dome_loop(
             kept = Some(made.dome);
         }
     }
-    kept.ok_or(PatchError::Unsupported(PatchUnsupported::MatchShort {
-        deviation: off,
-        angle: 0.0,
-        curvature: 0.0,
+    kept.ok_or(PatchError::Unsupported(match corner {
+        Some(angle) => PatchUnsupported::InwardCorner {
+            angle,
+            deviation: off,
+        },
+        None => PatchUnsupported::MatchShort {
+            deviation: off,
+            angle: 0.0,
+            curvature: 0.0,
+        },
     }))
 }
 
@@ -249,6 +347,54 @@ impl Fit {
     }
 }
 
+/// The widest angle the loop opens to inside at a corner between two of its sides, where that is
+/// past 180 degrees by [`INWARD`]; `None` for a loop with no such corner.
+///
+/// Each side's direction there is a chord of its own, from its own end to a point a [`CORNER_STEP`]
+/// in, and the angle between two of them is read in space. So the loop run the other way reads the
+/// same numbers, to the last bit: an angle at a limit counts the same both ways round. The plane,
+/// which is made from the points in their order, only says which way the loop turns.
+///
+/// On a convex loop such chords never turn away from the inside, however long, so it has no such
+/// corner, whatever its sides.
+fn inward_corner(
+    plan: &Plan,
+    sides: usize,
+    point: &LoopPointFn<'_>,
+) -> Result<Option<f64>, PatchError> {
+    let at = |k: usize, t: f64| {
+        let p = point(k, t).filter(|p| p.is_finite());
+        p.ok_or(PatchError::Refused(PatchRefusal::Neighbour(k)))
+    };
+    let mut widest = PI + INWARD + SAME_ANGLE;
+    let mut found = None;
+    for k in 0..sides {
+        let last = (k + sides - 1) % sides;
+        let a = at(last, 1.0)? - at(last, 1.0 - CORNER_STEP)?;
+        let b = at(k, CORNER_STEP)? - at(k, 0.0)?;
+        let across = a.cross(b);
+        let turn = fmath::atan2(across.length(), a.dot(b));
+        let inwards = (across.dot(plan.normal) > 0.0) == plan.counter_clockwise;
+        let angle = if inwards { PI - turn } else { PI + turn };
+        if angle > widest {
+            widest = angle;
+            found = Some(angle);
+        }
+    }
+    Ok(found)
+}
+
+/// The power of `phi` that leaves every corner of a loop as a surface smooth enough does, `corner`
+/// being its widest inward one's angle `w`: at least `(contact + 2) w / pi`, which is a whole
+/// number at a square corner for contact 2 ([`SAME_ANGLE`]).
+fn corner_power(contact: usize, corner: f64) -> usize {
+    let least = contact + 2;
+    // An angle is under a full turn, so the power is at most twice that.
+    (least..2 * least)
+        .find(|power| *power as f64 * PI >= least as f64 * (corner - SAME_ANGLE))
+        .unwrap_or(2 * least)
+}
+
 /// A dome one grid makes.
 struct Fit {
     dome: LoopDome,
@@ -260,34 +406,27 @@ struct Fit {
     folds: bool,
 }
 
-/// The dome `level`'s grid makes over the loop; `None` where the loop is too long for the grid or
-/// its equations have no finite answer.
+/// The dome `level` makes on the grid of `ground`; `None` where its equations have no finite
+/// answer.
 fn fit(
     plan: &Plan,
-    seats: &[Point3],
-    point: &LoopPointFn<'_>,
+    ground: &Ground,
     height: f64,
     contact: usize,
     level: Level,
+    stop: &Stop,
 ) -> Result<Option<Fit>, PatchError> {
-    let grid = Grid::new(plan, level.spans)?;
-    let counts = grid.loop_counts(plan, seats);
-    if counts.iter().sum::<usize>() > MAX_LOOP_POINTS / 2 {
-        return Ok(None);
-    }
-    let doubled: Vec<usize> = counts.iter().map(|c| 2 * c).collect();
-    let all = sample(&doubled, point)?;
-    let read: Vec<([f64; 2], f64)> = all.iter().map(|&p| plan.project(p)).collect();
-    let rim: Vec<[f64; 2]> = read.iter().step_by(2).map(|(q, _)| *q).collect();
     let Some(Raised {
         heights: net,
         miss,
         astray,
-    }) = grid.dome(&rim, contact, level)
+    }) = ground.dome(contact, level, stop)?
     else {
         return Ok(None);
     };
-    let deviation = read
+    let grid = &ground.grid;
+    let deviation = ground
+        .checked
         .iter()
         .map(|(q, z)| {
             grid.value(&net, *q)
@@ -308,7 +447,7 @@ fn fit(
             deviation,
             height,
             spans: [grid.u.spans, grid.v.spans],
-            stations: all.len(),
+            stations: ground.checked.len(),
         },
         miss,
         astray,
@@ -477,6 +616,40 @@ impl Row {
     }
 }
 
+/// The sums, over the lattice points of one span of an axis, of the products of the basis's
+/// derivatives there up to the second: `of[a][b][i][j]` is that of the `a`-th of the `i`-th
+/// function alive with the `b`-th of the `j`-th.
+struct Sums {
+    first: usize,
+    of: [[[[f64; ALIVE]; ALIVE]; 3]; 3],
+}
+
+impl Sums {
+    /// Of each span of the points `lattice`.
+    fn of(lattice: &[(f64, Basis)]) -> Vec<Self> {
+        let spans = lattice.chunks(PER_CELL).map(|points| {
+            let mut of = [[[[0.0; ALIVE]; ALIVE]; 3]; 3];
+            for (_, basis) in points {
+                for (by_b, a) in of.iter_mut().zip(&basis.rows) {
+                    for (sums, b) in by_b.iter_mut().zip(&basis.rows) {
+                        for (row, x) in sums.iter_mut().zip(a) {
+                            for (slot, y) in row.iter_mut().zip(b) {
+                                *slot += x * y;
+                            }
+                        }
+                    }
+                }
+            }
+            let first = points.first().map_or(0, |(_, basis)| basis.first);
+            Self { first, of }
+        });
+        spans.collect()
+    }
+}
+
+/// Rows a lattice point is held to, each a sum of derivatives with its weight.
+type Asked<'a> = [(&'a [[usize; 2]], f64)];
+
 /// A least-squares problem on the grid's control heights, as banded normal equations.
 struct Equations {
     band: Band,
@@ -485,22 +658,70 @@ struct Equations {
 }
 
 impl Equations {
-    /// Adds `weight (row . c - target)^2`.
-    fn add(&mut self, row: &Row, target: f64, weight: f64) {
+    /// Adds `weight (row . c)^2`.
+    fn hold(&mut self, row: &Row, weight: f64) {
         let terms = row.terms(self.across);
         for (t, &(r, a)) in terms.iter().enumerate() {
             let scaled = weight * a;
-            if let Some(slot) = self.right.get_mut(r) {
-                *slot += scaled * target;
-            }
             for &(s, b) in terms.iter().skip(t) {
                 self.band.add(r, s, scaled * b);
             }
         }
     }
 
-    fn solve(self) -> Option<Vec<f64>> {
-        self.band.solve(self.right).ok()
+    /// With [`Equations::hold`], adds `weight (row . c - target)^2`, but for a constant.
+    fn aim(&mut self, row: &Row, target: f64, weight: f64) {
+        for (r, a) in row.terms(self.across) {
+            if let Some(slot) = self.right.get_mut(r) {
+                *slot += weight * a * target;
+            }
+        }
+    }
+
+    /// [`Equations::hold`] at every lattice point of the cell of the spans `u` and `v`.
+    // perf: the products of a row's entries split into a factor along `u` and one along `v`, so a
+    // cell takes its sums along each, not its points one by one.
+    fn hold_cell(&mut self, [u, v]: [&Sums; 2], asked: &Asked<'_>) {
+        let at = |sums: &Sums, a: usize, b: usize| sums.of.get(a)?.get(b).copied();
+        let mut parts = Vec::with_capacity(4);
+        for (orders, weight) in asked {
+            for [au, av] in *orders {
+                for [bu, bv] in *orders {
+                    if let (Some(along_u), Some(along_v)) = (at(u, *au, *bu), at(v, *av, *bv)) {
+                        parts.push((*weight, along_u, along_v));
+                    }
+                }
+            }
+        }
+        for j in 0..ALIVE {
+            for l in j..ALIVE {
+                let mut block = [[0.0; ALIVE]; ALIVE];
+                for (weight, along_u, along_v) in &parts {
+                    let Some(y) = along_v.get(j).and_then(|row| row.get(l)) else {
+                        continue;
+                    };
+                    let scaled = weight * y;
+                    for (to, from) in block.iter_mut().flatten().zip(along_u.iter().flatten()) {
+                        *to += scaled * from;
+                    }
+                }
+                let r = (v.first + j) * self.across + u.first;
+                let s = (v.first + l) * self.across + u.first;
+                for (i, row) in block.iter().enumerate() {
+                    // The band holds the upper half.
+                    for (k, value) in row.iter().enumerate().skip(if j == l { i } else { 0 }) {
+                        self.band.add(r + i, s + k, *value);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `None` where they have no finite answer.
+    fn solve(self, stop: &Stop) -> Result<Option<Vec<f64>>, PatchError> {
+        let factor = self.band.factor_rows_while(|| stop.check().is_ok());
+        stop.check().map_err(|_| PatchError::Stopped)?;
+        Ok(factor.and_then(|f| f.substitute(self.right)).ok())
     }
 }
 
@@ -655,6 +876,24 @@ impl Grid {
             .collect()
     }
 
+    /// Each loop point's basis, up to the highest contact's derivative, and the length of loop it
+    /// stands for.
+    fn edge(&self, rim: &[[f64; 2]]) -> Option<Vec<([Basis; 2], f64)>> {
+        let gap = |a: &[f64; 2], b: &[f64; 2]| fmath::hypot(b[0] - a[0], b[1] - a[1]);
+        let m = rim.len();
+        rim.iter()
+            .enumerate()
+            .map(|(k, q)| {
+                let (before, after) = (rim.get((k + m - 1) % m)?, rim.get((k + 1) % m)?);
+                let at = [
+                    self.u.basis::<{ MAX_CONTACT + 1 }>(q[0])?,
+                    self.v.basis::<{ MAX_CONTACT + 1 }>(q[1])?,
+                ];
+                Some((at, 0.5 * (gap(before, q) + gap(q, after))))
+            })
+            .collect()
+    }
+
     /// The derivatives `orders` (summed) of the net's height at a point with those bases.
     fn read(&self, net: &[f64], u: &Basis, v: &Basis, orders: &[[usize; 2]]) -> f64 {
         Row::new(u, v, orders)
@@ -693,120 +932,6 @@ impl Grid {
             band,
             right: vec![0.0; across * along],
             across,
-        })
-    }
-
-    /// The control heights of the dome of height 1 over the loop `rim`, and how far it is from
-    /// `phi`'s power inside; `None` where the equations have no finite answer.
-    fn dome(&self, rim: &[[f64; 2]], contact: usize, level: Level) -> Option<Raised> {
-        let area = self.u.step() * self.v.step();
-        let step = area.sqrt();
-        let share = area / (PER_CELL * PER_CELL) as f64;
-        let (us, vs) = (self.u.lattice()?, self.v.lattice()?);
-        let (mut within, mut outside) = (Vec::new(), Vec::new());
-        for (v, bv) in &vs {
-            for (u, bu) in &us {
-                if inside(rim, [*u, *v]) {
-                    within.push(([*u, *v], bu, bv));
-                } else {
-                    outside.push((bu, bv));
-                }
-            }
-        }
-        // Each loop point with the length of loop it stands for.
-        let gap = |a: &[f64; 2], b: &[f64; 2]| fmath::hypot(b[0] - a[0], b[1] - a[1]);
-        let m = rim.len();
-        let edge = rim
-            .iter()
-            .enumerate()
-            .map(|(k, q)| {
-                let (before, after) = (rim.get((k + m - 1) % m)?, rim.get((k + 1) % m)?);
-                // Up to the third derivative, the highest contact's.
-                let at = (
-                    self.u.basis::<{ MAX_CONTACT + 1 }>(q[0])?,
-                    self.v.basis::<{ MAX_CONTACT + 1 }>(q[1])?,
-                );
-                Some((at, 0.5 * (gap(before, q) + gap(q, after))))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        // First `phi`.
-        let mut poisson = self.equations(JUMPS[0] / (area * area))?;
-        for (_, u, v) in &within {
-            poisson.add(&Row::new(u, v, &[[2, 0], [0, 2]]), -1.0, share);
-        }
-        for ((u, v), length) in &edge {
-            let weight = EDGE_WEIGHT * length / (area * step);
-            poisson.add(&Row::new(u, v, &[[0, 0]]), 0.0, weight);
-        }
-        // perf: three more rows at each lattice point past the loop, as the pin has them.
-        for (u, v) in &outside {
-            for order in SECOND {
-                poisson.add(&Row::new(u, v, &[order]), 0.0, PAST * share);
-            }
-        }
-        let phi = poisson.solve()?;
-        let depth: Vec<f64> = within
-            .iter()
-            .map(|(_, u, v)| self.read(&phi, u, v, &[[0, 0]]).max(0.0))
-            .collect();
-        let deepest = depth.iter().copied().fold(0.0, f64::max);
-        if !(deepest > 0.0 && deepest.is_finite()) {
-            return None;
-        }
-        let shape: Vec<f64> = depth
-            .iter()
-            .map(|p| power(p / deepest, contact + 1))
-            .collect();
-        // Then the dome.
-        let mut dome = self.equations(JUMPS[1])?;
-        for ((_, u, v), target) in within.iter().zip(&shape) {
-            dome.add(&Row::new(u, v, &[[0, 0]]), *target, share);
-        }
-        for (u, v) in &outside {
-            dome.add(&Row::new(u, v, &[[0, 0]]), 0.0, OUTSIDE * share);
-            for order in SECOND {
-                let weight = level.bend * share * area * area;
-                dome.add(&Row::new(u, v, &[order]), 0.0, weight);
-            }
-        }
-        for ((u, v), length) in &edge {
-            for order in 0..=contact {
-                let weight = level.hold * step * length * power(step, 2 * order);
-                for du in 0..=order {
-                    dome.add(&Row::new(u, v, &[[du, order - du]]), 0.0, weight);
-                }
-            }
-        }
-        let mut net = dome.solve()?;
-        let mut miss: f64 = 0.0;
-        let mut top = (f64::NEG_INFINITY, [0.0; 2]);
-        let heights: Vec<f64> = within
-            .iter()
-            .map(|(_, u, v)| self.read(&net, u, v, &[[0, 0]]))
-            .collect();
-        for (((q, ..), &h), target) in within.iter().zip(&heights).zip(&shape) {
-            miss = miss.max((h - target).abs());
-            if h > top.0 {
-                top = (h, *q);
-            }
-        }
-        let peak = self.peak(&net, top);
-        if !(peak > 0.5 && peak.is_finite() && miss.is_finite()) {
-            return None;
-        }
-        for h in &mut net {
-            *h /= peak;
-        }
-        // The net is handed out at a height of 1, so that is the one to hold against the shape.
-        let astray = heights
-            .iter()
-            .zip(&shape)
-            .map(|(h, target)| (h / peak - target).abs())
-            .fold(0.0, f64::max);
-        Some(Raised {
-            heights: net,
-            miss,
-            astray,
         })
     }
 
@@ -886,5 +1011,353 @@ impl Grid {
         }
         let net = Net::new(us.len(), vs.len(), points).map_err(PatchError::Surface)?;
         NurbsSurface::new(ku, kv, net, None).map_err(PatchError::Surface)
+    }
+}
+
+/// A grid over the loop with `phi` on it: what the [`Level`]s of one number of spans share.
+struct Ground {
+    grid: Grid,
+    /// The loop's points, their place in the box and their height above the plane: every other one
+    /// is fitted, the ones between are only checked.
+    checked: Vec<([f64; 2], f64)>,
+    /// The lattice, [`PER_CELL`] points a span, with the basis at each point and its sums over each
+    /// span, along `u` and `v`.
+    lattice: [Vec<(f64, Basis)>; 2],
+    sums: [Vec<Sums>; 2],
+    /// The lattice points inside the loop, each with its place along `u` and `v`.
+    inside: Vec<[usize; 2]>,
+    /// The spans of the cells with all their points inside the loop, and with all past it.
+    whole: [Vec<[usize; 2]>; 2],
+    /// The points inside and past the loop in the cells it cuts.
+    cut: [Vec<[usize; 2]>; 2],
+    /// Each fitted loop point's basis and the length of loop it stands for.
+    edge: Vec<([Basis; 2], f64)>,
+    /// `phi` at the points `inside`, in parts of the greatest.
+    depth: Vec<f64>,
+}
+
+impl Ground {
+    /// `None` where the loop is too long for the grid, or `phi`'s equations have no finite answer.
+    fn new(
+        plan: &Plan,
+        seats: &[Point3],
+        point: &LoopPointFn<'_>,
+        spans: usize,
+        stop: &Stop,
+    ) -> Result<Option<Self>, PatchError> {
+        let grid = Grid::new(plan, spans)?;
+        let counts = grid.loop_counts(plan, seats);
+        if counts.iter().sum::<usize>() > MAX_LOOP_POINTS / 2 {
+            return Ok(None);
+        }
+        let doubled: Vec<usize> = counts.iter().map(|c| 2 * c).collect();
+        let all = sample(&doubled, point)?;
+        let checked: Vec<([f64; 2], f64)> = all.iter().map(|&p| plan.project(p)).collect();
+        let rim: Vec<[f64; 2]> = checked.iter().step_by(2).map(|(q, _)| *q).collect();
+        let (Some(us), Some(vs), Some(edge)) =
+            (grid.u.lattice(), grid.v.lattice(), grid.edge(&rim))
+        else {
+            return Ok(None);
+        };
+        let sums = [Sums::of(&us), Sums::of(&vs)];
+        let mut ground = Self {
+            grid,
+            checked,
+            lattice: [us, vs],
+            sums,
+            inside: Vec::new(),
+            whole: [Vec::new(), Vec::new()],
+            cut: [Vec::new(), Vec::new()],
+            edge,
+            depth: Vec::new(),
+        };
+        ground.sort(&rim, stop)?;
+        let Some(depth) = ground.phi(stop)? else {
+            return Ok(None);
+        };
+        ground.depth = depth;
+        Ok(Some(ground))
+    }
+
+    /// Sorts the lattice's points into those inside the loop `rim` and those past it. A point on
+    /// the loop ([`touched`]) is past it, however the crossing beside it is rounded.
+    fn sort(&mut self, rim: &[[f64; 2]], stop: &Stop) -> Result<(), PatchError> {
+        let [us, vs] = &self.lattice;
+        for (span, rows) in vs.chunks(PER_CELL).enumerate() {
+            stop.check().map_err(|_| PatchError::Stopped)?;
+            // Whether each point of these rows is inside, row by row.
+            let within: Vec<Vec<bool>> = rows
+                .iter()
+                .map(|(v, _)| {
+                    let (across, touched) = (crossings(rim, *v), touched(rim, *v));
+                    us.iter()
+                        .map(|(u, _)| {
+                            let on = touched.iter().any(|[from, to]| from <= u && u <= to);
+                            !on && across.iter().filter(|x| u < x).count() % 2 == 1
+                        })
+                        .collect()
+                })
+                .collect();
+            for (k, row) in within.iter().enumerate() {
+                let here = row.iter().enumerate().filter(|(_, is)| **is);
+                self.inside
+                    .extend(here.map(|(i, _)| [i, span * PER_CELL + k]));
+            }
+            for cell in 0..self.grid.u.spans {
+                let points = || {
+                    within.iter().enumerate().flat_map(move |(k, row)| {
+                        let cells = row.iter().enumerate();
+                        cells
+                            .skip(cell * PER_CELL)
+                            .take(PER_CELL)
+                            .map(move |(i, is)| ([i, span * PER_CELL + k], *is))
+                    })
+                };
+                let (all, any) = (points().all(|(_, is)| is), points().any(|(_, is)| is));
+                let ([inner, outer], [cut_in, cut_out]) = (&mut self.whole, &mut self.cut);
+                if all {
+                    inner.push([cell, span]);
+                } else if !any {
+                    outer.push([cell, span]);
+                } else {
+                    cut_in.extend(points().filter(|(_, is)| *is).map(|(at, _)| at));
+                    cut_out.extend(points().filter(|(_, is)| !*is).map(|(at, _)| at));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The basis at a lattice point.
+    fn basis(&self, [i, j]: [usize; 2]) -> Option<[&Basis; 2]> {
+        let [us, vs] = &self.lattice;
+        Some([&us.get(i)?.1, &vs.get(j)?.1])
+    }
+
+    /// Holds every lattice point on one side of the loop to `asked`: the cells `whole` and the
+    /// points `cut` of that side.
+    fn hold(
+        &self,
+        to: &mut Equations,
+        whole: &[[usize; 2]],
+        cut: &[[usize; 2]],
+        asked: &Asked<'_>,
+    ) {
+        let [us, vs] = &self.sums;
+        for &[i, j] in whole {
+            if let (Some(u), Some(v)) = (us.get(i), vs.get(j)) {
+                to.hold_cell([u, v], asked);
+            }
+        }
+        for [u, v] in cut.iter().filter_map(|at| self.basis(*at)) {
+            for (orders, weight) in asked {
+                to.hold(&Row::new(u, v, orders), *weight);
+            }
+        }
+    }
+
+    /// The area of a cell, and the part of it a lattice point stands for.
+    fn area(&self) -> [f64; 2] {
+        let area = self.grid.u.step() * self.grid.v.step();
+        [area, area / (PER_CELL * PER_CELL) as f64]
+    }
+
+    /// `phi` at the points `inside`, in parts of the greatest: its Poisson residual there, zero
+    /// along the loop, and little bending past it.
+    fn phi(&self, stop: &Stop) -> Result<Option<Vec<f64>>, PatchError> {
+        let [area, share] = self.area();
+        let laplacian: &[[usize; 2]] = &[[2, 0], [0, 2]];
+        let Some(mut poisson) = self.grid.equations(JUMPS[0] / (area * area)) else {
+            return Ok(None);
+        };
+        let ([whole_in, whole_out], [cut_in, cut_out]) = (&self.whole, &self.cut);
+        self.hold(&mut poisson, whole_in, cut_in, &[(laplacian, share)]);
+        for [u, v] in self.inside.iter().filter_map(|at| self.basis(*at)) {
+            poisson.aim(&Row::new(u, v, laplacian), -1.0, share);
+        }
+        for ([u, v], length) in &self.edge {
+            let weight = EDGE_WEIGHT * length / (area * area.sqrt());
+            poisson.hold(&Row::new(u, v, &[[0, 0]]), weight);
+        }
+        let past = SECOND.map(|order| (order, PAST * share));
+        self.hold(&mut poisson, whole_out, cut_out, &past);
+        let Some(phi) = poisson.solve(stop)? else {
+            return Ok(None);
+        };
+        let points = self.inside.iter().filter_map(|at| self.basis(*at));
+        let depth: Vec<f64> = points
+            .map(|[u, v]| self.grid.read(&phi, u, v, &[[0, 0]]).max(0.0))
+            .collect();
+        let deepest = depth.iter().copied().fold(0.0, f64::max);
+        if !(deepest > 0.0 && deepest.is_finite()) {
+            return Ok(None);
+        }
+        Ok(Some(depth.iter().map(|d| d / deepest).collect()))
+    }
+
+    /// The control heights of the dome of height 1, and how far it is from `phi`'s power inside;
+    /// `None` where the equations have no finite answer. `level` weighs the contact along the loop
+    /// and what is asked past it, and gives the power where it isn't `contact + 1`.
+    fn dome(
+        &self,
+        contact: usize,
+        level: Level,
+        stop: &Stop,
+    ) -> Result<Option<Raised>, PatchError> {
+        let [area, share] = self.area();
+        let step = area.sqrt();
+        let exponent = level.power.unwrap_or(contact + 1);
+        let shape: Vec<f64> = self.depth.iter().map(|p| power(*p, exponent)).collect();
+        let Some(mut dome) = self.grid.equations(JUMPS[1]) else {
+            return Ok(None);
+        };
+        let ([whole_in, whole_out], [cut_in, cut_out]) = (&self.whole, &self.cut);
+        self.hold(&mut dome, whole_in, cut_in, &[(&[[0, 0]], share)]);
+        for (at, target) in self.inside.iter().zip(&shape) {
+            if let Some([u, v]) = self.basis(*at) {
+                dome.aim(&Row::new(u, v, &[[0, 0]]), *target, share);
+            }
+        }
+        let bend = level.bend * share * area * area;
+        let [uu, uv, vv] = SECOND.map(|order| (order, bend));
+        let flat: (&[[usize; 2]], f64) = (&[[0, 0]], OUTSIDE * share);
+        self.hold(&mut dome, whole_out, cut_out, &[flat, uu, uv, vv]);
+        for ([u, v], length) in &self.edge {
+            for order in 0..=contact {
+                let weight = level.hold * step * length * power(step, 2 * order);
+                for du in 0..=order {
+                    dome.hold(&Row::new(u, v, &[[du, order - du]]), weight);
+                }
+            }
+        }
+        let Some(mut net) = dome.solve(stop)? else {
+            return Ok(None);
+        };
+        let mut miss: f64 = 0.0;
+        let mut heights = Vec::with_capacity(shape.len());
+        let mut top = (f64::NEG_INFINITY, [0.0; 2]);
+        let [us, vs] = &self.lattice;
+        for ([i, j], target) in self.inside.iter().zip(&shape) {
+            let (Some((x, u)), Some((y, v))) = (us.get(*i), vs.get(*j)) else {
+                continue;
+            };
+            let h = self.grid.read(&net, u, v, &[[0, 0]]);
+            heights.push((h, *target));
+            miss = miss.max((h - target).abs());
+            if h > top.0 {
+                top = (h, [*x, *y]);
+            }
+        }
+        let peak = self.grid.peak(&net, top);
+        if !(peak > 0.5 && peak.is_finite() && miss.is_finite()) {
+            return Ok(None);
+        }
+        for h in &mut net {
+            *h /= peak;
+        }
+        // The net is handed out at a height of 1, so that is the one to hold against the shape.
+        let astray = heights
+            .iter()
+            .map(|(h, target)| (h / peak - target).abs())
+            .fold(0.0, f64::max);
+        Ok(Some(Raised {
+            heights: net,
+            miss,
+            astray,
+        }))
+    }
+}
+
+/// The steps of the closed polyline `rim`.
+fn steps(rim: &[[f64; 2]]) -> impl Iterator<Item = (&[f64; 2], &[f64; 2])> {
+    rim.iter().zip(rim.iter().cycle().skip(1))
+}
+
+/// Where the closed polyline `rim` crosses the line `v = y`: a point of the line with an odd
+/// number of these past it is inside, as [`inside`](super::matched::inside) has it.
+fn crossings(rim: &[[f64; 2]], y: f64) -> Vec<f64> {
+    steps(rim)
+        .filter(|(a, b)| (a[1] > y) != (b[1] > y))
+        .map(|(a, b)| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
+        .collect()
+}
+
+/// The stretches of the line `v = y` that lie on the closed polyline `rim`, within [`SAME`].
+fn touched(rim: &[[f64; 2]], y: f64) -> Vec<[f64; 2]> {
+    steps(rim)
+        .map(|(a, b)| if a[1] <= b[1] { (a, b) } else { (b, a) })
+        .filter(|(low, high)| low[1] <= y + SAME && high[1] >= y - SAME)
+        .map(|(low, high)| {
+            let rise = high[1] - low[1];
+            let at = |v: f64| low[0] + ((v - low[1]) / rise).clamp(0.0, 1.0) * (high[0] - low[0]);
+            let [from, to] = if rise > SAME {
+                [at(y - SAME), at(y + SAME)]
+            } else {
+                [low[0], high[0]]
+            };
+            [from.min(to) - SAME, from.max(to) + SAME]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// A corner whose angle lies on one of the limits that choose the power, to the last bit, is
+    /// read as the same angle both ways round, in any of 200 positions: 1 degree past 180, where a
+    /// corner begins to count (rounding puts it on either side of that), and where the power goes
+    /// up by one for contact 1 (240 degrees) and for contact 2 (225).
+    #[test]
+    fn a_corner_at_a_limit_is_the_same_both_ways_round() {
+        for (limit, contact) in [(PI + INWARD, 1), (PI * 4.0 / 3.0, 1), (PI * 1.25, 2)] {
+            let half = 0.5 * (limit + SAME_ANGLE - PI);
+            let dip = -20.0 * fmath::sin(half) / fmath::cos(half);
+            let flat = [
+                [-20.0, -25.0],
+                [20.0, -25.0],
+                [20.0, 0.0],
+                [0.0, dip],
+                [-20.0, 0.0],
+            ];
+            let (mut counted, mut powers) = (0, Vec::new());
+            for turn in 0..200 {
+                let turned = 0.37 * f64::from(turn);
+                let (c, s) = (fmath::cos(turned), fmath::sin(turned));
+                let corners = flat.map(|[x, y]| {
+                    let across = x * s + y * c;
+                    Point3::new(x * c - y * s, 0.6 * across, 0.8 * across)
+                });
+                let on = |k: usize, t: f64| {
+                    let (a, b) = (corners[k], corners[(k + 1) % 5]);
+                    Some(a + (b - a) * t)
+                };
+                let back = |k: usize, t: f64| on(4 - k, 1.0 - t);
+                let read = |point: &LoopPointFn<'_>| {
+                    let plan = Plan::new(&sample(&[FRAME_POINTS; 5], point).unwrap()).unwrap();
+                    inward_corner(&plan, 5, point).unwrap()
+                };
+                let (there, other) = (read(&on), read(&back));
+                assert_eq!(
+                    there.map(f64::to_bits),
+                    other.map(f64::to_bits),
+                    "{limit}, turn {turn}"
+                );
+                if let Some(angle) = there {
+                    assert!((angle - limit - SAME_ANGLE).abs() < 1e-9, "{angle}");
+                    counted += 1;
+                    powers.push(corner_power(contact, angle));
+                }
+            }
+            powers.sort_unstable();
+            powers.dedup();
+            // The positions do fall on both sides of the limit.
+            if limit < PI + 2.0 * INWARD {
+                assert!((1..200).contains(&counted), "{counted} of 200");
+            } else {
+                assert_eq!((counted, powers.len()), (200, 2), "{powers:?}");
+            }
+        }
     }
 }

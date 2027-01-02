@@ -156,6 +156,21 @@ impl Band {
         self.factor_rows_paid(&mut |_| Ok(()))
     }
 
+    /// [`Band::factor_rows`], asking `go` before each row whether to go on: for a caller with a
+    /// stop, as a wide band's factor takes seconds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Band::factor_rows`]; [`SolveError::FitSingular`] too where `go` says no, which the
+    /// caller tells apart by asking its stop.
+    pub fn factor_rows_while(self, mut go: impl FnMut() -> bool) -> Result<Band> {
+        let made = self.factor_rows_paid(&mut |_| if go() { Ok(()) } else { Err(Halted::Stopped) });
+        made.map_err(|e| match e {
+            SolveError::Halted(_) => SolveError::FitSingular,
+            e => e,
+        })
+    }
+
     /// [`Band::factor_rows`], asking `pay` for the products of each row before it.
     fn factor_rows_paid(
         mut self,

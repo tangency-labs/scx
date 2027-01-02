@@ -9,9 +9,10 @@
 )]
 
 use core::f64::consts::PI;
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use scx_curve::Line;
-use scx_make::{LoopDome, PatchError, dome_loop};
+use scx_make::{LoopDome, PatchError, PatchUnsupported, dome_loop};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, cos, sin};
 use scx_num::vector3d::{Point3, Vec3};
@@ -377,7 +378,7 @@ fn a_strip_has_a_level_dome_or_none() {
         assert!(
             matches!(
                 refused,
-                PatchError::Unsupported(scx_make::PatchUnsupported::MatchShort { deviation, .. })
+                PatchError::Unsupported(PatchUnsupported::MatchShort { deviation, .. })
                     if deviation > 1e-4
             ),
             "{width} wide: {refused:?}"
@@ -591,29 +592,322 @@ fn a_rectangle_keeps_its_side_at_the_last_tilt_that_counts_as_equal() {
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
-/// A triangle with no obtuse angle has three boxes of one size. On the level plane the same one is
-/// taken whichever line the loop starts with, so the dome is the same. The two ways round are not
-/// compared with each other: they still differ, by a thousandth or two.
+/// A triangle with no obtuse angle has three boxes of one size. One of them is taken whichever
+/// line the loop starts with and whichever way round it runs, and the same grid, so the dome is
+/// the same, on the level plane and on planes whose normals' parts tie. The finest grid's
+/// equations once had an answer for some of the orders and none for others.
 #[test]
-fn a_triangle_has_one_dome_from_every_line() {
-    let corners = [[0.0, 0.0], [30.0, 0.0], [11.0, 24.0]];
-    let places = [[15.0, 8.7], [8.0, 4.0], [21.0, 6.0], [14.0, 18.0]];
-    let level = (Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y);
-    for back in [false, true] {
-        let from = |start| {
-            let d = given(&corners, level, start, back);
-            heights(&d, level, Vec3::Z, &places)
-        };
-        let first = from(0);
-        for start in 1..3 {
-            let apart = from(start)
-                .iter()
-                .zip(&first)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0, f64::max);
-            assert!(apart < 1e-6, "from {start}, back {back}: {apart:e} apart");
+fn a_triangle_has_one_dome_from_every_line_and_both_ways_round() {
+    let root = 300.0_f64.sqrt();
+    let scalene = [[0.0, 0.0], [30.0, 0.0], [11.0, 24.0]];
+    let equilateral = [[20.0, 0.0], [-10.0, root], [-10.0, -root]];
+    let mut wrong = Vec::new();
+    for corners in [scalene, equilateral] {
+        // The middle, and a place towards each corner.
+        let places = [[1, 1, 1], [3, 1, 1], [1, 3, 1], [1, 1, 3]].map(|w: [i32; 3]| {
+            let all = f64::from(w.iter().sum::<i32>());
+            [0, 1].map(|d| (0..3).map(|k| f64::from(w[k]) * corners[k][d]).sum::<f64>() / all)
+        });
+        let mut level = None;
+        for o in [Point3::new(0.0, 0.0, 0.0), Point3::new(3.7, -1.3, 2.9)] {
+            for (n, x) in [
+                (Vec3::Z, Vec3::X),
+                (Vec3::X, Vec3::Y),
+                (Vec3::Y, Vec3::Z),
+                (Vec3::new(1.0, 0.0, 1.0), Vec3::Y),
+                (Vec3::new(1.0, 1.0, 0.0), Vec3::Z),
+            ] {
+                let n = n.normalized().unwrap().as_vec();
+                let plane = (o, x, n.cross(x));
+                let mut first = None;
+                for (start, back) in (0..3).flat_map(|k| [(k, false), (k, true)]) {
+                    let d = given(&corners, plane, start, back);
+                    let got = (d.spans, heights(&d, plane, n, &places));
+                    let (spans, high) = first.get_or_insert_with(|| got.clone());
+                    let level = level.get_or_insert_with(|| high.clone());
+                    let apart = |from: &[f64]| {
+                        got.1
+                            .iter()
+                            .zip(from)
+                            .map(|(a, b)| (a - b).abs())
+                            .fold(0.0, f64::max)
+                    };
+                    // From one order to the next on a plane, and against the level plane, where
+                    // another of the equal boxes may be taken: two fits, each close to the dome.
+                    if got.0 != *spans || apart(high) > 1e-6 || apart(level) > 5e-3 {
+                        wrong.push(format!(
+                            "{corners:?} {n:?} {o:?} from {start}, back {back}: {:?} {:e} {:e}",
+                            got.0,
+                            apart(high),
+                            apart(level)
+                        ));
+                    }
+                }
+            }
         }
     }
+    assert!(wrong.is_empty(), "{} of 120: {wrong:#?}", wrong.len());
+}
+
+/// Loops with a corner that points inward: the pin's (#38384, #39248), one of issue #4936, and an L.
+/// The angle the corner opens to inside is beside each; `a` and `b` the steps from it to its
+/// neighbours, it is 360 degrees less `atan2(|a x b|, a . b)`.
+fn inward_loops() -> Vec<(&'static str, Vec<[f64; 2]>)> {
+    vec![
+        // 199.5 degrees
+        (
+            "shallow",
+            vec![[0.0, 0.0], [40.0, 0.0], [15.94, 17.202], [0.0, 40.0]],
+        ),
+        // 213.4
+        (
+            "narrow",
+            vec![[0.0, 0.0], [47.17, -13.63], [8.04, 5.15], [-8.92, 33.42]],
+        ),
+        // 275.0
+        (
+            "arrow",
+            vec![[0.0, 0.0], [60.0, 10.0], [15.0, 12.0], [20.0, 50.0]],
+        ),
+        // 250.0
+        (
+            "deep",
+            vec![[0.0, 0.0], [40.0, 0.0], [6.0, 6.0], [0.0, 40.0]],
+        ),
+        // 231.3
+        (
+            "rippled",
+            vec![[34.0, -4.0], [-22.0, 8.0], [-7.0, -15.0], [7.0, -1.0]],
+        ),
+        // 257.9
+        (
+            "thin",
+            vec![[-19.0, 16.0], [-15.0, -12.0], [-15.5, 13.0], [12.0, 19.5]],
+        ),
+        // 213.7
+        (
+            "issue",
+            vec![[-15.0, 15.0], [10.0, 10.0], [-10.0, -25.0], [-30.0, 30.0]],
+        ),
+        // 270
+        (
+            "L",
+            vec![
+                [0.0, 0.0],
+                [40.0, 0.0],
+                [40.0, 18.0],
+                [18.0, 18.0],
+                [18.0, 40.0],
+                [0.0, 40.0],
+            ],
+        ),
+    ]
+}
+
+/// A dome over a loop with an inward corner is one smooth rise. Along a line from its highest point
+/// to the loop that stays inside, it bends down and then up: its second derivative changes sign
+/// once. A line that passes close by the inward corner, or runs down a narrow arm, bends once more
+/// each way, and rounding may add as much again: 5 in all (the ripples bent up to 25 times). The
+/// surface never turns over, and as `phi` is above zero all over the inside, what lies below the
+/// loop is what the fit is off by.
+#[test]
+fn a_dome_with_an_inward_corner_has_no_ripples() {
+    for (name, corners) in inward_loops() {
+        let sides = polygon(&corners);
+        let d = dome(&sides, 5e-5, 0.05, 1).unwrap();
+        assert!(d.deviation <= 5e-5, "{name}: {:e}", d.deviation);
+        let h = d.height;
+        let low = |k: usize| corners.iter().map(|c| c[k]).fold(f64::INFINITY, f64::min);
+        let (mut top, mut lowest) = ((0.0, [0.0; 2]), 0.0f64);
+        for (i, j) in (0..25_600).map(|k| (k % 160, k / 160)) {
+            let q = [
+                low(0) + (f64::from(i) + 0.5) * 0.4,
+                low(1) + (f64::from(j) + 0.5) * 0.4,
+            ];
+            if inside(&corners, q) {
+                let z = over(&d, q);
+                lowest = lowest.min(z);
+                if z > top.0 {
+                    top = (z, q);
+                }
+            }
+        }
+        assert!(
+            lowest > -7e-5 * h,
+            "{name}: {:e} of its height below the loop",
+            -lowest / h
+        );
+        let mut lines = 0;
+        for side in &sides {
+            for i in 0..24 {
+                let rim = side((f64::from(i) + 0.37) / 24.0);
+                let at = |s: f64| [0, 1].map(|k| top.1[k] + (rim[k] - top.1[k]) * s);
+                if !(1..100).all(|s| inside(&corners, at(f64::from(s) / 100.0))) {
+                    continue;
+                }
+                lines += 1;
+                let heights: Vec<f64> = (0..=200)
+                    .map(|s| over(&d, at(f64::from(s) / 200.0)) / h)
+                    .collect();
+                let bend: Vec<f64> = heights
+                    .windows(3)
+                    .map(|w| w[0] - 2.0 * w[1] + w[2])
+                    .collect();
+                let most = bend.iter().fold(0.0f64, |m, b| m.max(b.abs()));
+                let signs: Vec<bool> = bend
+                    .iter()
+                    .filter(|b| b.abs() > 5e-3 * most)
+                    .map(|b| *b > 0.0)
+                    .collect();
+                let turns = signs.windows(2).filter(|w| w[0] != w[1]).count();
+                assert!(turns <= 5, "{name}: bends {turns} times to {rim:?}");
+            }
+        }
+        assert!(lines > 24, "{name}: {lines} lines");
+    }
+}
+
+/// Issue #4936: a loop with an inward corner has one dome from each of its lines, both ways round,
+/// on the level plane, at 40 degrees and at 45. The last loop has points of the grid on it, which
+/// rounding put inside or past it. One plane isn't compared with another: the last loop has three
+/// boxes of one size, the plane's axes choose among them, and its dome differs by 7 % between them.
+#[test]
+fn a_loop_with_an_inward_corner_has_one_dome() {
+    let mut loops = inward_loops();
+    loops.retain(|(name, _)| ["issue", "L"].contains(name));
+    loops.push((
+        "on the grid",
+        vec![[-7.1, 3.3], [32.9, 23.3], [-7.1, 43.3], [12.9, 23.3]],
+    ));
+    let tilted = |a: f64| {
+        let o = Point3::new(3.7, -1.3, 2.9);
+        (o, Vec3::Y, Vec3::new(sin(a), 0.0, cos(a)))
+    };
+    let level = (Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y);
+    for (name, corners) in loops {
+        let places: Vec<[f64; 2]> = (0..1600)
+            .map(|k| (k % 40, k / 40))
+            .map(|(i, j)| [-39.3 + 2.1 * f64::from(i), -39.3 + 2.1 * f64::from(j)])
+            .filter(|q| inside(&corners, *q))
+            .collect();
+        // The smallest of the loops covers 400, 2.1 by 2.1 a place.
+        assert!(places.len() > 75, "{name}: {} places", places.len());
+        for (at, plane) in [level, tilted(PI * 40.0 / 180.0), tilted(PI / 4.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut first: Option<Vec<f64>> = None;
+            for (start, back) in (0..corners.len()).flat_map(|k| [(k, false), (k, true)]) {
+                let d = given(&corners, plane, start, back);
+                let stands = heights(&d, plane, d.normal, &places);
+                let first = first.get_or_insert_with(|| stands.clone());
+                let apart = stands
+                    .iter()
+                    .zip(first.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    apart < 1e-6 * d.height,
+                    "{name}, plane {at}, from {start}, back {back}: {apart:e} apart"
+                );
+            }
+        }
+    }
+}
+
+/// Where an inward corner lies on a limit that chooses the power of `phi`, the loop has one dome
+/// both ways round: 1 degree past 180, where the corner begins to count, and 240 and 225 degrees,
+/// where contact 1 and contact 2 take one power more. The corner was read from points that are
+/// not the same to the last bit the other way round, and the dome stood 1.53 high or 2.24 over one
+/// place. Each loop is turned to three positions, as the last bits differ from one to the next.
+#[test]
+fn a_corner_at_a_limit_has_one_dome_both_ways_round() {
+    let dip = |opens: f64| -20.0 * sin(0.5 * (opens - PI)) / cos(0.5 * (opens - PI));
+    for (dip, contact) in [
+        (-0.174_547_356_576_658_76, 1),
+        (dip(PI * 4.0 / 3.0 + 1e-6), 1),
+        (dip(PI * 1.25 + 1e-6), 2),
+    ] {
+        for turn in [0.37, 1.0, 2.2] {
+            let turned =
+                |[x, y]: [f64; 2]| [x * cos(turn) - y * sin(turn), x * sin(turn) + y * cos(turn)];
+            let corners = [
+                [-20.0, -25.0],
+                [20.0, -25.0],
+                [20.0, 0.0],
+                [0.0, dip],
+                [-20.0, 0.0],
+            ]
+            .map(turned);
+            let there = polygon(&corners);
+            let back: Vec<Side> = polygon(&corners)
+                .into_iter()
+                .rev()
+                .map(|side| -> Side { Box::new(move |t| side(1.0 - t)) })
+                .collect();
+            let [there, back] =
+                [there, back].map(|sides| dome(&sides, 5e-5, 0.05, contact).unwrap());
+            assert_eq!(there.spans, back.spans, "{dip}, turned by {turn}");
+            for place in [[0.0, -8.0], [0.0, -16.0], [-12.0, -8.0], [9.0, -20.0]] {
+                let [a, b] = [&there, &back].map(|d| over(d, turned(place)).abs());
+                assert!(
+                    (a - b).abs() < 1e-6 * there.height.abs(),
+                    "{dip}, turned by {turn}, over {place:?}: {a} and {b}"
+                );
+            }
+        }
+    }
+}
+
+/// The corner (2, 2) leaves arms 2 wide and 40 long, under five cells of the finest grid across: no
+/// dome follows that loop, and the refusal names the corner, 360 degrees less the
+/// `atan2(1440, -152)` between its sides (38, -2) and (-2, 38).
+#[test]
+fn a_loop_no_dome_follows_for_its_inward_corner_says_so() {
+    let slit = polygon(&[[0.0, 0.0], [40.0, 0.0], [2.0, 2.0], [0.0, 40.0]]);
+    let refused = dome(&slit, 5e-5, 0.25, 1).unwrap_err();
+    assert_eq!(refused.name(), "patch_inward_corner");
+    let PatchError::Unsupported(PatchUnsupported::InwardCorner { angle, deviation }) = refused
+    else {
+        panic!("{refused}")
+    };
+    let wanted = 2.0 * PI - atan2(1440.0, -152.0);
+    assert!((angle - wanted).abs() < 1e-9, "{angle} for {wanted}");
+    assert!(deviation > 5e-5);
+}
+
+/// The grids a loop with an inward corner is tried on are paid for before they are made, and the
+/// stop is heard at the start and while the loop is read.
+#[test]
+fn a_dome_with_an_inward_corner_pays_and_stops() {
+    // Its corner opens to 230 degrees; it takes the grids of 48, 64 and 96 spans: 1, 4 and 16.
+    let corners = [[0.0, 0.0], [12.68, 27.19], [-25.0, 2.0], [10.99, -23.56]];
+    let sides = polygon(&corners);
+    let read = AtomicUsize::new(0);
+    let (from, stop) = (AtomicUsize::new(usize::MAX), Stop::new());
+    let point = |k: usize, t: f64| {
+        if read.fetch_add(1, Relaxed) + 1 >= from.load(Relaxed) {
+            stop.set();
+        }
+        let [x, y] = sides.get(k)?(t);
+        Some(Point3::new(x, y, 0.0))
+    };
+    let run = |budget: &mut Budget, stop: &Stop| {
+        read.store(0, Relaxed);
+        dome_loop(4, &point, 1e-4, 0.5, 1, budget, stop)
+    };
+    let mut whole = Budget::unlimited();
+    run(&mut whole, &stop).unwrap();
+    let (work, points) = (whole.used(), read.load(Relaxed));
+    assert_eq!(work, 21);
+    assert!(run(&mut Budget::new(work), &stop).is_ok());
+    let short = run(&mut Budget::new(work - 1), &stop);
+    assert!(matches!(short, Err(PatchError::Exhausted(_))));
+    from.store(points, Relaxed);
+    let stopped = run(&mut Budget::unlimited(), &stop);
+    assert!(matches!(stopped, Err(PatchError::Stopped)));
+    let stopped = run(&mut Budget::unlimited(), &stop);
+    assert!(matches!(stopped, Err(PatchError::Stopped)));
 }
 
 #[test]

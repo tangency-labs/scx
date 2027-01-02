@@ -851,6 +851,7 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
             | PatchUnsupported::NotHeightField
             | PatchUnsupported::StandsAlong
             | PatchUnsupported::MatchShort { .. }
+            | PatchUnsupported::InwardCorner { .. }
             | PatchUnsupported::PointsOff { .. }
             | PatchUnsupported::IsoShort { .. }
             | PatchUnsupported::IsoRimCorner { .. }
