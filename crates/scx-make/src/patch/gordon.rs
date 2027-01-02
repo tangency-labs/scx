@@ -1609,21 +1609,10 @@ fn run_by_length(
     Ok(())
 }
 
-/// Gives the inner knots of different curves that are one place one value.
-///
-/// Two edges cut by one tool have their joints at the same shares of their lengths, each rounded
-/// on its own. The curves are blended over the knots of all of them ([`CompatibleCurves`]), which
-/// keeps two knots a rounding apart as two: between them the surface would have a span of no
-/// length, its control points on one another, where neither it nor its edges have a tangent that
-/// can be read.
-///
-/// Two knots are one only where they are a rounding apart, [`BREAK_GAP`] as a share of the curve:
-/// a share is a length over the whole length, each with the rounding of the coordinates it is
-/// summed from (a few `1e-15` of an edge 147 long, 200 from the origin). That is 1e-10 on a curve
-/// 100 long, so two joints drawn apart stay two. Knots that follow one another at no more than
-/// that are one place, whichever order the curves are in. It takes the value of the knot held most
-/// often, of those the least. The knots stay as they are where one curve has two of them, and
-/// where one would move by more than a quarter of a span beside it.
+/// [`scx_nurbs::one_knot_for_one_place`] on curves that run by their length, for [`BREAK_GAP`] as a
+/// share of the curve: a share is a length over the whole length, each with the rounding of the
+/// coordinates it is summed from (a few `1e-15` of an edge 147 long, 200 from the origin). That is
+/// 1e-10 on a curve 100 long, so two joints drawn apart stay two.
 ///
 /// Only the form that is blended changes. A curve that runs by its length moves by no more than its
 /// knot, as a share of its length: 1e-7 on a curve 1e5 long, and that for each curve after the first
@@ -1633,80 +1622,7 @@ pub(super) fn one_knot_for_one_place(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), PatchError> {
-    struct Inner {
-        at: f64,
-        held: usize,
-        curve: usize,
-        /// The most it may move: a quarter of the shorter span beside it.
-        reach: f64,
-    }
-    let Some((first, rest)) = family.split_first() else {
-        return Ok(());
-    };
-    let mut alike = true;
-    for s in rest {
-        pace::pay(budget, stop, s.knots().len())?;
-        alike &= s.knots() == first.knots();
-    }
-    if alike {
-        return Ok(());
-    }
-    let mut inner: Vec<Inner> = Vec::new();
-    for (curve, s) in family.iter().enumerate() {
-        pace::pay(budget, stop, 2 * s.knots().len())?;
-        let breaks: Vec<(f64, usize)> = s.knot_vector().breakpoints().collect();
-        inner.extend(breaks.windows(3).filter_map(|w| match *w {
-            [(a, _), (at, held), (b, _)] => Some(Inner {
-                at,
-                held,
-                curve,
-                reach: 0.25 * (at - a).min(b - at),
-            }),
-            _ => None,
-        }));
-    }
-    // sorted, then walked through
-    pace::pay(budget, stop, 2 * inner.len())?;
-    inner.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.curve.cmp(&b.curve)));
-    // for each curve its knots that move, rising: where from and where to
-    let mut moves: Vec<Vec<(f64, f64)>> = vec![Vec::new(); family.len()];
-    // the last place each curve has a knot at
-    let mut seen = vec![None; family.len()];
-    for (place, knots) in inner.chunk_by(|a, b| b.at - a.at <= BREAK_GAP).enumerate() {
-        pace::poll(stop)?;
-        let most = knots.iter().map(|i| i.held).max().unwrap_or(0);
-        let Some(to) = knots.iter().find(|i| i.held == most).map(|i| i.at) else {
-            continue;
-        };
-        let mut one = true;
-        for i in knots {
-            let last = seen.get_mut(i.curve).ok_or(defect("a knot's curve"))?;
-            one &= *last != Some(place) && (i.at - to).abs() <= i.reach;
-            *last = Some(place);
-        }
-        if !one {
-            continue;
-        }
-        for i in knots.iter().filter(|i| i.at != to) {
-            let of = moves.get_mut(i.curve).ok_or(defect("a knot's curve"))?;
-            of.push((i.at, to));
-        }
-    }
-    for (s, moves) in family.iter_mut().zip(moves) {
-        if moves.is_empty() {
-            continue;
-        }
-        pace::pay(budget, stop, 2 * s.knots().len())?;
-        let mut next = moves.iter().peekable();
-        let mut knots = Vec::with_capacity(s.knots().len());
-        for (t, held) in s.knot_vector().breakpoints() {
-            let to = next.next_if(|m| m.0 == t).map_or(t, |m| m.1);
-            knots.extend(core::iter::repeat_n(to, held));
-        }
-        let kv = KnotVector::new(s.degree(), knots).map_err(PatchError::Compatible)?;
-        **s = NurbsCurve::new(kv, s.points().to_vec(), None).map_err(PatchError::Compatible)?;
-    }
-    Ok(())
+    scx_nurbs::one_knot_for_one_place(family, BREAK_GAP, &mut |n| pace::pay(budget, stop, n))
 }
 
 /// [`one_knot_for_one_place`] on the forms of `family` that are blended.
