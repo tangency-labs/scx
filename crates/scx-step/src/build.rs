@@ -2611,7 +2611,10 @@ impl Reading<'_> {
         self.no_length(body);
         if !body.source.is_as_in_0_8() {
             self.rounds(&edges, budget, stop)?;
-            self.short_sides(body, budget, stop)?;
+            self.short_sides(body, &mut |work| {
+                stop.check().map_err(|_| BuildError::Cancelled)?;
+                budget.charge(work).map_err(BuildError::Exhausted)
+            })?;
         }
         for n in self.joins.notes.clone() {
             self.asm.note(n);

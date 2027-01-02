@@ -336,6 +336,90 @@ fn a_step_of_exactly_the_resolution_stays() {
     }
 }
 
+/// [`stepped`] with a point in the middle of each of the step's two upright sides, in both faces that
+/// have the side.
+fn stepped_in_two(step: f64) -> (Vec<V>, Vec<Vec<usize>>) {
+    let (mut points, mut faces) = stepped(step);
+    for [low, high] in [[6, 9], [7, 8]] {
+        let (mid, [x, y, _]) = (points.len(), points[low]);
+        points.push([x, y, 10.0 + step / 2.0]);
+        for f in &mut faces {
+            let n = f.len();
+            let side = (0..n).find(|&k| {
+                let ends = [f[k], f[(k + 1) % n]];
+                ends == [low, high] || ends == [high, low]
+            });
+            if let Some(k) = side {
+                f.insert(k + 1, mid);
+            }
+        }
+    }
+    (points, faces)
+}
+
+/// A point in the middle of the step's short sides takes no step of the resolution away: the two thin
+/// halves are one corner only where the whole side is thinner too. Else the solid is refused by the
+/// loop, and read as written once the halves are sides themselves. So near the origin and 9e6 from it.
+#[test]
+fn a_step_in_two_halves_goes_only_where_the_whole_is_thin() {
+    for step in [9e-6, 1e-5, 1.01e-5, 1.4e-5, 2.2e-5] {
+        for (turned, up) in [(false, 0.0), (true, 0.0), (false, 9e6), (true, 9e6)] {
+            for (kind, unit) in [(Kind::OnPlanes, 1.0), (Kind::Bare, 1.0), (Kind::Bare, 25.4)] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let (mut points, mut faces) = stepped_in_two(step);
+                    for p in &mut points {
+                        p[2] += up;
+                    }
+                    if turned {
+                        faces.reverse();
+                    }
+                    let mut w = W::new(unit);
+                    let item = w.solid(&points, &faces, kind);
+                    let ex = w.file(item, 0.1);
+                    let what = format!("{kind:?} unit {unit} step {step} up {up} {turned}");
+                    // The volume's own rounding grows with the distance.
+                    let within = if up == 0.0 { 1e-8 } else { 1e-2 };
+                    if step < 1e-5 {
+                        let b = solid(&ex, proofs, &what);
+                        holds(&b, [7, 15, 10], 1000.0, 1e-3_f64.max(within), &what);
+                    } else if step > 2e-5 {
+                        let b = solid(&ex, proofs, &what);
+                        holds(&b, [8, 20, 14], 1000.0 + 50.0 * step, within, &what);
+                    } else {
+                        let made = read(&ex, proofs);
+                        assert!(made.built.is_empty(), "{what}");
+                        let [un] = &made.unbuilt[..] else {
+                            panic!("{what}: {:?}", made.unbuilt)
+                        };
+                        let why = &un.why;
+                        assert!(
+                            matches!(why, BuildError::Degenerate { .. }),
+                            "{what}: {why:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The limit leaves room for the rounding of the coordinates: 9e6 from the origin a step of 0.999 of the
+/// resolution stays, where near the origin it goes.
+#[test]
+fn a_step_a_rounding_under_the_resolution_stays_far_out() {
+    for (up, want) in [(0.0, [7, 15, 10]), (9e6, [8, 18, 12])] {
+        let (mut points, faces) = stepped(0.999e-5);
+        for p in &mut points {
+            p[2] += up;
+        }
+        let mut w = W::new(1.0);
+        let item = w.solid(&points, &faces, Kind::Bare);
+        let what = format!("up {up}");
+        let b = solid(&w.file(item, 0.1), Proofs::Prove, &what);
+        holds(&b, want, 1000.0, 1e-2, &what);
+    }
+}
+
 /// A thinner one is none: the cube closes with one top in two halves, the face of the step left out by
 /// its name and its two short sides too, each once.
 #[test]
