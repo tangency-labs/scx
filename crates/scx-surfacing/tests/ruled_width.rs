@@ -1013,7 +1013,8 @@ fn leaning_net() -> (Brep, FaceId, NurbsCurve<3>) {
 
 /// Within a thousandth of the width at which the rulings' ends come to a point, a far curve can lie
 /// within the tolerance of them and turn with a radius of 6e-10 mm. Such a one is not handed out:
-/// more knots follow the bend, or the strip is refused for it by name. Read at 64 places of each span.
+/// more knots follow the bend, or the strip is refused for it by name. Read at 1024 places of each
+/// span: at five widths of the small wall a round has 1.01e-5 at 16 places and 8.9e-6 between them.
 #[test]
 fn no_far_edge_turns_more_tightly_than_the_resolution() {
     let small = |foot: NurbsCurve<3>| {
@@ -1050,7 +1051,12 @@ fn no_far_edge_turns_more_tightly_than_the_resolution() {
             8.058_737_836_417_606,
             false,
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain((0..6).map(|i| {
+        let d = 0.311_306_636_241_289 + 1e-6 * f64::from(i);
+        ("between the places", small(horseshoe()), d, true)
+    })) {
         let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
         let made = with_cx(|cx| ruled_strip(&b, &[edge], &strip(d, Rulings::Normal, face), cx));
         if !built {
@@ -1067,8 +1073,8 @@ fn no_far_edge_turns_more_tightly_than_the_resolution() {
         };
         // the full check lists these bends
         assert_eq!(bends(&made.done.report.warnings).len(), 1, "{name}");
-        let least = least_radius(&far, 64);
-        assert!(least >= 1e-5, "{name}: a radius of {least:e}");
+        let least = least_radius(&far, 1024);
+        assert!(least >= 1e-5, "{name} {d}: a radius of {least:e}");
     }
 }
 

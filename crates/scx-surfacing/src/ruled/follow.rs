@@ -23,10 +23,13 @@
 //! - They turn a corner ([`Way::Smooth`]), which the far curve must not get: the parts beside the
 //!   joint are halved towards it, but to no less than [`LEAST_PART`] before the last rounds.
 //!
-//! **The bend** ([`tightest`]). The fit answers for its places, not for its bend. Near the width at
+//! **The bend** ([`tightest`], [`over`]). The fit answers for its places, not for its bend. Near the width at
 //! which the rulings' ends come to a point, a round within the tolerance can turn with a radius
 //! below the resolution, far tighter than they do; rounds of more knots come nearer to them. So a
-//! round that turns so tightly is not taken. Where no round is better, the strip is refused
+//! round is taken only where its radius is proved to be the resolution or more all along each span:
+//! first read at places, which finds most of the others, then bounded between them. A joint the far
+//! curve holds as often as its degree can keep a corner, which has no radius: that is not looked
+//! for. Where no round is taken, the strip is refused
 //! ([`StripRefusal::BendsTooTightly`]) unless it folds or crosses itself, which is said first.
 //! One that bends over the resolution, but too tightly for the full check, is built and says so
 //! ([`scx_brep::op::WarningKind::FarEdgeBendsTightly`]).
@@ -46,6 +49,7 @@ use scx_bodyq::BodyqError;
 use scx_num::banded::solve_banded_many;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
@@ -80,6 +84,8 @@ const TURN_STEP: f64 = 1e-4;
 const ONE_SIDED: [f64; 3] = [-1.5, 2.0, -0.5];
 /// The parts of a span between the places its bend is read at ([`tightest`]).
 const BENDS_PER_SPAN: usize = 16;
+/// The most times a span is halved to tell its bend from the least allowed ([`over`]): to a millionth.
+const DEEPEST: u32 = 20;
 /// The least share of the largest diagonal number a pivot of the fit may be.
 const LEAST_PIVOT: f64 = 1e-14;
 /// Numbers read, copied or sorted for a unit of the budget.
@@ -428,7 +434,7 @@ pub(super) struct Followed {
     pub(super) base: NurbsCurve<3>,
     /// The far curve.
     pub(super) top: NurbsCurve<3>,
-    /// Its tightest bend: with a radius below the resolution only where every round's has one.
+    /// Its tightest bend: one not [`Bend::over`] the least asked only where no round's is.
     pub(super) bend: Bend,
 }
 
@@ -439,8 +445,8 @@ pub(super) struct Followed {
 ///
 /// More knots by a stated rule while a measured distance is past its bound, not a retry; past
 /// [`ROUNDS`] or [`MAX_FREE`] the strip is refused ([`StripRefusal::FarStrays`]). The same where the
-/// far curve turns with a radius under `least` ([`tightest`]), but of such rounds the one that bends
-/// the least tightly is given back then.
+/// far curve is not proved to turn with a radius of `least` or more ([`tightest`], [`over`]), but of
+/// such rounds the one that bends the least tightly is given back then.
 // perf: some tens of ms for a wavy edge of four spans, one or two before (PF10352), when it missed.
 // Each round reads the face at some 13 places a span; a round costs about twice the one
 // before it. The fit is banded: its cost runs with the control points.
@@ -476,9 +482,12 @@ pub(super) fn followed(
         if strays(free, &base, &top, tol, budget, stop)? {
             continue;
         }
-        let bend = tightest(&base, &top, budget, stop)?;
-        let (done, back) = (bend.radius >= least, bend.back);
-        if best.as_ref().is_none_or(|b| bend.radius > b.bend.radius) {
+        let mut bend = tightest(&base, &top, budget, stop)?;
+        if bend.radius >= least {
+            over(&top, least, &mut bend, budget, stop)?;
+        }
+        let (done, back) = (bend.over, bend.back);
+        if done || best.as_ref().is_none_or(|b| bend.radius > b.bend.radius) {
             best = Some(Followed { base, top, bend });
         }
         // where the rulings cross no round mends it
@@ -500,6 +509,8 @@ pub(super) struct Bend {
     pub(super) at: Point3,
     /// Whether the far curve runs back against its edge somewhere: the strip folds.
     back: bool,
+    /// Whether the radius is proved to be the least asked or more all along ([`over`]).
+    pub(super) over: bool,
 }
 
 /// The smallest radius of `top`, the far curve of `base`, read at both ends of each span, from inside
@@ -515,6 +526,7 @@ pub(super) fn tightest(
         radius: f64::INFINITY,
         at: Point3::ORIGIN,
         back: false,
+        over: false,
     };
     for [a, z] in spans(top, budget, stop)? {
         for q in 0..=BENDS_PER_SPAN {
@@ -538,6 +550,50 @@ pub(super) fn tightest(
         }
     }
     Ok(bend)
+}
+
+/// Sets [`Bend::over`] where `top` is proved to move at a speed above 0 and turn with a radius of
+/// `least` or more all along each of its spans: [`NurbsCurve::piece_bounds`] bounds both over a
+/// piece, and a piece its bounds leave open is halved. Ends at the first place found with a smaller
+/// radius, which `bend` then tells, and at the first piece still open after [`DEEPEST`] halvings.
+// perf: a bound for most spans, after the 17 readings of each.
+fn over(
+    top: &NurbsCurve<3>,
+    least: f64,
+    bend: &mut Bend,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StripError> {
+    for [a, z] in spans(top, budget, stop)? {
+        let mut open = vec![(a, z, 0)];
+        while let Some((lo, hi, halved)) = open.pop() {
+            pay(top.degree() + 1, budget, stop)?;
+            let held = top.piece_bounds(lo, hi).is_some_and(|b| {
+                b.speed.lo > 0.0
+                    && (b.turn_rate == 0.0
+                        || (Ivl::from(b.speed.lo) / Ivl::from(b.turn_rate)).lo >= least)
+            });
+            if held {
+                continue;
+            }
+            let mid = lo + 0.5 * (hi - lo);
+            if halved == DEEPEST || !(lo < mid && mid < hi) {
+                return Ok(());
+            }
+            pay(1, budget, stop)?;
+            let [p, v, w] = top.derivs::<3>(mid, Approach::Above)?.map(Vec3::from);
+            let speed = v.length();
+            let radius = speed * speed * speed / v.cross(w).length();
+            if radius < least {
+                bend.radius = radius;
+                bend.at = Point3::from_array(p.to_array());
+                return Ok(());
+            }
+            open.extend([(mid, hi, halved + 1), (lo, mid, halved + 1)]);
+        }
+    }
+    bend.over = true;
+    Ok(())
 }
 
 /// The far curve on `base`'s knots and weights nearest the rulings' ends in least squares, at the

@@ -241,7 +241,8 @@ pub enum StripRefusal {
     },
     /// A free strip that neither folds nor crosses itself is so near the width at which its rulings
     /// meet, or they turn such a corner, that its far edge turns with a radius below the resolution
-    /// whatever its knots (try a shorter distance or a smaller angle).
+    /// whatever its knots, or so near it that it can't be told (try a shorter distance or a smaller
+    /// angle).
     BendsTooTightly {
         /// The strip's place in the chain.
         strip: usize,
@@ -351,8 +352,9 @@ impl fmt::Display for StripRefusal {
             ),
             Self::BendsTooTightly { strip, radius, at } => write!(
                 f,
-                "strip {strip}'s far edge would bend with a radius of {radius:e} mm, below the \
-                 resolution, at ({}, {}, {}): use a shorter distance or a smaller angle",
+                "strip {strip}'s far edge would bend with a radius of {radius:e} mm at ({}, {}, {}), \
+                 below the resolution or too near it to tell: use a shorter distance or a smaller \
+                 angle",
                 at.x, at.y, at.z
             ),
         }
@@ -466,8 +468,10 @@ pub enum Piece {
 #[derive(Debug, Clone)]
 pub struct Ruled {
     /// The sheet, its changes (operand `i` is [`Ruled::pieces`]`[i]`) and report; owes
-    /// [`Owed::RuledFarCurve`] where a free strip's far edge is fitted. Where one bends so tightly that
-    /// the full check lists it, the report names the edge it is ruled off, the smallest radius and its
+    /// [`Owed::RuledFarCurve`] where a free strip's far edge is fitted. A fitted one turns with a radius
+    /// of the resolution or more all along each of its spans, proved; one given by [`RuledStrip::handles`]
+    /// and the far edge of an exact strip, its edge's image, are not held to that. Where one bends so tightly that
+    /// the full check lists it, the report names the edge it is ruled off, the smallest radius read and its
     /// place ([`WarningKind::FarEdgeBendsTightly`]).
     pub done: Done<NoItems>,
     /// What each operand stands for.
@@ -2084,7 +2088,7 @@ fn planned(
         if let Some(slot) = bends.get_mut(k)
             && let Some(bend) = slot
         {
-            if bend.radius < zone && !given {
+            if !bend.over && !given {
                 return refused(StripRefusal::BendsTooTightly {
                     strip: k,
                     radius: bend.radius,

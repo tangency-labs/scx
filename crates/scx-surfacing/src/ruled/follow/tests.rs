@@ -13,7 +13,7 @@ use super::super::clear::{Asked, clear};
 use super::super::{
     Edge, RuledStrip, Rulings, StripError, StripRefusal, planned, without_smooth_joints,
 };
-use super::{Knots, Way, knots_for, rung};
+use super::{Knots, Way, knots_for, over, rung, tightest};
 
 /// A grant of all there is less this much or less sets the stop on the way ([`late`]).
 const LATE: u64 = 1 << 32;
@@ -178,4 +178,74 @@ fn a_long_list_of_no_handles_is_paid_for() {
         assert_eq!(e.kind(), scx_num::error::ErrorKind::Cancelled, "{e}");
         assert_eq!(open.used(), 1);
     }
+}
+
+/// The curve with these derivatives' coefficients in powers of `t` on `[0, 1]`, in the plane, a cubic.
+fn from_rates(x: [f64; 3], y: [f64; 3]) -> NurbsCurve<3> {
+    let poles = |[a, b, c]: [f64; 3]| {
+        let legs = [a, a + 0.5 * b, a + b + c].map(|q| q / 3.0);
+        [0.0, legs[0], legs[0] + legs[1], legs[0] + legs[1] + legs[2]]
+    };
+    let (x, y) = (poles(x), poles(y));
+    let knots = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+    NurbsCurve::new(knots, (0..4).map(|i| [x[i], y[i], 0.0]).collect(), None).unwrap()
+}
+
+/// The least radius read at places of `c`, and whether the radius is proved to be 1e-5 or more
+/// between them too, with the radius told then.
+fn bend(c: &NurbsCurve<3>) -> (f64, bool, f64) {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut bend = tightest(c, c, &mut budget, &stop).unwrap();
+    let read = bend.radius;
+    over(c, 1e-5, &mut bend, &mut budget, &stop).unwrap();
+    (read, bend.over, bend.radius)
+}
+
+/// A bend between two of the places it is read at is found by the bound, from either end, and with
+/// weights; a place the curve stands still at is not passed for a straight one.
+#[test]
+fn a_bend_between_the_places_read_is_found() {
+    // the velocity (e, 1000 s) with s = t - 0.37: a radius of e^2 / 1000 at s = 0
+    let dip = |e: f64| from_rates([e, 0.0, 0.0], [-370.0, 1000.0, 0.0]);
+    let weighted = |c: &NurbsCurve<3>| {
+        NurbsCurve::new(
+            c.knot_vector().clone(),
+            c.points().to_vec(),
+            Some(vec![1.0, 1.0 + 1e-9, 1.0, 1.0]),
+        )
+        .unwrap()
+    };
+    for (e, holds) in [(0.099, false), (0.101, true), (1.0, true)] {
+        let c = dip(e);
+        for (name, c) in [
+            ("as drawn", c.clone()),
+            ("reversed", c.reversed()),
+            ("weighted", weighted(&c)),
+        ] {
+            let (read, over, told) = bend(&c);
+            assert!(read > 1e-3, "{name} {e}: {read:e}");
+            assert_eq!(over, holds, "{name} {e}");
+            assert_eq!(told < 1e-5, !holds, "{name} {e}: {told:e}");
+        }
+    }
+    // straight, and standing still at 0.37
+    let still = from_rates([0.37 * 0.37, -0.74, 1.0], [0.0; 3]);
+    let (read, over, _) = bend(&still);
+    assert!(read > 1.0 && !over, "{read:e}");
+    let straight = from_rates([1.0, 0.0, 0.0], [0.0; 3]);
+    assert!(bend(&straight).1);
+}
+
+/// The bound is paid and polled before each piece, and its work grows with the spans.
+#[test]
+fn bounding_a_bend_ends_where_told() {
+    let used = [300, 1200].map(|count| {
+        let c = dense(count, false, 0.0);
+        ends_where_told(c.knots().len() as u64 / 16 + 1, &|budget, stop| {
+            let mut bend = tightest(&c, &c, &mut Budget::unlimited(), &Stop::new())?;
+            over(&c, 1e-5, &mut bend, budget, stop)?;
+            Ok(bend.over)
+        })
+    });
+    assert!(used[1] <= 4 * used[0] + 4, "{used:?}");
 }
