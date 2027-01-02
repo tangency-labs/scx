@@ -27424,12 +27424,13 @@ fn once_on_one(
     // cuts them where that face ends. A part it does not take ([`InsertError::Unrolled`]) goes to the
     // routes below, which refuse the rail that leaves the face, by the size that keeps to it where one
     // does; there a turn the corner's own tests take is built or refused as ever, and one only the trim
-    // builds is refused as a corner no closed form takes
-    // perf: PF12247: at a turn of two straight chamfers only: their two sections and one point told
-    // against the face; where the rails meet off it, the trim's Booleans
+    // builds is refused as a corner no closed form takes. So is a rail of two straight blends that
+    // passes the far end of the corner's third edge, a side shorter than it reaches (row PF12081)
+    // perf: PF12247, PF12081: at a turn of two straight blends only: their two sections, and one point
+    // of two chamfers told against the face; where a rail is off, the trim's Booleans
     if built
         && two.is_none()
-        && let Some(o) = crate::crease::mitre_off(body, plan, asks, budget, cx)?
+        && let Some(o) = crate::crease::turn_off(body, plan, asks, budget, cx)?
     {
         let mark = cx.scratch.owed_mark();
         match crate::crease::crease(body, plan, asks, o, budget, cx) {

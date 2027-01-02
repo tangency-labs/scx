@@ -7828,12 +7828,21 @@ pub(crate) fn runs_on_at_turn(
 /// face (row `PF12247`: round the back of a slot in a post, the corner its top's chamfers mitre at
 /// lies past the post's rim), as the overflow of one of them: the face ends there in more pieces
 /// than its rails, which the crease trim cuts. Read from the two sections before anything is built.
-/// `None` where every such turn's rails meet on the face, or none is read.
+///
+/// Or the first turn of two straight blends, chamfers or rounds, one of whose other rails meets
+/// the corner's third edge at its far end or past it (row `PF12081`): a short edge that the top's
+/// blend passes on its way to the next side, while the upright's still leaves some of the side
+/// between them. That rail ends on an edge that is not at the corner, whatever the angle the next
+/// side turns by, so no trim of the third edge holds its end ([`past_third`]). The third edge is
+/// convex: about a concave one, a pocket's upright as long as its rim's rounds are wide, the blends
+/// turn.
+///
+/// `None` where every such turn's rails meet on the face and end on the third edge, or none is read.
 ///
 /// # Errors
 ///
 /// [`InsertError`] only where the budget runs out or the call is stopped.
-pub(crate) fn mitre_off(
+pub(crate) fn turn_off(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -7846,7 +7855,7 @@ pub(crate) fn mitre_off(
     let mut chain_of: Option<BTreeMap<EdgeId, usize>> = None;
     for c in plan.corners() {
         // two corners an asked edge at most, each read by the plan already: a turn is paid for
-        let (&[a, b], [_], v) = (c.blended(), c.others(), c.vertex()) else {
+        let (&[a, b], &[third], v) = (c.blended(), c.others(), c.vertex()) else {
             continue;
         };
         if c.kind() != CornerKind::Turn {
@@ -7866,17 +7875,10 @@ pub(crate) fn mitre_off(
             chain_of = Some(of);
         }
         let mut pair = Vec::with_capacity(2);
+        let mut chords = true;
         for e in [a, b] {
             budget.charge(1)?;
-            let line = body.edge(e).is_some_and(|e| {
-                matches!(
-                    e.shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Line(_),
-                        ..
-                    }
-                )
-            });
+            let line = straight(body, e, tol, budget, cx.stop)?;
             let of = chain_of
                 .as_ref()
                 .and_then(|of| of.get(&e))
@@ -7884,9 +7886,11 @@ pub(crate) fn mitre_off(
                 .filter(|(_, p)| line && p.bend() == Bend::Convex)
                 .and_then(|(k, p)| Some((k, p.ask(), asks.get(p.ask())?)))
                 .filter(|(_, _, ask)| {
-                    ask.section == Section::Chord && !matches!(ask.size, Size::Law(_))
+                    matches!(ask.section, Section::Chord | Section::Circle)
+                        && !matches!(ask.size, Size::Law(_))
                 });
             let Some((chain, at, ask)) = of else { break };
+            chords &= ask.section == Section::Chord;
             let nets = Nets::default();
             let Ok(r) = section(
                 body, chain, at, ask, e, false, &nets, &mut flats, budget, cx,
@@ -7907,6 +7911,18 @@ pub(crate) fn mitre_off(
             .filter(|(i, _)| r.walls.get(*i).is_some_and(Option::is_none))
             .and_then(|(i, j)| Some((*r.faces.get(i)?, *fr.get(i)?, *fo.get(j)?)));
         let Some((face, p, q)) = feet else { continue };
+        for (r, d, feet) in [(r, dr, fr), (o, d, fo)] {
+            if let Some(off) = past_third(body, r, (v, third), (d, feet), face, tol)
+                && straight(body, third, tol, budget, cx.stop)?
+                && crate::carry_on::concave_edge(body, third, chord(body, third), budget, cx)?
+                    == Some(false)
+            {
+                return Ok(Some(off));
+            }
+        }
+        if !chords {
+            continue;
+        }
         // `p + s dr` on the other rail, `q` along `d`: square to `d` in the plane they share
         let across = dr - d * dr.dot(d);
         let l = across.dot(across);
@@ -7928,6 +7944,65 @@ pub(crate) fn mitre_off(
         }
     }
     Ok(None)
+}
+
+/// Whether the edge `e` is straight within `tol`, a spline drawn straight among them: a unit paid
+/// before each pole is read.
+fn straight(
+    body: &Brep,
+    e: EdgeId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return Ok(false);
+    };
+    let line = curve.line_within_paid(*interval, tol, || pay(budget, stop, 1))?;
+    Ok(line.is_some())
+}
+
+/// The length of the edge `e` from end to end, the size its bend is read at.
+fn chord(body: &Brep, e: EdgeId) -> f64 {
+    body.edge(e)
+        .map_or(0.0, |e| (e.end().point() - e.start().point()).length())
+}
+
+/// The overflow of the blend `r` at the turn `v`, away from it along `d` with its feet at `feet`,
+/// where its rail on the face it does not share (`shared` is the turn's own) meets the line of the
+/// corner's `third` edge, taken as straight, at that edge's far end, within `tol`, or past it
+/// ([`turn_off`]).
+fn past_third(
+    body: &Brep,
+    r: &Round,
+    (v, third): (VertexId, EdgeId),
+    (d, feet): (Vec3, [Vec3; 2]),
+    shared: FaceId,
+    tol: f64,
+) -> Option<Overflow> {
+    let side = r.faces.iter().position(|f| *f != shared)?;
+    // on a wall that bends the foot is off the rail's own line on it
+    r.walls.get(side).filter(|w| w.is_none())?;
+    let (&face, foot) = (r.faces.get(side)?, *feet.get(side)?);
+    let edge = body
+        .edge(third)
+        .filter(|e| e.fins().any(|f| f.face == face))?;
+    let (at, far) = match edge.ends() {
+        [a, b] if a == v && b != v => (a, b),
+        [a, b] if b == v && a != v => (b, a),
+        _ => return None,
+    };
+    let run = body.vertex(far)?.point() - body.vertex(at)?.point();
+    let len = run.length();
+    let u = run * (1.0 / len);
+    // the third edge's part square to the rail, in the plane they share
+    let across = u - d * u.dot(d);
+    let l = across.dot(across);
+    (len > 0.0 && l > 1e-12 && foot.dot(across) / l >= len - tol).then_some(Overflow::Off {
+        chain: r.chain,
+        edge: r.edge,
+        face,
+    })
 }
 
 /// The plane cutting `r`'s region at its end vertex `v` (module docs), `ahead` where it ends

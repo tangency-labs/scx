@@ -774,6 +774,7 @@ mod shelf_smooth;
 mod short_arc_left_sharp;
 mod short_edge_mitre;
 mod short_end;
+mod short_side_turn;
 mod shoulder_onto_torus;
 mod side_closed_by_its_neighbours;
 mod side_edge_turn;
