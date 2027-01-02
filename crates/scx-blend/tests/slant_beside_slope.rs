@@ -47,7 +47,7 @@ struct Part {
 
 impl Part {
     fn new(degrees: f64, turned: bool) -> Self {
-        let fall = scx_num::fmath::tan(degrees.to_radians());
+        let fall = fmath::tan(degrees.to_radians());
         Self { fall, turned }
     }
 
@@ -324,7 +324,7 @@ fn a_ledge_before_a_flat_wall_or_a_round_post() {
     let mut walls = Vec::new();
     for lean in [30.0_f64, 60.0, 80.0, 90.0, 100.0, 120.0] {
         let angle = lean.to_radians();
-        let (s, c) = (scx_num::fmath::sin(angle), scx_num::fmath::cos(angle));
+        let (s, c) = (fmath::sin(angle), fmath::cos(angle));
         let h = core::f64::consts::FRAC_1_SQRT_2;
         let (out, along) = (Vec3::new(h * s, h * s, c), Vec3::new(h, -h, 0.0));
         let foot = Point3::new(16.0, 16.0, 10.0);
