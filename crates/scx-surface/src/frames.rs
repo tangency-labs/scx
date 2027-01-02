@@ -88,6 +88,17 @@ impl Rotation {
         Self(first.0.map(|col| self.apply(col)))
     }
 
+    /// The angle of the turn from this rotation to `other` (radians, 0 to pi).
+    #[must_use]
+    pub fn angle_to(&self, other: &Self) -> f64 {
+        // over the three columns `|R - I|^2 = 8 sin^2(angle / 2)`
+        let square: f64 = (self.0.iter().zip(&other.0))
+            .map(|(a, b)| (*a - *b).length_squared())
+            .sum();
+        let half = (square / 8.0).sqrt().min(1.0);
+        2.0 * fmath::atan2(half, (1.0 - half * half).sqrt())
+    }
+
     /// The inverse: the transpose.
     #[must_use]
     pub fn inverse(&self) -> Self {
