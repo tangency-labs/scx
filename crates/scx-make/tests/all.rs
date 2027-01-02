@@ -341,6 +341,7 @@ mod sweep_turn_planes;
 mod sweep_two_of_one_circle;
 mod sweep_two_rails;
 mod tangent_chain;
+mod thin_ball_band;
 mod thread_at_hole_seam;
 mod thread_both_hands;
 mod thread_chamfered_start;

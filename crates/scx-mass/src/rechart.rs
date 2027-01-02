@@ -283,10 +283,14 @@ pub(crate) fn value(face: Face<'_>, flux: Flux) -> Option<Ivl> {
         miss = miss + i(r.miss);
         rho = rho.max(r.rho);
     }
-    // Loops that are all slits (or retrace their circle) bound nothing, so the face is the
-    // whole sphere: the cap
+    // Arcs that turn no way in all bound a thin part of the sphere or all but that part (a thin
+    // band whose loop runs along a seam, a lune). The turns do not tell which: the cells do.
+    if !rings.is_empty() && rings.iter().all(|r| r.turns == 0) {
+        return None;
+    }
+    // Loops that are all slits bound nothing, so the face is the whole sphere: the cap
     // about the north pole grown to the south one.
-    if rings.iter().all(|r| r.turns == 0) {
+    if rings.is_empty() {
         sum = sum
             + closed::rect_on(
                 surface,
