@@ -2191,10 +2191,11 @@ fn leaning_plane(lean: f64, aside: f64) -> (Frame, Point2, [[f64; 2]; 2]) {
 }
 
 /// A leaning section whose nearest point to a bend's axis is no vertex: a circle with its seam at
-/// several places, drawn either way, or the middle of a straight side. Nearer than the resolution
-/// it would leave a hole round the axis that is thinner than that, and is refused; a little
-/// farther it builds. A whole ring is asked only where the section leans about the way to the
-/// axis: any other is swept as if it stood upright, before the walls see it.
+/// several places, drawn either way, or the middle of a straight side. It is refused where the
+/// length or the width of its rail there is not proved above the resolution (at 5e-6 a whole
+/// ring's width is the resolution itself, and a tie is refused too); a little farther it builds.
+/// A whole ring is asked only where the section leans about the way to the axis: any other is
+/// swept as if it stood upright, before the walls see it.
 #[test]
 fn a_leaning_section_nearer_a_bends_axis_than_the_resolution_is_refused() {
     use scx_num::frame::Sense;

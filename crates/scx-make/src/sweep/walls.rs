@@ -1610,8 +1610,10 @@ fn nearest_inside(run: Run, place: &Place, s: &Segment) -> Option<Point3> {
 }
 
 /// Every edge along a piece is provably longer than its accuracy (SW1), and so is the way round an
-/// arc piece of a leaning section's point nearest its axis, which need not be a vertex: nearer, the
-/// walls would leave a hole there that the resolution reads as none ([`nearest_inside`]).
+/// arc piece of a leaning section's point nearest its axis, which need not be a vertex
+/// ([`nearest_inside`]). What counts is the rail's length and its width there, `2 d sin(min(|angle|,
+/// pi) / 2)` at `d` from the axis, not `d` alone: a point `1e-5` off builds a whole ring and is
+/// refused on a bend of 0.8 rad, where its rail is `8e-6` long.
 fn check_rail_lengths(
     runs: &[Run],
     sections: &[Place],
