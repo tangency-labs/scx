@@ -3190,7 +3190,7 @@ fn a_disc_stays_only_with_all_of_its_rim() {
             let at = Frame::new(Point3::new(3.0, 0.0, z), n, Vec3::X).unwrap();
             let with = [(lid.id(), Surface::Plane(scx_surface::Plane::new(at)))];
             let request = Request::Supports(&with);
-            let budget = &mut scx_num::budget::Budget::unlimited();
+            let budget = &mut Budget::unlimited();
             stays(&post.body, lid.id(), request, budget, &Stop::new()).unwrap()
         };
         assert!(stands(20.0, Vec3::Z) && stands(20.0, Vec3::Z * -1.0));
