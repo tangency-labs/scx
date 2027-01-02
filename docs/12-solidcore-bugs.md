@@ -11389,3 +11389,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run with every fix on): `LoopGapOpen`, `EdgeVanishes`, or `NotSolidBecause(PointersInvalid)`. Of 173 such shells with the ball's axis upright it builds 114, all right (the middle exactly on the edge among them), and refuses 59; none is wrong.
 - scx (PF12021): builds the sizes above, Full clean; with the middle on the edge or the corner and wall 1 or -1 also with the ball's poles and its seam in twelve places.
 - Row: none. Evidence: scx-offset `tests/ball_on_an_edge_shell.rs`.
+
+### `bowed-edge-round-sharp-at-roof`
+
+- Input: a front edge bowed and under a sloping roof: x -2..2, `x^2 / 400` < y < 2, z -2..0, cut off above the roof z = -0.25 (y - 0.96); its bowed upper front edge rounded by 1, with or without a ball cut out of the strip first.
+- Truth: 14.398575, the ball of radius 1 on the front and the roof rolled along the edge (integrated by hand).
+- solidcore (pin b30d8bc706, run in the case lab on the same part with its front a sweep): 14.574159 without the ball and 14.569822 with it, valid, the round cut off at the roof in a sharp edge.
+- scx: 14.398575 with and without the ball. Until #4726 the ball gave 14.569824.
+- Row: PF13998. Evidence: scx-blend `tests/bitten_round.rs`.

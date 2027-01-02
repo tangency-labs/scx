@@ -49,6 +49,7 @@ mod between_tapered;
 mod between_touching;
 mod between_touching_beside;
 mod bevel_split_ends;
+mod bitten_round;
 mod blend_end_over_two_faces;
 mod blend_ends;
 mod blend_ends_on_cone;
