@@ -526,8 +526,19 @@ pub(super) trait Rules: Sized {
 
     /// The rules' critical test of a square with box `bbox`, after the rim test and before
     /// the graph test; `None` passes the square on.
-    fn critical(&self, _cell: &Cell<'_, Self>, _q: &Square, _bbox: &Extent3d) -> Option<Critical> {
-        None
+    ///
+    /// # Errors
+    ///
+    /// The caller's limits, as the screen's.
+    fn critical(
+        &self,
+        _cell: &Cell<'_, Self>,
+        _q: &Square,
+        _bbox: &Extent3d,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<Option<Critical>, Halt<Self::Error>> {
+        Ok(None)
     }
 
     /// The field and weight power of a proved saddle square the screen put within the margin
@@ -1374,6 +1385,9 @@ enum Class {
     Split,
     /// Split, its squares in a loop ([`Critical::Loop`]).
     Loop,
+    /// A loop's square whose field and weight power are made again about it ([`Critical::Ring`]), to
+    /// be classified on those as one in the loop.
+    Ring(Bounded, Bounded),
     /// A rim square whose zeros are its rim edge ([`RimSpan`]).
     Rim(RimSpan),
     /// A rim square at a corner of the cell whose zeros are its two rim edges there
@@ -1476,6 +1490,11 @@ pub(super) enum Critical {
     /// the coincidence too), and no other contact is in the square. Split, and every square
     /// split from it is in the loop ([`Square::in_loop`]): traced as graphs, else split.
     Loop,
+    /// A loop as [`Critical::Loop`], so small that the piece's field cannot show it: its rounding
+    /// hides the slope beside the zeros, or the floor comes before its squares are graphs. The
+    /// field is made again over the square, about its middle ([`Rules::about`]), and the loop is
+    /// traced on that.
+    Ring,
     /// In a loop's square, the field past the exact threshold over the whole square, of
     /// either sign: no zero of the exact field in it. Dropped.
     Signed,
@@ -1766,11 +1785,18 @@ impl<R: Rules> Cell<'_, R> {
         // point, so no curve runs along its rim: a touch on the rim is found (or refined
         // toward) as one inside, before the rim is refused.
         if let Some(b) = &bbox {
-            match self.rules.critical(self, q, b) {
+            match self.rules.critical(self, q, b, budget, stop)? {
                 Some(Critical::Clear | Critical::Signed) => return Ok((Class::Drop, bbox)),
                 Some(Critical::Touch(n)) => return Ok((Class::Touch(n), bbox)),
                 Some(Critical::Refine) => return Ok((Class::Split, bbox)),
                 Some(Critical::Loop) => return Ok((Class::Loop, bbox)),
+                Some(Critical::Ring) => {
+                    budget.charge(1)?;
+                    stop.check()?;
+                    let made = self.square_uv(q).and_then(|uv| self.rules.about(self, &uv));
+                    let class = made.map_or(Class::Loop, |m| Class::Ring(m.g, m.wk));
+                    return Ok((class, bbox));
+                }
                 None => {}
             }
         }
@@ -1853,6 +1879,12 @@ impl<R: Rules> Cell<'_, R> {
             }
             return Err(self.stall(StallWhy::EdgeOn, q, bbox));
         }
+        // On a field made about a loop ([`Critical::Ring`]) both slopes are signed also where one
+        // is next to nothing, beside the lines through the loop's middle. Read along that one, the
+        // curve is split until nothing but rounding is left; along the other it is a graph at once.
+        if q.in_loop && q.local && self.steeper_in_s(q) {
+            return Ok((Class::Graph(false), bbox));
+        }
         if strict_sign(&q.g.deriv_v()).is_some() {
             return Ok((Class::Graph(true), bbox));
         }
@@ -1901,6 +1933,17 @@ impl<R: Rules> Cell<'_, R> {
             return Err(self.stall(StallWhy::EdgeOn, q, bbox));
         }
         Ok((Class::Split, bbox))
+    }
+
+    /// Whether `g_s` is strictly signed over `q` and places the zero set better than `g_t` does: an
+    /// error of the field moves the curve less far in space along `s` than along `t`.
+    fn steeper_in_s(&self, q: &Square) -> bool {
+        let least = |b: &Bounded| {
+            (Ivl::new(b.f.min_coefficient(), b.f.max_coefficient()) + Ivl::new(-b.err, b.err)).mig()
+        };
+        let (gs, gt) = (least(&q.g.deriv_u()), least(&q.g.deriv_v()));
+        let [ju, jv] = self.j;
+        gs > 0.0 && ju * self.uv.x_length() * gt < jv * self.uv.y_length() * gs
     }
 
     /// A proved saddle square within the margin, about to stall [`StallWhy::EdgeOn`] or to be
@@ -4904,6 +4947,18 @@ impl Trace {
                 };
                 return self.take(cell, q, budget, stop);
             }
+            Class::Ring(g, wk) => {
+                self.memo.add_local(&q, g.clone());
+                let q = Square {
+                    g,
+                    wk: Some(wk),
+                    hess: None,
+                    in_loop: true,
+                    local: true,
+                    ..q
+                };
+                return self.take(cell, q, budget, stop);
+            }
             Class::Graph(over_s) => {
                 self.graph.push((q, over_s));
                 self.boxes.push(bbox);
@@ -5041,7 +5096,10 @@ fn split_into<R: Rules>(
         && bbox
             .as_ref()
             .is_some_and(|b| cell.rules.keeps_apart(cell, q, b));
-    if (!saddle && !apart && cell.rules.at_floor(cell.size(q), bbox.as_ref()))
+    // A loop proved on a field made about it ([`Critical::Ring`]) has a slope everywhere but at its
+    // least point, where the field is signed: its squares split on past the floor, to graphs.
+    let ring = q.in_loop && q.local;
+    if (!saddle && !apart && !ring && cell.rules.at_floor(cell.size(q), bbox.as_ref()))
         || q.level >= MAX_LEVEL
     {
         return Err(cell.stall(StallWhy::Unresolved, q, bbox));

@@ -194,6 +194,7 @@ mod rim_point_contact;
 mod rim_touch_hole;
 mod rim_turn;
 mod ring_and_rod_coarse;
+mod ring_and_rod_touch;
 mod ring_lenses;
 mod ring_on_rod;
 mod ring_union;
