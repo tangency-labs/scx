@@ -15726,7 +15726,8 @@ fn the_holes_beside_a_ball_are_walked_once() {
     });
     let [few, some, many] = took;
     assert_eq!(many - some, 4 * (some - few), "{took:?}");
-    assert!(some - few <= 96 * 20, "{took:?}");
+    // Twenty for the question, and one for the hole's bound where thin sides of polygons are looked for.
+    assert!(some - few <= 96 * 21, "{took:?}");
 }
 
 /// What the rim of [`disk_with_a_rim_in_two`] runs on.
