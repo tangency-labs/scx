@@ -43,7 +43,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::bezier::patch_on;
 use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Cylinder, Plane, RecognizeKinds, Surface, recognize_kinds};
+use scx_surface::{Cylinder, Definition, Plane, RecognizeKinds, Surface, recognize_kinds};
 
 use super::held::Held;
 use super::{Covered, Work, absent, covered, pay, pay_uses};
@@ -679,6 +679,27 @@ fn pieces_clear(work: &mut Work<'_, '_>, fills: &[Fill], f: FaceId) -> Result<bo
     Ok(!us.is_empty() && !vs.is_empty())
 }
 
+/// The control points of a turn's net where it is built over the quarters a box meets: no more than two
+/// turns' ([`Surface::to_nurbs`]).
+const ROUND: usize = 17;
+
+/// The most control points of the net a surface that is none is turned into
+/// over at most one turn, known without making it: the net a procedural surface stores, or the one built
+/// anew where the box leaves that one's parameters. 0 for an analytic kind, whose net has a few whatever it
+/// is.
+fn most_points(s: &Surface) -> usize {
+    let Surface::Procedural(p) = s else {
+        return 0;
+    };
+    let anew = match p.definition() {
+        // (a conic generator is built over its own quarters too)
+        Definition::Revolution(r) => r.generator_points().max(ROUND).saturating_mul(ROUND),
+        Definition::Extrusion(_) => 2 * ROUND,
+        _ => 0,
+    };
+    anew.max(p.net().points().points().len())
+}
+
 /// The exact net of the surface of `face`, the parameters that hold the face, and how far the face and
 /// its rim may stand off it there. `None` where the surface has none or the parameters are not bounded.
 /// Paid for before it is read.
@@ -695,6 +716,10 @@ fn net_of(
     } else {
         pay_uses(work, face, WALKS)?;
         let over = face.uv_cover();
+        let most = most_points(face.surface());
+        pay(work, most)?;
+        #[cfg(test)]
+        super::tests::visits(most);
         over.map(|o| (crate::blend::one_turn(face.surface(), o), 0.0))
     };
     let Some((over, off)) = held else {
