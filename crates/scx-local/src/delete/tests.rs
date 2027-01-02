@@ -5153,9 +5153,9 @@ fn a_mouths_net_is_paid_before_it_is_read() {
 }
 
 /// PF14096. The mouth as a spline turned about the hole's axis, its generator of 0, 20 or 90 knots more: the net
-/// it is turned into is paid for before it is made. The face's box passes the cut of the net the surface stores,
-/// by a rounding or by a good part of a turn, so one is built anew. The payment covers the stored one as well,
-/// and no grant short of it starts the work.
+/// it is turned into is paid for before it is made. The face's box passes the cut of the net the surface stores
+/// by a rounding, so one is built anew. The payment covers the stored one as well, and one over a box that
+/// passes the cut by a good part of a turn; no grant short of it starts the work.
 #[test]
 fn a_turned_mouth_is_paid_before_it_is_made_a_net() {
     use super::chord::clear_by_pieces;
@@ -5163,60 +5163,54 @@ fn a_turned_mouth_is_paid_before_it_is_made_a_net() {
     let doc = Document::default();
     let (flat, cone, round) = mouth_in_a_corner(1.);
     let at = 20. + 6. / 2.0_f64.sqrt();
-    for start in [0., 0.3] {
-        for knots in [0_u32, 20, 90] {
-            let mut body = scx_bodyq::nurbs_twin_of(&flat, &[cone]).unwrap().body;
-            let Surface::Nurbs(net) = body.face(cone).unwrap().surface() else {
-                panic!("a net");
-            };
-            let over = net.domain();
-            let along = over.y_interval();
-            let mut line = net.iso(ParamAxis::U, over.x_min()).unwrap();
-            for i in 0..knots {
-                let t = along.min() + along.length() * (f64::from(i) + 0.234) / f64::from(knots);
-                line = line.insert_knot(t, 1).unwrap();
-            }
-            let turned = |line: NurbsCurve<3>| {
-                let from = Point3::new(at, at, 8.);
-                Revolution::new(&Curve::Nurbs(Arc::new(line)), along, from, Vec3::Z).unwrap()
-            };
-            let line = turned(line.clone()).turned_curve(&line, start).unwrap();
-            let surface = Surface::from(Procedural::new(turned(line)).unwrap());
-            let mut d = body.edit();
-            d.face_mut(cone).unwrap().surface = surface;
-            body = d.finish(&doc).unwrap().0;
-            let face = body.face(cone).unwrap();
-            let Surface::Procedural(p) = face.surface() else {
-                panic!("a turned spline");
-            };
-            let over = face.uv_cover().unwrap();
-            assert!(p.net_over(&over).is_none(), "{over:?}");
-            let past = (-over.x_min()).max(over.x_max() - 1.);
-            assert_eq!(past > 0.2, start > 0., "{over:?}");
-            let stored = p.net().points().points().len() as u64;
+    for knots in [0_u32, 20, 90] {
+        let mut body = scx_bodyq::nurbs_twin_of(&flat, &[cone]).unwrap().body;
+        let Surface::Nurbs(net) = body.face(cone).unwrap().surface() else {
+            panic!("a net");
+        };
+        let over = net.domain();
+        let along = over.y_interval();
+        let mut line = net.iso(ParamAxis::U, over.x_min()).unwrap();
+        for i in 0..knots {
+            let t = along.min() + along.length() * (f64::from(i) + 0.234) / f64::from(knots);
+            line = line.insert_knot(t, 1).unwrap();
+        }
+        let (line, from) = (Curve::Nurbs(Arc::new(line)), Point3::new(at, at, 8.));
+        let turned = Revolution::new(&line, along, from, Vec3::Z).unwrap();
+        let mut d = body.edit();
+        d.face_mut(cone).unwrap().surface = Surface::from(Procedural::new(turned).unwrap());
+        body = d.finish(&doc).unwrap().0;
+        let face = body.face(cone).unwrap();
+        let Surface::Procedural(p) = face.surface() else {
+            panic!("a turned spline");
+        };
+        let over = face.uv_cover().unwrap();
+        assert!(p.net_over(&over).is_none(), "{over:?}");
+        let over = crate::blend::one_turn(face.surface(), over);
+        let mut poles = p.net().points().points().len() as u64;
+        for by in [0., 0.3, -0.6] {
+            let (lo, hi) = (over.x_min() + by, over.x_max() + by);
+            let over = Extent2d::from_bounds(lo, over.y_min(), hi, over.y_max()).unwrap();
             let over = crate::blend::one_turn(face.surface(), over);
             let made = face.surface().to_nurbs(&over).unwrap();
-            let poles = made.points().points().len() as u64;
-            assert!(poles >= 9 * (2 + u64::from(knots)), "{poles}");
-            let run = |limit: u64| {
-                let (mut budget, stop) = (Budget::new(limit), Stop::new());
-                counted(|| {
-                    let res = doc.resolution();
-                    let of = (res, res.xsect().mm());
-                    let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
-                    clear_by_pieces(&mut work, &[cone], &[round], &BTreeMap::new())
-                })
-            };
-            let (out, most) = run(u64::MAX);
-            assert!(out.unwrap().contains(&cone), "{start} {knots}");
-            assert!(
-                most >= poles.max(stored),
-                "{most} paid for {poles}, {stored}"
-            );
-            for limit in [0, 14, 32, poles / 2, poles, most - 1, most] {
-                let (out, made) = run(limit);
-                assert!(out.unwrap_err().spent() && made == 0, "{knots}: {limit}");
-            }
+            poles = poles.max(made.points().points().len() as u64);
+        }
+        assert!(poles > 9 * (2 + u64::from(knots)), "{poles}");
+        let run = |limit: u64| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            counted(|| {
+                let res = doc.resolution();
+                let of = (res, res.xsect().mm());
+                let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
+                clear_by_pieces(&mut work, &[cone], &[round], &BTreeMap::new())
+            })
+        };
+        let (out, most) = run(u64::MAX);
+        assert!(out.unwrap().contains(&cone), "{knots}");
+        assert!(most >= poles, "{most} paid for {poles}");
+        for limit in [0, 14, 32, poles / 2, poles, most - 1, most] {
+            let (out, made) = run(limit);
+            assert!(out.unwrap_err().spent() && made == 0, "{knots}: {limit}");
         }
     }
 }
