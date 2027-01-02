@@ -134,7 +134,7 @@ use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part,
     ShellWhy, WallLimit,
 };
-use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
+use crate::join::{Join, Offset, Passed, gate_new, note_said, offset_body_by};
 use crate::landing::{Choose, landed};
 use crate::pinch::Pinched;
 use crate::regions::{Route, by_regions};
@@ -6377,6 +6377,19 @@ fn solid_outset(
 /// not finite, [`OffsetUnsupported::Sheet`] ([`SheetWhy`](crate::SheetWhy)) for a sheet of several faces or a face not on a
 /// plane, [`OffsetError::Defect`].
 pub fn offset_sheet(
+    body: &Brep,
+    distance: Length,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let before = cx.scratch.charged();
+    let done = sheet_moved(body, distance, join, cx)?;
+    note_said(&done, before, cx);
+    Ok(done)
+}
+
+/// [`offset_sheet`], not all it says of its work noted in the scratch.
+fn sheet_moved(
     body: &Brep,
     distance: Length,
     join: Join,

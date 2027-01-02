@@ -278,6 +278,25 @@ fn an_elliptic_rim_grown_past_its_curvature_stays_refused() {
     assert!(grown(&x, 4.0).is_err());
 }
 
+/// The work a grown solid says is on the balance of a caller that meters it, once: one with a hole that fills, the
+/// reading of its dimples with it, and one grown piece by piece.
+#[test]
+fn a_grown_solid_is_paid_by_a_caller_that_meters_it() {
+    let doc = Document::default();
+    for x in [
+        holed(20.0, 4.0, 3.0, -5.0),
+        holed(20.0, 4.0, 3.0, 3.0),
+        block([0.0; 3], [20.0, 20.0, 4.0]),
+    ] {
+        let mut own = PlainCx::new();
+        let (cx, mut budget) = (&mut own.cx(&doc), Budget::unlimited());
+        let grown = cx.metered(&mut budget, |cx| offset_sheet(&x, mm(4.0), Join::Round, cx));
+        let Done { report, .. } = grown.unwrap();
+        assert!(report.work > 0);
+        assert_eq!(budget.used(), report.work);
+    }
+}
+
 /// The work such an outset says is the least limit that makes it, the plane found over each rim and the
 /// foot read on its skin with it: down to the apex, and down to a raised floor.
 #[test]

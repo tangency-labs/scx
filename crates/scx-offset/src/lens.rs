@@ -138,8 +138,9 @@
 
 use std::collections::BTreeSet;
 
+use scx_base::error::ErrorKind;
 use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point_under, convex_along};
-use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
+use scx_brep::op::{Closure, Cx, Done, Mm, Report, UsedUp};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
@@ -157,7 +158,7 @@ use scx_surface::Surface;
 use crate::blends::charged;
 use crate::consumed::extent;
 use crate::error::{OffsetError, OffsetUnsupported};
-use crate::join::Offset;
+use crate::join::{Offset, counted};
 use crate::thin::{net_cover, net_hull, outward_plane};
 use crate::used_up::{End, Left, Tip, spread};
 
@@ -525,8 +526,8 @@ fn line_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
 /// The body with its lens deleted, where `body` has a lens whose offset by `asks` is empty
 /// (module docs): its moved neighbours' meet lies wholly below its moved plane, by
 /// [`meet_top`], or within its moved sphere or cylinder, by [`round_lens`]. `None` where
-/// there is no such lens. The look is on `budget`, its work noted in the scratch; the deletion's is in
-/// the cut's own report.
+/// there is no such lens. The look and the deletion are on `budget` and noted in the scratch, so the cut's
+/// own report says no work.
 ///
 /// # Errors
 ///
@@ -543,7 +544,8 @@ pub(crate) fn empty(
     let Some((lens, side)) = found else {
         return Ok(None);
     };
-    let deleted = scx_local::delete_picks_alone(body, &[lens], cx);
+    let cut = |cx: &mut Cx<'_>| scx_local::delete_picks_alone(body, &[lens], cx);
+    let deleted = counted(budget, cx, cut, |d| Some(&d.report))?;
     let closed = charged(cx, budget, |budget, stop| match body.face(lens) {
         Some(f) => shut(&mut end, f, budget, stop),
         None => Ok(None),
@@ -551,9 +553,14 @@ pub(crate) fn empty(
     let mut cut = deleted.map_err(|e| match e {
         LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
         LocalError::Stopped => OffsetError::Stopped,
+        e if e.kind() == ErrorKind::Exhausted => OffsetError::Exhausted,
         e => OffsetError::Local(e),
     })?;
     cut.report.closed = closed?.into_iter().collect();
+    cut.report = Report {
+        work: 0,
+        ..cut.report
+    };
     Ok(Some(Lens {
         cut,
         face: lens,
@@ -2773,8 +2780,12 @@ mod tests {
             let cx = &mut own.cx_stopping(&doc, stop);
             let lens = empty(&b, &asks, &mut budget, cx);
             assert_eq!(cx.scratch.unreported(), 0);
-            // the deletion is an operation of its own, which notes its work too
-            assert!(cx.scratch.charged() >= budget.used());
+            // the deletion with it, which the cut's own report leaves out
+            assert_eq!(cx.scratch.charged(), budget.used());
+            if let Ok(Some(Lens { cut, .. })) = &lens {
+                let Report { work, .. } = cut.report;
+                assert_eq!(work, 0);
+            }
             (lens.map(|l| l.map(|l| l.face)), budget.used())
         };
         let (lens, cost) = look(u64::MAX, &go);
