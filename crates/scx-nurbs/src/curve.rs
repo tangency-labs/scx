@@ -724,6 +724,44 @@ impl<const D: usize> NurbsCurve<D> {
         ))
     }
 
+    /// The curve on the fewest of its spans that hold `lo..hi` with a knot past each end that is
+    /// not the domain's, where that is at most half the curve; else `None`. Cutting a knot in
+    /// reads and writes the `degree` spans beside it alone, so a cut at `lo` or `hi` gives the
+    /// same bits on it as on the curve. `lo < hi`, both in the domain.
+    // perf: two searches and a copy of the spans in between. A curve cut into its pieces one by one
+    // costs its length, not the length times the pieces.
+    pub(crate) fn around(&self, lo: f64, hi: f64) -> Result<Option<Self>> {
+        let (p, knots, domain) = (self.degree(), self.knots(), self.domain());
+        let from = if lo > domain.min() {
+            knots.partition_point(|&k| k < lo).saturating_sub(p + 1)
+        } else {
+            0
+        };
+        // One past the last control point.
+        let to = if hi < domain.max() {
+            knots.partition_point(|&k| k <= hi)
+        } else {
+            self.points.len()
+        };
+        if 2 * to.saturating_sub(from) > self.points.len() {
+            return Ok(None);
+        }
+        let near = knots.get(from..=to + p).ok_or(MISSING_POINT)?;
+        let near = KnotVector::new(p, near.to_vec())?;
+        let cut = match &self.rational {
+            None => {
+                let points = self.points.get(from..to).ok_or(MISSING_POINT)?;
+                Self::new(near, points.to_vec(), None)?
+            }
+            Some(r) => {
+                let weighted = r.weighted.get(from..to).ok_or(MISSING_POINT)?;
+                let weights = r.weights.get(from..to).ok_or(MISSING_POINT)?;
+                Self::from_homogeneous(near, weighted.to_vec(), weights.to_vec())?
+            }
+        };
+        Ok(Some(cut))
+    }
+
     /// The one polynomial (or rational) piece the curve is on `[a, b]`, its parameter counted
     /// from `a`: the piece at `s` is the curve at `a + s`, for `s` in `[0, b - a]`.
     ///
