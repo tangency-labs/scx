@@ -48,12 +48,12 @@ use scx_num::qp::{QpOutcome, dual_qp_until};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::net_turns_back;
 
-use super::super::affine::{AffineFundamentals, AffinePatch};
+use super::super::affine::{AffineFundamentals, AffinePatch, multiplying};
 use super::super::graph::{DEPTH, Frame, GraphFill, frame};
 use super::super::sector::{Curvatures, SectorRows};
 use super::super::{
     GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis, bilinear_quad, central_quads,
-    combine, line, monomials, powers, product, programme,
+    combine, count_of, line, monomials, powers, product, programme, solving,
 };
 use super::rows::hom_at;
 use super::{
@@ -462,6 +462,7 @@ pub(crate) fn curved_fill(
     };
     let (a, b) = eq;
     let size = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    work.products(solving(b.len(), unknowns))?;
     let a = Matrix::from_row_major(b.len(), unknowns, a)
         .map_err(|_| defect("the fill's conditions"))?;
     let Some(AffineSolutions { origin, directions }) =
@@ -472,10 +473,10 @@ pub(crate) fn curved_fill(
     if directions.is_empty() {
         return not_certified();
     }
-    let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
+    let (gm, g) = energy(&patches, e, unknowns, &origin, &directions, work)?;
     let mut curv = Vec::with_capacity(patches.len());
     for (patch, &kp) in patches.iter().zip(&ks) {
-        curv.push(ruled(patch, e, kp, strict)?);
+        curv.push(ruled(patch, e, kp, strict, work)?);
     }
     let rows = SectorRows::new(
         &patches,
@@ -484,6 +485,7 @@ pub(crate) fn curved_fill(
         &origin,
         &directions,
         strict.factor,
+        work,
     )?;
     let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.budget, work.stop).map_err(programme)?;
     let QpOutcome::Solved(t) = solve.outcome else {
@@ -940,14 +942,22 @@ fn energy(
     unknowns: usize,
     origin: &[f64],
     directions: &[Vec<f64>],
+    work: &mut Work<'_>,
 ) -> Result<(Matrix, Vec<f64>), FillError> {
     let free = directions.len();
+    let places = GAUSS.len() * GAUSS.len();
     let mut gm = vec![0.0; free * free];
     let mut g = vec![0.0; free];
     let mut unit = vec![0.0; unknowns];
     for patch in patches {
+        // the rows of the net, and of it moved by each share: at each place six sums over it for
+        // each of four columns, and its own differences
+        let net = patch.base.pts.len();
+        work.products(count_of(&[patch.shares.len() + 1, net, 24 * places + 32]))?;
         let base = energy_rows(&patch.base)?;
         let le = base.len();
+        // each row put over the free unknowns, then over their pairs
+        work.products(count_of(&[le, free + 1, patch.shares.len() + free / 2 + 1]))?;
         // B's rows and c over this patch's unknowns
         let mut bm = vec![0.0; le * free];
         let mut cv = base.clone();
@@ -1040,8 +1050,14 @@ fn projection(net: &HomNet, e: Vec3) -> Result<[Bounded; 4], FillError> {
 /// Ruling (a)'s matrix of a patch, affine in the unknowns (`w^3 (l, m, n) + |k| o J` where
 /// `k < 0`, `J` the projection's first form; `(l, m, n)` where not), with `o`'s sign
 /// certified; [`PlanarFillRefusal::MayFold`] where it is not.
-fn ruled(patch: &AffinePatch, e: Vec3, k: f64, strict: Strict) -> Result<Curvatures, FillError> {
-    let af = patch.fundamentals(e)?;
+fn ruled(
+    patch: &AffinePatch,
+    e: Vec3,
+    k: f64,
+    strict: Strict,
+    work: &mut Work<'_>,
+) -> Result<Curvatures, FillError> {
+    let af = patch.fundamentals(e, work)?;
     let side = certified_sign(
         &Bounded::exact(af.o.clone()),
         Strict {
@@ -1080,6 +1096,7 @@ fn ruled(patch: &AffinePatch, e: Vec3, k: f64, strict: Strict) -> Result<Curvatu
                 .map_err(algebra)?,
         );
         for qt in shares {
+            work.products(multiplying(&w3, qt))?;
             out.push(w3.mul_wide(qt).map_err(algebra)?);
         }
     }

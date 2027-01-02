@@ -52,8 +52,8 @@ use super::affine::AffinePatch;
 use super::sector::{SectorRows, curvatures};
 use super::{
     FacePlane, FillSide, GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis,
-    bilinear_quad, central_quads, certify, combine, line, monomials, powers, product, programme,
-    rail_end, raised, scaled_row, shift_sides, with_next,
+    bilinear_quad, central_quads, certify, combine, count_of, line, monomials, powers, product,
+    programme, rail_end, raised, scaled_row, shift_sides, solving, with_next,
 };
 use crate::fill::{FillError, defect};
 
@@ -224,14 +224,14 @@ pub(crate) fn graph_fill(
     let patches = patches(&rails, &domain, &frame, DEGREE)?;
     let unknowns = monomials(DEGREE).count();
     let Some(AffineSolutions { origin, directions }) =
-        on_faces(&patches, &local, &frame, unknowns)?
+        on_faces(&patches, &local, &frame, unknowns, work)?
     else {
         return not_certified();
     };
     if directions.is_empty() {
         return not_certified();
     }
-    let Ok(mut curv) = curvatures(&patches, e, DEPTH)? else {
+    let Ok(mut curv) = curvatures(&patches, e, DEPTH, work)? else {
         return Err(refuse(PlanarFillRefusal::MayFold));
     };
     // a patch at a sharp edge's end is bent as its quotients are (`certify`, module docs)
@@ -248,8 +248,8 @@ pub(crate) fn graph_fill(
             }
         }
     }
-    let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
-    let mut rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions, 1.0)?;
+    let (gm, g) = energy(&patches, e, unknowns, &origin, &directions, work)?;
+    let mut rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions, 1.0, work)?;
     if let Some((at, height)) = held {
         // the fill's height there, h, is linear in the unknowns: -h >= -height
         let powers: Vec<f64> = monomials(DEGREE)
@@ -673,6 +673,7 @@ fn on_faces(
     local: &[FillSide],
     frame: &Frame,
     unknowns: usize,
+    work: &mut Work<'_>,
 ) -> Result<Option<AffineSolutions>, FillError> {
     let n = local.len();
     let (mut a, mut b) = (Vec::new(), Vec::new());
@@ -695,6 +696,7 @@ fn on_faces(
         }
     }
     let size = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    work.products(solving(b.len(), unknowns))?;
     let a = Matrix::from_row_major(b.len(), unknowns, a)
         .map_err(|_| defect("the fill's conditions"))?;
     Ok(affine_solutions(&a, &b, 1.0e-9 * (1.0 + size)))
@@ -710,13 +712,20 @@ fn energy(
     unknowns: usize,
     origin: &[f64],
     directions: &[Vec<f64>],
+    work: &mut Work<'_>,
 ) -> Result<(Matrix, Vec<f64>), FillError> {
     let free = directions.len();
+    let places = GAUSS.len() * GAUSS.len();
     let mut gm = vec![0.0; free * free];
     let mut g = vec![0.0; free];
     let ec = e.to_array();
     let mut ae = vec![0.0; unknowns];
     for patch in patches {
+        // at each place six sums over the net for each share, and nine rows of the energy, each over
+        // the unknowns for the origin and each direction and over the directions' pairs
+        let sums = count_of(&[6, patch.base.pts.len(), patch.shares.len() + 4]);
+        let rows = count_of(&[9, free + 1, unknowns + free / 2 + 1]);
+        work.products(sums.saturating_add(rows).saturating_mul(places as u64))?;
         let column = |c: usize| -> Vec<f64> {
             patch
                 .base

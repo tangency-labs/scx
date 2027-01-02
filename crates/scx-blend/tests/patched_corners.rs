@@ -12,7 +12,7 @@
 
 use scx_blend::{
     BlendAsk, BlendOptions, CornerPatchSpec, JumpBasis, OpenError, PatchedError, SetBack, Size,
-    blend_patched, blend_patched_sizes, blend_with,
+    blend_open, blend_patched, blend_patched_sizes, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin, VertexId};
@@ -23,7 +23,7 @@ use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_repair::Continuity;
+use scx_repair::{Continuity, RepairError, patch_loop};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
@@ -314,19 +314,20 @@ fn a_cancelled_search_names_nothing() {
 }
 
 /// Too small a budget is told as that, whether it runs out on the setbacks asked (2.5 builds)
-/// or while they are raised (2.2 and 2.3 are refused within it), and never as sizes or as none.
-/// Past the 4,221 units of the opening the work ends in the patch (row `PF9063`): that is no patch
-/// off its edges.
+/// or while they are raised (2.4 is refused within it), and never as sizes or as none.
+/// The opening takes most of it: that the patch tells a small budget too is asked of it alone
+/// ([`a_patch_out_of_budget_is_not_off_its_edges`]).
 #[test]
 fn a_search_out_of_budget_names_nothing() {
     let c = case(40.0, false);
     for (asked, blend, limits) in [
         (2.5, ErrorKind::Exhausted, &[4_400, 6_100, 16_000][..]),
-        // some 46,500 at least, all that it reports: each fill tried pays for its programme by its size. It
-        // was 2,211 while that was one unit
-        (2.3, ErrorKind::Refused, &[50_000, 80_000]),
-        // 68,657 at least
-        (2.2, ErrorKind::Refused, &[70_000, 80_000]),
+        // refused on 24,733 units, and a build that the search needs then takes more than these
+        (2.4, ErrorKind::Unsupported, &[25_000, 29_000]),
+        // the fills tried pay by their size: 264,421 units before 2.3 is refused, 307,307 for 2.2. Each
+        // build has the whole budget, so with that much the search finds its setbacks
+        (2.3, ErrorKind::Exhausted, &[50_000, 80_000]),
+        (2.2, ErrorKind::Exhausted, &[80_000]),
     ] {
         for &limit in limits {
             let doc = Document::default();
@@ -343,4 +344,36 @@ fn a_search_out_of_budget_names_nothing() {
             );
         }
     }
+}
+
+/// The patch on the opened corner, on a budget of its own: whatever part of its work the budget ends
+/// in, the patch says so. A distance from an edge that is not settled is no patch off its edges (row
+/// `PF9063`).
+#[test]
+fn a_patch_out_of_budget_is_not_off_its_edges() {
+    let c = case(40.0, false);
+    let opened = with_cx(|cx| blend_open(&c.body, &c.asks, &c.set_back(2.5), cx).unwrap());
+    let edges: Vec<EdgeId> = opened.holes[0].edges.iter().map(|e| e.edge).collect();
+    let patch = |limit: u64| {
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = &opened.done.body;
+        let got = patch_loop(body, &edges, Continuity::G2, &[], 0.0, &mut cx);
+        got.map(|p| p.done.report.work)
+    };
+    let whole = patch(u64::MAX).unwrap();
+    // from 310 units on the distances from the edges are measured. The patch reports the work of steps
+    // that have the budget each to itself, so a little less than that can build it: as it is without
+    // a limit
+    let parts = (0..12).map(|k| whole * k / 12);
+    for limit in [0, 310, 1_000].into_iter().chain(parts) {
+        match patch(limit) {
+            Err(RepairError::Exhausted { .. }) => {}
+            Ok(work) if 2 * limit > whole => assert_eq!(work, whole, "{limit}"),
+            got => panic!("{limit} of {whole}: {got:?}"),
+        }
+    }
+    assert_eq!(patch(whole).unwrap(), whole);
 }

@@ -5,12 +5,53 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_algo::bernstein::Bernstein2;
+use scx_make::PatchError;
+use scx_num::budget::{Budget, Stop};
 use scx_num::qp::{QpError, QpRows};
 use scx_num::vector3d::Vec3;
 
-use super::{DIRECTIONS, SectorRows, curvatures};
-use crate::planar_fill::HomNet;
+use super::{Curvatures, DIRECTIONS, SectorRows, curvatures};
+use crate::fill::FillError;
 use crate::planar_fill::affine::AffinePatch;
+use crate::planar_fill::{HomNet, Work};
+
+/// The curvatures of `patches` along `e`, none of which folds.
+fn curved(patches: &[AffinePatch], e: Vec3) -> Vec<Curvatures> {
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let work = &mut Work { budget, stop };
+    curvatures(patches, e, 6, work).unwrap().unwrap()
+}
+
+/// The rows of `patches` over `particular + sum_f t_f directions[f]`, within `limit`, and what they
+/// charged.
+fn rows_within(
+    patches: &[AffinePatch],
+    curv: &[Curvatures],
+    kernel: &[Option<f64>],
+    particular: &[f64],
+    directions: &[Vec<f64>],
+    limit: u64,
+) -> (Result<SectorRows, FillError>, u64) {
+    let (mut budget, stop) = (Budget::new(limit), &Stop::new());
+    let work = &mut Work {
+        budget: &mut budget,
+        stop,
+    };
+    let rows = SectorRows::new(patches, curv, kernel, particular, directions, 1.0, work);
+    (rows, budget.charged())
+}
+
+/// [`rows_within`] no limit.
+fn rows_of(
+    patches: &[AffinePatch],
+    curv: &[Curvatures],
+    kernel: &[Option<f64>],
+    particular: &[f64],
+    directions: &[Vec<f64>],
+) -> SectorRows {
+    let rows = rows_within(patches, curv, kernel, particular, directions, u64::MAX);
+    rows.0.unwrap()
+}
 
 /// A planar degree (2, 2) net over the unit square, moved along z by one unknown times the
 /// bump `u^2 + v^2` (Bernstein coefficients `b_i + b_j`, `b = (0, 0, 1)`).
@@ -52,9 +93,9 @@ fn met(rows: &[(Vec<f64>, f64)], t: f64) -> bool {
 fn a_bump_is_convex_one_way_only() {
     let patches = [bump()];
     let e = Vec3::new(0.0, 0.0, 1.0);
-    let curv = curvatures(&patches, e, 6).unwrap().unwrap();
+    let curv = curved(&patches, e);
     assert_eq!(curv[0].side.abs(), 1.0);
-    let rows = SectorRows::new(&patches, &curv, &[None], &[0.0], &[vec![1.0]], 1.0).unwrap();
+    let rows = rows_of(&patches, &curv, &[None], &[0.0], &[vec![1.0]]);
     // 4 pieces, the fan of 16 directions and its closing one in pairs
     // at the largest degrees of l, m and n
     let (dp, dq) = curv[0]
@@ -77,8 +118,8 @@ fn a_bump_is_convex_one_way_only() {
 fn the_scan_finds_every_violated_row() {
     let patches = [bump()];
     let e = Vec3::new(0.0, 0.0, 1.0);
-    let curv = curvatures(&patches, e, 6).unwrap().unwrap();
-    let rows = SectorRows::new(&patches, &curv, &[Some(0.3)], &[0.0], &[vec![1.0]], 1.0).unwrap();
+    let curv = curved(&patches, e);
+    let rows = rows_of(&patches, &curv, &[Some(0.3)], &[0.0], &[vec![1.0]]);
     let taken = vec![false; rows.slot_count()];
     for t in [-1.0, -1.0e-3, 0.0, 1.0e-3, 1.0] {
         let mut row = Vec::new();
@@ -103,14 +144,46 @@ fn the_scan_finds_every_violated_row() {
     }
 }
 
+/// The rows' coefficients are paid for by their size before they are made: four times the free
+/// unknowns cost about four times as much, and each limit short of the cost ends as out of budget.
+#[test]
+fn the_rows_pay_for_their_coefficients() {
+    let patches = [bump()];
+    let curv = curved(&patches, Vec3::new(0.0, 0.0, 1.0));
+    let within = |free: usize, limit| {
+        rows_within(
+            &patches,
+            &curv,
+            &[None],
+            &[0.0],
+            &vec![vec![1.0]; free],
+            limit,
+        )
+    };
+    let (few, many) = (within(100, u64::MAX).1, within(400, u64::MAX).1);
+    assert!(
+        few >= 3 && many > 3 * few && many <= 4 * few,
+        "{few} {many}"
+    );
+    for limit in 0..many {
+        let (out, used) = within(400, limit);
+        assert!(
+            matches!(&out, Err(FillError::Patch(PatchError::Exhausted(x))) if x.limit == limit),
+            "{limit} of {many}"
+        );
+        assert!(used > limit && used <= many, "{used} of {limit}");
+    }
+    assert!(within(400, many).0.is_ok());
+}
+
 /// The scan pays for a patch's bounds before them and for each row before it is built, so one that
 /// can't pay for a row builds no more.
 #[test]
 fn the_scan_pays_for_each_row_before_it_is_built() {
     let patches = [bump()];
     let e = Vec3::new(0.0, 0.0, 1.0);
-    let curv = curvatures(&patches, e, 6).unwrap().unwrap();
-    let rows = SectorRows::new(&patches, &curv, &[None], &[0.0], &[vec![1.0]], 1.0).unwrap();
+    let curv = curved(&patches, e);
+    let rows = rows_of(&patches, &curv, &[None], &[0.0], &[vec![1.0]]);
     let taken = vec![false; rows.slot_count()];
     let scan = |afford: usize| {
         let (before, mut asked) = (rows.rows_built(), Vec::new());
@@ -129,13 +202,14 @@ fn the_scan_pays_for_each_row_before_it_is_built() {
     // three values over one unknown and three weights a slot, then five products a row
     let slots = rows.slot_count();
     let bounds = 3 * (slots / (2 * DIRECTIONS) + slots) as u64;
-    assert_eq!(asked[0], bounds);
-    assert_eq!(asked[1..], vec![5; built]);
-    for afford in [0, 1, 3] {
+    // before both, the size of `y` and the row held beside the patches'
+    assert_eq!(asked[..2], [3, bounds]);
+    assert_eq!(asked[2..], vec![5; built]);
+    for afford in [0, 1, 2, 4] {
         let (out, _, built) = scan(afford);
         assert_eq!(
             (out, built),
-            (Err(QpError::Defect), afford.saturating_sub(1))
+            (Err(QpError::Defect), afford.saturating_sub(2))
         );
     }
 }
@@ -148,11 +222,9 @@ fn a_slack_that_overflows_is_not_taken_for_met() {
     let z = patch.shares[0].1.clone();
     patch.shares.push((1, z));
     let patches = [patch];
-    let curv = curvatures(&patches, Vec3::new(0.0, 0.0, 1.0), 6)
-        .unwrap()
-        .unwrap();
+    let curv = curved(&patches, Vec3::new(0.0, 0.0, 1.0));
     let ways = [vec![1.0, 0.0], vec![0.0, 1.0]];
-    let mut rows = SectorRows::new(&patches, &curv, &[None], &[0.0; 2], &ways, 1.0).unwrap();
+    let mut rows = rows_of(&patches, &curv, &[None], &[0.0; 2], &ways);
     rows.hold(vec![1.0, 1.0], 0.0);
     let taken = vec![false; rows.slot_count()];
     for t in [1.5e308, -1.5e308] {
@@ -184,14 +256,12 @@ fn a_held_row_whose_terms_cancel_past_the_doubles_is_not_taken_for_met() {
         let z = patch.shares[0].1.clone();
         patch.shares = (0..y.len()).map(|f| (f, z.clone())).collect();
         let patches = [patch];
-        let curv = curvatures(&patches, Vec3::new(0.0, 0.0, 1.0), 6)
-            .unwrap()
-            .unwrap();
+        let curv = curved(&patches, Vec3::new(0.0, 0.0, 1.0));
         let ways: Vec<Vec<f64>> = (0..y.len())
             .map(|f| (0..y.len()).map(|g| f64::from(u8::from(f == g))).collect())
             .collect();
         let at = vec![0.0; y.len()];
-        let mut rows = SectorRows::new(&patches, &curv, &[None], &at, &ways, 1.0).unwrap();
+        let mut rows = rows_of(&patches, &curv, &[None], &at, &ways);
         rows.hold(vec![1.0; y.len()], 0.0);
         let taken = vec![false; rows.slot_count()];
         let found = rows.violated(y, 0.0, &taken).unwrap();

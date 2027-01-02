@@ -178,15 +178,16 @@ fn a_concave_box_corner_is_filled_g1_too() {
     }
 }
 
-/// A budget that runs out in the programme is `Exhausted`, not a corner without a certified fill. The
-/// six nets' certificate takes one unit each after it.
+/// A budget that runs out in the set-up or in the programme is `Exhausted`, not a corner without a
+/// certified fill. The six nets' certificate takes one unit each after it.
 #[test]
 fn a_fill_out_of_budget_in_its_programme_is_exhausted() {
     let sides = corner([5.0; 3], [8.0; 3], 1.0);
     let (free, cost) = fill_within(&sides, u64::MAX);
     let programme = cost - 7;
+    let swept = (0..40).map(|k| cost * k / 40);
     assert!(programme > 500, "{programme}");
-    for limit in [0, 1, 2, programme / 2, programme, cost - 1] {
+    for limit in swept.chain([1, 2, programme, cost - 1]) {
         let out = fill_within(&sides, limit).0;
         assert!(
             matches!(&out, Err(FillError::Patch(PatchError::Exhausted(x))) if x.limit == limit),

@@ -37,7 +37,7 @@
 //! one way ([`certify`]); where no degree is, the least that builds.
 
 use scx_algo::bernstein::{Bernstein2, Bernstein3};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, PRODUCTS_A_UNIT, Stop};
 use scx_num::certified::above;
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares, triangular_factor};
 use scx_num::fmath;
@@ -324,6 +324,31 @@ impl Work<'_> {
         self.budget.charge(1).map_err(PatchError::Exhausted)?;
         Ok(())
     }
+
+    /// The `count` products that a fill's set-up is about to make, one unit for each
+    /// [`PRODUCTS_A_UNIT`] of them and for what is left, as its programme pays
+    /// ([`dual_qp_until`]).
+    pub(crate) fn products(&mut self, count: u64) -> Result<(), FillError> {
+        self.stop.check().map_err(|_| PatchError::Stopped)?;
+        self.budget
+            .charge(count.div_ceil(PRODUCTS_A_UNIT))
+            .map_err(PatchError::Exhausted)?;
+        Ok(())
+    }
+}
+
+/// The product of `sizes` as a count of products.
+pub(crate) fn count_of(sizes: &[usize]) -> u64 {
+    sizes
+        .iter()
+        .fold(1, |n, &size| n.saturating_mul(size as u64))
+}
+
+/// The products of solving `rows` equations in `columns` unknowns, by elimination
+/// ([`affine_solutions`]: a search and a reduction of the table for each pivot) or by reflections
+/// ([`least_squares`], [`triangular_factor`]: each column twice over the table).
+pub(crate) fn solving(rows: usize, columns: usize) -> u64 {
+    count_of(&[2, rows, columns, rows.min(columns)])
 }
 
 /// A fault of the polynomials' algebra: degrees and sizes are this module's own.
@@ -818,6 +843,7 @@ fn fair(
         }
     }
     let size = rhs.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    work.products(solving(rhs.len(), 3 * count))?;
     let a = Matrix::from_row_major(rhs.len(), 3 * count, a).map_err(solve)?;
     let Some(AffineSolutions { origin, directions }) =
         affine_solutions(&a, &rhs, 1e-9 * (1.0 + size))
@@ -827,7 +853,16 @@ fn fair(
     if directions.is_empty() {
         return Ok(None);
     }
-    let triangle = energy(maps, count)?;
+    let triangle = energy(maps, count, work)?;
+    let k = directions.len();
+    // the triangle's `count + 3` rows over each direction and the origin, for each coordinate;
+    // then at most 12 rows on the walls for each side, and the least squares
+    let wide = count + 3;
+    work.products(
+        count_of(&[3, wide, k + 1, count])
+            .saturating_add(count_of(&[12, sides.len(), k + 1, 3, count]))
+            .saturating_add(solving(3 * wide, k)),
+    )?;
     let (mut m, mut r) = (Vec::new(), Vec::new());
     for c in 0..3 {
         let part =
@@ -840,7 +875,6 @@ fn fair(
             r.push(-(dot(row, &origin) + row.get(count + c).unwrap_or(&0.0)));
         }
     }
-    let k = directions.len();
     let (c, b) = wall_rows(sides, maps, count, &origin, &directions)?;
     let m = Matrix::from_row_major(r.len(), k, m).map_err(solve)?;
     let Some(least) = least_squares(&m, &r, 1e-12) else {
@@ -856,6 +890,7 @@ fn fair(
     let free = if met {
         least
     } else {
+        work.products(count_of(&[r.len(), k, k + 1]))?;
         let (mut gm, mut g) = (vec![0.0; k * k], vec![0.0; k]);
         for (row, rr) in m.as_slice().chunks(k).zip(&r) {
             for ((gi, gmi), &ri) in g.iter_mut().zip(gm.chunks_mut(k)).zip(row) {
@@ -1034,9 +1069,12 @@ fn at(map: &PatchMap, x: &[f64], count: usize) -> HomNet {
 /// The bending energy's triangle: of a coordinate's coefficients, then the fixed nets' x, y and
 /// z parts, each a column, so the energy of a coordinate is the squared length of the triangle
 /// times them.
-fn energy(maps: &[PatchMap], count: usize) -> Result<Matrix, FillError> {
+fn energy(maps: &[PatchMap], count: usize, work: &mut Work<'_>) -> Result<Matrix, FillError> {
     let mut rows = Vec::new();
+    let places = GAUSS.len() * GAUSS.len();
     for map in maps {
+        // six sums over the net for each column at each place
+        work.products(count_of(&[6, places, map.fixed.pts.len(), count + 4]))?;
         let part = |c: usize| -> Vec<f64> {
             let h = map.fixed.pts.iter();
             h.map(|h| h.get(c).copied().unwrap_or(0.0)).collect()
@@ -1061,6 +1099,7 @@ fn energy(maps: &[PatchMap], count: usize) -> Result<Matrix, FillError> {
         }
     }
     let columns = count + 3;
+    work.products(solving(rows.len() / columns, columns))?;
     let a = Matrix::from_row_major(rows.len() / columns, columns, rows)
         .map_err(|_| defect("the fill's bending energy"))?;
     triangular_factor(&a).ok_or(defect("the fill's bending energy"))
