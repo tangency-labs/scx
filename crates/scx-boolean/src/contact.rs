@@ -7190,7 +7190,8 @@ fn run_end(
 }
 
 /// Whether the foot `at` on `surface` lies in `over`, by any of its lifts: a foot is found on
-/// the surface's own chart, whose cut may run through the middle of `over`.
+/// the surface's own chart, whose cut may run through the middle of `over`. A side of `over` itself
+/// is not told from a place a rounding outside it: `over` is a cell grown by a reach.
 fn lies_over(surface: &Surface, over: &Extent2d, at: Point2) -> bool {
     let d = surface.domain();
     let holds = |x: f64, period: Option<f64>, lo: f64, hi: f64| match period {
@@ -8321,7 +8322,7 @@ mod lying_tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Plane, Surface, Torus, grown_by};
 
-    use super::lying_through;
+    use super::{lies_over, lying_through};
 
     const REACH: f64 = 1e-5;
     const RADIUS: f64 = 10.0;
@@ -8333,6 +8334,30 @@ mod lying_tests {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap()
+    }
+
+    /// A point on the side of a cylinder's cell lies over the cell as [`lying_through`] asks it, grown by the
+    /// reach: a foot a bit before the side, which the period would turn past the other, is inside the growth.
+    #[test]
+    fn a_point_on_a_cell_s_side_lies_over_it_at_every_angle() {
+        let wall = Surface::Cylinder(
+            Cylinder::new(frame(), Length::from_mm(RADIUS), Sense::Forward).unwrap(),
+        );
+        for deg in 1..=360 {
+            let a = f64::from(deg).to_radians();
+            let cell = Extent2d::from_bounds(a, 0.0, a + 0.2, 1.0).unwrap();
+            let grown = grown_by(&wall, cell, REACH);
+            for u in [a, a + 0.2] {
+                for v in [0.0, 0.5, 1.0] {
+                    let p = wall.point(Point2::new(u, v));
+                    let foot = wall
+                        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap()
+                        .into_foot();
+                    assert!(lies_over(&wall, &grown, foot.at), "{deg} degrees: {u}, {v}");
+                }
+            }
+        }
     }
 
     /// Two quadratic pieces over `[t[0], t[1]]` and `[t[1], t[2]]`, with their weights.
