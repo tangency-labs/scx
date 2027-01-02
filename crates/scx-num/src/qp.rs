@@ -18,7 +18,13 @@
 //! set, the rows violated at its solution added (the most violated first, up to [`BLOCK`] at a
 //! time) until none is. Its answer is the full programme's: a solution meets every row, and a
 //! working set with no solution is one the full set has none of either. [`dual_qp_until`] is the
-//! same solve, which a [`Stop`] ends.
+//! same solve within a [`Budget`], which a [`Stop`] ends.
+//!
+//! A solve charges one unit for its start, each step and each scan of the source (the
+//! [`QpWork::steps`] and the scans), and one for each [`PRODUCTS_A_UNIT`] products of them all.
+//! A charge comes before the work it pays for, so what a solve out of budget did past its charges is
+//! less than a unit. A step counts the rows that leave in it by their products only: there are no
+//! more of them than unknowns.
 //!
 //! | Rust | solidcore (`blend::blend_setback::qp`) |
 //! |---|---|
@@ -30,7 +36,7 @@
 
 use core::fmt;
 
-use crate::budget::Stop;
+use crate::budget::{Budget, Exhausted, PRODUCTS_A_UNIT, Stop};
 use crate::dense::{CholeskyError, cholesky_factor};
 use crate::error::ErrorKind;
 use crate::fmath;
@@ -107,6 +113,8 @@ pub enum QpError {
     Defect,
     /// The caller's [`Stop`] was set ([`dual_qp_until`]): it says nothing of the programme.
     Stopped,
+    /// The caller's [`Budget`] ran out ([`dual_qp_until`]): it says nothing of the programme.
+    Exhausted(Exhausted),
 }
 
 impl QpError {
@@ -117,6 +125,7 @@ impl QpError {
             Self::Dimensions => ErrorKind::Refused,
             Self::Defect => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Exhausted(x) => x.kind(),
         }
     }
 }
@@ -127,6 +136,7 @@ impl fmt::Display for QpError {
             Self::Dimensions => "a quadratic programme's dimensions do not match",
             Self::Defect => "a quadratic programme read past a table's end",
             Self::Stopped => "the caller stopped a quadratic programme",
+            Self::Exhausted(x) => return write!(f, "{x} in a quadratic programme"),
         })
     }
 }
@@ -134,6 +144,43 @@ impl fmt::Display for QpError {
 impl std::error::Error for QpError {}
 
 type Result<T> = core::result::Result<T, QpError>;
+
+/// `a * b` as a count of products: at the end of the count where it is past it.
+const fn products(a: usize, b: usize) -> u64 {
+    (a as u64).saturating_mul(b as u64)
+}
+
+/// The limits a solve works within, and what it has charged (module docs).
+struct Meter<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    /// The products since the last unit they filled.
+    rest: u64,
+}
+
+impl Meter<'_> {
+    /// Asks the stop alone.
+    fn poll(&self) -> Result<()> {
+        self.stop.check().map_err(|_| QpError::Stopped)
+    }
+
+    /// Asks for `products` about to be made, and for a unit of their own where they are a `step`.
+    fn charge(&mut self, step: bool, products: u64) -> Result<()> {
+        self.poll()?;
+        let sum = self.rest.saturating_add(products);
+        self.rest = sum % PRODUCTS_A_UNIT;
+        let units = sum / PRODUCTS_A_UNIT + u64::from(step);
+        self.budget.charge(units).map_err(QpError::Exhausted)
+    }
+
+    fn step(&mut self, products: u64) -> Result<()> {
+        self.charge(true, products)
+    }
+
+    fn part(&mut self, products: u64) -> Result<()> {
+        self.charge(false, products)
+    }
+}
 
 /// The element `i` of a table.
 fn at(m: &[f64], i: usize) -> Result<f64> {
@@ -256,6 +303,23 @@ pub trait QpRows {
         }
         Ok(out)
     }
+
+    /// [`violated`](QpRows::violated), its work paid for: `pay` takes the count of products about to
+    /// be made, and its error ends the scan. Here one a slot and unknown, all before the scan; a
+    /// source whose scan makes more, or skips most, says so as it goes.
+    ///
+    /// # Errors
+    /// As for [`violated`](QpRows::violated), and those of `pay`.
+    fn violated_paid(
+        &self,
+        y: &[f64],
+        tol: f64,
+        taken: &[bool],
+        pay: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Vec<(f64, usize)>> {
+        pay(products(self.slot_count(), y.len()))?;
+        self.violated(y, tol, taken)
+    }
 }
 
 /// The rows `C y >= b` of a dense `C`.
@@ -363,8 +427,8 @@ fn largest(v: &[f64]) -> f64 {
 
 impl State {
     /// The method's steps over the held rows `C y >= b` (`C` `m x n`, row-major), a row taken as
-    /// violated only past its own rounding bound ([`violation`]). `stop` is asked before and after
-    /// each scan of them and once a row that leaves.
+    /// violated only past its own rounding bound ([`violation`]). `meter` is asked before and after
+    /// each scan of them, and before each direction and each run of rotations.
     #[allow(clippy::many_single_char_names)]
     fn run(
         &mut self,
@@ -372,7 +436,7 @@ impl State {
         b: &[f64],
         tol: f64,
         steps: &mut usize,
-        stop: &Stop,
+        meter: &mut Meter<'_>,
     ) -> Result<QpOutcome> {
         let n = self.n;
         let m = b.len();
@@ -397,7 +461,7 @@ impl State {
         };
         let max_steps = 50 * (m + n) + 1000;
         for _ in 0..max_steps {
-            stop.check().map_err(|_| QpError::Stopped)?;
+            meter.step(products(m, n))?;
             *steps = steps.saturating_add(1);
             // perf: SD89, every held row is read again at each step (thousands of steps over
             // thousands of rows on large degenerate programmes); the rows are summed four
@@ -424,8 +488,10 @@ impl State {
             }
             let mut up = 0.0;
             loop {
-                stop.check().map_err(|_| QpError::Stopped)?;
                 let q = active.len();
+                // `d`, `z`, `r`, and `y` with its slack. No count of a step is past a `usize`: each
+                // is at most six times the length of `J`, a table of eight bytes an element
+                meter.part((n * (2 * n - q + 3) + q * q / 2) as u64)?;
                 for (c, dc) in d.iter_mut().enumerate() {
                     let mut s = 0.0;
                     for k in 0..n {
@@ -477,6 +543,7 @@ impl State {
                         return Ok(QpOutcome::Infeasible { proven: false });
                     }
                     // (a positive r_k comes here where u_k / r_k overflows: it proves nothing)
+                    meter.part(products(n + 2, q))?;
                     let mut sound = true;
                     let (mut resid, mut scale, mut bound) = (0.0_f64, 1.0_f64, 0.0);
                     // the largest sum of sizes of the terms of an `s`, and that of `bound`
@@ -522,6 +589,7 @@ impl State {
                 if t2 != f64::INFINITY && t == t2 {
                     // p joins: d[q + 1 ..] rotated into d[q], J's columns alike
                     let mut j = n.checked_sub(1).ok_or(QpError::Defect)?;
+                    meter.part((4 * n * j.saturating_sub(q)) as u64)?;
                     while j > q {
                         let (mut dj1, mut dj) = (at(&d, j - 1)?, at(&d, j)?);
                         let (cs, sn) = givens(&mut dj1, &mut dj);
@@ -549,6 +617,8 @@ impl State {
                 if drop >= active.len() {
                     return Err(QpError::Defect);
                 }
+                let turns = q - 1 - drop;
+                meter.part((4 * n * turns + 2 * turns * turns) as u64)?;
                 active.remove(drop);
                 u.remove(drop);
                 for i in 0..q {
@@ -586,34 +656,41 @@ impl State {
 /// [`QpError::Dimensions`] where `G` is not square, `g` not as long as its side, or a row not
 /// as long as `g`; [`QpError::Defect`] for the solver's own fault.
 pub fn dual_qp(gm: &Matrix, g: &[f64], rows: &impl QpRows, tol: f64) -> Result<Solve> {
-    dual_qp_until(gm, g, rows, tol, &Stop::new())
+    dual_qp_until(gm, g, rows, tol, &mut Budget::unlimited(), &Stop::new())
 }
 
-/// [`dual_qp`], asking `stop` before the setup, before and after each scan of `rows`, at each step
-/// of the dual method and before each row of the last look at a far `y`, and again before any
-/// outcome but [`QpOutcome::Solved`]: the same bits while it is clear.
+/// [`dual_qp`] within `budget`, charged in proportion to the work (module docs). `stop` is asked with
+/// each charge, so before the setup, each scan of `rows`, each step of the dual method and each row
+/// of the last look at a far `y`, and again after each scan and before any outcome but
+/// [`QpOutcome::Solved`]: the same bits where the budget holds and the stop is clear.
 ///
 /// # Errors
-/// As for [`dual_qp`], and [`QpError::Stopped`] where `stop` is found set.
+/// As for [`dual_qp`], [`QpError::Exhausted`] where `budget` runs out, and [`QpError::Stopped`]
+/// where `stop` is found set.
 pub fn dual_qp_until(
     gm: &Matrix,
     g: &[f64],
     rows: &impl QpRows,
     tol: f64,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solve> {
     let n = g.len();
     if gm.num_rows() != n || gm.num_columns() != n {
         return Err(QpError::Dimensions);
     }
-    stop.check().map_err(|_| QpError::Stopped)?;
     let before = rows.rows_built();
     let mut work = QpWork::default();
-    let outcome = solve(gm.as_slice(), g, rows, n, tol, &mut work, stop)?;
+    let mut meter = Meter {
+        budget,
+        stop,
+        rest: 0,
+    };
+    let outcome = solve(gm.as_slice(), g, rows, tol, &mut work, &mut meter)?;
     // the one way out for a programme without a solution, whatever ended it: a stop set by now is
     // told, and not taken for what the programme came to
     if !matches!(outcome, QpOutcome::Solved(_)) {
-        stop.check().map_err(|_| QpError::Stopped)?;
+        meter.poll()?;
     }
     work.rows_built = rows.rows_built().saturating_sub(before);
     Ok(Solve { outcome, work })
@@ -653,16 +730,21 @@ fn near(y: &[f64]) -> bool {
     4.0 * ((y.len() + 1) as f64 * f64::EPSILON) * size <= LIMIT
 }
 
+/// The products that [`shown`] pays for each unknown of a slot: the row built, and [`kept`], whose
+/// exact sums took the time of some 6 to 12 products an unknown where they were timed.
+const SHOWN: usize = 12;
+
 /// Whether each row of `rows` is met at `y` but for `tol` and [`LIMIT`], where
 /// [`QpRows::violated`] names none. At a `y` that is not [`near`], each row is built for it, those
-/// that `violated` skips too, and `stop` is asked before each slot.
-fn shown(rows: &impl QpRows, y: &[f64], tol: f64, stop: &Stop) -> Result<bool> {
+/// that `violated` skips too. Each slot is paid for before it is asked for its row, at [`SHOWN`]
+/// products an unknown, with a row or without.
+fn shown(rows: &impl QpRows, y: &[f64], tol: f64, meter: &mut Meter<'_>) -> Result<bool> {
     if near(y) {
         return Ok(true);
     }
     let mut row = Vec::new();
     for slot in 0..rows.slot_count() {
-        stop.check().map_err(|_| QpError::Stopped)?;
+        meter.part(products(SHOWN, y.len()))?;
         let Some(b) = rows.row(slot, &mut row) else {
             continue;
         };
@@ -678,11 +760,14 @@ fn solve(
     gm: &[f64],
     g: &[f64],
     rows: &impl QpRows,
-    n: usize,
     tol: f64,
     work: &mut QpWork,
-    stop: &Stop,
+    meter: &mut Meter<'_>,
 ) -> Result<QpOutcome> {
+    let n = g.len();
+    // `L` a sixth of `n^3`, `J` a half, and the minimum
+    let square = products(n, n);
+    meter.step(square.saturating_mul(n as u64) / 3 * 2 + 2 * square)?;
     let mut taken = vec![false; rows.slot_count()];
     let mut held = 0;
     let Some(mut state) = start(gm, g, n)? else {
@@ -695,14 +780,14 @@ fn solve(
     let mut sb: Vec<f64> = Vec::new();
     let mut row = Vec::new();
     for _ in 0..ROUNDS {
-        stop.check().map_err(|_| QpError::Stopped)?;
-        let mut violated = rows.violated(&y, tol, &taken)?;
-        stop.check().map_err(|_| QpError::Stopped)?;
+        meter.step(0)?;
+        let mut violated = rows.violated_paid(&y, tol, &taken, &mut |p| meter.part(p))?;
+        meter.poll()?;
         if violated.is_empty() {
             // an infinite `y` can meet a row, a NaN `tol` compares with no slack, and the rounding
             // of a far `y` can hide a miss of any size
             let finite = y.iter().all(|v| v.is_finite()) && !tol.is_nan();
-            return Ok(if finite && shown(rows, &y, tol, stop)? {
+            return Ok(if finite && shown(rows, &y, tol, meter)? {
                 QpOutcome::Solved(y)
             } else {
                 QpOutcome::Infeasible { proven: false }
@@ -710,6 +795,7 @@ fn solve(
         }
         // the pairs' order (slack, then slot) is total on distinct slots
         violated.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        meter.part(products(violated.len().min(BLOCK), n))?;
         for &(_, i) in violated.iter().take(BLOCK) {
             *taken.get_mut(i).ok_or(QpError::Defect)? = true;
             held += 1;
@@ -721,7 +807,7 @@ fn solve(
             sb.push(b);
         }
         work.peak_rows_held = work.peak_rows_held.max(held);
-        match state.run(&sc, &sb, tol, &mut work.steps, stop)? {
+        match state.run(&sc, &sb, tol, &mut work.steps, meter)? {
             QpOutcome::Solved(next) => y = next,
             other => return Ok(other),
         }

@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use scx_make::PatchError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -56,9 +57,14 @@ fn corner(radii: [f64; 3], setbacks: [f64; 3], sign: f64) -> Vec<FillSide> {
 }
 
 fn fill(sides: &[FillSide]) -> Result<super::GraphFill, FillError> {
-    let mut budget = Budget::unlimited();
+    fill_within(sides, u64::MAX).0
+}
+
+/// The fill within `limit`, and the work it charged.
+fn fill_within(sides: &[FillSide], limit: u64) -> (Result<super::GraphFill, FillError>, u64) {
+    let mut budget = Budget::new(limit);
     let stop = Stop::new();
-    graph_fill(
+    let out = graph_fill(
         sides,
         1.0e-9,
         None,
@@ -66,7 +72,8 @@ fn fill(sides: &[FillSide]) -> Result<super::GraphFill, FillError> {
             budget: &mut budget,
             stop: &stop,
         },
-    )
+    );
+    (out, budget.charged())
 }
 
 fn point(net: &HomNet, u: f64, v: f64) -> Point3 {
@@ -169,6 +176,25 @@ fn a_concave_box_corner_is_filled_g1_too() {
         eprintln!("concave {r:?} {s:?}: degree {}", f.degree);
         meets_its_sides(&sides, &f, r, s);
     }
+}
+
+/// A budget that runs out in the programme is `Exhausted`, not a corner without a certified fill. The
+/// six nets' certificate takes one unit each after it.
+#[test]
+fn a_fill_out_of_budget_in_its_programme_is_exhausted() {
+    let sides = corner([5.0; 3], [8.0; 3], 1.0);
+    let (free, cost) = fill_within(&sides, u64::MAX);
+    let programme = cost - 7;
+    assert!(programme > 500, "{programme}");
+    for limit in [0, 1, 2, programme / 2, programme, cost - 1] {
+        let out = fill_within(&sides, limit).0;
+        assert!(
+            matches!(&out, Err(FillError::Patch(PatchError::Exhausted(x))) if x.limit == limit),
+            "{limit} of {cost}: {out:?}"
+        );
+    }
+    let (made, used) = fill_within(&sides, cost);
+    assert_eq!((made.unwrap().nets, used), (free.unwrap().nets, cost));
 }
 
 #[test]

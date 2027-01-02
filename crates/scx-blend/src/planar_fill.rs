@@ -331,11 +331,12 @@ pub(crate) fn algebra(_: scx_num::NumError) -> FillError {
     defect("a fill patch's polynomials")
 }
 
-/// Why a fill's programme gave no outcome: the caller's stop, or its dimensions or a table read
-/// past its end, which are this module's own.
+/// Why a fill's programme gave no outcome: the caller's budget or stop, or its dimensions or a
+/// table read past its end, which are this module's own.
 pub(crate) fn programme(why: QpError) -> FillError {
     match why {
         QpError::Stopped => PatchError::Stopped.into(),
+        QpError::Exhausted(x) => PatchError::Exhausted(x).into(),
         QpError::Dimensions | QpError::Defect => defect("the fill's programme"),
     }
 }
@@ -345,7 +346,8 @@ pub(crate) fn programme(why: QpError) -> FillError {
 /// `work`: the least
 /// degree that builds and has it is taken; where none up to 9 has it, the least that builds,
 /// [`PlanarFill::shaped`] false (the pin's degree preference, `fill_hole_with` with its
-/// certificate and then without it, #13775, in one pass). Each degree is one unit of `work`.
+/// certificate and then without it, #13775, in one pass). Each degree is one unit of `work`, and
+/// its programme what that charges ([`dual_qp_until`]).
 ///
 /// # Errors
 ///
@@ -369,7 +371,7 @@ pub(crate) fn planar_fill(
     for degree in ACROSS..=MOST {
         work.unit()?;
         let maps = maps(&rows, &ngon, degree)?;
-        let Some(nets) = fair(sides, &maps, tolerance, work.stop)? else {
+        let Some(nets) = fair(sides, &maps, tolerance, work)? else {
             continue;
         };
         // a degree past one that built is tried only for its shape: a refusal of its own
@@ -799,7 +801,7 @@ fn fair(
     sides: &[FillSide],
     maps: &[PatchMap],
     tolerance: f64,
-    stop: &Stop,
+    work: &mut Work<'_>,
 ) -> Result<Option<Vec<HomNet>>, FillError> {
     let solve = |_| defect("the fill's equations");
     let count = maps.first().map_or(0, |m| m.adds.len());
@@ -866,7 +868,7 @@ fn fair(
         let gm = Matrix::from_row_major(k, k, gm).map_err(solve)?;
         let c = Matrix::from_row_major(b.len(), k, c).map_err(solve)?;
         let rows = DenseRows::new(&c, &b).ok_or(defect("the fill's wall rows"))?;
-        match dual_qp_until(&gm, &g, &rows, graph::QP_TOL, stop)
+        match dual_qp_until(&gm, &g, &rows, graph::QP_TOL, work.budget, work.stop)
             .map_err(programme)?
             .outcome
         {

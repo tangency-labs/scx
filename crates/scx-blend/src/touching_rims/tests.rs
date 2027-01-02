@@ -222,6 +222,36 @@ fn a_search_that_misses_is_on_the_blend_s_allowance() {
     assert_eq!(made.unwrap().done.report.work, charged);
 }
 
+/// The allowance of a pick with the readings before it is the operation's own: where it runs out, the
+/// scratch counts that ([`scx_brep::op::Scratch::overruns`], row `PF4948`), and where it has enough not.
+#[test]
+fn a_pick_out_of_budget_is_counted() {
+    let body = cube();
+    let asks = asked_at_1(vec![body.edges().next().unwrap().id()]);
+    let opts = BlendOptions::default();
+    let (mut built, mut missed) = (0, Vec::new());
+    for limit in 0..1_500 {
+        let ((made, overruns), _) = noted(Some(limit), |cx| {
+            let earlier = crate::plan::Earlier::default();
+            let made = crate::insert::picked_whole(&body, &asks, &opts, earlier, cx);
+            (
+                made.map(|_| ()).map_err(|e| e.kind()),
+                cx.scratch.overruns(),
+            )
+        });
+        match made {
+            Ok(()) => {
+                assert_eq!(overruns, 0, "{limit}");
+                built += 1;
+            }
+            Err(ErrorKind::Exhausted) if overruns == 0 => missed.push(limit),
+            Err(e) => assert_eq!(e, ErrorKind::Exhausted, "{limit}"),
+        }
+    }
+    assert!(built > 0);
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
 /// The rules of the options are walked at a step each, the one that decides them last, twice as many at twice
 /// the cost.
 #[test]

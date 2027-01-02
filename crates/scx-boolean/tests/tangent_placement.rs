@@ -8,10 +8,12 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_base::hash::mix;
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Contacts, Finding, Scope, check, contract};
+use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -466,49 +468,92 @@ fn a_shared_corner_keeps_the_runs_of_both() {
     assert_eq!(at.crossing_runs(), [own, other]);
 }
 
-/// The Boolean pays for the run it measures: with any grant it makes the same body or says that it
-/// is out of budget, and a stop ends it.
+/// A hash of the bits of a body's points, noted runs and curves, in the order the body has them: of a
+/// spline its knots, points and weights, of any other curve its ends and its middle.
+fn digest(body: &Brep) -> u64 {
+    let mut words = Vec::new();
+    let mut add = |xs: &[f64]| words.extend(xs.iter().map(|x| x.to_bits()));
+    for v in body.vertices() {
+        add(&v.point().to_array());
+        for run in v.crossing_runs() {
+            add(&run.at().to_array());
+            add(&[run.length().mm()]);
+        }
+    }
+    for e in body.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let over = [interval.min(), interval.mid(), interval.max()];
+        add(&over);
+        if let Curve::Nurbs(c) = curve {
+            add(c.knots());
+            add(c.points().as_flattened());
+            add(c.weights().unwrap_or_default());
+        } else {
+            for t in over {
+                add(&curve.point(t).to_array());
+            }
+        }
+    }
+    mix(&words)
+}
+
+/// The far drum less its bar on a grant of `limit` units, and the work reported.
+fn granted(proofs: Proofs, limit: u64, stop: &Stop) -> Result<(Brep, u64), BooleanError> {
+    let ([a, b], _) = far_pair();
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs).with_budget(limit);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+    boolean(&a, &b, BooleanOp::Subtract, &mut cx).map(|r| (r.body, r.report.work))
+}
+
+/// Without a limit the drum is to the bit what it was while the run's trace had half of the budget
+/// left: both hashes were taken on main at f8248331d6.
+#[test]
+fn the_drum_without_a_limit_is_the_same_to_the_bit() {
+    let made = [Proofs::Sample, Proofs::Prove]
+        .map(|proofs| digest(&granted(proofs, u64::MAX, &Stop::new()).unwrap().0));
+    assert_eq!(
+        made,
+        [0x5f4f_c32c_f89b_bd04, 0x3971_3364_04cb_bf8c],
+        "{made:#018x?}"
+    );
+}
+
+/// The Boolean pays for the run it measures: with any grant it makes the same body, with its run, or
+/// says that it is out of budget, and a stop ends it. In Sample the run has a trace of its own, and
+/// a grant from a third of the whole work to more than all of it once made the body without the run.
 #[test]
 fn a_short_grant_makes_the_same_drum_or_none() {
-    let ([a, b], by) = far_pair();
-    let doc = Document::default();
+    let by = place(1e5, true);
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        let ask = |limit: u64, stop: &Stop| {
-            let settings = Settings::new().with_proofs(proofs).with_budget(limit);
-            let mut scratch = Scratch::new();
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-            boolean(&a, &b, BooleanOp::Subtract, &mut cx).map(|r| r.body)
-        };
-        let whole = ask(u64::MAX, &Stop::new()).unwrap();
-        let faces = whole.faces().len();
-        let (mut refused, mut noted) = (0, 0);
-        for i in 4..=26 {
-            match ask(1 << i, &Stop::new()) {
-                Ok(body) => {
-                    assert_eq!(body.faces().len(), faces, "{proofs:?} 2^{i}");
-                    let v = body.vertex(at_touch(&body, &by)).unwrap();
-                    // A grant that ran out in the extra trace leaves no run, never another.
-                    if let [run] = v.crossing_runs() {
-                        let at = whole.vertex(at_touch(&whole, &by)).unwrap();
-                        assert_eq!([*run], at.crossing_runs(), "{proofs:?} 2^{i}");
-                        noted += 1;
-                    }
+        let (whole, work) = granted(proofs, u64::MAX, &Stop::new()).unwrap();
+        let want = digest(&whole);
+        the_run(&whole, at_touch(&whole, &by));
+        // The whole work is used up exactly at its end, and a unit less is short of it.
+        let near = [work - 1, work, work + 1];
+        let quarters = (1..=8).map(|k| work * k / 4);
+        let powers = (4..=26).map(|i| 1 << i);
+        for limit in near.into_iter().chain(quarters).chain(powers) {
+            match granted(proofs, limit, &Stop::new()) {
+                Ok((body, _)) => {
+                    assert_eq!(digest(&body), want, "{proofs:?} {limit}");
+                    the_run(&body, at_touch(&body, &by));
+                    assert!(limit >= work, "{proofs:?} {limit}");
                 }
                 Err(e) => {
-                    assert!(
-                        matches!(e, scx_boolean::BooleanError::Exhausted { .. }),
-                        "{proofs:?} 2^{i}: {e:?}"
-                    );
-                    refused += 1;
+                    assert_eq!(e, BooleanError::Exhausted { limit }, "{proofs:?}");
+                    assert!(limit < work, "{proofs:?} {limit}");
                 }
             }
         }
-        assert!(refused > 0 && noted > 0, "{proofs:?}: {refused}, {noted}");
         let stop = Stop::new();
         stop.set();
         assert!(matches!(
-            ask(u64::MAX, &stop),
-            Err(scx_boolean::BooleanError::Cancelled)
+            granted(proofs, u64::MAX, &stop),
+            Err(BooleanError::Cancelled)
         ));
     }
 }

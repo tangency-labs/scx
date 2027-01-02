@@ -183,7 +183,8 @@ pub(crate) struct Frame {
 
 /// The G1 fill of the rounds and planes of `sides`, in their cycle (module docs), within
 /// `tolerance`, passing `holds` on the corner's side where it is given and lies over the base
-/// points' polygon. The solve is one unit of `work`, and each net certified one more.
+/// points' polygon. The fill is one unit of `work`, its programme what that charges
+/// ([`dual_qp_until`]), and each net certified one more.
 ///
 /// # Errors
 ///
@@ -260,9 +261,9 @@ pub(crate) fn graph_fill(
             of(&origin) - height,
         );
     }
-    // the solve fails only on the stop, and on dimensions or a table read past its end, both fixed
+    // the solve fails only on the limits, and on dimensions or a table read past its end, both fixed
     // by the construction above; an infeasible or stalled programme is an outcome
-    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.stop).map_err(programme)?;
+    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.budget, work.stop).map_err(programme)?;
     let QpOutcome::Solved(t) = solve.outcome else {
         return not_certified();
     };

@@ -154,7 +154,7 @@ pub(crate) fn blend_beside_net_walls(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mark = cx.scratch.owed_mark();
-    let left = &mut Budget::new(cx.settings.budget);
+    let left = &mut cx.budget();
     left.record(cx.scratch.charged().saturating_sub(since));
     let Some(each) = picks_by(asks, |n| pay(n, left, cx))? else {
         return Ok(None);
@@ -1578,6 +1578,32 @@ mod tests {
         set.set();
         let (made, charged) = route(&asks, (u64::MAX, 0), Route::Chosen, &set);
         assert!(matches!(made, Err(InsertError::Stopped)) && charged <= 1);
+    }
+
+    /// The route's balance is the operation's own: where it runs out, the scratch counts that
+    /// ([`scx_brep::op::Scratch::overruns`], row `PF4948`), and where it has enough not.
+    #[test]
+    fn a_route_beside_a_net_wall_out_of_budget_is_counted() {
+        let (b, _) = plate(1);
+        // one edge named twice: found after all are paid for, and nothing is blended
+        let twice: Vec<EdgeId> = [0, 1, 2, 0].map(EdgeId::from_raw).to_vec();
+        let asks = [chamfer(twice)];
+        let run = |grant| {
+            let (opts, how) = (BlendOptions::default(), Route::Chosen);
+            with(grant, &Stop::new(), |cx| {
+                let made = blend_beside_net_walls(&b, &asks, &opts, how, 0, cx);
+                (made.map(|made| made.is_some()), cx.scratch.overruns())
+            })
+        };
+        let ((made, none), work) = run(u64::MAX);
+        assert!(matches!(made, Ok(false)) && none == 0, "{made:?} {none}");
+        let ((made, none), _) = run(work);
+        assert!(matches!(made, Ok(false)) && none == 0, "{made:?} {none}");
+        for grant in 0..work {
+            let ((made, some), _) = run(grant);
+            let spent = matches!(made, Err(InsertError::Exhausted(e)) if e.limit == grant);
+            assert!(spent && some == 1, "{grant}: {made:?} {some}");
+        }
     }
 
     /// Built after the blend's refusal it owes a retry of scx's own on each face it makes; judged into

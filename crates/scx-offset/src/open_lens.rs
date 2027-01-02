@@ -179,15 +179,15 @@ fn moved(
     Ok(at(0).zip(at(1)).map(|(round, column)| [round, column]))
 }
 
-/// What a step of the look for a lens made, `None` where it refused: that is no lens here. The
-/// caller's stop and its spent budget are no refusal. They are asked of `stop` and `budget`
+/// What a step of a look at a body made, `None` where it refused: of the look for a lens, no lens
+/// here. The caller's stop and its spent budget are no refusal. They are asked of `stop` and `budget`
 /// themselves, as a step says `Exhausted` of a limit of its own too, and of a net not proved within
 /// the zone.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
-fn answered<T, E>(
+pub(crate) fn answered<T, E>(
     made: Result<T, E>,
     budget: &mut Budget,
     stop: &Stop,
