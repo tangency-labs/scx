@@ -92,7 +92,9 @@ use crate::error::{Defect, JoinedRoute, MakeError, Refusal, Unsupported};
 use crate::extrude::{given, piece_nurbs, runs_of, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{ccw_sweep, circle_nurbs};
-use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length, reach};
+use crate::sweep::walls::{
+    Profile, Run, SweepFaces, farthest, leaning_clears_axis, rail_length, reach, region_across,
+};
 use crate::sweep::within::{Within, part};
 
 mod coils;
@@ -407,8 +409,8 @@ pub(super) fn build(
 
     if oblique {
         without_tips(&mut hull, &tips);
-        let open = profile.open().then(|| profile.outer());
-        let sign = crosses_one_way(path, plane, (&hull, &tips), (at, placed), (open, res))?;
+        let sign = crosses_one_way(path, plane, (&hull, &tips), (at, placed), (profile, res))?;
+        off_every_axis(profile, plane, path, (at, placed), zone)?;
         // and where the path comes back near itself, the sections keep clear (PF2805)
         clear_of_itself(path, plane, &first, (farthest(outer), &hull, &tips), zone)?;
         // A region the path carries against its plane's normal (PF3578: one in a plane
@@ -1860,7 +1862,8 @@ const RIGID: f64 = 1e-12;
 /// profile's carried plane one way (PF1046; the pin builds them unchecked). Along a line the
 /// crossing rate is `n . d`, the plane's normal against the line; round an arc about `a`
 /// through `c` it is `n . (a x (q - c))`, linear in the point `q`, so its extremes over the
-/// profile are among the `hull` points (lines' ends, curves' control points) carried there;
+/// profile are among the `hull` points (lines' ends, curves' control points) carried there, or for
+/// a region among its own farthest places (`walls::region_across`);
 /// both are read at the piece's start, where the arc carries the plane and its points
 /// together. Each must be proved of one sign, the first piece's, past the rounding of the
 /// carried points and the products (`gamma(8)` of their size); an open chain's `tips` (its
@@ -1881,8 +1884,9 @@ fn crosses_one_way(
     plane: &Frame,
     (hull, tips): (&[Point3], &[Point3]),
     (at, placed): (&[f64], &[Placement]),
-    (chain, res): (Option<&[Segment]>, Resolution),
+    (profile, res): (Profile<'_>, Resolution),
 ) -> Result<f64, MakeError> {
+    let chain = profile.open().then(|| profile.outer());
     let normal = plane.z().as_vec();
     let mut sign = 0.0;
     for (piece, f, _) in path.joints() {
@@ -1902,7 +1906,15 @@ fn crosses_one_way(
                 Vec::new()
             }
         };
-        let (carried, ends) = (carry(hull), carry(tips));
+        // a region is read at its own farthest places, as on the plain walls: its arcs' control
+        // points would reach past them
+        let carried = match (profile, piece) {
+            (Profile::Region(_), Piece::Arc { axis, .. }) => {
+                region_across(profile, placed_plane(plane, pl), axis.as_vec())?
+            }
+            _ => carry(hull),
+        };
+        let ends = carry(tips);
         sign = match one_way(piece, pl.apply(normal), (&carried, &ends), sign, f) {
             Ok(s) => s,
             // perf: the walls this lets through cost far over the pin's (the arched chain round
@@ -1935,6 +1947,45 @@ fn crosses_one_way(
         };
     }
     Ok(sign)
+}
+
+/// The origin and axes of `plane` where `pl` places it.
+fn placed_plane(plane: &Frame, pl: &Placement) -> (Point3, Vec3, Vec3) {
+    (
+        pl.place(plane.origin()),
+        pl.apply(*plane.x()),
+        pl.apply(*plane.y()),
+    )
+}
+
+/// An oblique profile stands off every arc piece's axis by enough at its place nearest it, which
+/// need be no vertex, as on the plain walls (`walls::leaning_clears_axis`).
+///
+/// # Errors
+///
+/// [`Refusal::ShortPiece`]; a [`Defect`] where a piece's start has no station.
+fn off_every_axis(
+    profile: Profile<'_>,
+    plane: &Frame,
+    path: &Path,
+    (at, placed): (&[f64], &[Placement]),
+    zone: f64,
+) -> Result<(), MakeError> {
+    for (i, (piece, f, _)) in path.joints().enumerate() {
+        if !matches!(piece, Piece::Arc { .. }) {
+            continue;
+        }
+        let (_, pl) = at
+            .iter()
+            .zip(placed)
+            .min_by(|(a, _), (b, _)| (*a - f).abs().total_cmp(&(*b - f).abs()))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let there = placed_plane(plane, pl);
+        for (segments, ..) in profile.loops() {
+            leaning_clears_axis((i, piece), there, segments, zone)?;
+        }
+    }
+    Ok(())
 }
 
 /// An oblique profile carried along `path` (its first station `first`) keeps clear of itself

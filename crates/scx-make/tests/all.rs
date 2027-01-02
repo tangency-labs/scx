@@ -319,6 +319,7 @@ mod sweep_horn;
 mod sweep_joined;
 mod sweep_laws;
 mod sweep_leaning_chain;
+mod sweep_leaning_past_axis;
 mod sweep_meeting;
 mod sweep_named_places;
 mod sweep_on_its_edge;

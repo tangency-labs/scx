@@ -2194,8 +2194,8 @@ fn leaning_plane(lean: f64, aside: f64) -> (Frame, Point2, [[f64; 2]; 2]) {
 /// several places, drawn either way, or the middle of a straight side. It is refused where the
 /// length or the width of its rail there is not proved above the resolution (at 5e-6 a whole
 /// ring's width is the resolution itself, and a tie is refused too); a little farther it builds.
-/// A whole ring is asked only where the section leans about the way to the axis: any other is
-/// swept as if it stood upright, before the walls see it.
+/// A sheet whose seam lies askew to the axis is refused by its control points, which reach past
+/// it.
 #[test]
 fn a_leaning_section_nearer_a_bends_axis_than_the_resolution_is_refused() {
     use scx_num::frame::Sense;
@@ -2249,8 +2249,8 @@ fn a_leaning_section_nearer_a_bends_axis_than_the_resolution_is_refused() {
                 for (of, made) in [("sheet", sheet), ("ring", solid)] {
                     let made = made.map(|m| m.body);
                     let on = format!("{on}, {of}");
-                    // a seam askew to the axis: the section's hull reaches past it
-                    if of == "ring" && aside != 0.0 || builds && i == 3 {
+                    let askew = i == 3 && of == "sheet";
+                    if builds && askew {
                         continue;
                     }
                     if builds {
@@ -2265,7 +2265,7 @@ fn a_leaning_section_nearer_a_bends_axis_than_the_resolution_is_refused() {
                             matches!(
                                 refused,
                                 Some(MakeError::Refused(Refusal::ShortPiece { piece: 0, .. }))
-                            ) || (i == 3 && refused.is_some()),
+                            ) || (askew && refused.is_some()),
                             "{on}: {refused:?}"
                         );
                     }
