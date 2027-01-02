@@ -335,8 +335,10 @@ fn the_other_settings_stay() {
 fn a_chamfer_of_two_distances_keeps_the_foot_past_the_rail_s_width() {
     let b = rail();
     let e = edge_at(&b, [25.0, 24.0, 16.0]);
-    let level =
-        |f: &scx_brep::Face<'_>| f.edges().all(|x| (x.start().point().z - 16.0).abs() < 1e-9);
+    let level = |f: &scx_brep::Face<'_>| {
+        f.uses()
+            .all(|u| (u.edge().start().point().z - 16.0).abs() < 1e-9)
+    };
     let top = b.faces().find(level).unwrap().id();
     let side = (b.edge(e).unwrap().fins())
         .map(|f| f.face)
