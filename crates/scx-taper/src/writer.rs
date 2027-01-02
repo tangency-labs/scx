@@ -96,19 +96,30 @@ impl<'d> Writer<'d> {
     /// The straight edge between `a` and `b`, made the first time, with the sense of a use
     /// from `a` to `b`.
     pub(crate) fn line(&mut self, a: VertexId, b: VertexId) -> Result<(EdgeId, Sense), TaperError> {
+        let through = [self.point(a)?, self.point(b)?];
+        self.line_through([a, b], through)
+    }
+
+    /// As [`Self::line`], on the line through `through`, a point by each of `ends`.
+    pub(crate) fn line_through(
+        &mut self,
+        ends: [VertexId; 2],
+        through: [Point3; 2],
+    ) -> Result<(EdgeId, Sense), TaperError> {
+        let ([a, b], [pa, pb]) = (ends, through);
         let (lo, hi, sense) = if a < b {
-            (a, b, Sense::Forward)
+            ((a, pa), (b, pb), Sense::Forward)
         } else {
-            (b, a, Sense::Reversed)
+            ((b, pb), (a, pa), Sense::Reversed)
         };
-        if let Some(&e) = self.lines.get(&(lo, hi)) {
+        let key = (lo.0, hi.0);
+        if let Some(&e) = self.lines.get(&key) {
             return Ok((e, sense));
         }
-        let (p, q) = (self.point(lo)?, self.point(hi)?);
-        let line = Line::new(p, q - p)?;
+        let line = Line::new(lo.1, hi.1 - lo.1)?;
         let unit = Extent1d::new(0.0, 1.0).ok_or(Defect::Interval)?;
-        let e = self.edge(Curve::Line(line), unit, [lo, hi])?;
-        self.lines.insert((lo, hi), e);
+        let e = self.edge(Curve::Line(line), unit, [lo.0, hi.0])?;
+        self.lines.insert(key, e);
         Ok((e, sense))
     }
 

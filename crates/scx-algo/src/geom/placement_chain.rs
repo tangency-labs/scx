@@ -520,8 +520,7 @@ fn both(a: Ivl, b: Ivl) -> Ivl {
     Ivl::new(cmax(a.lo, b.lo), cmin(a.hi, b.hi))
 }
 
-/// `x` with an end that is not a number put out to infinity: past the largest number the outward
-/// rounding has none for the nearer end.
+/// `x` with an end that is not a number put out to infinity.
 fn numbered(x: Ivl) -> Ivl {
     Ivl::new(
         if x.lo.is_nan() {

@@ -133,6 +133,7 @@ pub(crate) fn curved_rim(
         doubt: None,
         in_turn: false,
         used_up: Vec::new(),
+        limits: Vec::new(),
     })
 }
 
@@ -277,6 +278,7 @@ mod tests {
             doubt: None,
             in_turn: false,
             used_up: Vec::new(),
+            limits: Vec::new(),
         };
         let fill = |vertex, cause| InsertError::Fill { vertex, cause };
         let uncertain = || FillError::Planar(PlanarFillRefusal::NotCertified);

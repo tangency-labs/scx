@@ -297,6 +297,12 @@
 //! askew). At an end where no ball reaching past the run is proved it is cut a level finer, and the
 //! first cut whose runs are all sized so is taken ([`first_held`]); where none is, or the
 //! edge's share runs out, the band above stands.
+//! A shorter run can still leave the kept tube's first box as wide as before. On a widening
+//! block's foot round (#4426), a run of 0.012 mm then wants a ball of 0.31 mm where only
+//! 0.125 mm reads; narrow tubes on the same cut bring that to 0.028 mm. So where that search
+//! ends without a cut whose runs are all sized, and the edge's share is not run out, the same
+//! cuts are searched once more with narrow tubes alone. The wide tubes come first because they
+//! cover more: what a narrow one leaves beside the joint goes to the asks.
 //! The graded band is taken where it brings every such run within its ball; otherwise the
 //! band first proved is, as where the ball cannot be read at all. Sizing chosen from the
 //! geometry before anything is asked, not after a refusal.
@@ -2526,7 +2532,7 @@ fn band_of(
                 let [sa, sb] = stretches;
                 [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]
             };
-            // A graded cut whose full-width tubes fail is proved once more with narrow tubes
+            // The first graded cut whose full-width tubes fail is proved once more with narrow tubes
             // (`tube` module doc, "Narrow tubes"), a proof search over a stated sizing: the graded
             // pieces near the end grow as they leave it, and a full-width box runs into another
             // edge leaving the vertex at a shallow angle (row `PF5823`: the coil groove's rim-1
@@ -2534,7 +2540,7 @@ fn band_of(
             // the pieces before anything is asked; the band first proved is taken where neither
             // proves.
             // perf: row PF5823: one more proof of the band on the graded cut, narrowed, only where
-            // the full-width graded band is not proved; at a smooth joint's graded cut too (rows
+            // the full-width graded band is not proved; at a smooth joint's first graded cut too (rows
             // PF1983, PF2945), where it fired at no joint in scx-check's own tests, the sliver rim
             // round's or the offset tube flare's (their instructions equal within 0.01% without
             // it).
@@ -2551,7 +2557,7 @@ fn band_of(
                 }
                 any.then_some(n)
             };
-            let mut graded_proof = |n: usize, graded: &Graded, narrow: bool, b: &mut Budget| {
+            let mut graded_proof = |n: usize, graded: &Graded, widths: Widths, b: &mut Budget| {
                 let cut = Cut::of(n, graded);
                 let mut prove = |sides: &[Side<'_>; 2], budget: &mut Budget| {
                     proved(
@@ -2569,12 +2575,15 @@ fn band_of(
                         stop,
                     )
                 };
-                match prove(sides, b)? {
-                    Verdict::Not if narrow => match narrowed_sides() {
-                        Some(n) => prove(&n, b),
-                        None => Some(Verdict::Not),
-                    },
-                    v => Some(v),
+                if !matches!(widths, Widths::Narrow) {
+                    let full = prove(sides, b)?;
+                    if matches!(widths, Widths::Full) || !matches!(full, Verdict::Not) {
+                        return Some(full);
+                    }
+                }
+                match narrowed_sides() {
+                    Some(n) => prove(&n, b),
+                    None => Some(Verdict::Not),
                 }
             };
             // A graded cut drops for failing pairs only where the band first proved may (above), and
@@ -2600,9 +2609,9 @@ fn band_of(
                 // where they run out (t2 1218zzGH: a frustum crease at a limit of 2,301 lost its
                 // proved band to the graded proof's exhaustion).
                 let v = if smooth {
-                    graded_proof(n, &graded, true, budget)?
+                    graded_proof(n, &graded, Widths::FullFirst, budget)?
                 } else {
-                    match finer.prove(budget, |b| graded_proof(n, &graded, true, b)) {
+                    match finer.prove(budget, |b| graded_proof(n, &graded, Widths::FullFirst, b)) {
                         Some(v) => v,
                         None => return Some(found(band)),
                     }
@@ -2612,13 +2621,13 @@ fn band_of(
                 // the search and leaves the band proved before: `cross::pair` reads it next.
                 let mut last = reach;
                 let graded_at_count = |m: usize, b: &mut Budget| {
-                    let even = graded_proof(m, &[None; 2], false, b)?;
+                    let even = graded_proof(m, &[None; 2], Widths::Full, b)?;
                     let Verdict::Proved(tubes, stretches) = even else {
                         return Some(None);
                     };
                     let (g, r) = (grades(m, &tubes, b)?, reach_of(&tubes));
                     let band = if finer_ends(&g) {
-                        taken(&g, graded_proof(m, &g, false, b)?)
+                        taken(&g, graded_proof(m, &g, Widths::Full, b)?)
                     } else {
                         Some((tubes, stretches))
                     };
@@ -2709,10 +2718,10 @@ fn band_of(
                     .and_then(|(&v, &d)| widest(v, d, budget).ok()?);
                 most_levels(n, k, widest.map_or(0, more_levels))
             };
-            let cut = |graded: &Graded, budget: &mut Budget| {
-                graded_proof(n, graded, true, budget).and_then(|v| taken(graded, v))
+            let cut = |widths: Widths, graded: &Graded, b: &mut Budget| {
+                graded_proof(n, graded, widths, b).and_then(|v| taken(graded, v))
             };
-            let finer = first_held(&band, graded, finer, budget, held, most, cut);
+            let finer = held_cut(&band, graded, finer, budget, stop, held, most, cut);
             Some(found(finer.unwrap_or(band)))
         };
     // The edge's plane, read once where no count proves the band without it (module doc,
@@ -2821,6 +2830,28 @@ fn finest_long(curve: &Curve, (t0, t1): (f64, f64), reach: f64) -> usize {
     n
 }
 
+/// Which tubes to prove on a cut (module doc, "Runs within the ball").
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Widths {
+    /// The full width alone: another piece count.
+    Full,
+    /// The full width, and narrow where that gives no band: a graded cut.
+    FullFirst,
+    /// Narrow alone: the finer cuts once more, where none at [`Widths::FullFirst`] was held.
+    Narrow,
+}
+
+/// What [`first_held`] found.
+#[derive(Debug, PartialEq)]
+enum Searched<B> {
+    /// The first cut whose runs are held.
+    Held(B),
+    /// The band it started from: its own runs are held, or the edge's share ran out.
+    Stands,
+    /// No cut: an end has no level left, or a cut gives no band.
+    Unheld,
+}
+
 /// The counts of pieces one search of [`band_of`] tries, each twice the last.
 #[derive(Clone, Copy)]
 enum Counts {
@@ -2874,11 +2905,40 @@ fn next_count<B>(
     None
 }
 
+/// The finer cut taken in `band`'s place (module doc, "Runs within the ball"): the first
+/// [`first_held`] finds at [`Widths::FullFirst`]; where that ends without one, neither for the
+/// edge's share nor for a stop, the first it finds at [`Widths::Narrow`]. `None` where `band` stands.
+// perf: #4426: a second search of the same cuts, with narrow tubes, only where the first found none
+// whose runs are held, on what the first left of the edge's share.
+#[allow(clippy::too_many_arguments)]
+fn held_cut<B>(
+    band: &B,
+    graded: Graded,
+    finer: &mut Finer,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut held: impl FnMut(&B, usize, &mut Budget) -> bool,
+    most: impl Fn(usize, usize, &mut Budget) -> u32,
+    mut cut: impl FnMut(Widths, &Graded, &mut Budget) -> Option<B>,
+) -> Option<B> {
+    for widths in [Widths::FullFirst, Widths::Narrow] {
+        let at = |g: &Graded, b: &mut Budget| cut(widths, g, b);
+        match first_held(band, graded, finer, budget, &mut held, &most, at) {
+            Searched::Held(b) => return Some(b),
+            Searched::Stands => return None,
+            Searched::Unheld if stop.check().is_err() => return None,
+            Searched::Unheld => {}
+        }
+    }
+    None
+}
+
 /// The first graded cut, a level finer at a time from `graded` at each end whose run `held`
 /// refuses, whose runs `held` takes at both ends: `cut` gives the band at a cut, `most` the
-/// levels an end's block of so many pieces may have. `None` where the `band` at `graded` stands:
-/// its own runs are held, an end has no level left, a cut gives no band, or the edge's share
-/// `finer` runs out (which it notes), so that the pair's other edges and asks keep theirs.
+/// levels an end's block of so many pieces may have. Where none is found ([`Searched`]) the
+/// `band` at `graded` stands: its own runs are held, an end has no level left, a cut gives no
+/// band, or the edge's share `finer` runs out (which it notes), so that the pair's other edges
+/// and asks keep theirs.
 ///
 /// The first, not the finest: a smaller ball leaves more of the ground beside a tangent node to
 /// the asks (row `PF5402`: 0.152 reads, 0.076 is too little). The run is read off each cut, not
@@ -2892,7 +2952,7 @@ fn first_held<B>(
     mut held: impl FnMut(&B, usize, &mut Budget) -> bool,
     most: impl Fn(usize, usize, &mut Budget) -> u32,
     mut cut: impl FnMut(&Graded, &mut Budget) -> Option<B>,
-) -> Option<B> {
+) -> Searched<B> {
     let mut best = None;
     loop {
         let now = best.as_ref().unwrap_or(band);
@@ -2900,27 +2960,38 @@ fn first_held<B>(
         for (end, g) in graded.iter_mut().enumerate() {
             let Some((k, m, _)) = g else { continue };
             // An answer read past the share is none.
-            let holds = finer.prove(budget, |b| {
+            let Some(holds) = finer.prove(budget, |b| {
                 let holds = held(now, end, b);
                 b.charge(0).ok().map(|()| holds)
-            })?;
+            }) else {
+                return Searched::Stands;
+            };
             if holds {
                 continue;
             }
-            let most = finer.prove(budget, |b| {
+            let Some(most) = finer.prove(budget, |b| {
                 let most = most(end, *k, b);
                 b.charge(0).ok().map(|()| most)
-            })?;
+            }) else {
+                return Searched::Stands;
+            };
             if *m >= most {
-                return None;
+                return Searched::Unheld;
             }
             *m += 1;
             open = true;
         }
         if !open {
-            return best;
+            return best.map_or(Searched::Stands, Searched::Held);
         }
-        best = Some(finer.prove(budget, |b| cut(&graded, b))?);
+        best = finer.prove(budget, |b| cut(&graded, b));
+        if best.is_none() {
+            return if finer.short {
+                Searched::Stands
+            } else {
+                Searched::Unheld
+            };
+        }
     }
 }
 
@@ -6567,6 +6638,7 @@ mod tests {
     /// band it began from stands, the shortage is told and the pair keeps the rest.
     #[test]
     fn the_first_held_cut_is_taken_on_the_edges_share() {
+        use Searched::{Held, Stands, Unheld};
         let go = |share: u64, want: [u32; 2]| {
             let (mut finer, mut budget) = (Finer::of(share), Budget::new(1_000));
             let got = first_held(
@@ -6587,16 +6659,59 @@ mod tests {
             (got, finer.short, budget.used())
         };
         // Held as it is, one end two finer, both, and past the most levels.
-        assert_eq!(go(500, [0, 1]), (None, false, 20));
-        assert_eq!(go(500, [2, 1]), (Some([2, 1]), false, 100));
-        assert_eq!(go(500, [1, 2]), (Some([1, 2]), false, 60));
-        assert_eq!(go(500, [5, 1]), (None, false, 170));
+        assert_eq!(go(500, [0, 1]), (Stands, false, 20));
+        assert_eq!(go(500, [2, 1]), (Held([2, 1]), false, 100));
+        assert_eq!(go(500, [1, 2]), (Held([1, 2]), false, 60));
+        assert_eq!(go(500, [5, 1]), (Unheld, false, 170));
         // The share spent in the first sizing, in the second end's, in the first cut and in the
         // sizing after it; at just what the search asks for, it is enough.
         for share in [0, 5, 15, 35, 45] {
-            assert_eq!(go(share, [1, 2]), (None, true, share), "{share}");
+            assert_eq!(go(share, [1, 2]), (Stands, true, share), "{share}");
         }
-        assert_eq!(go(60, [1, 2]), (Some([1, 2]), false, 60));
+        assert_eq!(go(60, [1, 2]), (Held([1, 2]), false, 60));
+    }
+
+    /// #4426: a cut the full width holds is taken, also where a narrow one would be held at a
+    /// coarser cut: the narrow cuts are searched only after it, from the first cut again. A share
+    /// that ends, or a stop, ends both searches. A band is its width and its level at one end, the
+    /// sizing 10 units and a cut 20.
+    #[test]
+    fn narrow_cuts_are_searched_after_the_full_ones() {
+        use Widths::{Full, FullFirst, Narrow};
+        let go = |share: u64, full: u32, narrow: u32, stops: u32| {
+            let (mut finer, mut budget) = (Finer::of(share), Budget::new(1_000));
+            let stop = Stop::new();
+            let got = held_cut(
+                &(Full, 0),
+                [Some((6, 0, 1.0)), None],
+                &mut finer,
+                &mut budget,
+                &stop,
+                |&(widths, level): &(Widths, u32), _, b| {
+                    let _ = b.charge(10);
+                    level >= if widths == Narrow { narrow } else { full }
+                },
+                |_, _, _| 3,
+                |widths, g, b| {
+                    b.charge(20).ok()?;
+                    let level = g[0].map_or(0, |(_, m, _)| m);
+                    // set by the caller while this cut is proved
+                    if level == stops {
+                        stop.set();
+                    }
+                    Some((widths, level))
+                },
+            );
+            (got, finer.short, budget.used())
+        };
+        assert_eq!(go(500, 0, 1, 9), (None, false, 10));
+        assert_eq!(go(500, 3, 1, 9), (Some((FullFirst, 3)), false, 100));
+        assert_eq!(go(500, 4, 1, 9), (Some((Narrow, 1)), false, 140));
+        assert_eq!(go(500, 4, 4, 9), (None, false, 200));
+        // Just enough for the second search, and one short; a stop at the first one's last cut.
+        assert_eq!(go(140, 4, 1, 9), (Some((Narrow, 1)), false, 140));
+        assert_eq!(go(139, 4, 1, 9), (None, true, 139));
+        assert_eq!(go(500, 4, 1, 3), (None, false, 100));
     }
 
     #[test]

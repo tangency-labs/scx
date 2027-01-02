@@ -1262,6 +1262,24 @@ mod tests {
         assert!(root.mul(&root).sub(&Expansion::of(2.0)).sign() < 0);
     }
 
+    /// Past an end where no arc follows the formula is the direction's own, however far: nothing
+    /// is owed there, and an interval that stays short of an arc's other end owes nothing either.
+    #[test]
+    fn a_formula_with_no_arc_past_its_end_moves_no_parameter() {
+        let half = Arcs::half();
+        let (first, last) = (half.home(0.25), half.home(0.75));
+        assert_eq!(first.ends()[0], f64::NEG_INFINITY);
+        assert_eq!(last.ends()[1], f64::INFINITY);
+        for (arc, x) in [
+            (first, Ivl::new(-10.0, first.ends()[1] - 0.1)),
+            (last, Ivl::new(last.ends()[0] + 0.1, 10.0)),
+        ] {
+            assert_eq!(arc.moved(x), 0.0, "{arc:?}");
+            assert_eq!(arc.own(x), Some((x, Ivl::from(1.0))), "{arc:?}");
+            assert_eq!(arc.read(x), Some((x, 1.0)), "{arc:?}");
+        }
+    }
+
     /// PF8349: over a range each Taylor coefficient holds the derivative over `n!` at points
     /// of it, on every quarter arc, and is no wider than the derivative's own change over the
     /// range allows (a few times the range's length).

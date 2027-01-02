@@ -16,9 +16,10 @@ use scx_brep::op::Done;
 use scx_brep::op::{NotHonoured, Undrafted, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId};
 use scx_check::Class;
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_local::{
-    DraftAngle, DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces,
+    DraftAngle, DraftRefusal, Drafted, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal,
+    draft_faces, draft_picks,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -547,6 +548,64 @@ fn a_face_with_no_draft_among_others_is_named_and_the_rest_drafted() {
     assert_eq!(
         refusal(draft(&b.body, &[top, bottom], &floor(), up(), t)),
         DraftRefusal::PlaneAcrossPull { face: top }
+    );
+}
+
+/// A budget that ends in the proof whether the top meets a side at a crease says nothing of the
+/// top: the draft is `Exhausted` at the limit given, not refused as the top alone. The cube's
+/// sides drafted with the top, at each limit from 0 to the first that is enough: every one before
+/// it is `Exhausted`, and there the body is that of a run without a limit. [`draft_picks`] reads
+/// the same proofs: `Exhausted` at each limit short of them, the picks at their work.
+#[test]
+fn a_budget_spent_on_the_picks_is_exhausted_and_no_refusal() {
+    let b = cube();
+    let (doc, n, angle) = (doc(), floor(), DraftAngle::FromPull(5.0 * DEG));
+    let mut faces = b.faces.sides.to_vec();
+    faces.push(b.faces.top);
+    let picks = |limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let read = draft_picks(&b.body, &faces, &n, up(), angle, &mut own.cx(&doc));
+        (read, own.charged())
+    };
+    let run = |limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let made = draft_faces(&b.body, &faces, &n, up(), angle, &mut own.cx(&doc));
+        (made, own.charged())
+    };
+    let spent_at = |e: &LocalError| match e {
+        LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(x))) => Some(x.limit),
+        _ => None,
+    };
+
+    let (free, proofs) = picks(u64::MAX);
+    assert!(proofs > 0);
+    for limit in 0..proofs {
+        let (read, told) = picks(limit);
+        let short = read.unwrap_err();
+        assert_eq!(spent_at(&short), Some(limit), "{limit}: {short:?}");
+        let (made, charged) = run(limit);
+        let short = made.unwrap_err();
+        assert_eq!(spent_at(&short), Some(limit), "{limit}: {short:?}");
+        // what was done is told, the charge that ran out with it
+        assert!(told > limit && charged > limit, "{limit}: {told} {charged}");
+    }
+    assert_eq!(picks(proofs).0, free);
+
+    let free = run(u64::MAX).0.unwrap();
+    let most = 10 * free.report.work;
+    let made = (0..most).find_map(|limit| match run(limit).0 {
+        Ok(done) => Some(done),
+        Err(short) => {
+            let spent = scx_base::error::ErrorKind::Exhausted;
+            assert_eq!(short.kind(), spent, "{limit}: {short:?}");
+            None
+        }
+    });
+    let made = made.unwrap();
+    assert_eq!(made.report, free.report);
+    assert_eq!(
+        scx_record::encode(&made.body).unwrap(),
+        scx_record::encode(&free.body).unwrap()
     );
 }
 

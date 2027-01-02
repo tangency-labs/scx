@@ -639,6 +639,10 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::Net(NetRefusal::FaceFolds { face })) => {
                 write!(f, "edit refused: face {face} would fold over itself")
             }
+            Self::Refused(LocalRefusal::Net(NetRefusal::RangeChanged { face, .. })) => write!(
+                f,
+                "edit refused: it moves a side of {face}, whose parameter range changed since it was made"
+            ),
             Self::Refused(LocalRefusal::Net(NetRefusal::Unsound { at })) => {
                 write!(f, "edit refused: it would leave no sound solid at {at}")
             }
@@ -766,8 +770,8 @@ impl fmt::Display for MoveRefusal {
                 };
                 write!(
                     f,
-                    "the moved face goes past the end of a face beside it, and to {chosen}, as chosen, is not built; the \
-                     other choices are to {other}, or, for a feature saved without one, to make it as before"
+                    "the moved face goes past the end of a face beside it, and to {chosen}, as chosen, is not built here; \
+                     the other choice, to {other}, was not tried and may be refused too"
                 )?;
                 match cause {
                     Some(cause) => write!(f, " ({cause})"),

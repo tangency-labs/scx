@@ -317,7 +317,6 @@ fn turns_ending_at(target: f64, part: f64, at_most: bool) -> f64 {
 /// [`HelixRefusal`] for a surface or number that is not finite or not in range, a point on the
 /// axis, turns and pitch with an end point, a helix of no height, one that reaches a cone's
 /// apex, or a pitch to an end angle that runs past the face.
-#[allow(clippy::too_many_lines)] // the pin's one function, its cases in order
 pub fn place_helix(ask: &HelixAsk) -> Result<HelixPlacement, HelixRefusal> {
     let surface = &ask.surface;
     let finite = |v: [f64; 3]| v.iter().all(|x| x.is_finite());

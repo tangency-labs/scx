@@ -48,8 +48,8 @@ use crate::pinch;
 mod curved;
 
 /// How many straight edges between a cylinder and another wall are looked at for one unit, which is the
-/// distance of the two. Any other edge is passed over, and the stop asked once for as many. An edge of two
-/// walls that touch is paid for by itself.
+/// distance of the two, and how many edges of any kind are read for one, the first as many free: reading
+/// one is three fins and two faces at most. An edge of two walls that touch is paid for by itself.
 const BLOCK: usize = 64;
 
 /// A wall, the same for each piece of it: its kind, axis or normal, a point of it and its radius,
@@ -499,8 +499,10 @@ fn lines(draft: &Draft, zone: f64, budget: &mut Budget, stop: &Stop) -> Result<G
     let mut out = Gaps::default();
     let mut looks = 0_usize;
     for (i, e) in draft.edges().enumerate() {
-        if i % BLOCK == 0 {
+        if i == 0 {
             stop.check()?;
+        } else if i.is_multiple_of(BLOCK) {
+            step(budget, stop)?;
         }
         let Some(EdgeShape::Curve {
             curve: Curve::Line(line),
@@ -731,10 +733,10 @@ impl Way {
 
     /// Whether `curve` over `over` is proved to keep off the way. `out` says of either end of it whether
     /// it is an end of the way too, and which way along is then out of the way: there it has to leave, to
-    /// one side or outward, and not come back.
+    /// one side or outward, and not come back. The curve's own end need not be the way's to the bit: what it
+    /// meets of the way within the zone of that end counts as the end ([`End::leaves`]).
     ///
-    /// The curve is halved until each part has a box clear of the way, or runs from a shared end in one
-    /// sense across the way or out of it.
+    /// The curve is halved until each part has a box clear of the way, or is proved to leave a shared end.
     fn is_clear_of(
         &self,
         curve: &Curve2,
@@ -744,14 +746,27 @@ impl Way {
         stop: &Stop,
     ) -> Result<bool, BooleanError> {
         let from = Vec2::new(Ivl::from(self.from.x), Ivl::from(self.from.y));
-        keeps_off(self.length, self.zone, over, out, |s, t| {
-            pay(spans_read(curve, [s, t]), budget, stop)?;
-            let jet = curve.enclose_jet_over(s, t);
-            let [x, y] = self.turned(Vec2::new(jet.point.x - from.x, jet.point.y - from.y));
-            let [d] = jet.d;
-            let [dx, dy] = self.turned(d);
-            Ok(Some([x, y, dx, dy]))
-        })
+        let [first, last] = out.map(|out| {
+            out.map(|out| End {
+                at: if out < 0.0 { 0.0 } else { self.length },
+                out,
+            })
+        });
+        let seen = Seen {
+            spans: |s, t| spans_read(curve, [s, t]),
+            point: |t| {
+                let p = curve.point_over(Ivl::from(t));
+                self.turned(Vec2::new(p.x - from.x, p.y - from.y))
+            },
+            part: |s, t| {
+                let jet = curve.enclose_jet_over(s, t);
+                let [d] = jet.d;
+                let at = Vec2::new(jet.point.x - from.x, jet.point.y - from.y);
+                Some([self.turned(at), self.turned(d)])
+            },
+        };
+        let way = (self.length, self.zone);
+        keeps_off(way, over, [first, last], &seen, budget, stop)
     }
 
     /// Whether `p` is further than the zone from the way.
@@ -762,31 +777,95 @@ impl Way {
     }
 }
 
-/// Whether a curve over `over` keeps off a straight way `length` long ([`Way::is_clear_of`]): `read` encloses
-/// its place along the way and across it over a part, and how fast it goes along and across, or says that
-/// the part is clear of the way without that. An end out of which no way along leads is `Some(0.0)`.
+/// An end of a straight way that a curve ends at too: where along the way it lies, and which way along is out
+/// of the way there, `0.0` where the way goes on or turns, and so none is.
+#[derive(Clone, Copy)]
+struct End {
+    at: f64,
+    out: f64,
+}
+
+impl End {
+    /// Whether a curve that starts at `(x, y)`, beside this end, and runs on with a derivative in `(dx, dy)`,
+    /// meets the way within `zone` of the end or not at all. Both are along the way and across it.
+    ///
+    /// It runs outward all the way, or its distance across grows or falls all the way. Then it meets the line
+    /// of the way once at most: where what it starts off on the other side is used up.
+    fn leaves(self, zone: f64, [x, y]: [Ivl; 2], [dx, dy]: [Ivl; 2]) -> bool {
+        let inward = Ivl::from(-self.out);
+        // how far into the way from the end, and how fast further in; either way is where none is out
+        let either = |v: Ivl| Ivl::new(0.0, v.lo.abs().max(v.hi.abs()));
+        let from = x - Ivl::from(self.at);
+        let (from, speed) = if self.out == 0.0 {
+            (either(from), either(dx))
+        } else {
+            (from * inward, dx * inward)
+        };
+        if speed.hi < 0.0 && from.hi <= zone {
+            return true;
+        }
+        let zero = Ivl::from(0.0);
+        let (y, dy) = if dy.hi < 0.0 {
+            (zero - y, zero - dy)
+        } else {
+            (y, dy)
+        };
+        if dy.lo <= 0.0 {
+            return false;
+        }
+        let back = Ivl::new(0.0, (-y.lo).max(0.0));
+        let reach = from + back / dy * Ivl::new(0.0, speed.hi.max(0.0));
+        y.lo > 0.0 || reach.hi <= zone
+    }
+}
+
+/// A curve as it is seen from a straight way.
+struct Seen<S, P, D> {
+    /// The spans read for it over a part.
+    spans: S,
+    /// A point of it, along the way and across it.
+    point: P,
+    /// A part of it, and its derivative there; `None` where that part is clear of the way otherwise.
+    part: D,
+}
+
+/// Whether a curve over `over` is proved to keep off a way `length` long ([`Way::is_clear_of`]), but at the
+/// `ends` of it that are ends of the way.
 fn keeps_off(
-    length: f64,
-    zone: f64,
+    (length, zone): (f64, f64),
     over: Extent1d,
-    [first, last]: [Option<f64>; 2],
-    mut read: impl FnMut(f64, f64) -> Result<Option<[Ivl; 4]>, BooleanError>,
+    [first, last]: [Option<End>; 2],
+    seen: &Seen<
+        impl Fn(f64, f64) -> usize,
+        impl Fn(f64) -> [Ivl; 2],
+        impl Fn(f64, f64) -> Option<[[Ivl; 2]; 2]>,
+    >,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, BooleanError> {
     let mut parts = vec![[over.min(), over.max()]];
     while let Some([s, t]) = parts.pop() {
-        let Some([x, y, dx, dy]) = read(s, t)? else {
+        pay((seen.spans)(s, t), budget, stop)?;
+        let Some([[x, y], d]) = (seen.part)(s, t) else {
             continue;
         };
         if x.hi < 0.0 || x.lo > length || y.hi < 0.0 || y.lo > 0.0 {
             continue;
         }
-        // `on` is the sense of the parameter away from the end
-        let leaves = |out: Option<f64>, on: f64| {
-            out.is_some_and(|o| {
-                dy.lo > 0.0 || dy.hi < 0.0 || (dx * Ivl::from(o * on)).is_positive()
-            })
-        };
-        if (s <= over.min() && leaves(first, 1.0)) || (t >= over.max() && leaves(last, -1.0)) {
+        // each end of the curve this part reaches, and the sense of the parameter away from it
+        let reached = [
+            (first, s <= over.min(), s, 1.0),
+            (last, t >= over.max(), t, -1.0),
+        ];
+        let mut left = false;
+        for (end, here, at, on) in reached {
+            let Some(end) = end.filter(|_| here && !left) else {
+                continue;
+            };
+            pay((seen.spans)(at, at), budget, stop)?;
+            left = end.leaves(zone, (seen.point)(at), d.map(|d| d * Ivl::from(on)));
+        }
+        if left {
             continue;
         }
         let mid = 0.5 * (s + t);

@@ -321,7 +321,6 @@ fn cap_box(
 
 /// Closes the wafer of lid `f`, as the module docs read it; `None` where it is no such lid
 /// or the closure does not write (the draft as it was).
-#[allow(clippy::too_many_lines)]
 fn close_one(
     ops: Operands<'_>,
     m: &mut Imprint,

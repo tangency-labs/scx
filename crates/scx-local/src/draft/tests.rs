@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! The enclosed carriers of a drafted face's corner.
+//! The enclosed carriers of a drafted face's corner, and a stop in the picks' proof.
 
 use super::*;
+use scx_brep::op::PlainCx;
 use scx_surface::{Cone, Cylinder, Sphere};
 
 fn frame(origin: Point3) -> Frame {
@@ -52,4 +53,31 @@ fn a_rounds_carrier_is_its_axial_form_enclosed() {
     assert!(Carrier::of(&ball).is_none());
     let form = Implicit::of(&ball).unwrap().axial().unwrap();
     assert!(Round::of(&form).is_none());
+}
+
+/// A stop set while the picks are read ends the proof whether the cube's top meets a side at a
+/// crease: [`LocalError::Stopped`], not the top's refusal. Nothing before that proof asks the stop
+/// on a body of planes, so the sides alone, which need no proof, are read past it.
+#[test]
+fn a_stop_in_the_proof_of_the_picks_is_a_stop() {
+    let doc = scx_brep::Document::default();
+    let size = [10.0; 3].map(Length::from_mm);
+    let cube = scx_make::block(&frame(Point3::ORIGIN), size, &mut PlainCx::new().cx(&doc)).unwrap();
+    let draft = Pull {
+        normal: Vec3::Z,
+        origin: Point3::ORIGIN,
+        dir: Vec3::Z,
+        angle: DraftAngle::FromPull(0.1),
+        tol: cube.body.resolution().xsect().mm(),
+    };
+    let stop = Stop::new();
+    stop.set();
+    let read = |faces: &[FaceId]| {
+        picked(&cube.body, faces, &draft, &mut Budget::unlimited(), &stop)
+            .map(|(kept, _)| kept.len())
+    };
+    let mut faces = cube.faces.sides.to_vec();
+    assert_eq!(read(&faces), Ok(4));
+    faces.push(cube.faces.top);
+    assert_eq!(read(&faces), Err(LocalError::Stopped));
 }

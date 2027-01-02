@@ -44,7 +44,7 @@ use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg};
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
-use scx_num::qp::{QpOutcome, dual_qp};
+use scx_num::qp::{QpOutcome, dual_qp_until};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::net_turns_back;
 
@@ -53,7 +53,7 @@ use super::super::graph::{DEPTH, Frame, GraphFill, frame};
 use super::super::sector::{Curvatures, SectorRows};
 use super::super::{
     GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis, bilinear_quad, central_quads,
-    combine, line, monomials, powers, product,
+    combine, line, monomials, powers, product, programme,
 };
 use super::rows::hom_at;
 use super::{
@@ -227,7 +227,6 @@ struct Ring {
 /// a round off its faces, its base points together, a fold, or it is not certified);
 /// [`FillError::Curved`] for a round or a spring the fill cannot take; a defect for fewer
 /// than three rounds or tables that do not match.
-#[allow(clippy::too_many_lines)] // the pin's one function, in its order
 pub(crate) fn curved_fill(
     input: &CurvedInput<'_>,
     work: &mut Work<'_>,
@@ -485,7 +484,7 @@ pub(crate) fn curved_fill(
         &directions,
         strict.factor,
     )?;
-    let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
+    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.stop).map_err(programme)?;
     let QpOutcome::Solved(t) = solve.outcome else {
         return not_certified();
     };
@@ -540,7 +539,6 @@ type Conditions = (Vec<f64>, Vec<f64>);
 /// The fill's patches at degree `d` (module docs), the count of unknowns and the conditions
 /// that put the fixed columns' heights on the interior map; `None` where a column's
 /// connecting functions have no solution at this degree.
-#[allow(clippy::too_many_lines)] // the pin's one construction
 fn patches(
     ring: &Ring,
     frame: &Frame,

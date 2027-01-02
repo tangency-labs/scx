@@ -3,13 +3,17 @@
 //! face: parted at each gap, every reading paid for first. So are their tops under one crown.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
 use scx_num::frame::Frame;
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
+use super::super::{Absorbed, Kept, name_parts, named_on, sharing};
 use super::*;
+use crate::cells::Membership;
 use crate::{BooleanOp, boolean};
 
 /// `n` bosses of radius 3 on one plate, each touching the next, their tops one face.
@@ -150,6 +154,223 @@ fn more_bosses_take_as_much_more_work() {
         let work = |n: u32| parted(&made(n), u64::MAX, &Stop::new()).1;
         let (few, many) = (work(2), work(20));
         assert!(many >= 7 * few, "{few} and {many}");
+    }
+}
+
+/// Each share is looked at with each part once, each block of looks paid for before it: `s` shares and `p`
+/// parts take `s * p`, whichever part a share lies in. A charge that is refused ends it there.
+#[test]
+fn a_share_is_looked_at_with_each_part_once() {
+    for n in [1_usize, 32, 64, 65, 128, 512] {
+        let (looks, paid) = (AtomicU64::new(0), AtomicU64::new(0));
+        // one share to each part, the last to the first
+        let held = |i: usize, j: usize| {
+            looks.fetch_add(1, Relaxed);
+            assert!(
+                looks.load(Relaxed) <= paid.load(Relaxed),
+                "{n}: a look before it is paid"
+            );
+            i + j == n - 1
+        };
+        let charge = |units: u64| {
+            assert!(units <= 64, "{n}: {units} at once");
+            paid.fetch_add(units, Relaxed);
+            Ok::<(), ()>(())
+        };
+        let (as_share, lies_in) = sharing([n, n], None, held, charge).unwrap();
+        let all = (n * n) as u64;
+        assert_eq!((looks.load(Relaxed), paid.load(Relaxed)), (all, all), "{n}");
+        for i in 0..n {
+            assert_eq!(as_share[i], Some(n - 1 - i));
+            assert_eq!(lies_in[i], [n - 1 - i]);
+        }
+    }
+    let looks = AtomicU64::new(0);
+    let held = |_: usize, _: usize| {
+        looks.fetch_add(1, Relaxed);
+        true
+    };
+    let mut left = 130;
+    let short = sharing([2, 100], None, held, |units| {
+        left = if units > left {
+            Err(units)
+        } else {
+            Ok(left - units)
+        }?;
+        Ok::<(), u64>(())
+    });
+    // 64 and 36 of the first share's; the second's first 64 are refused
+    assert_eq!((short, looks.load(Relaxed)), (Err(64), 100));
+}
+
+/// The faces of many shares on many parts are gone through in blocks of 64, each after a look at the stop:
+/// one that is set ends it there, and nothing is asked to be paid again.
+#[test]
+fn a_stop_is_heard_while_the_shares_are_named() {
+    let (shares, parts) = (40_u32, 200_u32);
+    let read = AtomicU64::new(0);
+    let each = || {
+        (0..shares).map(|i| {
+            let on = (0..parts).map(|j| {
+                read.fetch_add(1, Relaxed);
+                FaceId::from_raw(j)
+            });
+            ((Side::B, FaceId::from_raw(i)), on)
+        })
+    };
+    let asked = AtomicU64::new(0);
+    let all = named_on(each(), |units| {
+        assert_eq!(units, 0);
+        asked.fetch_add(1, Relaxed);
+        Ok::<(), ()>(())
+    })
+    .unwrap();
+    assert_eq!(all.len(), shares as usize);
+    assert!(all.values().all(|on| on.len() == parts as usize));
+    let blocks = u64::from(shares * (parts + 1)).div_ceil(64);
+    assert_eq!(asked.load(Relaxed), blocks);
+    // set while a face is read, the first one of all, or one well within
+    for at in [1, 64, 1000, 7900] {
+        read.store(0, Relaxed);
+        let halted = named_on(each(), |_| {
+            if read.load(Relaxed) >= at {
+                Err(())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(halted, Err(()));
+        let past = read.load(Relaxed) - at;
+        assert!(past < 64, "{past} read after the stop at {at}");
+    }
+    // a share on no part is gone through as well
+    let asked = AtomicU64::new(0);
+    let none = (0..640).map(|i| ((Side::A, FaceId::from_raw(i)), std::iter::empty()));
+    named_on(none, |_| {
+        asked.fetch_add(1, Relaxed);
+        Ok::<(), ()>(())
+    })
+    .unwrap();
+    assert_eq!(asked.load(Relaxed), 10);
+}
+
+/// A part that holds the face's own share is as that one, and any other as the first it holds.
+#[test]
+fn a_part_is_as_the_own_share_before_any_other() {
+    let on = [
+        [true, true, false],
+        [true, false, true],
+        [false, true, true],
+    ];
+    let found = |own| sharing([3, 3], own, |i, j| on[i][j], |_| Ok::<(), ()>(())).unwrap();
+    assert_eq!(found(None).0, [Some(0), Some(0), Some(1)]);
+    assert_eq!(found(Some(2)).0, [Some(0), Some(2), Some(2)]);
+    assert_eq!(found(Some(2)).1, [[0, 1], [0, 2], [1, 2]]);
+}
+
+/// One face over `n` bosses, a merge of their `n` tops, parted at all its gaps at once: each part is kept
+/// as the top it is, and each top absorbed leads to its part. What the names take grows as shares times
+/// parts; every short grant ends as spent and a stop as cancelled, at whichever look it is heard, and
+/// neither writes anything.
+#[test]
+fn many_parts_of_one_face_are_named_at_once() {
+    let whole = (Side::A, FaceId::from_raw(0));
+    // the stop is set at look `at`, where one is given; gives the looks too
+    let named = |n: u32, units: u64, at: Option<usize>| {
+        let body = row(n);
+        let top = top_at(&body, [0.0, 0.0]);
+        let apart = parted(&body, u64::MAX, &Stop::new()).0.unwrap().1;
+        // ids no face has, but for the one that stays
+        let id = |i: u32| {
+            if i == 0 {
+                top
+            } else {
+                FaceId::from_raw(10_000 + i)
+            }
+        };
+        let of = |i: u32| (Side::B, FaceId::from_raw(20_000 + i));
+        let share = |i: u32| Share {
+            id: id(i),
+            of: of(i),
+            rec: (apart
+                .face(top_at(&apart, [6.0 * f64::from(i), 0.0]))
+                .unwrap())
+            .record()
+            .clone(),
+        };
+        let shares: Shares = [(top, (0..n).map(share).collect())].into();
+        let mut draft = body.edit();
+        let mut free = Budget::new(u64::MAX);
+        let with = (Document::default(), Proofs::Prove, true);
+        let p = part(&mut draft, &shares, with, &mut free, &Stop::new()).unwrap();
+        assert_eq!((p.len(), p[0].faces.len()), (1, n as usize));
+        let one = Kept {
+            side: whole.0,
+            of: whole.1,
+            back: false,
+            both: None,
+            cells: [Membership::A; 2],
+        };
+        let mut kept = BTreeMap::from([(top, one)]);
+        let mut absorbed: Absorbed = (1..n).map(|i| (id(i), (top, of(i).0, of(i).1))).collect();
+        let before = draft.clone().finish(&Document::default()).unwrap().1;
+        let was = (kept.keys().copied().collect::<Vec<_>>(), absorbed.clone());
+        let (mut budget, stop, mut looks) = (Budget::new(units), Stop::new(), 0);
+        let done = name_parts(
+            &mut draft,
+            &mut kept,
+            &mut absorbed,
+            &shares[&top],
+            &p[0],
+            |units| {
+                if at == Some(looks) {
+                    stop.set();
+                }
+                looks += 1;
+                crate::geom::pay(units, &mut budget, &stop)
+            },
+        );
+        if done.is_ok() {
+            let after = draft.finish(&Document::default()).unwrap().0;
+            for i in 1..n {
+                let g = top_at(&after, [6.0 * f64::from(i), 0.0]);
+                assert_eq!((kept[&g].side, kept[&g].of), of(i), "{i} of {n}");
+                assert_eq!(absorbed[&id(i)].0, g, "{i} of {n}");
+            }
+        } else {
+            let after = draft.finish(&Document::default()).unwrap().1;
+            assert!(after == before, "{n}: the history, {units} units, {at:?}");
+            assert_eq!((kept.keys().copied().collect(), absorbed), was, "{n}");
+        }
+        (done, budget.used(), looks)
+    };
+    for n in [2_u32, 8, 20] {
+        let (done, used, _) = named(n, u64::MAX, None);
+        done.unwrap();
+        let looks = u64::from(n * n);
+        // and, for the log, the parts made and each origin of the face with every part
+        assert!(
+            (looks..=looks + 4 * u64::from(n)).contains(&used),
+            "{n}: {used}"
+        );
+    }
+    let (_, all, looks) = named(8, u64::MAX, None);
+    for units in [0, 1, 8, 63, 64, all - 1] {
+        let (short, ..) = named(8, units, None);
+        assert!(
+            matches!(short, Err(BooleanError::Exhausted { .. })),
+            "{units} of {all}"
+        );
+    }
+    assert!(named(8, all, None).0.is_ok());
+    for at in 0..looks {
+        let (halted, used, heard) = named(8, u64::MAX, Some(at));
+        assert!(
+            matches!(halted, Err(BooleanError::Cancelled)),
+            "{at} of {looks}"
+        );
+        assert_eq!(heard, at + 1);
+        assert!(at > 0 || used == 0);
     }
 }
 
@@ -339,4 +560,72 @@ fn the_holes_are_placed_on_the_budget() {
         none < one && five - none >= 4 * (one - none),
         "{none}, {one}, {five}"
     );
+}
+
+/// Edges that share an end with the way from (0, 0) to (0.01, 0), their own end a little off it. One that
+/// starts on the other side of the way and comes across far from the end is not clear of it, whichever end
+/// it shares and whichever way round it is. One that comes across within the zone, or runs outward, is.
+#[test]
+fn an_edge_that_shares_an_end_is_clear_only_where_it_leaves_there() {
+    let way = Way {
+        from: Point2::new(0.0, 0.0),
+        along: Vec2::new(1.0, 0.0),
+        length: 0.01,
+        zone: 1e-5,
+    };
+    // from the shared end, into the way and across it: where the edge starts, and how it goes on
+    for (at, d, clear) in [
+        ([0.0, -5e-6], [1.0, 0.001], false),
+        ([0.0, -5e-6], [1.0, 1.0], true),
+        ([0.0, 5e-6], [1.0, 0.001], true),
+        ([0.0, 0.0], [1.0, 0.001], true),
+        ([5e-6, -5e-6], [-1.0, 0.001], true),
+        ([-5e-6, -5e-6], [-1.0, 0.0], true),
+        ([2e-5, 0.0], [-1.0, 0.0], false),
+    ] {
+        for i in 0..8 {
+            let (last, mirrored, reversed) = (i & 1 != 0, i & 2 != 0, i & 4 != 0);
+            let put = |[x, y]: [f64; 2]| {
+                let x = if last { 0.01 - x } else { x };
+                Point2::new(x, if mirrored { -y } else { y })
+            };
+            let [p, q] = [at, [at[0] + d[0], at[1] + d[1]]].map(put);
+            let out = Some(if last { 1.0 } else { -1.0 });
+            let (ends, shared) = if reversed {
+                ([q, p], [None, out])
+            } else {
+                ([p, q], [out, None])
+            };
+            let edge = Curve2::Line(Line2::through(ends[0], ends[1]).unwrap());
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let under = |units: u64| {
+                let mut budget = Budget::new(units);
+                let told = way.is_clear_of(&edge, over, shared, &mut budget, &Stop::new());
+                (told, budget.used())
+            };
+            let (told, all) = under(u64::MAX);
+            assert_eq!(told.unwrap(), clear, "{at:?} {d:?}, {i}");
+            for units in 0..all {
+                let (short, _) = under(units);
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { .. })),
+                    "{units} of {all}"
+                );
+            }
+        }
+    }
+}
+
+/// At an end where the way goes on or turns, as at a seam, no way along is out of it: an edge leaves it to a
+/// side, and where it comes across from the other side that is within the zone of the end, either way along.
+#[test]
+fn an_edge_leaves_an_end_within_a_way_to_a_side() {
+    let end = End { at: 0.5, out: 0.0 };
+    let leaves = |p: [f64; 2], d: [f64; 2]| end.leaves(1e-5, p.map(Ivl::from), d.map(Ivl::from));
+    for along in [1.0, -1.0] {
+        assert!(leaves([0.5, 0.0], [along, 1.0]));
+        assert!(leaves([0.5, -5e-6], [along, 1.0]));
+        assert!(!leaves([0.5, -5e-6], [along, 0.001]));
+        assert!(!leaves([0.5, 0.0], [along, 0.0]));
+    }
 }

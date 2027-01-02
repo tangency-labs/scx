@@ -32,7 +32,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
-use scx_surface::Surface;
+use scx_surface::{Surface, UvMap};
 
 use super::enclose;
 use crate::error::{LocalDefect, LocalError};
@@ -231,11 +231,38 @@ fn most_along(dirs: &[(Vec3, f64)], z: Vec3) -> Option<Vec3> {
     dirs.get(best.1).map(|d| d.0)
 }
 
-/// A rotation about the origin and its inverse.
+/// How far the next double lies from each coordinate of `v`, away from zero.
+pub(super) fn spacing(v: Vec3) -> Vec3 {
+    let of = |x: f64| x.abs().next_up() - x.abs();
+    Vec3::new(of(v.x), of(v.y), of(v.z))
+}
+
+/// A rotation about a point and its inverse.
 #[derive(Debug, Clone, Copy)]
 struct Turn {
+    /// The point, which is the frame's origin: everything is moved by it before it is turned, one
+    /// rounding of the short difference a coordinate. The world's origin for the heal's own frame.
+    from: Vec3,
     into: Affine,
     back: Affine,
+}
+
+impl Turn {
+    /// The move that puts `from` in the origin; `None` where it is there.
+    fn nearer(&self) -> Option<Affine> {
+        (self.from != Point3::ORIGIN.to_vec()).then(|| Affine::translation(-self.from))
+    }
+
+    /// `s` in the frame, and where its parameters lie.
+    fn surface(&self, s: &Surface) -> Option<(Surface, UvMap, UvMap)> {
+        let Some(by) = self.nearer() else {
+            let (s, map) = s.transformed(&self.into).ok()?;
+            return Some((s, UvMap::IDENTITY, map));
+        };
+        let (near, first) = s.transformed(&by).ok()?;
+        let (s, map) = near.transformed(&self.into).ok()?;
+        Some((s, first, map))
+    }
 }
 
 impl Held {
@@ -345,6 +372,12 @@ impl Held {
 
     /// The frame whose axes are `axes` (x, y and z, a rotation).
     pub(super) fn along(axes: [Vec3; 3]) -> Self {
+        Self::about(Point3::ORIGIN, axes)
+    }
+
+    /// [`Held::along`] with its origin in `from`, so that what stands near `from` is read in the numbers
+    /// of its own size, however far out it is.
+    pub(super) fn about(from: Point3, axes: [Vec3; 3]) -> Self {
         let [x, y, z] = axes;
         let back = Affine::from_axes(x, y, z, Point3::ORIGIN);
         // The inverse of a rotation is its transpose.
@@ -355,7 +388,11 @@ impl Held {
             Point3::ORIGIN,
         );
         Self {
-            into: Some(Turn { into, back }),
+            into: Some(Turn {
+                from: from.to_vec(),
+                into,
+                back,
+            }),
         }
     }
 
@@ -366,7 +403,7 @@ impl Held {
 
     /// `p`, a world point, in the frame.
     pub(crate) fn point(&self, p: Point3) -> Point3 {
-        self.into.map_or(p, |t| t.into.apply(p))
+        self.into.map_or(p, |t| t.into.apply(p - t.from))
     }
 
     /// `v`, a world vector, in the frame.
@@ -379,13 +416,19 @@ impl Held {
     pub(crate) fn net(&self, n: NurbsSurface<3>) -> Option<NurbsSurface<3>> {
         match self.into {
             None => Some(n),
-            Some(t) => n.transformed(&t.into).ok(),
+            Some(t) => {
+                let n = match t.nearer() {
+                    Some(by) => n.transformed(&by).ok()?,
+                    None => n,
+                };
+                n.transformed(&t.into).ok()
+            }
         }
     }
 
     /// `p`, a point of the frame, in world coordinates.
     pub(crate) fn world(&self, p: Point3) -> Point3 {
-        self.into.map_or(p, |t| t.back.apply(p))
+        self.into.map_or(p, |t| t.back.apply(p) + t.from)
     }
 
     /// An allowance for how far a box of the frame, as this type and [`Extent3d::expanded`] make
@@ -417,6 +460,18 @@ impl Held {
             return None;
         }
         let ([x, y, z], grow) = if let Some(t) = self.into {
+            // moved first where the frame's origin is not the world's
+            let moved = match t.nearer() {
+                Some(by) => Some(s.transformed(&by).ok()?),
+                None => None,
+            };
+            let (s, uv) = match &moved {
+                Some((s, map)) => {
+                    let (lo, hi) = (map.apply(uv.min()), map.apply(uv.max()));
+                    (s, Extent2d::hull([lo, hi])?)
+                }
+                None => (s, uv),
+            };
             let form = s.along_form(uv)?;
             let along = |axis| form.range_along(axis);
             // An axis is a unit vector to its tolerance, so a step of `grow` may count as a
@@ -505,9 +560,18 @@ impl Held {
         let Some(t) = self.into else {
             return enclose(c, a, b);
         };
+        let near = match t.nearer() {
+            Some(by) => Some(c.transformed_within(&by).map_err(|_| LocalDefect::NoBox)?),
+            None => None,
+        };
+        let (c, a, b, first) = match &near {
+            Some((c, shift, moved)) => (c, shift.apply(a), shift.apply(b), *moved),
+            None => (c, a, b, 0.0),
+        };
         let (turned, shift, moved) = c
             .transformed_within(&t.into)
             .map_err(|_| LocalDefect::NoBox)?;
+        let moved = moved + first;
         let (s, e) = (shift.apply(a), shift.apply(b));
         let turned = enclose(&turned, s.min(e), s.max(e))?;
         if moved == 0.0 {
@@ -544,7 +608,7 @@ impl Held {
         let Some(t) = self.into else {
             return s.box_over(uv);
         };
-        let (turned, map) = s.transformed(&t.into).ok()?;
+        let (turned, first, map) = t.surface(s)?;
         let (lo, hi) = (uv.min(), uv.max());
         let corners = [
             lo,
@@ -552,13 +616,44 @@ impl Held {
             scx_num::vector2d::Point2::new(lo.x, hi.y),
             scx_num::vector2d::Point2::new(hi.x, lo.y),
         ];
-        let mut over = Extent2d::hull(corners.map(|p| map.apply(p)))?;
+        let mut over = Extent2d::hull(corners.map(|p| map.apply(first.apply(p))))?;
         if let (Surface::Cylinder(was), Surface::Cylinder(is)) = (s, &turned) {
             let arcs = Ivl::from(is.arcs().span()) / Ivl::from(was.arcs().span());
             let u = Ivl::new(lo.x, hi.x) * arcs;
             over = Extent2d::from_bounds(u.lo, over.min().y, u.hi, over.max().y)?;
         }
         turned.box_over(over)
+    }
+
+    /// `s` in the frame, and the two maps that take a parameter of `s` to it, the first one first; in
+    /// plain doubles, so its places are off by roundings. `None` where the turn fails.
+    pub(super) fn turned(&self, s: &Surface) -> Option<(Surface, UvMap, UvMap)> {
+        match self.into {
+            None => Some((s.clone(), UvMap::IDENTITY, UvMap::IDENTITY)),
+            Some(t) => t.surface(s),
+        }
+    }
+
+    /// An allowance, along each axis of a frame [`about`](Held::about) a point, for the rounding of the
+    /// places boxes within `reach` of that point are made of: of the numbers that axis is read from and of
+    /// no other. `reach` is the greatest size of a coordinate of the frame, axis by axis.
+    ///
+    /// An axis sums the three parts of a difference from the point, each rounded a few times, so the
+    /// sum is off by no more than a few units in the last place of the parts' sizes: 64 are taken. The
+    /// stored coordinates are themselves rounded, each by half the spacing of the doubles where it lies:
+    /// those of the point, and those of the other place, whose spacings `other` holds. Counted by
+    /// reading, as [`Held::drift`].
+    pub(super) fn slack(&self, reach: Vec3, other: Vec3) -> [f64; 3] {
+        let Some(t) = self.into else {
+            return [self.drift(reach.x + reach.y + reach.z); 3];
+        };
+        let size = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
+        let axes = [t.back.x_axis(), t.back.y_axis(), t.back.z_axis()].map(size);
+        let [x, y, z] = axes;
+        // the sizes of the world's coordinates of what lies within `reach`, about the point
+        let near = x * reach.x + y * reach.y + z * reach.z;
+        let stored = (spacing(t.from) + other) * 0.5;
+        axes.map(|a| 64.0 * f64::EPSILON * a.dot(near) + a.dot(stored))
     }
 
     /// The box in the frame of face `face`: its stored box in world coordinates; in a turned

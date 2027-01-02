@@ -659,7 +659,6 @@ struct Built {
 /// across its anchor and a thickness past it, along the zone and, where the panel's tail is
 /// trimmed or nothing of it lies beyond an end in the band, past that end; with the slots and
 /// obrounds cut past an end where the panel runs on.
-#[allow(clippy::too_many_lines)]
 fn bend_zone(
     sheet: &Sheet,
     dev: &Development,

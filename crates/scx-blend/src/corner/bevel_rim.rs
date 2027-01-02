@@ -130,6 +130,7 @@ pub(crate) fn bevel_rim(
         doubt: None,
         in_turn: true,
         used_up: Vec::new(),
+        limits: Vec::new(),
     }))
 }
 

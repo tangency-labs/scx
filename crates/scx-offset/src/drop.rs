@@ -998,31 +998,35 @@ pub(crate) fn hollow_dropped(
     // split off up front (row `PF5723`, `crate::landing`), as in [`crate::shell::hollow`].
     let landed = crate::landing::cavity(&source.body, &open, thickness, choose, look, cx)
         .map_err(|e| wall(e, thickness, body))?;
-    let (deleted, mut other) = match landed {
-        Some(other) => after(source, other),
-        // The interiors of the source's bores may overlap once grown, as the body's may: the same
-        // proof takes the feature split, before any offset (rows `PF7690`, `PF7865`). So does a bore
-        // that, grown, breaks out through a sunk wall (row `PF7689`).
-        None if crate::features::bores_meet(&source.body, &open, thickness.mm(), cx)?
-            || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)? =>
+    let (deleted, mut other) = if let Some(other) = landed {
+        after(source, other)
+    } else {
+        let (src, t) = (&source.body, thickness.mm());
+        // A hole across a round bar that comes out of its side takes the feature split, before any
+        // offset (row `PF14087`). So do bores whose interiors overlap once grown, as the body's may
+        // (rows `PF7690`, `PF7865`), and a bore that, grown, breaks out through a sunk wall (row
+        // `PF7689`).
+        let made = if let Some(cross) = crate::features::CrossHoles::of(src, &open, t, look, cx)? {
+            let made = cross.cavity(src, &open, thickness, look, cx);
+            Some(made.map_err(|e| wall(e, thickness, body))?)
+        } else if crate::features::bores_meet(src, &open, t, look, cx)?
+            || crate::features::breaks_out(src, &open, t, look, cx)?
         {
-            let made =
-                crate::features::cavity(&source.body, &open, thickness, Join::Extend, look, cx)?;
-            let other = made.ok_or(OffsetError::Unsupported(
-                OffsetUnsupported::TopologyChanges {
-                    faces: Vec::new(),
-                    cause: None,
-                },
-            ))?;
-            after(source, other)
-        }
-        None => match crate::features::cavity_in_bands(&source.body, &open, thickness, look, cx)
-            .map_err(|e| wall(e, thickness, body))?
-        {
+            let made = crate::features::cavity(src, &open, thickness, Join::Extend, look, cx)?;
+            let lost = OffsetUnsupported::TopologyChanges {
+                faces: Vec::new(),
+                cause: None,
+            };
+            Some(made.ok_or(OffsetError::Unsupported(lost))?)
+        } else {
+            crate::features::cavity_in_bands(src, &open, thickness, look, cx)
+                .map_err(|e| wall(e, thickness, body))?
+        };
+        match made {
             Some(other) => after(source, other),
             None => offset_source(source, &open, &dropped.ends, thickness, cx)
                 .map_err(|e| wall(e, thickness, body))?,
-        },
+        }
     };
     // The offset's changes run from the cavity's source; composed after the deletion's they
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in

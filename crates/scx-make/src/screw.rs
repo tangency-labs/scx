@@ -1615,7 +1615,6 @@ impl Carry {
 
 impl Plan {
     /// The screw's checks and its layout, or the layout of turns that meet.
-    #[allow(clippy::too_many_lines)]
     fn decide(
         region: &Region,
         frame: &Frame,

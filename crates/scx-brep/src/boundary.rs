@@ -46,9 +46,13 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use crate::cells::parts;
+use crate::cells::{FaceCell, parts};
 use crate::paying::{Counted, Free, Parts, Payer, READ_PER_UNIT, paid, paid_whole};
 use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
+
+mod clear;
+
+pub use clear::{OnBoundary, UvWay};
 
 /// Where a uv point lies against a face's region, as far as the enclosures prove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -589,6 +593,26 @@ impl Boundary {
         ended.map_or(Ok(made), Err)
     }
 
+    /// The boundary of `rec`, filled now if no read has filled it, `each` asked as by
+    /// [`Boundary::made_by`]: for all of it at once where it is filled, so that what it comes to is the
+    /// same whoever read the record before.
+    ///
+    /// # Errors
+    ///
+    /// `each`'s, at once: the cell stays as it was.
+    pub(crate) fn of_by<E>(
+        rec: &FaceRecord,
+        mut each: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<&Self, E> {
+        let cell = <Self as FaceCell>::slot(&rec.cells);
+        if let Some(b) = cell.get() {
+            each(b.work())?;
+            return Ok(b);
+        }
+        let made = Self::made_by(rec, rec.cells.seed(), each)?;
+        Ok(cell.get_or_init(|| Box::new(made)))
+    }
+
     /// What the enclosures made for it come to ([`Boundary::made_by`]).
     pub(crate) const fn work(&self) -> usize {
         self.work
@@ -807,6 +831,30 @@ impl Boundary {
             Step::Count(_) if !edge => Some(UvSide::Inside),
             _ => Some(UvSide::Near),
         }
+    }
+}
+
+impl Boundary {
+    /// Where all of `way` lies against the face's region ([`crate::CellSides::side_of_way_by`]).
+    pub(crate) fn side_way_by<E>(
+        &self,
+        rec: &FaceRecord,
+        way: &UvWay,
+        kept: Option<&mut Enclosed>,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        paid_whole(pay, |pay| self.side_way_paid(rec, way, kept, pay))
+    }
+
+    /// Whether `way` runs on the boundary ([`crate::CellSides::is_way_on_boundary_by`]).
+    pub(crate) fn way_on_by<E>(
+        &self,
+        rec: &FaceRecord,
+        way: &UvWay,
+        within: &OnBoundary,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        paid_whole(pay, |pay| self.way_on_paid(rec, way, within, pay)).map(|on| on == Some(true))
     }
 }
 

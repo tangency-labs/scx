@@ -34,13 +34,13 @@ use scx_surface::{Closed, Plane};
 
 use super::{
     BLOCK, BTreeMap, BTreeSet, BooleanError, Budget, Curve, CurveError, Draft, EdgeId, EdgeShape,
-    EdgeUse, Extent1d, FaceId, Gaps, Length, Line, LoopRecord, Point2, Point3, Sense, Stop,
-    Surface, Touch, UseGeom, UvSide, Vec3, VertexId, Wall, defect, keeps_off, key, pay, step,
+    EdgeUse, End, Extent1d, FaceId, Gaps, Length, Line, LoopRecord, Point2, Point3, Seen, Sense,
+    Stop, Surface, Touch, UseGeom, UvSide, Vec3, VertexId, Wall, defect, keeps_off, key, pay, step,
     use_end,
 };
 use crate::build::{SAME_UV, corner_takes};
 use crate::imprint::pole_use;
-use crate::split_faces::{Meet, plane_roots};
+use crate::split_faces::{plane_roots, stays};
 
 /// A bow no larger than this is the rounding of a straight way (mm).
 const STRAIGHT: f64 = 1e-10;
@@ -517,23 +517,21 @@ impl Look<'_> {
             for v in g.ends() {
                 at.push((v, draft.vertex(v).ok_or_else(defect)?.point()));
             }
-            let meets: Vec<(Point3, Place)> = match plane_roots(
-                curve,
-                *interval,
-                arc.curve.point(first),
-                arc.across,
-                self.zone,
-            ) {
-                Some(Meet::At(ts)) => (ts.into_iter())
-                    .map(|t| (curve.point(t), t))
-                    .map(|(p, t)| {
-                        let near = at.iter().find(|(_, q)| q.distance(p) <= self.zone);
-                        near.map_or((p, Place::On(e, t)), |&(v, q)| (q, Place::At(v)))
-                    })
-                    .collect(),
-                Some(Meet::Along) => at.iter().map(|&(v, p)| (p, Place::At(v))).collect(),
-                Some(Meet::AlongTo(_)) | None => return Ok(None),
-            };
+            let (o, n) = (arc.curve.point(first), arc.across);
+            let meets: Vec<(Point3, Place)> =
+                if stays(curve, *interval, (o, n), self.zone, budget, stop)? {
+                    at.iter().map(|&(v, p)| (p, Place::At(v))).collect()
+                } else if let Some(ts) = plane_roots(curve, *interval, o, n, self.zone) {
+                    (ts.into_iter())
+                        .map(|t| (curve.point(t), t))
+                        .map(|(p, t)| {
+                            let near = at.iter().find(|(_, q)| q.distance(p) <= self.zone);
+                            near.map_or((p, Place::On(e, t)), |&(v, q)| (q, Place::At(v)))
+                        })
+                        .collect()
+                } else {
+                    return Ok(None);
+                };
             for (p, place) in meets {
                 let t = arc.at(p);
                 if t <= first || t >= last || arc.curve.point(t).distance(p) > self.zone {
@@ -609,12 +607,13 @@ impl Look<'_> {
             (ends.iter().zip([p, q]))
                 .find(|&(&y, _)| y == x)
                 .map(|(_, at)| self.touch.turned(at - self.touch.at).x)
-                .map(|x| {
-                    if x.abs() >= 0.99 * self.half {
+                .map(|x| End {
+                    at: x - from,
+                    out: if x.abs() >= 0.99 * self.half {
                         x.signum()
                     } else {
                         0.0
-                    }
+                    },
                 })
         };
         let mut at = vec![(interval.min(), Place::At(g.ends()[0]))];
@@ -636,22 +635,17 @@ impl Look<'_> {
                 return Ok(false);
             };
             let off = [start, end].map(out_of);
-            let clear = keeps_off(to - from, self.zone, part, off, |s, t| {
-                pay(curve.spans_over(s, t), budget, stop)?;
-                let jet = curve.enclose_jet_over(s, t);
-                let d = jet.point - o;
-                if d.dot(z).meet(high).is_none() {
-                    return Ok(None);
-                }
-                let [way] = jet.d;
-                let along = d.dot(x) - Ivl::from(from);
-                Ok(Some([
-                    along,
-                    d.dot(y) - Ivl::from(level),
-                    way.dot(x),
-                    way.dot(y),
-                ]))
-            })?;
+            let seen_at = |d: Vec3<Ivl>| [d.dot(x) - Ivl::from(from), d.dot(y) - Ivl::from(level)];
+            let seen = Seen {
+                spans: |s, t| curve.spans_over(s, t),
+                point: |t| seen_at(curve.point_over(Ivl::from(t)) - o),
+                part: |s, t| {
+                    let jet = curve.enclose_jet_over(s, t);
+                    let (d, [way]) = (jet.point - o, jet.d);
+                    (d.dot(z).meet(high)).map(|_| [seen_at(d), [way.dot(x), way.dot(y)]])
+                },
+            };
+            let clear = keeps_off((to - from, self.zone), part, off, &seen, budget, stop)?;
             if !clear {
                 return Ok(false);
             }

@@ -252,7 +252,6 @@ impl RingAsked {
 /// patch's [`MixedError::NotClosedForm`]; [`CornerError::Faces`] where the rounds' face
 /// ends are not the corner's three; [`CornerError::Trim`] where a rail does not reach its
 /// new end; [`CornerError::Pcurve`] for a pcurve.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn corner(
     body: &Brep,
     plan: &Plan,

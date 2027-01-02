@@ -708,7 +708,6 @@ pub(super) fn holds_pole(
 }
 
 /// Plans the closure (module docs) of the lens `runs` left by the deleted face.
-#[allow(clippy::too_many_lines)]
 pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],

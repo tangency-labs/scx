@@ -205,7 +205,7 @@ issue_2656_blend_regressions.rs::ladder_021_round_runs_on_into_the_earlier_round
 issue_2656_blend_regressions.rs::rig_1207_round_runs_on_past_the_end_arc built truth -
 issue_2656_blend_regressions.rs::upright_runs_on_into_the_earlier_round#r2 built truth -
 issue_2656_blend_regressions.rs::upright_runs_on_into_the_earlier_round#r3 built truth -
-issue_2845_stepped_wall.rs::both_rounds_that_fit_build_their_closed_form#r2.5 built sampled owed=RailBand
+issue_2845_stepped_wall.rs::both_rounds_that_fit_build_their_closed_form#r2.5 built truth -
 issue_2845_stepped_wall.rs::both_rounds_that_fit_build_their_closed_form#r3 built truth -
 issue_2845_stepped_wall.rs::rolling_past_the_wall_alone_past_its_width_is_trimmed_at_its_crease#r4.5 built truth -
 issue_2845_stepped_wall.rs::rolling_past_the_wall_alone_past_its_width_is_trimmed_at_its_crease#r5 built truth -

@@ -11,6 +11,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_curve::Line;
 use scx_make::{
     MAX_FILL_POINTS, MatchedAcross, MatchedFill, MatchedSpec, MatchedStation, PatchError,
     PatchRefusal, fill_matched,
@@ -263,4 +264,62 @@ fn a_crown_fills_the_middle_of_a_patch_and_leaves_its_loop_alone() {
             }
         }
     }
+}
+
+/// Issue #4935: a crowned fill rises along the fill's normal, and on a plane at 45 degrees two of
+/// its parts tie. At the last tilt that still counts as 45 and at the first that does not, a
+/// rectangle has one normal from each of its lines and both ways round, each line stored once and
+/// read from its other end where the loop runs back: the corners then come from the other line,
+/// and may differ in the last bit.
+#[test]
+fn a_crowned_fill_has_one_side_where_the_tie_ends() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    let asked = MatchedSpec {
+        crown: 0.25,
+        ..spec(&[])
+    };
+    let up = |ox: f64, e: f64, start: usize, back: bool| {
+        let n = Vec3::new(1.0, -1.0 - e, 0.0).normalized().unwrap();
+        let y = n.as_vec().cross(Vec3::Z);
+        let at = corners.map(|[a, b]| Point3::new(ox, -1.3, 2.9) + Vec3::Z * a + y * b);
+        let lines = [0, 1, 2, 3].map(|k: usize| Line::new(at[k], at[(k + 1) % 4] - at[k]).unwrap());
+        let mut stations = |k: usize, ts: &[f64]| {
+            let read = |&t: &f64| MatchedStation {
+                point: if back {
+                    lines[(start + 7 - k) % 4].point(1.0 - t)
+                } else {
+                    lines[(start + k) % 4].point(t)
+                },
+                across: None,
+                corner: t == 0.0,
+                clash: false,
+            };
+            Ok(ts.iter().map(read).collect())
+        };
+        run(4, &mut stations, &asked).unwrap().normal.x > 0.0
+    };
+    let mut wrong = Vec::new();
+    for ox in [-66.3, 3.7, 812.9, 9e6] {
+        let (mut near, mut off) = (0.0, 1e-8);
+        assert!(up(ox, near, 0, false) && !up(ox, off, 0, false), "{ox}");
+        loop {
+            let e = 0.5 * (near + off);
+            if e <= near || e >= off {
+                break;
+            }
+            if up(ox, e, 0, false) {
+                near = e;
+            } else {
+                off = e;
+            }
+        }
+        for (e, side) in [(near, true), (off, false)] {
+            for (start, back) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+                if up(ox, e, start, back) != side {
+                    wrong.push(format!("{ox} {e:e} from {start}, back {back}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }

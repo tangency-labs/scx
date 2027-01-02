@@ -890,6 +890,20 @@ impl<I: Id + Ord, S> Snaps<I, S> {
 /// The entities gone through between two looks at a stop, where each is but a few words.
 const HEARD: usize = 64;
 
+/// Counts one more look in `looks`, and asks `charge` for nothing before each that follows [`HEARD`]
+/// others: a stop is heard there, where the work is paid for already.
+pub(crate) fn heard<E>(
+    looks: &mut usize,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), E> {
+    if *looks == HEARD {
+        *looks = 0;
+        charge(0)?;
+    }
+    *looks += 1;
+    Ok(())
+}
+
 /// What a draft records as it edits, for [`Changes`].
 #[derive(Debug, Clone)]
 pub(crate) struct Log {
@@ -1053,40 +1067,90 @@ impl Log {
     }
 
     /// `made` are parts taken off `from`: each origin `from` stands for ([`Log::resolve`]) goes to the
-    /// parts that `holds` it, and stays with `from` only where that does too. What an old entity absorbed
-    /// before is found by its merge, straight or through another: that leads to `from` where it stays
-    /// there, else to the first part that holds it.
-    pub(crate) fn parted(
+    /// parts that `holds` it. It stays with `from` where that does too, or where none of them does. What an
+    /// old entity absorbed before is found by its merge, straight or through another: that leads to `from`
+    /// where it stays there, else to the first part that holds it.
+    ///
+    /// Where each old entity went is read before any is sent elsewhere, and each that had come to `from` is
+    /// sent by itself: what came through one that goes to a part does not go along.
+    ///
+    /// `charge` comes before the origins are read, each with every part, and before each merge followed,
+    /// which is once. It is asked for nothing after each [`HEARD`] looks at an origin and a part, and once
+    /// more before anything is recorded.
+    ///
+    /// # Errors
+    ///
+    /// What `charge` answers; nothing is recorded then.
+    pub(crate) fn parted<E>(
         &mut self,
         from: Entity,
         made: &[Entity],
         mut holds: impl FnMut(Origin, Entity) -> bool,
-    ) {
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let own = self.started_with(from);
+        let lists = if own { &self.held } else { &self.origins };
+        let asked = (lists.get(&from).map_or(0, Vec::len) + 1).saturating_mul(made.len() + 1);
+        charge(u64::try_from(asked).unwrap_or(u64::MAX))?;
         let all = Origin::of(from).map_or_default(|o| self.resolve(o));
-        for &part in made {
-            let of = all.iter().copied().filter(|&o| holds(o, part)).collect();
-            self.derive(part, of);
-        }
-        let list = if self.started_with(from) {
-            self.held.get_mut(&from)
-        } else {
-            self.origins.get_mut(&from)
-        };
-        if let Some(list) = list {
-            list.retain(|&o| holds(o, from));
-        }
-        let merged_into = |e: &Entity| {
-            core::iter::successors(self.heirs.get(e), |e| self.heirs.get(e)).any(|&e| e == from)
-        };
-        let under: Vec<(Origin, Entity)> = (all.iter())
-            .filter_map(|&o| Some((o, o.part_of().filter(merged_into)?)))
-            .collect();
-        for (o, e) in under {
-            let mut parts = core::iter::once(&from).chain(made);
-            if let Some(&part) = parts.find(|&&part| holds(o, part)) {
-                self.heirs.insert(e, part);
+        let mut given: Vec<(Entity, Vec<Origin>)> = made.iter().map(|&p| (p, Vec::new())).collect();
+        let mut stays: Vec<Origin> = Vec::new();
+        let mut sent: Vec<(Entity, Entity)> = Vec::new();
+        // whether an old entity had come to `from`
+        let mut came: BTreeMap<Entity, bool> = BTreeMap::new();
+        let mut looks = 0;
+        for (i, &o) in all.iter().enumerate() {
+            let mut first = None;
+            for (part, list) in &mut given {
+                heard(&mut looks, &mut charge)?;
+                if holds(o, *part) {
+                    list.push(o);
+                    first = first.or(Some(*part));
+                }
+            }
+            heard(&mut looks, &mut charge)?;
+            let to = first.filter(|_| !holds(o, from)).unwrap_or(from);
+            // the first of an old entity's is its own id, which it did not take in
+            if to == from && !(own && i == 0) {
+                stays.push(o);
+            }
+            let Some(e) = o.part_of() else {
+                continue;
+            };
+            let (mut at, mut passed) = (e, Vec::new());
+            let here = loop {
+                if at == from {
+                    break !passed.is_empty();
+                }
+                if let Some(&known) = came.get(&at) {
+                    break known;
+                }
+                let Some(&next) = self.heirs.get(&at) else {
+                    break false;
+                };
+                charge(1)?;
+                passed.push(at);
+                at = next;
+            };
+            came.extend(passed.into_iter().map(|x| (x, here)));
+            if here {
+                sent.push((e, to));
             }
         }
+        charge(0)?;
+        for (part, list) in given {
+            self.derive(part, list);
+        }
+        let lists = if own {
+            &mut self.held
+        } else {
+            &mut self.origins
+        };
+        if let Some(list) = lists.get_mut(&from) {
+            *list = stays;
+        }
+        self.heirs.extend(sent);
+        Ok(())
     }
 
     /// An operand's `entity` lies on `onto`.

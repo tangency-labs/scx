@@ -21,11 +21,16 @@
 //!    Where one section came from a plane, the crossings are closed forms: the other's
 //!    signed distance from that plane is affine along a line and `c + p cos s + q sin s`
 //!    along a circle or an ellipse, so its roots are exact on any face, each kept if it
-//!    lies on the plane's section. Otherwise, on a planar face, lines and circles are
-//!    crossed by `scx_planar::crossings`, so each crossing is certified. Off a plane, two
-//!    circles or two lines are decided first from their curves: one circle or one line is a
-//!    shared stretch (arcs of it that only meet end to end meet at their ends), and two
-//!    circles that touch meet at the touch, each tangent to the line where their planes meet.
+//!    lies on the plane's section. An end of another tool's section on the plane's section is
+//!    a crossing too, asked of the end itself: where two sheets of one level meet, a rounding
+//!    can put the root past the end of both their sections. Two sections that start together
+//!    and are shown to stay within the coincidence until they cross share that stretch.
+//!    Otherwise, on a planar face,
+//!    lines and circles are crossed by `scx_planar::crossings`, so each crossing is
+//!    certified. Off a plane, two circles or two lines are decided first from their curves:
+//!    one circle or one line is a shared stretch (arcs of it that only meet end to end meet
+//!    at their ends), and two circles that touch meet at the touch, each tangent to the
+//!    line where their planes meet.
 //!    Two circles touching on a planar face meet at their touch, a closed form, and stage 5
 //!    orders the tangent pairs there by curvature (PF1453). Any other pair (on a curved,
 //!    NURBS or procedural face, or a curve other than a line or a circle) is met in space,
@@ -66,11 +71,12 @@ use std::sync::Arc;
 
 use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
-use scx_curve::circle_gap::{conic_terms, distance_range, same_circle};
-use scx_curve::{Curve, Curve2, Meeting};
+use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, VertexId};
+use scx_curve::circle_gap::{circle_on_arc, conic_terms, distance_range, same_circle};
+use scx_curve::{Curve, Curve2, Meeting, enclosure_units};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Proofs, Recorded};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -83,12 +89,13 @@ use crate::boolean::{Interference, NoItems, interfere_pairs, same_document};
 use crate::contact::{On, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, Section, Stated, face_face_sampled};
-use crate::geom::{Operands, Side, face_foot};
+use crate::geom::{Operands, Side, face_foot, pay};
 use crate::given::Given;
 use crate::imprint::{Dangling, draft_defect, imprint as stage5};
 use crate::imprint_curves::{place, segment, touch};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
+use crate::passing_edge::Walk;
 use crate::points::Point;
 use crate::section;
 use crate::split::{SplitRefusal, SplitUnsupported, Tool};
@@ -797,6 +804,8 @@ pub(crate) fn imprinted(
             }
         }
     }
+    let pieces = |f| m.pieces.get(&(Side::A, f)).map_or(&[][..], Vec::as_slice);
+    traced_as_a_plane(body, &m.draft, pieces, &cuts, budget, cx.stop)?;
     let any_split = faces
         .iter()
         .any(|f| m.pieces.get(&(Side::A, *f)).is_some_and(|p| p.len() > 1));
@@ -805,6 +814,90 @@ pub(crate) fn imprinted(
     }
     let edges = m.sections.clone();
     Ok((finish_target(m, cx, budget)?, edges))
+}
+
+/// Refuses a planar face cut by several tools whose pieces were traced through the cuts in an order no
+/// plane has. Where two cuts leave one point within the coincidence of each other and part by little more,
+/// the order of the two there can be read the wrong way round, and the trace then runs along both sides of a
+/// cut in one piece: the face comes out whole, each cut in it twice.
+///
+/// By Euler's formula: the corners less the edges, with the traced loops and the outer side of each of the face's own
+/// loops, are twice the parts that hang together, and a wrong order leaves that two short or more. A face
+/// that uses an edge of its own twice has no such outer side and is not asked.
+// perf: a unit for 64 of the cuts, and of the loops and uses of a planar face cut by several tools and of its
+// pieces.
+fn traced_as_a_plane<'a>(
+    body: &Brep,
+    draft: &Draft,
+    pieces: impl Fn(FaceId) -> &'a [FaceId],
+    cuts: &[Cut],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let mut by_face: BTreeMap<FaceId, BTreeSet<usize>> = BTreeMap::new();
+    let mut walk = Walk::default();
+    for c in cuts {
+        walk.on(1, budget, stop)?;
+        by_face.entry(c.face).or_default().insert(c.tool);
+    }
+    for (&face, tools) in &by_face {
+        stop.check()?;
+        let mut tools = tools.iter();
+        let (Some(&p), Some(&q)) = (tools.next(), tools.next()) else {
+            continue;
+        };
+        let own = body.face(face).ok_or_else(defect)?;
+        if !matches!(own.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        let mut once: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut twice = false;
+        for u in own.uses() {
+            walk.on(1, budget, stop)?;
+            twice |= !once.insert(u.record().edge);
+        }
+        if twice {
+            continue;
+        }
+        let mut sides = 0;
+        for l in own.loops() {
+            walk.on(1, budget, stop)?;
+            sides += usize::from(l.uses().len() > 0);
+        }
+        let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
+        // The corners, and the parts that hang together: one more for a new corner, one less for
+        // an edge between two of them.
+        let mut joined = union_find::Sets::<VertexId>::default();
+        let (mut corners, mut parts) = (0, 0);
+        for &piece in pieces(face) {
+            walk.on(1, budget, stop)?;
+            for l in draft.face(piece).ok_or_else(defect)?.loops() {
+                walk.on(1, budget, stop)?;
+                sides += usize::from(l.uses().len() > 0);
+                for u in l.uses() {
+                    walk.on(1, budget, stop)?;
+                    let e = u.record().edge;
+                    let [a, b] = draft.edge(e).ok_or_else(defect)?.geometry().ends;
+                    edges.insert(e);
+                    for v in [a, b] {
+                        if !joined.contains(v) {
+                            joined.add(v);
+                            corners += 1;
+                            parts += 1;
+                        }
+                    }
+                    parts -= usize::from(joined.join(a, b));
+                }
+            }
+        }
+        // A stop during the count comes out as itself and not as the refusal.
+        stop.check()?;
+        if corners + sides + 2 <= edges.len() + 2 * parts {
+            let tools = [p, q];
+            return Err(unsupported(SplitUnsupported::Crossing { tools, face }));
+        }
+    }
+    Ok(())
 }
 
 fn operand(tool: usize) -> Operand {
@@ -869,25 +962,22 @@ fn merged(points: &mut Vec<Point>, p: &Point, coin: f64) -> usize {
 /// Where `curve` over `t` meets the plane through `o` with unit normal `n`, in closed
 /// form: the parameters (a line's root of its affine distance; a conic's roots of
 /// `c + p cos s + q sin s = 0`, `s = atan2(q, p) +- acos(-c / hypot(p, q))`).
-/// `Meet::Along` when the curve lies in the plane; `None` for a kind with no closed form.
-/// A NURBS section is taken by [`spline_roots`].
+/// `None` for a kind with no closed form. For a curve that lies in the plane they say nothing:
+/// [`closed`] asks that first. A NURBS section is taken by [`spline_roots`].
 pub(crate) fn plane_roots(
     curve: &Curve,
     t: Extent1d,
     o: Point3,
     n: Vec3,
     coin: f64,
-) -> Option<Meet<f64>> {
-    if let Curve::Nurbs(spline) = curve {
-        return spline_roots(curve, spline.points(), t, o, n, coin);
+) -> Option<Vec<f64>> {
+    if let Curve::Nurbs(_) = curve {
+        return spline_roots(curve, t, o, n, coin);
     }
     let (lo, hi) = distance_range(curve, t, o, n)?;
-    if lo >= -coin && hi <= coin {
-        return Some(Meet::Along);
-    }
     let mut out = Vec::new();
     if lo > coin || hi < -coin {
-        return Some(Meet::At(out));
+        return Some(out);
     }
     if let Curve::Line(_) = curve {
         let lin = |p: Point3| (p - o).dot(n);
@@ -896,7 +986,7 @@ pub(crate) fn plane_roots(
             let f = (a / (a - b)).clamp(0.0, 1.0);
             out.push(t.min() + (t.max() - t.min()) * f);
         }
-        return Some(Meet::At(out));
+        return Some(out);
     }
     let (c, p, q) = conic_terms(curve, o, n)?;
     let r = scx_num::fmath::hypot(p, q);
@@ -910,40 +1000,27 @@ pub(crate) fn plane_roots(
             }
         }
     }
-    Some(Meet::At(out))
+    Some(out)
 }
 
-/// Where a NURBS `curve` (control points `points`) over `t` meets the plane through `o`
-/// with unit normal `n`: `Meet::Along` where every control point is within `coin` of the
-/// plane (the curve lies in its hull, its weights positive); otherwise the ends within
-/// `coin`, and, where [`Curve::plane_crossings`] proves one crossing between ends on
-/// opposite sides, that root, found by halving the sign change. `None` where the count is
-/// not proved (more than one crossing, or none proved), as for a kind with no closed form.
-fn spline_roots(
-    curve: &Curve,
-    points: &[[f64; 3]],
-    t: Extent1d,
-    o: Point3,
-    n: Vec3,
-    coin: f64,
-) -> Option<Meet<f64>> {
+/// Where a NURBS `curve` over `t`, one that does not lie in it, meets the plane through `o` with
+/// unit normal `n`: where [`Curve::plane_crossings`] proves one crossing between ends on opposite
+/// sides, that root, found by halving the sign change, as a conic's roots are; where it proves
+/// none, the ends within `coin`. An end within `coin` beside a crossing is [`at_ends`]' to mark.
+/// `None` where the count is not proved (more than one crossing, or none proved), as for a kind
+/// with no closed form.
+fn spline_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Option<Vec<f64>> {
     let off = |p: Point3| (p - o).dot(n);
-    if points
-        .iter()
-        .all(|&[x, y, z]| off(Point3::new(x, y, z)).abs() <= coin)
-    {
-        return Some(Meet::Along);
-    }
     let (a, b) = (t.min(), t.max());
     let (da, db) = (off(curve.point(a)), off(curve.point(b)));
-    let mut out: Vec<f64> = [(a, da), (b, db)]
+    let out: Vec<f64> = [(a, da), (b, db)]
         .iter()
         .filter(|(_, d)| d.abs() <= coin)
         .map(|&(s, _)| s)
         .collect();
     match curve.plane_crossings(t, o, n)? {
         0 => {}
-        1 if out.is_empty() && da.signum() != db.signum() => {
+        1 if da.signum() != db.signum() => {
             let (mut lo, mut hi) = (a, b);
             for _ in 0..200 {
                 let mid = 0.5 * (lo + hi);
@@ -956,12 +1033,12 @@ fn spline_roots(
                     hi = mid;
                 }
             }
-            out.push(0.5 * (lo + hi));
+            return Some(vec![0.5 * (lo + hi)]);
         }
         1 if !out.is_empty() => {}
         _ => return None,
     }
-    Some(Meet::At(out))
+    Some(out)
 }
 
 /// The plane of the tool face `c` came from, as its origin and unit normal.
@@ -992,7 +1069,7 @@ fn on_cut(
 }
 
 /// Where a cut meets a plane or another cut.
-pub(crate) enum Meet<T> {
+enum Meet<T> {
     /// At these.
     At(Vec<T>),
     /// Along a stretch: the cut lies in the plane, or the cuts overlap.
@@ -1002,51 +1079,250 @@ pub(crate) enum Meet<T> {
     AlongTo(Vec<T>),
 }
 
+/// The plane to read a cut against the cut `y` of a plane tool by, and whether the distance from it
+/// is the distance from `y`'s line: on a planar face (`frame`) the upright plane through that line,
+/// for the tool's own, leaning on the face, is near places far from its cut. Off a planar face
+/// the tool's plane, which says no more than where its cut can be. `None` for another tool's cut,
+/// and for a cut on a planar face that is no line (the tool lies in the face).
+fn cut_plane(
+    held: &[Option<Held<'_>>],
+    y: &Cut,
+    frame: Option<&Frame>,
+) -> Option<((Point3, Vec3), bool)> {
+    let tool = tool_plane(held, y)?;
+    let Some(frame) = frame else {
+        return Some((tool, false));
+    };
+    let Curve::Line(line) = &y.curve else {
+        return None;
+    };
+    let n = frame.z().as_vec().cross(line.direction());
+    let size = n.length();
+    (size > 0.0).then(|| ((y.curve.point(y.t.min()), n * (1.0 / size)), true))
+}
+
 /// What the closed form says of where `c` and `d` cross: the points (each on both), from
-/// one cut's curve against the other's tool plane, or `Meet::Along` when they share a
-/// stretch; `None` when neither pairing has a closed form.
+/// one cut's curve against the plane of the other ([`cut_plane`]), or `Meet::Along` when they share a
+/// stretch; `None` when neither pairing has a closed form. Where they start at one of `points`
+/// together and the one is shown to stay within `coin` of the other from there to where it
+/// crosses it ([`keeps_to`]), they share that stretch.
+///
+/// Near the other's plane is near the other only on a planar face, against the upright plane. On
+/// any other face a stretch is shared where it is shown beside the other cut itself
+/// ([`shared`]), and every crossing outside such a stretch is kept.
+// perf: one more range of distances for each crossing of two cuts that end at one point, and off a
+// planar face a proof along each stretch of a cut that lies in the other's plane.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "`crossed`'s tables and the work's limits"
+)]
 fn closed(
     held: &[Option<Held<'_>>],
     c: &Cut,
     d: &Cut,
+    frame: Option<&Frame>,
+    points: &[Point],
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Meet<Point3>>, BooleanError> {
     for (x, y) in [(c, d), (d, c)] {
-        let Some((o, n)) = tool_plane(held, y) else {
+        let Some(((o, n), upright)) = cut_plane(held, y, frame) else {
             continue;
         };
-        let Some(roots) = plane_roots(&x.curve, x.t, o, n, coin) else {
-            continue;
-        };
-        let Meet::At(roots) = roots else {
-            // x lies in y's plane, so both are pieces of the face's section by that plane:
-            // they overlap where they share more than an end (PF2809: a cut inside the other
-            // from a shared end has its middle off the other's when it is the shorter); else
-            // they do not meet.
+        let level = stays(&x.curve, x.t, (o, n), coin, budget, stop)?;
+        if level && upright {
+            // All of x is within the coincidence of y's line: they overlap where they share more
+            // than an end (PF2809: a cut inside the other from a shared end has its middle
+            // off the other's when it is the shorter); else they do not meet.
             return Ok(Some(if pieces_overlap(c, d, coin, budget, stop)? {
                 Meet::Along
             } else {
                 Meet::At(Vec::new())
             }));
+        }
+        let (along, whole) = if level {
+            shared(x, y, coin, budget, stop)?
+        } else {
+            (Vec::new(), false)
         };
-        let mut at = Vec::with_capacity(roots.len());
+        if whole {
+            return Ok(Some(Meet::Along));
+        }
+        let Some(roots) = plane_roots(&x.curve, x.t, o, n, coin) else {
+            // All of y beside x leaves x no other place to meet it.
+            if !along.is_empty() && shared(y, x, coin, budget, stop)?.1 {
+                return Ok(Some(Meet::Along));
+            }
+            continue;
+        };
+        let (mut at, mut run) = (Vec::with_capacity(roots.len()), !along.is_empty());
         for s in roots {
             let p = x.curve.point(s);
-            if on_cut(y, p, coin, budget, stop)? {
-                at.push(p);
+            if along.iter().any(|a| a.min() <= s && s <= a.max())
+                || !on_cut(y, p, coin, budget, stop)?
+            {
+                continue;
+            }
+            at.push(p);
+            for (k, t) in x.ends.into_iter().flatten().zip([x.t.min(), x.t.max()]) {
+                let apart = points.get(k).is_some_and(|q| q.at.distance(p) > coin);
+                if apart
+                    && y.ends.is_some_and(|e| e.contains(&k))
+                    && let Some(over) = Extent1d::new(t.min(s), t.max(s))
+                {
+                    run |= keeps_to(x, over, y, coin, budget, stop)?;
+                }
             }
         }
-        return Ok(Some(Meet::At(at)));
+        return Ok(Some(if run { Meet::AlongTo(at) } else { Meet::At(at) }));
     }
     Ok(None)
 }
 
+/// The parameter in `c`'s span of its place nearest `p`.
+fn foot_in(c: &Cut, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<f64, BooleanError> {
+    let (lo, hi) = (c.t.min(), c.t.max());
+    let mut best = param(c, p, budget, stop)?.clamp(lo, hi);
+    // A place a rounding before a conic's start is read a whole turn on.
+    for s in [lo, hi] {
+        if c.curve.point(s).distance(p) < c.curve.point(best).distance(p) {
+            best = s;
+        }
+    }
+    Ok(best)
+}
+
+/// The error of a proof along a curve, as this module's.
+fn of_curve(e: &scx_curve::CurveError) -> BooleanError {
+    match e {
+        scx_curve::CurveError::Exhausted(x) => BooleanError::of_budget(*x),
+        scx_curve::CurveError::Stopped => BooleanError::Cancelled,
+        _ => defect(),
+    }
+}
+
+/// Whether all of `x` over `over` is shown to lie within `coin` of the cut `y`, its ends
+/// included: of a straight cut by the hull's distance from the segment, of an arc by the circles' closed form, else
+/// by a path of pairs along both ([`Curve::proved_along_paid`]). `false` proves nothing.
+fn keeps_to(
+    x: &Cut,
+    over: Extent1d,
+    y: &Cut,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    pay(1, budget, stop)?;
+    let (from, to) = (x.curve.point(over.min()), x.curve.point(over.max()));
+    if let Curve::Line(_) = y.curve {
+        if let Curve::Line(_) = x.curve {
+            // The distance from a segment is convex: its most is at an end.
+            return Ok(on_cut(y, from, coin, budget, stop)? && on_cut(y, to, coin, budget, stop)?);
+        }
+        let segment = [y.curve.point(y.t.min()), y.curve.point(y.t.max())];
+        return (x.curve.near_segment(&over, segment, coin, budget, stop))
+            .map(|d| d.is_some())
+            .map_err(|e| of_curve(&e));
+    }
+    if let (Curve::Circle(a), Curve::Circle(b)) = (&x.curve, &y.curve)
+        && circle_on_arc(a, over, b, y.t, coin)
+    {
+        return Ok(true);
+    }
+    // The places on `y` of the two ends. Where `y` closes, a place at its join is at both its ends,
+    // and the middle tells which way the stretch runs.
+    let (lo, hi) = (y.t.min(), y.t.max());
+    let join = y.curve.point(lo);
+    let closes = join.distance(y.curve.point(hi)) <= coin;
+    let mut places = [Vec::new(), Vec::new()];
+    for (out, p) in places.iter_mut().zip([from, to]) {
+        out.push(foot_in(y, p, budget, stop)?);
+        if closes && join.distance(p) <= coin {
+            out.extend([lo, hi]);
+        }
+    }
+    let middle = x.curve.point(over.min() + 0.5 * (over.max() - over.min()));
+    let middle = foot_in(y, middle, budget, stop)?;
+    let [starts, ends] = &places;
+    for &a in starts {
+        for &b in ends {
+            if closes && !(a.min(b) < middle && middle < a.max(b)) {
+                continue;
+            }
+            let (from, to) = ([over.min(), a], [over.max(), b]);
+            if (x.curve)
+                .proved_along_paid(&y.curve, from, to, coin, budget, stop)
+                .map_err(|e| of_curve(&e))?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether all of `x` over `over` is shown to lie within `coin` of one place of the cut `y`, the one
+/// nearest `m`. It tells a stretch of a rounding's length, whose ends have one place on `y` and no path
+/// along it. `false` proves nothing.
+fn near_place(
+    x: &Cut,
+    over: Extent1d,
+    y: &Cut,
+    m: Point3,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let place = y.curve.point(foot_in(y, m, budget, stop)?);
+    (x.curve.near_segment(&over, [place; 2], coin, budget, stop))
+        .map(|d| d.is_some())
+        .map_err(|e| of_curve(&e))
+}
+
+/// The stretches of `x` between its ends and the places of `y`'s ends on it that are shown to lie
+/// within `coin` of `y` ([`keeps_to`]), and whether they are all of `x`. One whose start, middle and end
+/// are within `coin` of each other is too small to be a stretch and is not listed, but it is shown near
+/// `y` as the others are, or `x` is not all beside `y`: between three places a curve can go anywhere.
+fn shared(
+    x: &Cut,
+    y: &Cut,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Extent1d>, bool), BooleanError> {
+    let mut breaks = vec![x.t.min(), x.t.max()];
+    for u in [y.t.min(), y.t.max()] {
+        let q = y.curve.point(u);
+        if on_cut(x, q, coin, budget, stop)? {
+            breaks.push(foot_in(x, q, budget, stop)?);
+        }
+    }
+    breaks.sort_by(f64::total_cmp);
+    let (mut out, mut whole) = (Vec::new(), true);
+    for (&a, &b) in breaks.iter().zip(breaks.iter().skip(1)) {
+        let Some(over) = Extent1d::new(a, b).filter(|t| t.length() > 0.0) else {
+            continue;
+        };
+        let [p, m, q] = [a, 0.5 * (a + b), b].map(|t| x.curve.point(t));
+        let small = p.distance(m).max(p.distance(q)) <= coin;
+        // The middle first: it tells most stretches that leave.
+        let near = on_cut(y, m, coin, budget, stop)?
+            && ((small && near_place(x, over, y, m, coin, budget, stop)?)
+                || keeps_to(x, over, y, coin, budget, stop)?);
+        if !near {
+            whole = false;
+        } else if !small {
+            out.push(over);
+        }
+    }
+    whole &= !out.is_empty();
+    Ok((out, whole))
+}
+
 /// Whether `c` and `d`, found to share a stretch, are that stretch whole: the same ends
-/// (or both a whole turn with none), and points along each lying on the other. Two
-/// sections of one face lying in one tool's plane are pieces of one curve, the face's
-/// section by that plane, so their ends and a point inside settle it.
+/// (or both a whole turn with none), and each shown to lie within `coin` of the other between its ends
+/// ([`keeps_to`], else [`Curve::proved_near`]). The answer is the same whichever comes first.
 fn same_stretch(
     c: &Cut,
     d: &Cut,
@@ -1062,12 +1338,29 @@ fn same_stretch(
     if !ends {
         return Ok(false);
     }
+    // Readings prove nothing, but one off the other settles it.
     for (x, y) in [(c, d), (d, c)] {
         for f in [0.25, 0.5, 0.75] {
             let s = x.t.min() + (x.t.max() - x.t.min()) * f;
             if !on_cut(y, x.curve.point(s), coin, budget, stop)? {
                 return Ok(false);
             }
+        }
+    }
+    if c.ends.is_none() {
+        return Ok(shared(c, d, coin, budget, stop)?.1 && shared(d, c, coin, budget, stop)?.1);
+    }
+    // Both ways: one beside a part of the other leaves the rest of it unread.
+    if keeps_to(c, c.t, d, coin, budget, stop)? && keeps_to(d, d.t, c, coin, budget, stop)? {
+        return Ok(true);
+    }
+    // Each way with the balls round the other's ends, which are places of the other: in a ball round
+    // its own end a cut is near itself, and may be farther than `coin` from the other.
+    for (x, y) in [(c, d), (d, c)] {
+        let balls = [y.t.min(), y.t.max()].map(|t| (y.curve.point(t), coin));
+        let near = (x.curve).proved_near(&x.t, &y.curve, &y.t, coin, &balls, budget, stop);
+        if !near.map_err(|e| of_curve(&e))? {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -1195,7 +1488,9 @@ fn crossed(
 ) -> Result<(Vec<Cut>, Option<Owed>), BooleanError> {
     let mut owed = None;
     let mut by_face: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
+    let mut walk = Walk::default();
     for (k, c) in cuts.iter().enumerate() {
+        walk.on(1, budget, cx.stop)?;
         by_face.entry(c.face).or_default().push(k);
     }
     // Each cut's points inside it, by index into `points`.
@@ -1268,20 +1563,29 @@ fn crossed(
                             && on_cut(d, p, coin, budget, cx.stop)?;
                         Meet::At(if on { vec![p] } else { Vec::new() })
                     }
-                    None => match closed(held, c, d, coin, budget, cx.stop)? {
-                        Some(m) => m,
-                        None => match planar_meets(c, i, d, j, frame.as_ref(), budget, cx)? {
+                    None => {
+                        match closed(held, c, d, frame.as_ref(), points, coin, budget, cx.stop)? {
                             Some(m) => m,
-                            None => space_meets(c, d, coin, budget, cx.stop)?
-                                .map(|(m, o)| {
+                            None => {
+                                if let Some(m) =
+                                    planar_meets(c, i, d, j, frame.as_ref(), budget, cx)?
+                                {
+                                    m
+                                } else {
+                                    let met = space_meets(c, d, coin, budget, cx.stop)?;
+                                    let Some((m, o)) = met else {
+                                        cx.stop.check()?;
+                                        return Err(unsupported(SplitUnsupported::Crossing {
+                                            tools: pair,
+                                            face,
+                                        }));
+                                    };
                                     owed = owed.or(o);
                                     m
-                                })
-                                .ok_or_else(|| {
-                                    unsupported(SplitUnsupported::Crossing { tools: pair, face })
-                                })?,
-                        },
-                    },
+                                }
+                            }
+                        }
+                    }
                 };
                 let at = match meet {
                     Meet::At(at) => at,
@@ -1336,6 +1640,17 @@ fn crossed(
             }
         }
     }
+    at_ends(
+        held,
+        &cuts,
+        &gone,
+        by_face.values(),
+        points,
+        &mut marks,
+        coin,
+        budget,
+        cx.stop,
+    )?;
     // Each dropped twin's tools go to the cut kept in its place.
     for &(keep, drop) in &twins {
         let d = cuts.get(drop).ok_or_else(defect)?;
@@ -1440,6 +1755,209 @@ fn crossed(
     partial.retain(|&(i, j, ..)| !gone.contains(&i) && !gone.contains(&j));
     let out = shared_pieces(out, &from, &partial, coin, budget, cx.stop)?;
     Ok((out, owed))
+}
+
+/// The most pieces of a curve [`stays`] halves.
+const STAY_HALVINGS: usize = 64;
+
+/// Whether all of `curve` over `over` is shown to lie within `coin` of the plane through `o`
+/// with unit normal `n`: by its closed form, or by its hull, halved where that is wider than the
+/// curve. `false` where it leaves, and where [`STAY_HALVINGS`] don't settle it.
+pub(crate) fn stays(
+    curve: &Curve,
+    over: Extent1d,
+    (o, n): (Point3, Vec3),
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    pay(1, budget, stop)?;
+    if let Some((lo, hi)) = distance_range(curve, over, o, n) {
+        return Ok(lo >= -coin && hi <= coin);
+    }
+    if let Curve::Nurbs(spline) = curve {
+        pay(spline.points().len() as u64, budget, stop)?;
+        // All of it lies in the hull of its control points, its weights positive.
+        let off = |&[x, y, z]: &[f64; 3]| (Point3::new(x, y, z) - o).dot(n).abs();
+        if spline.points().iter().all(|p| off(p) <= coin) {
+            return Ok(true);
+        }
+    }
+    let Some(breaks) = curve.hull_breaks(over.min(), over.max()) else {
+        return Ok(false);
+    };
+    let mut left: Vec<(f64, f64)> = breaks
+        .iter()
+        .copied()
+        .zip(breaks.iter().copied().skip(1))
+        .collect();
+    if left.is_empty() {
+        return Ok(false);
+    }
+    let mut halvings = 0;
+    while let Some((a, b)) = left.pop() {
+        pay(enclosure_units(curve), budget, stop)?;
+        let Some((hull, off)) = curve.hull_points(a, b) else {
+            return Ok(false);
+        };
+        let far = hull.iter().fold(0.0_f64, |m, &p| m.max((p - o).length()));
+        let pad = off * 3.0_f64.sqrt() + gamma(8) * (far + o.to_vec().length());
+        let near = |p: Point3| (p - o).dot(n).abs() + pad <= coin;
+        if hull.iter().all(|&p| near(p)) {
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        if halvings == STAY_HALVINGS || mid <= a || mid >= b || !near(curve.point(mid)) {
+            return Ok(false);
+        }
+        halvings += 1;
+        left.extend([(a, mid), (mid, b)]);
+    }
+    Ok(true)
+}
+
+/// Each cut made by a plane is marked where an end of another tool's cut lies on it, within
+/// `coin`, as [`planar_meets`] marks it on a planar face. Where two sheets of one level meet on
+/// such a cut, the crossing is the end of both their cuts, and a rounding can put its root past
+/// the one and before the other, so [`plane_roots`] has it in neither. An end beside a crossing
+/// already marked is that crossing and not a second one where all of its own cut between them is
+/// shown to lie within `coin` of the plane's cut ([`keeps_to`]); where that isn't shown, both are marked.
+// perf: on a face cut by a plane and another tool, a unit for each distance of an end of another
+// tool's cut from a plane's, and for each other place of a cut that ends on one. The entries of the
+// lists read, every face's cuts, the ends, a cut's marks and the cuts that end at a point, are a
+// unit for 64 ([`Walk`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "`crossed`'s tables and the work's limits"
+)]
+fn at_ends<'a>(
+    held: &[Option<Held<'_>>],
+    cuts: &[Cut],
+    gone: &BTreeSet<usize>,
+    faces: impl Iterator<Item = &'a Vec<usize>>,
+    points: &[Point],
+    marks: &mut [Vec<usize>],
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let mut walk = Walk::default();
+    for ks in faces {
+        // The cuts a plane made, and whether another tool's cut is on the face with one.
+        walk.on(ks.len(), budget, stop)?;
+        let mut planes: Vec<(usize, &Cut, (Point3, Vec3))> = Vec::new();
+        let (mut first, mut several) = (None, false);
+        for &k in ks {
+            stop.check()?;
+            let Some(c) = cuts.get(k).filter(|_| !gone.contains(&k)) else {
+                continue;
+            };
+            several |= *first.get_or_insert(c.tool) != c.tool;
+            if let Some(plane) = tool_plane(held, c) {
+                planes.push((k, c, plane));
+            }
+        }
+        if planes.is_empty() || !several {
+            continue;
+        }
+        // Each end: its point, the cuts that end there, and the parameter of each there.
+        let mut ends: BTreeMap<usize, Vec<(usize, &Cut, f64)>> = BTreeMap::new();
+        for &n in ks {
+            stop.check()?;
+            let Some(c) = cuts.get(n).filter(|_| !gone.contains(&n)) else {
+                continue;
+            };
+            for (k, t) in c.ends.into_iter().flatten().zip([c.t.min(), c.t.max()]) {
+                ends.entry(k).or_default().push((n, c, t));
+            }
+        }
+        for (m, d, (o, normal)) in planes {
+            // The points `d` has: its ends and its marks, those made here with them.
+            let known = marks.get(m).ok_or_else(defect)?;
+            walk.on(known.len(), budget, stop)?;
+            stop.check()?;
+            let mut met: BTreeSet<usize> = known.iter().copied().collect();
+            met.extend(d.ends.into_iter().flatten());
+            for (&k, at) in &ends {
+                stop.check()?;
+                walk.on(1, budget, stop)?;
+                if met.contains(&k) {
+                    continue;
+                }
+                let mut on = None;
+                for (_, c, t) in at {
+                    stop.check()?;
+                    walk.on(1, budget, stop)?;
+                    if c.tool == d.tool {
+                        continue;
+                    }
+                    pay(1, budget, stop)?;
+                    let p = c.curve.point(*t);
+                    if (p - o).dot(normal).abs() <= coin {
+                        on = Some(p);
+                        break;
+                    }
+                }
+                let Some(p) = on else {
+                    continue;
+                };
+                let tip = |t: f64| d.ends.is_some() && d.curve.point(t).distance(p) <= coin;
+                if tip(d.t.min()) || tip(d.t.max()) || !on_cut(d, p, coin, budget, stop)? {
+                    continue;
+                }
+                if !beside(at, k, &met, points, marks, d, coin, budget, stop)? {
+                    marks.get_mut(m).ok_or_else(defect)?.push(k);
+                    met.insert(k);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether one of the cuts `at` that end at the point `k` has another point of `met` on it, an end
+/// or a mark, and is shown to stay within `coin` of the cut `d` from `k` to there.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "[`at_ends`]' tables and the work's limits"
+)]
+fn beside(
+    at: &[(usize, &Cut, f64)],
+    k: usize,
+    met: &BTreeSet<usize>,
+    points: &[Point],
+    marks: &[Vec<usize>],
+    d: &Cut,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for &(n, c, t) in at {
+        // The other end by its own parameter: read back from its point, a rounding can turn it
+        // a whole turn on, to this end.
+        let other = (c.ends.into_iter().flatten().zip([c.t.min(), c.t.max()]))
+            .filter(|&(j, _)| j != k)
+            .map(|(j, s)| (j, Some(s)));
+        let inside = marks.get(n).into_iter().flatten().map(|&j| (j, None));
+        for (j, s) in other.chain(inside) {
+            pay(1, budget, stop)?;
+            if !met.contains(&j) {
+                continue;
+            }
+            let s = if let Some(s) = s {
+                s
+            } else {
+                let q = points.get(j).ok_or_else(defect)?.at;
+                param(c, q, budget, stop)?.clamp(c.t.min(), c.t.max())
+            };
+            if let Some(over) = Extent1d::new(t.min(s), t.max(s))
+                && keeps_to(c, over, d, coin, budget, stop)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Where two cuts found to share part of a stretch are parted so the shared stretch is a
@@ -1725,6 +2243,7 @@ fn compact(points: Vec<Point>, mut cuts: Vec<Cut>) -> (Vec<Point>, Vec<Cut>) {
 #[cfg(test)]
 mod tests {
     use scx_brep::Document;
+    use scx_num::frame::Sense;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
@@ -1747,6 +2266,564 @@ mod tests {
             pruned(Vec::new(), &[], &mut Budget::unlimited(), &stop),
             Err(BooleanError::Cancelled)
         ));
+    }
+
+    fn places(ps: &[[f64; 3]]) -> Vec<Point> {
+        let at = |&[x, y, z]: &[f64; 3]| Point {
+            at: Point3::new(x, y, z),
+            anchor: None,
+            gap: 0.0,
+            on: [Vec::new(), Vec::new()],
+            tangent: false,
+            banded: false,
+            crossed: 0.0,
+            inside: Vec::new(),
+        };
+        ps.iter().map(at).collect()
+    }
+
+    fn a_cut(tool: usize, face: FaceId, curve: Curve, t: Extent1d, ends: [usize; 2]) -> Cut {
+        Cut {
+            tool,
+            face,
+            tool_face: face,
+            also: Vec::new(),
+            curve,
+            t,
+            contact: Contact::Transversal,
+            ends: Some(ends),
+            pcurve: None,
+            gap: None,
+            stated: None,
+            sampled: None,
+            near: Length::ZERO,
+            near_faces: false,
+            open: false,
+        }
+    }
+
+    /// Many cuts that end at one point off a plane's cut: a unit for each there and for each at its far end, and
+    /// one for 64 entries of the lists, the face's cuts, the ends and the cuts at each end.
+    #[test]
+    fn the_cuts_that_end_at_one_point_are_paid_for() {
+        let doc = Document::default();
+        let block =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(1.0); 3], &doc);
+        let block = block.unwrap();
+        let held = [Some(Held::Sheet(&block.body)), None];
+        let bottom = block.faces.bottom;
+        for n in [64_usize, 256] {
+            let mut ps = vec![[-5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [1.0, 0.0, 1.0]];
+            ps.extend((0..n).map(|i| [f64::from(u32::try_from(i).unwrap()), 0.0, 2.0]));
+            let points = places(&ps);
+            let cut = |tool, [a, b]: [usize; 2]| {
+                let (p, q) = (points[a].at, points[b].at);
+                let line = Curve::Line(scx_curve::Line::new(p, q - p).unwrap());
+                a_cut(tool, bottom, line, span(0.0, 1.0), [a, b])
+            };
+            let mut cuts = vec![cut(0, [0, 1])];
+            cuts.extend((0..n).map(|i| cut(1, [2, 3 + i])));
+            let ks: Vec<usize> = (0..=n).collect();
+            let read = |budget: &mut Budget| {
+                let mut marks = vec![Vec::new(); n + 1];
+                let faces = core::iter::once(&ks);
+                let (gone, stop) = (BTreeSet::new(), Stop::new());
+                at_ends(
+                    &held, &cuts, &gone, faces, &points, &mut marks, 1e-5, budget, &stop,
+                )
+            };
+            let units = (2 * n + (n + 1 + n + 3 + 2 * n) / 64) as u64;
+            let mut used = Budget::unlimited();
+            read(&mut used).unwrap();
+            assert_eq!(used.used(), units);
+            assert!(read(&mut Budget::new(units)).is_ok());
+            let short = read(&mut Budget::new(units - 1));
+            assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+        }
+    }
+
+    /// A half circle that starts and ends on a plane's cut meets it at both, wherever it starts on its
+    /// circle: its start, read back from its point, can turn to its end.
+    #[test]
+    fn an_arc_with_both_ends_on_a_planes_cut_is_marked_at_both() {
+        let doc = Document::default();
+        let block =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(1.0); 3], &doc);
+        let block = block.unwrap();
+        let held = [Some(Held::Sheet(&block.body)), None];
+        let bottom = block.faces.bottom;
+        for deg in 1..=360 {
+            let from = f64::from(deg).to_radians();
+            // Upright, its start turned into the plane z = 0 of the bottom.
+            let x = Vec3::new(scx_num::fmath::cos(from), 0.0, -scx_num::fmath::sin(from));
+            let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, x).unwrap();
+            let radius = Length::from_mm(2.0);
+            let circle = scx_curve::Circle::new(frame, radius, Sense::Forward);
+            let arc = Curve::Circle(circle.unwrap());
+            let t = span(from, from + core::f64::consts::PI);
+            let [p, q] = [t.min(), t.max()].map(|t| arc.point(t));
+            assert!(p.z.abs() < 1e-12 && q.z.abs() < 1e-12, "{p:?} {q:?}");
+            let line = scx_curve::Line::new(Point3::new(-5.0, 0.0, 0.0), Vec3::X).unwrap();
+            let points = places(&[
+                [-5.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [p.x, p.y, p.z],
+                [q.x, q.y, q.z],
+            ]);
+            let cuts = [
+                a_cut(0, bottom, Curve::Line(line), span(0.0, 10.0), [0, 1]),
+                a_cut(1, bottom, arc, t, [2, 3]),
+            ];
+            let (mut marks, ks) = (vec![Vec::new(); 2], vec![0, 1]);
+            at_ends(
+                &held,
+                &cuts,
+                &BTreeSet::new(),
+                core::iter::once(&ks),
+                &points,
+                &mut marks,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(marks, [vec![2, 3], Vec::new()], "{deg}");
+        }
+    }
+
+    /// A cut along x in a tool's plane, and two cuts of another tool that end on it at x = 1, on either side
+    /// of that plane, no meeting known: the end is marked on the first. Where they end a hair off the plane and
+    /// cross it a thousandth further on, a place already marked, the end is that place. All that is read is charged
+    /// before it is, and a face with no plane's cut, or one tool's, pays for its list alone.
+    #[test]
+    fn an_end_on_a_planes_cut_is_marked_once() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let block = scx_testkit::bodies::made::block(&frame, [Length::from_mm(1.0); 3], &doc);
+        let block = block.unwrap();
+        let held = [Some(Held::Sheet(&block.body)), None];
+        let bottom = block.faces.bottom;
+        let on = |faces: &[Vec<usize>],
+                  ps: &[[f64; 3]],
+                  known: Vec<Vec<usize>>,
+                  budget: &mut Budget,
+                  stop: &Stop| {
+            let points = places(ps);
+            let cut = |tool, [a, b]: [usize; 2]| {
+                let (p, q) = (points[a].at, points[b].at);
+                let line = Curve::Line(scx_curve::Line::new(p, q - p).unwrap());
+                a_cut(tool, bottom, line, span(0.0, 1.0), [a, b])
+            };
+            let cuts = [cut(0, [0, 1]), cut(1, [2, 3]), cut(1, [4, 2])];
+            let mut marks = known;
+            let gone = BTreeSet::new();
+            // The stop is set between the first face and the second, where that is asked.
+            let faces = faces.iter().enumerate().map(|(i, ks)| {
+                if i == 1 {
+                    stop.set();
+                }
+                ks
+            });
+            at_ends(
+                &held, &cuts, &gone, faces, &points, &mut marks, 1e-5, budget, stop,
+            )
+            .map(|()| marks)
+        };
+        let all = [vec![0, 1, 2]];
+        let run = |ps: &[[f64; 3]], known, budget: &mut Budget, stop: &Stop| {
+            on(&all, ps, known, budget, stop)
+        };
+        let none = || vec![Vec::new(); 3];
+        let (go, ample) = (Stop::new(), Budget::unlimited);
+        let (from, to) = ([-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+        let square = [from, to, [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, -1.0]];
+        let mut used = ample();
+        let want = vec![vec![2], Vec::new(), Vec::new()];
+        assert_eq!(run(&square, none(), &mut used, &go).unwrap(), want);
+        // The three ends of the other tool's cuts, and the far ends of the two that end at x = 1.
+        assert_eq!(used.used(), 3 + 2);
+        assert!(run(&square, none(), &mut Budget::new(5), &go).is_ok());
+        for limit in 0..5 {
+            let short = run(&square, none(), &mut Budget::new(limit), &go);
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{limit}"
+            );
+        }
+        // No cut of a plane, and no other tool's beside one: a unit for 64 of the list, before it is read.
+        for k in [1, 0] {
+            let list = [vec![k; 640]];
+            let mut used = ample();
+            assert_eq!(on(&list, &square, none(), &mut used, &go).unwrap(), none());
+            assert_eq!(used.used(), 10);
+            let short = on(&list, &square, none(), &mut Budget::new(9), &go);
+            assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+        }
+        // Stopped after the first of two faces: that one is paid, the other is not.
+        let (mut used, late) = (ample(), Stop::new());
+        let two = [vec![0, 1, 2], vec![0, 1, 2]];
+        let stopped = on(&two, &square, none(), &mut used, &late);
+        assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+        assert_eq!(used.used(), 5);
+        let stop = Stop::new();
+        stop.set();
+        let stopped = run(&square, none(), &mut ample(), &stop);
+        assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+        // Falling 0.005 a millimetre: 5e-6 above the plane at x = 1, on it at 1.001.
+        let down = |x: f64| [x, 0.0, 0.005 * (1.001 - x)];
+        let slant = [
+            from,
+            to,
+            down(1.0),
+            down(3.0),
+            down(-1.0),
+            [1.001, 0.0, 0.0],
+        ];
+        let known = vec![vec![5], vec![5], Vec::new()];
+        assert_eq!(
+            run(&slant, known.clone(), &mut ample(), &go).unwrap(),
+            known
+        );
+        assert_eq!(run(&slant, none(), &mut ample(), &go).unwrap(), want);
+    }
+
+    /// The cubic over `[0, 1]` with the poles (0, `ys[0]`), (1, `ys[1]`), (2, `ys[2]`), (3, `ys[3]`).
+    fn cubic(ys: [f64; 4]) -> Curve {
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        let net = [0.0, 1.0, 2.0, 3.0].into_iter().zip(ys);
+        let net = net.map(|(x, y)| [x, y, 0.0]).collect();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots.unwrap(), net, None).unwrap(),
+        ))
+    }
+
+    /// A spline that starts beside the plane y = 0 and crosses it further on has the crossing, in both senses,
+    /// however near the plane it is halfway there: the third is 1.09e-5 off at t = 0.1, 9.4e-6 at 0.25, and
+    /// crosses at 0.5. Where it crosses nowhere it has the end.
+    #[test]
+    fn a_spline_that_starts_beside_a_plane_still_crosses_it_further_on() {
+        let roots = |ys: [f64; 4]| match plane_roots(
+            &cubic(ys),
+            span(0.0, 1.0),
+            Point3::ORIGIN,
+            Vec3::Y,
+            1e-5,
+        ) {
+            Some(at) => at,
+            None => panic!("its crossings"),
+        };
+        // y = 3 t (1 - t)^2 - t^3 but for the hair: zero where 3 (1 - t)^2 = t^2.
+        let far = 3.0_f64.sqrt() / (1.0 + 3.0_f64.sqrt());
+        for (ys, want) in [
+            ([1e-6, 1.0, 0.0, -1.0], far),
+            ([1e-6, -1.0, -2.0, -3.0], 0.0),
+            ([0.9e-5, 2e-5, -1.9e-5, -1.2e-5], 0.5),
+        ] {
+            let [a, b, c, d] = ys;
+            for (ys, want) in [(ys, want), ([d, c, b, a], 1.0 - want)] {
+                let at = roots(ys);
+                assert!(
+                    at.len() == 1 && (at[0] - want).abs() < 1e-4,
+                    "{ys:?}: {at:?}"
+                );
+            }
+        }
+        assert_eq!(roots([1e-6, 1.0, 1.0, 1.0]), [0.0]);
+    }
+
+    /// A stretch is beside a plane only where all of it is: the cubic that is 9.4e-6 off halfway to its
+    /// crossing and 1.09e-5 a fifth of the way is not, and is from 0.25 on. One whose poles are off, 1.2e-5,
+    /// and that stays within 9e-6 is, by its halves. Each hull is charged, and a stop is heard.
+    #[test]
+    fn a_stretch_is_beside_a_plane_where_all_of_it_is() {
+        let at = (Point3::ORIGIN, Vec3::Y);
+        let read = |c: &Curve, t: Extent1d, budget: &mut Budget, stop: &Stop| {
+            stays(c, t, at, 1e-5, budget, stop)
+        };
+        let yes =
+            |c: &Curve, t: Extent1d| read(c, t, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let back = cubic([-1.2e-5, -1.9e-5, 2e-5, 0.9e-5]);
+        let there = cubic([0.9e-5, 2e-5, -1.9e-5, -1.2e-5]);
+        assert!(!yes(&there, span(0.0, 0.5)) && !yes(&back, span(0.5, 1.0)));
+        assert!(yes(&there, span(0.25, 0.5)) && yes(&back, span(0.5, 0.75)));
+        // Its height is 3.6e-5 t (1 - t), 9e-6 at the most.
+        let bow = cubic([0.0, 1.2e-5, 1.2e-5, 0.0]);
+        assert!(yes(&bow, span(0.0, 1.0)));
+        let mut all = Budget::unlimited();
+        read(&bow, span(0.0, 1.0), &mut all, &Stop::new()).unwrap();
+        // One, the four poles, and more than one hull.
+        assert!(all.used() > 1 + 4 + 1, "{}", all.used());
+        assert!(
+            read(
+                &bow,
+                span(0.0, 1.0),
+                &mut Budget::new(all.used()),
+                &Stop::new()
+            )
+            .is_ok()
+        );
+        for limit in 0..all.used() {
+            let short = read(&bow, span(0.0, 1.0), &mut Budget::new(limit), &Stop::new());
+            assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = read(&bow, span(0.0, 1.0), &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+    }
+
+    /// A cut is beside another only where all of it is shown to be, over the other's span: a cubic with its peaks
+    /// 1.013e-5 off a line and its quarters nearer is not, one 9.9e-6 off is, on a line and on the line's own
+    /// cubic, and neither is past the line's end. An arc is beside the whole circle from any start, over its join
+    /// too, and the circle is not beside the arc. What is charged is the least that does, and a stop is heard.
+    #[test]
+    fn a_cut_is_beside_another_where_all_of_it_is_over_the_others_span() {
+        let face = FaceId::from_raw(0);
+        let of = |curve: &Curve, t: Extent1d| a_cut(0, face, curve.clone(), t, [0, 1]);
+        let read = |x: &Cut, y: &Cut, budget: &mut Budget, stop: &Stop| {
+            keeps_to(x, x.t, y, 1e-5, budget, stop)
+        };
+        let yes = |x: &Cut, y: &Cut| read(x, y, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let all = span(0.0, 1.0);
+        let wave = |p: f64| of(&cubic([0.0, p, -p, 0.0]), all);
+        let (far, near) = (wave(3.51e-5), wave(3.42e-5));
+        let line = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let level = cubic([0.0; 4]);
+        for y in [of(&line, span(0.0, 3.0)), of(&level, all)] {
+            assert!(!yes(&far, &y) && yes(&near, &y));
+            assert!(!yes(&y, &far) && yes(&y, &near));
+        }
+        for y in [of(&line, span(0.0, 2.0)), of(&level, span(0.0, 0.7))] {
+            assert!(!yes(&near, &y));
+            let part = shared(&near, &y, 1e-5, &mut Budget::unlimited(), &Stop::new());
+            assert_eq!(part.unwrap().0.len(), 1);
+        }
+        let radius = Length::from_mm(5.0);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let round = scx_curve::Circle::new(frame, radius, Sense::Forward).unwrap();
+        let round = Curve::Circle(round);
+        let oval = scx_curve::Ellipse::new(frame, radius, Length::from_mm(3.0), Sense::Forward);
+        let oval = Curve::Ellipse(oval.unwrap());
+        for c in [round, oval] {
+            for from in [-3.0, 0.0, 0.5, 5.0] {
+                let arc = of(&c, span(from, from + 2.0));
+                let turn = of(&c, span(1.0, 1.0 + core::f64::consts::TAU));
+                let over = shared(&arc, &turn, 1e-5, &mut Budget::unlimited(), &Stop::new());
+                assert!(over.unwrap().1, "{from}");
+                assert!(!yes(&turn, &arc), "{from}");
+            }
+        }
+        for y in [of(&line, span(0.0, 3.0)), of(&level, all)] {
+            let mut used = Budget::unlimited();
+            read(&near, &y, &mut used, &Stop::new()).unwrap();
+            assert!(read(&near, &y, &mut Budget::new(used.used()), &Stop::new()).unwrap());
+            for limit in 0..used.used() {
+                let short = read(&near, &y, &mut Budget::new(limit), &Stop::new());
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { .. })),
+                    "{limit}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let stopped = read(&near, &y, &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+        }
+    }
+
+    /// The pieces of a square parted by `n` cuts from one point of its side to one of the other, in a draft: each
+    /// between its neighbours, or the two beside the first cut and the one beyond the second traced as one,
+    /// along both sides of the two.
+    fn parted(n: usize, wrong: bool, doc: Document) -> (Draft, Vec<FaceId>) {
+        use scx_brep::{EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
+        let mut draft = Draft::new();
+        let shell = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE));
+        let shell = shell.unwrap();
+        // Round from the left: the point there, the two corners above, the right, the two below.
+        let at = [[0, 1], [0, 2], [2, 2], [2, 1], [2, 0], [0, 0]];
+        let at = at.map(|[x, y]: [i32; 2]| Point3::new(x.into(), y.into(), 0.0));
+        let v = at.map(|p| draft.add_vertex(VertexRecord::new(p)).unwrap());
+        let mut edge = |a: usize, b: usize| {
+            let curve = Curve::Line(scx_curve::Line::new(at[a], at[b] - at[a]).unwrap());
+            let interval = span(0.0, 1.0);
+            let shape = EdgeShape::Curve { curve, interval };
+            draft.add_edge(EdgeGeom::new(shape, [v[a], v[b]])).unwrap()
+        };
+        let rim: Vec<EdgeId> = (0..6).map(|a| edge(a, (a + 1) % 6)).collect();
+        let cuts: Vec<EdgeId> = (0..n).map(|_| edge(0, 3)).collect();
+        let on = |es: &[EdgeId]| es.iter().map(|&e| (e, Sense::Forward)).collect::<Vec<_>>();
+        let (above, below) = (on(&rim[..3]), on(&rim[3..]));
+        let back = |k: usize| vec![(cuts[k], Sense::Reversed)];
+        let mut loops = if wrong {
+            // Over the top to the right, back on the first, and again below the second.
+            let under = rim[3..].iter().rev().map(|&e| (e, Sense::Reversed));
+            vec![[above, back(0), under.collect(), back(1)].concat()]
+        } else {
+            let first = [above, back(0)].concat();
+            vec![first, [on(&cuts[n - 1..]), below].concat()]
+        };
+        for k in usize::from(wrong)..n - 1 {
+            loops.push([on(&cuts[k..=k]), back(k + 1)].concat());
+        }
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let surface = Surface::Plane(scx_surface::Plane::new(frame));
+        let faces = loops.into_iter().map(|l| {
+            let l = draft.exact_loops(&surface, &[l], &doc).unwrap();
+            let face = FaceRecord::new(surface.clone(), [shell, shell], l);
+            draft.add_face(face).unwrap()
+        });
+        let faces = faces.collect();
+        (draft, faces)
+    }
+
+    /// The pieces of a square parted by 2 and by 100 cuts pass, and two cuts traced in the wrong order are refused by
+    /// name. A unit for 64 of the cuts, the square's loop and sides, and the pieces, their loops and sides; each
+    /// smaller grant is `Exhausted`. A stop is `Cancelled`, set before or as the pieces are asked for, with the
+    /// count still to come: it never comes out as the refusal, nor is it missed on a small face.
+    #[test]
+    fn a_stop_during_the_count_of_the_pieces_is_not_a_refusal() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let body = scx_testkit::bodies::made::block(&frame, [Length::from_mm(3.0); 3], &doc);
+        let body = body.unwrap().body;
+        let face = body.faces().next().unwrap().id();
+        for (n, wrong, units) in [
+            (2_u32, false, (5 * 2 + 13) / 64),
+            (2, true, (5 * 2 + 7) / 64),
+            (100, false, (5 * 100 + 13) / 64),
+            (100, true, (5 * 100 + 7) / 64),
+        ] {
+            let (draft, pieces) = parted(n as usize, wrong, doc);
+            let line = scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap();
+            let of = |tool| a_cut(tool, face, Curve::Line(line), span(0.0, 1.0), [0, 1]);
+            let cuts: Vec<Cut> = (0..n as usize).map(|k| of(k % 2)).collect();
+            let read = |budget: &mut Budget, stop: &Stop, late: bool| {
+                let ask = |_| {
+                    if late {
+                        stop.set();
+                    }
+                    pieces.as_slice()
+                };
+                traced_as_a_plane(&body, &draft, ask, &cuts, budget, stop)
+            };
+            let told = |r: Result<(), BooleanError>| match r {
+                Ok(()) => !wrong,
+                Err(BooleanError::Unsupported(BooleanUnsupported::Split(
+                    SplitUnsupported::Crossing { tools, face: f },
+                ))) => wrong && tools == [0, 1] && f == face,
+                Err(_) => false,
+            };
+            let mut used = Budget::unlimited();
+            assert!(told(read(&mut used, &Stop::new(), false)), "{n} {wrong}");
+            assert_eq!(used.used(), units, "{n} {wrong}");
+            assert!(told(read(&mut Budget::new(units), &Stop::new(), false)));
+            for limit in 0..units {
+                let short = read(&mut Budget::new(limit), &Stop::new(), false);
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { .. })),
+                    "{limit}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            for (stop, late) in [(set, false), (Stop::new(), true)] {
+                let stopped = read(&mut Budget::unlimited(), &stop, late);
+                assert!(
+                    matches!(stopped, Err(BooleanError::Cancelled)),
+                    "{n} {wrong}"
+                );
+            }
+        }
+    }
+
+    /// The cut that runs from the origin out by 2.9e-4 to one side and the other and is back on the x axis at `d`,
+    /// then along it to 3: its start, the middle of the way to `d` and `d` are within 1e-5.
+    fn hairpin(d: f64) -> Curve {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let out = [[0.0, 0.0], [d / 3.0, 0.001], [2.0 * d / 3.0, -0.001]];
+        let on = [[d, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]];
+        let net = out.into_iter().chain(on).map(|[x, y]| [x, y, 0.0]);
+        let knots = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, net.collect(), None).unwrap(),
+        ))
+    }
+
+    /// The cut that runs from the origin out to 9.5e-6 and back to the x axis at `d`, then along it to 3, and the line from
+    /// half of `d` on: at t = 0.45 the cut is 1.032e-5 from the line's start, its nearest place, though
+    /// within 1e-5 of its own start. They are not one cut, whichever comes first and runs which way.
+    #[test]
+    fn a_cut_near_its_own_start_alone_is_not_beside_the_other() {
+        let (d, h) = (9.99e-6, 12.8e-6);
+        let out = [[0.0, 0.0], [0.005 * d, h], [0.010 * d, h]];
+        let on = [[d, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]];
+        let net = out.into_iter().chain(on).map(|[x, y]| [x, y, 0.0]);
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 5.0, 5.0, 5.0, 5.0];
+        let knots = KnotVector::new(3, knots).unwrap();
+        let bent = NurbsCurve::new(knots, net.collect(), None).unwrap();
+        let bent = Curve::Nurbs(Arc::new(bent));
+        let (from, to) = (Point3::new(0.5 * d, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0));
+        let out = bent.point(0.45);
+        assert!(out.distance(Point3::ORIGIN) < 1e-5 && out.distance(from) > 1.03e-5);
+        let face = FaceId::from_raw(0);
+        let bent = a_cut(0, face, bent, Extent1d::new(0.0, 5.0).unwrap(), [0, 1]);
+        for (a, b, ends) in [(from, to, [0, 1]), (to, from, [1, 0])] {
+            let line = Curve::Line(scx_curve::Line::new(a, b - a).unwrap());
+            let line = a_cut(1, face, line, Extent1d::new(0.0, 1.0).unwrap(), ends);
+            for (c, d) in [(&bent, &line), (&line, &bent)] {
+                let one = same_stretch(c, d, 1e-5, &mut Budget::unlimited(), &Stop::new());
+                assert!(!one.unwrap());
+            }
+        }
+    }
+
+    /// A stretch whose start, middle and end are beside each other can leave them between: the cut out by 2.9e-4 and back
+    /// before the other cut's start is beside that from there on and not whole, and the two are not one
+    /// cut, whichever comes first and runs which way. A level one that starts as far before is whole.
+    /// What is charged is the least that does, and a stop is heard.
+    #[test]
+    fn a_hairpin_before_the_others_start_is_not_beside_it() {
+        let face = FaceId::from_raw(0);
+        let go = Stop::new();
+        for d in [5e-6, 9e-6] {
+            let bent = a_cut(0, face, hairpin(d), span(0.0, 2.0), [0, 1]);
+            let (from, to) = (Point3::new(d, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0));
+            let line = |a: Point3, b: Point3| Curve::Line(scx_curve::Line::new(a, b - a).unwrap());
+            let start = Point3::ORIGIN;
+            let level = a_cut(0, face, line(start, to), span(0.0, 1.0), [0, 1]);
+            for (curve, ends) in [(line(from, to), [0, 1]), (line(to, from), [1, 0])] {
+                let y = a_cut(1, face, curve, span(0.0, 1.0), ends);
+                let read =
+                    |x: &Cut, budget: &mut Budget, stop: &Stop| shared(x, &y, 1e-5, budget, stop);
+                let (along, whole) = read(&bent, &mut Budget::unlimited(), &go).unwrap();
+                assert!(!whole && along.len() == 1, "{d}: {along:?}");
+                assert!((along[0].min() - 1.0).abs() < 1e-3, "{along:?}");
+                let (along, whole) = read(&level, &mut Budget::unlimited(), &go).unwrap();
+                assert!(whole && along.len() == 1, "{d}: {along:?}");
+                for (a, b) in [(&bent, &y), (&y, &bent)] {
+                    let one = same_stretch(a, b, 1e-5, &mut Budget::unlimited(), &go);
+                    assert!(!one.unwrap(), "{d}");
+                }
+                assert!(same_stretch(&level, &y, 1e-5, &mut Budget::unlimited(), &go).unwrap());
+                for x in [&bent, &level] {
+                    let mut used = Budget::unlimited();
+                    let want = read(x, &mut used, &go).unwrap();
+                    let least = read(x, &mut Budget::new(used.used()), &go).unwrap();
+                    assert_eq!(least, want);
+                    for limit in 0..used.used() {
+                        let short = read(x, &mut Budget::new(limit), &go);
+                        assert!(
+                            matches!(short, Err(BooleanError::Exhausted { .. })),
+                            "{limit}"
+                        );
+                    }
+                    let stop = Stop::new();
+                    stop.set();
+                    let stopped = read(x, &mut Budget::unlimited(), &stop);
+                    assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+                }
+            }
+        }
     }
 
     fn span(lo: f64, hi: f64) -> Extent1d {
@@ -1804,7 +2881,7 @@ mod tests {
             scx_curve::Circle::new(
                 Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
                 Length::from_mm(5.0),
-                scx_num::frame::Sense::Forward,
+                Sense::Forward,
             )
             .unwrap(),
         );

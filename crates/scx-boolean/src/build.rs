@@ -81,6 +81,7 @@ use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::own_crossing::OwnCrossings;
 use crate::pinch;
 use crate::standing;
+use crate::visits::Visits;
 
 mod bystander;
 mod caps;
@@ -1052,6 +1053,10 @@ fn shortened_piece_boxes(
 
 /// [`build`], a defect as it is.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one result built: what is removed is read first, then the kept pieces are joined"
+)]
 fn selected(
     ops: Operands<'_>,
     mut m: Imprint,
@@ -2480,7 +2485,14 @@ fn selected(
             if !shares.is_empty() {
                 mixed.extend(&p.faces);
             }
-            name_parts(&mut m, &mut kept, &mut absorbed, shares, &p)?;
+            name_parts(
+                &mut m.draft,
+                &mut kept,
+                &mut absorbed,
+                shares,
+                &p,
+                |units| crate::geom::pay(units, budget, stop),
+            )?;
         }
     }
     drop(shares);
@@ -4950,7 +4962,6 @@ const SLIT_PAIRS: usize = 16;
 /// [`splice`], keeping the seam where `seams` and the edges `slits` as slits; the exact writer's refusal is returned for
 /// [`splice`] to read.
 /// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
-#[expect(clippy::too_many_lines, reason = "one walk over the group's loops")]
 #[allow(clippy::too_many_arguments)]
 fn spliced(
     ops: Operands<'_>,
@@ -5808,45 +5819,107 @@ fn one_loop(
     Ok(())
 }
 
-/// Names and keeps the new faces of `p`, parted off its first. Where a merge had made that one face of
-/// the `shares`, each part has the lineage of those that lie in it alone, and so has the first, and a
-/// share absorbed is absorbed by the first part it lies in.
-fn name_parts(
-    m: &mut Imprint,
-    kept: &mut BTreeMap<FaceId, Kept>,
-    absorbed: &mut Absorbed,
-    shares: &[Share],
-    p: &Parted,
-) -> Result<(), BooleanError> {
-    let (&f, made) = p.faces.split_first().ok_or_else(defect)?;
-    let k = *kept.get(&f).ok_or_else(defect)?;
-    let lies_in =
-        |held: &[bool], g: FaceId| (p.faces.iter().zip(held)).any(|(&x, &on)| x == g && on);
-    for &g in made {
-        // as the face is where some of that lies in it, else as the first share that does
-        let of = (shares.iter().zip(&p.held))
-            .filter(|(_, held)| lies_in(held, g))
-            .map(|(s, _)| (s.id != f, s.of))
-            .min_by_key(|&(other, _)| other);
-        let (side, of) = of.map_or((k.side, k.of), |(_, of)| of);
-        kept.insert(g, Kept { side, of, ..k });
-    }
-    let mut named: BTreeMap<Origin, BTreeSet<FaceId>> = BTreeMap::new();
-    for (s, held) in shares.iter().zip(&p.held) {
-        let on = (p.faces.iter().zip(held)).filter_map(|(&g, &on)| on.then_some(g));
-        if let (Some(g), Some(x)) = (on.clone().next(), absorbed.get_mut(&s.id)) {
-            x.0 = g;
+/// How many looks of a share at a part are paid for at once, the stop asked with them.
+const LOOKS: usize = 64;
+
+/// What [`sharing`] finds: for each part the share it is as, and for each share the parts it lies in,
+/// ascending.
+type Sharing = (Vec<Option<usize>>, Vec<Vec<usize>>);
+
+/// Shares `parts` parts out among `shares` shares, where `held(i, j)` tells whether some of share `i`
+/// lies in part `j`. A part is as the share `own` where some of that lies in it, else as the first share
+/// that does. Each share is looked at with each part once, and `charge` comes before each block of looks.
+fn sharing<E>(
+    [shares, parts]: [usize; 2],
+    own: Option<usize>,
+    held: impl Fn(usize, usize) -> bool,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Sharing, E> {
+    let mut as_share = vec![None; parts];
+    let mut lies_in = Vec::with_capacity(shares);
+    for i in 0..shares {
+        let mut on = Vec::new();
+        for (j, first) in as_share.iter_mut().enumerate() {
+            if j % LOOKS == 0 {
+                charge(u64::try_from(LOOKS.min(parts - j)).unwrap_or(u64::MAX))?;
+            }
+            if held(i, j) {
+                on.push(j);
+                if first.is_none() || own == Some(i) {
+                    *first = Some(i);
+                }
+            }
         }
-        let (side, of) = s.of;
+        lies_in.push(on);
+    }
+    Ok((as_share, lies_in))
+}
+
+/// The faces each operand face is named on, from the `shares`: of each the operand face it is a piece of
+/// and the faces it lies on. `charge` is asked for nothing before each block of them, for the stop.
+fn named_on<E, On: Iterator<Item = FaceId>>(
+    shares: impl Iterator<Item = ((Side, FaceId), On)>,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<BTreeMap<Origin, BTreeSet<FaceId>>, E> {
+    let mut named: BTreeMap<Origin, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut looks = 0_usize;
+    let mut heard = || {
+        let due = looks.is_multiple_of(LOOKS);
+        looks += 1;
+        if due { charge(0) } else { Ok(()) }
+    };
+    for ((side, of), mut on) in shares {
         let origin = match side {
             Side::A => Origin::Face(of),
             Side::B => Origin::Operand(side.operand(), Entity::Face(of)),
         };
-        named.entry(origin).or_default().extend(on);
+        let faces = named.entry(origin).or_default();
+        // one more than the faces, so that a share on none counts too
+        loop {
+            heard()?;
+            let Some(g) = on.next() else { break };
+            faces.insert(g);
+        }
     }
+    Ok(named)
+}
+
+/// Names and keeps the new faces of `p`, parted off its first. Where a merge had made that one face of
+/// the `shares`, each part has the lineage of those that lie in it alone, and so has the first, and a
+/// share absorbed is absorbed by the first part it lies in. Nothing is written where `charge` refuses.
+fn name_parts(
+    draft: &mut Draft,
+    kept: &mut BTreeMap<FaceId, Kept>,
+    absorbed: &mut Absorbed,
+    shares: &[Share],
+    p: &Parted,
+    mut charge: impl FnMut(u64) -> Result<(), BooleanError>,
+) -> Result<(), BooleanError> {
+    let (&f, made) = p.faces.split_first().ok_or_else(defect)?;
+    let k = *kept.get(&f).ok_or_else(defect)?;
+    let own = shares.iter().position(|s| s.id == f);
+    let held = |i: usize, j: usize| p.held.get(i).and_then(|on| on.get(j)) == Some(&true);
+    let (as_share, lies_in) = sharing([shares.len(), p.faces.len()], own, held, &mut charge)?;
+    let first_of = |on: &[usize]| on.first().and_then(|&j| p.faces.get(j).copied());
+    let of_each = shares.iter().zip(&lies_in).map(|(s, on)| {
+        let on = on.iter().filter_map(|&j| p.faces.get(j).copied());
+        (s.of, on)
+    });
+    let named = named_on(of_each, &mut charge)?;
     // an origin of no share is one of the whole face's
     let holds = |o: Origin, g: FaceId| named.get(&o).is_none_or(|on| on.contains(&g));
-    m.draft.derive_parts(f, made, holds).map_err(|_| defect())
+    (draft.derive_parts(f, made, holds, charge)?).map_err(|_| defect())?;
+    for (&g, i) in made.iter().zip(as_share.iter().skip(1)) {
+        let share = i.and_then(|i| shares.get(i));
+        let (side, of) = share.map_or((k.side, k.of), |s| s.of);
+        kept.insert(g, Kept { side, of, ..k });
+    }
+    for (s, on) in shares.iter().zip(&lies_in) {
+        if let (Some(g), Some(x)) = (first_of(on), absorbed.get_mut(&s.id)) {
+            x.0 = g;
+        }
+    }
+    Ok(())
 }
 
 /// Names the new face `made`, a piece of the kept face `f`, and keeps it as `f` is.
@@ -6351,11 +6424,29 @@ fn join_edges(
     }
     let mut ends: BTreeMap<VertexId, Vec<EdgeId>> =
         joinable.iter().map(|&v| (v, Vec::new())).collect();
+    // how many pieces of a seam and how many other edges come to a vertex
+    let mut come: BTreeMap<VertexId, [usize; 2]> = BTreeMap::new();
     for e in m.draft.edges() {
+        let kind = usize::from(crate::rim_touch::seam_of(e).is_none());
         for v in e.ends() {
             if let Some(es) = ends.get_mut(&v) {
                 es.push(e.id());
+                if let Some(n) = come.entry(v).or_default().get_mut(kind) {
+                    *n += 1;
+                }
             }
+        }
+    }
+    let zone = ops.a.resolution().zone().mm();
+    let mut passed = BTreeSet::new();
+    let mut visits = Visits::default();
+    for (v, _) in come.into_iter().filter(|(_, n)| n.iter().all(|&n| n > 1)) {
+        let Some(es) = ends.get_mut(&v) else {
+            continue;
+        };
+        if let Some(seam) = passing_seam(&m.draft, zone, es, &mut visits, budget, stop)? {
+            *es = seam.to_vec();
+            passed.insert(v);
         }
     }
     let mut uses = BTreeMap::new();
@@ -6369,7 +6460,7 @@ fn join_edges(
                 continue;
             }
             if let Some(plan) = join_plan(ops, m, v, e0, e1) {
-                if apply_join(m, v, &plan, doc, &mut uses)? {
+                if apply_join(m, (v, passed.contains(&v)), &plan, doc, &mut uses)? {
                     joined = Some((v, plan));
                     break;
                 }
@@ -6391,6 +6482,107 @@ fn join_edges(
             }
         }
     }
+}
+
+/// Of the edges `es` at a vertex, the two pieces of a face's own seam that only passes there (#4242): no other
+/// edge at the vertex bounds that face, one of them runs from it to a corner of the face, proved within the
+/// resolution of the face's surface all the way, and another is proved farther from it somewhere. An edge told neither
+/// way is no evidence, and the seam stays held. That edge and the face open a flat wedge from
+/// the corner. The vertex stands in the wedge, over the face, and no nearer to it than the edge is before and
+/// after; where the seam passes says nothing about the solid. Held to the vertex, the seam joined the faces
+/// on both sides of the wedge at that one point.
+///
+/// A corner that touches the face there alone keeps its vertex: no edge of it runs along the face to a corner. Nor is
+/// the point where two seams of a closed face cross a corner of it. And where every edge there runs on to a corner, the film between
+/// the two is closed all round, and the vertex is where they touch (a ring on a plate split beside the circle they meet
+/// along).
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+// perf: only at a vertex two pieces of a seam and two other edges come to, a unit for 16 of its edges, their
+// fins and the face's loops and uses together ([`Visits`]); one curve-surface gap search per edge from there to a
+// corner, and per other edge only where one of those runs along the face, until one leaves.
+fn passing_seam(
+    draft: &Draft,
+    zone: f64,
+    es: &[EdgeId],
+    visits: &mut Visits,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[EdgeId; 2]>, BooleanError> {
+    visits.pay(es.len(), budget, stop)?;
+    let seam_of = |e: EdgeId| crate::rim_touch::seam_of(draft.edge(e)?);
+    let Some((e0, f)) = es.iter().find_map(|&e| Some((e, seam_of(e)?))) else {
+        return Ok(None);
+    };
+    let mut own = Vec::new();
+    for &e in es {
+        let Some(edge) = draft.edge(e) else {
+            continue;
+        };
+        visits.pay(edge.fins().len(), budget, stop)?;
+        if edge.fins().any(|x| x.face == f) {
+            own.push(e);
+        }
+    }
+    let &[a, b] = own.as_slice() else {
+        return Ok(None);
+    };
+    let other = if a == e0 { b } else { a };
+    if a == b || seam_of(other) != Some(f) {
+        return Ok(None);
+    }
+    let Some(face) = draft.face(f) else {
+        return Ok(None);
+    };
+    let loops = &face.record().loops;
+    visits.pay(loops.len(), budget, stop)?;
+    // where a seam alone ends the face goes on
+    let mut corners = BTreeSet::new();
+    for l in loops {
+        visits.pay(l.uses.len(), budget, stop)?;
+        let edges = l.uses.iter().filter_map(|u| draft.edge(u.edge));
+        corners.extend(
+            edges
+                .filter(|e| crate::rim_touch::seam_of(*e).is_none())
+                .flat_map(scx_brep::Edge::ends),
+        );
+    }
+    let others = es.iter().filter(|e| !own.contains(e));
+    let (to_corner, rest): (Vec<_>, Vec<_>) = (others.filter_map(|&e| draft.edge(e)))
+        .partition(|e| e.ends().iter().any(|v| corners.contains(v)));
+    // `None` on doubt: the seam stays held
+    let mut stands =
+        |e: &scx_brep::Edge<'_, scx_brep::Drafting<'_>>| -> Result<Option<bool>, BooleanError> {
+            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+                return Ok(None);
+            };
+            let (wall, ends) = (face.surface(), [0.0; 2]);
+            crate::faceface::window_stands(curve, *interval, ends, wall, zone, budget, stop)
+                .or_else(|e| crate::returning::unproved(&e).map(|()| None))
+        };
+    let (mut runs, mut leaves) = (false, false);
+    for e in &to_corner {
+        match stands(e)? {
+            Some(true) => runs = true,
+            Some(false) => leaves = true,
+            None => {}
+        }
+        if runs && leaves {
+            return Ok(Some([a, b]));
+        }
+    }
+    if !runs {
+        return Ok(None);
+    }
+    // an edge that ends elsewhere counts only where one runs to a corner
+    for e in &rest {
+        if stands(e)? == Some(false) {
+            return Ok(Some([a, b]));
+        }
+    }
+    Ok(None)
 }
 
 /// A closed curve's period.
@@ -7035,7 +7227,8 @@ fn joined_accuracy(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Rec
     }
 }
 
-/// Joins `j` at `v`, or leaves both edges (`false`) when a face has no exact pcurve for
+/// Joins `j` at `v`, which `stays` where other edges end there ([`passing_seam`]), or leaves both edges
+/// (`false`) when a face has no exact pcurve for
 /// the joined curve (BO24: two pieces of a traced section, each with its own pcurve, can
 /// join into a curve neither the closed forms nor the fitter take). It leaves them too, before
 /// touching either, when the joined curve turns round a face's surface further than a
@@ -7043,7 +7236,7 @@ fn joined_accuracy(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Rec
 /// turn, would run on across it). The pieces keep their pcurves then.
 fn apply_join(
     m: &mut Imprint,
-    v: VertexId,
+    (v, stays): (VertexId, bool),
     j: &Join,
     doc: Document,
     uses: &mut BTreeMap<FaceId, KeptUses>,
@@ -7157,7 +7350,9 @@ fn apply_join(
             })
             .ok_or_else(defect)?;
     }
-    m.draft.remove_vertex(v);
+    if !stays {
+        m.draft.remove_vertex(v);
+    }
     Ok(true)
 }
 
@@ -7409,6 +7604,10 @@ pub(crate) fn unused(m: &mut Imprint, claimed: &BTreeSet<ShellId>) {
         m.draft.remove_region(r);
     }
 }
+
+#[cfg(test)]
+#[path = "passing_seam_tests.rs"]
+mod passing_seam_tests;
 
 #[cfg(test)]
 mod unanswered_tests {
