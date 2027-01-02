@@ -9318,7 +9318,7 @@ fn kept_in_steps(
                 Ok(false)
             })?;
             if meets {
-                let edge = made.iter().find(|m| reaching(m, f.support));
+                let edge = made.iter().find(|m| reaching(m.edge, f.support));
                 return Err(refuse(f.support)(match edge {
                     Some(m) => KeepError::SealedCut {
                         edge: m.edge,
