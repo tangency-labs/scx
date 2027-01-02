@@ -10,6 +10,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath::sin_cos;
 use scx_num::frame::Frame;
@@ -851,6 +852,105 @@ fn a_leaning_slot_split_off_never_takes_more_than_the_wall() {
                 ),
                 "{e:?}"
             ),
+        }
+    }
+}
+
+/// Two slots that lean and cross beside the opening: the sides that meet are narrow ledges for each other, and the wall over those
+/// that the shell lacks is added by itself. No more may be added than that: in the first four blocks a piece came to stand in the
+/// hollow, 0.07 to 3.7 mm^3 of it, where the sides meet at a small angle and a corner or an edge far from there was read as if
+/// it stood before the place. In the fifth the piece is needed, 0.0033 mm^3, up to where a corner's edge has run out
+/// through the ledge. In the sixth, as splines, two planes of one wall are parted by less than twice the resolution, and the shell's
+/// own face lies between them: nothing is lacking there. In the last a corner's edge ends on the very plane that it is carried on
+/// along, and is not ended by that. Flat faces and splines, sampled and proved.
+#[test]
+fn no_wall_is_added_beside_leaning_slots_that_is_not_lacking() {
+    // with the wall and the volume by hand: the hollow is the block moved in, less each slot made larger by the wall
+    let blocks = [
+        (
+            [
+                Leaning([38.5, 27.5, 5.5], [25.0, 2.5], 121.0, [-0.03, 0.17]),
+                Leaning([37.5, 25.0, 6.5], [25.0, 5.5], 132.0, [-0.11, 0.1]),
+            ],
+            1.0,
+            8_453.422_352,
+        ),
+        (
+            [
+                Leaning([39.0, 26.0, 5.5], [23.5, 2.5], 119.0, [0.0, 0.14]),
+                Leaning([37.5, 23.0, 6.0], [24.5, 5.5], 132.0, [-0.06, 0.08]),
+            ],
+            1.0,
+            8_522.105_401,
+        ),
+        (
+            [
+                Leaning([37.0, 25.5, 7.0], [23.5, 3.0], 118.0, [-0.04, 0.15]),
+                Leaning([35.5, 22.5, 6.5], [24.5, 5.0], 133.0, [-0.09, 0.09]),
+            ],
+            1.0,
+            8_465.009_321,
+        ),
+        (
+            [
+                Leaning([30.0, 30.0, 5.0], [50.0, 12.0], 75.0, [-0.1, 0.15]),
+                Leaning([29.0, 19.0, 5.0], [20.0, 10.0], 60.0, [0.1, 0.15]),
+            ],
+            2.0,
+            17_791.490_227,
+        ),
+        (
+            [
+                Leaning([32.0, 32.0, 10.0], [22.0, 4.5], 122.0, [0.15, 0.05]),
+                Leaning([29.0, 28.0, 10.0], [25.0, 4.5], 4.0, [-0.05, -0.2]),
+            ],
+            1.0,
+            8_360.581_141,
+        ),
+        (
+            [
+                Leaning([22.0, 33.0, 5.0], [50.0, 5.0], 45.0, [0.0, 0.1]),
+                Leaning([22.0, 20.0, 5.0], [25.0, 8.0], 120.0, [0.0, 0.15]),
+            ],
+            1.0,
+            9_635.070_509,
+        ),
+        (
+            [
+                Leaning([28.04, 25.2, -10.0], [14.4, 2.55], 113.6, [0.0, 0.0]),
+                Leaning([24.13, 30.39, -10.0], [25.69, 5.01], 141.2, [-0.1, -0.07]),
+            ],
+            1.0,
+            8_323.787_404,
+        ),
+    ];
+    for (slots, wall, want) in &blocks {
+        let body = with_cx(|cx| {
+            let block = scx_make::block(&Frame::WORLD, WIDE.map(Length::from_mm), cx).unwrap();
+            slots.iter().fold(block.body, |b, s| {
+                let tool = s.tool(0.0, cx);
+                boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body
+            })
+        });
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for (body, proofs) in [&body, &twin]
+            .into_iter()
+            .flat_map(|b| [Proofs::Sample, Proofs::Prove].map(|p| (b, p)))
+        {
+            let top = |f: &scx_brep::Face<'_>| {
+                scx_local::flat_face(*f, 1e-6)
+                    .is_some_and(|(o, n)| n.dot(Vec3::Z) > 1.0 - 1e-9 && (o.z - 20.0).abs() < 1e-6)
+            };
+            let open: Vec<FaceId> = body.faces().filter(top).map(scx_brep::Face::id).collect();
+            let d = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let made = shell(body, &open, Length::from_mm(-wall), Join::Extend, cx).unwrap();
+            let checked = scx_check::check(&made.body, cx, Scope::Full).unwrap();
+            assert!(checked.is_clean() && checked.class == Class::Solid);
+            let v = vol(&made.body);
+            assert!((v - want).abs() < 2e-6, "{proofs:?}: {v}, wanted {want}");
         }
     }
 }
