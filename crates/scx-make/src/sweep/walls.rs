@@ -103,6 +103,7 @@ use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::tol::{zone_for_size, zone_reach_3d};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -1155,11 +1156,13 @@ fn path_stations(path: &Path) -> Result<PathStations, MakeError> {
 /// An oblique section's walls fold unless every piece carries every point of it across
 /// its carried plane one way, the start's (which also keeps it off every arc's axis), or
 /// an arc piece carrying it both ways revolves it embedded all the same (`unfolded`):
-/// decided first, so a plane holding a line piece's direction refuses at once.
+/// decided first, so a plane holding a line piece's direction refuses at once. That exception
+/// is a chain's alone: of a `region` carried both ways one side sweeps back through what the other
+/// swept, and walls that are embedded all the same bound only what is left of the two.
 fn oblique_crossing(
     joints: &[Joint],
     stations: &[Station],
-    loops: &[Lp],
+    (loops, region): (&[Lp], bool),
     resolution: Resolution,
     ctx: PlanContext,
 ) -> Result<f64, MakeError> {
@@ -1182,6 +1185,16 @@ fn oblique_crossing(
                 )));
             }
             sign = super::along::one_way(piece, normal, (&[], &[]), sign, *f)?;
+            continue;
+        }
+        if let (true, Piece::Arc { axis, .. }) = (region, piece) {
+            let mut most = Vec::new();
+            for lp in loops {
+                for (i, s) in lp.segments.iter().enumerate() {
+                    most.extend(most_across(&place, s, axis.as_vec(), lp.at(i))?);
+                }
+            }
+            sign = super::along::one_way(piece, normal, (&most, &[]), sign, *f)?;
             continue;
         }
         let mut hull = placed_hull(loops, &place)?;
@@ -1563,10 +1576,10 @@ fn build_sections(
 /// The point of a leaning section's segment `s`, placed by `place`, that is nearest the axis of
 /// the arc piece `run` inside the segment: the widest gap left there is swept round it. Seen along
 /// the axis a line is a line and an arc is an ellipse's, whose nearest point is a closed form's.
-/// `None` for a line piece, for a nearest point at an end, which is a vertex and is asked as one,
-/// and for a segment of another kind.
+/// `None` for a line piece, and for a nearest point at an end, which is a vertex and is asked as
+/// one. Any other curve is [`nearest_of_general`]'s.
 fn nearest_inside(run: Run, place: &Place, s: &Segment) -> Option<Point3> {
-    let Run::Arc { foot, axis, .. } = run else {
+    let Run::Arc { foot, axis, u, .. } = run else {
         return None;
     };
     let flat = |v: Vec3| v - axis * v.dot(axis);
@@ -1575,6 +1588,9 @@ fn nearest_inside(run: Run, place: &Place, s: &Segment) -> Option<Point3> {
         let from = foot + flat(a - foot);
         let (_, t) = scx_num::line::nearest_on_run(foot, from, flat(b - a));
         return (t > 0.0 && t < 1.0).then(|| a + (b - a) * t);
+    }
+    if s.is_general() {
+        return nearest_of_general((foot, axis, u), place, s);
     }
     let g = arc2(s)?;
     let n = place.ex.cross(place.ey);
@@ -1609,6 +1625,124 @@ fn nearest_inside(run: Run, place: &Place, s: &Segment) -> Option<Point3> {
         .then(|| centre + (l * fmath::cos(at) + m * fmath::sin(at)) * g.radius)
 }
 
+/// [`nearest_inside`] of an ellipse's arc, a cubic, a conic or a Bezier about the unit `axis`
+/// through `foot`, `towards` a way across it, an end included: its image seen along the axis, which
+/// is a curve of the same kind by its controls' images, and the nearest place of that
+/// ([`Segment::closest_param`]: every place where the distance stands still is isolated, none is
+/// sampled). The point given is level with `foot`, as only its distance from the axis is asked. An
+/// ellipse's arc goes by its conic pieces, so that a plane along the axis, which sees it as a line,
+/// is no case of its own. `None` where the image is not finite.
+fn nearest_of_general(
+    (foot, axis, towards): (Point3, Vec3, Vec3),
+    place: &Place,
+    s: &Segment,
+) -> Option<Point3> {
+    let across = Frame::new(foot, axis, towards)?;
+    let (u, v) = (across.x().as_vec(), across.y().as_vec());
+    let o = place.at - foot;
+    let map = Affine::from_axes(
+        Vec3::new(place.ex.dot(u), place.ex.dot(v), 0.0),
+        Vec3::new(place.ey.dot(u), place.ey.dot(v), 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(o.dot(u), o.dot(v), 0.0),
+    );
+    let pieces = match s.conic_pieces() {
+        Some(pieces) => (0..pieces.pieces())
+            .filter_map(|k| match pieces.controls.get(2 * k..2 * k + 3)? {
+                // a piece so short that its weight is 1 is its chord
+                &[a, apex, b] => Some(
+                    Segment::rational(a, apex, b, pieces.weight)
+                        .unwrap_or_else(|| Segment::line(a, b)),
+                ),
+                _ => None,
+            })
+            .collect(),
+        None => vec![*s],
+    };
+    let seen = super::skin::mapped(&pieces, &map).ok()?;
+    let origin = Point2::new(0.0, 0.0);
+    seen.iter()
+        .filter_map(|g| Some(g.point_at(g.closest_param(origin)?)))
+        .min_by(|a, b| a.distance(origin).total_cmp(&b.distance(origin)))
+        .map(|q| foot + u * q.x + v * q.y)
+}
+
+/// A leaning section's segments, placed by `place`, stand off the axis of the arc piece `run` by
+/// enough, each at its place nearest it ([`nearest_inside`]), for what is swept there to be longer
+/// and wider than the resolution `zone`, as at a vertex: nearer, the walls would leave a hole
+/// there that the resolution reads as none. `piece` is the piece's number.
+///
+/// # Errors
+///
+/// [`Refusal::ShortPiece`].
+fn nearest_sweeps_enough<'s>(
+    run: Run,
+    place: &Place,
+    mut segments: impl Iterator<Item = &'s Segment>,
+    (piece, zone): (usize, f64),
+) -> Result<(), MakeError> {
+    segments.try_for_each(|s| {
+        nearest_inside(run, place, s).map_or(Ok(()), |a| sweeps_enough(run, a, (piece, zone)))
+    })
+}
+
+/// What the point `a` sweeps along `run` is longer and wider than `zone`.
+fn sweeps_enough(run: Run, a: Point3, (piece, zone): (usize, f64)) -> Result<(), MakeError> {
+    let short = [Some(rail_length(run, a, a)), rail_width(run, a)];
+    match short
+        .into_iter()
+        .flatten()
+        .find(|x| x.above(zone) != Verdict::Yes)
+    {
+        Some(short) => Err(MakeError::Refused(Refusal::ShortPiece {
+            piece,
+            length: short.value,
+        })),
+        None => Ok(()),
+    }
+}
+
+/// [`nearest_sweeps_enough`] and the same of every vertex, for a section leaning to a smooth open
+/// path, whose walls module `along` builds: round the arc piece number `piece` with the section's
+/// plane at `(at, ex, ey)` at the piece's start.
+///
+/// # Errors
+///
+/// [`Refusal::ShortPiece`].
+pub(super) fn leaning_clears_axis(
+    piece: (usize, &Piece),
+    (at, ex, ey): (Point3, Vec3, Vec3),
+    segments: &[Segment],
+    zone: f64,
+) -> Result<(), MakeError> {
+    let (
+        i,
+        &Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        },
+    ) = piece
+    else {
+        return Ok(());
+    };
+    let run = Run::Arc {
+        foot: centre,
+        axis: axis.as_vec(),
+        u: start - centre,
+        angle: angle.abs(),
+    };
+    let rigid = true;
+    let place = Place { at, ex, ey, rigid };
+    for s in segments {
+        for end in [s.start(), s.end()] {
+            sweeps_enough(run, place.point(end), (i, zone))?;
+        }
+    }
+    nearest_sweeps_enough(run, &place, segments.iter(), (i, zone))
+}
+
 /// Every edge along a piece is provably longer than its accuracy (SW1), and so is the way round an
 /// arc piece of a leaning section's point nearest its axis, which need not be a vertex: nearer, the
 /// walls would leave a hole there that the resolution reads as none ([`nearest_inside`]).
@@ -1640,19 +1774,7 @@ fn check_rail_lengths(
         let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
         if ctx.oblique {
             let segments = loops.iter().flat_map(|lp| &lp.segments);
-            for a in segments.filter_map(|s| nearest_inside(run, from, s)) {
-                let short = [Some(rail_length(run, a, a)), rail_width(run, a)];
-                let short = short.into_iter().flatten();
-                if let Some(short) = short
-                    .into_iter()
-                    .find(|x| x.above(ctx.zone) != Verdict::Yes)
-                {
-                    return Err(MakeError::Refused(Refusal::ShortPiece {
-                        piece: p,
-                        length: short.value,
-                    }));
-                }
-            }
+            nearest_sweeps_enough(run, from, segments, (p, ctx.zone))?;
         }
         for (l, lp) in loops.iter().enumerate() {
             // an open chain's last vertex is its last segment's end
@@ -1989,7 +2111,7 @@ impl Plan {
             open,
         };
         let sign = if oblique {
-            oblique_crossing(&joints, &stations, &loops, resolution, ctx)?
+            oblique_crossing(&joints, &stations, (&loops, region), resolution, ctx)?
         } else {
             0.0
         };
@@ -3075,6 +3197,61 @@ pub(super) fn carried_back_at(
         }
     }
     Ok(back)
+}
+
+/// Points of segment `s`, placed by `place`, among which a turn about `axis` carries one the most
+/// and one the least across the section's plane: its ends and, of an arc, the places farthest
+/// each way across the axis in that plane, where the rate is linear; of a curve of another kind its
+/// control points, whose rates bound it. An arc's control points would reach past it, by as much
+/// as its seam lies askew.
+fn most_across(
+    place: &Place,
+    s: &Segment,
+    axis: Vec3,
+    at: SegmentRef,
+) -> Result<Vec<Point3>, MakeError> {
+    let Some(g) = arc2(s) else {
+        let c = nurbs_rim(place, (s, None), at)?;
+        return Ok(c.points().iter().map(|&q| Point3::from_array(q)).collect());
+    };
+    let mut out = vec![place.point(s.start()), place.point(s.end())];
+    let n = place.ex.cross(place.ey);
+    // a plane square to the axis is carried along itself, at no rate anywhere
+    if let Some(l) = n.cross(axis).normalized() {
+        for l in [l.as_vec(), -l.as_vec()] {
+            if within(
+                fmath::atan2(l.dot(place.ey), l.dot(place.ex)),
+                g.a0,
+                g.sweep,
+            ) {
+                out.push(place.point(g.centre) + l * g.radius);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [`most_across`] of every segment of the region `profile` placed at `(at, ex, ey)`, for the
+/// procedural walls (module `along`).
+///
+/// # Errors
+///
+/// As [`nurbs_rim`].
+pub(super) fn region_across(
+    profile: Profile<'_>,
+    (at, ex, ey): (Point3, Vec3, Vec3),
+    axis: Vec3,
+) -> Result<Vec<Point3>, MakeError> {
+    let rigid = true;
+    let place = Place { at, ex, ey, rigid };
+    let mut out = Vec::new();
+    for (segments, turned, id) in profile.loops() {
+        for (i, s) in segments.iter().enumerate() {
+            let at = given(id, turned, segments.len(), i);
+            out.extend(most_across(&place, s, axis, at)?);
+        }
+    }
+    Ok(out)
 }
 
 /// The hull of the profile's loops placed by `place`: each line's ends and each curve's

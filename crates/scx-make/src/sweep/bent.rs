@@ -185,6 +185,11 @@ type Reached = (Vec<Option<Bend>>, Vec<Option<f64>>);
 /// [`reached`], and how long the legs' mitre past each bend's axis is where the legs are mitred
 /// there ([`mitred::mitres`]): decided from the profile and the path alone. Such a bend is not
 /// reached: the walls hold it, with the stretch it is in.
+///
+/// None is for a section that leans to the path ([`leans`]): cut along the axis, its sides would be
+/// revolved as if drawn in a plane through it ([`carried`]), which makes the upright section's
+/// body. The walls sweep it as it lies, and refuse it where a bend carries it both ways across its
+/// own plane, past the axis (`along::one_way`): there it passes back through what it swept.
 fn bends_reached(
     profile: &Region,
     plane: &Frame,
@@ -192,6 +197,10 @@ fn bends_reached(
     zone: f64,
     closed: bool,
 ) -> Result<Reached, MakeError> {
+    if leans(plane, path)? {
+        let none = path.joints().map(|_| None);
+        return Ok((none.collect(), path.joints().map(|_| None).collect()));
+    }
     let capped = super::walls::capped(path, closed, zone, lever(profile));
     let axes = axes(profile, plane, path, zone, &capped)?;
     let seen: Vec<_> = axes.iter().map(|b| b.as_ref().map(Bend::seen)).collect();
@@ -210,6 +219,18 @@ fn bends_reached(
         })
         .collect();
     Ok((bends, mitres))
+}
+
+/// Whether a section in `plane` leans to `path`, as the walls read it (`walls::Plan`'s `oblique`):
+/// its plane is not square to the start's tangent within [`G1_TANGENTS`], either way round. Along a
+/// path without a corner it then leans alike everywhere, and its plane holds no bend's axis.
+///
+/// # Errors
+///
+/// A [`Defect`] when the start's station does not place.
+fn leans(plane: &Frame, path: &Path) -> Result<bool, MakeError> {
+    let (n, t) = (plane.z().as_vec(), station(path, 0.0)?.tangent.as_vec());
+    Ok((n - t).length().min((n + t).length()) > G1_TANGENTS)
 }
 
 /// [`Refusal::TightArc`] at the first arc piece of `path` whose axis the profile placed in
@@ -322,7 +343,7 @@ pub(super) fn takes(
     closed: bool,
 ) -> Result<bool, MakeError> {
     let pieces: Vec<(Piece, bool)> = path.joints().map(|(p, _, c)| (*p, c.is_some())).collect();
-    if pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
+    if pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) || leans(plane, path)? {
         return Ok(false);
     }
     // no corner at either end of a bend: a bend at an end of an open path has no stretch on
