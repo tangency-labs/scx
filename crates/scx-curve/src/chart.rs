@@ -196,6 +196,20 @@ impl Chart {
         }
     }
 
+    /// How far apart in `u` and in `v` the places lie where the chart goes over from one formula to the next:
+    /// a turn's four arcs meet at every quarter of it, a half turn's two in its middle. They are the
+    /// multiples of this, up to a rounding; `None` where the coordinate has one formula.
+    #[must_use]
+    pub fn breaks(&self) -> [Option<f64>; 2] {
+        match self.shape() {
+            Shape::Plane => [None, None],
+            Shape::Cylinder(arcs) => [Some(0.25 * arcs.length()), None],
+            Shape::Cone => [Some(0.25), None],
+            Shape::Sphere => [Some(0.25), Some(0.5)],
+            Shape::Torus(_) => [Some(0.25), Some(0.25)],
+        }
+    }
+
     /// The principal uv of `p`, each periodic coordinate in `[0, period)`: the surfaces'
     /// own inverse, bit for bit (a point on the axis gets `u = 0`, a pole the pole's `v`).
     #[must_use]

@@ -169908,7 +169908,18 @@ On an arc that place can lie past the closing extension, half the turn the arc l
 - `hole_rim_over_round`, R 10, hole at 10, chamfer 10, Prove: the twelve repeats are gone, two arcs of three each in two passes. The lab's whole case takes 5,011,691 units for 14,464,773 (Sample 1,222,923 for
   1,288,597), its body as before.
 - Test: scx-blend `rim_middle_over_round::a_chamfer_as_large_as_its_wall_is_high_is_not_traced_again_to_the_same_end` holds the work under 6 million units, and the volume to the mean of the sizes 0.001 to either side.
-  No test reaches the second rule (the same place asked twice) alone: here the first ends all four.
+  There the first ends all four. The decision itself (`trace::stands`) is pinned without a trace by `trace::tests::a_run_is_asked_on_only_where_it_may_come_further`.
+### #2080, slice 2 as built (01-02): a rail that closes in on its edge is compared with it
+
+- Where a round vanishes its rails close in on the edge it is on. Each closing piece was told from that edge by boxes, as short as the two are apart there: in the rounds from where a torus and a cone touch some 500 cells for each
+  first cut, 44,000 in one blend, 86 % of Prove's instructions and 78 % of Sample's. A first cut that reads near is now asked whole (`Tracer::closing_side`, `CellSides::side_of_way_by`, slice 1's comparison of the two along each other).
+- The comparison reads an edge seen through its wall's chart (`OnChart`), which it gave up on. Such a pcurve changes its formula where the chart's arcs meet (`Chart::breaks`) and at a knot of its curve: the way is cut beside those, and that the
+  stretch compared has one formula is proved by an enclosure, not taken from where the break was found.
+- With its pcurve's recorded bound on it no way is told from the edge it ends on. The blended edge alone is therefore read from its pcurve as it stands, and only where that bound is a contact the face allows: a rail inside the pcurve is
+  inside the edge, or the pcurve passes over it on its way to the edge, and then it lies as near the edge's own curve as a foot held on its face may (`Tracer::held_on_face`; the tolerance and the body's zone, 1e-5 together in a blend; `Tracer::drawn_within`, `CellSides::side_of_way_beside_by`). With a larger bound
+  the piece is told with it, and where it reads near it is cut into cells as before. All other edges, and the gaps between two uses, keep their bounds.
+- `Curve::comes_within` asks whether a curve comes within a distance of a point without polishing its foot, and the side an edge's wedge was proved to hold is kept on the body, its work charged again each time it is asked.
+- Tests: scx-brep `boundary::clear::tests::a_way_beside_an_edge_on_a_chart_is_told` and `a_way_that_closes_in_on_an_edges_end_on_the_seam_is_told`; the contact is held in `a_way_between_an_edge_and_its_pcurve_is_inside_only_where_the_bound_is_allowed` and scx-blend `a_pcurves_bound_may_be_as_large_as_the_contact_but_for_the_walls_bend`.
 ## PF9183 as built (2026-12-25): the free curves and face-based surface models of a STEP file are read (PR #527, #427, #436)
 
 Not a port: scx's own, by maxwxyz. The pin reads neither entity.

@@ -21,11 +21,14 @@
 
 use core::f64::consts::TAU;
 
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2, OnChart};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet2;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+
+use crate::id::EdgeId;
+use crate::record::EdgeUse;
 
 use super::{
     Boundary, Enclosed, Extent2d, FaceRecord, Lifts, P, Payer, READ_PER_UNIT, Src, UseGeom, UvSide,
@@ -67,6 +70,23 @@ pub struct UvWay {
     /// The most `u` and the most `v` change over a unit of length on the surface near the way: what a
     /// pcurve's own recorded bound comes to in uv.
     pub per_length: [f64; 2],
+}
+
+/// Edges whose pcurves a way is told from as they stand ([`crate::CellSides::side_of_way_beside_by`]).
+#[derive(Clone, Copy)]
+pub struct AsDrawn<'a> {
+    /// Whether an edge is one of them.
+    pub edges: &'a dyn Fn(EdgeId) -> bool,
+    /// The largest recorded bound of a use of one, a length: a use with a larger one is kept clear of by it,
+    /// as any other.
+    pub most: f64,
+}
+
+impl AsDrawn<'_> {
+    /// Whether the way is told from the pcurve of `u` as it stands.
+    fn takes(&self, u: &EdgeUse) -> bool {
+        own_bound(u) <= self.most && (self.edges)(u.edge)
+    }
 }
 
 /// How near the boundary a way is asked to be ([`crate::CellSides::is_way_on_boundary_by`]).
@@ -123,7 +143,7 @@ impl Boundary {
     pub(super) fn side_way_paid(
         &self,
         rec: &FaceRecord,
-        way: &UvWay,
+        (way, as_drawn): (&UvWay, Option<AsDrawn<'_>>),
         kept: Option<&mut Enclosed>,
         pay: &mut impl Payer,
     ) -> Option<UvSide> {
@@ -177,7 +197,7 @@ impl Boundary {
                     shift: [u, v],
                     off,
                 };
-                if !self.lift_clear(rec, &lifted, way, &mut steps, pay)? {
+                if !self.lift_clear(rec, &lifted, (way, as_drawn), &mut steps, pay)? {
                     return Some(UvSide::Near);
                 }
             }
@@ -191,7 +211,7 @@ impl Boundary {
         &self,
         rec: &FaceRecord,
         lifted: &Lifted<'_>,
-        way: &UvWay,
+        (way, drawn): (&UvWay, Option<AsDrawn<'_>>),
         steps: &mut u32,
         pay: &mut impl Payer,
     ) -> Option<bool> {
@@ -249,7 +269,14 @@ impl Boundary {
                 let UseGeom::Pcurve { curve, interval } = &u.geom else {
                     return Some(false);
                 };
-                let tube = widened(lifted.off, own_bound(u), per);
+                if drawn.is_some() && !pay.stores(|| 1) {
+                    return None;
+                }
+                let tube = if drawn.is_some_and(|d| d.takes(u)) {
+                    lifted.off
+                } else {
+                    widened(lifted.off, own_bound(u), per)
+                };
                 let whole = ran_on(curve, [interval.min(), interval.max()]);
                 if !lifted.clear_of(way.over, tube, (curve, whole), parts, steps, pay)? {
                     return Some(false);
@@ -355,7 +382,11 @@ impl Boundary {
                             let UseGeom::Pcurve { curve: p, interval } = &u.geom else {
                                 continue;
                             };
-                            if !step(&mut steps, 4 * part_work(p, lo, hi), pay)? {
+                            if !step(
+                                &mut steps,
+                                part_work(p, lo, hi) + compare_work(p, lo, hi),
+                                pay,
+                            )? {
                                 return Some(false);
                             }
                             let whole = ran_on(p, [interval.min(), interval.max()]);
@@ -467,7 +498,7 @@ impl Compared {
 }
 
 /// The bound a use records for its pcurve, a length.
-fn own_bound(u: &crate::record::EdgeUse) -> f64 {
+fn own_bound(u: &EdgeUse) -> f64 {
     (u.bound.as_deref()).map_or(0.0, |r| r.acc.length().mm())
 }
 
@@ -570,7 +601,7 @@ impl Lifted<'_> {
                 if self.crosses([a, b], tube, with, m) {
                     return Some(false);
                 }
-                if !step(steps, 3 * part_work(pcurve, lo, hi), pay)? {
+                if !step(steps, compare_work(pcurve, lo, hi), pay)? {
                     return Some(false);
                 }
                 match self.beside([a, b], tube, with, [lo, hi], pay)? {
@@ -677,13 +708,17 @@ impl Lifted<'_> {
         let Some([lo, hi]) = smooth(p, start) else {
             return Err(None);
         };
-        let one = [lo.max(first), hi.min(last)];
-        let [lo, hi] = one;
-        if lo.partial_cmp(&hi) != Some(core::cmp::Ordering::Less) {
+        let mut one = [lo.max(first), hi.min(last)];
+        if one[0].partial_cmp(&one[1]) != Some(core::cmp::Ordering::Less) {
             return Err(None);
         }
-        let start = start.clamp(lo, hi);
-        let feet = [from, to].map(|q| foot(p, along, abreast(q), start, one));
+        let start = start.clamp(one[0], one[1]);
+        let mut feet = [from, to].map(|q| foot(p, along, abreast(q), start, one));
+        if let Curve2::OnChart(on) = p {
+            one = one_arc(on, p, start, feet, one).ok_or(None)?;
+            feet = feet.map(|t| t.clamp(one[0], one[1]));
+        }
+        let [lo, hi] = one;
         // where the pcurve ends or changes its formula abreast of the inside of the piece, the way is
         // cut there: each side has one formula beside it
         let slack = slack.max(SLACK * length);
@@ -710,11 +745,16 @@ impl Lifted<'_> {
         let Some(reach) = pace.reach([lo, hi]) else {
             return Err(None);
         };
+        if let Curve2::OnChart(on) = p
+            && !one_formula(on, reach)
+        {
+            return Err(None);
+        }
         let turned = |x: Ivl, y: Ivl| turned(along, x, y);
         let c: CurveJet2<BELOW, Ivl> = self.curve.jet_over(Ivl::from(middle), Approach::Above);
         let q: CurveJet2<BELOW, Ivl> = p.jet_over(Ivl::from(start), Approach::Above);
         let c_all = self.curve.enclose_derivs_over::<ORDER>(Ivl::new(a, b));
-        let q_all = p.enclose_derivs_over::<ORDER>(reach);
+        let q_all = derivs_over(p, reach);
         let straight = [Ivl::from(hs), Ivl::from(0.0), Ivl::from(0.0)];
         let both = Ivl::new(-1.0, 1.0);
         let less = |c: &[Vec2<Ivl>], along: [Ivl; 3], q: &[Vec2<Ivl>], pace: [Ivl; 3]| {
@@ -1025,13 +1065,101 @@ fn ran_on(p: &Curve2, within: [f64; 2]) -> [f64; 2] {
     }
 }
 
-/// The stretch about `t` over which `p` is one formula, held a rounding in from the places where it
-/// changes; `None` where they are not known.
-fn smooth(p: &Curve2, t: f64) -> Option<[f64; 2]> {
-    let held = |lo: f64, hi: f64| {
-        let in_by = |x: f64| 2.0 * ROUNDED * (1.0 + x.abs());
-        [lo + in_by(lo), hi - in_by(hi)]
+/// What one comparison with `p` about its stretch `[lo, hi]` comes to ([`Lifted::compared`]): a curve seen
+/// through a chart is read twice more, for where the chart changes its formula.
+fn compare_work(p: &Curve2, lo: f64, hi: f64) -> usize {
+    let reads = if matches!(p, Curve2::OnChart(_)) {
+        5
+    } else {
+        3
     };
+    reads * part_work(p, lo, hi)
+}
+
+/// The derivatives of `p` over `over`. Of a spline seen through a chart by the spline's hulls: what interval
+/// arithmetic alone makes of a high derivative on a short span is many times its size.
+fn derivs_over(p: &Curve2, over: Ivl) -> CurveJet2<ORDER, Ivl> {
+    match p {
+        Curve2::OnChart(on) if matches!(on.curve(), Curve::Nurbs(_)) => {
+            on.jet_through(over, Approach::Above, |t| {
+                on.curve().enclose_derivs_over::<ORDER>(t)
+            })
+        }
+        _ => p.enclose_derivs_over::<ORDER>(over),
+    }
+}
+
+/// The part of `one` about `start` in which the chart of `p`, `on` itself, keeps to the formula it has there,
+/// as far as the `feet` reach: held in from where `p` crosses to the next, found by Newton's steps. A guess,
+/// which [`one_formula`] checks. `None` where the formula changes at `start`.
+fn one_arc(
+    on: &OnChart,
+    p: &Curve2,
+    start: f64,
+    feet: [f64; 2],
+    one: [f64; 2],
+) -> Option<[f64; 2]> {
+    let [t0, t1] = feet;
+    let all = p.enclose_over(t0.min(t1).min(start), t0.max(t1).max(start));
+    let at = p.point(start);
+    let [mut lo, mut hi] = one;
+    let axes = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
+    let reads = axes.into_iter().zip(on.chart().breaks());
+    for ((axis, apart), (x, over)) in reads.zip([(at.x, all.x), (at.y, all.y)]) {
+        let Some(apart) = apart else {
+            continue;
+        };
+        let below = (x / apart).floor() * apart;
+        for (place, met) in [
+            (below, over.lo <= below),
+            (below + apart, over.hi >= below + apart),
+        ] {
+            if !met {
+                continue;
+            }
+            let t = foot(p, axis, place, start, one);
+            let in_by = held_in(t);
+            if (t - start).abs() <= in_by {
+                return None;
+            }
+            if t > start {
+                hi = hi.min(t - in_by);
+            } else {
+                lo = lo.max(t + in_by);
+            }
+        }
+    }
+    (lo < hi && (lo..=hi).contains(&start)).then_some([lo, hi])
+}
+
+/// Whether `on` is proved one formula over `over`: no knot of its curve lies in it, nor a place where its
+/// chart changes. An analytic curve has one formula throughout.
+fn one_formula(on: &OnChart, over: Ivl) -> bool {
+    if on.spans_over(over.lo, over.hi) > 1 {
+        return false;
+    }
+    let all = on.enclose_over(over.lo, over.hi);
+    let breaks = on.chart().breaks();
+    breaks.into_iter().zip([all.x, all.y]).all(|(apart, x)| {
+        apart.is_none_or(|apart| {
+            let k = (x.mid() / apart).floor();
+            // the break itself is rounded, by less than this
+            let off = 8.0 * f64::EPSILON * (1.0 + k.abs()) * apart;
+            x.lo > k * apart + off && x.hi < (k + 1.0) * apart - off
+        })
+    })
+}
+
+/// How far a stretch of one formula is held in from its end at the parameter `x`.
+fn held_in(x: f64) -> f64 {
+    2.0 * ROUNDED * (1.0 + x.abs())
+}
+
+/// The stretch about `t` over which `p` is one formula, held a rounding in from the places where it
+/// changes; `None` where they are not known. Of a curve seen through a chart it is its own curve's, a guess
+/// ([`one_formula`]): the chart's are found where they are met ([`one_arc`]).
+fn smooth(p: &Curve2, t: f64) -> Option<[f64; 2]> {
+    let held = |lo: f64, hi: f64| [lo + held_in(lo), hi - held_in(hi)];
     let all = [f64::NEG_INFINITY, f64::INFINITY];
     let quarters = |angle: f64, forward: bool| {
         let quarter = core::f64::consts::FRAC_PI_2;
@@ -1050,23 +1178,35 @@ fn smooth(p: &Curve2, t: f64) -> Option<[f64; 2]> {
         | Curve2::Parabola(_)
         | Curve2::Hyperbola(_) => Some(all),
         Curve2::Nurbs(n) => {
-            let ks = n.knots();
-            let i = ks.partition_point(|&k| k <= t);
-            let last = *ks.last()?;
-            // at its very end a curve is read on its last span
-            let i = if i == ks.len() {
-                ks.partition_point(|&k| k < last)
-            } else {
-                i
-            };
-            Some(held(*ks.get(i.checked_sub(1)?)?, *ks.get(i)?))
+            let [lo, hi] = span_about(n.knots(), t)?;
+            Some(held(lo, hi))
         }
+        Curve2::OnChart(on) => match on.curve() {
+            Curve::Nurbs(n) => {
+                let shift = on.shift();
+                let [a, b] = span_about(n.knots(), shift.unapply(t))?.map(|k| shift.apply(k));
+                Some(held(a.min(b), a.max(b)))
+            }
+            _ => Some(all),
+        },
         Curve2::AngleLine(l) if l.arcs().mobius_span().is_some() => Some(all),
         Curve2::AngleWave(w) if w.arcs().mobius_span().is_some() => Some(all),
         Curve2::AngleLine(l) => Some(quarters(l.angle(t), l.angle(t + 1.0) > l.angle(t))),
         Curve2::AngleWave(w) => Some(quarters(w.angle(t), w.angle(t + 1.0) > w.angle(t))),
         _ => None,
     }
+}
+
+/// The two of the knots `ks` about `t`; at its very end a curve is read on its last span.
+fn span_about(ks: &[f64], t: f64) -> Option<[f64; 2]> {
+    let i = ks.partition_point(|&k| k <= t);
+    let last = *ks.last()?;
+    let i = if i == ks.len() {
+        ks.partition_point(|&k| k < last)
+    } else {
+        i
+    };
+    Some([*ks.get(i.checked_sub(1)?)?, *ks.get(i)?])
 }
 
 #[cfg(test)]

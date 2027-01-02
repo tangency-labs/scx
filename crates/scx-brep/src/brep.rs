@@ -1055,6 +1055,11 @@ impl Brep {
     pub(crate) fn meetings(&self) -> &crate::meeting::Meetings {
         self.cells.meetings()
     }
+
+    /// The sides the body's edges' wedges keep (`meeting`).
+    pub(crate) fn sides(&self) -> &crate::meeting::Sides {
+        self.cells.sides()
+    }
 }
 
 /// The live records of `table` as `look` shows them, [`READ_PER_UNIT`] slots paid for before they are gone through.

@@ -67,7 +67,7 @@ mod use_proof;
 mod view;
 
 pub use body::{FaceNode, FaceTree};
-pub use boundary::{OnBoundary, PaidRegion, UvSide, UvWay};
+pub use boundary::{AsDrawn, OnBoundary, PaidRegion, UvSide, UvWay};
 pub use brep::Brep;
 pub use cells::knot_point;
 pub use changes::{
@@ -90,7 +90,7 @@ pub use first_uses::FirstUses;
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
-pub use meeting::{EdgeMeeting, MeetingOff};
+pub use meeting::{EdgeMeeting, EdgeSide, EdgeTurn, MeetingOff};
 pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::Start;
 pub use pcurve::{
