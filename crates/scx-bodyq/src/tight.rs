@@ -1961,7 +1961,8 @@ struct Cells {
     waiting: Vec<Waiting>,
     /// Those that waited when the order changed, and since.
     by_reach: BinaryHeap<Waiting>,
-    read: u32,
+    /// Wider than `most`, so that no allowance is past its reach.
+    read: u64,
     /// The most it may read.
     most: u32,
     /// Whether the surface's [`pieces`] are in it: only a search past [`CELLS`] counts them.
@@ -1999,12 +2000,12 @@ impl Cells {
 
     /// Whether the last cell given is the one that may reach farthest.
     fn farthest_first(&self) -> bool {
-        self.read > CELLS
+        self.read > u64::from(CELLS)
     }
 
     /// Whether the last cell given is one more than the search may read.
     fn spent(&self) -> bool {
-        self.read > self.most
+        self.read > u64::from(self.most)
     }
 
     fn next(&mut self) -> Option<Waiting> {
