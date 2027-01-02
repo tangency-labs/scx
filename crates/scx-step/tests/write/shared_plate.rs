@@ -289,17 +289,16 @@ fn move_one_use_then_widen_the_shared_bore_in_e4() {
 }
 
 /// Only the first write starts from the edit. The next nine use the preceding read.
-/// `checked_plate` requires exact placements and sharing. Bore centre coordinates and
-/// diameters allow 1e-12 relative error, volume 1e-9, always from the original values.
-#[test]
-fn the_edited_plate_stays_shared_through_ten_e3_cycles() {
-    let edition = Ap242Edition::Third;
+/// Edition, placements, sharing and the two entity counts must match exactly.
+/// `checked_plate` allows 1e-12 relative error in the bore centre coordinates and
+/// diameter and 1e-9 in the volume, always from the original expected values.
+fn check_ten_cycles(edition: Ap242Edition) {
     let expected = [("A", 20.0, 8.1), ("B", 85.0, 8.1)];
     let volume = 3000.0 - 82.0125 * PI;
     let (mut tree, mut body) = edited_plate(edition);
     let mut entities_at_two = None;
     for cycle in 1..=10 {
-        let _context = ShowOnFailure(format!("AP242 E3 cycle {cycle}"));
+        let _context = ShowOnFailure(format!("AP242 E{} cycle {cycle}", edition.number()));
         let text = {
             let (pair, root) = parts(&tree, &body);
             save(&pair, root, edition)
@@ -319,6 +318,26 @@ fn the_edited_plate_stays_shared_through_ten_e3_cycles() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn the_edited_plate_stays_shared_through_ten_e1_cycles() {
+    check_ten_cycles(Ap242Edition::First);
+}
+
+#[test]
+fn the_edited_plate_stays_shared_through_ten_e2_cycles() {
+    check_ten_cycles(Ap242Edition::Second);
+}
+
+#[test]
+fn the_edited_plate_stays_shared_through_ten_e3_cycles() {
+    check_ten_cycles(Ap242Edition::Third);
+}
+
+#[test]
+fn the_edited_plate_stays_shared_through_ten_e4_cycles() {
+    check_ten_cycles(Ap242Edition::Fourth);
 }
 
 /// The same three datum features in both files. Only the bore's position frame changes.
