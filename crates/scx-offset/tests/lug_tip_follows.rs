@@ -460,6 +460,56 @@ fn sides_that_close_up_over_a_long_lug_are_not_parallel() {
     none(&bad);
 }
 
+/// The lug's base moved with its side: the tip has the room there is once both are moved, in either order of
+/// the picks. Moved out, the base makes room for a tip that had none; what is left is the lug as long as that.
+#[test]
+fn a_base_moved_in_the_same_call_gives_the_tip_its_room() {
+    let lug = Lug::new(5.0, 12.0, 5.0, 0.0);
+    let part = lug.drawn();
+    let side = face_at(&part, lug.side(true));
+    let base = face_at(&part, [0.0, 0.0, T / 2.0]);
+    let tip = face_at(&part, [17.0, 0.0, T / 2.0]);
+    let mut bad = Vec::new();
+    for (d, out) in [
+        (-2.129_718_443_413_276, 1.0),
+        (-2.2, 1.0),
+        (-2.2, 2.0),
+        (-2.2, 3.0),
+        (-2.3, 1.0),
+        (-2.3, 2.0),
+        (-2.3, 3.0),
+        (-1.5, -1.0),
+        // no room with the base moved in, though there would be where it stood
+        (-2.1, -1.0),
+    ] {
+        // the same tip and sides on a base `out` further back
+        let longer = Lug::new(5.0, 12.0 + out, 5.0, 0.0);
+        let (want, says) = if longer.has_room(d) {
+            (longer.follows(d), Vec::new())
+        } else {
+            let cut = Warning {
+                entity: Entity::Face(tip),
+                kind: WarningKind::RoundCutBySide { side },
+            };
+            (longer.stays(-d), vec![cut])
+        };
+        for mode in [Proofs::Prove, Proofs::Sample] {
+            for asks in [[(side, d), (base, out)], [(base, out), (side, d)]] {
+                match moved(&part, &asks, &proofs(mode)) {
+                    Ok((b, told)) if rel(vol(&b), want) < 1e-9 && told == says => {}
+                    Ok((b, told)) => {
+                        bad.push(format!("{d} {out}: {} for {want}, {told:?}", vol(&b)));
+                    }
+                    Err(e) => bad.push(format!("{d} {out}: {e:?}")),
+                }
+            }
+        }
+    }
+    none(&bad);
+    let want = Lug::new(5.0, 13.0, 5.0, 0.0).follows(-2.2);
+    assert!(rel(want, 344.733_222_366_814_5) < 1e-9, "{want}");
+}
+
 /// What the move costs is what it needs: one unit less runs out, and says that and not that the tip
 /// cannot follow. A stop comes out as itself.
 #[test]

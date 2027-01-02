@@ -183147,9 +183147,13 @@ said, and refused a side moved out, where a long or thin one followed.
   Every cut by the second try of PF8061 is told now.
 - Sides that come less than the resolution nearer over their length (`flats_close_up`) are parallel: the tip is a half round and stays, as before. The reader of rounds took
   any tip within the resolution over its radius of half a turn for one: 0.0003 radians at r 0.02. `identify` asks the two flat sides' length now.
+- `tip::past_side` tells before the try that a tip would run back past the end of a side, by where that end is once every pick is moved (a base moved with the side makes
+  room, or takes it). Where the end isn't told by three flat faces a corner, or the two are nearer than they are known, the tip is tried.
 - **Measured** by hand on lugs of 0.01 to 5 degrees each side (and 0.00004 at r 5, 0.001 at r 0.1), r 0.02 to 5, 12 to 400 long, moves of 0.1 to 5 both ways, with and without a bore, both proof modes.
 - **Left.** A lug in a closed frame, the corner of its sides past the frame's far wall: the tip can't come off, so a side moved in cuts it and one moved out is refused,
-  though the tip would fit. Spline copies answer otherwise still.
+  though the tip would fit. Spline copies answer otherwise still. Sides that close up by more than the resolution and lean some 7e-9 radians each or less (r 5 x 5000):
+  the round is refused there as on a knife edge, so the side cuts the tip, told, or is refused by name. A side moved by just the resolution (1e-5) against a round that stays,
+  exactly parallel sides included, ends in a pcurve defect, as before.
 - pin: `offset_faces_or_leave_rounds` (#37343) as PF8061 has it. solidcore cuts the tip up to 2 degrees between the sides, and leaves a step where the side goes out
   (docs/12 `lug-side-moved-out-leaves-a-step-at-the-tip`).
 - sampled: none new. retries: the pin's own second try (`PinRetry`), as before, now also for a tip that breaks into a hole or has lost a side. slow-downs: a refused

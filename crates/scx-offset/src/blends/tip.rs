@@ -18,10 +18,11 @@ use std::collections::BTreeSet;
 
 use scx_blend::InsertError;
 use scx_brep::op::{Cx, Warning, WarningKind};
-use scx_brep::{Brep, Entity, EntityChanges, FaceId, Origin};
+use scx_brep::{Brep, Entity, EntityChanges, Face, FaceId, Origin};
 use scx_local::{DeleteRefusal, LocalCause, LocalError, LocalRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::{Carried, Past, feet, past_opening, turn};
 use crate::error::{OffsetError, TipWhy};
@@ -85,8 +86,9 @@ pub(super) fn of(
     tips
 }
 
-/// Whether the round `c`, following its two plane sides as `asks` move them, would touch one of them
-/// past where that side ends now: the furthest corner it has from the edge the two meet in.
+/// Whether the round `c`, following its two plane sides as `asks` move them, is shown to touch one of them
+/// past where that side ends once all of `asks` are moved ([`end_of`]). `false` shows nothing: the end is not
+/// told, or the two are nearer than the places are known.
 pub(super) fn past_side(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -96,32 +98,91 @@ pub(super) fn past_side(
     let [Some(a), Some(b)] = c.supports.map(|s| plane_of(body, s)) else {
         return Ok(false);
     };
-    let moved = |s: FaceId| asks.iter().find(|k| k.0 == s).map_or(0.0, |k| k.1.mm());
-    let [d1, d2] = c.supports.map(moved);
-    let g = a.outward.dot(b.outward);
-    let turn = (1.0 - g * g).sqrt();
-    // each side, the other's normal, and how far the round goes along it, away from the edge they meet in
+    let [d1, d2] = c.supports.map(|s| by(asks, s));
+    let (n1, n2) = (a.outward, b.outward);
+    let (g, edge) = (n1.dot(n2), n1.cross(n2));
+    // (not by `1 - g * g`, which rounds to nothing where the sides still close up)
+    let turn = edge.length();
+    if turn == 0.0 {
+        return Ok(false);
+    }
+    // each side, the way along it square to the edge and away from it, and how far the round goes that way
     let sides = [
-        (c.supports[0], a, b.outward, (g * d1 - d2) / turn),
-        (c.supports[1], b, a.outward, (g * d2 - d1) / turn),
+        (c.supports[0], n1.cross(edge) / turn, (g * d1 - d2) / turn),
+        (c.supports[1], edge.cross(n2) / turn, (g * d2 - d1) / turn),
     ];
-    for (s, own, other, goes) in sides {
-        // in the side's plane, square to the edge and away from it
-        let back = (own.outward * g - other) / turn;
-        let (mut rail, mut end) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for u in body.face(s).into_iter().flat_map(scx_brep::Face::uses) {
-            feet::pay((&mut *budget, stop))?;
-            let h = (u.start().point() - own.origin).dot(back);
-            end = end.max(h);
-            if u.edge().fins().any(|f| f.face == c.face) {
-                rail = rail.max(h);
-            }
-        }
-        if rail + goes >= end {
+    for (s, back, goes) in sides {
+        let Some([rail, end]) = end_of(body, asks, (s, c), back, (&mut *budget, stop))? else {
+            return Ok(false);
+        };
+        // a unit normal is stored to some 1e-16
+        let doubt = body.resolution().zone().mm() + goes.abs() * (1e-15 / turn);
+        if rail + goes > end + doubt {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// How far `asks` move the face `f`, out positive.
+fn by(asks: &[(FaceId, Length)], f: FaceId) -> f64 {
+    asks.iter().find(|k| k.0 == f).map_or(0.0, |k| k.1.mm())
+}
+
+/// How far along `back` the flat face `side` is touched by the round `c` as it stands, and how far the
+/// side reaches once `asks` are moved: its furthest corner, each where the three planes that meet there
+/// come to meet. `None` where a corner is not one of three planes, or where a face that is moved stands
+/// beside one of those planes and not at the corner: it may come to bound the side instead.
+fn end_of(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    (side, c): (FaceId, &Carried),
+    back: Vec3,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<[f64; 2]>, OffsetError> {
+    let (mut rail, mut end) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut bounds: BTreeSet<FaceId> = BTreeSet::new();
+    for u in body.face(side).into_iter().flat_map(Face::uses) {
+        let corner = u.start();
+        let at = corner.point() - Point3::ORIGIN;
+        let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+        for e in corner.edges() {
+            feet::pay((&mut *budget, stop))?;
+            faces.extend(e.fins().map(|f| f.face));
+        }
+        if faces.contains(&c.face) {
+            rail = rail.max(at.dot(back));
+            continue;
+        }
+        let planes: Vec<(Vec3, f64)> = faces
+            .iter()
+            .filter_map(|&f| Some((plane_of(body, f)?.outward, by(asks, f))))
+            .collect();
+        let (3, [(n1, d1), (n2, d2), (n3, d3)]) = (faces.len(), planes.as_slice()) else {
+            return Ok(None);
+        };
+        let volume = n1.dot(n2.cross(*n3));
+        if volume.abs() < 1e-6 {
+            return Ok(None);
+        }
+        let goes = (n2.cross(*n3) * *d1 + n3.cross(*n1) * *d2 + n1.cross(*n2) * *d3) / volume;
+        end = end.max((at + goes).dot(back));
+        bounds.extend(faces);
+    }
+    let moved = asks.iter().filter(|a| a.1.mm() != 0.0).map(|a| a.0);
+    // (the round's other side meets this one past the round alone)
+    for f in moved.filter(|f| !bounds.contains(f) && !c.supports.contains(f)) {
+        for u in body.face(f).into_iter().flat_map(Face::uses) {
+            feet::pay((&mut *budget, stop))?;
+            if u.edge()
+                .fins()
+                .any(|n| n.face != side && bounds.contains(&n.face))
+            {
+                return Ok(None);
+            }
+        }
+    }
+    Ok((rail.is_finite() && end.is_finite()).then_some([rail, end]))
 }
 
 /// Whether one of the sides of `c` is gone from the offset with the face changes `done`: the round,
@@ -177,7 +238,7 @@ pub(super) fn between_parallels(
         // (exactly parallel sides give no direction, and no length tells them apart)
         let along = n.cross(edge) * (1.0 / edge.length());
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for u in body.face(s).into_iter().flat_map(scx_brep::Face::uses) {
+        for u in body.face(s).into_iter().flat_map(Face::uses) {
             feet::pay((&mut *budget, stop))?;
             let h = (u.start().point() - a.origin).dot(along);
             (lo, hi) = (lo.min(h), hi.max(h));
@@ -290,7 +351,7 @@ mod tests {
         let body = scx_make::block(&Frame::WORLD, [mm(3.0); 3], &mut plain.cx(&doc))
             .unwrap()
             .body;
-        let flats: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let flats: Vec<FaceId> = body.faces().map(Face::id).collect();
         let out = |f: FaceId| plane_of(&body, f).unwrap().outward;
         let a = *flats.first().unwrap();
         let b = flats

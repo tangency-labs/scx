@@ -3518,8 +3518,8 @@ fn followed(
             past_base.push(c);
         }
     }
-    // A tip whose way is past the end of one of its sides has no place to go back to: that is known
-    // before it is tried, however far off it is.
+    // A tip whose way is past the end of one of its sides, all picks moved, has no place to go back to:
+    // that is known before it is tried, however far off it is. Where it isn't shown, it is tried.
     let roomless = tip::of(&past_base, &mut read, cx)?;
     let first = match roomless.first() {
         Some(&face) => Err(unsupported(
@@ -3744,7 +3744,11 @@ fn past_opening(
     let [d1, d2] = c.supports.map(moved);
     let (n1, n2, axis) = (a.outward, b.outward, round.frame().z().as_vec());
     let g = n1.dot(n2);
-    let det = 1.0 - g * g;
+    // (not `1 - g * g`, which rounds to nothing where the sides still close up)
+    let det = n1.cross(n2).dot(n1.cross(n2));
+    if det == 0.0 {
+        return Ok(false);
+    }
     // the vector whose heights along the two normals are `p` and `q`, by its parts along them
     let parts = |p: f64, q: f64| [(p - g * q) / det, (q - g * p) / det];
     let [x, y] = parts(d1, d2);
