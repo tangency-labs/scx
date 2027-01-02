@@ -25,7 +25,8 @@ pub enum MarginKept {
     /// The part to keep reaches every end of the net, or stops too near one to be cut from it.
     NoRoom,
     /// The piece could not be made, or how far it lies from the net over the part to keep is not
-    /// bounded: a part that runs on past an end is bounded only where nothing there changes.
+    /// bounded. In a cut of the margin ([`cut_margin`]) a part that runs on past an end is bounded
+    /// only where nothing there changes; [`run_on_past_sliver`] can bound a continuation it changed.
     Changed,
 }
 
