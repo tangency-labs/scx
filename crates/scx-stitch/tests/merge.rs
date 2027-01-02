@@ -16,11 +16,11 @@ use std::sync::Arc;
 use common::vol;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
-    VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, RegionId,
+    ShellRecord, UseGeom, VertexId, VertexRecord, Why,
 };
 use scx_check::{Contacts, contract};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
@@ -37,6 +37,7 @@ use scx_stitch::{
     merge_faces,
 };
 use scx_surface::{Cone, Cylinder, Extrusion, Offset, Plane, Procedural, Sphere, Surface, Torus};
+use scx_testkit::bodies::made;
 
 /// A face by its corners, anticlockwise from outside, and its surface: the plane through its first two corners and its
 /// last where none is given.
@@ -814,20 +815,15 @@ fn assert_net_beside(of: impl Fn(f64) -> Built, promotes: bool) {
         let b = of(turn);
         let wall = b.body.face(b.faces[0]).unwrap().surface();
         let volume = vol(&b.body);
-        // Of three arcs in a row two are joined: a corner's edges are looked up as they were before the first join.
-        let edges = match wall {
-            Surface::Sphere(_) | Surface::Torus(_) => 11,
-            _ => 9,
-        };
-        // and so with no net at all
+        // with no net at all
         let stored = run_under(settings, |cx| merge_faces(&b.body, &b.faces, cx)).unwrap();
-        assert_counts(&stored, [5, edges], volume, "stored");
+        assert_counts(&stored, [5, 9], volume, "stored");
         for piece in 0..3 {
             let body = with_net(&b, piece);
             let m = run_under(settings, |cx| merge_faces(&body, &b.faces, cx)).unwrap();
             let what = format!("turned by {turn}, net {piece}: {:?}", m.report);
             let (counts, moved, nets) = match (promotes, piece) {
-                (true, _) => ([5, edges], vec![b.faces[piece]], 0),
+                (true, _) => ([5, 9], vec![b.faces[piece]], 0),
                 (false, 1) => ([7, 15], vec![], 1),
                 (false, _) => ([6, 12], vec![], 1),
             };
@@ -1239,6 +1235,257 @@ fn an_arc_in_two_is_joined() {
     assert_eq!(b.body.edges().len(), 10);
     let m = run(|cx| join_lines(&b.body, cx)).unwrap();
     assert_counts(&m, [5, 9], core::f64::consts::FRAC_PI_4, "an arc in two");
+}
+
+/// The quarter about z of radius 10 and height 20, both its arcs in `n` equal pieces: piece `k` of an arc runs from
+/// corner `k` to `k + 1`, on the circle whose start is turned by `start(k)`. The round wall is one face, or a face for
+/// each piece with `walls`, on the cylinder whose seam is at the angle `seam`. Its loop is given from its corner `from`
+/// on, which the order of the edges goes by.
+fn quarter_in_arcs(
+    n: usize,
+    start: impl Fn(usize) -> f64,
+    walls: bool,
+    seam: f64,
+    from: usize,
+) -> Built {
+    let (radius, top) = (Length::from_mm(10.0), n + 1);
+    let at = |k: usize| core::f64::consts::FRAC_PI_2 * k as f64 / n as f64;
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    for z in [0.0, 20.0] {
+        points.extend((0..=n).map(|k| [10.0 * fmath::cos(at(k)), 10.0 * fmath::sin(at(k)), z]));
+    }
+    points.extend([[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]]);
+    let (low, high) = (2 * top, 2 * top + 1);
+    let round = Cylinder::new(upright(0.0, seam), radius, Sense::Forward).unwrap();
+    let round = Surface::Cylinder(round);
+    let mut wall: Vec<Vec<usize>> = if walls {
+        let piece = |k: usize| vec![k, k + 1, top + k + 1, top + k];
+        (0..n).map(piece).collect()
+    } else {
+        vec![(0..=n).chain((top..=top + n).rev()).collect()]
+    };
+    for ring in &mut wall {
+        let by = from % ring.len();
+        ring.rotate_left(by);
+    }
+    let bottom: Vec<usize> = [low].into_iter().chain((0..=n).rev()).collect();
+    let lid: Vec<usize> = [high].into_iter().chain(top..=top + n).collect();
+    let sides = [[low, 0, top, high], [n, low, high, top + n]];
+    let mut rings: Vec<Ring<'_>> = wall.iter().map(|w| (&w[..], Some(round.clone()))).collect();
+    rings.extend([(&bottom[..], None), (&lid[..], None)]);
+    rings.extend(sides.iter().map(|s| (&s[..], None)));
+    solid(&points, &rings, |lo, hi| {
+        if hi != lo + 1 || hi >= low || hi == top {
+            return None;
+        }
+        let (k, z) = (lo % top, if lo < top { 0.0 } else { 20.0 });
+        let circle = Circle::new(upright(z, start(k)), radius, Sense::Forward).unwrap();
+        Some((
+            Curve::Circle(circle),
+            [at(k) - start(k), at(k + 1) - start(k)],
+        ))
+    })
+}
+
+/// Both rims of [`quarter_in_arcs`] are one arc each after `m`. Where not `all`, a joint may stay, but then it is named:
+/// a wall's loop written over the seam can start two arcs' images a last digit apart, and the draft joins only equal ones.
+fn assert_rims_whole(m: &Merged, all: bool, what: &str) {
+    let left = &m.report.left;
+    let uses = |l: &MergeLeft| {
+        matches!(
+            l,
+            MergeLeft::Kept {
+                at: Entity::Vertex(_),
+                why: Why::Uses
+            }
+        )
+    };
+    assert!(left.iter().all(uses), "{what}: {left:?}");
+    assert!(left.len() <= if all { 0 } else { 2 }, "{what}: {left:?}");
+    assert_counts(m, [5, 9 + left.len()], 500.0 * core::f64::consts::PI, what);
+    assert_clean(&m.done.body, what);
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let whole = m.done.body.edges().filter(|e| {
+        matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(_), interval }
+            if interval.min() == 0.0 && (interval.max() - quarter).abs() < 1e-12)
+    });
+    assert_eq!(whole.count(), 2 - left.len(), "{what}");
+}
+
+/// All the arcs of one circle that run on from each other are one edge, however many there are and in whatever order
+/// their edges are. The wall's seam is beside the wall, along its side, within an arc and right through a joint.
+#[test]
+fn all_the_arcs_in_a_row_are_one() {
+    for n in 2..=5 {
+        for part in [-0.4, 0.0, 0.5 / n as f64, 1.0 / n as f64] {
+            for from in 0..2 * (n + 1) {
+                let seam = part * core::f64::consts::FRAC_PI_2;
+                let b = quarter_in_arcs(n, |_| 0.0, false, seam, from);
+                let what = format!("{n} arcs, seam at {seam}, from {from}");
+                assert_eq!(b.body.edges().len(), 9 + 2 * (n - 1), "{what}");
+                for m in [
+                    merged(&b, &b.faces),
+                    run(|cx| join_lines(&b.body, cx)).unwrap(),
+                ] {
+                    assert_rims_whole(&m, part <= 0.0 || from == 0, &what);
+                    let joined = m.report.edges.len() + m.report.left.len();
+                    assert_eq!(joined, 2 * (n - 1), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The same where each arc bounds a piece of the wall of its own, and the pieces are merged first: also over a seam
+/// that runs between two of them.
+#[test]
+fn the_arcs_of_pieces_of_a_wall_are_one_with_it() {
+    for half in [-1.0, 0.0, 1.0, 2.0, 3.0, 4.0] {
+        for from in 0..4 {
+            let seam = half * core::f64::consts::FRAC_PI_6 / 2.0;
+            let b = quarter_in_arcs(3, |_| 0.0, true, seam, from);
+            let what = format!("seam at {seam}, from {from}");
+            // the rims' corners have a third edge as long as the pieces are apart
+            let m = run(|cx| join_lines(&b.body, cx)).unwrap();
+            assert_counts(&m, [7, 15], 500.0 * core::f64::consts::PI, &what);
+            assert_rims_whole(&merged(&b, &b.faces), half <= 0.0 || from == 0, &what);
+        }
+    }
+}
+
+/// An arc on another circle's record in the middle of a row ends the run on either side of it.
+#[test]
+fn arcs_on_another_record_stay_between_the_runs() {
+    for from in 0..16 {
+        let b = quarter_in_arcs(7, |k| if k == 3 { 0.3 } else { 0.0 }, false, -0.6, from);
+        let m = merged(&b, &b.faces);
+        let volume = 500.0 * core::f64::consts::PI;
+        assert_counts(&m, [5, 13], volume, &format!("from {from}"));
+        assert!(m.report.left.is_empty(), "{:?}", m.report.left);
+    }
+}
+
+/// An arc whose image on the bottom is not the others' (its circle there lies a hair beside theirs) is joined to neither
+/// of its neighbours. Each of the two corners is named with the reason, and the arcs past them are one all the same.
+#[test]
+fn a_corner_that_cannot_be_joined_is_named_and_the_rest_of_the_row_is_one() {
+    for from in 0..12 {
+        let b = quarter_in_arcs(5, |_| 0.0, false, -0.6, from);
+        let (bottom, odd) = (b.faces[1], b.edges[&(1, 2)]);
+        let mut d = b.body.edit();
+        d.edit_face(bottom, |rec| {
+            let mut uses = rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut());
+            let u = uses.find(|u| u.edge == odd).unwrap();
+            let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+                panic!("{u:?}");
+            };
+            let Curve2::Circle(c) = curve else {
+                panic!("{curve:?}");
+            };
+            let o = c.frame().origin();
+            let beside = c.frame().moved_to(Point2::new(o.x + 1e-9, o.y)).unwrap();
+            *curve = Curve2::Circle(Circle2::new(beside, c.radius(), c.sense()).unwrap());
+        });
+        let body = d.finish(&Document::default()).map_err(|u| u.cause);
+        let m = run(|cx| merge_faces(&body.unwrap().0, &b.faces, cx)).unwrap();
+        assert_eq!(m.done.body.edges().len(), 11, "from {from}");
+        let kept = [1, 2].map(|k| MergeLeft::Kept {
+            at: Entity::Vertex(b.vertices[k]),
+            why: Why::Uses,
+        });
+        assert_eq!(m.report.left, kept, "from {from}");
+    }
+}
+
+/// Cuts `edge` into `n` equal pieces, from its start on or, with `back`, from its end: the order of the new edges and
+/// corners is the other way round.
+fn cut(d: &mut Draft, edge: EdgeId, n: usize, back: bool) {
+    let shape = d.edge(edge).unwrap().geometry().shape.clone();
+    let EdgeShape::Curve { interval, .. } = shape else {
+        panic!("{shape:?}");
+    };
+    let at: Vec<f64> = (1..n)
+        .map(|k| interval.evaluate(k as f64 / n as f64))
+        .collect();
+    if back {
+        for &t in at.iter().rev() {
+            d.split_edge(edge, t).unwrap();
+        }
+    } else {
+        d.split_edge_at(edge, &at).unwrap();
+    }
+}
+
+/// A full circle in arcs is one closed edge. At a rim the wall's seam ends at a corner, which stays; a circle that
+/// nothing ends at keeps one of its corners, for an edge has to start at one.
+#[test]
+fn a_full_circle_in_arcs_is_one_closed_edge() {
+    let doc = Document::default();
+    let [r, h] = [10.0, 20.0].map(Length::from_mm);
+    let round = made::cylinder(&upright(0.0, 0.4), r, h, &doc).unwrap().body;
+    let closed = |b: &Brep| {
+        let turn = core::f64::consts::TAU;
+        b.edges()
+            .filter(|e| {
+                e.ends()[0] == e.ends()[1]
+                    && matches!(e.shape(), EdgeShape::Curve { interval, .. }
+                        if (interval.max() - interval.min() - turn).abs() < 1e-12)
+            })
+            .count()
+    };
+    let faces: Vec<FaceId> = round.faces().map(scx_brep::Face::id).collect();
+    for n in 2..=6 {
+        for back in [false, true] {
+            let what = format!("{n} arcs, from the end: {back}");
+            let mut d = round.edit();
+            for e in round.edges().filter(|e| e.ends()[0] == e.ends()[1]) {
+                cut(&mut d, e.id(), n, back);
+            }
+            let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            assert_eq!(body.edges().len(), 1 + 2 * n, "{what}");
+            let m = run(|cx| merge_faces(&body, &faces, cx)).unwrap();
+            assert_counts(&m, [3, 3], 2000.0 * core::f64::consts::PI, &what);
+            assert_eq!((m.done.body.vertices().len(), closed(&m.done.body)), (2, 2));
+            assert!(m.report.left.is_empty(), "{what}: {:?}", m.report.left);
+            assert_clean(&m.done.body, &what);
+        }
+    }
+    // a disc of its own in the top of a block, which is not asked for
+    let b = bar([None], &[]);
+    let middle = Frame::new(Point3::new(0.5, 0.5, 1.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = Circle::new(middle, Length::from_mm(0.25), Sense::Forward).unwrap();
+    for n in 2..=6 {
+        for back in [false, true] {
+            let what = format!("a disc in {n} arcs, from the end: {back}");
+            let mut d = b.body.edit();
+            let corner = Point3::new(0.75, 0.5, 1.0);
+            let corner = d.add_vertex(VertexRecord::new(corner)).unwrap();
+            let shape = EdgeShape::Curve {
+                curve: Curve::Circle(circle),
+                interval: Extent1d::new(0.0, core::f64::consts::TAU).unwrap(),
+            };
+            let rim = d.add_edge(EdgeGeom::new(shape, [corner; 2])).unwrap();
+            let top = b.body.face(b.faces[0]).unwrap().record().clone();
+            let [hole, disc] = [Sense::Reversed, Sense::Forward].map(|s| {
+                d.exact_loops(&top.surface, &[vec![(rim, s)]], &doc)
+                    .unwrap()
+            });
+            d.edit_face(b.faces[0], |rec| rec.loops.extend(hole));
+            d.add_face(FaceRecord::new(top.surface.clone(), top.sides, disc))
+                .unwrap();
+            cut(&mut d, rim, n, back);
+            let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            assert_eq!(body.edges().len(), 12 + n, "{what}");
+            let m = run(|cx| merge_faces(&body, &b.faces, cx)).unwrap();
+            // the rim is an edge of a face not asked for
+            assert_eq!(m.done.body.edges().len(), 12 + n, "{what}");
+            let m = run(|cx| join_lines(&body, cx)).unwrap();
+            assert_counts(&m, [7, 13], 1.0, &what);
+            assert_eq!((m.done.body.vertices().len(), closed(&m.done.body)), (9, 1));
+            assert!(m.report.left.is_empty(), "{what}: {:?}", m.report.left);
+            assert_clean(&m.done.body, &what);
+        }
+    }
 }
 
 /// The block from `lo` to `hi`.
