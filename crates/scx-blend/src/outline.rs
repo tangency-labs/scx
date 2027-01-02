@@ -176,7 +176,7 @@ use scx_surface::{Surface, pcurve_of};
 use crate::balance::on_balance;
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
-use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_of};
+use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Topped, Touch, face_edges, faces_of};
 use crate::own_plane::OwnPlane;
 use crate::retried::Retried;
 use crate::split_back::{Meter, in_blocks};
@@ -4212,6 +4212,119 @@ fn chord_past(sides: &[SideAt; 2], e: Point2, back: [f64; 2], tol: f64) -> Optio
     })
 }
 
+/// The side to roll off where a blend reaching `back` along the sides passes a rim of both (row
+/// `PF14278`): the one whose rim is a wall's foot, the other's an outer edge, both by their edges. `None`
+/// where not both are passed, or both are feet or outer edges: no one of them is to be kept before the other.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn foot_of_two(
+    body: &Brep,
+    s: &Setup,
+    sides: &[SideAt; 2],
+    (back, r): ([f64; 2], f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, EdgeId)>, InsertError> {
+    let mut edges = [None, None];
+    for (((slot, side), d), face) in edges.iter_mut().zip(sides).zip(back).zip(s.rd.faces) {
+        let Some((rim, _)) = side.rim.filter(|(_, at)| *at < d - s.tol) else {
+            return Ok(None);
+        };
+        *slot = far_of(body, face, rim, &s.sect, s.spine, s.tol);
+    }
+    let [Some(x0), Some(x1)] = edges else {
+        return Ok(None);
+    };
+    let mut outer =
+        |x: EdgeId| crate::plan::convex(body, x, r, budget, stop).map_err(InsertError::Plan);
+    Ok(match (outer(x0)?, outer(x1)?) {
+        (false, true) => Some((0, x1)),
+        (true, false) => Some((1, x0)),
+        _ => None,
+    })
+}
+
+/// A kept face a blend uses up, and the wall across it ([`topped`]).
+struct UsedUp {
+    topped: Topped,
+    /// The wall, where it is a net: how it stands to the plane its corners span.
+    net: Option<(FaceId, OwnPlane)>,
+    /// How far that net is from the plane.
+    off: f64,
+}
+
+/// Where the cut from `f`, past the far edge `top` of the kept face at `t`, to the foot `q` crosses the
+/// wall that goes down from that edge (row `PF14278`), `centre` the ball's, `None` a chamfer's. `None`
+/// where that wall is not straight along the blend, or the cut does not cross it between the two.
+fn topped(
+    body: &Brep,
+    s: &Setup,
+    (kept, top): (FaceId, EdgeId),
+    [t, f, q]: [Point2; 3],
+    ball: Option<(Point2, f64)>,
+) -> Option<UsedUp> {
+    let wall = faces_of(body, top).into_iter().find(|g| *g != kept)?;
+    let at = s.sect.lift(t);
+    let mut net = None;
+    let mut off = 0.0;
+    let n = match (s.spine, body.face(wall)?.surface()) {
+        (Spine::Straight { du }, Surface::Plane(p)) => {
+            let n: Vec3 = p.frame().z().into();
+            (n.dot(du).abs() <= DIR_TOL).then_some(s.sect.vec(n))?
+        }
+        (Spine::Straight { du }, Surface::Nurbs(_)) => {
+            let out = at - s.rd.p;
+            let held = body.resolution().approx().mm();
+            let own = crate::own_plane::of_net(body, wall, at, Some(du), out, held)?;
+            let (on, n) = own.plane();
+            off = stands_off(body, wall, on, n);
+            net = Some((wall, own));
+            s.sect.vec(n)
+        }
+        (Spine::Turned { a, .. }, Surface::Plane(p)) => {
+            let n: Vec3 = p.frame().z().into();
+            (n.cross(a).length() <= DIR_TOL).then_some(Point2::new(0.0, 1.0))?
+        }
+        (Spine::Turned { o, a }, Surface::Cylinder(c)) => {
+            let z: Vec3 = c.frame().z().into();
+            let d = c.frame().origin() - o;
+            let about = z.cross(a).length() <= DIR_TOL && (d - a * d.dot(a)).length() <= s.tol;
+            about.then_some(Point2::new(1.0, 0.0))?
+        }
+        _ => return None,
+    };
+    let n = *Vec2::new(n.x, n.y).normalized()?;
+    let line = Line2 {
+        n,
+        c: n.dot(t.to_vec()),
+    };
+    let way = q - f;
+    let (from, to) = (line.signed(f), line.signed(q));
+    let x = match ball {
+        None => f + way * (from / (from - to)),
+        // of the two places the ball's circle crosses the wall's line, the one between `F` and `Q`
+        Some((c, r)) => {
+            let h = line.signed(c);
+            let w = (r * r - h * h).sqrt();
+            let (foot, d) = (line.foot(c), line.n.perp());
+            let between = |x: &Point2| {
+                let u = (*x - f).dot(way);
+                u > 0.0 && u < way.dot(way) && way.cross(*x - f) * way.cross(c - f) <= 0.0
+            };
+            [foot + d * w, foot - d * w].into_iter().find(between)?
+        }
+    };
+    // `F` past the wall and `Q` before it
+    let crosses = from * to < 0.0 && x.x.is_finite() && x.y.is_finite();
+    crosses.then_some(UsedUp {
+        topped: Topped { t, x },
+        net,
+        off,
+    })
+}
+
 /// [`chord_past`]'s answer.
 #[derive(Debug, Clone, Copy)]
 struct PastRim {
@@ -4979,6 +5092,86 @@ fn setup(
     }))
 }
 
+/// The foot kept by a blend wider than both its faces ([`foot_and_top`]).
+struct FootAndTop {
+    /// The side kept, the foot, the ball's centre and where it touches the kept face's plane past that
+    /// face's far edge (a chamfer's second is that place too).
+    at: (usize, Point2, Point2, Point2),
+    wall: UsedUp,
+}
+
+/// The blend `cut` that passes the rims of both its faces, one a wall's foot and the other an outer edge
+/// (row `PF14278`, Brett's D134): it keeps the foot and goes on past the outer edge as if that face ran on.
+/// A chamfer then runs from its own distance along that face to the foot, a round is the ball that touches
+/// the face's plane and passes through the foot. Both are what the blend just as wide as the face makes,
+/// carried on, so the body does not jump where the width passes the face's. `None` for any other blend, or
+/// where the wall beyond that edge is not one the cut is read on ([`topped`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: two edges' convexity, only for a blend that passes a rim on both faces
+fn foot_and_top(
+    body: &Brep,
+    s: &Setup,
+    cut: Cut,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FootAndTop>, InsertError> {
+    let r = cut.scale();
+    let [r0, r1] = &s.rims;
+    let Some((e, sides, _)) = sides_at(s.lines, s.c2, [r0, r1], s.tol) else {
+        return Ok(None);
+    };
+    let back = match cut {
+        Cut::Width(_) => return Ok(None),
+        // the ball that keeps the foot may still rest on the other face ([`decide`])
+        Cut::Ball(_) => {
+            let [w0, w1] = &s.whole;
+            let kept = |rims| decide(s.lines, s.c2, r, rims, s.tol).is_some();
+            if kept([r0, r1]) || kept([w0, w1]) {
+                return Ok(None);
+            }
+            s.lines.map(|l| l.foot(s.c2).distance(e))
+        }
+        Cut::Chord(c) => match setbacks(c, s.rd.faces, [sides[0].along, sides[1].along]) {
+            Some(back) => back,
+            None => return Ok(None),
+        },
+    };
+    let Some((off, top)) = foot_of_two(body, s, &sides, (back, r), budget, stop)? else {
+        return Ok(None);
+    };
+    let kk = 1 - off;
+    let (Some(leave), Some(side), Some(&face), Some(&far)) = (
+        sides.get(off),
+        sides.get(kk),
+        s.rd.faces.get(kk),
+        back.get(kk),
+    ) else {
+        return Ok(None);
+    };
+    let (Some((q, _)), Some((t, _))) = (leave.rim, side.rim) else {
+        return Ok(None);
+    };
+    let (c, f, ball) = if matches!(cut, Cut::Chord(_)) {
+        let f = e + side.along * far;
+        (f, f, None)
+    } else {
+        let on = SideAt { rim: None, ..*side };
+        let Some(c) = tangent_through_rim(&on, leave, q, e, s.c2, r, s.tol) else {
+            return Ok(None);
+        };
+        (c, on.line.foot(c), Some((c, r)))
+    };
+    Ok(
+        topped(body, s, (face, top), [t, f, q], ball).map(|wall| FootAndTop {
+            at: (kk, q, c, f),
+            wall,
+        }),
+    )
+}
+
 /// The ball of the round of radius `r` on convex edge `e` touching a rim, where the pin's
 /// outline takes it (module docs: **Decided**), as the edge roll's touch; `None` where it does
 /// not. `promotes` ([`Cx::promotes`]) is whether a NURBS end face may cut the strip as its
@@ -4999,7 +5192,13 @@ fn touch(
     stop: &Stop,
 ) -> Result<Option<Taken>, InsertError> {
     let r = cut.scale();
-    let Some(Setup {
+    let Some(read) = setup(body, plan, e, r, budget, stop)? else {
+        return Ok(None);
+    };
+    // a blend wider than both its faces, one of which ends at a foot: the foot is kept and the other
+    // face, used up, rolled past (row PF14278)
+    let used_up = foot_and_top(body, &read, cut, budget, stop)?;
+    let Setup {
         tol,
         closed,
         ends,
@@ -5020,11 +5219,8 @@ fn touch(
         ends3,
         rims,
         whole,
-        nets,
-    }) = setup(body, plan, e, r, budget, stop)?
-    else {
-        return Ok(None);
-    };
+        mut nets,
+    } = read;
     // a net end wall whose turn from the edge is not read
     let mut unread = None;
     let [r0, r1] = &rims;
@@ -5035,6 +5231,7 @@ fn touch(
     // (a chamfer keeps a foot only, module docs)
     let mut foot_only = matches!(cut, Cut::Chord(_));
     let (kk, q, c, f) = match cut {
+        _ if let Some(x) = &used_up => x.at,
         // read as its ball before it comes here ([`decided`])
         Cut::Width(_) => return Ok(None),
         Cut::Ball(_) => {
@@ -5083,6 +5280,17 @@ fn touch(
         }
     };
     let ball = matches!(cut, Cut::Ball(_));
+    let mut topped = None;
+    let mut read = read;
+    if let Some(x) = used_up {
+        read += x.wall.off;
+        nets.extend(x.wall.net);
+        topped = Some(x.wall.topped);
+        // (nor does it keep the outer edge, which it says)
+        (foot_only, past_both) = (true, true);
+    }
+    // where the region ends on the kept face: the blend's foot there, or the face's far edge
+    let end = topped.map_or(f, |x| x.t);
     let ko = 1 - kk;
     let (Some(&kept), Some(&off), Some(&side_k), Some(&d_off), Some([n_kept, n_off])) = (
         rd.faces.get(kk),
@@ -5107,13 +5315,13 @@ fn touch(
         Spine::Straight { du } => {
             let along = |x: Point3| x.to_vec().dot(du);
             let [a0, a1] = ends3.map(along);
-            let contact = sect.lift(f);
+            let contact = sect.lift(end);
             let c0 = along(contact);
             let span = [a0.min(a1) - c0, a0.max(a1) - c0];
             // (between curved ends the run past them reads the kept face instead, [`open_ends`])
             closing = closing_sides(body, e, du);
             // no point of the blend is deeper below the kept face than its corners are from the edge
-            let reach = (q - p).length().max((f - p).length());
+            let reach = (q - p).length().max((end - p).length());
             closed_by = closing_edges(
                 body,
                 (kept, e),
@@ -5129,7 +5337,7 @@ fn touch(
                 (e, r),
                 (contact, du),
                 span,
-                (!ball, &closed_by),
+                (!ball || topped.is_some(), &closed_by),
                 tol,
                 budget,
                 stop,
@@ -5156,7 +5364,7 @@ fn touch(
         }
         // a chamfer's cone keeps off the axis
         Spine::Turned { .. } => {
-            if !(f.x > tol && q.x > tol) {
+            if !(end.x > tol && q.x > tol) {
                 return Ok(None);
             }
         }
@@ -5262,7 +5470,7 @@ fn touch(
             [kept, off, onto],
             &ends,
             (o, a),
-            ([p, f, q], None),
+            ([p, end, q], None),
             (c, if ball { r } else { 0.0 }),
             foot,
             tol,
@@ -5287,7 +5495,7 @@ fn touch(
             plan,
             (e, kept),
             (o, a),
-            [p, f, q],
+            [p, end, q],
             &sect,
             cut,
             budget,
@@ -5309,7 +5517,7 @@ fn touch(
             let mut ended: f64 = 0.0;
             if uncut {
                 let strip = open_ends::Strip {
-                    corners: [p, f, q].map(|x| sect.lift(x)),
+                    corners: [p, end, q].map(|x| sect.lift(x)),
                     du,
                     length,
                 };
@@ -5385,7 +5593,7 @@ fn touch(
                 }
                 cuts.push((cut, (at - ends3[0]).dot(du)));
             }
-            let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
+            let v = [sect.lift(end), sect.lift(q)].map(|x| x - sect.frame.origin());
             // both ends planes square to the edge over the whole section: the region ends on
             // them as swept
             if cuts.iter().all(|(c, _)| c.square(du, v, tol)) {
@@ -5478,6 +5686,7 @@ fn touch(
         c,
         q,
         rolled: None,
+        topped,
         r,
         kept_centre: None,
         past_both,
@@ -5746,6 +5955,7 @@ fn rolled(
             off_side,
             past,
         }),
+        topped: None,
         r,
         kept_centre: None,
         past_both: false,

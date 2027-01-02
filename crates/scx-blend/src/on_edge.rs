@@ -471,6 +471,9 @@ pub(crate) struct Touch {
     /// `P F (arc) X Q`, `Q` the far rim the ball runs past. `None` where the ball touches the
     /// rim `Q` itself.
     pub(crate) rolled: Option<RolledPast>,
+    /// A foot kept by a blend as wide as the whole kept face or wider: the face is used up, and the
+    /// section region ends on the wall across it (row `PF14278`).
+    pub(crate) topped: Option<Topped>,
     pub(crate) r: f64,
     /// A kept cylinder's axis in the section (row `PF1953`): `P F` is its arc about it, not a
     /// line.
@@ -484,6 +487,16 @@ pub(crate) struct Touch {
     pub(crate) chord: bool,
     /// The chamfer's side of the face it passes, where [`Self::chord`].
     pub(crate) off_side: Option<Side>,
+}
+
+/// Where a blend that uses its kept face up leaves the part (row `PF14278`, [`Touch::topped`]): the
+/// section region is `P T X (cut) Q`, not `P F (cut) Q`, so nothing that stands past the wall is cut.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Topped {
+    /// The kept face's far edge, short of `F`.
+    pub(crate) t: Point2,
+    /// Where the cut crosses the wall that goes down from `T`.
+    pub(crate) x: Point2,
 }
 
 /// A round rolled past the face's far rim (row `PF5931`, [`Touch::rolled`]).
@@ -1843,6 +1856,7 @@ fn taken(
         c,
         q,
         rolled: None,
+        topped: None,
         r,
         kept_centre,
         past_both: false,
@@ -2959,6 +2973,35 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
             },
         ),
     };
+    // (a wall `T X` lower than the resolution is none: the cut runs on past it to `F`, by the
+    // resolution's own depth at most)
+    if let Some(Topped { t: top, x }) = t.topped
+        && top.distance(x) >= res.approx().mm()
+    {
+        let cut = |a: Point2, b: Point2| {
+            if t.chord {
+                Segment::line(a, b)
+            } else {
+                Segment::arc(t.c, a, b, short(a, b))
+            }
+        };
+        let segs = if ccw {
+            vec![
+                Segment::line(t.p, top),
+                Segment::line(top, x),
+                cut(x, t.q),
+                Segment::line(t.q, t.p),
+            ]
+        } else {
+            vec![
+                Segment::line(t.p, t.q),
+                cut(t.q, x),
+                Segment::line(x, top),
+                Segment::line(top, t.p),
+            ]
+        };
+        return Region::new(segs, Vec::new(), res).ok();
+    }
     if t.chord {
         let (a, b) = if ccw { (t.f, t.q) } else { (t.q, t.f) };
         let segs = vec![
@@ -3395,11 +3438,12 @@ fn cut_turn(
 }
 
 /// A point inside the section: a tenth of the way from P to the middle of F and Q (the arc
-/// bulges from the chord F Q towards P but stays clear of it).
+/// bulges from the chord F Q towards P but stays clear of it), of T and Q where the kept face is used up.
 fn inside_section(t: &Touch) -> Point2 {
+    let f = t.topped.map_or(t.f, |x| x.t);
     Point2::new(
-        t.p.x + 0.1 * (0.5 * (t.f.x + t.q.x) - t.p.x),
-        t.p.y + 0.1 * (0.5 * (t.f.y + t.q.y) - t.p.y),
+        t.p.x + 0.1 * (0.5 * (f.x + t.q.x) - t.p.x),
+        t.p.y + 0.1 * (0.5 * (f.y + t.q.y) - t.p.y),
     )
 }
 
