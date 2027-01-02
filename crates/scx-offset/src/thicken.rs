@@ -5248,10 +5248,6 @@ pub(crate) fn straight(
 /// up edges and the walls. `layers` is `[kept, new]`; `kept_low` says the kept layer is
 /// the low one, and `kept_parted` its parted ends, already written.
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one solid written in order: vertices, edges, faces and walls share their new ids"
-)]
 fn build(
     draft: &mut Draft,
     body: &Brep,
