@@ -2528,8 +2528,9 @@ pub(crate) fn hollow_choosing(
     outer: Option<Outer<'_>>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    // Every reading of a thread's turns on the way (`crate::thread_bands`), found or not, comes out of
-    // one balance, which the shell reports whatever route it took.
+    // Every reading of a thread's turns (`crate::thread_bands`) and of the body's features
+    // (`crate::features`) on the way, found or not, comes out of one balance, which the shell reports
+    // whatever route it took.
     cx.own_budget(|look, cx| {
         let mut done = hollow_on(body, open, thickness, join, choose, outer, look, cx)?;
         done.report.extend(Report::empty(look.used()));
@@ -2743,7 +2744,9 @@ fn hollow_whole(
     // So it is for holes that touch, with either join (row `PF12294`).
     let read = crate::features::touching(body, opened, t, look, cx)?;
     if read.is_some()
-        || (t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, opened, t, cx)?)
+        || (t < 0.0
+            && join == Join::Extend
+            && crate::features::bores_meet(body, opened, t, look, cx.stop)?)
     {
         return crate::features::shell_by_features(
             body, read, opened, outer, thickness, join, look, cx,

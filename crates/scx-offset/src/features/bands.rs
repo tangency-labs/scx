@@ -254,11 +254,24 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
                 .is_some()
         );
         assert!(miss.used() > 0 && split.used() > 0);
+        // the look for bores that meet reads the features before the split does
+        let mut choice = Budget::unlimited();
+        let meet = bores_meet(left, &opened, wall.mm(), &mut choice, cx.stop);
+        assert_eq!(meet, Ok(pins));
+        assert_eq!(choice.used() > 0, pins);
         // The shell looks at the edges for a touch before its own offset too; with the pin off, the ids
         // of its edges are still looked up.
         let gone = if pins { left.edge_slots() } else { 0 };
         let touch = (body.edge_slots() - gone) as u64;
-        assert_eq!(both.used(), miss.used() + split.used() + touch, "{pins}");
+        // So are those of its faces, each time the features are read: by the look and by the split.
+        let gone = if pins {
+            left.face_slots()
+        } else {
+            body.face_slots()
+        };
+        let faces = 2 * (body.face_slots() - gone) as u64;
+        let apart = miss.used() + choice.used() + split.used() + touch + faces;
+        assert_eq!(both.used(), apart, "{pins}");
         assert!(shelled(&mut Budget::new(both.used()), cx).unwrap());
         let short = shelled(&mut Budget::new(both.used() - 1), cx);
         assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");

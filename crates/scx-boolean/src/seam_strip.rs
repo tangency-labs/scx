@@ -207,7 +207,14 @@ pub(crate) fn seam_strips(
                 // tangent contact proves no crossing angle (PF3445).
                 if held {
                     let line = Line::Section([r0, r1]);
-                    if let Some(found) = touch_strip(ops, points, &ff.lying, line, li, [own, other])
+                    // 5: the line's ends go into the seam's, cutting nothing twice
+                    let through = match paired(points, [r0, r1], l.ends) {
+                        Some(pairs) => covered_both(ops, &pairs, budget, stop)?,
+                        None => false,
+                    };
+                    if through
+                        && let Some(found) =
+                            touch_strip(ops, points, &ff.lying, line, li, [own, other])
                     {
                         // the other side's seam may lie beside the line too (two parallel
                         // cylinders, a seam inside the lens either side of the ruling: PF3978)
@@ -789,7 +796,7 @@ fn one_crossing(
         let (Some(a), Some(b)) = (points.get(p), points.get(q)) else {
             continue;
         };
-        if !covered(ops, a, b) || a.at.distance(b.at) > ops.capture() {
+        if a.at.distance(b.at) > ops.capture() || !covered_paid(ops, a, b, budget, stop)? {
             continue;
         }
         let Some(own) = beside(ops, l.side, l.edge)?.filter(|f| f.len() == 2) else {
@@ -1096,6 +1103,41 @@ fn holds(ff: &FaceFace, i: usize) -> bool {
         || ff.shared_corners.iter().any(|&(_, p)| p == i)
 }
 
+/// A line's end and the seam piece's end it goes with, each with its point.
+type Pair<'a> = (usize, &'a Point, usize, &'a Point);
+
+/// The ends `r` of a line with those of a seam's piece `[q0, q1]`, each with the nearer one; `None` where
+/// the two share an end or either has one end alone.
+fn paired(points: &[Point], r: [usize; 2], [q0, q1]: [usize; 2]) -> Option<[Pair<'_>; 2]> {
+    if q0 == q1 || r[0] == r[1] || r.contains(&q0) || r.contains(&q1) {
+        return None;
+    }
+    let pt = |i: usize| points.get(i);
+    let (p0, p1, e0, e1) = (pt(r[0])?, pt(r[1])?, pt(q0)?, pt(q1)?);
+    let straight = p0.at.distance(e0.at) + p1.at.distance(e1.at);
+    let crossed = p0.at.distance(e1.at) + p1.at.distance(e0.at);
+    Some(if straight <= crossed {
+        [(r[0], p0, q0, e0), (r[1], p1, q1, e1)]
+    } else {
+        [(r[0], p0, q1, e1), (r[1], p1, q0, e0)]
+    })
+}
+
+/// Whether each of the line's ends goes into its seam end cutting nothing twice ([`covered_paid`]).
+fn covered_both(
+    ops: Operands<'_>,
+    pairs: &[Pair<'_>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for (_, from, _, into) in pairs {
+        if !covered_paid(ops, from, into, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The joins of the section `s` (ends `r`) into the seam piece `l` of `side`'s face `own`,
 /// lying on the other side's face `other`, where the strip between them is proved (module
 /// docs); `None` where it is not.
@@ -1111,24 +1153,11 @@ fn strip(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[Join; 2]>, BooleanError> {
-    let [q0, q1] = l.ends;
-    if q0 == q1 || r.contains(&q0) || r.contains(&q1) {
+    let Some(pairs) = paired(points, r, l.ends) else {
         return Ok(None);
-    }
-    let pt = |i: usize| points.get(i);
-    let (Some(p0), Some(p1), Some(e0), Some(e1)) = (pt(r[0]), pt(r[1]), pt(q0), pt(q1)) else {
-        return Ok(None);
-    };
-    // the pairing of the section's ends with the seam piece's: the nearer one
-    let straight = p0.at.distance(e0.at) + p1.at.distance(e1.at);
-    let crossed = p0.at.distance(e1.at) + p1.at.distance(e0.at);
-    let pairs = if straight <= crossed {
-        [(r[0], p0, q0, e0), (r[1], p1, q1, e1)]
-    } else {
-        [(r[0], p0, q1, e1), (r[1], p1, q0, e0)]
     };
     // 5: the joined point is the seam's end, cutting nothing twice
-    if !pairs.iter().all(|(_, f, _, t)| covered(ops, f, t)) {
+    if !covered_both(ops, &pairs, budget, stop)? {
         return Ok(None);
     }
     let (Some(seam), Some(fo), Some(fx)) = (
@@ -1240,10 +1269,10 @@ enum Line {
 /// with the nearer seam end. The stretches go with the seam only both or neither: one
 /// stretch alone would be left ending at a point nothing else reaches; one whose rim runs on there,
 /// lying on the same face, stays ([`runs_on`]). A section's end must
-/// pass through no entity its seam end does not (step 5 of the module docs), so the pair's
-/// stretch runs along an entity both lie on; a lying line's end is on its own seam, which
-/// bounds the wall the stretch lies in, and the stretch, where there is one, is itself a
-/// lying piece. The same up-front choice as the crossing's strip: nothing is built twice.
+/// pass through no entity its seam end does not (step 5 of the module docs), which the caller
+/// asks first ([`covered_both`]), so the pair's stretch runs along an entity both lie on; a lying
+/// line's end is on its own seam, which bounds the wall the stretch lies in, and the stretch, where
+/// there is one, is itself a lying piece. The same up-front choice as the crossing's strip: nothing is built twice.
 ///
 /// Its work is four cylinder feet and the strip's bound, and a pass over `lying` for the
 /// stretches.
@@ -1261,22 +1290,9 @@ fn touch_strip(
         Line::Section(r) => r,
         Line::Seam(k) => lying.get(k)?.ends,
     };
-    let [q0, q1] = l.ends;
-    if q0 == q1 || r[0] == r[1] || r.contains(&q0) || r.contains(&q1) {
-        return None;
-    }
+    let pairs = paired(points, r, l.ends)?;
     let pt = |i: usize| points.get(i);
-    let (p0, p1, e0, e1) = (pt(r[0])?, pt(r[1])?, pt(q0)?, pt(q1)?);
-    let straight = p0.at.distance(e0.at) + p1.at.distance(e1.at);
-    let crossed = p0.at.distance(e1.at) + p1.at.distance(e0.at);
-    let pairs = if straight <= crossed {
-        [(r[0], p0, q0, e0), (r[1], p1, q1, e1)]
-    } else {
-        [(r[0], p0, q1, e1), (r[1], p1, q0, e0)]
-    };
-    if matches!(line, Line::Section(_)) && !pairs.iter().all(|(_, f, _, t)| covered(ops, f, t)) {
-        return None;
-    }
+    let (p0, p1, e0, e1) = (pt(r[0])?, pt(r[1])?, pt(l.ends[0])?, pt(l.ends[1])?);
     let (fo, fx) = (ops.of(side).face(own)?, ops.of(side.other()).face(other)?);
     // The strip is the cylinder's: `own`'s, or, where `own` is the plane it lies on (a seam that
     // parts a block's side, PF8231), the other's. A place of the plane between the two lines
@@ -1747,12 +1763,7 @@ fn on_plane_ruling(c: &scx_surface::Cylinder, q: &scx_surface::Plane, p: Point3)
 }
 
 /// Whether every entity `from` passes through is one `into` passes through, or bounded by
-/// one of them, on each side (module docs, 5).
-fn covered(ops: Operands<'_>, from: &Point, into: &Point) -> bool {
-    covered_paid(ops, from, into, &mut Budget::unlimited(), &Stop::new()).unwrap_or(false)
-}
-
-/// [`covered`] under a caller's work limit: a unit for each pair of entities asked, and for each use of a
+/// one of them, on each side (module docs, 5): a unit for each pair of entities asked, and for each use of a
 /// face walked to tell whether it holds an edge or a vertex.
 pub(crate) fn covered_paid(
     ops: Operands<'_>,
@@ -2277,6 +2288,77 @@ mod tests {
             // the pair, and the uses
             assert_eq!(costs(ask, &want), n + 1);
         }
+    }
+
+    /// Whether the joined point would cut a face along its border is asked on the caller's work and stop,
+    /// wherever a seam's piece is read beside a section or beside the piece across an edge.
+    #[test]
+    fn what_a_joined_point_is_asked_is_paid_for() {
+        let body = holed();
+        let face = (body.faces()).max_by_key(|f| f.loops().count()).unwrap();
+        let uses = face.loops().flat_map(scx_brep::Loop::uses);
+        let on_face: BTreeSet<EdgeId> = uses.map(|u| u.record().edge).collect();
+        let n = face.loops().flat_map(scx_brep::Loop::uses).count() as u64;
+        let edge = (body.edges().map(scx_brep::Edge::id))
+            .find(|e| !on_face.contains(e))
+            .unwrap();
+        let point = |on: On| Point {
+            at: Point3::ORIGIN,
+            anchor: None,
+            gap: 0.0,
+            on: [vec![on], Vec::new()],
+            tangent: false,
+            banded: false,
+            crossed: 0.0,
+            inside: Vec::new(),
+        };
+        let inner = point(On::Face {
+            face: face.id(),
+            uv: Point2::new(0.0, 0.0),
+        });
+        let rim = point(On::Edge { edge, t: 0.0 });
+        // 0 and 1 in the face, 2 and 3 on an edge that is not one of its own: each use is looked at
+        let points = [inner.clone(), inner, rim.clone(), rim];
+        let ops = Operands { a: &body, b: &body };
+        let faces = [face.id(); 2];
+        let s = Section {
+            faces,
+            curve: Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+            t: Extent1d::new(0.0, 1.0).unwrap(),
+            contact: Contact::Transversal,
+            ends: Some([0, 1]),
+            pcurves: [None, None],
+            stated: None,
+            gaps: [None, None],
+            near: Length::ZERO,
+            near_faces: false,
+            sampled: None,
+        };
+        let seam = piece(0, 0, [2, 3]);
+        let joined = |b: &mut Budget, stop: &Stop| {
+            let found = strip(ops, &points, &s, [0, 1], &seam, Side::A, faces, b, stop);
+            found.map(|j| j.is_some())
+        };
+        assert_eq!(costs(joined, &false), n + 1);
+        let across = FaceFace {
+            lying: vec![piece(0, 0, [0, 2])],
+            ..FaceFace::default()
+        };
+        let crossed = |b: &mut Budget, stop: &Stop| {
+            let (mut points, mut ff) = (points.to_vec(), across.clone());
+            let none = BTreeSet::new();
+            one_crossing(
+                ops,
+                &mut points,
+                &mut ff,
+                &none,
+                &mut Tight::default(),
+                b,
+                stop,
+            )?;
+            Ok(points.len())
+        };
+        assert_eq!(costs(crossed, &4), n + 1);
     }
 
     /// The stop is looked at again after each block of a walk.

@@ -1003,8 +1003,19 @@ pub(crate) fn hollow_dropped(
         // The interiors of the source's bores may overlap once grown, as the body's may: the same
         // proof takes the feature split, before any offset (rows `PF7690`, `PF7865`). So does a bore
         // that, grown, breaks out through a sunk wall (row `PF7689`).
-        None if crate::features::bores_meet(&source.body, &open, thickness.mm(), cx)?
-            || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)? =>
+        None if crate::features::bores_meet(
+            &source.body,
+            &open,
+            thickness.mm(),
+            look,
+            cx.stop,
+        )? || crate::features::breaks_out(
+            &source.body,
+            &open,
+            thickness.mm(),
+            look,
+            cx.stop,
+        )? =>
         {
             let made =
                 crate::features::cavity(&source.body, &open, thickness, Join::Extend, look, cx)?;
