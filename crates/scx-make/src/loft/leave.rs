@@ -1489,7 +1489,7 @@ mod tests {
                     ]
                 })
                 .collect();
-            let net = scx_nurbs_surface::Net::new(4, 4, points).unwrap();
+            let net = Net::new(4, 4, points).unwrap();
             let skin = NurbsSurface::new(k(), k(), net, None).unwrap();
             sound(&skin, 1e-5, &Stop::new()).unwrap()
         };
