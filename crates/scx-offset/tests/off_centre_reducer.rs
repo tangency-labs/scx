@@ -24,6 +24,7 @@ use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{atan2, hypot, sin_cos};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -350,7 +351,9 @@ fn a_short_steep_reducer_and_outward_walls() {
 
 /// The two seams a hair apart, or by one touch and one of them on it: the ring's arc between them is
 /// short and its walls nearly tangent. The steep reducer in the proving mode, which may not tell its
-/// walls apart where they touch. Not all of these build yet, but none comes out wrong.
+/// walls apart where they touch. What builds is right. What does not is named here with its error, and
+/// whether that is a refusal or one of the known internal errors that are still to go: another error,
+/// or a refusal that turns into an internal one, fails.
 #[test]
 fn what_is_not_built_yet_is_refused_or_right() {
     let touch = scx_num::fmath::acos(2.0 / 3.0);
@@ -361,20 +364,53 @@ fn what_is_not_built_yet_is_refused_or_right() {
     };
     let lean = of([5.0, 3.0], [3.0, 0.0]);
     let even = of([4.0, 4.0], [3.0, 0.0]);
+    let refusal = |name| (false, name);
+    let internal = |name| (true, name);
     let rows = [
-        (STEEP, [0.0, 0.0], Proofs::Prove),
-        (lean, [touch + 1e-3, touch], Proofs::Sample),
-        (lean, [touch, touch - 0.01], Proofs::Sample),
-        (PLAIN, [0.1, 0.0], Proofs::Sample),
-        (even, [1.01, 1.0], Proofs::Sample),
-        (even, [0.5 * PI, 0.5 * PI], Proofs::Sample),
+        (STEEP, [0.0, 0.0], Proofs::Prove, refusal("AtAllowance")),
+        (
+            lean,
+            [touch + 1e-3, touch],
+            Proofs::Sample,
+            internal("EdgeEndOffVertex"),
+        ),
+        (
+            lean,
+            [touch, touch - 0.01],
+            Proofs::Sample,
+            internal("LoopOpen"),
+        ),
+        (PLAIN, [0.1, 0.0], Proofs::Sample, internal("LoopOpen")),
+        (even, [1.01, 1.0], Proofs::Sample, refusal("EdgeVanishes")),
+        (
+            even,
+            [0.5 * PI, 0.5 * PI],
+            Proofs::Sample,
+            refusal("TangentCorner"),
+        ),
     ];
-    for (p, seams, mode) in rows {
-        if let Ok(made) = walled(&p.body(seams), 0.2, &[], mode) {
-            let found = run(Proofs::Prove, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
-            let hand = p.hand(0.2, false);
-            assert!(found.list.is_empty(), "{p:?} {seams:?}: {found:?}");
-            assert!((vol(&made) - hand).abs() <= 2e-6 * hand, "{p:?} {seams:?}");
+    let mut other = Vec::new();
+    for (p, seams, mode, (fault, name)) in rows {
+        let body = p.body(seams);
+        let made = run(mode, |cx| {
+            shell(&body, &[], Length::from_mm(-0.2), Join::Extend, cx)
+        });
+        match made {
+            Ok(made) => {
+                let made = made.body;
+                let found =
+                    run(Proofs::Prove, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+                let hand = p.hand(0.2, false);
+                assert!(found.list.is_empty(), "{p:?} {seams:?}: {found:?}");
+                assert!((vol(&made) - hand).abs() <= 2e-6 * hand, "{p:?} {seams:?}");
+            }
+            Err(e) => {
+                let (is, text) = (e.kind() == ErrorKind::Defect, format!("{e:?}"));
+                if is != fault || !text.contains(name) {
+                    other.push(format!("{p:?} {seams:?}: internal {is}, {text}"));
+                }
+            }
         }
     }
+    assert!(other.is_empty(), "{other:#?}");
 }

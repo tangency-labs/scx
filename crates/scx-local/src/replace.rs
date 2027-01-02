@@ -4930,6 +4930,8 @@ impl Work<'_, '_> {
         let mut vertices: BTreeMap<VertexId, Point3> = BTreeMap::new();
         let mut kept: BTreeSet<VertexId> = BTreeSet::new();
         let mut splits: Vec<split::Split> = Vec::new();
+        // each ring a split cut in two, and the run its edge keeps
+        let mut rings: BTreeMap<EdgeId, seams_part::Run> = BTreeMap::new();
         let mut at_apex: Vec<FaceId> = Vec::new();
         for (&v, how) in &placing {
             let p = match how {
@@ -4953,10 +4955,11 @@ impl Work<'_, '_> {
                 }
                 Placing::Hit
                     if let Some(c) = &corners
-                        && let Some(s) = self.seams_part(v, &curves, c)? =>
+                        && let Some((s, ring)) = self.seams_part(v, &curves, c)? =>
                 {
                     let p = s.a;
                     splits.push(s);
+                    rings.extend([ring]);
                     p
                 }
                 Placing::Hit if let Some(p) = self.seam_on_given(v, &curves)? => {
@@ -5136,10 +5139,8 @@ impl Work<'_, '_> {
                 && now == old
             {
                 kept
-            } else if let Some(ring) =
-                (splits.iter().filter_map(|s| s.ring.as_ref())).find(|ring| ring.edge == e)
-            {
-                ring.curve.clone()
+            } else if let Some(ring) = rings.get(&e) {
+                ring.clone()
             } else if moved_end.is_empty() && lowered.is_empty() && now == old {
                 self.edge(e, curves.get(&e), &vertices)?
             } else {
@@ -9221,20 +9222,44 @@ fn runs_the_other_arc(curve: &Curve, feet: [f64; 2], old: &Curve, old_ivl: &Exte
 /// that one. `None` for another curve, a `start` not strictly inside the domain, or a
 /// piece that does not trim or join.
 pub(crate) fn restarted(c: &Curve, start: f64, gap: f64) -> Option<Curve> {
+    let free = &mut |_| Ok::<(), core::convert::Infallible>(());
+    restarted_paid(c, start, gap, free).unwrap_or_else(|e| match e {})
+}
+
+/// [`restarted`], each of its two trims and the join told to `pay` before it is made: the control
+/// points once for every knot it may insert and once for the copy.
+fn restarted_paid<E>(
+    c: &Curve,
+    start: f64,
+    gap: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Curve>, E> {
     let (Curve::Nurbs(n), ParamDomain::Bounded(d)) = (c, c.domain()) else {
-        return None;
+        return Ok(None);
     };
     if !(d.min() < start && start < d.max()) {
-        return None;
+        return Ok(None);
     }
-    let after = n.trimmed(Extent1d::new(start, d.max())?).ok()?;
-    let before = n.trimmed(Extent1d::new(d.min(), start)?).ok()?;
-    let joined = after.joined(&before, gap).ok()?;
+    let units = (n.points().len() as u64).saturating_mul(n.degree() as u64 + 1);
+    let mut piece = |from: f64, to: f64| {
+        pay(units)?;
+        Ok(Extent1d::new(from, to).and_then(|run| n.trimmed(run).ok()))
+    };
+    let Some(after) = piece(start, d.max())? else {
+        return Ok(None);
+    };
+    let Some(before) = piece(d.min(), start)? else {
+        return Ok(None);
+    };
+    pay(units)?;
+    let Ok(joined) = after.joined(&before, gap) else {
+        return Ok(None);
+    };
     let got = joined.domain();
     // the pin's `EFF_ZERO * (1 + max_dimension)` of the curve's interval
     let same = scx_num::math::EFF_ZERO * (1.0 + d.max_dimension());
-    ((got.min() - start).abs() <= same && (got.max() - (start + d.length())).abs() <= same)
-        .then(|| Curve::Nurbs(Arc::new(joined)))
+    let on = (got.min() - start).abs() <= same && (got.max() - (start + d.length())).abs() <= same;
+    Ok(on.then(|| Curve::Nurbs(Arc::new(joined))))
 }
 
 /// Cutting a traced loop a rounding error off an existing knot can
