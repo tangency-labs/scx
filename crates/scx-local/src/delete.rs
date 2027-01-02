@@ -1839,6 +1839,7 @@ fn plan(
         } else {
             for &g in &faces {
                 let b = gap_box(body, held, g)?;
+                let b = in_its_rim(work, g, b)?;
                 hull = hull.union(b);
                 gap = Some(gap.map_or(b, |x| x.union(b)));
                 boxes.push(b);
@@ -4567,16 +4568,10 @@ fn gap_box(body: &Brep, held: Held, g: FaceId) -> Result<Extent3d, LocalError> {
     let stored = held.face(face, zone).ok_or(LocalDefect::NoBox)?;
     // A ruled face lies in its edges' box (a window's cubic arch, PF1485); every one of its
     // edges bounds it.
-    // So does one of a torus that turns in toward the axis ([`saddle`]).
-    let by = if ruled(face.surface()) {
-        Some(zone)
-    } else {
-        saddle(face, zone).map(|past| zone + past)
-    };
-    if let Some(by) = by {
+    if ruled(face.surface()) {
         let uses: Vec<EdgeUse> = face.uses().map(|u| u.record().clone()).collect();
         let own = edges_box(body, held, &uses)?
-            .expanded(by)
+            .expanded(zone)
             .ok_or(LocalDefect::NoBox)?;
         return Ok(own.intersect(stored).unwrap_or(stored));
     }
@@ -7308,20 +7303,43 @@ fn ruled(s: &Surface) -> bool {
     }
 }
 
-/// How far past the side of a torus's tube that looks at the axis the face runs, along the tube, where that
-/// is no more than `zone`: nothing for the round at a hole's mouth or at a post's foot but its parameters'
-/// rounding. On that side the torus bends two ways at every point, so no coordinate (in any frame) has an
-/// extreme inside a region of it: each is taken on the region's boundary, and a point past it is no farther
-/// than this from that side.
-fn saddle(face: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
-    let (Surface::Torus(t), Some(uv)) = (face.surface(), face.uv_box()) else {
-        return None;
+/// The box `b` of the deleted face `g`, cut to the box of its edges where `g` lies on the side of a torus's
+/// tube that looks at the axis, as the round at a hole's mouth or at a post's foot does. There the torus
+/// bends two ways at every point, so no coordinate (in any frame) has an extreme inside a region of it: each
+/// is taken on the region's boundary. The stored box holds the whole tube where a spline cuts the face
+/// (a mouth its plate's corner runs over), and with it a wall the mouth only comes up to (row PF14347).
+///
+/// A face may run past that side by the zone at most, along the tube. What lies there is no farther than
+/// that from the side.
+///
+/// perf: a unit for each step of the search for the extent of a torus in uv, for each of its edges and for
+/// what their curves store.
+fn in_its_rim(work: &mut Work<'_, '_>, g: FaceId, b: Extent3d) -> Result<Extent3d, LocalError> {
+    let body = work.body;
+    let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+    let Surface::Torus(t) = face.surface() else {
+        return Ok(b);
+    };
+    if t.major() <= t.minor() {
+        return Ok(b);
+    }
+    interrupted::pay_box(work, g)?;
+    let Some(uv) = face.uv_enclosure_within(work.budget, work.stop)? else {
+        return Ok(b);
     };
     // `v` in turns, 0 farthest from the axis
     let turns = (0.5 * (uv.y_min() + uv.y_max())).floor();
     let past = (0.25 - (uv.y_min() - turns)).max(uv.y_max() - turns - 0.75);
     let past = past.max(0.0) * std::f64::consts::TAU * t.minor().mm();
-    (t.major() > t.minor() && past <= zone).then_some(past)
+    let zone = work.res.zone().mm();
+    if past > zone {
+        return Ok(b);
+    }
+    let uses: Vec<EdgeUse> = face.uses().map(|u| u.record().clone()).collect();
+    let own = edges_box(body, work.held, &uses)?
+        .expanded(zone + past)
+        .ok_or(LocalDefect::NoBox)?;
+    Ok(own.intersect(b).unwrap_or(b))
 }
 
 /// The box in `held`'s frame of the edges of `uses`, grown by their uses' recorded bounds:
