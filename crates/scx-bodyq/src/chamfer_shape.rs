@@ -1496,28 +1496,11 @@ impl<'a> Work<'a, '_> {
         let mut sure = true;
         let mut proved = way.is_some();
         let (mut sections, mut all) = (Vec::new(), Vec::new());
-        // three places first: where one of them finds no virtual edge there is no pair, and a net's every miss is dear
-        for k in 1..=3 {
-            if let Some(p) = places.get(places.len() * k / 4)
-                && self.meet(&own.surface, &other.surface, p.at)?.is_none()
-            {
-                return Ok(None);
-            }
-        }
-        // from the greater part of the run there must be one: from some of it alone, that is no answer
-        let most = 0.5 * places.iter().map(|p| p.weight).sum::<f64>();
         let mut before: Option<Met> = None;
-        let mut missed = 0.0;
         for &place in places {
             let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
-                // no virtual edge is found from here: there is none, unless other places find one
-                missed += place.weight;
-                if missed > most {
-                    return Ok(None);
-                }
-                sure = false;
-                before = None;
-                continue;
+                // two faces that meet in an edge do so all along the strip; and on a net every miss is dear
+                return Ok(None);
             };
             let back = place.at - v;
             let d = back.length();
@@ -1760,7 +1743,7 @@ impl<'a> Work<'a, '_> {
         })
     }
 
-    /// The setback of `side` read again at `least` places or more; `None` where one of them can't be read.
+    /// The setback of `side` read again at `least` places or more; `None` where one of them can't be read, or has none.
     fn denser(
         &mut self,
         side: &Side<'a>,
