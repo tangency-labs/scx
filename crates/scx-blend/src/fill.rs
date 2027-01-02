@@ -89,6 +89,14 @@ use crate::corner::curved::{
 };
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
+use crate::general_hole::certify::{
+    certify_outer_seams, certify_sheet_bulge_with_local, certify_sheet_no_fold,
+};
+use crate::general_hole::eval::HoleEvaluator;
+use crate::general_hole::sheet::build_sheet;
+use crate::general_hole::{
+    BulgeCert, BulgeOutcome, GeneralHoleError, GeneralHoleInput, NoFoldCert, OuterSeamCert,
+};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::{common_point, graph_fill};
 use crate::planar_fill::mvs::mvs_fill_g2;
@@ -130,6 +138,31 @@ pub enum FillMade {
     /// The n-sided patch tangent to its neighbours, one face a side of the hole: side `2i`
     /// is section `i`, side `2i + 1` spring `i`, with its certificates.
     Tangent(TangentFaces),
+    /// Path B — the general hole fill ([`crate::general_hole`]): $N$ degree-`(5, 5)` rational
+    /// quad sectors around the centre, certified fold-free via interval arithmetic.
+    GeneralHole(GeneralHoleMade),
+}
+
+/// The general hole fill's faces and certificates ([`FillMade::GeneralHole`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeneralHoleMade {
+    /// The `N` sector quad faces around the centre.
+    pub faces: Vec<FaceId>,
+    /// For each side of the hole (side `2i` section `i`, side `2i + 1` spring `i`), its two
+    /// outer half-edges in the sheet, in loop order.
+    pub rims: Vec<Vec<EdgeId>>,
+    /// The interval-arithmetic no-fold certificate proved directly on the built degree-`(5, 5)`
+    /// rational NURBS sector nets.
+    pub cert: NoFoldCert,
+    /// The same-sign bulge / convexity certificate proved directly on the built rational NURBS
+    /// sector nets (`None` on mixed-sign corners or chamfers where only no-fold applies).
+    pub bulge: Option<BulgeCert>,
+    /// The post-build continuous outer seam certificate (`C0` gap on fitted boundaries and `G1`
+    /// tangency against every `G1`/`G2` neighbour surface within [`scx_make::G1_ANGLE`]).
+    pub outer_seams: OuterSeamCert,
+    /// Whether every side of the hole requested `G1`/`G2` and passed continuous post-build
+    /// tangency certification (false whenever any side is `G0`, such as a chamfer chord).
+    pub all_g1: bool,
 }
 
 /// The graph fill's faces ([`FillMade::Graph`]).
@@ -147,12 +180,14 @@ pub struct GraphMade {
 impl SetbackFill {
     /// Whether the fill is G1 at every side, to the rounds and faces and between its own
     /// faces: the graph fill by construction, the n-sided patch where every side, outer and
-    /// inner, is proved.
+    /// inner, is proved, and the general hole fill where every side is continuously certified
+    /// tangent within [`scx_make::G1_ANGLE`] and the built NURBS nets are certified fold-free.
     #[must_use]
     pub fn is_g1(&self) -> bool {
         match &self.made {
             FillMade::Graph(_) => true,
             FillMade::Tangent(t) => t.is_g1(),
+            FillMade::GeneralHole(g) => g.all_g1 && g.outer_seams.all_g1 && g.cert.proved,
         }
     }
 
@@ -162,27 +197,28 @@ impl SetbackFill {
         match &self.made {
             FillMade::Graph(g) => &g.faces,
             FillMade::Tangent(t) => &t.fill.faces,
+            FillMade::GeneralHole(g) => &g.faces,
         }
     }
 
     /// The n-sided patch's certificate along section `i`'s side, against its round; none for
-    /// the graph fill.
+    /// the graph fill or general hole fill.
     #[must_use]
     pub fn section_join(&self, i: usize) -> Option<&OuterJoin> {
         match &self.made {
             FillMade::Tangent(t) => t.outer.get(patch_sides(&self.hole).get(2 * i)?.start),
-            FillMade::Graph(_) => None,
+            FillMade::Graph(_) | FillMade::GeneralHole(_) => None,
         }
     }
 
     /// The n-sided patch's certificates along spring `i`'s side, against its face: one, or a
     /// crease's two halves, each against its own face ([`SpringForm::Crease`]); none for the
-    /// graph fill.
+    /// graph fill or general hole fill.
     #[must_use]
     pub fn spring_join(&self, i: usize) -> Option<&[OuterJoin]> {
         match &self.made {
             FillMade::Tangent(t) => t.outer.get(patch_sides(&self.hole).get(2 * i + 1)?.clone()),
-            FillMade::Graph(_) => None,
+            FillMade::Graph(_) | FillMade::GeneralHole(_) => None,
         }
     }
 }
@@ -314,6 +350,8 @@ pub enum FillError {
         /// Why.
         why: crate::SetbackStyleWhy,
     },
+    /// Path B general hole fill failed ([`crate::general_hole`]).
+    GeneralHole(Box<GeneralHoleError>),
 }
 
 /// Which fill certificate refused asked setbacks as too short
@@ -357,6 +395,7 @@ impl FillError {
             | Self::LawNotG1 { .. } => ErrorKind::Refused,
             Self::RollingBall { why, .. } => why.kind(),
             Self::Setback { why, .. } => why.kind(),
+            Self::GeneralHole(e) => e.kind(),
             Self::ConvexNxNNotG1 { .. }
             | Self::ConvexNxNNotOneToOne { .. }
             | Self::BelowG2 { .. }
@@ -388,6 +427,7 @@ impl FillError {
             Self::ConvexNxNNotOneToOne { .. } => "setback_fill_convex_nxn_not_one_to_one",
             Self::RollingBall { why, .. } => why.name(),
             Self::Setback { .. } => "setback_unsupported",
+            Self::GeneralHole(e) => e.name(),
         }
     }
 }
@@ -458,6 +498,7 @@ impl core::fmt::Display for FillError {
             ),
             Self::RollingBall { why, .. } => write!(f, "rolling-ball corner: {why}"),
             Self::Setback { why, .. } => write!(f, "setback corner: {why}"),
+            Self::GeneralHole(e) => write!(f, "general hole fill: {e}"),
         }
     }
 }
@@ -473,6 +514,12 @@ impl From<HoleError> for FillError {
 impl From<PatchError> for FillError {
     fn from(e: PatchError) -> Self {
         Self::Patch(e)
+    }
+}
+
+impl From<GeneralHoleError> for FillError {
+    fn from(e: GeneralHoleError) -> Self {
+        Self::GeneralHole(Box::new(e))
     }
 }
 
@@ -970,8 +1017,200 @@ impl From<SetbackFill> for CornerFill {
                 sides: t.fill.sides,
                 retried: f.retried,
             },
+            FillMade::GeneralHole(g) => Self {
+                hole: f.hole,
+                sheet: f.sheet,
+                faces: g.faces,
+                rims: g.rims,
+                sides: Vec::new(),
+                retried: f.retried,
+            },
         }
     }
+}
+
+/// Builds a Path B general hole fill ([`crate::general_hole`]) for `hole` on `body`.
+///
+/// Builds the Várady–Rockwood–Salvi / Charrot–Gregory `N`-sided corner interpolant, fits the
+/// watertight `N`-sector degree-`(5, 5)` rational NURBS sheet (`H2`) within `budget` and `stop`,
+/// and certifies `axis . (S_u x S_v) > 0` directly on the built rational NURBS nets via rounded
+/// interval arithmetic before returning [`SetbackFill`] with [`FillMade::GeneralHole`].
+///
+/// Reads no [`Plan`], no [`BlendAsk`], and no blend rules; existing [`FillMade::Graph`]
+/// routes remain unchanged.
+pub fn general_hole_fill(
+    body: &Brep,
+    hole: SetbackHole,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SetbackFill, FillError> {
+    let input = GeneralHoleInput::from_setback_hole(body, &hole, budget, stop)?;
+    let eval = HoleEvaluator::new(&input)?;
+    let doc = Document::with_resolution(body.resolution());
+    let built = build_sheet(&input, &eval, doc, budget, stop)?;
+    let cert = certify_sheet_no_fold(&built.surfaces, input.axis, budget, stop)?;
+    if !cert.proved {
+        return Err(GeneralHoleError::NotProved {
+            steps: cert.steps,
+            min_dot_lo: cert.min_dot_lo,
+        }
+        .into());
+    }
+    let outer_seams =
+        certify_outer_seams(&input, &built.surfaces, &built.side_c0_exact, budget, stop)?;
+    let bulge = if let Some(bulge_axis) = input.bulge_away_from {
+        let hollow_limit = input.hollow_limit.mm();
+        let bcert = certify_sheet_bulge_with_local(
+            &built.surfaces,
+            &built.local_nets,
+            built.local_origin,
+            built.world_shift_err,
+            bulge_axis,
+            hollow_limit,
+            budget,
+            stop,
+        )?;
+        match bcert.outcome {
+            BulgeOutcome::Proved => Some(bcert),
+            BulgeOutcome::Hollow => {
+                return Err(GeneralHoleError::HollowCorner {
+                    vertex: input.vertex,
+                    radii: input.radii,
+                    depth: bcert.max_hollow_depth,
+                    tolerance: hollow_limit,
+                    at: bcert.worst_at,
+                }
+                .into());
+            }
+            BulgeOutcome::Undecided => {
+                return Err(GeneralHoleError::BulgeUndecided {
+                    vertex: input.vertex,
+                    radii: input.radii,
+                    steps: bcert.steps,
+                    limit: hollow_limit,
+                    at: bcert.worst_at,
+                }
+                .into());
+            }
+        }
+    } else {
+        None
+    };
+    // Map the N built outer rims (one per GeneralHoleInput side) back into the `2 * m` slots
+    // expected by `add_fill` (even = section `i`, odd = spring `i`: empty for `Point`, both
+    // half-spring rims concatenated for `Crease`, single rim for all other spring forms).
+    let mut raw_rims = built.rims.into_iter();
+    let mut rims = Vec::with_capacity(2 * hole.sections.len());
+    for spring in &hole.springs {
+        let mut next_rim = || {
+            raw_rims.next().ok_or(FillError::Patch(PatchError::Defect {
+                why: "a general hole rim",
+            }))
+        };
+        rims.push(next_rim()?);
+        match spring.form {
+            SpringForm::Point => rims.push(Vec::new()),
+            SpringForm::Crease { .. } => {
+                let mut combined = next_rim()?;
+                combined.extend(next_rim()?);
+                rims.push(combined);
+            }
+            SpringForm::Parabola { .. }
+            | SpringForm::Cubic { .. }
+            | SpringForm::Arc { .. }
+            | SpringForm::Curved { .. } => rims.push(next_rim()?),
+        }
+    }
+    let all_g1 = outer_seams.all_g1;
+    Ok(SetbackFill {
+        hole,
+        sheet: built.body,
+        made: FillMade::GeneralHole(GeneralHoleMade {
+            faces: built.faces,
+            rims,
+            cert,
+            bulge,
+            outer_seams,
+            all_g1,
+        }),
+        retried: None,
+    })
+}
+
+/// Setback-corner fill builder for `insert::once_general_hole` using [`general_hole_fill`].
+pub(crate) fn corner_fill_general_hole(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<CornerFill, FillError> {
+    let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
+    general_hole_fill(body, hole, budget, stop).map(CornerFill::from)
+}
+
+/// Blends `asks` on `body` under `opts`, filling every setback corner (`ViaSetback`) with
+/// Path B's general hole fill ([`general_hole_fill`]) stitched through `insert::add_fill`.
+///
+/// Leaves [`crate::blend`] and [`crate::blend_with`] completely unchanged until `H8` replaces
+/// legacy fills.
+pub fn blend_with_general_hole(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut scx_brep::op::Cx<'_>,
+) -> Result<crate::Blended, crate::InsertError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(crate::InsertError::OtherDocument);
+    }
+    crate::insert::request_checked(body, asks, opts)?;
+    crate::balance::route(cx, |budget, cx| {
+        let mark = cx.scratch.owed_mark();
+        let res = cx.doc.resolution();
+        let plan = crate::plan::plan_under(
+            body,
+            asks,
+            res.approx(),
+            budget,
+            cx.stop,
+            opts.reads(cx.settings.proofs),
+        )
+        .map_err(crate::insert::asks_unread)?;
+        let mut routes = Vec::with_capacity(plan.corners().len());
+        for c in plan.corners() {
+            let route =
+                crate::corner::classify_within(body, &plan, asks, c, opts, budget, cx.stop)?;
+            routes.push((c.vertex(), route));
+        }
+        crate::insert::refuse_corners(body, &plan, asks, opts, &routes, budget, cx.stop)?;
+        if crate::band_cut::closed_mouth(body, asks).is_none()
+            && let Some(refused) = crate::balance::swept(budget, cx, |cx| {
+                crate::band_cut::cuts_the_part(body, asks, cx)
+            })?
+        {
+            return Err(refused);
+        }
+        let mut made =
+            *crate::insert::once_general_hole(body, &plan, asks, &routes, opts, budget, cx)?;
+        crate::room::room(&made.0, &made.2, &made.3, budget, cx)?;
+        crate::insert::places_owed(&mut made.0, &plan, &made.2, budget, cx)?;
+        let unplaced = scx_brep::op::record_owed(&mut made.0, cx.scratch, mark).unwrap_or_default();
+        let mut report = crate::insert::reported(&made.0, 0);
+        let noted = cx.scratch.take_warnings(mark);
+        if !unplaced.is_empty() || !noted.is_empty() {
+            report.warnings.extend(unplaced);
+            report.warnings.extend(noted);
+            report.warnings.sort();
+            report.warnings.dedup();
+        }
+        Ok(crate::Blended::new(
+            scx_brep::op::Done::new(made.0, made.1, report),
+            made.2,
+            made.3,
+        ))
+    })
 }
 
 /// The fill a blend pass builds at a setback corner (rows `PT12`, PF901 group 16, PF911,
@@ -2072,6 +2311,7 @@ impl scx_brep::Located for FillError {
             Self::Planar(..)
             | Self::SetbackTooShort { .. }
             | Self::SetbackUncertifiedWithinRails { .. } => Vec::new(),
+            Self::GeneralHole(e) => e.loci(),
         }
     }
 }
