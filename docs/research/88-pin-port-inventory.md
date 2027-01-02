@@ -183154,9 +183154,10 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
   flat face, both of them lines, the cap stands in the plane of those two edges: square to the foot at a right angle, leaning with the
   floor's edge at any other. This is solidcore's end there (`square_end_past_seam`). With a flat wall past a crease of up to 10 degrees the
   cliff's plane stays (PF963), as in solidcore.
-- **A wall with a draft.** Its round is a cone, and no cap is proved clear of that cone yet. Where the side chamfer comes up to it the foot's blend is
-  refused by name (`blend_end_faces`); 0.13.0 built the short corner. A shallower side chamfer leaves a strip of floor beside the round and builds as
-  before. A proof for the cone is a later change; solidcore builds these.
+- **A wall with a draft.** Its round is a cone, and no cap is proved clear of that cone yet. Where the side chamfer comes up to it and the round meets the wall's front
+  in a straight line, the foot's blend is refused by name (`blend_end_faces`); 0.13.0 built the short corner. Where the corner arc leaves the front at an angle that line
+  is curved, `past_smooth_side` does not take the end, and the short corner is still built without a word. A shallower side chamfer leaves a strip of floor beside the
+  round and builds as before. Solidcore builds all of these.
 - **Measured** against solidcore: wall angles of 40 to 150 degrees, rounds of 2, 3, 6 and an inward one of 10, arcs that leave the front at up to 9.99
   degrees, a mould's pocket, spline copies, 1e6 mm from the origin. Volumes and face counts are the same, both proof modes.
 - **Left.** With a round of 2, side chamfers of 1.99998, 1.99999, 2.00001 and 2.00002 were refused before and still are. 2.000003 to 2.000007 built the
