@@ -42,7 +42,7 @@ use scx_num::certified::above;
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares, triangular_factor};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
-use scx_num::qp::{DenseRows, QpOutcome, dual_qp};
+use scx_num::qp::{DenseRows, QpError, QpOutcome, dual_qp_until};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
@@ -331,6 +331,15 @@ pub(crate) fn algebra(_: scx_num::NumError) -> FillError {
     defect("a fill patch's polynomials")
 }
 
+/// Why a fill's programme gave no outcome: the caller's stop, or its dimensions or a table read
+/// past its end, which are this module's own.
+pub(crate) fn programme(why: QpError) -> FillError {
+    match why {
+        QpError::Stopped => PatchError::Stopped.into(),
+        QpError::Dimensions | QpError::Defect => defect("the fill's programme"),
+    }
+}
+
 /// The order-2 fill of the rounds and planes of `sides`, in their cycle (module docs), within
 /// `tolerance`. `shape` says whether a degree's nets have the shape the corner asks, within
 /// `work`: the least
@@ -360,7 +369,7 @@ pub(crate) fn planar_fill(
     for degree in ACROSS..=MOST {
         work.unit()?;
         let maps = maps(&rows, &ngon, degree)?;
-        let Some(nets) = fair(sides, &maps, tolerance)? else {
+        let Some(nets) = fair(sides, &maps, tolerance, work.stop)? else {
             continue;
         };
         // a degree past one that built is tried only for its shape: a refusal of its own
@@ -790,6 +799,7 @@ fn fair(
     sides: &[FillSide],
     maps: &[PatchMap],
     tolerance: f64,
+    stop: &Stop,
 ) -> Result<Option<Vec<HomNet>>, FillError> {
     let solve = |_| defect("the fill's equations");
     let count = maps.first().map_or(0, |m| m.adds.len());
@@ -856,8 +866,8 @@ fn fair(
         let gm = Matrix::from_row_major(k, k, gm).map_err(solve)?;
         let c = Matrix::from_row_major(b.len(), k, c).map_err(solve)?;
         let rows = DenseRows::new(&c, &b).ok_or(defect("the fill's wall rows"))?;
-        match dual_qp(&gm, &g, &rows, graph::QP_TOL)
-            .map_err(|_| defect("the fill's programme"))?
+        match dual_qp_until(&gm, &g, &rows, graph::QP_TOL, stop)
+            .map_err(programme)?
             .outcome
         {
             QpOutcome::Solved(t) => t,

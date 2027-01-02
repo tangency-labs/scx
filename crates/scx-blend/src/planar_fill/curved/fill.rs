@@ -44,7 +44,7 @@ use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg};
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
-use scx_num::qp::{QpOutcome, dual_qp};
+use scx_num::qp::{QpOutcome, dual_qp_until};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::net_turns_back;
 
@@ -53,7 +53,7 @@ use super::super::graph::{DEPTH, Frame, GraphFill, frame};
 use super::super::sector::{Curvatures, SectorRows};
 use super::super::{
     GAUSS, HomNet, Jets, PlanarFillRefusal, Work, algebra, basis, bilinear_quad, central_quads,
-    combine, line, monomials, powers, product,
+    combine, line, monomials, powers, product, programme,
 };
 use super::rows::hom_at;
 use super::{
@@ -485,7 +485,7 @@ pub(crate) fn curved_fill(
         &directions,
         strict.factor,
     )?;
-    let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
+    let solve = dual_qp_until(&gm, &g, &rows, QP_TOL, work.stop).map_err(programme)?;
     let QpOutcome::Solved(t) = solve.outcome else {
         return not_certified();
     };
