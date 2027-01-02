@@ -260,13 +260,13 @@ fn a_lug_s_tip_follows_its_side_however_it_was_made() {
     none(&bad);
 }
 
-/// A lug whose sides are nearly parallel. At 1 degree they meet too far away to take the round tip
-/// off, and the side moved in cuts it. At 5 degrees the tip follows, 8.6 mm for a move of 1.5:
-/// past the lug's own bore, which would be gone, so the side cuts the tip there; a move of 0.3
-/// keeps the bore and takes the tip along. At 2 degrees it is the same, the tip 21 mm on, where
-/// the pin cuts it bore or none: it does not close so long a corner (`docs/88`, PF8061).
+/// A lug whose sides are nearly parallel. The tip follows a side moved in by 1.5 at every lean: 8.6 mm
+/// at 5 degrees, 21 at 2 and 43 at 1, still on the lug. With a bore in the tip it would leave the bore
+/// behind, which would be gone, so the side cuts the tip there; a move of 0.3 at 5 degrees keeps the
+/// bore and takes the tip along. The pin cuts the tip at 1 and 2 degrees, bore or none: it does not
+/// close so long a corner (`docs/88`, PF8061 and PF9592).
 #[test]
-fn a_side_whose_round_tip_cannot_follow_cuts_the_tip() {
+fn a_side_whose_round_tip_would_lose_its_bore_cuts_the_tip() {
     let mut bad = Vec::new();
     for (degrees, d) in [(1.0_f64, 1.5), (2.0, 1.5), (5.0, 1.5), (5.0, 0.3)] {
         let (r, l, h) = (5.0, 56.0, degrees.to_radians());
@@ -280,7 +280,7 @@ fn a_side_whose_round_tip_cannot_follow_cuts_the_tip() {
             } else {
                 part.clone()
             };
-            let follow = degrees > 1.0 && (bore == 0.0 || d < 1.0);
+            let follow = bore == 0.0 || d < 1.0;
             let want = if follow { follows } else { stays } - PI * bore * bore * 8.0;
             let on = [x / 2.0, f64::midpoint(base, y), 4.0];
             if let Some(e) = moved(&part, on, -d, want, Some(counts(&part)[0])) {
@@ -291,10 +291,11 @@ fn a_side_whose_round_tip_cannot_follow_cuts_the_tip() {
     none(&bad);
 }
 
-/// The same cut at every depth up to most of the tip, drawn or joined: what is left is the lug
-/// short of the side's new plane, whatever made the tip.
+/// At every depth up to most of the tip, drawn or joined: the tip follows as far as it has room on the
+/// lug, `d / sin(2 h)` back along the other side. Past the lug's base it has none, and what is left is
+/// the lug short of the side's new plane, whatever made the tip.
 #[test]
-fn a_side_cuts_a_tip_it_cannot_take_along_at_every_depth() {
+fn a_side_cuts_a_tip_that_has_no_room_to_follow_at_every_depth() {
     let (r, l) = (5.0, 56.0);
     let mut bad = Vec::new();
     for degrees in [0.5_f64, 1.0] {
@@ -313,7 +314,9 @@ fn a_side_cuts_a_tip_it_cannot_take_along_at_every_depth() {
         );
         let made = joined(&[[0.0, -base], [x, -y], [x, y], [0.0, base]], &[(l, r)]);
         for d in [0.01, 0.3, 1.5, 4.0, 7.0] {
-            let (want, _) = lug_volumes(r, l, h, d);
+            let (stays, follows) = lug_volumes(r, l, h, d);
+            let room = l - r * sin(h) - d / sin(2.0 * h) * cos(h) > 0.0;
+            let want = if room { follows } else { stays };
             let on = [x / 2.0, f64::midpoint(base, y), 4.0];
             for (how, part) in [("drawn", &drawn), ("joined", &made)] {
                 if let Some(e) = moved(part, on, -d, want, None) {
@@ -986,9 +989,9 @@ fn two_short_walls_that_close_together_between_walls_that_cross_are_hollowed() {
 }
 
 /// A round of a convex edge made by a cut: its surface keeps the tool's sense, with the part on the
-/// other side of it. It follows, and passes no bore, as one made by joining does.
+/// other side of it. It follows, and is cut where it has no room to, as one made by joining is.
 #[test]
-fn a_lug_s_tip_made_by_a_cut_is_cut_where_it_cannot_follow() {
+fn a_lug_s_tip_made_by_a_cut_follows_or_is_cut_as_any_other() {
     let (r, l, h) = (5.0, 56.0, 1.0_f64.to_radians());
     let base = (sin(h) * l + r) / cos(h);
     let (x, y) = (l + r * sin(h), r * cos(h));
@@ -1022,7 +1025,11 @@ fn a_lug_s_tip_made_by_a_cut_is_cut_where_it_cannot_follow() {
     let part = cut(&long, &around);
     let on = [x / 2.0, f64::midpoint(base, y), 4.0];
     assert_eq!(
-        moved(&part, on, -1.5, lug_volumes(r, l, h, 1.5).0, None),
+        moved(&part, on, -1.5, lug_volumes(r, l, h, 1.5).1, None),
+        None
+    );
+    assert_eq!(
+        moved(&part, on, -2.5, lug_volumes(r, l, h, 2.5).0, None),
         None
     );
 }

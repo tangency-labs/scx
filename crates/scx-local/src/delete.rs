@@ -8110,8 +8110,14 @@ fn collapse_runs(
         // not to run through a place the first pair meets at ([`through::stands`]); else the
         // crossed spoke's refusal is the answer.
         let mut crossed = None;
-        // Two flat sides close to parallel meet past the work box: the box reaches there for them.
-        let far = if carried.is_empty() && riders.is_empty() && end.is_none() {
+        // Two flat sides close to parallel meet past the work box: the box reaches there for them
+        // where their round tip goes. A flat end wall is looked for in the box alone, as before.
+        let round = |f: FaceId| {
+            let f = body.face(f);
+            f.is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        };
+        let tip = matches!(faces, [f] if round(*f));
+        let far = if tip && carried.is_empty() && riders.is_empty() && end.is_none() {
             far_ridge::reach(work, &runs, &spokes, &corners)?
         } else {
             None

@@ -11508,8 +11508,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **One side of a nearly parallel lug moved out leaves a step at its round tip, and nothing is said.**
 
 - Input: a lug 8 thick, its flat base on x = 0, a round tip of radius 5 about (56, 0), its two sides tangent to the tip and leaning 1 degree each to the lug's axis; one side offset out by 1.5.
-- Truth: the tip was tangent to both sides. It follows the side, or the move is refused.
+- Truth: the tip was tangent to both sides, and with its room on the lug it follows: 43 mm out, 9601.185460 mm3 by hand.
 - solidcore: builds a valid body whose tip stays. A new flat wall, 1.5 high, joins the tip to the moved side. The same at 0.5 degrees, and whether the tip is drawn, joined as a cylinder or rounded on.
-- scx: refuses the move.
+- scx: the tip follows.
 - Evidence: a run of the pin (b30d8bc706), the faces and corners of its body read.
 - Seen: current pin.

@@ -183132,3 +183132,26 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
 - pin-shape: none.
 - Tests: `foot_past_own_round.rs`.
+
+## PF9592 as built (01-02): a lug's round tip follows its side however slight the lean (#1415)
+
+Offset Face of one side of a lug took its round tip along only where the corner the two sides meet in, `r / sin(h)` past the tip for a lean of `h`
+each, lay in the box the deletion looks for meets in: the body's own, grown by its diagonal. So a short lug at 1 degree was cut by a side moved in, with nothing
+said, and refused a side moved out, where a long or thin one followed.
+
+- `delete::far_ridge`: with four flat faces round the gap and straight spokes the places they close at are known beforehand, and the box is grown to hold them. Of two
+  pairs that meet past the box, the one met first. Delete Face of such a tip builds too. Only for one round face:
+  a flat end wall deleted from a block whose sides are that close to parallel is refused, as before.
+- `blends::tip`: where the tip would not be whole there (a hole passed or broken into, a post left standing on nothing, no side left of it at the lug's base, the corner of the
+  sides not reached), a side moved in cuts the tip and says so (`RoundCutBySide`, one for each side that moved), and one moved out is refused (`BlendWhy::TipCannotFollow`).
+  Every cut by the second try of PF8061 is told now.
+- Sides that come less than the resolution nearer over their length (`flats_close_up`) are parallel: the tip is a half round and stays, as before. So are sides within
+  1e-6 radians of parallel at any length, which `blend::identify` reads as half a turn.
+- **Measured** by hand on lugs of 0.01 to 5 degrees each side, r 1, 2 and 5, 12 to 400 long, moves of 0.1 to 5 both ways, with and without a bore, both proof modes.
+- **Left.** A lug in a closed frame, the corner of its sides past the frame's far wall: the tip can't come off, so a side moved in cuts it and one moved out is refused,
+  though the tip would fit. Spline copies answer otherwise still.
+- pin: `offset_faces_or_leave_rounds` (#37343) as PF8061 has it. solidcore cuts the tip up to 2 degrees between the sides, and leaves a step where the side goes out
+  (docs/12 `lug-side-moved-out-leaves-a-step-at-the-tip`).
+- sampled: none new. retries: the pin's own second try (`PinRetry`), as before, now also for a tip that breaks into a hole or has lost a side. slow-downs: a refused
+  move of a lug's side reads whether the round is a tip. splits: none.
+- Tests: `lug_tip_follows.rs`, `sc_repin_c31_offset.rs`.

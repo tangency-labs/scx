@@ -73,7 +73,7 @@ use scx_brep::{Changes, Entity};
 use scx_curve::{Curve, Curve2};
 use scx_local::blend::{FilletChain, Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::paid::{self, poles};
-use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
+use scx_local::{LocalError, Offsetting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
@@ -96,7 +96,7 @@ use scx_surface::{
 
 use self::cuts::Meet;
 use crate::error::{
-    BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+    BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, TipWhy,
 };
 use crate::faces::{offset_surfaces, offsets_by};
 use crate::join::{Gated, Offset, counted, extend_resolved, gate_as, settled};
@@ -3470,19 +3470,38 @@ fn followed(
     body: &Brep,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
-    carried: Vec<Carried>,
+    mut carried: Vec<Carried>,
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Gated>, OffsetError> {
-    let able = cut_rounds(body, asks, &carried, offsetting, cx.stop)?;
+    if Picks::of(offsetting) == Picks::Read {
+        let mut budget = cx.budget();
+        let ends = charged(cx, &mut budget, |budget, stop| {
+            let mut ends = BTreeSet::new();
+            for c in carried.iter().filter(|c| !c.linked && !c.picked) {
+                if tip::between_parallels(body, c, budget, stop)? {
+                    ends.insert(c.face);
+                }
+            }
+            Ok(ends)
+        })?;
+        carried.retain(|c| !ends.contains(&c.face));
+        if carried.is_empty() {
+            return Ok(None);
+        }
+    }
+    let lone = lone_rounds(body, &carried, offsetting, cx.stop)?;
     let cut = cuts::first_cut(body, &carried);
-    if able.is_empty() {
+    if lone.is_empty() {
         return carried_offset(body, own, asks, carried, offsetting, None, cx)
             .map_err(|e| cuts::not_off(cut, e));
     }
+    // A side moved out leaves a step beside a round left where it is: only sides moved in cut one.
+    let inward = asks.iter().all(|a| a.1.mm() < 0.0);
     // The pin's own second try (`offset_faces_or_leave_rounds`, #37343, row `PF8061`): a round
-    // that cannot follow the side moved in, its faces meeting nowhere near, or that would take a
-    // hole of the part with it, is cut by the side instead; that failing too, the first stands.
+    // that cannot follow the side moved in, as it does not fit where the sides now meet, or that
+    // would take a hole of the part with it, is cut by the side instead, and the cut is told (row
+    // `PF9592`); that failing too, the first stands.
     // Only that round: one the refusal names, or one that would pass the opening. Every other
     // follows as it does on its own.
     // Never a plate's corner that cannot come off ([`feet::Feet::is_tip`], the pin's #41009, row `PF10346`):
@@ -3490,43 +3509,69 @@ fn followed(
     // Only the deletion, run on the body, knows whether the gap a round leaves closes.
     // perf: a second offset, only where the first is refused or loses a hole
     let first = carried_offset(body, own, asks, carried.clone(), offsetting, None, cx);
-    let (staying, kept) = match &first {
+    let mut read = feet::Feet::new(body, cx.settings.budget());
+    let mut balance = cx.budget();
+    let (staying, kept, wrong) = match &first {
         Ok(Some(done)) => {
-            let kept = openings(&done.done.body);
-            if kept >= openings(body) {
-                return first;
-            }
-            let pass = |f: &FaceId| {
-                carried
-                    .iter()
-                    .any(|c| c.face == *f && passes_opening(body, asks, c))
-            };
-            let staying: BTreeSet<FaceId> = able.into_iter().filter(pass).collect();
-            (staying, Some(kept))
-        }
-        Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
-            DeleteRefusal::GapDoesNotClose { faces, .. },
-        )))) => {
-            let mut read = feet::Feet::new(body, cx.settings.budget());
-            let mut staying = BTreeSet::new();
-            let mut each = || {
-                for c in carried.iter().filter(|c| faces.contains(&c.face)) {
-                    if able.contains(&c.face) && read.is_tip(c, cx)? {
-                        staying.insert(c.face);
-                    }
+            let n = openings(&done.done.body);
+            let fewer = n < openings(body);
+            let (mut passing, mut closing) = (Vec::new(), Vec::new());
+            for c in carried.iter().filter(|c| lone.contains(&c.face)) {
+                let mut past = |how, cx: &mut Cx<'_>| {
+                    charged(cx, &mut balance, |budget, stop| {
+                        past_opening(body, asks, c, how, (budget, stop))
+                    })
+                };
+                if inward && fewer && past(Past::Whole, cx)? {
+                    passing.push(c);
                 }
-                Ok(())
-            };
-            let told: Result<(), OffsetError> = each();
-            read.note(cx);
-            told?;
-            (staying, None)
+                // A lug's tip alone: the side leaves a part of a hole it runs into, the tip gone past
+                // it none; and run back past the lug's base the tip has no side left to round.
+                if (fewer && past(Past::WholeOrCut, cx)?)
+                    || tip::lost_side(&done.done.changes.faces, c, cx)?
+                {
+                    closing.push(c);
+                }
+            }
+            let tips = tip::of(&closing, &mut read, cx)?;
+            let why = if fewer { TipWhy::Hole } else { TipWhy::NoRoom };
+            let wrong = tips.first().map(|&face| (face, why));
+            if let (false, Some((face, why))) = (inward, wrong) {
+                return Err(unsupported(face, BlendWhy::TipCannotFollow { why }));
+            }
+            // A hole the side itself runs into is lost either way: a plate's corner follows it then.
+            // The pin cuts the round there too, but only one it can tell was no fillet; a cylinder
+            // says nothing of how it was made here.
+            let kept = tips.is_empty().then_some(n);
+            let mut staying = tips;
+            staying.extend(passing.iter().map(|c| c.face));
+            (staying, kept, wrong)
         }
-        Ok(None) | Err(_) => return first.map_err(|e| cuts::not_off(cut, e)),
+        Err(e) => {
+            let Some(why) = tip::off_by(e) else {
+                return first.map_err(|e| cuts::not_off(cut, e));
+            };
+            let mut stuck = Vec::new();
+            for c in carried.iter().filter(|c| lone.contains(&c.face)) {
+                let named = charged(cx, &mut balance, |budget, stop| {
+                    tip::named(body, asks, (c, carried.len()), e, (budget, stop))
+                })?;
+                if named {
+                    stuck.push(c);
+                }
+            }
+            let tips = tip::of(&stuck, &mut read, cx)?;
+            if let (false, Some(&face)) = (inward, tips.first()) {
+                return Err(unsupported(face, BlendWhy::TipCannotFollow { why }));
+            }
+            (tips, None, None)
+        }
+        Ok(None) => return first,
     };
     if staying.is_empty() {
         return first.map_err(|e| cuts::not_off(cut, e));
     }
+    let sides = tip::cut_by(asks, &carried, &staying);
     let rest: Vec<Carried> = carried
         .into_iter()
         .filter(|c| !staying.contains(&c.face))
@@ -3537,16 +3582,18 @@ fn followed(
         carried_offset(body, own, asks, rest, offsetting, None, cx)
     };
     match second {
-        // A hole the side itself runs into is lost either way: the round follows it then. The
-        // pin cuts the round there too, but only one it can tell was no fillet; a cylinder says
-        // nothing of how it was made here.
-        Ok(Some(done)) if kept.is_none_or(|n| openings(&done.done.body) > n) => {
+        Ok(Some(mut done)) if kept.is_none_or(|n| openings(&done.done.body) > n) => {
             cx.scratch.owe(Owed::PinRetry, None);
+            done.done.report.warnings.extend(sides);
             Ok(Some(done))
         }
         // a second offset that was stopped or ran out has not said that the first stands
         Err(e) if e.spent() => Err(e),
-        Ok(_) | Err(_) => first.map_err(|e| cuts::not_off(cut, e)),
+        // nor does a tip gone where it is not whole
+        Ok(_) | Err(_) => match wrong {
+            Some((face, why)) => Err(unsupported(face, BlendWhy::TipCannotFollow { why })),
+            None => first.map_err(|e| cuts::not_off(cut, e)),
+        },
     }
 }
 
@@ -3567,31 +3614,30 @@ fn aside_of(
 }
 
 /// The followed rounds of `carried` a side moved in can cut instead: lone cylinder rounds on a
-/// convex edge, of faces of a body that all move in. Left where it is, any other leaves a step.
+/// convex edge, of faces of a body.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`].
-fn cut_rounds(
+fn lone_rounds(
     body: &Brep,
-    asks: &[(FaceId, Length)],
     carried: &[Carried],
     offsetting: Offsetting<'_>,
     stop: &Stop,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
-    if Picks::of(offsetting) != Picks::Read || asks.iter().any(|a| a.1.mm() >= 0.0) {
+    if Picks::of(offsetting) != Picks::Read {
         return Ok(BTreeSet::new());
     }
-    let mut able = BTreeSet::new();
+    let mut lone = BTreeSet::new();
     let alone = |c: &&Carried| c.route == Route::Reblend && !c.linked && !c.picked;
     for c in carried.iter().filter(alone) {
         // one that other faces cut would leave the step it is read to prevent (row PF9490)
         let cut = cuts::is_cut(body, c, || stop.check().map_err(|_| OffsetError::Stopped))?;
         if !cut && body.face(c.face).is_some_and(crate::features::full_round) {
-            able.insert(c.face);
+            lone.insert(c.face);
         }
     }
-    Ok(able)
+    Ok(lone)
 }
 
 /// The loops of the plane face `f` that open into the part: what stands along them goes down from
@@ -3622,19 +3668,42 @@ fn openings(body: &Brep) -> usize {
     body.faces().map(|f| openings_of(body, f.id()).len()).sum()
 }
 
+/// How much of an opening a round passes ([`past_opening`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Past {
+    /// All of it.
+    Whole,
+    /// All that the moved sides leave of it.
+    WholeOrCut,
+    /// A part at least.
+    Part,
+}
+
 /// Whether the round `c`, following its two plane sides as `asks` move them, would pass an opening
-/// of a face it ends on: the opening lies whole beyond the round where it comes to rest, within
-/// the corner of the moved sides. Read at points along the opening's edges; it only says which
+/// of a face it ends on: the opening lies beyond the round where it comes to rest, within
+/// the corner of the moved sides, as far as `how` asks. Read at points along the opening's edges; it only says which
 /// round an opening found gone was lost to.
-fn passes_opening(body: &Brep, asks: &[(FaceId, Length)], c: &Carried) -> bool {
+///
+/// **Cost.** A unit for each edge of the faces it ends on.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`].
+fn past_opening(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    c: &Carried,
+    how: Past,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
     const POINTS: u32 = 16;
     let Some(face) = body.face(c.face) else {
-        return false;
+        return Ok(false);
     };
     let (Surface::Cylinder(round), [Some(a), Some(b)]) =
         (face.surface(), c.supports.map(|s| plane_of(body, s)))
     else {
-        return false;
+        return Ok(false);
     };
     let moved = |s: FaceId| asks.iter().find(|k| k.0 == s).map_or(0.0, |k| k.1.mm());
     let [d1, d2] = c.supports.map(moved);
@@ -3651,14 +3720,20 @@ fn passes_opening(body: &Brep, asks: &[(FaceId, Length)], c: &Carried) -> bool {
         let (h1, h2) = (q.dot(n1), q.dot(n2));
         let [x, y] = parts(h1, h2);
         let far = (q - axis * axis.dot(q)).length();
-        x > 0.0 && y > 0.0 && far > r && h1 < r && h2 < r
+        let cut = h1 >= r || h2 >= r;
+        (x > 0.0 && y > 0.0 && far > r && !cut) || (cut && how == Past::WholeOrCut)
     };
+    let all = how != Past::Part;
     let passed = |e: &EdgeId| {
         body.edge(*e).is_some_and(|e| match e.shape() {
-            EdgeShape::Curve { curve, interval } => (0..=POINTS).all(|i| {
-                let t = f64::from(i) / f64::from(POINTS);
-                beyond(curve.point(interval.min() + t * interval.length()))
-            }),
+            EdgeShape::Curve { curve, interval } => {
+                let at = |i: u32| {
+                    let t = f64::from(i) / f64::from(POINTS);
+                    beyond(curve.point(interval.min() + t * interval.length()))
+                };
+                let mut points = 0..=POINTS;
+                if all { points.all(at) } else { points.any(at) }
+            }
             EdgeShape::Collapsed => beyond(e.start().point()),
         })
     };
@@ -3667,9 +3742,22 @@ fn passes_opening(body: &Brep, asks: &[(FaceId, Length)], c: &Carried) -> bool {
         .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
         .filter(|g| *g != c.face && !c.supports.contains(g))
         .collect();
-    ends.into_iter()
-        .flat_map(|g| openings_of(body, g))
-        .any(|l| l.iter().all(passed))
+    for g in ends {
+        for _ in body.face(g).into_iter().flat_map(scx_brep::Face::uses) {
+            feet::pay((&mut *budget, stop))?;
+        }
+        let gone = |l: Vec<EdgeId>| {
+            if all {
+                l.iter().all(passed)
+            } else {
+                l.iter().any(passed)
+            }
+        };
+        if openings_of(body, g).into_iter().any(gone) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A step on the body with its blends off and before the move, given the asks left on it:
@@ -4084,6 +4172,7 @@ mod over;
 mod parted;
 mod relied;
 mod resting;
+mod tip;
 mod turn;
 pub(crate) use aside::Aside;
 pub(crate) use hanging::none_left as no_foot_left;

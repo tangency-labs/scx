@@ -34,9 +34,9 @@ pub(super) fn reach(
     let ([_, _, _, _], [_, _, _, _]) = (runs, spokes) else {
         return Ok(None);
     };
-    metered(work.budget, work.stop, 4)?;
     let mut planes = Vec::with_capacity(4);
     for r in runs {
+        metered(work.budget, work.stop, 1)?;
         let Surface::Plane(p) = work.surface_of(r.face)? else {
             return Ok(None);
         };
@@ -67,7 +67,7 @@ pub(super) fn reach(
             } else {
                 (b.point(), a.point())
             };
-            let along = line.direction().as_vec();
+            let along = line.direction();
             let (o, n) = if i == t || i == (t + 3) % 4 {
                 far
             } else {

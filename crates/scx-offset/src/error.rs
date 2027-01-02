@@ -630,6 +630,26 @@ pub enum BlendWhy {
         /// The round it stops at.
         at: FaceId,
     },
+    /// The round is a tip between two flat sides, and cannot go along to where they meet once moved. Left
+    /// where it is it would stand back from a side moved out by a step (row `PF9592`). Sides moved in cut
+    /// the tip instead ([`WarningKind::RoundCutBySide`](scx_brep::op::WarningKind::RoundCutBySide)), and it
+    /// is refused only where that is not built either.
+    TipCannotFollow {
+        /// What keeps it.
+        why: TipWhy,
+    },
+}
+
+/// What keeps a round tip from following a side ([`BlendWhy::TipCannotFollow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TipWhy {
+    /// Its sides could not be carried on to an edge they meet in.
+    NoEdge,
+    /// It could not be made again on the edge they now meet in, or lies past the end of a side there.
+    NoRoom,
+    /// Made again there it would take a hole of the part, or break into one.
+    Hole,
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -941,6 +961,20 @@ impl fmt::Display for OffsetUnsupported {
             } => {
                 "a round stops square at a round of another radius, and the wall that grows from both is not built"
             }
+            Self::Blend {
+                why: BlendWhy::TipCannotFollow { why },
+                ..
+            } => match why {
+                TipWhy::NoEdge => {
+                    "the round tip cannot follow the moved side, because its two sides could not be carried on to where they meet"
+                }
+                TipWhy::NoRoom => {
+                    "the round tip cannot follow the moved side, because it could not be made again where the two sides now meet"
+                }
+                TipWhy::Hole => {
+                    "the round tip cannot follow the moved side, because it would break into a hole of the part"
+                }
+            },
             Self::Blend { .. } => "a blend cannot be carried through the offset",
             Self::Hole { why, .. } => match why {
                 HoleWhy::Fill => {
@@ -1671,6 +1705,7 @@ impl scx_brep::Located for BlendWhy {
             | Self::Unread
             | Self::Short
             | Self::FoldsBack
+            | Self::TipCannotFollow { .. }
             | Self::Ball => Vec::new(),
         }
     }

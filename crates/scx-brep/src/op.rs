@@ -1554,6 +1554,14 @@ pub enum WarningKind {
         /// The largest angle read between the two faces' normals along the edge: at least so much.
         angle: Rad,
     },
+    /// The entity, the round between two flat faces of the body the operation was given, was cut by `side`,
+    /// one of the two, which moved in (row `PF9592`). The round stands where it was, no longer tangent to
+    /// that side: going along, to where the two faces now meet, it would not have been whole, or a hole of
+    /// the part would have been gone. One for each side that moved.
+    RoundCutBySide {
+        /// The side, of the body given.
+        side: FaceId,
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.
