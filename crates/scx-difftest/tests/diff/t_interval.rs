@@ -5,14 +5,17 @@
 //! so reversed, NaN, infinite, subnormal and overflowing ends all occur.
 
 use crate::diff;
-use crate::harness::{Law, List};
+use crate::harness::{
+    Applies, Bits, Item, Law, List, Out, PinDefect, RecBetter, Tol, Verdict, want,
+};
 use crate::holds;
+use std::fmt::Debug;
 
 type I = [f64; 2];
 type Iv = scx_num::interval::Ivl;
 
 /// `got` is `want`, to the bit (a NaN is a NaN).
-fn is<T: std::fmt::Debug>(got: &T, want: &T) -> Result<(), String> {
+fn is<T: Debug>(got: &T, want: &T) -> Result<(), String> {
     let (g, w) = (format!("{got:?}"), format!("{want:?}"));
     if g == w {
         Ok(())
@@ -131,6 +134,87 @@ fn six(a: [f64; 6]) -> [I; 3] {
     [[a[0], a[1]], [a[2], a[3]], [a[4], a[5]]]
 }
 
+// --- past the largest double
+/// Why an answer may differ from solidcore's where a result's near end is past the largest double.
+const PAST_LARGEST: &str = "a result past the largest double has that double as its near end, where the pin \
+                                widens it to inf - inf, a NaN, and goes on with that";
+
+/// Whether scx's interval `x` is right where the pin has `p`. Either each end is the pin's, but for the
+/// largest double where the pin has a NaN (ends out of order stay so, as their operands were); or `x` is
+/// in order, with no NaN, and no wider than `p` on a side where that has a number.
+///
+/// A nearer end is right because the operations enclose: each result holds the exact one
+/// (`truth_interval_tv4.rs`), from operands that hold theirs, whatever the pin made of its NaN.
+fn encloses_no_wider(x: [f64; 2], p: [f64; 2]) -> bool {
+    let near = |a: f64, b: f64| Tol::DEFAULT.floats_agree(a, b);
+    let end = |k: usize, most: f64| near(x[k], p[k]) || (p[k].is_nan() && x[k] == most);
+    let replaced = end(0, f64::MAX) && end(1, f64::MIN);
+    // a lower end of inf leaves out the numbers past the largest double, so it bounds no better than that
+    let (least, most) = (p[0].min(f64::MAX), p[1].max(f64::MIN));
+    replaced
+        || (x[0] <= x[1]
+            && (p[0].is_nan() || x[0] >= least || near(x[0], least))
+            && (p[1].is_nan() || x[1] <= most || near(x[1], most)))
+}
+
+/// scx's answer `x` against the pin's `pin`, where they may differ only by [`PAST_LARGEST`]. Floats that follow one
+/// another are the ends of intervals, two and two.
+fn past_largest(x: &Out, pin: &Out) -> Result<(), String> {
+    if x.text != pin.text || x.bits.len() != pin.bits.len() {
+        return Err("more than the ends of intervals differ".to_owned());
+    }
+    let mut at = 0;
+    while let (Some(&a), Some(&b)) = (x.bits.get(at), pin.bits.get(at)) {
+        let float = |i: Option<&Item>| match i {
+            Some(Item::F(v)) => Some(f64::from_bits(*v)),
+            _ => None,
+        };
+        let ends = |o: &Out| Some([float(o.bits.get(at))?, float(o.bits.get(at + 1))?]);
+        let Some((xs, ps)) = ends(x).zip(ends(pin)) else {
+            if a != b {
+                return Err(format!("{a:?} is not the pin's {b:?}"));
+            }
+            at += 1;
+            continue;
+        };
+        let agree = (0..2).all(|k| Tol::DEFAULT.floats_agree(xs[k], ps[k]));
+        if !agree && !encloses_no_wider(xs, ps) {
+            return Err(format!("{xs:?} where the pin has {ps:?}"));
+        }
+        at += 2;
+    }
+    Ok(())
+}
+
+/// [`past_largest`] as a recorded test's judge.
+fn larger<A, RX: Bits>() -> RecBetter<A, RX> {
+    RecBetter {
+        reason: PAST_LARGEST,
+        check: |_, x, pin| past_largest(&want(x), pin).map(|()| Verdict::Labelled(PAST_LARGEST)),
+    }
+}
+
+/// `x` has a NaN only where an operand of `c` has one.
+pub fn numbers<A: Debug>(c: &A, x: &Out) -> Result<(), String> {
+    let nan = |i: &Item| matches!(i, Item::F(v) if f64::from_bits(*v).is_nan());
+    if x.bits.iter().any(nan) && !format!("{c:?}").contains("NaN") {
+        return Err("a NaN from operands with none".to_owned());
+    }
+    Ok(())
+}
+
+/// The judge of answers made of many intervals, of which the record keeps the pin's as a hash: no NaN of
+/// scx's own ([`numbers`]). The tests of the operations they are made of, [`larger`]'s, hold the ends.
+/// A Taylor model's reciprocal and root there are other expansions than the pin's;
+/// `scx_num::taylor_model`'s tests hold them to the exact values.
+fn larger_many<A: Debug, RX: Bits>() -> PinDefect<A, RX> {
+    PinDefect {
+        reason: PAST_LARGEST,
+        applies: Applies::Disagreeing,
+        check: |c, x| numbers(c, &want(x)),
+    }
+}
+
 // --- interval
 holds!(i_rounding, i_rounding_law, |x: f64| (
     m::interval::round_down(x),
@@ -155,7 +239,7 @@ holds!(i_queries, i_queries_law, |a: I| {
     )
 });
 holds!(i_hull, i_hull_law, |a: I, b: I| m::iv(a).hull(m::iv(b)));
-diff!(i_operators, recorded, |a: I, b: I| {
+diff!(i_operators, recorded, better = larger, |a: I, b: I| {
     let (x, y) = (m::iv(a), m::iv(b));
     (x + y, x - y, x * y, x / y)
 });
@@ -175,7 +259,7 @@ diff!(r_f64, recorded, |x: f64| {
         m::ring::acos_clamped(x),
     )
 });
-diff!(r_ivl, recorded, |a: I| {
+diff!(r_ivl, recorded, better = larger, |a: I| {
     use m::ring::{Ring, TayScalar};
     let x = m::iv(a);
     (
@@ -211,7 +295,11 @@ diff!(t_consts, recorded, || (
     m::taylor_model::TM_DEG,
     m::taylor_model::TM_MAX
 ));
-diff!(t_build, recorded, |c: List<I>, r: I, p: List<f64>| {
+diff!(t_build, recorded, pin_defect = larger_many, |c: List<I>,
+                                                    r: I,
+                                                    p: List<
+    f64,
+>| {
     use m::taylor_model::Tm;
     let t = m::tm(&c, r);
     (
@@ -227,58 +315,78 @@ diff!(t_build, recorded, |c: List<I>, r: I, p: List<f64>| {
         t.add_ivl(m::iv(r)),
     )
 });
-diff!(t_ranges, recorded, |c: List<I>, r: I, x: f64| {
-    let t = m::tm(&c, r);
-    (
-        t.poly_range(),
-        t.range(),
-        t.at(x),
-        t.at(scx_num::fmath::sin(x)),
-    )
-});
-diff!(t_arith, recorded, |c: List<I>, d: List<I>, r: I| {
-    let (a, b) = (m::tm(&c, r), m::tm(&d, [0.0, 0.0]));
-    (a + b, a - b, a * b, a / b, a.recip(), a.sqrt_tm())
-});
+diff!(
+    t_ranges,
+    recorded,
+    better = larger,
+    |c: List<I>, r: I, x: f64| {
+        let t = m::tm(&c, r);
+        (
+            t.poly_range(),
+            t.range(),
+            t.at(x),
+            t.at(scx_num::fmath::sin(x)),
+        )
+    }
+);
+diff!(
+    t_arith,
+    recorded,
+    pin_defect = larger_many,
+    |c: List<I>, d: List<I>, r: I| {
+        let (a, b) = (m::tm(&c, r), m::tm(&d, [0.0, 0.0]));
+        (a + b, a - b, a * b, a / b, a.recip(), a.sqrt_tm())
+    }
+);
 // models of functions bounded away from 0, where the reciprocal and the root are made
-diff!(t_positive, recorded, |p: List<f64>, q: List<f64>, r: I| {
-    let lift = |v: &List<f64>| {
-        let mut c: Vec<f64> = v.0.iter().map(|&x| scx_num::fmath::sin(x)).collect();
-        let rest: f64 = c.iter().skip(1).map(|x| x.abs()).sum();
-        if let Some(c0) = c.first_mut() {
-            *c0 = rest + 1.0 + c0.abs();
-        }
-        m::taylor_model::Tm::from_points(&c)
-    };
-    let (a, b) = (
-        lift(&p),
-        lift(&q).with_rem(m::iv([
-            scx_num::fmath::sin(r[0]) * 0.1,
-            scx_num::fmath::sin(r[0]).abs() * 0.1,
-        ])),
-    );
-    (
-        a.recip(),
-        a.sqrt_tm(),
-        b.recip(),
-        b.sqrt_tm(),
-        a / b,
-        (a * b).sqrt_tm(),
-    )
-});
-diff!(t_scalar_traits, recorded, |c: List<I>, r: I, x: f64| {
-    use m::ring::{Ring, TayScalar};
-    use m::series::GnScalar;
-    use m::taylor_model::Tm;
-    let t = m::tm(&c, r);
-    (
-        (<Tm as Ring>::lift(x), t.sqrt_s(), t.acos_s(), t.sin_cos_s()),
-        <Tm as GnScalar>::of(x),
-        GnScalar::is_positive(t),
-        GnScalar::sqrt(t),
-        <Tm as GnScalar>::JOINT_OFFSET,
-    )
-});
+diff!(
+    t_positive,
+    recorded,
+    better = larger,
+    |p: List<f64>, q: List<f64>, r: I| {
+        let lift = |v: &List<f64>| {
+            let mut c: Vec<f64> = v.0.iter().map(|&x| scx_num::fmath::sin(x)).collect();
+            let rest: f64 = c.iter().skip(1).map(|x| x.abs()).sum();
+            if let Some(c0) = c.first_mut() {
+                *c0 = rest + 1.0 + c0.abs();
+            }
+            m::taylor_model::Tm::from_points(&c)
+        };
+        let (a, b) = (
+            lift(&p),
+            lift(&q).with_rem(m::iv([
+                scx_num::fmath::sin(r[0]) * 0.1,
+                scx_num::fmath::sin(r[0]).abs() * 0.1,
+            ])),
+        );
+        (
+            a.recip(),
+            a.sqrt_tm(),
+            b.recip(),
+            b.sqrt_tm(),
+            a / b,
+            (a * b).sqrt_tm(),
+        )
+    }
+);
+diff!(
+    t_scalar_traits,
+    recorded,
+    pin_defect = larger_many,
+    |c: List<I>, r: I, x: f64| {
+        use m::ring::{Ring, TayScalar};
+        use m::series::GnScalar;
+        use m::taylor_model::Tm;
+        let t = m::tm(&c, r);
+        (
+            (<Tm as Ring>::lift(x), t.sqrt_s(), t.acos_s(), t.sin_cos_s()),
+            <Tm as GnScalar>::of(x),
+            GnScalar::is_positive(t),
+            GnScalar::sqrt(t),
+            <Tm as GnScalar>::JOINT_OFFSET,
+        )
+    }
+);
 
 // --- series
 diff!(s_consts, recorded, || (
@@ -308,7 +416,7 @@ diff!(s_trunc, recorded, |s: usize,
     });
     (tr.map(|_| ()), ok)
 });
-diff!(s_gn_scalars, recorded, |x: f64, a: I| {
+diff!(s_gn_scalars, recorded, better = larger, |x: f64, a: I| {
     use m::series::GnScalar;
     (
         (
@@ -345,30 +453,32 @@ diff!(s_f64_ops, recorded, |u: List<f64>,
         (a.at(s, e), a.at(9, 9)),
     )
 });
-diff!(s_ivl_ops, recorded, |u: List<I>,
-                            v: List<I>,
-                            s: usize,
-                            e: usize| {
-    let tr = m::trunc(s, e);
-    let (a, b) = (m::ser(&m::ivs(&u), tr), m::ser(&m::ivs(&v), tr));
-    let f = m::ivs(&v)
-        .first()
-        .copied()
-        .unwrap_or_else(|| m::interval::Ivl::from(0.5));
-    let mut acc = a.clone();
-    acc.add_scaled(&b, f, tr);
-    let mut from = a.clone();
-    from.add_scaled_from(&b, f, (s + e) % 4, tr);
-    let mut merged = b.clone();
-    merged.merge_computed(&a, tr.computing(s % 3, e % 2));
-    (
-        (a.add(&b, tr), a.sub(&b, tr), acc, from, merged),
-        a.masked(tr.computing(2, 1)),
-        a.scale(f, tr),
-        a.mul(&b, tr),
-        a.mul_valued(&b, s % 3, e % 2, tr),
-    )
-});
+diff!(
+    s_ivl_ops,
+    recorded,
+    pin_defect = larger_many,
+    |u: List<I>, v: List<I>, s: usize, e: usize| {
+        let tr = m::trunc(s, e);
+        let (a, b) = (m::ser(&m::ivs(&u), tr), m::ser(&m::ivs(&v), tr));
+        let f = m::ivs(&v)
+            .first()
+            .copied()
+            .unwrap_or_else(|| m::interval::Ivl::from(0.5));
+        let mut acc = a.clone();
+        acc.add_scaled(&b, f, tr);
+        let mut from = a.clone();
+        from.add_scaled_from(&b, f, (s + e) % 4, tr);
+        let mut merged = b.clone();
+        merged.merge_computed(&a, tr.computing(s % 3, e % 2));
+        (
+            (a.add(&b, tr), a.sub(&b, tr), acc, from, merged),
+            a.masked(tr.computing(2, 1)),
+            a.scale(f, tr),
+            a.mul(&b, tr),
+            a.mul_valued(&b, s % 3, e % 2, tr),
+        )
+    }
+);
 diff!(
     s_inv_sqrt_f64,
     recorded,
@@ -384,6 +494,7 @@ diff!(
 diff!(
     s_inv_sqrt_ivl,
     recorded,
+    pin_defect = larger_many,
     |u: List<I>, s: usize, e: usize| {
         let tr = m::trunc(s, e);
         let a = m::ser(&m::ivs(&u), tr);
@@ -416,6 +527,7 @@ diff!(
 diff!(
     s_vectors,
     recorded,
+    pin_defect = larger_many,
     |a: [f64; 3], p: [f64; 6], q: [f64; 6], x: I| {
         let (p, q) = (m::v3i(six(p)), m::v3i(six(q)));
         (
@@ -463,6 +575,7 @@ diff!(
 diff!(
     s_vector_series_ivl,
     recorded,
+    pin_defect = larger_many,
     |p: [f64; 6], u: List<I>, s: usize, e: usize| {
         use m::series::VSer;
         let tr = m::trunc(s, e);
@@ -481,16 +594,21 @@ diff!(
 );
 
 // --- interval_vector (scx-num's public functions against the pin's bodies)
-diff!(v_ops, recorded, |p: [f64; 6], q: [f64; 6]| {
-    let (a, b) = (six(p).map(m::iv), six(q).map(m::iv));
-    (
-        m::interval_vector::cross(a, b),
-        m::interval_vector::dot(a, b),
-        m::interval_vector::norm([a[0], m::iv([0.0, 0.0]), m::iv([0.0, 0.0])]),
-        m::interval_vector::norm(a),
-        m::interval_vector::unit(a),
-    )
-});
+diff!(
+    v_ops,
+    recorded,
+    better = larger,
+    |p: [f64; 6], q: [f64; 6]| {
+        let (a, b) = (six(p).map(m::iv), six(q).map(m::iv));
+        (
+            m::interval_vector::cross(a, b),
+            m::interval_vector::dot(a, b),
+            m::interval_vector::norm([a[0], m::iv([0.0, 0.0]), m::iv([0.0, 0.0])]),
+            m::interval_vector::norm(a),
+            m::interval_vector::unit(a),
+        )
+    }
+);
 
 crate::diff_recorder!(
     i_operators,
