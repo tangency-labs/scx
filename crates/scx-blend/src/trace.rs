@@ -1430,6 +1430,26 @@ impl Run {
         crate::insert::vertex_reach(tol, self.reaching(tol, self.bound()))
     }
 
+    /// [`Self::one_point`], its spans paid for as [`Self::bound_paid`] does.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(crate) fn one_point_paid(
+        &self,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, crate::InsertError> {
+        let bound = match self.bound_paid(budget, stop) {
+            Ok(b) => b,
+            Err(crate::PlanError::Exhausted(x)) => return Err(crate::InsertError::Exhausted(x)),
+            Err(crate::PlanError::Stopped) => return Err(crate::InsertError::Stopped),
+            Err(e) => return Err(crate::InsertError::Plan(e)),
+        };
+        Ok(crate::insert::vertex_reach(tol, self.reaching(tol, bound)))
+    }
+
     /// [`Run::bound`] at spine parameter `t` alone: over the spans that hold `t`, both
     /// rails (row `PF1599`). A closed-form run's bound everywhere.
     #[must_use]

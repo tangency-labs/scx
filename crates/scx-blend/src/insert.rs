@@ -27045,7 +27045,7 @@ fn once_on_one(
         // as below), else the crease trim's for a curved edge, given at once
         if let Some(edge) = off_curved(body, plan, asks, &overflow) {
             let Some(made) =
-                crate::cone_wall::cone_wall(body, plan, asks, None, false, budget, cx)?
+                crate::cone_wall::cone_wall(body, plan, asks, (None, None), false, budget, cx)?
             else {
                 if let Some(refused) = off_retried(body, plan, asks, &overflow, budget, cx)? {
                     return Err(refused);

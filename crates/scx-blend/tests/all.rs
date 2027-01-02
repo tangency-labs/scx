@@ -649,6 +649,7 @@ mod round_on_chamfer_seam;
 mod round_on_earlier_round;
 mod round_on_spring_line_wall;
 mod round_on_turned_seam;
+mod round_onto_a_kept_round;
 mod round_over_opening;
 mod round_over_rounded_rib;
 mod round_past_a_hollow_end;
