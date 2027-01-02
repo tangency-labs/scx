@@ -1784,27 +1784,63 @@ impl AlongForm<'_> {
 /// [`Surface::along`] over many boxes of one surface, along any directions (a proof's cells,
 /// halved in turn, against each plane the face is paired with): each whole knot span of a
 /// NURBS surface that a box covers is kept as its [`AlongPart`]s ([`patch_form`]'s, with the
-/// direction left out), so a span two boxes share is enclosed once. A part cut by a box's
-/// side is worked out each time and not kept. [`AlongPart::along`] is [`patch_along`]'s
+/// direction left out), so a span two boxes share is enclosed once. A part cut by a box's side is
+/// kept while the same box is asked, as a proof asks one box along several directions, and is
+/// let go at the next box. A proof that halves the cells of two faces in turn asks a face's cell
+/// again for each half of the other's: [`Self::over_halves`] keeps the cut parts from box to box,
+/// until [`MOST_CUT_PARTS`] are held. [`AlongPart::along`] is [`patch_along`]'s
 /// range bit for bit and the hull over the parts is the same min and max, so every answer
 /// is [`Surface::along`]'s, bit for bit; any other kind is asked each time.
 ///
 /// **Cost.** One lookup a whole span, against [`whole_and_middle`]'s expansion a span: a
 /// box covering `k` spans asks about all of them, and its halves ask the same ones again.
-/// Memory: the whole spans asked, a few hundred bytes each, at most the net's span count.
+/// Memory: the whole spans asked, a few hundred bytes each, at most the net's span count, and as
+/// much for each cut one: those of one box, and [`MOST_CUT_PARTS`] more over halves.
 #[derive(Debug)]
 pub struct AlongKept<'s> {
     surface: &'s Surface,
     spans: BTreeMap<[usize; 2], Option<Vec<AlongPart>>>,
+    cuts: Cuts,
+}
+
+/// A part of a box: its span, and its bounds' bits.
+type CutSpan = ([usize; 2], [u64; 4]);
+
+/// How many cut parts are held before a new box lets them go ([`AlongKept::over_halves`]).
+const MOST_CUT_PARTS: usize = 1024;
+
+/// The parts that the sides of boxes cut ([`AlongKept`]), `of` the box asked last. A new box lets
+/// them go where more than `most` are held.
+#[derive(Debug)]
+struct Cuts {
+    of: Option<[u64; 4]>,
+    most: usize,
+    parts: BTreeMap<CutSpan, Option<Vec<AlongPart>>>,
 }
 
 impl<'s> AlongKept<'s> {
     /// `surface`, nothing kept yet.
     #[must_use]
     pub const fn new(surface: &'s Surface) -> Self {
+        Self::holding(surface, 0)
+    }
+
+    /// [`Self::new`] for a proof that asks the same box again after others: the cut parts are kept
+    /// from box to box too. Where each box is asked once, keeping them only costs.
+    #[must_use]
+    pub const fn over_halves(surface: &'s Surface) -> Self {
+        Self::holding(surface, MOST_CUT_PARTS)
+    }
+
+    const fn holding(surface: &'s Surface, most: usize) -> Self {
         Self {
             surface,
             spans: BTreeMap::new(),
+            cuts: Cuts {
+                of: None,
+                most,
+                parts: BTreeMap::new(),
+            },
         }
     }
 
@@ -1812,7 +1848,16 @@ impl<'s> AlongKept<'s> {
     pub fn along(&mut self, dir: Vec3, uv: Extent2d) -> Option<Along> {
         let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
         match self.surface {
-            Surface::Nurbs(n) => kept_nurbs_along(n, d, uv, &mut self.spans),
+            Surface::Nurbs(n) => {
+                let of = [uv.min().x, uv.min().y, uv.max().x, uv.max().y].map(f64::to_bits);
+                if self.cuts.of != Some(of) {
+                    self.cuts.of = Some(of);
+                    if self.cuts.parts.len() > self.cuts.most {
+                        self.cuts.parts.clear();
+                    }
+                }
+                kept_nurbs_along(n, d, uv, &mut self.spans, &mut self.cuts)
+            }
             s => s.along_d(d, uv, BISECT),
         }
     }
@@ -1860,15 +1905,17 @@ fn spread(m: usize) -> Vec<usize> {
     out
 }
 
-/// [`nurbs_along`] with each whole knot span read from `spans` ([`AlongKept`]).
+/// [`nurbs_along`] with each whole knot span read from `spans`, each other part from `cuts`
+/// ([`AlongKept`]).
 fn kept_nurbs_along(
     n: &NurbsSurface<3>,
     d: [Ivl; 3],
     uv: Extent2d,
     spans: &mut BTreeMap<[usize; 2], Option<Vec<AlongPart>>>,
+    cuts: &mut Cuts,
 ) -> Option<Along> {
     if let Some(at) = off_knots(n, uv) {
-        return over_parts(at, |e| kept_nurbs_along(n, d, e, spans), Along::hull);
+        return over_parts(at, |e| kept_nurbs_along(n, d, e, spans, cuts), Along::hull);
     }
     let ku = n.knot_vector(ParamAxis::U);
     let kv = n.knot_vector(ParamAxis::V);
@@ -1883,19 +1930,21 @@ fn kept_nurbs_along(
     for &(u0, u1, su) in &us {
         for &(v0, v1, sv) in &vs {
             let uv = [Ivl::new(u0, u1), Ivl::new(v0, v1)];
-            let r = if whole(ku, u0, u1, su) && whole(kv, v0, v1, sv) {
-                let parts = spans.entry([su, sv]).or_insert_with(|| {
-                    let mut parts = Vec::new();
-                    patch_form(n, [su, sv], uv, BISECT, &mut parts).map(|()| parts)
-                });
-                parts
-                    .as_ref()?
-                    .iter()
-                    .map(|p| p.along_d(d))
-                    .reduce(Along::hull)?
-            } else {
-                patch_along(n, d, [su, sv], uv, BISECT)?
+            let form = || {
+                let mut parts = Vec::new();
+                patch_form(n, [su, sv], uv, BISECT, &mut parts).map(|()| parts)
             };
+            let parts = if whole(ku, u0, u1, su) && whole(kv, v0, v1, sv) {
+                spans.entry([su, sv]).or_insert_with(form)
+            } else {
+                let at = [u0, u1, v0, v1].map(f64::to_bits);
+                cuts.parts.entry(([su, sv], at)).or_insert_with(form)
+            };
+            let r = parts
+                .as_ref()?
+                .iter()
+                .map(|p| p.along_d(d))
+                .reduce(Along::hull)?;
             out = Some(out.map_or(r, |o| o.hull(r)));
         }
     }
@@ -4745,7 +4794,7 @@ mod tests {
         ]);
         for s in [&dense, &rational, &analytic] {
             // One keeper for every direction, as a face is kept across its pairs.
-            let mut kept = AlongKept::new(s);
+            let mut kept = AlongKept::over_halves(s);
             for d in dirs {
                 for _ in 0..2 {
                     for &e in &boxes {
@@ -4753,7 +4802,69 @@ mod tests {
                     }
                 }
             }
+            // The plain one lets them go at each new box.
+            let mut plain = AlongKept::new(s);
+            for &e in &boxes {
+                for d in dirs {
+                    let held = plain.cuts.parts.len();
+                    assert_eq!(plain.along(d, e), s.along(d, e), "{e:?} along {d:?}");
+                    let same = d == dirs[0] || plain.cuts.parts.len() == held;
+                    assert!(same, "{e:?} along {d:?}");
+                }
+            }
+            // One box along every direction, as a proof's cell is asked: its cut parts are kept,
+            // and those of the boxes before it until there are too many.
+            let mut last = kept.cuts.parts.len();
+            for &e in &boxes {
+                for d in dirs {
+                    assert_eq!(kept.along(d, e), s.along(d, e), "{e:?} along {d:?}");
+                }
+                if let Surface::Nurbs(_) = s {
+                    let cut = &kept.cuts.parts;
+                    let of = [e.min().x, e.min().y, e.max().x, e.max().y].map(f64::to_bits);
+                    assert_eq!(kept.cuts.of, Some(of), "{e:?}");
+                    assert!(cut.len() >= last || last > MOST_CUT_PARTS, "{e:?}");
+                    last = cut.len();
+                    // Off every knot line of both nets: each part at the box's side is a cut one.
+                    if e == uv(0.1, 0.05, 0.9, 0.95) {
+                        assert!(!cut.is_empty(), "{e:?}");
+                    }
+                }
+            }
         }
+    }
+
+    /// Cut parts are let go once more than `MOST_CUT_PARTS` are held, and what was let go is
+    /// answered the same when it is asked again.
+    #[test]
+    fn cut_spans_are_let_go_when_there_are_too_many() {
+        let t =
+            Torus::new(frame(), mm(3.0), mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}"));
+        let net: Surface = Arc::new(
+            t.to_nurbs(&uv(0.0, 0.0, 1.0, 1.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let up = Vec3::new(0.3, -0.5, 0.8);
+        let mut kept = AlongKept::over_halves(&net);
+        let (mut most, mut let_go) = (0, 0);
+        for _ in 0..2 {
+            for (i, j) in (0..40u32).flat_map(|i| (0..40u32).map(move |j| (i, j))) {
+                let (a, b) = (0.02 * f64::from(i) + 0.01, 0.02 * f64::from(j) + 0.01);
+                let e = uv(a, b, a + 0.007, b + 0.007);
+                let before = kept.cuts.parts.len();
+                assert_eq!(kept.along(up, e), net.along(up, e), "{e:?}");
+                let now = kept.cuts.parts.len();
+                if now < before {
+                    assert!(before > MOST_CUT_PARTS, "{before}");
+                    let_go += 1;
+                }
+                most = most.max(now);
+            }
+        }
+        // a box cuts four parts at most here
+        assert!(most <= MOST_CUT_PARTS + 4, "{most}");
+        assert!(let_go >= 2, "{let_go}");
     }
 
     /// `jet1_over_unless` with a test that never fails is `jet1_over`, bit for bit, and with
