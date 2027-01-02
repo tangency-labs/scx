@@ -669,6 +669,13 @@ pub fn identical<O: SolutionObject>(
     Pairing::Identical(if first { Prefer::First } else { Prefer::Second })
 }
 
+/// What the band in which the sorted lists take `a` and `b` as equal grows with: one more than the
+/// larger size of the two, so that it is the same whichever is held (not upstream).
+pub(crate) const fn tie_scale(a: f64, b: f64) -> f64 {
+    let (a, b) = (a.abs(), b.abs());
+    1.0 + if a > b { a } else { b }
+}
+
 /// Inserts `new` into `solutions` in `key` order, smallest first, unless it
 /// [equals](Solution::is_equal) one held, which then keeps the smaller absolute value and
 /// both contacts merged (`SmSolutionArray::AddSortedSolution`). The index it went to, or
@@ -679,7 +686,7 @@ pub fn identical<O: SolutionObject>(
 ///
 /// - [`SortKey::BySolutionValue`] and [`SortKey::ByFirstParameter`] compare the numbers as they
 ///   are. The other keys take two numbers as equal when they differ by less than about
-///   `(1 + |held|) * 1e-6`, and then compare the next parameter. With three numbers, the first can
+///   `1e-6` times one more than the larger of the two sizes, and then compare the next parameter. With three numbers, the first can
 ///   equal the second and the second can equal the third, but the first can be less than the
 ///   third. Solutions with such near numbers have an order that depends on the order in which
 ///   they are added. At the edge of the band itself the keys differ:
@@ -688,7 +695,8 @@ pub fn identical<O: SolutionObject>(
 ///   value can be a little different.
 ///
 /// The pin's band is `(1 + held) * 1e-6`, negative for a number below -1, so that equal numbers do
-/// not tie there (docs/12 `solution-order-band-below-minus-one`).
+/// not tie there (docs/12 `solution-order-band-below-minus-one`), and another one when the two are
+/// added the other way round.
 pub fn add_sorted<O: SolutionObject>(
     solutions: &mut Vec<Solution<O>>,
     new: &Solution<O>,
@@ -715,7 +723,7 @@ pub fn add_sorted<O: SolutionObject>(
                 .zip(&new.start.params)
                 .take(old.variables)
             {
-                let scale = (1.0 + o.abs()) * EFF_ZERO_SQRT;
+                let scale = tie_scale(o, n) * EFF_ZERO_SQRT;
                 if o > n + scale {
                     return true;
                 } else if o < n - scale {
@@ -729,12 +737,12 @@ pub fn add_sorted<O: SolutionObject>(
             SortKey::ByFirstParameter => old.start.param(0) > new.start.param(0),
             SortKey::ByFirstTwoParameters => {
                 let (o0, n0) = (old.start.param(0), new.start.param(0));
-                let scale = (1.0 + o0.abs()) * EFF_ZERO_SQRT;
+                let scale = tie_scale(o0, n0) * EFF_ZERO_SQRT;
                 o0 > n0 + scale
                     || ((o0 - n0).abs() < scale && old.start.param(1) > new.start.param(1))
             }
             SortKey::ByValueWithParameter => {
-                let scale = (1.0 + old_v.abs()) * EFF_ZERO_SQRT;
+                let scale = tie_scale(old_v, new_v) * EFF_ZERO_SQRT;
                 if (old_v - new_v).abs() > scale {
                     by_value(old_v, new_v)
                 } else {
@@ -898,6 +906,27 @@ mod tests {
                     let got: Vec<f64> = v.iter().map(|s| s.start().param(1)).collect();
                     assert_eq!(got, [1.0, 2.0, 3.0], "{at} {key:?} {added:?}");
                 }
+            }
+        }
+    }
+
+    /// Two numbers whose difference is inside the tie's band by the size of the one and outside by
+    /// that of the other tie whichever is added first: the second parameter decides.
+    #[test]
+    fn a_tie_is_the_same_whichever_is_added_first() {
+        let (far, near) = ([-0.5, 2.0], [-0.499_998_500_000_75, 0.0]);
+        for key in [
+            SortKey::ByFirstTwoParameters,
+            SortKey::ByAllParameters,
+            SortKey::ByValueWithParameter,
+        ] {
+            for added in [[far, near], [near, far]] {
+                let mut v: Vec<Solution<Obj>> = Vec::new();
+                for p in added {
+                    add_sorted(&mut v, &Solution::point(p[0], p), key).unwrap();
+                }
+                let got: Vec<f64> = v.iter().map(|s| s.start().param(1)).collect();
+                assert_eq!(got, [0.0, 2.0], "{key:?} {added:?}");
             }
         }
     }

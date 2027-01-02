@@ -61,7 +61,7 @@ use crate::geom;
 use crate::geom::plane::point_project_to_plane;
 use crate::solution::{
     Contact, End, EndClass, MAX_OBJECTS, Pairing, Prefer, Solution, SolutionKind, SolutionObject,
-    SortKey, identical,
+    SortKey, identical, tie_scale,
 };
 use crate::split_tree::{Node, NodeId, SplitTree};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -803,8 +803,9 @@ const fn max2(a: f64, b: f64) -> f64 {
 
 /// Whether `new` is inserted before `held` (the insertion sort of `AddSortedSolution`).
 ///
-/// The pin's band of a tie grows with `1 + t`, here with `1 + |t|`: the pin's is negative below -1,
-/// so that equal parameters do not tie there (docs/12 `solution-order-band-below-minus-one`).
+/// The pin's band of a tie grows with `1 + t` of the held one, here with [`tie_scale`] of the two:
+/// the pin's is negative below -1, so that equal parameters do not tie there (docs/12
+/// `solution-order-band-below-minus-one`), and differs with which of the two is held.
 fn goes_before<O>(maximizes: bool, key: SortKey, new: &Solution<O>, held: &Solution<O>) -> bool
 where
     O: Copy,
@@ -825,7 +826,7 @@ where
         SortKey::ByFirstParameter => {
             let (t0, s0) = (h.param(0), n.param(0));
             // a point goes before a range with the same start (closed curves)
-            let scale = (1.0 + t0.abs()) * EFF_ZERO;
+            let scale = tie_scale(t0, s0) * EFF_ZERO;
             if (t0 - s0).abs() < scale {
                 // (not upstream) whichever of the two is held: the pin puts a range that is added
                 // second before a point that starts a hair after it
@@ -867,14 +868,14 @@ fn by_all_parameters<O: Copy>(held: &Solution<O>, new: &Solution<O>) -> bool {
             }
         }
         // a bigger tolerance than the duplicate test's
-        let scale = (1.0 + tj.abs()) * EFF_ZERO_SQRT;
+        let scale = tie_scale(tj, sj) * EFF_ZERO_SQRT;
         if (tj - sj).abs() > scale {
             break;
         }
         // a tie so far: the next parameter may settle it
         if j + 1 < held.variables() {
             let (tn, sn) = (h.param(j + 1), n.param(j + 1));
-            let scale = (1.0 + tn.abs()) * EFF_ZERO_SQRT;
+            let scale = tie_scale(tn, sn) * EFF_ZERO_SQRT;
             if (tn - sn).abs() > scale {
                 before = tn > sn;
                 break;
