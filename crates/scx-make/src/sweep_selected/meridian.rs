@@ -29,6 +29,9 @@
 //! the surface, or a curve folded onto itself) is not proved, and neither is one that
 //! cannot be halved further in the parameter's precision.
 //!
+//! **Its work** is paid for before it is done, the stop asked each time: a piece by the control
+//! points it is cut from, and a piece held against the later ones by one unit each.
+//!
 //! **A pole.** An end of the curve on the axis (its control point on its foot there, as the
 //! caller moves it) is where the surface collapses to a point, not a singular point of the
 //! meridian image to refuse: `rho^2 = |Q|^2 / W^2` has a double root there, so the sign
@@ -42,6 +45,8 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+
+use crate::sweep_solid::SweepSolidError;
 
 /// Monotone senses of a piece's meridian coordinates, as bits.
 const H_UP: u8 = 1;
@@ -245,6 +250,17 @@ impl<'a> Meridian<'a> {
         at(&self.dh).abs() <= self.eh && at(&self.dr).abs() <= self.er
     }
 
+    /// [`piece`](Self::piece), paid for first: it is cut from all the control points of this part.
+    fn paid_piece(
+        &self,
+        a: f64,
+        b: f64,
+        pay: &mut dyn FnMut(usize) -> Result<(), SweepSolidError>,
+    ) -> Result<Option<Piece>, SweepSolidError> {
+        pay(self.form.points().len())?;
+        Ok(self.piece(a, b))
+    }
+
     /// The piece over `[a, b]`, or `None` where it holds a singular point or cannot be read.
     fn piece(&self, a: f64, b: f64) -> Option<Piece> {
         let pole = |t: f64| self.poles.contains(&Some(t));
@@ -335,15 +351,22 @@ fn smooth_parts(form: &NurbsCurve<3>) -> Option<Vec<NurbsCurve<3>>> {
 /// `log2(size / zone)` halvings, each keeping only the pieces next to the trouble. The form
 /// is first cut where its derivative jumps ([`smooth_parts`]); the pieces of all the parts
 /// are then one sequence along the curve, each read on its own part's splines.
+///
+/// `pay` is asked for the units of each step before it is taken (module docs).
+///
+/// # Errors
+///
+/// `pay`'s, as it gives them: the curve is then neither proved nor told not to be.
 pub(super) fn one_to_one(
     form: &NurbsCurve<3>,
     origin: Point3,
     axis: Vec3,
     zone: f64,
     poles: [bool; 2],
-) -> bool {
+    pay: &mut dyn FnMut(usize) -> Result<(), SweepSolidError>,
+) -> Result<bool, SweepSolidError> {
     let Some(parts) = smooth_parts(form) else {
-        return false;
+        return Ok(false);
     };
     let dom = form.domain();
     let ends = [poles[0].then_some(dom.min()), poles[1].then_some(dom.max())];
@@ -352,7 +375,7 @@ pub(super) fn one_to_one(
         .map(|f| Meridian::new(f, origin, axis, ends))
         .collect::<Option<Vec<_>>>()
     else {
-        return false;
+        return Ok(false);
     };
     let mut pieces: Vec<(usize, [f64; 2], Piece)> = Vec::new();
     for (i, (part, m)) in parts.iter().zip(&ms).enumerate() {
@@ -362,9 +385,9 @@ pub(super) fn one_to_one(
             let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else {
                 continue;
             };
-            match m.piece(a, b) {
+            match m.paid_piece(a, b, pay)? {
                 Some(x) => pieces.push((i, [a, b], x)),
-                None => return false,
+                None => return Ok(false),
             }
         }
     }
@@ -375,6 +398,7 @@ pub(super) fn one_to_one(
                 let Some((_, _, x)) = pieces.get(i) else {
                     continue;
                 };
+                pay(pieces.len() - (i + 1))?;
                 let mut run = x.mono;
                 for j in i + 1..pieces.len() {
                     let Some((_, _, y)) = pieces.get(j) else {
@@ -393,7 +417,7 @@ pub(super) fn one_to_one(
             }
         }
         if !halve.contains(&true) {
-            return true;
+            return Ok(true);
         }
         let mut next = Vec::with_capacity(pieces.len() + 2);
         for ((part, [a, b], x), h) in pieces.into_iter().zip(halve) {
@@ -406,15 +430,15 @@ pub(super) fn one_to_one(
             // proved.
             let size = (x.rho[1] - x.rho[0]).max(x.h[1] - x.h[0]);
             if size <= zone || !(mid > a && mid < b) {
-                return false;
+                return Ok(false);
             }
             let Some(m) = ms.get(part) else {
-                return false;
+                return Ok(false);
             };
             for [lo, hi] in [[a, mid], [mid, b]] {
-                match m.piece(lo, hi) {
+                match m.paid_piece(lo, hi, pay)? {
                     Some(y) => next.push((part, [lo, hi], y)),
-                    None => return false,
+                    None => return Ok(false),
                 }
             }
         }
@@ -424,9 +448,26 @@ pub(super) fn one_to_one(
 
 #[cfg(test)]
 mod tests {
+    use super::super::one_way::Work;
     use super::{Meridian, one_to_one};
+    use crate::sweep_solid::SweepSolidError;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::error::ErrorKind;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+
+    /// [`one_to_one`] about the z axis, its ends off it, paid by `pay`.
+    fn read(
+        form: &NurbsCurve<3>,
+        pay: &mut dyn FnMut(usize) -> Result<(), SweepSolidError>,
+    ) -> Result<bool, SweepSolidError> {
+        one_to_one(form, Point3::ORIGIN, Vec3::Z, 1e-8, [false; 2], pay)
+    }
+
+    /// [`read`] with nothing to pay.
+    fn proved(form: &NurbsCurve<3>) -> bool {
+        read(form, &mut |_| Ok(())).unwrap()
+    }
 
     /// The cubic `(2 + t^2, 1, t^3 - t)` over `[a, b]` as one Bezier piece (control points
     /// by blossoming). About the z axis its meridian image is `(sqrt(x^2 + 1), h)`, which
@@ -449,11 +490,10 @@ mod tests {
 
     #[test]
     fn a_meridian_image_turning_in_both_coordinates_is_one_to_one_short_of_its_crossing() {
-        let (o, z) = (Point3::ORIGIN, Vec3::Z);
         // Its distance turns at t = 0, its height at t = +-1/sqrt 3; no crossing.
-        assert!(one_to_one(&loop_cubic(-0.9, 0.9), o, z, 1e-8, [false; 2]));
+        assert!(proved(&loop_cubic(-0.9, 0.9)));
         // Past t = +-1 the image crosses itself: not proved.
-        assert!(!one_to_one(&loop_cubic(-1.2, 1.2), o, z, 1e-8, [false; 2]));
+        assert!(!proved(&loop_cubic(-1.2, 1.2)));
     }
 
     #[test]
@@ -468,13 +508,7 @@ mod tests {
             Some(vec![1.0, w, 1.0]),
         )
         .unwrap();
-        assert!(!one_to_one(
-            &quarter,
-            Point3::ORIGIN,
-            Vec3::Z,
-            1e-8,
-            [false; 2]
-        ));
+        assert!(!proved(&quarter));
     }
 
     /// `(x + (t - s)^3, 1, (t - s)^2)` on `[0, 1]` as a curve of degree `p` with the simple knots
@@ -537,8 +571,7 @@ mod tests {
                     let s = 0.3 + 0.4 * at;
                     let a = s - wide * (0.05 + 0.9 * at);
                     let c = cusp(p, 2.0 + 5.0 * at, s, &[a, a + wide]);
-                    let proved = one_to_one(&c, Point3::ORIGIN, Vec3::Z, 1e-8, [false; 2]);
-                    assert!(!proved, "{p}, {wide:e}, {s}");
+                    assert!(!proved(&c), "{p}, {wide:e}, {s}");
                 }
             }
         }
@@ -572,16 +605,69 @@ mod tests {
     #[test]
     fn a_cubic_that_halts_within_a_short_span_is_not_proved() {
         for wide in [1e-6, 1e-7, 1e-8, 1e-9] {
-            let mut proved = 0;
+            let mut passed = 0;
             for n in 0..250_u32 {
                 let at = |k: u32| f64::from((n * 7919 + k * 104_729) % 9973) / 9973.0;
                 let (rho, k0) = (2.0 + 5.0 * at(3), 0.3 + 0.4 * at(1));
                 let c = halt(rho, [1.0 + at(4), 1.0 + at(5)], k0, wide);
                 let slope = c.derivs::<2>(k0 + wide / 2.0, Approach::Above).unwrap()[1];
                 assert!(slope.iter().all(|x| x.abs() < 1e-14), "{slope:?}");
-                proved += usize::from(one_to_one(&c, Point3::ORIGIN, Vec3::Z, 1e-8, [false; 2]));
+                passed += usize::from(proved(&c));
             }
-            assert_eq!(proved, 0, "of 250 at {wide:e}");
+            assert_eq!(passed, 0, "of 250 at {wide:e}");
+        }
+    }
+
+    /// Each piece and each pair is paid for before it is read: a grant of what the proof takes is
+    /// enough, one unit less runs out, and a stop set on the way ends it at the next step. None of
+    /// them is the answer that the curve is not proved.
+    #[test]
+    fn the_pieces_and_their_pairs_are_paid_before_they_are_read() {
+        // the pieces made until each has a sense of its own, and how many of them are left then to
+        // be held against each other; the second curve crosses itself and is not proved
+        for (form, want, made_first, left) in [
+            (loop_cubic(-0.9, 0.9), true, 7, 4),
+            (loop_cubic(-1.2, 1.2), false, 11, 6),
+        ] {
+            // the stop is set once `halt` units are paid
+            let run = |limit: u64, halt: u64| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let (mut paid, mut steps) = (0, Vec::new());
+                let mut work = Work::new(&mut budget, &stop);
+                let made = read(&form, &mut |units| {
+                    if paid >= halt {
+                        stop.set();
+                    }
+                    work.read(units)?;
+                    paid += units as u64;
+                    steps.push(units as u64);
+                    Ok(())
+                });
+                (made.map_err(|e| e.kind()), budget.used(), steps)
+            };
+            let (made, told, steps) = run(1 << 20, u64::MAX);
+            assert_eq!(made, Ok(want));
+            assert_eq!(steps.iter().sum::<u64>(), told);
+            // four control points a piece, and a unit for each later piece
+            let first: Vec<u64> = core::iter::repeat_n(4, made_first)
+                .chain((0..left).rev())
+                .collect();
+            assert_eq!(steps[..first.len()], first);
+
+            let (made, used, _) = run(told, u64::MAX);
+            assert_eq!((made, used), (Ok(want), told));
+            for short in [0, 3, 27, 28, told / 2, told - 1] {
+                let (made, used, _) = run(short, u64::MAX);
+                assert_eq!(made, Err(ErrorKind::Exhausted), "{short} of {told}");
+                assert!(used > short && used <= told, "{short} of {told}: {used}");
+            }
+            for halt in [0, 4, 28, told / 2] {
+                let (made, used, _) = run(u64::MAX, halt);
+                assert_eq!(made, Err(ErrorKind::Cancelled), "{halt} of {told}");
+                // the step that reaches `halt` is the last one taken
+                let most = steps.iter().max().unwrap();
+                assert!(used >= halt && used < halt + most, "{halt}: {used}");
+            }
         }
     }
 }

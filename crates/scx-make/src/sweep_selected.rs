@@ -1361,10 +1361,12 @@ fn revolved(
             .iter()
             .all(|c| (Point3::new(c[0], c[1], c[2]) - origin).dot(across).abs() <= zone);
         if !in_plane {
-            let Some(poles) = positive
-                .then(|| turns_once(&form, origin, axis, zone))
-                .flatten()
-            else {
+            let poles = if positive {
+                turns_once(&form, origin, axis, zone, &mut work)?
+            } else {
+                None
+            };
+            let Some(poles) = poles else {
                 return Err(off());
             };
             // A circular arc turns its exact conic (the Revolution's conic generator over
@@ -1658,12 +1660,32 @@ fn revolution_surface(
 ///   resolution's, as the Revolution reads that end as its pole), so the distance's square
 ///   has a double root there and a curve leaving the pole square to the axis is a graph over
 ///   its distance.
+///
+/// The pieces are charged to `work`. Where the budget runs out or the stop is set, that is the
+/// error, not a curve that is not proved.
 fn turns_once(
     form: &scx_nurbs::NurbsCurve<3>,
     origin: Point3,
     axis: Vec3,
     zone: f64,
-) -> Option<[bool; 2]> {
+    work: &mut Work<'_>,
+) -> Result<Option<[bool; 2]>, SweepSolidError> {
+    let Some((snapped, poles)) = clear_past_its_poles(form, origin, axis, zone) else {
+        return Ok(None);
+    };
+    let pay = &mut |units| work.read(units);
+    Ok(meridian::one_to_one(&snapped, origin, axis, zone, poles, pay)?.then_some(poles))
+}
+
+/// The first half of [`turns_once`]: the curve with the control point of each end on the axis
+/// moved onto its foot there, and which ends those are; `None` where it is not proved clear of
+/// the axis past them.
+fn clear_past_its_poles(
+    form: &scx_nurbs::NurbsCurve<3>,
+    origin: Point3,
+    axis: Vec3,
+    zone: f64,
+) -> Option<(scx_nurbs::NurbsCurve<3>, [bool; 2])> {
     let flat = |c: &[f64; 3]| {
         let v = Point3::new(c[0], c[1], c[2]) - origin;
         v - axis * v.dot(axis)
@@ -1716,7 +1738,7 @@ fn turns_once(
         form.weights().map(<[f64]>::to_vec),
     )
     .ok()?;
-    meridian::one_to_one(&snapped, origin, axis, zone, poles).then_some(poles)
+    Some((snapped, poles))
 }
 
 /// Whether the height `h = d . (C - origin)` of the curve `form` (positive weights) along

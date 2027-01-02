@@ -55,8 +55,9 @@ const SLACK: f64 = 1.0 / 1024.0;
 /// zone.
 const STILL: f64 = 1.0 / 65536.0;
 
-/// The work of the proofs about one flat curve ([`one_way`], [`clear_of_turn_axis`]), on
-/// the budget all walls of the operation share.
+/// The work of the proofs about one turned curve ([`one_way`], [`clear_of_turn_axis`], and
+/// [`super::turns_once`] for one no plane through the axis holds), on the budget all walls of
+/// the operation share.
 pub(super) struct Work<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
@@ -77,7 +78,8 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Pays for reading `units` control points, before they are read; the stop is asked first.
+    /// Pays for reading `units` control points, or pieces held against one, before they are read;
+    /// the stop is asked first.
     pub(super) fn read(&mut self, units: usize) -> Result<(), SweepSolidError> {
         self.stop.check().map_err(MakeError::from)?;
         self.budget
