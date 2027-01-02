@@ -33,6 +33,12 @@
 //! the same before the wide end, it would have to come back on the way, which a drafted extrusion doesn't
 //! make, and the ordinary route answers.
 //!
+//! **Closing.** The walls may meet before the narrow end: the cavity ends in a ridge or a point there,
+//! as the drafted extrusion does. A cap asked open that it does not reach can't be opened. It gets the
+//! wall of a closed one, as in the shell without that pick, and is named
+//! ([`NotHonoured::ShellSealed`], row `PF12184`). Corners run out no later than the walls meet: a corner's
+//! radius and that of the largest disc in the section shrink alike, and the disc's is no less.
+//!
 //! **Reads.** Nothing here reads a trim before it is paid for: a face's side is told from its
 //! surface and a vertex. The section does read them, so they are paid for part by part before it
 //! ([`read_whole`]), the same on a body read before.
@@ -42,8 +48,8 @@ mod outline;
 use std::collections::BTreeSet;
 
 use scx_boolean::{NoItems, section};
-use scx_brep::op::{Cx, Done, Report, StepBudget};
-use scx_brep::{Brep, Changes, EdgeShape, Face, FaceId, FaceSide, VertexId};
+use scx_brep::op::{Cx, Done, NotHonoured, Report, StepBudget, Warning, WarningKind};
+use scx_brep::{Brep, Changes, EdgeShape, Entity, Face, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
@@ -174,6 +180,7 @@ struct Wall {
 /// A cap's face: a point of it, its unit normal out, and whether it is open.
 #[derive(Clone, Copy)]
 struct Cap {
+    face: FaceId,
     q: Point3,
     out: Vec3,
     open: bool,
@@ -204,8 +211,9 @@ struct Leaned {
 /// at one of the cavity's ends or both, chosen from the faces before any offset runs; `None` for
 /// every other body and wall, where the certificate fails, and where a step refuses (module docs).
 ///
-/// The cavity runs past an open cap by the wall's thickness, and ends the wall inside a closed one.
-/// One that closes before it reaches the end it narrows to is not read here.
+/// The cavity runs past an open cap by the wall's thickness, and ends the wall inside a closed one, or
+/// where its walls meet before that. A cap asked open that they close it under is walled as a closed
+/// one, and named.
 ///
 /// # Errors
 ///
@@ -223,7 +231,18 @@ pub(crate) fn corner_used_up(
         report: Report::empty(0),
     };
     match used_up(body, opened, outer, t, &mut balance, cx) {
-        Ok(Some((body, changes))) => Ok(Some(Done::new(body, changes, balance.close().kind()))),
+        Ok(Some((body, changes, sealed))) => {
+            let mut report = balance.close();
+            report
+                .warnings
+                .extend(sealed.into_iter().map(|face| Warning {
+                    entity: Entity::Face(face),
+                    kind: WarningKind::PickNotHonoured {
+                        why: NotHonoured::ShellSealed,
+                    },
+                }));
+            Ok(Some(Done::new(body, changes, report.kind())))
+        }
         // What was read for nothing counts before the next route is given its share.
         none => {
             cx.scratch.note_unreported(balance.own());
@@ -237,7 +256,19 @@ fn declined<T>(e: Option<OffsetError>) -> Result<Option<T>, OffsetError> {
     e.map_or(Ok(None), Err)
 }
 
-/// [`corner_used_up`] on `balance`.
+/// The heights a cavity of the inward wall `t` ends at between `caps`, each with whether it is open,
+/// and those its tool is made to.
+fn heights([low, high]: [(f64, bool); 2], t: f64) -> [[f64; 2]; 2] {
+    let ends = [
+        if low.1 { low.0 } else { low.0 - t },
+        if high.1 { high.0 } else { high.0 + t },
+    ];
+    let lo = if low.1 { low.0 + t } else { ends[0] };
+    let hi = if high.1 { high.0 - t } else { ends[1] };
+    [ends, [lo, hi]]
+}
+
+/// [`corner_used_up`] on `balance`, with the caps asked open that stay closed.
 fn used_up(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -245,26 +276,20 @@ fn used_up(
     t: f64,
     balance: &mut Balance,
     cx: &mut Cx<'_>,
-) -> Result<Option<(Brep, Changes)>, OffsetError> {
+) -> Result<Option<(Brep, Changes, Vec<FaceId>)>, OffsetError> {
     // perf: a walk over the faces for the first cone; only a body that has one is read further.
-    let Some(read) = leaned(body, opened, t, balance, cx.stop)? else {
+    let Some(mut read) = leaned(body, opened, t, balance, cx.stop)? else {
         return Ok(None);
     };
     let (reading, slope) = (&read.reading, read.slope);
-    let Some([low, high]) = reading.caps else {
+    let Some(caps @ [low, high]) = reading.caps else {
         return Ok(None);
     };
     let res = body.resolution();
     let tol = res.zone().mm();
     let middle = read.at;
     let moved = |z: f64| t * hypot(1.0, slope) + slope * (z - middle);
-    // The heights the cavity ends at, and those its tool is made to.
-    let ends = [
-        if low.1 { low.0 } else { low.0 - t },
-        if high.1 { high.0 } else { high.0 + t },
-    ];
-    let lo = if low.1 { low.0 + t } else { ends[0] };
-    let hi = if high.1 { high.0 - t } else { ends[1] };
+    let [ends, [lo, hi]] = heights(caps, t);
     balance.pay(read.walls.len(), cx.stop)?;
     let used_up = read.walls.iter().any(|(side, _)| {
         matches!(side, Side::Circle { r, inside: true, .. }
@@ -275,8 +300,11 @@ fn used_up(
     }
     balance.pay(read.walls.len() + read.caps.len(), cx.stop)?;
     let limit = res.approx().mm();
-    let off = read.off(t, [(lo, moved(lo)), (hi, moved(hi))], tol);
-    let Some(mut off) = off.filter(|&off| off <= limit) else {
+    let held = |read: &Leaned, [lo, hi]: [f64; 2]| {
+        let off = read.off(t, [(lo, moved(lo)), (hi, moved(hi))], tol);
+        off.filter(|&off| off <= limit)
+    };
+    let Some(mut off) = held(&read, [lo, hi]) else {
         return Ok(None);
     };
     let fr = reading.frame;
@@ -323,22 +351,61 @@ fn used_up(
         return Ok(None);
     }
     // Up the way it narrows, so that a corner only ever runs out.
-    let (from, to, narrow) = if slope > 0.0 {
-        (hi, lo, ends[0])
+    let at_low = slope > 0.0;
+    let narrow_of = |ends: [f64; 2]| if at_low { ends[0] } else { ends[1] };
+    let (mut narrow, mut tool) = (narrow_of(ends), [lo, hi]);
+    let Some(mut least) = way.section(moved(narrow), res, budget, cx)? else {
+        return Ok(None);
+    };
+    let mut sealed = Vec::new();
+    if least.is_empty() && (if at_low { low.1 } else { high.1 }) {
+        // The walls meet under the cap asked open: it is closed like any other.
+        let mut shut = caps;
+        if at_low {
+            shut[0].1 = false;
+        } else {
+            shut[1].1 = false;
+        }
+        let ends;
+        [ends, tool] = heights(shut, t);
+        if ends[1] - ends[0] < tol {
+            return Ok(None);
+        }
+        balance.pay(read.walls.len() + 2 * read.caps.len(), cx.stop)?;
+        let z = fr.z().as_vec();
+        for cap in &mut read.caps {
+            if (cap.out.dot(z) > 0.0) != at_low {
+                cap.open = false;
+                sealed.push(cap.face);
+            }
+        }
+        let Some(now) = held(&read, tool) else {
+            return Ok(None);
+        };
+        (off, narrow) = (now + apart, narrow_of(ends));
+        let Some(now) = way.section(moved(narrow), res, &mut balance.budget, cx)? else {
+            return Ok(None);
+        };
+        least = now;
+    }
+    let (from, to) = if at_low {
+        (tool[1], tool[0])
     } else {
-        (lo, hi, ends[1])
-    };
-    let Some(least) = way.section(moved(narrow), res, budget, cx)? else {
-        return Ok(None);
-    };
-    let [section] = least.as_slice() else {
-        return Ok(None);
+        (tool[0], tool[1])
     };
     let Some(wide) = way.section(moved(from), res, &mut balance.budget, cx)? else {
         return Ok(None);
     };
     let [region] = wide.as_slice() else {
         return Ok(None);
+    };
+    // Where the walls meet on the way no disc is clear of them all up to there, and the widest section
+    // is measured.
+    let closes = least.is_empty();
+    let (section, height) = match least.as_slice() {
+        [] => (region, from),
+        [least] => (least, narrow),
+        _ => return Ok(None),
     };
     balance.pay(
         4 * outline::size(region) + 3 * outline::size(section) + 2 * read.walls.len(),
@@ -349,7 +416,7 @@ fn used_up(
             let within: Vec<[f64; 2]> = (section.outer().segments().iter())
                 .map(|s| [s.start().x, s.start().y])
                 .collect();
-            read.corners(&within, moved(narrow))
+            read.corners(&within, moved(height))
         }
         Way::Outline(ref p) => {
             // An inside corner gone at the wide end would have to come back. Where the cavity has one, which
@@ -357,7 +424,7 @@ fn used_up(
             // corners are those of the two ends and those a wall runs out in.
             let same = outline::same_walls(region, section);
             let told = outline::inside_arcs(region) == outline::inside_arcs(p)
-                && (outline::convex(region) || same);
+                && (outline::convex(region) || (same && !closes));
             let measured = |r: &Region, further: f64| {
                 let joints = told.then(|| outline::joints(r, further, tol)).flatten();
                 joints.map(|[turn, slim]| Corners { turn, slim })
@@ -371,6 +438,7 @@ fn used_up(
             }
         }
     };
+    let corners = corners.map(|c| if closes { c.running_out() } else { c });
     if !corners.is_some_and(|c| corner_off(off, slope.abs(), c) <= limit) {
         return Ok(None);
     }
@@ -387,7 +455,7 @@ fn used_up(
     };
     let subtract = scx_boolean::BooleanOp::Subtract;
     match balance.told(cx, |cx| boolean(outer.body, &tool, subtract, cx)) {
-        Ok(made) => Ok(Some(made)),
+        Ok((made, changes)) => Ok(Some((made, changes, sealed))),
         Err(e) => declined(OffsetError::of_spent(e.kind())),
     }
 }
@@ -601,7 +669,8 @@ impl Corners {
         }
     }
 
-    /// The same with the places between where a wall runs out, `self` measured at the cavity's ends. Three walls meet there. Their turns add up to a whole one, so
+    /// The same with the places between where a wall runs out, `self` measured at the cavity's ends, or at
+    /// its widest section where it closes. Three walls meet there. Their turns add up to a whole one, so
     /// some two of them turn by a third of it at most and place it in its section: half the angle inside
     /// has a sine of a half or more.
     fn running_out(self) -> Self {
@@ -740,7 +809,12 @@ fn leaned(
                 let Some((q, out, near)) = facing(f, tol) else {
                     return Ok(None);
                 };
-                caps.push(Cap { q, out, open });
+                caps.push(Cap {
+                    face: f.id(),
+                    q,
+                    out,
+                    open,
+                });
                 let Some(slot) = heights.get_mut(usize::from(out.dot(z) > 0.0)) else {
                     return Ok(None);
                 };
@@ -1207,12 +1281,12 @@ mod tests {
     }
 
     /// A stop at any payment, and at the start of the section, the extrusion and the cut, ends the
-    /// route as a stop. A wall of 5 closes the cavity below the opening, which only the last planar
-    /// step tells: that late decline leaves the work of the section and all before it noted, a
+    /// route as a stop. A wall of 5 closes the cavity below the opening, and one of 7.2 leaves
+    /// none, which only a planar step past the section tells: that late decline leaves the work of the section and all before it noted, a
     /// smaller grant than that ends as spent, and a stop is a stop there too.
     #[test]
     fn a_stop_ends_the_route_at_every_step_and_a_late_decline_tells_its_work() {
-        for (t, built) in [(-1.0, true), (-2.9, true), (-5.0, false)] {
+        for (t, built) in [(-1.0, true), (-2.9, true), (-5.0, true), (-7.2, false)] {
             let (got, noted) = route(t, u64::MAX, None);
             let work = got.unwrap();
             assert_eq!(work.is_some(), built, "wall {t}: {work:?}");

@@ -4961,6 +4961,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Truth (the ruling): a face that can't be opened is a closed one, with the whole wall. 1011.745020 and 829.709468, integrals over slices of the bar and the block each moved in; the second body 522.970805, which solidcore gives too without the pick at x = 11.
 - solidcore (pin 6589c047a1, every fix on, run): 1010.061221 and 828.025669, with 0.30 of the bar's skin left beside x = 7 for 1.5; 518.376596, with 1 left behind the block's side at x = 12.
 - scx (PF11994): the very shell without the covered pick, which it names (`PickNotHonoured`). Where that shell can't be built, another pick opens and a wall is proved behind the face, the body with the thin wall, with how thick it is at least (`ThinBehindPick`; ruling D203). A face of which more than the resolution can open is open, as in solidcore.
+- So too where the walls of a tapered part meet below the end asked open (20 x 14 with corners of 3, 12 high, 10 degrees, wall 5, issue #2680): solidcore's cavity runs up to its ridge at 10.905 and leaves 1.095 over it, 2480.216346. scx (PF12184) ends it at 7 and names the end: 2498.818992. Evidence: `tests/closed_hollow.rs`.
 - Evidence: crates/scx-offset/tests/shell_covered_pick.rs. Row: PF11994. Seen: pin 6589c047a1.
 
 ### `shaping-a-slender-horn`

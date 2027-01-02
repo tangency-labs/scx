@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Inward shells of tapered parts whose corners run out (#2680, row
+//! Inward shells of tapered parts whose hollow closes on the way, or whose corners run out (#2680, row
 //! `PF12184`). Every volume is held to the integral of the sections over the height: a polygon whose
 //! sides have moved, each corner rounded by what is left of its radius.
 
@@ -327,9 +327,100 @@ fn built(outline: &Outline, sizes: [f64; 3], [open, shut]: [Open; 2], hollow: [f
     );
 }
 
-/// A five-sided part with corners so small that they run out on the part too, and a hollow that loses a side
-/// but stays open at the top. The volumes are another integral's, of the sides' half planes clipped one by
-/// one at 300 Gauss points.
+/// The height at which the walls of the hollow meet, `inner` the radius of the largest circle in the
+/// outline's sharp sides.
+fn meet(inner: f64, [_, degrees, wall]: [f64; 3]) -> f64 {
+    let angle = degrees * (PI / 180.0);
+    (wall / fmath::cos(angle) - inner) / fmath::tan(angle)
+}
+
+/// The box of #2680: 20 by 14 with corners of 3, 12 high, leaning in by 10 degrees, wall 5. Its hollow
+/// closes at 10.905, under the top. Asked open there, the top stays closed and has its whole wall, so the
+/// hollow ends at 7: 2498.818992. (solidcore lets it run up to its ridge and leaves 1.095 of stock over
+/// it: 2480.216346.)
+#[test]
+fn a_hollow_that_closes_under_the_top_leaves_it_a_whole_wall() {
+    let outline = rectangle(20.0, 14.0, 3.0);
+    let sizes = [12.0, -10.0, 5.0];
+    let ridge = meet(7.0, sizes);
+    assert!((ridge - 10.905_120).abs() < 1e-6, "{ridge}");
+    let to_the_ridge = shell_volume(&outline, sizes, [5.0, ridge]);
+    assert!(
+        (to_the_ridge - 2_480.216_346).abs() < 1e-6,
+        "{to_the_ridge}"
+    );
+    let whole = shell_volume(&outline, sizes, [5.0, 7.0]);
+    assert!((whole - 2_498.818_992).abs() < 1e-6, "{whole}");
+    built(&outline, sizes, [OTHER, OTHER], [5.0, 7.0]);
+    built(&outline, sizes, [BOTH, OTHER], [0.0, 7.0]);
+    // a thicker wall, and the top so low that the ridge is a hair over it: open
+    built(&outline, [12.0, -10.0, 5.5], [OTHER, OTHER], [5.5, 6.5]);
+    built(&outline, [10.9, -10.0, 5.0], [OTHER, NONE], [5.0, 10.9]);
+}
+
+/// A taller part: the hollow ends in its own ridge, or in a point, under the wall of the top, whether
+/// that is asked open or not. Leaning out it closes over the floor.
+#[test]
+fn a_hollow_ends_where_its_walls_meet() {
+    let triangle_inner = 1200.0 / (40.0 + 2.0 * fmath::hypot(20.0, 30.0));
+    for (outline, inner, sizes) in [
+        (rectangle(20.0, 14.0, 3.0), 7.0, [16.0, -10.0, 5.0]),
+        (rectangle(14.0, 14.0, 3.0), 7.0, [16.0, -10.0, 5.0]),
+        (
+            triangle(40.0, 30.0, 6.0),
+            triangle_inner,
+            [33.0, -10.0, 6.0],
+        ),
+    ] {
+        let end = meet(inner, sizes);
+        assert!(end < sizes[0] - sizes[2], "{end}");
+        built(&outline, sizes, [NONE, NONE], [sizes[2], end]);
+        built(&outline, sizes, [OTHER, OTHER], [sizes[2], end]);
+        built(&outline, sizes, [DRAWN, NONE], [0.0, end]);
+        built(&outline, sizes, [BOTH, OTHER], [0.0, end]);
+    }
+    let (outline, sizes) = (rectangle(20.0, 14.0, 3.0), [30.0, 10.0, 8.0]);
+    let end = meet(7.0, sizes);
+    assert!(end > 0.0 && end < 8.0, "{end}");
+    built(&outline, sizes, [DRAWN, DRAWN], [8.0, 22.0]);
+}
+
+/// A five-sided part whose hollow loses a side on the way up, where the formula ends. The volumes are
+/// another integral's, of the sides' half planes clipped one by one at 40,000 heights.
+#[test]
+fn a_hollow_that_loses_a_side_on_the_way_is_right() {
+    let corners = [
+        [0.0, 0.0],
+        [22.0, 0.0],
+        [26.0, 14.0],
+        [10.0, 24.0],
+        [-6.0, 12.0],
+    ];
+    let outline = plain(&corners, 4.0);
+    for (open, shut, clipped) in [
+        (NONE, NONE, 8_166.202_4),
+        (OTHER, OTHER, 8_166.202_4),
+        (DRAWN, NONE, 8_098.495_2),
+    ] {
+        for proofs in MODES {
+            with_cx(proofs, |cx| {
+                let (asked, made) = shelled(&outline, [22.0, -10.0, 9.0], open, cx);
+                let made = made.unwrap();
+                assert!(check(&made.body, cx, Scope::Full).unwrap().is_clean());
+                let got = measured(&made.body);
+                assert!(
+                    (got - clipped).abs() < 1e-4,
+                    "{open:?}: {got} for {clipped}"
+                );
+                let told = made.report.warnings.len();
+                assert_eq!(told, if shut == NONE { 0 } else { asked.len() });
+            });
+        }
+    }
+}
+
+/// The same part with corners so small that they run out on the part too, and a hollow that loses a side but
+/// stays open at the top. The volumes are the clipped half planes' again, at 300 Gauss points.
 #[test]
 fn a_hollow_loses_a_side_where_the_parts_corners_run_out() {
     let corners = [
@@ -474,6 +565,13 @@ fn the_place_and_the_writing_of_the_walls_change_nothing() {
     )
     .unwrap();
     for (outline, sizes, open, hollow, tip) in [
+        (
+            rectangle(20.0, 14.0, 3.0),
+            [12.0, -10.0, 5.0],
+            OTHER,
+            [5.0, 7.0],
+            false,
+        ),
         (ell(3.0), [12.0, -5.0, 2.5], OTHER, [2.5, 12.0], false),
         (holed(2.0), [12.0, -5.0, 2.5], DRAWN, [0.0, 9.5], false),
         (
@@ -535,10 +633,11 @@ fn a_neck_that_closes_on_the_way_gives_no_wrong_body() {
     }
 }
 
-/// The way is on one budget: what is told is what was paid, and one unit less is a spent budget.
+/// Each way is on one budget: what is told is what was paid, and one unit less is a spent budget.
 #[test]
-fn the_way_is_paid_for_in_full() {
-    for (outline, degrees) in [(ell(2.0), -5.0)] {
+fn the_ways_are_paid_for_in_full() {
+    let runs_out = ell(2.0);
+    for (outline, degrees) in [(rectangle(8.0, 7.0, 1.0), -10.0), (runs_out, -5.0)] {
         let (body, faces) = with_cx(Proofs::Prove, |cx| outline.body(12.0, degrees, cx));
         crate::shell_covered_pick::told_whole(&body, &faces.ends);
         crate::shell_covered_pick::only_paid_in_full(&body, &faces.ends);
