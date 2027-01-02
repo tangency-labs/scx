@@ -10348,6 +10348,20 @@ fn blend_uncut_apart(
         made.done.report.work += read;
         return Ok(made);
     }
+    // a blend in an inside corner whose side ends beside it on a rim that bulges out, an older round's:
+    // filled up to where both sides' outlines end, carried on (row PF12080). Its contact is off the side
+    // at the edge's middle, where no rail starts, and the crease trim's walls are planes and hollows
+    // perf: PF12080: on equal chamfers and constant rounds only, a read of the curves' kinds round the
+    // picked edges' faces; where one is bent, the plan's reads; where it applies, a prism, two slabs and
+    // five Booleans per edge instead of the blend
+    let read = cx.scratch.charged().saturating_sub(before);
+    let made = cx.metered(&mut rest, |cx| {
+        crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::PastBulge, cx)
+    });
+    if let Some(mut made) = made.map_err(|e| of_the_whole(e, read))? {
+        made.done.report.work += read;
+        return Ok(made);
+    }
     // two edges opposite each other at a corner, with no wall in common, that the corner's closed
     // form does not take: one after the other ([`crate::opposite`], row `PF11575`), read from the
     // corner before the build. What the routes above spent and declined, the reading, the turns and,
