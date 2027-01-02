@@ -476,9 +476,19 @@ pub(crate) fn bends(
     way: ConvexAlong,
     cx: &Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let mut budget = cx.budget();
+    bends_within(body, face, way, &mut cx.budget(), cx.stop)
+}
+
+/// [`bends`], charged to `budget`.
+fn bends_within(
+    body: &Brep,
+    face: Face<'_>,
+    way: ConvexAlong,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
-        match convex_along(body, u.edge().id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
+        match convex_along(body, u.edge().id(), EFF_ZERO_RAD, budget, stop) {
             Ok(found) if found == way => {}
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
@@ -583,7 +593,7 @@ fn found(
             (None, _) => round_lens(body, f, asks, tol, cx)?,
         };
         if let Some(side) = side
-            && bends(body, f, side.bend(), cx)?
+            && bends_within(body, f, side.bend(), budget, cx.stop)?
         {
             return Ok(Some((f.id(), side)));
         }
@@ -2623,6 +2633,48 @@ mod tests {
             bends(&b, face, ConvexAlong::Convex, &spent.cx(&doc)),
             Err(OffsetError::Exhausted)
         );
+    }
+
+    /// A lens is looked for on one budget, the read of its edges with it: the context's own limit has no
+    /// say, and what the look takes is enough. On any less the budget is spent, and a stop is a stop.
+    #[test]
+    fn a_lens_is_found_on_the_budget_of_the_look() {
+        let (doc, mut free) = (Document::default(), PlainCx::new());
+        // a pyramid of four sides cut off at 6 of its 10
+        let at = |w: f64, z: f64| [[-w, -w], [w, -w], [w, w], [-w, w]].map(|[x, y]| [x, y, z]);
+        let corners: Vec<Point3> = [at(5.0, 0.0), at(2.0, 6.0)]
+            .concat()
+            .into_iter()
+            .map(Point3::from)
+            .collect();
+        let sides = (0..4).map(|k| vec![k, (k + 1) % 4, 4 + (k + 1) % 4, 4 + k]);
+        let rings: Vec<_> = [vec![3, 2, 1, 0], vec![4, 5, 6, 7]]
+            .into_iter()
+            .chain(sides)
+            .collect();
+        let made = scx_make::polyhedron(&corners, &rings, &mut free.cx(&doc));
+        let b = made.unwrap().body;
+        let top = b
+            .faces()
+            .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.z > 0.5));
+        let top = top.unwrap();
+        let asks = [(top.id(), Length::from_mm(9.0))];
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let look = |grant: u64, stop: &Stop| {
+            let (mut own, mut budget) = (PlainCx::with_budget(0), Budget::new(grant));
+            let cx = &mut own.cx_stopping(&doc, stop);
+            let lens = found(&mut End::of(&b, &asks), &mut budget, cx);
+            (lens.map(|l| l.map(|(f, _)| f)), budget.used())
+        };
+        let (lens, cost) = look(u64::MAX, &go);
+        assert_eq!(lens, Ok(Some(top.id())));
+        assert_eq!(look(cost, &go), (Ok(Some(top.id())), cost));
+        for grant in 0..cost {
+            let short = look(grant, &go).0;
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
+        }
+        assert_eq!(look(cost, &halt).0, Err(OffsetError::Stopped));
     }
 
     /// A ball of radius 10 kept under `z = -6` and inside `x = 7`: the small flat at `x = 7` has

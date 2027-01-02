@@ -2481,7 +2481,7 @@ fn analytic(
                 why: NotAFillet::NotTangent { edge } | NotAFillet::TangencyUndecided { edge },
             }) if !picked
                 && !asked.contains_key(&f)
-                && nearly_round(body, f, radius, &across, cx)? =>
+                && nearly_round(body, f, radius, &across, &mut balance, cx)? =>
             {
                 return Err(unsupported(f, BlendWhy::NotTangent { edge }));
             }
@@ -2806,12 +2806,18 @@ fn ball(
 /// the resolution from where the ball touches. Such a face is no ordinary one: moved as one, it
 /// keeps its place while its support leaves it, and the body comes out wrong without a word.
 ///
-/// **Cost.** Only a face whose tangency was just refused is read: one tangency proof per rail.
+/// **Cost.** Only a face whose tangency was just refused is read: one tangency proof per rail, and the
+/// look at how the two faces stand, on `balance`.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and a stop: neither says that a rail is not tangent.
 fn nearly_round(
     body: &Brep,
     f: FaceId,
     radius: Length,
     across: &BTreeSet<FaceId>,
+    balance: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
     if across.len() != 2 {
@@ -2831,15 +2837,21 @@ fn nearly_round(
         if !e.fins().any(|n| across.contains(&n.face)) {
             continue;
         }
-        match scx_bodyq::tangent_all_along(body, e.id(), most, &mut cx.budget(), cx.stop) {
-            Ok(scx_bodyq::Tangency::Tangent { .. }) => {}
-            Err(BodyqError::Cancelled) => {
-                return Err(OffsetError::Local(LocalError::Stopped));
-            }
-            _ => return Ok(false),
+        let tangent = charged(
+            cx,
+            balance,
+            |budget, stop| match scx_bodyq::tangent_all_along(body, e.id(), most, budget, stop) {
+                Ok(found) => Ok(matches!(found, scx_bodyq::Tangency::Tangent { .. })),
+                Err(BodyqError::Cancelled) => Err(OffsetError::Local(LocalError::Stopped)),
+                Err(BodyqError::Exhausted { .. }) => Err(OffsetError::Exhausted),
+                Err(_) => Ok(false),
+            },
+        )?;
+        if !tangent {
+            return Ok(false);
         }
     }
-    Ok(cuts::meet(body, f, across, cx)? != Meet::Parallel)
+    Ok(cx.metered(balance, |cx| cuts::meet(body, f, across, cx))? != Meet::Parallel)
 }
 
 /// The pin's `at_an_angle`: a round's normals at its two rails, within its 2 degree tangency
@@ -4430,7 +4442,12 @@ fn rebuild<K>(
         if let Some((f, why)) = parted {
             return Err(unsupported(f, why));
         }
-        let ends = flat_end::Ends::of(&moved, &blend_asks, whose, (carried, &shown), cx)?;
+        let spent = budget.used();
+        let shown = (carried, shown.as_slice());
+        let ends = flat_end::Ends::of(&moved, &blend_asks, whose, shown, &mut budget, cx);
+        cx.scratch.note_charged(budget.used() - spent);
+        styling += budget.used() - spent;
+        let ends = ends?;
         let spent = budget.used();
         let (style, end_at) = cx.metered(&mut budget, |cx| {
             styles.again(&moved, &blend_asks, whose, cx)
@@ -6046,6 +6063,51 @@ mod pf9762 {
     fn with_stop<R>(stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
         let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
         f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace))
+    }
+
+    /// Whether a face is a round to the resolution is read on the caller's balance: what the read takes
+    /// is enough. On any less the budget is spent, which doesn't say that the face is no round, and
+    /// neither does a stop.
+    #[test]
+    fn a_rail_left_unread_for_want_of_budget_is_no_answer() {
+        let body = rounded(
+            &block([0.0; 3], [40.0, 30.0, 20.0]),
+            &[([20.0, 0.0, 20.0], 3.0)],
+        );
+        let round = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let rails = round
+            .uses()
+            .filter(|u| rules(round.surface(), u.edge().shape()));
+        let across: BTreeSet<FaceId> = rails
+            .flat_map(|u| u.edge().fins().map(|n| n.face))
+            .filter(|&f| f != round.id())
+            .collect();
+        let read = |grant: u64, stop: &Stop| {
+            let mut balance = Budget::new(grant);
+            let r = Length::from_mm(3.0);
+            let made = with_stop(stop, |cx| {
+                let made = nearly_round(&body, round.id(), r, &across, &mut balance, cx);
+                // what it took is noted, for the budget of whoever asks
+                assert_eq!(cx.scratch.charged(), balance.used());
+                made
+            });
+            (made, balance.used())
+        };
+        let go = Stop::new();
+        let (made, cost) = read(u64::MAX, &go);
+        assert_eq!(made, Ok(true));
+        assert_eq!(read(cost, &go), (Ok(true), cost));
+        for grant in 0..cost {
+            let short = read(grant, &go).0;
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
+        }
+        let halt = Stop::new();
+        halt.set();
+        let halted = read(cost, &halt).0.map_err(|e| e.kind());
+        assert_eq!(halted, Err(ErrorKind::Cancelled));
     }
 
     /// An opening held as a net is read for its plane once, however many rounds roll on it, and from
