@@ -26,8 +26,8 @@
 //!
 //! The kinds (research 62 §1.1): a degree above [`MAX_DEGREE`](crate::MAX_DEGREE) and a
 //! derivative order above [`MAX_ORDER`](crate::MAX_ORDER) are fixed caps, so
-//! [`ErrorKind::Exhausted`] (62 M1); [`NurbsError::Unstable`] is valid input the elevation
-//! cannot finish, [`ErrorKind::Unsupported`]; the rest refuse the caller's input, including
+//! [`ErrorKind::Exhausted`] (62 M1); [`NurbsError::Unstable`] is valid input the elevation or
+//! the product cannot finish, [`ErrorKind::Unsupported`]; the rest refuse the caller's input, including
 //! [`NurbsError::Degenerate`], whose degenerate span or parameter is the caller's (62 §3.1, D2).
 
 use core::fmt;
@@ -150,18 +150,23 @@ pub enum NurbsError {
     /// ([`NurbsCurve::embed`](crate::NurbsCurve::embed)): another domain, a lower degree,
     /// or a knot of the curve (at its multiplicity once the degree is raised) missing.
     NotContained,
+    /// Two curves that have to share their domain and their breakpoints don't: a product that comes
+    /// with its distance ([`NurbsCurve::times_with_distance`](crate::NurbsCurve::times_with_distance)).
+    BreakpointsDiffer,
     /// A knot difference the basis divides by rounded to zero or overflowed (a span far
     /// shorter than the parameter's magnitude, or a parameter far outside the domain).
     Degenerate {
         /// The parameter being evaluated.
         parameter: f64,
     },
-    /// Degree elevation could not keep the curve: removing the knots it inserted
-    /// extrapolates across neighbouring spans, and the bound on the rounding that grows passed
-    /// [`ELEVATION_ERROR`](scx_num::consts::ELEVATION_ERROR) (high degrees, uniform knots
-    /// first), or a weight was no longer positive or a point no longer finite. Every
-    /// elevation that answers is within that bound: see
-    /// [`NurbsCurve::elevate`](crate::NurbsCurve::elevate).
+    /// Degree elevation, or a product with a function, could not keep the curve: removing the
+    /// knots it inserted extrapolates across neighbouring spans. For an elevation the bound on the
+    /// rounding that grows passed [`ELEVATION_ERROR`](scx_num::consts::ELEVATION_ERROR) (high
+    /// degrees, uniform knots first), for a product its measured distance from the exact one did too;
+    /// or a weight of a raised curve was no longer positive or its point no longer finite. Every one
+    /// that answers is within that limit: see
+    /// [`NurbsCurve::elevate`](crate::NurbsCurve::elevate) and
+    /// [`NurbsCurve::times`](crate::NurbsCurve::times).
     Unstable,
     /// Compatible curves were asked for from no curves.
     NoCurves,
@@ -236,6 +241,7 @@ impl NurbsError {
             | Self::RemovalMultiplicity { .. }
             | Self::Unclamped
             | Self::NotContained
+            | Self::BreakpointsDiffer
             | Self::NoCurves
             | Self::Rational
             | Self::EndsApart { .. }
@@ -266,6 +272,7 @@ impl NurbsError {
             Self::DerivativeOrder { .. } => "derivative_order",
             Self::Unclamped => "unclamped",
             Self::NotContained => "not_contained",
+            Self::BreakpointsDiffer => "breakpoints_differ",
             Self::NoCurves => "no_curves",
             Self::Rational => "rational",
             Self::EndsApart { .. } => "ends_apart",
@@ -343,6 +350,9 @@ impl fmt::Display for NurbsError {
             }
             Self::Unclamped => f.write_str("the end knots are not of multiplicity degree + 1"),
             Self::NotContained => f.write_str("the target space does not contain the curve's"),
+            Self::BreakpointsDiffer => {
+                f.write_str("the two curves differ in their domain or their breakpoints")
+            }
             Self::NoCurves => f.write_str("no curves to make compatible"),
             Self::Rational => f.write_str("a rational curve where a polynomial one is needed"),
             Self::EndsApart { distance, gap } => {
@@ -358,7 +368,9 @@ impl fmt::Display for NurbsError {
                 f,
                 "a knot difference rounded to zero or the result overflowed evaluating at {parameter}"
             ),
-            Self::Unstable => f.write_str("degree elevation's rounding error would pass its bound"),
+            Self::Unstable => f.write_str(
+                "the rounding error of a raised degree or a product would pass its bound",
+            ),
             Self::WeightZeroNearDomain { at, distance, step } => write!(
                 f,
                 "a zero of the weights lies within {distance:e} of parameter {at}, under the \
@@ -446,6 +458,7 @@ mod tests {
             NurbsError::DerivativeOrder { order: 0, max: 0 },
             NurbsError::Unclamped,
             NurbsError::NotContained,
+            NurbsError::BreakpointsDiffer,
             NurbsError::Rational,
             NurbsError::NoCurves,
             NurbsError::EndsApart {

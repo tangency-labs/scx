@@ -1743,7 +1743,8 @@ fn monotone_along(form: &scx_nurbs::NurbsCurve<3>, d: Vec3, origin: Point3) -> b
     // Rounding: each `N` coefficient is within `gamma(6)` of its magnitude `|w| (|a . c| +
     // |a . o|)`; a derivative coefficient is `p` times a difference over a knot span at
     // least `span`, and a product's coefficients convex sums of products. `gamma(16 p + 8)`
-    // of the magnitudes covers every step with room.
+    // of the magnitudes covers every step with room but for the joining of a product's pieces,
+    // whose error is measured and added.
     let p = form.degree();
     let knots = form.knots();
     let span = (0..count.saturating_sub(1))
@@ -1768,22 +1769,24 @@ fn monotone_along(form: &scx_nurbs::NurbsCurve<3>, d: Vec3, origin: Point3) -> b
     let Ok(dn) = curve_n.derivative_curve(1) else {
         return false;
     };
-    let (h, size) = if form.is_rational() {
+    let (h, size, off) = if form.is_rational() {
         let w: Vec<[f64; 1]> = weights.iter().map(|&w| [w]).collect();
         let parts = NurbsCurve::new(form.knot_vector().clone(), w, None).and_then(|cw| {
             let dw = cw.derivative_curve(1)?;
-            dn.times(&cw)?.difference(&curve_n.times(&dw)?)
+            let (a, off_a) = dn.times_with_distance(&cw)?;
+            let (b, off_b) = curve_n.times_with_distance(&dw)?;
+            Ok((a.difference(&b)?, off_a + off_b))
         });
-        let Ok(h) = parts else {
+        let Ok((h, off)) = parts else {
             return false;
         };
-        (h, 2.0 * slope * big_n * big_w)
+        (h, 2.0 * slope * big_n * big_w, off)
     } else {
-        (dn, slope * big_n)
+        (dn, slope * big_n, 0.0)
     };
-    let e = scx_num::certified::gamma(16 * p + 8) * size;
+    let e = scx_num::certified::gamma(16 * p + 8) * size + off;
     let c = h.points();
-    size.is_finite() && (c.iter().all(|x| x[0] > e) || c.iter().all(|x| x[0] < -e))
+    e.is_finite() && (c.iter().all(|x| x[0] > e) || c.iter().all(|x| x[0] < -e))
 }
 
 /// Whether the curve `form`, seen along `v` (projected on a plane square to `v`), is proved
