@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! What a moved face does past the end of a face beside it ([`PastEnd`]), and the options of a move.
 
+use scx_brep::op::{Cx, WallsOn};
+
 use super::AtPlate;
 
 /// What a moved flat face does where it goes past the end of a face beside it (rows `PF12145` and
@@ -67,6 +69,9 @@ pub struct MoveOptions {
     pub at_plate: AtPlate,
     /// What a face does past the end of a face beside it.
     pub past_end: PastEnd,
+    /// How a wall that stays goes on to a flat face moved away from it. It holds for every step of the move, whatever
+    /// [`Settings::walls_on`](scx_brep::op::Settings::walls_on) says.
+    pub walls_on: WallsOn,
 }
 
 impl MoveOptions {
@@ -83,6 +88,18 @@ impl MoveOptions {
         self.past_end = past;
         self
     }
+
+    /// These, with walls that go on as `walls` says.
+    #[must_use]
+    pub const fn walls_on(mut self, walls: WallsOn) -> Self {
+        self.walls_on = walls;
+        self
+    }
+
+    /// Runs `f`, a move with these, with the walls in every step of it as [`Self::walls_on`] says.
+    pub fn on_walls<R>(self, cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        cx.with_walls_on(self.walls_on, f)
+    }
 }
 
 impl Default for MoveOptions {
@@ -91,6 +108,7 @@ impl Default for MoveOptions {
         Self {
             at_plate: AtPlate::AsBefore,
             past_end: PastEnd::Stop,
+            walls_on: WallsOn::AlongConic,
         }
     }
 }
@@ -104,10 +122,26 @@ impl From<AtPlate> for MoveOptions {
     }
 }
 
+impl From<WallsOn> for MoveOptions {
+    fn from(walls_on: WallsOn) -> Self {
+        Self {
+            walls_on,
+            ..Self::default()
+        }
+    }
+}
+
 impl From<PastEnd> for MoveOptions {
+    /// [`PastEnd::AsBefore`] alone is a feature saved before there was either choice: its walls go on straight
+    /// ([`WallsOn::Straight`]).
     fn from(past_end: PastEnd) -> Self {
+        let walls_on = match past_end {
+            PastEnd::AsBefore => WallsOn::Straight,
+            PastEnd::Stop | PastEnd::CutThrough => WallsOn::AlongConic,
+        };
         Self {
             past_end,
+            walls_on,
             ..Self::default()
         }
     }

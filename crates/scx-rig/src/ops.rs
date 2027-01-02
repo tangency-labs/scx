@@ -795,15 +795,18 @@ fn thicken(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Lan
         .map_err(|e| landed(e.kind(), e.name()))
 }
 
-/// The choice `past_end` of a face move by its name, [`scx_local::PastEnd::AsBefore`] for a record that has none.
-fn past_end(op: &str, p: &Json) -> Result<scx_local::PastEnd, Land> {
-    let word = get(p, "past_end");
-    if matches!(word, Json::Null) {
-        return Ok(scx_local::PastEnd::AsBefore);
-    }
-    word.as_str()
-        .and_then(|code| scx_local::PastEnd::from_code(Some(code)))
-        .ok_or_else(|| input(op, "past_end"))
+/// The choices `past_end` and `walls_on` of a face move by their names, [`scx_local::PastEnd::AsBefore`] and
+/// [`scx_local::WallsOn::Straight`] for a record that has none.
+fn past_end(op: &str, p: &Json) -> Result<scx_local::MoveOptions, Land> {
+    let word = |name| match get(p, name) {
+        Json::Null => None,
+        word => Some(word.as_str().unwrap_or_default()),
+    };
+    let past =
+        scx_local::PastEnd::from_code(word("past_end")).ok_or_else(|| input(op, "past_end"))?;
+    let walls =
+        scx_local::WallsOn::from_code(word("walls_on")).ok_or_else(|| input(op, "walls_on"))?;
+    Ok(scx_local::MoveOptions::from(past).walls_on(walls))
 }
 
 /// `offset_faces` (faces, distance) of one operand: `scx_offset::offset_faces` with every

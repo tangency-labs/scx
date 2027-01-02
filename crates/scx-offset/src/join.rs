@@ -62,7 +62,8 @@ use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
     EndsPassed, LeastGap, LocalCause, LocalDefect, LocalError, LocalRefusal, Meter, MoveOptions,
-    MoveRefusal, Offsetting, PastEnd, ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
+    MoveRefusal, Offsetting, PastEnd, ReplaceRefusal, ReplaceUnsupported, largest,
+    touching_loops_hold,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -179,13 +180,39 @@ pub fn offset_faces_with(
     options: impl Into<MoveOptions>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    let options = options.into();
+    options.on_walls(cx, |cx| {
+        let before = cx.scratch.charged();
+        let mut made = offset_said(body, asks, join, options.past_end, cx);
+        if let Err(OffsetError::Local(e)) = &mut made {
+            largest::checked(e, before, cx, |face, most, cx| {
+                let far = asks.iter().find(|a| a.0 == face)?.1;
+                // the faces moved by as much go with it
+                let less = Length::from_mm(most.copysign(far.mm()));
+                let asks: Vec<_> = (asks.iter())
+                    .map(|&(f, d)| (f, if d == far { less } else { d }))
+                    .collect();
+                offset_said(body, &asks, join, options.past_end, cx).ok()
+            });
+        }
+        made
+    })
+}
+
+/// [`offset_faces_with`], the walls as the context says.
+fn offset_said(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    past_end: PastEnd,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let mut ends = match join {
         Join::Extend => {
             let ask = |i: usize| asks.get(i).map(goes);
-            EndsPassed::read(body, (asks.len(), ask), options.into().past_end, cx)
-                .map_err(OffsetError::of_read)?
+            EndsPassed::read(body, (asks.len(), ask), past_end, cx).map_err(OffsetError::of_read)?
         }
         // A ball round the body has no neighbour's plane to end on.
         Join::Round => EndsPassed::default(),
@@ -1788,7 +1815,10 @@ fn swept(
 }
 
 /// The plane each of `asks` moves onto, where they are all plane faces with an outward side.
-fn moved_planes(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<(FaceId, Surface)>> {
+pub(crate) fn moved_planes(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+) -> Option<Vec<(FaceId, Surface)>> {
     asks.iter()
         .map(|&(f, d)| {
             let face = body.face(f)?;

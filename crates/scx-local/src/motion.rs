@@ -86,6 +86,7 @@ mod at_plate;
 mod cap;
 mod ends;
 mod foot;
+pub mod largest;
 mod offset_foot;
 mod past_end;
 mod s_foot;
@@ -453,11 +454,14 @@ pub fn move_faces(
 /// The flat top of a block that is turned below the face of the plate it stands on goes on from there as
 /// [`AtPlate`] says: on into the plate, or no farther. Under [`AtPlate::Stop`] no turn takes the space a face
 /// sweeps out of others. A face that goes past the end of one beside it reaches there as far as [`PastEnd`] says.
+/// A wall that the moved face draws away from goes on as [`WallsOn`](scx_brep::op::WallsOn) says.
 ///
 /// # Errors
 ///
 /// As [`move_faces`], [`MoveUnsupported::StopAtPlate`] where stopping at the plate is not made, and
-/// [`MoveRefusal::PastFold`] where the cut through past an end is not.
+/// [`MoveRefusal::PastFold`] where the cut through past an end is not. Where a wall on a conic ends before the moved
+/// face ([`GapCause::WallEnds`](crate::GapCause::WallEnds)) the refusal names the largest move that is made, which was
+/// made to check it.
 pub fn move_faces_with(
     body: &Brep,
     faces: &[FaceId],
@@ -466,8 +470,18 @@ pub fn move_faces_with(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
     let options = options.into();
-    crate::with_sheet_filled(body, cx, core::convert::identity, |body, cx| {
-        moved_and_said(body, faces, by, options, cx)
+    options.on_walls(cx, |cx| {
+        crate::with_sheet_filled(body, cx, core::convert::identity, |body, cx| {
+            let before = cx.scratch.charged();
+            let mut made = moved_and_said(body, faces, by, options, cx);
+            if let Err(e) = &mut made {
+                largest::checked(e, before, cx, |face, most, cx| {
+                    let by = largest::shortened(by, body, face, most)?;
+                    moved_and_said(body, faces, by, options, cx).ok()
+                });
+            }
+            made
+        })
     })
 }
 
@@ -479,7 +493,9 @@ fn moved_and_said(
     options: MoveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    let MoveOptions { at_plate, past_end } = options;
+    let MoveOptions {
+        at_plate, past_end, ..
+    } = options;
     let ask = |i: usize| {
         let f = *faces.get(i)?;
         let goes = |f| Goes::of(f, by);
@@ -533,7 +549,8 @@ fn no_hanging_foot<K>(
 /// edit, which opens or names them, and a round's carrying): a face that passes through another
 /// is neither refused nor resolved, unless its swept space says so. The faces used up on the way
 /// are stated in the report ([`Report::closed`](scx_brep::op::Report)) and not yet said: the
-/// operation made of this step says them of its own operand, once.
+/// operation made of this step says them of its own operand, once. Walls go on as the operation's settings say
+/// ([`Settings::walls_on`](scx_brep::op::Settings::walls_on)): straight, unless it set them.
 ///
 /// # Errors
 ///
@@ -1657,7 +1674,14 @@ fn read_beside(
             face,
             estimated: false,
         });
-    crate::read_nets::read(body, picks, cx).map_err(|c| LocalDefect::Finish(c).into())
+    let onto: Vec<(FaceId, scx_surface::Plane)> = with
+        .iter()
+        .filter_map(|(f, s)| match s {
+            Surface::Plane(p) => Some((*f, *p)),
+            _ => None,
+        })
+        .collect();
+    crate::read_nets::read_onto(body, picks, &onto, |_| true, cx)
 }
 
 /// The plain move `done` of `body` put right: a boss it cut open is whole again (PF8548), the

@@ -104,6 +104,18 @@ impl<'a> Cx<'a> {
         )))
     }
 
+    /// Runs `f` with walls that go on as `walls` says in every step of it ([`Settings::walls_on`]).
+    pub fn with_walls_on<R>(&mut self, walls: WallsOn, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+        let settings = self.settings.with_walls_on(walls);
+        f(&mut Cx::new(
+            self.doc,
+            &settings,
+            &mut *self.scratch,
+            self.stop,
+            self.trace,
+        ))
+    }
+
     /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
     /// the work the constructors inside charged: for a caller that meters its own budget across
     /// several calls. The scratch holds that work already, which `budget` keeps apart
@@ -539,6 +551,51 @@ pub struct Settings {
     /// data, and import or display recognition are not promotion and run either way. The case
     /// lab requests it on its NURBS twins, so they run the NURBS routes where a site is gated.
     pub disable_geometry_promotion: bool,
+    /// How a wall goes on where the flat face it ends on moves away from it ([`WallsOn`]). A move or an offset of faces
+    /// sets it from its own options for the steps it is made of. Any other operation, a shell or a blend, has no such
+    /// choice and goes straight, as it always did: that is what it is unless set.
+    pub walls_on: WallsOn,
+}
+
+/// How a wall goes on past the place where its curve was drawn to, where a flat face it ends on moves away from it.
+///
+/// What was drawn comes first in both: a wall on a longer curve that was cut off follows that curve to its end. A wall
+/// turned from a line or an arc, and a cylinder, go on as the cone, the ball's zone or the cylinder they are in both.
+///
+/// A feature saves the choice with it. One saved before there was a choice holds [`WallsOn::Straight`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum WallsOn {
+    /// A wall turned from a conic, or on the extrusion of one, goes on along the conic. Where that ends before the
+    /// moved face the move is refused. One on any other curve goes on straight, along its end tangent. What a move has
+    /// unless it asks for the other.
+    #[default]
+    AlongConic,
+    /// Every such wall goes on straight, along its end tangent: what came out before there was a choice.
+    Straight,
+}
+
+impl WallsOn {
+    /// The choices a user is given.
+    pub const OFFERED: [Self; 2] = [Self::AlongConic, Self::Straight];
+
+    /// The stable code, to save with a feature.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::AlongConic => "along_conic",
+            Self::Straight => "straight",
+        }
+    }
+
+    /// The choice of a saved feature, by its [`Self::code`]; `None` for any other word. One that has no code was saved
+    /// before there was a choice: [`WallsOn::Straight`], never the default.
+    #[must_use]
+    pub fn from_code(code: Option<&str>) -> Option<Self> {
+        let Some(code) = code else {
+            return Some(Self::Straight);
+        };
+        Self::OFFERED.into_iter().find(|a| a.code() == code)
+    }
 }
 
 impl Settings {
@@ -550,6 +607,7 @@ impl Settings {
             budget: u64::MAX,
             proofs: Proofs::Prove,
             disable_geometry_promotion: false,
+            walls_on: WallsOn::Straight,
         }
     }
 
@@ -579,6 +637,13 @@ impl Settings {
     #[must_use]
     pub const fn with_geometry_promotion_disabled(mut self, disabled: bool) -> Self {
         self.disable_geometry_promotion = disabled;
+        self
+    }
+
+    /// These settings with walls that go on as `walls` says.
+    #[must_use]
+    pub const fn with_walls_on(mut self, walls: WallsOn) -> Self {
+        self.walls_on = walls;
         self
     }
 

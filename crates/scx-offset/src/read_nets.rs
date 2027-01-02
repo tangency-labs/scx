@@ -137,7 +137,24 @@ fn on_nets(
         }
         picks.push(Pick { face: f, estimated });
     }
-    scx_local::read_nets::read(body, picks, cx).map_err(unfinished)
+    if picks.is_empty() {
+        return Ok(None);
+    }
+    // where each flat face asked moves to: a wall beside it is read as far as that
+    let onto: Vec<(FaceId, scx_surface::Plane)> = asks
+        .iter()
+        .filter_map(|&ask| crate::join::moved_planes(body, &[ask]))
+        .flatten()
+        .filter_map(|(f, s)| match s {
+            Surface::Plane(p) => Some((f, p)),
+            _ => None,
+        })
+        .collect();
+    let stands = |f| asks.iter().all(|a| a.0 != f);
+    scx_local::read_nets::read_onto(body, picks, &onto, stands, cx).map_err(|e| match e {
+        LocalError::Defect(LocalDefect::Finish(cause)) => unfinished(cause),
+        e => OffsetError::of_move(e),
+    })
 }
 
 /// `made`, the offset of [`Read::body`], put back ([`Read::back`]). The body `made`'s gate

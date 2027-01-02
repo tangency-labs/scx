@@ -149,10 +149,12 @@ pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use least_gap::LeastGap;
 pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
+pub use scx_brep::op::WallsOn;
+
 pub use motion::{
     AtPlate, Motion, MoveOptions, MoveRefusal, MoveUnsupported, Moved, PastEnd, TANGENT_ANGLE,
-    clip_end, move_faces, move_faces_alone, move_faces_through, move_faces_unread, move_faces_with,
-    replace_faces_unread,
+    clip_end, largest, move_faces, move_faces_alone, move_faces_through, move_faces_unread,
+    move_faces_with, replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use nets_back::NetsRead;
@@ -166,9 +168,9 @@ pub use project_trim::{
 pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
-    Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
-    replace_faces_crossing, replace_faces_given, replace_faces_opened, replace_faces_walled,
-    touching_loops_hold,
+    Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, WallEnd,
+    replace_faces, replace_faces_crossing, replace_faces_given, replace_faces_opened,
+    replace_faces_walled, touching_loops_hold,
 };
 pub use runs_on::{
     Along, AlongBy, EndPassed, EndsPassed, Meter, MoveReach, move_reach, only_a_lip, say_runs_on,

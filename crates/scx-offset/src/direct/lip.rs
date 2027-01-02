@@ -206,7 +206,8 @@ pub(super) fn carry(
         &mut budget,
         |cx| {
             // A step of the move, which has its own word on the ends it passes.
-            let how = scx_local::PastEnd::AsBefore;
+            let how = scx_local::MoveOptions::from(cx.settings.walls_on)
+                .past_end(scx_local::PastEnd::AsBefore);
             scx_local::move_faces_with(b, &[cap, ball, wall], Motion::Translate(v), how, cx)
                 .map_err(OffsetError::Local)
         },

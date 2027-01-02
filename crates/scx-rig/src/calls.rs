@@ -405,6 +405,17 @@ fn past_end(v: &Value) -> Read<scx_local::PastEnd> {
         .ok_or_else(|| format!("past_end: {v:?}").into())
 }
 
+/// How a wall goes on to a face moved away from it, by the name of the choice. A call taken before there was one went
+/// straight.
+fn walls_on(v: &Value) -> Read<scx_local::WallsOn> {
+    let code = if is_null(v) {
+        None
+    } else {
+        Some(v.as_str().unwrap_or_default())
+    };
+    scx_local::WallsOn::from_code(code).ok_or_else(|| format!("walls_on: {v:?}").into())
+}
+
 fn is_null(v: &Value) -> bool {
     matches!(v, Value::Null)
 }
@@ -955,7 +966,8 @@ impl Loaded {
                     };
                     asks.push((FaceId::from_raw(id(fv, "face")?), mm(dv, "distance")?));
                 }
-                let past = past_end(get(o, "past_end"))?;
+                let past = scx_local::MoveOptions::from(past_end(get(o, "past_end"))?)
+                    .walls_on(walls_on(get(o, "walls_on"))?);
                 scx_offset::offset_faces_with(self.body("body")?, &asks, join(o)?, past, &mut cx)
                     .map(|d| body_answer(d.body))
                     .map_err(|e| by_debug_name!(e))
@@ -963,7 +975,8 @@ impl Loaded {
             Op::MoveFaces => {
                 let by = self.motion(get(o, "motion"))?;
                 let how = scx_local::MoveOptions::from(at_plate(get(o, "at_plate"))?)
-                    .past_end(past_end(get(o, "past_end"))?);
+                    .past_end(past_end(get(o, "past_end"))?)
+                    .walls_on(walls_on(get(o, "walls_on"))?);
                 let picks = faces(get(o, "faces"))?;
                 scx_local::move_faces_with(self.body("body")?, &picks, by, how, &mut cx)
                     .map(|d| body_answer(d.body))

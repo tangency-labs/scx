@@ -507,10 +507,9 @@ fn an_ellipses_wall_moved_with_its_end_goes_straight_on() {
 }
 
 /// A wall that is an ellipse's arc turned, `(-4 + 10 cos t, 7.2 sin t)` from (6, 0) to
-/// (2, -5.76): no circle to go on round, so it goes straight on along its end tangent, which is
-/// upright there: a cylinder of radius 6 above the old end.
+/// (2, -5.76): it goes on round its ellipse, the radius falling again above the old end.
 #[test]
-fn the_end_of_a_wall_turned_from_an_ellipse_moves_along_its_end_tangent() {
+fn the_end_of_a_wall_turned_from_an_ellipse_moves_along_its_ellipse() {
     let b = ellipse();
     // the integral of `(10 sqrt(1 - (z / 7.2)^2) - 4)^2` from the bottom to `hi`
     let holds = |hi: f64| {
@@ -524,8 +523,7 @@ fn the_end_of_a_wall_turned_from_an_ellipse_moves_along_its_end_tangent() {
     };
     for by in [0.5, 2.0, -0.27] {
         let made = moved(&b, &ends(&b, [false, true]), by, Proofs::Sample).unwrap();
-        let want = holds(f64::min(by, 0.0)) + PI * 36.0 * f64::max(by, 0.0);
-        right(&made, 3, want, &format!("by {by}"));
+        right(&made, 3, holds(by), &format!("by {by}"));
     }
 }
 

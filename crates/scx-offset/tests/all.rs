@@ -453,6 +453,7 @@ mod wall_on_a_slope;
 mod wall_over_a_rim_round;
 mod wall_past_folds;
 mod wall_past_round_under_post;
+mod wall_runs_on;
 mod wall_shows_past_a_fold;
 mod walls_meet;
 mod walls_touch_hole;

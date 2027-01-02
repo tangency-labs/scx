@@ -69,7 +69,7 @@ use scx_brep::{
 };
 use scx_local::{
     EndsPassed, Goes, LocalRefusal, Motion, MoveOptions, MoveRefusal, Moved, PastEnd,
-    ReplaceRefusal,
+    ReplaceRefusal, largest,
 };
 use scx_num::{
     expansion::{Expansion, difference3, dot3, vec3},
@@ -156,8 +156,18 @@ pub fn move_faces_with(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let options = options.into();
-    scx_local::with_sheet_filled(body, cx, OffsetError::Local, |body, cx| {
-        moved(body, faces, by, options, cx)
+    options.on_walls(cx, |cx| {
+        scx_local::with_sheet_filled(body, cx, OffsetError::Local, |body, cx| {
+            let before = cx.scratch.charged();
+            let mut made = moved(body, faces, by, options, cx);
+            if let Err(OffsetError::Local(e)) = &mut made {
+                largest::checked(e, before, cx, |face, most, cx| {
+                    let by = largest::shortened(by, body, face, most)?;
+                    moved(body, faces, by, options, cx).ok()
+                });
+            }
+            made
+        })
     })
 }
 
@@ -258,11 +268,29 @@ pub fn replace_faces_with(
     options: impl Into<MoveOptions>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    let options = options.into();
+    options.on_walls(cx, |cx| {
+        let mut made = replaced(body, with, options.past_end, cx);
+        if let Err(OffsetError::Local(e)) = &mut made {
+            // the planes are given, and no shorter move is known that the others agree with
+            largest::checked(e, 0, cx, |_, _, _| None::<Done<Moved>>);
+        }
+        made
+    })
+}
+
+/// [`replace_faces_with`], the walls as the context says.
+fn replaced(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    past_end: PastEnd,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
     let ids: Vec<_> = with.iter().map(|(id, _)| *id).collect();
     let request = Request::Supports(with);
     let ask = |i| ask(body, &ids, request, i);
-    let mut ends = EndsPassed::read(body, (ids.len(), ask), options.into().past_end, cx)
-        .map_err(OffsetError::of_read)?;
+    let mut ends =
+        EndsPassed::read(body, (ids.len(), ask), past_end, cx).map_err(OffsetError::of_read)?;
     let done =
         crate::shells_meet::apart(body, edit_within(body, &ids, request, &mut ends, cx)?, cx)?;
     let done = crate::blends::no_foot_left(body, done, cx)?;
@@ -1681,7 +1709,27 @@ impl Prepared<'_> {
         options: impl Into<MoveOptions>,
         cx: &mut Cx<'_>,
     ) -> Result<Done<Moved>, OffsetError> {
-        let past = options.into().past_end;
+        let options = options.into();
+        options.on_walls(cx, |cx| {
+            let before = cx.scratch.charged();
+            let mut made = self.applied(by, options.past_end, cx);
+            if let Err(OffsetError::Local(e)) = &mut made {
+                largest::checked(e, before, cx, |face, most, cx| {
+                    let by = largest::shortened(by, self.body, face, most)?;
+                    self.applied(by, options.past_end, cx).ok()
+                });
+            }
+            made
+        })
+    }
+
+    /// [`Prepared::apply_with`], the walls as the context says.
+    fn applied(
+        &self,
+        by: Motion,
+        past: PastEnd,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<Moved>, OffsetError> {
         if cx.stop.is_set() {
             return Err(OffsetError::Stopped);
         }

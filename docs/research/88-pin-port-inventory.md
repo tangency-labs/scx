@@ -182722,3 +182722,16 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## The moved end of a wall on a conic, as built (2027-01-02): along the conic, or straight
+
+A wall turned from an arc runs on round its circle where its flat end moves out (#2987, row PF12664). One turned from an ellipse, or on the extrusion of a conic, went on straight along its end tangent. It goes on along the conic now, by default. A wall on any other curve goes on straight, as before.
+
+- **The choice** (`scx_brep::op::WallsOn`): `AlongConic` or `Straight`, a field of `MoveOptions` saved by its code. A feature with no code was saved before the choice: `Straight`. It travels in the `Settings`, so that no route of a move loses it; there it is `Straight` unless a move or an offset sets it, so a shell, a blend and every other operation go straight as before (a blend's own moves: D113). `PastEnd::AsBefore` given alone means `Straight` too.
+- **Which curves** (`read_nets::conic`). A circle or an ellipse held as such, and a spline whose pieces are of the second degree, raised or not, and all on one conic, to the rounding of its controls: a parabola is held as a cubic, a hyperbola as a rational quadratic, an ellipse turned over more than a quarter of it in several pieces. **Left out, and straight as before:** a wall that is a net with no definition; one with a round between it and the moved flat end, which is on a net when the round is off; one whose end leans over its rows.
+- **Read** (`read_nets::run_on`). Where a flat face that such a wall ends on, along a row of its net, moves outward, the net is taken over the definition with its generator run on past the new plane (`scx_surface::extend`), and the wall is put back on that. How far is found by doubling. A spline run on is compared with its conic over its whole range, and goes no farther than the two are one.
+- **What was drawn comes first** for every curve: these rules begin where the definition ends.
+- **Edges** (`replace::runs_on`). An edge between such a wall and a plane that holds its line, a part turn's flat side, keeps that line of the net, also between the net's own rows where the insertion's rounding stays under the tolerance. Only where the faces that move at its ends go onto planes (row PF9483).
+- **Left as they are:** a line or an arc turned; a wall on a fitted net; a wall that is offset together with its flat end (PF9013, D84).
+- **Refused**, `GapDoesNotClose` with `GapCause::WallEnds`: a turned wall comes to its axis first, or the wall bends back, or it is not carried on any farther as exactly its conic. It names the largest move, which was made to check it (`motion::largest`, at most four tries on what is left of the budget); none is named where none is made.
+- Tests: scx-offset `wall_runs_on` and `barrel_end_moved`, by volumes by hand. sampled: the length alone. retries: the largest move of a refusal. slow-downs: rows of nine points a moved flat face beside such a wall.

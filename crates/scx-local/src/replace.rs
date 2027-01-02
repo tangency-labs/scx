@@ -225,6 +225,18 @@ impl scx_brep::op::NoSkips for Replaced {
     }
 }
 
+/// Where a wall ends that goes on along its own curve toward a face moved away from it ([`GapCause::WallEnds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WallEnd {
+    /// A turned wall comes to its axis.
+    Axis,
+    /// The wall bends back, or runs level with the moved face.
+    BendsBack,
+    /// The wall is not carried on any farther as exactly its own curve.
+    NotFarther,
+}
+
 /// What does not follow the new surfaces where a gap does not close
 /// ([`ReplaceRefusal::GapDoesNotClose`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +293,19 @@ pub enum GapCause {
         /// The face it is off.
         face: FaceId,
     },
+    /// The wall goes on along its own conic and ends before the moved face.
+    WallEnds {
+        /// The moved face.
+        moved: FaceId,
+        /// The wall.
+        wall: FaceId,
+        /// Where it ends.
+        end: WallEnd,
+        /// The largest move of that face, along its normal, in thousandths of a millimetre, rounded down. A move or an
+        /// offset a user asks for made it before naming it ([`largest`](crate::largest)); a step called by
+        /// itself reads it from the wall alone. `None` where the face turns, or none is made.
+        most: Option<u32>,
+    },
 }
 
 impl scx_brep::Located for GapCause {
@@ -292,6 +317,7 @@ impl scx_brep::Located for GapCause {
             Self::FaceCloses { face } => face.loci(),
             Self::NoPoint { vertex } | Self::NearTouch { vertex } => vertex.loci(),
             Self::OffSurface { vertex, face } => [vertex.loci(), face.loci()].concat(),
+            Self::WallEnds { wall, .. } => wall.loci(),
             Self::MeetingEnded { edge, face } => [edge.loci(), face.loci()].concat(),
         }
     }
