@@ -1143,6 +1143,7 @@ fn march_piece(
         runs_out: [0, 1].map(|x| at.cut.is_some() && x == at.end),
         extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
         proved: [None, None],
+        carries: None,
         settles: false,
         passes_side: [false; 2],
         unrolled: [None, None],

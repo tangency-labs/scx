@@ -7434,6 +7434,17 @@ fn end_at(
         {
             return Err(PlanError::trace(ask, cause));
         }
+        // nor one whose march stopped at the end of a wall not proved to carry it on, one rail
+        // still on its face, where two end faces meet: its other rail has not come to where the
+        // next wall takes it over, and a blend built on that unfinished line leaves too much
+        // (issue 4649)
+        if let Some(r) = run
+            && let Some(cause) = r.short_of_its_wall(side)
+            && let Some(&ask) = ctx.ask_of.get(&e)
+            && crate::runout::ends_on_two(body, v, e, &r.faces(), budget, stop)?
+        {
+            return Err(PlanError::trace(ask, cause));
+        }
         return Ok(Retried {
             value: (CornerKind::End(EndKind::RunsOut), past),
             retried,
