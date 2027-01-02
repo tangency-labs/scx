@@ -217,11 +217,12 @@ pub struct GordonFaces {
 /// within the zone (or running together), crossings out of order, a curve
 /// whose ends meet or an interval not finite or past its curve, and a surface not proved
 /// within the zone after the refit's most points ([`PatchRefusal::PastTolerance`]), or one that
-/// turns back on itself ([`PatchRefusal::SurfaceTurnsBack`]);
+/// turns back on itself ([`PatchRefusal::SurfaceTurnsBack`]) or is proved to run through itself
+/// ([`PatchRefusal::SurfaceCrossesItself`]);
 /// [`PatchError::Unsupported`] for a curve with no exact NURBS form, or rational curves whose
 /// net's weights are not all positive; [`PatchError::Compatible`] where the forms cannot be
 /// made compatible exactly; [`PatchError::Exhausted`] and [`PatchError::Stopped`] from the
-/// crossing search, the certificates and the look for a turn; [`PatchError::Make`] where the
+/// crossing search, the certificates and the looks for a turn and a crossing; [`PatchError::Make`] where the
 /// face's constructor refuses. Per-curve refusals count the u-curves first, then the v-curves.
 pub fn gordon(
     us: &[PatchSide],
@@ -241,7 +242,8 @@ pub fn gordon(
 ///
 /// # Errors
 ///
-/// [`gordon`]'s, [`PatchRefusal::SurfaceTurnsBack`] only for a surface that is not planar.
+/// [`gordon`]'s, [`PatchRefusal::SurfaceTurnsBack`] and [`PatchRefusal::SurfaceCrossesItself`] only for a
+/// surface that is not planar.
 pub fn gordon_or_flat(
     us: &[PatchSide],
     vs: &[PatchSide],
@@ -632,7 +634,8 @@ pub fn gordon_across(
 ///
 /// # Errors
 ///
-/// [`gordon_across`]'s, [`PatchRefusal::SurfaceTurnsBack`] only for a surface that is not planar.
+/// [`gordon_across`]'s, [`PatchRefusal::SurfaceTurnsBack`] and [`PatchRefusal::SurfaceCrossesItself`] only for a
+/// surface that is not planar.
 pub fn gordon_across_or_flat(
     us: &[PatchSide],
     vs: &[PatchSide],
@@ -1178,7 +1181,7 @@ fn runs_on(
     if let Some(uv) = surface_turns_back(surface, budget, stop)? {
         return Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv }));
     }
-    // perf: 3 to 4 % of the op over whole sets of networks, 30 % at most (#4531): the search's mesh has
+    // perf: 3 to 4 % of the op over whole sets of networks, 43 % at most (#4531): the search's mesh has
     // up to 512 lines each way, whatever the op took
     let crossing = surface
         .crosses_itself_anywhere(zone, budget, stop)
