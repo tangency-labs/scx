@@ -162,7 +162,7 @@ impl core::fmt::Display for PlanarFillRefusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::NoInteriorMap => {
-                "no interior map up to degree 9 meets the setback patches' conditions"
+                "no interior map was found up to degree 9 that meets the setback patches' conditions"
             }
             Self::NetTurnsBack => {
                 "every fill up to degree 9 has a patch whose control net turns back"
