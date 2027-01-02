@@ -257,6 +257,7 @@ pub(crate) struct SampleGrid {
     cuts: Option<crate::sampled::Spacing>,
     // Optional interval history, with a quota shared across all slots.
     divided: Option<Arc<[Box<[crate::sampled::Division]>; 2]>>,
+    extrusion: Option<ParamAxis>,
     unbounded: bool,
     lines: Option<Arc<Laid>>,
     thinned: Option<RefineCap>,
@@ -323,6 +324,81 @@ struct Asked {
     /// The span each column and each row of cells lies in.
     of_u: Vec<usize>,
     of_v: Vec<usize>,
+}
+
+/// Whether `net` is an exact straight translation (extrusion) along one parameter axis, of any
+/// degree and control-point count, with constant weights along that axis and monotone control
+/// stations within `tol`: returns that axis when **only one** axis is a straight translation
+/// (a flat plane is linear in both and returns `None`).
+pub(crate) fn net_extrusion_axis(net: &NurbsSurface<3>, tol: f64) -> Option<ParamAxis> {
+    let pts = net.points();
+    let weights = net.weights();
+    let (rows, cols) = (pts.nrows(), pts.ncols());
+    let is_axis = |axis: ParamAxis| -> bool {
+        let (along_n, across_n) = match axis {
+            ParamAxis::U => (rows, cols),
+            ParamAxis::V => (cols, rows),
+        };
+        if along_n < 2 || across_n < 2 {
+            return false;
+        }
+        let at = |i: usize, j: usize| -> Option<(Point3, f64)> {
+            let (r, c) = match axis {
+                ParamAxis::U => (i, j),
+                ParamAxis::V => (j, i),
+            };
+            let &[x, y, z] = pts.get(r, c)?;
+            let w = weights.map_or(Some(1.0), |ws| ws.get(r, c).copied())?;
+            (x.is_finite() && y.is_finite() && z.is_finite() && w.is_finite() && w > 0.0)
+                .then_some((Point3::new(x, y, z), w))
+        };
+        let (Some((p0, _)), Some((p1, _))) = (at(0, 0), at(along_n - 1, 0)) else {
+            return false;
+        };
+        let d = p1 - p0;
+        let len = d.length();
+        if !(len.is_finite() && len > tol) {
+            return false;
+        }
+        let unit = d * (1.0 / len);
+        let mut prev_s = 0.0_f64;
+        for i in 0..along_n {
+            let Some((pi0, _)) = at(i, 0) else {
+                return false;
+            };
+            let s = (pi0 - p0).dot(unit);
+            if !s.is_finite() || (i > 0 && s < prev_s - tol) {
+                return false;
+            }
+            prev_s = s;
+            let shift = unit * s;
+            for j in 0..across_n {
+                let (Some((p0j, w0j)), Some((pij, wij))) = (at(0, j), at(i, j)) else {
+                    return false;
+                };
+                if wij != w0j || ((pij - p0j) - shift).length() > tol {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    match (is_axis(ParamAxis::U), is_axis(ParamAxis::V)) {
+        (true, false) => Some(ParamAxis::U),
+        (false, true) => Some(ParamAxis::V),
+        _ => None,
+    }
+}
+
+/// The straight extrusion axis of `surface` when it is a NURBS surface or a procedural surface
+/// whose [`Procedural::exact_net`] is an exact straight translation along one axis (to within
+/// `tol`), `None` otherwise.
+pub(crate) fn extrusion_axis_of(surface: &Surface, tol: f64) -> Option<ParamAxis> {
+    match surface {
+        Surface::Nurbs(n) => net_extrusion_axis(n, tol),
+        Surface::Procedural(p) => p.exact_net().and_then(|n| net_extrusion_axis(n, tol)),
+        _ => None,
+    }
 }
 
 /// The NURBS net of `surface` over the box, and its gap from the surface: a NURBS surface is
@@ -2002,16 +2078,28 @@ impl Grid {
             reached: b.m,
         };
         let cap = (!flat).then(|| crate::sampled::side_cap(&b, spec, most));
+        let edge_max = spec
+            .edge_length()
+            .map_or(f64::INFINITY, scx_num::units::Length::mm);
+        let angle_floor = spec.angle_floor().map_or(0.0, scx_num::units::Length::mm);
+        let extrusion = (!flat)
+            .then(|| extrusion_axis_of(surface, (chord * 1e-4).max(spec.resolution().zone().mm())))
+            .flatten();
         // Each direction's lines on its own (the pin's `mesher::uv::divide`), no longer than the
-        // face's side (none on a flat net, as the pin's) or the spec's edge length.
+        // face's side (none on a flat net, as the pin's) or the spec's edge length. Along an exact
+        // straight extrusion axis curvature is zero, so do not clamp it by the perpendicular
+        // cross-section's curvature cap (`MIN_LEN_FRACTION * most`).
         let limits = crate::sampled::Lines {
             chord,
-            longest: cap.unwrap_or(f64::INFINITY).min(
-                spec.edge_length()
-                    .map_or(f64::INFINITY, scx_num::units::Length::mm),
-            ),
+            longest: cap.unwrap_or(f64::INFINITY).min(edge_max),
             angle: spec.angle(),
-            floor: spec.angle_floor().map_or(0.0, scx_num::units::Length::mm),
+            floor: angle_floor,
+        };
+        let limits_along = crate::sampled::Lines {
+            chord,
+            longest: most.min(edge_max),
+            angle: spec.angle(),
+            floor: angle_floor,
         };
         // perf: the lines are read on every sampled face, flat or not, and cost reads even
         // where the mesh is the old even lattice's: 4542's fluted wall +0.06G, 4431's
@@ -2021,6 +2109,7 @@ impl Grid {
             limits.angle.is_none()
                 && old.domain == domain
                 && (old.scale == scale || old.lines.as_ref().is_some_and(|l| l.scale_free))
+                && old.extrusion == extrusion
                 && old.cuts.is_some_and(|cuts| {
                     (limits.longest.is_infinite() || cuts.accepts(limits.longest))
                         && cuts.accepts_chord(chord)
@@ -2056,9 +2145,19 @@ impl Grid {
                     .and_then(|axes| axes.get(i))
                     .map_or(&[] as &[_], AsRef::as_ref)
             };
+            let lu = if extrusion == Some(ParamAxis::U) {
+                &limits_along
+            } else {
+                &limits
+            };
+            let lv = if extrusion == Some(ParamAxis::V) {
+                &limits_along
+            } else {
+                &limits
+            };
             let mut lines = [
-                ru.replay((lo.x, hi.x), &limits, have(0), per_axis),
-                rv.replay((lo.y, hi.y), &limits, have(1), per_axis),
+                ru.replay((lo.x, hi.x), lu, have(0), per_axis),
+                rv.replay((lo.y, hi.y), lv, have(1), per_axis),
             ];
             let [us_, vs_] = &mut lines;
             let thinned = crate::sampled::thin(us_, vs_);
@@ -2072,7 +2171,8 @@ impl Grid {
                 flat,
                 bends: b,
                 thinned,
-                cuts: limits.angle.is_none().then_some(cuts),
+                cuts: (limits.angle.is_none() && extrusion.is_none()).then_some(cuts),
+                extrusion,
                 unbounded: limits.longest.is_infinite(),
                 lines: Laid::of([&mut ru, &mut rv], lines, scale).map(Arc::new),
                 divided: {
@@ -3129,6 +3229,26 @@ impl Grid {
         self.sampled
     }
 
+    /// The face's parameter box `[lo, hi]`.
+    pub(crate) const fn bounds(&self) -> (Point2, Point2) {
+        (self.lo, self.hi)
+    }
+
+    /// The grid's chord tolerance, mm.
+    pub(crate) const fn chord(&self) -> f64 {
+        self.chord
+    }
+
+    /// A sampled grid's per-axis iso-lines (`[us, vs]`), `None` for a proved grid.
+    pub(crate) fn sampled_lines(&self) -> Option<&[Vec<f64>; 2]> {
+        self.lines.as_deref().map(|l| &l.lines)
+    }
+
+    /// Whether the spec sets an explicit maximum edge length.
+    pub(crate) const fn has_edge_length(&self) -> bool {
+        self.edge.is_some()
+    }
+
     /// Where the grid's lines were thinned to the lattice cap, that bound
     /// ([`crate::sampled::thin`]).
     pub(crate) const fn thinned(&self) -> Option<RefineCap> {
@@ -3480,6 +3600,16 @@ impl Grid {
         out.sort_unstable_by(f64::total_cmp);
         out.dedup();
         Some(out)
+    }
+
+    /// Whether the grid's turning bound is set.
+    pub(crate) const fn angle(&self) -> Option<f64> {
+        self.angle
+    }
+
+    /// Whether the face has internal C0 knot-line creases to constrain into the triangulation.
+    pub(crate) const fn has_creases(&self) -> bool {
+        !self.creases.is_empty()
     }
 
     /// Whether a turn bound of the grid's is a flat tip's ([`tip::Tip::turn`]).

@@ -818,14 +818,20 @@ struct Ring {
 
 /// The corner beside curved faces, about its vertex: `None` where every face at it is a
 /// plane, or the corner is not in this module's terms (module docs).
-fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Ring> {
+fn ring(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    allow_smooth: bool,
+) -> Option<Ring> {
     let CornerKind::Meet { bend: Some(bend) } = corner.kind() else {
         return None;
     };
     if !corner.others().is_empty() {
         return None;
     }
-    ring_of(body, plan, asks, corner, bend)
+    ring_of(body, plan, asks, corner, bend, allow_smooth)
 }
 
 /// A far corner beside curved faces whose rounds' rails cut a round ending there ([`claim`];
@@ -834,7 +840,7 @@ fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<
 /// takes a sharp edge between planes. `None` as [`ring`], or where the rounds there are not
 /// of one convexity.
 fn far_ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Ring> {
-    ring_of(body, plan, asks, corner, ring_bend(plan, corner)?)
+    ring_of(body, plan, asks, corner, ring_bend(plan, corner)?, false)
 }
 
 /// The one bend of a corner that may be a ring of rounds ([`far_ring`], [`general`]'s net):
@@ -869,8 +875,9 @@ fn ring_of(
     asks: &[BlendAsk],
     corner: &Corner,
     bend: Bend,
+    allow_smooth: bool,
 ) -> Option<Ring> {
-    let parts = ring_parts(body, plan, asks, corner)?;
+    let parts = ring_parts(body, plan, asks, corner, allow_smooth)?;
     let surface = |f: FaceId| body.face(f).map(|x| plan.surface_of(f, x.surface()));
     parts
         .faces
@@ -921,7 +928,13 @@ fn face_out(body: &Brep, id: FaceId) -> Option<f64> {
 /// radius zero, whose rails are the edges themselves, and its faces: `None` where an edge
 /// is not between two faces or is closed, a face is not beside exactly two of the edges, a
 /// round's ask is not a circle of a radius, or there are fewer than three edges.
-fn ring_parts(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Parts> {
+fn ring_parts(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    allow_smooth: bool,
+) -> Option<Parts> {
     let v = corner.vertex();
     let at = body.vertex(v).map(scx_brep::Vertex::point)?;
     let mut ids: Vec<FaceId> = Vec::new();
@@ -955,9 +968,14 @@ fn ring_parts(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> O
             0.0
         } else {
             let ask = ask_of(plan, asks, e)?;
-            let (Section::Circle, Size::Radius(r)) = (ask.section, &ask.size) else {
+            let ok_sec = ask.section == Section::Circle
+                || (allow_smooth && matches!(ask.section, Section::Smooth { .. }));
+            let Size::Radius(r) = &ask.size else {
                 return None;
             };
+            if !ok_sec {
+                return None;
+            }
             r.mm()
         };
         let edge = body.edge(e)?;
@@ -1222,7 +1240,7 @@ fn claim(
         k.and_then(|k| r.cuts(tol).get(k).copied())
             .map_or(Ok(0.0), |c| c.least(e))
     };
-    let cut = match ring(body, plan, asks, c) {
+    let cut = match ring(body, plan, asks, c, false) {
         Some(r) => least_of(r)?,
         None => match clearing(body, plan, asks, c.blended(), e, far) {
             Ok(c) => c.least,
@@ -1273,7 +1291,7 @@ pub(crate) fn curved_least(
     asks: &[BlendAsk],
     corner: &Corner,
 ) -> Result<Option<Vec<f64>>, SetbackError> {
-    ring(body, plan, asks, corner)
+    ring(body, plan, asks, corner, false)
         .map(|r| r.leasts(body.resolution().approx().mm()))
         .transpose()
 }
@@ -1298,7 +1316,18 @@ pub(crate) fn curved_setbacks(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> Result<Option<CurvedCorner>, SetbackError> {
-    let Some(ring) = ring(body, plan, asks, corner) else {
+    curved_setbacks_with_smooth(body, plan, asks, corner, opts, false)
+}
+
+pub(crate) fn curved_setbacks_with_smooth(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    allow_smooth: bool,
+) -> Result<Option<CurvedCorner>, SetbackError> {
+    let Some(ring) = ring(body, plan, asks, corner, allow_smooth) else {
         return Ok(None);
     };
     let tol = body.resolution().approx().mm();

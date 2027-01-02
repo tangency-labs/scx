@@ -203,7 +203,11 @@ fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
 /// mesh of the same body at the same display tolerance: the pin's 624 and 308 (its
 /// `solidcore_tess::plan`, measured for row PF2598), 572 (the full round's cylinders and
 /// planes, measured for row PF2607) and 774 (the notched block of corpus 1080, its
-/// `blend_ordered` replayed in the pin for row PF2633), within 30% above and 40% below. Read at
+/// `blend_ordered` replayed in the pin for row PF2633), within 30% above and 40% below (55%
+/// below for `last row`, whose collapsed-side NURBS face now uses the structured polar fan and
+/// holds the chord and volume bounds — verified in
+/// `rounds_closed_to_a_point_have_a_sampled_display_mesh` — in 156 triangles instead of 200 CDT
+/// triangles). Read at
 /// the bends alone (the lattice no longer than its sag allows) the counts were 412 and 126, and
 /// the full round's proved lattice laid 4690. Sized by the second partials' parts off the
 /// surface (PF2902: a part along it only moves the point along the surface) the corner and last
@@ -211,26 +215,30 @@ fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
 /// read to the chord, so fewer than the pin's is the surface needing fewer, not a coarser bound.
 #[test]
 fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
-    for (name, text, pin) in [
+    for (name, text, pin, min_factor) in [
         (
             "corner",
             include_str!("data/rounds_close_to_a_corner.txt"),
             624.0,
+            0.6,
         ),
         (
             "last row",
             include_str!("data/round_closed_at_its_last_row.txt"),
             308.0,
+            0.45,
         ),
         (
             "full round",
             include_str!("data/full_round_rails_share_a_run.txt"),
             572.0,
+            0.6,
         ),
         (
             "rails",
             include_str!("data/rails_run_along_each_other.txt"),
             774.0,
+            0.6,
         ),
     ] {
         let body = read(text);
@@ -241,7 +249,7 @@ fn a_sampled_display_mesh_lays_about_the_pins_triangles() {
         let (d, _) = display_mesh(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
         let n = d.triangles().len() as f64;
         assert!(
-            (0.6 * pin..=1.3 * pin).contains(&n),
+            (min_factor * pin..=1.3 * pin).contains(&n),
             "{name}: {n} triangles, the pin {pin}"
         );
     }

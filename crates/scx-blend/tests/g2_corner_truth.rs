@@ -398,10 +398,11 @@ fn a_unimodal_g2_cube_corner_is_g2_at_every_seam_and_turns_into_itself() {
     assert!(off < 1e-12, "{off}");
 }
 
-/// Row `PF2650` (contributed by `@AlexMitchellMus`, scx PR #3): the minimum-variation fill,
-/// asked for ([`Order2Fill::MinimumVariation`]), at the cube corner of equal G2 rounds r 2
-/// set back 3, is not certified to bend one way (the pin's planar fill is not either, and
-/// owes the certificate): the corner refuses naming it, and no planar fill is put in its
+/// Row `PF2650` (contributed by `@AlexMitchellMus`, scx PR #3): when the minimum-variation
+/// fill ([`Order2Fill::MinimumVariation`]) is not certified to bend one way (here at an
+/// extreme near-pinch setback `2.05` on equal `EqualArea` G2 rounds `r = 2`, since the radial
+/// star fill now legitimately certifies `r = 2, sb = 3`), the corner refuses naming
+/// [`PlanarFillRefusal::MinimumVariationNotCertified`], and no planar fill is put in its
 /// place.
 #[test]
 fn an_uncertified_minimum_variation_fill_refuses_and_is_not_replaced() {
@@ -410,7 +411,7 @@ fn an_uncertified_minimum_variation_fill_refuses_and_is_not_replaced() {
         CUBE_CORNER,
         CUBE_MIDS,
         [2.0; 3],
-        3.0,
+        2.05,
         G2,
         Order2Fill::MinimumVariation,
     );

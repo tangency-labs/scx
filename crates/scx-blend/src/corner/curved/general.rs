@@ -629,7 +629,7 @@ fn ring_signs(
     if one.is_none() && !corner.others().is_empty() {
         return None;
     }
-    let parts = ring_parts(body, plan, asks, corner)?;
+    let parts = ring_parts(body, plan, asks, corner, false)?;
     let signs = parts
         .rounds
         .iter()

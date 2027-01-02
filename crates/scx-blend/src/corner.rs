@@ -1858,6 +1858,18 @@ fn rolling_ball_route(
             fallback: None,
         });
     }
+    // G2 rolling-ball corners (zero-setback 3-patch star for one convexity;
+    // 2-pass saddle rolling for mixed convexity). Auto routing is unchanged.
+    if g2_mixed_rolls(body, plan, asks, corner) {
+        return Ok(CornerRoute::Built(CornerEvent::Mixed));
+    }
+    if g2_one_convexity_rolls(body, plan, asks, corner) {
+        return Ok(CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::Section,
+            fallback: None,
+        });
+    }
     // laws ending on one common ball are that ball's sphere (row `PF1244`), whatever their
     // sizes along the edges (t2 1218zz); laws ending on different balls are not
     // (`law_coons` shares the Ball route and stays refused)
@@ -2027,6 +2039,12 @@ fn auto_route(
 ) -> Result<CornerRoute, BodyqError> {
     let v = corner.vertex();
     let blended = corner.blended();
+    let constant_round = |e: EdgeId| {
+        ask_of(plan, asks, e).is_some_and(|a| {
+            a.size.radius().is_some()
+                && matches!(a.section, Section::Circle | Section::Smooth { .. })
+        })
+    };
     let via = |event, why| CornerRoute::ViaSetback {
         event,
         why,
@@ -2125,7 +2143,11 @@ fn auto_route(
             && !blended.iter().any(|&e| opts.asked(e, v).is_some())
             && (crate::law_ball::takes(body, plan, asks, corner)
                 || quadric_ball::takes_laws(body, plan, asks, corner, budget, stop)?
-                || crate::law_coons::takes(body, plan, asks, corner))
+                || (!(opts.order2_fill == Order2Fill::MinimumVariation
+                    && blended.iter().any(|&e| {
+                        ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
+                    }))
+                    && crate::law_coons::takes(body, plan, asks, corner)))
         {
             // three law rounds ending on one ball (row `PF1244`): its sphere; or one round
             // ending on both its crossings and the other two apart on their shared face: the
@@ -2165,21 +2187,26 @@ fn auto_route(
                 opts.turn_at(blended, v),
                 TurnChoice::Mitre | TurnChoice::MitreFirst | TurnChoice::Auto
             )
+            && blended.iter().all(|&e| constant_round(e))
             && blended
                 .iter()
-                .all(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
+                .any(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
             && !blended
                 .iter()
                 .chain(corner.others())
                 .any(|&e| opts.asked(e, v).is_some())
             && corner.others().len() == sharp
-            && crate::turn::closes(body, plan, corner)
+            && (crate::turn::closes(body, plan, corner)
+                || crate::turn::nets_side_turn(body, plan, corner)
+                || crate::turn::mixed_round_turn(body, plan, corner))
         {
-            // a mitre asked of two smooth-section rounds whose side rails meet at one point
-            // (row `PF1971`, from PR #1 by `@AlexMitchellMus`): the two nets' rib
-            // ([`crate::turn::net_mitre`]), as asked, not a setback fill. The pin refuses it
-            // (`NotSolid`); the mitre is the body less both rounds' regions cut on the
-            // bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`). Auto takes
+            // a mitre asked of smooth-section rounds, or a smooth-section round beside a
+            // circular one (equal or unequal radii), whose side rails meet at one point or
+            // apart on a plane support (row `PF1971`, from PR #1 by `@AlexMitchellMus`): the
+            // two nets' rib ([`crate::turn::net_mitre`]) or side-face turn
+            // ([`crate::turn::net_side_turn`]), as asked, not a setback fill. The pin refuses
+            // the G2 turn (`NotSolid`); the mitre is the body less both rounds' regions cut on
+            // the bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`). Auto takes
             // it too (PF1969): the swept turn takes no smooth section, and the setback fill
             // at a turn is tangent only, so the mitre is the one route that keeps the
             // rounds' order of contact; decided here, before anything is built.
@@ -2463,21 +2490,21 @@ fn auto_route(
         {
             CornerRoute::RailsCross { edges }
         }
-        // two rounds of opposite convexity and one unblended edge (row PT11e): the pin's 3x2
-        // mixed corner, one plane face through the unblended edge
+        // two constant-radius rounds (circular or smooth, equal or unequal radii) of
+        // opposite convexity and one unblended edge (row PT11e): the pin's 3x2 mixed corner
         // ([`crate::mixed::three_two`])
         CornerKind::Mixed
             if corner.others().len() == 1
                 && let [a, b] = *blended
-                && ball_round(plan, asks, a)
-                && ball_round(plan, asks, b) =>
+                && constant_round(a)
+                && constant_round(b) =>
         {
             CornerRoute::ThreeTwo { edges: [a, b] }
         }
         // curvature-continuous rounds of both convexities along every edge there, lines between
         // planes: set back, in one pass (the pin's `blend_corner::setback::classify_setback`,
         // its `mixed` with the fill of order 2)
-        CornerKind::Meet { bend: None } if smooth_mixed(body, plan, asks, corner) => {
+        CornerKind::Meet { bend: None } if smooth_mixed(body, plan, asks, corner, opts) => {
             via(CornerEvent::Setback, SetbackWhy::Section)
         }
         // every edge rounded, of both convexities, no face's corner concave, more than four:
@@ -2496,12 +2523,20 @@ fn auto_route(
 }
 
 /// Whether `corner` is of both convexities and every edge there, three or more, carries a
-/// round of a Gⁿ section along a line between planes, each of a constant radius.
-pub(crate) fn smooth_mixed(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+/// round of a Gⁿ section (or a circular round alongside a Gⁿ round under
+/// [`Order2Fill::MinimumVariation`]) along a line between planes, each of a constant radius.
+pub(crate) fn smooth_mixed(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> bool {
+    let allow_circle = opts.order2_fill == Order2Fill::MinimumVariation;
     matches!(
         corner.kind(),
         CornerKind::Mixed | CornerKind::Meet { bend: None }
-    ) && smooth_rounds(plan, asks, corner, |e| plane_round(body, e))
+    ) && smooth_rounds(plan, asks, corner, allow_circle, |e| plane_round(body, e))
 }
 
 /// Whether a setback is asked at `corner` along one of its rounds where the rounds are of both
@@ -2532,43 +2567,68 @@ pub(crate) fn mixed_setback(
         && !blended
             .iter()
             .any(|&e| ask_of(plan, asks, e).is_none_or(|a| a.section == Section::Chord))
-        && !smooth_mixed(body, plan, asks, corner)
+        && !smooth_mixed(body, plan, asks, corner, opts)
         && !crate::mixed::convex_nxn::sets_back(body, plan, asks, corner, opts)
 }
 
-/// Whether every edge at `corner`, three or more, carries a round of a Gⁿ section along a
-/// line between planes, each of a constant radius, of one convexity or both: the corners the
+/// Whether every edge at `corner`, three or more, carries a round of a Gⁿ section (or a
+/// circular round alongside a Gⁿ round under [`Order2Fill::MinimumVariation`]) along a line
+/// between planes, each of a constant radius, of one convexity or both: the corners the
 /// order-2 fill between planes takes (PF911; the pin's `fill_hole_with` at order 2, no face
 /// curved).
-pub(crate) fn smooth_planar(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+pub(crate) fn smooth_planar(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> bool {
     let tol = body.resolution().approx().mm();
-    smooth_rounds(plan, asks, corner, |e| straight_plane_round(body, e, tol))
+    let allow_circle = opts.order2_fill == Order2Fill::MinimumVariation;
+    smooth_rounds(plan, asks, corner, allow_circle, |e| {
+        straight_plane_round(body, e, tol)
+    })
 }
 
 /// Whether `corner` is a meeting of three or more rounds and nothing else, each of a Gⁿ
 /// section (of any order and fullness: the pin's one kind, `SM_FSG_BLEND_CURVE`, whatever its
-/// sections' own; `classify_setback`, PF1005) and a constant radius, each on an edge that
-/// `between_planes`.
+/// sections' own; `classify_setback`, PF1005) — or, when `allow_circle` is set, a mix of
+/// constant-radius `Section::Circle` and `Section::Smooth` with at least one `Smooth` — and a
+/// constant radius, each on an edge that `between_planes`.
 fn smooth_rounds(
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
+    allow_circle: bool,
     between_planes: impl Fn(EdgeId) -> bool,
 ) -> bool {
     let blended = corner.blended();
-    matches!(corner.kind(), CornerKind::Mixed | CornerKind::Meet { .. })
-        && corner.others().is_empty()
-        && blended.len() >= 3
-        && blended.iter().all(|&e| {
-            ask_of(plan, asks, e).is_some_and(|a| {
-                a.size.radius().is_some() && matches!(a.section, Section::Smooth { .. })
-            }) && between_planes(e)
-        })
+    if !matches!(corner.kind(), CornerKind::Mixed | CornerKind::Meet { .. })
+        || !corner.others().is_empty()
+        || blended.len() < 3
+    {
+        return false;
+    }
+    let mut any_smooth = false;
+    for &e in blended {
+        let Some(a) = ask_of(plan, asks, e) else {
+            return false;
+        };
+        if a.size.radius().is_none() || !between_planes(e) {
+            return false;
+        }
+        match a.section {
+            Section::Smooth { .. } => any_smooth = true,
+            Section::Circle if allow_circle => {}
+            _ => return false,
+        }
+    }
+    any_smooth
 }
 
 /// [`plane_round`], the edge straight as [`crate::flat::line_of`] proves it within `tol`: a
 /// recorded body's straight edge may be a NURBS curve of degree 1.
-fn straight_plane_round(body: &Brep, e: EdgeId, tol: f64) -> bool {
+pub(crate) fn straight_plane_round(body: &Brep, e: EdgeId, tol: f64) -> bool {
     let Some(edge) = body.edge(e) else {
         return false;
     };
@@ -4856,6 +4916,89 @@ pub(crate) fn ask_of<'a>(plan: &Plan, asks: &'a [BlendAsk], e: EdgeId) -> Option
 /// The ball's radius of the ask that blends `e`; `None` for a size that is not a ball's.
 pub(crate) fn size_of(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> Option<Length> {
     ask_of(plan, asks, e).and_then(|a| a.size.radius())
+}
+
+/// Whether `e` is blended by a constant-radius G2 smooth section round.
+pub(crate) fn g2_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
+    ask_of(plan, asks, e).is_some_and(|a| {
+        a.size.radius().is_some()
+            && matches!(
+                a.section,
+                Section::Smooth {
+                    order: scx_surface::blend::SmoothOrder::G2,
+                    ..
+                }
+            )
+    })
+}
+
+/// Whether `corner` is a one-convexity 3-edge planar corner of equal-radius G2 rounds
+/// (built with zero setback by [`crate::g2_rolling`]).
+pub(crate) fn g2_one_convexity_rolls(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> bool {
+    crate::g2_rolling::takes(body, plan, asks, corner)
+}
+
+/// Whether `corner` is a mixed-convexity 3-edge planar corner of G2 rounds whose pair of
+/// one convexity share a face, hold the two sides of the odd edge, stand square to the odd
+/// edge, and have equal radii (two-pass saddle rolling).
+pub(crate) fn g2_mixed_rolls(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let &[a, b, c] = corner.blended() else {
+        return false;
+    };
+    let tol = body.resolution().approx().mm();
+    if !matches!(
+        corner.kind(),
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+    ) || !corner.others().is_empty()
+        || ![a, b, c]
+            .iter()
+            .all(|&e| g2_round(plan, asks, e) && straight_plane_round(body, e, tol))
+    {
+        return false;
+    }
+    let bends = [a, b, c].map(|e| bend_of(plan, e));
+    let (odd, pair) = match bends {
+        [Some(b0), Some(b1), Some(b2)] if b0 == b1 && b0 != b2 => (c, [a, b]),
+        [Some(b0), Some(b1), Some(b2)] if b0 == b2 && b0 != b1 => (b, [a, c]),
+        [Some(b0), Some(b1), Some(b2)] if b1 == b2 && b1 != b0 => (a, [b, c]),
+        _ => return false,
+    };
+    if !equal_sizes(plan, asks, &pair) {
+        return false;
+    }
+    let v = corner.vertex();
+    let (Ok((d_odd, fo)), Ok((d_a, fa)), Ok((d_b, fb))) = (
+        away(body, odd, v),
+        away(body, pair[0], v),
+        away(body, pair[1], v),
+    ) else {
+        return false;
+    };
+    let square = d_odd.dot(d_a).abs() <= saddle::SQUARE && d_odd.dot(d_b).abs() <= saddle::SQUARE;
+    if !square {
+        return false;
+    }
+    let floor = fa
+        .iter()
+        .filter(|f| fb.contains(f) && !fo.contains(f))
+        .count()
+        == 1;
+    if !floor {
+        return false;
+    }
+    let side = |fs: &[FaceId; 2]| {
+        fs.iter()
+            .copied()
+            .filter(|f| fo.contains(f))
+            .collect::<Vec<_>>()
+    };
+    let (sa, sb) = (side(&fa), side(&fb));
+    sa.len() == 1 && sb.len() == 1 && sa[0] != sb[0]
 }
 
 /// Whether `e` is blended by a ball's circular round, the only one the closed corners take.

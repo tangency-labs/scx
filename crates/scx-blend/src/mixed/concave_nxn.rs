@@ -1492,6 +1492,20 @@ pub(crate) fn pin_fill(
     fit: FieldFit,
     blend: FillBlend,
 ) -> Result<Srf, MixedStep> {
+    pin_fill_with_fields(sides, on, fit, blend, [None, None, None, None])
+}
+
+/// [`pin_fill`] with optional caller-built cross-tangent fields (`[v=0, v=1, u=0, u=1]`), used
+/// by smooth (G2/G3) 3x2 corners so the contact cross-tangent decays at the cross round's
+/// geometric profile rate into `fv0` and side `v = 0` uses the Coons cubic Hermite blend
+/// `H_0(u) = 1 - 3 u^2 + 2 u^3` (eliminating the `cos(pi u) - H_0(u)` S-wave residual).
+pub(crate) fn pin_fill_with_fields(
+    sides: [&Crv; 4],
+    on: [Option<(Arc<Surface>, Curve2)>; 4],
+    fit: FieldFit,
+    blend: FillBlend,
+    mut overrides: [Option<Crv>; 4],
+) -> Result<Srf, MixedStep> {
     let [c0, c1, d0, d1] = sides;
     // each side's ends' neighbours: the v sides' fields run from d0's to d1's derivative,
     // the u sides' from c0's to c1's, at the side's own end parameter
@@ -1499,10 +1513,19 @@ pub(crate) fn pin_fill(
     let unit_over = Extent1d::new(0.0, 1.0).ok_or(MixedStep::Table)?;
     // each side's opposite, whose knots the pin's compatible pair shares with it
     let opposite = [c1, c0, d1, d0];
+    let has_override = overrides.each_ref().map(Option::is_some);
     let mut fields = Vec::with_capacity(4);
-    for (((side, opposite), support), (from, to, at)) in
-        sides.into_iter().zip(opposite).zip(on).zip(ends)
+    for (idx, (((side, opposite), support), (from, to, at))) in sides
+        .into_iter()
+        .zip(opposite)
+        .zip(on)
+        .zip(ends)
+        .enumerate()
     {
+        if let Some(f) = overrides.get_mut(idx).and_then(Option::take) {
+            fields.push(f);
+            continue;
+        }
         let (t0, t1) = (tangent(from, at)?, tangent(to, at)?);
         let f = if let Some((support, uv)) = support {
             let field =
@@ -1561,7 +1584,10 @@ pub(crate) fn pin_fill(
     // none
     if fit == FieldFit::PinKnots {
         let mtol = ZONE_TOL_3D * box_size(&sides)?;
-        for (f, (from, to, at)) in fields.iter_mut().zip(ends) {
+        for (idx, (f, (from, to, at))) in fields.iter_mut().zip(ends).enumerate() {
+            if has_override.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
             match_cross_derivative(f, [tangent(from, at)?, tangent(to, at)?], mtol)?;
         }
     }

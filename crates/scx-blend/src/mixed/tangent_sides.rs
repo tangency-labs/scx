@@ -67,8 +67,23 @@ pub(crate) fn tangent_to_sides(
     on: &On,
     patch: MixedPatch,
 ) -> Result<NurbsSurface<3>, MixedStep> {
-    let bare = algebra::srf_to_bspline(srf)?;
-    let first = angles(&bare, on);
+    tangent_to_sides_nurbs(algebra::srf_to_bspline(srf)?, on, patch)
+}
+
+/// [`tangent_to_sides`] starting from an already-constructed `NurbsSurface<3>` on `[0, 1]` each
+/// way (exits immediately on iteration 0 if every side is already within [`RESOLUTION`]).
+pub(crate) fn tangent_to_sides_nurbs(
+    bare: NurbsSurface<3>,
+    on: &On,
+    patch: MixedPatch,
+) -> Result<NurbsSurface<3>, MixedStep> {
+    // Evaluate each side's support normal once across all refinement comparisons.
+    let sup_normals: [Vec<Option<Vec3>>; 4] = core::array::from_fn(|side| {
+        (0..=STATIONS)
+            .map(|k| support_normal(on, side, k as f64 / STATIONS as f64))
+            .collect()
+    });
+    let first = angles(&bare, &sup_normals);
     let mut held = vec![first];
     let mut best = None;
     for spans in REFINEMENTS {
@@ -78,7 +93,7 @@ pub(crate) fn tangent_to_sides(
         let Some(copy) = project_rows(&refined(&bare, spans)?, on, patch) else {
             continue;
         };
-        let read = angles(&copy, on);
+        let read = angles(&copy, &sup_normals);
         let no_worse = held.iter().all(|h| {
             h.iter().zip(&read).all(|(was, now)| match (was, now) {
                 (Some(a), Some(b)) => *b <= a + RESOLUTION,
@@ -164,17 +179,26 @@ fn support_normal(on: &On, side: usize, s: f64) -> Option<Vec3> {
 
 /// Each side's largest angle between the patch's normal and its support's, at the common
 /// stations where both have one (`None` for a point side, or a side with no such station).
-fn angles(patch: &NurbsSurface<3>, on: &On) -> [Option<f64>; 4] {
-    let s = Surface::Nurbs(Arc::new(patch.clone()));
+fn angles(patch: &NurbsSurface<3>, sup_normals: &[Vec<Option<Vec3>>; 4]) -> [Option<f64>; 4] {
     core::array::from_fn(|side| {
         let mut worst = None;
-        for k in 0..=STATIONS {
+        let sups = sup_normals.get(side)?;
+        for (k, &sup) in sups.iter().enumerate() {
+            let Some(m) = sup else {
+                continue;
+            };
             let t = k as f64 / STATIONS as f64;
             let uv = side_uv(side, t);
-            let (Some(n), Some(m)) = (
-                s.normal(uv, [approach(uv.x), approach(uv.y)]),
-                support_normal(on, side, t),
-            ) else {
+            let Some(jet) = patch
+                .jet::<1>([uv.x, uv.y], [approach(uv.x), approach(uv.y)])
+                .ok()
+            else {
+                continue;
+            };
+            let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+                continue;
+            };
+            let Some(n) = Vec3::from(su).cross(Vec3::from(sv)).normalized() else {
                 continue;
             };
             let n = n.as_vec();

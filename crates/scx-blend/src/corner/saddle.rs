@@ -921,10 +921,25 @@ pub(crate) fn saddle(
         {
             continue;
         }
+        let g2_rolling = opts.corner_style(c.vertex()) == crate::CornerChoice::RollingBall
+            && !c.blended().is_empty()
+            && c.blended().iter().all(|&e| super::g2_round(plan, asks, e));
         let found = if c.others().is_empty() {
-            let overflow =
-                overflowing_odd(body, plan, asks, c.vertex(), c.blended(), tol, budget, stop)?;
-            candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow)
+            let overflow = if g2_rolling {
+                None
+            } else {
+                overflowing_odd(body, plan, asks, c.vertex(), c.blended(), tol, budget, stop)?
+            };
+            candidate(
+                body,
+                plan,
+                asks,
+                c.vertex(),
+                c.blended(),
+                tol,
+                overflow,
+                g2_rolling,
+            )
         } else {
             None
         };
@@ -1208,6 +1223,7 @@ fn overflowing_odd(
 /// The corner at `v` of the three asked edges `blended` read as a saddle corner, with its odd
 /// round's setback along each of the pair (`R cot(theta)`, or [`leaning_setbacks`]); `None` where it is not one (module docs).
 /// `overflow` is the corner's [`overflowing_odd`] slot.
+#[allow(clippy::too_many_arguments)]
 fn candidate(
     body: &Brep,
     plan: &Plan,
@@ -1216,6 +1232,7 @@ fn candidate(
     blended: &[EdgeId],
     tol: f64,
     overflow: Option<usize>,
+    g2_rolling: bool,
 ) -> Option<Candidate> {
     let &[e0, e1, e2] = blended else {
         return None;
@@ -1227,7 +1244,7 @@ fn candidate(
     let stored = edges.iter().all(|&e| plane_round(body, e));
     let mut read: Vec<(f64, Vec3, [FaceId; 2], bool)> = Vec::with_capacity(3);
     for &e in &edges {
-        if !ball_round(plan, asks, e) {
+        if !(ball_round(plan, asks, e) || (g2_rolling && super::g2_round(plan, asks, e))) {
             return None;
         }
         let r = size_of(plan, asks, e).map(Length::mm)?;
@@ -1251,6 +1268,9 @@ fn candidate(
     let concave = [c0, c1, c2];
     let concaves = concave.iter().filter(|&&c| c).count();
     let mixed = concaves == 1 || concaves == 2;
+    if g2_rolling && (!stored || !mixed) {
+        return None;
+    }
     // beside nets one convexity and unequal radii alone (module docs)
     if !stored && (mixed || overflow.is_some()) {
         return None;
@@ -1303,7 +1323,8 @@ fn candidate(
         return None;
     }
     // both convexities: at or past the fold, or with the odd edge's other corner
-    let companion = mixed && {
+    // (G2 rolling-ball has no one-pass ring torus, so it always takes the 2-pass saddle)
+    let companion = mixed && !g2_rolling && {
         let fold = r * sin_t / (1.0 - sin_t);
         !(big_r >= fold * (1.0 - FOLD_MARGIN))
     };

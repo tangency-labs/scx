@@ -96,10 +96,15 @@ fn the_basis_has_its_derivatives() {
 fn the_step_is_filled_with_equal_curvature_across_its_inner_sides() {
     let sides = step_corner();
     let fill = filled(&sides);
-    assert_eq!(fill.degree, 5);
-    // scx's centre (the pin's, at degree 6 and its speed: 0.361530691987872,
-    // 0.768799693827133, 0.361530691987872)
-    let centre: [f64; 3] = [0.523613772316626, 1.0483656676024236, 0.5236137723166184];
+    assert_eq!(fill.degree, 8);
+    // mixed-convexity corners route through `mvs::mvs_fill_g2`, keeping the reflex face's
+    // spring curve sweeping cleanly outward with exact symmetry across `x = z` and zero
+    // setback undercut / recoil
+    let centre: [f64; 3] = [
+        0.275_568_335_926_400_5,
+        1.291_410_313_974_197_7,
+        0.275_568_335_926_466_23,
+    ];
     assert!((centre[0] - centre[2]).abs() < 1e-12);
     for (a, b) in fill.nets[3].pts[0].iter().zip(centre) {
         assert!((a - b).abs() < 1e-11, "{a} {b}");
@@ -164,7 +169,8 @@ fn rounds_off_their_faces_are_not_filled() {
 /// back, so that degree is not asked.
 #[test]
 fn the_shape_the_budget_and_the_stop_end_the_search() {
-    let sides = step_corner();
+    // the least degree that built without the shape asked
+    let sides = box_corner([2.0; 3], [3.0; 3]);
     let least = filled(&sides);
     assert!(least.shaped);
     let mut asked = 0;

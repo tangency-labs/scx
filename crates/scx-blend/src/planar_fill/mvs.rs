@@ -26,10 +26,10 @@ use scx_num::matrix::Matrix;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 
 use super::{
-    ACROSS, FacePlane, FillSide, HomNet, MOST, PlanarFill, PlanarFillRefusal, Work, algebra,
-    bilinear_quad, central_quads, certify, clear_of_faces, column_places, combine, graph, line,
-    monomials, powers, product, rail_end, raised, regular_ngon, saddle, scaled_row, shift_sides,
-    with_next,
+    ACROSS, FacePlane, FillSide, FillTopology, HomNet, MOST, PlanarFill, PlanarFillRefusal, Work,
+    algebra, bilinear_quad, central_quads, certify, clear_of_faces, column_places, combine, graph,
+    line, monomials, powers, product, rail_end, raised, regular_ngon, saddle, scaled_row,
+    shift_sides, with_next,
 };
 use crate::fill::{FillError, defect};
 
@@ -978,5 +978,6 @@ pub(super) fn at_degree(
         surfaces,
         degree: d,
         shaped,
+        topology: FillTopology::SetbackAndInterior,
     })
 }

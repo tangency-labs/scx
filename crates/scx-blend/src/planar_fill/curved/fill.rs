@@ -143,6 +143,10 @@ pub(crate) struct CurvedInput<'a> {
     /// `m + 1`, `j1`, `j2` its homogeneous derivatives along by its rails' mean arc length,
     /// toward the corner), world coordinates.
     pub jets: &'a [[Vec<[f64; 4]>; 3]],
+    /// Optional exact `[h0, h1]` boundary row overrides (e.g. degree-7 `Section::Smooth`
+    /// sections and their exact rigid-motion velocities when `Order2Fill::MinimumVariation`
+    /// fills a G2 or mixed G1+G2 corner beside curved faces).
+    pub override_rows: Option<&'a [Option<[Vec<[f64; 4]>; 2]>]>,
     /// The tolerance a rail end is on its face within.
     pub tol: f64,
     /// Whether the certificate must hold by more than its rounding (the growth's trial).
@@ -283,9 +287,20 @@ pub(crate) fn curved_fill(
     };
 
     // each round's end section and its derivative across it from its geometry
+    // (or the exact override rows for `Section::Smooth` rounds under MinimumVariation).
     let mut rounds = Vec::with_capacity(n);
     for (m, [j0, j1, _]) in raw.iter().enumerate() {
-        let [h0, h1] = geometric_rows(j0, j1, m)?;
+        let [h0, h1] = match input
+            .override_rows
+            .and_then(|ov| ov.get(m))
+            .and_then(Option::as_ref)
+        {
+            Some([oh0, oh1]) => [
+                oh0.iter().copied().map(shift).collect(),
+                oh1.iter().copied().map(shift).collect(),
+            ],
+            None => geometric_rows(j0, j1, m)?,
+        };
         let q = h0.len().checked_sub(1).ok_or(defect("an empty row"))?;
         let mut ends = [Point3::ORIGIN; 2];
         let mut dirs = [Vec3::ZERO; 2];
@@ -486,8 +501,9 @@ pub(crate) fn curved_fill(
         strict.factor,
     )?;
     let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
-    let QpOutcome::Solved(t) = solve.outcome else {
-        return not_certified();
+    let t = match solve.outcome {
+        QpOutcome::Solved(t) => t,
+        _ => return not_certified(),
     };
     let y = combine(origin, &directions, &t);
     let nets = patches

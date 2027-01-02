@@ -2260,6 +2260,9 @@ pub(crate) struct Points {
     /// Area thresholds that reproduce a flat display's refinement walk.
     pub(crate) flat_areas: Option<crate::face::FlatAreas>,
     pub(crate) structured: Option<Structured>,
+    /// Pre-built structured tensor-product quad triangles for a sampled quad patch whose opposite
+    /// boundary sides carry matching parameter stations.
+    pub(crate) quad_tris: Option<Vec<[u32; 3]>>,
     /// A proved round to a point, available only before the first triangulation.
     pub(crate) sections: Option<Box<Sections>>,
     /// The units each round to a point has taken in its sections, over every round of the
@@ -4244,6 +4247,7 @@ pub(crate) fn refine(
     let mut shaping = s.shape;
     if let Some(min) = s.fan
         && s.fans.is_empty()
+        && s.quad_tris.is_none()
         && has_pole
     {
         let holds = |c: &Corners| {
@@ -4319,6 +4323,7 @@ pub(crate) fn refine(
         loop {
             stop.check()?;
             let sections = s.sections.take();
+            let quad_tris = s.quad_tris.take();
             let panels = sections
                 .as_ref()
                 .map(|r| {
@@ -4353,6 +4358,10 @@ pub(crate) fn refine(
             // Keep the strip even where a rung needs splitting.
             let l = live.get_or_insert_default();
             tris = if let Some(t) = panels {
+                t
+            } else if let Some(t) = quad_tris {
+                fallback = None;
+                budget.charge(t.len() as u64)?;
                 t
             } else if let Some(cdt) = l.cdt.as_mut() {
                 s.advance(cdt, budget).map_err(failed)?;
@@ -6721,6 +6730,737 @@ fn structured(
     }
     clear_of_contacts(s, [(&lu, boxes[0]), (&lv, boxes[1])], &mut out);
     Some(out)
+}
+
+/// Builds a structured tensor-product quad triangulation for a sampled quad face where at least
+/// one pair of opposite boundary sides carries matching parameter stations (and all four sides
+/// share the corner vertices and advance strictly along their box edges).
+///
+/// - When both opposite pairs match (`bot ≈ top` in `u` and `left ≈ right` in `v`), emits the
+///   exact `M × N` tensor-product quad grid with consistent diagonals.
+/// - When one pair matches (e.g., matching G2 section stations `left ≈ right` in `v`, while the
+///   inner and outer curved rails `bot`/`top` differ in `u` count), keeps every interior row
+///   aligned on the matched `v` stations using the denser rail's interior `u` stations, and
+///   stitches the first and last bands with a strictly counter-clockwise monotone zip.
+///
+/// Returns `Ok(true)` when the structured grid was placed into `s` (its interior vertices appended
+/// and its triangles stored in `s.quad_tris`), or `Ok(false)` (leaving `s` unchanged) when the face
+/// is not eligible or any triangle fails orientation or `bound`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn structured_quad(
+    s: &mut Points,
+    surface: &Surface,
+    lo: Point2,
+    hi: Point2,
+    is_extrusion: bool,
+    bound: &dyn Fn(&Corners) -> Option<Held>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TessError> {
+    if !s.point_loops.is_empty() || !s.creases.is_empty() {
+        return Ok(false);
+    }
+    let Some(q) = quad(s, lo, hi) else {
+        return Ok(false);
+    };
+    let [bot, right, top, left] = &q.sides;
+    let (m0, m1, n0, n1) = (bot.len(), top.len(), left.len(), right.len());
+    if m0 < 2 || m1 < 2 || n0 < 2 || n1 < 2 {
+        return Ok(false);
+    }
+    // Corners must agree between adjacent sides.
+    if bot.first() != left.first()
+        || bot.last() != right.first()
+        || top.first() != left.last()
+        || top.last() != right.last()
+    {
+        return Ok(false);
+    }
+    let uv = |k: usize| s.uv.get(k).copied();
+    let coords = |chain: &[usize], use_x: bool| -> Option<Vec<f64>> {
+        let mut out = Vec::with_capacity(chain.len());
+        for &k in chain {
+            let p = uv(k)?;
+            out.push(if use_x { p.x } else { p.y });
+        }
+        if out.windows(2).any(|w| matches!(w, [a, b] if a >= b)) {
+            return None;
+        }
+        Some(out)
+    };
+    let (Some(u_bot), Some(u_top), Some(v_left), Some(v_right)) = (
+        coords(bot, true),
+        coords(top, true),
+        coords(left, false),
+        coords(right, false),
+    ) else {
+        return Ok(false);
+    };
+    let eps_u = (hi.x - lo.x) * 1e-9;
+    let eps_v = (hi.y - lo.y) * 1e-9;
+    let match_u = m0 == m1
+        && u_bot
+            .iter()
+            .zip(&u_top)
+            .all(|(a, b)| (a - b).abs() <= eps_u);
+    let match_v = n0 == n1
+        && v_left
+            .iter()
+            .zip(&v_right)
+            .all(|(a, b)| (a - b).abs() <= eps_v);
+    if !match_u && !match_v {
+        return Ok(false);
+    }
+    // Orient so the matched cross-section stations run along `v` (`row_idx`), and the possibly
+    // varying rail stations run along `u`.
+    let swap = !match_v;
+    let (low_ids, high_ids, low_c, high_c, side_a_ids, side_b_ids, cross_c) = if swap {
+        (left, right, &v_left, &v_right, bot, top, &u_bot)
+    } else {
+        (bot, top, &u_bot, &u_top, left, right, &v_left)
+    };
+    let same_along = if swap { match_v } else { match_u };
+    let inner_c: &[f64] = if same_along || low_c.len() >= high_c.len() {
+        low_c.get(1..low_c.len() - 1).unwrap_or(&[])
+    } else {
+        high_c.get(1..high_c.len() - 1).unwrap_or(&[])
+    };
+    let n_rows = cross_c.len();
+    let n_inner_cols = inner_c.len();
+    let n_cols = n_inner_cols + 2;
+    // On a non-extrusion surface (e.g., a multi-section loft whose side edges are straight
+    // 2-vertex segments), a zero-interior-vertex strip would ignore interior section curvature
+    // or knot lines. Require interior stations in both parameter directions unless the surface
+    // is a straight extrusion.
+    if !is_extrusion && (n_rows <= 2 || n_cols <= 2) {
+        return Ok(false);
+    }
+    if n_cols.saturating_mul(n_rows) > crate::sampled::MAX_GRID {
+        return Ok(false);
+    }
+    let (Some(&low_first), Some(&low_last)) = (low_c.first(), low_c.last()) else {
+        return Ok(false);
+    };
+    // Build vertex index rows: row 0 is `low_ids`, row `n_rows - 1` is `high_ids`, and interior
+    // rows `1..n_rows - 1` hold `[side_a_ids[j], interior..., side_b_ids[j]]`.
+    let saved = s.uv.len();
+    let mut rows: Vec<Vec<u32>> = Vec::with_capacity(n_rows);
+    let mut rows_c: Vec<Vec<f64>> = Vec::with_capacity(n_rows);
+    rows.push(low_ids.iter().map(|&k| k as u32).collect());
+    rows_c.push(low_c.clone());
+    for j in 1..n_rows - 1 {
+        let (Some(&v), Some(&sa), Some(&sb)) =
+            (cross_c.get(j), side_a_ids.get(j), side_b_ids.get(j))
+        else {
+            rollback_to(s, saved);
+            return Ok(false);
+        };
+        let mut r = Vec::with_capacity(n_cols);
+        let mut rc = Vec::with_capacity(n_cols);
+        r.push(sa as u32);
+        rc.push(low_first);
+        for &u in inner_c {
+            if let Err(e) = stop
+                .check()
+                .map_err(TessError::from)
+                .and_then(|()| budget.charge(1).map_err(TessError::from))
+            {
+                rollback_to(s, saved);
+                return Err(e);
+            }
+            let Ok(id) = u32::try_from(s.uv.len()) else {
+                rollback_to(s, saved);
+                return Ok(false);
+            };
+            let p = if swap {
+                Point2::new(v, u)
+            } else {
+                Point2::new(u, v)
+            };
+            s.push(p, surface.point(p), None, false);
+            r.push(id);
+            rc.push(u);
+        }
+        r.push(sb as u32);
+        rc.push(low_last);
+        rows.push(r);
+        rows_c.push(rc);
+    }
+    rows.push(high_ids.iter().map(|&k| k as u32).collect());
+    rows_c.push(high_c.clone());
+
+    let mut tris =
+        Vec::with_capacity(2 * (n_rows - 1) * (n_cols.max(low_c.len()).max(high_c.len()) - 1));
+    let mut push_tri = |a: u32, b: u32, c: u32| {
+        if swap {
+            tris.push([a, c, b]);
+        } else {
+            tris.push([a, b, c]);
+        }
+    };
+    let tol_along = if swap { eps_v } else { eps_u };
+    for j in 0..n_rows - 1 {
+        let (Some(r0), Some(r1), Some(c0), Some(c1)) = (
+            rows.get(j),
+            rows.get(j + 1),
+            rows_c.get(j),
+            rows_c.get(j + 1),
+        ) else {
+            rollback_to(s, saved);
+            return Ok(false);
+        };
+        if r0.len() == r1.len() && c0.iter().zip(c1).all(|(a, b)| (a - b).abs() <= tol_along) {
+            for i in 0..r0.len() - 1 {
+                if let (Some(&a), Some(&b), Some(&c), Some(&d)) =
+                    (r0.get(i), r0.get(i + 1), r1.get(i + 1), r1.get(i))
+                {
+                    push_tri(a, b, c);
+                    push_tri(a, c, d);
+                }
+            }
+        } else {
+            let (mut a, mut b) = (0usize, 0usize);
+            while a + 1 < r0.len() || b + 1 < r1.len() {
+                let (Some(&ra), Some(&rb)) = (r0.get(a), r1.get(b)) else {
+                    rollback_to(s, saved);
+                    return Ok(false);
+                };
+                let advance_a =
+                    b + 1 == r1.len() || (a + 1 < r0.len() && c0.get(a + 1) <= c1.get(b + 1));
+                if advance_a {
+                    let Some(&ra1) = r0.get(a + 1) else {
+                        rollback_to(s, saved);
+                        return Ok(false);
+                    };
+                    push_tri(ra, ra1, rb);
+                    a += 1;
+                } else {
+                    let Some(&rb1) = r1.get(b + 1) else {
+                        rollback_to(s, saved);
+                        return Ok(false);
+                    };
+                    push_tri(ra, rb1, rb);
+                    b += 1;
+                }
+            }
+        }
+    }
+    // Verify orientation and chord/normal bound on every triangle; fall back cleanly on failure.
+    let ok = match tris_hold(s, &tris, bound, budget, stop) {
+        Ok(ok) => ok,
+        Err(e) => {
+            rollback_to(s, saved);
+            return Err(e);
+        }
+    };
+    if !ok {
+        rollback_to(s, saved);
+        return Ok(false);
+    }
+    s.quad_tris = Some(tris);
+    Ok(true)
+}
+
+/// Zips two strictly `x`-monotone chains (`bot` below `top`, both ascending in `x`) into CCW
+/// triangles, preserving both chains verbatim.
+fn zip_x(
+    bot: &[u32],
+    bot_x: &[f64],
+    top: &[u32],
+    top_x: &[f64],
+    emit: &mut impl FnMut(u32, u32, u32),
+) {
+    let (mut a, mut b) = (0usize, 0usize);
+    while a + 1 < bot.len() || b + 1 < top.len() {
+        if b + 1 == top.len() || (a + 1 < bot.len() && bot_x[a + 1] <= top_x[b + 1]) {
+            emit(bot[a], bot[a + 1], top[b]);
+            a += 1;
+        } else {
+            emit(bot[a], top[b + 1], top[b]);
+            b += 1;
+        }
+    }
+}
+
+/// Zips two strictly `y`-monotone chains (`left` to the left of `right`, both ascending in `y`)
+/// into CCW triangles, preserving both chains verbatim.
+fn zip_y(
+    left: &[u32],
+    left_y: &[f64],
+    right: &[u32],
+    right_y: &[f64],
+    emit: &mut impl FnMut(u32, u32, u32),
+) {
+    let (mut a, mut b) = (0usize, 0usize);
+    while a + 1 < left.len() || b + 1 < right.len() {
+        if b + 1 == right.len() || (a + 1 < left.len() && left_y[a + 1] <= right_y[b + 1]) {
+            emit(left[a], right[b], left[a + 1]);
+            a += 1;
+        } else {
+            emit(left[a], right[b], right[b + 1]);
+            b += 1;
+        }
+    }
+}
+
+/// Validates that every triangle in `tris` is strictly CCW in `uv` and passes `bound`,
+/// charging `budget` and polling `stop` for every triangle checked.
+fn tris_hold(
+    s: &Points,
+    tris: &[[u32; 3]],
+    bound: &dyn Fn(&Corners) -> Option<Held>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TessError> {
+    if tris.is_empty() {
+        return Ok(false);
+    }
+    for &t in tris {
+        stop.check()?;
+        budget.charge(1)?;
+        let Some(p0) = s.uv.get(t[0] as usize).copied() else {
+            return Ok(false);
+        };
+        let Some(p1) = s.uv.get(t[1] as usize).copied() else {
+            return Ok(false);
+        };
+        let Some(p2) = s.uv.get(t[2] as usize).copied() else {
+            return Ok(false);
+        };
+        if !(scx_num::predicates::orient2d(p0, p1, p2).is_gt()
+            && corners(s, t).is_some_and(|c| bound(&c).is_some()))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Rolls back points appended to `s` after `saved`.
+fn rollback_to(s: &mut Points, saved: usize) {
+    while s.uv.len() > saved {
+        s.pop();
+    }
+}
+
+/// Builds a watertight, boundary-conforming structured mesh for a trimmed straight-extruded face
+/// (e.g., mitred, obliquely cut, or split-rail straight G2 blends where [`quad`] fails).
+///
+/// Works in canonical `(x, y)` coordinates with `x` along the straight ruling axis `axis` and `y`
+/// along the curved cross-section axis. Preserves every boundary vertex and edge segment
+/// untouched (zero boundary splits, 100% watertight with adjacent faces), places aligned interior
+/// ruling columns strictly inside the end trims' open `x`-window, emits pure structured quads
+/// across the core, and stitches all four sides with strictly CCW monotone zips/fans.
+///
+/// Returns `Ok(true)` when the mesh was placed in `s.quad_tris`, or `Ok(false)` leaving `s` untouched.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn structured_extrusion(
+    s: &mut Points,
+    surface: &Surface,
+    axis: ParamAxis,
+    sampled: &[Vec<f64>; 2],
+    use_ext_lines: bool,
+    bound: &dyn Fn(&Corners) -> Option<Held>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TessError> {
+    let [(from, to)] = s.rings.as_slice() else {
+        return Ok(false);
+    };
+    if !s.point_loops.is_empty() || !s.creases.is_empty() {
+        return Ok(false);
+    }
+    let swap = axis == ParamAxis::V;
+    let mut ring: Vec<usize> = match s.order.get(*from..*to) {
+        Some(slice) => slice.iter().map(|&k| k as usize).collect(),
+        None => return Ok(false),
+    };
+    let n = ring.len();
+    if n < 3 {
+        return Ok(false);
+    }
+    if swap {
+        ring.reverse();
+    }
+    let canon = |k: usize| -> Option<Point2> {
+        let p = s.uv.get(k).copied()?;
+        Some(if swap { Point2::new(p.y, p.x) } else { p })
+    };
+    let mut pts = Vec::with_capacity(n);
+    for &k in &ring {
+        let Some(p) = canon(k) else {
+            return Ok(false);
+        };
+        pts.push(p);
+    }
+    // Verify CCW winding in canonical coordinates.
+    let mut area2 = 0.0;
+    for i in 0..n {
+        let p = pts[i];
+        let q = pts[(i + 1) % n];
+        area2 += p.x * q.y - q.x * p.y;
+    }
+    if !(area2.is_finite() && area2 > 0.0) {
+        return Ok(false);
+    }
+    let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut y_min, mut y_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &p in &pts {
+        x_min = x_min.min(p.x);
+        x_max = x_max.max(p.x);
+        y_min = y_min.min(p.y);
+        y_max = y_max.max(p.y);
+    }
+    let ext_x = x_max - x_min;
+    let ext_y = y_max - y_min;
+    if !(ext_x > 0.0 && ext_y > 0.0 && ext_x.is_finite() && ext_y.is_finite()) {
+        return Ok(false);
+    }
+    let eps_y = ext_y * 1e-5;
+    let eps_x = ext_x * 1e-5;
+
+    // Partition the single CCW loop into:
+    //   bot: contiguous run near y_min, ascending x
+    //   right: ascending y from bot.last() to top.last()
+    //   top: contiguous run near y_max, ascending x
+    //   left: ascending y from bot.first() to top.first()
+    let is_bot = |i: usize| pts[i].y <= y_min + eps_y;
+    let is_top = |i: usize| pts[i].y >= y_max - eps_y;
+    let Some(bot_seed) = (0..n).find(|&i| is_bot(i)) else {
+        return Ok(false);
+    };
+    let mut bot_start = bot_seed;
+    let mut steps = 0;
+    while is_bot((bot_start + n - 1) % n) && steps < n {
+        bot_start = (bot_start + n - 1) % n;
+        steps += 1;
+    }
+    let mut bot_idx = vec![bot_start];
+    let mut cur = (bot_start + 1) % n;
+    while is_bot(cur) && bot_idx.len() < n {
+        bot_idx.push(cur);
+        cur = (cur + 1) % n;
+    }
+    let bot_end = *bot_idx.last().unwrap_or(&bot_start);
+
+    // Find top run similarly (must be disjoint from bot).
+    let Some(top_seed) = (0..n).find(|&i| is_top(i) && !is_bot(i)) else {
+        return Ok(false);
+    };
+    let mut top_start = top_seed;
+    steps = 0;
+    while is_top((top_start + n - 1) % n) && steps < n {
+        top_start = (top_start + n - 1) % n;
+        steps += 1;
+    }
+    let mut top_ccw = vec![top_start];
+    cur = (top_start + 1) % n;
+    while is_top(cur) && top_ccw.len() < n {
+        top_ccw.push(cur);
+        cur = (cur + 1) % n;
+    }
+    let top_end = *top_ccw.last().unwrap_or(&top_start);
+
+    // Walk CCW from bot_end -> top_start (right chain, ascending y) and from top_end -> bot_start
+    // (reversed to left chain, ascending y).
+    let mut right_idx = vec![bot_end];
+    cur = (bot_end + 1) % n;
+    while cur != top_start {
+        if right_idx.len() >= n {
+            return Ok(false);
+        }
+        right_idx.push(cur);
+        cur = (cur + 1) % n;
+    }
+    right_idx.push(top_start);
+
+    let mut left_ccw = vec![top_end];
+    cur = (top_end + 1) % n;
+    while cur != bot_start {
+        if left_ccw.len() >= n {
+            return Ok(false);
+        }
+        left_ccw.push(cur);
+        cur = (cur + 1) % n;
+    }
+    left_ccw.push(bot_start);
+    left_ccw.reverse();
+    let left_idx = left_ccw;
+
+    // Top in ascending x (reversed from CCW order).
+    let mut top_idx = top_ccw;
+    top_idx.reverse();
+
+    // Ensure every vertex in the loop was visited exactly once across the 4 chains.
+    if bot_idx.len() + top_idx.len() + left_idx.len() + right_idx.len() - 4 != n {
+        return Ok(false);
+    }
+    // Check strict monotonicity along all four chains.
+    if bot_idx.windows(2).any(|w| pts[w[0]].x >= pts[w[1]].x)
+        || top_idx.windows(2).any(|w| pts[w[0]].x >= pts[w[1]].x)
+        || left_idx.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
+        || right_idx.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
+    {
+        return Ok(false);
+    }
+
+    let bot_ids: Vec<u32> = bot_idx.iter().map(|&i| ring[i] as u32).collect();
+    let top_ids: Vec<u32> = top_idx.iter().map(|&i| ring[i] as u32).collect();
+    let left_ids: Vec<u32> = left_idx.iter().map(|&i| ring[i] as u32).collect();
+    let right_ids: Vec<u32> = right_idx.iter().map(|&i| ring[i] as u32).collect();
+    let bot_x: Vec<f64> = bot_idx.iter().map(|&i| pts[i].x).collect();
+    let top_x: Vec<f64> = top_idx.iter().map(|&i| pts[i].x).collect();
+    let left_y: Vec<f64> = left_idx.iter().map(|&i| pts[i].y).collect();
+    let right_y: Vec<f64> = right_idx.iter().map(|&i| pts[i].y).collect();
+
+    let (ext_lines, cross_lines) = if swap {
+        (&sampled[1], &sampled[0])
+    } else {
+        (&sampled[0], &sampled[1])
+    };
+
+    // Open x-window strictly inside both end trims so interior columns never touch or cross them.
+    let left_max_x = left_idx
+        .iter()
+        .map(|&i| pts[i].x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let right_min_x = right_idx
+        .iter()
+        .map(|&i| pts[i].x)
+        .fold(f64::INFINITY, f64::min);
+    let margin_x = eps_x.max(ext_x * 1e-4);
+
+    // Build interior x-columns from split-rail vertices (and sampled extrusion lines only when
+    // an explicit maximum edge length is requested; straight rulings have zero curvature).
+    let mut x_cols: Vec<f64> = Vec::new();
+    let open = left_max_x + margin_x < right_min_x - margin_x;
+    if open {
+        if use_ext_lines {
+            for &x in ext_lines {
+                if x > left_max_x + margin_x && x < right_min_x - margin_x {
+                    x_cols.push(x);
+                }
+            }
+        }
+        if bot_x.len() > 2 {
+            for &x in &bot_x[1..bot_x.len() - 1] {
+                if x > left_max_x + margin_x && x < right_min_x - margin_x {
+                    x_cols.push(x);
+                }
+            }
+        }
+        if top_x.len() > 2 {
+            for &x in &top_x[1..top_x.len() - 1] {
+                if x > left_max_x + margin_x && x < right_min_x - margin_x {
+                    x_cols.push(x);
+                }
+            }
+        }
+        x_cols.sort_by(f64::total_cmp);
+        let mut dedup: Vec<f64> = Vec::with_capacity(x_cols.len());
+        for x in x_cols {
+            if dedup.last().is_none_or(|&prev| x - prev >= margin_x) {
+                dedup.push(x);
+            }
+        }
+        x_cols = dedup;
+        if x_cols.is_empty() && (bot_ids.len() > 2 || top_ids.len() > 2) {
+            x_cols.push(0.5 * (left_max_x + right_min_x));
+        }
+    }
+
+    // Build interior y-stations for columns.
+    let y_lo_in = bot_idx
+        .iter()
+        .map(|&i| pts[i].y)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .max(left_y[0])
+        .max(right_y[0]);
+    let y_hi_in = top_idx
+        .iter()
+        .map(|&i| pts[i].y)
+        .fold(f64::INFINITY, f64::min)
+        .min(left_y[left_y.len() - 1])
+        .min(right_y[right_y.len() - 1]);
+    let margin_y = eps_y.max(ext_y * 1e-4);
+    let mut y_rows: Vec<f64> = Vec::new();
+    let ends_match = left_y.len() == right_y.len()
+        && left_y
+            .iter()
+            .zip(&right_y)
+            .all(|(a, b)| (a - b).abs() <= margin_y);
+    if ends_match && left_y.len() > 2 {
+        for &y in &left_y[1..left_y.len() - 1] {
+            if y > y_lo_in + margin_y && y < y_hi_in - margin_y {
+                y_rows.push(y);
+            }
+        }
+    } else {
+        for &y in cross_lines {
+            if y > y_lo_in + margin_y && y < y_hi_in - margin_y {
+                y_rows.push(y);
+            }
+        }
+        if y_rows.is_empty() {
+            let denser = if left_y.len() >= right_y.len() {
+                &left_y
+            } else {
+                &right_y
+            };
+            for &y in &denser[1..denser.len().saturating_sub(1)] {
+                if y > y_lo_in + margin_y && y < y_hi_in - margin_y {
+                    y_rows.push(y);
+                }
+            }
+        }
+        if y_rows.is_empty() && y_hi_in - y_lo_in > 2.0 * margin_y {
+            y_rows.push(0.5 * (y_lo_in + y_hi_in));
+        }
+    }
+    let mut y_dedup: Vec<f64> = Vec::with_capacity(y_rows.len());
+    for y in y_rows {
+        if y_dedup.last().is_none_or(|&prev| y - prev >= margin_y) {
+            y_dedup.push(y);
+        }
+    }
+    y_rows = y_dedup;
+
+    // Without interior columns, only handle the clean 2-vertex-rail case directly with zip_y.
+    if x_cols.is_empty() && (bot_ids.len() > 2 || top_ids.len() > 2) {
+        return Ok(false);
+    }
+
+    let saved = s.uv.len();
+    let mut tris = Vec::new();
+    let mut emit = |a: u32, b: u32, c: u32| {
+        if swap {
+            tris.push([a, c, b]);
+        } else {
+            tris.push([a, b, c]);
+        }
+    };
+
+    if x_cols.is_empty() || y_rows.is_empty() {
+        // Direct monotone zip between left and right end chains.
+        // If bot or top has length 1 (sharp oblique tip), both ends share the vertex naturally;
+        // if length 2, emit the single bottom/top edge triangle implicitly via zip_y? Only when
+        // bot/top are single vertices or matched: insert one midpoint column if needed.
+        if bot_ids.len() == 2 && top_ids.len() == 2 {
+            // Left chain starts at bot[0], right starts at bot[1] -> seam is bot[0]..bot[1].
+            zip_y(&left_ids, &left_y, &right_ids, &right_y, &mut emit);
+        } else {
+            return Ok(false);
+        }
+    } else {
+        if x_cols.len().saturating_mul(y_rows.len()) > crate::sampled::MAX_GRID {
+            return Ok(false);
+        }
+        // Create interior column grid `cols[c][r]`.
+        let mut cols: Vec<Vec<u32>> = Vec::with_capacity(x_cols.len());
+        for &x in &x_cols {
+            let mut col = Vec::with_capacity(y_rows.len());
+            for &y in &y_rows {
+                if let Err(e) = stop
+                    .check()
+                    .map_err(TessError::from)
+                    .and_then(|()| budget.charge(1).map_err(TessError::from))
+                {
+                    rollback_to(s, saved);
+                    return Err(e);
+                }
+                let Ok(id) = u32::try_from(s.uv.len()) else {
+                    rollback_to(s, saved);
+                    return Ok(false);
+                };
+                let p = if swap {
+                    Point2::new(y, x)
+                } else {
+                    Point2::new(x, y)
+                };
+                s.push(p, surface.point(p), None, false);
+                col.push(id);
+            }
+            cols.push(col);
+        }
+        let n_cols = cols.len();
+        let n_rows = y_rows.len();
+
+        // Pure structured quads across the interior core.
+        for c in 0..n_cols - 1 {
+            for r in 0..n_rows - 1 {
+                let (a, b, d, e) = (
+                    cols[c][r],
+                    cols[c + 1][r],
+                    cols[c + 1][r + 1],
+                    cols[c][r + 1],
+                );
+                emit(a, b, d);
+                emit(a, d, e);
+            }
+        }
+
+        // Bottom strip: fan outer ends, zip middle to inner_bot.
+        let inner_bot: Vec<u32> = (0..n_cols).map(|c| cols[c][0]).collect();
+        let b_left = bot_x.iter().rposition(|&x| x <= x_cols[0]).unwrap_or(0);
+        let b_right = bot_x
+            .iter()
+            .position(|&x| x >= x_cols[n_cols - 1])
+            .unwrap_or(bot_x.len() - 1)
+            .max(b_left);
+        for k in 0..b_left {
+            emit(bot_ids[k], bot_ids[k + 1], inner_bot[0]);
+        }
+        zip_x(
+            &bot_ids[b_left..=b_right],
+            &bot_x[b_left..=b_right],
+            &inner_bot,
+            &x_cols,
+            &mut emit,
+        );
+        for k in b_right..bot_ids.len() - 1 {
+            emit(bot_ids[k], bot_ids[k + 1], inner_bot[n_cols - 1]);
+        }
+
+        // Top strip: fan outer ends, zip middle to inner_top.
+        let inner_top: Vec<u32> = (0..n_cols).map(|c| cols[c][n_rows - 1]).collect();
+        let t_left = top_x.iter().rposition(|&x| x <= x_cols[0]).unwrap_or(0);
+        let t_right = top_x
+            .iter()
+            .position(|&x| x >= x_cols[n_cols - 1])
+            .unwrap_or(top_x.len() - 1)
+            .max(t_left);
+        for k in 0..t_left {
+            emit(top_ids[k + 1], top_ids[k], inner_top[0]);
+        }
+        zip_x(
+            &inner_top,
+            &x_cols,
+            &top_ids[t_left..=t_right],
+            &top_x[t_left..=t_right],
+            &mut emit,
+        );
+        for k in t_right..top_ids.len() - 1 {
+            emit(top_ids[k + 1], top_ids[k], inner_top[n_cols - 1]);
+        }
+
+        // Left and right strips: monotone y-zips against col[0] and col[n_cols - 1].
+        zip_y(&left_ids, &left_y, &cols[0], &y_rows, &mut emit);
+        zip_y(&cols[n_cols - 1], &y_rows, &right_ids, &right_y, &mut emit);
+    }
+
+    let ok = match tris_hold(s, &tris, bound, budget, stop) {
+        Ok(ok) => ok,
+        Err(e) => {
+            rollback_to(s, saved);
+            return Err(e);
+        }
+    };
+    if !ok {
+        rollback_to(s, saved);
+        return Ok(false);
+    }
+    s.quad_tris = Some(tris);
+    Ok(true)
 }
 
 /// Takes out of `grid`, the crossings of the inner `lines` (each direction's, ascending, with

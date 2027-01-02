@@ -1,0 +1,6 @@
+name = "blend_geometry"
+version = "0.1.0"
+defaultTargets = ["BlendGeometry"]
+
+[[lean_lib]]
+name = "BlendGeometry"

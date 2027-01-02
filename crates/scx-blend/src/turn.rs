@@ -58,7 +58,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::OnSurface;
-use scx_surface::blend::{Blend, ExactRound, FeetNear, NetError, Section, SectionMemo, Size};
+use scx_surface::blend::{
+    Blend, ExactRound, FeetNear, NetError, Section, SectionMemo, Size, SmoothOrder,
+};
 use scx_surface::{
     Aim, BlendSurface, Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, GapError,
     PcurveAim, PcurveError, PcurveFit, PcurveFitError, Plane, Procedural, Short, Surface,
@@ -522,18 +524,18 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
     })
 }
 
-/// Whether the turn at `corner` is a mitre of an analytic round and a circle-section net
-/// round on one support (blend-corners5 slice 2; a curved one, row `PF1631`: the end round of
-/// a cone rib beside its root torus on a frustum): a D boss's base where the line's
-/// round is a cylinder and the far wall's (an ellipse's or a spline's extrusion) a net. The
-/// pin's `calc_nx2_vert_fillet_x_fillet` meets the two faces whatever they are; where their
-/// side rails leave at one point [`net_mitre`] meets them, the net first and the analytic
-/// round on its own surface, as it meets a net and an analytic chamfer (#19691); where they
-/// leave apart, [`net_side_turn`] (the pin's `FilletXSideFace`: the box in a torus, an
-/// upright round beside a torus round, row `PF1144`). So too where that support runs on
-/// smoothly from the one round's face into the other's at the turn (row `PF7802`, pin #37495:
-/// a flat top running on into a round just where the wall below turns), as two nets there
-/// ([`closes`]), where the rib is the line on both rounds ([`slight`]).
+/// Whether the turn at `corner` is a mitre of an analytic round and a constant-radius net
+/// round (circle or smooth section) on one support (blend-corners5 slice 2; a curved one, row
+/// `PF1631`: the end round of a cone rib beside its root torus on a frustum): a D boss's base
+/// where the line's round is a cylinder and the far wall's (an ellipse's or a spline's
+/// extrusion) a net. The pin's `calc_nx2_vert_fillet_x_fillet` meets the two faces whatever
+/// they are; where their side rails leave at one point [`net_mitre`] meets them, the net
+/// first and the analytic round on its own surface, as it meets a net and an analytic chamfer
+/// (#19691); where they leave apart, [`net_side_turn`] (the pin's `FilletXSideFace`: the box
+/// in a torus, an upright round beside a torus round, row `PF1144`). So too where that support
+/// runs on smoothly from the one round's face into the other's at the turn (row `PF7802`, pin
+/// #37495: a flat top running on into a round just where the wall below turns), as two nets
+/// there ([`closes`]), where the rib is the line on both rounds ([`slight`]).
 pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
@@ -545,9 +547,12 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
         _ => return false,
     };
     (s.shared[0] == s.shared[1] || (s.close && corner.slight()))
-        && net
-            .and_then(|e| run_of(plan, *e))
-            .is_some_and(|r| r.blend().section() == Section::Circle)
+        && net.and_then(|e| run_of(plan, *e)).is_some_and(|r| {
+            matches!(
+                r.blend().section(),
+                Section::Circle | Section::Smooth { .. }
+            )
+        })
 }
 
 /// The surface the general intersector reads for a net face (its net, which the face
@@ -1531,8 +1536,17 @@ pub(crate) fn net_mitre(
             edges: [fa, fb].map(|f| f.at_vertex(body, v)),
         };
         Retried::owing_none(
-            section_mitre(&nets, &sections, from, reach, res, budget, stop)?
-                .map_err(|reason| CornerError::SectionMitre { reason })?,
+            section_mitre(
+                &nets,
+                &sections,
+                from,
+                [true, true],
+                reach,
+                res,
+                budget,
+                stop,
+            )?
+            .map_err(|reason| CornerError::SectionMitre { reason })?,
         )
     } else {
         let da = beyond(&da, 0.25).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
@@ -1958,7 +1972,7 @@ fn side_edge_at(body: &Brep, v: VertexId, [f, g]: [FaceId; 2]) -> Option<(Curve,
 }
 
 /// Whether one of the faces at `a` and `b` is a cylinder or torus round and the other a
-/// circle-section net round ([`mixed_round_turn`]'s pair).
+/// net round (circle or smooth section; [`mixed_round_turn`]'s pair).
 pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, CornerError> {
     let round = |f: &BlendFace| {
         matches!(
@@ -1970,7 +1984,10 @@ pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<b
         f.exact.is_none()
             && matches!(&f.surface, Surface::Procedural(p) if matches!(
                 p.definition(),
-                Definition::Blend(b) if b.base().blend().section() == Section::Circle
+                Definition::Blend(b) if matches!(
+                    b.base().blend().section(),
+                    Section::Circle | Section::Smooth { .. }
+                )
             ))
     };
     let (fa, fb) = (face(all, a)?, face(all, b)?);
@@ -2129,33 +2146,21 @@ pub(crate) fn net_side_turn(
     } else {
         (tx, x)
     };
-    let row_a = row(a0).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
-    // the two nets met whole, continued past their shared rails' crossing (the pin's
-    // `calc_nx2_vert_fillet_x_fillet`, `fillet_geom/p4.rs`: the intersection of the two
-    // blend surfaces, its end nearer the large side rail's end on the sharp edge, `x`)
-    let ([sa, sb], [da, db], [a0, b0]) = nets_past_crossing(
-        [(&sa, da, a), (&sb, db, b)],
-        [a0, b0],
+    // the small side rail meets the large round past its run, on the side surface continued
+    let runs_on = beyond && runon > res.zone().mm();
+    // Two constant-radius smooth nets on one plane support whose walls have constant
+    // non-overhanging lean take the certified height-sliced section mitre up front, on their
+    // own unwidened nets (like `net_mitre`, row `PF5198`), proved or refused.
+    let side_pair = section_pair_side(
+        body,
         [fa, fb],
+        [a0, b0],
+        [a1, b1],
         x,
-        [gap, res.zone().mm()],
+        res.approx().mm(),
         budget,
         stop,
     )?;
-    let nets = Nets {
-        s: [&sa, &sb],
-        d: [da, db],
-        rails: [[&a0, a1], [&b0, b1]],
-        row_a,
-        x,
-        proofs,
-        body,
-        radius: one_radius([fa, fb]),
-        touching,
-        slow,
-        v,
-        edges: ends,
-    };
     let Retried {
         value:
             Mitre {
@@ -2167,15 +2172,71 @@ pub(crate) fn net_side_turn(
                 stands,
             },
         retried,
-    } = traced_or_marched(&nets, side_route(slow), reach, res, budget, stop)?;
+    } = if let Pair::Taken(sections, from) = side_pair {
+        let (sa, da) = net_of(fa)?;
+        let (sb, db) = net_of(fb)?;
+        let row_a = row(a0).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
+        let nets = Nets {
+            s: [&sa, &sb],
+            d: [da, db],
+            rails: [[a0, a1], [b0, b1]],
+            row_a,
+            x,
+            proofs,
+            body,
+            radius: one_radius([fa, fb]),
+            touching,
+            slow,
+            v,
+            edges: ends,
+        };
+        let side_ends_at_x = [!a_large && !runs_on, a_large && !runs_on];
+        Retried::owing_none(
+            section_mitre(
+                &nets,
+                &sections,
+                from,
+                side_ends_at_x,
+                reach,
+                res,
+                budget,
+                stop,
+            )?
+            .map_err(|reason| CornerError::SectionMitre { reason })?,
+        )
+    } else {
+        let row_a = row(a0).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
+        let ([sa, sb], [da, db], [a0, b0]) = nets_past_crossing(
+            [(&sa, da, a), (&sb, db, b)],
+            [a0, b0],
+            [fa, fb],
+            x,
+            [gap, res.zone().mm()],
+            budget,
+            stop,
+        )?;
+        let nets = Nets {
+            s: [&sa, &sb],
+            d: [da, db],
+            rails: [[&a0, a1], [&b0, b1]],
+            row_a,
+            x,
+            proofs,
+            body,
+            radius: one_radius([fa, fb]),
+            touching,
+            slow,
+            v,
+            edges: ends,
+        };
+        traced_or_marched(&nets, side_route(slow), reach, res, budget, stop)?
+    };
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
     let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
     let side_face = small_side.face;
     let side_f = body.face(side_face).ok_or(CornerError::Faces)?;
     let side_box = side_f.uv_box().ok_or(CornerError::Shape)?;
-    // the small side rail meets the large round past its run, on the side surface continued
-    let runs_on = beyond && runon > res.zone().mm();
     // the side surface continued as the pin continues it there (`adjust_concave_corner_
     // topology`'s `extended_sides(.., 10.0 * gap_dist)`, registered by
     // `add_extended_original_surface_with_map`, row `PF1726`): an analytic surface is its own
@@ -3393,8 +3454,8 @@ pub enum SectionMiss {
     NotProved,
 }
 
-/// The section two rounds of one radius on one plane share, by how far each of its points
-/// stands off the rail across the plane and how high over it.
+/// The section two rounds on one plane share, by how far each of its points stands off the
+/// rail across the plane and how high over it.
 enum Profile {
     /// The ball's circle, at the angle `θ` from the plane: `r sin θ` off, `r (1 - cos θ)` high.
     Circle,
@@ -3402,6 +3463,10 @@ enum Profile {
     /// whose sections square to the rail are straight and lean by one angle, it is one curve
     /// at every station of both.
     Smooth(Box<SmoothProfile>),
+    /// Two constant-radius smooth rounds on one plane whose heights are matched slice by slice
+    /// over their shared range (unequal radii, differing smooth orders/fullnesses, or differing
+    /// constant non-overhanging wall leans).
+    SmoothPair(Box<SmoothPair>),
 }
 
 /// The smooth section of a [`Profile`].
@@ -3415,12 +3480,154 @@ struct SmoothProfile {
     across: Vec3,
 }
 
-/// Two constant-radius rounds of one section, a circle's or a smooth one, on one plane
-/// support (the pin's `round_on_plane` and `section_pair`): their radius, their section's
-/// profile, the plane's unit normal toward the balls, and each one's rail on the plane with
-/// the side (`±1`) its section turns to, off the rail across `n × T`.
+/// Two smooth sections matched by height over a shared plane support.
+struct SmoothPair {
+    profiles: [SmoothProfile; 2],
+    /// Order exponent `p = order + 1` (G2 -> 3, G3 -> 4, G4 -> 5) for asymptotic height scaling
+    /// `h(a) ~ α a^p` near `a = 0`.
+    exps: [usize; 2],
+    /// Height `h(1.0)` over the plane of each profile at its wall foot.
+    h_max: [f64; 2],
+}
+
+/// Shifts a curve's control points so `origin` sits at the coordinate origin, eliminating
+/// constant-offset cancellation when evaluating small heights `h(a) ~ α a^p` near `a = 0`.
+fn shift_curve(curve: &NurbsCurve<3>, origin: Point3) -> Option<NurbsCurve<3>> {
+    let pts: Vec<[f64; 3]> = curve
+        .points()
+        .iter()
+        .map(|&[x, y, z]| [x - origin.x, y - origin.y, z - origin.z])
+        .collect();
+    NurbsCurve::new(
+        curve.knot_vector().clone(),
+        pts,
+        curve.weights().map(<[f64]>::to_vec),
+    )
+    .ok()
+}
+
+/// The contact-order exponent `p = order + 1` governing `h(a) ~ α a^p` near the plane foot.
+const fn smooth_exp(order: SmoothOrder) -> usize {
+    match order {
+        SmoothOrder::G2 => 3,
+        SmoothOrder::G3 => 4,
+        SmoothOrder::G4 => 5,
+    }
+}
+
+impl SmoothProfile {
+    /// Evaluates `(rho, h)` at profile parameter `a ∈ [0, 1]`.
+    fn eval(&self, a: f64, n: Vec3) -> Option<(f64, f64)> {
+        let (s, side) = if self.turned {
+            (1.0 - a, Approach::Below)
+        } else {
+            (a, Approach::Above)
+        };
+        let [x, y, z] = self.curve.point(s, side).ok()?;
+        let d = Point3::new(x, y, z) - self.foot;
+        Some((d.dot(self.across), d.dot(n)))
+    }
+
+    /// Evaluates `(rho, h, dh/da)` at profile parameter `a ∈ [0, 1]`.
+    fn eval_jet(&self, a: f64, n: Vec3) -> Option<(f64, f64, f64)> {
+        let (s, side, sign) = if self.turned {
+            (1.0 - a, Approach::Below, -1.0)
+        } else {
+            (a, Approach::Above, 1.0)
+        };
+        let (pt, [d1]) = self.curve.jet::<1>(s, side).ok()?;
+        let d = Point3::new(pt[0], pt[1], pt[2]) - self.foot;
+        let dh = sign * Vec3::new(d1[0], d1[1], d1[2]).dot(n);
+        Some((d.dot(self.across), d.dot(n), dh))
+    }
+
+    /// Checks that `h(a)` is strictly monotone increasing on `[0, 1]` with `h(1.0) > 0`.
+    fn is_height_monotone(&self, n: Vec3) -> bool {
+        const SAMPLES: usize = 32;
+        let Some((_, h1)) = self.eval(1.0, n) else {
+            return false;
+        };
+        if !(h1 > 0.0) {
+            return false;
+        }
+        let mut prev_h = 0.0;
+        for k in 1..=SAMPLES {
+            let a = k as f64 / SAMPLES as f64;
+            let Some((_, h, dh)) = self.eval_jet(a, n) else {
+                return false;
+            };
+            if !(h > prev_h && dh > 0.0) {
+                return false;
+            }
+            prev_h = h;
+        }
+        true
+    }
+
+    /// Inverts `h(a) = target_h` on `[0, 1]`, returning `(a, rho)`.
+    ///
+    /// Uses bracketed power-adjusted Newton on `g(a) = h(a)^(1/p) - target_h^(1/p)` (where
+    /// `p = order + 1`, so `h(a) ~ α a^p` near `a = 0`), safeguarded by bisection.
+    fn param_for_height(
+        &self,
+        target_h: f64,
+        n: Vec3,
+        p: usize,
+        snap_tol: f64,
+    ) -> Option<(f64, f64)> {
+        if !target_h.is_finite() {
+            return None;
+        }
+        if target_h <= 0.0 {
+            return Some((0.0, 0.0));
+        }
+        let (rho1, h1) = self.eval(1.0, n)?;
+        if (target_h - h1).abs() <= snap_tol {
+            return Some((1.0, rho1));
+        }
+        if target_h > h1 + snap_tol {
+            return None;
+        }
+        let pf = p as f64;
+        let inv_p = 1.0 / pf;
+        let (mut lo, mut hi) = (0.0, 1.0);
+        let mut a = fmath::powf(target_h / h1, inv_p).clamp(0.0, 1.0);
+        for _ in 0..64 {
+            let (rho, h, dh) = self.eval_jet(a, n)?;
+            if h < target_h {
+                lo = a;
+            } else if h > target_h {
+                hi = a;
+            } else {
+                return Some((a, rho));
+            }
+            if hi - lo <= 1e-14 {
+                let mid = 0.5 * (lo + hi);
+                let (rho_m, _) = self.eval(mid, n)?;
+                return Some((mid, rho_m));
+            }
+            let next = if h > 0.0 && dh > 0.0 {
+                let step = pf * h * (1.0 - fmath::powf(target_h / h, inv_p)) / dh;
+                a - step
+            } else {
+                f64::NAN
+            };
+            a = if next > lo && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        None
+    }
+}
+
+/// Two constant-radius rounds on one plane support (the pin's `round_on_plane` and
+/// `section_pair`): their radii, their section profile(s), the plane's unit normal toward the
+/// balls, and each one's rail on the plane with the side (`±1`) its section turns to, off the
+/// rail across `n × T`.
 struct Sections<'a> {
-    r: f64,
+    r: [f64; 2],
     profile: Profile,
     n: Vec3,
     rails: [&'a FaceRail; 2],
@@ -3463,6 +3670,23 @@ fn lean(body: &Brep, f: FaceId, up: Vec3) -> Option<f64> {
     }
     match body.face(f)?.surface() {
         Surface::Plane(p) => Some(p.frame().z().as_vec().dot(up).abs()),
+        Surface::Cone(c) => (c.frame().z().as_vec().cross(up).length() <= UPRIGHT_AGREE)
+            .then(|| fmath::sin(c.half_angle()).abs()),
+        _ => None,
+    }
+}
+
+/// Like [`lean`], but accepts only walls whose smooth section is truly invariant along the
+/// spine: a plane, a cylinder about `up`, or a cone about `up` (excluding variable-curvature
+/// spline extrusions). Returns the unsigned sine of the lean angle off square to `up`.
+fn constant_smooth_lean(body: &Brep, f: FaceId, up: Vec3) -> Option<f64> {
+    let along = |d: Vec3| d.cross(up).length() <= UPRIGHT_AGREE * d.length();
+    match body.face(f)?.surface() {
+        Surface::Plane(p) => {
+            let dot = p.frame().z().as_vec().dot(up).abs();
+            Some(if dot <= UPRIGHT_AGREE { 0.0 } else { dot })
+        }
+        Surface::Cylinder(c) => along(c.frame().z().as_vec()).then_some(0.0),
         Surface::Cone(c) => (c.frame().z().as_vec().cross(up).length() <= UPRIGHT_AGREE)
             .then(|| fmath::sin(c.half_angle()).abs()),
         _ => None,
@@ -3623,17 +3847,29 @@ fn section_pair<'a>(
     let Some(Surface::Plane(plane)) = body.face(a0.face).map(scx_brep::Face::surface) else {
         return Ok(Pair::Not);
     };
-    if r != rb || smooth != smooth_b || a0.face != b0.face {
+    if a0.face != b0.face {
         return Ok(Pair::Not);
     }
     let up = plane.frame().z().as_vec();
+    let both_smooth = matches!((smooth, smooth_b), (Some(_), Some(_)));
+    let same_smooth = both_smooth && r == rb && smooth == smooth_b;
     // the pin's gate for a smooth section, in every mode: it is one profile on both rounds
-    // only where their walls lean by one angle all along
+    // only where their walls lean by one angle all along; differing smooth sections or
+    // differing constant non-overhanging leans use [`Profile::SmoothPair`].
     let leans = [a1, b1].map(|s| lean(body, s.face, up));
-    if smooth.is_some() {
+    if same_smooth {
         if leans.contains(&None) {
             return Ok(Pair::Not);
         }
+    } else if both_smooth {
+        if [a1, b1]
+            .iter()
+            .any(|s| constant_smooth_lean(body, s.face, up).is_none())
+        {
+            return Ok(Pair::Not);
+        }
+    } else if smooth.is_some() || smooth_b.is_some() || r != rb {
+        return Ok(Pair::Not);
     } else if gated && ![a1, b1].iter().all(|s| upright(body, s.face, up)) {
         return Ok(Pair::Leaning);
     }
@@ -3664,32 +3900,131 @@ fn section_pair<'a>(
         return Ok(Pair::Not);
     };
     let mut sections = Sections {
-        r,
+        r: [r, rb],
         profile: Profile::Circle,
         n,
         rails: [a0, b0],
         side: [side(a0, ta), side(b0, tb)],
         defs: [Some(da), Some(db)],
     };
-    if smooth.is_some() {
-        let at = [(0, ta, leans[0]), (1, tb, leans[1])].map(|(k, t, by)| {
-            let (_, _, out) = sections.feet(k, t)?;
-            Some(by?.copysign(out.dot(n)))
-        });
-        let [Some(la), Some(lb)] = at else {
-            return Ok(Pair::Not);
-        };
-        // where the walls lean over the plane the section turns back along them, so the rib
-        // passes the side point's stations and leaves the nets, which end there: the
-        // intersector meets such a pair on the nets run on
-        if !((la - lb).abs() <= UPRIGHT_AGREE) || la > UPRIGHT_AGREE {
-            return Ok(Pair::Not);
+    if let (Some(Section::Smooth { order: oa, .. }), Some(Section::Smooth { order: ob, .. })) =
+        (smooth, smooth_b)
+    {
+        if same_smooth {
+            let at = [(0, ta, leans[0]), (1, tb, leans[1])].map(|(k, t, by)| {
+                let (_, _, out) = sections.feet(k, t)?;
+                Some(by?.copysign(out.dot(n)))
+            });
+            let [Some(la), Some(lb)] = at else {
+                return Ok(Pair::Not);
+            };
+            // where the walls lean over the plane the section turns back along them, so the rib
+            // passes the side point's stations and leaves the nets, which end there: the
+            // intersector meets such a pair on the nets run on
+            if la > UPRIGHT_AGREE || lb > UPRIGHT_AGREE {
+                return Ok(Pair::Not);
+            }
+            if (la - lb).abs() <= UPRIGHT_AGREE {
+                let Some(profile) = sections.smooth_profile(ta) else {
+                    return Ok(Pair::Not);
+                };
+                sections.profile = profile;
+                return Ok(Pair::Taken(sections, [ta, tb]));
+            }
         }
-        let Some(profile) = sections.smooth_profile(ta) else {
+        let Some(profile) = sections.smooth_pair_profile(body, [a1, b1], up, [ta, tb], [oa, ob])
+        else {
             return Ok(Pair::Not);
         };
         sections.profile = profile;
     }
+    Ok(Pair::Taken(sections, [ta, tb]))
+}
+
+/// Like [`section_pair`], for [`net_side_turn`] where two constant-radius smooth nets share
+/// one plane support and their side rails leave the sharp edge apart. Accepts only walls whose
+/// smooth section is constant along the spine (`Plane`, `Cylinder`, or `Cone` about the plane
+/// normal) with non-overhanging lean and strictly monotone heights.
+#[allow(clippy::too_many_arguments)]
+fn section_pair_side<'a>(
+    body: &Brep,
+    [fa, fb]: [&'a BlendFace; 2],
+    [a0, b0]: [&'a FaceRail; 2],
+    [a1, b1]: [&FaceRail; 2],
+    x: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Pair<'a>, CornerError> {
+    if fa.exact.is_some() || fb.exact.is_some() {
+        return Ok(Pair::Not);
+    }
+    let (
+        Some((ra, Some(Section::Smooth { order: oa, .. }))),
+        Some((rb, Some(Section::Smooth { order: ob, .. }))),
+    ) = (one_section(fa), one_section(fb))
+    else {
+        return Ok(Pair::Not);
+    };
+    let Some(Surface::Plane(plane)) = body.face(a0.face).map(scx_brep::Face::surface) else {
+        return Ok(Pair::Not);
+    };
+    if a0.face != b0.face {
+        return Ok(Pair::Not);
+    }
+    let up = plane.frame().z().as_vec();
+    if [a1, b1]
+        .iter()
+        .any(|s| constant_smooth_lean(body, s.face, up).is_none())
+    {
+        return Ok(Pair::Not);
+    }
+    let (ta, _) = rail_foot(a0, x, budget, stop)?;
+    let (tb, _) = rail_foot(b0, x, budget, stop)?;
+    let h = (x - a0.curve.point(ta)).dot(up);
+    let n = if h < 0.0 { -up } else { up };
+    let h_x = h.abs();
+    if !(h_x > 0.0) {
+        return Ok(Pair::Not);
+    }
+    let side = |rail: &FaceRail, t: f64| {
+        let j = rail.curve.jet::<1>(t, Approach::Above);
+        let across = n.cross(j.d[0]);
+        if (x - j.point).dot(across) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    let def = |f: &'a BlendFace, plane: &FaceRail| {
+        let [r0, r1] = &f.rails;
+        let (slot, other) = if core::ptr::eq(r0, plane) {
+            (0, r1)
+        } else {
+            (1, r0)
+        };
+        blend_of(f).map(|b| (b, slot, other))
+    };
+    let (Some(da), Some(db)) = (def(fa, a0), def(fb, b0)) else {
+        return Ok(Pair::Not);
+    };
+    let mut sections = Sections {
+        r: [ra, rb],
+        profile: Profile::Circle,
+        n,
+        rails: [a0, b0],
+        side: [side(a0, ta), side(b0, tb)],
+        defs: [Some(da), Some(db)],
+    };
+    let Some(profile) = sections.smooth_pair_profile(body, [a1, b1], up, [ta, tb], [oa, ob]) else {
+        return Ok(Pair::Not);
+    };
+    if let Profile::SmoothPair(ref pair) = profile
+        && (h_x > pair.h_max[0] + tol || h_x > pair.h_max[1] + tol)
+    {
+        return Ok(Pair::Not);
+    }
+    sections.profile = profile;
     Ok(Pair::Taken(sections, [ta, tb]))
 }
 
@@ -3762,18 +4097,64 @@ impl Sections<'_> {
         Some((f, slot, far))
     }
 
-    /// The smooth section of the first round at `t`, as the [`Profile`] of both; `None` where
-    /// the round has none there.
-    fn smooth_profile(&self, t: f64) -> Option<Profile> {
-        let (blend, ..) = (*self.defs.first()?)?;
-        let (near, slot, _) = self.feet(0, t)?;
-        let (foot, across) = self.foot(0, t)?;
+    /// Round `k`'s smooth section at spine parameter `t`.
+    fn smooth_profile_of(&self, k: usize, t: f64) -> Option<SmoothProfile> {
+        let (blend, ..) = (*self.defs.get(k)?)?;
+        let (near, slot, _) = self.feet(k, t)?;
+        let (foot, across) = self.foot(k, t)?;
         let section = blend.section_near(&near, &mut SectionMemo::new()).ok()?;
-        Some(Profile::Smooth(Box::new(SmoothProfile {
+        Some(SmoothProfile {
             curve: section.curve().clone(),
             turned: slot == 1,
             foot,
             across,
+        })
+    }
+
+    /// The smooth section of the first round at `t`, as the [`Profile`] of both; `None` where
+    /// the round has none there.
+    fn smooth_profile(&self, t: f64) -> Option<Profile> {
+        self.smooth_profile_of(0, t)
+            .map(|p| Profile::Smooth(Box::new(p)))
+    }
+
+    /// Builds [`Profile::SmoothPair`] for two constant-radius smooth rounds on one plane whose
+    /// walls have constant non-overhanging lean and strictly monotone heights.
+    fn smooth_pair_profile(
+        &self,
+        body: &Brep,
+        [a1, b1]: [&FaceRail; 2],
+        up: Vec3,
+        [ta, tb]: [f64; 2],
+        orders: [SmoothOrder; 2],
+    ) -> Option<Profile> {
+        let [Some(ba), Some(bb)] = [a1, b1].map(|s| constant_smooth_lean(body, s.face, up)) else {
+            return None;
+        };
+        let [Some(la), Some(lb)] = [(0, ta, ba), (1, tb, bb)].map(|(k, t, by)| {
+            let (_, _, out) = self.feet(k, t)?;
+            Some(by.copysign(out.dot(self.n)))
+        }) else {
+            return None;
+        };
+        if la > UPRIGHT_AGREE || lb > UPRIGHT_AGREE {
+            return None;
+        }
+        let mut p0 = self.smooth_profile_of(0, ta)?;
+        let mut p1 = self.smooth_profile_of(1, tb)?;
+        p0.curve = shift_curve(&p0.curve, p0.foot)?;
+        p0.foot = Point3::ORIGIN;
+        p1.curve = shift_curve(&p1.curve, p1.foot)?;
+        p1.foot = Point3::ORIGIN;
+        if !p0.is_height_monotone(self.n) || !p1.is_height_monotone(self.n) {
+            return None;
+        }
+        let h0 = p0.eval(1.0, self.n)?.1;
+        let h1 = p1.eval(1.0, self.n)?.1;
+        Some(Profile::SmoothPair(Box::new(SmoothPair {
+            profiles: [p0, p1],
+            exps: orders.map(smooth_exp),
+            h_max: [h0, h1],
         })))
     }
 
@@ -3782,12 +4163,13 @@ impl Sections<'_> {
     /// difference of the two feet in the plane, in the two parameters); with that point.
     /// `None` where the two run parallel there or the solve does not settle within
     /// [`SECTION_STEPS`] to `1e-12` of the size.
-    fn meet(&self, rho: f64, mut t: [f64; 2]) -> Option<([f64; 2], Point3)> {
+    fn meet(&self, rho: [f64; 2], mut t: [f64; 2]) -> Option<([f64; 2], Point3)> {
+        let scale = self.r[0].max(self.r[1]);
         for _ in 0..SECTION_STEPS {
-            let (p, dp) = self.across(0, rho, t[0])?;
-            let (q, dq) = self.across(1, rho, t[1])?;
+            let (p, dp) = self.across(0, rho[0], t[0])?;
+            let (q, dq) = self.across(1, rho[1], t[1])?;
             let f = p - q;
-            let size = self.r + (p - Point3::new(0.0, 0.0, 0.0)).length();
+            let size = scale + (p - Point3::new(0.0, 0.0, 0.0)).length();
             if f.length() <= 1e-12 * size {
                 return Some((t, p + (q - p) * 0.5));
             }
@@ -3806,20 +4188,16 @@ impl Sections<'_> {
     }
 
     /// How far the profile stands off the rail and over the plane at `a`: a circle's angle
-    /// from the plane, a smooth section's parameter from its foot there.
+    /// from the plane, a smooth section's parameter from its foot there. `None` for
+    /// [`Profile::SmoothPair`], which is sliced by height directly in [`section_mitre`].
     fn profile(&self, a: f64) -> Option<(f64, f64)> {
         match &self.profile {
-            Profile::Circle => Some((self.r * fmath::sin(a), self.r * (1.0 - fmath::cos(a)))),
-            Profile::Smooth(p) => {
-                let (s, side) = if p.turned {
-                    (1.0 - a, Approach::Below)
-                } else {
-                    (a, Approach::Above)
-                };
-                let [x, y, z] = p.curve.point(s, side).ok()?;
-                let d = Point3::new(x, y, z) - p.foot;
-                Some((d.dot(p.across), d.dot(self.n)))
+            Profile::Circle => {
+                let r = self.r[0];
+                Some((r * fmath::sin(a), r * (1.0 - fmath::cos(a))))
             }
+            Profile::Smooth(p) => p.eval(a, self.n),
+            Profile::SmoothPair(_) => None,
         }
     }
 
@@ -3827,7 +4205,7 @@ impl Sections<'_> {
     /// `t`.
     fn station(&self, a: f64, t: [f64; 2]) -> Option<([f64; 2], Point3)> {
         let (rho, h) = self.profile(a)?;
-        let (t, p) = self.meet(rho, t)?;
+        let (t, p) = self.meet([rho, rho], t)?;
         Some((t, p + self.n * h))
     }
 }
@@ -3838,33 +4216,65 @@ impl Sections<'_> {
 /// two circles meet at the same `θ`, where both sections' feet `rail + r sin θ (n × T)`
 /// agree ([`Sections::meet`]): from the shared rails' crossing (`θ = 0`) to the side point.
 /// Two smooth sections of one profile meet the same way at one parameter across (row
-/// `PF8641`, the pin's 703413f6a4), from 0 at the crossing to 1 at the side point.
+/// `PF8641`, the pin's 703413f6a4), from 0 at the crossing to 1 at the side point. Two
+/// differing smooth sections ([`Profile::SmoothPair`]) are sliced by height over the plane,
+/// driven by the higher-order (or smaller-radius) round.
 /// The stations, 8 doubling to 256, are interpolated by a cubic in `θ`; once the stations
 /// between agree with it within a quarter of the tolerance, its pcurves on both nets are
 /// fitted and certified within the tolerance ([`fit_pcurve`], the pin's `lifted_trim` and
 /// `proved_trim_gap`): the rib is proved on both faces, not sampled.
+#[allow(clippy::too_many_arguments)]
 fn section_mitre(
     n: &Nets<'_>,
     sections: &Sections<'_>,
     from: [f64; 2],
+    side_ends_at_x: [bool; 2],
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Result<Mitre, SectionMiss>, CornerError> {
     let tol = res.approx().mm();
-    let r = sections.r;
     // the side point's angle, from its height over the plane
-    let Some((t0, crossing)) = sections.meet(0.0, from) else {
+    let Some((t0, crossing)) = sections.meet([0.0, 0.0], from) else {
         return Ok(Err(SectionMiss::Grazes));
     };
-    // a smooth section runs whole, to its foot on the wall
-    let end = match sections.profile {
+    let smooth_pair_ends = match &sections.profile {
+        Profile::SmoothPair(pair) => {
+            let h_x = (n.x - crossing).dot(sections.n);
+            if !(h_x > 0.0) {
+                return Ok(Err(SectionMiss::NoEnds));
+            }
+            // Clamp to both profiles' max heights when h_x is within `tol` of the shorter
+            // round's wall foot, so every interior station stays strictly inside (0, 1).
+            let h_target = h_x.min(pair.h_max[0]).min(pair.h_max[1]);
+            let Some((s0, _)) =
+                pair.profiles[0].param_for_height(h_target, sections.n, pair.exps[0], tol)
+            else {
+                return Ok(Err(SectionMiss::NoEnds));
+            };
+            let Some((s1, _)) =
+                pair.profiles[1].param_for_height(h_target, sections.n, pair.exps[1], tol)
+            else {
+                return Ok(Err(SectionMiss::NoEnds));
+            };
+            let s_end = [s0, s1];
+            let driver = if pair.exps[0] == pair.exps[1] {
+                usize::from(s_end[0] < s_end[1])
+            } else {
+                usize::from(pair.exps[0] < pair.exps[1])
+            };
+            Some((s_end, driver))
+        }
+        Profile::Circle | Profile::Smooth(_) => None,
+    };
+    // a smooth section runs whole, to its foot on the wall (or to `u = 1` for a SmoothPair)
+    let end = match &sections.profile {
         Profile::Circle => {
             let h = (n.x - crossing).dot(sections.n);
-            fmath::acos((1.0 - h / r).clamp(-1.0, 1.0))
+            fmath::acos((1.0 - h / sections.r[0]).clamp(-1.0, 1.0))
         }
-        Profile::Smooth(_) => 1.0,
+        Profile::Smooth(_) | Profile::SmoothPair(_) => 1.0,
     };
     if !(end > 0.0) {
         return Ok(Err(SectionMiss::NoEnds));
@@ -3879,22 +4289,85 @@ fn section_mitre(
     let aim = PcurveAim::within(tol);
     let mut m = SECTION_FIRST;
     while m <= SECTION_MOST {
-        // the stations at `2m` angles: the even ones interpolated, the odd ones checked
+        // the stations at `2m` steps: the even ones interpolated, the odd ones checked
         let mut feet = Vec::with_capacity(2 * m + 1);
         let mut pts = Vec::with_capacity(m + 1);
         let mut mid = Vec::with_capacity(m);
         let mut t = t0;
         for k in 0..=2 * m {
-            let a = end * k as f64 / (2 * m) as f64;
-            let Some((tk, p)) = sections.station(a, t) else {
-                return Ok(Err(SectionMiss::NoStation));
+            stop.check().map_err(|_| CornerError::Stopped)?;
+            budget.charge(1).map_err(CornerError::Exhausted)?;
+            let (tk, p, s_pair, u) = if let (Profile::SmoothPair(pair), Some((s_end, driver))) =
+                (&sections.profile, smooth_pair_ends)
+            {
+                let (d_prof, d_end, o_prof, o_exp, o_end, o_hmax) = if driver == 0 {
+                    (
+                        &pair.profiles[0],
+                        s_end[0],
+                        &pair.profiles[1],
+                        pair.exps[1],
+                        s_end[1],
+                        pair.h_max[1],
+                    )
+                } else {
+                    (
+                        &pair.profiles[1],
+                        s_end[1],
+                        &pair.profiles[0],
+                        pair.exps[0],
+                        s_end[0],
+                        pair.h_max[0],
+                    )
+                };
+                let tau = k as f64 / (2 * m) as f64;
+                // When the two orders differ, grade stations quadratically toward `u = 0` so
+                // the algebraic ratio `u^(p_hi / p_lo)` is resolved without losing curve
+                // regularity (`curve` remains parameterized by `u`, not `tau`).
+                let u = if pair.exps[0] == pair.exps[1] {
+                    tau
+                } else {
+                    tau * tau
+                };
+                let s_d = if k == 2 * m { d_end } else { u * d_end };
+                let Some((rho_d, h)) = d_prof.eval(s_d, sections.n) else {
+                    return Ok(Err(SectionMiss::NoStation));
+                };
+                let (s_o, rho_o) = if k == 0 {
+                    (0.0, 0.0)
+                } else if k == 2 * m {
+                    let Some((rho_o, _)) = o_prof.eval(o_end, sections.n) else {
+                        return Ok(Err(SectionMiss::NoStation));
+                    };
+                    (o_end, rho_o)
+                } else {
+                    let snap = 1e-12 * o_hmax;
+                    let Some(res_o) = o_prof.param_for_height(h, sections.n, o_exp, snap) else {
+                        return Ok(Err(SectionMiss::NoStation));
+                    };
+                    res_o
+                };
+                let (rho, s_pair) = if driver == 0 {
+                    ([rho_d, rho_o], [s_d, s_o])
+                } else {
+                    ([rho_o, rho_d], [s_o, s_d])
+                };
+                let Some((tk, p_plane)) = sections.meet(rho, t) else {
+                    return Ok(Err(SectionMiss::NoStation));
+                };
+                (tk, p_plane + sections.n * h, s_pair, u)
+            } else {
+                let a = end * k as f64 / (2 * m) as f64;
+                let Some((tk, p)) = sections.station(a, t) else {
+                    return Ok(Err(SectionMiss::NoStation));
+                };
+                (tk, p, [a, a], a)
             };
             t = tk;
-            feet.push((tk, p, a));
+            feet.push((tk, p, s_pair, u));
             if k % 2 == 0 {
-                pts.push(([p.x, p.y, p.z], a));
+                pts.push(([p.x, p.y, p.z], u));
             } else {
-                mid.push((p, a));
+                mid.push((p, u));
             }
         }
         let Some(&(last, _)) = pts.last() else {
@@ -3903,11 +4376,22 @@ fn section_mitre(
         if !((Point3::new(last[0], last[1], last[2]) - n.x).length() <= reach) {
             return Ok(Err(SectionMiss::NoEnds));
         }
-        if matches!(sections.profile, Profile::Smooth(_)) {
+        if matches!(
+            sections.profile,
+            Profile::Smooth(_) | Profile::SmoothPair(_)
+        ) {
             if let Some((curve, on)) = smooth_rib(n, &feet, res, budget, stop)? {
                 let side = curve.point(end);
-                let (sa, _) = rail_foot(a1, side, budget, stop)?;
-                let (sb, _) = rail_foot(b1, side, budget, stop)?;
+                let sa = if side_ends_at_x[0] {
+                    rail_foot(a1, side, budget, stop)?.0
+                } else {
+                    0.0
+                };
+                let sb = if side_ends_at_x[1] {
+                    rail_foot(b1, side, budget, stop)?.0
+                } else {
+                    0.0
+                };
                 return Ok(Ok(Mitre {
                     curve,
                     over,
@@ -3950,8 +4434,16 @@ fn section_mitre(
             }
             if let Ok(on) = <[Curve2; 2]>::try_from(on) {
                 let side = curve.point(end);
-                let (sa, _) = rail_foot(a1, side, budget, stop)?;
-                let (sb, _) = rail_foot(b1, side, budget, stop)?;
+                let sa = if side_ends_at_x[0] {
+                    rail_foot(a1, side, budget, stop)?.0
+                } else {
+                    0.0
+                };
+                let sb = if side_ends_at_x[1] {
+                    rail_foot(b1, side, budget, stop)?.0
+                } else {
+                    0.0
+                };
                 return Ok(Ok(Mitre {
                     curve,
                     over,
@@ -3967,10 +4459,11 @@ fn section_mitre(
     Ok(Err(SectionMiss::NotProved))
 }
 
-/// The rib of two smooth rounds through its `stations` (each one's spine parameters, point and
-/// parameter across the section), and its pcurves on both nets through the same stations: a
-/// station is where each net has it, its row across the section's own parameter from the plane's
-/// rail to the wall's (the pin fits the edge and its two trims through the stations alike).
+/// The rib of two smooth rounds through its `stations` (each one's spine parameters, point,
+/// per-round profile fractions across each section, and curve parameter), and its pcurves on
+/// both nets through the same stations: a station is where each net has it, its row across
+/// the section's own parameter from the plane's rail to the wall's (the pin fits the edge and
+/// its two trims through the stations alike).
 /// Quintics, as a smooth section turns fastest near its middle and a cubic took four times the
 /// stations. `None` where the rib through every other station stands off the ones between by
 /// more than a quarter of the approximation tolerance, or a pcurve is not certified within it of
@@ -3982,7 +4475,7 @@ fn section_mitre(
 /// cost 2.0 to 3.1 times, but the mitre of a block's corner is then not right to 1e-8.
 fn smooth_rib(
     n: &Nets<'_>,
-    stations: &[([f64; 2], Point3, f64)],
+    stations: &[([f64; 2], Point3, [f64; 2], f64)],
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -3992,7 +4485,7 @@ fn smooth_rib(
         let (data, at): (Vec<_>, Vec<_>) = stations
             .iter()
             .step_by(every)
-            .map(|&(_, p, a)| ([p.x, p.y, p.z], a))
+            .map(|&(_, p, _, u)| ([p.x, p.y, p.z], u))
             .unzip();
         quintic(&data, &at).map(|c| Curve::Nurbs(Arc::new(c)))
     };
@@ -4001,14 +4494,14 @@ fn smooth_rib(
     };
     let settled = stations
         .iter()
-        .all(|(_, p, a)| (half.point(*a) - *p).length() <= 0.25 * tol);
+        .all(|(_, p, _, u)| (half.point(*u) - *p).length() <= 0.25 * tol);
     if !settled {
         return Ok(None);
     }
     let (Some(first), Some(last)) = (stations.first(), stations.last()) else {
         return Ok(None);
     };
-    let over = Extent1d::new(first.2, last.2).ok_or(CornerError::Shape)?;
+    let over = Extent1d::new(first.3, last.3).ok_or(CornerError::Shape)?;
     let mut on = Vec::with_capacity(2);
     for (k, (s, [plane, wall])) in n.s.into_iter().zip(n.rails).enumerate() {
         let (Some(v0), Some(v1)) = (row(plane), row(wall)) else {
@@ -4016,9 +4509,10 @@ fn smooth_rib(
         };
         let (data, at): (Vec<_>, Vec<_>) = stations
             .iter()
-            .filter_map(|(t, _, a)| {
+            .filter_map(|(t, _, s_pair, u_param)| {
                 let u = plane.on_blend.point(*t.get(k)?).x;
-                Some(([u, v0 + (v1 - v0) * a], *a))
+                let s_k = *s_pair.get(k)?;
+                Some(([u, v0 + (v1 - v0) * s_k], *u_param))
             })
             .unzip();
         let Some(pc) = quintic(&data, &at) else {
@@ -9062,7 +9556,7 @@ mod section_tests {
         for beta in [1e-4, 1e-3, 0.01, 0.2] {
             let rails = pair(beta);
             let s = Sections {
-                r,
+                r: [r, r],
                 profile: Profile::Circle,
                 n: Vec3::new(0.0, 0.0, 1.0),
                 rails: [&rails[0], &rails[1]],
@@ -9236,14 +9730,14 @@ mod section_tests {
         let r = 1.0;
         let rails = pair(0.0);
         let s = Sections {
-            r,
+            r: [r, r],
             profile: Profile::Circle,
             n: Vec3::new(0.0, 0.0, 1.0),
             rails: [&rails[0], &rails[1]],
             side: [1.0, -1.0],
             defs: [None, None],
         };
-        assert!(s.meet(0.5, [0.0, 0.0]).is_none());
+        assert!(s.meet([0.5, 0.5], [0.0, 0.0]).is_none());
     }
 }
 

@@ -27,9 +27,10 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, InsertError, SetBack, Size, TurnChoice, blend_with,
+    BlendAsk, BlendOptions, Blended, InsertError, Order2Fill, SetBack, Size, TurnChoice, blend_with,
 };
 use scx_bodyq::{ContinuityTolerances, Order, continuity};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -305,4 +306,188 @@ fn moment_x(b: &Brep) -> (f64, f64) {
     )
     .unwrap();
     (m.volume, m.first.x)
+}
+
+const G2_UNIMODAL: Section = Section::Smooth {
+    order: SmoothOrder::G2,
+    fullness: Fullness::Unimodal,
+};
+
+const G3: Section = Section::Smooth {
+    order: SmoothOrder::G3,
+    fullness: Fullness::EqualArea,
+};
+
+fn run_spec(body: &Brep, specs: &[(Point3, f64, Section)], opts: &BlendOptions) -> Blended {
+    let asks: Vec<BlendAsk> = specs
+        .iter()
+        .map(|&(q, r, section)| BlendAsk {
+            edges: vec![edge_at(body, q)],
+            size: Size::Radius(Length::from_mm(r)),
+            section,
+        })
+        .collect();
+    let doc = Document::with_resolution(body.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = blend_with(body, &asks, opts, &mut cx).unwrap();
+    let report = scx_check::check(&got.done.body, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.is_clean(), "{report:?}");
+    got
+}
+
+fn assert_rails_proved_g2(got: &Blended, expected_rails: usize) {
+    let tol = ContinuityTolerances {
+        gap: Length::from_mm(1e-6),
+        angle: 1e-6,
+        curvature: 1e-6,
+        curvature_rate: 1e-6,
+        curvature_accel: 1e-6,
+    };
+    let b = &got.done.body;
+    let made: Vec<_> = got.made.iter().map(scx_blend::MadeFace::face).collect();
+    let mut rails = 0;
+    for e in b.edges() {
+        if matches!(e.shape(), EdgeShape::Collapsed) || !e.fins().any(|f| made.contains(&f.face)) {
+            continue;
+        }
+        let c = continuity(b, e.id(), &tol, &mut Budget::new(10_000_000), &Stop::new()).unwrap();
+        // Mitre rib, side cut, and far ends are creases.
+        if c.measured[1].bracket.lo > 1e-3 {
+            continue;
+        }
+        assert!(c.proved >= Some(Order::G2), "{}: {c:?}", e.id());
+        rails += 1;
+    }
+    assert_eq!(rails, expected_rails);
+}
+
+fn user_tower() -> Brep {
+    let doc = Document::default();
+    let base_frame = Frame::new(
+        Point3::new(-20.0, -20.0, -20.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let base = made::block(&base_frame, [Length::from_mm(40.0); 3], &doc)
+        .unwrap()
+        .body;
+    let tower_frame = Frame::new(
+        Point3::new(-10.0, -10.0, -3.4),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let top = made::block(
+        &tower_frame,
+        [
+            Length::from_mm(20.0),
+            Length::from_mm(20.0),
+            Length::from_mm(40.0),
+        ],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(&base, &top, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body
+}
+
+#[test]
+fn unequal_radius_g2_convex_turns_are_clean_and_g2_on_all_rails() {
+    let b = block();
+    let opts = BlendOptions::default();
+    for (rx, ry) in [(1.0, 2.0), (2.0, 1.0), (4.5, 2.0), (1.0, 4.0), (2.0, 3.0)] {
+        let got = run_spec(&b, &[(ALONG_X, rx, G2), (ALONG_Y, ry, G2)], &opts);
+        assert!(got.fills().is_empty(), "({rx}, {ry}): unexpected fills");
+        assert_eq!(got.done.body.faces().count(), 8, "({rx}, {ry})");
+        assert_rails_proved_g2(&got, 4);
+    }
+}
+
+#[test]
+fn unequal_radius_g2_concave_turn_on_stepped_tower_is_clean() {
+    let b = user_tower();
+    let opts = BlendOptions::default();
+    let got = run_spec(
+        &b,
+        &[
+            (Point3::new(0.0, -10.0, 20.0), 1.0, G2),
+            (Point3::new(10.0, 0.0, 20.0), 2.0, G2),
+        ],
+        &opts,
+    );
+    assert!(got.fills().is_empty());
+}
+
+#[test]
+fn mixed_order_g2_and_g3_unequal_turn_is_clean() {
+    let b = block();
+    let opts = BlendOptions::default();
+    let got = run_spec(&b, &[(ALONG_X, 1.0, G2), (ALONG_Y, 2.0, G3)], &opts);
+    assert!(got.fills().is_empty());
+    assert_eq!(got.done.body.faces().count(), 8);
+    // All 4 support rails must achieve at least G2, and the 2 rails of the G3 round
+    // must achieve G3 (the mitre rib and far ends are creases and are skipped).
+    let tol = ContinuityTolerances {
+        gap: Length::from_mm(1e-6),
+        angle: 1e-6,
+        curvature: 1e-6,
+        curvature_rate: 1e-5,
+        curvature_accel: 1e-5,
+    };
+    let body = &got.done.body;
+    let made: Vec<_> = got.made.iter().map(scx_blend::MadeFace::face).collect();
+    let mut g2_rails = 0;
+    let mut g3_rails = 0;
+    for e in body.edges() {
+        if matches!(e.shape(), EdgeShape::Collapsed) || !e.fins().any(|f| made.contains(&f.face)) {
+            continue;
+        }
+        let c = continuity(
+            body,
+            e.id(),
+            &tol,
+            &mut Budget::new(10_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        if c.measured[1].bracket.lo > 1e-3 {
+            continue;
+        }
+        assert!(c.proved >= Some(Order::G2), "{}: {c:?}", e.id());
+        g2_rails += 1;
+        if c.proved >= Some(Order::G3) {
+            g3_rails += 1;
+        }
+    }
+    assert_eq!(g2_rails, 4, "expected 4 G2+ support rails");
+    assert!(
+        g3_rails >= 2,
+        "expected at least 2 G3 support rails on the G3 round, got {g3_rails}"
+    );
+}
+
+#[test]
+fn user_seven_edge_tower_unimodal_g2_is_clean() {
+    let b = user_tower();
+    let opts = BlendOptions {
+        order2_fill: Order2Fill::MinimumVariation,
+        ..BlendOptions::default()
+    };
+    let specs = [
+        (Point3::new(0.0, -20.0, 20.0), 4.5, G2_UNIMODAL),
+        (Point3::new(0.0, -10.0, 20.0), 1.0, G2_UNIMODAL),
+        (Point3::new(10.0, 0.0, 20.0), 2.0, G2_UNIMODAL),
+        (Point3::new(10.0, -10.0, 28.3), 1.0, G2_UNIMODAL),
+        (Point3::new(20.0, 0.0, 20.0), 2.0, G2_UNIMODAL),
+        (Point3::new(20.0, -20.0, 0.0), 2.0, G2_UNIMODAL),
+        (Point3::new(10.0, 0.0, 36.6), 2.0, G2_UNIMODAL),
+    ];
+    let _got = run_spec(&b, &specs, &opts);
 }

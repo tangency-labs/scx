@@ -61,9 +61,10 @@ pub(crate) mod mvs;
 mod saddle;
 pub(crate) mod sector;
 mod sheet;
+pub(crate) mod star;
 
 pub(crate) use saddle::clear_of_faces;
-pub(crate) use sheet::{FillSheet, sheet};
+pub(crate) use sheet::{FillSheet, sheet, star_sheet};
 
 /// The setback patches' degree from their round to the interior: twice the order and one.
 const ACROSS: usize = 5;
@@ -294,8 +295,18 @@ impl HomNet {
     }
 }
 
+/// Which patch layout a [`PlanarFill`] uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FillTopology {
+    /// `n` setback strips meeting `n` central Y-hub quads.
+    SetbackAndInterior,
+    /// `2n` regular quads meeting at a single `2n`-valent central apex.
+    RadialStar,
+}
+
 /// The fill ([`planar_fill`]): the setback patches in the sides' order, then the interior
-/// parts, part `m` at face `m`.
+/// parts, part `m` at face `m` (or `2n` radial quads around a single central apex for
+/// [`FillTopology::RadialStar`]).
 #[derive(Debug, Clone)]
 pub(crate) struct PlanarFill {
     pub nets: Vec<HomNet>,
@@ -306,6 +317,8 @@ pub(crate) struct PlanarFill {
     /// Whether the nets have the shape the corner asked for; where no degree has it, the first
     /// that builds is taken without it.
     pub shaped: bool,
+    /// Which patch topology the `2n` surfaces form.
+    pub topology: FillTopology,
 }
 
 /// Whether a degree's nets have the shape a corner asks, within the work ([`planar_fill`]).
@@ -352,6 +365,13 @@ pub(crate) fn planar_fill(
     if sides.len() < 3 {
         return Err(defect("a fill of fewer than three rounds"));
     }
+    if certify::axis(sides).is_none() {
+        let faces: Vec<_> = sides.iter().map(|s| s.face).collect();
+        let vertex = graph::common_point(&faces)
+            .or_else(|| sides.first().map(|s| s.face.point))
+            .unwrap_or(Point3::ORIGIN);
+        return mvs::mvs_fill_g2(sides, vertex, tolerance, work);
+    }
     let rows = round_rows(sides, tolerance)?;
     let ngon = Polygon::new(sides.len());
     let mut turned_back = false;
@@ -387,6 +407,7 @@ pub(crate) fn planar_fill(
             surfaces,
             degree,
             shaped,
+            topology: FillTopology::SetbackAndInterior,
         };
         if shaped {
             return Ok(fill);

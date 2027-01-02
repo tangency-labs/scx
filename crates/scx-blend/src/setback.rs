@@ -56,7 +56,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::corner::curved::{CurvedCorner, FaceShape, curved_setbacks, general};
+use crate::corner::curved::{CurvedCorner, FaceShape, curved_setbacks_with_smooth, general};
 use crate::corner::{
     BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, closed_setbacks, setbacks,
 };
@@ -677,7 +677,7 @@ pub(crate) fn hole(
             .any(|(&x, &c)| x == e && c)
     };
     // beside a curved face (#2343): the balls and rails the curved setbacks found
-    if let Some(curved) = curved_setbacks(body, plan, asks, corner, opts)? {
+    if let Some(curved) = curved_setbacks_with_smooth(body, plan, asks, corner, opts, smooth)? {
         return curved_hole(v, &curved);
     }
     let round_ends = round_ends(body, plan, asks, corner, opts, budget, stop)?;

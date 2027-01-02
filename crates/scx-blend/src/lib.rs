@@ -166,6 +166,7 @@ mod free_cap;
 mod full;
 pub mod full_exact;
 pub mod full_trace;
+mod g2_rolling;
 mod gap_under;
 mod geom;
 mod graze;

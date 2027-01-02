@@ -118,7 +118,7 @@ use scx_surface::{
 };
 
 use super::algebra::{self, Crv, MixedStep};
-use super::concave_nxn::{FieldFit, FillBlend, pin_fill};
+use super::concave_nxn::{FieldFit, FillBlend, pin_fill_with_fields};
 use super::round::{patch_of, round_patch, to_curve, u_of, u_on};
 use super::tangent_sides::tangent_to_sides;
 use super::{
@@ -259,6 +259,336 @@ impl ThreeTwoStep {
     }
 }
 
+/// Cross-tangent field along side 3 (`u = 1`, contact curve `fv2 -> fv0` on `F_ext`) whose
+/// magnitude decays at the cross round's actual geometric profile rate into `fv0`.
+///
+/// Only active when the cross round uses `Section::Smooth` (`cross_is_smooth`): a circular
+/// round beside a non-analytic wall is also `Surface::Procedural(_)`, and must stay on the
+/// original pin/Coons path.
+///
+/// On a smooth (G2/G3) cross round, the rib `nc` approaches its side
+/// face `F_side` with zero curvature (`d_side(v) = O((1 - v)^3)` or higher), whereas
+/// `SmTangentField`'s cosine blend `(1 + cos(pi v)) / 2` decays only quadratically
+/// (`O((1 - v)^2)`). Near `fv0`, a quadratic contact cross-tangent exceeds the cubic Hermite
+/// monotonicity limit `3 * d_side(v)` by an order of magnitude, causing the interior of the
+/// Coons patch to dip away from `F_side` before climbing back to `nc`.
+///
+/// Scaling the projected tangent along `F_ext` by `w(v) = (d_side(v) / d_side(0)) * (1 + k * v * (1 - v)^2)`
+/// (with `k = (-s'(0)).clamp(0, 3)` so `w(0) = 1`, `w'(0) = 0`, `w(1) = 0`, `w'(1) = 0`)
+/// preserves exact G1 contact tangency, exact corner tangents and twists at `fv2` and `fv0`,
+/// and guarantees monotone cross-sections all the way into `fv0` in degree 3.
+fn profile_contact_field(
+    ne: &Crv,
+    nc: &Crv,
+    nl: &Crv,
+    on: &super::tangent_sides::On,
+    cross_is_smooth: bool,
+) -> Option<Crv> {
+    if !cross_is_smooth {
+        return None;
+    }
+    let (rc_surf, uv_c) = on.get(2)?.as_ref()?;
+    let (ext_surf, uv_l) = on.get(3)?.as_ref()?;
+    let n_side = rc_surf
+        .normal(uv_c.point(1.0), [Approach::Below; 2])
+        .or_else(|| rc_surf.normal(uv_c.point(1.0), [Approach::Above; 2]))?
+        .as_vec();
+    let delta = algebra::sum(nl, nc, 1.0, -1.0).ok()?;
+    let q0 = *delta.seg.first()?.first()?;
+    let h0_raw = q0[0] * n_side.x + q0[1] * n_side.y + q0[2] * n_side.z;
+    if !h0_raw.is_finite() || h0_raw.abs() <= 1e-9 {
+        return None;
+    }
+    let n = if h0_raw < 0.0 { -n_side } else { n_side };
+    let h0 = h0_raw.abs();
+    let mut s_crv = algebra::map(&delta, |q| {
+        [(q[0] * n.x + q[1] * n.y + q[2] * n.z) / h0, 0.0, 0.0, 0.0]
+    });
+    let s_first = s_crv.seg.first()?.first()?[0];
+    let s_last = s_crv.seg.last()?.last()?[0];
+    if (s_first - 1.0).abs() > 1e-5 || s_last.abs() > 1e-4 {
+        return None;
+    }
+    if s_crv
+        .seg
+        .iter()
+        .flatten()
+        .any(|q| !q[0].is_finite() || q[0] < -1e-3 || q[0] > 1.5)
+    {
+        return None;
+    }
+    if let Some(p0) = s_crv.seg.first_mut().and_then(|seg| seg.first_mut()) {
+        *p0 = [1.0, 0.0, 0.0, 0.0];
+    }
+    if let Some(p1) = s_crv.seg.last_mut().and_then(|seg| seg.last_mut()) {
+        *p1 = [0.0, 0.0, 0.0, 0.0];
+    }
+    let ds0 = algebra::crv_deriv_at(&s_crv, 0.0, 1).ok()?[0];
+    if !ds0.is_finite() {
+        return None;
+    }
+    let k = (-ds0).clamp(0.0, 3.0);
+
+    // End tangent of `ne` (`v = 0`) at `u = 1` (`fv2`): non-rational, so spatial derivative is
+    // directly `crv_deriv_at(ne, 1.0, 1)`.
+    let d_ne = algebra::crv_deriv_at(ne, 1.0, 1).ok()?;
+    let t0 = Vec3::new(d_ne[0], d_ne[1], d_ne[2]);
+    if !t0.length().is_finite() || t0.length() <= 1e-12 {
+        return None;
+    }
+
+    let unit_over = Extent1d::new(0.0, 1.0)?;
+    let plane_t0 = match &**ext_surf {
+        Surface::Plane(pl) => {
+            let pn = pl.frame().z().as_vec();
+            Some(t0 - pn * t0.dot(pn))
+        }
+        _ => None,
+    };
+    let curved_field = if plane_t0.is_none() {
+        Some(
+            scx_surface::TangentField::new(uv_l.clone(), unit_over, ext_surf.clone(), t0, t0)
+                .ok()?,
+        )
+    } else {
+        None
+    };
+
+    let sample = |t: f64, toward: f64| -> Option<(Vec3, Vec3)> {
+        let sv = algebra::eval(&s_crv, t).ok()?[0];
+        let dsv = algebra::crv_deriv_at(&s_crv, t, 1).ok()?[0];
+        let omt = 1.0 - t;
+        let g = 1.0 + k * t * omt * omt;
+        let dg = k * omt * (1.0 - 3.0 * t);
+        let w = sv * g;
+        let dw = dsv * g + sv * dg;
+        let (u3, du3) = if let Some(tp) = plane_t0 {
+            (tp, Vec3::splat(0.0))
+        } else {
+            curved_field.as_ref()?.fit_jet(t, toward).ok()?
+        };
+        Some((u3 * w, u3 * dw + du3 * w))
+    };
+
+    // Build degree-3 Hermite spline over `s_crv`'s exact breaks (at least 8 spans so `g(v)` is
+    // captured to < 1e-7 even when `nc` has few breaks).
+    let mut brk = s_crv.brk.clone();
+    if brk.len() < 9 {
+        let mut fine = Vec::with_capacity(brk.len() + 8);
+        fine.extend_from_slice(&brk);
+        for i in 1..8 {
+            fine.push(f64::from(i) / 8.0);
+        }
+        fine.sort_by(f64::total_cmp);
+        fine.dedup_by(|b, a| (*b - *a).abs() <= 1e-9);
+        brk = fine;
+    }
+    let mut out = Crv {
+        brk: vec![*brk.first()?],
+        seg: Vec::with_capacity(brk.len().saturating_sub(1)),
+    };
+    for pair in brk.windows(2) {
+        let &[a, b] = pair else { continue };
+        let span = b - a;
+        let (p0, d0) = sample(a, b)?;
+        let (p1, d1) = sample(b, a)?;
+        let (m0, m1) = (d0 * span, d1 * span);
+        out.brk.push(b);
+        out.seg.push(vec![
+            algebra::dir(p0),
+            algebra::dir(p0 + m0 * (1.0 / 3.0)),
+            algebra::dir(p1 - m1 * (1.0 / 3.0)),
+            algebra::dir(p1),
+        ]);
+    }
+    Some(out)
+}
+
+/// Cross-tangent field along side 0 (`v = 0`, extended round's rib `fv1 -> fv2`) blended with
+/// the Coons cubic Hermite basis `H_0(u) = 1 - 3 u^2 + 2 u^3`, `H_1(u) = 3 u^2 - 2 u^3`
+/// projected into `T(re)`.
+///
+/// Using `H_0(u)` rather than `SmTangentField`'s cosine `(1 + cos(pi u)) / 2` makes the side-0
+/// component along `F_side`'s normal identically cancel the bicubic Coons tensor product
+/// `T_v(u, 0)` (which itself uses `H_0(u)`). With cosine blending, the `+-0.0098` S-wave
+/// difference `cos(pi u) - H_0(u)` multiplied by `v (1 - v)^2` leaks an `O((1 - v)^2)` ripple
+/// into the `v -> 1` tip where a G2 cross round only has `O((1 - v)^3)` clearance off `F_side`.
+fn hermite_side0_field(ne: &Crv, nc: &Crv, nl: &Crv, on: &super::tangent_sides::On) -> Option<Crv> {
+    let (re_surf, uv_e) = on.first()?.as_ref()?;
+    let d0 = algebra::crv_deriv_at(nc, 0.0, 1).ok()?;
+    let d1 = algebra::crv_deriv_at(nl, 0.0, 1).ok()?;
+    let t0 = Vec3::new(d0[0], d0[1], d0[2]);
+    let t1 = Vec3::new(d1[0], d1[1], d1[2]);
+    let scale = t0.length().max(t1.length());
+    if !scale.is_finite() || scale <= 1e-12 {
+        return None;
+    }
+
+    let eval_jet = |u: f64, toward: f64| -> Option<(Vec3, Vec3)> {
+        let app_c = if toward >= u {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let cj = uv_e.jet::<1>(u, app_c);
+        let uv = cj.point;
+        let duv = cj.d[0];
+        let app_s = [
+            if duv.x < 0.0 || (duv.x == 0.0 && toward < u) {
+                Approach::Below
+            } else {
+                Approach::Above
+            },
+            if duv.y < 0.0 || (duv.y == 0.0 && toward < u) {
+                Approach::Below
+            } else {
+                Approach::Above
+            },
+        ];
+        let sj = re_surf.jet::<2>(uv, app_s);
+        let su = sj.get(1, 0)?;
+        let sv = sj.get(0, 1)?;
+        let suu = sj.get(2, 0)?;
+        let suv = sj.get(1, 1)?;
+        let svv = sj.get(0, 2)?;
+        let n_raw = su.cross(sv);
+        let len = n_raw.length();
+        if !len.is_finite() || len <= 1e-12 {
+            return None;
+        }
+        let n = n_raw * (1.0 / len);
+        let dsu = suu * duv.x + suv * duv.y;
+        let dsv = suv * duv.x + svv * duv.y;
+        let dn_raw = dsu.cross(sv) + su.cross(dsv);
+        let dn = (dn_raw - n * n.dot(dn_raw)) * (1.0 / len);
+
+        let h1 = u * u * (3.0 - 2.0 * u);
+        let h0 = 1.0 - h1;
+        let dh1 = 6.0 * u * (1.0 - u);
+        let v_raw = t0 * h0 + t1 * h1;
+        let dv_raw = (t1 - t0) * dh1;
+        let vn = v_raw.dot(n);
+        let p = v_raw - n * vn;
+        let dp = dv_raw - dn * vn - n * (dv_raw.dot(n) + v_raw.dot(dn));
+        if !(p.x.is_finite()
+            && p.y.is_finite()
+            && p.z.is_finite()
+            && dp.x.is_finite()
+            && dp.y.is_finite()
+            && dp.z.is_finite())
+        {
+            return None;
+        }
+        Some((p, dp))
+    };
+
+    // Start from `ne`'s breaks (at least 16 spans) and adaptively halve any span whose midpoint
+    // deviates from the exact projected Hermite field by more than `1e-5 * scale`.
+    let mut brk = ne.brk.clone();
+    if brk.len() < 17 {
+        let mut fine = Vec::with_capacity(brk.len() + 16);
+        fine.extend_from_slice(&brk);
+        for i in 1..16 {
+            fine.push(f64::from(i) / 16.0);
+        }
+        fine.sort_by(f64::total_cmp);
+        fine.dedup_by(|b, a| (*b - *a).abs() <= 1e-9);
+        brk = fine;
+    }
+    let tol = 1e-5 * scale;
+    let mut out = Crv {
+        brk: vec![*brk.first()?],
+        seg: Vec::with_capacity(brk.len().saturating_sub(1)),
+    };
+    let mut splits = 0usize;
+    for pair in brk.windows(2) {
+        let &[a, b] = pair else { continue };
+        let mut from = (a, eval_jet(a, b)?);
+        let mut stack = vec![(b, eval_jet(b, a)?)];
+        while let Some(&(t, jet_b)) = stack.last() {
+            let span = t - from.0;
+            let (p0, d0_v) = from.1;
+            let (p1, d1_v) = jet_b;
+            let (m0, m1) = (d0_v * span, d1_v * span);
+            let mid = 0.5 * (from.0 + t);
+            let mid_est = (p0 + p1) * 0.5 + (m0 - m1) * 0.125;
+            let (mid_exact, mid_d) = eval_jet(mid, t)?;
+            if (mid_est - mid_exact).length() <= tol || span <= 1e-4 || splits >= 256 {
+                out.brk.push(t);
+                out.seg.push(vec![
+                    algebra::dir(p0),
+                    algebra::dir(p0 + m0 * (1.0 / 3.0)),
+                    algebra::dir(p1 - m1 * (1.0 / 3.0)),
+                    algebra::dir(p1),
+                ]);
+                from = (t, jet_b);
+                stack.pop();
+            } else {
+                splits += 1;
+                stack.push((mid, (mid_exact, mid_d)));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether `edge`'s blend ask uses `Section::Smooth` (rather than `Section::Circle`).
+/// Used to dispatch 3x2 smooth behavior by section kind rather than `Surface::Procedural(_)`,
+/// because a circular round beside a free-form wall is also `Surface::Procedural(_)`.
+fn is_smooth_round(plan: &Plan, asks: &[crate::BlendAsk], edge: EdgeId) -> bool {
+    crate::corner::ask_of(plan, asks, edge)
+        .is_some_and(|a| matches!(a.section, scx_surface::blend::Section::Smooth { .. }))
+}
+
+/// Shared 3x2 corner patch fill for both first-pass ([`corner`]) and second-pass ([`after`]).
+///
+/// Method selection is deterministic up front from the rounds' `Section` kinds and boundary
+/// geometry (no silent fallback from variational to Coons):
+/// - **Variational bicubic B-spline** ([`super::variational_3x2`]): chosen whenever at least
+///   one round uses `Section::Smooth` (`smooth_rounds[0] || smooth_rounds[1]`) and
+///   [`super::variational_3x2::can_variational_three_two`] holds (all three real boundary
+///   curves have degree `<= 3`, positive finite lengths, and support surfaces on sides 0, 2,
+///   and 3). Any failure during the solve is propagated directly.
+/// - **Pin's Coons fill** (`pin_fill_with_fields` + `tangent_to_sides`): chosen for all
+///   circular (`Section::Circle`) 3x2 corners (including those beside free-form walls), and
+///   for smooth corners whose boundary curves fall outside variational's preconditions.
+///   When the cross round is `Section::Smooth`, [`profile_contact_field`] and
+///   [`hermite_side0_field`] adjust the Coons tangent fields; circular corners get `[None; 4]`.
+fn fill_three_two(
+    sides: [&Crv; 4],
+    on: &super::tangent_sides::On,
+    patch: MixedPatch,
+    smooth_rounds: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Surface, CornerError> {
+    let has_smooth = smooth_rounds[0] || smooth_rounds[1];
+    if has_smooth && super::variational_3x2::can_variational_three_two(sides, on) {
+        let var_surf =
+            super::variational_3x2::fill_variational_three_two(sides, on, patch, budget, stop)?;
+        return Ok(Surface::Nurbs(Arc::new(var_surf)));
+    }
+    let fill = |step: MixedStep| refuse(ThreeTwoStep::Fill { step });
+    let [ne, _, nc, nl] = sides;
+    let side3 = profile_contact_field(ne, nc, nl, on, smooth_rounds[1]);
+    let side0 = if side3.is_some() {
+        hermite_side0_field(ne, nc, nl, on)
+    } else {
+        None
+    };
+    let srf = pin_fill_with_fields(
+        sides,
+        on.clone(),
+        FieldFit::PinKnots,
+        FillBlend::Euclidean,
+        [side0, None, None, side3],
+    )
+    .map_err(fill)?;
+    Ok(Surface::Nurbs(Arc::new(
+        tangent_to_sides(&srf, on, patch).map_err(fill)?,
+    )))
+}
+
 /// The pin's reach of a 3x2 corner's side-face extension, in radii of the extended round
 /// (`find_surface_extension_dist_at_corner`'s `rad_factor`, 7.5: the pin's note says a larger
 /// extension creased a surface in one of its tests).
@@ -318,15 +648,15 @@ pub(super) const fn refuse(step: ThreeTwoStep) -> CornerError {
 }
 
 /// One round at the corner, read off its blend face.
-struct Round {
-    edge: EdgeId,
-    at: At,
-    side: FaceId,
-    surface: Surface,
+pub(super) struct Round {
+    pub(super) edge: EdgeId,
+    pub(super) at: At,
+    pub(super) side: FaceId,
+    pub(super) surface: Surface,
     /// The rail on the side face, then on `T`.
-    rails: [(Curve, Extent1d, Curve2); 2],
+    pub(super) rails: [(Curve, Extent1d, Curve2); 2],
     /// The rail on `T`, whole.
-    on_top: crate::FaceRail,
+    pub(super) on_top: crate::FaceRail,
 }
 
 /// A rib's section: its curve, run and record.
@@ -558,6 +888,18 @@ pub(crate) fn corner(
         p
     };
 
+    // Fusion-style swept 4-sided corner for orthogonal planar G1/G2 3x2 corners (one convex +
+    // one concave straight round meeting a sharp unblended edge): exact iso-section ribs and a
+    // non-degenerate swept patch cleanly trimmed by the extended round's side plane.
+    if let Some((eu_dir, eu_length)) = un.line()
+        && let Some(solved) = super::swept_3x2::try_swept_three_two(
+            body, plan, asks, all, v, top, &rc, &re, vp, eu_dir, eu_length, fv1, tol, res, patch,
+            budget, stop,
+        )?
+    {
+        return Ok(solved);
+    }
+
     // the plane through Eu's line and fv1; for a curved Eu, through fv2, fv0 and fv1 (on a
     // straight Eu the same plane)
     let (o, d) = if let Some((d, _)) = un.line() {
@@ -581,6 +923,7 @@ pub(crate) fn corner(
     // rib's ends (module docs)
     let (side_c, rec_c, on_c) = rib_from(
         plan,
+        asks,
         RibOf::Cross,
         patch,
         &rc,
@@ -593,6 +936,7 @@ pub(crate) fn corner(
     )?;
     let (side_e, rec_e, on_e) = rib_from(
         plan,
+        asks,
         RibOf::Extended,
         patch,
         &re,
@@ -621,7 +965,6 @@ pub(crate) fn corner(
         seg: vec![vec![algebra::point(fv0, 1.0), algebra::point(fv0, 1.0)]],
     };
     let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?;
-    let fill = |step: MixedStep| refuse(ThreeTwoStep::Fill { step });
     let as_curve = |c: &Crv| -> Result<Curve, CornerError> {
         Ok(Curve::Nurbs(Arc::new(
             to_curve(c).map_err(CornerError::Mixed)?,
@@ -660,18 +1003,21 @@ pub(crate) fn corner(
         )),
         Some((Arc::new(support.clone()), on_support.clone())),
     ];
-    // the pin's fill: every side non-rational, blended in Euclidean space (row PF5127)
+    // the pin's fill: every side non-rational, blended in Euclidean space (row PF5127), then
+    // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
     let [ne, np, nc, nl] = non_rational([&side_e, &side_p, &side_c, &side_l], tol, budget, stop)?;
-    let srf = pin_fill(
+    let smooth_rounds = [
+        is_smooth_round(plan, asks, re.edge),
+        is_smooth_round(plan, asks, rc.edge),
+    ];
+    let face = fill_three_two(
         [&ne, &np, &nc, &nl],
-        on.clone(),
-        FieldFit::PinKnots,
-        FillBlend::Euclidean,
-    )
-    .map_err(fill)?;
-    // refined and its side rows projected into the sides' tangent planes, as the pin's
-    // WR-547 (`PF1119`)
-    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on, patch).map_err(fill)?));
+        &on,
+        patch,
+        smooth_rounds,
+        budget,
+        stop,
+    )?;
     // perf: the new route over a curved Eu or T bounds the patch's normal against each side's
     // support on each of its pieces, where a straight Eu on a plane T keeps its old work
     if frame.is_none() || un.line().is_none() {
@@ -1346,7 +1692,7 @@ fn side_hits(
 
 /// `c` over `over` on the round surface `s`: the marched section's pcurve `on` where there is
 /// one, else its exact pcurve.
-fn on_round(
+pub(super) fn on_round(
     c: &Curve,
     s: &Surface,
     on: Option<Curve2>,
@@ -1810,7 +2156,7 @@ fn coarse(
 
 /// The parameters on the round `r` of a rib's `ends` (on its side rail, then on `T`), each by
 /// its rail's pcurve at the rail's foot of it.
-fn rib_feet(
+pub(super) fn rib_feet(
     r: &Round,
     ends: [Point3; 2],
     tol: f64,
@@ -2492,6 +2838,7 @@ pub(crate) fn after(
     let section = |e: EdgeId| refuse(ThreeTwoStep::Section { edge: e });
     let (side_e, rec_e, on_e) = rib_from(
         plan,
+        asks,
         RibOf::Extended,
         patch,
         &re,
@@ -2521,7 +2868,6 @@ pub(crate) fn after(
         seg: vec![vec![algebra::point(fv0, 1.0), algebra::point(fv0, 1.0)]],
     };
     let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?;
-    let fill = |step: MixedStep| refuse(ThreeTwoStep::Fill { step });
     let as_curve = |c: &Crv| -> Result<Curve, CornerError> {
         Ok(Curve::Nurbs(Arc::new(
             to_curve(c).map_err(CornerError::Mixed)?,
@@ -2554,17 +2900,20 @@ pub(crate) fn after(
         Some((Arc::new(round_surface.clone()), on_c.clone())),
         Some((Arc::new(support.clone()), on_support.clone())),
     ];
-    // the pin's fill: every side non-rational, blended in Euclidean space (row PF5127)
-    let [ne, np, nc, nl] = non_rational([&side_e, &side_p, &side_c, &side_l], tol, budget, stop)?;
-    let srf = pin_fill(
-        [&ne, &np, &nc, &nl],
-        on.clone(),
-        FieldFit::PinKnots,
-        FillBlend::Euclidean,
-    )
-    .map_err(fill)?;
+    // the pin's fill: every side non-rational, blended in Euclidean space (row PF5127), then
     // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
-    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on, patch).map_err(fill)?));
+    let [ne, np, nc, nl] = non_rational([&side_e, &side_p, &side_c, &side_l], tol, budget, stop)?;
+    // In second-pass `after`, `round` (the cross round) is always a finished analytic cylinder
+    // or torus from pass 1 (`splits_buildable`), never a smooth round.
+    let smooth_rounds = [is_smooth_round(plan, asks, re.edge), false];
+    let face = fill_three_two(
+        [&ne, &np, &nc, &nl],
+        &on,
+        patch,
+        smooth_rounds,
+        budget,
+        stop,
+    )?;
     // perf: as [`corner`]'s, a curved Eu or a traced convex round bounds the patch's normal
     // against each side's support on each of its pieces; the plane wall keeps its old work
     let straight = un.line().is_some() && !matches!(re.rails[1].0, Curve::Nurbs(_));
@@ -2665,7 +3014,7 @@ type RibFrom = (Crv, Option<Arc<Recorded>>, Option<Curve2>);
 
 /// Which of the corner's two ribs ([`rib_from`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RibOf {
+pub(super) enum RibOf {
     /// The cross round's, ending at `fv0`.
     Cross,
     /// The extended round's, ending at `fv2`.
@@ -2681,8 +3030,9 @@ enum RibOf {
 /// rib comes with its record and its pcurve on the round moved onto the rib's `[0, 1]` from
 /// `fv1`.
 #[allow(clippy::too_many_arguments)]
-fn rib_from(
+pub(super) fn rib_from(
     plan: &Plan,
+    asks: &[crate::BlendAsk],
     of: RibOf,
     patch: MixedPatch,
     r: &Round,
@@ -2698,7 +3048,14 @@ fn rib_from(
         (Some(c), None, None)
     } else {
         let ends = [end, fv1];
-        let m = if of == RibOf::Cross
+        // A straight smooth blend between planes (the G2/G3 analogue of a cylinder) carries
+        // its section linearly along its axis under `line_image`, matching `pin_rib`'s exact
+        // affine section on a cylinder without a marched plane refit.
+        let straight_proc = is_smooth_round(plan, asks, r.edge)
+            && matches!(&r.surface, Surface::Procedural(_))
+            && crate::flat::line_of(&r.rails[0].0, r.rails[0].1, tol).is_some()
+            && crate::flat::line_of(&r.rails[1].0, r.rails[1].1, tol).is_some();
+        let m = if (of == RibOf::Cross && !straight_proc)
             || patch == MixedPatch::PlaneRib
             || matches!(r.surface, Surface::Cone(_))
         {

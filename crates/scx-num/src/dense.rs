@@ -30,6 +30,187 @@ pub struct AffineSolutions {
     pub directions: Vec<Vec<f64>>,
 }
 
+/// Factored form of `A` from complete-pivoting Gauss-Jordan elimination, allowing multiple
+/// right-hand sides `b` to be solved against `A x = b` while reusing the elimination and
+/// null-space basis [`Self::directions`].
+#[derive(Debug, Clone)]
+pub struct AffineFactor {
+    m: usize,
+    n: usize,
+    rank: usize,
+    row_scales: Vec<f64>,
+    row_swaps: Vec<usize>,
+    unknowns: Vec<usize>,
+    leads: Vec<f64>,
+    /// Elimination multipliers per pivot step `r in 0..rank`, laid out as `rank` slices of
+    /// length `m` (`f_cols[r * m + r] == 0.0`).
+    f_cols: Vec<f64>,
+    directions: Vec<Vec<f64>>,
+}
+
+impl AffineFactor {
+    /// Factors `a` by complete-pivoting Gauss-Jordan elimination on rows scaled to a largest
+    /// entry of 1. Returns `None` if `a` has no columns, contains non-finite values, or its
+    /// null-space basis exceeds [`crate::limits::MAX_ALLOC_BYTES`].
+    #[must_use]
+    pub fn factor(a: &Matrix) -> Option<Self> {
+        let (m, n) = (a.num_rows(), a.num_columns());
+        if n == 0 || !finite(a.as_slice()) {
+            return None;
+        }
+        let free = n.saturating_sub(m);
+        if !n.checked_mul(free.max(1)).is_some_and(fits::<f64>) {
+            return None;
+        }
+        let mut rows = vec![0.0_f64; m * n];
+        let mut row_scales = vec![1.0_f64; m];
+        for (i, (src, scale_slot)) in a.as_slice().chunks(n).zip(&mut row_scales).enumerate() {
+            let size = src.iter().fold(0.0_f64, |mx, x| mx.max(x.abs()));
+            let by = if size > 0.0 { size } else { 1.0 };
+            *scale_slot = by;
+            let dst = rows.get_mut(i * n..(i + 1) * n)?;
+            for (d, &x) in dst.iter_mut().zip(src) {
+                *d = x / by;
+            }
+        }
+        let mut pivot = vec![0.0_f64; n];
+        let mut unknowns: Vec<usize> = (0..n).collect();
+        let mut row_swaps: Vec<usize> = Vec::with_capacity(m.min(n));
+        let mut f_cols: Vec<f64> = Vec::new();
+        let mut rank = 0;
+        while rank < m && rank < n {
+            let mut best = PIVOT_FLOOR;
+            let mut at = None;
+            for i in rank..m {
+                let row = rows.get(i * n..(i + 1) * n)?;
+                for (j_off, &x) in row.get(rank..)?.iter().enumerate() {
+                    let ax = x.abs();
+                    if ax > best {
+                        best = ax;
+                        at = Some((i, rank + j_off));
+                    }
+                }
+            }
+            let Some((i, j)) = at else {
+                break;
+            };
+            row_swaps.push(i);
+            if i != rank {
+                let (head, tail) = rows.split_at_mut(i * n);
+                let r1 = head.get_mut(rank * n..(rank + 1) * n)?;
+                let r2 = tail.get_mut(..n)?;
+                r1.swap_with_slice(r2);
+            }
+            if j != rank {
+                for row in rows.chunks_exact_mut(n) {
+                    row.swap(j, rank);
+                }
+                unknowns.swap(j, rank);
+            }
+            pivot.copy_from_slice(rows.get(rank * n..(rank + 1) * n)?);
+            let lead = *pivot.get(rank)?;
+            let piv_tail = pivot.get(rank..)?;
+            let mut f_col = vec![0.0_f64; m];
+            for (ri, row) in rows.chunks_exact_mut(n).enumerate() {
+                let f = *row.get(rank)? / lead;
+                if ri == rank || f == 0.0 {
+                    continue;
+                }
+                if let Some(slot) = f_col.get_mut(ri) {
+                    *slot = f;
+                }
+                for (x, &p) in row.get_mut(rank..)?.iter_mut().zip(piv_tail) {
+                    *x -= f * p;
+                }
+            }
+            f_cols.extend(f_col);
+            rank += 1;
+        }
+        let mut leads = Vec::with_capacity(rank);
+        for i in 0..rank {
+            leads.push(*rows.get(i * n + i)?);
+        }
+        if !n.checked_mul(n - rank).is_some_and(fits::<f64>) {
+            return None;
+        }
+        let mut directions = Vec::with_capacity(n - rank);
+        for f in rank..n {
+            let mut z = vec![0.0_f64; n];
+            for (i, &lead) in leads.iter().enumerate() {
+                *z.get_mut(*unknowns.get(i)?)? = -rows.get(i * n + f)? / lead;
+            }
+            *z.get_mut(*unknowns.get(f)?)? = 1.0;
+            if !finite(&z) {
+                return None;
+            }
+            directions.push(z);
+        }
+        Some(Self {
+            m,
+            n,
+            rank,
+            row_scales,
+            row_swaps,
+            unknowns,
+            leads,
+            f_cols,
+            directions,
+        })
+    }
+
+    /// Basis of the null space of `A` (`A z = 0`).
+    #[must_use]
+    pub fn directions(&self) -> &[Vec<f64>] {
+        &self.directions
+    }
+
+    /// Number of columns of `A`.
+    #[must_use]
+    pub const fn num_columns(&self) -> usize {
+        self.n
+    }
+
+    /// Solves `A x = b` for a particular solution `origin` (with every free unknown zero).
+    /// Returns `None` if `b` has the wrong length, contains non-finite values, or misses any
+    /// remaining dependent equation by more than `tolerance` (in the row-scaled coordinates).
+    #[must_use]
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is refused
+    pub fn solve(&self, b: &[f64], tolerance: f64) -> Option<Vec<f64>> {
+        if b.len() != self.m || !finite(b) {
+            return None;
+        }
+        let mut rhs = vec![0.0_f64; self.m];
+        for (dst, (&bv, &by)) in rhs.iter_mut().zip(b.iter().zip(&self.row_scales)) {
+            *dst = bv / by;
+        }
+        for (r, &swap_i) in self.row_swaps.iter().enumerate().take(self.rank) {
+            if swap_i != r {
+                rhs.swap(r, swap_i);
+            }
+            let piv = *rhs.get(r)?;
+            if piv == 0.0 {
+                continue;
+            }
+            let f_col = self.f_cols.get(r * self.m..(r + 1) * self.m)?;
+            for (dst, &f) in rhs.iter_mut().zip(f_col) {
+                if f != 0.0 {
+                    *dst -= f * piv;
+                }
+            }
+        }
+        for &rem in rhs.iter().skip(self.rank) {
+            if !(rem.abs() <= tolerance) {
+                return None;
+            }
+        }
+        let mut origin = vec![0.0_f64; self.n];
+        for (i, (&rv, &lead)) in rhs.iter().zip(&self.leads).enumerate().take(self.rank) {
+            *origin.get_mut(*self.unknowns.get(i)?)? = rv / lead;
+        }
+        finite(&origin).then_some(origin)
+    }
+}
+
 /// Every solution of `A x = b`, by elimination with complete pivoting on the rows scaled to
 /// a largest entry of 1: `None` where the equations left without a pivot miss by more than
 /// `tolerance` (in those rows' scale), where `A` has no columns, where `b` is not as long as
@@ -248,6 +429,79 @@ pub fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>> 
     finite(&x).then_some(x)
 }
 
+/// Solves `min_x |A x - b_k|` for multiple right-hand sides `bs` sharing one matrix `A`
+/// with a single Householder QR factorization. Applies exact power-of-two scaling when `A`
+/// or any right-hand side leaves `[2^-128, 2^128]` so products and squares stay in range.
+/// Returns `None` for fewer rows than columns, a `b` whose length does not match `A`'s row
+/// count, non-finite inputs or solutions, an all-zero matrix (with `n > 0`), or dependent
+/// columns (a diagonal entry of `R` at most `tolerance` of the largest).
+#[must_use]
+pub fn least_squares_multi(a: &Matrix, bs: &[&[f64]], tolerance: f64) -> Option<Vec<Vec<f64>>> {
+    let (m, n) = (a.num_rows(), a.num_columns());
+    if m < n || !finite(a.as_slice()) || bs.iter().any(|b| b.len() != m || !finite(b)) {
+        return None;
+    }
+    let k_rhs = bs.len();
+    if k_rhs == 0 {
+        return Some(Vec::new());
+    }
+    if n == 0 {
+        return Some(vec![Vec::new(); k_rhs]);
+    }
+    let max_a = a.as_slice().iter().fold(0.0_f64, |mx, &x| mx.max(x.abs()));
+    if max_a == 0.0 {
+        return None;
+    }
+    let exp_a = if entry_in_plain_range(max_a) {
+        0
+    } else {
+        unit_scale_exp(max_a)
+    };
+    let scale_a = pow2_normal(exp_a);
+    let mut exp_bs = Vec::with_capacity(k_rhs);
+    let mut scale_bs = Vec::with_capacity(k_rhs);
+    for rhs in bs {
+        let max_b = rhs.iter().fold(0.0_f64, |mx, &x| mx.max(x.abs()));
+        let exp_b = if max_b == 0.0 || entry_in_plain_range(max_b) {
+            0
+        } else {
+            unit_scale_exp(max_b)
+        };
+        exp_bs.push(exp_b);
+        scale_bs.push(pow2_normal(exp_b));
+    }
+    let mut columns = columns_of_multi(a, scale_a, bs, &scale_bs);
+    let diagonal = reflect_multi(&mut columns, m, n + k_rhs, n)?;
+    let largest = diagonal.iter().fold(0.0_f64, |mx, d| mx.max(d.abs()));
+    if !diagonal.iter().all(|d| d.abs() > tolerance * largest) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(k_rhs);
+    for (r_idx, &exp_b) in exp_bs.iter().enumerate() {
+        let mut x = columns.get((n + r_idx) * m..(n + r_idx) * m + n)?.to_vec();
+        for k in (0..n).rev() {
+            let (before, here) = x.split_at_mut(k);
+            let value = here.first_mut()?;
+            *value /= diagonal.get(k)?;
+            let col = columns.get(k * m..k * m + k)?;
+            for (bv, &r) in before.iter_mut().zip(col) {
+                *bv -= r * *value;
+            }
+        }
+        let exp_diff = exp_a - exp_b;
+        if exp_diff != 0 {
+            for v in &mut x {
+                *v = scale_pow2(*v, exp_diff);
+            }
+        }
+        if !finite(&x) {
+            return None;
+        }
+        out.push(x);
+    }
+    Some(out)
+}
+
 /// The upper triangle `R` of `A`'s QR factors, square: `|R x| = |A x|` for every `x`, so a
 /// least squares over the rows of `A` is one over the rows of `R`. `None` for fewer rows than
 /// columns, for no columns, and where a value of `A` or `R` is not finite. The entries may have
@@ -359,6 +613,138 @@ trait Reduced: Number + From<f64> {
     fn products_hold(self) -> bool;
     /// Whether every value is one that a reduction can start with ([`PRODUCTS_RANGE`]).
     fn can_start(x: &[Self]) -> bool;
+}
+
+/// Packs `a` (row-major `m x n`, scaled by `scale_a`) into a single contiguous column-major
+/// buffer of stride `m` using 16x16 cache blocks, optionally appending right-hand-side columns
+/// `bs` (each length `m`, scaled by the corresponding factor in `scale_bs`).
+fn columns_of_multi(a: &Matrix, scale_a: f64, bs: &[&[f64]], scale_bs: &[f64]) -> Vec<f64> {
+    const BLK: usize = 16;
+    let (m, n) = (a.num_rows(), a.num_columns());
+    let ncols = n + bs.len();
+    let mut out = vec![0.0_f64; ncols * m];
+    let src = a.as_slice();
+    let mut i0 = 0;
+    while i0 < m {
+        let i_end = (i0 + BLK).min(m);
+        let mut j0 = 0;
+        while j0 < n {
+            let j_end = (j0 + BLK).min(n);
+            for i in i0..i_end {
+                if let Some(row) = src.get(i * n + j0..i * n + j_end) {
+                    for (j_off, &val) in row.iter().enumerate() {
+                        if let Some(slot) = out.get_mut((j0 + j_off) * m + i) {
+                            *slot = if scale_a == 1.0 { val } else { val * scale_a };
+                        }
+                    }
+                }
+            }
+            j0 += BLK;
+        }
+        i0 += BLK;
+    }
+    for (idx, (&rhs, &scale_b)) in bs.iter().zip(scale_bs).enumerate() {
+        if let Some(dst) = out.get_mut((n + idx) * m..(n + idx + 1) * m) {
+            if scale_b == 1.0 {
+                dst.copy_from_slice(rhs);
+            } else {
+                for (d, &v) in dst.iter_mut().zip(rhs) {
+                    *d = v * scale_b;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Householder's reflections that clear the first `count` columns below their diagonal,
+/// applied to every column after each in 4-column blocks (reading the reflector from L1 once
+/// per 4 columns while keeping each column's exact summation order): the triangle's diagonal,
+/// its rows above the diagonal left in the columns.
+fn reflect_multi(columns: &mut [f64], m: usize, ncols: usize, count: usize) -> Option<Vec<f64>> {
+    let mut diagonal = Vec::with_capacity(count);
+    for k in 0..count {
+        let split_at = (k + 1) * m;
+        let (done, rest) = columns.split_at_mut_checked(split_at)?;
+        let column = done.get_mut(k * m + k..split_at)?;
+        let first_val = *column.first()?;
+        let tail_sq = column.get(1..)?.iter().map(|&x| x * x).sum::<f64>();
+        let size = (first_val * first_val + tail_sq).sqrt();
+        if size == 0.0 {
+            diagonal.push(0.0);
+            continue;
+        }
+        // reflected onto the first axis, away from the column so that nothing cancels
+        let to = if first_val > 0.0 { -size } else { size };
+        let v0 = first_val - to;
+        *column.first_mut()? = v0;
+        let square = v0 * v0 + tail_sq;
+        let inv_scale = 2.0 / square;
+        let n_rest = ncols.saturating_sub(k + 1);
+        let full_blocks = n_rest / 4;
+        // Apply reflector 4 columns at a time (4x L1 reuse of `column`, 4x ILP).
+        let (four_rest, rem_rest) = rest.split_at_mut_checked(full_blocks * 4 * m)?;
+        for blk in four_rest.chunks_exact_mut(4 * m) {
+            let (c01, c23) = blk.split_at_mut_checked(2 * m)?;
+            let (c0, c1) = c01.split_at_mut_checked(m)?;
+            let (c2, c3) = c23.split_at_mut_checked(m)?;
+            let (o0, o1, o2, o3) = (
+                c0.get_mut(k..m)?,
+                c1.get_mut(k..m)?,
+                c2.get_mut(k..m)?,
+                c3.get_mut(k..m)?,
+            );
+            let (mut d0, mut d1, mut d2, mut d3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            for ((((&v, &x0), &x1), &x2), &x3) in column
+                .iter()
+                .zip(o0.iter())
+                .zip(o1.iter())
+                .zip(o2.iter())
+                .zip(o3.iter())
+            {
+                d0 += v * x0;
+                d1 += v * x1;
+                d2 += v * x2;
+                d3 += v * x3;
+            }
+            let (s0, s1, s2, s3) = (
+                d0 * inv_scale,
+                d1 * inv_scale,
+                d2 * inv_scale,
+                d3 * inv_scale,
+            );
+            if s0 != 0.0 || s1 != 0.0 || s2 != 0.0 || s3 != 0.0 {
+                for ((((&v, x0), x1), x2), x3) in column
+                    .iter()
+                    .zip(o0.iter_mut())
+                    .zip(o1.iter_mut())
+                    .zip(o2.iter_mut())
+                    .zip(o3.iter_mut())
+                {
+                    *x0 -= s0 * v;
+                    *x1 -= s1 * v;
+                    *x2 -= s2 * v;
+                    *x3 -= s3 * v;
+                }
+            }
+        }
+        for other_col in rem_rest.chunks_exact_mut(m) {
+            let other = other_col.get_mut(k..m)?;
+            let dot = column
+                .iter()
+                .zip(&*other)
+                .map(|(&v, &x)| v * x)
+                .sum::<f64>();
+            let s = dot * inv_scale;
+            if s != 0.0 {
+                for (x, &v) in other.iter_mut().zip(&*column) {
+                    *x -= s * v;
+                }
+            }
+        }
+        diagonal.push(to);
+    }
+    Some(diagonal)
 }
 
 /// Whether a sum of squares is in `[2^-128, 2^128]`, far from where a square leaves the range:
@@ -771,6 +1157,41 @@ pub(crate) fn squares_hold(sum: f64) -> bool {
     const LEAST: f64 = f64::from_bits((1023 - 960) << 52);
     const MOST: f64 = f64::from_bits((1023 + 1020) << 52);
     (LEAST..=MOST).contains(&sum)
+}
+
+/// Whether a positive finite entry magnitude is in `[2^-128, 2^128]`, where squares and
+/// products stay comfortably in the normal range.
+fn entry_in_plain_range(largest: f64) -> bool {
+    const LEAST: f64 = f64::from_bits((1023 - 128) << 52);
+    const MOST: f64 = f64::from_bits((1023 + 128) << 52);
+    (LEAST..=MOST).contains(&largest)
+}
+
+/// Exponent `e` in `[-1022, 1023]` such that `pow2_normal(e) == unit_scale(largest)`.
+fn unit_scale_exp(largest: f64) -> i32 {
+    let exponent = (largest.to_bits() >> 52) & 0x7ff;
+    (2046_u64.saturating_sub(exponent).max(1) as i32) - 1023
+}
+
+/// Exact normal power of two `2^exp` for `exp in -1022..=1023`.
+fn pow2_normal(exp: i32) -> f64 {
+    f64::from_bits(((exp + 1023) as u64) << 52)
+}
+
+/// Multiplies `x` by `2^exp` using normal power-of-two steps so intermediate factors cannot
+/// spuriously overflow or underflow.
+fn scale_pow2(mut x: f64, mut exp: i32) -> f64 {
+    while exp > 0 {
+        let step = exp.min(1023);
+        x *= pow2_normal(step);
+        exp -= step;
+    }
+    while exp < 0 {
+        let step = exp.max(-1022);
+        x *= pow2_normal(step);
+        exp -= step;
+    }
+    x
 }
 
 /// A power of two that takes a finite `largest` above 0 into `[2^-51, 4)`, and into `[1, 2)`
@@ -1221,6 +1642,123 @@ mod tests {
         );
         assert_eq!(
             shortest_solution(&matrix(2, 1, &[1.0, 2.0]), &[f64::NAN]),
+            None
+        );
+    }
+
+    /// `least_squares_multi` matches `least_squares` on ordinary systems, including multiple
+    /// right-hand sides, zero RHS, zero-column, and refusal cases.
+    #[test]
+    fn least_squares_multi_matches_single() {
+        let a = matrix(4, 2, &[1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 4.0]);
+        let b0 = [1.0, 3.0, 2.0, 7.0];
+        let b1 = [2.0, 1.0, 5.0, -3.0];
+        let b2 = [0.0, 0.0, 0.0, 0.0];
+        let xs = least_squares_multi(&a, &[&b0, &b1, &b2], 1e-12).unwrap();
+        assert_eq!(xs.len(), 3);
+        for (got, b) in xs.iter().zip([&b0[..], &b1[..], &b2[..]]) {
+            let want = least_squares(&a, b, 1e-12).unwrap();
+            assert_eq!(got.len(), want.len());
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() <= 1e-14 * w.abs().max(1.0), "{g} vs {w}");
+            }
+        }
+        assert_eq!(least_squares_multi(&a, &[], 1e-12), Some(Vec::new()));
+        assert_eq!(
+            least_squares_multi(&matrix(2, 0, &[]), &[&[1.0, 2.0]], 1e-12),
+            Some(vec![Vec::new()])
+        );
+        assert_eq!(
+            least_squares_multi(&matrix(2, 2, &[0.0; 4]), &[&[0.0, 0.0]], 1e-12),
+            None
+        );
+        assert_eq!(least_squares_multi(&a, &[&[1.0, 2.0]], 1e-12), None);
+        assert_eq!(
+            least_squares_multi(&matrix(1, 2, &[1.0, 1.0]), &[&[1.0]], 1e-12),
+            None
+        );
+    }
+
+    /// `least_squares_multi` handles extreme-scale matrices (`1e200`, `1e-200`, and mixed
+    /// scales) accurately without overflow or underflow, while still refusing genuinely
+    /// non-finite solutions.
+    #[test]
+    fn least_squares_multi_scales_extreme_entries() {
+        let base_a = [1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 4.0];
+        let base_b = [1.0, 3.0, 2.0, 7.0];
+        let want = least_squares(&matrix(4, 2, &base_a), &base_b, 1e-12).unwrap();
+        for scale in [1e200_f64, 1e-200_f64, 1e300_f64, 1e-300_f64] {
+            let sa: Vec<f64> = base_a.iter().map(|&v| v * scale).collect();
+            let sb: Vec<f64> = base_b.iter().map(|&v| v * scale).collect();
+            let got = least_squares_multi(&matrix(4, 2, &sa), &[&sb], 1e-12)
+                .unwrap()
+                .pop()
+                .unwrap();
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g - w).abs() <= 1e-13 * w.abs().max(1.0),
+                    "scale {scale:e}: {g} vs {w}"
+                );
+            }
+        }
+        // Extreme scale mismatch where the true least-squares solution is finite.
+        let a_mix = matrix(2, 1, &[1e-250, 0.0]);
+        let b_mix = [1.0, 1e100];
+        let x_mix = least_squares_multi(&a_mix, &[&b_mix], 1e-12)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(
+            (x_mix[0] - 1e250).abs() <= 1e-13 * 1e250,
+            "got {}",
+            x_mix[0]
+        );
+        // True solution overflows (1e350): still refused.
+        assert_eq!(
+            least_squares_multi(&matrix(1, 1, &[1e-150]), &[&[1e200]], 1e-12),
+            None
+        );
+    }
+
+    /// `AffineFactor` matches `affine_solutions` on dependent, full-rank, inconsistent,
+    /// zero-row, and out-of-range systems.
+    #[test]
+    fn affine_factor_matches_affine_solutions() {
+        let a_dep = matrix(
+            3,
+            4,
+            &[1.0, 2.0, -1.0, 3.0, 0.5, -1.0, 4.0, 1.0, 1.5, 1.0, 3.0, 4.0],
+        );
+        let factor_dep = AffineFactor::factor(&a_dep).unwrap();
+        let b_ok = [2.0, -1.0, 1.0];
+        let want = affine_solutions(&a_dep, &b_ok, 1e-12).unwrap();
+        assert_eq!(factor_dep.num_columns(), 4);
+        assert_eq!(factor_dep.directions(), want.directions.as_slice());
+        assert_eq!(factor_dep.solve(&b_ok, 1e-12).unwrap(), want.origin);
+        assert_eq!(factor_dep.solve(&[2.0, -1.0, 1.001], 1e-9), None);
+        assert_eq!(factor_dep.solve(&[2.0, -1.0], 1e-9), None);
+        assert_eq!(factor_dep.solve(&[2.0, f64::NAN, 1.0], 1e-9), None);
+
+        let a_sq = matrix(2, 2, &[0.0, 2.0, 4.0, 1.0]);
+        let factor_sq = AffineFactor::factor(&a_sq).unwrap();
+        let want_sq = affine_solutions(&a_sq, &[6.0, 11.0], 1e-12).unwrap();
+        assert_eq!(factor_sq.directions(), want_sq.directions.as_slice());
+        assert_eq!(
+            factor_sq.solve(&[6.0, 11.0], 1e-12).unwrap(),
+            want_sq.origin
+        );
+
+        let a_empty = matrix(0, 2, &[]);
+        let factor_empty = AffineFactor::factor(&a_empty).unwrap();
+        let want_empty = affine_solutions(&a_empty, &[], 1e-9).unwrap();
+        assert_eq!(factor_empty.directions(), want_empty.directions.as_slice());
+        assert_eq!(factor_empty.solve(&[], 1e-9).unwrap(), want_empty.origin);
+
+        let a_bad = matrix(2, 2, &[1e-10, 1e-10, 1.0, -1.0]);
+        assert_eq!(
+            AffineFactor::factor(&a_bad)
+                .unwrap()
+                .solve(&[1e300, 1.0], 1e-9),
             None
         );
     }

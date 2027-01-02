@@ -173,6 +173,99 @@ pub(crate) fn sheet(
     Ok(FillSheet { body, faces, rims })
 }
 
+/// The sheet of a radial star fill's `2n` surfaces meeting at a single `2n`-valent central apex
+/// `C = (0, 0)`.
+///
+/// For each quad `k = 0..2n`:
+/// - `spoke[k]` runs from `C` to `mu_k` (`v = 0` of `Q_k`, `u = 0` of `Q_{k-1}`).
+/// - `outer_u1[k]` runs from `mu_k` to `V_k` (`u = 1` of `Q_k`).
+/// - `outer_v1[k]` runs from `mu_{k+1}` to `V_k` (`v = 1` of `Q_k`).
+///
+/// Rim `2m` (round `m`'s end section) is `[outer_v1[2m - 1], outer_u1[2m]]`.
+/// Rim `2m + 1` (face `m + 1`'s spring curve) is `[outer_v1[2m], outer_u1[2m + 1]]`.
+pub(crate) fn star_sheet(
+    surfaces: &[NurbsSurface<3>],
+    doc: Document,
+    owed: Option<Owed>,
+) -> Result<FillSheet, FillError> {
+    use Sense::{Forward, Reversed};
+    let m2 = surfaces.len();
+    let n = m2 / 2;
+    let mut draft = Draft::new();
+    let shell = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .map_err(make)?;
+    let add_pt = |draft: &mut Draft, s: &NurbsSurface<3>, axis: ParamAxis, at_t: f64, v: f64| {
+        let side = iso(s, axis, at_t)?;
+        draft
+            .add_vertex(VertexRecord::new(side.point(v)))
+            .map_err(make)
+    };
+    let first = surfaces.first().ok_or(defect("a radial star patch"))?;
+    let centre = add_pt(&mut draft, first, ParamAxis::U, 0.0, 0.0)?;
+    let mut v_mu = Vec::with_capacity(m2);
+    let mut v_corner = Vec::with_capacity(m2);
+    for s in surfaces {
+        v_mu.push(add_pt(&mut draft, s, ParamAxis::U, 1.0, 0.0)?);
+        v_corner.push(add_pt(&mut draft, s, ParamAxis::U, 1.0, 1.0)?);
+    }
+    let all = [0.0, 1.0];
+    let mut make_edge = |curve: Curve, ends: [VertexId; 2]| {
+        let interval = Extent1d::new(0.0, 1.0).ok_or(defect("an edge's interval"))?;
+        let shape = EdgeShape::Curve { curve, interval };
+        draft.add_edge(EdgeGeom::new(shape, ends)).map_err(make)
+    };
+    let mut e_spoke = Vec::with_capacity(m2);
+    let mut e_outer_u1 = Vec::with_capacity(m2);
+    let mut e_outer_v1 = Vec::with_capacity(m2);
+    for (k, s) in surfaces.iter().enumerate() {
+        let kn = (k + 1) % m2;
+        e_spoke.push(make_edge(iso(s, ParamAxis::V, 0.0)?, [centre, v_mu[k]])?);
+        e_outer_u1.push(make_edge(
+            iso(s, ParamAxis::U, 1.0)?,
+            [v_mu[k], v_corner[k]],
+        )?);
+        e_outer_v1.push(make_edge(
+            iso(s, ParamAxis::V, 1.0)?,
+            [v_mu[kn], v_corner[k]],
+        )?);
+    }
+    if let Some(owed) = owed {
+        let acc = Accuracy::new(Length::from_mm(f64::EPSILON));
+        let record = Arc::new(Recorded {
+            acc: acc.ok_or(defect("an exact edge's accuracy"))?,
+            basis: Basis::Sampled { owed },
+        });
+        for &e in &e_spoke {
+            let geom = draft.edge_mut(e).ok_or(defect("a radial star spoke"))?;
+            geom.accuracy = Some(Arc::clone(&record));
+        }
+    }
+    let mut faces = Vec::with_capacity(m2);
+    for (k, s) in surfaces.iter().enumerate() {
+        let kn = (k + 1) % m2;
+        let uses = vec![
+            used(e_spoke[k], Forward, [0.0, 0.0], [1.0, 0.0], all)?,
+            used(e_outer_u1[k], Forward, [1.0, 0.0], [0.0, 1.0], all)?,
+            used(e_outer_v1[k], Reversed, [0.0, 1.0], [1.0, 0.0], all)?,
+            used(e_spoke[kn], Reversed, [0.0, 0.0], [0.0, 1.0], all)?,
+        ];
+        let surface = Surface::Nurbs(Arc::new(s.clone()));
+        let record = FaceRecord::new(surface, [shell, shell], vec![LoopRecord::new(uses)]);
+        faces.push(draft.add_face(record).map_err(make)?);
+    }
+    let mut rims = Vec::with_capacity(m2);
+    for m in 0..n {
+        let prev = (2 * m + m2 - 1) % m2;
+        rims.push(vec![e_outer_v1[prev], e_outer_u1[2 * m]]);
+        rims.push(vec![e_outer_v1[2 * m], e_outer_u1[2 * m + 1]]);
+    }
+    let (body, _) = draft
+        .finish(&doc)
+        .map_err(|un| make(MakeError::Defect(Defect::Finish(un.cause))))?;
+    Ok(FillSheet { body, faces, rims })
+}
+
 /// A patch's curve along one of its parameter lines.
 fn iso(s: &NurbsSurface<3>, axis: ParamAxis, t: f64) -> Result<Curve, FillError> {
     let curve = s.iso(axis, t).map_err(PatchError::Surface)?;

@@ -771,3 +771,104 @@ fn ball_jets_beside_a_tilted_cone_are_its_arcs_derivatives() {
     // not a line or circle: the rails curve and the middle weight moves
     assert!(j1[1][3].abs() > 1e-4, "{:?}", j1[1]);
 }
+
+/// A 20°-tilted plane cutting a cylinder of radius 10 along Z with a smooth round of radius 2
+/// has a varying dihedral angle along its elliptical spine, so no rigid motion gives its exact
+/// `h1` velocity row: `smooth_section_curved` must refuse cleanly rather than applying a
+/// cylinder-axis rotation whose endpoint leaves the plane.
+#[test]
+fn smooth_section_curved_refuses_tilted_cylinder_and_plane() {
+    let doc = Document::default();
+    let cyl_frame = Frame::new(p(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let cyl_body = made::cylinder(&cyl_frame, mm(10.0), mm(40.0), &doc)
+        .unwrap()
+        .body;
+    let tilt = 20.0_f64.to_radians();
+    let n_plane = Vec3::new(0.0, fmath::sin(tilt), fmath::cos(tilt));
+    let u_plane = Vec3::X;
+    let cut_frame = Frame::new(p(0.0, 0.0, 20.0), n_plane, u_plane).unwrap();
+    // Shift cutter so it covers x in [-30, 30], y_local in [-30, 30], z_local in [0, 60].
+    let cut_origin = p(0.0, 0.0, 20.0) - u_plane * 30.0 - cut_frame.y().as_vec() * 30.0;
+    let cut_frame = Frame::new(cut_origin, n_plane, u_plane).unwrap();
+    let cutter = made::block(&cut_frame, [mm(60.0), mm(60.0), mm(60.0)], &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (
+        scx_brep::op::Settings::new(),
+        scx_brep::op::Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx =
+        scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let body = scx_boolean::boolean(
+        &cyl_body,
+        &cutter,
+        scx_boolean::BooleanOp::Subtract,
+        &mut cx,
+    )
+    .unwrap()
+    .body;
+    let f_cyl = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let f_plane = body
+        .faces()
+        .find(|f| {
+            let Surface::Plane(pl) = f.surface() else {
+                return false;
+            };
+            pl.frame().z().as_vec().dot(n_plane).abs() > 0.99
+        })
+        .unwrap()
+        .id();
+    let edge = body.edges().next().unwrap().id();
+    let forms = [
+        Quadric::Round {
+            o: Vec3::ZERO,
+            z: Vec3::Z,
+            r: 10.0,
+            k: 0.0,
+            sign: 1.0,
+        },
+        Quadric::Plane {
+            o: Vec3::new(0.0, 0.0, 20.0),
+            n: n_plane,
+        },
+    ];
+    let r_ball = 2.0;
+    let centre = p(10.0 - r_ball, 0.0, 20.0 - r_ball / fmath::cos(tilt));
+    let end_cyl = p(10.0, 0.0, centre.z);
+    let end_plane = centre + n_plane * r_ball;
+    let toward = Vec3::X.cross(n_plane);
+    let section = crate::setback::HoleSection {
+        edge,
+        form: crate::setback::SectionForm::Arc {
+            centre,
+            radius: mm(r_ball),
+        },
+        curve: Curve::Line(scx_curve::Line::new(end_cyl, end_plane - end_cyl).unwrap()),
+        over: scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+        ends: [end_cyl, end_plane],
+        faces: [f_cyl, f_plane],
+        along: toward,
+    };
+    let mut memo = scx_surface::blend::SectionMemo::new();
+    let res = super::smooth_section_curved(
+        &body,
+        &section,
+        forms,
+        (centre, mm(r_ball)),
+        toward,
+        G2,
+        &mut memo,
+    );
+    assert!(
+        matches!(
+            res,
+            Err(FillError::Planar(crate::PlanarFillRefusal::NotCertified))
+        ),
+        "expected NotCertified for tilted cylinder+plane smooth section, got {res:?}"
+    );
+}

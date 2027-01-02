@@ -373,3 +373,188 @@ pub(crate) fn clear_of_kept_face(
     }
     Ok(true)
 }
+
+/// Whether every patch of a radial star fill (`2n` quads around `C`) is proved regular and
+/// facing one way against its adjacent round's outward normal bisector.
+pub(crate) fn star_faces_one_way(
+    sides: &[FillSide],
+    nets: &[HomNet],
+    work: &mut Work<'_>,
+) -> Result<bool, FillError> {
+    let n = sides.len();
+    let mut facing = None;
+    for (k, net) in nets.iter().enumerate() {
+        let m = if k % 2 == 0 { k / 2 } else { (k / 2 + 1) % n };
+        let (Some(a), Some(b)) = (sides.get(m), sides.get((m + 1) % n)) else {
+            return Err(defect("a round of the radial star fill"));
+        };
+        let Some(d) = (a.face.normal + b.face.normal).normalized() else {
+            return Ok(false);
+        };
+        let side = proved_side(net, d.as_vec(), work)?;
+        if side.is_none() || facing.is_some_and(|f| Some(f) != side) {
+            return Ok(false);
+        }
+        facing = side;
+    }
+    Ok(true)
+}
+
+/// Whether a radial star fill around `vertex` is proved, within `tolerance`, on the material's
+/// side of each same-convexity face and off the kept part of each mixed-convexity face.
+pub(crate) fn star_clear_of_faces(
+    sides: &[FillSide],
+    nets: &[HomNet],
+    vertex: Point3,
+    tolerance: f64,
+    work: &mut Work<'_>,
+) -> Result<bool, FillError> {
+    let n = sides.len();
+    let convex = sides
+        .iter()
+        .enumerate()
+        .map(|(m, s)| {
+            let net = nets.get(2 * m).ok_or(defect("a radial star patch"))?;
+            Ok(s.face.distance(net.first(1.0, 0.0)?.0) < 0.0)
+        })
+        .collect::<Result<Vec<bool>, FillError>>()?;
+    let before = convex.iter().cycle().skip(n.saturating_sub(1));
+    for (f, ((side, &after), &before)) in sides.iter().zip(&convex).zip(before).enumerate() {
+        let clear = if before == after {
+            let out = if after { 1.0 } else { -1.0 };
+            let mut within = true;
+            for net in nets {
+                within = within && past_plane(net, side.face, out, tolerance, work)? <= tolerance;
+            }
+            within
+        } else {
+            star_clear_of_kept_face(nets, f, side.face, vertex, tolerance, work)?
+        };
+        if !clear {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Radial-star counterpart of [`clear_of_kept_face`]. Face `f` meets even quad `2*(f-1)` along
+/// `v = 1` (with `B_f` at `(0, 1)` and `R_{f-1,1}` at `(1, 1)`) and odd quad `2*(f-1)+1` along
+/// `u = 1` (with `B_f` at `(1, 0)` and `R_{f,0}` at `(1, 1)`).
+fn star_clear_of_kept_face(
+    nets: &[HomNet],
+    f: usize,
+    face: FacePlane,
+    vertex: Point3,
+    tolerance: f64,
+    work: &mut Work<'_>,
+) -> Result<bool, FillError> {
+    let m2 = nets.len();
+    let n = m2 / 2;
+    let m_prev = (f + n - 1) % n;
+    let even_idx = 2 * m_prev;
+    let odd_idx = (even_idx + 1) % m2;
+    let (Some(even), Some(odd)) = (nets.get(even_idx), nets.get(odd_idx)) else {
+        return Err(defect("a face of the radial star fill"));
+    };
+    let normal = face.normal;
+    let rail_even = {
+        let (p, t, _) = even.first(1.0, 1.0)?;
+        Line::toward(p, t, normal, vertex)
+    };
+    let rail_odd = {
+        let (p, _, t) = odd.first(1.0, 1.0)?;
+        Line::toward(p, t, normal, vertex)
+    };
+    let mid_tan = {
+        let (p, t, _) = even.first(0.0, 1.0)?;
+        Line::toward(p, t, normal, vertex)
+    };
+    let hole_even = {
+        let (p, t, _) = even.first(0.5, 1.0)?;
+        sign(t.cross(vertex - p).dot(normal))
+    };
+    let hole_odd = {
+        let (p, _, t) = odd.first(1.0, 0.5)?;
+        sign(t.cross(vertex - p).dot(normal))
+    };
+    let (Some(a), Some(b), Some(c), Some(h_even), Some(h_odd)) =
+        (rail_even, rail_odd, mid_tan, hole_even, hole_odd)
+    else {
+        return Ok(false);
+    };
+    let reflex = a.side(b.p) > 0.0;
+    for (i, net) in nets.iter().enumerate() {
+        let spring_mode = if i == even_idx {
+            // Spring is v = 1; interior is -S_v, so -(S_u x S_v).n matches h_even.
+            Some((false, -h_even))
+        } else if i == odd_idx {
+            // Spring is u = 1; interior is -S_u, so +(S_u x S_v).n matches h_odd.
+            Some((true, h_odd))
+        } else {
+            None
+        };
+        let cross = match spring_mode {
+            Some((_, s)) => Some(normal_along(net, normal)?.scale(s)),
+            None => None,
+        };
+        let tangent = if i == even_idx || i == odd_idx {
+            Some(c.form(net, tolerance)?)
+        } else {
+            None
+        };
+        let mut pieces = vec![Piece {
+            rails: [a.form(net, tolerance)?, b.form(net, tolerance)?],
+            tangent,
+            cross,
+            depth: DEPTH,
+        }];
+        while let Some(piece) = pieces.pop() {
+            work.unit()?;
+            let [ra, rb] = piece.rails.each_ref().map(|ff| ff.min_coefficient() >= 0.0);
+            let rails = if reflex { ra && rb } else { ra || rb };
+            if rails
+                || piece
+                    .cross
+                    .as_ref()
+                    .is_some_and(|ff| ff.min_coefficient() > 0.0)
+                || piece
+                    .tangent
+                    .as_ref()
+                    .is_some_and(|ff| ff.min_coefficient() >= 0.0)
+            {
+                continue;
+            }
+            if piece.depth == 0 {
+                return Ok(false);
+            }
+            let [qa, qb] = piece.rails.each_ref().map(quarters);
+            let mut tangent = piece.tangent.as_ref().map(quarters);
+            let mut cross = piece.cross.as_ref().map(quarters);
+            for (hu, (qa_u, qb_u)) in qa.into_iter().zip(qb).enumerate() {
+                for (hv, (ra_uv, rb_uv)) in qa_u.into_iter().zip(qb_u).enumerate() {
+                    let take = |q: &mut Option<[[Bernstein2; 2]; 2]>| {
+                        let ff = q.as_mut()?.get_mut(hu)?.get_mut(hv)?;
+                        Some(core::mem::replace(ff, Bernstein2::constant(0.0)))
+                    };
+                    let at_base = match spring_mode {
+                        Some((false, _)) => hu == 0 && hv == 1,
+                        Some((true, _)) => hu == 1 && hv == 0,
+                        None => false,
+                    };
+                    let at_spring = match spring_mode {
+                        Some((false, _)) => hv == 1,
+                        Some((true, _)) => hu == 1,
+                        None => false,
+                    };
+                    pieces.push(Piece {
+                        rails: [ra_uv, rb_uv],
+                        tangent: take(&mut tangent).filter(|_| at_base),
+                        cross: take(&mut cross).filter(|_| at_spring),
+                        depth: piece.depth - 1,
+                    });
+                }
+            }
+        }
+    }
+    Ok(true)
+}

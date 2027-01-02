@@ -84,17 +84,18 @@ use scx_surface::certificate::SpanBound;
 
 use crate::corner::curved::certify::CurvedFillWhy;
 use crate::corner::curved::{
-    CurvedCorner, CurvedEnd, curved_setbacks, distance, general, gradient, hessian_times,
-    hessian_turn,
+    CurvedCorner, CurvedEnd, curved_setbacks, curved_setbacks_with_smooth, distance, general,
+    gradient, hessian_times, hessian_turn,
 };
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::{common_point, graph_fill};
 use crate::planar_fill::mvs::mvs_fill_g2;
+use crate::planar_fill::star::star_fill_g2;
 use crate::planar_fill::{
-    FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
-    planar_fill, sheet,
+    FacePlane, FillSheet, FillSide, FillTopology, HomNet, PlanarFillRefusal, Work, certify,
+    clear_of_faces, planar_fill, sheet, star_sheet,
 };
 use crate::runout::outward;
 use crate::setback::piece::{Chart, CornerPiece, Holds, OtherEdge, section_trace};
@@ -747,6 +748,232 @@ fn hole_rims(hole: &SetbackHole, rims: Vec<Vec<EdgeId>>) -> Result<Vec<Vec<EdgeI
     Ok(out)
 }
 
+/// Curved-face fill for G2 and mixed G1+G2 corners under `Order2Fill::MinimumVariation`:
+/// keeps each round's exact `Section::Smooth` degree-7 boundary curve and rigid-motion
+/// cross-boundary velocity while certifying the fill via `curved_fill`.
+fn curved_graph_smooth(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    mut hole: SetbackHole,
+    curved: &CurvedCorner,
+    work: &mut Work<'_>,
+) -> Result<SetbackFill, FillError> {
+    let tol = body.resolution().approx().mm();
+    let mut faces = Vec::with_capacity(hole.sections.len());
+    let mut jets = Vec::with_capacity(hole.sections.len());
+    let mut overrides: Vec<Option<[Vec<[f64; 4]>; 2]>> = Vec::with_capacity(hole.sections.len());
+    let mut memo = SectionMemo::new();
+    for (round, section) in hole.sections.iter_mut().enumerate() {
+        let form = |face: FaceId| {
+            curved
+                .world_form(face)
+                .ok_or(defect("a curved corner's face"))
+        };
+        let (prev, normal) = form(section.faces[0])?;
+        let (next, _) = form(section.faces[1])?;
+        faces.push(FillFace { form: prev, normal });
+        jets.push(round_jets(section, round, [prev, next])?);
+        let kind = ask_of(plan, asks, section.edge)
+            .map(|a| a.section)
+            .ok_or(defect("a round without an ask"))?;
+        if matches!(kind, Section::Smooth { .. }) {
+            let SectionForm::Arc { centre, radius } = section.form else {
+                return Err(FillError::Hole(HoleError::NotCircle { edge: section.edge }));
+            };
+            let (h0, h1, curve) = smooth_section_curved(
+                body,
+                section,
+                [prev, next],
+                (centre, radius),
+                -section.along,
+                kind,
+                &mut memo,
+            )?;
+            section.curve = Curve::Nurbs(Arc::new(curve));
+            section.over = Extent1d::new(0.0, 1.0).ok_or(defect("the unit interval"))?;
+            overrides.push(Some([h0, h1]));
+        } else {
+            overrides.push(None);
+        }
+    }
+    let fill = curved_fill(
+        &CurvedInput {
+            faces: &faces,
+            jets: &jets,
+            override_rows: Some(&overrides),
+            tol,
+            margin: false,
+        },
+        work,
+    )?;
+    let doc = Document::with_resolution(body.resolution());
+    let FillSheet {
+        body: sheet_body,
+        faces,
+        rims,
+    } = sheet(&fill.surfaces, doc, None)?;
+    Ok(SetbackFill {
+        hole,
+        retried: None,
+        sheet: sheet_body,
+        made: FillMade::Graph(GraphMade {
+            faces,
+            rims,
+            degree: fill.degree,
+        }),
+    })
+}
+
+/// Closest parameter on an analytic surface for building a `Support` seed.
+fn surface_closest_uv(surface: &Surface, p: Point3) -> Option<Point2> {
+    let closest = match surface {
+        Surface::Plane(s) => s.closest(p),
+        Surface::Cylinder(s) => s.closest(p),
+        Surface::Cone(s) => s.closest(p),
+        Surface::Sphere(s) => s.closest(p),
+        Surface::Torus(s) => s.closest(p),
+        _ => return None,
+    };
+    match closest {
+        scx_surface::Closest::One(foot) => Some(foot.at),
+        _ => None,
+    }
+}
+
+/// Exact `Section::Smooth` end curve and its degree-`q` rigid-motion velocity row along a
+/// constant-radius round between two analytic faces (planes, cylinders, cones, spheres).
+#[allow(clippy::too_many_arguments)]
+fn smooth_section_curved(
+    body: &Brep,
+    section: &HoleSection,
+    forms: [Quadric; 2],
+    (centre, radius): (Point3, Length),
+    toward: Vec3,
+    smooth: Section,
+    memo: &mut SectionMemo,
+) -> Result<(Vec<[f64; 4]>, Vec<[f64; 4]>, NurbsCurve<3>), FillError> {
+    let edge = section.edge;
+    let net = |cause| FillError::Net { edge, cause };
+    let c = centre - Point3::ORIGIN;
+    let (g0, g1) = (
+        gradient(&forms[0], c).ok_or(defect("curved smooth gradient 0"))?,
+        gradient(&forms[1], c).ok_or(defect("curved smooth gradient 1"))?,
+    );
+    let path = g0.cross(g1);
+    if !(path.length() > PARALLEL) {
+        return Err(defect("parallel curved smooth normals"));
+    }
+    let sigma = if path.dot(toward) < 0.0 { -1.0 } else { 1.0 };
+    let c1 = path * sigma;
+    let dir = c1
+        .normalized()
+        .ok_or(defect("curved smooth path direction"))?
+        .as_vec();
+
+    let mut supports = Vec::with_capacity(2);
+    let mut seeds = [Point2::new(0.0, 0.0); 2];
+    for (k, (&end, &face)) in section.ends.iter().zip(&section.faces).enumerate() {
+        let surf = body
+            .face(face)
+            .map(|x| x.surface().clone())
+            .ok_or(defect("missing face"))?;
+        let uv = surface_closest_uv(&surf, end).ok_or(FillError::BelowG2 { face })?;
+        seeds[k] = uv;
+        let surf_n = surf
+            .normal(uv, [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above])
+            .ok_or(defect("curved smooth surface normal"))?
+            .as_vec();
+        let side = if (centre - end).dot(surf_n) > 0.0 {
+            Side::Front
+        } else {
+            Side::Back
+        };
+        let rail = Line2::new(uv, Vec2::new(1.0, 0.0)).map_err(|_| defect("placeholder rail"))?;
+        supports.push(Support::new(Arc::new(surf), side, Curve2::Line(rail)));
+    }
+    let [s0, s1] = <[Support; 2]>::try_from(supports).map_err(|_| defect("two supports"))?;
+    let spine = Line::new(centre, dir).map_err(|_| defect("curved smooth spine"))?;
+    let blend = Blend::new(
+        [s0, s1],
+        Curve::Line(spine),
+        BallSize::Constant(radius),
+        smooth,
+    )
+    .map_err(|_| defect("curved smooth blend"))?;
+    let station = blend
+        .station_from(0.0, seeds)
+        .map_err(|e| net(NetError::Station(e)))?;
+    let mut curve = blend
+        .section_at(&station, memo)
+        .map_err(|e| net(NetError::Section(e)))?
+        .curve()
+        .clone();
+    let p_arr = curve
+        .point(curve.domain().min(), scx_nurbs::Approach::Above)
+        .map_err(|_| defect("curved smooth section start"))?;
+    let p_start = Point3::from_array(p_arr);
+    let mut h0 = one_span(&curve)?;
+    if (p_start - section.ends[1]).length() < (p_start - section.ends[0]).length() {
+        h0.reverse();
+        curve = curve.reversed();
+    }
+
+    // Exact rigid-motion cross-boundary velocity row (same degree as `h0`, zero elevation!).
+    // Pure rotation about a cylinder's axis `z` only preserves a plane when `n` is parallel to
+    // `z` (`n.cross(z).length() <= 1e-9`). Pure translation along `dir` only preserves a
+    // cylinder + plane when `n` is perpendicular to `z` (`n.dot(z).abs() <= 1e-9`, straight spine).
+    // A tilted plane + cylinder has a varying dihedral angle along its elliptical spine, so no
+    // rigid motion gives its exact `h1` row; refuse cleanly until non-rigid jets are supported.
+    let cyl_and_plane = match forms {
+        [
+            Quadric::Round { o, z, k: 0.0, .. },
+            Quadric::Plane { n, .. },
+        ]
+        | [
+            Quadric::Plane { n, .. },
+            Quadric::Round { o, z, k: 0.0, .. },
+        ] => Some((o, z, n)),
+        _ => None,
+    };
+    let h1: Vec<[f64; 4]> = if let Some((o, z, n)) = cyl_and_plane {
+        if n.cross(z).length() <= 1.0e-9 {
+            let r_c = c - o;
+            let r_perp = r_c - z * r_c.dot(z);
+            let r_perp_sq = r_perp.dot(r_perp);
+            if !(r_perp_sq > 1.0e-12) {
+                return Err(defect("degenerate curved smooth cylinder radius"));
+            }
+            let omega = z * (r_perp.cross(c1).dot(z) / r_perp_sq);
+            let v0 = omega.cross((section.ends[0] - Point3::ORIGIN) - o).length();
+            let v1 = omega.cross((section.ends[1] - Point3::ORIGIN) - o).length();
+            let speed = 0.5 * (v0 + v1);
+            if !(speed > 1.0e-12) {
+                return Err(defect("zero curved smooth rail speed"));
+            }
+            h0.iter()
+                .map(|&[hx, hy, hz, w]| {
+                    let rel = Vec3::new(hx - w * o.x, hy - w * o.y, hz - w * o.z);
+                    let v = omega.cross(rel) * (1.0 / speed);
+                    [v.x, v.y, v.z, 0.0]
+                })
+                .collect()
+        } else if n.dot(z).abs() <= 1.0e-9 {
+            h0.iter()
+                .map(|&[.., w]| [w * dir.x, w * dir.y, w * dir.z, 0.0])
+                .collect()
+        } else {
+            return Err(FillError::Planar(PlanarFillRefusal::NotCertified));
+        }
+    } else {
+        h0.iter()
+            .map(|&[.., w]| [w * dir.x, w * dir.y, w * dir.z, 0.0])
+            .collect()
+    };
+
+    Ok((h0, h1, curve))
+}
+
 /// The curved graph fill of `hole` at `curved` (`planar_fill/curved/fill.rs`, the pin's
 /// `graph_g1_curved`), its certificate held by more than its rounding where `margin`.
 fn curved_graph(
@@ -774,6 +1001,7 @@ fn curved_graph(
         &CurvedInput {
             faces: &faces,
             jets: &jets,
+            override_rows: None,
             tol,
             margin,
         },
@@ -996,6 +1224,9 @@ pub(crate) fn corner_fill(
     // to a fill, so one met here (a later pass's corner the table sets back) is refused as
     // the rolling ball's, never filled as the setback's
     if opts.corner_style(corner.vertex()) == crate::CornerChoice::RollingBall {
+        if crate::g2_rolling::takes(body, plan, asks, corner) {
+            return crate::g2_rolling::fill(body, plan, asks, corner, opts, budget, stop);
+        }
         return Err(FillError::RollingBall {
             vertex: corner.vertex(),
             why: crate::rolling_corner::RollingBallWhy::Shape,
@@ -1006,23 +1237,54 @@ pub(crate) fn corner_fill(
     if let Some(fill) = crate::law_hole::law_fill(body, plan, asks, corner, budget, stop)? {
         return Ok(fill);
     }
-    if smooth_planar(body, plan, asks, corner) {
+    if smooth_planar(body, plan, asks, corner, opts) {
         return order2_fill(body, plan, asks, corner, opts, &mut Work { budget, stop });
     }
     let smooth = corner.blended().iter().any(|&e| {
         ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
     });
     // beside a curved face (#2343) the curved graph fill, certified as it is built
-    // ([`curved_graph`])
-    if !smooth
+    // ([`curved_graph`]); under `Order2Fill::MinimumVariation`, G2 and mixed G1+G2 corners
+    // beside curved faces build their exact `Section::Smooth` boundary sections too.
+    let allow_curved_smooth = smooth && opts.order2_fill == Order2Fill::MinimumVariation;
+    if (!smooth || allow_curved_smooth)
         && let Some(curved) =
-            curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
+            curved_setbacks_with_smooth(body, plan, asks, corner, opts, allow_curved_smooth)
+                .map_err(HoleError::from)?
     {
-        let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
-        if let Some(refusal) =
-            springs_refusal(body, plan, asks, corner, opts, &hole, &curved, budget, stop)?
-        {
+        let hole_built = hole(
+            body,
+            plan,
+            asks,
+            corner,
+            opts,
+            allow_curved_smooth,
+            budget,
+            stop,
+        )?;
+        if let Some(refusal) = springs_refusal(
+            body,
+            plan,
+            asks,
+            corner,
+            opts,
+            &hole_built,
+            &curved,
+            budget,
+            stop,
+        )? {
             return Err(refusal);
+        }
+        if allow_curved_smooth {
+            let fill = curved_graph_smooth(
+                body,
+                plan,
+                asks,
+                hole_built,
+                &curved,
+                &mut Work { budget, stop },
+            )?;
+            return Ok(fill.into());
         }
         let fill = grown_fill(body, plan, asks, corner, opts, Some(&curved), budget, stop)?;
         return Ok(fill.into());
@@ -1682,25 +1944,43 @@ fn gn_refusal(
 /// ([`Owed::ConvexFill`]): the pin builds that fill too, its certificate a degree preference
 /// only (#13775). A corner of both convexities asks no shape beyond the fold test every fill
 /// is held to.
-fn order2_fill(
+/// Builds one `order2_fill` attempt at the setbacks given by `opts`.
+fn order2_fill_at(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
     work: &mut Work<'_>,
-) -> Result<CornerFill, FillError> {
-    needs_exact(plan, asks, corner, opts)?;
+) -> Result<(SetbackHole, crate::planar_fill::PlanarFill), FillError> {
     let mut hole = hole(body, plan, asks, corner, opts, true, work.budget, work.stop)?;
     let mut memo = SectionMemo::new();
     let mut sides = Vec::with_capacity(hole.sections.len());
     for section in &mut hole.sections {
         let [face, _] = section.faces;
-        let smooth = ask_of(plan, asks, section.edge).map(|a| a.section);
-        let smooth = smooth.ok_or(defect("a round without an ask"))?;
-        let curve = round_section(body, section, smooth, &mut memo)?.0;
+        let kind = ask_of(plan, asks, section.edge)
+            .map(|a| a.section)
+            .ok_or(defect("a round without an ask"))?;
+        let section_hom = match kind {
+            Section::Smooth { .. } => {
+                let curve = round_section(body, section, kind, &mut memo)?.0;
+                one_span(&curve)?
+            }
+            // A single-span exact rational quadratic arc works for any sweep < 180°,
+            // including acute dihedral corners (> 120°) where Section::Circle emits 2 spans.
+            Section::Circle => {
+                let SectionForm::Arc { centre, .. } = section.form else {
+                    return Err(FillError::Hole(HoleError::NotCircle { edge: section.edge }));
+                };
+                arc_bezier(centre, section.ends)
+                    .ok_or(defect("a circular round section of 180 degrees or more"))?
+            }
+            _ => {
+                return Err(FillError::UnlikeSections { edge: section.edge });
+            }
+        };
         sides.push(FillSide {
-            section: one_span(&curve)?,
+            section: section_hom,
             toward: -section.along,
             face: FacePlane {
                 point: section.ends[0],
@@ -1720,20 +2000,172 @@ fn order2_fill(
                 };
                 planar_fill(&sides, tolerance, &mut convex, work)?
             }
-            None => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
+            None => {
+                if sides.len() >= 3 && sides.iter().all(|s| s.section.len() >= 3) {
+                    star_fill_g2(&sides, vertex, tolerance, work)?
+                } else {
+                    mvs_fill_g2(&sides, vertex, tolerance, work)?
+                }
+            }
         },
         // asked for by the caller: its refusal is the corner's, never the planar fill instead
-        Order2Fill::MinimumVariation => mvs_fill_g2(&sides, vertex, tolerance, work)?,
+        Order2Fill::MinimumVariation => {
+            let fill = if sides.len() >= 3 && sides.iter().all(|s| s.section.len() >= 3) {
+                star_fill_g2(&sides, vertex, tolerance, work)?
+            } else {
+                mvs_fill_g2(&sides, vertex, tolerance, work)?
+            };
+            if !fill.shaped {
+                return Err(FillError::Planar(
+                    PlanarFillRefusal::MinimumVariationNotCertified,
+                ));
+            }
+            fill
+        }
     };
-    // the minimum-variation fill is proved clear at each degree it tries
+    // Both `star_fill_g2` and `mvs_fill_g2` prove face clearance before returning `Ok`.
     if opts.order2_fill == Order2Fill::Planar
+        && fill.topology == FillTopology::SetbackAndInterior
         && !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)?
     {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));
     }
+    Ok((hole, fill))
+}
+
+fn order2_fill(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    work: &mut Work<'_>,
+) -> Result<CornerFill, FillError> {
+    needs_exact(plan, asks, corner, opts)?;
+    let v = corner.vertex();
+    let asked = corner.blended().iter().any(|&e| opts.asked(e, v).is_some());
+    // When no setback was explicitly asked at a strongly asymmetric unequal-radius corner
+    // (e.g. r=[4, 2, 1]), the default `max(1.5*r, least + 0.25*r)` leaves the smallest edge
+    // pinched right next to a wide pullback (e.g. 0.25 mm vs 4.0 mm). Pre-balancing the
+    // pinched edge to `0.5 * max_pb` avoids wasting seconds certifying an unsolvable sliver.
+    let initial_opts: std::borrow::Cow<'_, BlendOptions> =
+        if opts.order2_fill == Order2Fill::MinimumVariation && !asked {
+            let base = hole(body, plan, asks, corner, opts, true, work.budget, work.stop)?;
+            let mut min_pb = f64::INFINITY;
+            let mut max_pb = 0.0_f64;
+            for s in &base.setbacks {
+                let pb = (s.chosen.mm() - s.least.mm()).max(0.0);
+                min_pb = min_pb.min(pb);
+                max_pb = max_pb.max(pb);
+            }
+            if max_pb > 3.0 * min_pb.max(1.0e-9) {
+                let target_pb = 0.5 * max_pb;
+                let mut balanced = opts.clone();
+                balanced.setbacks.retain(|sb| {
+                    !(sb.vertex == Some(v) && base.setbacks.iter().any(|s| s.edge == sb.edge))
+                });
+                for (s, sec) in base.setbacks.iter().zip(&base.sections) {
+                    let r = match sec.form {
+                        SectionForm::Arc { radius, .. } => radius.mm(),
+                        _ => 0.0,
+                    };
+                    let (room, _) = room_and_cut(body, plan, asks, opts, s.edge, v)
+                        .map_err(HoleError::Setback)?;
+                    let cap = (room - 0.25 * r).max(s.chosen.mm());
+                    let dist = s.chosen.mm().max(s.least.mm() + target_pb).min(cap);
+                    balanced.setbacks.push(crate::SetBack {
+                        edge: s.edge,
+                        vertex: Some(v),
+                        distance: Length::from_mm(dist),
+                    });
+                }
+                std::borrow::Cow::Owned(balanced)
+            } else {
+                std::borrow::Cow::Borrowed(opts)
+            }
+        } else {
+            std::borrow::Cow::Borrowed(opts)
+        };
+    let (hole, fill) = match order2_fill_at(body, plan, asks, corner, &initial_opts, work) {
+        Err(FillError::Planar(
+            first_why @ (PlanarFillRefusal::MinimumVariationNotCertified
+            | PlanarFillRefusal::ReachesFace
+            | PlanarFillRefusal::NetTurnsBack
+            | PlanarFillRefusal::MayFold),
+        )) if opts.order2_fill == Order2Fill::MinimumVariation && !asked => {
+            // When no setback was explicitly asked at an unequal-radius or tight corner, the
+            // rule's default `max(1.5*r, least + 0.25*r)` can leave the smallest edge pinched
+            // right next to a wide pullback (e.g. 0.375 mm vs 7.0 mm on r=[1.5, 5, 8]).
+            // Escalate through balanced pullbacks past each edge's crossing, capped at the
+            // edge's available room, stopping at the first certified star.
+            let base_hole = hole(body, plan, asks, corner, opts, true, work.budget, work.stop)?;
+            let mut max_pb = 0.0_f64;
+            let mut max_r = 0.0_f64;
+            let mut info = Vec::with_capacity(base_hole.setbacks.len());
+            for (s, sec) in base_hole.setbacks.iter().zip(&base_hole.sections) {
+                let r = match sec.form {
+                    SectionForm::Arc { radius, .. } => radius.mm(),
+                    _ => 0.0,
+                };
+                let (room, _) =
+                    room_and_cut(body, plan, asks, opts, s.edge, v).map_err(HoleError::Setback)?;
+                let cap = (room - 0.25 * r).max(s.chosen.mm());
+                let least = s.least.mm();
+                max_pb = max_pb.max(s.chosen.mm() - least);
+                max_r = max_r.max(r);
+                info.push((s.edge, least, s.chosen.mm(), cap));
+            }
+            let targets = [0.5 * max_pb, max_pb, 1.0 * max_r, 1.5 * max_r, 2.0 * max_r];
+            let mut prev_dists: Vec<f64> = info.iter().map(|x| x.2).collect();
+            let mut found = None;
+            for target_pb in targets {
+                let next_dists: Vec<f64> = info
+                    .iter()
+                    .map(|&(_, least, chosen, cap)| chosen.max(least + target_pb).min(cap))
+                    .collect();
+                if next_dists
+                    .iter()
+                    .zip(&prev_dists)
+                    .all(|(a, b)| (*a - *b).abs() <= 1.0e-6)
+                {
+                    continue;
+                }
+                prev_dists = next_dists.clone();
+                let mut trial = opts.clone();
+                trial.setbacks.retain(|sb| {
+                    !(sb.vertex == Some(v) && info.iter().any(|&(e, ..)| e == sb.edge))
+                });
+                for (&(edge, ..), &dist) in info.iter().zip(&next_dists) {
+                    trial.setbacks.push(crate::SetBack {
+                        edge,
+                        vertex: Some(v),
+                        distance: Length::from_mm(dist),
+                    });
+                }
+                match order2_fill_at(body, plan, asks, corner, &trial, work) {
+                    Ok(ok) => {
+                        found = Some(ok);
+                        break;
+                    }
+                    Err(FillError::Planar(
+                        PlanarFillRefusal::MinimumVariationNotCertified
+                        | PlanarFillRefusal::ReachesFace
+                        | PlanarFillRefusal::NetTurnsBack
+                        | PlanarFillRefusal::MayFold,
+                    )) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            found.ok_or(FillError::Planar(first_why))?
+        }
+        other => other?,
+    };
     let doc = Document::with_resolution(body.resolution());
     let owed = (!fill.shaped).then_some(Owed::ConvexFill);
-    let FillSheet { body, faces, rims } = sheet(&fill.surfaces, doc, owed)?;
+    let FillSheet { body, faces, rims } = match fill.topology {
+        FillTopology::SetbackAndInterior => sheet(&fill.surfaces, doc, owed)?,
+        FillTopology::RadialStar => star_sheet(&fill.surfaces, doc, owed)?,
+    };
     Ok(CornerFill {
         retried: None,
         hole,
@@ -1823,7 +2255,7 @@ fn round_section(
 /// through its rail end along the edge in the plane's uv, the ball's radius, `smooth`; its
 /// section at the station in the section's plane ([`Blend::section_at`]), from `ends[0]`
 /// to `ends[1]` as the arc runs.
-fn smooth_section(
+pub(crate) fn smooth_section(
     body: &Brep,
     section: &HoleSection,
     (centre, radius): (Point3, Length),

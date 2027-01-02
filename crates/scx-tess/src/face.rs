@@ -1597,6 +1597,7 @@ fn mesh_face(
 ) -> Result<(), TessError> {
     points.flat_areas = None;
     points.structured = None;
+    points.quad_tris = None;
     match work {
         Work::Plane(plane, fill) => {
             points.shape = spec.planar_min_angle();
@@ -2663,7 +2664,7 @@ fn grid_face(
     // perf: a wall swept along a line is its two rims joined, with no point inside (the pin's
     // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
     let chart = grid.chart(surface);
-    let bare = guides.is_none() && grid.creases.is_empty();
+    let bare = guides.is_none() && !grid.has_creases();
     let mut whole = false;
     if guides.is_none()
         && !grid.is_sampled()
@@ -2695,14 +2696,68 @@ fn grid_face(
             kind: SurfaceKind::of(surface),
         }));
     }
-    if !(whole || bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
+    // When no turning bound is requested on a bare straight-extruded wall (e.g., a spline wall
+    // with a narrow bump), prefer the zero-interior-vertex strip over a Cartesian product grid.
+    let strip_ok = !whole
+        && bare
+        && grid.angle().is_none()
+        && is_strip(s, surface, &chart, &|c| bound(c).ok());
+    let mut quad_done = false;
+    // Structured grids are taken only when neither a minimum triangle angle nor a maximum edge
+    // length is asked: long thin triangles along straight or swept blends hold the chord bound
+    // with far fewer triangles, whereas angle/edge-length shaping belongs to the general mesher.
+    if !whole
+        && !strip_ok
+        && bare
+        && s.shape.is_none()
+        && !grid.has_edge_length()
+        && s.point_loops.is_empty()
+        && !grid.has_creases()
+        && !s.pole.contains(&true)
+    {
+        let (lo, hi) = grid.bounds();
+        let tol = (grid.chord() * 1e-4).max(grid.zone);
+        let extrusion = crate::grid::extrusion_axis_of(surface, tol);
+        if crate::curved::structured_quad(
+            s,
+            surface,
+            lo,
+            hi,
+            extrusion.is_some(),
+            &|c| bound(c).ok(),
+            budget,
+            stop,
+        )? {
+            quad_done = true;
+        } else if let Some(axis) = extrusion {
+            let empty_lines = [Vec::new(), Vec::new()];
+            let sampled = grid.sampled_lines().unwrap_or(&empty_lines);
+            if crate::curved::structured_extrusion(
+                s,
+                surface,
+                axis,
+                sampled,
+                false,
+                &|c| bound(c).ok(),
+                budget,
+                stop,
+            )? {
+                quad_done = true;
+            }
+        }
+    }
+    if !(whole
+        || quad_done
+        || strip_ok
+        || bare && grid.angle().is_some() && is_strip(s, surface, &chart, &|c| bound(c).ok()))
+    {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
     // form needs the surface C1 along a triangle, the angle its normal continuous. After the
     // lattice, so the lattice's points on a crease become its stops.
-    if !whole && grid.constrain(surface, s).is_err() {
+    if !whole && !quad_done && grid.constrain(surface, s).is_err() {
         return Err(TessError::Unsupported(TessUnsupported::FaceKind {
             face: face_index(id),
             kind: SurfaceKind::of(surface),
@@ -2712,7 +2767,7 @@ fn grid_face(
     // splits both, then read back off the triangles.
     if let Some(g) = guides {
         g.place(mesh, lines, face, s, grid, budget, stop)?;
-    } else {
+    } else if !quad_done {
         grid.remember_lattice(surface, s, first);
     }
     let from = mesh.triangles.len();
