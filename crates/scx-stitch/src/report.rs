@@ -75,6 +75,8 @@ pub enum OneSided {
     /// stay as they are. Where a third sheet runs along only part of the joint, the three are
     /// joined there and the rest stays open. The ring is then closed through that edge, as where
     /// the third sheet runs along the whole joint, and that is meant.
+    /// That is so in one stitch. A sheet that comes in a later one and runs along the open joint is
+    /// joined to neither of its two edges, and lies open beside them.
     ///
     /// So the result has two corners in one place at each end of that joint. The full check
     /// says so (`VerticesWithinCoincidence`), and a Boolean refuses the body for it. Stitched

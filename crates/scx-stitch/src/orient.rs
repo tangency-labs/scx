@@ -662,7 +662,20 @@ impl Build<'_> {
     /// Each sheet face with its connected set (across edges of two fins) and whether it faces
     /// apart from the set's least face, and the number of sets. The faces of a one-sided set are
     /// left out.
-    pub(crate) fn faces_in_sets(&self) -> Result<(InSets, usize), StitchError> {
+    ///
+    /// # Errors
+    ///
+    /// [`StitchError::Exhausted`] and [`StitchError::Cancelled`], before the faces are read.
+    pub(crate) fn faces_in_sets(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(InSets, usize), StitchError> {
+        pay(
+            self.draft.faces().count() + self.draft.edges().count(),
+            budget,
+            stop,
+        )?;
         let faces = self.sheet_faces();
         let mut apart: BTreeMap<FaceId, bool> = BTreeMap::new();
         let mut out = BTreeMap::new();
@@ -671,6 +684,7 @@ impl Build<'_> {
             if apart.contains_key(&seed) {
                 continue;
             }
+            stop.check()?;
             let (unit, met) = gather(&self.draft, &faces, seed, None, &mut apart)?;
             if matches!(met, Met::OneWay) {
                 for f in unit {
@@ -683,8 +697,16 @@ impl Build<'_> {
     }
 
     /// Whether a connected set of the sheet faces is one-sided.
-    pub(crate) fn is_one_sided(&self) -> Result<bool, StitchError> {
-        Ok(self.faces_in_sets()?.0.len() < self.sheet_faces().len())
+    ///
+    /// # Errors
+    ///
+    /// As [`Build::faces_in_sets`].
+    pub(crate) fn is_one_sided(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, StitchError> {
+        Ok(self.faces_in_sets(budget, stop)?.0.len() < self.sheet_faces().len())
     }
 
     /// The sheet and sheet edge a draft edge stands for (a piece names the edge it was

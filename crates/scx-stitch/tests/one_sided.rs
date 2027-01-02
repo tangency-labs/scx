@@ -18,6 +18,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Finding, Scope};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -42,7 +43,12 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 fn within<T>(budget: u64, stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
-    let (doc, settings) = (Document::default(), Settings::new().with_budget(budget));
+    under(Proofs::default(), budget, stop, f)
+}
+
+fn under<T>(proofs: Proofs, budget: u64, stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let settings = Settings::new().with_budget(budget).with_proofs(proofs);
+    let doc = Document::default();
     let mut scratch = Scratch::new();
     f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace))
 }
@@ -765,5 +771,213 @@ fn an_edge_that_runs_past_an_open_joint_is_cut_once() {
             again.done.body.vertices().count(),
             s.done.body.vertices().count()
         );
+    }
+}
+
+/// A rib that comes after the band was stitched, on part of the joint left open. Nothing is joined
+/// there, as the two edges are the band's own. Every part of the joint stays named, also where the rib's
+/// ends cut it.
+#[test]
+fn a_rib_that_comes_later_leaves_every_part_of_the_joint_named() {
+    let ring = rungs(10, 1.0, |k| if k == 3 { 3.0 } else { 4.0 });
+    let band = run(&sheets(&ring), OPEN).unwrap().done.body;
+    let on = |t: f64| ring[3][0] + (ring[3][1] - ring[3][0]) * t;
+    for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75), (0.0, 1.0)] {
+        let foot = [on(from), on(to)];
+        let rib = patch(foot, foot.map(|p| p + Vec3::new(1.0, 2.0, 3.0)));
+        for order in [[&band, &rib], [&rib, &band]] {
+            let s = with_cx(|cx| stitch(&order, OPEN, cx)).unwrap();
+            let b = &s.done.body;
+            let what = format!("{from} to {to}");
+            assert!(s.report.joined.is_empty(), "{what}");
+            let named = |l: &&Left| matches!(l, Left::OneSided { .. });
+            let named: Vec<Left> = s.report.left.iter().filter(named).cloned().collect();
+            let mut got = places(b, &named);
+            got.sort_by(|p, q| p.distance(on(0.0)).total_cmp(&q.distance(on(0.0))));
+            let parts = [(0.0, from), (from, to), (to, 1.0)].into_iter();
+            let want: Vec<Point3> = parts
+                .filter(|(a, b)| a < b)
+                .map(|(a, b)| on(0.5 * (a + b)))
+                .collect();
+            assert_eq!(got.len(), want.len(), "{what}: {:?}", s.report.left);
+            for (got, want) in got.iter().zip(&want) {
+                assert!(got.distance(*want) < 1e-9, "{what}: {got:?}");
+            }
+            // The band's two edges and the rib's stay open along the rib's foot.
+            let open = open_edges(b);
+            let here = open
+                .iter()
+                .filter(|&&e| at(b, e).distance(middle(foot)) < 1e-9);
+            assert_eq!(here.count(), 3, "{what}");
+        }
+    }
+}
+
+/// Beside a closed one-sided set that is asked for, every other set that closes is a solid: beside a
+/// solid that was given, and with [`Want::EachClosed`]. [`Want::Closed`] takes all or none.
+#[test]
+fn what_closes_beside_a_one_sided_set_is_a_solid() {
+    let (n, m) = BOTTLE;
+    let solid = common::cube(50.0, 2.0);
+    let faces = explode(&common::cube(70.0, 2.0), |_| false);
+    let closed = Want::Closed.one_sided(OneSided::Sew);
+    let each = Want::EachClosed.one_sided(OneSided::Sew);
+    for (given, apart, want, solids) in [
+        (true, false, closed, 1),
+        (true, true, closed, 2),
+        (true, true, each, 2),
+        (false, true, closed, 0),
+        (false, true, each, 1),
+        (false, false, each, 0),
+    ] {
+        let mut all = bottle();
+        if apart {
+            all.extend(faces.iter().cloned());
+        }
+        if given {
+            all.insert(3, solid.clone());
+        }
+        let s = run(&all, want).unwrap();
+        let what = format!("given {given}, apart {apart}, {want:?}");
+        assert_eq!(regions(&s.done.body).0, solids, "{what}");
+        let sets: Vec<usize> = s.report.one_sided.iter().map(Vec::len).collect();
+        assert_eq!(sets, [n * m], "{what}");
+        assert!(open_edges(&s.done.body).is_empty(), "{what}");
+    }
+}
+
+/// A solid that is closed already is itself for each that wants a solid, whatever is asked of a ring.
+#[test]
+fn a_closed_solid_stays_itself_as_saved() {
+    let solid = common::cube(0.0, 2.0);
+    let gap = Length::from_mm(1e-3);
+    for want in [Want::Solid, Want::AsSaved] {
+        for how in [OneSided::AsBefore, OneSided::LeaveOpen, OneSided::Sew] {
+            let want = want.one_sided(how);
+            for s in [
+                with_cx(|cx| sew(&solid, want, cx)),
+                with_cx(|cx| sew_within(&solid, gap, want, cx)),
+            ] {
+                assert!(s.unwrap().done.body.same_content(&solid), "{want:?}");
+            }
+        }
+    }
+}
+
+/// A sheet between two curves of degree two, each by its three points.
+fn bowed(a: [Point3; 3], b: [Point3; 3]) -> Brep {
+    let net = (0..3)
+        .flat_map(|k| [a[k], b[k]])
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let s = NurbsSurface::new(along, across, Net::new(3, 2, net).unwrap(), None).unwrap();
+    let loops = box_loops(&s.domain()).unwrap();
+    let on = Surface::Nurbs(Arc::new(s.clone()));
+    let all = &mut Budget::unlimited();
+    iso_sheet(&on, &s, loops, true, all, Document::default())
+        .unwrap()
+        .0
+}
+
+/// The one curved joint of a ring has the widest gap and stays open. Where that was read by samples the
+/// body owes the decision, in one stitch and for loose pieces sewn, and under `Prove` it owes none.
+#[test]
+fn a_joint_chosen_by_samples_is_owed() {
+    let ring = rungs(4, 1.0, |_| 4.0);
+    let three = |r: Rung, up: f64, off: f64| {
+        [r[0], middle(r) + Vec3::Z * up, r[1]].map(|p| p + Vec3::Z * off)
+    };
+    // Rung 0 alone is bowed, and the first and the last sheet are 0.003 apart there. At every other rung
+    // the two edges are one curve, which is no matter for samples.
+    let up = |k: usize| if k.is_multiple_of(4) { 0.8 } else { 0.0 };
+    let all: Vec<Brep> = (0..4)
+        .map(|k| {
+            bowed(
+                three(ring[k], up(k), if k == 0 { 0.003 } else { 0.0 }),
+                three(ring[k + 1], up(k + 1), 0.0),
+            )
+        })
+        .collect();
+    let refs: Vec<&Brep> = all.iter().collect();
+    let gap = Length::from_mm(0.01);
+    let stop = Stop::new();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let s = under(proofs, u64::MAX, &stop, |cx| {
+            stitch_within(&refs, gap, OPEN, cx)
+        })
+        .unwrap();
+        let loose = with_cx(|cx| gather(&refs, cx)).unwrap().body;
+        let t = under(proofs, u64::MAX, &stop, |cx| {
+            sew_within(&loose, gap, OPEN, cx)
+        })
+        .unwrap();
+        for (b, left) in [
+            (&s.done.body, &s.report.left),
+            (&t.done.body, &t.report.left),
+        ] {
+            assert!(one(&places(b, left)).distance(middle(ring[0])) < 0.01);
+            let owed = scx_brep::op::decided(b);
+            let n = owed.iter().filter(|x| x.1 == Owed::JoinMatch).count();
+            assert_eq!(n > 0, proofs == Proofs::Sample, "{proofs:?}: {owed:?}");
+        }
+    }
+}
+
+/// The same joint stays open far from the origin and under each way to prove.
+#[test]
+fn far_away_the_same_joint_stays_open() {
+    for which in 0..5 {
+        for far in [0.0, 2000.0] {
+            let to = Vec3::new(far, -far, 0.5 * far);
+            let all: Vec<Rung> = rungs(5, 1.0, |k| if k == which { 3.5 } else { 4.0 })
+                .into_iter()
+                .map(|r| r.map(|p| p + to))
+                .collect();
+            let sheets = sheets(&all);
+            let refs: Vec<&Brep> = sheets.iter().collect();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let s = under(proofs, u64::MAX, &Stop::new(), |cx| stitch(&refs, OPEN, cx));
+                let got = one(&left_at(&s.unwrap()));
+                assert!(got.distance(middle(all[which])) < 1e-6, "{which}, {far}");
+            }
+        }
+    }
+}
+
+/// The work that is charged grows with the number of sheets and hardly faster, in either order, and a
+/// stop that comes at any time ends the stitch or comes too late.
+#[test]
+fn a_long_ring_costs_as_its_length_and_can_be_stopped() {
+    let work = |n: usize, back: bool| {
+        let mut all = band(n, 1.0);
+        if back {
+            all.reverse();
+        }
+        let s = run(&all, OPEN).unwrap();
+        one(&left_at(&s));
+        s.done.report.work
+    };
+    for back in [false, true] {
+        let (short, long) = (work(40, back), work(160, back));
+        assert!(long < 6 * short, "{short} and {long}");
+    }
+    let all = band(40, 1.0);
+    let refs: Vec<&Brep> = all.iter().collect();
+    let place = one(&left_at(&run(&all, OPEN).unwrap()));
+    for wait in 0..40 {
+        let stop = Stop::new();
+        let made = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_micros(200 * wait));
+                stop.set();
+            });
+            within(u64::MAX, &stop, |cx| stitch(&refs, OPEN, cx))
+        });
+        match made {
+            Ok(s) => assert!(one(&left_at(&s)).distance(place) < 1e-9),
+            Err(e) => assert!(matches!(e, StitchError::Cancelled), "{e:?}"),
+        }
     }
 }

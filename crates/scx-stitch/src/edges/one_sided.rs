@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_base::union_find::Sets;
 use scx_brep::{Brep, EdgeId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Mark;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
@@ -48,6 +49,9 @@ pub(crate) struct Apart {
     at: BTreeMap<usize, Corner>,
     /// The sheet edges not cut at an item.
     uncut: BTreeSet<((usize, EdgeId), usize)>,
+    /// The marks of the sampled tests that chose those pairs: the pairs are not tested again, and the
+    /// body owes the decisions.
+    pub(super) marks: Vec<Mark>,
 }
 
 /// An item at an end of a joint left open.
@@ -70,6 +74,7 @@ impl Apart {
             self.edges.entry(pair).or_default().extend(parts);
         }
         self.uncut.extend(more.uncut);
+        self.marks.extend(more.marks);
         for (k, new) in more.at {
             let corner = self.at.entry(k).or_insert(new);
             corner.vertex = new.vertex;
@@ -123,13 +128,24 @@ impl Apart {
     /// corners there, within coincidence of each other, stay two vertices. Another sheet's vertex
     /// at the same place goes with the corner whose edge its own edge runs along from there, by
     /// the ends of both. Where that would bring the two corners together it goes with neither.
+    ///
+    /// # Errors
+    ///
+    /// [`StitchError::Exhausted`] and [`StitchError::Cancelled`], where a sheet came so.
     pub(crate) fn given(
         ix: &Index<'_>,
         sheets: &[&Brep],
         found: &[(usize, usize)],
         parted: impl Fn(usize) -> bool,
-    ) -> Self {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, StitchError> {
         let mut out = Self::default();
+        if !(0..sheets.len()).any(&parted) {
+            return Ok(out);
+        }
+        let edges: usize = sheets.iter().map(|s| s.edges().len()).sum();
+        pay(found.len() + edges, budget, stop)?;
         let sheet = |k: usize| ix.items.get(k).map(|it| it.operand.index());
         let mut places: Sets<usize> = Sets::default();
         for &(i, j) in found {
@@ -141,28 +157,30 @@ impl Apart {
             .map(|&(i, _)| places.root(i))
             .collect();
         if split.is_empty() {
-            return out;
+            return Ok(out);
         }
         let near: BTreeSet<(usize, usize)> = found.iter().map(|&(i, j)| paired(i, j)).collect();
         // The other ends of the edges at an item.
-        let others = |k: usize| -> Vec<usize> {
-            let Some(it) = ix.items.get(k) else {
-                return Vec::new();
-            };
-            let n = it.operand.index();
-            let edges = sheets.get(n).into_iter().flat_map(|s| s.edges());
-            let ends = edges
-                .map(scx_brep::Edge::ends)
-                .filter(|e| e.contains(&it.vertex));
-            let other = ends.map(|[a, b]| if a == it.vertex { b } else { a });
-            other.filter_map(|v| ix.item(n, v)).collect()
-        };
+        let mut others: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (n, s) in sheets.iter().enumerate() {
+            for e in s.edges() {
+                let [a, b] = e.ends().map(|v| ix.item(n, v));
+                if let (Some(a), Some(b)) = (a, b) {
+                    others.entry(a).or_default().push(b);
+                    if a != b {
+                        others.entry(b).or_default().push(a);
+                    }
+                }
+            }
+        }
+        let others = |k: usize| others.get(&k).map_or(&[][..], Vec::as_slice);
         let mut one: Sets<usize> = Sets::default();
         for &(i, j) in found {
             if !split.contains(&places.root(i)) || sheet(i) == sheet(j) {
                 continue;
             }
             let (a, b) = (others(i), others(j));
+            pay(a.len().saturating_mul(b.len()), budget, stop)?;
             if a.iter()
                 .any(|&x| b.iter().any(|&y| near.contains(&paired(x, y))))
             {
@@ -186,7 +204,7 @@ impl Apart {
                 }));
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -233,16 +251,26 @@ impl Turned {
         Self((0..n).map(|k| (k, false)).collect())
     }
 
-    /// The root of set `k`, and whether it faces apart from it.
-    fn root(&self, mut k: usize) -> (usize, bool) {
-        let mut apart = false;
-        while let Some(&(up, turn)) = self.0.get(k) {
-            if up == k {
+    /// The root of set `k`, and whether it faces apart from it. What was walked points at the root
+    /// after, so a long row of sets is not walked again and again.
+    fn root(&mut self, k: usize) -> (usize, bool) {
+        let mut way = Vec::new();
+        let mut at = k;
+        while let Some(&(up, turn)) = self.0.get(at) {
+            if up == at {
                 break;
             }
-            (k, apart) = (up, apart ^ turn);
+            way.push((at, turn));
+            at = up;
         }
-        (k, apart)
+        let mut apart = false;
+        for (k, turn) in way.into_iter().rev() {
+            apart ^= turn;
+            if let Some(slot) = self.0.get_mut(k) {
+                *slot = (at, apart);
+            }
+        }
+        (at, apart)
     }
 
     /// Joins the two sets of `l`, or says that it contradicts what is joined.
@@ -260,6 +288,12 @@ impl Turned {
 
 fn lost() -> StitchError {
     StitchError::Defect(StitchDefect::Draft)
+}
+
+/// Pays for a look at `n` of anything, before it is made.
+fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
+    stop.check()?;
+    Ok(budget.charge(u64::try_from(n).unwrap_or(u64::MAX))?)
 }
 
 /// `p` in whole steps.
@@ -288,7 +322,7 @@ impl Build<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BTreeSet<(usize, usize)>, StitchError> {
-        let (sides, n) = self.faces_in_sets()?;
+        let (sides, n) = self.faces_in_sets(budget, stop)?;
         let mut links = Vec::new();
         for t in tests.iter().filter(|t| joins(t)) {
             stop.check()?;
@@ -400,8 +434,11 @@ impl Build<'_> {
         open: &BTreeSet<(usize, usize)>,
         tests: &[PairTest],
         (edges, pieces): (&[SheetEdge<'_>], &[Piece]),
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Apart, StitchError> {
         let mut out = Apart::default();
+        pay(self.at.len() + tests.len(), budget, stop)?;
         let mut items: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
         for (k, at) in self.at.iter().enumerate() {
             if let Some(v) = at {
@@ -418,9 +455,14 @@ impl Build<'_> {
             let open = out.edges.entry(parts.map(|p| p.0)).or_default();
             open.push(parts.map(|p| p.1));
             for v in pair[0].1.ends {
+                let all = items.get(&v).map_or(&[][..], Vec::as_slice);
+                let new = !met.contains_key(&v);
                 let here = met.entry(v).or_default();
-                for &k in items.get(&v).into_iter().flatten() {
-                    here.add(End::Item(k));
+                if new {
+                    pay(all.len(), budget, stop)?;
+                    for &k in all {
+                        here.add(End::Item(k));
+                    }
                 }
                 for (e, _) in pair {
                     here.add(self.end_at(e, v)?);
@@ -442,13 +484,15 @@ impl Build<'_> {
             let here = items.get(&v).ok_or_else(lost)?;
             let place = here.first().copied().ok_or_else(lost)?;
             let root = |k: usize| ends.root(End::Item(k));
+            // the first item of each vertex, ascending as the items are
+            let mut first: BTreeMap<End, usize> = BTreeMap::new();
             for &k in here {
-                let with = here.iter().copied().find(|&x| root(x) == root(k));
-                let vertex = with.unwrap_or(k);
+                let vertex = *first.entry(root(k)).or_insert(k);
                 out.at.insert(k, Corner { place, vertex });
             }
             for cut in ends.keys() {
                 if let End::Cut(sheet, e) = cut {
+                    pay(here.len(), budget, stop)?;
                     let apart = here.iter().filter(|&&k| root(k) != ends.root(cut));
                     out.uncut.extend(apart.map(|&k| ((sheet, e), k)));
                 }
@@ -459,10 +503,17 @@ impl Build<'_> {
 
     /// Each pair kept apart as the report names it: of edges cut for other joints, the two pieces
     /// of the parts left open that are beside each other, by their middles.
-    pub(super) fn left_open(&self, edges: &[SheetEdge<'_>], pieces: &[Piece]) -> Vec<Left> {
+    pub(super) fn left_open(
+        &self,
+        edges: &[SheetEdge<'_>],
+        pieces: &[Piece],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Left>, StitchError> {
         if self.apart.edges.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
+        pay(pieces.len(), budget, stop)?;
         let mut of: BTreeMap<(usize, EdgeId), Vec<Part>> = BTreeMap::new();
         for p in pieces {
             if let Some(e) = edges.get(p.edge) {
@@ -477,6 +528,11 @@ impl Build<'_> {
         let mut out: BTreeSet<[EdgeId; 2]> = BTreeSet::new();
         for ([a, b], parts) in &self.apart.edges {
             for &[on_a, on_b] in parts {
+                pay(
+                    pieces(a).len().saturating_mul(pieces(b).len()),
+                    budget,
+                    stop,
+                )?;
                 let pairs = pieces(a)
                     .iter()
                     .filter(|x| share(x.2, on_a))
@@ -490,9 +546,9 @@ impl Build<'_> {
             }
         }
         let named = out.into_iter();
-        named
+        Ok(named
             .map(|[edge, with]| Left::OneSided { edge, with })
-            .collect()
+            .collect())
     }
 
     /// How `e` comes to the draft's vertex `v`, which a piece of it ends at.

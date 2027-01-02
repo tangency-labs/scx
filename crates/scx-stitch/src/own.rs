@@ -16,7 +16,7 @@
 //! edges it merges are in the report ([`StitchReport::identified`](crate::StitchReport),
 //! [`StitchReport::joined`](crate::StitchReport)), not in the lineage, as a sliver is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Raise, Warning};
@@ -256,7 +256,7 @@ fn own_pass(
 fn loose_ends(draft: &scx_brep::Draft, mut ends: Vec<VertexId>) -> Vec<VertexId> {
     ends.sort_unstable();
     ends.dedup();
-    let mut used: std::collections::BTreeSet<VertexId> = draft
+    let mut used: BTreeSet<VertexId> = draft
         .shells()
         .flat_map(|s| s.record().lone_vertices.clone())
         .collect();
@@ -498,6 +498,26 @@ impl Own {
             })
         }));
         let open = |e: EdgeId| b.draft.edge(e).is_some_and(|x| x.fins().count() == 1);
+        // The open pieces of each edge of a joint left open, each with its middle and its length: a
+        // sheet that came after may have cut the edge.
+        let mut parts: BTreeMap<EdgeId, Vec<(EdgeId, Point3, f64)>> = BTreeMap::new();
+        for l in &self.left {
+            if let Left::OneSided { edge, with } = l {
+                parts.extend([(*edge, Vec::new()), (*with, Vec::new())]);
+            }
+        }
+        if !parts.is_empty() {
+            for (&e, &(of, was)) in &b.edge_name {
+                let Some(all) = parts.get_mut(&was).filter(|_| of == operand && open(e)) else {
+                    continue;
+                };
+                if let Some(EdgeShape::Curve { curve, interval }) =
+                    b.draft.edge(e).and_then(scx_brep::Edge::shape)
+                {
+                    all.push((e, curve.point(interval.mid()), polygon(curve, *interval)));
+                }
+            }
+        }
         for l in &self.left {
             match l {
                 Left::Ambiguous { edge: e, partners } => {
@@ -509,15 +529,20 @@ impl Own {
                     }
                 }
                 Left::OneSided { edge: e, with } => {
-                    if let (Some(e), Some(with)) = (
-                        edge(*e).filter(|&e| open(e)),
-                        edge(*with).filter(|&e| open(e)),
-                    ) {
-                        left.push(Left::OneSided {
-                            edge: e.min(with),
-                            with: e.max(with),
-                        });
+                    let [of, to] = [e, with].map(|x| parts.get(x).map_or(&[][..], Vec::as_slice));
+                    let mut pairs = BTreeSet::new();
+                    for (x, all) in of.iter().map(|x| (x, to)).chain(to.iter().map(|x| (x, of))) {
+                        let near = all.iter().map(|y| (x.1.distance(y.1), y));
+                        let near = near.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.0.cmp(&b.1.0)));
+                        // beside each other, and not one after the other
+                        if let Some((d, y)) = near
+                            && d < 0.5 * x.2.max(y.2)
+                        {
+                            pairs.insert((x.0.min(y.0), x.0.max(y.0)));
+                        }
                     }
+                    let named = pairs.into_iter();
+                    left.extend(named.map(|(edge, with)| Left::OneSided { edge, with }));
                 }
                 Left::Undecided {
                     edge: e,

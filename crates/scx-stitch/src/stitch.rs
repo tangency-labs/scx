@@ -588,7 +588,7 @@ fn pass(
     }
     // Made once, and again only where a joint is to stay open so that no ring closes one-sided.
     let parted = |i: usize| matches!(sewn_own.get(i), Some(Some(own)) if own.parted);
-    let mut apart = Apart::given(&ix, sheets, &found, parted);
+    let mut apart = Apart::given(&ix, sheets, &found, parted, budget, cx.stop)?;
     let (mut groups, mut ix);
     let (mut b, edges, mut warnings, mut raised, mut identified) = loop {
         groups = identify_pairs(&items, &apart.of(&found), cx.stop)?;
@@ -702,7 +702,11 @@ fn pass(
                 }));
             }
         }
-    } else if want == Want::EachClosed && !(left.is_empty() && b.closed()) {
+    } else if want == Want::EachClosed
+        && !(left.is_empty()
+            && b.closed()
+            && !(one_sided == OneSided::Sew && b.is_one_sided(budget, cx.stop)?))
+    {
         // The sheets that close on their own beside those that stay open.
         b.fill_beside(&left, cx, budget)?;
     }
@@ -733,7 +737,7 @@ fn pass(
                 && edges.left.is_empty()
                 && b.closed()
                 // (as a solid it would be refused, and it was asked for)
-                && !(one_sided == OneSided::Sew && b.is_one_sided()?)
+                && !(one_sided == OneSided::Sew && b.is_one_sided(budget, cx.stop)?)
         }
         _ => false,
     };

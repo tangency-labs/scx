@@ -1199,7 +1199,7 @@ impl<'a> Build<'a> {
                 slot.push(v);
             }
         }
-        self.keep_whole(edges, &mut near)?;
+        self.keep_whole(edges, &mut near, budget, stop)?;
         // Half of what is left goes to the cuts, so the joins after them keep a share.
         let each = share(budget, tested.saturating_mul(2));
         let mut cuts: Vec<Vec<Cut>> = edges.iter().map(|_| Vec::new()).collect();
@@ -1315,10 +1315,14 @@ impl<'a> Build<'a> {
         &self,
         edges: &[SheetEdge<'_>],
         near: &mut [Vec<VertexId>],
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<(), StitchError> {
         if self.apart.is_empty() {
             return Ok(());
         }
+        stop.check()?;
+        budget.charge(self.at.len() as u64)?;
         let mut items: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
         for (k, at) in self.at.iter().enumerate() {
             if let Some(v) = at {
@@ -1330,8 +1334,11 @@ impl<'a> Build<'a> {
                 continue;
             }
             let ends = self.end_items(e)?;
+            let of = |v: &VertexId| items.get(v).map_or(&[][..], Vec::as_slice);
+            stop.check()?;
+            budget.charge(vs.iter().map(|v| of(v).len() as u64).sum())?;
             vs.retain(|v| {
-                let here = items.get(v).map_or(&[][..], Vec::as_slice);
+                let here = of(v);
                 !self.apart.keeps_whole((e.sheet, e.id), ends, here)
             });
         }
@@ -1745,10 +1752,14 @@ impl<'a> Build<'a> {
             let all = (edges, pieces);
             let open = self.ring_closers(&tests, pair, all, zone, budget, stop)?;
             if !open.is_empty() {
-                let apart = self.apart_for(&open, &tests, all)?;
+                let mut apart = self.apart_for(&open, &tests, all, budget, stop)?;
+                let of_open = matches
+                    .iter()
+                    .filter(|&(&(i, j), _)| open.contains(&paired(i, j)));
+                apart.marks.extend(of_open.map(|(_, &m)| m));
                 return Ok((Vec::new(), Vec::new(), apart));
             }
-            left.extend(self.left_open(edges, pieces));
+            left.extend(self.left_open(edges, pieces, budget, stop)?);
         }
         let crowded: BTreeSet<usize> = crowds
             .iter()
@@ -1852,6 +1863,8 @@ impl<'a> Build<'a> {
         self.merge_shells(&shells)?;
         // a pair the sampled test kept apart, or joined but left: the body owes the decision
         self.marks.extend(matches.into_values());
+        // and those that chose a joint left open, in a pass before this
+        self.marks.extend(self.apart.marks.iter().copied());
         joined.sort_by_key(|j| j.edge);
         Ok((joined, left, Apart::default()))
     }

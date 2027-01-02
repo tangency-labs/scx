@@ -47,7 +47,7 @@ use super::fill::{connected, is_sheet};
 use super::loose::{Loose, box_floor, place_of};
 use super::{Plan, Unit, finish_defect, label, lost, paid_box, pay, pay_face, pay_new, unit_alone};
 use crate::error::{NestingPending, StitchError, StitchUnsupported, too_large};
-use crate::report::Left;
+use crate::report::{Left, OneSided};
 use crate::stitch::Build;
 
 /// One step of a walk: the stop asked, a unit paid.
@@ -290,7 +290,21 @@ impl Build<'_> {
             let (operand, f) = self.name_face(f);
             matches!(self.given_rims.get(operand.index()), Some(Some(rims)) if !rims.contains(&f))
         };
-        let (own, others) = closed_sheets(&self.draft, given, budget, stop)?;
+        let (mut own, mut others) = closed_sheets(&self.draft, given, budget, stop)?;
+        // A one-sided set is no solid's boundary: where it was asked for it stays the sheet it is, and
+        // the other sets are made solids beside it.
+        if self.one_sided == OneSided::Sew && !own.is_empty() {
+            let (sides, _) = self.faces_in_sets(budget, stop)?;
+            let (two, one): (Vec<_>, Vec<_>) = own.into_iter().partition(|f| sides.contains_key(f));
+            own = two;
+            if !one.is_empty() {
+                others.push(Unit {
+                    // read by no caller, as in [`closed_sheets`]
+                    shell: ShellId::from_raw(0),
+                    faces: one.into_iter().map(|f| (f, false)).collect(),
+                });
+            }
+        }
         if own.is_empty() {
             return Ok(false);
         }

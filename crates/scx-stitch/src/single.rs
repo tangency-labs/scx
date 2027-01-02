@@ -182,7 +182,9 @@ fn sewn(body: &Brep, want: Wanted, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<
     let mut budget = cx.budget();
     let open = open_edges(body);
     let solid = body.regions().any(scx_brep::Region::is_solid);
-    let looks = want.one_sided == OneSided::Sew && want.want != Want::Solid;
+    // (neither of the two that want a solid asks it of a ring)
+    let as_solid = matches!(want.want, Want::Solid | Want::AsSaved);
+    let looks = want.one_sided == OneSided::Sew && !as_solid;
     if open.is_empty() && (want.want == Want::Sheets || solid) && !looks {
         let (sewn, changes) = body
             .edit()
