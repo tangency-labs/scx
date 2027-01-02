@@ -1638,7 +1638,7 @@ impl Joint<'_> {
     /// spans `within`: each piece between two of `cuts` ([`Self::cuts_of_faces`]) that a span
     /// reaches is read once ([`Cuts::sides`]), so an opening is found however narrow. A span
     /// that reaches into a piece by less than the zone does not reach it, and a piece at an end
-    /// of the joint no longer than four margins is the end's own rounding and is let be.
+    /// of an open joint no longer than four margins is the end's own rounding and is let be.
     ///
     /// # Errors
     ///
@@ -1658,7 +1658,7 @@ impl Joint<'_> {
                 let &[a, b] = pair else { continue };
                 cx.stop.check().map_err(|_| BeadError::Stopped)?;
                 budget.charge(within.len() as u64)?;
-                let at_end = a == self.lo || b == self.hi;
+                let at_end = !cuts.ring && (a == self.lo || b == self.hi);
                 if at_end && crate::stretch::shorter(self.curve, a, b, end) {
                     continue;
                 }

@@ -375,8 +375,8 @@ pub(crate) fn crossings(
     Ok(Some(out))
 }
 
-/// One unit of `budget` for a step of [`crossings`], `stop` polled before it.
-fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), BeadError> {
+/// One unit of `budget` for a step of [`crossings`] or of a passing ([`crate::stretch`]), `stop` polled before it.
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), BeadError> {
     #[cfg(test)]
     tests::sets_the_stop(stop, budget.used());
     stop.check().map_err(|_| BeadError::Stopped)?;
@@ -582,7 +582,7 @@ fn conic(frame: &Frame, rx: f64, ry: f64, strip: &Strip) -> (Wave, Wave) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use std::collections::BTreeMap;
@@ -614,7 +614,7 @@ mod tests {
 
     /// What `ask` answers with a stop that is set once `at` units are spent, and the units
     /// spent then.
-    fn stopped_at<T>(
+    pub(crate) fn stopped_at<T>(
         at: u64,
         ask: impl FnOnce(&mut Budget, &Stop) -> Result<T, BeadError>,
     ) -> (Result<T, BeadError>, u64) {

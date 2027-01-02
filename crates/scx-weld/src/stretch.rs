@@ -11,7 +11,17 @@
 //! stays on the face's surface lies on the face as a whole or off it as a whole, however
 //! short it is, and is read once ([`Cuts::sides`]): at its own middle against the face's
 //! loops, and where it runs along a trim by the side of the trim the face lies on. Nothing
-//! looks for an opening at stations or a step beside the edge.
+//! looks for an opening at stations or a step beside the edge. Two curves that cross at a
+//! small angle, and again a little further on, come back from [`Curve::meetings`] as one
+//! point: the trim's offset from the edge is then followed through the whole stretch they
+//! stay near each other over ([`Pass`]), and each crossing in it is a cut.
+//!
+//! A strip of the face, or of an opening, between the edge and a trim counts by its greatest
+//! width between two cuts: one that stays thinner than the zone is none, and the edge lies on
+//! the trim; one that is as wide as the zone anywhere there is a strip over all of the piece,
+//! its thin end included, as the tip of a wedge is part of the wedge. An edge that leaves the
+//! face's surface itself, as the wall of an opening that widens leaves the web's side, lies on
+//! it as far as it stays within the zone.
 //!
 //! A piece that is no joint may still lie on the face over a part of it where the edge
 //! leaves the surface itself; that is looked for only where the edge is not proved to lie in
@@ -41,7 +51,7 @@ use scx_surface::Surface;
 use crate::error::{BeadDefect, BeadError, BeadUnsupported};
 use crate::foot::{dropped, normal_at};
 use crate::onward::of_bodyq;
-use crate::room::{Crossings, Strip, crossings};
+use crate::room::{Crossings, Strip, crossings, pay};
 
 /// Stations a piece is read at on the sampled route (the pin's `STRETCH_STATIONS`, 64
 /// steps).
@@ -73,6 +83,12 @@ pub(crate) struct Stretches {
 /// Two cuts nearer than this share of the zone are one: an opening exactly the zone wide is
 /// one, whatever its ends' rounding (at a coordinate of 1e4, 2e-12 of the 1e-5).
 pub(crate) const ONE_CUT: f64 = 1.0 - 1e-6;
+
+/// Steps in which the offset of a trim passing an edge is read ([`Pass::crossings`]).
+const PASS_STATIONS: u32 = 16;
+
+/// Halvings that place a crossing or a turn between two of those reads, at most.
+const PASS_HALVINGS: u32 = 60;
 
 /// How an edge lies to a face's surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,6 +369,308 @@ pub(crate) struct Cuts {
     far: Vec<f64>,
     /// The trims that meet the edge at a single parameter, each with that.
     points: Vec<Rim>,
+    /// Whether the edge's two ends are one point.
+    pub ring: bool,
+}
+
+/// A trim beside a curve at one parameter of it, in the surface both lie on ([`beside_at`]).
+#[derive(Debug, Clone, Copy)]
+struct Near {
+    /// The trim's parameter nearest to the curve's point, and the point there.
+    foot: f64,
+    point: Point3,
+    /// From the curve's point to it, along the surface.
+    d: Vec3,
+    /// The unit direction to the curve's left along the surface.
+    left: Vec3,
+    /// How fast the trim moves to the left as the curve goes on: the sine between them.
+    slope: f64,
+    /// How far the point lies from the trim's foot along the trim: not 0 past its end.
+    past: f64,
+}
+
+impl Near {
+    /// How far to the left of the curve the trim lies.
+    fn off(&self) -> f64 {
+        self.d.dot(self.left)
+    }
+}
+
+/// `trim` over `over` beside `curve` at `t`, along `surface`. `None` where the nearest point of
+/// an analytic trim is past its end, and where a direction or a normal is missing.
+fn beside_at(
+    surface: &Surface,
+    [curve, trim]: [&Curve; 2],
+    over: &Extent1d,
+    t: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Near>, BeadError> {
+    pay(budget, cx.stop)?;
+    let Some((at, tangent)) = direction(curve, t) else {
+        return Err(BeadError::Defect(BeadDefect::Station));
+    };
+    let foot = match trim.invert_within(at, Some(over), budget, cx.stop) {
+        Ok(Inversion::Inside(foot)) => foot,
+        Ok(Inversion::Outside(_)) => return Ok(None),
+        Err(e) => return Err(of_curve(&e)),
+    };
+    let Some(n) = normal_near(surface, at, budget, cx)? else {
+        return Ok(None);
+    };
+    let Some((_, way)) = direction(trim, foot.at) else {
+        return Ok(None);
+    };
+    let d = foot.point - at;
+    let left = n.cross(tangent);
+    let along = if way.dot(tangent) < 0.0 { -way } else { way };
+    Ok(Some(Near {
+        foot: foot.at,
+        point: foot.point,
+        d: d - n * d.dot(n),
+        left,
+        slope: along.dot(left),
+        past: d.dot(along),
+    }))
+}
+
+/// The parameter between `a` and `b` where `of` changes sign, `of(a)` having the sign of
+/// `at_a`: halved until the two are neighbours or [`PASS_HALVINGS`] times. Where `of` cannot
+/// be read the search ends at what it has.
+fn sign_change(
+    [mut a, mut b]: [f64; 2],
+    at_a: f64,
+    mut of: impl FnMut(f64) -> Result<Option<f64>, BeadError>,
+) -> Result<f64, BeadError> {
+    for _ in 0..PASS_HALVINGS {
+        let mid = 0.5 * (a + b);
+        if mid == a || mid == b {
+            break;
+        }
+        let Some(v) = of(mid)? else { break };
+        if (v > 0.0) == (at_a > 0.0) {
+            a = mid;
+        } else {
+            b = mid;
+        }
+    }
+    Ok(0.5 * (a + b))
+}
+
+/// An edge and a trim passing each other nearer than `reach`. On a closed edge a parameter
+/// past an end goes on from the other ([`Self::at`]), so its seam is a place like any other.
+struct Pass<'a> {
+    surface: &'a Surface,
+    curve: &'a Curve,
+    interval: Extent1d,
+    ring: bool,
+    trim: &'a Curve,
+    over: &'a Extent1d,
+    zone: f64,
+    reach: f64,
+}
+
+/// What [`Pass::crossings`] finds.
+struct Passed {
+    /// The edge's parameters that hold all of the stretch looked at: two ranges where it runs
+    /// over the seam of a closed edge.
+    over: Vec<[f64; 2]>,
+    /// The edge's parameters where the trim crosses it.
+    at: Vec<f64>,
+    /// Whether the trim is anywhere as far from the edge as the zone.
+    parts: bool,
+}
+
+impl Pass<'_> {
+    /// The edge's own parameter for `x`.
+    fn at(&self, x: f64) -> f64 {
+        round(self.interval, self.ring, x)
+    }
+
+    /// The trim's offset and slope at `x`; `None` past the trim's end.
+    fn read(
+        &self,
+        x: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<[f64; 2]>, BeadError> {
+        let curves = [self.curve, self.trim];
+        let near = beside_at(self.surface, curves, self.over, self.at(x), budget, cx)?;
+        Ok(near
+            .filter(|n| n.past.abs() <= 1e-3 * self.zone)
+            .map(|n| [n.off(), n.slope]))
+    }
+
+    /// How far from `from` on, up or down, the two go before they part further than the reach:
+    /// to the trim's end (then `true`), the edge's, or half way round a closed one at most.
+    fn end(
+        &self,
+        from: f64,
+        up: bool,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(f64, bool), BeadError> {
+        let (lo, hi) = (self.interval.min(), self.interval.max());
+        if self.read(from, budget, cx)?.is_none() {
+            return Ok((from, true));
+        }
+        let most = match (self.ring, up) {
+            (true, _) => 0.5 * (hi - lo),
+            (false, true) => hi - from,
+            (false, false) => from - lo,
+        };
+        let to = |h: f64| if up { from + h } else { from - h };
+        let [speed] = self.curve.jet::<1>(self.at(from), Approach::Above).d;
+        let mut step = self.zone / speed.length();
+        if !(step > 0.0 && step.is_finite()) {
+            step = 1e-9 * (hi - lo);
+        }
+        let mut held = 0.0;
+        loop {
+            let h = step.min(most);
+            match self.read(to(h), budget, cx)? {
+                // further apart than the reach, and parting: past a crossing it may first turn back
+                Some([off, slope]) if off.abs() > self.reach && (off * slope > 0.0) == up => {
+                    return Ok((to(h), false));
+                }
+                Some(_) => held = h,
+                None => {
+                    // the trim ends before `h`
+                    let mut out = h;
+                    for _ in 0..PASS_HALVINGS {
+                        let mid = 0.5 * (held + out);
+                        if mid == held || mid == out {
+                            break;
+                        }
+                        if self.read(to(mid), budget, cx)?.is_some() {
+                            held = mid;
+                        } else {
+                            out = mid;
+                        }
+                    }
+                    return Ok((to(held), true));
+                }
+            }
+            if h >= most {
+                return Ok((to(held), false));
+            }
+            step *= 2.0;
+        }
+    }
+
+    /// The crossings near the one meeting at `t`. A passing shorter than four margins that
+    /// starts and ends on opposite sides is the one crossing at `t`, and given as `None`.
+    fn about(&self, t: f64, budget: &mut Budget, cx: &Cx<'_>) -> Result<Option<Passed>, BeadError> {
+        if self.read(t, budget, cx)?.is_none() {
+            return Ok(None);
+        }
+        let (from, _) = self.end(t, false, budget, cx)?;
+        let (to, _) = self.end(t, true, budget, cx)?;
+        let [a, b] = [from, to].map(|x| self.curve.point(self.at(x)));
+        if a.distance(b) <= 8.0 * self.zone {
+            let ends = [self.read(from, budget, cx)?, self.read(to, budget, cx)?];
+            if let [Some([a, _]), Some([b, _])] = ends
+                && a * b < 0.0
+            {
+                return Ok(None);
+            }
+        }
+        self.crossings([from, to], budget, cx).map(Some)
+    }
+
+    /// The crossings near a run together over `o`, and those of its ends where the trim itself
+    /// ends. [`Curve::meetings`] ends a run at the ends and seams of both curves too; the two
+    /// may stay near each other on past a seam, so the stretch is followed from there.
+    fn along(
+        &self,
+        o: [f64; 2],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(Passed, Vec<f64>), BeadError> {
+        let (from, first) = self.end(o[0], false, budget, cx)?;
+        let (to, last) = self.end(o[1], true, budget, cx)?;
+        let ends = [(first, o[0]), (last, o[1])];
+        let ends = ends.iter().filter(|(ends, _)| *ends).map(|&(_, t)| t);
+        let round = self.interval.max() - self.interval.min();
+        let stretch = if self.ring && to - from >= round {
+            [self.interval.min(), self.interval.max()]
+        } else {
+            [from, to]
+        };
+        Ok((self.crossings(stretch, budget, cx)?, ends.collect()))
+    }
+
+    /// The crossings over `[from, to]`: the trim's offset is read at [`PASS_STATIONS`]` + 1`
+    /// stations and where its slope changes sign between two of them, and a crossing is placed
+    /// between two reads on opposite sides. Two circles, or a circle and a line, near each
+    /// other have one such turn there, so theirs are all of them.
+    fn crossings(
+        &self,
+        [from, to]: [f64; 2],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Passed, BeadError> {
+        let mut reads: Vec<[f64; 2]> = Vec::new();
+        let mut before: Option<[f64; 2]> = None;
+        for i in 0..=PASS_STATIONS {
+            let x = from + (to - from) * (f64::from(i) / f64::from(PASS_STATIONS));
+            let Some([off, slope]) = self.read(x, budget, cx)? else {
+                before = None;
+                continue;
+            };
+            if let Some([y, was]) = before
+                && was * slope < 0.0
+            {
+                let turn = sign_change([y, x], was, |x| {
+                    Ok(self.read(x, budget, cx)?.map(|[_, slope]| slope))
+                })?;
+                if let Some([off, _]) = self.read(turn, budget, cx)? {
+                    reads.push([turn, off]);
+                }
+            }
+            reads.push([x, off]);
+            before = Some([x, slope]);
+        }
+        let parts = reads
+            .iter()
+            .any(|[_, off]| off.abs() >= ONE_CUT * self.zone);
+        // nearer than a millionth of the zone is a touch
+        reads.retain(|[_, off]| off.abs() > 1e-6 * self.zone);
+        let mut at = Vec::new();
+        for pair in reads.windows(2) {
+            let &[[x, a], [y, b]] = pair else { continue };
+            if a * b < 0.0 {
+                let root = sign_change([x, y], a, |x| {
+                    Ok(self.read(x, budget, cx)?.map(|[off, _]| off))
+                })?;
+                at.push(self.at(root));
+            }
+        }
+        let (lo, hi) = (self.interval.min(), self.interval.max());
+        let over = if from < lo {
+            vec![[from + (hi - lo), hi], [lo, to]]
+        } else if to > hi {
+            vec![[from, hi], [lo, to - (hi - lo)]]
+        } else {
+            vec![[from, to]]
+        };
+        Ok(Passed { over, at, parts })
+    }
+}
+
+/// The parameter in `interval` of a closed curve's (`ring`) point at `x`, which may lie up to
+/// one round past either end; `x` itself on any other curve.
+fn round(interval: Extent1d, ring: bool, x: f64) -> f64 {
+    let (lo, hi) = (interval.min(), interval.max());
+    if !ring {
+        x
+    } else if x < lo {
+        (x + (hi - lo)).clamp(lo, hi)
+    } else if x > hi {
+        (x - (hi - lo)).clamp(lo, hi)
+    } else {
+        x
+    }
 }
 
 /// A trim beside a piece of a curve: how far it lies to the left of the curve (negative: to
@@ -381,6 +699,7 @@ impl Cuts {
             rims,
             far,
             points: Vec::new(),
+            ring: false,
         }
     }
 
@@ -406,13 +725,15 @@ impl Cuts {
     /// between two cuts or a part of one: immediately beside it, left as the first face's
     /// natural normal sees the curve run (`n × e`).
     ///
-    /// Where trims run along the piece, each nearer than the zone to its two ends and its
-    /// middle, it lies on them: the outermost of them on a hand tells which side of it its face
+    /// Where trims run along the piece, each nearer than the zone all along it ([`Self::along`]),
+    /// it lies on them: the outermost of them on a hand tells which side of it its face
     /// is on, whatever lies further out, so a wall, a gap or a strip beside the piece counts
-    /// from exactly the zone on. Otherwise no boundary comes between the piece and what is
-    /// beside it, and both hands are what its middle is: on a face where that is inside its
-    /// loops. An opening's side told by a face that cannot place a point against its loops
-    /// counts as the face.
+    /// where its greatest width along the piece is the zone or more. Otherwise no boundary
+    /// comes between the piece and what is beside it, and both hands are what its middle is: on
+    /// a face where that is inside its loops. An opening's side told by a face that cannot
+    /// place a point against its loops counts as the face.
+    ///
+    /// The two pieces beside the seam of a closed edge are read as the one piece they are.
     ///
     /// # Errors
     ///
@@ -426,8 +747,20 @@ impl Cuts {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<[bool; 2], BeadError> {
-        let m = curve.point(0.5 * (a + b));
-        let len = curve.point(a).distance(m) + m.distance(curve.point(b));
+        let (mut a, mut b) = (a, b);
+        if let (true, [lo, inner @ .., hi]) = (self.ring, &self.at[..])
+            && let (Some(first), Some(last)) = (inner.first(), inner.last())
+        {
+            // on over the seam to the cut past it
+            if a == *lo && b == *first {
+                a = last - (hi - lo);
+            } else if a == *last && b == *hi {
+                b = first + (hi - lo);
+            }
+        }
+        let point = |x: f64| curve.point(self.own(x));
+        let m = point(0.5 * (a + b));
+        let len = point(a).distance(m) + m.distance(point(b));
         let zone = body.resolution().zone().mm();
         // an end is a cut, placed to the zone: read that much inside it, or a quarter of a
         // short piece
@@ -450,6 +783,17 @@ impl Cuts {
                 .any(|r| hand * r.off >= most - one && r.left == (hand > 0.0))
         };
         Ok([outermost(1.0), outermost(-1.0)])
+    }
+
+    /// The edge's own parameter for `x` ([`round`]).
+    fn own(&self, x: f64) -> f64 {
+        match (self.ring, &self.at[..]) {
+            (true, [lo, .., hi]) => match Extent1d::new(*lo, *hi) {
+                Some(interval) => round(interval, true, x),
+                None => x,
+            },
+            _ => x,
+        }
     }
 
     /// Whether a trim of the first face that meets `curve` at the cut `cut` is still nearer
@@ -490,7 +834,7 @@ impl Cuts {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Vec<Beside>, BeadError> {
-        let Some(&middle) = at.last() else {
+        let Some(middle) = at.last().map(|&x| self.own(x)) else {
             return Ok(Vec::new());
         };
         let mut beside: Vec<Beside> = Vec::new();
@@ -509,7 +853,10 @@ impl Cuts {
     }
 
     /// `rim` beside `curve` at the last of `at`, where it lies nearer than the zone to the curve
-    /// at every one of them, as the faces' surface has it.
+    /// at every one of them, and where it turns between two neighbours of them, as the faces'
+    /// surface has it. Between those the distance of a line, a circle or an ellipse from a line
+    /// and of two circles from each other has no other greatest value; any other trim that
+    /// turns more than once between two of them may part further there unseen.
     fn along(
         &self,
         rim: &Rim,
@@ -534,33 +881,47 @@ impl Cuts {
         else {
             return Ok(None);
         };
-        let zone = body.resolution().zone().mm();
-        let mut read = None;
-        for &t in at {
-            budget.charge(1)?;
-            let (at, tangent) = direction(curve, t).ok_or_else(missing)?;
-            let foot = match trim.invert_within(at, Some(over), budget, cx.stop) {
-                Ok(Inversion::Inside(foot)) => foot,
-                Ok(Inversion::Outside(_)) => return Ok(None),
-                Err(e) => return Err(of_curve(&e)),
-            };
-            let Some(n) = normal_near(first.surface(), at, budget, cx)? else {
+        let near = ONE_CUT * body.resolution().zone().mm();
+        let curves = [curve, trim];
+        let mut reads: Vec<(f64, Near)> = Vec::new();
+        for &x in at {
+            let read = beside_at(first.surface(), curves, over, self.own(x), budget, cx)?;
+            let Some(read) = read.filter(|r| r.d.length() < near) else {
                 return Ok(None);
             };
-            let d = foot.point - at;
-            if (d - n * d.dot(n)).length() >= ONE_CUT * zone {
+            reads.push((x, read));
+        }
+        let Some(&(
+            _,
+            Near {
+                foot,
+                point,
+                left,
+                d,
+                ..
+            },
+        )) = reads.last()
+        else {
+            return Ok(None);
+        };
+        reads.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in reads.windows(2) {
+            let [(x, a), (y, b)] = pair else { continue };
+            if a.slope * b.slope >= 0.0 {
+                continue;
+            }
+            let mut read =
+                |x: f64| beside_at(first.surface(), curves, over, self.own(x), budget, cx);
+            let turn = sign_change([*x, *y], a.slope, |x| Ok(read(x)?.map(|r| r.slope)))?;
+            if read(turn)?.is_some_and(|r| r.d.length() >= near) {
                 return Ok(None);
             }
-            read = Some((foot, n.cross(tangent), d));
         }
-        let Some((foot, left, d)) = read else {
-            return Ok(None);
-        };
         // a use has its face on its left, as that face's own natural normal sees it
-        let Some((_, way)) = direction(trim, foot.at) else {
+        let Some((_, way)) = direction(trim, foot) else {
             return Ok(None);
         };
-        let Some(own) = normal_near(face.surface(), foot.point, budget, cx)? else {
+        let Some(own) = normal_near(face.surface(), point, budget, cx)? else {
             return Ok(None);
         };
         let into = own.cross(way) * rim.sense.sign();
@@ -640,7 +1001,8 @@ fn of_curve(e: &CurveError) -> BeadError {
 /// loop of theirs: each crossing and touch, and both ends of a run along a trim. A line in a
 /// planar face's plane is read in closed form ([`crossings`]), anything else by
 /// [`Curve::meetings`] with each trim, within twice the zone and the trim's own accuracy (the
-/// edge may lie a zone off the face, the trim its accuracy). A trim that is `curve` itself
+/// edge may lie a zone off the face, the trim its accuracy); where the two pass each other
+/// within that the trim's own crossings are the cuts ([`Pass`]). A trim that is `curve` itself
 /// over all of `interval` cuts it nowhere.
 ///
 /// # Errors
@@ -664,6 +1026,7 @@ pub(crate) fn cuts_on(
     let mut points: Vec<Rim> = Vec::new();
     let mut proved = true;
     let edge_box = box_over(curve, interval);
+    let ring = curve.point(lo).distance(curve.point(hi)) <= zone;
     for face in faces_of(body, rims, budget)? {
         cx.stop.check().map_err(|_| BeadError::Stopped)?;
         // what every look at the face's loops ([`Cuts::holds`]) starts with, paid once
@@ -719,17 +1082,42 @@ pub(crate) fn cuts_on(
                     }),
                 })?;
             proved &= met.proved;
+            let pass = Pass {
+                surface: face.surface(),
+                curve,
+                interval,
+                ring,
+                trim,
+                over,
+                zone,
+                reach,
+            };
+            let round = |c: &Curve| matches!(c, Curve::Line(_) | Curve::Circle(_));
             for m in met.meets {
-                match m {
+                let (passed, mut cuts, run) = match m {
                     Meeting::Point { t: [t, _], .. } => {
-                        at.push(t);
-                        points.push(along([t, t]));
+                        (pass.about(t, budget, cx)?, vec![t], false)
                     }
                     Meeting::Overlap { over: [o, _], .. } => {
-                        at.extend([o.min(), o.max()]);
-                        near.push(along([o.min(), o.max()]));
+                        let o = [o.min(), o.max()];
+                        near.push(along(o));
+                        let (passed, ends) = pass.along(o, budget, cx)?;
+                        (Some(passed), ends, true)
+                    }
+                };
+                if let Some(passed) = passed {
+                    // a passing is read at stations, all of it only for lines and circles
+                    proved &= round(curve) && round(trim);
+                    near.extend(passed.over.into_iter().map(along));
+                    // a run that stays nearer than the zone is the trim itself all along
+                    if run && passed.parts {
+                        cuts.extend(passed.at);
+                    } else if !run && !passed.at.is_empty() {
+                        cuts = passed.at;
                     }
                 }
+                points.extend(cuts.iter().map(|&t| along([t, t])));
+                at.extend(cuts);
             }
         }
     }
@@ -741,6 +1129,7 @@ pub(crate) fn cuts_on(
     at.push(hi);
     Ok(Cuts {
         points,
+        ring,
         ..Cuts::new(at, proved, rims.to_vec(), near)
     })
 }
@@ -980,6 +1369,88 @@ mod tests {
         assert!((s.interval.min() - t0).abs() <= 1e-9, "{s:?}");
         assert!((s.interval.max() - t1).abs() <= 1e-9, "{s:?}");
         assert_eq!(s.ends, [true, true]);
+    }
+
+    /// Two circles in a plane, of radius 15 and 3, that overlap by `e`: they cross
+    /// `acos((D^2 + 216) / (30 D))` either side of the line of centres, `D = 18 - e`, wherever
+    /// the seam of either lies, the one between the crossings included. The one meeting
+    /// [`Curve::meetings`] gives holds both. At `e = 0` they touch and cross nowhere. Every
+    /// shorter grant is told as short, and a stop wherever it falls.
+    #[test]
+    fn two_circles_that_just_overlap_cross_twice() {
+        use core::f64::consts::{PI, TAU};
+        let doc = Document::default();
+        let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let circle = |x: f64, seam: f64, radius: f64| {
+            let (sin, cos) = fmath::sin_cos(seam);
+            let at = Point3::new(x, 0.0, 0.0);
+            let frame = Frame::new(at, Vec3::Z, Vec3::new(cos, sin, 0.0)).unwrap();
+            Curve::Circle(Circle::new(frame, Length::from_mm(radius), Sense::Forward).unwrap())
+        };
+        let turn = Extent1d::new(0.0, TAU).unwrap();
+        for e in [0.0_f64, 5e-6, 1e-5, 1.5e-5, 2.01e-5, 1e-4] {
+            let d = 18.0 - e;
+            let half = fmath::acos(((d * d + 216.0) / (30.0 * d)).min(1.0));
+            for seam in [0.0, 1e-4, 5.7e-4, -3e-4, 0.6131, PI, 5.0] {
+                for (other, spline) in [(0.0, false), (PI, false), (PI + 1e-3, false), (0.0, true)]
+                {
+                    let (curve, mut trim) = (circle(0.0, seam, 15.0), circle(d, other, 3.0));
+                    if spline {
+                        // the same hole with its rim a spline
+                        trim = Curve::Nurbs(std::sync::Arc::new(trim.nurbs_over(turn).unwrap()));
+                    }
+                    let pass = Pass {
+                        surface: &plane,
+                        curve: &curve,
+                        interval: turn,
+                        ring: true,
+                        trim: &trim,
+                        over: &turn,
+                        zone: 1e-5,
+                        reach: 2e-5,
+                    };
+                    let from = (-seam).rem_euclid(TAU);
+                    let mut plain = PlainCx::new();
+                    let cx = plain.cx(&doc);
+                    let mut budget = Budget::unlimited();
+                    let got = pass.about(from, &mut budget, &cx).unwrap().unwrap().at;
+                    let name = format!("{e}, seams {seam} {other} {spline}: {got:?}");
+                    let mut off: Vec<f64> = got
+                        .iter()
+                        .map(|t| (t + seam + PI).rem_euclid(TAU) - PI)
+                        .collect();
+                    off.sort_by(f64::total_cmp);
+                    if e == 0.0 {
+                        assert!(off.is_empty(), "{name}");
+                        continue;
+                    }
+                    assert_eq!(off.len(), 2, "{name}");
+                    assert!((off[0] + half).abs() <= 1e-9, "{name}, {half}");
+                    assert!((off[1] - half).abs() <= 1e-9, "{name}, {half}");
+                    if seam != 0.0 || other != 0.0 || spline {
+                        continue;
+                    }
+                    let units = budget.used();
+                    for at in 0..units {
+                        let short = pass.about(from, &mut Budget::new(at), &cx);
+                        assert!(matches!(short, Err(BeadError::Exhausted(_))), "{name}");
+                        let (got, used) = crate::room::tests::stopped_at(at, |budget, stop| {
+                            let mut scratch = scx_brep::op::Scratch::new();
+                            let cx = Cx {
+                                doc: &doc,
+                                settings: cx.settings,
+                                scratch: &mut scratch,
+                                stop,
+                                trace: cx.trace,
+                            };
+                            pass.about(from, budget, &cx)
+                        });
+                        assert!(matches!(got, Err(BeadError::Stopped)), "{name}");
+                        assert_eq!(used, at, "{name}");
+                    }
+                }
+            }
+        }
     }
 
     /// A half circle of radius 30 leaning off the plate's plane by 1e-6 (its height is

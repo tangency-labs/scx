@@ -1067,6 +1067,150 @@ fn a_rod_over_a_hole_about_its_axis() {
     }
 }
 
+/// A rod of radius 15 beside a round hole whose rim just reaches under its foot: the foot is
+/// cut over the chord, `2 acos((D^2 + 15^2 - r^2) / (30 D))` of it, however short that is,
+/// wherever the seams lie, and the bead asked over the whole circle is refused. Where the two
+/// only touch, or a hole under the rod comes out by less than the resolution, so that the plate
+/// stands right beside its rim, the foot is whole. The bead's legs are 6: section 18, its centroid 2 off the
+/// foot.
+#[test]
+fn a_rod_just_over_a_hole_s_rim_is_cut_there() {
+    let plain = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    for (radius, touch, e, seam, other) in [
+        (3.0, 18.0, 0.0, 0.5 * PI, 0.0),
+        (3.0, 18.0, 5e-6, 0.5 * PI, 0.0),
+        (3.0, 18.0, 1.5e-5, 0.5 * PI, 0.0),
+        (3.0, 18.0, 2.01e-5, 0.5 * PI, 0.0),
+        (3.0, 18.0, 2.1e-5, 0.5 * PI, 0.0),
+        (3.0, 18.0, 1e-4, 0.5 * PI, 0.0),
+        (3.0, 18.0, 0.01, 0.5 * PI, 0.0),
+        // a seam between the two crossings, beside one of them, and at cylinders' own place
+        (3.0, 18.0, 1.5e-5, 0.0, PI),
+        (3.0, 18.0, 1.5e-5, 5.7e-4, PI),
+        (3.0, 18.0, 1.5e-5, 0.6131, 0.6131),
+        // a hole under the rod that just comes out
+        (12.0, 3.0, 0.0, 0.5 * PI, 0.0),
+        (12.0, 3.0, 5e-6, 0.5 * PI, 0.0),
+        (12.0, 3.0, 5e-6, 0.0, 0.0),
+        (12.0, 3.0, 1.5e-5, 0.5 * PI, 0.0),
+        (12.0, 3.0, 1.5e-5, 0.0, 0.0),
+    ] {
+        let name = format!("radius {radius}, {e} over, seams at {seam} and {other}");
+        let ray = |a: f64| Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+        let foot = rod([50.0, 50.0, 10.0], Vec3::Z, ray(seam), 15.0, 40.0);
+        let wall = round(&foot, 15.0);
+        // a hole beside the rod reaches in, one under it out
+        let d = if radius < touch { touch - e } else { touch + e };
+        let base = cut(
+            &plain,
+            &rod([50.0 + d, 50.0, -1.0], Vec3::Z, ray(other), radius, 12.0),
+        );
+        let top = flat(&base, [0.0, 0.0, 10.0], Vec3::Z);
+        let all = found(
+            [&foot, &plain],
+            [wall, flat(&plain, [0.0, 0.0, 10.0], Vec3::Z)],
+        );
+        let is_whole = e == 0.0 || (radius > touch && e < ZONE);
+        let gap = if is_whole {
+            0.0
+        } else {
+            2.0 * fmath::acos(((d * d + 225.0 - radius * radius) / (30.0 * d)).min(1.0))
+        };
+        let hand = 18.0 * 17.0 * (TAU - gap);
+        for (parts, faces) in [([&foot, &base], [wall, top]), ([&base, &foot], [top, wall])] {
+            let joints = found(parts, faces);
+            assert_eq!(joints.len(), 1, "{name}: {joints:?}");
+            match &joints[0].cut_short {
+                None => assert!(is_whole, "{name}"),
+                Some(c) => {
+                    let want = 15.0 * (TAU - gap);
+                    assert!((c.length - want).abs() <= 1e-7, "{name}: {c:?}, {want}");
+                    // where the search for the crossings is not proved complete it says so
+                    assert!(
+                        matches!(c.owed, None | Some(Owed::JointStretchSampled)),
+                        "{name}"
+                    );
+                }
+            }
+            let run = BeadRun::whole();
+            let built = welded(parts, faces, &joints, Crown::Flat, &run).unwrap();
+            let got: f64 = built.iter().map(volume).sum();
+            // the round bead's net is fitted to 0.01
+            assert!((got - hand).abs() <= 2e-4 * hand, "{name}: {got}, {hand}");
+            match welded(parts, faces, &all, Crown::Flat, &run) {
+                Ok(_) => assert!(is_whole, "{name}"),
+                Err(BeadsError::Joints(f)) => {
+                    assert_eq!(f[0].error.name(), "joint_off_face", "{name}");
+                    assert!(!is_whole, "{name}");
+                }
+                Err(err) => panic!("{name}: {err:?}"),
+            }
+        }
+    }
+}
+
+/// A strip of plate under the line, and an opening past it, that widen along the line from
+/// `from` to `to` resolutions over y 30 to 40: each counts by its greatest width. One that
+/// stays thinner than the resolution is none; one that reaches it is there over all of its
+/// length, its thin end too, as a wedge's tip is part of the wedge. Either way round. The edge
+/// of an opening that widens is the plate's own, and where it is still nearer than the
+/// resolution to the web's side it is a joint there by itself.
+#[test]
+fn a_strip_that_widens_counts_by_its_greatest_width() {
+    let web = web();
+    let side = flat(&web, [45.0, 0.0, 10.0], Vec3::X);
+    for (from, to, is_there) in [
+        (0.5, 0.5, false),
+        (0.5, 0.9, false),
+        (0.5, 1.5, true),
+        (0.5, 300.0, true),
+        (1.5, 1.5, true),
+    ] {
+        for [a, b] in [[from, to], [to, from]] {
+            let [a, b] = [45.0 - a * ZONE, 45.0 - b * ZONE];
+            for (far, is_cut) in [(42.0, !is_there), (47.0, is_there)] {
+                let mut r = [[a, 30.0], [b, 40.0], [far, 40.0], [far, 30.0]];
+                if far > 45.0 {
+                    r.reverse();
+                }
+                let base = cut(
+                    &slab([0.0; 3], [100.0, 100.0, 10.0]),
+                    &prism(&r, -1.0, 12.0),
+                );
+                let top = flat(&base, [0.0, 0.0, 10.0], Vec3::Z);
+                let want = left(if is_cut { &[[30.0, 40.0]] } else { &[] });
+                if is_cut && from < 1.0 && to > 1.0 {
+                    // as far from the wide end as the wall is one resolution off, less the
+                    // margin of 2 resolutions
+                    let near = 10.0 * (1.0 - from) / (to - from) - 2.0 * ZONE;
+                    let own = if a > b {
+                        [30.0, 30.0 + near]
+                    } else {
+                        [40.0 - near, 40.0]
+                    };
+                    for (parts, faces) in
+                        [([&web, &base], [side, top]), ([&base, &web], [top, side])]
+                    {
+                        let got = along_y(&found(parts, faces));
+                        let name = format!("{a} to {b}, from {far}: {got:?}, {own:?}");
+                        assert_eq!(got.len(), 3, "{name}");
+                        same_spans(&[got[0], got[2]], &want, &name);
+                        let off = (got[1][0] - own[0]).abs().max((got[1][1] - own[1]).abs());
+                        assert!(off <= 1e-6, "{name}");
+                    }
+                    continue;
+                }
+                holds_up(
+                    [&web, &base],
+                    [side, top],
+                    &want,
+                    &format!("{a} to {b}, from {far}"),
+                );
+            }
+        }
+    }
+}
+
 /// Spans that leave a slot out are built wherever it lies, over the joint's middle too.
 #[test]
 fn spans_that_leave_a_slot_at_the_middle_out_are_built() {
