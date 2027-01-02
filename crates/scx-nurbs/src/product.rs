@@ -20,9 +20,17 @@
 //! multiplied, and the knots between neighbouring products are removed down to the
 //! multiplicity the product keeps, `max(q + m_f, p + m_g)` (`m_f`, `m_g` the factors'
 //! multiplicities there, zero where a factor has no knot), with the pin's operation order on
-//! every coefficient.
+//! every coefficient up to that removal, which differs (below).
 //!
 //! Deviations from the pin:
+//! - The knots are removed as [`NurbsCurve::elevate`] removes them, not by A5.9's fixed middle,
+//!   which divides by a ratio near zero across a span many times shorter than its neighbours
+//!   (`7e20` off at degree 7 by 7, across a span `1e-12` as long as the one before). A product that
+//!   is not within [`ELEVATION_ERROR`](scx_num::consts::ELEVATION_ERROR) of the exact one is
+//!   [`NurbsError::Unstable`]: where the bound of the joining does not show it, the joined curve is
+//!   cut into its pieces again and measured against the exact ones, and the fixed middle is tried
+//!   after that. Where at most one copy of a knot is removed nothing is divided, and
+//!   the product is the pin's to the bit.
 //! - Nothing is changed in place. The pin rescales the knots of the operand with the shorter
 //!   domain onto the other's (so its callers see their input change); here the product is
 //!   over the longer domain (the curve's on a tie) and both inputs are left as they are.
@@ -47,10 +55,13 @@
 
 use std::borrow::Cow;
 
+use scx_num::certified::gamma;
+use scx_num::consts::ELEVATION_ERROR;
+
 use crate::bezier::elevation_matrix;
 use crate::compatible::map_domain;
-use crate::curve::{MISSING_POINT, split_weights};
-use crate::point::{Control, Weighted};
+use crate::curve::{Dropped, Joined, MISSING_POINT, cut_into_pieces, split_weights};
+use crate::point::{Control, Weighted, larger_each};
 use crate::{CompatibleCurves, KnotVector, MAX_DEGREE, NurbsCurve, NurbsError, Result};
 
 impl<const D: usize> NurbsCurve<D> {
@@ -63,30 +74,53 @@ impl<const D: usize> NurbsCurve<D> {
     /// The product is over the longer of the two domains, the other's parameter mapped
     /// affinely onto it (the curve's domain when they are as long).
     ///
+    /// The points are held to a limit (below), slopes are not. A slope of the product can be off by
+    /// more, by about the degree over the length of a span times as much, so across a very short
+    /// span take it from the slopes of the factors.
+    ///
     /// # Errors
     ///
     /// [`NurbsError::Rational`] for a rational `f`; [`NurbsError::Unclamped`] unless both
     /// knot vectors are clamped; [`NurbsError::Degree`] when `p + q` passes
-    /// [`MAX_DEGREE`]; [`NurbsError::PointNotFinite`] when a coefficient overflows; the
-    /// knot vector's errors when the domain mapping rounds two knots together.
+    /// [`MAX_DEGREE`]; [`NurbsError::PointNotFinite`] when a coefficient overflows;
+    /// [`NurbsError::Unstable`] when the product is not within
+    /// [`ELEVATION_ERROR`](scx_num::consts::ELEVATION_ERROR) of the largest product of two
+    /// coefficients, its weights of the largest weight (a factor of a high degree with several
+    /// knots that the other, of a low one, does not have); the knot vector's errors when the
+    /// domain mapping rounds two knots together.
     pub fn times(&self, f: &NurbsCurve<1>) -> Result<Self> {
         let (f, c) = prepared(f, self)?;
         if c.is_rational() {
-            let (knots, h) = multiply(&f, &c, homogeneous, |g: Weighted<D>, s| Weighted {
+            let scale = |g: Weighted<D>, s| Weighted {
                 point: g.point.map(|x| s * x),
                 weight: g.weight,
-            })?;
+            };
+            let (knots, h, _) = multiply(&f, &c, homogeneous, scale, false)?;
             let (weighted, weights) = split_weights(h);
             Self::from_homogeneous(knots, weighted, weights)
         } else {
-            let (knots, h) = multiply(
-                &f,
-                &c,
-                |c| c.points().to_vec(),
-                |g: [f64; D], s| g.map(|x| s * x),
-            )?;
+            let (knots, h, _) = multiply(&f, &c, |c| c.points().to_vec(), scaled, false)?;
             Self::new(knots, h, None)
         }
+    }
+
+    /// [`NurbsCurve::times`] of a polynomial curve, and how far it is at most from the exact product
+    /// `f C` of the two curves as they are stored: no coordinate of any of its points is off by
+    /// more. A proof that reads the product, a sign say, counts it with its own rounding.
+    ///
+    /// The distance is measured on the product and includes what the measuring rounds, about
+    /// `50 (p + q)` roundings of the largest product of two coefficients.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsCurve::times`]; [`NurbsError::Rational`] for a rational curve too.
+    pub fn times_with_distance(&self, f: &NurbsCurve<1>) -> Result<(Self, f64)> {
+        if self.is_rational() {
+            return Err(NurbsError::Rational);
+        }
+        let (f, c) = prepared(f, self)?;
+        let (knots, h, [far, _]) = multiply(&f, &c, |c| c.points().to_vec(), scaled, true)?;
+        Ok((Self::new(knots, h, None)?, far))
     }
 
     /// The curve with every homogeneous coordinate times `f`, weights included (the pin's
@@ -100,10 +134,11 @@ impl<const D: usize> NurbsCurve<D> {
     /// negative.
     pub fn reweighted(&self, f: &NurbsCurve<1>) -> Result<Self> {
         let (f, c) = prepared(f, self)?;
-        let (knots, h) = multiply(&f, &c, homogeneous, |g: Weighted<D>, s| Weighted {
+        let scale = |g: Weighted<D>, s| Weighted {
             point: g.point.map(|x| s * x),
             weight: s * g.weight,
-        })?;
+        };
+        let (knots, h, _) = multiply(&f, &c, homogeneous, scale, false)?;
         let (weighted, weights) = split_weights(h);
         Self::from_homogeneous(knots, weighted, weights)
     }
@@ -287,6 +322,11 @@ fn homogeneous<const D: usize>(c: &NurbsCurve<D>) -> Vec<Weighted<D>> {
     }
 }
 
+/// `s` times the point `g`.
+fn scaled<const D: usize>(g: [f64; D], s: f64) -> [f64; D] {
+    g.map(|x| s * x)
+}
+
 type Pair<'a, const D: usize> = (Cow<'a, NurbsCurve<1>>, Cow<'a, NurbsCurve<D>>);
 
 /// `f` and `c` checked and on one domain: the longer one, the curve's on a tie (the pin's
@@ -350,15 +390,102 @@ fn put<T>(v: &mut [T], i: isize, x: T) -> Result<()> {
     Ok(())
 }
 
+/// A product: its knots and points, and how far its points and its weights are at most from the
+/// exact ones, infinite where that was not asked for.
+type Product<P> = (KnotVector, Vec<P>, [f64; 2]);
+
+/// A product as its Bezier pieces, before they are joined.
+struct Pieces<P> {
+    degree: usize,
+    /// `degree + 1` points for each piece.
+    points: Vec<P>,
+    /// For each piece where it runs from and to, and how many copies of the knot at its start the
+    /// product keeps (`None` for the first).
+    spans: Vec<(f64, f64, Option<usize>)>,
+}
+
+impl<P: Control> Pieces<P> {
+    /// The pieces joined to one curve, `dropped` choosing how the knots are taken out.
+    fn join(&self, dropped: Dropped) -> Option<Joined<P>> {
+        let (degree, spans) = (self.degree, self.spans.len() + 1);
+        let mut out =
+            Joined::with_capacity(degree, dropped, spans * degree + 1, spans * (degree + 1));
+        for (piece, &(from, to, keep)) in (self.points.chunks_exact(degree + 1)).zip(&self.spans) {
+            out.piece(piece, from, to, keep)?;
+        }
+        out.end(self.spans.last()?.1);
+        Some(out)
+    }
+
+    /// How far the joined curve with these knots and points is at most from the exact product, its
+    /// points and its weights: NaN or infinite where a number is. `size` is the largest product of
+    /// two coefficients, for the points and for the weights.
+    ///
+    /// The curve is cut into its own pieces again and each of their coefficients is held against the
+    /// piece's here: on a span the difference of the two is a mean of those differences. Added is what
+    /// the cutting rounds, and what the pieces here do.
+    fn distance(&self, knots: &KnotVector, points: &[P], size: [f64; 2]) -> Option<[f64; 2]> {
+        let cut = cut_into_pieces(knots, points)?;
+        if cut.len() != self.points.len() {
+            return None;
+        }
+        let apart = (cut.iter().zip(&self.points)).fold([0.0; 2], |m, (&a, &b)| {
+            larger_each(m, P::combine(1.0, a, -1.0, b).sizes())
+        });
+        // A coefficient of a cut is a mean of means, `degree` at most for the knot at either end,
+        // each within 8 roundings. The factors' pieces are cut so too, after the knots that only the
+        // other has went in by as many again at most, and their product is a mean of at most 16
+        // products, each with a factor of four roundings.
+        let cutting = gamma(16 * self.degree);
+        let pieces = gamma(24 * self.degree + 32);
+        let own = points
+            .iter()
+            .fold([0.0; 2], |m, p| larger_each(m, p.sizes()));
+        let rounding = |k: usize| Some(cutting * own.get(k)? + pieces * size.get(k)?);
+        let [point, weight] = apart;
+        Some([point + rounding(0)?, weight + rounding(1)?])
+    }
+
+    /// The product, with its distance where it is to be `measured`.
+    ///
+    /// [`NurbsError::Unstable`] where it is not within [`ELEVATION_ERROR`] of `size()`, the largest
+    /// product of two coefficients, the points against the points' and the weights against the
+    /// weights'. The bound that the joining carries is asked first. It counts every rounding at its
+    /// worst and passes that limit long before the product does, so past it the product is measured.
+    fn product(&self, size: impl Fn() -> [f64; 2], measured: bool) -> Result<Product<P>> {
+        for dropped in [Dropped::LeastBound, Dropped::Middle] {
+            let joined = self.join(dropped).ok_or(MISSING_POINT)?;
+            let bounded = joined.bounded();
+            let (points, knots) = joined.into_parts();
+            let knots = KnotVector::new(self.degree, knots)?;
+            if bounded && !measured {
+                return Ok((knots, points, [f64::INFINITY; 2]));
+            }
+            let size = size();
+            let far = self.distance(&knots, &points, size).ok_or(MISSING_POINT)?;
+            // NaN is not within.
+            if far
+                .iter()
+                .zip(size)
+                .all(|(&far, size)| far <= ELEVATION_ERROR * size)
+            {
+                return Ok((knots, points, far));
+            }
+        }
+        Err(NurbsError::Unstable)
+    }
+}
+
 /// The product of the function `f0` and the curve `c0`, on one domain: its knot vector and
-/// control. `form` reads a curve's control in the form the product works on, and `scale(g, s)`
+/// control, and its distance from the exact one where it is to be `measured`. `form` reads a curve's control in the form the product works on, and `scale(g, s)`
 /// is `s` times one such coefficient. The pin's `multiply` loop.
 fn multiply<P: Control, const D: usize>(
     f0: &NurbsCurve<1>,
     c0: &NurbsCurve<D>,
     form: impl Fn(&NurbsCurve<D>) -> Vec<P>,
     scale: impl Fn(P, f64) -> P,
-) -> Result<(KnotVector, Vec<P>)> {
+    measured: bool,
+) -> Result<Product<P>> {
     let (fv, cv) = (f0.knot_vector(), c0.knot_vector());
     let f1 = refined(f0, cv)?;
     let c1 = refined(c0, fv)?;
@@ -376,33 +503,31 @@ fn multiply<P: Control, const D: usize>(
             why: "a product's factors differ in spans after the breakpoint union",
         });
     }
-    let nh = to(nsr)? * pq;
-    let mt = nh + pq + 1;
-    let len = |x: isize| usize::try_from(x + 1).map_err(|_| MISSING_POINT);
-    let mut h = vec![P::ZERO; len(nh)?];
-    let mut t = vec![0.0; len(mt)?];
+    let degree = pu + qu;
+    let mut out = Pieces {
+        degree,
+        points: Vec::with_capacity(nsr * (degree + 1)),
+        spans: Vec::with_capacity(nsr),
+    };
     let (mut fb, mut fnx) = (vec![0.0; pu + 1], vec![0.0; pu + 1]);
     let (mut gb, mut gn) = (vec![P::ZERO; qu + 1], vec![P::ZERO; qu + 1]);
-    let mut fg = vec![P::ZERO; pu + qu + 1];
+    let mut fg = vec![P::ZERO; degree + 1];
     let (mut alfr, mut omar) = (vec![0.0; pu + 1], vec![0.0; pu + 1]);
     let (mut alfs, mut omas) = (vec![0.0; qu + 1], vec![0.0; qu + 1]);
     let pm = elevation_matrix(pu, qu)?;
 
     let (mut ar, mut br, mut as_, mut bs) = (p, p + 1, q, q + 1);
-    let (mut find, mut kind, mut rem): (isize, isize, isize) = (1, pq + 1, -1);
-    for i in 0..=pq {
-        put(&mut t, i, at(sk, as_)?)?;
-    }
+    // The copies kept of the knot between this product and the last, none before the first.
+    let mut keep = None;
     for i in 0..=p {
         put(&mut fb, i, at(&f, i)?)?;
     }
     for j in 0..=q {
         put(&mut gb, j, at(&g, j)?)?;
     }
-    put(&mut h, 0, scale(at(&g, 0)?, at(&f, 0)?))?;
 
-    // Extract the next pair of Bezier pieces, multiply them, and remove the knot between
-    // this product and the last.
+    // Extract the next pair of Bezier pieces and multiply them. The products are joined after that, as
+    // an elevation's pieces are.
     while br < mr && bs < ms {
         let i0 = br;
         while br < mr && at(rk, br)? == at(rk, br + 1)? {
@@ -433,9 +558,7 @@ fn multiply<P: Control, const D: usize>(
         } else {
             (q + mir).max(p + mis)
         };
-        let (rr, rs, tt) = (p - mlr, q - mls, pq - mi);
-        let lbz = if rem > 0 { (rem + 2) / 2 } else { 1 };
-        let rbz = if tt > 0 { pq - (tt + 1) / 2 } else { pq };
+        let (rr, rs) = (p - mlr, q - mls);
 
         if rr > 0 {
             let num = at(rk, br)? - at(rk, ar)?;
@@ -483,8 +606,8 @@ fn multiply<P: Control, const D: usize>(
             }
         }
 
-        // The product of the two Bezier pieces, from `lbz` on.
-        for i in lbz..=pq {
+        // The product of the two Bezier pieces.
+        for i in 0..=pq {
             let row = usize::try_from(i)
                 .ok()
                 .and_then(|i| pm.get(i))
@@ -496,52 +619,9 @@ fn multiply<P: Control, const D: usize>(
             put(&mut fg, i, c)?;
         }
 
-        // Remove the knot between the last product and this one.
-        if rem > 1 {
-            let mut first = kind - 2;
-            let (sb, sa) = (at(sk, bs)?, at(sk, as_)?);
-            let den = sb - sa;
-            let bet = (sb - at(&t, kind - 1)?) / den;
-            let omb = 1.0 - bet;
-            for (k, last) in (1..rem).zip(kind..) {
-                let (mut i, mut j) = (first, last);
-                let mut l = j - kind + 1;
-                while j - i > k {
-                    if i < find {
-                        let ti = at(&t, i)?;
-                        let alf = (sb - ti) / (sa - ti);
-                        let v = P::combine(alf, at(&h, i)?, 1.0 - alf, at(&h, i - 1)?);
-                        put(&mut h, i, v)?;
-                    }
-                    if j >= lbz {
-                        let v = if j - k <= kind - pq + rem {
-                            let gam = (sb - at(&t, j - k)?) / den;
-                            P::combine(gam, at(&fg, l)?, 1.0 - gam, at(&fg, l + 1)?)
-                        } else {
-                            P::combine(bet, at(&fg, l)?, omb, at(&fg, l + 1)?)
-                        };
-                        put(&mut fg, l, v)?;
-                    }
-                    i += 1;
-                    j -= 1;
-                    l -= 1;
-                }
-                first -= 1;
-            }
-        }
-
-        // The knots and coefficients this pass settles.
-        if ar != p && as_ != q {
-            let sa = at(sk, as_)?;
-            for _ in 0..pq - rem {
-                put(&mut t, kind, sa)?;
-                kind += 1;
-            }
-        }
-        for i in lbz..=rbz {
-            put(&mut h, find, at(&fg, i)?)?;
-            find += 1;
-        }
+        let (sa, sb) = (at(sk, as_)?, at(sk, bs)?);
+        out.points.extend_from_slice(&fg);
+        out.spans.push((sa, sb, keep));
 
         if br < mr && bs < ms {
             for i in 0..rr {
@@ -558,24 +638,15 @@ fn multiply<P: Control, const D: usize>(
             }
             ar = br;
             br += 1;
-            rem = pq - mi;
+            keep = Some(usize::try_from(mi).map_err(|_| MISSING_POINT)?);
             as_ = bs;
             bs += 1;
-        } else {
-            let sb = at(sk, bs)?;
-            for _ in 0..=pq {
-                put(&mut t, kind, sb)?;
-                kind += 1;
-            }
         }
     }
 
-    let (n, m) = if find < nh + 1 {
-        (find - 1, kind - 1)
-    } else {
-        (nh, mt)
+    let size = || {
+        let most = f.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        (g.iter()).fold([0.0; 2], |m, &g| larger_each(m, scale(g, most).sizes()))
     };
-    h.truncate(len(n)?);
-    t.truncate(len(m)?);
-    Ok((KnotVector::new(pu + qu, t)?, h))
+    out.product(size, measured)
 }

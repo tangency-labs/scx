@@ -2900,6 +2900,73 @@ fn a_circle_near_the_axis_costs_no_search_and_a_spline_is_charged() {
     assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted, "{err:?}");
 }
 
+/// A curve that no plane through the axis holds is cut into pieces until its surface is proved to
+/// pass each parallel once, on the caller's budget: what the sweep tells is enough, and with less
+/// it says that the budget ran out, not that the edge can't be turned. The cubic
+/// `(2 + t^2, 1, t^3 - t)` over `[-0.9, 0.9]`, turned about the z axis: its distance turns at
+/// `t = 0` and its height at `t = +-1 / sqrt 3`, so it is cut into four pieces at least.
+#[test]
+fn a_curve_off_every_meridian_plane_is_proved_on_the_callers_budget() {
+    let (x, z) = ([2.81, 1.73, 1.73, 2.81], [0.171, 1.029, -1.029, -0.171]);
+    let u = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net: Vec<[f64; 3]> = x
+        .iter()
+        .zip(z)
+        .flat_map(|(&x, z)| [[x, 1.0, z], [x, -1.0, z]])
+        .collect();
+    let net = scx_nurbs_surface::Net::new(4, 2, net).unwrap();
+    let surface = scx_nurbs_surface::NurbsSurface::new(u, v, net, None).unwrap();
+    let doc = doc();
+    let free = Stop::new();
+    let (mut scratch, settings) = (Scratch::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &free, &NoTrace);
+    let b = scx_make::nurbs_sheet(surface, None, &mut cx).unwrap().body;
+    let e = b
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(0.5 * (interval.min() + interval.max()));
+                (m - Point3::new(2.0, 1.0, 0.0)).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        axis: Vec3::Z,
+        angle: 0.3,
+    };
+    let sweep = |limit: u64| {
+        let mut scratch = Scratch::new();
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &free, &NoTrace);
+        let made = sweep_selected(&b, &edges(&[e]), &turn, &mut cx);
+        (
+            made.map(|d| (d.report.work, d.body.faces().len())),
+            scratch.charged(),
+        )
+    };
+    let (made, charged) = sweep(1 << 20);
+    let (told, count) = made.unwrap();
+    assert_eq!((told, count), (charged, 2));
+    // the curve's four control points, and those of one piece, its halves and theirs
+    assert!(told >= 4 + 7 * 4, "{told}");
+    let (exact, _) = sweep(told);
+    assert_eq!(exact.unwrap(), (told, 2));
+    for short in [0, 4, told / 2, told - 1] {
+        let (made, spent) = sweep(short);
+        let err = made.unwrap_err();
+        assert_eq!(
+            err.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{short} of {told}: {err:?}"
+        );
+        assert!(spent > short && spent <= told, "{short} of {told}: {spent}");
+    }
+}
+
 /// The walls of one call share one budget, and what their proofs spent is counted whether the
 /// edge is swept or refused: two edges need twice what one does, and a grant between the two
 /// runs out on the second.

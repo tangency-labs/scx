@@ -1361,10 +1361,12 @@ fn revolved(
             .iter()
             .all(|c| (Point3::new(c[0], c[1], c[2]) - origin).dot(across).abs() <= zone);
         if !in_plane {
-            let Some(poles) = positive
-                .then(|| turns_once(&form, origin, axis, zone))
-                .flatten()
-            else {
+            let poles = if positive {
+                turns_once(&form, origin, axis, zone, &mut work)?
+            } else {
+                None
+            };
+            let Some(poles) = poles else {
                 return Err(off());
             };
             // A circular arc turns its exact conic (the Revolution's conic generator over
@@ -1658,12 +1660,32 @@ fn revolution_surface(
 ///   resolution's, as the Revolution reads that end as its pole), so the distance's square
 ///   has a double root there and a curve leaving the pole square to the axis is a graph over
 ///   its distance.
+///
+/// The pieces are charged to `work`. Where the budget runs out or the stop is set, that is the
+/// error, not a curve that is not proved.
 fn turns_once(
     form: &scx_nurbs::NurbsCurve<3>,
     origin: Point3,
     axis: Vec3,
     zone: f64,
-) -> Option<[bool; 2]> {
+    work: &mut Work<'_>,
+) -> Result<Option<[bool; 2]>, SweepSolidError> {
+    let Some((snapped, poles)) = clear_past_its_poles(form, origin, axis, zone) else {
+        return Ok(None);
+    };
+    let pay = &mut |units| work.read(units);
+    Ok(meridian::one_to_one(&snapped, origin, axis, zone, poles, pay)?.then_some(poles))
+}
+
+/// The first half of [`turns_once`]: the curve with the control point of each end on the axis
+/// moved onto its foot there, and which ends those are; `None` where it is not proved clear of
+/// the axis past them.
+fn clear_past_its_poles(
+    form: &scx_nurbs::NurbsCurve<3>,
+    origin: Point3,
+    axis: Vec3,
+    zone: f64,
+) -> Option<(scx_nurbs::NurbsCurve<3>, [bool; 2])> {
     let flat = |c: &[f64; 3]| {
         let v = Point3::new(c[0], c[1], c[2]) - origin;
         v - axis * v.dot(axis)
@@ -1716,7 +1738,7 @@ fn turns_once(
         form.weights().map(<[f64]>::to_vec),
     )
     .ok()?;
-    meridian::one_to_one(&snapped, origin, axis, zone, poles).then_some(poles)
+    Some((snapped, poles))
 }
 
 /// Whether the height `h = d . (C - origin)` of the curve `form` (positive weights) along
@@ -1743,7 +1765,8 @@ fn monotone_along(form: &scx_nurbs::NurbsCurve<3>, d: Vec3, origin: Point3) -> b
     // Rounding: each `N` coefficient is within `gamma(6)` of its magnitude `|w| (|a . c| +
     // |a . o|)`; a derivative coefficient is `p` times a difference over a knot span at
     // least `span`, and a product's coefficients convex sums of products. `gamma(16 p + 8)`
-    // of the magnitudes covers every step with room.
+    // of the magnitudes covers every step with room but for the joining of a product's pieces,
+    // whose error is measured and added.
     let p = form.degree();
     let knots = form.knots();
     let span = (0..count.saturating_sub(1))
@@ -1768,22 +1791,24 @@ fn monotone_along(form: &scx_nurbs::NurbsCurve<3>, d: Vec3, origin: Point3) -> b
     let Ok(dn) = curve_n.derivative_curve(1) else {
         return false;
     };
-    let (h, size) = if form.is_rational() {
+    let (h, size, off) = if form.is_rational() {
         let w: Vec<[f64; 1]> = weights.iter().map(|&w| [w]).collect();
         let parts = NurbsCurve::new(form.knot_vector().clone(), w, None).and_then(|cw| {
             let dw = cw.derivative_curve(1)?;
-            dn.times(&cw)?.difference(&curve_n.times(&dw)?)
+            let (a, off_a) = dn.times_with_distance(&cw)?;
+            let (b, off_b) = curve_n.times_with_distance(&dw)?;
+            Ok((a.difference(&b)?, off_a + off_b))
         });
-        let Ok(h) = parts else {
+        let Ok((h, off)) = parts else {
             return false;
         };
-        (h, 2.0 * slope * big_n * big_w)
+        (h, 2.0 * slope * big_n * big_w, off)
     } else {
-        (dn, slope * big_n)
+        (dn, slope * big_n, 0.0)
     };
-    let e = scx_num::certified::gamma(16 * p + 8) * size;
+    let e = scx_num::certified::gamma(16 * p + 8) * size + off;
     let c = h.points();
-    size.is_finite() && (c.iter().all(|x| x[0] > e) || c.iter().all(|x| x[0] < -e))
+    e.is_finite() && (c.iter().all(|x| x[0] > e) || c.iter().all(|x| x[0] < -e))
 }
 
 /// Whether the curve `form`, seen along `v` (projected on a plane square to `v`), is proved
