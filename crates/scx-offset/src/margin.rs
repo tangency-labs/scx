@@ -79,6 +79,13 @@
 //! reach along the edge, row PF2977) wherever it was made ([`Margins::parted_read`]). The pin
 //! makes no such read: it continues every side Ruled.
 //!
+//! **An edge's own side.** The binormal at an edge's end is read from the edge's tangent inside it
+//! ([`crate::stations::edge_tangent`]). The curve itself may go on round a corner there: the
+//! outline of a loft's section is one curve over all its sides. Read past the end, the next side's
+//! tangent made the two reach lines at that corner nearly parallel: on a square lofted to a circle
+//! three of four like walls were asked for a margin of 9.6 walls in place of 2, their continuation
+//! was refused, and the shell with it (#2713, row `PF14085`).
+//!
 //! **Sampled.** The reach is read at stations, as the pin reads it: a sector angle that
 //! peaks between stations is not seen. It sizes the net and nothing else. The net is
 //! certified over whatever it covers, and an edge that runs past it is refused by the
@@ -393,8 +400,12 @@ pub(crate) fn extension_margins(
                     uvs.push(curve.point(t));
                 }
                 // The face lies to the left of its loop about its natural normal.
-                let jet = curve.jet::<1>(t, Approach::Above);
-                let run = if forward { jet.d[0] } else { -jet.d[0] };
+                // Read from inside the edge: the outline of a loft's section is one curve over all
+                // its sides and turns its corner at the edge's end.
+                let Some(ahead) = crate::stations::edge_tangent((curve, *interval), t) else {
+                    continue;
+                };
+                let run = if forward { ahead } else { -ahead };
                 let Some(into) = natural.cross(run).normalized() else {
                     continue;
                 };
@@ -557,6 +568,53 @@ mod tests {
     fn unit(x: f64, y: f64, z: f64) -> Vec3 {
         let v = Vec3::new(x, y, z);
         v * (1.0 / v.length())
+    }
+
+    /// The square of 16 (one outline curve over its four sides) lofted 8 up to the circle of radius
+    /// 10, its walls moved 1.2 in and its caps open: the four walls are turns of each other and get
+    /// one margin, 2 walls and a little. Three got 9.6, by the next side's tangent at their corner.
+    #[test]
+    fn like_walls_of_a_loft_get_one_margin() {
+        use scx_brep::Document;
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_make::loft::{Loft, LoftRules, Section, loft};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::Point3;
+        use scx_planar::Segment;
+        let level = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let corners =
+            [(-8.0, -8.0), (8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)].map(|(x, y)| Point2::new(x, y));
+        let mut next = corners;
+        next.rotate_left(1);
+        let sides = corners
+            .iter()
+            .zip(&next)
+            .map(|(&a, &b)| Segment::line(a, b));
+        let sections = [
+            Section::new(level(0.0), sides.collect()).with_joins(vec![false; 4]),
+            Section::new(
+                level(8.0),
+                vec![Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward)],
+            )
+            .with_joins(vec![false]),
+        ];
+        let d = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let body = loft(&sections, &Loft::new(LoftRules::for_new_loft()), &mut cx)
+            .unwrap()
+            .body;
+        let walls: Vec<_> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+            .collect();
+        assert_eq!(walls.len(), 4);
+        let distances = walls.iter().map(|f| (f.id(), -1.2)).collect();
+        for &f in &walls {
+            let m = extension_margins(f, &distances, 1e-5).unwrap();
+            assert!((m.all - 2.416).abs() < 1e-3, "{:?}: {m:?}", f.id());
+        }
     }
 
     /// Two degree (1, 2) nets on -1 <= y <= 1 joined along the curved edge x = 0 (row

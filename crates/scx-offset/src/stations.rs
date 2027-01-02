@@ -1519,6 +1519,39 @@ pub(crate) fn creases(
         {
             continue;
         }
+        // how far past its end the moved edge meets the other faces at `v`, each a plane
+        // moved: along its end tangent, from its end moved, below 0 where they come before it. None
+        // where one of them is no plane or runs along the edge, or there is none. A length to try, no
+        // bound.
+        // perf: one unit a use round the corner
+        let needed = |v: VertexId, t: f64, side: Approach, dir: Vec3, budget: &mut Budget| {
+            let Some(corner) = body.vertex(v) else {
+                return Ok(None);
+            };
+            pay(budget, stop)?;
+            let Some((a, b)) = moves(t, side) else {
+                return Ok(None);
+            };
+            let from = curve.point(t) + (a + b) * 0.5;
+            let mut far: Option<f64> = None;
+            for u in corner.edges().flat_map(scx_brep::Edge::fins) {
+                pay(budget, stop)?;
+                if u.face == fa || u.face == fb {
+                    continue;
+                }
+                let Some(Surface::Plane(p)) = body.face(u.face).map(scx_brep::Face::surface) else {
+                    return Ok(None);
+                };
+                let (n, by) = (p.frame().z().as_vec(), alongs.get(&u.face).copied());
+                let off = (p.frame().origin() - from).dot(n) + by.unwrap_or(0.0);
+                let rate = dir.dot(n);
+                if rate == 0.0 {
+                    return Ok(None);
+                }
+                far = Some(far.map_or(off / rate, |x: f64| x.max(off / rate)));
+            }
+            Ok(far)
+        };
         if carried {
             // An end whose vertex does not go to its image is where the faces round it cut
             // the image, which may be past the source edge's end: a wall's moved edge reaches
@@ -1596,35 +1629,6 @@ pub(crate) fn creases(
                 pay(budget, stop)?;
                 Ok(met(t))
             };
-            // how far past its end the moved edge meets the other faces at `v`, each a plane
-            // moved: along its end tangent, from its end moved. A length to try, no bound.
-            // perf: one unit a use round the corner
-            let needed = |v: VertexId, t: f64, side: Approach, dir: Vec3, budget: &mut Budget| {
-                let Some(corner) = body.vertex(v) else {
-                    return Ok(None);
-                };
-                pay(budget, stop)?;
-                let Some((a, b)) = moves(t, side) else {
-                    return Ok(None);
-                };
-                let from = curve.point(t) + (a + b) * 0.5;
-                let mut far = 0.0_f64;
-                for u in corner.edges().flat_map(scx_brep::Edge::fins) {
-                    pay(budget, stop)?;
-                    if u.face == fa || u.face == fb {
-                        continue;
-                    }
-                    let Some(Surface::Plane(p)) = body.face(u.face).map(scx_brep::Face::surface)
-                    else {
-                        return Ok(None);
-                    };
-                    let (n, by) = (p.frame().z().as_vec(), alongs.get(&u.face).copied());
-                    let off = (p.frame().origin() - from).dot(n) + by.unwrap_or(0.0);
-                    let rate = dir.dot(n);
-                    far = far.max(if rate == 0.0 { 0.0 } else { off / rate });
-                }
-                Ok(Some(far))
-            };
             // how far, and whether past the tangent sector on the way, where it is met
             let none = (0.0, false);
             let run_end = |v: VertexId,
@@ -1674,7 +1678,7 @@ pub(crate) fn creases(
                 let Some(need) = needed(v, t, side, d * (sign / speed), budget)? else {
                     return Ok(none);
                 };
-                let run = run.min(need * (1.0 + NEED_SHARE));
+                let run = run.min(need.max(0.0) * (1.0 + NEED_SHARE));
                 if run > 0.0 && cross(t + sign * run / speed, budget)?.is_some() {
                     Ok((run, true))
                 } else {
@@ -1841,6 +1845,28 @@ pub(crate) fn creases(
             continue;
         };
         let past = past();
+        // Past the touch end the meet is wanted only as far as the other faces round its vertex.
+        // The offsets part for good farther on, or meet again elsewhere, and a run-on there finds
+        // one or the other (row `PF14085`).
+        let (touch_t, side) = if agree_lo.is_some() {
+            (lo, Approach::Above)
+        } else {
+            (hi, Approach::Below)
+        };
+        let away = if agree_lo.is_some() { -1.0 } else { 1.0 };
+        let way = edge_tangent((curve, *interval), touch_t).and_then(Vec3::normalized);
+        let need = match way {
+            Some(d) => needed(touch, touch_t, side, d.as_vec() * away, budget)?,
+            None => None,
+        };
+        // the walls' own move there sets how far past it the meet may bend; where the faces come
+        // before the end nothing is wanted past it
+        let bend = moves(touch_t, side).map_or(past, |(a, b)| a.length().max(b.length()));
+        let back = match need {
+            None => past,
+            Some(n) if n < -tol => 0.0,
+            Some(n) => past.min(n.max(0.0) + TOUCH_SHARE * bend),
+        };
         let meet = (curve, *interval);
         // the meet starts at an end where the moves agree: the start, or the end with the
         // crease run the other way (and its meet turned back)
@@ -1849,7 +1875,7 @@ pub(crate) fn creases(
                 [xa, xb],
                 bound,
                 meet,
-                (pa0 + a, interval.min(), past),
+                (pa0 + a, interval.min(), back),
                 Far::Past(past),
                 &[],
                 (None, None),
@@ -1866,7 +1892,7 @@ pub(crate) fn creases(
                     [xa, xb],
                     bound,
                     (&curve.reversed(), turned),
-                    (pb0 + b, turned.min(), past),
+                    (pb0 + b, turned.min(), back),
                     Far::Past(past),
                     &[],
                     (None, None),
@@ -1897,7 +1923,7 @@ pub(crate) fn creases(
 /// The derivative of an edge's `(curve, interval)` at its parameter `t`, read from inside the edge:
 /// its curve may run on past its end round a corner (the outline of a loft's section, one curve
 /// over all its sides; row `PF12506`).
-fn edge_tangent((curve, interval): (&Curve, Extent1d), t: f64) -> Option<Vec3> {
+pub(crate) fn edge_tangent((curve, interval): (&Curve, Extent1d), t: f64) -> Option<Vec3> {
     let side = if t < interval.max() {
         Approach::Above
     } else {
@@ -2102,6 +2128,11 @@ fn tangent_start(interval: Extent1d, breaks: &[f64], tangent: &dyn Fn(f64) -> bo
 /// tangent. A trial's length, not a tolerance and no proof: a crossing may bend back before the
 /// other face or meet it more than once. The edge still has to find its end on it, or is refused.
 const NEED_SHARE: f64 = 1.0 / 32.0;
+
+/// How far past what the corner needs by the end tangent a meet runs on behind its touch end
+/// ([`creases`], row `PF14085`), as a share of the walls' own move there: the meet bends off the
+/// tangent by less than that move. A length to try, and no proof.
+const TOUCH_SHARE: f64 = 0.5;
 
 /// How far a smooth edge's image runs on past each end of its source edge ([`smooth_image`],
 /// row `PF2722`): `back` past its start and `ahead` past its end, in model length at the
