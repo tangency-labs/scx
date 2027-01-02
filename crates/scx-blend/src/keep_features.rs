@@ -2897,7 +2897,8 @@ type ValueOver<'a> = dyn Fn(&Framed, [f64; 2], &Piece) -> [f64; 2] + 'a;
 
 /// `reach` grown by the edge `curve` over `interval`, used from `p` to `q`, in `band`'s
 /// measures: exact for a line, a whole circle or ellipse, and across a strip for an arc of one;
-/// otherwise found by enclosures of the curve's pieces ([`crate::edge_reach`]), never too small
+/// otherwise found by enclosures of the curve's pieces ([`crate::edge_reach`]), too small
+/// by no more than the rounding of the frame change and the projection, which is not bounded here,
 /// and too large by no more than a sixteenth of `zone` where that search is not cut short. An arc
 /// is never read as its whole curve, which may run past the band where the arc does not (a boss
 /// of two crossing cylinders, row `PF7036`). `None` for a NURBS whose weights are not all positive.
