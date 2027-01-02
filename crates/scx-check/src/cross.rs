@@ -157,7 +157,7 @@
 //! `d + c` and `3 c - d` on a short piece, so to at most `2 c`. The width rule above ends the
 //! search at `NEAR allowed + 6 c` from nought, before such a piece is short enough. So a piece
 //! whose middle clears the allowance by either of the two with [`NEAR`]` allowed` to spare, `2 c`
-//! doing so too, is cut on, for no more work than the search took until then: a branch that runs
+//! doing so too, is cut on, for no more than [`CUT_ON`] times the work the search took until then: a branch that runs
 //! along an edge a little outside it clears at every middle too, and settles only on pieces as short
 //! as the allowance. Where that work settles nothing, the answer is the one the search ended
 //! with. This chooses work alone: no bound is changed, and the search differs only from where it
@@ -167,6 +167,25 @@
 //! a small angle they meet much farther off). A curve that states only such a distance
 //! (`IntersectionCurve::on_surfaces` no less than `near`, or a traced branch bounded to the
 //! surfaces) is not cut on.
+//!
+//! **A flat face beside a branch** (#4735). How often the distance `c` to the true branch has to be
+//! counted, and why it is once for a pair called clean. Take a true point `q` of a piece: it lies
+//! within `c` of some point of the curve there, so within `far + c` of the piece's middle `p`.
+//! - Whatever side `p`'s foot is on, `q` is no deeper in a face than it is far from the face's
+//!   edges, so than `p` is, and `far + c`. That holds on any surface and for the whole piece: a
+//!   distance in space is 1-Lipschitz. It is what the edge distance below uses.
+//! - In a plane the signed depth is 1-Lipschitz too, and the foot `f` of `p` is no farther from `q`,
+//!   which is on the plane, than `p` is. So `q`'s depth is at most `f`'s, negative outside, and
+//!   `far + c`. Beside an edge, where the first bound gives twice `c`, this gives `c`.
+//!
+//! On a curved face the foot map stretches, and a middle outside it keeps the claim of three. A piece
+//! the flat bound clears once short is cut on as above.
+//!
+//! A curve proved near the two surfaces alone says nothing of `q`. Where it also states how far the
+//! true branch is (`IntersectionCurve::to_branch`) and that is under the allowance, that distance is
+//! the `c` of all the bounds here, a finding's too. Where it is the allowance or more the surfaces
+//! meet at a small angle, and the curve counts its distance to them, as one that states no more.
+//! That is the reading every such curve had before, and no proof for the true branch.
 //!
 //! **A witness on both faces** (row `PF6943`). A piece's middle is a finding only as a point of
 //! both faces: were its bound `c` true, it would lie within `c` of each surface. One found
@@ -1589,6 +1608,11 @@ fn without_the_share(grant: &Budget, asked: &crate::gaps::PairAsked) -> (u64, u6
 /// [`halves::SHARE`] units (a choice of method). Under the cap on a
 /// pair ([`PAIR_WORK`]) that is less than a hundredth of it.
 const HALVES_SHARE: u64 = 4;
+
+/// How many times the work a search took may go into cutting a placed branch on beside an edge
+/// (module doc, "A placed branch across an edge"). The corners of a chamfered thread's rim, whose cut
+/// is as far off as a third to a half of the allowance, took up to 1.5 times.
+const CUT_ON: u64 = 3;
 
 /// A grant whose share for [`halves_clean`] is a sixty-fourth of it or less: it is set aside unread.
 const AMPLE: u64 = 64 * halves::SHARE;
@@ -5252,7 +5276,7 @@ fn pair<'n, 'b: 'n>(
     // A closed form's curve stands off only where it answers a near pair.
     let off = match &closed {
         Some(Intersection::Pieces { curves, .. }) => {
-            curves.iter().map(|c| claim_of(c.near)).fold(0.0, f64::max)
+            (curves.iter().map(|c| claim_of(counted(c, allowed)))).fold(0.0, f64::max)
         }
         _ => 0.0,
     };
@@ -5411,12 +5435,14 @@ fn pair<'n, 'b: 'n>(
                 }
             }
             for c in curves.iter().filter(|c| c.contact == Contact::Transversal) {
-                let claim = claim_of(c.near);
+                let claim = claim_of(counted(c, allowed));
                 let spans = unshared(
                     &c.curve,
                     c.span,
                     &shared_bounds,
-                    2.0 * allowed + claim,
+                    // Followed by where the curve is, not by where the true branch may be: a wider
+                    // reach would leave a crossing beside the edge unscored.
+                    2.0 * allowed + claim_of(c.near),
                     None,
                     None,
                     budget,
@@ -5446,7 +5472,8 @@ fn pair<'n, 'b: 'n>(
                 for (s0, s1) in spans {
                     items.push(Item {
                         claim,
-                        placed: c.on_surfaces.is_none_or(|d| d < c.near),
+                        placed: branch_within(c, allowed).is_some()
+                            || c.on_surfaces.is_none_or(|d| d < c.near),
                         ..Item::on(&c.curve, s0, s1)
                     });
                 }
@@ -6836,6 +6863,18 @@ impl Corner {
 /// three times that (module doc), rounded up.
 fn claim_of(c: Length) -> f64 {
     3.0 * c.mm() * (1.0 + 4.0 * f64::EPSILON)
+}
+
+/// How far a closed form's curve stands from the true branch, where it states that apart and it is
+/// under the allowance (module doc, "A flat face beside a branch").
+fn branch_within(c: &IntersectionCurve, allowed: f64) -> Option<Length> {
+    c.to_branch.filter(|d| d.mm() < allowed)
+}
+
+/// The distance a closed form's curve counts: to the true branch where that is known and under the
+/// allowance, else what it states.
+fn counted(c: &IntersectionCurve, allowed: f64) -> Length {
+    branch_within(c, allowed).map_or(c.near, |d| d.max(c.near))
 }
 
 /// The farthest an edge may lie from a piece and its distance still settle the piece, as
@@ -9268,6 +9307,10 @@ impl<'a> Pair<'a> {
     ///   within them, which no cut is where `pc`'s box's nearest distance plus `C / 3` is past
     ///   them, checked here.
     ///
+    /// - a flat face's `f + far + C / 3`, `f` the depth of the cut's middle's foot there (module doc,
+    ///   "A flat face beside a branch"): a piece it settles once short is not set aside
+    ///   ([`Piece::clears_short`]).
+    ///
     /// No other bound applies to a crossing item (`Target::Both`) with no hold, no kept
     /// vertex and no offset (the distance floor is a boundary item's). And a cut's lower end
     /// `v.lo - claim` is past the allowance only where its score is past `C + allowed`, more
@@ -9277,7 +9320,8 @@ impl<'a> Pair<'a> {
         let (Some(h), Some(it)) = (pc.edges, items.get(pc.item)) else {
             return false;
         };
-        if self.offset != 0.0
+        if pc.clears_short
+            || self.offset != 0.0
             || !self.kept.is_empty()
             || !matches!(it.target, Target::Both)
             || it.hold.iter().any(Option::is_some)
@@ -9522,6 +9566,26 @@ impl<'a> Pair<'a> {
             upper = f64::NEG_INFINITY;
             lower = f64::NEG_INFINITY;
         }
+        // A flat face beside a branch (module doc): a true point scores at most the middle's foot's
+        // depth in the flat face, and the distance to it.
+        // perf: one more boundary distance per such piece still open.
+        let mut flat_short = false;
+        if self.offset == 0.0
+            && upper > self.allowed
+            && lower <= self.allowed
+            && matches!(it.target, Target::Both)
+            && it.placed
+            && claim > 0.0
+        {
+            let c = claim / 3.0;
+            for k in 0..self.faces.len() {
+                if let Some(depth) = self.foot_depth(k, p, budget, stop)? {
+                    let short = (Ivl::from(depth.hi) + Ivl::from(c)).hi;
+                    upper = upper.min((Ivl::from(short) + Ivl::from(far)).hi);
+                    flat_short |= short < self.allowed - NEAR * self.allowed;
+                }
+            }
+        }
         // Only a piece that would be cut asks the finer bound, and only below a finding.
         let mut edges = None;
         // The distance bounds the true points' scores within the curve's own bound `c` (a
@@ -9583,6 +9647,7 @@ impl<'a> Pair<'a> {
                     .fold(f64::INFINITY, f64::min);
                 c > 0.0 && 2.0 * c < room && (v.hi + slack + claim).min(edge + c) < room
             };
+        let clears_short = clears_short || (flat_short && upper > self.allowed);
         Ok((
             lower,
             p,
@@ -9959,10 +10024,10 @@ impl<'a> Pair<'a> {
             return Ok(ended);
         }
         // A placed branch may settle on shorter pieces (module doc, "A placed branch across an
-        // edge"). No more than what the search took so far, and than half of what is left.
-        // perf: at most as much work again, where the search ended open before.
+        // edge"). No more than `CUT_ON` times what the search took so far, and than half of what is left.
+        // perf: at most that much work more, where the search ended open before.
         let took = budget.charged().saturating_sub(before);
-        let mut own = budget.part(took.min(budget.remaining() / 2));
+        let mut own = budget.part(took.saturating_mul(CUT_ON).min(budget.remaining() / 2));
         let on = self.cut(items, allowed, &mut at, true, &mut own, stop);
         budget.record(own.charged());
         Ok(match on? {
@@ -11654,6 +11719,31 @@ mod tests {
         near_the_rim(square, line, [-0.13, 0.2], c, placed).0
     }
 
+    /// Over a corner of a flat face a placed curve's bound is counted once, and no less: what could
+    /// be deeper than the allowance is never called clean.
+    #[test]
+    fn a_flat_face_counts_the_distance_to_the_true_branch_once() {
+        let square = Square::new();
+        let a = SQUARE_ALLOWED;
+        for c in [0.35, 0.55, 0.8].map(|k| k * a) {
+            for (deep, clean) in [
+                (-0.5 * a, true),
+                (0.0, true),
+                (0.85 * a - c, true),
+                (1.01 * a - c, false),
+                (1.01 * a, false),
+                (1.5 * a, false),
+            ] {
+                let out = over_a_corner(&square, deep, c, true);
+                let what = format!("branch {c:e} off, {deep:e} deep: {out:?}");
+                assert_eq!(matches!(out, Outcome::Clean), clean, "{what}");
+                assert!(!matches!(out, Outcome::Over { .. }), "{what}");
+            }
+            let out = over_a_corner(&square, 4.0 * a + 6.0 * c, c, true);
+            assert!(matches!(out, Outcome::Over { .. }), "{out:?}");
+        }
+    }
+
     /// A stretch of `line` beside the unit square, as a curve within `c` of a true one: what the
     /// search answers, and its work.
     fn near_the_rim(
@@ -11697,10 +11787,10 @@ mod tests {
 
     /// A placed curve that runs along an edge, outside it by more than its bound leaves the edge
     /// distance and less than the signed bound settles on long pieces, takes no more than about
-    /// twice the work of one that is not cut on, and where that settles nothing its answer is the
+    /// [`CUT_ON`] times the work of one that is not cut on besides, and where that settles nothing its answer is the
     /// same (#4735).
     #[test]
-    fn a_placed_curve_along_an_edge_ends_at_twice_the_work() {
+    fn a_placed_curve_along_an_edge_ends_at_its_share_of_work() {
         let square = Square::new();
         let a = SQUARE_ALLOWED;
         let face = Square::face(&square.body);
@@ -11718,7 +11808,7 @@ mod tests {
                     let [(placed, work), (apart, before)] =
                         [true, false].map(|p| near_the_rim(&square, line, [0.1, 0.87], c, p));
                     let what = format!("{c:e} {off} {turn:e}: {work} for {before}");
-                    assert!(work <= 2 * before + 200, "{what}");
+                    assert!(work <= (1 + CUT_ON) * before + 200, "{what}");
                     if let (Outcome::Open { depth: p, .. }, Outcome::Open { depth: q, .. }) =
                         (&placed, &apart)
                     {

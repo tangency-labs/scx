@@ -18,7 +18,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cone, Cylinder, Plane, Procedural, Screw, Surface, Sweep};
+use scx_surface::{Cone, Cylinder, Definition, Motion, Plane, Procedural, Screw, Surface, Sweep};
 
 use super::{Intersection, IntersectionCurve, intersect};
 
@@ -362,6 +362,71 @@ fn a_plane_beside_a_ruling_states_its_pcurves_gaps() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A plane's section says how far the true one is: on each ruling the true section is where the
+/// exact wall's ruling at the same turn meets the plane. Level, leaning, and beside the axis.
+#[test]
+fn a_planes_cut_states_how_far_the_true_section_is() {
+    let a = Accuracy::new(Length::from_mm(TOL)).unwrap();
+    for stated in [PLAIN, FAR[0]] {
+        let (wall, we) = flank(stated, [0.0, 1.0], [0.0, 1.0]);
+        let Definition::Sweep(sweep) = wall.definition() else {
+            panic!("no sweep");
+        };
+        let Motion::Screw(m) = sweep.motion() else {
+            panic!("no screw");
+        };
+        let w = Surface::Procedural(wall.clone());
+        let whole = Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap();
+        // the plane's lean off level; the most its distance to the true section must come to,
+        // against the distance to the surfaces
+        for (lean, farther) in [(0.0, 1.5), (0.1, 1.5), (-0.3, 1.5), (0.5, 0.0), (1.4, 0.0)] {
+            let (s, c) = fmath::sin_cos(lean);
+            let n = Vec3::new(0.0, s, c);
+            let at = Point3::new(0.0, 0.0, 2.25);
+            let plane = Plane::new(Frame::new(at, n, Vec3::X).unwrap());
+            let cutter = Surface::Plane(plane);
+            for first in [true, false] {
+                let got = if first {
+                    intersect(&w, &we, &cutter, &whole, [a, a], res())
+                } else {
+                    intersect(&cutter, &whole, &w, &we, [a, a], res())
+                };
+                let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+                    panic!("{lean}: {got:?}");
+                };
+                assert!(!curves.is_empty());
+                let (mut most, mut told) = (0.0_f64, 0);
+                for curve in curves {
+                    let on = curve.pcurves[usize::from(!first)].as_ref().unwrap();
+                    let Some(stated) = curve.to_branch else {
+                        continue;
+                    };
+                    told += 1;
+                    for i in 0..=256 {
+                        let t = curve.span.min() + curve.span.length() * f64::from(i) / 256.0;
+                        let p = curve.curve.point(t);
+                        let u = on.curve.point(t, Approach::Above).unwrap()[0];
+                        let theta = m.turn_at(u);
+                        let (s, c) = fmath::sin_cos(theta);
+                        let ruling = |x: f64| {
+                            Point3::new((5.0 + x) * c, (5.0 + x) * s, 0.5 * x + theta / PI)
+                        };
+                        let (q0, q1) = ((ruling(0.0) - at).dot(n), (ruling(1.0) - at).dot(n));
+                        let off = ruling(q0 / (q0 - q1)).distance(p);
+                        assert!(
+                            off <= stated.mm(),
+                            "{lean}: {off:e} off the true section, {stated:?} stated"
+                        );
+                        most = most.max(off / curve.near.mm());
+                    }
+                }
+                assert!(told > 0, "{lean}: no curve states it");
+                assert!(most >= farther, "{lean}: {most} of the surfaces' distance");
             }
         }
     }

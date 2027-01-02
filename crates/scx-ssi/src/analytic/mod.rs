@@ -326,6 +326,12 @@ pub struct IntersectionCurve {
     /// PF8537). It says nothing of a pcurve, which may part from the curve along
     /// the surface.
     pub on_surfaces: Option<Length>,
+    /// How far the curve's points stand at most from the true branch they are on, where the closed
+    /// form proves that apart from a distance to the surfaces alone: every true common point over the
+    /// curve's turn is this near a point of the curve. It grows as the surfaces' angle falls, so it may
+    /// be many times [`on_surfaces`](Self::on_surfaces). Given for a plane's section of a screw-swept
+    /// line; `None` elsewhere, which says nothing.
+    pub to_branch: Option<Length>,
     /// The curve's pcurves where the closed form knows them, in the first and the second
     /// surface's uv (the order the pair was asked in): a plane against a screw-swept line
     /// wall gives both (PF1577). `None` where the closed form gives none: the caller fits one.
@@ -354,6 +360,7 @@ impl IntersectionCurve {
             contact,
             near: Length::ZERO,
             on_surfaces: None,
+            to_branch: None,
             pcurves: [None, None],
         }
     }

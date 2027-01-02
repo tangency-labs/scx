@@ -37,6 +37,20 @@
 //! within the tolerance but not the rounding of the plane), a weight that does not keep one
 //! sign, or a net bound over the tolerance.
 //!
+//! **How far off the true section** ([`IntersectionCurve::to_branch`], #4735). At the net's `t` the
+//! definition turns a point by the same angle `theta(t)` and lifts it otherwise, by `e` along the
+//! axis `k`, `|e|` at most [`Screw::approx`]. So the net's ruling at `t` is the true one moved by
+//! `e k`, and a plane `n` meets both, the true one at a point `v'`. With `d` the ruling's unit
+//! direction the two points are apart by `e (d (n . k) / (n . d) - k)`, of the size
+//! `|e| sqrt((n . k / n . d - d . k)^2 + 1 - (d . k)^2)`: `d . k` is one number for the whole wall,
+//! and the square is convex in `1 / (n . d)`, so it is largest at an end of the range `n . d` takes,
+//! which the spans' coefficients over their weights enclose. What else the curve is off (`r` from
+//! the net, `g` from the plane) adds at most `(r + g) / |n . d| + r`. This is no distance from the
+//! surfaces: at a small angle it is many times that. Each ruling between the curve's ends meets the
+//! plane once, so every true common point there is that near the curve's point on its ruling.
+//! A point of the true section over a turn the curve doesn't reach lies as near the wall's own row.
+//! For a cone it isn't worked out: nothing asks.
+//!
 //! **A cone on the screw's axis** (row PF2616: a thread's flank against the chamfer cut
 //! across its rim). The net turns each row about the screw's axis on exact arcs, so its point
 //! at `(t, v)` stands as far from the axis as the profile's point `P(v)` does; for a profile
@@ -638,6 +652,7 @@ fn cut(
         n,
         offset: level.c,
         deviation: level.deviation,
+        lift: (m.axis().as_vec(), m.approx()),
         slack: tol - (wall.bound() + rounding + level.deviation),
         ext: Extent {
             cutter,
@@ -976,6 +991,8 @@ struct Ctx<'a> {
     /// distance ([`Level`]).
     offset: [f64; 2],
     deviation: f64,
+    /// The screw's axis, and how far the net's lift along it is off the true one.
+    lift: (Vec3, f64),
     /// What the tolerance leaves past the curves' own error (the net's bound, the rounding
     /// and the level's deviation): how far a curve's end may stand from the true one.
     slack: f64,
@@ -1420,6 +1437,9 @@ impl Ctx<'_> {
         if !(near <= self.ext.tol) {
             return None;
         }
+        let to_branch = on_plane
+            .as_ref()
+            .and_then(|(_, gap)| self.to_branch(&pieces, off_net + rounding, *gap));
         let curve =
             NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights)
                 .ok()?;
@@ -1472,10 +1492,44 @@ impl Ctx<'_> {
             };
             out.push(IntersectionCurve {
                 pcurves: pcurves.clone(),
+                to_branch,
                 ..IntersectionCurve::beside(Curve::Nurbs(curve.clone()), span, near)
             });
         }
         Some(())
+    }
+
+    /// How far a plane's section over `pieces` stands at most from the true one (module docs, "How
+    /// far off the true section"): `off_net` mm from the net at its pcurve, `off_plane` from the
+    /// plane. `None` where a ruling may run along the plane.
+    fn to_branch(&self, pieces: &[&Span], off_net: f64, off_plane: f64) -> Option<Length> {
+        const UP: f64 = 1.0 + 64.0 * f64::EPSILON;
+        let (k, lift) = self.lift;
+        let (o, d) = (self.line.ends[0], self.line.ends[1]);
+        let long = (d - o).length();
+        // The rulings' slope against the axis, the same at every turn, and against the plane.
+        let (up, nk) = ((d - o).dot(k) / long, self.n.dot(k));
+        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        for s in pieces {
+            for ((&go, &gd), &w) in s.go.iter().zip(&s.gd).zip(&s.w) {
+                let (x, e) = ((gd - go) / (w * long), self.ext.rounding / (w * long));
+                (least, most) = (least.min(x - e), most.max(x + e));
+            }
+        }
+        if !(least > 0.0 || most < 0.0) {
+            return None;
+        }
+        let along = [least, most]
+            .map(|s| {
+                let x = nk / s - up;
+                (x * x + (1.0 - up * up).max(0.0)).sqrt()
+            })
+            .into_iter()
+            .fold(0.0, f64::max);
+        let rest = (self.wall.bound() - lift).max(0.0) + off_net;
+        let off = lift * along + (rest + off_plane) / least.abs().min(most.abs()) + rest;
+        let off = off * UP + 64.0 * f64::EPSILON * lift;
+        off.is_finite().then(|| Length::from_mm(off))
     }
 }
 
