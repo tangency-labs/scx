@@ -18,6 +18,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_p21::{Exchange, parse};
 use scx_step::write::{Body, WriteOptions, write_bodies};
@@ -640,10 +641,7 @@ fn work_that_runs_out_or_is_stopped_says_so() {
         let [un] = &made.unbuilt[..] else {
             panic!("{limit}: {:?}", made.unbuilt)
         };
-        assert!(
-            matches!(un.why, BuildError::Exhausted(_)),
-            "{limit}: {un:?}"
-        );
+        assert!(un.why.kind() == ErrorKind::Exhausted, "{limit}: {un:?}");
         assert!(!enough, "{limit}: enough before, and now {un:?}");
     }
     assert!(enough);
