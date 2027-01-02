@@ -19,7 +19,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{Flaw, NET_TOL};
-use crate::Surface;
+use crate::{Short, Surface};
 use scx_nurbs_surface::closure::{Tol, closes, join_lines};
 
 /// `SM_ANG_TOL_DEG`: the angle under which `Su` and `Sv` at a corner are parallel (test 1).
@@ -32,6 +32,12 @@ const COS_HALF_DEG: f64 = 0.999_961_923_064_171_3;
 /// The cosine of one degree: one-sided normals closer than this make a smooth join (test 4,
 /// "our standard angle limit").
 const COS_ONE_DEG: f64 = 0.999_847_695_156_391_3;
+
+/// One degree, in radians: what a crease must add to one that was there ([`sharpest_crease`]).
+const ONE_DEG: f64 = core::f64::consts::PI / 180.0;
+
+/// The part of a domain's width within which two nets' knots are one knot ([`sharpest_crease`]).
+const KNOT_MATCH: f64 = 1e-9;
 
 /// The section tolerance of the default zone, `2 SM_ZONE_TOL_3D`: below it a vector is zero
 /// (test 1's degenerate partials).
@@ -216,36 +222,140 @@ pub fn creased_at(s: &NurbsSurface<3>, axis: ParamAxis, knot: f64) -> bool {
 /// [`creased_at`] at a full knot `knot` of `axis`, read on the lines `lines` ([`join_lines`]
 /// of `s` along `axis`).
 fn creased_on(s: &NurbsSurface<3>, axis: ParamAxis, knot: f64, lines: &[f64]) -> bool {
+    lines
+        .iter()
+        .any(|&w| normals_creased(s, axis, knot, w).is_some())
+}
+
+/// The one-sided normals (neither of unit length) of `s` below and above its full knot `knot` of
+/// `axis`, at `w` of the other direction, where test 4 reads it creased there ([`crease`]).
+fn normals_creased(s: &NurbsSurface<3>, axis: ParamAxis, knot: f64, w: f64) -> Option<[Vec3; 2]> {
     let (_, w1) = ends(s, other(axis));
-    lines.iter().any(|&w| {
-        let side = |a| {
-            let mut sides = [a, a];
-            if let Some(x) = sides.get_mut(index(other(axis))) {
-                *x = inward(w, w1);
-            }
-            sides
-        };
-        let uv = uv_of(axis, knot, w);
-        let (Some(below), Some(above)) = (
-            partials_from(s, uv, side(Approach::Below)),
-            partials_from(s, uv, side(Approach::Above)),
-        ) else {
-            return false;
-        };
-        let k = index(axis);
-        let (Some(&tb), Some(&ta)) = (below.get(k), above.get(k)) else {
-            return false;
-        };
-        let (lb, la) = (tb.length(), ta.length());
-        if lb <= EFF_ZERO || la <= EFF_ZERO || tb.dot(ta) > COS_HALF_DEG * lb * la {
-            return false;
+    let side = |a| {
+        let mut sides = [a, a];
+        if let Some(x) = sides.get_mut(index(other(axis))) {
+            *x = inward(w, w1);
         }
-        let [bu, bv] = below;
-        let [au, av] = above;
-        let (nb, na) = (bu.cross(bv), au.cross(av));
-        let (mb, ma) = (nb.length(), na.length());
-        mb > EFF_ZERO && ma > EFF_ZERO && nb.dot(na) <= COS_ONE_DEG * mb * ma
-    })
+        sides
+    };
+    let uv = uv_of(axis, knot, w);
+    let below = partials_from(s, uv, side(Approach::Below))?;
+    let above = partials_from(s, uv, side(Approach::Above))?;
+    let k = index(axis);
+    let (&tb, &ta) = (below.get(k)?, above.get(k)?);
+    let (lb, la) = (tb.length(), ta.length());
+    if lb <= EFF_ZERO || la <= EFF_ZERO || tb.dot(ta) > COS_HALF_DEG * lb * la {
+        return None;
+    }
+    let [bu, bv] = below;
+    let [au, av] = above;
+    let (nb, na) = (bu.cross(bv), au.cross(av));
+    let (mb, ma) = (nb.length(), na.length());
+    (mb > EFF_ZERO && ma > EFF_ZERO && nb.dot(na) <= COS_ONE_DEG * mb * ma).then_some([nb, na])
+}
+
+/// A place where a surface is creased, as [`sharpest_crease`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CreasePlace {
+    /// The direction whose knot the crease runs along.
+    pub axis: ParamAxis,
+    /// The knot.
+    pub knot: f64,
+    /// The place on the surface.
+    pub at: Point3,
+    /// The angle between the normals on the two sides there, in radians.
+    pub angle: f64,
+}
+
+/// The sharpest crease of `now` that `was`, a surface on the same domain, has not: of all places
+/// read where test 4 finds `now` creased ([`crease`]), the one with the largest angle between the
+/// two normals, left out where `was` is creased along the same knot by as much, to within the one
+/// degree the test allows. U knots first, and the first of equal angles.
+///
+/// Each full knot is read at the Greville abscissa of every control point across it, where that
+/// point weighs most, not at the few lines the test takes of a large net: a crease one point makes
+/// is read at that point. Sampled all the same (owed
+/// [`Owed::SurfaceHealth`](scx_num::cert::Owed::SurfaceHealth)): `None` is no proof that there is
+/// no crease.
+///
+/// A unit of `budget` is paid for each knot looked through and for each place, before it is read.
+///
+/// # Errors
+///
+/// [`Short::Exhausted`] and [`Short::Stopped`].
+pub fn sharpest_crease(
+    was: &NurbsSurface<3>,
+    now: &NurbsSurface<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<CreasePlace>, Short> {
+    let mut found: Option<CreasePlace> = None;
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        stop.check().map_err(|_| Short::Stopped)?;
+        let looks = now.knots(axis).len() + was.knots(axis).len();
+        budget.charge(looks as u64).map_err(Short::Exhausted)?;
+        let (t0, t1) = ends(now, axis);
+        let near = KNOT_MATCH * (t1 - t0);
+        let old = full_knots(was, axis);
+        for knot in full_knots(now, axis) {
+            let Some((angle, w)) = sharpest_at(now, axis, knot, budget, stop)? else {
+                continue;
+            };
+            if found.is_some_and(|f| f.angle >= angle) {
+                continue;
+            }
+            let from = old.partition_point(|&t| t < knot - near);
+            let before = match old.get(from).filter(|&&t| t <= knot + near) {
+                Some(&t) => sharpest_at(was, axis, t, budget, stop)?.map_or(0.0, |(a, _)| a),
+                None => 0.0,
+            };
+            if angle <= before + ONE_DEG {
+                continue;
+            }
+            let sides = [Approach::Below; 2];
+            if let Some(at) = point_at(now, uv_of(axis, knot, w), sides) {
+                found = Some(CreasePlace {
+                    axis,
+                    knot,
+                    at,
+                    angle,
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The largest angle between the normals on the two sides of the full knot `knot` of `axis`, of
+/// those [`sharpest_crease`] reads creased, and where along the other direction.
+fn sharpest_at(
+    s: &NurbsSurface<3>,
+    axis: ParamAxis,
+    knot: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, Short> {
+    let across = other(axis);
+    let p = s.degree(across);
+    let mut found: Option<(f64, f64)> = None;
+    // a control point's Greville abscissa is the mean of the knots inside its span
+    let knots = s.knots(across);
+    let inner = knots.get(1..knots.len().saturating_sub(1));
+    for own in inner.unwrap_or_default().windows(p) {
+        stop.check().map_err(|_| Short::Stopped)?;
+        budget.charge(1).map_err(Short::Exhausted)?;
+        #[allow(clippy::cast_precision_loss)] // a degree
+        let w = own.iter().sum::<f64>() / p as f64;
+        let Some([a, b]) = normals_creased(s, axis, knot, w) else {
+            continue;
+        };
+        let angle = a.cross(b).length().atan2(a.dot(b));
+        if found.is_none_or(|(most, _)| angle > most) {
+            found = Some((angle, w));
+        }
+    }
+    Ok(found)
 }
 
 /// The mean partial lengths over the pin's 4 x 4 grid (`ApproxDerivativeLengths`).

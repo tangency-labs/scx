@@ -2,9 +2,9 @@
 //! A net edit's moved faces against the rest of the body (rows PF5257, PF6870): a point of a
 //! face moved through another face leaves a body that passes through itself, which bounds no
 //! solid. The pin runs its solid check on the edit's result (`surface_cvs::stays_solid`) and
-//! refuses a solid that no longer passes it, kinks allowed. So does this, by scx's check of
-//! what the edit could have changed ([`stays_solid`]), after two faults of the moved records
-//! that no body can be written with, each asked against the body as it was:
+//! refuses a solid that no longer passes it, kinks allowed. So does this, for an open body too, by
+//! scx's check of what the edit could have changed ([`stays_sound`]), after two faults of the moved
+//! records that no body can be written with, each asked against the body as it was:
 //!
 //! 1. **Vertices** ([`vertices_apart`]): a moved vertex comes within the zone of another it
 //!    was apart from (a box's top corner moved down onto the bottom's: the edge between them
@@ -15,11 +15,12 @@
 //!    plane; asked on the draft, since a loop that crosses itself has no side to finish.
 //!
 //! A refusal needs the fault proved and the body before proved free of it; what is not settled
-//! leaves the body standing, owing [`Owed::EditPairs`].
+//! leaves the body standing, owing [`Owed::EditPairs`]. A face the edit creased stands with a
+//! warning that says where ([`creases`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Mm, Rad, Warning, WarningKind};
 use scx_brep::{Brep, Draft, Entity, FaceId, VertexId};
 use scx_check::{CheckError, Finding, Findings, Scope, Undecided, check, check_since};
 use scx_curve::{CurveError, ShapeTest};
@@ -29,9 +30,9 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
 use scx_planar::{PlanarError, Segment};
-use scx_surface::Flaw;
+use scx_surface::{Flaw, Short, sharpest_crease};
 
-use super::NetRefusal;
+use super::{Edit, NetRefusal};
 use crate::error::LocalError;
 use crate::loops::{draft_region_loops, face_region, loops_apart, plane_frame, plane_region_spans};
 use crate::replace::LOOP_BOX_PAD;
@@ -89,7 +90,7 @@ fn bound_region(
 /// bound none on `draft`; owes a face whose loops bound none now where whether they did before
 /// is not read. A face with an edge the plane's segments do not read (a rational spline, one of
 /// degree above 3) is not judged here: the moved face the edge bounds is asked by
-/// [`stays_solid`].
+/// [`stays_sound`].
 pub(super) fn loops_hold(
     body: &Brep,
     draft: &Draft,
@@ -222,13 +223,38 @@ fn settled_before(body: &Brep, before: &Findings, f: &Finding) -> bool {
     })
 }
 
-/// Refuses `made`, the edit's result, where `body` was a solid that passes the full check and
-/// `made` is one no more, naming the first fault: the check's questions
-/// ([`scx_check::check_since`]), the gaps and the face pairs asked only of what the edit could
-/// have changed. They are asked proving in every mode, so that a refusal never stands on a
-/// sample (the faces' order at an edge read at one point of it) and nothing open is filed out
-/// of sight. A kink ([`is_kink`]) is no fault. A body that is no solid, or that failed before,
-/// is not judged, as the pin judges none. Two faces that only touch pass, as in the pin.
+/// Whether the fault `f` is a face that folds over itself.
+const fn is_fold(f: &Finding) -> bool {
+    matches!(
+        f,
+        Finding::FaceFolds { .. }
+            | Finding::SurfaceFlaw {
+                flaw: Flaw::Folds,
+                ..
+            }
+    )
+}
+
+/// Whether the check of the body before, `before`, has the face the fold `f` is on free of every
+/// fault but a kink.
+fn face_was_sound(body: &Brep, before: &Findings, f: &Finding) -> bool {
+    let on = faces_at(body, f.sites());
+    let faults = before.list.iter().filter(|g| !is_kink(g));
+    faults
+        .map(|g| faces_at(body, g.sites()))
+        .all(|at| at.is_disjoint(&on))
+}
+
+/// Refuses `made`, the edit's result, where `body` passes the full check and `made` does so no
+/// more, naming the first fault: the check's questions ([`scx_check::check_since`]), the gaps and
+/// the face pairs asked only of what the edit could have changed. A solid and an open body (a
+/// sheet) are asked alike (issue 4981); the pin asks a solid alone, and builds a sheet that folds.
+/// They are asked proving in every mode, so that a refusal never stands on a sample (the faces'
+/// order at an edge read at one point of it) and nothing open is filed out of sight. A kink
+/// ([`is_kink`]) is no fault: [`creases`] says it. Two faces that only touch pass, as in the pin.
+///
+/// A body that failed before is not judged, as the pin judges none, but for a fold on a face that
+/// had no fault itself: that one is the edit's own.
 ///
 /// The body stands, owing [`Owed::EditPairs`], where a question about a face of the edit is not
 /// settled, and where the result has a fault that the check of the body before does not settle
@@ -236,26 +262,28 @@ fn settled_before(body: &Brep, before: &Findings, f: &Finding) -> bool {
 /// asked again: that debt belongs to the feature that made the pair and stays noted on the body, and
 /// [`Scope::Full`] lists the pair. Either check cut short by the budget ends the edit as
 /// out of work, before any fault is named. The work is charged to `budget`, the edit's.
-// perf: a proving check of the result for each net edit of a solid (PF5257, PF6870), as the pin
-// runs two, of the body and of its result; the body's own only where the result has a fault.
-pub(super) fn stays_solid(
+// perf: a proving check of the result for each net edit (PF5257, PF6870), as the pin runs two, of a
+// solid and of its result; on a sheet the pin runs none (PF14225). The body's own only where the
+// result has a fault.
+pub(super) fn stays_sound(
     body: &Brep,
     made: &Brep,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(), LocalError> {
-    if !body.regions().any(scx_brep::Region::is_solid) {
-        return Ok(());
-    }
     let found = asked(budget, cx, |cx| {
         check_since(made, body, None, &[], cx, Scope::Feature)
     })?;
-    let mut faults = found.list.iter().filter(|f| !is_kink(f)).peekable();
+    let faults: Vec<&Finding> = found.list.iter().filter(|f| !is_kink(f)).collect();
     let mut open = false;
-    if faults.peek().is_some() {
+    if !faults.is_empty() {
         let before = asked(budget, cx, |cx| check(body, cx, Scope::Full))?;
-        if before.list.iter().all(is_kink) {
-            if let Some(f) = faults.find(|f| settled_before(body, &before, f)) {
+        let sound = before.list.iter().all(is_kink);
+        for f in faults {
+            if !(sound || is_fold(f) && face_was_sound(body, &before, f)) {
+                continue;
+            }
+            if settled_before(body, &before, f) {
                 return Err(refusal(f).into());
             }
             open = true;
@@ -270,4 +298,34 @@ pub(super) fn stays_solid(
         cx.scratch.owe(Owed::EditPairs, None);
     }
     Ok(())
+}
+
+/// A warning for each face of `edits` that the edit creased, at its sharpest place
+/// ([`sharpest_crease`]): on a solid as on a sheet, since a crease is a shape the edit may make
+/// and the caller may not expect (issue 4981). A crease the face had already is not told again
+/// unless the edit made it sharper.
+pub(super) fn creases(
+    edits: &[Edit],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Warning>, LocalError> {
+    let limit = budget.limit();
+    let mut said = Vec::new();
+    for e in edits {
+        let found =
+            sharpest_crease(&e.net.surface, &e.moved, budget, cx.stop).map_err(|e| match e {
+                Short::Stopped => LocalError::Stopped,
+                _ => spent(limit),
+            })?;
+        if let Some(c) = found {
+            said.push(Warning {
+                entity: Entity::Face(e.face),
+                kind: WarningKind::FaceCreased {
+                    at: c.at.to_array().map(Mm::new),
+                    angle: Rad::new(c.angle),
+                },
+            });
+        }
+    }
+    Ok(said)
 }

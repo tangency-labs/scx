@@ -11,9 +11,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use crate::{Surface, Torus};
+use crate::{Short, Surface, Torus};
 
-use super::{Flaw, NET_TOL, internal_pole_of, line_folds, net_turns_back, nurbs_health};
+use super::{
+    CreasePlace, Flaw, NET_TOL, internal_pole_of, line_folds, net_turns_back, nurbs_health,
+    sharpest_crease,
+};
 
 fn clamped(degree: usize, interior: &[f64]) -> KnotVector {
     let mut k = vec![0.0; degree + 1];
@@ -855,6 +858,58 @@ fn crease_across_a_knot_is_flagged_and_herringbone_is_not() {
     // and a straight sheet whose speed alone changes at the knot is smooth
     let straight = bent([0.0, 1.0, 3.0], [0.0; 3], [0.0; 3]);
     assert!(nurbs_health(&straight).is_healthy());
+}
+
+/// The plate of 41 by 41 control points, linear both ways over knots 1/40 apart, the one at
+/// `(i, j)` raised by `h`.
+fn raised(i: usize, j: usize, h: f64) -> NurbsSurface<3> {
+    let inner: Vec<f64> = (1..40).map(|k| f64::from(k) / 40.0).collect();
+    surface(clamped(1, &inner), clamped(1, &inner), |a, b| {
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (a as f64, b as f64);
+        [x, y, if (a, b) == (i, j) { h } else { 0.0 }]
+    })
+}
+
+/// A crease that one point of a large net makes lies between the lines test 4 reads and is found at
+/// the point. The slopes on the two sides are 1 and -1 along one direction, 1 (or -1) along the
+/// other: normals `(-1, -1, 1)` and `(1, -1, 1)`, of cosine 1/3. Each knot looked through and each
+/// place is paid before it is read, so the grant that is just enough gives the same answer and one
+/// fewer ends it.
+#[test]
+fn the_sharpest_crease_is_found_at_the_point_that_makes_it_and_paid_for() {
+    let flat = raised(0, 0, 0.0);
+    let find = |was: &NurbsSurface<3>, now: &NurbsSurface<3>, grant: u64| {
+        let mut budget = Budget::new(grant);
+        let found = sharpest_crease(was, now, &mut budget, &Stop::new());
+        (found, budget.used())
+    };
+    for (i, j) in [(7, 9), (20, 31), (39, 1)] {
+        let s = raised(i, j, 1.0);
+        let (found, used) = find(&flat, &s, u64::MAX);
+        let CreasePlace { at, angle, .. } = found.unwrap().unwrap();
+        #[allow(clippy::cast_precision_loss)]
+        let want = Point3::new(i as f64, j as f64, 1.0);
+        assert!(at.distance(want) < 1e-12, "{at:?}");
+        assert!((angle - (1.0_f64 / 3.0).acos()).abs() < 1e-12, "{angle}");
+        // 43 knots each way of both nets, and 39 creases each way read at 41 places
+        assert!(used >= 2 * (2 * 43 + 39 * 41), "{used}");
+        assert_eq!(find(&flat, &s, used).0.unwrap(), found_again(&s, &flat));
+        assert!(matches!(
+            find(&flat, &s, used - 1).0,
+            Err(Short::Exhausted(_))
+        ));
+        assert_eq!(find(&s, &s, u64::MAX).0, Ok(None));
+        let stop = Stop::new();
+        stop.set();
+        let halted = sharpest_crease(&flat, &s, &mut Budget::unlimited(), &stop);
+        assert_eq!(halted, Err(Short::Stopped));
+    }
+}
+
+/// The sharpest crease of `now` against `was` on no limit.
+fn found_again(now: &NurbsSurface<3>, was: &NurbsSurface<3>) -> Option<CreasePlace> {
+    sharpest_crease(was, now, &mut Budget::unlimited(), &Stop::new()).unwrap()
 }
 
 #[test]

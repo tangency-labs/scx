@@ -644,7 +644,7 @@ impl fmt::Display for LocalError {
                 "edit refused: it moves a side of {face}, whose parameter range changed since it was made"
             ),
             Self::Refused(LocalRefusal::Net(NetRefusal::Unsound { at })) => {
-                write!(f, "edit refused: it would leave no sound solid at {at}")
+                write!(f, "edit refused: it would leave no sound body at {at}")
             }
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(

@@ -264,12 +264,12 @@ pub enum NetRefusal {
         /// The edge.
         edge: EdgeId,
     },
-    /// A moved face of a solid folds over itself.
+    /// A moved face folds over itself.
     FaceFolds {
         /// The face.
         face: FaceId,
     },
-    /// The solid the edit makes fails another question of the check
+    /// The body the edit makes fails another question of the check
     /// ([`scx_check::Finding`]) that its body passed.
     Unsound {
         /// Where the check found the fault.
@@ -1837,7 +1837,8 @@ fn splice(
         cause => LocalDefect::Finish(cause).into(),
     })?;
     let fits = budget.used();
-    rest::stays_solid(body, &made, &mut budget, cx)?;
+    rest::stays_sound(body, &made, &mut budget, cx)?;
+    let mut said = rest::creases(edits, &mut budget, cx)?;
     steps += budget.used() - fits;
     for e in edits {
         steps += e.points.len() as u64;
@@ -1847,10 +1848,11 @@ fn splice(
             cx.scratch.owe(Owed::CoonsFold, Some(Entity::Face(e.face)));
         }
     }
-    let report = match note_owed(&mut made, cx.scratch, mark) {
-        Some(warnings) => Report::new(marked(warnings, &made), Vec::new(), Vec::new(), steps),
-        None => Report::empty(steps),
-    };
+    if let Some(owed) = note_owed(&mut made, cx.scratch, mark) {
+        said.extend(marked(owed, &made));
+    }
+    said.sort();
+    let report = Report::new(said, Vec::new(), Vec::new(), steps);
     Ok(Done::new(made, changes, report))
 }
 
