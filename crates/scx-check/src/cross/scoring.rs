@@ -340,6 +340,8 @@ fn of_closed_form<'s>(
 
 /// A shallow but genuine crossing may be tagged tangent by the sweep intersector's angular policy.
 /// A further witness may reject the pair, but never declare a pair clean.
+/// One left open stays in `out` whatever the other places of the pair turn out to be
+/// ([`Undecided::FacesCross`](crate::findings::Undecided::FacesCross)).
 fn shallow_crossings(
     meeting: &Meeting<'_>,
     curves: &[IntersectionCurve],

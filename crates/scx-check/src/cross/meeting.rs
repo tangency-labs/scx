@@ -79,8 +79,8 @@ pub(super) struct Kept<'n, 'b> {
     /// its first pair and kept for the rest (row PF3955: the edges' enclosures were read again
     /// for every pair; row PF4464: the face's box reads every record of its rim).
     pub(super) edges: BTreeMap<FaceId, KeptFace<'b>>,
-    /// Each face's bounds over the narrow ends it tries ([`narrow::ends`](super::narrow::ends)),
-    /// kept for its other pairs at any room (row PF3955).
+    /// Each face's bounds over the narrow ends it tries ([`super::narrow::ends_kept`]), kept for its
+    /// other pairs at any room (row PF3955).
     pub(super) narrows: NarrowEnds,
     /// Each net read about a circle's axis ([`round_axis`], row PF12382), kept for the face's other
     /// pairs.

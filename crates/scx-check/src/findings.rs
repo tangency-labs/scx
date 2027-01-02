@@ -916,6 +916,11 @@ pub enum Undecided {
     /// As [`Finding::FacesCross`], undecided: the depth's bracket holds the allowance,
     /// or a face's boundary could not be enclosed ([`Why::Enclosure`], `depth` then
     /// `[0, inf)`).
+    ///
+    /// An entry is about places of the pair, not about the pair as a whole. Where two NURBS faces
+    /// meet at a shallow contact that is not proved to cross, and are proved to cross at another
+    /// place, the pair is here and in [`Findings::list`]: both are true. Where the other place is
+    /// left open too, the pair is here twice.
     FacesCross {
         /// The lower face.
         a: FaceId,
@@ -1089,6 +1094,8 @@ pub struct Findings {
     pub carried: Vec<Finding>,
     /// What could not be decided, by kind and then id. A body with any is not known to be
     /// clean; its length is the count of items left undecided (74 R6).
+    /// A pair of faces can have entries here and in [`Findings::list`]
+    /// ([`Undecided::FacesCross`]).
     pub undecided: Vec<Undecided>,
     /// What the body is made of.
     pub class: Class,
