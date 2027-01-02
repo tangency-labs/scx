@@ -54,8 +54,8 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, face_normal_at, face_surface};
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::op::{Cx, Done, Mm, Warning, WarningKind};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_make::{Join, MakeError, RuledError, RuledSide, Turn, revolve_open, ruled, sheet};
 use scx_num::budget::{Budget, Stop};
@@ -245,6 +245,8 @@ pub enum StripRefusal {
     BendsTooTightly {
         /// The strip's place in the chain.
         strip: usize,
+        /// The smallest radius read, in the far edge that bends the least tightly of those tried.
+        radius: f64,
         /// Where it does.
         at: Point3,
     },
@@ -347,10 +349,10 @@ impl fmt::Display for StripRefusal {
                  shorter distance or another direction",
                 at.x, at.y, at.z
             ),
-            Self::BendsTooTightly { strip, at } => write!(
+            Self::BendsTooTightly { strip, radius, at } => write!(
                 f,
-                "strip {strip}'s far edge would bend more tightly than the resolution at \
-                 ({}, {}, {}): use a shorter distance or a smaller angle",
+                "strip {strip}'s far edge would bend with a radius of {radius:e} mm, below the \
+                 resolution, at ({}, {}, {}): use a shorter distance or a smaller angle",
                 at.x, at.y, at.z
             ),
         }
@@ -464,7 +466,9 @@ pub enum Piece {
 #[derive(Debug, Clone)]
 pub struct Ruled {
     /// The sheet, its changes (operand `i` is [`Ruled::pieces`]`[i]`) and report; owes
-    /// [`Owed::RuledFarCurve`] where a free strip's far edge is fitted.
+    /// [`Owed::RuledFarCurve`] where a free strip's far edge is fitted. Where one bends so tightly that
+    /// the full check lists it, the report names the edge it is ruled off, the smallest radius and its
+    /// place ([`WarningKind::FarEdgeBendsTightly`]).
     pub done: Done<NoItems>,
     /// What each operand stands for.
     pub pieces: Vec<Piece>,
@@ -1632,6 +1636,8 @@ struct Plan {
     free: Vec<bool>,
     /// Whether each is proved not to meet itself.
     proved: Vec<bool>,
+    /// The bend of each far edge that is too tight for the full check.
+    bends: Vec<Option<follow::Bend>>,
 }
 
 fn checked(r: &RuledStrip) -> Result<Rulings, StripError> {
@@ -1974,7 +1980,7 @@ fn planned(
     }
     let zone = res.zone().mm();
     let mut far = Vec::with_capacity(n);
-    let mut tight = vec![None; n];
+    let mut bends = Vec::with_capacity(n);
     for (k, (((form, _, _), s), (side, watch))) in forms
         .iter()
         .zip(&readings)
@@ -1994,6 +2000,7 @@ fn planned(
                 .map(|p| m.apply(Point3::from_array(*p)))
                 .collect();
             far.push((form.clone(), with_points(form, &pts)?));
+            bends.push(None);
             continue;
         }
         // a free strip's far curve lies in its edge's spline space: a straight edge is taken as
@@ -2016,6 +2023,7 @@ fn planned(
                 .chain([b])
                 .collect();
             let top = with_points(&base, &pts)?;
+            bends.push(Some(follow::tightest(&base, &top, budget, stop)?));
             (base, top)
         } else {
             let free = follow::Free {
@@ -2027,9 +2035,7 @@ fn planned(
                 watch,
             };
             let found = follow::followed(&free, &needed, tol, zone, budget, stop)?;
-            if let Some(t) = tight.get_mut(k) {
-                *t = found.tight;
-            }
+            bends.push(Some(found.bend));
             (found.base, found.top)
         });
     }
@@ -2074,9 +2080,21 @@ fn planned(
             budget,
             stop,
         )?);
-        // a strip that folds or crosses itself has been refused as that
-        if let Some(at) = tight.get(k).copied().flatten() {
-            return refused(StripRefusal::BendsTooTightly { strip: k, at });
+        // a strip that folds or crosses itself has been refused as that; the caller's own handles are kept
+        if let Some(slot) = bends.get_mut(k)
+            && let Some(bend) = slot
+        {
+            if bend.radius < zone && !given {
+                return refused(StripRefusal::BendsTooTightly {
+                    strip: k,
+                    radius: bend.radius,
+                    at: bend.at,
+                });
+            }
+            follow::pay_list(3 * strip.top.points().len(), budget, stop)?;
+            if bend.radius >= scx_curve::curve_radius_tol(&strip.top) {
+                *slot = None;
+            }
         }
         strips.push(strip);
     }
@@ -2087,6 +2105,7 @@ fn planned(
         strips,
         free,
         proved,
+        bends,
     })
 }
 
@@ -2179,6 +2198,7 @@ fn built(
         strips,
         free,
         proved,
+        bends,
     } = plan(body, edges, r, tol, cx)?;
     let rulings = checked(r)?;
     let n = chain.len();
@@ -2245,6 +2265,18 @@ fn built(
     }
     let mut done = sewn.done;
     done.settle(cx.scratch, mark);
+    let tight = chain.iter().zip(&bends).filter_map(|((e, _), bend)| {
+        let bend = bend.as_ref()?;
+        Some(Warning {
+            entity: Entity::Edge(*e),
+            kind: WarningKind::FarEdgeBendsTightly {
+                radius: Mm::new(bend.radius),
+                at: bend.at.to_array().map(Mm::new),
+            },
+        })
+    });
+    done.report.warnings.extend(tight);
+    done.report.warnings.sort();
     Ok(Ruled { done, pieces, free })
 }
 

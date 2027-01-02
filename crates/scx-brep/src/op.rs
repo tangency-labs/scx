@@ -1554,6 +1554,17 @@ pub enum WarningKind {
         /// The largest angle read between the two faces' normals along the edge: at least so much.
         angle: Rad,
     },
+    /// The far edge of the strip ruled off the entity, an edge of the body the operation was given, bends so
+    /// tightly that the full check lists it (row `PF14067`): the strip is as wide as asked, near the width at
+    /// which its rulings meet, or where they turn a corner. A little less width gives the bend room.
+    ///
+    /// The radius is read at places along the edge. No warning is no assurance that the check finds nothing.
+    FarEdgeBendsTightly {
+        /// The smallest radius read.
+        radius: Mm,
+        /// Where, x, y and z.
+        at: [Mm; 3],
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.

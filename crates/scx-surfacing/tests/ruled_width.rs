@@ -14,8 +14,8 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
@@ -28,6 +28,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_stitch::{Want, stitch};
+use scx_surfacing::law::law_extend;
 use scx_surfacing::ruled::{
     Corners, MeasuredFold, Ruled, RuledStrip, Rulings, StripError, StripRefusal, StripUnsupported,
     far_handles, fold_measured, ruled_strip,
@@ -930,6 +931,7 @@ fn a_far_edge_has_no_false_corner_at_a_joint() {
             assert!((got - want).abs() <= 0.05 * want, "{what}: {got}, {want}");
             let full = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
             assert!(full.list.is_empty(), "{what}: {:?}", full.list);
+            assert!(bends(&made.done.report.warnings).is_empty(), "{what}");
         }
     }
 }
@@ -947,6 +949,40 @@ fn a_far_edge_that_bends_too_tightly_is_reported() {
     let full = with_cx(|cx| scx_check::check(&made.done.body, cx, scx_check::Scope::Full)).unwrap();
     let told = (full.list.iter()).any(|f| matches!(f, scx_check::Finding::CurveShape { .. }));
     assert!(told, "{:?}", full.list);
+    // and by the strip itself, with the radius and the place
+    let Curve::Nurbs(far) = far_edge(&made.done.body, &top).0 else {
+        panic!("a spline")
+    };
+    let [(of, radius, at)] = bends(&made.done.report.warnings)[..] else {
+        panic!("{:?}", made.done.report.warnings)
+    };
+    assert_eq!(of, edge);
+    assert!(
+        (radius - least_radius(&far, 16)).abs() <= 1e-9,
+        "{radius:e}"
+    );
+    let near = (0..=40_000)
+        .map(|i| jet(&far, f64::from(i) / 40_000.0).0.distance(at))
+        .fold(f64::INFINITY, f64::min);
+    assert!(near < 1e-2, "{at:?} is {near:e} off the far edge");
+    // as the sheet extended by the same strip says
+    let law = with_cx(|cx| law_extend(&b, &[edge], core::f64::consts::FRAC_PI_2, 6.2266, cx));
+    let law = law.unwrap();
+    let full = with_cx(|cx| scx_check::check(&law.body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(!full.list.is_empty());
+    assert_eq!(bends(&law.report.warnings).len(), 1, "{:?}", law.report);
+}
+
+/// The edge, the radius and the place of each far edge said to bend too tightly.
+fn bends(warnings: &[Warning]) -> Vec<(EdgeId, f64, Point3)> {
+    let bend = |w: &Warning| match (w.entity, w.kind) {
+        (Entity::Edge(e), WarningKind::FarEdgeBendsTightly { radius, at }) => {
+            let [x, y, z] = at.map(Mm::mm);
+            Some((e, radius.mm(), Point3::new(x, y, z)))
+        }
+        _ => None,
+    };
+    warnings.iter().filter_map(bend).collect()
 }
 
 /// The horseshoe's wall with a net that leans another way from its middle on.
@@ -1019,14 +1055,18 @@ fn no_far_edge_turns_more_tightly_than_the_resolution() {
         let made = with_cx(|cx| ruled_strip(&b, &[edge], &strip(d, Rulings::Normal, face), cx));
         if !built {
             let e = made.unwrap_err();
-            let StripError::Refused(StripRefusal::BendsTooTightly { strip: 0, .. }) = e else {
+            let StripError::Refused(StripRefusal::BendsTooTightly { radius, .. }) = e else {
                 panic!("{name}: {e}")
             };
+            assert!(radius < 1e-5, "{name}: {radius:e}");
             continue;
         }
-        let Curve::Nurbs(far) = far_edge(&made.unwrap().done.body, &top).0 else {
+        let made = made.unwrap();
+        let Curve::Nurbs(far) = far_edge(&made.done.body, &top).0 else {
             panic!("{name}: a spline")
         };
+        // the full check lists these bends
+        assert_eq!(bends(&made.done.report.warnings).len(), 1, "{name}");
         let least = least_radius(&far, 64);
         assert!(least >= 1e-5, "{name}: a radius of {least:e}");
     }

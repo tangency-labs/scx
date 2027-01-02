@@ -23,11 +23,13 @@
 //! - They turn a corner ([`Way::Smooth`]), which the far curve must not get: the parts beside the
 //!   joint are halved towards it, but to no less than [`LEAST_PART`] before the last rounds.
 //!
-//! **The bend** ([`tight`]). The fit answers for its places, not for its bend. Near the width at
+//! **The bend** ([`tightest`]). The fit answers for its places, not for its bend. Near the width at
 //! which the rulings' ends come to a point, a round within the tolerance can turn with a radius
 //! below the resolution, far tighter than they do; rounds of more knots come nearer to them. So a
 //! round that turns so tightly is not taken. Where no round is better, the strip is refused
 //! ([`StripRefusal::BendsTooTightly`]) unless it folds or crosses itself, which is said first.
+//! One that bends over the resolution, but too tightly for the full check, is built and says so
+//! ([`scx_brep::op::WarningKind::FarEdgeBendsTightly`]).
 //!
 //! Until 0.12.0 the parts beside every joint were halved towards it three times a round, whatever
 //! it needed. That left spans under `1e-6` long with the rounding of their control points in their
@@ -76,7 +78,7 @@ const TURN_STEP: f64 = 1e-4;
 /// The shares of the values at a place and one and two steps on that make the rate there, right to
 /// the second order.
 const ONE_SIDED: [f64; 3] = [-1.5, 2.0, -0.5];
-/// The parts of a span between the places its bend is read at ([`tight`]).
+/// The parts of a span between the places its bend is read at ([`tightest`]).
 const BENDS_PER_SPAN: usize = 16;
 /// The least share of the largest diagonal number a pivot of the fit may be.
 const LEAST_PIVOT: f64 = 1e-14;
@@ -426,8 +428,8 @@ pub(super) struct Followed {
     pub(super) base: NurbsCurve<3>,
     /// The far curve.
     pub(super) top: NurbsCurve<3>,
-    /// Where it turns with a radius below the resolution, and no round's does not.
-    pub(super) tight: Option<Point3>,
+    /// Its tightest bend: with a radius below the resolution only where every round's has one.
+    pub(super) bend: Bend,
 }
 
 /// The strip's edge on the knots its far curve needs, and that far curve: within `tol` of the
@@ -437,8 +439,8 @@ pub(super) struct Followed {
 ///
 /// More knots by a stated rule while a measured distance is past its bound, not a retry; past
 /// [`ROUNDS`] or [`MAX_FREE`] the strip is refused ([`StripRefusal::FarStrays`]). The same where the
-/// far curve turns with a radius under `least` ([`tight`]), but the first such round is given back
-/// then, with the place.
+/// far curve turns with a radius under `least` ([`tightest`]), but of such rounds the one that bends
+/// the least tightly is given back then.
 // perf: some tens of ms for a wavy edge of four spans, one or two before (PF10352), when it missed.
 // Each round reads the face at some 13 places a span; a round costs about twice the one
 // before it. The fit is banded: its cost runs with the control points.
@@ -457,7 +459,7 @@ pub(super) fn followed(
     } else {
         Way::Smooth
     };
-    let mut first = None;
+    let mut best: Option<Followed> = None;
     for k in (0..=ROUNDS).filter(|&k| !taken(free.own, &knots, k, way)) {
         let count = knots.count(k, way);
         if count > MAX_FREE {
@@ -474,49 +476,46 @@ pub(super) fn followed(
         if strays(free, &base, &top, tol, budget, stop)? {
             continue;
         }
-        let tight = tight(&base, &top, least, budget, stop)?;
-        let Some(Tight { at, back }) = tight else {
-            return Ok(Followed {
-                base,
-                top,
-                tight: None,
-            });
-        };
-        first = first.or(Some(Followed {
-            base,
-            top,
-            tight: Some(at),
-        }));
-        if back {
-            // the rulings cross: no round mends that
+        let bend = tightest(&base, &top, budget, stop)?;
+        let (done, back) = (bend.radius >= least, bend.back);
+        if best.as_ref().is_none_or(|b| bend.radius > b.bend.radius) {
+            best = Some(Followed { base, top, bend });
+        }
+        // where the rulings cross no round mends it
+        if done || back {
             break;
         }
     }
-    first.ok_or(StripError::Refused(StripRefusal::FarStrays {
+    best.ok_or(StripError::Refused(StripRefusal::FarStrays {
         strip: free.place,
         tol,
     }))
 }
 
-/// A place where a far curve turns too tightly.
-struct Tight {
-    at: Point3,
+/// Where a far curve bends the most tightly.
+#[derive(Clone, Copy)]
+pub(super) struct Bend {
+    /// The radius there; infinite where the curve is straight.
+    pub(super) radius: f64,
+    pub(super) at: Point3,
     /// Whether the far curve runs back against its edge somewhere: the strip folds.
     back: bool,
 }
 
-/// The first place where `top`, the far curve of `base`, turns with a radius under `least`, read at
-/// both ends of each span, from inside it, and at [`BENDS_PER_SPAN`]` - 1` places between. Sampled,
-/// as the whole far curve is ([`scx_num::cert::Owed::RuledFarCurve`]).
-fn tight(
+/// The smallest radius of `top`, the far curve of `base`, read at both ends of each span, from inside
+/// it, and at [`BENDS_PER_SPAN`]` - 1` places between. Sampled, as the whole far curve is
+/// ([`scx_num::cert::Owed::RuledFarCurve`]).
+pub(super) fn tightest(
     base: &NurbsCurve<3>,
     top: &NurbsCurve<3>,
-    least: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Tight>, StripError> {
-    let mut first = None;
-    let mut back = false;
+) -> Result<Bend, StripError> {
+    let mut bend = Bend {
+        radius: f64::INFINITY,
+        at: Point3::ORIGIN,
+        back: false,
+    };
     for [a, z] in spans(top, budget, stop)? {
         for q in 0..=BENDS_PER_SPAN {
             pay(2, budget, stop)?;
@@ -528,15 +527,17 @@ fn tight(
             };
             let [p, v, w] = top.derivs::<3>(t, side)?.map(Vec3::from);
             let [_, along] = base.derivs::<2>(t, side)?.map(Vec3::from);
-            back |= v.dot(along) < 0.0;
-            // a far curve that stands still has no radius there, and is no bend
+            bend.back |= v.dot(along) < 0.0;
+            // straight, or standing still, it has no radius: the comparison is false
             let speed = v.length();
-            if first.is_none() && speed * speed * speed < least * v.cross(w).length() {
-                first = Some(Point3::from_array(p.to_array()));
+            let radius = speed * speed * speed / v.cross(w).length();
+            if radius < bend.radius {
+                bend.radius = radius;
+                bend.at = Point3::from_array(p.to_array());
             }
         }
     }
-    Ok(first.map(|at| Tight { at, back }))
+    Ok(bend)
 }
 
 /// The far curve on `base`'s knots and weights nearest the rulings' ends in least squares, at the
