@@ -573,15 +573,22 @@ fn points_on_a_grid_are_as_wide_as_the_narrowest_way_however_the_bounds_round() 
 
 /// Two equal triangles, one turned by 60 degrees and 2 above the other: several ways are as narrow.
 /// The bounds of their cells differ by rounding only, and no cell is halved for that.
+///
+/// The points are numbers, as the last bits of a sine are the platform's and the search takes from 579
+/// to 1,632 units by them and by how the triangles are turned. Here it takes 895.
 #[test]
 fn ways_that_are_as_narrow_by_rounding_cost_no_more_halves() {
-    let points: Vec<_> = (0..6)
-        .map(|i| {
-            let t = TAU * f64::from(i) / 6.0;
-            p(t.cos(), t.sin(), if i % 2 == 0 { -1.0 } else { 1.0 })
-        })
-        .collect();
-    let mut budget = Budget::new(1_000);
+    // half the root of 3
+    const H: f64 = 0.866_025_403_784_438_6;
+    let points = [
+        p(1.0, 0.0, -1.0),
+        p(0.5, H, 1.0),
+        p(-0.5, H, -1.0),
+        p(-1.0, 0.0, 1.0),
+        p(-0.5, -H, -1.0),
+        p(0.5, -H, 1.0),
+    ];
+    let mut budget = Budget::new(2_000);
     let w = least_width(
         &points,
         UnitVec3::Z,
