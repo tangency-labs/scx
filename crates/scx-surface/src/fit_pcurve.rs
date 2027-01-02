@@ -1872,20 +1872,20 @@ impl<'a> InverseSource<'a> {
             held: Vec::new(),
             tol,
             near,
-            budget: Mutex::new(Budget::new(budget.remaining())),
+            budget: Mutex::new(budget.part(budget.remaining())),
             stop,
             fault: Mutex::new(None),
         };
         let walked = source.walk();
         if walked.is_err() {
-            budget.record(lock(&source.budget).used());
+            budget.record(lock(&source.budget).charged());
         }
         walked.map(|()| source)
     }
 
     /// The inversions' first failure and their work.
     fn finish(&self) -> (Option<PcurveFitError>, u64) {
-        (lock(&self.fault).take(), lock(&self.budget).used())
+        (lock(&self.fault).take(), lock(&self.budget).charged())
     }
 
     /// The uv of the curve's nearest point at `t`, from `near`, each coordinate on a seam
