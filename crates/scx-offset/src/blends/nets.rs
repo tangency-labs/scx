@@ -51,7 +51,7 @@ struct Round {
 
 /// Over the 5 degrees within which `identify` proves a rail tangent all along, with room for the
 /// zone at a corner.
-const RAIL_DEG: f64 = 6.0;
+pub(super) const RAIL_DEG: f64 = 6.0;
 
 /// The nets read so far; `None` for one that is no such round.
 type Read = BTreeMap<FaceId, Option<Round>>;

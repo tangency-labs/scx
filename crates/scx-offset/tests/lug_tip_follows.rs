@@ -230,6 +230,78 @@ fn a_tip_follows_its_side_at_every_lean_or_is_cut_and_told() {
     none(&bad);
 }
 
+/// A spline copy of the lug answers as the lug does, whole or in any part of it that the move reads: the
+/// side asked, the other one, the tip, the two ends.
+#[test]
+fn a_spline_copy_of_a_lug_answers_as_the_lug() {
+    let mut bad = Vec::new();
+    for lean in [0.01, 0.5, 1.0, 1.001, 1.25, 2.0, 5.0] {
+        for bore in [0.0, 2.0] {
+            let lug = Lug::new(5.0, 56.0, lean, bore);
+            let part = lug.drawn();
+            let side = |up| face_at(&part, lug.side(up));
+            let tip = face_at(&part, [61.0, 0.0, T / 2.0]);
+            let ends = [0.0, T].map(|z| face_at(&part, [20.0, 0.0, z]));
+            for (what, nets) in [
+                ("all", part.faces().map(scx_brep::Face::id).collect()),
+                ("asked side", vec![side(true)]),
+                ("other side", vec![side(false)]),
+                ("tip", vec![tip]),
+                ("ends", ends.to_vec()),
+            ] {
+                let twin = scx_bodyq::nurbs_twin_of(&part, &nets).unwrap();
+                assert!(twin.kept.iter().all(|(f, _)| !nets.contains(f)), "{what}");
+                let modes: &[Proofs] = if what == "all" {
+                    &[Proofs::Prove, Proofs::Sample]
+                } else {
+                    &[Proofs::Prove]
+                };
+                for &mode in modes {
+                    for d in [-5.0, -1.5, -0.3, 0.3, 1.5] {
+                        if let Some(e) = fault(&lug, &twin.body, true, d, &proofs(mode)) {
+                            bad.push(format!(
+                                "{mode:?}, {what}, {lean} degrees, bore {bore}, by {d}: {e}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    none(&bad);
+}
+
+/// Spline copies of lugs in other places, made by joining, of a small tip and of sides a hair off parallel.
+#[test]
+fn spline_copies_of_other_lugs_answer_as_the_lugs() {
+    let turned = frame([300.0, -200.0, 90.0], [2.0, -1.0, 2.0], [1.0, 2.0, 0.0]);
+    let mut bad = Vec::new();
+    for (lug, moves) in [
+        (
+            Lug {
+                f: turned,
+                ..Lug::new(5.0, 56.0, 1.0, 2.0)
+            },
+            [-1.5, -0.3, 0.3],
+        ),
+        (Lug::new(5.0, 400.0, 0.5, 0.0), [-1.5, -0.3, 0.3]),
+        (Lug::new(0.02, 56.0, 0.01, 0.0), [-0.019, -0.01, 0.1]),
+        (Lug::new(5.0, 56.0, 0.000_04, 0.0), [-1.5, -0.00002, 0.0002]),
+    ] {
+        for (how, part) in [("drawn", lug.drawn()), ("joined", lug.joined())] {
+            let twin = scx_bodyq::nurbs_twin(&part, &[]).unwrap();
+            for up in [true, false] {
+                for d in moves {
+                    if let Some(e) = fault(&lug, &twin.body, up, d, &Settings::new()) {
+                        bad.push(format!("{lug:?}, {how}, up {up}, by {d}: {e}"));
+                    }
+                }
+            }
+        }
+    }
+    none(&bad);
+}
+
 /// Long, thin and short lugs, made by joining a cylinder: the size of the part decides nothing.
 #[test]
 fn a_tip_follows_on_long_and_short_lugs() {
@@ -465,42 +537,50 @@ fn sides_that_close_up_over_a_long_lug_are_not_parallel() {
 #[test]
 fn a_base_moved_in_the_same_call_gives_the_tip_its_room() {
     let lug = Lug::new(5.0, 12.0, 5.0, 0.0);
-    let part = lug.drawn();
-    let side = face_at(&part, lug.side(true));
-    let base = face_at(&part, [0.0, 0.0, T / 2.0]);
-    let tip = face_at(&part, [17.0, 0.0, T / 2.0]);
+    let drawn = lug.drawn();
+    let back = face_at(&drawn, [0.0, 0.0, T / 2.0]);
+    // the lug, a spline copy of it, and one of its base alone
+    let whole = scx_bodyq::nurbs_twin(&drawn, &[]).unwrap().body;
+    let behind = scx_bodyq::nurbs_twin_of(&drawn, &[back]).unwrap().body;
     let mut bad = Vec::new();
-    for (d, out) in [
-        (-2.129_718_443_413_276, 1.0),
-        (-2.2, 1.0),
-        (-2.2, 2.0),
-        (-2.2, 3.0),
-        (-2.3, 1.0),
-        (-2.3, 2.0),
-        (-2.3, 3.0),
-        (-1.5, -1.0),
-        // no room with the base moved in, though there would be where it stood
-        (-2.1, -1.0),
-    ] {
-        // the same tip and sides on a base `out` further back
-        let longer = Lug::new(5.0, 12.0 + out, 5.0, 0.0);
-        let (want, says) = if longer.has_room(d) {
-            (longer.follows(d), Vec::new())
-        } else {
-            let cut = Warning {
-                entity: Entity::Face(tip),
-                kind: WarningKind::RoundCutBySide { side },
+    for (what, part) in [("lug", &drawn), ("copy", &whole), ("base", &behind)] {
+        let [side, base, tip] =
+            [lug.side(true), [0.0, 0.0, T / 2.0], [17.0, 0.0, T / 2.0]].map(|p| face_at(part, p));
+        for (d, out) in [
+            (-2.129_718_443_413_276, 1.0),
+            (-2.2, 1.0),
+            (-2.2, 2.0),
+            (-2.2, 3.0),
+            (-2.3, 1.0),
+            (-2.3, 2.0),
+            (-2.3, 3.0),
+            (-1.5, -1.0),
+            // no room with the base moved in, though there would be where it stood
+            (-2.1, -1.0),
+        ] {
+            // the same tip and sides on a base `out` further back
+            let longer = Lug::new(5.0, 12.0 + out, 5.0, 0.0);
+            let (want, says) = if longer.has_room(d) {
+                (longer.follows(d), Vec::new())
+            } else {
+                let cut = Warning {
+                    entity: Entity::Face(tip),
+                    kind: WarningKind::RoundCutBySide { side },
+                };
+                (longer.stays(-d), vec![cut])
             };
-            (longer.stays(-d), vec![cut])
-        };
-        for mode in [Proofs::Prove, Proofs::Sample] {
-            for asks in [[(side, d), (base, out)], [(base, out), (side, d)]] {
-                match moved(&part, &asks, &proofs(mode)) {
-                    Ok((b, told)) if rel(vol(&b), want) < 1e-9 && told == says => {}
-                    Ok((b, told)) => {
-                        bad.push(format!("{d} {out}: {} for {want}, {told:?}", vol(&b)));
+            for mode in [Proofs::Prove, Proofs::Sample] {
+                for asks in [[(side, d), (base, out)], [(base, out), (side, d)]] {
+                    match moved(part, &asks, &proofs(mode)) {
+                        Ok((b, told)) if rel(vol(&b), want) < 1e-9 && told == says => {}
+                        Ok((b, told)) => {
+                            bad.push(format!(
+                                "{what} {d} {out}: {} for {want}, {told:?}",
+                                vol(&b)
+                            ));
+                        }
+                        Err(e) => bad.push(format!("{what} {d} {out}: {e:?}")),
                     }
-                    Err(e) => bad.push(format!("{d} {out}: {e:?}")),
                 }
             }
         }

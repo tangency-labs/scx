@@ -13,6 +13,9 @@
 //! nowhere ([`between_parallels`]). Their tip is the half round of a link's end, which blends no edge: it
 //! stays, with nothing said. The reader of rounds ([`scx_local::blend::identify`]) asks the same of a
 //! round near half a turn.
+//!
+//! A lug whose sides, tip or ends are nets is read as the planes and the cylinder they are
+//! ([`read_nets`]), and answers as a lug made of those.
 
 use std::collections::BTreeSet;
 
@@ -21,10 +24,13 @@ use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::{Brep, Entity, EntityChanges, Face, FaceId, Origin};
 use scx_local::{DeleteRefusal, LocalCause, LocalError, LocalRefusal};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
-use super::{Carried, Past, feet, past_opening, turn};
+use super::{Carried, PIN_TANGENCY_DEG, Past, feet, nets, past_opening, rail_normal, turn};
+use crate::between::outward_flat;
 use crate::error::{OffsetError, TipWhy};
 use crate::extinct::plane_of;
 
@@ -230,24 +236,154 @@ pub(super) fn between_parallels(
         return Ok(false);
     };
     let (n1, n2) = (a.outward, b.outward);
-    if n1.dot(n2) >= 0.0 {
-        return Ok(false);
-    }
+    Ok(n1.dot(n2) < 0.0 && !close_up(body, c.supports, [n1, n2], (budget, stop))?)
+}
+
+/// Whether the flat faces `sides`, their normals `normals`, close up over the length of one of them
+/// ([`scx_local::flats_close_up`]).
+fn close_up(
+    body: &Brep,
+    sides: [FaceId; 2],
+    [n1, n2]: [Vec3; 2],
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
     let edge = n1.cross(n2);
-    for (s, n) in c.supports.into_iter().zip([n1, n2]) {
+    for (s, n) in sides.into_iter().zip([n1, n2]) {
         // (exactly parallel sides give no direction, and no length tells them apart)
         let along = n.cross(edge) * (1.0 / edge.length());
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for u in body.face(s).into_iter().flat_map(Face::uses) {
             feet::pay((&mut *budget, stop))?;
-            let h = (u.start().point() - a.origin).dot(along);
+            let h = (u.start().point() - Point3::ORIGIN).dot(along);
             (lo, hi) = (lo.min(h), hi.max(h));
             if scx_local::flats_close_up(n1, n2, hi - lo, body.resolution()) {
-                return Ok(false);
+                return Ok(true);
             }
         }
     }
-    Ok(true)
+    Ok(false)
+}
+
+/// `body` with its nets read as the planes and rounds they are ([`scx_boolean::with_rounds`]), where one of
+/// the faces `asked` is the flat side of a lug ([`lug_at`]) and a face of its tip or beside it is a net.
+/// `None` where there is none, where the tip is no cylinder and its sides no planes to the approximation
+/// tolerance, or where geometry promotion is off.
+///
+/// perf: a step for each use of an asked face and of a round beside it; where one of those is a net, what
+/// tells the sides; then the reading of the body.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]; those of the reading.
+pub(super) fn read_nets(
+    body: &Brep,
+    asked: impl Iterator<Item = FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    if !cx.promotes() {
+        return Ok(None);
+    }
+    // all of it noted, what the reading of the body charges too
+    cx.counted(|cx| {
+        let before = budget.used();
+        let made = lug_nets(body, asked, budget, cx);
+        (made, budget.used() - before)
+    })
+}
+
+fn lug_nets(
+    body: &Brep,
+    asked: impl Iterator<Item = FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    let mut lugs: Vec<[FaceId; 3]> = Vec::new();
+    let mut seen: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    for side in asked {
+        for u in body.face(side).into_iter().flat_map(Face::uses) {
+            feet::pay((&mut *budget, cx.stop))?;
+            for tip in u.edge().fins().map(|n| n.face) {
+                let round = matches!(
+                    body.face(tip).map(Face::surface),
+                    Some(Surface::Cylinder(_) | Surface::Nurbs(_))
+                );
+                if tip != side && round && seen.insert([side, tip]) {
+                    lugs.extend(lug_at(body, [side, tip], budget, cx)?);
+                }
+            }
+        }
+    }
+    if lugs.is_empty() {
+        return Ok(None);
+    }
+    let tips: BTreeSet<FaceId> = lugs.iter().map(|l| l[1]).collect();
+    let proofs = cx.settings.proofs;
+    let read = scx_boolean::with_rounds(body, &tips, cx.doc, proofs, budget, cx.stop).map_err(
+        |e| match e {
+            scx_boolean::BooleanError::Cancelled => OffsetError::Stopped,
+            e => OffsetError::of_read(LocalError::Boolean(e)),
+        },
+    )?;
+    Ok(read.filter(|read| {
+        let surface = |f: FaceId| read.face(f).map(Face::surface);
+        lugs.iter().any(|&[side, tip, other]| {
+            matches!(surface(tip), Some(Surface::Cylinder(_)))
+                && [side, other]
+                    .iter()
+                    .all(|&f| matches!(surface(f), Some(Surface::Plane(_))))
+        })
+    }))
+}
+
+/// The lug whose flat side `side` the round `tip` runs out of, with a net among `tip` and the faces beside
+/// it, as its side, its tip and its other side: that one is flat too, smooth with the tip, faces the other
+/// way ([`feet::Feet::is_tip`] has the angle), and the two close up ([`close_up`]).
+fn lug_at(
+    body: &Brep,
+    [side, tip]: [FaceId; 2],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<[FaceId; 3]>, OffsetError> {
+    let net = |f: FaceId| matches!(body.face(f).map(Face::surface), Some(Surface::Nurbs(_)));
+    let mut beside: BTreeSet<FaceId> = BTreeSet::new();
+    for u in body.face(tip).into_iter().flat_map(Face::uses) {
+        feet::pay((&mut *budget, cx.stop))?;
+        beside.extend(u.edge().fins().map(|n| n.face).filter(|&g| g != tip));
+    }
+    if !(net(tip) || beside.iter().any(|&g| net(g))) {
+        return Ok(None);
+    }
+    // the way out of the flat face `g`, where the tip is smooth with it
+    let smooth = |g: FaceId, budget: &mut Budget| -> Result<Option<Vec3>, OffsetError> {
+        let Some(face) = body.face(g) else {
+            return Ok(None);
+        };
+        let Some((_, out)) = outward_flat(face, budget, cx.stop)? else {
+            return Ok(None);
+        };
+        match rail_normal(body, tip, g, cx) {
+            Ok(n) => {
+                Ok((n.dot(out).abs() >= fmath::cos(nets::RAIL_DEG.to_radians())).then_some(out))
+            }
+            Err(e) if e.spent() => Err(e),
+            Err(_) => Ok(None),
+        }
+    };
+    let Some(n1) = smooth(side, budget)? else {
+        return Ok(None);
+    };
+    for other in beside.into_iter().filter(|&g| g != side) {
+        let Some(n2) = smooth(other, budget)? else {
+            continue;
+        };
+        if n1.dot(n2) < -fmath::sin(PIN_TANGENCY_DEG.to_radians())
+            && close_up(body, [side, other], [n1, n2], (&mut *budget, cx.stop))?
+        {
+            return Ok(Some([side, tip, other]));
+        }
+    }
+    Ok(None)
 }
 
 /// The warnings of the rounds `staying`: one for each side of each that moves.

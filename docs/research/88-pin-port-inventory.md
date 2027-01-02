@@ -183150,8 +183150,12 @@ said, and refused a side moved out, where a long or thin one followed.
 - `tip::past_side` tells before the try that a tip would run back past the end of a side, by where that end is once every pick is moved (a base moved with the side makes
   room, or takes it). Where the end isn't told by three flat faces a corner, or the two are nearer than they are known, the tip is tried.
 - **Measured** by hand on lugs of 0.01 to 5 degrees each side (and 0.00004 at r 5, 0.001 at r 0.1), r 0.02 to 5, 12 to 400 long, moves of 0.1 to 5 both ways, with and without a bore, both proof modes.
+- **Nets.** Where the side asked, the tip or a face beside the tip is a net, and the three are a lug by their own nets (two flats that close up, both smooth with the
+  tip), the body is read as the planes and cylinders its nets are (`tip::read_nets`, by `scx_boolean::with_rounds`, as `read_in_s` does) and offset so: the faces read come
+  back as planes and cylinders. A net further off than the approximation tolerance, and any net with geometry promotion off, goes as before. slow-downs: an offset looks at
+  each edge of the faces asked.
 - **Left.** A lug in a closed frame, the corner of its sides past the frame's far wall: the tip can't come off, so a side moved in cuts it and one moved out is refused,
-  though the tip would fit. Spline copies answer otherwise still. Sides that close up by more than the resolution and lean some 7e-9 radians each or less (r 5 x 5000):
+  though the tip would fit. Sides that close up by more than the resolution and lean some 7e-9 radians each or less (r 5 x 5000):
   the round is refused there as on a knife edge, so the side cuts the tip, told, or is refused by name. A side moved by just the resolution (1e-5) against a round that stays,
   exactly parallel sides included, ends in a pcurve defect, as before.
 - pin: `offset_faces_or_leave_rounds` (#37343) as PF8061 has it. solidcore cuts the tip up to 2 degrees between the sides, and leaves a step where the side goes out

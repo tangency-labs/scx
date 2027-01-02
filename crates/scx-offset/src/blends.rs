@@ -3364,7 +3364,11 @@ fn extended_noted(
     }
     let mut budget = cx.budget();
     let flats = asks.iter().map(|a| a.0);
-    let read = read_in_s(body, flats, &mut budget, cx)
+    let read = read_in_s(body, flats.clone(), &mut budget, cx)
+        .and_then(|read| match read {
+            None => tip::read_nets(body, flats, &mut budget, cx),
+            read => Ok(read),
+        })
         .inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
     let body = read.as_ref().unwrap_or(body);
     let made = counted(

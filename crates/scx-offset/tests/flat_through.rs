@@ -496,14 +496,14 @@ fn no_offset_reports_more_work_than_its_limit() {
     // A bore excludes the planar join.
     // The look for rounds in an S beside the flat (#3771) is a unit for each of its four edges, and for a
     // move the pick and those edges once more. A move looks for a short wall on nets too: the pick and those
-    // edges a third time (#3892).
+    // edges a third time (#3892). An offset looks along them for a lug's tip on nets (PF9592), 4 more.
     let pinned = pinned.map(|(name, entry, work, extra)| {
         let shelf = match (name, entry) {
             ("pocket past a bore", "move") => 8 + 16 + 4,
             ("slot", "offset") | (_, "move") => 8 + 24 + 4,
             _ => 8,
         };
-        let look = if entry == "move" { 14 } else { 4 };
+        let look = if entry == "move" { 14 } else { 8 };
         // The reading of the ends that the flat goes past (D211).
         let ends = if name == "pocket past a bore" { 31 } else { 52 };
         (name, entry, work + shelf + look + ends, extra)
