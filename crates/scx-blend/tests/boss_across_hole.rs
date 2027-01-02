@@ -11,11 +11,13 @@ use std::sync::Arc;
 use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, InsertError, KeepError, Size};
 use scx_brep::op::Settings;
 use scx_brep::{Brep, Document};
+use scx_check::{Class, Scope, Undecided};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::b3::{
@@ -875,6 +877,19 @@ fn a_leaning_boss_under_the_fill_is_refused_by_name_whatever_its_top() {
     }
 }
 
+/// [`full_clean`] of a body with a pointed cone. The full check leaves the cone's face undecided against the two faces
+/// it meets in the round, and does so too where the round is made first. Nothing else may be open.
+fn clean_but_at_a_cone(b: &Brep, what: &str) {
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    let on_cone = |f| (b.face(f)).is_some_and(|f| matches!(f.surface(), Surface::Cone(_)));
+    let known = |u: &Undecided| matches!(*u, Undecided::SsiRefused { a, b, .. } if on_cone(a) || on_cone(b));
+    assert!(
+        found.list.is_empty() && found.undecided.len() <= 2 && found.undecided.iter().all(known),
+        "{what}: {found:?}"
+    );
+    assert_eq!(found.class, Class::Solid, "{what}");
+}
+
 /// Bosses whose walls all start at the foot and meet above it, at a ridge, a corner or a tip over the mouth: they
 /// end there as one with a top does, so a low one is refused by name, and one that stands out of the fill is built.
 #[test]
@@ -943,11 +958,70 @@ fn a_wedge_a_pyramid_and_a_pointed_cone_under_the_fill_are_refused_by_name() {
                     assert!(sealed(&e), "{what}: {e}");
                 } else {
                     let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
-                    full_clean(&made, &what);
+                    if what.starts_with("a pointed cone") {
+                        clean_but_at_a_cone(&made, &what);
+                    } else {
+                        full_clean(&made, &what);
+                    }
                     let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
                     close(vol(&made), vol(&first), 2e-9, &what);
                 }
             }
+        }
+    }
+}
+
+/// Low bosses with no corner above the foot, half a rod lying on the plate and a cap of a ball: there is no upper end
+/// of a wall to ask, and the fill lies on them.
+#[test]
+fn a_lying_rod_and_a_cap_under_the_fill_are_refused_by_name() {
+    let under = block([20.0, -20.0, -9.0], [40.0, 20.0, 0.0]);
+    let rod = |from: Point3, along: Vec3, r: f64| {
+        let at = frame(from, along, Vec3::Z);
+        let rod = with_cx(|cx| scx_make::cylinder(&at, mm(r), mm(2.4), cx));
+        cut(&rod.unwrap().body, &under)
+    };
+    let ball = {
+        let at = frame(p3(30.6, -3.0, -0.7), Vec3::Z, Vec3::X);
+        with_cx(|cx| scx_make::sphere(&at, mm(1.0), cx))
+            .unwrap()
+            .body
+    };
+    // the wedge's ridge stands out of the fill, and the half cone in front of it does not
+    let wedge = {
+        let at = frame(
+            p3(30.2, -2.5, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let side = polygon(&[[1.2, 0.0], [3.0, 0.0], [2.2, 8.0]]);
+        extrude_on(&at, side, vec![], 0.0, 1.1)
+    };
+    let low = {
+        let at = frame(p3(30.6, -3.3, 0.0), Vec3::X, Vec3::Z);
+        let cone = with_cx(|cx| scx_make::cone(&at, [mm(0.3), mm(0.25)], mm(1.0), cx));
+        cut(&cone.unwrap().body, &under)
+    };
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-30.0, 20.0], 0.0));
+    for (what, boss) in [
+        (
+            "a rod along the edge",
+            rod(p3(30.2, -3.0, 0.0), Vec3::X, 0.3),
+        ),
+        (
+            "a rod across the edge",
+            rod(p3(30.6, -4.5, 0.0), Vec3::Y, 0.3),
+        ),
+        ("a cap of a ball", cut(&ball, &under)),
+        ("a tall wedge with a low half cone", union(&wedge, &low)),
+    ] {
+        let part = union(&hole(&step()), &boss);
+        full_clean(&part, what);
+        for r in [6.0, 9.0] {
+            let what = format!("{what}, round {r}");
+            let e = fillet(&part, &edge, r).map(|b| vol(&b)).expect_err(&what);
+            assert!(sealed(&e), "{what}: {e}");
         }
     }
 }

@@ -7393,7 +7393,8 @@ fn ends_beside(
 /// told. Each solid there is asked by itself. One of walls from the foot alone leans out of the run's side or has a
 /// slope for its top: it ends under the fill where an upper end of those walls lies in the `round`, over the
 /// mouth or beside it, and one that leans out of the fill has them all above it. The foot lies on `support`, or
-/// on the boss's own underside in its plane, which goes through `o` square to `up`.
+/// on the boss's own underside in its plane, which goes through `o` square to `up`. A wall with no corner above the
+/// foot has no such end to ask, and counts as ending there.
 ///
 /// # Errors
 ///
@@ -7418,7 +7419,8 @@ fn buried(
                 _ => false,
             })
     };
-    // the upper ends of the walls there, or `None` where a face is there that does not start at the foot
+    // the upper ends of the walls there, or `None` where a face is there that does not start at the foot, or
+    // comes down to it again with no corner above, as a round wall lying on the plate does
     let tops = reading(since, cx, |budget, cx| {
         let mut walk = Walk::new(budget, cx.stop);
         let mut of: BTreeMap<scx_brep::RegionId, Vec<FaceId>> = BTreeMap::new();
@@ -7447,17 +7449,19 @@ fn buried(
             for &g in faces.iter().filter_map(|g| own.get(g)) {
                 walk.step()?;
                 let mut from_the_foot = level(g);
+                let mut ends_above = from_the_foot;
                 for u in body.face(g).into_iter().flat_map(scx_brep::Face::uses) {
                     walk.step()?;
                     from_the_foot |= u.edge().fins().any(|fin| fin.face != g && level(fin.face));
                     let ends = [u.edge().start(), u.edge().end()];
+                    ends_above |= ends.iter().any(|v| off_the_foot(*v));
                     tops.0
                         .extend(ends.iter().filter(|v| off_the_foot(**v)).map(|v| v.id()));
                     if ends.iter().all(|v| off_the_foot(*v)) {
                         tops.1.insert(u.edge().id());
                     }
                 }
-                if !from_the_foot {
+                if !from_the_foot || !ends_above {
                     return Ok(None);
                 }
             }
