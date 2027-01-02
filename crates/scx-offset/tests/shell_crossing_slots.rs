@@ -1078,7 +1078,7 @@ fn beside_a_leaning_side(lean: f64, swap: bool) -> Result<f64, OffsetError> {
 /// The strip of wall between a slot's corner and the other slot's leaning side closes first at the floor where the slot
 /// opens upwards, and first at the top where it narrows. The move is not split there: the shell is refused by name, or
 /// its walls' edges go one after the other (#4799) and it is that by hand, the solid's section less the hollow's over
-/// the height. The one that narrows by a tenth of a degree builds.
+/// the height. Each that narrows builds.
 #[test]
 fn a_strip_beside_a_leaning_side_is_right_or_refused() {
     for (degrees, want) in [
@@ -1097,7 +1097,7 @@ fn a_strip_beside_a_leaning_side_is_right_or_refused() {
                         e,
                         OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
                     );
-                    assert!(named && degrees != -0.1, "{degrees}: {e:?}");
+                    assert!(named && degrees > 0.0, "{degrees}: {e:?}");
                 }
             }
         }
