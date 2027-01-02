@@ -4881,18 +4881,23 @@ impl Band {
 
     /// Whether `surface` keeps out of the band by more than `tol`: a cylinder parallel to
     /// the axis or a sphere, whose distances from the axis run over `d - r ..= d + r` (`d`
-    /// its axis's or centre's distance, `r` its radius), wholly inside `lo` or outside `hi`; or from
-    /// `r - d` on where it goes round the axis, past `hi` (a plate's rounded corner round the mouth
-    /// of a hole inside it, row PF14347). Any other surface is not cleared.
+    /// its axis's or centre's distance, `r` its radius), wholly inside `lo` or outside `hi`. A
+    /// cylinder that goes round the axis keeps `r - d` from it, and is clear past `hi` too (a plate's
+    /// rounded corner round the mouth of a hole inside it, row PF14347); a ball there runs through the
+    /// axis. Any other surface is not cleared.
     fn misses(&self, surface: &Surface, tol: f64) -> bool {
-        let (d, r) = match surface {
+        let (d, r, least) = match surface {
             Surface::Cylinder(c) if parallel(c.frame(), &self.axis) => {
-                (self.rho(c.frame().origin()), c.radius().mm())
+                let (d, r) = (self.rho(c.frame().origin()), c.radius().mm());
+                (d, r, (d - r).abs())
             }
-            Surface::Sphere(s) => (self.rho(s.frame().origin()), s.radius().mm()),
+            Surface::Sphere(s) => {
+                let (d, r) = (self.rho(s.frame().origin()), s.radius().mm());
+                (d, r, d - r)
+            }
             _ => return false,
         };
-        d.is_finite() && (d + r < self.lo - tol || (d - r).abs() > self.hi + tol)
+        d.is_finite() && (d + r < self.lo - tol || least > self.hi + tol)
     }
 
     /// Whether `face` keeps out of the band by more than `tol`: its surface does

@@ -424,6 +424,9 @@ fn a_band_clears_a_parallel_bore_or_ball_wholly_inside_or_outside_it() {
     assert!(band.misses(&ball(0.3, 0.5), tol));
     assert!(band.misses(&ball(2.0, 0.5), tol));
     assert!(!band.misses(&ball(1.0, 0.05), tol));
+    // One about the axis, or round it, has points at every distance from it up to its radius.
+    assert!(!band.misses(&ball(0.0, 3.0), tol));
+    assert!(!band.misses(&ball(0.5, 3.0), tol));
     // A plane is never cleared.
     assert!(!band.misses(&Surface::Plane(Plane::new(about([0.0; 3], up))), tol));
 }
