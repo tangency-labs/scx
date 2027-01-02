@@ -117,8 +117,10 @@ pub(super) fn s_foot(
     if let Some(foot) = foot::foot(body, moved, t, budget, cx)? {
         for &r in foot.rounds.difference(&rounds) {
             pay(budget, cx.stop)?;
-            let slid = foot.slid.as_ref().ok_or_else(torn)?;
-            with.insert(r, put(r, slid.by)?);
+            let Some(foot::Goes::By(by)) = foot.slid.as_ref().map(|s| &s.by) else {
+                return Err(torn());
+            };
+            with.insert(r, put(r, *by)?);
         }
     }
     for (m, r, d, s) in &found {

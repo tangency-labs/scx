@@ -53,8 +53,12 @@
 //! between a flat face moved straight and a wall that rises from it goes with the face, in and out
 //! ([`foot`]), as the pin's `transform_face` takes it since #37981 and #42585. A turned face still
 //! meets the round where it is. An offset ([`Motion::Offset`]) of flats that all go one way is that translation and
-//! takes such rounds along too, but where a round on an outside edge is beside them, or they go different
-//! ways, it is refused as below (`offset_foot`).
+//! takes such rounds along too, but where a round on a straight outside edge is left beside them, or they go
+//! different ways, it is refused as below (`offset_foot`).
+//!
+//! **A round on a rim (PF11991).** So does a round on an outside edge that is curved along it: the round on a
+//! boss's rim, at a bore's mouth, and the straight rounds beside the same patch of moved faces with it. On a wall that is a cone it
+//! keeps its radius and rolls on along the wall.
 //!
 //! Anything else (any other offset, a moved face that is not a plane, a round that is not an analytic
 //! cylinder or is a stored blend, a plane that turns off the ruling's direction, one tangent to
@@ -1099,10 +1103,26 @@ fn with_foot(
     }
     let slid = foot.slid.as_ref().ok_or_else(torn)?;
     let all: Vec<FaceId> = faces.iter().chain(&foot.rounds).copied().collect();
-    let by = (
-        Motion::Translate(slid.by),
-        Some(Affine::translation(slid.by)),
-    );
+    let to = match &slid.by {
+        foot::Goes::By(to) => *to,
+        foot::Goes::Onto(onto) => {
+            // On nets that are to stay nets the tori are no answer.
+            if foot.read.is_some() && !cx.promotes() {
+                return Err(torn());
+            }
+            with.extend(onto.iter().cloned());
+            return step(
+                budget,
+                cx,
+                |cx| {
+                    let done = replace_carrying(body, &with, None, cx)?.kind();
+                    settled(body, &all, done, Sweep::Asked, false, cx)
+                },
+                |done| done.report.work,
+            );
+        }
+    };
+    let by = (Motion::Translate(to), Some(Affine::translation(to)));
     let how = (PUSHED.0, &slid.still, PUSHED.1);
     // perf: the move is made twice on a body with nets where they are to stay nets.
     let twice = foot.read.is_some() && !cx.promotes();

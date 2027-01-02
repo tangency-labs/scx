@@ -183378,3 +183378,21 @@ A round at a wall's foot, wider than the floor between the wall and a slot besid
 - Tests: `tests/rim_foot_back.rs`, the volumes integrated by hand, and the work beside a rounded upright. `plan/back_tests.rs`, the work where the ball turns away. sampled: none. retries: none.
 - **A round written as a spline** (2027-01-02): a rail's crossing onto a net is read with the other leaves, so nothing was left unsettled there and the way back was looked for round closed chains only (row PF12924). It is toward an open chain's end now too. In tables of 1,812 blends with single faces, all faces, the line edges or the corner as splines, the rule above makes 228 that were refused right and this 322 more; 216 stay refused, and none that was built is refused.
 - **Measured** (2027-01-02, join 1338 before and after, Prove, full check): of 2,416 drawn holes and bosses (corners 3 to 20, radii 1 to 13, 17 sizes each about and between the two bounds) 970 that were refused are right by an integral of our own within 3e-5 mm3, 16 more are right by volume with a pair of faces the check leaves untold, 63 are refused before and after. None is wrong and none is lost.
+
+## PF11991 as built (2027-01-02): a round on a curved rim goes with the flat face moved straight (#2695)
+
+`scx_local::move_faces`, by a translation and by an offset of flats that go one way. A round on an outside edge that is
+curved along that edge (a torus, or a net that reads as one: the rim of a boss, the mouth of a bore) goes with the flat
+and keeps its radius. Straight rounds on outside edges beside the same patch of moved faces go with it. Before, such a move
+was refused (`TouchesBlend`); on a net it could cut the round instead, which was a wrong body.
+
+- The pin leaves the round standing and sinks the top inside it as a pit (its test
+  `a_round_on_an_outside_edge_stays_where_a_face_moves_beside_it`). Not ported: decision D214, size.
+- Where the wall is a cone about the same axis, no translation takes the round along. It is rolled on along the wall to the torus of the
+  same tube (`motion::foot::Goes::Onto`), on rims and in inside corners alike.
+- A patch hangs together by an edge between two moved faces, a round beside both, or an edge between two such rounds. Each decides for
+  itself: a top elsewhere on the part, moved in the same call, has no say.
+- Where all the outside rounds beside a patch are straight, nothing changes (PF1430): their turn is PF13486 (D216: a round keeps its radius).
+- Refused by name: a wall no longer than the radius, a round that reaches another feature on the way, a wall that is a
+  ball, a cone on nets that are to stay nets.
+- Chamfers are not touched.

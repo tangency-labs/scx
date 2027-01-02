@@ -499,8 +499,9 @@ fn on_nets(b: &Brep, faces: &[FaceId]) -> Brep {
 }
 
 /// Transform Face with an offset of the lower flat, and with the same move given as a vector: its round goes along, with a wall 1 high
-/// beside it or none, whichever of the two rounds and flats are stored as spline copies (#3891). The upper flat
-/// would leave its round behind, and is refused with it by name in every form.
+/// beside it or none, whichever of the two rounds and flats are stored as spline copies (#3891). So does the round
+/// on the rim of the upper flat of a boss or a pocket with the wall between (#2695). Without the wall, and on a step, whose
+/// outside round is straight, the offset upper flat is refused with its round by name in every form.
 #[test]
 fn a_flat_offset_by_transform_face_takes_its_round_along() {
     for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
@@ -531,14 +532,68 @@ fn a_flat_offset_by_transform_face_takes_its_round_along() {
                             vol(&made.body)
                         );
                     }
-                    let torn = with_cx(|cx| scx_local::move_faces(b, &[was[1]], by, cx));
-                    let LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend {
-                        faces,
-                    })) = torn.map(|m| vol(&m.body)).unwrap_err()
-                    else {
-                        panic!("{case}: refused, but not by name");
-                    };
-                    assert_eq!(faces, [was[3]], "{case}");
+                    // (a straight round on an edge stays where a translation moves the flat beside it)
+                    let ways = if shape == Shape::Step { 1 } else { 2 };
+                    for by in &[by, level][..ways] {
+                        let made = with_cx(|cx| scx_local::move_faces(b, &[was[1]], *by, cx));
+                        if shape != Shape::Step && high > 6.0 {
+                            let made = made.unwrap_or_else(|e| panic!("{case}, {by:?}: {e:?}"));
+                            sound(&case, &made.body);
+                            assert_eq!(counts(&made.body), counts(b), "{case}, {by:?}");
+                            let (got, want) =
+                                (vol(&made.body), shape.volume(&s.moved(false, d, 0.0)));
+                            assert!(
+                                (got - want).abs() < 1e-6,
+                                "{case}, {by:?}: {got} for {want}"
+                            );
+                            continue;
+                        }
+                        let LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend {
+                            faces,
+                        })) = made.map(|m| vol(&m.body)).unwrap_err()
+                        else {
+                            panic!("{case}, {by:?}: refused, but not by name");
+                        };
+                        assert_eq!(faces, [was[3]], "{case}, {by:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The upper flat of a boss or a pocket lowered by Transform Face until the wall 1 high under its round is used up, and
+/// past there: the right body while the wall stays, and refused from then on (#2695).
+#[test]
+fn a_rim_round_lowered_past_its_wall_is_refused() {
+    for shape in [Shape::Boss, Shape::Pocket] {
+        let s = shape.section(7.0, 3.0, 3.0);
+        let plain = shape.body(&s);
+        let was = shape.faces(&plain, &s);
+        for (form, b) in [plain.clone(), on_nets(&plain, &was)].iter().enumerate() {
+            for d in [
+                0.9, 0.999, 0.999_98, 1.0, 1.000_02, 1.001, 1.5, 3.0, 5.0, 6.5, 7.0, 8.0,
+            ] {
+                for by in [
+                    scx_local::Motion::Offset(mm(-d)),
+                    scx_local::Motion::Translate(Vec3::new(0.0, 0.0, -d)),
+                ] {
+                    let case = format!("{shape:?}, form {form}, {by:?}");
+                    let made = with_cx(|cx| scx_local::move_faces(b, &[was[1]], by, cx));
+                    match made {
+                        Ok(m) => {
+                            sound(&case, &m.body);
+                            let (got, want) =
+                                (vol(&m.body), shape.volume(&s.moved(false, -d, 0.0)));
+                            assert!(
+                                d < 1.0 && (got - want).abs() < 1e-6,
+                                "{case}: {got} for {want}"
+                            );
+                        }
+                        Err(e) => {
+                            assert!(d >= 1.0 && e.kind() != ErrorKind::Defect, "{case}: {e:?}");
+                        }
+                    }
                 }
             }
         }

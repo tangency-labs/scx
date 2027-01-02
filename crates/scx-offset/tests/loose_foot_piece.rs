@@ -396,3 +396,51 @@ fn the_look_for_parted_rounds_is_counted() {
         .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 }
+
+/// A floor whose foot round hangs on the wall alone, its front edge rounded by 0.8 where `front`, and on the wall a
+/// boss with a rounded rim, its top at 26 + `boss`.
+fn floor_and_boss(floor: f64, boss: f64, front: bool) -> Brep {
+    let b = groove(10.0 + floor);
+    let b = if front {
+        fillet(&b, &[[20.0, 0.0, 10.0 + floor]], 0.8)
+    } else {
+        b
+    };
+    let post = cylinder([20.0, 25.0, 18.0], [0.0, 0.0, 1.0], 3.0, 8.0 + boss);
+    fillet(&union(&b, &post), &[[20.0, 28.0, 26.0 + boss]], 0.8)
+}
+
+/// Beside a boss moved in the same call, whose rim's round goes with it (#2695), the floor does what it does alone:
+/// its parted piece goes along, and the straight round on its own front edge stays.
+#[test]
+fn a_boss_moved_with_the_floor_has_no_say_in_its_rounds() {
+    let was = floor_and_boss(0.0, 0.0, false);
+    let picks = [[20.0, 5.0, 10.0], [20.0, 25.0, 26.0]].map(|p| face_at(&was, p));
+    for d in [0.5, -0.5] {
+        let want = floor_and_boss(d, d, false);
+        for p in [picks, [picks[1], picks[0]]] {
+            for by in [Motion::Translate(UP * d), Motion::Offset(mm(d))] {
+                let got = with_cx(|cx| move_faces(&was, &p, by, cx)).unwrap().body;
+                assert!((vol(&got) - vol(&want)).abs() < 1e-6, "{d} {by:?}");
+                assert!(sound(&got), "{d} {by:?}");
+            }
+        }
+    }
+    let was = floor_and_boss(0.0, 0.0, true);
+    let picks = [[20.0, 5.0, 10.0], [20.0, 25.0, 26.0]].map(|p| face_at(&was, p));
+    for d in [0.5, -0.5] {
+        let go = |p: &[FaceId]| {
+            let by = Motion::Translate(UP * d);
+            with_cx(|cx| move_faces(&was, p, by, cx)).map(|m| m.body)
+        };
+        let [floor, boss] = picks.map(|f| vol(&go(&[f]).unwrap()) - vol(&was));
+        for p in [picks, [picks[1], picks[0]]] {
+            let got = go(&p).unwrap();
+            let off = vol(&got) - vol(&was) - floor - boss;
+            assert!(off.abs() < 1e-6 && sound(&got), "{d}: {off}");
+            // an offset steps off no round, so the front one is torn
+            let by = Motion::Offset(mm(d));
+            assert!(with_cx(|cx| move_faces(&was, &p, by, cx)).is_err(), "{d}");
+        }
+    }
+}
