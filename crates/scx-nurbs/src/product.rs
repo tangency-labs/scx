@@ -353,10 +353,6 @@ fn put<T>(v: &mut [T], i: isize, x: T) -> Result<()> {
 /// The product of the function `f0` and the curve `c0`, on one domain: its knot vector and
 /// control. `form` reads a curve's control in the form the product works on, and `scale(g, s)`
 /// is `s` times one such coefficient. The pin's `multiply` loop.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the pin's one loop: extraction, product and removal share its indices"
-)]
 fn multiply<P: Control, const D: usize>(
     f0: &NurbsCurve<1>,
     c0: &NurbsCurve<D>,

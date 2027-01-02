@@ -1218,7 +1218,6 @@ fn edges_of(body: &Brep, face: FaceId) -> Vec<EdgeId> {
 }
 
 /// [`fill_past_rim`] with `floor` the face the edges share (the pin's `plan_with_floor`).
-#[allow(clippy::too_many_lines)] // the pin's one reading, step by step
 fn plan_with_floor(
     body: &Brep,
     edges: &[EdgeId],

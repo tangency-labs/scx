@@ -302,6 +302,21 @@ fn drafted(
     // A drafted profile reads a cubic within the zone of its chord as that line, as the pin's
     // taper does (`prism::read`, #23378, #23598).
     let read = region.lines_within(floor.mm());
+    // Arcs within the resolution of one circle are drafted as arcs of it: one cone in pieces.
+    let mut budget = cx.budget();
+    let read = read.arcs_within(floor.mm(), &mut budget, cx.stop);
+    let read = match read {
+        Ok(read) => read,
+        Err(RegionBooleanError::Stopped) => return Err(Stopped.into()),
+        Err(why) => {
+            cx.scratch.note_charged(budget.used());
+            return Err(TaperError::Unsupported(TaperUnsupported::Past {
+                at: Length::ZERO,
+                point: frame.origin(),
+                why: PastError::Arrangement(why),
+            }));
+        }
+    };
     let region = &read;
     // PF10945: its walls in the planes of both ends, as the straight extrusion asks
     scx_make::stands_at(core::slice::from_ref(region), frame, [start, end], cx)
@@ -312,6 +327,7 @@ fn drafted(
         .chain(region.holes())
         .any(|l| l.segments().iter().any(Segment::is_general))
     {
+        cx.scratch.note_charged(budget.used());
         let mark = cx.scratch.owed_mark();
         let mut b = Build::new(doc, place, draft.slope(), apart, tol)?;
         let faces =
@@ -324,7 +340,6 @@ fn drafted(
         let _ = scx_brep::op::record_owed(&mut body, cx.scratch, mark);
         return Ok(Made { body, faces });
     }
-    let mut budget = cx.budget();
     let stages = plan(
         region,
         draft,
@@ -1632,6 +1647,11 @@ impl Build<'_> {
                     return Err(TaperError::Defect(TaperDefect::Plan));
                 };
                 self.conic([p, q], [sa, sb], [b, t])?
+            } else if kind == Joint::Smooth {
+                let (Some(from), Some(&to)) = (p.end, ring.tops.get(j)) else {
+                    return Err(TaperError::Defect(TaperDefect::Plan));
+                };
+                self.ruling([b, t], [from.at, to])?
             } else {
                 self.w.line(b, t)?
             };
@@ -1719,6 +1739,27 @@ impl Build<'_> {
             record(k, f, p.base.is_none(), p.source);
         }
         Ok((bottom, upper))
+    }
+
+    /// The seam up a joint of two walls that touch there, from `own[0]` at the start to `own[1]`
+    /// at the top, where its ends are `ends`. It is a ruling of both walls, so where a vertex
+    /// stands for another joint within the resolution too it runs by that vertex, not through
+    /// it: between the vertices it would leave a cone.
+    fn ruling(
+        &mut self,
+        ends: [VertexId; 2],
+        own: [Point2; 2],
+    ) -> Result<(EdgeId, Sense), TaperError> {
+        let through = [
+            self.place.at(own[0], 0.0),
+            self.place.at(own[1], self.h_top),
+        ];
+        for (v, p) in ends.iter().zip(through) {
+            if (self.w.point(*v)? - p).length() > self.tol {
+                return self.w.line(ends[0], ends[1]);
+            }
+        }
+        self.w.line_through(ends, through)
     }
 
     /// The vertex at height 0 of a joint at `at`: the event `below`'s, or the one of the

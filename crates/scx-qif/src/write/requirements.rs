@@ -792,7 +792,6 @@ impl<'a> Work<'a, '_> {
         Ok(self.forms(items)?.iter().all(Form::is_round))
     }
 
-    #[allow(clippy::too_many_lines)]
     fn tolerance(&mut self, t: &'a Tolerance<On>) -> Made<Characteristic> {
         use ToleranceKind as K;
         let unit = self.unit;

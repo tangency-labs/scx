@@ -102,7 +102,7 @@ pub mod zone_trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};
 pub use coarse::{Coarse, Moved};
-pub use compatible::mapped_parameter;
+pub use compatible::{mapped_parameter, one_knot_for_one_place};
 pub use conic::{CircularArc, ConicDegree, ConicError, EllipseAngle, EllipticalArc};
 pub use curve::{NurbsCurve, less_point, weights_near_one};
 pub use curves::{CompatibleCurves, Homogeneous};

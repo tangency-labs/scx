@@ -712,8 +712,16 @@ impl OwnCrossings {
         if !matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) {
             return None;
         }
-        let lines = self.lines(side, f, g)?;
-        Some(lines.iter().filter_map(|l| at_line(c, ivl, l)).collect())
+        let (fa, fb) = match side {
+            Side::A => (f, g),
+            Side::B => (g, f),
+        };
+        let met = self.crossed.get(&self.asked.find(fa, fb)?)?;
+        let at = met
+            .lines
+            .iter()
+            .filter_map(|l| at_line(c, ivl, l, met.at_rim));
+        Some(at.collect())
     }
 
     /// The parameters at which the seam `e` of `side` meets the wall of the face `f` of the other
@@ -1008,7 +1016,9 @@ fn whole_ends(body: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
 
 /// The parameter in `ivl` at which `c`, the circle or ellipse a plane cuts a cylinder in, runs
 /// through the line `l` of that cylinder; `None` where that is outside `ivl`, or for any other curve.
-fn at_line(c: &Curve, ivl: Extent1d, l: &Line) -> Option<f64> {
+/// An end of `ivl` within `reach` of that place is the place: the line may run through the end itself,
+/// and its angle, rounded to the hair before the start, turns to a whole turn past it.
+pub(crate) fn at_line(c: &Curve, ivl: Extent1d, l: &Line, reach: f64) -> Option<f64> {
     let (frame, [rx, ry], sense) = match c {
         Curve::Circle(c) => (c.frame(), [1.0; 2], c.sense()),
         Curve::Ellipse(c) => (c.frame(), [c.semi_x().mm(), c.semi_y().mm()], c.sense()),
@@ -1021,7 +1031,16 @@ fn at_line(c: &Curve, ivl: Extent1d, l: &Line) -> Option<f64> {
         w.dot(frame.x().as_vec()) / rx,
     );
     let t = ivl.min() + (t - ivl.min()).rem_euclid(TAU);
-    (t <= ivl.max()).then_some(t)
+    if t <= ivl.max() {
+        return Some(t);
+    }
+    let p = c.point(t);
+    [ivl.min(), ivl.max()]
+        .map(|end| (c.point(end).distance(p), end))
+        .into_iter()
+        .filter(|&(gap, _)| gap <= reach)
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, end)| end)
 }
 
 /// The rounding of copies of the frames of `x` and `y` and of `at`.

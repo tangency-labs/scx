@@ -21,7 +21,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, thicken};
 use scx_surface::{Plane, Surface};
 
@@ -61,6 +61,9 @@ enum Bow {
     /// The curve on the face `(1 - k t (t - 0.2) (1 - t), t)`, for the side x = 10: a cubic on the knots 0.2 and 1,
     /// used from 0. With weights of 1 where asked, which change nothing of it.
     RunOn { k: f64, weights: bool },
+    /// [`Self::OnFace`], where the edge's curve is held three times at each eighth and the edge begins
+    /// [`LATE`] on its curves: a curve made over the edge has its eighths a rounding beside those.
+    Jointed([f64; 2]),
 }
 
 impl Bow {
@@ -69,6 +72,7 @@ impl Bow {
             Self::Curve([x, y, z]) => Vec3::new(x, y, z).length(),
             // the hill is steeper than flat by less than this
             Self::OnFace([x, y]) => 1.2 * Vec3::new(x, y, 0.0).length(),
+            Self::Jointed(by) => Self::OnFace(by).size(),
             Self::RunOn { k, .. } => Self::OnFace([k, 0.003]).size(),
         }
     }
@@ -82,6 +86,16 @@ fn bowed<const N: usize>(c: &NurbsCurve<N>, by: [f64; N]) -> NurbsCurve<N> {
     });
     let knots = KnotVector::new(c.degree(), c.knots().to_vec()).unwrap();
     NurbsCurve::new(knots, points.collect(), None).unwrap()
+}
+
+/// Where a [`Bow::Jointed`] edge begins on curves that begin at 0.
+const LATE: f64 = 1.8e-14;
+
+/// `c`, over `[0, 1]`, held three times at each eighth.
+fn eighths(c: &NurbsCurve<3>) -> NurbsCurve<3> {
+    (1..8).fold(c.clone(), |c, k| {
+        c.insert_knot(f64::from(k) / 8.0, 3).unwrap()
+    })
 }
 
 /// The face of `z` inside `corners` (mm in x and y), each edge named in `loose` off it by the bow.
@@ -127,10 +141,11 @@ fn sheet(
         let k = if analytic { 10.0 } else { 1.0 };
         let (pa, pb) = (Point2::new(k * a.x, k * a.y), Point2::new(k * b.x, k * b.y));
         let mut on = Curve2::Line(Line2::new(pa, pb - pa).unwrap());
+        let mut over = unit;
         let bow = loose.iter().find(|(e, _)| *e == i).map(|(_, b)| *b);
         match bow {
             Some(Bow::Curve(by)) => curve = bowed(&curve, by),
-            Some(Bow::OnFace([x, y])) => {
+            Some(Bow::OnFace([x, y]) | Bow::Jointed([x, y])) => {
                 let at = |t: f64| [pa.x + (pb.x - pa.x) * t, pa.y + (pb.y - pa.y) * t];
                 let c = NurbsCurve::new(
                     KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
@@ -140,6 +155,10 @@ fn sheet(
                 .unwrap();
                 let (x, y) = if turned { (y, x) } else { (x, y) };
                 on = Curve2::Nurbs(Arc::new(bowed(&c, [k * x / 10.0, k * y / 10.0])));
+                if matches!(bow, Some(Bow::Jointed(_))) {
+                    curve = eighths(&curve);
+                    over = Extent1d::new(LATE, 1.0).unwrap();
+                }
             }
             Some(Bow::RunOn { k, weights }) => {
                 let (h, d) = (0.2, 0.8);
@@ -158,7 +177,7 @@ fn sheet(
         let record = |b: Bow| Arc::new(Recorded::measured(Length::from_mm(b.size())).unwrap());
         edges.push(SplineEdge {
             curve: Curve::Nurbs(Arc::new(curve)),
-            interval: unit,
+            interval: over,
             ends: [i, (i + 1) % n],
             accuracy: bow.map(record),
         });
@@ -166,7 +185,7 @@ fn sheet(
             edge: i,
             sense: Sense::Forward,
             pcurve: on,
-            interval: unit,
+            interval: over,
         });
     }
     let points = uv.iter().map(|&p| surface.point(p)).collect();
@@ -332,6 +351,30 @@ fn every_rim_off_the_hill_and_a_rim_at_a_sharp_corner_or_a_short_one() {
         [0.0, 0.0, 0.009],
     ] {
         as_the_tight_one((HILL, false, &TINY), &[(2, Bow::Curve(by))], 0.5);
+    }
+}
+
+/// A rim whose image on the other side has its joints where the rim's own are, rounded apart: its wall has no span 1e-14 long, in which the check would read a crease (#2769).
+#[test]
+fn a_rim_with_joints_a_rounding_apart_gets_a_wall_without_tiny_spans() {
+    for turned in [false, true] {
+        for by in [0.001, -0.008] {
+            let bow = Bow::Jointed([0.0, by]);
+            as_the_tight_one((HILL, turned, &QUAD), &[(2, bow)], 0.1);
+            let off = sheet(HILL, false, turned, &QUAD, &[(2, bow)]);
+            for (how, name, ..) in hows(0.1) {
+                for f in made(&off, how, Proofs::Sample).unwrap().faces() {
+                    let Surface::Nurbs(n) = f.surface() else {
+                        continue;
+                    };
+                    let breaks: Vec<f64> = (n.knot_vector(ParamAxis::U).breakpoints())
+                        .map(|(t, _)| t)
+                        .collect();
+                    let least = (breaks.windows(2).map(|w| w[1] - w[0])).fold(1.0, f64::min);
+                    assert!(least > 1e-3, "{name}, turned {turned}, {by}: {least:e}");
+                }
+            }
+        }
     }
 }
 

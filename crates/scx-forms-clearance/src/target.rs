@@ -755,7 +755,6 @@ impl Target {
 
     /// Looks for the bound of a trimmed piece's own part (module docs, 1), and how far its trim
     /// is from straight.
-    #[expect(clippy::too_many_lines, reason = "the pin's one search, kept whole")]
     fn clip(
         &self,
         body: &Brep,

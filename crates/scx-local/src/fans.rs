@@ -138,18 +138,34 @@ impl Outcome for FansSplit {
 /// - [`FanRefusal::NoVertex`] (as [`LocalRefusal::Fans`]).
 /// - [`FanUnsupported`] (as [`LocalCause::Fans`]): a face's passes that do not pair, a
 ///   curved face's outer loop cut up.
+/// - An error of the kind `Exhausted` where `cx`'s budget ran out over the faces at the vertex,
+///   [`LocalError::Stopped`] where its stop was set by then.
 /// - [`LocalDefect::Finish`]: the split body did not finish.
 pub fn split_vertex_fans(
     body: &Brep,
     vertex: VertexId,
     cx: &mut Cx<'_>,
 ) -> Result<FansSplit, LocalError> {
+    cx.own_budget(|budget, cx| {
+        let made = split(body, vertex, budget, cx);
+        cx.scratch.note_charged(budget.used());
+        made
+    })
+}
+
+/// [`split_vertex_fans`], its work taken from `budget`.
+fn split(
+    body: &Brep,
+    vertex: VertexId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<FansSplit, LocalError> {
     let Some(v) = body.vertex(vertex) else {
         return Err(FanRefusal::NoVertex.into());
     };
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let left = || FansSplit {
-        done: Done::new(body.clone(), Changes::default(), Report::empty(0)),
+    let left = |work: u64| FansSplit {
+        done: Done::new(body.clone(), Changes::default(), Report::empty(work)),
         made: Vec::new(),
     };
     let none = BTreeMap::new();
@@ -158,7 +174,7 @@ pub fn split_vertex_fans(
     for e in v.edges() {
         if e.fins().len() == 0 {
             // A wire edge: not a vertex of faces only.
-            return Ok(left());
+            return Ok(left(0));
         }
         ends.insert(e.id(), e.geometry().ends);
         for fin in e.fins() {
@@ -168,14 +184,14 @@ pub fn split_vertex_fans(
             }
         }
     }
-    let mut free = Budget::unlimited();
-    let mut meter = Meter::new(&mut free, cx.stop);
+    let mut meter = Meter::new(budget, cx.stop);
     let pay: &mut Pay<'_> = &mut |units| meter.spend(units);
     let stands = AtVertices::of(&ends, &rings, pay)?;
     let fans = halted(fans(body, vertex, &stands, &mut rings, true, pay))?
         .ok_or(FanUnsupported::Unpaired)?;
+    let work = meter.used();
     if fans.len() < 2 {
-        return Ok(left());
+        return Ok(left(work));
     }
     // Fans sharing an edge: both ends of a closed edge, in two fans.
     let fan_of: BTreeMap<_, usize> = fans
@@ -188,7 +204,7 @@ pub fn split_vertex_fans(
         .enumerate()
         .any(|(i, fan)| fan.iter().any(|&(e, _)| fan_of.get(&e) != Some(&i)))
     {
-        return Ok(left());
+        return Ok(left(work));
     }
     let mut draft = body.edit();
     let made = split_ends(body, &mut draft, vertex, &fans, &mut ends)?;
@@ -201,7 +217,7 @@ pub fn split_vertex_fans(
         .finish(cx.doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;
     Ok(FansSplit {
-        done: Done::new(out, changes, Report::empty(0)),
+        done: Done::new(out, changes, Report::empty(work)),
         made,
     })
 }

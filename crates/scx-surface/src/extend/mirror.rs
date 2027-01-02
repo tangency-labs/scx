@@ -206,7 +206,6 @@ fn out_of_reach(ran: f64, speed: f64, left: f64, d: f64) -> bool {
 /// [`SurfaceError::BelowLeastStep`], [`SurfaceError::WeightVanishes`],
 /// [`SurfaceError::NotExact`] and [`SurfaceError::NotReached`] (module docs); those of the
 /// construction and the measure.
-#[allow(clippy::too_many_lines)]
 fn solve<S>(
     made: Makes<'_, S>,
     across: &dyn Fn(&Made<S>) -> Result<Option<Across>>,

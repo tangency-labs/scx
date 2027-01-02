@@ -51,7 +51,7 @@ fn angle(v: Vec2) -> f64 {
 
 /// The angle an arc about `centre` sweeps from `start` to `end` the way `sense` runs, in
 /// `[0, 2π)`.
-fn sweep_of(centre: Point2, start: Point2, end: Point2, sense: Sense) -> f64 {
+pub(crate) fn sweep_of(centre: Point2, start: Point2, end: Point2, sense: Sense) -> f64 {
     let turn = angle(end - centre) - angle(start - centre);
     match sense {
         Sense::Forward => turn.rem_euclid(TAU),

@@ -3081,18 +3081,26 @@ fn gu_three_planes_truth(planes: [(V, V); 3]) -> Option<(V, f64)> {
     let r = [p1, p2, p3]
         .iter()
         .zip([n1, n2, n3])
-        .map(|(p, n)| far_dot3(scale3(*p, 0.125), n) / det)
+        .map(|(p, n)| far_dot3(scale3(*p, 0.125), n))
         .collect::<Vec<_>>();
     let x8 = add3(
         add3(scale3(cross3(n2, n3), r[0]), scale3(cross3(n3, n1), r[1])),
         scale3(cross3(n1, n2), r[2]),
-    );
-    (finite(&x8) && biggest(&x8) < f64::MAX / 8.0 * (1.0 - 1e-12))
+    )
+    .map(|x| x / det);
+    (finite(&x8) && biggest(&x8) < f64::MAX / 8.0 * (1.0 + 1e-12))
         .then(|| (scale3(x8, 8.0), det.abs()))
 }
 /// Each plane passes through `x`: `|n̂·x - n̂·p| <= GU_REL (|x| + |p|) / |det|`.
 fn gu_on_planes(x: V, planes: &[(V, V)], det: f64) -> Result<(), String> {
     for &(p, n) in planes {
+        // an eighth of both where the sum of their lengths could overflow
+        let s = if biggest(&x).max(biggest(&p)) > 1e300 {
+            0.125
+        } else {
+            1.0
+        };
+        let (x, p) = (scale3(x, s), scale3(p, s));
         let res = far_dot3(x, n) - far_dot3(p, n);
         let tol = GU_REL * (len3(x) + len3(p)) / det.min(1.0);
         if res.is_nan() || res.abs() > tol {
@@ -3110,7 +3118,8 @@ fn gu_on_planes(x: V, planes: &[(V, V)], det: f64) -> Result<(), String> {
 /// For a plane point not finite, or a point past `f64`'s range, the pin answers NaN or
 /// infinite coordinates; scx refuses. Where the normals are nearly dependent the pin's
 /// six-term determinant and scx's triple product round apart (`1e-12` relative for a
-/// determinant near `1e-5`). The check: scx's point lies on all three planes to the
+/// determinant near `1e-5`), and below a determinant of 1/16 scx eliminates where the pin
+/// uses Cramer's rule. The check: scx's point lies on all three planes to the
 /// rounding of the input, magnified by `1 / |det|`; a refusal only for input not finite,
 /// a point past range, or a determinant in the band of `SM_EFF_ZERO`.
 /// `bug:utilities-overflow-silently`.
@@ -3128,7 +3137,8 @@ pub fn gu_intersect_three_planes() -> PinDefect<V6, Option<Option<XP3>>> {
             let planes = [(a, m), (b, n), (c, o)];
             let det = dot3(m, cross3(n, o)).abs();
             let truth = gu_three_planes_truth(planes).filter(|_| det >= 1e-12);
-            let may = truth.is_none() || (det - 1e-12).abs() <= 8.0 * GU_U;
+            let may = truth.is_none_or(|(x, _)| biggest(&x) >= f64::MAX * (1.0 - 1e-12))
+                || (det - 1e-12).abs() <= 8.0 * GU_U;
             let x = r.as_ref().ok_or("the normals have directions")?;
             judge(x, may, truth, |x, &(_, det)| {
                 gu_on_planes(x.to_array(), &planes, det)
@@ -3201,7 +3211,7 @@ pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
             let mid = add3(half(a), half(b));
             let planes = [(a, m), (b, n), (mid, u)];
             let truth = gu_three_planes_truth(planes);
-            let may = past || truth.is_none();
+            let may = past || truth.is_none_or(|(x, _)| biggest(&x) >= f64::MAX * (1.0 - 1e-12));
             judge(x, may, truth, |(label, v), &(_, det)| {
                 if *label != "Line" || v.len() != 6 {
                     return Err(format!("the planes cross along a line, not {label}"));

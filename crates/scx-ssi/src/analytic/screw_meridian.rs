@@ -215,7 +215,6 @@ fn clearing(dh: f64, rate: f64, eps: f64, slant: f64, lambda: f64) -> f64 {
 /// apart. `None` where the module's cases do not hold (the general method answers those).
 // perf: a pair decided here that the check refused before is now scored along its curves:
 // the 281-turn lead screw coil's last pair (its corner path) costs +5.3% instructions (PF1572).
-#[allow(clippy::too_many_lines)]
 pub(super) fn meridian_pair(
     x: &Procedural,
     ae: &Extent2d,

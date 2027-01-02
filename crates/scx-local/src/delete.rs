@@ -152,6 +152,7 @@ use crate::replace::{
 };
 use crate::runs_on::Meter;
 use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
+pub use cut_flat::delete_cut_flat;
 pub(crate) use held::Held;
 use slide::{Slid, Slide};
 
@@ -162,6 +163,7 @@ mod ball_gap;
 mod blend_ends;
 mod chord;
 mod cut_edges;
+mod cut_flat;
 mod eaten;
 use eaten::{Bounds, bounds_region, eats_flat};
 mod end_panels;
@@ -179,6 +181,7 @@ mod lone;
 pub use lone::one_band_alone;
 mod mouths;
 mod notch;
+mod one_side;
 mod pierced;
 mod prism;
 mod rail;
@@ -666,25 +669,53 @@ pub fn delete_faces_within(
     reach: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
+    told_if_refused(cx, |budget, cx| {
+        delete_with_caps(body, faces, reach, budget, cx)
+    })
+}
+
+/// Runs `f`, a deletion on a budget of its own; where it fails, what of its work is not in the scratch
+/// yet is noted there, so that a step asked after it goes on with the balance ([`Cx::left_since`]).
+fn told_if_refused<R>(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<R, LocalError>,
+) -> Result<R, LocalError> {
     let mut budget = cx.budget();
+    let before = cx.scratch.charged();
+    let made = f(&mut budget, cx);
+    if made.is_err() {
+        let noted = cx.scratch.charged().saturating_sub(before);
+        cx.scratch.note_charged(budget.used().saturating_sub(noted));
+    }
+    made
+}
+
+/// [`delete_faces_within`] on `budget`.
+fn delete_with_caps(
+    body: &Brep,
+    faces: &[FaceId],
+    reach: &BTreeMap<FaceId, Length>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
     if !reach.is_empty() {
         // a reach holds the faces that would close over an end, so nothing more goes
-        return delete_named(body, faces, reach, &mut budget, cx);
+        return delete_named(body, faces, reach, budget, cx);
     }
     // A chamfer between two tubes goes with the caps it ends in where they turn tangent (row PF9744), each
     // one said; the picks stay what was asked.
-    let mut caps = counted(&mut budget, cx, |budget, stop| {
+    let mut caps = counted(budget, cx, |budget, stop| {
         tips::caps(body, &faces.iter().copied().collect(), budget, stop)
     })?;
     let taken: Vec<FaceId> = caps.iter().map(|c| c.face).collect();
-    let ends = counted(&mut budget, cx, |b, stop| {
+    let ends = counted(budget, cx, |b, stop| {
         EndPanels::of(body, faces, &taken, b, stop)
     })?;
     caps.retain(|c| !ends.closes(c.face));
     let all: Vec<FaceId> = (faces.iter().copied())
         .chain(caps.iter().map(|c| c.face))
         .collect();
-    let mut done = delete_ending(body, &all, &ends, &mut budget, cx)
+    let mut done = delete_ending(body, &all, &ends, budget, cx)
         .map_err(|e| tips::named(body, &ends.with(faces), &caps, e))?;
     if let Some(c) = caps.iter().find(|c| !tips::closed_at(body, &done.body, c)) {
         let (face, by) = (c.face, c.by);
@@ -708,11 +739,12 @@ pub fn delete_picks_and_ends(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    let mut budget = cx.budget();
-    let ends = counted(&mut budget, cx, |b, stop| {
-        EndPanels::of(body, faces, &[], b, stop)
-    })?;
-    delete_ending(body, faces, &ends, &mut budget, cx)
+    told_if_refused(cx, |budget, cx| {
+        let ends = counted(budget, cx, |b, stop| {
+            EndPanels::of(body, faces, &[], b, stop)
+        })?;
+        delete_ending(body, faces, &ends, budget, cx)
+    })
 }
 
 /// Runs `f`, a read that charges `budget` itself, and notes what it charged in the scratch, so
@@ -2012,6 +2044,9 @@ fn plan(
         // side of either is clear (a bend's inside round, its outside one deleted; PF7800).
         if !faces.iter().any(|f| plan.opened.contains(f)) {
             let clear = chord::clear_of_rounds(body, &near, &faces, held, zone, work.tol);
+            near.retain(|f| !clear.contains(f));
+            meets.retain(|f| !clear.contains(f));
+            let clear = chord::clear_by_pieces(work, &near, &faces, &plan.wide)?;
             near.retain(|f| !clear.contains(f));
             meets.retain(|f| !clear.contains(f));
         }

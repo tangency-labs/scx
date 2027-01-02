@@ -1473,7 +1473,6 @@ impl Stop {
 impl Reader<'_> {
     /// The slot between two facing ends, where the blend reaches past it; `None` where it is not
     /// read or every line of the blend meets both walls.
-    #[allow(clippy::too_many_lines)]
     fn slot(
         &mut self,
         (a, b, way): (&End<'_>, &End<'_>, Way),
@@ -2763,7 +2762,10 @@ impl Reader<'_> {
 
     /// The prism the `chain` of floors makes with the walls, where the blend whose section lies
     /// within `corners` reaches past it.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one prism: the walls' lines, the floors' outline and the lid, each from the one before"
+    )]
     fn prism(
         &mut self,
         (a, way, corners): (&End<'_>, Way, &[Vec3]),
@@ -3698,6 +3700,7 @@ impl Slot {
                 .iter()
                 .map(|(f, p)| of(*f, *p))
                 .collect::<Option<Vec<_>>>()?,
+            either: Vec::new(),
             beyond: self.beyond,
             tolerance: self.fine,
             walls: self.chain.clone(),

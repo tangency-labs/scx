@@ -1327,12 +1327,28 @@ impl Blend {
         let rates = |b: &Self, ts: Ivl, radius: [f64; 4]| -> Option<([Ivl; 4], [Ivl; 4])> {
             let ov = station::over_box(b, ts, mid, radius, station::Held::Read)?;
             let c = feet_coefficients(b, ts, mid, &ov, Approach::Above, 2).ok()?;
-            let r: [Ivl; 4] = core::array::from_fn(|i| {
+            let mut r: [Ivl; 4] = core::array::from_fn(|i| {
                 c.get(i)
                     .and_then(|r| r.get(1))
                     .copied()
                     .unwrap_or_else(Ivl::whole)
             });
+            // At a spine knot the curvature can jump. Taking its hull before solving
+            // for the feet's rates can lose their sign (#4426). Keep the one root box
+            // proved over the whole crossing. Bound the crossed rate on each side of
+            // the knot in that box, including both one-sided limits at the knot.
+            let crossed = r.get_mut(index)?;
+            if crossed.mig() == 0.0 && !held.is_empty() && ts.lo < tj && tj < ts.hi {
+                let on = |part| {
+                    let home = ov.root.map(Ivl::mid);
+                    let local = station::at_box(b, part, home, ov.root, ov.held)?;
+                    let c = feet_coefficients(b, part, home, &local, Approach::Above, 2).ok()?;
+                    c.get(index)?.get(1).copied()
+                };
+                let lo = on(Ivl::new(ts.lo, tj))?;
+                let hi = on(Ivl::new(tj, ts.hi))?;
+                *crossed = crossed.meet(lo.hull(hi))?;
+            }
             r.iter().all(|v| v.is_finite()).then_some((r, ov.root))
         };
         let (below, above) = (

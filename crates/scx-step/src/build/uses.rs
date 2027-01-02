@@ -149,7 +149,7 @@ fn too_many(id: u64, what: Counted, count: usize, limit: usize) -> BuildError {
 }
 
 /// The bounds face `face` lists.
-fn bounds(ex: &Exchange, face: u64) -> &[Param] {
+pub(super) fn bounds(ex: &Exchange, face: u64) -> &[Param] {
     ex.get(face)
         .and_then(|f| {
             f.record("ADVANCED_FACE")

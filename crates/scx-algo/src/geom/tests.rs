@@ -91,6 +91,120 @@ fn three_oblique_planes_through_a_point_meet_there_in_any_order() {
     }
 }
 
+/// Asserts `q` is off each plane by at most 8 roundings of the sizes of `q` and of that
+/// plane's own point, and never more for the angle between the planes.
+fn assert_on(q: Point3, planes: &[Plane]) {
+    for plane in planes {
+        let size = q.to_vec().length() + plane.point.to_vec().length();
+        let off = plane.distance_to(q);
+        assert!(
+            off <= 4.0 * f64::EPSILON * size,
+            "{q:?} is {off:e} off {plane:?}, of size {size:e}"
+        );
+    }
+}
+
+/// Cramer's rule put this line `1.1e-12`, `2.6e-10`, `7.0e-9`, `3.0e-6` and `2.4e-4` off its
+/// planes: its rounding over the sine of their angle.
+#[test]
+fn the_line_of_almost_parallel_planes_is_on_both() {
+    for s in [1e-2, 1e-4, 1e-6, 1e-8, 1e-10] {
+        let a = Plane::new(p(300.1, 200.3, 100.7), unit(1.0, 2.0, 2.0));
+        let b = Plane::new(p(300.6, 200.05, 100.7), unit(1.0 + s, 2.0 - s, 2.0));
+        for (a, b) in [(a, b), (b, a)] {
+            let Some(PlanesIntersection::Line { point, .. }) = intersect_two_planes(&a, &b) else {
+                panic!("expected a line at {s:e}");
+            };
+            assert_on(point, &[a, b]);
+        }
+    }
+}
+
+/// The point of one plane is `1e7` away along that plane: only the distance from that plane
+/// feels it. Planes measured from that point would all be off by its rounding over the
+/// determinant.
+#[test]
+fn a_far_point_of_one_plane_does_not_move_the_common_point_off_the_others() {
+    for s in [1.0, 1e-3, 1e-6, 1e-9] {
+        let n1 = unit(1.0, 2.0, 2.0);
+        let n2 = unit(1.0 + s, 2.0 - s, 2.0);
+        let n3 = unit(-0.4, 0.1, 1.3);
+        let far = n1.cross(Vec3::new(0.3, -0.5, 0.8)) * 1e7;
+        let a = Plane::new(p(300.1, 200.3, 100.7) + far, n1);
+        let b = Plane::new(p(300.6, 200.05, 100.7), n2);
+        let c = Plane::new(p(299.8, 200.0, 101.1), n3);
+        for planes in [[a, b, c], [b, a, c], [c, b, a], [b, c, a]] {
+            let [x, y, z] = &planes;
+            assert_on(intersect_three_planes(x, y, z).unwrap(), &planes);
+        }
+    }
+}
+
+/// Cramer's rule written out, for planes whose normals are not almost dependent: the answer
+/// has its bits, and it is still on the planes.
+#[test]
+fn usual_planes_meet_in_the_bits_of_cramers_rule() {
+    let normals = [
+        unit(1.0, 2.0, 2.0),
+        unit(-0.4, 0.1, 1.3),
+        unit(0.7, -0.9, 0.2),
+        unit(0.9, 2.1, 2.3),
+        unit(-3.0, 0.5, -0.6),
+    ];
+    let points = [
+        p(300.1, 200.3, 100.7),
+        p(-12.9, 1.7e4, 3.3),
+        p(0.3, -0.01, 88.8),
+    ];
+    let mut usual = 0;
+    for a in normals {
+        for b in normals {
+            for c in normals {
+                let det = a.triple_product(*b, *c);
+                if det.abs() < 1.0 / 16.0 {
+                    continue;
+                }
+                usual += 1;
+                let [o1, o2, o3] = points;
+                let work = (o1.to_vec().dot(*a) * b.cross(*c))
+                    + (o2.to_vec().dot(*b) * c.cross(*a))
+                    + (o3.to_vec().dot(*c) * a.cross(*b));
+                let want = work / det;
+                let planes = [Plane::new(o1, a), Plane::new(o2, b), Plane::new(o3, c)];
+                let [x, y, z] = &planes;
+                let q = intersect_three_planes(x, y, z).expect("the planes meet");
+                let bits = [q.x, q.y, q.z].map(f64::to_bits);
+                assert_eq!(bits, [want.x, want.y, want.z].map(f64::to_bits));
+                for plane in planes {
+                    let size = q.to_vec().length() + plane.point.to_vec().length();
+                    assert!(plane.distance_to(q) <= 16.0 * f64::EPSILON * size);
+                }
+            }
+        }
+    }
+    assert!(usual >= 24, "{usual} triples are usual");
+}
+
+/// The planes of a box at any size, in any order and with the normals of either side, meet in
+/// the coordinates of its corner without rounding.
+#[test]
+fn axis_planes_meet_in_their_coordinates_exactly() {
+    let corner = p(0.1, -1e6 / 3.0, 7e-9);
+    let a = Plane::new(p(corner.x, 50.3, 1e8), UnitVec3::X);
+    let b = Plane::new(p(70.7, corner.y, -80.1), unit(0.0, -1.0, 0.0));
+    let c = Plane::new(p(-9e5, 0.3, corner.z), UnitVec3::Z);
+    for [x, y, z] in [
+        [a, b, c],
+        [a, c, b],
+        [b, a, c],
+        [b, c, a],
+        [c, a, b],
+        [c, b, a],
+    ] {
+        assert_eq!(intersect_three_planes(&x, &y, &z), Some(corner));
+    }
+}
+
 #[test]
 fn three_planes_with_a_common_direction_have_no_point() {
     // Two parallel planes.

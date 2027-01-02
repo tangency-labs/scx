@@ -205,7 +205,7 @@
 3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
 38749-chamfer-round-a-slanted-hole-rim#2 built - pin=built -
 38749-chamfer-round-a-slanted-hole-rim#6 built sampled pin=built owed=NurbsEdgeFoot differs=1e-4
-4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built - differs=1e-4
+4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built -
 4101-chamfer-tapered-plug-corners#3 built truth pin=built -
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 built sampled pin=built owed=TraceMargin
 4143-fillet-notch-rim-on-bspline-ramp#3 built truth pin=built -

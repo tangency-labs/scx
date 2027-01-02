@@ -355,7 +355,7 @@ struct Made {
 /// [`CornerError::Trim`] where a rail does not reach its new end;
 /// [`CornerError::Pcurve`] for a pcurve on an analytic face;
 /// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn corner(
     body: &Brep,
     plan: &Plan,
@@ -2257,7 +2257,7 @@ pub(crate) fn splits_buildable(
 /// [`ThreeTwoStep::Crossing`] where a crossing is missing, [`ThreeTwoStep::Section`] or
 /// [`ThreeTwoStep::Fill`] where a rib or the patch is not made, [`CornerError::Trim`] and
 /// [`CornerError::Pcurve`].
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn after(
     body: &Brep,
     plan: &Plan,

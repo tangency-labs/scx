@@ -672,11 +672,11 @@ fn a_chamfer_whose_edge_the_other_band_covers_is_still_built() {
     tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
 }
 
-/// Only the ends that meet are cut on the end face's plane: the wide chamfer's other end runs
-/// on across its short side to the square cap at that side's far corner (row `PF2702`), as
-/// the chamfer alone does, and leaves the stub past it.
+/// The wide chamfer's other end is wider than its short side, and past that side's far corner the body turns
+/// back: it is cut on the short side's plane too, and leaves no stub past the corner (#4681; a square cap
+/// there left 1.21 mm3 standing).
 #[test]
-fn the_far_end_of_a_chamfer_that_meets_another_keeps_its_cap() {
+fn the_far_end_of_a_chamfer_that_meets_another_leaves_no_stub() {
     let c = [
         [5.2, 4.8],
         [2.0, 5.5],
@@ -687,13 +687,7 @@ fn the_far_end_of_a_chamfer_that_meets_another_keeps_its_cap() {
         [10.0, -0.1],
     ];
     let picks = [(3, 1.8), (1, 3.1)];
-    // past the cap's plane, square to side 1 at the far corner c[0] of the short side
-    let (dx, dy) = (c[1][0] - c[2][0], c[1][1] - c[2][1]);
-    let band = clip(&c, |q| 3.1 - inside(&c, 1, q));
-    let past = clip(&band, |q| (q[0] - c[0][0]) * dx + (q[1] - c[0][1]) * dy);
-    let stub = integral(&past, |q| 3.1 - inside(&c, 1, q));
-    assert!(stub > 1.0);
-    tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks) + stub);
+    tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
 }
 
 /// A box's four tops at 2 after an upright chamfer of 1: every top's face is named by the edge
@@ -805,35 +799,44 @@ fn the_chamfers_of_a_wavering_rim_meet_across_the_sides_left() {
     }
 }
 
-/// Wavering rims not built yet: a rail runs past the whole side left and off its end face. They
-/// are refused by name, never built with a stub (2 to 98 mm3 over before row `PF7628`).
+/// Wavering rims whose rail runs past the whole side left and off its end face: the body turns back there, so
+/// the chamfer ends on that side's plane (#4681). They were refused, and before row `PF7628` built 2 to 98 mm3
+/// over.
 #[test]
-fn a_wavering_rim_whose_rail_leaves_its_end_face_is_refused() {
+fn a_wavering_rim_whose_rail_leaves_its_end_face_is_cut_on_its_plane() {
     for (n, d, ripple) in [
         (25, 1.4, 0.08),
         (28, 1.4, 0.12),
         (32, 1.4, 0.04),
         (36, 0.8, 0.08),
-        (40, 1.4, 0.12),
     ] {
         let (c, picks) = wavering(n, 2, d, ripple);
-        let stock = prism(&c, 10.0);
-        let edges = picks.iter().map(|&(i, _)| {
-            let (a, b) = (c[i], c[(i + 1) % n]);
-            edge_at(
-                &stock,
-                [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]), 10.0],
-            )
-        });
-        let ask = BlendAsk {
-            edges: edges.collect(),
-            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
-            section: Section::Chord,
-        };
-        let (doc, settings) = (Document::default(), Settings::new());
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let refused = blend_with(&stock, &[ask], &BlendOptions::default(), &mut cx).unwrap_err();
-        assert_eq!(refused.name(), "blend_unrolled", "{n} {d} {ripple}");
+        tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
     }
+}
+
+/// A wavering rim not built yet: a rail runs past the whole side left and off its end face. It is refused by
+/// name, never built with a stub.
+#[test]
+fn a_wavering_rim_whose_rail_leaves_its_end_face_is_refused() {
+    let (n, d, ripple) = (40, 1.4, 0.12);
+    let (c, picks) = wavering(n, 2, d, ripple);
+    let stock = prism(&c, 10.0);
+    let edges = picks.iter().map(|&(i, _)| {
+        let (a, b) = (c[i], c[(i + 1) % n]);
+        edge_at(
+            &stock,
+            [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]), 10.0],
+        )
+    });
+    let ask = BlendAsk {
+        edges: edges.collect(),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    };
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let refused = blend_with(&stock, &[ask], &BlendOptions::default(), &mut cx).unwrap_err();
+    assert_eq!(refused.name(), "blend_unrolled", "{n} {d} {ripple}");
 }

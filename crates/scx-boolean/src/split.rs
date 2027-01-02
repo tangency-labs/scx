@@ -183,7 +183,9 @@ pub enum SplitUnsupported {
     /// Two tools' cuts (by index, ascending) may cross on `face`, where the crossing is not
     /// answered: no closed form or planar crossing applies, and met in space the cuts run
     /// together over a stretch not proved to keep each within the coincidence of the other,
-    /// or the intersection does not take a cut's range or weights.
+    /// or the intersection does not take a cut's range or weights. Also where the cuts of a
+    /// planar face part so little that their order at a shared end was read the wrong way round
+    /// (the tools named are then the first two that cut the face).
     Crossing {
         /// The tools.
         tools: [usize; 2],

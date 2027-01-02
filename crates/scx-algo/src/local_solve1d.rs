@@ -1020,7 +1020,6 @@ impl<C: Converged1d> Run<'_, C> {
     }
 
     /// [`LocalSolve1d::solve`]'s iteration from the first evaluated value in `curr`.
-    #[allow(clippy::too_many_lines)] // upstream's one loop
     fn solve<E, F>(&mut self, f: &mut F, guess_t: f64) -> Result<Outcome<f64>, SolveError<E>>
     where
         E: EvalError,

@@ -161,7 +161,7 @@
 21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2#5 built truth pin=refused -
 21939-fillet-socket-rim-beside-a-channel-0-55-mm-out-r0-2#7 built truth pin=built -
 21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2#7 built truth pin=built -
-22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1#7 refused - pin=refused blend_too_large
+22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1#7 refused - pin=built blend_too_large
 22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1#5 built truth pin=built -
 22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1#5 built sampled pin=built owed=TraceAtSeam
 22694-fillet-rim-where-a-cone-and-a-cylinder-touch-along-a-line-r1#5 unsupported - pin=unsupported trace_round_fades (the round fades to nothing at (0.000000000000000000000000000000022579209350943167, 0.00000000000000202134343487911, 30), where the edge's faces touch: a fading round is not built)

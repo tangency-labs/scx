@@ -12,6 +12,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 
+use crate::error::SurfaceError;
 use crate::{Plane, Surface};
 
 /// Three times 64 ulps of 30 mm: the records' rounding the blend asks for.
@@ -151,6 +152,69 @@ fn a_bend_past_the_trim_under_the_cap_keeps_them_apart() {
         assert_eq!(along(&net(bend), &cap, &whole), None, "{bend}");
         assert_eq!(along(&cap, &net(bend), &uv(10.0, 0.0, 12.0, 4.0)), None);
     }
+}
+
+/// A flat net that turns back on itself past its end, but only away from the cap: over its far
+/// half `x = u - a u^2 / 2` with `a` from 0 to `bend`, so at 0.95 `x` turns at `u = 1 / 0.95`
+/// there.
+fn turning(bend: f64) -> Surface {
+    let row = |x: f64| [0.0, 0.5, 1.0].map(|y| [x, y, 1.0]);
+    let mut points = [row(0.0), row(0.5), row(1.0)].concat();
+    points[8][0] = 1.0 - 0.5 * bend;
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 3, points).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// A cap on the near half of [`turning`]'s net, where `x = u`, from its end at 1 to `to`.
+fn beside_the_turn(to: f64) -> Surface {
+    bilinear([
+        [1.0, 0.0, 1.0],
+        [1.0, 0.4, 1.0],
+        [to, 0.0, 1.0],
+        [to, 0.4, 1.0],
+    ])
+}
+
+/// The cap is no more than a rounding from the net wherever it goes: it is the fold alone that
+/// keeps them apart, and a cap that ends before it is taken.
+#[test]
+fn a_cap_on_a_net_that_folds_beside_it_is_not_taken() {
+    let whole = uv(0.0, 0.0, 1.0, 1.0);
+    assert!(along(&turning(0.0), &beside_the_turn(1.25), &whole).is_some());
+    assert!(along(&turning(0.95), &beside_the_turn(1.02), &whole).is_some());
+    assert_eq!(along(&turning(0.95), &beside_the_turn(1.25), &whole), None);
+}
+
+/// The distance is measured before the fold is looked for, so its boxes are paid for on a net that
+/// folds too: with one unit less, or a stop, that is what comes out, and not that the net folds.
+#[test]
+fn the_distance_from_a_net_that_folds_is_paid_for() {
+    let whole = uv(0.0, 0.0, 1.0, 1.0);
+    let (net, cap) = (turning(0.95), beside_the_turn(1.25));
+    let run =
+        |budget: &mut Budget, stop: &Stop| net.continued_along(&cap, &whole, WITHIN, budget, stop);
+    let mut all = Budget::new(1 << 20);
+    assert_eq!(run(&mut all, &Stop::new()), Ok(None));
+    // the last unit is a box's: the foot alone takes fewer
+    let mut foot = Budget::new(1 << 20);
+    net.map_from(&cap, whole.evaluate(0.5, 0.5), &mut foot, &Stop::new())
+        .unwrap()
+        .unwrap();
+    assert!(foot.used() < all.used());
+    assert_eq!(run(&mut Budget::new(all.used()), &Stop::new()), Ok(None));
+    let short = run(&mut Budget::new(all.used() - 1), &Stop::new());
+    assert!(
+        matches!(short, Err(SurfaceError::Exhausted(_))),
+        "{short:?}"
+    );
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        run(&mut Budget::unlimited(), &stop),
+        Err(SurfaceError::Stopped)
+    );
 }
 
 /// A net run on over one face and then over the next, the two as wide to a rounding: the second

@@ -581,20 +581,33 @@ fn a_result_on_its_limit_is_undecided() {
 }
 
 /// The point (1.1, 1.1, 1.1) 1e308 lies 1.1 √3 = 1.9 times 1e308 along the diagonal, past the
-/// largest number, 1.8e308: no bound is proved, and none is NaN.
+/// largest number, 1.8e308. That it is past it is proved, and so that it breaks any finite limit on
+/// its side; how far past is not, so no gap is finite, and none is NaN.
 #[test]
-fn a_result_past_the_largest_number_has_no_bounds() {
+fn a_result_past_the_largest_number_is_proved_past_it_and_no_further() {
     let far = Affine::translation(Vec3::splat(1.1e308));
     let still = chain(&[Link::Fixed(far)], 0);
-    for way in [1.0, -1.0] {
+    let (inf, most) = (f64::INFINITY, f64::MAX);
+    for (way, past, open) in [
+        (1.0, Ivl::new(most, inf), Ivl::new(-1.0, inf)),
+        (-1.0, Ivl::new(-inf, -most), Ivl::new(-inf, 1.0)),
+    ] {
         let along = Measure::Along(Vec3::splat(way));
         let (found, _) = range(&still, along, &[]);
-        assert_eq!(found.proved(), Ivl::whole());
+        assert_eq!(found.proved(), past);
         assert_eq!(found.highest.gap(), f64::INFINITY);
         assert_eq!(found.lowest.gap(), f64::INFINITY);
         assert_eq!(still.effects(along, &[]), Err(ChainError::TooLarge));
-        let open = verdict(&still, along, &[], Ivl::new(-1.0, 1.0));
-        assert!(matches!(open, Verdict::Undecided(_)), "{open:?}");
+        let broken = verdict(&still, along, &[], Ivl::new(-1.0, 1.0));
+        let Verdict::Outside(at) = &broken else {
+            panic!("the limits are broken: {broken:?}");
+        };
+        assert_eq!(at.value, past);
+        // With no limit on its side it is within, and a limit at the largest number is not decided.
+        let within = verdict(&still, along, &[], open);
+        assert!(matches!(within, Verdict::Within(_)), "{within:?}");
+        let edge = verdict(&still, along, &[], Ivl::new(-most, most));
+        assert!(matches!(edge, Verdict::Undecided(_)), "{edge:?}");
     }
     // At the largest number itself the enclosure reaches past it: the gap is infinite, not NaN.
     let last = chain(&[Link::Fixed(Affine::translation(X * -f64::MAX))], 0);

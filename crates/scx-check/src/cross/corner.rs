@@ -3754,7 +3754,11 @@ pub(super) fn runs_on(
 /// 0 where none). `bounds` are the two faces' boundary edges; `surfaces` the faces' surfaces
 /// as read here: each face's own, or a surface with exactly its points at the same
 /// parameters (a blend's placed net, row `PF1653`).
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ball's proof at a vertex: each step bounds the radius the next one reads"
+)]
 pub(super) fn local<'b>(
     corner_reads: &mut KeptCorners,
     body: &'b Brep,
@@ -5790,7 +5794,6 @@ fn seam_fills(
 /// each run proved past `reach + gap` of `A` in space) or the chart route (`chart` true: the
 /// face past each run read on its own chart, [`rest_read`], with the run's plane reach in
 /// `delta` for every cell).
-#[allow(clippy::too_many_lines)]
 fn pole_read_by(
     s: &Surface,
     p: &PoleFactor,

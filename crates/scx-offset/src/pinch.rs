@@ -158,7 +158,6 @@ type End = (EdgeId, FaceId, f64, Vec3);
 
 /// The corner whose wall is the face `w`, where the outset by `d` pinches its rims; `None`
 /// otherwise (see the module notes).
-#[allow(clippy::too_many_lines)] // one decision, read in order
 fn pinched_corner(body: &Brep, w: FaceId, d: f64, tol: f64) -> Option<Corner> {
     let cyl = scx_bodyq::cylinder_face(body, w).ok()?;
     let (origin, axis, rho) = (
@@ -555,7 +554,6 @@ fn arc_edge(
 /// square corner, each cylinder the end meridian in place of its part past the arc's end, the
 /// cylinders' common edge is cut at the apex, and the torus patch closes the three. `None`
 /// where any part of it is not found or the body does not finish.
-#[allow(clippy::too_many_lines)] // one construction, in order
 fn cornered(
     o: &Brep,
     corners: &[Corner],

@@ -1411,7 +1411,7 @@ fn beside(
 }
 
 /// [`gates`], a halt as `Some(Err)`.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn taken(
     body: &Brep,
     e: EdgeId,

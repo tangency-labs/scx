@@ -6,17 +6,19 @@
 //! on its recorded plate): a 42.5 x 20 x 27.5 plate closed by a half-round side (r10) with a
 //! blind r5 hole drilled in through that side, shelled 2 mm open at the far end, under
 //! Sample. Inside the shell, the trace where the hole's offset wall meets the arc side is
-//! decided by the march's sampled arm (`Decided` `MarchCert`), the offset faces' route after a
-//! refused splice is scx's retry (`Sampled` `ScxRetry`), the offset gate's crossing search reads
+//! decided by the march's sampled arm (`Decided` `MarchCert`), a trace's margin is read at samples
+//! (`Sampled` `TraceMargin`), the offset gate's crossing search reads
 //! the arc side's trim lifts at the pin's samples (`Decided` `GateLiftSampled`, row PF4905; this
 //! whole-body note records first, on the seam line at `x = 0, y = 20`),
 //! and a foot the shell's inner steps read on an edge they did not keep is stated at body
 //! level (`Sampled` `NurbsEdgeFoot`). Each family's op then runs on that body under Sample, and
-//! where it can, through the retried seam and the decided arc side, so the edges carrying the
+//! where it can, through the noted seam and the decided arc side, so the edges carrying the
 //! inner notes are rebuilt or cut away: the face offset, the draft, the hole, the pattern of
 //! holes and the path sweep's cut. Each result must state every note it holds once: on each
 //! entity whose record shows it, or once at body level where none does
-//! ([`reported_once`]), and keep the shell's three.
+//! ([`reported_once`]), and keep the shell's three. Until row PF14087 the shell was scx's retry
+//! after a refused splice (`Sampled` `ScxRetry`); the hole, whose wall comes out of the arc side, is
+//! now split off up front.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -40,14 +42,14 @@ use scx_rig::Operand;
 const OUTSIDE: Entity = Entity::Region(RegionId::OUTSIDE);
 const CASE: &str = "shell/cov-shell-plate-with-a-hole-through-its-arc-side.json";
 
-/// The shell's three notes: its inner march's decision, its retry, and the foot it read on
+/// The shell's three notes: its inner march's decision, a trace's margin, and the foot it read on
 /// an edge it did not keep.
 const SHELL: [Basis; 3] = [
     Basis::Decided {
         owed: Owed::MarchCert,
     },
     Basis::Sampled {
-        owed: Owed::ScxRetry,
+        owed: Owed::TraceMargin,
     },
     Basis::Sampled {
         owed: Owed::NurbsEdgeFoot,
@@ -185,12 +187,12 @@ fn face_at(b: &Brep, q: [f64; 3]) -> FaceId {
 }
 
 /// The note the shell's seam carries: its gate's (row PF4905), the first of its whole-body
-/// notes to record, on its first edge (the seam); the retry records on the next.
+/// notes to record, on its first edge (the seam).
 const SEAM: Basis = Basis::Decided {
     owed: Owed::GateLiftSampled,
 };
 
-/// A cut across the retried seam: the seam split in two, each piece still marked; the cut's
+/// A cut across the noted seam: the seam split in two, each piece still marked; the cut's
 /// own Boolean decides traces of its own beside the shell's, all under the one note.
 fn cuts_the_seam(out: &impl Outcome) {
     assert_eq!(warned_on(out, SEAM), 2, "the seam in two pieces");
@@ -198,7 +200,7 @@ fn cuts_the_seam(out: &impl Outcome) {
 }
 
 /// The hole of diameter 2 through the plate along `-y` at `x`, `z = 24` (between the cavity's
-/// roof and the bore): at `x = 0` it crosses the retried seam and the arc side.
+/// roof and the bore): at `x = 0` it crosses the noted seam and the arc side.
 fn hole_at(x: f64) -> scx_prismatic::Hole {
     scx_prismatic::Hole {
         at: Frame::new(p3([x, 20.0, 24.0]), -Vec3::Y, Vec3::X).unwrap(),
@@ -207,7 +209,7 @@ fn hole_at(x: f64) -> scx_prismatic::Hole {
     }
 }
 
-/// The shell itself: its inner decision and retry, and the foot read on an edge it did not
+/// The shell itself: its inner decision and the trace's margin, and the foot read on an edge it did not
 /// keep, each stated once; the foot at body level.
 #[test]
 fn the_shell_states_its_inner_notes_once() {
@@ -225,11 +227,10 @@ fn the_shell_states_its_inner_notes_once() {
             .iter()
             .any(|w| w.kind == foot && w.entity == OUTSIDE)
     );
-    assert!(on_an_edge(&s, SHELL[1]), "the retry on an edge");
     assert!(on_an_edge(&s, SEAM), "the gate's note on the seam");
 }
 
-/// The face offset: the top raised 1 mm, the seam carrying the retry rebuilt to the new top.
+/// The face offset: the top raised 1 mm, the seam carrying the gate's note rebuilt to the new top.
 #[test]
 fn the_face_offset_keeps_the_inner_notes_once() {
     let s = shelled();
@@ -251,7 +252,7 @@ fn the_face_offset_keeps_the_inner_notes_once() {
 
 /// The draft: the half-round side and the two flat sides tangent to it (one tangent chain;
 /// the side alone leaves a gap) drafted 2 degrees about their trace on the floor, pulled up:
-/// the cylinder becomes a cone, so the retried seam and the decided trace where the bore
+/// the cylinder becomes a cone, so the noted seam and the decided trace where the bore
 /// meets the side are made again.
 #[test]
 fn the_draft_keeps_the_inner_notes_once() {
@@ -277,7 +278,7 @@ fn the_draft_keeps_the_inner_notes_once() {
     assert!(warned_on(&done, SHELL[0]) > 1);
 }
 
-/// The hole: drilled through the retried seam, which it cuts in two; the hole's own Boolean
+/// The hole: drilled through the noted seam, which it cuts in two; the hole's own Boolean
 /// meets the arc side and the seam's plane.
 #[test]
 fn the_hole_keeps_the_inner_notes_once() {
@@ -304,7 +305,7 @@ fn the_pattern_keeps_the_inner_notes_once() {
 }
 
 /// The path sweep's cut: a circle of radius 1 swept along a straight cubic span across the
-/// plate at `x = 0`, `z = 24` and subtracted: the cut crosses the retried seam and the arc
+/// plate at `x = 0`, `z = 24` and subtracted: the cut crosses the noted seam and the arc
 /// side.
 #[test]
 fn the_sweep_cut_keeps_the_inner_notes_once() {

@@ -677,7 +677,9 @@ pub(crate) fn fits_past(
 /// folds across), the other sides are cut at the box too, and then, where it does still between
 /// the box and such a place (a foot chamfer that ends in a span a few micrometres wide, near the
 /// apex of its offset, row `PF12647`), every side. Each is a cut of the net as it was fitted, not of the
-/// one before. The first with no fold and no crease is taken, else the first with no fold; how far
+/// one before. The first with no fold and no crease is taken, else the first with no fold. Where none
+/// is, and the box ends on a sliver of a span that the source's own knots left at the net's end, the
+/// span before it runs on over the sliver ([`scx_surface::run_on_past_sliver`]). How far
 /// it moves the net, proved, is added to what the uses and edges state
 /// ([`Draft::recut_surface`]) and to the net's fit ([`fits_past`]). A net that cannot be cut so, or
 /// folds still, is left whole and the face named.
@@ -763,6 +765,18 @@ pub(crate) fn cut_past_folds(
                     best = Some((piece, seen));
                     if sound {
                         break;
+                    }
+                }
+            }
+            // The box ends on a sliver of a span, which no cut may leave out (row PF13824)
+            if folding && best.is_none() {
+                cx.stop.check().map_err(|_| crate::OffsetError::Stopped)?;
+                pay_for(n, budget)?;
+                let run = keep.and_then(|keep| scx_surface::run_on_past_sliver(n, keep).ok());
+                if let Some(piece) = run {
+                    let seen = Seen::of(&piece.net, budget)?;
+                    if !seen.folds {
+                        best = Some((piece, seen));
                     }
                 }
             }
@@ -3235,6 +3249,76 @@ mod tests {
         })
         .unwrap();
         (d.finish(&Document::default()).unwrap().0, id, whole)
+    }
+
+    /// Row PF13824: a face that goes on past the end of a net that turns back on its last 2e-8. The
+    /// span before that runs on over it, and what the uses state grows by how far the two nets part
+    /// where the face reads them, past the end too, several times as far as on the net itself.
+    /// (The sheet stands for the face a join wrote.)
+    #[test]
+    fn a_face_past_a_sliver_states_how_far_the_run_on_moves_it_there() {
+        use scx_num::cert::{Basis, Recorded};
+
+        let end = 1.0 + 2.0e-8;
+        let (out, back) = (1.0e-7, -1.0e-7);
+        let points = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 1.0],
+            [2.0 + out, 1.0 + out],
+            [2.0 + back, 1.0 + back],
+        ];
+        let points = (points.iter())
+            .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let short = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, end, end, end]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let far = end + 2.0e-8;
+        let part = Extent2d::from_bounds(0.0, 0.0, far, 1.0).unwrap();
+        let sheet = part_of(short.extended(part).unwrap(), part);
+        let id = sheet.faces().next().unwrap().id();
+        let whole = Surface::Nurbs(Arc::new(short.clone()));
+        let mut d = sheet.into_draft();
+        d.edit_face(id, |f| {
+            f.surface = whole.clone();
+            for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(1e-7)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+            }
+        })
+        .unwrap();
+        let doc = Document::default();
+        let sheet = d.finish(&doc).unwrap().0;
+        let faces = scx_brep::Changes::default().faces;
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let free = &mut Budget::unlimited();
+        let cut = cut_past_folds((&sheet, &faces), &[(id, whole)], free, &cx).unwrap();
+        assert_eq!(cut.folding, vec![]);
+        let body = cut.body.unwrap();
+        let face = body.face(id).unwrap();
+        let Surface::Nurbs(net) = face.surface() else {
+            panic!("{:?}", face.surface());
+        };
+        let at = |n: &NurbsSurface<3>| {
+            Point3::from_array(
+                n.point([far, 0.3], [scx_nurbs::Approach::Above; 2])
+                    .unwrap(),
+            )
+        };
+        let off = at(&short).distance(at(net));
+        assert!(off > 1.2445e-6, "{off}");
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let stated = u.bound.as_ref().unwrap().acc.length().mm();
+            assert!(stated >= 1e-7 + off && stated < 4.0e-6, "{stated}, {off}");
+        }
     }
 
     /// A net fitted for one face and read by two after a split: the piece under a new id is cut inside a

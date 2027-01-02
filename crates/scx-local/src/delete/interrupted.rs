@@ -419,6 +419,14 @@ fn pay_curve(work: &mut Work<'_, '_>, shape: &EdgeShape) -> Result<(), LocalErro
 /// points and those of the face's own surface.
 pub(super) fn pay_box(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
     let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
+    pay_face(work, face)
+}
+
+/// [`pay_box`] of `face`, which may be of another body than the one `work` is on.
+pub(super) fn pay_face(
+    work: &mut Work<'_, '_>,
+    face: scx_brep::Face<'_>,
+) -> Result<(), LocalError> {
     for u in face.uses() {
         pay(work)?;
         pay_curve(work, u.edge().shape())?;

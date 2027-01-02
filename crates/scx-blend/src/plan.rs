@@ -4862,6 +4862,10 @@ fn plan_ends(
 /// [`plan_ends`]'s plan, setting `tried` once a run lies off its edge's own faces or a
 /// roll-on piece rolls on again.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one plan: links, bridges, chains and corners, each read from the ones before"
+)]
 fn plan_body(
     body: &Brep,
     asks: &[BlendAsk],
@@ -7431,6 +7435,17 @@ fn end_at(
         if past
             && let Some(cause) = run.and_then(|r| r.walls_end(side))
             && let Some(&ask) = ctx.ask_of.get(&e)
+        {
+            return Err(PlanError::trace(ask, cause));
+        }
+        // nor one whose march stopped at the end of a wall not proved to carry it on, one rail
+        // still on its face, where two end faces meet: its other rail has not come to where the
+        // next wall takes it over, and a blend built on that unfinished line leaves too much
+        // (issue 4649)
+        if let Some(r) = run
+            && let Some(cause) = r.short_of_its_wall(side)
+            && let Some(&ask) = ctx.ask_of.get(&e)
+            && crate::runout::ends_on_two(body, v, e, &r.faces(), budget, stop)?
         {
             return Err(PlanError::trace(ask, cause));
         }
@@ -10300,7 +10315,11 @@ fn past_end_faces(
                 // the round stops, as in a request the crease trim takes
                 let size = (l.point - other.point).length();
                 if !convex(body, x, size, budget, stop)? {
-                    return Ok(false);
+                    let Some(&first) = near else {
+                        return Ok(false);
+                    };
+                    let ends = [first, l.onto()];
+                    return fills_to_both(body, bend_of, run, [l, other], ends, v, budget, stop);
                 }
                 let over = rolled.iter().any(|r| run.covers(r.edge));
                 return cut_in_turn(body, bend_of, (run, over), [l, other], x, v, budget, stop);
@@ -10311,6 +10330,87 @@ fn past_end_faces(
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
+}
+
+/// Row `PF14242`: whether a fill ends on both of `ends`, the flat end face at `v` and the flat one
+/// beyond it that `l` leaves onto across a hollow fold: two walls of an inner corner, their feet
+/// chamfered by different sizes. Each flat is carried on under the fill up to the line the two
+/// meet in. What a fill adds reaches the further of the two everywhere, where a cut at such a fold
+/// stops at the first.
+///
+/// So where
+/// - the edge that ends at `v` is the one asked there, straight, and hollow;
+/// - both end faces are planes, or nets proved to be one, and neither runs along the edge nor is square to
+///   it: a level end beside which the part rises is the end style's to decide (row `PF12983`);
+/// - their line, carried on, crosses the fill's section once, strictly between its rails.
+///
+/// The flats' heights along the edge differ by a linear function, zero on that line, so with the
+/// crossing between the rails each rail ends on its own flat, the further one there. A floor
+/// square to the edge beside one chamfer meets it in a line along the wall, which never comes
+/// under the fill: that end stays the chamfer's alone.
+#[allow(clippy::too_many_arguments)]
+fn fills_to_both(
+    body: &Brep,
+    asked: &BTreeMap<EdgeId, Bend>,
+    run: &Run,
+    ls: [&Leave; 2],
+    ends: [FaceId; 2],
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(false);
+    };
+    let mut on = None;
+    for x in vertex.edges().map(scx_brep::Edge::id) {
+        stop.check()?;
+        budget.charge(1)?;
+        if asked.contains_key(&x) && on.replace(x).is_some() {
+            return Ok(false);
+        }
+    }
+    let (Some(e), Some(Curve::Line(spine))) = (on, run.blend().spine().single()) else {
+        return Ok(false);
+    };
+    if !run.covers(e) || asked.get(&e) != Some(&Bend::Concave) {
+        return Ok(false);
+    }
+    let zone = body.resolution().zone().mm();
+    let d = spine.direction() * (1.0 / spine.direction().length());
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return Ok(false);
+    };
+    // along the edge, out of its end
+    let out = if d.dot(vertex.point() - curve.point(interval.mid())) > 0.0 {
+        d
+    } else {
+        -d
+    };
+    let reach = (ls[0].point - ls[1].point).length();
+    let mut planes = Vec::with_capacity(2);
+    for f in ends {
+        let Some((p, _)) = crate::flat::whole_plane(body, f, zone, budget, stop)? else {
+            return Ok(false);
+        };
+        let n = crate::chain::outward(body, f, Vec3::from(p.normal(Point2::ORIGIN)));
+        let Some(n) = n.filter(|n| n.dot(out) > 0.0) else {
+            return Ok(false);
+        };
+        if n.cross(out).length() * reach <= zone {
+            return Ok(false);
+        }
+        planes.push((n, p.frame().origin()));
+    }
+    let &[(n0, p0), (n1, p1)] = planes.as_slice() else {
+        return Ok(false);
+    };
+    let [a, b] = ls.map(|l| l.point);
+    // the height of each flat over a point, along the edge: their difference is linear across it
+    let (s0, s1) = (n0.dot(out), n1.dot(out));
+    let apart = |q: Point3| n0.dot(p0 - q) / s0 - n1.dot(p1 - q) / s1;
+    let (ha, hb) = (apart(a), apart(b));
+    Ok(ha.abs() > zone && hb.abs() > zone && (ha > 0.0) != (hb > 0.0))
 }
 
 /// Row `PF9585`: `l`, where it runs on over a hollow edge past the end of the blend beside `run` at `v`,

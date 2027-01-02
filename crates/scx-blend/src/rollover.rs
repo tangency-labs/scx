@@ -123,7 +123,6 @@ pub(crate) fn normal_at(s: &Surface, q: Point3) -> Option<Vec3> {
 }
 
 /// The plan's concave chain the second pass takes, read off the body (module docs).
-#[allow(clippy::too_many_lines)]
 fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, Vec<FaceId>)> {
     let chains = plan.chains();
     let first = chains.first()?;

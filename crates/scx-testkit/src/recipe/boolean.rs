@@ -242,6 +242,10 @@ fn grids(name: &'static str, n: u32, vertices: u32, edges: u32) -> Recipe {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "a list of recipes, one after the other"
+)]
 pub(super) fn recipes(res: f64) -> Vec<Recipe> {
     let mut v = Vec::new();
     let cube = block_at([0.0; 3], [10.0, 10.0, 10.0]);

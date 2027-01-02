@@ -2018,6 +2018,10 @@ impl Soup {
     }
 
     /// The raw offset of `ins` on `body`, `None` when a vertex is outside this build.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one raw offset: corners, faces and edges are placed, then what turned round is judged"
+    )]
     fn raw(
         body: &Brep,
         ins: &[In],

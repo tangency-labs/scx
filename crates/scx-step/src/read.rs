@@ -326,6 +326,10 @@ pub(crate) struct Whole {
 /// [`read`], and what it is made from. Of the tessellated solids, shells, wires and sets that
 /// others are left out of the meshes for, those that did not read with `reads`, where given, are
 /// taken for none.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one file read in order: the units, the representations, then the bodies"
+)]
 pub(crate) fn read_with(
     ex: &Exchange,
     opts: &ReadOptions,
