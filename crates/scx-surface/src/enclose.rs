@@ -2510,10 +2510,21 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d, cuts: u32) -> Opt
     // at its bound, and the partials let a search prove a part monotone (PF1689: a coil's
     // tight box halved every cell near its extremes down to the depth cap).
     if let Some(slopes) = definition_along(p, d, uv) {
-        return Some(Along {
-            range: range.narrowed(slopes.range),
-            ..slopes
-        });
+        let mut range = range.narrowed(slopes.range);
+        // An offset's base moved by its distance, which the two above may be wider than: the
+        // net's range by its bound however small the part is, the mean-value form by the
+        // partials of the normal's length. On an offset of a flat net it is the height itself,
+        // and without it a search for the box halved the whole face (#1593).
+        if let Definition::Offset(o) = p.definition()
+            && let Some(b) = o.moved_box(uv, cuts)
+        {
+            let (lo, hi) = (b.min(), b.max());
+            let r = d[0] * Ivl::new(lo.x, hi.x)
+                + d[1] * Ivl::new(lo.y, hi.y)
+                + d[2] * Ivl::new(lo.z, hi.z);
+            range = range.narrowed(r);
+        }
+        return Some(Along { range, ..slopes });
     }
     Some(Along {
         range,

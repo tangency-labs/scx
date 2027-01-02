@@ -48,7 +48,8 @@
 //! The tolerance is a thousandth of the body's coincidence zone (and never below the rounding
 //! of the entity's coordinates), so the box exceeds the true one by about that and by the
 //! entity's accuracy and the zone it is grown by, as `Face::bounding_box` is. It is met with
-//! that box, so it is never looser.
+//! that box, so it is never looser. Every search ends after a set number of cells (`Cells`, `Aim`),
+//! at the bound proved by then; how loose that is shows in what was reached ([`TightBox::inner`]).
 //!
 //! **Memo and work** (04 row 104; R8). The answer for an edge and for a face is kept in the
 //! caller's [`Scratch`] with the work it cost, in cells enclosed. The entry holds the full
@@ -60,8 +61,9 @@
 //! once, so a budget stops at the same place warm or cold. Only a finished answer is kept.
 //! The body is `&Brep` and nothing is written to it.
 
+use core::cmp::Ordering;
 use core::f64::consts::{PI, TAU};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
 use scx_base::hash::mix;
@@ -95,6 +97,16 @@ const TURN: Arcs = Arcs::turn(1.0);
 /// The most halvings of one cell before its range is taken as it is (a certified overshoot of
 /// a cell that small, never a silent cut).
 const MAX_DEPTH: u32 = 60;
+/// The cells one side's search of a face reads depth first ([`Cells`]).
+const CELLS: u32 = 4096;
+/// The cells it reads in all: so many, and so many more for each piece of its surface
+/// ([`pieces`]), as each may have a top of its own.
+const MOST_CELLS: u32 = 12_288;
+const PIECE_CELLS: u32 = 16;
+/// The cells one side's search of an edge reads at its tolerance, and then at each one wider
+/// ([`Aim`]).
+const SPANS: u32 = 65_536;
+const SPANS_MORE: u32 = 4096;
 /// How far past an end of its interval a conic's peak parameter still counts as inside
 /// ([`conic_peak`], [`turn_conic_max`]): its value there exceeds the end's by less than
 /// `r * 1e-18` (`r * 4e-17` in the quarter-arc parameter), below the rounding; counting a
@@ -137,7 +149,8 @@ pub fn tight_box(body: &Brep, e: Entity, cx: &mut Cx<'_>) -> Result<Extent3d, Bo
 /// tight box reports its float extremes (`tight_face_box`, not grown). Each side of `inner`
 /// is a coordinate of a point evaluated on the entity, so the true box holds `inner` up to
 /// the rounding of that evaluation, and `outer` holds the true box. A side found by the cells
-/// is within the search's tolerance of the outer side before growth; a face side whose cells
+/// is within the search's tolerance of the outer side before growth, or as far inside it as a
+/// search ended early left it; a face side whose cells
 /// are not proved inside the face's trims keeps the boundary's value, so `inner` is looser
 /// there than the true box, never larger.
 ///
@@ -1147,8 +1160,10 @@ impl Run<'_> {
         } else {
             stored_off(curve, iv)
         };
+        let mut aim = Aim::new(tol);
         while let Some((a, b, depth)) = stack.pop() {
             self.charge(1)?;
+            let tol = aim.next();
             let cell = Ivl::new(a, b);
             let r = value(curve.point_over(cell));
             let mid = 0.5 * (a + b);
@@ -1751,8 +1766,26 @@ impl Run<'_> {
                 }
             }
         };
-        let mut stack = vec![(uv, 0u32)];
-        while let Some((cell, depth)) = stack.pop() {
+        let mut cells = Cells::new(uv);
+        while let Some(next) = cells.next() {
+            let Waiting {
+                uv: cell, depth, ..
+            } = next;
+            if cells.farthest_first() {
+                if !cells.counted {
+                    self.charge(knots_read(face.surface()))?;
+                    cells.allow(pieces(face.surface(), uv));
+                }
+                // No cell that waits may reach farther than this one.
+                let near = next.most <= best || next.most <= lower.max(reached) + tol;
+                if near || cells.spent() {
+                    if !next.most.is_finite() {
+                        return Err(surf(()));
+                    }
+                    best = best.max(next.most);
+                    break;
+                }
+            }
             self.charge(1)?;
             // A cell that ends on a line where the slope may step is read past it, so a ridge
             // there is in the cell below it (PF10912).
@@ -1779,8 +1812,7 @@ impl Run<'_> {
                 if depth >= MAX_DEPTH || h0 == cell || h1 == cell {
                     return Err(surf(()));
                 }
-                stack.push((h1, depth + 1));
-                stack.push((h0, depth + 1));
+                cells.halved([h0, h1], depth, next.most);
                 continue;
             };
             if a.range.hi <= best {
@@ -1797,6 +1829,10 @@ impl Run<'_> {
                 continue;
             }
             let inside = side == Some(UvSide::Inside);
+            if cells.farthest_first() {
+                // The search may end before it takes a cell whole.
+                reach(&mut reached, &mut at, cell, inside);
+            }
             let (lo, hi) = (cell.min(), cell.max());
             let (w, h) = (hi.x - lo.x, hi.y - lo.y);
             let (su, sv) = (a.du.mag() * w, a.dv.mag() * h);
@@ -1843,8 +1879,7 @@ impl Run<'_> {
                 reach(&mut reached, &mut at, cell, inside);
                 continue;
             }
-            stack.push((c1, depth + 1));
-            stack.push((c0, depth + 1));
+            cells.halved([c0, c1], depth, a.range.hi);
         }
         // Enclosed once, and only where it passes the values known before.
         let held = at
@@ -1862,6 +1897,159 @@ impl Run<'_> {
             held,
         })
     }
+}
+
+/// The tolerance a search of an edge takes a cell whole at: the search's own for [`SPANS`] cells,
+/// then four times as wide, and again after every [`SPANS_MORE`]. An edge whose ranges stay wider
+/// than the tolerance however short the cell would be halved all over (#1593); so every search ends.
+/// Its outer side is proved at any tolerance.
+struct Aim {
+    tol: f64,
+    left: u32,
+}
+
+impl Aim {
+    fn new(tol: f64) -> Self {
+        Self { tol, left: SPANS }
+    }
+
+    /// The tolerance for the next cell.
+    fn next(&mut self) -> f64 {
+        if self.left == 0 {
+            (self.tol, self.left) = (4.0 * self.tol, SPANS_MORE);
+        }
+        self.left -= 1;
+        self.tol
+    }
+}
+
+/// A cell of a face not read yet.
+struct Waiting {
+    uv: Extent2d,
+    depth: u32,
+    /// An upper bound over it: that of the cell it is a half of.
+    most: f64,
+}
+
+/// By how far each may reach.
+impl Ord for Waiting {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.most.total_cmp(&other.most)
+    }
+}
+
+impl PartialOrd for Waiting {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Waiting {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Waiting {}
+
+/// The cells of a face a side's search has still to read. Depth first for [`CELLS`] cells, as few
+/// wait then. A face whose ranges stay wider than the tolerance however small the cell, or one with
+/// very many equal tops, is not done by then (#1593): from there the cell that may reach farthest
+/// is next, so that the side is never farther out than that one's bound, and the search can end
+/// once it has read [`Cells::most`] with the best bound that much work gives.
+struct Cells {
+    waiting: Vec<Waiting>,
+    /// Those that waited when the order changed, and since.
+    by_reach: BinaryHeap<Waiting>,
+    read: u32,
+    /// The most it may read.
+    most: u32,
+    /// Whether the surface's [`pieces`] are in it: only a search past [`CELLS`] counts them.
+    counted: bool,
+}
+
+impl Cells {
+    /// Of a face over `uv`.
+    fn new(uv: Extent2d) -> Self {
+        let most = f64::INFINITY;
+        Self {
+            waiting: vec![Waiting { uv, depth: 0, most }],
+            by_reach: BinaryHeap::new(),
+            read: 0,
+            most: MOST_CELLS,
+            counted: false,
+        }
+    }
+
+    /// Lets it read as many more as a surface with so many [`pieces`] each way may need.
+    fn allow(&mut self, [u, v]: [u32; 2]) {
+        let more = u.saturating_mul(v).saturating_mul(PIECE_CELLS);
+        self.most = self.most.saturating_add(more);
+        self.counted = true;
+    }
+
+    /// The halves of a cell of `depth` whose coordinate is at most `most`; the first is read first.
+    fn halved(&mut self, halves: [Extent2d; 2], depth: u32, most: f64) {
+        let [first, second] = halves;
+        for uv in [second, first] {
+            let depth = depth + 1;
+            self.waiting.push(Waiting { uv, depth, most });
+        }
+    }
+
+    /// Whether the last cell given is the one that may reach farthest.
+    fn farthest_first(&self) -> bool {
+        self.read > CELLS
+    }
+
+    /// Whether the last cell given is one more than the search may read.
+    fn spent(&self) -> bool {
+        self.read > self.most
+    }
+
+    fn next(&mut self) -> Option<Waiting> {
+        self.read = self.read.saturating_add(1);
+        if !self.farthest_first() {
+            return self.waiting.pop();
+        }
+        self.by_reach.extend(self.waiting.drain(..));
+        self.by_reach.pop()
+    }
+}
+
+/// The work of counting a surface's [`pieces`], paid before it: one for each knot of its net.
+fn knots_read(surface: &Surface) -> u64 {
+    if let Surface::Procedural(p) = surface
+        && let Definition::Offset(o) = p.definition()
+    {
+        return knots_read(o.base());
+    }
+    let Surface::Nurbs(n) = surface else {
+        return 2;
+    };
+    let along = |axis| n.knot_vector(axis).knots().len() as u64;
+    along(ParamAxis::U) + along(ParamAxis::V)
+}
+
+/// How many pieces with a formula each `surface` has over `uv`, along u and along v: a net's
+/// between its knots, and an offset's as its base's. Where they cannot be counted, 1.
+fn pieces(surface: &Surface, uv: Extent2d) -> [u32; 2] {
+    if let Surface::Procedural(p) = surface
+        && let Definition::Offset(o) = p.definition()
+    {
+        return pieces(o.base(), uv);
+    }
+    let (lo, hi) = (uv.min(), uv.max());
+    let across = |axis, a, b| {
+        let breaks = surface
+            .piece_breaks(axis, a, b)
+            .map_or(0, |cuts| cuts.len());
+        u32::try_from(breaks).unwrap_or(u32::MAX).saturating_add(1)
+    };
+    [
+        across(ParamAxis::U, lo.x, hi.x),
+        across(ParamAxis::V, lo.y, hi.y),
+    ]
 }
 
 /// What one interval Newton step on the coordinate's slope says of a cell ([`turning_step`]).
@@ -2688,6 +2876,56 @@ mod tests {
     };
 
     use super::*;
+
+    /// #1593: where no cell is ever done, the search reads depth first, then always the cell that
+    /// may reach farthest, and is spent after a number of cells that grows with the pieces.
+    #[test]
+    fn a_search_that_finds_no_end_reads_the_farthest_cell_and_is_spent() {
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        for pieces in [[1, 1], [4, 25]] {
+            let mut cells = Cells::new(whole);
+            cells.allow(pieces);
+            let mut read = 0_u32;
+            loop {
+                let cell = cells.next().unwrap();
+                if cells.spent() {
+                    break;
+                }
+                read += 1;
+                if cells.farthest_first() {
+                    assert!(cells.by_reach.iter().all(|c| c.most <= cell.most));
+                }
+                let reach = f64::from(read.wrapping_mul(7919) % 1000);
+                cells.halved([whole, whole], cell.depth, reach);
+            }
+            assert_eq!(read, MOST_CELLS + PIECE_CELLS * pieces[0] * pieces[1]);
+        }
+    }
+
+    /// #1593: the search of an edge whose ranges stay a hundred tolerances wide however short the
+    /// cell ends. It takes cells at its own tolerance for [`SPANS`] of them, and at 4, 16, 64 and
+    /// 256 times as wide a one from there, [`SPANS_MORE`] apart.
+    #[test]
+    fn a_search_of_an_edge_that_is_never_done_ends_at_a_wider_tolerance() {
+        let (tol, wide) = (1e-8, 1e-6);
+        let (mut aim, mut waiting, mut read) = (Aim::new(tol), 1_u32, 0_u32);
+        while waiting > 0 {
+            let now = aim.next();
+            if read < SPANS {
+                assert_eq!(now.to_bits(), tol.to_bits());
+            }
+            read += 1;
+            // Taken whole, or both halves wait.
+            waiting = if wide <= now {
+                waiting - 1
+            } else {
+                waiting + 1
+            };
+            assert!(read < 200_000);
+        }
+        let wider = SPANS + 3 * SPANS_MORE;
+        assert_eq!(read, 2 * wider + 1);
+    }
 
     /// Two arcs that meet at a double knot, at the control point `(h, 2, 0)` of weight 0.7: every
     /// other product `w P` is exact, so the curve's joint is off that point by the rounding of
