@@ -169908,7 +169908,7 @@ On an arc that place can lie past the closing extension, half the turn the arc l
 - `hole_rim_over_round`, R 10, hole at 10, chamfer 10, Prove: the twelve repeats are gone, two arcs of three each in two passes. The lab's whole case takes 5,011,691 units for 14,464,773 (Sample 1,222,923 for
   1,288,597), its body as before.
 - Test: scx-blend `rim_middle_over_round::a_chamfer_as_large_as_its_wall_is_high_is_not_traced_again_to_the_same_end` holds the work under 6 million units, and the volume to the mean of the sizes 0.001 to either side.
-  No test reaches the second rule (the same place asked twice) alone: here the first ends all four.
+  There the first ends all four. The decision itself (`trace::stands`) is pinned without a trace by `trace::tests::a_run_is_asked_on_only_where_it_may_come_further`.
 ## PF9183 as built (2026-12-25): the free curves and face-based surface models of a STEP file are read (PR #527, #427, #436)
 
 Not a port: scx's own, by maxwxyz. The pin reads neither entity.

@@ -659,8 +659,7 @@ impl Run {
     /// to, no nearer than `want`: asked on to `want` it would be held at the same place. Said for
     /// the turn shared between the two ends as it was for this run ([`crate::runout::turn_shared`]).
     fn turn_ended(&self, end: usize, want: f64) -> bool {
-        let short = |t: f64| if end == 0 { want > t } else { want < t };
-        (self.turn_end.get(end).copied().flatten()).is_some_and(|t| !short(t))
+        no_nearer(self.turn_end.get(end).copied().flatten(), end, want)
     }
 
     /// Per support, where the support is the pin's net of a closed chamfer on an offset
@@ -2295,6 +2294,32 @@ fn on_beside<'r>(
     Ok(out)
 }
 
+/// Whether `want` at the run's end `end` is no nearer the edge than the place `at` it came to.
+fn no_nearer(at: Option<f64>, end: usize, want: f64) -> bool {
+    at.is_some_and(|t| if end == 0 { want <= t } else { want >= t })
+}
+
+/// Whether a run asked on to `on` before and now to `want` would come no further at any end: each is
+/// asked for the very place again, or `ended` there, at the side of a wall's continued domain or at the
+/// farthest place its edge's turn lets a run come to. An end not asked now keeps the place it was asked.
+/// The second and the third hang on whether the two ends share the turn, so it has to be `shared`, or not,
+/// as it was. An end that stopped short of another place is asked: other lengths take other steps.
+fn stands(
+    want: [Option<f64>; 2],
+    on: [Option<f64>; 2],
+    shared: impl Fn([Option<f64>; 2]) -> bool,
+    ended: impl Fn(usize, f64) -> [bool; 2],
+) -> bool {
+    let asked_on = [want[0].or(on[0]), want[1].or(on[1])];
+    let as_before = shared(asked_on) == shared(on);
+    asked_on.iter().zip(&on).enumerate().all(|(end, (to, o))| {
+        to.is_none_or(|to| {
+            let [wall, turn] = ended(end, to);
+            wall || (as_before && (*o == Some(to) || turn))
+        })
+    })
+}
+
 /// The run `r` of the link of `ask`, started at `first`, with a rail that ran out at an open
 /// end short of its support's edge there run on until it crosses it (row `PT10b`,
 /// [`crate::runout::run_on`]), at most `most_on` times; and how far its ends ran on. Not where a
@@ -2335,17 +2360,9 @@ fn ran_on_out(
         // counts as asked: the two share an arc's open turn
         //
         // Nor where an end is asked on to the very place it was asked before, which is the same trace
-        // again, or came to the farthest place a turning edge lets a run be traced to (row PF14226).
-        // That place hangs on whether the two ends share the turn, so it has to be shared, or not, as
-        // it was. An end that stopped short of another place is asked: other lengths take other steps
-        let asked_on = [want[0].or(on[0]), want[1].or(on[1])];
-        let as_before = turn_shared(asked_on) == turn_shared(on);
-        let stays = |(end, (w, o)): (usize, (&Option<f64>, &Option<f64>))| {
-            w.or(*o).is_none_or(|to| {
-                r.walls_ended(end, to) || (as_before && (*o == Some(to) || r.turn_ended(end, to)))
-            })
-        };
-        if want.iter().zip(&on).enumerate().all(stays) {
+        // again, or came to the farthest place a turning edge lets a run be traced to (row PF14226)
+        let ended = |end, to| [r.walls_ended(end, to), r.turn_ended(end, to)];
+        if stands(want, on, turn_shared, ended) {
             break;
         }
         for (slot, w) in on.iter_mut().zip(want) {
@@ -22291,6 +22308,74 @@ mod tests {
             matches!(short, Err(TraceError::SpineOffWall { off, .. }) if off > 1e-4),
             "{short:?}"
         );
+    }
+
+    /// Row `PF14226`: which asks trace a run again, without one. At either end and however many turns on: the
+    /// very place asked before does not, nor one at or past the farthest place the turn allows; the next
+    /// double to either side of the first, the next one inward of the second, a turn farther with no such
+    /// place, and any ask that changes whether the ends share the turn do.
+    #[test]
+    fn a_run_is_asked_on_only_where_it_may_come_further() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        for turns in [0.0, 1.0, -3.0] {
+            let tv = [0.3, 0.3 + FRAC_PI_2].map(|t| t + turns * TAU);
+            // what an arc of a quarter leaves open
+            let gap = TAU - (tv[1] - tv[0]);
+            let shared = |on: [Option<f64>; 2]| crate::runout::turn_shared(Some(gap), tv, on);
+            for end in [0, 1] {
+                let out = if end == 0 { -1.0 } else { 1.0 };
+                let (near, far) = (tv[end] + 0.5 * out, tv[end] + 1.5 * out);
+                let (inward, outward) = if end == 0 {
+                    (
+                        f64::next_up as fn(f64) -> f64,
+                        f64::next_down as fn(f64) -> f64,
+                    )
+                } else {
+                    (
+                        f64::next_down as fn(f64) -> f64,
+                        f64::next_up as fn(f64) -> f64,
+                    )
+                };
+                let only = |t: f64| {
+                    let mut ask = [None; 2];
+                    ask[end] = Some(t);
+                    ask
+                };
+                let with =
+                    |cap: Option<f64>| move |e, to| [false, e == end && no_nearer(cap, e, to)];
+                // asked before, and it stopped short of a place no turn bounds
+                let again = |t| stands(only(t), only(near), shared, with(None));
+                assert!(again(near));
+                for t in [inward(near), outward(near), near + out * TAU] {
+                    assert!(!again(t), "{turns} {end} {t}");
+                }
+                // at the farthest place, asked on for the first time
+                let past = |t| stands(only(t), [None; 2], shared, with(Some(far)));
+                for t in [far, outward(far), far + out * TAU] {
+                    assert!(past(t), "{turns} {end} {t}");
+                }
+                assert!(!past(inward(far)));
+                // the other end, not asked now, was asked before: it keeps its place, and the two share
+                // the turn from now on, or share it no longer
+                let other = tv[1 - end] - 0.5 * out;
+                let both = |t: f64| {
+                    let mut ask = only(t);
+                    ask[1 - end] = Some(other);
+                    ask
+                };
+                assert!(shared(both(near)) && !shared(only(near)));
+                assert!(stands(only(near), both(near), shared, with(None)));
+                let mut lone = [None; 2];
+                lone[1 - end] = Some(other);
+                assert!(!stands(only(far), lone, shared, with(Some(far))));
+                let apart = far + out * gap;
+                assert!(!shared(both(apart)));
+                assert!(!stands(only(apart), both(far), shared, with(Some(far))));
+                assert!(stands(only(apart), both(apart), shared, with(None)));
+                // a wall's end doesn't hang on the turn
+                assert!(stands(only(apart), both(far), shared, |_, _| [true, false]));
+            }
+        }
     }
 
     /// Row `PF8817`: past a vertex another edge runs on from, a held chamfer's spine ends where its
