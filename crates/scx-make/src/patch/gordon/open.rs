@@ -1,18 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! Whether a surface placed again ([`super::again`]) lies open: it bends nowhere sharply back and
-//! doesn't run through itself (issue #4531).
+//! Whether a surface placed again ([`super::again`]) bends nowhere sharply back (issue #4531).
 //!
-//! It is read at the corners of [`CELLS`] by [`CELLS`] equal cells of its parameters, whatever knots
-//! it has, and only angles and the order of points are asked. So the answer depends neither on how
-//! finely the surface was refitted nor on its size.
+//! It is read at the corners of [`CELLS`] by [`CELLS`] equal cells of its parameters, whatever knots it
+//! has: the normals of two cells side by side, or corner to corner, are no more than a right angle apart.
+//! A hairpin is wider than a cell, or it is one step of the normal. Only angles are asked, so the answer
+//! depends neither on how finely the surface was refitted nor on its size.
 //!
-//! - **The bend.** The normals of two cells side by side, or corner to corner, are no more than a
-//!   right angle apart. A hairpin is wider than a cell, or it is one step of the normal.
-//! - **The crossing.** No triangle of a cell crosses one of another cell that it shares no corner
-//!   with. Cells that do share one can only meet by a bend as above.
-//!
-//! Both are readings at points, and no proof: a fold narrower than a cell may pass, and the full check
-//! of the body stays what it was. They only hand out less than was made.
+//! It is a reading at points and no proof: a fold narrower than a cell may pass, and the full check of the
+//! body stays what it was. It only hands out less than was made.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -23,27 +18,13 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::super::PatchError;
 use super::pace;
 
-/// The cells each way, a power of two.
+/// The cells each way.
 const CELLS: usize = 256;
 /// How many numbers a point of the surface costs to read, about.
 const POINT: usize = 32;
-/// How many numbers a pair of boxes costs to read, about.
-const BOXES: usize = 12;
-/// How far inside a triangle a side of another has to pass, as a share of it, to cross it.
-const INSIDE: f64 = 1e-9;
 
-/// The corners of the cells, row by row.
-struct Cells {
-    points: Vec<Point3>,
-    /// The boxes of `1, 2, 4, ..` by as many parts of the surface, the cells' own last.
-    boxes: Vec<Vec<[[f64; 3]; 2]>>,
-}
-
-/// A square part of the surface: its level in [`Cells::boxes`], its row and its column there.
-type Part = (usize, usize, usize);
-
-/// The parameters of `s` where it bends sharply back or runs through itself, if it does.
-pub(super) fn closes(
+/// The parameters of `s` where it bends sharply back, if it does.
+pub(super) fn bends(
     s: &NurbsSurface<3>,
     budget: &mut Budget,
     stop: &Stop,
@@ -64,11 +45,7 @@ pub(super) fn closes(
             points.push(Point3::from_array(p.map_err(PatchError::Surface)?));
         }
     }
-    if let Some(cell) = bent(&points, budget, stop)? {
-        return Ok(Some(uv(cell)));
-    }
-    let cells = Cells::new(points, budget, stop)?;
-    Ok(cells.crossed(budget, stop)?.map(uv))
+    Ok(bent(&points, budget, stop)?.map(uv))
 }
 
 /// The corner `[i, j]` of the cells in `points`.
@@ -125,138 +102,15 @@ fn bent(
     Ok(None)
 }
 
-/// The box that holds `a` and `b`.
-fn hull(a: [[f64; 3]; 2], b: [[f64; 3]; 2]) -> [[f64; 3]; 2] {
-    let each = |[a, b, c]: [f64; 3], [d, e, f]: [f64; 3], of: fn(f64, f64) -> f64| {
-        [of(a, d), of(b, e), of(c, f)]
-    };
-    let ([al, ah], [bl, bh]) = (a, b);
-    [each(al, bl, f64::min), each(ah, bh, f64::max)]
-}
-
-impl Cells {
-    fn new(points: Vec<Point3>, budget: &mut Budget, stop: &Stop) -> Result<Self, PatchError> {
-        pace::pay(budget, stop, 2 * points.len() * BOXES)?;
-        let empty = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-        let mut boxes = vec![
-            (0..CELLS * CELLS)
-                .map(|k| {
-                    let (i, j) = (k / CELLS, k % CELLS);
-                    [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
-                        .map(|(i, j)| corner(&points, i, j).to_array())
-                        .into_iter()
-                        .fold(empty, |b, p| hull(b, [p, p]))
-                })
-                .collect::<Vec<_>>(),
-        ];
-        let mut wide = CELLS;
-        while wide > 1 {
-            let half = wide / 2;
-            let of = |below: &[[[f64; 3]; 2]], i: usize, j: usize| {
-                below.get(i * wide + j).copied().unwrap_or(empty)
-            };
-            let next = boxes.last().map_or_else(Vec::new, |b| {
-                (0..half * half)
-                    .map(|k| {
-                        let (i, j) = (2 * (k / half), 2 * (k % half));
-                        [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
-                            .into_iter()
-                            .fold(empty, |h, (i, j)| hull(h, of(b, i, j)))
-                    })
-                    .collect()
-            });
-            boxes.push(next);
-            wide = half;
-        }
-        boxes.reverse();
-        Ok(Self { points, boxes })
-    }
-
-    /// Whether the boxes of two parts are apart.
-    fn apart(&self, a: Part, b: Part) -> bool {
-        let of = |(level, i, j): Part| self.boxes.get(level)?.get((i << level) + j);
-        let (Some([al, ah]), Some([bl, bh])) = (of(a), of(b)) else {
-            return true;
-        };
-        let past = |l: &[f64; 3], h: &[f64; 3]| l.iter().zip(h).any(|(l, h)| l > h);
-        past(al, bh) || past(bl, ah)
-    }
-
-    /// A cell that crosses another it shares no corner with.
-    fn crossed(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<[usize; 2]>, PatchError> {
-        let last = self.boxes.len().saturating_sub(1);
-        let four = |(level, i, j): Part| {
-            [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(a, b)| (level + 1, 2 * i + a, 2 * j + b))
-        };
-        let mut pairs: Vec<[Part; 2]> = vec![[(0, 0, 0); 2]];
-        while let Some([a, b]) = pairs.pop() {
-            if a == b {
-                if a.0 < last {
-                    pace::pay(budget, stop, BOXES)?;
-                    let parts = four(a);
-                    for (k, &p) in parts.iter().enumerate() {
-                        pairs.extend(parts.iter().skip(k).map(|&q| [p, q]));
-                    }
-                }
-                continue;
-            }
-            if self.apart(a, b) {
-                continue;
-            }
-            pace::pay(budget, stop, 4 * BOXES)?;
-            if a.0 < last {
-                for p in four(a) {
-                    pairs.extend(four(b).map(|q| [p, q]));
-                }
-                continue;
-            }
-            let (i, j) = (a.1, a.2);
-            if i.abs_diff(b.1).max(j.abs_diff(b.2)) > 1 && self.cells_cross([i, j], [b.1, b.2]) {
-                return Ok(Some([i, j]));
-            }
-        }
-        Ok(None)
-    }
-
-    /// The two triangles of a cell.
-    fn triangles(&self, [i, j]: [usize; 2]) -> [[Point3; 3]; 2] {
-        let [a, b, c, d] = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
-            .map(|(i, j)| corner(&self.points, i, j));
-        [[a, b, c], [a, c, d]]
-    }
-
-    fn cells_cross(&self, a: [usize; 2], b: [usize; 2]) -> bool {
-        let (a, b) = (self.triangles(a), self.triangles(b));
-        a.iter()
-            .any(|s| b.iter().any(|t| sides_cross(s, t) || sides_cross(t, s)))
-    }
-}
-
-/// Whether a side of the triangle `s` passes through the inside of `t`, from one side of it to the
-/// other.
-fn sides_cross(s: &[Point3; 3], t: &[Point3; 3]) -> bool {
-    let [a, b, c] = *t;
-    let n = (b - a).cross(c - a);
-    let least = INSIDE * n.dot(n);
-    let [p, q, r] = *s;
-    [(p, q), (q, r), (r, p)].into_iter().any(|(p, q)| {
-        let (from, to) = ((p - a).dot(n), (q - a).dot(n));
-        if from * to >= 0.0 {
-            return false;
-        }
-        let x = p + (q - p) * (from / (from - to));
-        [(a, b), (b, c), (c, a)]
-            .into_iter()
-            .all(|(e, f)| (f - e).cross(x - e).dot(n) > least)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
 
+    use super::super::{PatchRefusal, Turned};
     use super::*;
+
+    const ZONE: f64 = 1e-5;
 
     /// The curve through `points` (x, z) of a cubic with knots evenly spread, drawn 10 along y, all of
     /// it `k` times as large.
@@ -279,30 +133,67 @@ mod tests {
     }
 
     fn found(s: &NurbsSurface<3>) -> Option<[f64; 2]> {
-        closes(s, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        bends(s, &mut Budget::unlimited(), &Stop::new()).unwrap()
     }
 
-    /// A wall whose outline makes a loop crosses itself, one that turns round as far and passes itself
-    /// by does not, and a wall that comes back beside itself bends sharply where it turns within a
-    /// cell. The answer is the same at every size and with knots put in.
+    /// A wall that comes back beside itself bends sharply where it turns within a cell, and one that
+    /// turns round as far in a wide bend does not. The answer is the same at every size and with knots
+    /// put in.
     #[test]
-    fn a_loop_and_a_hairpin_are_found_at_every_size() {
-        let crossing = [[0.0, 0.0], [6.0, 0.0], [10.0, 6.0], [3.0, 8.0], [3.0, -4.0]];
+    fn a_hairpin_is_found_at_every_size() {
         let passing = [[0.0, 0.0], [6.0, 0.0], [10.0, 6.0], [3.0, 8.0], [3.0, 3.0]];
         let hairpin = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.001], [0.0, 0.001]];
-        for (points, closed) in [
-            (&crossing[..], true),
-            (&passing[..], false),
-            (&hairpin[..], true),
-        ] {
+        for (points, sharp) in [(&passing[..], false), (&hairpin[..], true)] {
             for k in [0.01, 1.0, 10.0, 1000.0] {
                 let s = wall(points, k);
-                assert_eq!(found(&s).is_some(), closed, "{points:?} {k}");
+                assert_eq!(found(&s).is_some(), sharp, "{points:?} {k}");
                 let mut fine = s;
                 for t in [0.11, 0.37, 0.371, 0.52, 0.93] {
                     fine = fine.insert_knot(ParamAxis::U, t, 1).unwrap();
                 }
-                assert_eq!(found(&fine).is_some(), closed, "{points:?} {k}, more knots");
+                assert_eq!(found(&fine).is_some(), sharp, "{points:?} {k}, more knots");
+            }
+        }
+    }
+
+    /// A place whose surface runs through itself is passed over, with the crossing along lines a quarter
+    /// and three quarters of the way, where the search for it has lines of its mesh, or beside them. One
+    /// whose loop doesn't reach itself is taken.
+    #[test]
+    fn a_place_whose_surface_crosses_itself_is_passed_over() {
+        let judged = |points: &[[f64; 2]], k: f64, swapped: bool| {
+            let s = wall(points, k);
+            let s = if swapped { s.swapped() } else { s };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            super::super::runs_on_open(&s, Turned::Refused, ZONE, &mut budget, &stop)
+        };
+        let looped = [[0.0, 0.0], [6.0, 0.0], [10.0, 6.0], [3.0, 8.0], [3.0, -4.0]];
+        let passing = [[0.0, 0.0], [6.0, 0.0], [10.0, 6.0], [3.0, 8.0], [3.0, 3.0]];
+        let along = |off: f64| {
+            [
+                [0.5625, -0.28125],
+                [-0.4375, 0.40625 + off],
+                [-0.4375, -0.40625],
+                [0.5625, 0.28125],
+            ]
+        };
+        let (on, above, below) = (along(0.0), along(1e-4), along(-1e-4));
+        for k in [0.01, 1.0, 10.0, 1000.0] {
+            for swapped in [false, true] {
+                for points in [&looped[..], &on, &above, &below] {
+                    let got = judged(points, k, swapped);
+                    assert!(
+                        matches!(
+                            got,
+                            Err(PatchError::Refused(
+                                PatchRefusal::SurfaceCrossesItself { .. }
+                            ))
+                        ),
+                        "{points:?} {k}: {got:?}"
+                    );
+                }
+                let got = judged(&passing, k, swapped);
+                assert!(got.is_ok(), "{k}: {got:?}");
             }
         }
     }
@@ -352,11 +243,11 @@ mod tests {
     #[test]
     fn the_look_is_paid_for_and_stops() {
         let s = wall(&[[0.0, 0.0], [6.0, 0.0], [10.0, 6.0], [3.0, 8.0]], 1.0);
-        let got = closes(&s, &mut Budget::new(1000), &Stop::new());
+        let got = bends(&s, &mut Budget::new(1000), &Stop::new());
         assert!(matches!(got, Err(PatchError::Exhausted(_))), "{got:?}");
         let stop = Stop::new();
         stop.set();
-        let got = closes(&s, &mut Budget::unlimited(), &stop);
+        let got = bends(&s, &mut Budget::unlimited(), &stop);
         assert!(matches!(got, Err(PatchError::Stopped)), "{got:?}");
     }
 }

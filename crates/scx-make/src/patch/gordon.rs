@@ -111,7 +111,7 @@
 //! A network that turns back with its sections at their places by length is placed again ([`again`],
 //! issue #4531), unless it is held or a tube, and refused where it turns back from every place. A
 //! surface placed again is also passed over where it bends by more than a right angle from one 1/256 of
-//! it to the next, or runs through itself ([`open`]): no curve asked for such a sheet. Placing again is
+//! it to the next ([`open`]): no curve asked for such a sheet. Placing again is
 //! a second fitting, proved against every curve as the first is, and a budget that ends in it is
 //! [`PatchError::Exhausted`].
 
@@ -1256,13 +1256,54 @@ fn runs_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), PatchError> {
-    if turned == Turned::FlatKept {
-        // its weights, its points twice and its thickness over them, and its knots' ends
-        pace::pay(budget, stop, 4 * surface.points().points().len())?;
-        if surface.is_planar(zone) {
-            return Ok(());
-        }
+    if flat_kept(surface, turned, zone, budget, stop)? {
+        return Ok(());
     }
+    clear_of_itself(surface, zone, budget, stop)
+}
+
+/// [`runs_on`] for a surface placed again, which no curve asked for: one that bends sharply back is
+/// refused too ([`open::bends`]).
+fn runs_on_open(
+    surface: &NurbsSurface<3>,
+    turned: Turned,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    if flat_kept(surface, turned, zone, budget, stop)? {
+        return Ok(());
+    }
+    clear_of_itself(surface, zone, budget, stop)?;
+    match open::bends(surface, budget, stop)? {
+        Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
+        None => Ok(()),
+    }
+}
+
+/// Whether `surface` is flat and the caller unfolds it.
+fn flat_kept(
+    surface: &NurbsSurface<3>,
+    turned: Turned,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PatchError> {
+    if turned != Turned::FlatKept {
+        return Ok(false);
+    }
+    // its weights, its points twice and its thickness over them, and its knots' ends
+    pace::pay(budget, stop, 4 * surface.points().points().len())?;
+    Ok(surface.is_planar(zone))
+}
+
+/// The two questions of [`runs_on`].
+fn clear_of_itself(
+    surface: &NurbsSurface<3>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
     if let Some(uv) = surface_turns_back(surface, budget, stop)? {
         return Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv }));
     }
@@ -1280,25 +1321,6 @@ fn runs_on(
             at: found.at,
             by: found.by,
         })),
-        None => Ok(()),
-    }
-}
-
-/// [`runs_on`] for a surface placed again, which no curve asked for: one that bends sharply back or
-/// runs through itself is refused too ([`open::closes`]).
-fn runs_on_open(
-    surface: &NurbsSurface<3>,
-    turned: Turned,
-    zone: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), PatchError> {
-    runs_on(surface, turned, zone, budget, stop)?;
-    if turned == Turned::FlatKept && surface.is_planar(zone) {
-        return Ok(());
-    }
-    match open::closes(surface, budget, stop)? {
-        Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
         None => Ok(()),
     }
 }
