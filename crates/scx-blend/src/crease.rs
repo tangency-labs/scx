@@ -7951,11 +7951,15 @@ fn end_cut(
                 Some(CornerKind::End(EndKind::AtSmooth { .. }))
             );
     // asked to stop there, it ends on the plane of the level top, one face or several, also where the top
-    // beside it comes to rise before the feet (row PF12983)
+    // beside it comes to rise before the feet (row PF12983). Where the top rises so flat that a rail, followed past
+    // the vertex, runs out before it comes to it, the end is the same one (#4598)
     if es.len() > 2
         && r.turned.is_none()
         && plan.stops_at(r.edge, v)
-        && plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::OnEndFace))
+        && matches!(
+            plan.corner(v).map(crate::Corner::kind),
+            Some(CornerKind::End(EndKind::OnEndFace | EndKind::RunsOut))
+        )
         && let Some(cut) = stopped_under_rise(body, &es, r, v, flats, tol, (&mut *budget, stop))?
     {
         return Ok(cut);

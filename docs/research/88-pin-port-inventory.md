@@ -182722,3 +182722,11 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF13919 as built (2027-01-01): an end under a wall that is nearly level above its bend (#4598)
+
+**Seen.** End walls at 80 degrees up to 1.5 and at 10 degrees above. A chamfer or round of 4 asked to stop was capped square to the edge at the bend, and one asked to run on was refused (`RiseNotCut`). At 30 degrees above the bend, or by 2.5, both were right.
+
+**Cause.** A contact line is followed past the end of its edge over a limited reach. Under so flat a wall it runs out before it comes to the wall, and the plan calls the end `EndKind::RunsOut` instead of `OnEndFace`. `crease::stopped_under_rise`, which stops a blend on the lower part's plane, was asked at `OnEndFace` only, so `narrow_end`'s square cap at the bend took the end. The run-on is joined to the blend that stops, and found none of its plane there.
+
+**Cure.** `stopped_under_rise` is asked at both kinds. It reads the part and the section, not how far the line was followed. The run-on and the rule before need no change of their own: with the stop right, the piece fits.

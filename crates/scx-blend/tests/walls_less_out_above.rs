@@ -374,38 +374,19 @@ fn lines_in_a_wall_s_planes_change_no_blend_in_any_style() {
     }
 }
 
-/// Under a wall that is nearly level above the bend some ends are not yet right (#4598): the parted wall gives the
-/// whole one's answer there as well.
+/// Under a wall that is nearly level above the bend (#4598) too.
 #[test]
 fn lines_change_nothing_under_a_nearly_level_wall() {
     let wall = bent(80.0, 10.0);
+    let whole = Block::both(&wall);
     for lines in [&[0.7][..], &[0.4, 0.9]] {
-        let blocks = [wall.clone(), with_lines(&wall, lines)].map(|w| Block::both(&w));
-        let bodies = blocks.each_ref().map(Block::body);
+        let parted = Block::both(&with_lines(&wall, lines));
         for kind in [
             Kind::Chamfer(2.5, 2.5),
             Kind::Chamfer(4.0, 4.0),
             Kind::Round(4.0),
         ] {
-            for ends in STYLES {
-                let [a, b] = [0, 1].map(|k| {
-                    taken(
-                        &blocks[k],
-                        &bodies[k],
-                        &[(-HALF, kind)],
-                        ends,
-                        Proofs::Prove,
-                    )
-                });
-                let case = format!("{lines:?} {kind:?} {ends:?}: {a:?} {b:?}");
-                match (a, b) {
-                    (Ok(a), Ok(b)) => {
-                        assert!((a.0 - b.0).abs() < 1e-6, "{case}");
-                        assert_eq!((a.1, a.2), (b.1, b.2), "{case}");
-                    }
-                    (a, b) => assert!(a.is_err() && b.is_err(), "{case}"),
-                }
-            }
+            same_as_whole(&whole, &parted, kind);
         }
     }
 }

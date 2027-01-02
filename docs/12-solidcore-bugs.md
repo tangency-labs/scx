@@ -11389,3 +11389,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run with every fix on): `LoopGapOpen`, `EdgeVanishes`, or `NotSolidBecause(PointersInvalid)`. Of 173 such shells with the ball's axis upright it builds 114, all right (the middle exactly on the edge among them), and refuses 59; none is wrong.
 - scx (PF12021): builds the sizes above, Full clean; with the middle on the edge or the corner and wall 1 or -1 also with the ball's poles and its seam in twelve places.
 - Row: none. Evidence: scx-offset `tests/ball_on_an_edge_shell.rs`.
+
+### `blend-capped-square-at-the-bend-of-a-leaning-end-wall`
+
+**A chamfer or round under an end wall that leans out, and further out above a bend lower than the blend, is cut off square to the edge at the bend.**
+- Input: a block 16 deep whose end walls lean out from (8, 0) at 80 degrees up to z = 1.5 and at 10 degrees from there up to z = 9, the same on both sides; its lower edge at y = -8 chamfered by 4.
+- Truth: by hand, 160.381199 is taken up to the walls, or 131.761642 up to the lower parts' planes carried on. By 2.5 it is 52.750021 or 50.918370.
+- solidcore (pin ad0b97bd24, run in the lab): 130.843273, and 50.859594 by 2.5: the block's length held from the bend on, neither of the two.
+- scx: the planes of the lower parts where the blend is asked to stop (`EndStyle::Square`), the walls where it is asked to run on (`RunOn`) or nothing is asked (`AsBefore`).
+- Evidence: scx-blend `tests/bent_end_walls.rs`. Public issues 3610 and 4598.
+- Row: PF13919.
