@@ -758,8 +758,9 @@ fn every_cell_of_two_nets_with_other_knots_both_ways_is_paid_for() {
             (Some([2.0, 1.0]), 9 * cells),
             // the product form has no bound at the last corner, quartered four times over; then points and weights
             (Some([1.0, 1e-17]), 9 * cells + 4 * 4 * 9 + 2 * 4 * cells),
-            // no exact scaling of the weights, so points and weights at once
-            (Some([4.0, 3e-308]), 2 * 4 * cells),
+            // no exact scaling of the weights (half the last is subnormal), so points and weights at once; the nets
+            // are about one apart, and one over that weight is still finite
+            (Some([2.0, 4e-308]), 2 * 4 * cells),
         ] {
             let (a, b) = (square(m, 1, corners), square(1, m, corners));
             let mut budget = Budget::unlimited();
