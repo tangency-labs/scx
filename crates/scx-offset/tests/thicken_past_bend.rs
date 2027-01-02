@@ -400,7 +400,7 @@ fn least_budget(sheet: &Brep, how: Thicken) -> u64 {
 /// Five more since PF12151: one for each edge, two seams and three circles, as the creases between
 /// flat faces on nets are looked for.
 /// Since PF12895 seven more are charged, one for the corners' slots and six for edges at them, as the bends
-/// of two walls of different heights are looked for. They are in the report, so beside the union's.)
+/// of two walls of different heights are looked for.)
 #[test]
 fn a_cup_thickened_past_its_bend_draws_on_one_budget() {
     let sheet = cup(4.0, 2.0, 10.0);
@@ -415,10 +415,8 @@ fn a_cup_thickened_past_its_bend_draws_on_one_budget() {
         })
     })
     .unwrap();
-    // the union's, and what looking for uneven bends was charged
-    let union = made.report.work;
-    assert!(union > 0);
+    // the union's 36 among them, and the report says them all
+    let told = made.report.work;
     let least = least_budget(&sheet, how);
-    assert_eq!(least, outer.used());
-    assert_eq!(least, 43_724 + union, "union {union}");
+    assert_eq!((least, outer.used(), told), (43_767, 43_767, 43_767));
 }

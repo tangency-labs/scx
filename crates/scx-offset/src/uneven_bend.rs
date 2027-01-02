@@ -221,7 +221,6 @@ pub(crate) fn thickened(
         made = joined(made, next, budget, nested, cx).map_err(|e| at_corner(e, first))?;
     }
     say_inside(body, &sides, reach, &mut made, budget, cx.stop)?;
-    made.report = made.report.plus_work(budget.used().saturating_sub(*nested));
     made.settle(cx.scratch, mark);
     Ok(made)
 }
@@ -387,7 +386,7 @@ impl Cut {
         let tools: Vec<Tool<'_>> = by.iter().map(Tool::Surface).collect();
         let cut = nested_in(budget, nested, cx, |cx| {
             split_faces(&self.sheet, &[face], &tools, cx)
-        });
+        })?;
         let cut = cut.map_err(|e| match e.kind() {
             ErrorKind::Cancelled => OffsetError::Stopped,
             ErrorKind::Exhausted => OffsetError::Exhausted,
@@ -449,7 +448,7 @@ impl Cut {
     ) -> Result<Done<Thickened>, OffsetError> {
         let mut made = nested_in(budget, nested, cx, |cx| {
             thicken_part(&self.sheet, how, join, UnevenBends::Refused, cx)
-        })?;
+        })??;
         if let Some(taken) = self.so_far {
             pay(entries(&taken) + entries(&made.changes), budget, cx.stop)?;
             made.changes = taken.then(made.changes, &made.body, |o| o);

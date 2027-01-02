@@ -173,15 +173,12 @@ fn meridian_solid(
         strips.extend(s);
     }
     let refs: Vec<&Region> = strips.iter().collect();
-    let before = budget.used();
     let union = match scx_planar::boolean(&refs, &[], RegionOp::Union, res, budget, cx.stop) {
         Ok(union) => union,
         Err(RegionBooleanError::Exhausted(_)) => return Err(Spent::Exhausted),
         Err(RegionBooleanError::Stopped) => return Err(Spent::Stopped),
         Err(_) => return Ok(None),
     };
-    // the report's work: the union's, as before (row `PF5878` keeps the measure)
-    let work = budget.used().saturating_sub(before);
     let made: Vec<&Region> = union
         .iter()
         .map(|p| &p.region)
@@ -234,7 +231,7 @@ fn meridian_solid(
     let Ok((brep, changes)) = transplant(body, &turned.body, &origins, cx) else {
         return Ok(None);
     };
-    Ok(Some(Done::new(brep, changes, Report::empty(work))))
+    Ok(Some(Done::new(brep, changes, Report::empty(0))))
 }
 
 /// Whether the sheet `body`, every face and edge about the axis through `o` along `a`
