@@ -27403,7 +27403,6 @@ fn meets_hollow(
         return Ok(false);
     };
     match crate::plan::convex(body, edge, ask.size.scale().mm(), budget, cx.stop) {
-        Ok(false) => Ok(false),
         Ok(true) => {
             let met = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
             let met: Vec<FaceId> = met.map(|f| f.face).filter(|f| f != face).collect();
@@ -27413,7 +27412,7 @@ fn meets_hollow(
         }
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
-        Err(_) => Ok(false),
+        Ok(false) | Err(_) => Ok(false),
     }
 }
 

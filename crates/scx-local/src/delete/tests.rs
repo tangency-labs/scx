@@ -5042,7 +5042,7 @@ fn a_cone_inside_a_rounded_corner_is_clear_of_the_heal() {
         .unwrap()
         .body;
     let face = |b: &Brep, kind: fn(&Surface) -> bool| {
-        let id = b.faces().find(|f| kind(f.surface())).map(|f| f.id());
+        let id = b.faces().find(|f| kind(f.surface())).map(Face::id);
         id.unwrap()
     };
     // the mouth is 3 wide on the top, its rim `gap` short of the round on the corner's diagonal
