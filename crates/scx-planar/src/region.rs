@@ -637,11 +637,11 @@ impl Region {
             pay(scan(l.segments.len())).map_err(Halt::Ended)?;
             check_degenerate(l, r)?;
         }
-        let pinches = if meet != Meet::Nowhere {
+        let pinches = if meet == Meet::Nowhere {
+            Vec::new()
+        } else {
             let segs: Vec<&[Segment]> = loops.iter().map(|l| l.segments.as_slice()).collect();
             crate::pinch::points(&segs)
-        } else {
-            Vec::new()
         };
         let mut rounded = Vec::new();
         let zones: &mut Zones<'_, E> = &mut |pair, _| Ok(walls.zones(r, pair));
