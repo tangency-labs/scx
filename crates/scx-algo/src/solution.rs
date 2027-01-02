@@ -686,10 +686,10 @@ pub(crate) const fn tie_scale(a: f64, b: f64) -> f64 {
 ///
 /// - [`SortKey::BySolutionValue`] and [`SortKey::ByFirstParameter`] compare the numbers as they
 ///   are. The other keys take two numbers as equal when they differ by less than about
-///   `1e-6` times one more than the larger of the two sizes, and then compare the next parameter. With three numbers, the first can
-///   equal the second and the second can equal the third, but the first can be less than the
-///   third. Solutions with such near numbers have an order that depends on the order in which
-///   they are added. At the edge of the band itself the keys differ:
+///   `1e-6` times one more than the larger of the two sizes, and then compare the next parameter.
+///   With three numbers, the first can equal the second and the second can equal the third, but the
+///   first can be less than the third. Solutions with such near numbers have an order that depends
+///   on the order in which they are added. At the edge of the band itself the keys differ:
 ///   [`SortKey::ByFirstTwoParameters`] does not take the two as equal there, the others do.
 /// - A duplicate that replaces a held solution keeps the place of the held one, although its
 ///   value can be a little different.
@@ -723,10 +723,12 @@ pub fn add_sorted<O: SolutionObject>(
                 .zip(&new.start.params)
                 .take(old.variables)
             {
-                let scale = tie_scale(o, n) * EFF_ZERO_SQRT;
-                if o > n + scale {
+                // the difference, not an end moved by the band: that end is rounded, and not
+                // alike in the two orders
+                let (apart, scale) = (o - n, tie_scale(o, n) * EFF_ZERO_SQRT);
+                if apart > scale {
                     return true;
-                } else if o < n - scale {
+                } else if apart < -scale {
                     return false;
                 }
             }
@@ -737,9 +739,8 @@ pub fn add_sorted<O: SolutionObject>(
             SortKey::ByFirstParameter => old.start.param(0) > new.start.param(0),
             SortKey::ByFirstTwoParameters => {
                 let (o0, n0) = (old.start.param(0), new.start.param(0));
-                let scale = tie_scale(o0, n0) * EFF_ZERO_SQRT;
-                o0 > n0 + scale
-                    || ((o0 - n0).abs() < scale && old.start.param(1) > new.start.param(1))
+                let (apart, scale) = (o0 - n0, tie_scale(o0, n0) * EFF_ZERO_SQRT);
+                apart >= scale || (apart.abs() < scale && old.start.param(1) > new.start.param(1))
             }
             SortKey::ByValueWithParameter => {
                 let scale = tie_scale(old_v, new_v) * EFF_ZERO_SQRT;
@@ -927,6 +928,55 @@ mod tests {
                 }
                 let got: Vec<f64> = v.iter().map(|s| s.start().param(1)).collect();
                 assert_eq!(got, [0.0, 2.0], "{key:?} {added:?}");
+            }
+        }
+    }
+
+    /// At the edge of the band the order is the same whichever is added first: one double inside it
+    /// all keys tie and the second parameter decides, one double outside none does. Exactly on it
+    /// only [`SortKey::ByFirstTwoParameters`] tells the two apart.
+    #[test]
+    fn the_edge_of_a_tie_is_the_same_whichever_is_added_first() {
+        const EDGE: f64 = 1.000_001_000_001e-6;
+        // one double outside, where the smaller number plus the band rounds up to the larger
+        let (a, b) = (1.506_805_419_921_875e-6, 5.068_039_131_164_549e-7);
+        let band = tie_scale(a, b) * EFF_ZERO_SQRT;
+        assert_eq!(
+            [a - b, b + band, tie_scale(EDGE, 0.0) * EFF_ZERO_SQRT],
+            [band.next_up(), a, EDGE]
+        );
+        // the two numbers, and whether the first-two key and the others tie
+        for (a, b, ties) in [
+            (a, b, [false, false]),
+            (EDGE.next_down(), 0.0, [true, true]),
+            (EDGE, 0.0, [false, true]),
+            (EDGE.next_up(), 0.0, [false, false]),
+        ] {
+            for (key, tie) in [
+                (SortKey::ByFirstTwoParameters, ties[0]),
+                (SortKey::ByAllParameters, ties[1]),
+                (SortKey::ByValueWithParameter, ties[1]),
+            ] {
+                // the greater number has the lower second parameter; mirrored, it is the smaller
+                for sign in [1.0, -1.0] {
+                    let pair = [[sign * a, 0.0], [sign * b, 2.0]];
+                    let want = if tie || sign < 0.0 {
+                        [0.0, 2.0]
+                    } else {
+                        [2.0, 0.0]
+                    };
+                    for added in [pair, [pair[1], pair[0]]] {
+                        // once with equal values, once with the first parameter as the value
+                        for by in [0.0, 1.0] {
+                            let mut v: Vec<Solution<Obj>> = Vec::new();
+                            for p in added {
+                                add_sorted(&mut v, &Solution::point(by * p[0], p), key).unwrap();
+                            }
+                            let got: Vec<f64> = v.iter().map(|s| s.start().param(1)).collect();
+                            assert_eq!(got, want, "{key:?} {by} {added:?}");
+                        }
+                    }
+                }
             }
         }
     }
