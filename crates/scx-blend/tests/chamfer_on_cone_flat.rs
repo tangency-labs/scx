@@ -333,6 +333,11 @@ fn a_chamfer_near_the_size_that_just_reaches_the_top_is_clean_or_refused_by_name
             for size in [LIMIT - 1e-5, 2.311_42, LIMIT, 2.311_43, LIMIT + 2e-5] {
                 let e = refused(size, &mut cx);
                 assert!(matches!(e, GeomError::TurnsBack { .. }), "{size}: {e:?}");
+                assert_eq!(
+                    e.to_string(),
+                    "the chamfer's edge turns back on itself close to the end of the part, and the \
+                     surface or an edge fitted there is not shown to be sound; a smaller chamfer may build"
+                );
                 assert_eq!(e.kind(), ErrorKind::Refused);
             }
             for size in [LIMIT + 5e-5, 2.312, 2.32, 2.6] {

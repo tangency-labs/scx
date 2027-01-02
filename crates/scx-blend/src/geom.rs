@@ -2157,8 +2157,8 @@ impl fmt::Display for GeomError {
                  support's edge there could not finish"
             ),
             Self::TurnsBack { .. } => f.write_str(
-                "the chamfer is too wide for how tightly its edge bends at the end of the part: it turns \
-                 back on itself there before it is clear of the end face",
+                "the chamfer's edge turns back on itself close to the end of the part, and the surface or \
+                 an edge fitted there is not shown to be sound; a smaller chamfer may build",
             ),
             Self::Grazes { gap, fits, .. } if *fits > 0.0 => write!(
                 f,
