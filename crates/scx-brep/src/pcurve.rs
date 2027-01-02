@@ -614,29 +614,49 @@ impl Draft {
         doc: &Document,
         kept: &mut KeptUses,
     ) -> Result<Vec<LoopRecord>, PcurveWriteError> {
+        let Ok(written) = self.exact_loops_paid(surface, loops, *doc, kept, &mut |_| {
+            Ok::<_, core::convert::Infallible>(())
+        });
+        written
+    }
+
+    /// [`Draft::exact_loops_kept`], `pay` asked for each use before it is resolved, and for each loop's
+    /// uses before they are placed.
+    fn exact_loops_paid<E>(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        doc: Document,
+        kept: &mut KeptUses,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<Vec<LoopRecord>, PcurveWriteError>, E> {
         let res = doc.resolution();
         let mut out = Vec::with_capacity(loops.len());
         for (lp, uses) in loops.iter().enumerate() {
             let mut items = Vec::with_capacity(uses.len());
             for &(edge, sense) in uses {
+                pay(1)?;
                 let key = (edge, sense == Sense::Forward);
                 if let Some(i) = kept.items.get(&key) {
                     items.push(i.clone());
-                } else {
-                    let i = self.item(
-                        surface,
-                        (edge, sense),
-                        uses,
-                        res,
-                        &mut Mode::Exact(&[], kept.proofs),
-                    )?;
-                    kept.items.insert(key, i.clone());
-                    items.push(i);
+                    continue;
+                }
+                let mut mode = Mode::Exact(&[], kept.proofs);
+                match self.item(surface, (edge, sense), uses, res, &mut mode) {
+                    Ok(i) => {
+                        kept.items.insert(key, i.clone());
+                        items.push(i);
+                    }
+                    Err(e) => return Ok(Err(e)),
                 }
             }
-            out.push(place_items(self, surface, lp, &items, res)?);
+            pay(uses.len())?;
+            match place_items(self, surface, lp, &items, res) {
+                Ok(placed) => out.push(placed),
+                Err(e) => return Ok(Err(e)),
+            }
         }
-        placed(surface, out)
+        Ok(placed(surface, out))
     }
 
     /// [`Draft::exact_loops`] for a face whose first loop is its outer loop: the same
@@ -942,6 +962,31 @@ impl Draft {
         let (surface, loops) = self.face_uses(face)?;
         let written = self.exact_loops_kept(&surface, &loops, doc, kept)?;
         self.set_uses(face, written)
+    }
+
+    /// [`Draft::write_pcurves`], the same records, `pay` asked before each use is read. A use's own
+    /// search for its gap has a limit of its own ([`gap_work`]).
+    ///
+    /// # Errors
+    ///
+    /// What `pay` answers; within, as [`Draft::write_pcurves`]. The face is unchanged on either.
+    pub(crate) fn write_pcurves_paid<E>(
+        &mut self,
+        face: FaceId,
+        doc: Document,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<(), PcurveWriteError>, E> {
+        let (surface, loops) = match self.face_uses(face) {
+            Ok(read) => read,
+            Err(e) => return Ok(Err(e)),
+        };
+        let mut kept = KeptUses::under(Proofs::Prove);
+        Ok(
+            match self.exact_loops_paid(&surface, &loops, doc, &mut kept, pay)? {
+                Ok(written) => self.set_uses(face, written),
+                Err(e) => Err(e),
+            },
+        )
     }
 
     /// `face`'s surface and its loops' edges and senses, for a writer.

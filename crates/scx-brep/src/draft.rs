@@ -26,6 +26,7 @@ mod reverse;
 mod rounding;
 mod split;
 mod transform;
+mod unsplit;
 
 pub(crate) use heal::{joined_bound, joined_geom, larger};
 

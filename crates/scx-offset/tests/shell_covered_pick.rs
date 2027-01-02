@@ -394,7 +394,10 @@ fn a_shell_refused_for_a_covered_pick_is_paid_for_with_the_one_made_after_it() {
     // refused shell of the first with 8 and 7 in the one made after it, 7 and 6 in the second's.
     // A unit for each of the 8 faces goes to the look for a round at a hole's rim, in each shell: twice in the
     // first, once in the second (row PF12382).
-    assert_eq!(told, [(1.25, 1586, 2192), (2.25, 1227, 1494)]);
+    // 30 are for its 18 edges and 12 corners, each looked at once for a split. 36 go to each gate asked, for
+    // the corners of the faces: whether an edge runs back there. Two in the refused shell of the first, one in
+    // the second's.
+    assert_eq!(told, [(1.25, 1688, 2294), (2.25, 1293, 1560)]);
 }
 
 /// Shells made by a route taken after the faces' offset was refused: the refused work is paid for with them. A pin that the wall

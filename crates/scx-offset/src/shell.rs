@@ -2790,9 +2790,10 @@ fn hollow_whole(
     };
     let source = lensed.as_ref().unwrap_or(body);
     // Faces split on one surface are one face of the cavity's source: a sliver the wall
-    // consumes goes with its split (the pin's merged offset, row PF3906, `crate::unsplit`).
+    // consumes goes with its split (the pin's merged offset, row PF3906, `crate::unsplit`), and an
+    // edge split where nothing else ends is one edge (row PF13947).
     let unsplit = if t < 0.0 && join == Join::Extend {
-        crate::unsplit::unsplit(source, opened, cx)
+        crate::unsplit::unsplit(source, opened, look, cx)?
     } else {
         None
     };

@@ -182,6 +182,7 @@ mod oval;
 #[cfg(test)]
 mod parted_whole_tests;
 mod past_tangent;
+mod piece_back;
 mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
@@ -3425,6 +3426,9 @@ pub(crate) struct Work<'a, 'b> {
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
+    /// The edges written the other way round for it ([`Work::inverted`]), read by
+    /// [`Work::turned_with_the_rest`].
+    pub(crate) inverted_edges: BTreeSet<EdgeId>,
     /// The extension distances a deletion's extended closure tries
     /// ([`crate::delete::Distances`]).
     pub(crate) distances: crate::delete::Distances,
@@ -4164,6 +4168,7 @@ impl<'a, 'b> Work<'a, 'b> {
             passing: false,
             stage: Stage::Final,
             cut: BTreeSet::new(),
+            inverted_edges: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         }
     }
@@ -5103,6 +5108,7 @@ impl Work<'_, '_> {
             self.on_own_branch(e, &new)?;
             edges.insert(e, new);
         }
+        self.turned_with_the_rest(&edges)?;
         self.turned_edges_stand(&edges)?;
         self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
@@ -8931,6 +8937,7 @@ impl Work<'_, '_> {
                     && (self.inverted(&faces, [v0, v1])
                         || self.stays_an_edge(e, &faces, [v0, v1])?)
                 {
+                    self.inverted_edges.insert(e);
                     curve = curve.reversed();
                     t0 = self
                         .feet

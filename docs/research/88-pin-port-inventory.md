@@ -182882,3 +182882,46 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 **Two bends.** The cap may also lie flush on the face `F` above the bend, which is the same end where the wall stays behind `F`. Where the wall comes out past `F`'s plane again within the section (75 degrees, 87 from 1.5 on, 40 from 2 on), that cap cut the blend on the middle part's plane. `comes_out` asks for that, and the blend then ends on `E`'s plane.
 
 **Kept.** Where the wall past `F` runs along the blended edge, `F` is the front of a narrower end and caps the blend flush, as PF8133 recorded it. A wall of 45, 90 and then 0 degrees is read so; with 10 for the 0 it is a wall that bends, and is refused where the blend passes the last bend (`PastSideEdge`).
+
+## PF13947 as built (01-01), issue #4667: a frame that closes to ridges, its ridges split on the way
+- **What was wrong:** a tapered extrusion that closes to ridges is made in stages, one for each height where a part of it closes. Each
+  stage leaves a vertex on every edge that runs on through it, where nothing else ends. An inward wall moves the top of such an edge
+  down, and where the top passes the split the piece above it has its ends in the other order. Between two planes beside an open face
+  `Work::inverted` wrote that piece the other way round: it ran back over the piece below it. 40 x 34 with corners of 3, a hole
+  10 x 10 with corners of 2, 29 high, narrowing by 25 degrees, wall 1.5, open at the drawn end: 3929.912825, the right volume, with
+  four such spikes.
+- **Why nobody noticed:** the result's gate asks whether faces and loops cross. The two pieces share the split vertex and touch from
+  there on, which is no crossing. Only the Full check asks for edges that overlap.
+- **Now, in the shell:** the cavity's source has each edge split where nothing else ends joined to one
+  (`scx-offset/src/unsplit.rs`), up front, where the two pieces are one curve running on, or lie on one line or one
+  conic that each has written for itself: in a tilted frame the stages' parabolas differ in the last digit. For those
+  `Draft::join_curves_at` runs the kept parabola on, its move bounded (`draft/curve_join.rs`, `onto_parabola`); it made a spline of
+  them, which has no exact trim on a cone, and the join was refused. Pieces of a hyperbola still are. An open face's edges keep their splits, and
+  so does a closed edge in two halves. The outer skin keeps the body's own edges. The cavity has fewer edges than before where the
+  body has such splits; its faces and its volume are the same. So the two pieces of a split edge outside do not each have an edge of
+  their own inside: nothing may count on finding one.
+- **One call** (`Draft::unsplit`, `scx-brep/src/draft/unsplit.rs`): the draft's edges are read once into a table of the edges at each
+  vertex, which every merge and join keeps. A run on one curve is joined at once and each face's pcurves are written once, at the end.
+  Every step is paid for before it is read, on the caller's balance, with its stop. Pieces on records of their own are still joined
+  pair by pair, each join rebuilding its two faces' loops: paid, and growing with the square of such pieces in a face. A search inside
+  one use's pcurve, or for how far one piece stands off one face, keeps its own limit and is not on the caller's balance.
+- **Now, in the replacement:** a piece written the other way round whose neighbour past such a vertex keeps its way is refused as
+  `EdgeVanishes`, naming the piece (`scx-local/src/replace/piece_back.rs`). A whole edge that turns, all its pieces with it, stays.
+- **Now, in the gate** (`scx-offset/src/runs_back.rs`): an edge that lies back along its neighbour in the loop, for more than ten times
+  what the two and their vertex are known to, is refused as a loop that crosses itself. Lying along it is meant to the rounding of
+  the coordinates there (16 units in the last place of the largest), neither to the resolution nor to a share of the length: the two
+  sides of a wedge 50000 long and 5.000005e-5 wide at its end are two sides, and a Thicken of a face with such a wedge is made.
+  Lines and conics only. Not seen: a piece that runs back moved aside by more than that rounding (tried from 1e-12 to 3e-6 in a
+  body of 10), spline copies even where they lie on each other exactly, and two edges between the same two vertices. `Scope::Feature`
+  and the Full check name the first two as `EdgesOverlap` and do not pass the third as clean; without a check they go out unseen.
+- **Pin:** refuses the issue's shell (`WallFolds`, asked at 51e1cc2332 with the same body made by a Boolean).
+- sampled: none. retries: none. slow-downs: each edge and vertex of an inward shell's body is read once, and each corner of an
+  offset body's faces, a unit of work each; the joins where there are any.
+- **Tables** against 51e1cc2332, volumes by an integral over the height with no kernel in it: 3600 shells of six frames (5 to 25
+  degrees either way, 12 and 29 high, walls 0.5 to 3, open at either end and closed, both modes): 8 faulty, 126 refused and 12 made by
+  a second try now right, none lost, 952 refused on both. 1008 in a tilted frame: 8 faulty and 44 refused now right, none lost.
+- **Still refused:** 15 degrees with a wall of 1.5 (`EndsPassed`: the hollow closes below the four small ends left on top), and spline
+  copies of a frame whose corners run out to a point (the net at the point), as before.
+- Tests: `scx-offset/tests/ridge_frame_shell.rs`: five frames open and four closed, both modes, upright and tilted; a roof with a
+  split hip; the refusal by name. `draft/curve_join.rs`: a parabola on two records. `runs_back/tests.rs`: what is seen and what
+  only the feature check has. `tests/thin_wedge_thicken.rs`: the clean sheets with a long wedge.
