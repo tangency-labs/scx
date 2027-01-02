@@ -14,13 +14,14 @@
 //!
 //! - **The flats come to a point** between the two sides: each has a corner that is on both their surfaces
 //!   ([`tip`]).
-//! - **The sides lose ground.** Each side's corner at the gap is a reentrant one, so its new edge runs on over
-//!   the side ([`loses`]). At a slot or a recess it runs on through the gap.
+//! - **The sides lose ground.** Where a side's run ends its corner is a reentrant one, so its new edge
+//!   runs on over the side ([`loses`]). At a slot or a recess it runs on through the gap, and at a bar
+//!   whose feet are rounded into the flat the corner is level.
 //! - **The sides cross over the gap**: between the two flats and on the blend's side of their plane
 //!   ([`cross_over`]). The sides of a plate pointed at both ends cross at the points alone.
-//! - **A blend was there.** Beside the flats a deleted face is neither a plane nor a cylinder, as no
-//!   blend along a curved edge is. Where a bar or a round bead stands on a flat whose sides do cross
-//!   over it, the flat is joined: either answer closes that gap.
+//! - **A blend was there.** Beside the flats at least one deleted face is neither a plane nor a cylinder.
+//!   Plane walls and a round bead are a bar's, and its flat is joined also where the sides do cross over
+//!   it. A bar with other walls is not told from a blend there, and the gap is refused.
 //!
 //! A pair that is not shown to be such ends is joined as it was. So is one whose flat lost its point to
 //! another cut, unless the cut's own corners stand on both sides, as they do between two tubes: these meet
@@ -29,20 +30,27 @@
 use std::collections::BTreeSet;
 
 use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_num::cert::Recorded;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use super::{Bound, Run, bound_use, gap_face, nth, out_reversed, pay, way_out};
+use super::{Run, bound_use, gap_face, out_reversed, pay, way_out};
 use crate::error::LocalError;
 use crate::replace::{Work, absent};
 
 /// Most steps [`cross_over`] takes to a point on both sides. Each step about squares the error.
 const MEET_STEPS: usize = 30;
 
-/// The least sine of the angle the sides cross at (2 degrees, as [`tips`](super::tips) has it): below it
-/// they lie on each other.
-const CROSSING_SINE: f64 = 0.034_899_496_702_500_97;
+/// The least sine of the angle the sides cross at. Below it they are one surface to what is read here; a
+/// mitre is told from one far under the 2 degrees [`tips`](super::tips) closes at.
+const CROSSING_SINE: f64 = 1e-4;
+
+/// The least sine of a corner that is reentrant and not level (2 degrees).
+const LEVEL_SINE: f64 = 0.034_899_496_702_500_97;
+
+/// Halvings of an edge that bring [`half_way`] near enough to start from.
+const HALVINGS: usize = 12;
 
 /// Whether the two `flats` are the ends of a deleted blend between the two `sides` (module docs). Each
 /// side comes with its spoke at the end of its run.
@@ -88,14 +96,15 @@ pub(super) fn are_ends(
             }
         }
     }
-    let from = middle(work, s0)?.zip(middle(work, s1)?);
+    let along = |p: Point3| (p - t0).dot(way) / way.dot(way);
+    let from = half_way(work, s0, &along)?.zip(half_way(work, s1, &along)?);
     let Some(from) = from.map(|(a, b)| a + (b - a) * 0.5) else {
         return Ok(false);
     };
     let Some(p) = cross_over(work, between, from)? else {
         return Ok(false);
     };
-    let at = (p - t0).dot(way) / way.dot(way);
+    let at = along(p);
     let above = |p: Point3| (p - plane.0).dot(plane.1);
     Ok(room[0] < at && at < room[1] && above(p) * above(from) > 0.0)
 }
@@ -123,24 +132,32 @@ fn place(work: &Work<'_, '_>, v: VertexId) -> Result<Point3, LocalError> {
     Ok(work.body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
 }
 
-/// A corner of the flat of run `r`, none of the gap's, that is on the surfaces of both faces `between`.
+/// A corner of the flat of run `r`, none of the gap's, that is on the surfaces of both faces `between`, to
+/// the tolerance or to what the corner states of itself.
 fn tip(
     work: &mut Work<'_, '_>,
     r: &Run,
     between: [FaceId; 2],
 ) -> Result<Option<Point3>, LocalError> {
     let face = (work.body.face(r.face)).ok_or_else(|| absent(r.face.into()))?;
-    let mut seen: BTreeSet<VertexId> = r.bounds.iter().flat_map(|b| [b.from, b.to]).collect();
+    let mut seen = BTreeSet::new();
+    for b in &r.bounds {
+        pay(work, 1)?;
+        seen.extend([b.from, b.to]);
+    }
     for u in face.uses() {
         pay(work, 1)?;
         for v in u.edge().ends() {
             if !seen.insert(v) {
                 continue;
             }
-            let p = place(work, v)?;
+            let corner = work.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            let p = corner.point();
+            let own = corner.accuracy().and_then(Recorded::stated);
+            let within = own.map_or(work.tol, |a| a.length().mm().max(work.tol));
             let mut on = true;
             for side in between {
-                on = on && side_at(work, side, p)?.is_some_and(|(off, _)| off.abs() <= work.tol);
+                on = on && side_at(work, side, p)?.is_some_and(|(off, _)| off.abs() <= within);
             }
             if on {
                 return Ok(Some(p));
@@ -173,7 +190,7 @@ fn loses(work: &mut Work<'_, '_>, r: &Run, spoke: EdgeId) -> Result<bool, LocalE
     } else {
         n
     };
-    Ok(back.cross(on).dot(n) > 0.0)
+    Ok(back.cross(on).dot(n) > LEVEL_SINE * back.length() * on.length())
 }
 
 /// How far `p` is from the surface of `side` along its normal, and that normal at the foot; `None` where the
@@ -197,16 +214,37 @@ fn side_at(
     }))
 }
 
-/// The middle of the edge in the middle of run `r`; `None` for a collapsed one.
-fn middle(work: &mut Work<'_, '_>, r: &Run) -> Result<Option<Point3>, LocalError> {
-    pay(work, 1)?;
-    let b: &Bound = nth(&r.bounds, r.bounds.len() / 2)?;
-    let e = bound_use(work.body, b)?.edge;
-    let edge = work.body.edge(e).ok_or_else(|| absent(e.into()))?;
-    Ok(match edge.shape() {
-        scx_brep::EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
-        scx_brep::EdgeShape::Collapsed => None,
-    })
+/// The place on run `r` half way from tip to tip, as `along` measures it: on the first of its edges whose
+/// ends are on either side of it. `None` where none has.
+fn half_way(
+    work: &mut Work<'_, '_>,
+    r: &Run,
+    along: &impl Fn(Point3) -> f64,
+) -> Result<Option<Point3>, LocalError> {
+    for b in &r.bounds {
+        pay(work, 1)?;
+        let e = bound_use(work.body, b)?.edge;
+        let edge = work.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        let (mut lo, mut hi) = (interval.min(), interval.max());
+        let first = along(curve.point(lo)) < 0.5;
+        if first == (along(curve.point(hi)) < 0.5) {
+            continue;
+        }
+        pay(work, HALVINGS)?;
+        for _ in 0..HALVINGS {
+            let mid = 0.5 * (lo + hi);
+            if first == (along(curve.point(mid)) < 0.5) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return Ok(Some(curve.point(0.5 * (lo + hi))));
+    }
+    Ok(None)
 }
 
 /// A point near `p` where the surfaces of the two `sides` cross: from `p` by the shortest step onto both
@@ -227,13 +265,14 @@ fn cross_over(
             return Ok(None);
         };
         let g = n0.dot(n1);
-        if n0.cross(n1).length() <= CROSSING_SINE {
+        let sine = n0.cross(n1).length();
+        if sine <= CROSSING_SINE {
             return Ok(None);
         }
         if h0.abs().max(h1.abs()) <= work.tol {
             return Ok(Some(p));
         }
-        let d = 1.0 - g * g;
+        let d = sine * sine;
         p = p - n0 * ((h0 - g * h1) / d) - n1 * ((h1 - g * h0) / d);
     }
     Ok(None)
@@ -394,7 +433,7 @@ mod tests {
     }
 
     /// Under faces of no plain kind, as a blend's are, the two flats are its ends where the sides cross over
-    /// them and run on over the gap. Each of the others lacks one thing.
+    /// them and run on over the gap.
     #[test]
     fn ends_are_told_from_the_pieces_of_a_face() {
         let says = |case: &Case, nets| read(case, nets, u64::MAX, &Stop::new()).0.unwrap();
@@ -407,10 +446,22 @@ mod tests {
         let slot = cut_elbow(false);
         assert_eq!(slot.1.len(), 3);
         assert!(!says(&slot, true));
-        // a block's sides have no corner in common
+        // a slab's sides are parallel
         let on_block = barred(slab, 0);
         assert_eq!(on_block.1.len(), 3);
         assert!(!says(&on_block, true));
+        // two ends leaning in by 1 in 4 cross 120 up, and the top has no corner on both
+        let leaning = barred(
+            |h| {
+                let off =
+                    |x: f64| block([x, 0.0, 0.0], Vec3::new(x.signum(), 0.0, 0.25), [200.0; 3]);
+                let cut = op(&slab(h), &off(25.0), BooleanOp::Subtract);
+                op(&cut, &off(-25.0), BooleanOp::Subtract)
+            },
+            0,
+        );
+        assert_eq!(leaning.1.len(), 3);
+        assert!(!says(&leaning, true));
         // a plate pointed at y = -20 and 20: its sides cross there alone
         let plate = barred(
             |h| {
