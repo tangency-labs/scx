@@ -70,6 +70,7 @@ mod nested;
 mod no_length;
 mod old;
 mod slivers;
+mod together;
 mod turned;
 #[cfg(test)]
 #[allow(
@@ -139,9 +140,24 @@ struct Reading<'a> {
 /// `cx.stop` was set before the build ended.
 pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     let made = on_body_budget(ex, body, cx, |cx, work, by_0_8| {
-        built(ex, body, cx, work, by_0_8)
+        as_written(ex, body, cx, work, by_0_8)
     })?;
     old::numbered(ex, body, &ReadOptions::default(), made, cx)
+}
+
+/// [`built`], with a word on open edges that lie on each other ([`together::edges_meet`]): the
+/// caller did not ask for them to be joined.
+fn as_written(
+    ex: &Exchange,
+    body: &ImportedBody,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+    by_0_8: Option<&mut Budget>,
+) -> Result<Built> {
+    let mut made = built(ex, body, cx, work, by_0_8)?;
+    made.notes
+        .extend(together::edges_meet(body, &made, cx, work));
+    Ok(made)
 }
 
 /// [`build`] on `work`.
@@ -177,13 +193,19 @@ fn built(
         uses = uses::count(ex, faces_of(body));
     }
     uses.within(body.entity)?;
+    let together = together::joined(ex, body, work, cx.stop)?;
+    let (body, apart) = together
+        .as_ref()
+        .map_or((body, &[][..]), |t| (&t.body, t.notes.as_slice()));
+    // By the rules of 0.8.0 the shells stay apart.
+    let since = repeated || together.is_some();
     let mut made = |proofs, cx: &mut Cx<'_>, work: &mut Budget| {
         let by_0_8 = by_0_8.as_deref_mut();
         let under = (None, None, both_ways);
         let (made, spline) = run_under(ex, body, cx, under, proofs, work, by_0_8);
         let built = made.and_then(|(body_out, mut parts)| {
-            parts.notes.splice(0..0, idle.iter().copied());
-            parts.read_since_0_8 |= repeated;
+            parts.notes.splice(0..0, idle.iter().chain(apart).copied());
+            parts.read_since_0_8 |= since;
             finished(ex, body, body_out, parts, None, cx, work)
         });
         (built, spline)
@@ -420,7 +442,8 @@ fn without_idle_voids(
 /// [`sew_within`] at that allowance: vertices and edges of different faces within it are one,
 /// each join certified, and a solid's result is oriented by the certified volume sign. What
 /// stays open past the allowance is [`BuildError::Stitch`] for a solid, and stays open (named
-/// in [`Built::stitch`]) for a sheet. A sheet whose faces cannot be sewn (a face refused when
+/// in [`Built::stitch`]) for a sheet. Each set of faces that closes is a solid in a surface model
+/// of several shells ([`together`]). A sheet whose faces cannot be sewn (a face refused when
 /// built alone) is the sheet as the file wrote it, built first (the pin's `surface_part`,
 /// noted [`Owed::PinRetry`]).
 ///
@@ -507,11 +530,22 @@ fn closing(
                     b.unsewn = Some(Box::new(e.why));
                     Ok(b)
                 }
+                // Shells that close as written are no less solid for what else is in the model.
+                Ok(sewn) if holds_solid(&b.body) && !holds_solid(&sewn.body) => {
+                    drop(cx.scratch.take_owed(mark));
+                    let why = |n: &Note| matches!(n, Note::ClosedNotSolid { .. });
+                    b.notes.extend(sewn.notes.into_iter().filter(why));
+                    Ok(b)
+                }
                 Ok(sewn) => Ok(sewn),
             }
         }
         r => r,
     }
+}
+
+fn holds_solid(b: &Brep) -> bool {
+    b.regions().any(scx_brep::Region::is_solid)
 }
 
 /// The phase in which the faces of a body, built each alone, are sewn.
@@ -572,7 +606,7 @@ fn close(
     let join = reach.fold(join, f64::min).max(zone);
     cx.trace.event(Event::Phase(SEWING));
     let faces = parts.faces.clone();
-    let (sewn, mut parts, report) = match sew_on(&exploded, parts, body.kind, join, cx, work) {
+    let (sewn, mut parts, report) = match together::sewn(body, &exploded, parts, join, cx, work) {
         Ok(made) => made,
         Err(why) => {
             let at = match &why {
@@ -588,11 +622,17 @@ fn close(
     parts.notes.splice(0..0, idle.iter().copied());
     parts.notes.extend(voids_not_held(body));
     parts.read_since_0_8 |= left.as_ref().is_some_and(|l| l.repeated);
-    finished(ex, body, sewn, parts, Some(report), cx, work).map_err(|why| {
-        let face = of_sheet.then(|| face_at(&why, ex, body, work, cx.stop));
-        let face = face.flatten();
-        NotClosed { why, face }
-    })
+    let mut made = match finished(ex, body, sewn, parts, Some(report), cx, work) {
+        Ok(made) => made,
+        Err(why) => {
+            let face = of_sheet.then(|| face_at(&why, ex, body, work, cx.stop));
+            let face = face.flatten();
+            return Err(NotClosed { why, face });
+        }
+    };
+    let open = together::stays_open(body, &made, work, cx)?;
+    made.notes.extend(open);
+    Ok(made)
 }
 
 /// Whether `n` entities may be looked through for the face a refusal is at: paid from `work` before
@@ -1836,7 +1876,7 @@ fn as_asked(
     if opts.close_gaps {
         closing(ex, body, cx, work, by_0_8)
     } else {
-        built(ex, body, cx, work, by_0_8)
+        as_written(ex, body, cx, work, by_0_8)
     }
 }
 

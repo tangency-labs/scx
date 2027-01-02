@@ -102,8 +102,9 @@
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
 //! [`ReadOptions::closing_gaps`] ([`build_closing_gaps`]): a body the file's topology leaves
 //! open is built a sheet per face and sewn within the file's allowance. A solid left open
-//! gives [`BuildError::Stitch`]. A sheet may retain open edges. A body that closes without
-//! stitching is built exactly as without the option.
+//! gives [`BuildError::Stitch`]. Faces of a surface model of several shells that close then are a
+//! solid, and the others stay a sheet with its open edges. A body that closes without stitching is
+//! built exactly as without the option.
 //!
 //! - **Proof accuracy** ([`ProvedTo`], [`ReadOptions::proving_to`]): how tight the build
 //!   proves each edge's gap to its faces. [`ProvedTo::Document`] (the default) proves every

@@ -29,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 10] = [
+const FILES: [Known; 11] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
@@ -157,6 +157,18 @@ const FILES: [Known; 10] = [
         gone: &[],
         kind: SolidOrSheet::Solid,
         faces: 3,
+    },
+    // A cube in three open shells of one model that share their edges. 0.8.0 kept the shells apart and
+    // refused the body; with its gaps closed or its faces kept as surfaces it gave the sheet of them.
+    Known {
+        name: "cube_in_open_shells",
+        text: include_str!("numbers_of_0_8/cube_in_open_shells.step"),
+        shells: &[&[247, 201], &[139], &[235, 179, 223]],
+        had: &[247, 201, 139, 235, 179, 223],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 6,
     },
 ];
 

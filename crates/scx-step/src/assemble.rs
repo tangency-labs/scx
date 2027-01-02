@@ -4264,7 +4264,7 @@ pub fn sew(
 /// [`BuildError::Stitch`] where the stitch refuses, or cannot close a solid.
 pub fn sew_on(
     exploded: &Brep,
-    mut parts: Assembled,
+    parts: Assembled,
     kind: SolidOrSheet,
     join: f64,
     cx: &mut Cx<'_>,
@@ -4274,6 +4274,22 @@ pub fn sew_on(
         SolidOrSheet::Solid => Want::AsSaved,
         SolidOrSheet::Sheet => Want::Sheets,
     };
+    sew_wanting(exploded, parts, want, join, cx, work)
+}
+
+/// [`sew_on`], for what `want` asks of the stitch.
+///
+/// # Errors
+///
+/// As [`sew_on`].
+pub(crate) fn sew_wanting(
+    exploded: &Brep,
+    mut parts: Assembled,
+    want: Want,
+    join: f64,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<(Brep, Assembled, StitchReport)> {
     let sewn = cx
         .metered(work, |cx| {
             sew_within(exploded, Length::from_mm(join), want, cx)

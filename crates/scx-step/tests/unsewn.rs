@@ -321,9 +321,11 @@ fn a_sheet_whose_sewing_is_refused_says_why_and_at_which_face() {
         assert!(matches!(*why, BuildError::Stitch(_)), "{why:?}");
         assert_eq!((why.kind(), why.name()), (kind, name), "{why}");
 
-        // Without the option nothing is sewn, and there is nothing to say.
+        // Without the option nothing is sewn, and only that edges lie on each other is said.
         let b = body_of(&text, &ReadOptions::default()).unwrap();
-        assert!(b.unsewn.is_none() && b.notes.is_empty(), "{:?}", b.notes);
+        assert!(b.unsewn.is_none());
+        let meet = |n: &Note| matches!(n, Note::OpenEdgesMeet { .. });
+        assert!(b.notes.iter().all(meet), "{:?}", b.notes);
     }
 }
 

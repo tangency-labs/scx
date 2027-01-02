@@ -103,6 +103,7 @@ const UNIT: u64 = 1;
 /// it is material in that void. In a solid's material, or with a solid or another sheet in its
 /// own, it is refused ([`NestingPending::Buried`](crate::NestingPending::Buried)); one that only
 /// crosses a solid is kept whole beside it, as two solids are, for the check to find.
+/// [`Want::EachClosed`] does the same for a closed set beside open sheets, with no solid among them.
 ///
 /// # Errors
 ///
@@ -658,6 +659,9 @@ fn pass(
                 }));
             }
         }
+    } else if want == Want::EachClosed && !(left.is_empty() && b.closed()) {
+        // The sheets that close on their own beside those that stay open.
+        b.fill_beside(&left, cx, budget)?;
     }
     // A joined pair's sampled test and gap (`Owed::JoinMatch`, `Owed::JoinedGap`) are owed
     // on its edge, a sampled test that joined nothing on the body.
@@ -680,7 +684,7 @@ fn pass(
     };
     let orient = match want {
         Want::Solid => given.is_none(),
-        Want::Closed => sheets_only && edges.left.is_empty() && b.closed(),
+        Want::Closed | Want::EachClosed => sheets_only && edges.left.is_empty() && b.closed(),
         _ => false,
     };
     let (mut body, changes) = if orient {

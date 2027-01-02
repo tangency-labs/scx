@@ -3,8 +3,8 @@
 //! [`Numbering::V0_8`]. 0.8.0 refused some bodies that are read now: an edge with a wide gap, a
 //! cone written from past its apex, a `FACE` of polygons, a face of no area beside a chain, an edge
 //! over the gap of an open rim, a short edge at the joint of one, a wall of no width along a closed spline, closed shells of one model
-//! that touch. Read as surfaces, such a body was the sheet of those of its
-//! faces that build alone, and they had the numbers 0, 1, 2 and so on. Which ones these are only a
+//! that touch, open shells of one model that share edges. Read as surfaces, such a body was the sheet of
+//! those of its faces that build alone, and they had the numbers 0, 1, 2 and so on. Which ones these are only a
 //! build says. Other surfaces it read as another kind, and a small rim as a point, as far as the
 //! file's stated accuracy went, and which faces that left only a build says too. So the body is built
 //! a second time by the reader's rules of 0.8.0
@@ -725,14 +725,17 @@ mod tests {
             // A void listed again with faces of its own is `Unused`, as one in another void is.
             Note::WideGap { .. }
             | Note::RepeatedVoidLeftOut { .. }
-            | Note::EndsKeptApart { .. } => Since::Again,
+            | Note::EndsKeptApart { .. }
+            | Note::ShellsStayOpen { .. } => Since::Again,
             Note::OutsideVoidLeftOut { .. } | Note::VoidInVoidLeftOut { .. } => Since::Unused,
             Note::VoidNotInside { .. }
             | Note::VoidsNotPlaced { .. }
             | Note::VoidsNotApart { .. }
             | Note::VoidsNotHeld { .. }
             | Note::HollowOnWall { .. }
-            | Note::NotSewn { .. } => Since::Told,
+            | Note::NotSewn { .. }
+            | Note::OpenEdgesMeet { .. }
+            | Note::ClosedNotSolid { .. } => Since::Told,
             Note::LocalRefinementLost { .. }
             | Note::CurveRefinementLost { .. }
             | Note::TurnedFace { .. }
