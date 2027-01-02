@@ -922,9 +922,10 @@ impl Shoot<'_> {
     /// Whether an offset's geodesic may end at `uv`, taken into the box ([`Shoot::inside`]): no
     /// farther past a side than [`Shoot::past`] says. Settled, the surface is proved to run no
     /// farther than that from `uv` back to the side ([`Shoot::runs_to`]): to the side's point at the
-    /// same other parameter, or on a sheet slanted to the side to the one square to it. The speed
+    /// same other parameter, or on a sheet slanted to the side to the one square to it; past two sides
+    /// to the corner, or to the point of either side square to it. The speed
     /// across the side at `uv` alone does not tell: it may fall to nothing on the way out.
-    // perf: a point, a jet and up to four enclosures more, only for an end outside the box.
+    // perf: a point, a jet and up to four enclosures more (six past a corner), only for an end outside the box.
     fn may_end(&self, uv: Point2) -> bool {
         if self.past == PastSide::Read {
             return true;
@@ -947,13 +948,10 @@ impl Shoot<'_> {
                 .filter(|x| x.is_finite())
                 .unwrap_or(0.0)
         };
-        // past both, the nearest is taken to be the corner
-        let square = match (at.x == uv.x, at.y == uv.y) {
-            (true, false) => Point2::new(at.x + along(1, 0), at.y),
-            (false, true) => Point2::new(at.x, at.y + along(0, 1)),
-            _ => return false,
-        };
-        self.runs_to(uv, in_box(square))
+        // on each side it is past: the corner is not the nearest point of a slanted one
+        let square = |past: bool, to: Point2| past && self.runs_to(uv, in_box(to));
+        square(at.y != uv.y, Point2::new(at.x + along(1, 0), at.y))
+            || square(at.x != uv.x, Point2::new(at.x, at.y + along(0, 1)))
     }
 
     /// Whether the surface is proved to run no farther than the settling distance from `from` to

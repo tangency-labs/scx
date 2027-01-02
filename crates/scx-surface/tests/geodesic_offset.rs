@@ -1369,6 +1369,62 @@ fn an_end_past_a_slanted_sheets_side_is_measured_square_to_it() {
     }
 }
 
+/// The flat sheet `(u - 6v, v, 0)`, an end past both sides at the corner `(0, 0)`: the corner is not the
+/// sheet's nearest point there, one of the sides is. An end 8e-7 from either side is built at a
+/// tolerance of 1e-5, 4.1e-6 and 3e-6 from the corner as it is, and one farther than 1e-6 from both is
+/// not. The same at each corner of the parameter box and with the parameters changed over.
+#[test]
+fn an_end_past_a_corner_is_measured_to_each_side() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    for turn in 0..8 {
+        let [back_u, back_v, swapped] = [1, 2, 4].map(|bit| turn & bit != 0);
+        let pole = |i: usize, j: usize| {
+            let (i, j) = if swapped { (j, i) } else { (i, j) };
+            let u = if (i == 1) == back_u { 0.0 } else { 1.0 };
+            let v = if (j == 1) == back_v { 0.0 } else { 1.0 };
+            [u - 6.0 * v, v, 0.0]
+        };
+        let pts = vec![pole(0, 0), pole(0, 1), pole(1, 0), pole(1, 1)];
+        let net = NurbsSurface::new(k(), k(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+        let dom = net.domain();
+        let s = Surface::Nurbs(net.into());
+        let down = if back_u ^ back_v ^ swapped {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        let end = |x: f64, past: f64| {
+            let from = Point3::new(x, 1e-4, 0.0);
+            let line = Curve::Line(Line::new(from, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+            geodesic_end(
+                &s,
+                &dom,
+                &line,
+                0.0,
+                Approach::Above,
+                mm(1e-4 + past),
+                down,
+                PastSide::Settled,
+                mm(1e-5),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        // nearest to the side v = 0, and to the side u = 0
+        for (x, past) in [(4e-6, 8e-7), (4e-6, 9e-7), (-3e-6, 3e-7)] {
+            let (p, _) = end(x, past).unwrap_or_else(|err| panic!("{turn}, {x} {past}: {err:?}"));
+            let off = p.distance(Point3::new(x, -past, 0.0));
+            assert!(off <= 1e-9, "{turn}, {x} {past}: {p:?}");
+        }
+        // 1.2e-6 and 2e-6 past v = 0, 1.3e-6 past u = 0 and 3.1e-6 from the corner
+        for (x, past) in [(4e-6, 1.2e-6), (4e-6, 2e-6), (-3e-6, 8e-7)] {
+            let refused = Err(GeodesicOffsetError::LeavesSurface);
+            assert_eq!(end(x, past), refused, "{turn}, {x} {past}");
+        }
+    }
+}
+
 /// A sheet whose first 1e-4 of the parameter is a loop 0.03 round that comes back to where it
 /// began, asked from the loop's end on. An offset that runs round the loop ends 5e-7 from the side in
 /// space and a whole round from it on the sheet: it is refused.
