@@ -2474,11 +2474,30 @@ impl Procedural {
     /// [`ProceduralError::NotFinite`] where the bound is not finite, and
     /// [`ProceduralError::Net`] where the net cannot be built (overflow).
     pub fn new(def: impl Into<Definition>) -> Result<Self, ProceduralError> {
+        Self::new_within(def, &mut Budget::unlimited(), &Stop::new())
+    }
+
+    /// [`Self::new`] with the fit of a drafted wall's or a path sweep's net within `budget`, one
+    /// unit for each evaluation of the definition, or for a polynomial curve's wall one for each
+    /// piece tried, each span or half of one its turn proofs read and each number of its
+    /// generator, its rows and its net before they are walked, until `stop`, which a wall's is
+    /// asked once more when its net is made. The other definitions take neither: an in-volume
+    /// surface's net is fitted under its own cap, as by [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`]; [`ProceduralError::Fit`] of kind `Exhausted` when the budget runs out and
+    /// `Cancelled` when `stop` is set.
+    pub fn new_within(
+        def: impl Into<Definition>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
         let def = def.into();
         if let Definition::Sweep(s) = &def
             && let Some(m) = s.path()
         {
-            let (net, bound, ended) = path::fit(&s.profile, &s.motion, m)?;
+            let (net, bound, ended) = path::fit(&s.profile, &s.motion, m, budget, stop)?;
             return Ok(Self {
                 reads: enclose::numbers_read(&def),
                 domain: domain_of(&def),
@@ -2494,11 +2513,15 @@ impl Procedural {
         if let Definition::DraftWall(w) = &def {
             if *w.place() != Affine::IDENTITY {
                 // As a record reads it back: the unplaced wall fitted, its net mapped once.
-                let base = Arc::new(Self::new(w.placed(Affine::IDENTITY))?);
-                return Self::placed_wall(base, w, *w.place()).map_err(map_error);
+                let base = Arc::new(Self::new_within(w.placed(Affine::IDENTITY), budget, stop)?);
+                draft::pay(budget, stop, base.net.points().points().len())?;
+                let placed = Self::placed_wall(base, w, *w.place()).map_err(map_error)?;
+                draft::pay(budget, stop, 0)?;
+                return Ok(placed);
             }
-            let (net, bound, ended) = draft::fit(w)?;
-            return Ok(Self {
+            let (net, bound, ended) = draft::fit(w, budget, stop)?;
+            draft::pay(budget, stop, net.points().points().len())?;
+            let made = Self {
                 reads: enclose::numbers_read(&def),
                 domain: domain_of(&def),
                 def,
@@ -2508,7 +2531,10 @@ impl Procedural {
                 rebuilt: Rebuilt::Fitted,
                 proved: Proved::default(),
             }
-            .with_net_periods());
+            .with_net_periods();
+            // a stop set since the last asking is no success either
+            draft::pay(budget, stop, 0)?;
+            return Ok(made);
         }
         let (net, bound) = build(&def, None, None)?;
         // A blend's unproven span has no `Ended` of its own: its cause is
@@ -3945,10 +3971,13 @@ impl Procedural {
                 return Err(SurfaceError::OutsideDomain { axis, min, max });
             }
         }
+        // (the cap on a net bounds the work of these)
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
         let fitted = match &self.def {
-            Definition::DraftWall(w) => draft::fit_over(w, *over, within),
+            Definition::DraftWall(w) => draft::fit_over(w, *over, within, budget, stop),
             Definition::Sweep(s) => {
-                path::fit_over(&s.profile, &s.motion, *over, within, path::WINDOW_ALONG)
+                let along = path::WINDOW_ALONG;
+                path::fit_over(&s.profile, &s.motion, *over, within, along, budget, stop)
             }
             Definition::InVolume(iv) => iv.fit_over(*over, within),
             Definition::Offset(o) => o.fit_over(*over, within),

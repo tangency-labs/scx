@@ -210,6 +210,25 @@ impl<const D: usize> CompatibleCurves<D> {
         (self.knots, self.points, rational)
     }
 
+    /// Puts the curves of `next` after these: `false`, and nothing is put, where they are not on the
+    /// same knots or not both rational or both polynomial.
+    pub fn append(&mut self, mut next: Self) -> bool {
+        if self.knots != next.knots {
+            return false;
+        }
+        match (&mut self.rational, &mut next.rational) {
+            (None, None) => {}
+            (Some((w, x)), Some((v, y))) => {
+                w.append(v);
+                x.append(y);
+            }
+            _ => return false,
+        }
+        self.points.append(&mut next.points);
+        self.count += next.count;
+        true
+    }
+
     /// Every curve with the knot `u` inserted `times` times: [`NurbsCurve::insert_knot`] of
     /// each, with the same conditions and errors.
     pub fn insert_knot(&self, u: f64, times: usize) -> Result<Self> {

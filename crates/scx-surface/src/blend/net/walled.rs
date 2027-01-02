@@ -59,7 +59,9 @@ use scx_nurbs::bezier::{bezier_spans, elevate};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use super::square::ExtrusionRound;
-use super::{Blend, BlendNet, Hom, How, Laid, Layout, NetError, NetFit, SpanProof, station};
+use super::{
+    Blend, BlendNet, Hom, How, Laid, Layout, NetError, NetFit, SpanProof, Spend, station, walk,
+};
 
 /// The share of the tolerance the plane foot's fit may take (the pin's `FIT_SHARE`): the
 /// pin's net must stay within a tenth of its tolerance to answer for its definition, and
@@ -192,7 +194,9 @@ impl Blend {
         if fs.len() != aps.len() || fs.len() != ws.len() || ends.len() != fs.len() + 1 {
             return Err(NetError::Refused);
         }
-        let pieces = w.pieces().ok_or(NetError::Refused)?;
+        let pieces = w
+            .pieces(&mut |_| stop.check().map_err(NetError::from))?
+            .ok_or(NetError::Refused)?;
         let mut done = Vec::with_capacity(fs.len());
         for (i, ((f, p), q)) in fs.iter().zip(&aps).zip(&ws).enumerate() {
             stop.check()?;
@@ -290,11 +294,17 @@ fn blossom(c: &[[f64; 3]], a: f64, b: f64, u: &[f64]) -> [f64; 3] {
 }
 
 impl Walled {
-    /// The spine's Bézier pieces in the plane's frame.
-    fn pieces(&self) -> Option<Vec<Piece>> {
+    /// The spine's Bézier pieces in the plane's frame, `pay` asked for the numbers they are cut
+    /// with before they are ([`offset_hermite::pieces_paid`]).
+    fn pieces<E>(
+        &self,
+        pay: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<Vec<Piece>>, E> {
         let flat: Vec<P2> = self.spine.points().iter().map(|&p| self.to2(p)).collect();
-        let plane = NurbsCurve::new(self.spine.knot_vector().clone(), flat, None).ok()?;
-        offset_hermite::pieces(&plane)
+        match NurbsCurve::new(self.spine.knot_vector().clone(), flat, None) {
+            Ok(plane) => offset_hermite::pieces_paid(&plane, pay),
+            Err(_) => Ok(None),
+        }
     }
 
     /// A point's coordinates in the plane's frame, and its height off the plane.
@@ -337,7 +347,13 @@ impl Walled {
         [d, aim]: [f64; 2],
     ) -> Option<f64> {
         let mid = 0.5 * (s0 + s1);
-        let pc = pieces.iter().find(|p| p.a <= mid && mid <= p.b)?;
+        // the first that holds `mid`: they follow one another
+        let at = pieces.partition_point(|p| {
+            #[cfg(test)]
+            super::super::walk::seen::one();
+            p.b < mid
+        });
+        let pc = pieces.get(at).filter(|p| p.a <= mid && mid <= p.b)?;
         // the fit holds every knot of the spine, so a span lies in one piece
         if !(s0 >= pc.a && s1 <= pc.b && s1 > s0) {
             return None;
@@ -393,35 +409,47 @@ const WEIGHT: f64 = core::f64::consts::FRAC_1_SQRT_2;
 impl BlendNet {
     /// Each span's certified bound on a walled net read back (module docs), with its
     /// allowance; `None` where the net is not one ([`Blend::walled`]).
-    pub(super) fn walled_proved(&self) -> Option<Result<Vec<Option<f64>>, NetError>> {
-        let w = self.blend.walled(self.along)?;
-        let pieces = w.pieces()?;
-        let mid = station::solve(&self.blend, self.along.mid());
-        let mid = match mid {
-            Ok(m) => m,
-            Err(e) => return Some(Err(NetError::Station(e))),
+    pub(super) fn walled_proved(
+        &self,
+        mut spend: Option<&mut Spend<'_>>,
+    ) -> Result<Option<Vec<Option<f64>>>, NetError> {
+        // the spine is copied and laid in the plane, then cut
+        walk(&mut spend, self.blend.spine().numbers())?;
+        let Some(w) = self.blend.walled(self.along) else {
+            return Ok(None);
         };
-        let corner =
-            w.sq.corner(&self.blend, mid.t(), mid.centre() - Point3::ORIGIN)?;
+        let Some(pieces) = w.pieces(&mut |n| walk(&mut spend, n))? else {
+            return Ok(None);
+        };
+        if let Some(spend) = spend.as_deref_mut() {
+            spend.pay()?;
+        }
+        let mid = station::solve(&self.blend, self.along.mid()).map_err(NetError::Station)?;
+        let centre = mid.centre() - Point3::ORIGIN;
+        let Some(corner) = w.sq.corner(&self.blend, mid.t(), centre) else {
+            return Ok(None);
+        };
         let d = -corner[1] * w.sq.radius();
-        Some(
-            self.laid()
-                .map(|span| {
-                    if !matches!(span.proof, SpanProof::Certified { .. }) {
-                        return Ok(None);
-                    }
-                    let allow =
-                        self.fit
-                            .allowance(self.tolerance, self.along, span.t[0], span.t[1]);
-                    match w.span_bound(&pieces, span.t, &span.rows, corner, [d, allow]) {
-                        Some(b) if b <= allow => Ok(Some(b)),
-                        b => Err(NetError::NotProved {
-                            t: span.t,
-                            bound: b.unwrap_or(f64::INFINITY),
-                        }),
-                    }
-                })
-                .collect(),
-        )
+        self.laid()
+            .map(|span| {
+                if !matches!(span.proof, SpanProof::Certified { .. }) {
+                    return Ok(None);
+                }
+                if let Some(spend) = spend.as_deref_mut() {
+                    spend.pay()?;
+                }
+                let allow = self
+                    .fit
+                    .allowance(self.tolerance, self.along, span.t[0], span.t[1]);
+                match w.span_bound(&pieces, span.t, &span.rows, corner, [d, allow]) {
+                    Some(b) if b <= allow => Ok(Some(b)),
+                    b => Err(NetError::NotProved {
+                        t: span.t,
+                        bound: b.unwrap_or(f64::INFINITY),
+                    }),
+                }
+            })
+            .collect::<Result<_, _>>()
+            .map(Some)
     }
 }

@@ -17,6 +17,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
+use super::walk::{BATCH, whole};
 use crate::Surface;
 use crate::patch::{Jet, OnCopy, Patch};
 
@@ -64,6 +65,15 @@ impl Held {
             return None;
         };
         self.corrected.get_or_init(|| corrected(n)).as_ref()
+    }
+
+    /// Works the corrected net out where it is not yet, paid as [`corrected_paid`] is.
+    pub(super) fn correct<E>(&self, pay: &mut dyn FnMut(usize) -> Result<(), E>) -> Result<(), E> {
+        if let (Surface::Nurbs(n), None) = (self.surface.as_ref(), self.corrected.get()) {
+            let made = corrected_paid(n, pay)?;
+            self.corrected.get_or_init(|| made);
+        }
+        Ok(())
     }
 }
 
@@ -129,10 +139,36 @@ fn full_knots(n: &NurbsSurface<3>, axis: ParamAxis) -> Vec<(f64, usize)> {
 /// the distance between the two walls is charged where a proof is of the stored one. A line some
 /// move of which cannot be enclosed is left as well.
 pub(super) fn corrected(n: &NurbsSurface<3>) -> Option<Corrected> {
+    whole(corrected_paid(n, &mut |_| Ok(())))
+}
+
+/// [`corrected`], paid as it goes: `pay` is asked for the net's points before they are read, and for the
+/// points of each full line, in batches, as they are put. What it answers ends the work.
+fn corrected_paid<E>(
+    n: &NurbsSurface<3>,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Corrected>, E> {
+    let knots = [ParamAxis::U, ParamAxis::V].map(|axis| n.knot_vector(axis).knots().len());
+    pay(knots.iter().sum())?;
     let lines = [ParamAxis::U, ParamAxis::V].map(|axis| (axis, full_knots(n, axis)));
     if lines.iter().all(|(_, l)| l.is_empty()) {
-        return None;
+        return Ok(None);
     }
+    pay(n.points().points().len())?;
+    let mut ended = None;
+    let made = corrected_on(n, lines, &mut |n| {
+        pay(n).map_err(|e| ended = Some(e)).is_ok()
+    });
+    ended.map_or(Ok(made), Err)
+}
+
+/// [`corrected`] at the full knots `lines`, `more` asked before each batch of points put on one:
+/// `None` where it says no.
+fn corrected_on(
+    n: &NurbsSurface<3>,
+    lines: [(ParamAxis, Vec<(f64, usize)>); 2],
+    more: &mut dyn FnMut(usize) -> bool,
+) -> Option<Corrected> {
     let (rows, cols) = (n.points().rows().len(), n.points().rows().next()?.len());
     let net = Net { n, cols };
     let mut stored = Vec::with_capacity(rows * cols);
@@ -156,6 +192,9 @@ pub(super) fn corrected(n: &NurbsSurface<3>) -> Option<Corrected> {
         let at = |i: usize, j: usize| if u { i * cols + j } else { j * cols + i };
         for (k, on) in lines {
             let three = [on.checked_sub(1)?, on, on + 1];
+            if !more(along) {
+                return None;
+            }
             if !one_ratio(n, axis, three, along).unwrap_or(false) {
                 continue;
             }
@@ -163,14 +202,20 @@ pub(super) fn corrected(n: &NurbsSurface<3>) -> Option<Corrected> {
             let Some(s) = step(&stored, &moves, room, (0..along).map(of)) else {
                 continue;
             };
+            let mut go = true;
             let put: Option<Vec<[Ivl; 3]>> = (0..along)
                 .map(|j| {
-                    let e = net.put(of(j), s, &moves)?;
+                    // (the points are paid: the stop alone is asked)
+                    go = go && (j % BATCH != 0 || more(0));
+                    let e = net.put(of(j), s, &moves).filter(|_| go)?;
                     (e.iter().zip(room))
                         .all(|(e, r)| e.is_finite() && e.mag() <= r)
                         .then_some(e)
                 })
                 .collect();
+            if !go {
+                return None;
+            }
             let Some(put) = put else {
                 continue;
             };

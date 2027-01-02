@@ -20,8 +20,9 @@
 //! definition, built again and placed, does not give the same bits is
 //! `WriteCause::NoRecord`: nothing is written that would not read back to the bit.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::math::Affine;
-use scx_surface::{Definition, DraftWall, Procedural, Surface, UvMap};
+use scx_surface::{Definition, DraftWall, Procedural, Surface, SurfaceError, UvMap};
 
 use crate::error::{ReadError, WriteError};
 use crate::generator;
@@ -35,18 +36,21 @@ use crate::wire::{Sink, Source};
 
 /// The face a record of `w` reads back as before its reversals: `w`'s definition with no
 /// placement, built, then placed by `w`'s placement unless that is the identity. `None`
-/// where any step refuses, or the placement moves the parameters.
-fn rebuilt(w: &DraftWall) -> Option<Procedural> {
-    let wall = DraftWall::from_generator(
+/// where any step refuses, `budget` runs out, `stop` is set, or the placement moves the
+/// parameters.
+fn rebuilt(w: &DraftWall, budget: &mut Budget, stop: &Stop) -> Option<Procedural> {
+    let wall = DraftWall::from_generator_within(
         &w.generator(),
         w.range(),
         w.up(),
         w.slope(),
         w.heights(),
         w.aim(),
+        budget,
+        stop,
     )
     .ok()?;
-    let base = Procedural::new(wall).ok()?;
+    let base = Procedural::new_within(wall, budget, stop).ok()?;
     if *w.place() == Affine::IDENTITY {
         return Some(base);
     }
@@ -55,9 +59,9 @@ fn rebuilt(w: &DraftWall) -> Option<Procedural> {
 }
 
 /// Whether `q` is the face its record reads back as, to the bit.
-fn reads_back(q: &Procedural) -> bool {
+fn reads_back(q: &Procedural, budget: &mut Budget, stop: &Stop) -> bool {
     match q.definition() {
-        Definition::DraftWall(w) => rebuilt(w).is_some_and(|b| b == *q),
+        Definition::DraftWall(w) => rebuilt(w, budget, stop).is_some_and(|b| b == *q),
         _ => false,
     }
 }
@@ -66,7 +70,8 @@ fn reads_back(q: &Procedural) -> bool {
 /// back as, then its definition, as described in the [module](self) docs. A face no
 /// reversal takes back is `WriteCause::NoRecord`.
 pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteError> {
-    let Some(([fu, fv], q)) = first_flip(p, reads_back) else {
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let Some(([fu, fv], q)) = first_flip(p, |q| reads_back(q, budget, stop)) else {
         return Err(no_record(w, "draft_wall"));
     };
     let Definition::DraftWall(d) = q.definition() else {
@@ -106,9 +111,11 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
     let up = unit_vec(up, at, "draft_wall")?;
     let range = face_range(lo, hi, at)?;
     let heights = face_range(h0, h1, at)?;
+    let (budget, stop) = r.work();
     let wall =
-        DraftWall::from_generator(&generator, range, up, slope, heights, aim).map_err(refused)?;
-    let mut base = Procedural::new(wall).map_err(refused)?;
+        DraftWall::from_generator_within(&generator, range, up, slope, heights, aim, budget, stop)
+            .map_err(refused)?;
+    let mut base = Procedural::new_within(wall, budget, stop).map_err(refused)?;
     if let Some(place) = place {
         if place == Affine::IDENTITY {
             return Err(not_canonical(at, "draft_wall"));
@@ -119,5 +126,13 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
         }
         base = placed;
     }
-    canonical_face(&base, flips, reads_back, at, "draft_wall")
+    let chosen = |q: &Procedural| reads_back(q, budget, stop);
+    let face = canonical_face(&base, flips, chosen, at, "draft_wall")?;
+    // A comparison that ended in between says nothing about the reversals.
+    stop.check()
+        .map_err(|_| surface_at(at)(SurfaceError::Stopped))?;
+    budget
+        .charge(0)
+        .map_err(|e| surface_at(at)(SurfaceError::Exhausted(e)))?;
+    Ok(face)
 }

@@ -18,6 +18,8 @@ use core::f64::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -159,6 +161,55 @@ fn reads_back(name: &str, s: &Surface) {
     let back: Surface = from_txt(&t).unwrap();
     assert_eq!(&back, s, "{name} (text)");
     assert_eq!(txt(&back), t, "{name} (text)");
+}
+
+/// A polynomial curve's wall, whose net is ruled between two fitted rows.
+fn ruled() -> Surface {
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [20.0, 5.0, 0.0],
+        [30.0, 5.0, 0.0],
+    ];
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    wall(g, (0.0, 1.0), Vec3::Z, 0.1, 6.0)
+}
+
+/// The fold check and the fits of a wall are paid from the reader's budget and ended by its stop, also
+/// those that ask whether an earlier choice of reversals gives the same face: a record of a wall
+/// reversed both ways is fitted again for each. One that ran out there isn't taken as if none did.
+#[test]
+fn a_wall_is_built_again_within_the_readers_budget() {
+    let mut walls = surfaces();
+    walls.push(("ruled", ruled()));
+    for (name, s) in walls {
+        let both = reversed(&reversed(&s, ParamAxis::U), ParamAxis::V);
+        let mut paid = Vec::new();
+        for face in [s, both] {
+            let bytes = bin(&face);
+            let read = |limit: u64, stop: &Stop| {
+                let mut r = Reader::new(&bytes).within(Budget::new(limit), stop);
+                let back = Surface::take(&mut r);
+                (back, r.work().0.used())
+            };
+            let (go, set) = (Stop::new(), Stop::new());
+            set.set();
+            let (back, used) = read(u64::MAX, &go);
+            assert_eq!(back.unwrap(), face, "{name}");
+            assert!(used > 1, "{name}: {used}");
+            assert_eq!(read(used, &go).0.unwrap(), face, "{name}");
+            let step = usize::try_from(used / 40).unwrap().max(1);
+            for limit in (0..used).step_by(step).chain([used - 1]) {
+                let e = read(limit, &go).0.unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{name}, {limit}: {e:?}");
+            }
+            let e = read(u64::MAX, &set).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Cancelled, "{name}: {e:?}");
+            paid.push(used);
+        }
+        assert!(paid[1] >= paid[0], "{name}: {paid:?}");
+    }
 }
 
 /// Each wall, and each reversal of it, reads back to the bit and writes the same record

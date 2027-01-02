@@ -99,6 +99,9 @@ mod station;
 mod tests;
 mod walk;
 
+#[cfg(test)]
+pub(crate) use walk::seen;
+
 pub use section::{SectionCurve, SectionMemo};
 pub use spine::{JoinError, Piece, Spine, takes_a_fold};
 pub use station::radius::{RadiusBand, RadiusKnots};
@@ -452,7 +455,7 @@ impl Support {
             for (a, b) in w.iter().zip(w.iter().skip(1)) {
                 walk.step(1)?;
                 #[cfg(test)]
-                walk::seen::one();
+                seen::one();
                 let mid = 0.5 * (a + b);
                 if a < b && n.turns_across(axis, knot, mid) {
                     // the normals read the net's four sides for its poles
@@ -1141,6 +1144,33 @@ impl Blend {
         let varying = blend.touches();
         blend.supports = blend.supports.map(|s| s.reading_corrected(varying));
         Ok(blend)
+    }
+
+    /// This blend on `supports`, one of them cut to a piece of its own ([`Blend::piece`]): what
+    /// [`Blend::new`] makes of them, its checks and the spine's ends read once for the whole blend,
+    /// and a wall corrected once for all its pieces' other support.
+    fn with_piece(&self, supports: [Support; 2], uncut: Uncut) -> Self {
+        Self {
+            supports,
+            spine: self.spine.clone(),
+            leads: self.leads.clone(),
+            size: self.size.clone(),
+            section: self.section,
+            narrows: [false; 2],
+            opens: Opens::default(),
+            creases: self.creases,
+            uncut: Some(Arc::new(uncut)),
+            hold_line: None,
+        }
+    }
+
+    /// Works out the corrected net ([`corrected::Held`]) of each support that has one to read and has
+    /// not got it yet: `pay` is asked for each of the net's points before it is read, and for those
+    /// after each line put straight, batch by batch. What it answers ends the work.
+    fn corrected_paid<E>(&self, pay: &mut dyn FnMut(usize) -> Result<(), E>) -> Result<(), E> {
+        self.supports
+            .iter()
+            .try_for_each(|s| s.surface.correct(pay))
     }
 
     /// The blend with every support's leads on the side of their seams the spine's point lies on

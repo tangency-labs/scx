@@ -31,7 +31,7 @@ use scx_num::fmath::{hypot, powi};
 use scx_num::interval::Ivl;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
-use super::hermite::{P2, bends, halved, runs_on};
+use super::hermite::{P2, bends, halved, runs_on, take_one};
 use crate::End;
 
 /// Why [`moved_end_bound`] has no bound.
@@ -229,7 +229,7 @@ fn proved(curve: &NurbsCurve<2>, distance: f64, budget: &mut Budget) -> Result<b
     let have = usize::try_from(budget.remaining()).unwrap_or(usize::MAX);
     let most = have.min(MAX_FOLD_WORK);
     let mut left = most;
-    let proved = runs_on(curve, distance, &mut left);
+    let proved = runs_on(curve, distance, &mut || take_one(&mut left));
     budget.record((most - left) as u64);
     if !proved && left == 0 && have < MAX_FOLD_WORK {
         // what the budget cut short is not the curve's fault

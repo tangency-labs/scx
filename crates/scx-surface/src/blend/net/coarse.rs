@@ -35,7 +35,7 @@ use std::collections::BinaryHeap;
 use scx_num::interval::Ivl;
 use scx_nurbs_surface::NurbsSurface;
 
-use super::{Hom, Laid, SpanProof, mag3};
+use super::{Hom, Laid, NetError, SpanProof, mag3};
 
 /// A span of the coarse net: its run, its four rows, and how far it moved from the certified
 /// spans under it.
@@ -204,14 +204,25 @@ struct Node {
     open_above: bool,
 }
 
+/// Asked before each merge is worked out: its error ends the merging.
+type Pay<'a> = dyn FnMut() -> Result<(), NetError> + 'a;
+
 /// The merge of the live spans in slots `at` and `nx`, queued where it fits `budget`.
-fn queue(heap: &mut BinaryHeap<Merge>, nodes: &[Node], at: usize, nx: usize, budget: f64) {
+fn queue(
+    heap: &mut BinaryHeap<Merge>,
+    nodes: &[Node],
+    at: usize,
+    nx: usize,
+    budget: f64,
+    pay: &mut Pay<'_>,
+) -> Result<(), NetError> {
     let (Some(a), Some(b)) = (nodes.get(at), nodes.get(nx)) else {
-        return;
+        return Ok(());
     };
     if !a.open_above {
-        return;
+        return Ok(());
     }
+    pay()?;
     if let (Some(sa), Some(sb)) = (&a.span, &b.span)
         && let Some(m) = merge(sa, sb)
         && m.moved <= budget
@@ -222,15 +233,22 @@ fn queue(heap: &mut BinaryHeap<Merge>, nodes: &[Node], at: usize, nx: usize, bud
             stamp: [a.stamp, b.stamp],
         });
     }
+    Ok(())
 }
 
 /// The certified spans `laid` merged within `budget` (module docs), every end `keep` holds
-/// for kept; the spans in order. `None` where a span is not cubic (four rows).
+/// for kept; the spans in order. `None` where a span is not cubic (four rows). `pay` is asked
+/// before each merge.
+///
+/// # Errors
+///
+/// What `pay` answers, at once.
 pub(super) fn coarsen(
     laid: Vec<Laid>,
     budget: f64,
     keep: impl Fn(f64) -> bool,
-) -> Option<Vec<Span>> {
+    pay: &mut Pay<'_>,
+) -> Result<Option<Vec<Span>>, NetError> {
     let n = laid.len();
     let certified = |p: SpanProof| matches!(p, SpanProof::Certified { .. });
     let opens: Vec<bool> = laid
@@ -240,7 +258,7 @@ pub(super) fn coarsen(
             certified(l.proof) && after.is_some_and(|x| certified(x.proof)) && !keep(l.t[1])
         })
         .collect();
-    let mut nodes: Vec<Node> = laid
+    let nodes: Option<Vec<Node>> = laid
         .into_iter()
         .zip(opens)
         .enumerate()
@@ -257,13 +275,16 @@ pub(super) fn coarsen(
                 open_above,
             })
         })
-        .collect::<Option<_>>()?;
+        .collect();
+    let Some(mut nodes) = nodes else {
+        return Ok(None);
+    };
     let mut heap = BinaryHeap::new();
     if !(budget > 0.0) {
-        return Some(nodes.into_iter().filter_map(|x| x.span).collect());
+        return Ok(Some(nodes.into_iter().filter_map(|x| x.span).collect()));
     }
     for at in 0..n.saturating_sub(1) {
-        queue(&mut heap, &nodes, at, at + 1, budget);
+        queue(&mut heap, &nodes, at, at + 1, budget, pay)?;
     }
     while let Some(m) = heap.pop() {
         let at = m.at;
@@ -279,6 +300,7 @@ pub(super) fn coarsen(
         let (Some(sa), Some(sb)) = (&a.span, &b.span) else {
             continue;
         };
+        pay()?;
         let Some(merged) = merge(sa, sb) else {
             continue;
         };
@@ -298,13 +320,13 @@ pub(super) fn coarsen(
             if let Some(x) = nodes.get_mut(after) {
                 x.prev = Some(at);
             }
-            queue(&mut heap, &nodes, at, after, budget);
+            queue(&mut heap, &nodes, at, after, budget, pay)?;
         }
         if let Some(before) = prev {
-            queue(&mut heap, &nodes, before, at, budget);
+            queue(&mut heap, &nodes, before, at, budget, pay)?;
         }
     }
-    Some(nodes.into_iter().filter_map(|x| x.span).collect())
+    Ok(Some(nodes.into_iter().filter_map(|x| x.span).collect()))
 }
 
 /// The coarse net of a certified net: its surface and how far it moved from the certified net

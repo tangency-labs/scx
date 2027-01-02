@@ -1383,10 +1383,18 @@ fn take_parts<R: Source>(
     } else {
         None
     };
-    let net = BlendNet::from_parts(parts).map_err(net_refused(at))?;
+    let (budget, stop) = r.work();
+    // the net is copied where it is placed or reversed
+    let points = parts.net.points().points().len() as u64;
+    let net = BlendNet::from_parts_within(parts, budget, stop).map_err(net_refused(at))?;
+    budget
+        .charge(points)
+        .map_err(|e| net_refused(at)(NetError::Exhausted(e)))?;
     stood(net.blend(), Some(net.along()), at_blend)?;
     let face = BlendSurface::placed_across(net, &place, flip, across).map_err(surface_at(at))?;
     let p = Procedural::new(face).map_err(face_refused(at))?;
+    stop.check()
+        .map_err(|_| net_refused(at)(NetError::Stopped))?;
     Ok(Surface::Procedural(Arc::new(p)))
 }
 

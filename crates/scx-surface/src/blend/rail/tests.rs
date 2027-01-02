@@ -1908,11 +1908,8 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
     }
 }
 
-/// Row `PF7502`: a piece of a net with a period, cut at a knot line or at the cut on any copy, is
-/// the net as points are read on it, up to the cuts either side of it. The net's end rows are
-/// `2e-8` apart, so a row put in the other's place would show. A second cut keeps the first.
-#[test]
-fn a_piece_of_a_periodic_net_is_the_net_up_to_its_cuts() {
+/// A round on a net with a period of 3 along u, its end rows `2e-8` apart, and the net.
+fn on_a_ring() -> (Blend, NurbsSurface<3>) {
     let ring = [
         [2.0, 0.0],
         [2.0, 3.0],
@@ -1940,6 +1937,71 @@ fn a_piece_of_a_periodic_net_is_the_net_up_to_its_cuts() {
         supports[0].rail().clone(),
     );
     let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section()).unwrap();
+    (b, n)
+}
+
+/// Both pieces at a line are those each is by itself, on any copy of a net with a period, at its
+/// seam, across it and after earlier cuts. They are paid by the nets they are cut from: one where
+/// the two stand on one copy, and one for each at the seam.
+#[test]
+fn both_pieces_of_a_periodic_net_are_cut_as_each_by_itself() {
+    let (b, _) = on_a_ring();
+    let line = |axis: ParamAxis, knot: f64| KnotLine {
+        support: 0,
+        axis,
+        knot,
+    };
+    let (u, v) = (ParamAxis::U, ParamAxis::V);
+    let first = [line(u, 1.0), line(u, 2.5), line(v, 0.25)];
+    let cut: Vec<Blend> = (first.iter()).flat_map(|&l| b.pieces(l).unwrap()).collect();
+    let twice: Vec<Blend> = (cut.iter())
+        .flat_map(|b| b.pieces(line(v, 0.5)).into_iter().flatten())
+        .collect();
+    assert!(!twice.is_empty());
+    let mut both = 0;
+    for b in core::iter::once(&b).chain(&cut).chain(&twice) {
+        for l in [
+            line(u, 1.0),
+            line(u, 2.0),
+            line(u, 3.0),
+            line(u, 4.0),
+            line(u, -2.0),
+            line(u, 1.7),
+            line(v, 0.5),
+            line(v, 0.125),
+            line(v, 1.0),
+        ] {
+            let each = [true, false].map(|below| b.piece(l, below));
+            let [Some(lower), Some(upper)] = each else {
+                assert!(b.pieces(l).is_none(), "{l:?}");
+                continue;
+            };
+            assert_eq!(b.pieces(l).unwrap(), [lower, upper], "{l:?}");
+            both += 1;
+        }
+    }
+    assert!(both > 60, "{both}");
+    let paid = |l: KnotLine| {
+        let mut paid = 0;
+        let pay = &mut |n| {
+            paid += n;
+            Ok::<_, ()>(())
+        };
+        b.pieces_paid(l, pay).unwrap().unwrap();
+        paid
+    };
+    // three copies of the net's 10 points, laid as 13 rows of 2, and the cut of those
+    assert_eq!(paid(line(u, 1.0)), 2 + 30 + 26);
+    assert_eq!(paid(line(u, 3.0)), 2 + 2 * (30 + 26));
+    assert_eq!(paid(line(v, 0.5)), 2 + 10);
+}
+
+/// Row `PF7502`: a piece of a net with a period, cut at a knot line or at the cut on any copy, is
+/// the net as points are read on it, up to the cuts either side of it. The net's end rows are
+/// `2e-8` apart, so a row put in the other's place would show. A second cut keeps the first.
+#[test]
+fn a_piece_of_a_periodic_net_is_the_net_up_to_its_cuts() {
+    let (b, n) = on_a_ring();
     let line = |knot: f64| KnotLine {
         support: 0,
         axis: ParamAxis::U,

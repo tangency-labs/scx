@@ -42,6 +42,9 @@ const LINE: NurbsSurfaceError = NurbsSurfaceError::Defect {
 };
 
 /// The edited lines do not share a knot vector or a shape.
+/// The most control points [`NurbsSurface::split_paid`] cuts between two askings, but for a longer line.
+const SPLIT_BLOCK: usize = 1024;
+
 pub(crate) const PIECES: NurbsSurfaceError = NurbsSurfaceError::Defect {
     why: "the edited lines do not form one net",
 };
@@ -193,6 +196,68 @@ impl<const D: usize> NurbsSurface<D> {
         self.split_with(axis, t, CompatibleCurves::split_direct)
     }
 
+    /// [`NurbsSurface::split`], bit for bit, paid as it goes: the lines are cut in blocks, and `pay`
+    /// is asked for a block's control points before any of them is read, then for none before the
+    /// pieces are put together. What it answers ends the split and is returned. A block is one line at
+    /// least, and no more lines than [`SPLIT_BLOCK`] points hold.
+    ///
+    /// # Errors
+    ///
+    /// What `pay` answers; inside, the errors of [`Self::split`].
+    pub fn split_paid<E>(
+        &self,
+        axis: ParamAxis,
+        t: f64,
+        pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Result<(Self, Self)>, E> {
+        self.split_in_blocks(axis, t, SPLIT_BLOCK, pay)
+    }
+
+    /// [`NurbsSurface::split_paid`] in blocks of `most` points.
+    fn split_in_blocks<E>(
+        &self,
+        axis: ParamAxis,
+        t: f64,
+        most: usize,
+        pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Result<(Self, Self)>, E> {
+        let (count, len) = self.lines_along(axis);
+        let block = (most / len.max(1)).max(1);
+        let mut pieces: [Option<CompatibleCurves<D>>; 2] = [None, None];
+        for first in (0..count).step_by(block) {
+            let some = first..(first + block).min(count);
+            pay(some.len() * len)?;
+            let cut = self.lines_of(axis, some).and_then(|lines| {
+                lines
+                    .split(t)
+                    .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })
+            });
+            let (l, r) = match cut {
+                Ok(cut) => cut,
+                Err(e) => return Ok(Err(e)),
+            };
+            for (piece, next) in pieces.iter_mut().zip([l, r]) {
+                let put = match piece {
+                    None => {
+                        *piece = Some(next);
+                        true
+                    }
+                    Some(lines) => lines.append(next),
+                };
+                if !put {
+                    return Ok(Err(PIECES));
+                }
+            }
+        }
+        pay(0)?;
+        let [Some(l), Some(r)] = pieces else {
+            return Ok(Err(PIECES));
+        };
+        Ok(self
+            .with_split(axis, [l, r])
+            .map(|(l, r)| (l.with_poles_of(self), r.with_poles_of(self))))
+    }
+
     /// [`NurbsSurface::split`] with each line split by `split`.
     fn split_with(
         &self,
@@ -204,10 +269,19 @@ impl<const D: usize> NurbsSurface<D> {
         )
             -> core::result::Result<(CompatibleCurves<D>, CompatibleCurves<D>), NurbsError>,
     ) -> Result<(Self, Self)> {
-        let [below, above] = self.edit_lines(axis, [[true, false], [false, true]], |c| {
-            let (l, r) = split(c, t)?;
-            Ok([l, r])
-        })?;
+        let (l, r) = split(&self.lines(axis)?, t)
+            .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
+        self.with_split(axis, [l, r])
+    }
+
+    /// The two pieces of this surface along `axis`, of its lines' pieces below and above a cut.
+    fn with_split(
+        &self,
+        axis: ParamAxis,
+        [below, above]: [CompatibleCurves<D>; 2],
+    ) -> Result<(Self, Self)> {
+        let below = self.with_lines(axis, below, [true, false])?;
+        let above = self.with_lines(axis, above, [false, true])?;
         let mut kept = self.periods();
         let along = match axis {
             ParamAxis::U => 0,
@@ -1256,19 +1330,33 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The lines of the net along `axis` (the rows along v, the columns along u) as curves.
     pub(crate) fn lines(&self, axis: ParamAxis) -> Result<CompatibleCurves<D>> {
-        let knots = self.knot_vector(axis).clone();
-        let count = match axis {
-            ParamAxis::U => self.points().ncols(),
-            ParamAxis::V => self.points().nrows(),
-        };
+        self.lines_of(axis, 0..self.lines_along(axis).0)
+    }
+
+    /// How many lines the net has along `axis`, and the points of each.
+    fn lines_along(&self, axis: ParamAxis) -> (usize, usize) {
+        let (rows, cols) = (self.points().nrows(), self.points().ncols());
+        match axis {
+            ParamAxis::U => (cols, rows),
+            ParamAxis::V => (rows, cols),
+        }
+    }
+
+    /// [`Self::lines`], `some` of them.
+    fn lines_of(
+        &self,
+        axis: ParamAxis,
+        some: core::ops::Range<usize>,
+    ) -> Result<CompatibleCurves<D>> {
+        let (knots, count) = (self.knot_vector(axis).clone(), some.len());
         match (self.weighted_points(), self.weights()) {
             (Some(wp), Some(w)) => CompatibleCurves::from_homogeneous(
                 knots,
                 count,
-                line_values(wp, axis),
-                line_values(w, axis),
+                line_values(wp, axis, some.clone()),
+                line_values(w, axis, some),
             ),
-            _ => CompatibleCurves::new(knots, count, line_values(self.points(), axis), None),
+            _ => CompatibleCurves::new(knots, count, line_values(self.points(), axis, some), None),
         }
         .map_err(|_| LINE)
     }
@@ -1584,10 +1672,19 @@ impl NurbsSurface<3> {
 }
 
 /// The values of `net` line after line along `axis`: its rows along v, its columns along u.
-fn line_values<P: Clone>(net: &Net<P>, axis: ParamAxis) -> Vec<P> {
+fn line_values<P: Clone>(net: &Net<P>, axis: ParamAxis, some: core::ops::Range<usize>) -> Vec<P> {
     match axis {
-        ParamAxis::U => net.transposed().into_points(),
-        ParamAxis::V => net.points().to_vec(),
+        ParamAxis::U if some == (0..net.ncols()) => net.transposed().into_points(),
+        ParamAxis::U => some
+            .flat_map(|j| (0..net.nrows()).filter_map(move |i| net.get(i, j).cloned()))
+            .collect(),
+        ParamAxis::V => {
+            let cols = net.ncols();
+            net.points()
+                .get(some.start * cols..some.end * cols)
+                .unwrap_or_default()
+                .to_vec()
+        }
     }
 }
 
@@ -1894,6 +1991,70 @@ mod tests {
             }
         }
         assert!(edits > 20, "{edits}");
+    }
+
+    /// A split paid in blocks, of one line or more, is the split, bit for bit: its points, weights and
+    /// homogeneous points, what is known of its sides and its errors. It is paid by the points of
+    /// the net, each block before it is cut, and ends where the payment does.
+    #[test]
+    fn a_split_paid_in_blocks_is_the_split() {
+        let bits = |s: &NurbsSurface<3>| {
+            let of = |n: &Net<[f64; 3]>| -> Vec<u64> {
+                n.points()
+                    .as_flattened()
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect()
+            };
+            let weights = s
+                .weights()
+                .map(|w| w.points().iter().map(|x| x.to_bits()).collect());
+            let weights: Option<Vec<u64>> = weights;
+            (of(s.points()), s.weighted_points().map(of), weights)
+        };
+        let mut edits = 0;
+        for d in surfaces(3) {
+            let s = build(&d);
+            let size = s.points().points().len();
+            for axis in AXES {
+                for t in parameters(&s, axis).into_iter().chain([-1.0, f64::NAN]) {
+                    let want = s.split(axis, t);
+                    for most in [1, 2 * s.lines_along(axis).1, SPLIT_BLOCK] {
+                        let mut asked = Vec::new();
+                        let cut = s.split_in_blocks(axis, t, most, &mut |n| {
+                            asked.push(n);
+                            Ok::<_, ()>(())
+                        });
+                        let (l, r) = match (cut.unwrap(), &want) {
+                            (Ok(cut), Ok(_)) => cut,
+                            (cut, want) => {
+                                assert_eq!(
+                                    format!("{:?}", cut.err()),
+                                    format!("{:?}", want.as_ref().err())
+                                );
+                                continue;
+                            }
+                        };
+                        let (wl, wr) = want.as_ref().unwrap();
+                        assert_eq!((&l, &r), (wl, wr));
+                        assert_eq!((bits(&l), bits(&r)), (bits(wl), bits(wr)));
+                        let sides = |s: &NurbsSurface<3>| format!("{:?}", s.side_origins());
+                        assert_eq!((sides(&l), sides(&r)), (sides(wl), sides(wr)));
+                        assert_eq!(asked.iter().sum::<usize>(), size);
+                        for end in [0, asked.len() / 2, asked.len() - 1] {
+                            let mut left = end;
+                            let ended = s.split_in_blocks(axis, t, most, &mut |_| {
+                                left = left.checked_sub(1).ok_or(end)?;
+                                Ok(())
+                            });
+                            assert_eq!(ended.err(), Some(end));
+                        }
+                        edits += 1;
+                    }
+                }
+            }
+        }
+        assert!(edits > 60, "{edits}");
     }
 
     /// The piece over `[lo, hi]` by splits, on the whole surface or on its spans there.

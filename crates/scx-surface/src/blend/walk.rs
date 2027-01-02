@@ -39,7 +39,7 @@ pub(super) fn whole<T>(walked: Result<T, core::convert::Infallible>) -> T {
 
 /// The items really read, counted for a test where they are read, and a stop set at one of them.
 #[cfg(test)]
-pub(super) mod seen {
+pub(crate) mod seen {
     use scx_num::budget::Stop;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};

@@ -626,31 +626,51 @@ impl<const D: usize> NurbsCurve<D> {
     ///
     /// Those of [`NurbsCurve::insert_knot`] for the first insertion that errs.
     pub(crate) fn with_knots_raised(&self, knots: &[(f64, usize)]) -> Result<Self> {
+        let free = &mut |_| Ok::<_, core::convert::Infallible>(());
+        let Ok(made) = self.with_knots_raised_paid(knots, Factors::Complement, free);
+        made
+    }
+
+    /// [`with_knots_raised`](Self::with_knots_raised) with the factors `factors`, bit for bit what
+    /// [`NurbsCurve::insert_knot_with`] gives knot by knot. `pay` is asked for `degree + 1` before
+    /// each knot; what it answers ends the raising. The copy of the curve is the caller's to pay.
+    pub(crate) fn with_knots_raised_paid<E>(
+        &self,
+        knots: &[(f64, usize)],
+        factors: Factors,
+        pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Result<Self>, E> {
         let degree = self.degree();
         let old = self.knots.knots();
-        let (curve, done) = match &self.rational {
+        let made = match &self.rational {
             None => {
                 let ok = |q: &[[f64; D]]| check_finite(q).is_ok();
-                let new = raise_unpaid(old, &self.points, degree, knots, ok);
-                let kv = KnotVector::new(degree, new.knots)?;
-                (Self::new(kv, new.points, None)?, new.done)
+                let new = raise(old, &self.points, degree, knots, factors, ok, pay)?;
+                KnotVector::new(degree, new.knots)
+                    .and_then(|kv| Ok((Self::new(kv, new.points, None)?, new.done)))
             }
             Some(r) => {
-                let new = raise_unpaid(old, &r.homogeneous(), degree, knots, allowed);
+                let points = r.homogeneous();
+                let new = raise(old, &points, degree, knots, factors, allowed, pay)?;
                 let (weighted, weights) = split_weights(new.points);
-                let kv = KnotVector::new(degree, new.knots)?;
-                (Self::from_homogeneous(kv, weighted, weights)?, new.done)
+                KnotVector::new(degree, new.knots)
+                    .and_then(|kv| Ok((Self::from_homogeneous(kv, weighted, weights)?, new.done)))
             }
+        };
+        let (curve, done) = match made {
+            Ok(made) => made,
+            Err(e) => return Ok(Err(e)),
         };
         match knots.get(done..) {
             Some(&[(u, m), ref rest @ ..]) => {
                 // Stopped at `u`: its insertion as `insert_knot` makes it gives the error.
                 let have = curve.knots.multiplicity(u);
-                curve
-                    .insert_knot(u, m.saturating_sub(have))?
-                    .with_knots_raised(rest)
+                match curve.insert_knot_with(u, m.saturating_sub(have), factors) {
+                    Ok(curve) => curve.with_knots_raised_paid(rest, factors, pay),
+                    Err(e) => Ok(Err(e)),
+                }
             }
-            _ => Ok(curve),
+            _ => Ok(Ok(curve)),
         }
     }
 
@@ -673,7 +693,8 @@ impl<const D: usize> NurbsCurve<D> {
                     return Ok(runs(&self.points, degree, of));
                 }
                 let ok = |q: &[[f64; D]]| check_finite(q).is_ok();
-                let new = raise(old, &self.points, degree, knots, ok, pay)?;
+                let plain = Factors::Complement;
+                let new = raise(old, &self.points, degree, knots, plain, ok, pay)?;
                 Ok((new.done == knots.len())
                     .then(|| runs(&new.points, degree, of))
                     .flatten())
@@ -684,7 +705,8 @@ impl<const D: usize> NurbsCurve<D> {
                 if knots.is_empty() {
                     return Ok(runs(&points, degree, of));
                 }
-                let new = raise(old, &points, degree, knots, allowed, pay)?;
+                let plain = Factors::Complement;
+                let new = raise(old, &points, degree, knots, plain, allowed, pay)?;
                 Ok((new.done == knots.len())
                     .then(|| runs(&new.points, degree, of))
                     .flatten())
@@ -1081,8 +1103,8 @@ struct Raised<P> {
 
 /// [`NurbsCurve::with_knots_raised`] on a curve's `knots` and (homogeneous) `points` of degree
 /// `degree`: each knot of `list` (distinct, increasing) is inserted where it has less than its
-/// multiplicity there, by [`Insertion`] with [`Factors::Complement`] as
-/// [`NurbsCurve::insert_knot`] does. It stops at the first whose insertion is not allowed (not
+/// multiplicity there, by [`Insertion`] with `factors` as
+/// [`NurbsCurve::insert_knot_with`] does. It stops at the first whose insertion is not allowed (not
 /// strictly inside the domain, or past the degree) or whose new points fail `ok`, with the knots
 /// and points as they were before it.
 ///
@@ -1096,6 +1118,7 @@ fn raise<P: Control, E>(
     points: &[P],
     degree: usize,
     list: &[(f64, usize)],
+    factors: Factors,
     ok: impl Fn(&[P]) -> bool,
     pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>,
 ) -> core::result::Result<Raised<P>, E> {
@@ -1142,7 +1165,7 @@ fn raise<P: Control, E>(
         new.clear();
         new.resize(times + degree - s - 1, P::ZERO);
         let plan = Insertion {
-            factors: Factors::Complement,
+            factors,
             knots: &all,
             degree,
             span,
@@ -1181,7 +1204,8 @@ fn raise<P: Control, E>(
     })
 }
 
-/// [`raise`], paid by nobody.
+/// [`raise`] with [`Factors::Complement`], paid by nobody.
+#[cfg(test)]
 fn raise_unpaid<P: Control>(
     knots: &[f64],
     points: &[P],
@@ -1190,7 +1214,7 @@ fn raise_unpaid<P: Control>(
     ok: impl Fn(&[P]) -> bool,
 ) -> Raised<P> {
     let free = &mut |_| Ok::<_, core::convert::Infallible>(());
-    let Ok(made) = raise(knots, points, degree, list, ok, free);
+    let Ok(made) = raise(knots, points, degree, list, Factors::Complement, ok, free);
     made
 }
 
@@ -2193,6 +2217,25 @@ mod tests {
                 list.dedup_by(|a, b| a.0 == b.0);
                 let want = one_by_one(&c, &list);
                 assert_eq!(c.with_knots_raised(&list), want, "degree {p} round {round}");
+                // the same with the other factors, paid a degree and one a knot
+                let direct = list.iter().try_fold(c.clone(), |c, &(u, want)| {
+                    let have = c.knot_vector().multiplicity(u);
+                    c.insert_knot_with(u, want.saturating_sub(have), Factors::Direct)
+                });
+                let mut paid = 0;
+                let raised = c.with_knots_raised_paid(&list, Factors::Direct, &mut |n| {
+                    paid += n;
+                    Ok::<_, ()>(())
+                });
+                assert!(paid <= list.len() * (p + 1));
+                let bits = |c: NurbsCurve<3>| {
+                    let of =
+                        |x: &[[f64; 3]]| x.as_flattened().iter().map(|x| x.to_bits()).collect();
+                    let (points, weighted): (Vec<u64>, Vec<u64>) =
+                        (of(c.points()), of(c.weighted_points().unwrap_or_default()));
+                    (points, weighted, c)
+                };
+                assert_eq!(raised.unwrap().map(bits), direct.map(bits));
                 let held = |w: &NurbsCurve<3>| -> HomogeneousSpan<3> {
                     let points = w
                         .weighted_points()

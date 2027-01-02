@@ -67,7 +67,9 @@ use scx_num::budget::{Budget, Exhausted};
 use scx_num::de_casteljau::part_by;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
-use scx_nurbs::bezier::{bezier_spans, binomial, elevate, product_matrix, split};
+use scx_nurbs::bezier::{
+    HomogeneousSpan, bezier_spans_paid, binomial, elevate, product_matrix, split,
+};
 use scx_nurbs::fit::{HeldKnot, fit_shared_knots};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
@@ -186,10 +188,28 @@ impl From<Exhausted> for NoFit {
 /// rational curve, one not clamped, or a span of no length.
 #[must_use]
 pub fn pieces(c: &NurbsCurve<2>) -> Option<Vec<Piece>> {
+    let Ok(pieces) = pieces_paid(c, &mut |_| Ok::<_, core::convert::Infallible>(()));
+    pieces
+}
+
+/// [`pieces`], `pay` asked for the numbers the curve is cut with before it is
+/// ([`bezier_spans_paid`]).
+///
+/// # Errors
+///
+/// What `pay` answers, at once.
+pub fn pieces_paid<E>(
+    c: &NurbsCurve<2>,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Vec<Piece>>, E> {
     if c.weights().is_some() {
-        return None;
+        return Ok(None);
     }
-    let spans = bezier_spans(c)?;
+    Ok(bezier_spans_paid(c, pay)?.and_then(|spans| pieces_of(c, spans)))
+}
+
+/// The Bezier spans of `c`, each with its ends.
+fn pieces_of(c: &NurbsCurve<2>, spans: Vec<HomogeneousSpan<2>>) -> Option<Vec<Piece>> {
     let mut breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(u, _)| u).collect();
     breaks.dedup();
     if breaks.len() != spans.len() + 1 {
@@ -479,9 +499,9 @@ struct Ask {
 }
 
 impl Ask {
-    /// Whether it is proved everywhere on `curve`. `left` pays one for each span prepared and one
-    /// for each span or half read, before it, and nothing is proved once it is spent.
-    fn proved(&self, curve: &NurbsCurve<2>, left: &mut usize) -> bool {
+    /// Whether it is proved everywhere on `curve`. `more` is asked before each span is prepared and
+    /// before each span or half is read, and nothing is proved once it says no.
+    fn proved(&self, curve: &NurbsCurve<2>, more: More<'_>) -> bool {
         let p = curve.degree();
         if curve.weights().is_some() || p == 0 {
             return false;
@@ -490,13 +510,13 @@ impl Ask {
         ends.skip(p)
             .take(curve.points().len().saturating_sub(p))
             .filter(|(_, w)| matches!(w, [a, b] if a < b))
-            .all(|(k, _)| pay(left) && bends(curve, k).is_some_and(|b| self.over(&b, 0, left)))
+            .all(|(k, _)| more() && bends(curve, k).is_some_and(|b| self.over(&b, 0, more)))
     }
 
     /// [`Self::proved`] over one span: by its coefficients, or by those of its halves. A value at
     /// an end that is proved not to be as asked ends it.
-    fn over(&self, b: &Bends, depth: u32, left: &mut usize) -> bool {
-        if !pay(left) {
+    fn over(&self, b: &Bends, depth: u32, more: More<'_>) -> bool {
+        if !more() {
             return false;
         }
         let [x1, y1] = [0, 1].map(|i| scaled(&b.d1, i));
@@ -543,13 +563,17 @@ impl Ask {
             return false;
         }
         let ([l1, r1], [l2, r2]) = (halved(&b.d1), halved(&b.d2));
-        self.over(&Bends { d1: l1, d2: l2 }, depth + 1, left)
-            && self.over(&Bends { d1: r1, d2: r2 }, depth + 1, left)
+        self.over(&Bends { d1: l1, d2: l2 }, depth + 1, more)
+            && self.over(&Bends { d1: r1, d2: r2 }, depth + 1, more)
     }
 }
 
-/// One of `left`, where there is one.
-fn pay(left: &mut usize) -> bool {
+/// Asked by a turn proof before each of its reads; `false` ends it, nothing proved.
+pub type More<'a> = &'a mut dyn FnMut() -> bool;
+
+/// One of `left`, where there is one: a [`More`] that reads no more than `left`
+/// ([`MAX_TURN_WORK`]).
+pub fn take_one(left: &mut usize) -> bool {
     left.checked_sub(1).map(|l| *left = l).is_some()
 }
 
@@ -559,10 +583,10 @@ fn squared(x: f64) -> Ivl {
 
 /// Whether the offset by `d` of `profile` is close to a fold: somewhere its speed is not proved at
 /// least [`MIN_SPEED_RATIO`] of the profile's, within the splits a finished fit is proved in and
-/// the work `left` ([`MAX_TURN_WORK`]). Read from the profile's enclosed derivatives, so `false` is
+/// the reads `more` allows. Read from the profile's enclosed derivatives, so `false` is
 /// proved of the stored curve.
 #[must_use]
-pub fn near_fold(profile: &NurbsCurve<2>, d: f64, left: &mut usize) -> bool {
+pub fn near_fold(profile: &NurbsCurve<2>, d: f64, more: More<'_>) -> bool {
     // 1 + d c / |B'|^3 >= m: at least 1 where d c >= 0, elsewhere (1 - m)^2 s^3 > d^2 c^2
     let kept = Ivl::from(1.0).sub_ulp(Ivl::from(MIN_SPEED_RATIO));
     let ask = Ask {
@@ -572,13 +596,13 @@ pub fn near_fold(profile: &NurbsCurve<2>, d: f64, left: &mut usize) -> bool {
         lean: Some(d),
         splits: MAX_BOUND_SPLITS,
     };
-    !ask.proved(profile, left)
+    !ask.proved(profile, more)
 }
 
 /// Whether the offset by `d` of `profile` is proved to run on everywhere: the profile stops nowhere
 /// and the factor `1 + d kappa` of its offset's speed is above zero, however little. Paid and read
 /// from the enclosed derivatives as [`near_fold`] is.
-pub(super) fn runs_on(profile: &NurbsCurve<2>, d: f64, left: &mut usize) -> bool {
+pub(super) fn runs_on(profile: &NurbsCurve<2>, d: f64, more: More<'_>) -> bool {
     let ask = |square: Ivl, lean: Option<f64>| Ask {
         slow: Ivl::from(0.0),
         cube: Ivl::from(1.0),
@@ -588,8 +612,8 @@ pub(super) fn runs_on(profile: &NurbsCurve<2>, d: f64, left: &mut usize) -> bool
     };
     // no radius asked: |B'|^6 > 0. The offset is asked with it, as a straight piece's lean is
     // level where it stops too.
-    ask(Ivl::from(0.0), None).proved(profile, left)
-        && ask(squared(d), Some(d)).proved(profile, left)
+    ask(Ivl::from(0.0), None).proved(profile, more)
+        && ask(squared(d), Some(d)).proved(profile, more)
 }
 
 /// The halvings of a span in which [`turns_no_tighter`] is proved: the least of a radius just
@@ -601,10 +625,10 @@ const MAX_TURN_SPLITS: u32 = 24;
 /// Bernstein coefficients of its derivatives, enclosed from its control points and halved as
 /// derivatives, a span halved while they are not all above. `false` where that is not
 /// established: for a curve that turns tighter or runs slower, a rational one, or one not proved
-/// within [`MAX_TURN_SPLITS`] halvings or the work `left` ([`MAX_TURN_WORK`]). A bound on a curve's
+/// within [`MAX_TURN_SPLITS`] halvings or the reads `more` allows. A bound on a curve's
 /// distance from another says nothing of either.
 #[must_use]
-pub fn turns_no_tighter(curve: &NurbsCurve<2>, radius: f64, speed: f64, left: &mut usize) -> bool {
+pub fn turns_no_tighter(curve: &NurbsCurve<2>, radius: f64, speed: f64, more: More<'_>) -> bool {
     let ask = Ask {
         slow: squared(speed),
         cube: Ivl::from(1.0),
@@ -612,7 +636,7 @@ pub fn turns_no_tighter(curve: &NurbsCurve<2>, radius: f64, speed: f64, left: &m
         lean: None,
         splits: MAX_TURN_SPLITS,
     };
-    ask.proved(curve, left)
+    ask.proved(curve, more)
 }
 
 /// The proved bound of `|F - O|` for the profile piece `bz` and the fitted piece `fz`, both
@@ -786,7 +810,9 @@ pub fn split_at(pieces: &[Piece], breaks: &[f64]) -> Option<Vec<Piece>> {
         .map(|w| {
             let (&a, &b) = (w.first()?, w.get(1)?);
             let mid = 0.5 * (a + b);
-            let pc = pieces.iter().find(|p| p.a <= mid && mid <= p.b)?;
+            // the first that holds `mid`: they follow one another
+            let at = pieces.partition_point(|p| p.b < mid);
+            let pc = pieces.get(at).filter(|p| p.a <= mid && mid <= p.b)?;
             let h = pc.b - pc.a;
             let u0 = ((a - pc.a) / h).clamp(0.0, 1.0);
             let u1 = ((b - pc.a) / h).clamp(0.0, 1.0);
@@ -812,28 +838,43 @@ pub fn proved(
     tol: f64,
     known: Regular,
 ) -> Option<f64> {
-    let stored = self::pieces(curve)?;
+    let Ok(bound) = proved_paid(pieces, curve, d, tol, known, &mut |_| {
+        Ok::<_, core::convert::Infallible>(())
+    });
+    bound
+}
+
+/// [`proved`], `pay` asked for the numbers the curve is cut with ([`pieces_paid`]) and, for none,
+/// before each span is proved.
+///
+/// # Errors
+///
+/// What `pay` answers, at once.
+pub fn proved_paid<E>(
+    pieces: &[Piece],
+    curve: &NurbsCurve<2>,
+    d: f64,
+    tol: f64,
+    known: Regular,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Option<f64>, E> {
+    let Some(stored) = pieces_paid(curve, pay)? else {
+        return Ok(None);
+    };
     let mut breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(u, _)| u).collect();
     breaks.dedup();
-    let cut = split_at(pieces, &breaks)?;
-    if stored.len() != cut.len() {
-        return None;
-    }
+    let Some(cut) = split_at(pieces, &breaks).filter(|c| c.len() == stored.len()) else {
+        return Ok(None);
+    };
     let mut bound = 0.0_f64;
     for (sp, pc) in stored.iter().zip(&cut) {
-        bound = bound.max(piece_bound(
-            &pc.cps,
-            &sp.cps,
-            d,
-            (tol, known),
-            0,
-            MAX_BOUND_SPLITS,
-        )?);
-        if bound > tol {
-            return None;
+        pay(0)?;
+        match piece_bound(&pc.cps, &sp.cps, d, (tol, known), 0, MAX_BOUND_SPLITS) {
+            Some(b) if bound.max(b) <= tol => bound = bound.max(b),
+            _ => return Ok(None),
         }
     }
-    Some(bound)
+    Ok(Some(bound))
 }
 
 /// The offset by `d` of the profile given as its Bezier pieces (consecutive, the profile's
@@ -862,7 +903,13 @@ pub fn fit_offset(
     {
         return Err(NoFit::Refused(Refusal::Profile));
     }
-    let dense = hermite_offset(pieces, d, DENSE_SHARE * tol, Regular::Prove, budget)?;
+    // its budget counts the pieces tried
+    let mut tried = |n: Work| match n {
+        Work::Try => budget.charge(1),
+        Work::Walk(_) => Ok(()),
+    };
+    let dense = hermite_offset(pieces, d, DENSE_SHARE * tol, Regular::Prove, &mut tried)?
+        .map_err(NoFit::Refused)?;
     for (i, share) in COARSE_SHARES.iter().enumerate() {
         if let Some(fit) = coarsened(pieces, d, tol, &dense, share * (1.0 - DENSE_SHARE) * tol) {
             return Ok(OffsetFit {
@@ -883,62 +930,78 @@ pub fn fit_offset(
 /// Hermite piece per span through the offset's jets, a span halved where its piece is not
 /// proved within `tol`, joined with one derivative. No refit, so no retry:
 /// [`OffsetFit::retried`] is `false`. For a caller that rules a surface between such rows
-/// and prefers a few more control points to the refit's second budget (row `PF2469`). The
-/// budget is charged one per Hermite piece tried.
+/// and prefers a few more control points to the refit's second budget (row `PF2469`).
+/// `pay` is asked for one before each Hermite piece tried, for the numbers of the fitted curve
+/// before it is cut to be proved, and for none before each of its spans is proved.
 ///
 /// # Errors
 ///
-/// As [`fit_offset`].
-pub fn fit_dense(
+/// What `pay` answers, at once; within, the [`Refusal`] as [`fit_offset`].
+pub fn fit_dense<E>(
     pieces: &[Piece],
     d: f64,
     tol: f64,
     known: Regular,
-    budget: &mut Budget,
-) -> Result<OffsetFit, NoFit> {
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Result<OffsetFit, Refusal>, E> {
     if pieces.is_empty()
         || tol.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
         || !d.is_finite()
         || d == 0.0
     {
-        return Err(NoFit::Refused(Refusal::Profile));
+        return Ok(Err(Refusal::Profile));
     }
-    hermite_offset(pieces, d, tol, known, budget)
+    hermite_offset(pieces, d, tol, known, &mut |w| match w {
+        Work::Try => pay(1),
+        Work::Walk(n) => pay(n),
+    })
+}
+
+/// What [`hermite_offset`] asks for before it does it.
+enum Work {
+    /// One Hermite piece tried.
+    Try,
+    /// So many of the fitted curve's numbers read, or none: the next of its spans proved.
+    Walk(usize),
 }
 
 /// [`fit_offset`]'s first step (the pin's `hermite_offset`): one quintic Hermite piece per
 /// span through the offset's jets, a span halved where its piece is not proved within `tol`,
 /// joined with one derivative; the stored curve proved again from its own control points.
-fn hermite_offset(
+fn hermite_offset<E>(
     pieces: &[Piece],
     d: f64,
     tol: f64,
     known: Regular,
-    budget: &mut Budget,
-) -> Result<OffsetFit, NoFit> {
+    pay: &mut dyn FnMut(Work) -> Result<(), E>,
+) -> Result<Result<OffsetFit, Refusal>, E> {
     let mut out: Vec<(f64, f64, Vec<P2>, f64)> = Vec::new();
     for pc in pieces {
         if pc.b.partial_cmp(&pc.a) != Some(core::cmp::Ordering::Greater) {
-            return Err(NoFit::Refused(Refusal::Profile));
+            return Ok(Err(Refusal::Profile));
         }
         // a stack of sub-spans of this piece, in its own [0, 1], the left half on top
         let mut todo: Vec<(f64, f64)> = vec![(0.0, 1.0)];
         let mut done: Vec<(f64, f64, Vec<P2>, f64)> = Vec::new();
         while let Some((u0, u1)) = todo.pop() {
             if out.len() + done.len() + todo.len() > MAX_OFFSET_SPANS {
-                return Err(NoFit::Refused(Refusal::Spans));
+                return Ok(Err(Refusal::Spans));
             }
-            budget.charge(1)?;
-            let bz = restrict(&pc.cps, u0, u1).ok_or(NoFit::Refused(Refusal::Profile))?;
+            pay(Work::Try)?;
+            let Some(bz) = restrict(&pc.cps, u0, u1) else {
+                return Ok(Err(Refusal::Profile));
+            };
             let a = pc.a + u0 * (pc.b - pc.a);
             let b = pc.a + u1 * (pc.b - pc.a);
-            let fz = hermite(&bz, a, b, d, known).ok_or(NoFit::Refused(Refusal::Folds))?;
+            let Some(fz) = hermite(&bz, a, b, d, known) else {
+                return Ok(Err(Refusal::Folds));
+            };
             match piece_bound(&bz, &fz, d, (tol, known), 0, SEARCH_SPLITS) {
                 Some(e) if e <= tol => done.push((a, b, fz, e)),
                 _ => {
                     let m = 0.5 * (u0 + u1);
                     if !(m > u0 && m < u1) {
-                        return Err(NoFit::Refused(Refusal::Folds));
+                        return Ok(Err(Refusal::Folds));
                     }
                     todo.push((m, u1));
                     todo.push((u0, m));
@@ -948,15 +1011,29 @@ fn hermite_offset(
         out.extend(done);
     }
     out.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let Some(curve) = joined(&out, tol) else {
+        return Ok(Err(Refusal::Profile));
+    };
+    let bound = proved_paid(pieces, &curve, d, tol, known, &mut |n| pay(Work::Walk(n)))?;
+    Ok(bound.ok_or(Refusal::NotProved).map(|bound| OffsetFit {
+        curve,
+        bound,
+        retried: false,
+    }))
+}
+
+/// The Hermite pieces `out` (each its span, its points and its bound), in order, as one curve
+/// joined with one derivative where that stays within `tol`.
+fn joined(out: &[(f64, f64, Vec<P2>, f64)], tol: f64) -> Option<NurbsCurve<2>> {
     // each inner breakpoint a knot FIT_DEGREE - 1 times, the joint point dropped (both
     // Hermite pieces take O' at the joint), unless O' jumps there by more than the tolerance
     // leaves: then the joint is kept and the knot is FIT_DEGREE times (module docs)
-    let first = out.first().ok_or(NoFit::Refused(Refusal::Profile))?;
+    let first = out.first()?;
     let mut knots = vec![first.0; FIT_DEGREE + 1];
-    let mut points = vec![*first.2.first().ok_or(NoFit::Refused(Refusal::Profile))?];
+    let mut points = vec![*first.2.first()?];
     for (i, (a, b, fz, e)) in out.iter().enumerate() {
         points.extend(fz.iter().skip(1).take(FIT_DEGREE - 1));
-        let joint = *fz.last().ok_or(NoFit::Refused(Refusal::Profile))?;
+        let joint = *fz.last()?;
         match out.get(i + 1) {
             None => {
                 points.push(joint);
@@ -973,15 +1050,9 @@ fn hermite_offset(
             }
         }
     }
-    let curve = KnotVector::new(FIT_DEGREE, knots)
+    KnotVector::new(FIT_DEGREE, knots)
         .and_then(|k| NurbsCurve::new(k, points, None))
-        .map_err(|_| NoFit::Refused(Refusal::Profile))?;
-    let bound = proved(pieces, &curve, d, tol, known).ok_or(NoFit::Refused(Refusal::NotProved))?;
-    Ok(OffsetFit {
-        curve,
-        bound,
-        retried: false,
-    })
+        .ok()
 }
 
 /// How far the B-spline's point at the joint of the Hermite pieces `l` (span `hl`) and `r`
@@ -1044,6 +1115,18 @@ mod tests {
     use super::*;
     use scx_nurbs::Approach;
 
+    /// [`fit_dense`] with nothing to pay.
+    fn dense_fit(pieces: &[Piece], d: f64, tol: f64) -> OffsetFit {
+        let mut free = |_| Ok::<_, core::convert::Infallible>(());
+        let Ok(fit) = fit_dense(pieces, d, tol, Regular::Prove, &mut free);
+        fit.unwrap()
+    }
+
+    /// As many reads as `left`.
+    fn reads(mut left: usize) -> impl FnMut() -> bool {
+        move || take_one(&mut left)
+    }
+
     /// The pin's test profile: a cubic Bezier that is not a circle.
     fn cubic() -> Vec<Piece> {
         vec![Piece {
@@ -1068,7 +1151,7 @@ mod tests {
             cps: vec![[0.0, 0.0], [10.0, 0.0]],
         }];
         for d in [0.5, -0.5] {
-            let fit = fit_dense(&pcs, d, 1.0e-9, Regular::Prove, &mut Budget::unlimited()).unwrap();
+            let fit = dense_fit(&pcs, d, 1.0e-9);
             assert!(fit.bound <= 1.0e-9);
             for t in [0.0, 0.3, 1.0] {
                 let q = fit.curve.point(2.0 * t, Approach::Above).unwrap();
@@ -1158,14 +1241,14 @@ mod tests {
             (0.1, 1.000_001, false),
         ] {
             assert_eq!(
-                turns_no_tighter(&c, radius, speed, &mut { MAX_TURN_WORK }),
+                turns_no_tighter(&c, radius, speed, &mut reads(MAX_TURN_WORK)),
                 holds,
                 "{radius} {speed}"
             );
         }
         // an offset to the left, where it turns, is near its fold from nine tenths of 1/2 on
         for (d, near) in [(-0.449, false), (-0.451, true), (5.0, false)] {
-            assert_eq!(near_fold(&c, d, &mut { MAX_TURN_WORK }), near, "{d}");
+            assert_eq!(near_fold(&c, d, &mut reads(MAX_TURN_WORK)), near, "{d}");
         }
     }
 
@@ -1208,10 +1291,10 @@ mod tests {
                 ),
             ] {
                 let c = short_turn(knots.clone(), q, up);
-                let turns = |r| turns_no_tighter(&c, r, 0.01, &mut { MAX_TURN_WORK });
+                let turns = |r| turns_no_tighter(&c, r, 0.01, &mut reads(MAX_TURN_WORK));
                 assert!(!turns(0.01) && !turns(1.001 * least), "{up} {least}");
                 assert!(turns(0.999 * least), "{up} {least}");
-                let near = |d| near_fold(&c, d, &mut { MAX_TURN_WORK });
+                let near = |d| near_fold(&c, d, &mut reads(MAX_TURN_WORK));
                 assert!(near(-0.0062) && near(side * 0.91 * least), "{up} {least}");
                 assert!(!near(side * 0.89 * least), "{up} {least}");
             }
@@ -1236,22 +1319,26 @@ mod tests {
         let c = NurbsCurve::new(KnotVector::new(2, knots.clone()).unwrap(), points, None).unwrap();
         // both proofs share it
         let mut left = 4 * spans;
-        assert!(turns_no_tighter(&c, 2000.0, 0.9, &mut left));
+        assert!(turns_no_tighter(&c, 2000.0, 0.9, &mut || take_one(
+            &mut left
+        )));
         assert_eq!(left, 2 * spans);
-        assert!(!near_fold(&c, -1000.0, &mut left));
+        assert!(!near_fold(&c, -1000.0, &mut || take_one(&mut left)));
         assert_eq!(left, 0);
         let mut left = 4 * spans - 1;
-        assert!(turns_no_tighter(&c, 2000.0, 0.9, &mut left));
-        assert!(near_fold(&c, -1000.0, &mut left));
+        assert!(turns_no_tighter(&c, 2000.0, 0.9, &mut || take_one(
+            &mut left
+        )));
+        assert!(near_fold(&c, -1000.0, &mut || take_one(&mut left)));
         assert_eq!(left, 0);
 
         let k = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 2.0, 2.0, 2.0]).unwrap();
         let c = NurbsCurve::new(k, vec![[-1.0, 1.0], [0.5, -2.0], [2.0, 4.0]], None).unwrap();
         let mut left = MAX_TURN_WORK;
-        assert!(!turns_no_tighter(&c, 0.5, 0.5, &mut left));
+        assert!(!turns_no_tighter(&c, 0.5, 0.5, &mut || take_one(&mut left)));
         let used = MAX_TURN_WORK - left;
         assert!((10..200).contains(&used), "{used}");
-        assert!(!turns_no_tighter(&c, 0.49, 0.5, &mut 3));
+        assert!(!turns_no_tighter(&c, 0.49, 0.5, &mut reads(3)));
     }
 
     /// Row PF2635: a profile tangent-continuous at its knot (one derivative there) but with
@@ -1275,8 +1362,7 @@ mod tests {
             },
         ];
         for d in [2.0, -2.0] {
-            let dense =
-                fit_dense(&pcs, d, 1.0e-6, Regular::Prove, &mut Budget::unlimited()).unwrap();
+            let dense = dense_fit(&pcs, d, 1.0e-6);
             let fit = fit_offset(&pcs, d, 1.0e-6, &mut Budget::unlimited()).unwrap();
             for f in [&dense, &fit] {
                 assert!(f.bound <= 1.0e-6);
@@ -1300,7 +1386,7 @@ mod tests {
         // offset is once differentiable there and the joint drops, as before
         let mut c2 = pcs;
         c2[0].cps = vec![[0.0, 5.0], [10.0, 5.0], [20.0, 0.0], [30.0, 0.0]];
-        let fit = fit_dense(&c2, 2.0, 1.0e-6, Regular::Prove, &mut Budget::unlimited()).unwrap();
+        let fit = dense_fit(&c2, 2.0, 1.0e-6);
         assert_eq!(fit.curve.knot_vector().multiplicity(1.0), FIT_DEGREE - 1);
     }
 

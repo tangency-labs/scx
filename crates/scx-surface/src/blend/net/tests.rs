@@ -1784,7 +1784,7 @@ fn a_line_crossed_and_crossed_back_cuts_each_region_to_its_own_side() {
     let at = super::JointsAt::of(run(0.0, 1.0), &[down, up])
         .unwrap()
         .unwrap();
-    let regions = at.regions(&b, run(0.0, 1.0)).unwrap();
+    let regions = at.regions(&b, run(0.0, 1.0), None).unwrap();
     let domains: Vec<[f64; 2]> = regions
         .iter()
         .map(|(r, _)| {
@@ -1796,6 +1796,278 @@ fn a_line_crossed_and_crossed_back_cuts_each_region_to_its_own_side() {
         })
         .collect();
     assert_eq!(domains, [[0.5, 1.0], [0.0, 0.5], [0.5, 1.0]]);
+
+    // of a line crossed `n` times each region is cut for the crossing beside it alone, two at most,
+    // so the work grows with their number; it is paid before the first
+    let used = [7_u32, 31].map(|n| {
+        let at = |i: u32| f64::from(i) / f64::from(n + 1);
+        let joints: Vec<NetJoint> = (1..=n)
+            .map(|k| {
+                let ts = i(at(k) - 1e-3, at(k) + 1e-3);
+                NetJoint::new(at(k), line, k % 2 == 0, ts, [i(0.0, 1.0); 4]).unwrap()
+            })
+            .collect();
+        let at = super::JointsAt::of(run(0.0, 1.0), &joints)
+            .unwrap()
+            .unwrap();
+        let (go, mut budget) = (Stop::new(), Budget::unlimited());
+        let mut spend = super::Spend::reading(&mut budget, &go);
+        let regions = at.regions(&b, run(0.0, 1.0), Some(&mut spend)).unwrap();
+        assert_eq!(regions.len(), joints.len() + 1);
+        for (k, (r, _)) in regions.iter().enumerate() {
+            let Surface::Nurbs(n) = r.supports()[0].surface() else {
+                panic!("{r:?}");
+            };
+            let low = n.knot_vector(ParamAxis::U).domain().min();
+            assert_eq!(low, if k % 2 == 0 { 0.5 } else { 0.0 }, "{k}");
+        }
+        let none = &mut Budget::new(0);
+        let ended = at.regions(
+            &b,
+            run(0.0, 1.0),
+            Some(&mut super::Spend::reading(none, &go)),
+        );
+        assert!(matches!(ended, Err(NetError::Exhausted(_))));
+        budget.used()
+    });
+    // one for each region, and in each a cut of the wall's 8 points with two more, in all but the
+    // first and the last also the look at the other crossing, 3, whose side is cut already
+    let of = |n: u64| (n + 1) * (1 + 8 + 2) + (n - 1) * 3;
+    assert_eq!(used, [of(7), of(31)]);
+}
+
+/// [`bent_wall`] with `n` equal spans across, the same surface.
+fn bent_wall_across(n: u32) -> NurbsSurface<3> {
+    let points = [(0.0, 0.02), (0.25, 0.0), (0.75, 0.0), (1.0, -0.05)]
+        .into_iter()
+        .flat_map(|(x, z)| (0..=n).map(move |j| [x, 3.0 * f64::from(j) / f64::from(n) - 1.0, z]))
+        .collect();
+    let inner = (0..=n).map(|j| f64::from(j) / f64::from(n));
+    let kv = [0.0].into_iter().chain(inner).chain([1.0]).collect();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(4, n as usize + 1, points).unwrap();
+    NurbsSurface::new(ku, KnotVector::new(1, kv).unwrap(), net, None).unwrap()
+}
+
+/// A ball of 0.1 along x in the corner of `wall` and the upright plane `y = 0`, of `size`.
+fn in_the_corner(wall: NurbsSurface<3>, size: Size) -> Blend {
+    let (y, x) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let floor = Plane::new(Frame::new(Point3::ORIGIN, y, x).unwrap());
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Front,
+                edge_rail(),
+            ),
+            Support::new(Arc::new(Surface::Plane(floor)), Side::Front, edge_rail()),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, 0.1, 0.1), x).unwrap()),
+        size,
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// `n` read back: what comes, the units it took and how often it asked; `stop` set at an asking.
+fn read_back(
+    n: &BlendNet,
+    limit: u64,
+    stop_at: Option<usize>,
+) -> (Result<BlendNet, NetError>, u64, usize) {
+    let (stop, mut budget) = (Arc::new(Stop::new()), Budget::new(limit));
+    let at = stop_at.map(|at| (at, stop.clone()));
+    let (back, asked) = crate::blend::seen::within(at, || {
+        BlendNet::from_parts_within(parts(n), &mut budget, &stop)
+    });
+    (back, budget.used(), asked)
+}
+
+/// A joint's proof and each region beside it cut the whole wall: the cuts are paid by the wall's
+/// points, so a wall four times as fine across takes more by just those. The one cut of a proof
+/// makes both its pieces.
+#[test]
+fn a_joint_is_paid_by_the_size_of_the_wall_it_cuts() {
+    let taken = [16_u32, 64].map(|n| {
+        let b = in_the_corner(bent_wall_across(n), Size::Constant(mm(0.1)));
+        let made = crossed(&b, 1e-7).0;
+        let (back, used, asked) = read_back(&made, u64::MAX, None);
+        assert_eq!(back.unwrap(), stored(&made).unwrap(), "{n}");
+        assert!(read_back(&made, used, None).0.is_ok());
+        for limit in [0, used / 3, used / 2, used - 1] {
+            let (back, ..) = read_back(&made, limit, None);
+            assert!(
+                matches!(back, Err(NetError::Exhausted(_))),
+                "{limit} of {used}"
+            );
+        }
+        for at in 1..=asked {
+            let (back, ..) = read_back(&made, u64::MAX, Some(at));
+            assert!(matches!(back, Err(NetError::Stopped)), "{at} of {asked}");
+        }
+        used
+    });
+    // the proof's cut and the two regions', each of 4 rows more by 48 points
+    assert_eq!(taken[1] - taken[0], 3 * 4 * 48, "{taken:?}");
+}
+
+/// Both pieces of a long cut are those each is by itself, and the cut asks before each block of it.
+#[test]
+fn a_long_cut_asks_as_it_goes() {
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot: 0.5,
+    };
+    let b = in_the_corner(bent_wall_across(1023), Size::Constant(mm(0.1)));
+    let mut asked = Vec::new();
+    let pay = &mut |n| {
+        asked.push(n);
+        Ok::<_, ()>(())
+    };
+    let pieces = b.pieces_paid(line, pay).unwrap().unwrap();
+    assert_eq!(
+        pieces,
+        [true, false].map(|below| b.piece(line, below).unwrap())
+    );
+    assert_eq!(asked, [2, 1024, 1024, 1024, 1024, 0]);
+    for end in 0..asked.len() {
+        let mut n = 0;
+        let pay = &mut |_| {
+            n += 1;
+            if n > end { Err(end) } else { Ok(()) }
+        };
+        assert!(matches!(b.pieces_paid(line, pay), Err(e) if e == end));
+        assert_eq!(n, end + 1);
+    }
+}
+
+/// The corrected net a varying ball's proofs read is paid before it is made, its points once and each
+/// again for the line it stands on, and it is the one a proof makes for itself.
+#[test]
+fn a_corrected_net_is_paid_before_it_is_made() {
+    let size = || {
+        let law = Law::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &[0.1, 0.12],
+            0.0,
+            1.0,
+        );
+        Size::Law(law.unwrap())
+    };
+    for n in [16_u32, 64, 1024] {
+        let b = || in_the_corner(bent_wall_across(n), size());
+        let mut asked = Vec::new();
+        let paid = b();
+        let pay = &mut |n| {
+            asked.push(n);
+            Ok::<_, ()>(())
+        };
+        paid.corrected_paid(pay).unwrap();
+        let (one, other) = (paid.supports()[0].corrected(), b());
+        let other = other.supports()[0].corrected();
+        assert!(one.is_some() && format!("{one:?}") == format!("{other:?}"));
+        // the knots, the points, and 4 points on each line between two spans
+        let (knots, points) = (7 + n as usize + 3, 4 * (n as usize + 1));
+        assert_eq!(
+            asked.iter().sum::<usize>(),
+            knots + points + 4 * (n as usize - 1)
+        );
+        for end in (0..asked.len()).step_by(asked.len() / 20 + 1) {
+            let (fresh, mut left) = (b(), end);
+            let pay = &mut |_| {
+                left = left.checked_sub(1).ok_or(end)?;
+                Ok(())
+            };
+            assert_eq!(fresh.corrected_paid(pay), Err(end));
+        }
+        // made once
+        let pay = &mut |_| Err(());
+        assert_eq!(paid.corrected_paid(pay), Ok(()));
+    }
+}
+
+/// Over many lines every joint cuts the whole wall, and every region cuts it once for each line:
+/// both are paid by the points they read.
+#[test]
+fn many_joints_are_each_paid_by_the_wall() {
+    for (m, across) in [(4_u32, 8_u32), (4, 32), (12, 8)] {
+        let inner = (1..m).map(|i| f64::from(i) / f64::from(m));
+        let ends = |x: f64| core::iter::repeat_n(x, 3);
+        let knots: Vec<f64> = ends(0.0).chain(inner.clone()).chain(ends(1.0)).collect();
+        // over the knots' mean places, bent by turns up and down
+        let points: Vec<[f64; 3]> = (knots.windows(4).take(m as usize + 2).enumerate())
+            .flat_map(|(i, w)| {
+                let (x, z) = (0.5 * (w[1] + w[2]), if i % 2 == 0 { 1e-3 } else { -1e-3 });
+                (0..=across).map(move |j| [x, 3.0 * f64::from(j) / f64::from(across) - 1.0, z])
+            })
+            .collect();
+        let size = points.len() as u64;
+        let kv = [0.0]
+            .into_iter()
+            .chain((0..=across).map(|j| f64::from(j) / f64::from(across)))
+            .chain([1.0]);
+        let wall = NurbsSurface::new(
+            KnotVector::new(2, knots).unwrap(),
+            KnotVector::new(1, kv.collect()).unwrap(),
+            Net::new(m as usize + 2, across as usize + 1, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let b = in_the_corner(wall, Size::Constant(mm(0.1)));
+        let joints: Vec<NetJoint> = inner
+            .map(|k| {
+                let line = KnotLine {
+                    support: 0,
+                    axis: ParamAxis::U,
+                    knot: k,
+                };
+                let seed = [Point2::new(k, 1.1 / 3.0), Point2::new(k, -0.1)];
+                b.rail_joint(line, k, seed, 1.0).unwrap().net
+            })
+            .collect();
+        let (along, free) = (run(0.05, 0.95), &mut Budget::unlimited());
+        let made = b
+            .to_nurbs_across(along, &joints, &[], 1e-6, NetFit::Exact, free, &Stop::new())
+            .unwrap();
+        assert_eq!(made.joints().len(), m as usize - 1);
+        let (back, used, asked) = read_back(&made, u64::MAX, None);
+        assert_eq!(back.unwrap(), stored(&made).unwrap());
+        // the proofs' cuts read the wall once each, and the first cut of each region once more
+        let cuts = u64::from(m - 1) + u64::from(m);
+        assert!(used > cuts * size, "{used} for {size}");
+        // no region cuts more than the whole wall at each of the lines
+        let most = u64::from(m - 1) * (1 + u64::from(m)) * (size + 20);
+        assert!(
+            used < most + 20 * made.spans().len() as u64,
+            "{used}, {most}"
+        );
+        assert!(read_back(&made, used, None).0.is_ok());
+        assert!(matches!(
+            read_back(&made, used - 1, None).0,
+            Err(NetError::Exhausted(_))
+        ));
+        for at in (1..asked).step_by(asked / 40 + 1) {
+            let (back, ..) = read_back(&made, u64::MAX, Some(at));
+            assert!(matches!(back, Err(NetError::Stopped)), "{at} of {asked}");
+        }
+    }
+}
+
+/// The net of a ball of radius 0.1 on [`bent_wall`] and a plane over 0.2 to 0.8, its foot crossing
+/// the wall's line at 1/2, and that joint.
+fn crossed(b: &Blend, tol: f64) -> (BlendNet, NetJoint) {
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot: 0.5,
+    };
+    let seed = [Point2::new(0.5, 1.1 / 3.0), Point2::new(0.5, -0.1)];
+    let j = b.rail_joint(line, 0.5, seed, 1.0).unwrap().net;
+    let (along, budget) = (run(0.2, 0.8), &mut Budget::unlimited());
+    let n = b.to_nurbs_across(along, &[j], &[], tol, NetFit::Exact, budget, &Stop::new());
+    (n.unwrap(), j)
 }
 
 /// Truth row (`PF790`): across a knot line of a support where only its second derivatives
@@ -1832,25 +2104,7 @@ fn a_bound_holds_on_both_sides_of_a_supports_knot_line() {
             section,
         )
         .unwrap();
-        let line = KnotLine {
-            support: 0,
-            axis: ParamAxis::U,
-            knot: 0.5,
-        };
-        let seed = [Point2::new(0.5, (R + 1.0) / 3.0), Point2::new(0.5, -R)];
-        let j = b.rail_joint(line, 0.5, seed, 1.0).unwrap();
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let n = b
-            .to_nurbs_across(
-                run(0.2, 0.8),
-                &[j.net],
-                &[],
-                tol,
-                NetFit::Exact,
-                &mut budget,
-                &stop,
-            )
-            .unwrap();
+        let (n, j) = crossed(&b, tol);
         let mut memo = super::SectionMemo::new();
         let mut sides = [0; 2];
         for s in n.spans() {
@@ -2810,6 +3064,55 @@ fn a_stored_net_reads_back_the_same() {
         let back = stored(n).unwrap();
         assert_eq!(&back, n);
         assert_eq!(format!("{back:?}"), format!("{n:?}"));
+    }
+}
+
+/// A net read within a budget is the net read without one, a unit for each certified span at
+/// least. One unit short of what it takes it is no net, nor is it one once the stop is set.
+#[test]
+fn a_stored_net_is_proved_again_within_the_budget() {
+    use crate::blend::seen;
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let exact = net(&b, run(1.2, 1.8), 1e-7);
+    let round = net(&rim(), run(0.0, 1.2), 1e-6);
+    let wall = Arc::new(Surface::Nurbs(Arc::new(bent_wall())));
+    let (y, x) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let floor = Plane::new(Frame::new(Point3::ORIGIN, y, x).unwrap());
+    let over_a_line = Blend::new(
+        [
+            Support::new(wall, Side::Front, edge_rail()),
+            Support::new(Arc::new(Surface::Plane(floor)), Side::Front, edge_rail()),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, 0.1, 0.1), x).unwrap()),
+        Size::Constant(mm(0.1)),
+        Section::Circle,
+    )
+    .unwrap();
+    let crossed = crossed(&over_a_line, 1e-7).0;
+    assert_eq!(crossed.joints().len(), 1);
+    for n in [&exact, &exact.coarsened(5e-8), &round, &crossed] {
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let back = BlendNet::from_parts_within(parts(n), &mut budget, stop);
+            (back, budget.used())
+        };
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        let (back, used) = read(u64::MAX, &go);
+        assert_eq!(back.unwrap(), stored(n).unwrap());
+        assert!(used >= u64::try_from(n.spans().len()).unwrap(), "{used}");
+        assert!(read(used, &go).0.is_ok());
+        for limit in [0, used / 3, used / 2, used - 1] {
+            assert!(matches!(read(limit, &go).0, Err(NetError::Exhausted(_))));
+        }
+        assert!(matches!(read(u64::MAX, &set).0, Err(NetError::Stopped)));
+        // a stop set at any asking, or in the work after the last one
+        let (_, asked) = seen::within(None, || read(u64::MAX, &go));
+        for at in (1..asked).step_by(asked / 8 + 1).chain([asked]) {
+            let stop = Arc::new(Stop::new());
+            let (made, _) = seen::within(Some((at, stop.clone())), || read(u64::MAX, &stop));
+            assert!(matches!(made.0, Err(NetError::Stopped)), "{at} of {asked}");
+        }
     }
 }
 
@@ -4281,6 +4584,48 @@ fn a_revolved_round_a_hair_past_a_quarter_has_no_short_span() {
     assert_eq!(far.unwrap().unwrap().spans().len(), 2);
 }
 
+/// A revolution net read back pays its spans for each writer tried, and a run of more quarter
+/// turns than it claims spans for is told before its arcs are built: a billion here.
+#[test]
+fn a_revolution_net_read_back_pays_its_arcs_first() {
+    use core::f64::consts::FRAC_PI_2;
+    let b = post_rim();
+    let n = net(&b, run(0.0, 3.0), 1e-9);
+    let past = b.revolved_by(run(0.0, FRAC_PI_2 + 3e-8), 1e-9, Writer::SpanPastQuarter);
+    let old = past.unwrap().unwrap();
+    for (n, want) in [(&n, 2), (&old, 4)] {
+        let read = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let back = BlendNet::from_parts_within(parts(n), &mut budget, &Stop::new());
+            (back, budget.used())
+        };
+        let (back, used) = read(u64::MAX);
+        assert_eq!(back.unwrap(), stored(n).unwrap());
+        assert_eq!(used, want);
+        assert!(read(used).0.is_ok());
+        for limit in 0..used {
+            assert!(matches!(read(limit).0, Err(NetError::Exhausted(_))));
+        }
+    }
+    let wide = |claims: Vec<SpanClaim>| NetParts {
+        revolved: Some(run(0.0, 1.5e9)),
+        claims,
+        ..parts(&n)
+    };
+    for claims in [Vec::new(), parts(&n).claims] {
+        let (mut budget, go) = (Budget::new(0), Stop::new());
+        for back in [
+            BlendNet::from_parts(wide(claims.clone())),
+            BlendNet::from_parts_within(wide(claims.clone()), &mut budget, &go),
+        ] {
+            assert!(
+                matches!(back, Err(NetError::Parts(PartsCause::ProofCount))),
+                "{back:?}"
+            );
+        }
+    }
+}
+
 /// The revolution net is the class's alone: a round along a line or a bent spine between two
 /// planes has none, and a bore's rim (a ring torus) has one within its rounding of the torus.
 #[test]
@@ -4545,6 +4890,44 @@ fn a_walled_round_is_its_closed_form_within_its_bound() {
             );
         }
     }
+}
+
+/// A walled net read back pays for its spine before it is copied and cut, and finds each span's
+/// piece by halving: what it asks and reads grows with the spine's pieces, not with their square.
+/// The spine is `n` straight cubic pieces, three knots at each joint.
+#[test]
+fn a_walled_net_read_back_walks_in_step_with_its_spine() {
+    use crate::blend::seen;
+    let work = [16_u32, 64].map(|n| {
+        let pts: Vec<(f64, f64)> = (0..=3 * n).map(|i| (f64::from(i), 0.0)).collect();
+        let joints = (0..=n).flat_map(|i| [f64::from(i); 3]);
+        let knots = [0.0].into_iter().chain(joints).chain([f64::from(n)]);
+        let b = pushed(&pts, knots.collect(), Vec3::new(0.0, 0.0, 0.0));
+        let made = net(&b, run(0.0, f64::from(n)), 1e-3);
+        assert!(made.walled_foot().is_some());
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let back = BlendNet::from_parts_within(parts(&made), &mut budget, stop);
+            (back, budget.used())
+        };
+        let go = Stop::new();
+        let ((back, used), seen_all) = seen::within(None, || read(u64::MAX, &go));
+        assert_eq!(back.unwrap().spans(), made.spans());
+        assert!(read(used, &go).0.is_ok());
+        for limit in [0, u64::from(n), used / 2, used - 1] {
+            assert!(matches!(read(limit, &go).0, Err(NetError::Exhausted(_))));
+        }
+        // on no grant nothing is read but the first asking
+        let ((back, _), first) = seen::within(None, || read(0, &go));
+        assert!(back.is_err() && first == 1, "{first}");
+        // a stop in the last span's work, after the last asking, is told too
+        let stop = Arc::new(Stop::new());
+        let ((back, _), _) = seen::within(Some((seen_all, stop.clone())), || read(u64::MAX, &stop));
+        assert!(matches!(back, Err(NetError::Stopped)));
+        (used, seen_all)
+    });
+    let [(few, little), (many, much)] = work;
+    assert!(many < 5 * few && much < 8 * little, "{work:?}");
 }
 
 /// The pin's `a_closed_form_round_is_proved_again_by_its_own_certificate`: the walled net
