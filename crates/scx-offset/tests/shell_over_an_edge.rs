@@ -209,7 +209,7 @@ fn deep(z: f64) -> Brep {
 #[test]
 fn a_moved_side_that_touches_the_moved_wall_lies_in_the_way() {
     let (r, over, w) = (2.25, 1.0, 0.5);
-    for (z, turn) in [(12.0, 0.0), (15.0, PI / 2.0), (9.5, 3.0)] {
+    for (z, turn) in [(12.0, 0.0), (15.0, PI / 2.0), (9.5, 3.0), (11.0, 0.577)] {
         let pin = round([30.0, 25.0 - r + over, z], r, 23.0 - z, turn);
         let b = op(&pocketed(), &pin, BooleanOp::Union);
         let body = 45_600.0 + PI * r * r * (23.0 - z) - segment(r, over) * (20.0 - z);
@@ -256,35 +256,64 @@ fn a_way_is_the_same_turned_and_as_splines() {
     }
 }
 
-/// The pin's seam on a line where its side leaves the wall, or within the resolution of it: no way is made yet, and
-/// the shell is refused by name, not by an internal error. Just off it the way is made.
+/// The pin's seam on a line where its side leaves the wall, in both orders of the union: the shell turns the seam
+/// away first, and makes the same body. Beside the line by less than a few resolutions the seam may
+/// stay, and the shell is then refused by name.
 #[test]
-fn a_seam_on_a_corner_of_the_foot_is_refused_by_name() {
+fn a_seam_on_a_corner_of_the_foot_changes_nothing() {
     for (r, over, w, z) in [
-        (2.2_f64, 1.0_f64, 0.8, 12.0),
+        (2.2_f64, 1.0_f64, 0.5, 9.0),
         (3.0, 0.8, 0.5, 12.0),
         (2.5, 0.5, 1.0, 15.0),
     ] {
         let c = r - over;
         let corner = fmath::acos((r * r - c * c).sqrt() / r);
-        for (off, builds) in [
-            (0.0, false),
-            (1e-9, false),
-            (1e-7, false),
-            (1e-4, true),
-            (-1e-4, true),
-        ] {
-            for turn in [corner + off, PI - corner + off] {
+        let body = 45_600.0 + PI * r * r * (23.0 - z) - segment(r, over) * (20.0 - z);
+        let block = (60.0 - 2.0 * w) * (40.0 - w) * (20.0 - 2.0 * w)
+            - (20.0 + 2.0 * w) * (10.0 + 2.0 * w) * 12.0;
+        let own = PI * (r - w) * (r - w) * (23.0 - z - 2.0 * w);
+        let want = body - block - own - way(r, c, w) * (20.0 - z - 2.0 * w);
+        for off in [0.0, 1e-9, 1e-6, 1e-4, -1e-4] {
+            for (i, turn) in [corner + off, PI - corner + off].into_iter().enumerate() {
                 let pin = round([30.0, 25.0 - c, z], r, 23.0 - z, turn);
-                let b = op(&pocketed(), &pin, BooleanOp::Union);
+                let b = if i == 0 {
+                    op(&pocketed(), &pin, BooleanOp::Union)
+                } else {
+                    op(&pin, &pocketed(), BooleanOp::Union)
+                };
                 for proofs in MODES {
                     let what = format!("radius {r}, seam {off} off, {proofs:?}");
-                    match shelled(&b, w, proofs) {
-                        Ok(made) if builds => sound(&made, proofs, &what),
-                        Err(OffsetError::Unsupported(_)) if !builds => {}
-                        made => panic!("{what}: {made:?}"),
-                    }
+                    let made = match shelled(&b, w, proofs) {
+                        Err(OffsetError::Unsupported(_)) if off == 1e-6 => continue,
+                        made => made.unwrap_or_else(|e| panic!("{what}: {e:?}")),
+                    };
+                    sound(&made, proofs, &what);
+                    let got = vol(&made);
+                    assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
                 }
+            }
+        }
+    }
+}
+
+/// A post over the block's own corner with a hole close behind it, which the way would come too near to: the
+/// shell is refused by name, and not made with a film between the two hollows.
+#[test]
+fn a_corner_whose_way_is_not_clear_is_refused() {
+    let post = round([51.2, 37.2, 8.0], 4.0, 14.0, 0.3);
+    let b = op(
+        &boxed([0.0; 3], [50.0, 36.0, 18.0]),
+        &post,
+        BooleanOp::Union,
+    );
+    for (at, builds) in [([45.0, 31.0], false), ([38.0, 20.0], true)] {
+        let hole = round([at[0], at[1], -1.0], 2.0, 30.0, 0.0);
+        let b = op(&b, &hole, BooleanOp::Subtract);
+        for proofs in MODES {
+            match shelled(&b, 1.5, proofs) {
+                Ok(made) if builds => sound(&made, proofs, "a hole further off"),
+                Err(OffsetError::Unsupported(_)) if !builds => {}
+                made => panic!("{at:?}, {proofs:?}: {made:?}"),
             }
         }
     }
@@ -319,7 +348,7 @@ fn a_hole_behind_the_way_is_left_its_wall() {
     }
 }
 
-/// A post over the corner of a block and one over the corner of a pocket: the way runs round the corner.
+/// A post over the corner of a block (issue 4613) and one over the corner of a pocket: the way runs round the corner.
 /// What is between the post's hollow and the block's is a polygon less three sectors.
 #[test]
 fn a_way_over_a_corner_goes_round_it() {
@@ -378,15 +407,19 @@ fn a_way_over_a_corner_goes_round_it() {
         let solid = vol(&body) + PI * r * r * h - covered * 10.0;
         let own = PI * (r - w) * (r - w) * (h - 2.0 * w);
         let block = 47.0 * 34.5 * 15.0 - if outer { 0.0 } else { 23.0 * 16.0 * 14.0 };
+        let all: Vec<FaceId> = b.faces().map(Face::id).collect();
+        let twin = scx_bodyq::nurbs_twin_of(&b, &all).unwrap().body;
         for proofs in MODES {
             let what = format!("outer {outer}, {proofs:?}");
-            let made = shelled(&b, w, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-            sound(&made, proofs, &what);
-            let (got, want) = (vol(&made), solid - own - block - between);
-            assert!(
-                (got - want).abs() < 1e-7 * want,
-                "{what}: {got}, {want}, {between}"
-            );
+            for b in [&b, &twin] {
+                let made = shelled(b, w, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                sound(&made, proofs, &what);
+                let (got, want) = (vol(&made), solid - own - block - between);
+                assert!(
+                    (got - want).abs() < 1e-7 * want,
+                    "{what}: {got}, {want}, {between}"
+                );
+            }
         }
     }
 }
