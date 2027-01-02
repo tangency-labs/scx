@@ -624,8 +624,14 @@ fn pass_folds(wall: &[[f64; 2]; 3], roof: &[[f64; 2]; 4], moves: &[Move<'_>]) {
                         continue;
                     }
                     let what = format!("{lies:?} {w:?} {r:?} {out} {past:?}");
-                    let (made, is, _) = made(body, &asks, past, &what);
+                    let (made, is, said) = made(body, &asks, past, &what);
                     assert!((is - want).abs() < 1e-6, "{what}: {is} for {want}");
+                    // every run is there yet, so nothing is said to be gone
+                    let lost = said.iter().any(|w| w.contains("FeatureRemoved"));
+                    assert!(
+                        !gone.iter().all(|g| g.is_empty()) || !lost,
+                        "{what}: {said:?}"
+                    );
                     if out > 0.0 {
                         corners_stand(&made, lies, &to_wall, &over, &what);
                     }
