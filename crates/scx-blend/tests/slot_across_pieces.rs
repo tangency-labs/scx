@@ -3508,11 +3508,8 @@ fn a_window_in_a_boss_leaves_an_overlapping_bosss_foot_alone() {
 /// foot chamfer merges at the corner, while the ceiling chamfer reaches 6 mm into the room over the
 /// window (past the 2.5 mm foot chamfer). The window's cut takes all of the ceiling chamfer before it,
 /// both unrotated and turned 37° (with a flat-top window 2 mm wide at z 14, where a world-axis box would
-/// overshoot past x 14).
-///
-/// Low down, where only the foot chamfer stands before the window, the cut should end with it, at x 17.5.
-/// It goes on to x 14 there too, and takes a piece of the next wall's foot chamfer with it. That is
-/// known, and held here as the most that may be missing: a cut that ends lower down passes as well.
+/// overshoot past x 14). Low down, where only the foot chamfer stands before the window, the cut ends with
+/// it, at x 17.5, and leaves the next wall's foot chamfer whole past that.
 #[test]
 fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
     use scx_num::math::Affine;
@@ -3536,8 +3533,9 @@ fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
     let deep_low = block([10.0, 10.0, 0.0], [7.5, 15.0, 7.5]);
     let right_base = cut(&win_base, &deep_low);
     // the next wall's chamfer is 2.5 - t wide at t over the floor, and the window comes to within
-    // 1 of that wall, a sixteenth further off for each unit over its jambs: 19/17 square, 3.5 long
-    let known = 3.5 * 19.0 / 17.0;
+    // 1 of that wall, a sixteenth further off for each unit over its jambs: 19/17 square. A cut to x 14
+    // there too would take 3.5 of its length
+    let deep = 3.5 * 19.0 / 17.0;
     for deg in [0.0_f64, 37.0] {
         let turn =
             Affine::rotation(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), deg.to_radians()).unwrap();
@@ -3585,7 +3583,7 @@ fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
         let right = vol(&cut(&first.done.body, &right_win));
         assert!((right - 37_499.434_211).abs() < 1e-5, "{right}");
         let long = vol(&cut(&first.done.body, &win));
-        assert!((right - long - known).abs() < 1e-5, "{right} and {long}");
+        assert!((right - long - deep).abs() < 1e-5, "{right} and {long}");
         let body = cut(&whole, &win);
         for proofs in MODES {
             let done = blended(&body, &of(&body), &Settings::new().with_proofs(proofs))
@@ -3602,11 +3600,266 @@ fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
             );
             let short = right - volume;
             assert!(
-                (-1e-4..=known + 1e-4).contains(&short),
+                short.abs() < 1e-5,
                 "corner with ceiling chamfer turned {deg} {proofs:?}: {short} short"
             );
         }
     }
+}
+
+/// The edges of `b` with every place `on`.
+fn edges_along(b: &Brep, on: impl Fn(scx_num::vector3d::Point3) -> bool) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => {
+                let at = [0.0, 0.3, 0.7, 1.0].map(|t| curve.point(interval.evaluate(t)));
+                at.into_iter().all(&on)
+            }
+            scx_brep::EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Whether `p` has the coordinates given.
+fn meets(p: scx_num::vector3d::Point3, at: [Option<f64>; 3]) -> bool {
+    let on = |(x, a): (f64, Option<f64>)| a.is_none_or(|a| (x - a).abs() < 1e-6);
+    [p.x, p.y, p.z].into_iter().zip(at).all(on)
+}
+
+/// A closed room, its walls at x 20 and at y 20 or -20, its floor at z 5 and its ceiling at z 17, and a
+/// window through the wall at x 20, `off` from the next wall. In one call the feet of the window's wall
+/// and of the next one and the ceiling's edge over the window are blended. Each a round or not, and its
+/// size.
+#[derive(Clone, Copy)]
+struct RoomCorner {
+    foot: (bool, f64),
+    next: (bool, f64),
+    ceiling: (bool, f64),
+    off: f64,
+    /// Whether the next wall is at y -20.
+    mirrored: bool,
+}
+
+/// What [`a_cut_under_a_ceilings_blend_leaves_the_next_walls_foot`] starts from.
+const CORNER: RoomCorner = RoomCorner {
+    foot: (false, 2.5),
+    next: (false, 2.5),
+    ceiling: (false, 9.0),
+    off: 1.0,
+    mirrored: false,
+};
+
+impl RoomCorner {
+    /// The room, its window, and the window as deep as it has to cut: to where the foot's own blend ends
+    /// below `split`, and through the ceiling's over it.
+    fn built(&self, split: f64) -> [Brep; 3] {
+        let room = cut(
+            &block([-25.0, -25.0, 0.0], [50.0, 50.0, 22.0]),
+            &block([-20.0, -20.0, 5.0], [40.0, 40.0, 12.0]),
+        );
+        let y = 20.0 - self.off;
+        let mut outline = [
+            [y - 3.0, 5.0],
+            [y, 5.0],
+            [y, 6.0],
+            [y - 0.5, 14.0],
+            [y - 2.5, 14.0],
+            [y - 3.0, 6.0],
+        ];
+        if self.mirrored {
+            outline = outline.map(|[y, z]| [-y, z]);
+            outline.reverse();
+        }
+        let window = along_x(&outline, [10.0, 30.0]);
+        let low = block([5.0, -25.0, 0.0], [15.0 - self.foot.1, 50.0, split]);
+        let right = cut(&window, &low);
+        [room, window, right]
+    }
+
+    /// The blends asked of `b`, the room or what was cut of it, turned by `turn`.
+    fn asks(&self, b: &Brep, turn: &scx_num::math::Affine) -> Vec<BlendAsk> {
+        let inv = turn.inverse().unwrap();
+        let side = if self.mirrored { -20.0 } else { 20.0 };
+        let mut feet = edges_along(b, |p| meets(inv.apply(p), [Some(20.0), None, Some(5.0)]));
+        let next = edges_along(b, |p| meets(inv.apply(p), [None, Some(side), Some(5.0)]));
+        let over = edges_along(b, |p| meets(inv.apply(p), [Some(20.0), None, Some(17.0)]));
+        // the window parts its wall's foot
+        assert!(matches!(feet.len(), 1 | 2) && next.len() == 1 && over.len() == 1);
+        let ask = |edges, (round, size)| asked(edges, round, size);
+        let mut out = vec![ask(over, self.ceiling)];
+        if self.next == self.foot {
+            feet.extend(next);
+        } else {
+            out.push(ask(next, self.next));
+        }
+        out.push(ask(feet, self.foot));
+        out
+    }
+
+    /// What is wrong with the blends, in both modes: refused, not the volume `truth`, which the room blended
+    /// first and the right window cut after has too, or not open.
+    fn faults(&self, case: &str, split: f64, turn: f64, truth: f64) -> Vec<String> {
+        use scx_num::vector3d::{Point3, Vec3};
+        let turn = scx_num::math::Affine::rotation(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            turn.to_radians(),
+        )
+        .unwrap();
+        let [room, window, right] = self.built(split).map(|b| moved(&b, &turn));
+        let first = blended(&room, &self.asks(&room, &turn), &Settings::new()).unwrap();
+        let after = vol(&cut(&first.done.body, &right));
+        assert!((after - truth).abs() < 1e-5, "{case}: {after}, not {truth}");
+        let body = cut(&room, &window);
+        let asks = self.asks(&body, &turn);
+        let mut out = Vec::new();
+        for proofs in MODES {
+            match blended(&body, &asks, &Settings::new().with_proofs(proofs)) {
+                Err(e) => out.push(format!("{case} {proofs:?}: {e:?}")),
+                Ok(done) => {
+                    sound(case, &done.done.body);
+                    let v = vol(&done.done.body);
+                    let left = v - vol(&cut(&done.done.body, &right));
+                    if (v - truth).abs() > 1e-5 || left.abs() > 1e-5 {
+                        let off = v - truth;
+                        out.push(format!(
+                            "{case} {proofs:?}: off by {off}, {left} left in it"
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A window near a room's corner under a wider blend at the ceiling takes that blend as deep as it
+/// reaches, and low down it ends where the foot's own blend ends: the next wall's foot is whole past
+/// there. That holds for a ceiling's chamfer that ends over the feet's and at their top, for rounds at
+/// the feet, and where the next wall's foot has a blend of its own size.
+///
+/// The volumes are integrals over the height, worked out by hand: at each height the room's section with
+/// what the blends fill of it, less the window's width times its depth there.
+#[test]
+fn a_cut_under_a_ceilings_blend_leaves_the_next_walls_foot() {
+    let chamfer = |size| (false, size);
+    let ceiling = |size| RoomCorner {
+        ceiling: chamfer(size),
+        ..CORNER
+    };
+    let off = |off| RoomCorner { off, ..CORNER };
+    let next = |next| RoomCorner { next, ..CORNER };
+    let rounds = RoomCorner {
+        foot: (true, 2.5),
+        next: (true, 2.5),
+        ..CORNER
+    };
+    let other = RoomCorner {
+        mirrored: true,
+        ..CORNER
+    };
+    let hand = [
+        ("the other corner", other, 7.5, 37_499.434_211),
+        // as deep as the feet at the window's top: nothing is cut further than they reach
+        ("ceiling 5.5", ceiling(5.5), 7.5, 36_518.358_690),
+        ("ceiling 7", ceiling(7.0), 7.5, 36_882.600_878),
+        ("ceiling 9.5", ceiling(9.5), 7.5, 37_676.962_857),
+        ("2 from the corner", off(2.0), 7.5, 37_499.966_146),
+        // the next foot only touches the window
+        ("2.5 from the corner", off(2.5), 7.5, 37_499.986_979),
+        ("rounds at the feet", rounds, 7.5, 37_366.107_051),
+        (
+            "a smaller next foot",
+            next(chamfer(1.5)),
+            7.5,
+            37_422.924_479,
+        ),
+    ];
+    let mut out = Vec::new();
+    for (case, room, split, truth) in hand {
+        out.extend(room.faults(case, split, 0.0, truth));
+    }
+    out.extend(rounds.faults("rounds at the feet, turned", 7.5, 37.0, 37_366.107_051));
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// Each blend over a window is cut where it stands. The same room, its ceiling's edge chamfered by 9: that
+/// face is z = 28 - x, and passes the end of the foot's chamfer, x 17.5, at z 10.5.
+///
+/// - with a block against the next wall, its foot chamfered by 8, and so up to z 13 at its side. Past
+///   x 17.5 it runs into the ceiling's chamfer, and is left up to that face.
+/// - with the upright edge between the two walls chamfered by 4. That stands beside the window at every
+///   height, so the cut goes straight to its end, and only past that leaves the next wall's foot. It comes
+///   out of that foot, on the window's side, at y 20 - 17.5 / 17.
+#[test]
+fn each_blend_over_a_window_is_cut_where_it_stands() {
+    let [room, window, _] = CORNER.built(7.5);
+    let window = cut(&window, &block([5.0, -25.0, 0.0], [9.0, 50.0, 25.0]));
+    // from x 10 to `x`, under the ceiling's face: an outline in x and the depth under z 20
+    let under = |x: f64| {
+        along_y(
+            &[[10.0, 20.0], [x, 20.0], [x, x - 8.0], [10.0, 2.0]],
+            -25.0,
+            25.0,
+        )
+    };
+    let blocked = union(&room, &block([0.0, 19.1, 4.0], [16.5, 1.9, 11.0]));
+    let foot = [Some(20.0), None, Some(5.0)];
+    let next = [None, Some(20.0), Some(5.0)];
+    let upright = [Some(20.0), Some(20.0), None];
+    let block_foot = [None, Some(19.1), Some(5.0)];
+    let ceiling = [Some(20.0), None, Some(17.0)];
+    let rows = [
+        (
+            "block",
+            &blocked,
+            cut(&window, &under(17.5)),
+            vec![
+                (vec![foot], 2.5),
+                (vec![block_foot], 8.0),
+                (vec![ceiling], 9.0),
+            ],
+        ),
+        (
+            "upright edge",
+            &room,
+            cut(&window, &under(16.0 + 17.5 / 17.0)),
+            vec![
+                (vec![foot, next], 2.5),
+                (vec![upright], 4.0),
+                (vec![ceiling], 9.0),
+            ],
+        ),
+    ];
+    let mut out = Vec::new();
+    for (case, whole, right, asks) in rows {
+        let of = |b: &Brep| -> Vec<BlendAsk> {
+            let on = |lines: &[[Option<f64>; 3]]| {
+                edges_along(b, |p| lines.iter().any(|at| meets(p, *at)))
+            };
+            let asks = asks.iter();
+            asks.map(|(lines, size)| asked(on(lines), false, *size))
+                .collect()
+        };
+        let first = blended(whole, &of(whole), &Settings::new()).unwrap();
+        let truth = vol(&cut(&first.done.body, &right));
+        let body = cut(whole, &window);
+        for proofs in MODES {
+            match blended(&body, &of(&body), &Settings::new().with_proofs(proofs)) {
+                Err(e) => out.push(format!("{case} {proofs:?}: {e:?}")),
+                Ok(done) => {
+                    sound(case, &done.done.body);
+                    let off = vol(&done.done.body) - truth;
+                    // the cut ends past the face's box, by the resolution
+                    if off.abs() > 1e-4 {
+                        out.push(format!("{case} {proofs:?}: off by {off}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
 }
 
 /// A wall that leans back above a foot (`x = 20` up to `z = 15`, then leaning back to `x = 21` at
