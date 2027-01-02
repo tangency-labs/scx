@@ -1027,14 +1027,18 @@ fn side_of(
 }
 
 /// What `operation` makes on what is `left`. All that it spent has to be left, whatever its own report
-/// has of that.
+/// has of that. One that runs out names the limit that had the least left, not what was left of it.
 fn metered(
     cx: &mut Cx<'_>,
     left: &mut Left<'_>,
     operation: impl FnOnce(&mut Cx<'_>) -> Result<Done, BooleanError>,
 ) -> Result<Option<Brep>, BooleanError> {
-    let most = left.all.remaining().min(left.operations.remaining());
-    let settings = cx.settings.with_budget(most);
+    let least = if left.all.remaining() <= left.operations.remaining() {
+        *left.all
+    } else {
+        left.operations
+    };
+    let settings = cx.settings.with_budget(least.remaining());
     let before = cx.scratch.unreported();
     let done = operation(&mut Cx::new(
         cx.doc, &settings, cx.scratch, cx.stop, cx.trace,
@@ -1044,7 +1048,12 @@ fn metered(
     let spent = unreported.saturating_add(done.as_ref().map_or(0, |(_, work)| *work));
     // Both have it, whichever ran out.
     let within = [left.all.charge(spent), left.operations.charge(spent)];
-    let made = done?.0;
+    let (made, _) = done.map_err(|why| match why {
+        BooleanError::Exhausted { .. } => BooleanError::Exhausted {
+            limit: least.limit(),
+        },
+        why => why,
+    })?;
     for fits in within {
         fits?;
     }
@@ -1163,6 +1172,44 @@ mod tests {
         let short = Err(BooleanError::Exhausted { limit: 6 });
         assert_eq!(done(6, 7), short);
         assert_eq!(done(7, 6), short);
+    }
+
+    /// An operation that runs out names the limit that ran out, the build's or the tree's own, not what
+    /// the operations before it left of that.
+    #[test]
+    fn an_operation_that_runs_out_names_the_whole_limit() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut ball = |x: f64| {
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Space::Body(primitive(Primitive::Sphere(at, 3.0), &mut cx).unwrap())
+        };
+        let (one, other) = (ball(0.0), ball(2.0));
+        // what was spent before, of both
+        let before = 5;
+        let mut done = |all: u64, operations: u64| {
+            let (mut all, mut operations) = (Budget::new(all), Budget::new(operations));
+            all.record(before);
+            operations.record(before);
+            let mut left = Left {
+                all: &mut all,
+                operations,
+            };
+            let rest = [(7, &other)];
+            let made = operate(SolidOperator::Difference, &one, &rest, &mut cx, &mut left);
+            (made.map(|_| ()), left.all.used())
+        };
+        let (made, used) = done(u64::MAX, u64::MAX);
+        assert_eq!(made, Ok(()));
+        assert_eq!(done(used, used).0, Ok(()));
+        for short in [before, used / 2, used - 1] {
+            for (all, operations) in [(short, used), (used, short), (short, short)] {
+                let cause = Box::new(BooleanError::Exhausted { limit: short });
+                let want = BuildError::tree(7, TreeFault::Boolean(cause));
+                assert_eq!(done(all, operations).0, Err(want), "{all}, {operations}");
+            }
+        }
     }
 
     /// A block 10 by 10 whose top is a net of `n` by `n` points of `z = 10 + x y / 20`, in a file whose
