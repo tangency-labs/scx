@@ -1024,8 +1024,11 @@ fn a_ridge_made_sharper_beside_one_as_sharp_is_told_from_where_it_begins() {
             [x, y, z + if j == 2 { c } else { 0.0 }]
         })
     };
-    let climbs = found_again(&ridge(1.0), &ridge(0.0));
-    assert_eq!(climbs, None, "70 degrees after 90 is no sharper");
+    // made to climb, the ridge is no sharper: what is told is the bend across it where the climb
+    // begins, between `(-1, 0, 1)` and `(-1, -1, 1)`
+    let bend = found_again(&ridge(1.0), &ridge(0.0)).unwrap();
+    assert_eq!(bend.axis, ParamAxis::V);
+    assert!((bend.angle - scx_num::vector3d::acos(2.0 / 6.0_f64.sqrt())).abs() < 1e-12);
     let made = found_again(&ridge(0.0), &ridge(1.0)).unwrap();
     assert!((made.angle - core::f64::consts::FRAC_PI_2).abs() < 1e-12);
     assert!(
