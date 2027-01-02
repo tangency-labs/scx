@@ -98,7 +98,8 @@ pub struct CutRegion {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CutVertex {
     /// The curves that end or are cut there, never none: two where two curves cross, and the
-    /// one curve at the start of a closed one.
+    /// one curve at the start of a closed one. A curve that comes to a side from off the face, over
+    /// a hole, and ends there is one of them, though no new edge of its own ends there.
     pub curves: BTreeSet<usize>,
     /// The edges of the body given, the face's sides, that the vertex cuts. None inside the face.
     pub sides: BTreeSet<EdgeId>,
@@ -113,8 +114,10 @@ pub struct Imprinted {
     pub regions: Vec<CutRegion>,
     /// The curves each edge they made lies along, each named by its place in the list given to
     /// [`imprint_curves`], from 0. The edge's own curve is the curve given, over a stretch of that
-    /// curve's own parameter. The pieces of a side that a curve cuts come from that side alone
-    /// ([`Changes`]) and aren't here.
+    /// curve's own parameter. An end of the curve that lies on a side is read at the side, so the
+    /// stretch may end a hair past the end given; on a closed circle or ellipse it may run past the
+    /// end of the turn given, into the next. The pieces of a side that a curve cuts come from that
+    /// side alone ([`Changes`]) and aren't here.
     pub edges: BTreeMap<EdgeId, BTreeSet<usize>>,
     /// What each vertex the curves made lies on, each curve named by its place in the list given
     /// to [`imprint_curves`], from 0. A vertex of the body given that a curve ends at isn't new and
@@ -380,7 +383,10 @@ fn imprinted_on(
     }
     // Merged points for stage 5: each with what of the face passes through it.
     let (points, feet) = merged(body, view, &pts, &frame, budget, stop)?;
-    imprint_kept(body, face, (points, feet), &kept, cx, budget)
+    let met: Vec<Vec<usize>> = (marks.iter())
+        .map(|m| m.iter().map(|(k, _)| *k).collect())
+        .collect();
+    imprint_kept(body, face, (points, feet), (&kept, &met), cx, budget)
 }
 
 /// The entries of a list read for one unit of budget and one look at the stop.
@@ -500,12 +506,14 @@ fn clipped_lines(view: scx_brep::Face<'_>, curves: &[Cut]) -> Vec<Cut> {
 /// [`CutRefusal::Dangles`]. `feet` are the curved NURBS edges of the face a point was placed
 /// on through its foot: what the build makes from them owes
 /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot), recorded on the result as the
-/// Boolean records it (80 `BO23k` as built).
+/// Boolean records it (80 `BO23k` as built). `met` are the points each curve given was met at, by
+/// the curve's place: a curve that only comes to a side over a hole keeps no piece there, and its
+/// point cuts the side all the same.
 pub(crate) fn imprint_kept(
     body: &Brep,
     face: FaceId,
     (points, feet): (Vec<Point>, BTreeSet<(Side, EdgeId)>),
-    kept: &[Piece],
+    (kept, met): (&[Piece], &[Vec<usize>]),
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Imprinted, BooleanError> {
@@ -550,17 +558,6 @@ pub(crate) fn imprint_kept(
         shortened: Vec::new(),
         shut: Vec::new(),
     };
-    let sides: Vec<Vec<EdgeId>> = (found.points.iter())
-        .map(|p| {
-            p.on[0]
-                .iter()
-                .filter_map(|o| match o {
-                    On::Edge { edge, .. } => Some(*edge),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
     let ff = FaceFace {
         sections: kept
             .iter()
@@ -594,8 +591,16 @@ pub(crate) fn imprint_kept(
     let ids = m.pieces.get(&(Side::A, face)).cloned().unwrap_or_default();
     // Each kept piece's edge and each point's vertex, in the order they were handed in.
     let (sections, at) = (m.sections.clone(), m.points.clone());
-    let done = finish_target(m, cx, budget)?;
-    let (edges, vertices) = names(body, &done.body, kept, &sections, at.iter().zip(&sides));
+    let mut done = finish_target(m, cx, budget)?;
+    let (edges, vertices) = names(
+        [body, &done.body],
+        (kept, &sections),
+        met,
+        (&found.points, &at),
+        &mut || one_more(budget, cx.stop),
+    )?;
+    // `finish_target` closed the report before the names were read
+    done.report.work = budget.used();
     let mut regions = Vec::with_capacity(ids.len());
     for id in ids {
         let f = done
@@ -624,35 +629,63 @@ pub(crate) fn imprint_kept(
 
 /// The curves each new edge of `out` lies along, and what each new vertex lies on
 /// ([`Imprinted::edges`], [`Imprinted::vertices`]): read off the build, `sections` the edge of each
-/// piece of `kept` and `at` each point's vertex with the sides it is on. A piece or a point the build
-/// left out has none.
-fn names<'a>(
-    body: &Brep,
-    out: &Brep,
-    kept: &[Piece],
-    sections: &[EdgeId],
-    at: impl Iterator<Item = (&'a VertexId, &'a Vec<EdgeId>)>,
-) -> (
-    BTreeMap<EdgeId, BTreeSet<usize>>,
-    BTreeMap<VertexId, CutVertex>,
-) {
+/// piece of `kept`, `met` the points each curve was met at, and `at` the vertex of each of `points`.
+/// A piece or a point the build left out has none. `pay` is asked before each [`BLOCK`].
+///
+/// # Errors
+///
+/// `pay`'s.
+#[expect(clippy::type_complexity, reason = "the two fields of `Imprinted`")]
+fn names(
+    [body, out]: [&Brep; 2],
+    (kept, sections): (&[Piece], &[EdgeId]),
+    met: &[Vec<usize>],
+    (points, at): (&[Point], &[VertexId]),
+    pay: &mut impl FnMut() -> Result<(), BooleanError>,
+) -> Result<
+    (
+        BTreeMap<EdgeId, BTreeSet<usize>>,
+        BTreeMap<VertexId, CutVertex>,
+    ),
+    BooleanError,
+> {
     let mut edges: BTreeMap<EdgeId, BTreeSet<usize>> = BTreeMap::new();
     let mut vertices: BTreeMap<VertexId, CutVertex> = BTreeMap::new();
-    for (k, e) in kept.iter().zip(sections) {
-        let Some(edge) = out.edge(*e) else { continue };
-        edges.entry(*e).or_default().insert(k.cut);
-        for v in edge.ends() {
-            if body.vertex(v).is_none() {
+    let new = |v: VertexId| body.vertex(v).is_none() && out.vertex(v).is_some();
+    // the ends of the pieces: the start of a closed curve is no meet
+    for (kept, sections) in kept.chunks(BLOCK).zip(sections.chunks(BLOCK)) {
+        pay()?;
+        for (k, e) in kept.iter().zip(sections) {
+            let Some(edge) = out.edge(*e) else { continue };
+            edges.entry(*e).or_default().insert(k.cut);
+            for v in edge.ends().into_iter().filter(|&v| new(v)) {
                 vertices.entry(v).or_default().curves.insert(k.cut);
             }
         }
     }
-    for (v, sides) in at {
-        if let Some(named) = vertices.get_mut(v) {
-            named.sides.extend(sides.iter().copied());
+    // and the meets: one that no piece ends at cuts a side too
+    for (i, met) in met.iter().enumerate() {
+        for met in met.chunks(BLOCK) {
+            pay()?;
+            for &v in met.iter().filter_map(|&k| at.get(k)) {
+                if new(v) {
+                    vertices.entry(v).or_default().curves.insert(i);
+                }
+            }
         }
     }
-    (edges, vertices)
+    for (points, at) in points.chunks(BLOCK).zip(at.chunks(BLOCK)) {
+        pay()?;
+        for (p, v) in points.iter().zip(at) {
+            if let Some(named) = vertices.get_mut(v) {
+                named.sides.extend(p.on[0].iter().filter_map(|o| match o {
+                    On::Edge { edge, .. } => Some(*edge),
+                    _ => None,
+                }));
+            }
+        }
+    }
+    Ok((edges, vertices))
 }
 
 /// Each two circles (by index, ascending) that touch inside the face's box, and the touch,

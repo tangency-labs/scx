@@ -208,6 +208,7 @@ pub(super) fn imprint_uv(
         }
     }
     let mut kept: Vec<Piece> = Vec::new();
+    let mut met: Vec<Vec<usize>> = Vec::with_capacity(cuts.len());
     for (i, c) in cuts.iter().enumerate() {
         let before = kept.len();
         let mut ms = on.get(i).cloned().unwrap_or_default();
@@ -216,13 +217,21 @@ pub(super) fn imprint_uv(
         )?;
         let again = from_first_meet(i, c, &ms, &marks, view, res, coin, budget, stop)?;
         let c = again.as_ref().unwrap_or(c);
+        met.push(ms.iter().map(|(_, k)| *k).collect());
         pieces(i, c, ms, view, surface, &mut marks, coin, &mut kept)?;
         if kept.len() == before {
             return Err(refuse(CutRefusal::Misses(i)));
         }
     }
     let points = merged(body, view, &marks, budget, stop)?;
-    imprint_kept(body, face, (points, BTreeSet::new()), &kept, cx, budget)
+    imprint_kept(
+        body,
+        face,
+        (points, BTreeSet::new()),
+        (&kept, &met),
+        cx,
+        budget,
+    )
 }
 
 /// An analytic surface in its local coordinates, with the same parameters, for the pair search:

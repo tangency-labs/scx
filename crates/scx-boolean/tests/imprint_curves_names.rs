@@ -13,11 +13,12 @@ use core::f64::consts::{PI, TAU};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_boolean::{Cut, Imprinted, imprint_curves};
+use scx_boolean::{BooleanError, BooleanOp, Cut, Imprinted, boolean, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Origin, VertexId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -29,6 +30,10 @@ use scx_testkit::bodies::made::{block, cylinder};
 
 /// The resolution of a plain document.
 const NEAR: f64 = 1e-5;
+
+/// How far an edge's stretch may run past the end of the curve given, in the curve's parameter: the edge ends where the
+/// curve meets the side, which rounds apart from the end as given.
+const END: f64 = 1e-9;
 
 fn frame(o: [f64; 3], from: f64) -> Frame {
     Frame::new(
@@ -72,10 +77,19 @@ fn spline(c: Circle) -> Cut {
 }
 
 fn run(body: &Brep, face: FaceId, cuts: &[Cut]) -> Imprinted {
-    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
-    let mut scratch = Scratch::new();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    imprint_curves(body, face, cuts, &mut cx).unwrap()
+    under(body, face, cuts, &Settings::new(), &Stop::new()).unwrap()
+}
+
+fn under(
+    body: &Brep,
+    face: FaceId,
+    cuts: &[Cut],
+    settings: &Settings,
+    stop: &Stop,
+) -> Result<Imprinted, BooleanError> {
+    let (doc, mut scratch) = (Document::default(), Scratch::new());
+    let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+    imprint_curves(body, face, cuts, &mut cx)
 }
 
 /// How far `p` is from `curve` over `over`.
@@ -134,7 +148,7 @@ fn hold(body: &Brep, face: FaceId, cuts: &[Cut], r: &Imprinted) -> (usize, usize
             assert_eq!(c, *cuts[i].curve(), "{e:?}");
             if let Some(whole) = cuts[i].interval() {
                 assert!(
-                    whole.min() <= t.min() && t.max() <= whole.max(),
+                    whole.min() - END <= t.min() && t.max() <= whole.max() + END,
                     "{e:?}: {t:?} of {whole:?}"
                 );
             }
@@ -357,5 +371,144 @@ fn curves_that_share_a_stretch_are_refused() {
             let made = imprint_curves(&body, top, cuts, &mut cx);
             assert!(made.is_err(), "{kind}, {name}: {:?}", made.map(|m| m.edges));
         }
+    }
+}
+
+/// A plate of 10 by 10 by 1 from `o` with a hole over `[2, 8] x [3, 7]`, and its top, as planes and as a spline copy.
+fn holed(o: [f64; 3]) -> [(Brep, FaceId); 2] {
+    let doc = Document::default();
+    let made = |at: [f64; 3], size: [f64; 3]| {
+        let at = [o[0] + at[0], o[1] + at[1], o[2] + at[2]];
+        block(&frame(at, 0.0), size.map(Length::from_mm), &doc).unwrap()
+    };
+    let plate = made([0.0; 3], [10.0, 10.0, 1.0]);
+    let tool = made([2.0, 3.0, -1.0], [6.0, 4.0, 3.0]);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&plate.body, &tool.body, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let top = plate.faces.top;
+    assert_eq!(body.face(top).unwrap().loops().count(), 2);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    [(body, top), (twin, top)]
+}
+
+/// A curve that crosses a hole and ends on its far side cuts that side too, though it keeps no edge there: the vertex
+/// names the curve and the side, and every other curve that ends there. Lines, a spline copy and an arc, in both
+/// orders of the list, in every proof mode, at the origin and far from it.
+#[test]
+fn a_curve_that_ends_across_a_hole_names_the_vertex_there() {
+    for o in [[0.0; 3], [4000.0, -3000.0, 2000.0]] {
+        let at = |x: f64, y: f64| [o[0] + x, o[1] + y, o[2] + 1.0];
+        let over = line(at(0.0, 5.0), at(8.0, 5.0));
+        let copy = Cut::whole(Curve::Nurbs(Arc::new(
+            over.curve().nurbs_over(over.interval().unwrap()).unwrap(),
+        )));
+        let back = line(at(8.0, 5.0), at(0.0, 5.0));
+        let on = line(at(8.0, 5.0), at(10.0, 5.0));
+        // from the side x = 0 through (2, 5) to (8, 5), over the hole between the last two
+        let r = 45.0_f64.sqrt();
+        let arc = Cut::over(
+            Curve::Circle(circle(at(5.0, -1.0), r, 0.0)),
+            Extent1d::new(fmath::atan2(6.0, 3.0), fmath::atan2(20.0_f64.sqrt(), -5.0)).unwrap(),
+        );
+        for (kind, (body, top)) in ["plane", "spline"].into_iter().zip(holed(o)) {
+            for (name, cuts, want, there) in [
+                ("a line", vec![over.clone()], (1, 3), vec![0]),
+                ("a line back", vec![back.clone()], (1, 3), vec![0]),
+                ("a spline", vec![copy.clone()], (1, 3), vec![0]),
+                ("an arc", vec![arc.clone()], (1, 3), vec![0]),
+                (
+                    "two lines",
+                    vec![over.clone(), on.clone()],
+                    (2, 4),
+                    vec![0, 1],
+                ),
+                (
+                    "two turned",
+                    vec![on.clone(), over.clone()],
+                    (2, 4),
+                    vec![0, 1],
+                ),
+                (
+                    "an arc and a line",
+                    vec![arc.clone(), on.clone()],
+                    (2, 4),
+                    vec![0, 1],
+                ),
+            ] {
+                let mut first = None;
+                for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+                    let tag = format!("{kind}, {name}, {proofs:?}, {o:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let r = under(&body, top, &cuts, &settings, &Stop::new())
+                        .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                    assert_eq!(hold(&body, top, &cuts, &r), want, "{tag}");
+                    let p = at(8.0, 5.0);
+                    let p = Point3::new(p[0], p[1], p[2]);
+                    let named: Vec<_> = (r.vertices.iter())
+                        .filter(|(v, _)| {
+                            r.done.body.vertex(**v).unwrap().point().distance(p) <= NEAR
+                        })
+                        .map(|(_, n)| (n.curves.iter().copied().collect::<Vec<_>>(), n.sides.len()))
+                        .collect();
+                    assert_eq!(named, [(there.clone(), 1)], "{tag}");
+                    let (doc, mut scratch, stop) =
+                        (Document::default(), Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let found =
+                        scx_check::check(&r.done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                    // one piece from the rim to the hole parts nothing: it is a slit, and the check says so
+                    let slits = usize::from(want.0 == 1);
+                    assert_eq!(found.list.len(), slits, "{tag}: {:?}", found.list);
+                    assert!(
+                        found
+                            .list
+                            .iter()
+                            .all(|f| matches!(f, scx_check::Finding::Slit { .. })),
+                        "{tag}: {:?}",
+                        found.list
+                    );
+                    assert_eq!(r.regions.len(), 2 - slits, "{tag}");
+                    let names = (r.edges, r.vertices);
+                    assert_eq!(first.get_or_insert_with(|| names.clone()), &names, "{tag}");
+                }
+            }
+        }
+    }
+}
+
+/// The names are paid for: the work reported is the least that is enough, one unit less is the spent budget, and a stop
+/// is a stop.
+#[test]
+fn the_names_are_paid_for() {
+    let z = 1.0;
+    let cuts: Vec<Cut> = (1..40)
+        .map(|i| f64::from(i) * 0.25)
+        .map(|x| line([x, 0.0, z], [x, 10.0, z]))
+        .collect();
+    for (body, top) in blocks([10.0, 10.0, z]) {
+        let whole = run(&body, top, &cuts);
+        assert_eq!((whole.edges.len(), whole.vertices.len()), (39, 78));
+        let work = whole.done.report.work;
+        let with = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            under(&body, top, &cuts, &settings, &Stop::new())
+        };
+        let same = with(work).unwrap();
+        assert_eq!((same.edges, same.vertices), (whole.edges, whole.vertices));
+        // the last of them are the names' own
+        for less in 1..=50 {
+            let got = with(work - less).map(|m| m.edges);
+            assert!(
+                matches!(got, Err(BooleanError::Exhausted { .. })),
+                "{less} short: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = under(&body, top, &cuts, &Settings::new(), &stop).map(|m| m.edges);
+        assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
     }
 }
