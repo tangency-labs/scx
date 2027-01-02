@@ -525,13 +525,15 @@ impl PlainCx {
         ));
         budget.record(own.scratch.charged());
         if made.is_err() && own.scratch.overruns() > 0 && budget.charge(0).is_ok() {
-            let past = budget.remaining().saturating_add(1);
-            // Where who pays had less left than the limit it is set aside, which ends the budget as
-            // well: nothing is asked of them that wasn't done.
-            let short = own.settings.budget().charge(past - 1).is_err();
-            if !short || budget.hold(past).is_ok() {
-                budget.record(past);
-            }
+            // The step went past the end of the budget, its limit or what who pays had left. So it is
+            // charged what it still has, found bit by bit as no count says it, and one unit more.
+            let now = *budget;
+            let has = |work| { now }.charge(work).is_ok();
+            let left = (0..u64::BITS).rev().fold(0, |left, bit| {
+                let more = left | (1_u64 << bit);
+                if has(more) { more } else { left }
+            });
+            budget.record(left.saturating_add(1));
         }
         made
     }
@@ -4427,13 +4429,37 @@ mod tests {
                 assert_eq!(lent(short(), work), told, "{case}");
                 assert_eq!(plain(short(), work, true), told, "{case}");
                 assert_eq!(nested(short(), work), told, "{case}");
-                // work that isn't noted is not asked for, and the budget is spent all the same
-                assert_eq!(plain(short(), work, false), (fits, 0, fits), "{case}");
+                // a step that runs out without a note of its work did one unit more than they had
+                let told = (fits, if fits { 0 } else { payer + 1 }, fits);
+                assert_eq!(plain(short(), work, false), told, "{case}");
+                let endless = Budget::within(u64::MAX, payer);
+                assert_eq!(plain(endless, work, false), told, "{case}, no limit");
             }
             for enough in [Budget::new(1_000), Budget::within(1_000, 2_000)] {
                 assert_eq!(lent(enough, work), (true, work, true), "{work}");
                 assert_eq!(plain(enough, work, true), (true, work, true), "{work}");
             }
+        }
+    }
+
+    /// A step that notes a part of its work and then runs out is charged for what it did, not up to a
+    /// limit that is further off than what there is to pay from.
+    #[test]
+    fn a_metered_step_that_noted_a_part_is_charged_to_where_it_ran_out() {
+        let (doc, stop) = (Document::default(), Stop::new());
+        for limit in [600, 1_000, u64::MAX] {
+            let mut whole = Budget::within(limit, 600);
+            let mut done = 0;
+            let made = PlainCx::metered(&mut whole, &doc, &stop, |cx| {
+                let mut budget = cx.budget();
+                budget.charge(500)?;
+                cx.scratch.note_charged(500);
+                let made = (0..500).try_for_each(|_| budget.charge(1));
+                done = budget.charged();
+                made
+            });
+            assert!(made.is_err() && whole.charge(0).is_err(), "{limit}");
+            assert_eq!((done, whole.charged()), (601, 601), "{limit}");
         }
     }
 
