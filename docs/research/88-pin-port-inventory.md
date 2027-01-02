@@ -182765,10 +182765,12 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   the two images of one edge a whole number of turns apart are taken as one for a line, an angle line, an angle wave and a B-spline too, not
   for a chart's curve alone (`mated`), and an exact chord stays in its row (`Lane::of`). A B-spline only where the whole use lies inside
   its knots: the bound on the difference of two splines by that of their controls ends there. The rounding allowed is a part of a period, not
-  of the place, so images far round are followed piece by piece as before.
+  of the place. It is allowed after one image has been moved onto the other, and that sum rounds too, by a part of the place: for
+  images very many turns out (seen at 2^31 turns) the answer can depend on which image is moved, and nothing is claimed of the stored curves.
 - **Limits.** A seam that is shifted by under 1e-6 turns (`SEAM_ON_RIM`; seen at 1.5e-6 rad, 1.5e-5 mm on a radius of 10) still refuses a bore across
   the shifted part (`LooseSection`), as on the base. A seam edge is read at its two ends and its middle: three readings and the ends don't prove that
-  it covers the rim if it leaves and returns between them.
+  it covers the rim if it leaves and returns between them (such a seam, out by 0.00015 to 0.006, refuses a radius 3 drill below its bend with
+  `LooseSection`, as on the base). A wrap narrower than `WRAP_SLACK` of a period passes `finish` as on the base (1.26e-5 mm on a radius of 2300).
 - **Measured:** 220 Booleans on rods with bends at 5, 20 and 35, by 2 and -2 rad, and on a straight one, the cuts on spline copies too: 47 refused
   on the base (9a18bf7e7f), none now. 270 cuts round the bend: 151 refused with cause 1 alone cured, none now. All have the volume by hand and a clean full check.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured. The read of the seams is now charged.

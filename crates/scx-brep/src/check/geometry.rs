@@ -962,8 +962,10 @@ impl<'a> Piece<'a> {
 ///
 /// Run opposite ways by the loops, the two then undo each other in how often a place is covered,
 /// and so do any other two curves a like count apart between the same ends, taken for them. What the
-/// rounding leaves between the two is at most some [`PLACE_GRAIN`] of a period along `k`, wherever
-/// they lie: on a round wall under the resolution up to 1e8 mm about.
+/// rounding leaves between the moved numbers and `b`'s is at most some [`PLACE_GRAIN`] of a period
+/// along `k`: on a round wall under the resolution up to 1e8 mm about. That is the comparison after
+/// the move. The sum that moves `a` rounds too, by a part of the place itself, so for images very
+/// many periods out the bound does not hold of the curves as they are stored.
 fn mated(a: &UseGeom, b: &UseGeom, k: usize, period: f64) -> bool {
     let (
         UseGeom::Pcurve {
