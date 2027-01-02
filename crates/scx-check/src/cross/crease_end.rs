@@ -24,6 +24,7 @@ use scx_nurbs_surface::Net;
 use scx_surface::{Extrusion, Procedural};
 
 use super::*;
+use crate::{Fold, fold};
 
 /// The sheet's far edge clear of the wall, and one past it: the sheet comes back through
 /// `y = 0` below `z = 0`.
