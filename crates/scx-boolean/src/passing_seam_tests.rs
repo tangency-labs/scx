@@ -172,7 +172,7 @@ fn an_edge_leaves_the_wall_only_where_it_is_proved_off_it() {
     let [a, b] = c.pieces;
     for (angle, off) in [(0.001_f64, false), (0.02, true)] {
         for turn in [angle, -angle] {
-            let to = Point3::new(2.0 * turn.cos(), 2.0 * turn.sin(), 0.5);
+            let to = Point3::new(2.0 * fmath::cos(turn), 2.0 * fmath::sin(turn), 0.5);
             let to = c.draft.add_vertex(VertexRecord::new(to)).unwrap();
             let chord = c.edge(to);
             for es in [[a, b, along, chord], [chord, along, b, a]] {
