@@ -503,10 +503,19 @@ fn apart(
     let Some(terms) = mixed(&boss.foot, budget, cx.stop)? else {
         return Ok(None);
     };
-    if runs_through_beforehand(body, &boss, wall, budget, cx.stop)?
-        && (!upright(body, &boss, budget, cx.stop)?
-            || seam_on_corner(body, &boss, budget, cx.stop)?)
-    {
+    let through = runs_through_beforehand(body, &boss, wall, budget, cx.stop)?;
+    let upright = upright(body, &boss, budget, cx.stop)?;
+    if through && !upright {
+        return Ok(None);
+    }
+    // A way may be needed: also where the moved side touches the moved wall but for rounding, and over a
+    // corner, which the look beforehand does not read.
+    let near = wall + body.resolution().zone().mm();
+    let asked = upright
+        && (through
+            || boss.edges.len() > 2
+            || runs_through_beforehand(body, &boss, near, budget, cx.stop)?);
+    if asked && seam_on_corner(body, &boss, budget, cx.stop)? {
         return Ok(None);
     }
     let rest = without(body, &boss.faces, budget, cx)?;
@@ -1111,15 +1120,114 @@ impl Sides<'_> {
             let across = self.most_across(round, on, budget, stop)?;
             for w in windows {
                 pay(budget, stop, 1)?;
-                if on.contains(&w.on)
-                    && across != Some(w.on)
-                    && !self.told(round, w, budget, stop)?
-                {
+                if !on.contains(&w.on) || across == Some(w.on) {
+                    continue;
+                }
+                let walls = |x: &Window<'_>| on.contains(&x.on) && across != Some(x.on);
+                let piece = self.piece(w, windows, walls, budget, stop)?;
+                if !self.told(round, w, &piece, budget, stop)? {
                     return Ok(true);
                 }
             }
         }
         Ok(false)
+    }
+
+    /// The windows in one piece with `w` round corners of the rest, itself first, of those that are `walls`. Before the
+    /// boss is by itself they are not known, and it is `w` alone.
+    fn piece<'w, 'e>(
+        &self,
+        w: &'w Window<'e>,
+        windows: &'w [Window<'e>],
+        walls: impl Fn(&Window<'e>) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<&'w Window<'e>>, OffsetError> {
+        let mut piece = vec![w];
+        if self.hollow_of.is_none() {
+            return Ok(piece);
+        }
+        let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut left = Vec::new();
+        pay(budget, stop, windows.len() + w.edges.len())?;
+        edges.extend(w.edges.iter().map(Edge::id));
+        for x in windows {
+            if !std::ptr::eq(x, w) && walls(x) {
+                left.push(x);
+            }
+        }
+        loop {
+            let mut apart = Vec::with_capacity(left.len());
+            let before = piece.len();
+            for x in left {
+                pay(budget, stop, 1 + x.edges.len())?;
+                if x.edges.iter().any(|e| edges.contains(&e.id())) {
+                    edges.extend(x.edges.iter().map(Edge::id));
+                    piece.push(x);
+                } else {
+                    apart.push(x);
+                }
+            }
+            left = apart;
+            if piece.len() == before {
+                return Ok(piece);
+            }
+        }
+    }
+
+    /// Whether `piece` is no wider across the axis than `two`, straight from one of its places to another.
+    fn neck(
+        &self,
+        round: &Round,
+        piece: &[&Window<'_>],
+        two: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let mut at: Vec<Vec3> = Vec::new();
+        for e in piece.iter().flat_map(|w| &w.edges) {
+            pay(budget, stop, 1)?;
+            for v in [e.start(), e.end()] {
+                let off = v.point() - round.at;
+                at.push(off - round.axis * off.dot(round.axis));
+            }
+        }
+        pay(budget, stop, at.len().saturating_mul(at.len()))?;
+        let mut most = Vec3::new(0.0, 0.0, 0.0);
+        for (i, &p) in at.iter().enumerate() {
+            for &q in at.iter().skip(i + 1) {
+                if (q - p).length() > most.length() {
+                    most = q - p;
+                }
+            }
+        }
+        let Some(u) = most.normalized() else {
+            return Ok(true);
+        };
+        let edges = piece.iter().flat_map(|w| w.edges.iter().copied());
+        Ok(ends(edges, u.as_vec(), budget, stop)?.is_some_and(|s| s.wide() <= two + s.off))
+    }
+
+    /// Whether the moved side meets the moved `plane` all along `window`, and whether it does at one end only.
+    fn meets(
+        &self,
+        round: &Round,
+        plane: (Point3, Vec3),
+        window: &Window<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(bool, bool)>, OffsetError> {
+        // The gap between the moved ends is as long as the window and at most the wall more either way.
+        let edges = window.edges.iter().copied();
+        let Some(run) = ends(edges, round.axis, budget, stop)? else {
+            return Ok(None);
+        };
+        let [low, high] = run.about(round.at);
+        let [a, b] = [low - self.wall, high + self.wall].map(|s| round.inside(plane, s)[1]);
+        let need = round.need(self.wall);
+        let zone = self.rest.resolution().zone().mm();
+        let one_way = (a > need) == (b > need) || (a - b).abs() < zone;
+        Ok(Some((a.min(b) > need, one_way)))
     }
 
     /// Of the planes `on` that `round` meets, the one most across its axis, if there is one and the boss
@@ -1167,11 +1275,13 @@ impl Sides<'_> {
 
     /// Whether no hollow runs through `window` beside `round`, or the moved faces say how it does: it is no
     /// wider than twice the wall, along the axis or across it, or the moved side meets the moved face
-    /// all along it.
+    /// all along it. Where it goes round a corner of the body, its `piece` is asked as a whole: how wide it is
+    /// straight across, and whether the moved side meets every moved face of it.
     fn told(
         &self,
         round: &Round,
         window: &Window<'_>,
+        piece: &[&Window<'_>],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
@@ -1193,7 +1303,12 @@ impl Sides<'_> {
             }
         }
         let n = plane.1;
+        let alone = piece.len() < 2;
+        if single && !alone && self.neck(round, piece, two, budget, stop)? {
+            return Ok(true);
+        }
         if single
+            && alone
             && let Some(across) = n.cross(round.axis).normalized()
             && shut(ends(edges(), across.as_vec(), budget, stop)?)
         {
@@ -1204,17 +1319,20 @@ impl Sides<'_> {
             Some(way) => shut(ends(edges(), way.as_vec(), budget, stop)?),
             None => false,
         };
-        // The gap between the moved ends is as long as the window and at most the wall more either way.
-        let Some(run) = ends(edges(), round.axis, budget, stop)? else {
+        // Meeting for a part of the way only is told by neither.
+        let Some((mut meets, one_way)) = self.meets(round, plane, window, budget, stop)? else {
             return Ok(false);
         };
-        let [low, high] = run.about(round.at);
-        let [a, b] = [low - self.wall, high + self.wall].map(|s| round.inside(plane, s)[1]);
-        let need = round.need(self.wall);
-        let meets = a.min(b) > need;
-        let zone = self.rest.resolution().zone().mm();
-        // Meeting for a part of the way only is told by neither.
-        let one_way = (a > need) == (b > need) || (a - b).abs() < zone;
+        for other in piece.iter().filter(|x| x.on != window.on) {
+            pay(budget, stop, 1)?;
+            let plane = self.rest.face(other.on).and_then(outward_plane);
+            let Some(plane) = plane.filter(|_| meets) else {
+                meets = false;
+                break;
+            };
+            let met = self.meets(round, plane, other, budget, stop)?;
+            meets = met.is_some_and(|(all, _)| all);
+        }
         Ok(single && meets || short && one_way)
     }
 }

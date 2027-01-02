@@ -3057,6 +3057,13 @@ fn hollow_whole(
             };
             return fell_back(done.ok_or_else(|| wall(e, thickness, body)), cx);
         }
+        // A post twice the wall in radius that stands on a corner of the body has a moved side that only touches
+        // the moved walls, and an edge of its foot ends past its start there (`PF12020`).
+        Err(e) if t < 0.0 && join == Join::Extend && ends_passed(&e) => {
+            let looked = look.used().saturating_sub(looked);
+            let done = over_an_edge(body, opened, outer, t, &tried, looked, cx)?;
+            return fell_back(done.ok_or_else(|| wall(e, thickness, body)), cx);
+        }
         // A screw flank's offset folds, or is not proved clear of a fold (a thread on a post
         // the wall reaches through): with no face open the pin takes its thin features off and
         // shells what is left (`thin_features.rs` `shell_brep`, `refused_for_a_thin_feature`
@@ -4719,6 +4726,16 @@ fn reshapes(e: &OffsetError) -> bool {
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. }
             )))
+    )
+}
+
+/// Whether the offset was refused because an arc's moved ends passed each other.
+const fn ends_passed(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::EndsPassed { .. }
+        )))
     )
 }
 

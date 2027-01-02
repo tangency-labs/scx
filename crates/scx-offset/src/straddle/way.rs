@@ -18,8 +18,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, NoItems, Report};
+use scx_boolean::{BooleanOp, NoItems};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, Origin, Use};
 use scx_make::{Span as Height, block, extrude};
 use scx_num::budget::{Budget, Stop};
