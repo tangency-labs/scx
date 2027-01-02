@@ -3968,6 +3968,24 @@ fn cut_rounds(
                 found => break found,
             }
         };
+        // the plan names one face a round is off. Wider than the face on its other side too, it meets
+        // another round there all the same (row PF12093): which of the two is named goes by the faces' order
+        if near.is_none()
+            && !fill
+            && let Some(other) = trims.beside(*chain, *face, &mut paced, budget, cx.stop)?
+        {
+            let mut after = None;
+            near = loop {
+                let at = (*chain, *edge, other);
+                let found =
+                    links.near(plan, at, (fill, tol, after), &mut paced, budget, cx.stop)?;
+                let Some(c) = found else { break None };
+                if trims.left([*chain, c], other, &mut paced, budget, cx.stop)? == Some(false) {
+                    break found;
+                }
+                after = found;
+            };
+        }
         if near.is_some() {
             break;
         }

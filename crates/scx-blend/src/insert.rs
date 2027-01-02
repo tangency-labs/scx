@@ -5867,6 +5867,66 @@ pub(crate) fn blend_unplaced(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     debug_assert!(crate::ends::is_in_order(&opts.end_at), "{:?}", opts.end_at);
+    // a flat that lines divide, two picks' bands together on it: one face, each pick one edge (row
+    // PF12093), before anything reads how wide a face is
+    let mut left = cx.budget();
+    let whole = divided_strips(body, asks, opts, &mut left, cx)?;
+    let read = left.used();
+    match whole {
+        Some(clean) => on_the_rest(left, read, cx, |cx| {
+            on_clean(clean, opts, cx, blend_in_runs)
+        }),
+        None if read > 0 => on_the_rest(left, read, cx, |cx| blend_in_runs(body, asks, opts, cx)),
+        None => blend_in_runs(body, asks, opts, cx),
+    }
+}
+
+/// The blend `f` of `clean`'s asks on its body, told of the asks and the body it was made from.
+fn on_clean(
+    clean: crate::own_splits::Clean,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&Brep, &[BlendAsk], &BlendOptions, &mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    let on_it = BlendOptions {
+        edge_turns: clean.turns.clone(),
+        edge_extensions: clean.extensions.clone(),
+        setbacks: clean.setbacks(&opts.setbacks),
+        ..opts.clone()
+    };
+    let mut made = f(&clean.body, &clean.asks, &on_it, cx)?;
+    clean.name_setbacks(&opts.setbacks, &mut made.done.report.warnings);
+    Ok(on_given(made, clean))
+}
+
+/// `body` with the divided flats that the bands of `asks` come together on in one piece
+/// ([`crate::divided_strip`]); `None` where there are none, or the pieces do not become one. What it takes
+/// is counted on `budget` and noted in the scratch.
+fn divided_strips(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::own_splits::Clean>, InsertError> {
+    let found = crate::divided_strip::find(body, asks, opts, budget, cx);
+    let read = budget.used();
+    cx.scratch.note_charged(read);
+    let Some(found) = found? else {
+        return Ok(None);
+    };
+    let clean = crate::own_splits::strips_whole(body, asks, opts, &found, budget, cx);
+    cx.scratch.note_charged(budget.used().saturating_sub(read));
+    clean
+}
+
+/// [`blend_unplaced`] on a body no divided flat of which is used up.
+fn blend_in_runs(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a line or circle picked in pieces, past a face's far edge: one edge, before anything counts
     // the picks (rows PF9244, PF9245). The read of the far edges is on one allowance with the blend;
     // the proofs that a split's two faces are one surface have their own, as in the other joins
@@ -5879,17 +5939,7 @@ pub(crate) fn blend_unplaced(
         return blend_run_whole(body, asks, opts, cx);
     }
     on_the_rest(left, read, cx, |cx| match whole {
-        Some(clean) => {
-            let on_it = BlendOptions {
-                edge_turns: clean.turns.clone(),
-                edge_extensions: clean.extensions.clone(),
-                setbacks: clean.setbacks(&opts.setbacks),
-                ..opts.clone()
-            };
-            let mut made = blend_run_whole(&clean.body, &clean.asks, &on_it, cx)?;
-            clean.name_setbacks(&opts.setbacks, &mut made.done.report.warnings);
-            Ok(on_given(made, clean))
-        }
+        Some(clean) => on_clean(clean, opts, cx, blend_run_whole),
         None => blend_run_whole(body, asks, opts, cx),
     })
 }

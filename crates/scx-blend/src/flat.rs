@@ -1303,7 +1303,8 @@ impl Flats {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(), InsertError> {
-        self.planes_of(body, faces_at_ends(body, edges), with, budget, cx)
+        let faces = faces_at_ends(body, edges, budget, cx.stop)?;
+        self.planes_of(body, faces, with, budget, cx)
     }
 
     /// Adds to `with` the NURBS planes at `vertex`, each with its plane, as [`Self::at_ends`].
@@ -1982,7 +1983,7 @@ pub(crate) fn ends_on_openings(
             continue;
         }
         let own = faces_beside(body, &BTreeSet::from([edge]));
-        let across: Vec<FaceId> = faces_at_ends(body, &BTreeSet::from([edge]))
+        let across: Vec<FaceId> = faces_at_ends(body, &BTreeSet::from([edge]), budget, cx.stop)?
             .into_iter()
             .filter(|f| !own.contains(f) && touches(body, *f, v))
             .collect();
@@ -2092,15 +2093,45 @@ fn faces_beside(body: &Brep, edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId> {
         .collect()
 }
 
-/// The faces at the ends of `edges`.
-fn faces_at_ends(body: &Brep, edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId> {
-    edges
-        .iter()
-        .filter_map(|e| body.edge(*e))
-        .flat_map(|e| [e.start(), e.end()])
-        .flat_map(|v| v.edges().collect::<Vec<_>>())
-        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
-        .collect()
+/// How many steps of [`faces_at_ends`] are one unit.
+const ENDS_A_UNIT: u64 = 64;
+
+/// The faces at the ends of `edges`: each vertex is walked once, however many of the edges meet there. A
+/// unit for each [`ENDS_A_UNIT`] edges and fins, and the stop asked with it, before the next is read.
+///
+/// # Errors
+///
+/// [`Halt`].
+fn faces_at_ends(
+    body: &Brep,
+    edges: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, Halt> {
+    let mut walked = 0;
+    let mut step = |n: u64| {
+        walked += n;
+        #[cfg(test)]
+        crate::trace::sets_the_stop(stop, budget.used());
+        crate::on_edge::walk(walked / ENDS_A_UNIT, budget, stop)?;
+        walked %= ENDS_A_UNIT;
+        Ok::<(), Halt>(())
+    };
+    let mut ends = BTreeSet::new();
+    for &e in edges {
+        step(1)?;
+        ends.extend(body.edge(e).into_iter().flat_map(Edge::ends));
+    }
+    let mut faces = BTreeSet::new();
+    for v in ends.into_iter().filter_map(|v| body.vertex(v)) {
+        for e in v.edges() {
+            step(1 + e.fins().len() as u64)?;
+            #[cfg(test)]
+            tests::reads_fins(stop, e.fins().len() as u64);
+            faces.extend(e.fins().map(|f| f.face));
+        }
+    }
+    Ok(faces)
 }
 
 /// Whether a corner so routed is one the flattened body may build: sent to the setback as
@@ -2515,7 +2546,7 @@ pub(crate) fn corner_flats<R>(
     }
     if ringed || !with.is_empty() || !walls.is_empty() {
         flats.at_ends(body, &edges, &mut with, budget, cx)?;
-        for face in faces_at_ends(body, &edges) {
+        for face in faces_at_ends(body, &edges, budget, cx.stop)? {
             if !with.contains_key(&face)
                 && !walls.contains_key(&face)
                 && let Some(s) = Flats::wall(body, face, UP_TO_CYLINDER, budget, cx)?
@@ -3259,6 +3290,28 @@ pub(crate) mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_planar::{Region, Segment};
+
+    /// The fins [`faces_at_ends`] has read, for the stops (by address) asked about.
+    static FINS_AT_ENDS: std::sync::Mutex<BTreeMap<usize, u64>> =
+        std::sync::Mutex::new(BTreeMap::new());
+
+    fn key(stop: &Stop) -> usize {
+        core::ptr::from_ref(stop).addr()
+    }
+
+    pub(crate) fn reads_fins(stop: &Stop, n: u64) {
+        if let Some(read) = FINS_AT_ENDS.lock().unwrap().get_mut(&key(stop)) {
+            *read += n;
+        }
+    }
+
+    /// What `run` gives on `stop`, and how many fins [`faces_at_ends`] read in it.
+    pub(crate) fn fins_at_ends<T>(stop: &Stop, run: impl FnOnce(&Stop) -> T) -> (T, u64) {
+        FINS_AT_ENDS.lock().unwrap().insert(key(stop), 0);
+        let got = run(stop);
+        let read = FINS_AT_ENDS.lock().unwrap().remove(&key(stop));
+        (got, read.unwrap())
+    }
 
     const TOL: f64 = 5e-6;
 
