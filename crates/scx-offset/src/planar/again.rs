@@ -32,7 +32,8 @@
 //!
 //! **A lip.** A wall that goes out past the end of a roof run takes that run along over the slope beside it. That lip is
 //! meant to stand ([`Ran::Over`]). Where the slope is used up at the end of the move there is nothing for it to stand
-//! over, and what is left of it is a piece counted wrong.
+//! over, and what is left of it is a piece counted wrong. Nor is there a lip where a second face that moves is at the
+//! edges that gave way there: the faces end on one another, and the move is read from the copy ([`Went::reads_whole`]).
 //!
 //! **Level.** Two faces that come onto one plane from two places keep a way each ([`Builder::moved`]): their corners
 //! close as they do a hair short of level. The plane they end on is one.
@@ -63,7 +64,7 @@ use scx_base::union_find;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Vec3;
 
-use super::{APART, Builder, Key, Pl, Poly, Src, ZERO, get, meet3};
+use super::{APART, Builder, In, Key, Pl, Poly, Src, ZERO, get, meet3};
 use crate::between::read;
 use crate::error::OffsetError;
 
@@ -177,6 +178,45 @@ impl Went {
         Ok(told.collect())
     }
 
+    /// Whether the move is read from the raw offset taken along, whoever ran on: every edge that closed was taken through,
+    /// and at the edges that gave way at common corners there are two faces that moved, each time, or one that moved is
+    /// used up itself. There the lip one face alone leaves over one that stays ([`Ran::Over`]) is not what was asked, or
+    /// there is no face left to make it: the faces end on one another as they do on the way. Not
+    /// where all that moved go the same distance and both that meet past each edge are among them: as in a shell, two walls
+    /// may well meet past one between them. A face that moved by itself elsewhere in the same move keeps its lip, and so
+    /// does all else there.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    pub(super) fn reads_whole(
+        &self,
+        ins: &[In],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        if self.gave.is_empty() || !self.at.as_ref().is_some_and(|at| at.unread.is_empty()) {
+            return Ok(false);
+        }
+        read(budget, ins.len(), stop)?;
+        let moved = ins.iter().filter(|i| i.d != 0.0);
+        let moved: BTreeMap<Src, f64> = moved.map(|i| (Src::Face(i.id), i.d)).collect();
+        let roots = self.groups(budget, stop)?;
+        let mut at: BTreeMap<usize, Place> = BTreeMap::new();
+        for (gave, &root) in self.gave.iter().zip(&roots) {
+            read(budget, gave.faces.len(), stop)?;
+            let place = at.entry(root).or_default();
+            for (&f, &far) in gave.faces.iter().filter_map(|f| moved.get_key_value(f)) {
+                let first = *place.one.get_or_insert((f, far));
+                place.two |= first.0 != f;
+                place.apart |= first.1.total_cmp(&far).is_ne();
+            }
+            place.apart |= gave.end_stays;
+            place.two |= gave.whole && gave.faces.first().is_some_and(|f| moved.contains_key(f));
+        }
+        Ok(at.values().all(|x| x.two && x.apart))
+    }
+
     /// For each edge that gave way the first one of those it has a corner in common with, or that have one with such a
     /// one.
     ///
@@ -200,6 +240,17 @@ impl Went {
             .map(|i| union_find::root(&mut to, i))
             .collect())
     }
+}
+
+/// What moved at the edges that gave way at common corners.
+#[derive(Debug, Default)]
+struct Place {
+    /// One that moved, and how far.
+    one: Option<(Src, f64)>,
+    /// Whether there is another, or nothing left of that one.
+    two: bool,
+    /// Whether they go different distances, or one of two that meet past an edge stays.
+    apart: bool,
 }
 
 /// An edge that gave way, with the face it closed or to the edge that came in its place.
@@ -1210,6 +1261,89 @@ impl Net<'_> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// The raw offset taken along is read where two faces that moved are at the edges that gave way at common corners. Not
+    /// where one alone is, there or elsewhere in the same move, nor where an edge that closed stands yet.
+    #[test]
+    fn a_move_is_read_whole_where_two_that_moved_give_way_at_every_place() {
+        use scx_brep::FaceId;
+        let face = |i: u32| FaceId::from_raw(i);
+        let plane = |i: u32, d: f64| In {
+            id: face(i),
+            of: scx_brep::RegionId::from_raw(1),
+            n: Vec3::Z,
+            h: 0.0,
+            d,
+        };
+        let ins = [plane(1, 1.0), plane(2, -1.0), plane(3, 0.0), plane(4, 1.0)];
+        let gave = |pair: Pair, on: &[u32]| Gave {
+            pair,
+            whole: false,
+            runs_together: false,
+            end_stays: true,
+            faces: on.iter().map(|&i| Src::Face(face(i))).collect(),
+            corners: BTreeSet::from([pair.0, pair.1]),
+            ran: Ran::Over,
+            left: Left::Wide,
+        };
+        let went = |gave: Vec<Gave>, unread: &[Pair]| Went {
+            gave,
+            at: Some(Followed {
+                edges: BTreeSet::new(),
+                since: BTreeMap::new(),
+                unread: unread.iter().copied().collect(),
+            }),
+        };
+        let read = |went: &Went, budget: &mut Budget| went.reads_whole(&ins, budget, &Stop::new());
+        let all = &mut Budget::unlimited();
+        // one after the other at a common corner, each with one that moved, in either order
+        let chain = || vec![gave((0, 1), &[1, 3]), gave((1, 2), &[2, 3])];
+        assert!(read(&went(chain(), &[]), all).unwrap());
+        assert!(read(&went(chain().into_iter().rev().collect(), &[]), all).unwrap());
+        assert!(!read(&went(chain(), &[(5, 6)]), all).unwrap());
+        // apart from one another, or one alone elsewhere
+        let apart = vec![gave((0, 1), &[1, 3]), gave((2, 3), &[2, 3])];
+        assert!(!read(&went(apart, &[]), all).unwrap());
+        let mut beside = chain();
+        beside.push(gave((7, 8), &[4, 3]));
+        assert!(!read(&went(beside, &[]), all).unwrap());
+        assert!(!read(&went(Vec::new(), &[]), all).unwrap());
+        // both that meet past an edge go, at every edge of the place or at one of them
+        let go = |on: [[u32; 2]; 2], n: usize| {
+            let on = [gave((0, 1), &on[0]), gave((1, 2), &on[1])];
+            let off = |(i, g)| Gave {
+                end_stays: i >= n,
+                ..g
+            };
+            on.into_iter().enumerate().map(off).collect::<Vec<_>>()
+        };
+        // 1 and 4 go the same distance, 1 and 2 don't
+        assert!(!read(&went(go([[1, 3], [4, 3]], 2), &[]), all).unwrap());
+        assert!(read(&went(go([[1, 3], [4, 3]], 1), &[]), all).unwrap());
+        assert!(read(&went(go([[1, 3], [2, 3]], 2), &[]), all).unwrap());
+        // one alone that is used up, and one alone beside one used up that stays
+        let used_up = |on: &[u32]| {
+            vec![Gave {
+                whole: true,
+                ..gave((0, 1), on)
+            }]
+        };
+        assert!(read(&went(used_up(&[1, 3]), &[]), all).unwrap());
+        assert!(!read(&went(used_up(&[3, 1]), &[]), all).unwrap());
+        // paid for before it is read
+        let it = went(chain(), &[]);
+        let mut whole = Budget::unlimited();
+        read(&it, &mut whole).unwrap();
+        assert!(read(&it, &mut Budget::new(whole.used())).unwrap());
+        for grant in 0..whole.used() {
+            let short = read(&it, &mut Budget::new(grant));
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = it.reads_whole(&ins, &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
+    }
 
     /// The corner of three faces that look along the axes, or into it, and the edges from it: whether the
     /// stock there is what these three planes bound.

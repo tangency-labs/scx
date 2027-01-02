@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Issues #3965 and #3966: Offset Face where a moved face ends exactly level with another one, or exactly where the
-//! face beside it is used up.
+//! face beside it is used up; and where a wall and the roof move together past a fold of each other.
 //!
 //! The bodies lie between y = 0 and a wall in runs, and between z = 0 and a roof in runs, or are blocks with such a
 //! space taken out. Right is the integral over x of the width times the height, with every face on its new plane: no face
@@ -14,6 +14,7 @@ use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath::hypot;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -467,6 +468,155 @@ fn a_valley_is_used_up_as_the_wall_goes_in_past_it() {
                 corners_stand(&body, lies, &wall, &roof, &what);
                 let want = 35.0 * 50.0 * 40.0 - want;
                 right(&pocket, &picks(&pocket, -1.0), want, &what);
+            }
+        }
+    }
+}
+
+/// The runs moved by `by`, a distance for each along its normal, those of `gone` used up: the others meet.
+fn runs_moved(runs: Runs<'_>, by: &[(usize, f64)], gone: &[usize]) -> Vec<[f64; 2]> {
+    let mut lines = Vec::new();
+    for (i, w) in runs.windows(2).enumerate() {
+        let lean = (w[1][1] - w[0][1]) / (w[1][0] - w[0][0]);
+        let d: f64 = by.iter().filter(|b| b.0 == i).map(|b| b.1).sum();
+        if !gone.contains(&i) {
+            lines.push((lean, w[0][1] - lean * w[0][0] + d * hypot(lean, 1.0)));
+        }
+    }
+    let on = |(lean, high): (f64, f64), x: f64| [x, lean * x + high];
+    let mut out = vec![on(lines[0], runs[0][0])];
+    for w in lines.windows(2) {
+        out.push(on(w[0], (w[1].1 - w[0].1) / (w[0].0 - w[1].0)));
+    }
+    out.push(on(lines[lines.len() - 1], runs[runs.len() - 1][0]));
+    assert!(out.windows(2).all(|w| w[0][0] < w[1][0]), "{out:?}");
+    out
+}
+
+/// Runs by number, with how far each moves.
+type By<'a> = &'a [(usize, f64)];
+
+/// A wall with one fold beside a roof with a short run between two slopes, 2 long, as a bar and as the hollow of a block:
+/// runs of both move at once, by different distances, and the short run is used up on the way or the wall's fold passes
+/// those of the roof. Every face ends on the one it meets then, wherever the move has to stop past an end.
+#[test]
+fn a_wall_and_a_roof_that_pass_each_others_folds_end_on_one_another() {
+    let wall = [[-15.0, 8.0], [0.0, 8.0], [10.0, 9.5]];
+    let roof = [[-20.0, 10.0], [-1.0, 8.5], [1.0, 8.6], [15.0, 10.0]];
+    let moves: [Move<'_>; 6] = [
+        (&[(1, -0.3)], &[(1, -1.0)], [&[], &[1]], true),
+        (&[(1, -1.0)], &[(1, -0.3), (2, -0.25)], [&[], &[1]], true),
+        (
+            &[(0, 1.0), (1, 0.3)],
+            &[(1, 0.3), (2, 1.0)],
+            [&[], &[1]],
+            true,
+        ),
+        (&[(0, 1.0), (1, 0.3)], &[(2, 1.2)], [&[], &[1]], false),
+        (&[(1, 2.5)], &[(1, -0.3), (2, 0.3)], [&[0], &[1]], false),
+        (&[(1, 2.5)], &[(1, -0.3)], [&[0], &[1]], false),
+    ];
+    pass_folds(&wall, &roof, &moves);
+}
+
+/// The short run of a roof, level between two slopes, goes up by itself until it is used up and further: the slopes end on
+/// one another. They do so on the side of the wall's fold that the run's end has gone past, and no fin is left over the
+/// wall there.
+#[test]
+fn a_run_used_up_past_the_walls_fold_leaves_no_fin() {
+    let wall = [[-15.0, 8.0], [0.0, 8.0], [10.0, 9.5]];
+    let roof = [[-20.0, 7.0], [-3.0, 10.0], [1.0, 10.0], [15.0, 7.0]];
+    let moves: [Move<'_>; 2] = [
+        (&[], &[(1, 0.6)], [&[], &[1]], true),
+        (&[], &[(1, 2.0)], [&[], &[1]], true),
+    ];
+    pass_folds(&wall, &roof, &moves);
+}
+
+/// The run of the wall that goes up and two of the roof move by three distances, and the wall's fold passes the rising run
+/// of the roof on the way: what meets there moved, all of it.
+#[test]
+fn a_fold_that_passes_where_all_that_meet_move_leaves_nothing_standing() {
+    let wall = [[-15.0, 8.0], [-2.5, 7.5], [10.0, 8.5]];
+    let roof = [[-20.0, 10.0], [-3.0, 8.5], [-2.0, 10.5], [15.0, 9.0]];
+    let moves: [Move<'_>; 2] = [
+        (&[(1, 1.2)], &[(0, 1.0), (1, 0.3)], [&[], &[]], true),
+        (
+            &[(1, 1.2)],
+            &[(0, 0.3), (1, 1.0), (2, 0.25)],
+            [&[], &[]],
+            true,
+        ),
+    ];
+    pass_folds(&wall, &roof, &moves);
+}
+
+/// The runs of the wall and of the roof with how far each moves, those of either that are used up, and whether it is made
+/// where an end stops a move: the others are refused there, which is asked elsewhere.
+type Move<'a> = (By<'a>, By<'a>, [&'a [usize]; 2], bool);
+
+/// The bar of `wall` and `roof`, and the block with it cut out, with each of `moves` made.
+#[track_caller]
+fn pass_folds(wall: &[[f64; 2]; 3], roof: &[[f64; 2]; 4], moves: &[Move<'_>]) {
+    for lies in LIES {
+        // the roof's last corner lies where the bar's side view ends
+        let plan = [[-15.0, 0.0], [10.0, 0.0], wall[2], wall[1], wall[0]];
+        let side = [
+            [-20.0, 0.0],
+            [15.0, 0.0],
+            roof[3],
+            roof[2],
+            roof[1],
+            roof[0],
+        ];
+        let plan = lies.prism(&plan, Vec3::Z, [-5.0, 60.0]);
+        let side = lies.prism(&side, -Vec3::Y, [-60.0, 20.0]);
+        let (a, b) = if lies.side_first {
+            (&side, &plan)
+        } else {
+            (&plan, &side)
+        };
+        let bar = both(a, b, BooleanOp::Intersect);
+        let block = [[-20.0, -10.0], [15.0, -10.0], [15.0, 40.0], [-20.0, 40.0]];
+        let block = lies.prism(&block, Vec3::Z, [-10.0, 30.0]);
+        let hollow = both(&block, &bar, BooleanOp::Subtract);
+        for &(w, r, gone, stops) in moves {
+            let to_wall = runs_moved(wall, w, gone[0]);
+            let to_roof = runs_moved(roof, r, gone[1]);
+            // the roof within the bar's ends
+            let (from, to) = (wall[0][0], wall[2][0]);
+            let mut over = vec![[from, at(&to_roof, from)], [to, at(&to_roof, to)]];
+            over.splice(
+                1..1,
+                to_roof.iter().copied().filter(|p| from < p[0] && p[0] < to),
+            );
+            let want = between(&to_wall, &over);
+            for (body, out) in [(&bar, 1.0), (&hollow, -1.0)] {
+                let face = |runs: Runs<'_>, i: usize, up: Vec3| {
+                    let ([a, low], [b, end]) = (runs[i], runs[i + 1]);
+                    let lean = (end - low) / (b - a);
+                    let n = (up - Vec3::X * lean) / hypot(lean, 1.0);
+                    lies.face(body, n * out, out * (low - lean * a) / hypot(lean, 1.0))
+                };
+                let walls = w.iter().map(|&(i, d)| (face(wall, i, Vec3::Y), d * out));
+                let roofs = r.iter().map(|&(i, d)| (face(roof, i, Vec3::Z), d * out));
+                let asks: Vec<_> = walls.chain(roofs).collect();
+                let want = if out > 0.0 {
+                    want
+                } else {
+                    35.0 * 50.0 * 40.0 - want
+                };
+                for past in [PastEnd::AsBefore, PastEnd::Stop, PastEnd::CutThrough] {
+                    if past != PastEnd::AsBefore && !stops {
+                        continue;
+                    }
+                    let what = format!("{lies:?} {w:?} {r:?} {out} {past:?}");
+                    let (made, is, _) = made(body, &asks, past, &what);
+                    assert!((is - want).abs() < 1e-6, "{what}: {is} for {want}");
+                    if out > 0.0 {
+                        corners_stand(&made, lies, &to_wall, &over, &what);
+                    }
+                }
             }
         }
     }

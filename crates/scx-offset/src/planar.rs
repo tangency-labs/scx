@@ -2722,7 +2722,9 @@ impl Soup {
                 read(budget, backs.len(), stop)?;
                 unread = left_turned(&backs, at, &b, &cuts);
             }
-            if fronts.is_empty() || went.at.is_none() {
+            // Nor is a lip meant where two that moved are at it, whether or not that is told.
+            let whole = !joined && went.reads_whole(ins, budget, stop)?;
+            if fronts.is_empty() && !whole || went.at.is_none() {
                 stood = Some(went);
             } else {
                 (polys, b, followed) = (trial.polys, trial.planes, went.at);
@@ -2749,7 +2751,6 @@ impl Soup {
             }
             followed = Some(at);
         }
-        let level = ends_level(&polys, &on, &b, budget, stop)?;
         let mut since: BTreeMap<FaceId, f64> = BTreeMap::new();
         for (&i, &at) in followed.iter().flat_map(|f| &f.since) {
             if let Some(Src::Face(f)) = polys.get(i).map(|p| p.src) {

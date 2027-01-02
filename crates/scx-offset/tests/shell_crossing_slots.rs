@@ -388,7 +388,8 @@ fn a_closed_shell_keeps_its_wall_there_too() {
 }
 
 /// The slots as bars from the ground up, one lower than the other, with a wall of 1 put round them: the
-/// sum is the same, with stock for air. A wall put round is not made in stages, and is refused by name.
+/// sum is the same, with stock for air. A wall put round is not made in stages: bars of one height have theirs all the
+/// same, and the others are refused by name.
 #[test]
 fn a_wall_round_two_bars_that_cross() {
     let wide = [(-90.0, -90.0), (90.0, -90.0), (90.0, 90.0), (-90.0, 90.0)];
@@ -414,6 +415,11 @@ fn a_wall_round_two_bars_that_cross() {
             shell(&both, &[], Length::from_mm(1.0), Join::Extend, cx).map(|d| vol(&d.body))
         });
         let want = grown(1.0) - grown(0.0);
+        if top == under {
+            let v = v.unwrap();
+            assert!((v - want).abs() < 1e-6, "{bars:?}: {v}, wanted {want}");
+            continue;
+        }
         let e = v.expect_err("built now: ask for the sum by hand");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{bars:?}, {want}: {e:?}");
     }
