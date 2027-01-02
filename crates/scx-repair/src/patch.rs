@@ -991,8 +991,11 @@ fn patch(
         (joined, changes, Vec::new(), Vec::new(), 0)
     };
     if let Host::Flat(sheet) = host {
+        let used = budget.used();
         for &fill in placed.iter().flat_map(|(_, _, p)| &p.faces) {
-            sheet.clear(body, (&result, fill), *cx.doc, &mut budget, cx.stop)?;
+            sheet
+                .clear(body, (&result, fill), *cx.doc, &mut budget, cx.stop)
+                .map_err(|e| at_item(e, last, used))?;
         }
     }
     // The caps' raises come first: they are made before the closing stitch's.
