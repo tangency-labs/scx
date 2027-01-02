@@ -1026,7 +1026,8 @@ pub(super) struct Anchors<'a> {
     pub pctx: u64,
     pub pdctx: u64,
     pub ctx: u64,
-    pub mm: u64,
+    /// The unit of the file's lengths.
+    pub length: u64,
     pub rad: u64,
     /// The accuracy the areas are measured at; `None` writes no validation property.
     pub validation: Option<RelAccuracy>,
@@ -1248,8 +1249,8 @@ impl Writing<'_, '_> {
     }
 
     fn thickness(&mut self, of: u64, mm: f64) -> Exchanged<()> {
-        let unit = self.at.mm;
-        let item = self.measure("thickness", "LENGTH_MEASURE", mm, unit)?;
+        let (value, unit) = (self.w.length(mm), self.at.length);
+        let item = self.measure("thickness", "LENGTH_MEASURE", value, unit)?;
         self.property("thickness", of, "thickness", &[item])
     }
 
@@ -1376,7 +1377,7 @@ impl Writing<'_, '_> {
         make: impl FnOnce(&mut Writer) -> Exchanged<u64>,
         edit: impl FnOnce(Instance) -> Instance,
     ) -> Exchanged<u64> {
-        let mut own = Writer::new();
+        let mut own = Writer::in_unit(self.w.length_unit());
         let root = make(&mut own)?;
         let mut ids: Vec<u64> = Vec::with_capacity(own.len());
         let mut edit = Some(edit);
@@ -1787,6 +1788,7 @@ impl Writing<'_, '_> {
         }
         if let Some(total) = total.filter(|_| !plies.is_empty()) {
             let unit = validation::derived(self.w, "AREA_UNIT", 2.0)?;
+            let total = self.w.area(total);
             items.push(self.measure(Quantity::PlyArea.name(), "AREA_MEASURE", total, unit)?);
         }
         self.stated(of, &items)?;

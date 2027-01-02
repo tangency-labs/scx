@@ -58,11 +58,8 @@ impl Construction<'_> {
                 Instance::simple("AXIS1_PLACEMENT", vec![s(name), r(point), r(along)])
             }
             Self::Point { name, position } => {
-                let xyz = geometry::pt(position)
-                    .into_iter()
-                    .map(Param::Real)
-                    .collect();
-                Instance::simple("CARTESIAN_POINT", vec![s(name), Param::List(xyz)])
+                let xyz = geometry::pt(position).map(|x| Param::Real(w.length(x)));
+                Instance::simple("CARTESIAN_POINT", vec![s(name), Param::List(xyz.to_vec())])
             }
         };
         w.add_distinct(item)

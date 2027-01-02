@@ -21,8 +21,8 @@ use scx_p21::part42::geom::*;
 use scx_p21::part42::read::Reader;
 use scx_p21::part42::write;
 use scx_p21::product::Operator;
-use scx_p21::units::Units;
-use scx_p21::{Exchange, Header, P21Error, Writer, parse};
+use scx_p21::units::{LengthUnit, Units};
+use scx_p21::{Exchange, Header, P21Error, Param, Writer, parse};
 
 const MM: Units = Units { len: 1.0, ang: 1.0 };
 
@@ -47,6 +47,10 @@ fn curve_round_trip(c: &Curve) {
         .curve(id)
         .unwrap_or_else(|e| panic!("{}\n{c:?}", e.one_line()));
     same(&*back, c);
+    in_each_unit(
+        |w| write::curve(w, c),
+        |r, id, w| write::curve(w, &*r.curve(id)?),
+    );
 }
 
 fn surface_round_trip(s: &Surface) {
@@ -57,6 +61,10 @@ fn surface_round_trip(s: &Surface) {
         .surface(id)
         .unwrap_or_else(|e| panic!("{}\n{s:?}", e.one_line()));
     same(&*back, s);
+    in_each_unit(
+        |w| write::surface(w, s),
+        |r, id, w| write::surface(w, &*r.surface(id)?),
+    );
 }
 
 fn pcurve_round_trip(pc: &Pcurve) {
@@ -67,6 +75,152 @@ fn pcurve_round_trip(pc: &Pcurve) {
         .pcurve(id)
         .unwrap_or_else(|e| panic!("{}\n{pc:?}", e.one_line()));
     same(&back, pc);
+    in_each_unit(
+        |w| write::pcurve(w, pc),
+        |r, id, w| write::pcurve(w, &r.pcurve(id)?),
+    );
+}
+
+/// The numbers of `p`, in order.
+fn numbers(p: &Param, into: &mut Vec<f64>) {
+    match p {
+        Param::Real(x) => into.push(*x),
+        Param::List(of) => of.iter().for_each(|p| numbers(p, into)),
+        Param::Typed { value, .. } => numbers(value, into),
+        _ => {}
+    }
+}
+
+/// What `make` writes in each unit, `again` reads and writes in millimetres: the same entities and
+/// numbers as `make` writes there, but for the last places. Two things of a parameter space with an
+/// angle beside a length have no such way back: a conic is refused, and a vector is read with two
+/// unit factors, which the writer refuses.
+fn in_each_unit(
+    make: impl Fn(&mut Writer) -> Result<u64, P21Error>,
+    again: impl Fn(&mut Reader<'_>, u64, &mut Writer) -> Result<u64, P21Error>,
+) {
+    let refused = |e: &P21Error, cause| {
+        let cause = Unwritable::Geometry(cause);
+        matches!(e, P21Error::Refused(Refusal::Unwritable { cause: c, .. }) if *c == cause)
+    };
+    let mut mm = Writer::new();
+    make(&mut mm).unwrap();
+    let mm = mm.finish(None);
+    for unit in LengthUnit::ALL {
+        let mut w = Writer::in_unit(unit);
+        let id = match make(&mut w) {
+            Ok(id) => id,
+            Err(e) => {
+                assert!(
+                    refused(&e, NoPart42Form::MixedUnitConic),
+                    "{}",
+                    e.one_line()
+                );
+                assert_ne!(unit, LengthUnit::Millimetre);
+                continue;
+            }
+        };
+        let ex = reread(w);
+        let units = Units {
+            len: unit.mm(),
+            ang: 1.0,
+        };
+        let mut back = Writer::new();
+        if let Err(e) = again(&mut Reader::new(&ex, units), id, &mut back) {
+            assert!(
+                refused(&e, NoPart42Form::MixedUnitVector),
+                "{}",
+                e.one_line()
+            );
+            assert_ne!(unit, LengthUnit::Millimetre);
+            continue;
+        }
+        let back = back.finish(None);
+        assert_eq!(back.instances().len(), mm.instances().len(), "{unit:?}");
+        for ((_, a), (_, b)) in back.instances().iter().zip(mm.instances()) {
+            assert_eq!(a.name(), b.name());
+            let (mut x, mut y) = (Vec::new(), Vec::new());
+            for (e, into) in [(a, &mut x), (b, &mut y)] {
+                e.records()
+                    .iter()
+                    .flat_map(|r| &r.params)
+                    .for_each(|p| numbers(p, into));
+            }
+            assert_eq!(x.len(), y.len());
+            for (x, y) in x.iter().zip(&y) {
+                let near = (x - y).abs() <= 1e-14 * y.abs() + f64::MIN_POSITIVE;
+                assert!(near, "{unit:?}: {x} {y} in {b:?}");
+            }
+        }
+    }
+}
+
+/// On a cylinder the first parameter is an angle and the second a length, so a slanted line has
+/// another slope in inches: it still goes through the same points at the same parameters. On a
+/// trimmed cylinder the heights follow and the angles do not, and on a spline nothing does.
+#[test]
+fn a_line_in_a_parameter_space_keeps_its_points_in_each_unit() {
+    let cylinder = || {
+        Arc::new(Surface::Cylinder {
+            position: at([0.0; 3]),
+            radius: 5.0,
+        })
+    };
+    let trimmed = Surface::RectangularTrimmed {
+        basis: cylinder(),
+        u1: 0.5,
+        u2: 2.0,
+        v1: 25.4,
+        v2: 50.8,
+        u_sense: true,
+        v_sense: true,
+    };
+    let mut w = Writer::in_unit(LengthUnit::Inch);
+    let id = write::surface(&mut w, &trimmed).unwrap();
+    let ex = reread(w);
+    let limits = ex.get(id).unwrap().params()[2..6].to_vec();
+    assert_eq!(limits, [0.5, 2.0, 1.0, 2.0].map(Param::Real));
+    for (on, by) in [
+        (cylinder(), [1.0, 25.4]),
+        (Arc::new(trimmed), [1.0, 25.4]),
+        (plane(), [25.4, 25.4]),
+    ] {
+        for way in [
+            [3.0, 4.0, 0.0],
+            [0.0, -2.0, 0.0],
+            [7.0, 0.0, 0.0],
+            [-1e-9, 1.0, 0.0],
+        ] {
+            let line = Curve::Line {
+                origin: [0.25, 12.7, 0.0],
+                vector: vector(way, 10.0),
+            };
+            let pc = Pcurve {
+                surface: on.clone(),
+                curve: Arc::new(line),
+            };
+            let mut w = Writer::in_unit(LengthUnit::Inch);
+            let id = write::pcurve(&mut w, &pc).unwrap();
+            let ex = reread(w);
+            let units = Units {
+                len: 25.4,
+                ang: 1.0,
+            };
+            let back = Reader::new(&ex, units).pcurve(id).unwrap();
+            let Curve::Line { origin, vector } = &*back.curve else {
+                panic!("{back:?}");
+            };
+            assert_eq!(vector.scale[..2], by);
+            let long = |v: P3| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            for i in 0..2 {
+                let want = 10.0 * way[i] / long(way);
+                let of = vector.orientation[i] / long(vector.orientation);
+                let got = vector.scale[i] * vector.magnitude * of;
+                assert!((got - want).abs() <= 1e-14 * 10.0, "{got} {want}");
+                assert!((origin[i] - [0.25, 12.7][i]).abs() <= 1e-14);
+            }
+        }
+    }
 }
 
 fn at(origin: P3) -> Placement {

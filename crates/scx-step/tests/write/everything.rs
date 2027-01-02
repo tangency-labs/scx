@@ -14,7 +14,7 @@ use scx_step::attributes::{self, Item as AttributeItem, Limits, On as AttributeO
 use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
 use scx_step::pmi::{Item, On, Pmi, Record, on_bodies, read as read_pmi};
 use scx_step::write::Attribute;
-use scx_step::write::{Identifier, Ids, Target as Stands};
+use scx_step::write::{Identifier, Ids, LengthUnit, Target as Stands};
 
 /// A body as the writer takes it, with what it borrows.
 struct OwnBody {
@@ -52,7 +52,7 @@ struct OwnChild {
 }
 
 /// A part likewise.
-struct OwnPart {
+pub(super) struct OwnPart {
     name: String,
     part_number: String,
     revision: String,
@@ -63,12 +63,17 @@ struct OwnPart {
     attributes: Vec<OwnAttribute>,
 }
 
-fn write_all(parts: &[OwnPart]) -> String {
+pub(super) fn write_all(parts: &[OwnPart]) -> String {
     write_with(parts, Ids::default())
 }
 
 /// The file of `parts` that carries `ids`, with nothing left out of it.
 fn write_with(parts: &[OwnPart], ids: Ids) -> String {
+    write_in(parts, ids, LengthUnit::Millimetre)
+}
+
+/// [`write_with`] with the lengths in `unit`.
+pub(super) fn write_in(parts: &[OwnPart], ids: Ids, unit: LengthUnit) -> String {
     let mut names = Vec::new();
     for (part, p) in parts.iter().enumerate() {
         for (body, b) in p.bodies.iter().enumerate() {
@@ -130,7 +135,8 @@ fn write_with(parts: &[OwnPart], ids: Ids) -> String {
     let opts = WriteOptions::default()
         .named("machine")
         .naming_faces(names)
-        .identifying(ids);
+        .identifying(ids)
+        .in_unit(unit);
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert_eq!(w.omitted, []);
     w.into_parts().0.text
@@ -142,7 +148,7 @@ fn write_with(parts: &[OwnPart], ids: Ids) -> String {
 /// kind of PMI is on the group, whose pins are of two materials. The plate has a description and
 /// attributes, on itself, on its top and on one of its places, which has a designator and is of
 /// another material. So is one of the group, in the unit that is placed twice.
-fn machine() -> Vec<OwnPart> {
+pub(super) fn machine() -> Vec<OwnPart> {
     let own = |name: &str, body: Brep| OwnBody {
         name: name.to_owned(),
         body,
@@ -251,7 +257,7 @@ fn placed(tree: &scx_step::ProductTree, instance: usize) -> Affine {
 
 /// What `text` holds, as the writer's input: every part, with what the crate's readers find on
 /// its items.
-fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
+pub(super) fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
     let (ex, imp) = read_back(text);
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     // Nothing to say, so no unit taken on trust: neither the geometry's nor a property's.

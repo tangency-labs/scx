@@ -833,3 +833,25 @@ pub(super) fn never_another_body(ex: &Exchange, got: &Import, what: &str) {
         assert_eq!(text, ordinary, "{what}");
     }
 }
+
+/// A tree's operands are in the file's unit, as is the box of a half space: a block with a hole of
+/// radius 3, and one from 4 to 7 with all of a box of 10 by 20 by 30 up to 4.
+#[test]
+fn a_tree_follows_the_unit_of_the_file() {
+    for place in [PLAIN, TURNED] {
+        let (body, tree) = of(Unit::Mm, place, &drilled(place, [5.0, 10.0]));
+        let volume = 6000.0 - 270.0 * PI;
+        export::in_each_unit(&body, volume, "drilled", |o| {
+            o.with_tree(0, 0, tree.clone())
+        });
+    }
+    let more = format!(
+        "#42=BLOCK('',#45,3.,20.,30.);\n#43=BOXED_HALF_SPACE('',#60,.T.,#44);
+#44=BOX_DOMAIN(#32,10.,20.,30.);\n{}
+#60=PLANE('',#61);\n#61=AXIS2_PLACEMENT_3D('',#62,#63,#64);
+#62=CARTESIAN_POINT('',(4.,0.,0.));\n#63=DIRECTION('',(1.,0.,0.));\n#64=DIRECTION('',(0.,0.,1.));",
+        moved(45, PLAIN, [4.0, 0.0, 0.0]),
+    );
+    let (body, asked) = of(Unit::Mm, PLAIN, &tree("UNION", &more));
+    export::in_each_unit(&body, 4200.0, "a box", |o| o.with_tree(0, 0, asked.clone()));
+}

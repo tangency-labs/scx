@@ -35,7 +35,7 @@ them.
   Use the `SourceSolid` from the built body, an `Arc<Exchange>` shared by all requests from
   its file and the matching `ImportedBody::context`. The profile and trims refer to that
   file. The writer resolves them in their own units and writes one `EXTRUDED_FACE_SOLID`
-  or `REVOLVED_FACE_SOLID` in millimetres and radians, even for an input given as an area.
+  or `REVOLVED_FACE_SOLID` in the output's length unit and radians, even for an input given as an area.
   Ask only for readers that support those entities. The same boundary check applies here, but for
   the rounding of a profile that lies in a plane turned against the part's axes: the topology is the
   same, and each point that fixes a curve or a surface (the ends of a line, the corners of the square
@@ -201,6 +201,28 @@ is not seen.
 The shells of a model that touch are a body each now. The first one has the model's
 number. The faces of all of them have the numbers they had in the model, and
 `ImportWarning::ClosedShellsApart` names it.
+
+## Choosing the length unit of a file
+
+A file is in millimetres unless told otherwise. `WriteOptions::in_unit` takes another `LengthUnit`:
+centimetre, metre, inch or foot.
+
+```rust
+let options = WriteOptions::default().in_unit(LengthUnit::Inch);
+```
+
+Everything you hand over stays in millimetres, and so does everything `Written` says. In the file
+all lengths, areas and volumes are in the unit: geometry, placements, meshes, scans, PMI,
+validation figures and the stated accuracy. A file read back gives millimetres again, off by no
+more than the rounding of the last digit.
+
+Two things keep a unit of their own, which the file states beside them:
+
+- a dimension with a number format stays in the unit it is shown in, since two decimals of a
+  millimetre are not two decimals of an inch;
+- an attribute that is a plain number with a unit for a name stays as it is.
+
+Limits so close that they would be one number in the unit are left out and listed.
 
 ## Writing instructions for a region of a ply
 

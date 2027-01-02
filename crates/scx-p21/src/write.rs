@@ -32,6 +32,7 @@ use scx_base::hash::FixedState;
 use crate::error::{P21Error, Refusal, Unwritable};
 use crate::exchange::{DataSection, Exchange, Instance, Param, Record};
 use crate::text;
+use crate::units::LengthUnit;
 
 type Count = Result<usize, Failure>;
 
@@ -305,8 +306,12 @@ fn laid_out(
 ///
 /// Every instance is checked as it is added, so a value with no Part 21 form is refused at
 /// the call that gave it.
+///
+/// It also holds the unit its lengths are to be stated in, for who makes the instances
+/// ([`Writer::length`], [`crate::part42::write`]). An instance that is added is written as it is.
 #[derive(Clone, Debug, Default)]
 pub struct Writer {
+    unit: LengthUnit,
     instances: Vec<(u64, Instance)>,
     shared: HashMap<String, u64, FixedState>,
     text: String,
@@ -316,6 +321,36 @@ impl Writer {
     /// An empty section.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty section whose lengths are stated in `unit`.
+    pub fn in_unit(unit: LengthUnit) -> Self {
+        Self {
+            unit,
+            ..Self::default()
+        }
+    }
+
+    /// The unit lengths are stated in.
+    pub const fn length_unit(&self) -> LengthUnit {
+        self.unit
+    }
+
+    /// The length `mm`, millimetres, in the unit lengths are stated in.
+    pub fn length(&self, mm: f64) -> f64 {
+        mm / self.unit.mm()
+    }
+
+    /// The area `mm2`, square millimetres, in the square of that unit.
+    pub fn area(&self, mm2: f64) -> f64 {
+        let mm = self.unit.mm();
+        mm2 / (mm * mm)
+    }
+
+    /// The volume `mm3`, cubic millimetres, in the cube of that unit.
+    pub fn volume(&self, mm3: f64) -> f64 {
+        let mm = self.unit.mm();
+        mm3 / (mm * mm * mm)
     }
 
     /// The id the next instance gets.

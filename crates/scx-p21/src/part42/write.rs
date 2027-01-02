@@ -21,10 +21,13 @@
 // take `Param` values of its own writer); `pcurve`, `pcurve_item`, `opt_ref`, `refuse` and
 // `Space` are new.
 //! ISO 10303-42 curves and surfaces of [`super::geom`] written into a [`Writer`], so that
-//! [`super::read::Reader`] reads back the same values bit for bit.
+//! [`super::read::Reader`] reads back the same values, bit for bit in millimetres.
 //!
-//! Lengths are written in millimetres and angles in radians: the representation context the
-//! caller writes must say so. Identical entities are shared through [`Writer::add`], as the
+//! The values are in millimetres and radians. Lengths are written in the writer's unit
+//! ([`Writer::length_unit`], the millimetre unless asked otherwise; in another one each is rounded
+//! once more) and angles in radians: the representation context the caller writes must say so. In a
+//! surface's parameter space a number is a length where that surface's parameter is one, so a
+//! pcurve is written by what its surface is. Identical entities are shared through [`Writer::add`], as the
 //! reader shares them; a shared [`std::sync::Arc`] is written out again each time it is met and
 //! found to be the same instances.
 //!
@@ -32,7 +35,8 @@
 //! point or direction off the plane of a 2D parameter space, a placement with an axis there, a
 //! surface curve or a 3D offset curve there, and a vector whose components have different
 //! unit factors (one read in a parameter space with an angle on one axis and a length on the
-//! other).
+//! other). So is a conic there where the unit is not the millimetre: in another it is no conic of
+//! its kind.
 
 use super::geom::{
     Associated, Axis1, BSplineCurve, BSplineSurface, Curve, CurveForm, KnotSpec, Logical, P3,
@@ -44,16 +48,52 @@ use crate::exchange::{Instance, Param, Record};
 use crate::product::Operator;
 use crate::write::Writer;
 
+use super::read::{ParamKind, param_kinds};
+
 /// A result whose error is a [`P21Error`].
 type Result<T> = core::result::Result<T, P21Error>;
 
 /// The space a value is written in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Space {
     /// Model space: three coordinates.
     Model,
-    /// A surface's 2D parameter space: two coordinates, z = 0.
-    Parameter,
+    /// A surface's 2D parameter space: two coordinates, z = 0. With each, how many millimetres (or
+    /// radians, or ones) its number in the file counts.
+    Parameter([f64; 2]),
+}
+
+impl Space {
+    /// The parameter space of `sf` in the unit of `w`.
+    fn of(w: &Writer, sf: &Surface) -> Self {
+        let (u, v) = param_kinds(sf);
+        Self::Parameter([u, v].map(|kind| factor(w, kind)))
+    }
+
+    /// What its coordinates are divided by, `mm` for a length in model space.
+    fn divisors(self, mm: f64) -> P3 {
+        match self {
+            Self::Model => [mm; 3],
+            Self::Parameter([u, v]) => [u, v, 1.0],
+        }
+    }
+
+    /// The size `x` of a conic: a length in model space.
+    fn radius(self, w: &Writer, x: f64) -> Result<Param> {
+        match self {
+            Self::Model => Ok(length(w, x)),
+            Self::Parameter([u, v]) if u == v => Ok(f(x / u)),
+            Self::Parameter(_) => refuse(NoPart42Form::MixedUnitConic),
+        }
+    }
+}
+
+/// How many millimetres, radians or ones a number of `kind` counts in the unit of `w`.
+fn factor(w: &Writer, kind: ParamKind) -> f64 {
+    match kind {
+        ParamKind::Length => w.length_unit().mm(),
+        ParamKind::Angle | ParamKind::Plain => 1.0,
+    }
 }
 
 /// Refuse geometry that has no ISO 10303-42 form.
@@ -74,6 +114,11 @@ fn r(id: u64) -> Param {
 
 fn f(x: f64) -> Param {
     Param::Real(x)
+}
+
+/// The length `mm` in the unit of `w`.
+fn length(w: &Writer, mm: f64) -> Param {
+    f(w.length(mm))
 }
 
 fn e(name: &str) -> Param {
@@ -150,18 +195,20 @@ fn coords(p: P3, sp: Space) -> Result<Param> {
     let [x, y, z] = p;
     match sp {
         Space::Model => Ok(reals(&p)),
-        Space::Parameter if z == 0.0 => Ok(reals(&[x, y])),
-        Space::Parameter => refuse(NoPart42Form::OffParameterPlane),
+        Space::Parameter(_) if z == 0.0 => Ok(reals(&[x, y])),
+        Space::Parameter(_) => refuse(NoPart42Form::OffParameterPlane),
     }
 }
 
-/// A `CARTESIAN_POINT` in millimetres.
+/// A `CARTESIAN_POINT` at `p`, in millimetres.
 pub fn point(w: &mut Writer, p: P3) -> Result<u64> {
     point_in(w, p, Space::Model)
 }
 
 fn point_in(w: &mut Writer, p: P3, sp: Space) -> Result<u64> {
-    let c = coords(p, sp)?;
+    let [x, y, z] = p;
+    let [a, b, c] = sp.divisors(w.length_unit().mm());
+    let c = coords([x / a, y / b, z / c], sp)?;
     w.add(Instance::simple("CARTESIAN_POINT", vec![s(), c]))
 }
 
@@ -175,17 +222,35 @@ pub fn direction(w: &mut Writer, d: P3) -> Result<u64> {
     direction_in(w, d, Space::Model)
 }
 
-/// A `VECTOR`: its orientation, and its magnitude in millimetres (its magnitude times its unit
-/// factor, which must be the same for every component of `sp`).
+/// A `VECTOR`: its orientation, and its magnitude in the unit of `sp` (its magnitude times its unit
+/// factor, which must be the same for every component of `sp`). Where the two numbers of a
+/// parameter space are not in the same unit, one slanted there has another orientation in the file.
 fn vector_in(w: &mut Writer, v: &Vector, sp: Space) -> Result<u64> {
     let [a, b, c] = v.scale;
     if a != b || (sp == Space::Model && b != c) {
         return refuse(NoPart42Form::MixedUnitVector);
     }
-    let d = direction_in(w, v.orientation, sp)?;
+    let (orientation, per) = match sp {
+        Space::Model => (v.orientation, w.length_unit().mm()),
+        Space::Parameter([pu, pv]) => match v.orientation {
+            _ if pu == pv => (v.orientation, pu),
+            [_, y, _] if y == 0.0 => (v.orientation, pu),
+            [x, ..] if x == 0.0 => (v.orientation, pv),
+            [x, y, z] => {
+                // By the larger ratio first: they need not be of any size.
+                let big = x.abs().max(y.abs());
+                let (x, y) = (x / big, y / big);
+                let long = (x * x + y * y).sqrt();
+                let (x, y) = (x / long / pu, y / long / pv);
+                let turned = (x * x + y * y).sqrt();
+                ([x / turned, y / turned, z], 1.0 / turned)
+            }
+        },
+    };
+    let d = direction_in(w, orientation, sp)?;
     w.add(Instance::simple(
         "VECTOR",
-        vec![s(), r(d), f(v.magnitude * a)],
+        vec![s(), r(d), f(v.magnitude * a / per)],
     ))
 }
 
@@ -196,7 +261,7 @@ fn placement_in(w: &mut Writer, p: &Placement, sp: Space) -> Result<u64> {
         None => None,
     };
     match sp {
-        Space::Parameter => {
+        Space::Parameter(_) => {
             if p.axis.is_some() {
                 return refuse(NoPart42Form::AxisInParameterSpace);
             }
@@ -218,12 +283,12 @@ fn placement_in(w: &mut Writer, p: &Placement, sp: Space) -> Result<u64> {
     }
 }
 
-/// An `AXIS2_PLACEMENT_3D` in millimetres.
+/// An `AXIS2_PLACEMENT_3D`, its origin in millimetres.
 pub fn placement(w: &mut Writer, p: &Placement) -> Result<u64> {
     placement_in(w, p, Space::Model)
 }
 
-/// An `AXIS1_PLACEMENT` in millimetres.
+/// An `AXIS1_PLACEMENT`, its origin in millimetres.
 pub fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64> {
     let o = point(w, a.origin)?;
     let d = match a.direction {
@@ -277,40 +342,35 @@ fn curve_in(w: &mut Writer, c: &Curve, sp: Space) -> Result<u64> {
             w.add(Instance::simple("LINE", vec![s(), r(p), r(v)]))
         }
         Curve::Circle { position, radius } => {
+            let radius = sp.radius(w, *radius)?;
             let p = placement_in(w, position, sp)?;
-            w.add(Instance::simple("CIRCLE", vec![s(), r(p), f(*radius)]))
+            w.add(Instance::simple("CIRCLE", vec![s(), r(p), radius]))
         }
         Curve::Ellipse {
             position,
             semi_axis_1,
             semi_axis_2,
         } => {
+            let (a, b) = (sp.radius(w, *semi_axis_1)?, sp.radius(w, *semi_axis_2)?);
             let p = placement_in(w, position, sp)?;
-            w.add(Instance::simple(
-                "ELLIPSE",
-                vec![s(), r(p), f(*semi_axis_1), f(*semi_axis_2)],
-            ))
+            w.add(Instance::simple("ELLIPSE", vec![s(), r(p), a, b]))
         }
         Curve::Hyperbola {
             position,
             semi_axis,
             semi_imag_axis,
         } => {
+            let (a, b) = (sp.radius(w, *semi_axis)?, sp.radius(w, *semi_imag_axis)?);
             let p = placement_in(w, position, sp)?;
-            w.add(Instance::simple(
-                "HYPERBOLA",
-                vec![s(), r(p), f(*semi_axis), f(*semi_imag_axis)],
-            ))
+            w.add(Instance::simple("HYPERBOLA", vec![s(), r(p), a, b]))
         }
         Curve::Parabola {
             position,
             focal_dist,
         } => {
+            let focal = sp.radius(w, *focal_dist)?;
             let p = placement_in(w, position, sp)?;
-            w.add(Instance::simple(
-                "PARABOLA",
-                vec![s(), r(p), f(*focal_dist)],
-            ))
+            w.add(Instance::simple("PARABOLA", vec![s(), r(p), focal]))
         }
         Curve::BSpline(b) => bspline_curve(w, b, sp),
         Curve::Polyline(pts) => {
@@ -341,7 +401,7 @@ fn curve_in(w: &mut Writer, c: &Curve, sp: Space) -> Result<u64> {
             ))
         }
         Curve::SurfaceCurve { .. } | Curve::OffsetCurve3d { .. } | Curve::Replica { .. }
-            if sp == Space::Parameter =>
+            if sp != Space::Model =>
         {
             refuse(NoPart42Form::SpaceCurveInParameterSpace)
         }
@@ -383,7 +443,13 @@ fn curve_in(w: &mut Writer, c: &Curve, sp: Space) -> Result<u64> {
             let d = direction(w, *ref_direction)?;
             w.add(Instance::simple(
                 "OFFSET_CURVE_3D",
-                vec![s(), r(b), f(*distance), logical(*self_intersect), r(d)],
+                vec![
+                    s(),
+                    r(b),
+                    length(w, *distance),
+                    logical(*self_intersect),
+                    r(d),
+                ],
             ))
         }
         Curve::Replica {
@@ -401,7 +467,8 @@ fn curve_in(w: &mut Writer, c: &Curve, sp: Space) -> Result<u64> {
 /// parameter-space context, and the pcurve.
 pub fn pcurve(w: &mut Writer, pc: &Pcurve) -> Result<u64> {
     let surf = surface(w, &pc.surface)?;
-    let c2 = curve_in(w, &pc.curve, Space::Parameter)?;
+    let sp = Space::of(w, &pc.surface);
+    let c2 = curve_in(w, &pc.curve, sp)?;
     let ctx = pcurve_context(w)?;
     let rep = pcurve_item(w, c2, ctx)?;
     w.add(Instance::simple("PCURVE", vec![s(), r(surf), r(rep)]))
@@ -495,7 +562,7 @@ pub fn surface(w: &mut Writer, sf: &Surface) -> Result<u64> {
             let p = placement(w, position)?;
             w.add(Instance::simple(
                 "CYLINDRICAL_SURFACE",
-                vec![s(), r(p), f(*radius)],
+                vec![s(), r(p), length(w, *radius)],
             ))
         }
         Surface::Cone {
@@ -506,14 +573,14 @@ pub fn surface(w: &mut Writer, sf: &Surface) -> Result<u64> {
             let p = placement(w, position)?;
             w.add(Instance::simple(
                 "CONICAL_SURFACE",
-                vec![s(), r(p), f(*radius), f(*semi_angle)],
+                vec![s(), r(p), length(w, *radius), f(*semi_angle)],
             ))
         }
         Surface::Sphere { position, radius } => {
             let p = placement(w, position)?;
             w.add(Instance::simple(
                 "SPHERICAL_SURFACE",
-                vec![s(), r(p), f(*radius)],
+                vec![s(), r(p), length(w, *radius)],
             ))
         }
         Surface::Torus {
@@ -524,7 +591,12 @@ pub fn surface(w: &mut Writer, sf: &Surface) -> Result<u64> {
             let p = placement(w, position)?;
             w.add(Instance::simple(
                 "TOROIDAL_SURFACE",
-                vec![s(), r(p), f(*major_radius), f(*minor_radius)],
+                vec![
+                    s(),
+                    r(p),
+                    length(w, *major_radius),
+                    length(w, *minor_radius),
+                ],
             ))
         }
         Surface::DegenerateTorus {
@@ -539,8 +611,8 @@ pub fn surface(w: &mut Writer, sf: &Surface) -> Result<u64> {
                 vec![
                     s(),
                     r(p),
-                    f(*major_radius),
-                    f(*minor_radius),
+                    length(w, *major_radius),
+                    length(w, *minor_radius),
                     boolean(*select_outer),
                 ],
             ))
@@ -570,7 +642,7 @@ pub fn surface(w: &mut Writer, sf: &Surface) -> Result<u64> {
             let b = surface(w, basis)?;
             w.add(Instance::simple(
                 "OFFSET_SURFACE",
-                vec![s(), r(b), f(*distance), logical(*self_intersect)],
+                vec![s(), r(b), length(w, *distance), logical(*self_intersect)],
             ))
         }
         Surface::RectangularTrimmed {
@@ -583,15 +655,17 @@ pub fn surface(w: &mut Writer, sf: &Surface) -> Result<u64> {
             v_sense,
         } => {
             let b = surface(w, basis)?;
+            let (ku, kv) = param_kinds(basis);
+            let (u, v) = (factor(w, ku), factor(w, kv));
             w.add(Instance::simple(
                 "RECTANGULAR_TRIMMED_SURFACE",
                 vec![
                     s(),
                     r(b),
-                    f(*u1),
-                    f(*u2),
-                    f(*v1),
-                    f(*v2),
+                    f(*u1 / u),
+                    f(*u2 / u),
+                    f(*v1 / v),
+                    f(*v2 / v),
                     boolean(*u_sense),
                     boolean(*v_sense),
                 ],

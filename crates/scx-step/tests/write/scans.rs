@@ -13,7 +13,7 @@ use scx_step::write::{
 
 use super::*;
 
-fn points() -> Vec<Point3> {
+pub(super) fn points() -> Vec<Point3> {
     vec![
         Point3::ORIGIN,
         Point3::new(3., 0., 0.),
@@ -689,7 +689,7 @@ fn the_limit_includes_channels_across_files_but_counts_a_shared_scan_once() {
     assert_eq!(group.intensities[1], 0.25);
 }
 
-fn scanner() -> Scanner {
+pub(super) fn scanner() -> Scanner {
     let location = frame([1., 2., 3.], [1., 0., 0.], [0., 0., 1.]);
     let mut device = Scanner::new("left", "device 7", location);
     device.uncertainty = Some(0.125);

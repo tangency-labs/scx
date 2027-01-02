@@ -118,7 +118,7 @@ const IN_RANGE: &str = "a finite number smaller than 1e9 in size";
 /// How a parameter of a curve or surface scales from file units: angles by the angle unit,
 /// lengths by the length unit, anything else (B-spline knots, ratios) not at all.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum ParamKind {
+pub(super) enum ParamKind {
     Length,
     Angle,
     Plain,
@@ -851,6 +851,37 @@ fn bspline_params<'a>(
     }
 }
 
+/// How a surface's (u, v) parameters scale from file units. Recursion follows the
+/// surface's own basis and profile links, which reading bounded by [`MAX_GEOM_DEPTH`].
+pub(super) fn param_kinds(s: &Surface) -> (ParamKind, ParamKind) {
+    use ParamKind::{Angle, Length, Plain};
+    match s {
+        Surface::Plane { .. } => (Length, Length),
+        Surface::Cylinder { .. } | Surface::Cone { .. } => (Angle, Length),
+        Surface::Sphere { .. } | Surface::Torus { .. } | Surface::DegenerateTorus { .. } => {
+            (Angle, Angle)
+        }
+        Surface::Revolution { profile, .. } => (Angle, curve_param_kind(profile)),
+        Surface::Extrusion { profile, .. } => (curve_param_kind(profile), Plain),
+        Surface::BSpline(_) => (Plain, Plain),
+        Surface::Offset { basis, .. }
+        | Surface::RectangularTrimmed { basis, .. }
+        | Surface::Replica { parent: basis, .. } => param_kinds(basis),
+    }
+}
+
+/// How a curve's parameter scales from file units (bounded like [`param_kinds`]).
+fn curve_param_kind(c: &Curve) -> ParamKind {
+    match c {
+        Curve::Circle { .. } | Curve::Ellipse { .. } => ParamKind::Angle,
+        Curve::Trimmed { basis, .. }
+        | Curve::OffsetCurve3d { basis, .. }
+        | Curve::Replica { parent: basis, .. } => curve_param_kind(basis),
+        Curve::SurfaceCurve { curve_3d, .. } => curve_param_kind(curve_3d),
+        _ => ParamKind::Plain,
+    }
+}
+
 impl<'a> Reader<'a> {
     /// A reader of `ex` whose lengths and angles are in `units`.
     pub fn new(ex: &'a Exchange, units: Units) -> Self {
@@ -1390,7 +1421,7 @@ impl<'a> Reader<'a> {
                 let basis = self.curve_at(f.reference(1)?, sp, depth + 1, work)?;
                 // A trimmed curve's parameters are its basis's: angles on a conic, also through
                 // an offset, trimmed or surface curve of one; plain numbers otherwise.
-                let kind = Self::curve_param_kind(&basis);
+                let kind = curve_param_kind(&basis);
                 let trim_1 = self.trims(f, 2, kind, sp)?;
                 let trim_2 = self.trims(f, 3, kind, sp)?;
                 let sense = f.boolean(4)?;
@@ -1529,7 +1560,7 @@ impl<'a> Reader<'a> {
         let c = item
             .as_ref_id()
             .ok_or_else(|| rf.bad(1, "a curve reference"))?;
-        let kinds = Self::param_kinds(&surface);
+        let kinds = param_kinds(&surface);
         let curve = self.curve_2d(c, kinds, depth, work)?;
         Ok(Pcurve { surface, curve })
     }
@@ -1577,37 +1608,6 @@ impl<'a> Reader<'a> {
             next = made_from(e);
         }
         false
-    }
-
-    /// How a surface's (u, v) parameters scale from file units. Recursion follows the
-    /// surface's own basis and profile links, which reading bounded by [`MAX_GEOM_DEPTH`].
-    fn param_kinds(s: &Surface) -> (ParamKind, ParamKind) {
-        use ParamKind::{Angle, Length, Plain};
-        match s {
-            Surface::Plane { .. } => (Length, Length),
-            Surface::Cylinder { .. } | Surface::Cone { .. } => (Angle, Length),
-            Surface::Sphere { .. } | Surface::Torus { .. } | Surface::DegenerateTorus { .. } => {
-                (Angle, Angle)
-            }
-            Surface::Revolution { profile, .. } => (Angle, Self::curve_param_kind(profile)),
-            Surface::Extrusion { profile, .. } => (Self::curve_param_kind(profile), Plain),
-            Surface::BSpline(_) => (Plain, Plain),
-            Surface::Offset { basis, .. }
-            | Surface::RectangularTrimmed { basis, .. }
-            | Surface::Replica { parent: basis, .. } => Self::param_kinds(basis),
-        }
-    }
-
-    /// How a curve's parameter scales from file units (bounded like [`Self::param_kinds`]).
-    fn curve_param_kind(c: &Curve) -> ParamKind {
-        match c {
-            Curve::Circle { .. } | Curve::Ellipse { .. } => ParamKind::Angle,
-            Curve::Trimmed { basis, .. }
-            | Curve::OffsetCurve3d { basis, .. }
-            | Curve::Replica { parent: basis, .. } => Self::curve_param_kind(basis),
-            Curve::SurfaceCurve { curve_3d, .. } => Self::curve_param_kind(curve_3d),
-            _ => ParamKind::Plain,
-        }
     }
 
     fn bspline_curve(
@@ -1775,7 +1775,7 @@ impl<'a> Reader<'a> {
             }
             "RECTANGULAR_TRIMMED_SURFACE" => {
                 let basis = self.surface_in(f.reference(1)?, depth + 1, work)?;
-                let (ku, kv) = Self::param_kinds(&basis);
+                let (ku, kv) = param_kinds(&basis);
                 let (fu, fv) = (self.factor(ku), self.factor(kv));
                 Ok(Surface::RectangularTrimmed {
                     u1: f.scaled(2, fu)?,
