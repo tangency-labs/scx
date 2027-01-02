@@ -271,7 +271,8 @@ struct Setback {
 type Width = (f64, f64);
 
 /// The widths, and the least and the greatest they can be anywhere near their places.
-type Widths = (Vec<Width>, [Vec<Width>; 2]);
+/// The last two are the least and the greatest at the places alone.
+type Widths = (Vec<Width>, [Vec<Width>; 2], [Vec<Width>; 2]);
 
 /// A place, the normal of the section through it, and the setback there.
 type Section = (Place, Vec3, f64);
@@ -653,7 +654,7 @@ impl<'a> Work<'a, '_> {
         let shares = spans.each_ref().map(|x| x.share);
         let room = spans[0].room.max(spans[1].room);
         for (near, far) in [(a, b), (b, a)] {
-            if self.side_by_side(&strip, (room, shares), near, far)? {
+            if self.side_by_side(&strip, (room, shares, fit.width), near, far)? {
                 return Ok(unclear(Unclear::SideBySide(near.name)));
             }
         }
@@ -931,7 +932,7 @@ impl<'a> Work<'a, '_> {
             }
         }
         let arc = match curve {
-            Curve::Circle(c) => Some((c.clone(), 0.0)),
+            Curve::Circle(c) => Some((*c, 0.0)),
             Curve::Nurbs(c) if c.degree() == 2 && c.weights().is_some() => {
                 self.pay(units * points.len())?;
                 curve
@@ -1482,9 +1483,13 @@ impl<'a> Work<'a, '_> {
         let mut sure = true;
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         let mut before: Option<Met> = None;
+        let mut missed = false;
         for &place in places {
             let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
-                return Ok(None);
+                // no virtual edge is found from here: there is none, unless other places find one
+                missed = true;
+                before = None;
+                continue;
             };
             let back = place.at - v;
             let d = back.length();
@@ -1553,6 +1558,10 @@ impl<'a> Work<'a, '_> {
                 sections.push((Place { wander, ..place }, along, d));
                 all.push((d, place.weight));
             }
+        }
+        if missed {
+            (low, high) = (0.0, f64::INFINITY);
+            (range, virtual_edge) = ([low, high], [low, high]);
         }
         sure = sure && high - low <= same(low);
         Ok(median(all).map(|back| Setback {
@@ -1668,23 +1677,17 @@ impl<'a> Work<'a, '_> {
             cuts: strip.iter().map(|&f| (f, this)).collect(),
             edges: BTreeMap::new(),
         };
-        let (mut widths, mut others) =
+        let (mut widths, mut others, there) =
             self.widths(side, &rims, (sections, ends, way), &mut beyond)?;
         let mut found = room(&widths, setback);
         let mut doubt: f64 = sections.iter().map(|(p, ..)| p.longer).sum();
-        // where it is told at some places and at others not, more of them may say it
-        let [least, most] = &others;
-        let told = least.iter().zip(most).filter(|(x, y)| {
-            [NARROW, WIDE].iter().all(|limit| {
-                let fits = |w: f64| setback <= limit * (1.0 + SAME) * w;
-                fits(x.0) == fits(y.0)
-            })
-        });
-        let (told, all) = (told.count(), least.len());
-        let open = others
-            .iter()
-            .any(|w| room_there(w, setback, doubt) != found);
-        if found.is_none() || (open && 4 * told > all) {
+        // where the places say it, and only what lies between them leaves it open, more of them may tell
+        let told = |w: &[Vec<Width>; 2], doubt: f64| {
+            let at = [setback, ends[0], ends[1]];
+            let mut all = w.iter().flat_map(|w| at.map(|s| (w, s)));
+            all.all(|(w, s)| room_there(w, s, doubt) == found)
+        };
+        if found.is_none() || (told(&there, 0.0) && !told(&others, doubt)) {
             let least = DENSE.div_ceil(side.rails.len().max(1));
             let mut places = Vec::new();
             let mut whole = true;
@@ -1699,7 +1702,7 @@ impl<'a> Work<'a, '_> {
             }
             if whole && let Some(more) = self.setback(&places, on, way, &side.rails)? {
                 let sections = (more.sections.as_slice(), more.range, way);
-                (widths, others) = self.widths(side, &rims, sections, &mut beyond)?;
+                (widths, others, _) = self.widths(side, &rims, sections, &mut beyond)?;
                 found = room(&widths, setback);
                 self.sure &= more.sure;
                 // the finer look bounds what lies between as the coarser one did
@@ -1757,6 +1760,7 @@ impl<'a> Work<'a, '_> {
     ) -> Result<Widths, BodyqError> {
         let mut widths = Vec::new();
         let mut others = [Vec::new(), Vec::new()];
+        let mut there = [Vec::new(), Vec::new()];
         for &(place, along, setback) in sections {
             self.pay(count(rims))?;
             let mut found: Vec<(f64, Point3, &Rim<'_>)> = rims
@@ -1811,13 +1815,16 @@ impl<'a> Work<'a, '_> {
             };
             widths.push((wide, place.weight));
             let can = can.unwrap_or([wide; 2]);
+            for (all, other) in there.iter_mut().zip(can) {
+                all.push((other, place.weight));
+            }
             let near = self.reaches(side, rims, (&place, ends), way, beyond)?;
             let near = near.map_or(can, |x| [can[0].min(x[0]), can[1].max(x[1])]);
             for (all, other) in others.iter_mut().zip(near) {
                 all.push((other, place.weight));
             }
         }
-        Ok((widths, others))
+        Ok((widths, others, there))
     }
 
     /// How far `behind`, a strip or a round on an edge of `side`, has cut it back from its virtual edge with
@@ -1877,7 +1884,7 @@ impl<'a> Work<'a, '_> {
             smooth = [smooth[0] | p.smooth[0], smooth[1] | p.smooth[1]];
         }
         // between the places it is the same only where one motion carries both into themselves
-        for &face in faces.iter() {
+        for &face in &faces {
             let round = self.surface(face)?.surface;
             if self
                 .motion([&own.read.surface, &round], &own.rails)?
@@ -1902,7 +1909,7 @@ impl<'a> Work<'a, '_> {
     fn side_by_side(
         &mut self,
         strip: &[FaceId],
-        own: (Room, [[f64; 2]; 2]),
+        own: (Room, [[f64; 2]; 2], f64),
         near: &Side<'a>,
         far: &Side<'a>,
     ) -> Result<bool, BodyqError> {
@@ -1926,6 +1933,9 @@ impl<'a> Work<'a, '_> {
                 && let Some(it) = at.and_then(|i| beside.get(i))
                 && !crossing(it, behind, self.zone())
                 && let Some(fit) = self.corner(it, behind)?
+                // on the strip a setback of twice its width is more than NARROW of what is added to that, at most as much again
+                && fit.setbacks[0] <= 2.1 * own.2
+
                 && self.straight(&near.faces, it, behind, &fit)?.is_some()
             {
                 let spans = self.spans(it, behind, &fit, &near.faces)?;

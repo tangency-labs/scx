@@ -6,6 +6,8 @@
 //! from place to place, which the hulls of their control points say. A pair with no such motion has readings alone,
 //! and no answer that needs more is taken from it.
 
+use std::collections::VecDeque;
+
 use scx_curve::{Curve, enclosure_units};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -66,6 +68,14 @@ impl Motion {
         let d = x - o;
         let d = d - z * d.dot(z);
         d.length_and_unit().map_or(Vec3::ZERO, |(_, u)| u.as_vec())
+    }
+
+    /// The point of the section through `x` that lies at `flat` in it.
+    fn lifted(self, x: Point3, flat: Vec3) -> Point3 {
+        match self {
+            Self::Along(t) => Point3::ORIGIN + flat + t * x.to_vec().dot(t),
+            Self::About(o, z) => o + self.out(x) * flat.x + z * flat.y,
+        }
     }
 
     /// The normal of the section through `x`, the way the motion goes.
@@ -384,14 +394,14 @@ impl<'a> Work<'a, '_> {
                         let nearest = (off_segment(Vec3::ZERO, c, d) - loose).max(0.0);
                         let (mut may, mut must) = (true, true);
                         if !plane {
+                            // in the section through the place, which every other one is like
                             let apart = 0.5 * (c - d).length() + loose;
-                            let q = p + (q - p) * 0.5;
-                            let mid = place.at + (q - place.at) * 0.5;
-                            let way = place.at.distance(q);
+                            let to = (c + d) * 0.5;
+                            let mid = way.lifted(place.at, here + to * 0.5);
+                            let way = to.length();
                             let on = self.foot(&side.read.surface, None, mid)?;
                             let on = on.map_or(f64::INFINITY, |(x, _)| x.distance(mid));
-                            // the section itself may lie as far along as the places beside it
-                            let apart = apart + 0.5 * place.from.distance(place.to);
+
                             may = on - apart <= ALONG * (way + apart) || on.is_infinite();
                             must = on + apart <= ALONG * (way - apart);
                         }
@@ -504,7 +514,7 @@ impl<'a> Work<'a, '_> {
         if n > 1024.0 {
             return Ok(None);
         }
-        let bow = 0.25 * bend * (chord / n).powi(2);
+        let bow = 0.25 * bend * (chord / n) * (chord / n);
         let mut all = Some(true);
         for k in 0..=n as usize {
             let x = p + (q - p) * (k as f64 / n);
@@ -552,11 +562,12 @@ impl<'a> Work<'a, '_> {
             },
             Some,
         )?;
-        let Some(mut left): Option<Vec<BezierPatch>> = made else {
+        let Some(mut left) = made.map(VecDeque::<BezierPatch>::from) else {
             return Ok(None);
         };
         let mut looked = left.len();
-        while let Some(patch) = left.pop() {
+        // the greater parts first: a part that only just isn't near enough must not use up the look
+        while let Some(patch) = left.pop_front() {
             let (m, n) = patch.degrees();
             self.pay((m + 1) * (n + 1))?;
             let (Some(hull), Some(uv)) = (patch.hull(), patch.uv()) else {
