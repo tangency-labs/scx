@@ -25,16 +25,18 @@ fn prism(p: &[[f64; 2]], [lo, hi]: [f64; 2]) -> Brep {
         .body
 }
 
-/// A plate along x with `n` pockets open at its near side, each 2 wide, from y -3 on, and a bar on it
-/// whose foot stands at y 0.
+/// A plate along x with `n` pockets open at its near side, each 2 wide, from y -3 on, and a bar past them on it with a
+/// corner at y 0, 1 along x from the last of them.
 fn comb(n: u32) -> Brep {
     let long = 4.0 * f64::from(n);
-    let mut outline = vec![[0.0, 4.0], [0.0, -6.0]];
+    // the plate's near side is out of the ball's reach
+    let (near, far, most) = (-long - 8.0, 6.0, long + 6.0);
+    let mut outline = vec![[0.0, far], [0.0, near]];
     for i in 0..n {
         let x = 4.0 * f64::from(i) + 1.0;
-        outline.extend([[x, -6.0], [x, -3.0], [x + 2.0, -3.0], [x + 2.0, -6.0]]);
+        outline.extend([[x, near], [x, -3.0], [x + 2.0, -3.0], [x + 2.0, near]]);
     }
-    outline.extend([[long, -6.0], [long, 4.0]]);
+    outline.extend([[most, near], [most, far]]);
     let doc = Document::default();
     let mut plain = PlainCx::new();
     let join = |a: &Brep, b: &Brep, plain: &mut PlainCx| {
@@ -43,23 +45,38 @@ fn comb(n: u32) -> Brep {
             .body
     };
     let under = prism(
-        &[[0.0, -6.0], [long, -6.0], [long, 4.0], [0.0, 4.0]],
+        &[[0.0, near], [most, near], [most, far], [0.0, far]],
         [-5.0, -2.0],
     );
     let bar = prism(
-        &[[0.5, 0.0], [long - 0.5, 0.0], [long - 0.5, 3.0], [0.5, 3.0]],
+        &[
+            [long, 0.0],
+            [long + 3.0, 0.0],
+            [long + 3.0, 3.0],
+            [long, 3.0],
+        ],
         [0.0, 6.0],
     );
     let plate = join(&prism(&outline, [-2.0, 0.0]), &under, &mut plain);
     join(&plate, &bar, &mut plain)
 }
 
-/// The bar's near foot, rounded by `r`.
+/// The two edges of the bar's foot at its corner by the pockets, rounded by `r`.
 fn foot(b: &Brep, r: f64) -> BlendAsk {
-    let on = |p: Point3| p.y.abs() < 1e-9 && p.z.abs() < 1e-9;
-    let edge = (b.edges()).find(|e| on(e.start().point()) && on(e.end().point()));
+    let corner = (b.vertices())
+        .map(scx_brep::Vertex::point)
+        .filter(|p| p.y.abs() < 1e-9 && p.z.abs() < 1e-9)
+        .min_by(|p, q| p.x.total_cmp(&q.x))
+        .unwrap();
+    let at = |p: Point3| (p - corner).length() < 1e-9;
+    let flat = |e: &scx_brep::Edge<'_>| (e.start().point().z - e.end().point().z).abs() < 1e-9;
+    let edges: Vec<EdgeId> = (b.edges())
+        .filter(|e| (at(e.start().point()) || at(e.end().point())) && flat(e))
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 2);
     BlendAsk {
-        edges: vec![edge.unwrap().id()],
+        edges,
         size: Size::Radius(Length::from_mm(r)),
         section: Section::Circle,
     }
@@ -72,15 +89,25 @@ fn found(b: &Brep, r: f64, budget: &mut Budget, stop: &Stop) -> Result<usize, In
     cx.stop = stop;
     let ask = foot(b, r);
     let asked = ask.edges.iter().copied().collect();
-    cuts(b, &[ask], (&asked, &BTreeSet::new()), budget, &cx).map(|f| f.len())
+    cuts(b, &[ask], (&asked, &BTreeSet::new()), budget, &cx).map(|(f, closed)| {
+        assert_eq!(closed, []);
+        f.len()
+    })
 }
 
-/// Each pocket in the round's reach is a cut, and none is where the round ends short of them or at them, to within
-/// twice the resolution.
+/// Each pocket the ball goes over as it turns about the bar's corner is a cut: the nearest corners of the pockets are
+/// at hypot(1, 3) = 3.16228, hypot(5, 3) = 5.83 and hypot(9, 3) = 9.49 from it.
 #[test]
 fn the_pockets_in_reach_are_read() {
     let b = comb(3);
-    for (r, n) in [(2.0, 0), (3.0, 0), (3.00001, 0), (3.0001, 3), (4.0, 3)] {
+    for (r, n) in [
+        (3.0, 0),
+        (3.1622, 0),
+        (3.1624, 1),
+        (5.8, 1),
+        (5.9, 2),
+        (9.5, 3),
+    ] {
         let got = found(&b, r, &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert_eq!(got, n, "{r}");
     }
@@ -99,6 +126,7 @@ fn a_ball_reaches_ahead_of_its_corner_only() {
             [End::Free, End::Ball(10.0, past)],
         ),
         far: 10.0,
+        near: 1e-5,
     };
     for (from, to, over) in [
         (at(-7.0, -11.0), at(-7.0, -5.0), false),
@@ -114,12 +142,12 @@ fn a_ball_reaches_ahead_of_its_corner_only() {
 #[test]
 fn nothing_is_read_without_a_grant_or_past_a_stop() {
     let b = comb(3);
-    let got = found(&b, 4.0, &mut Budget::new(0), &Stop::new());
+    let got = found(&b, 9.5, &mut Budget::new(0), &Stop::new());
     assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
     let stop = Stop::new();
     stop.set();
     let mut all = Budget::unlimited();
-    let got = found(&b, 4.0, &mut all, &stop);
+    let got = found(&b, 9.5, &mut all, &stop);
     assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
     assert_eq!(all.used(), 0);
 }
@@ -130,7 +158,7 @@ fn a_short_grant_is_no_answer() {
     let b = comb(3);
     let on = |limit: u64| {
         let mut budget = Budget::new(limit);
-        found(&b, 4.0, &mut budget, &Stop::new()).map(|n| (n, budget.used()))
+        found(&b, 9.5, &mut budget, &Stop::new()).map(|n| (n, budget.used()))
     };
     let (n, cost) = on(u64::MAX).unwrap();
     assert_eq!(n, 3);
@@ -149,13 +177,15 @@ fn a_short_grant_is_no_answer() {
 /// Ten times the pockets report about ten times the work, with the round over them and short of them.
 #[test]
 fn the_work_goes_with_the_outline() {
-    for r in [2.0, 4.0] {
+    for over in [0.0, 4.0] {
         let work = |n: u32| {
             let mut budget = Budget::unlimited();
-            found(&comb(n), r, &mut budget, &Stop::new()).unwrap();
+            let r = 2.0 + over * f64::from(n);
+            let got = found(&comb(n), r, &mut budget, &Stop::new()).unwrap();
+            assert_eq!(got, if over > 0.0 { n as usize } else { 0 });
             budget.used()
         };
         let (few, many) = (work(12), work(120));
-        assert!(many >= 5 * few && many <= 15 * few, "{r}: {few}, {many}");
+        assert!(many >= 5 * few && many <= 15 * few, "{over}: {few}, {many}");
     }
 }

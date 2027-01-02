@@ -917,15 +917,17 @@ pub(crate) struct Standing {
     mouths: BTreeMap<FaceId, BTreeSet<(scx_brep::EdgeId, FaceId)>>,
     /// The concave asked edges.
     adding: BTreeSet<scx_brep::EdgeId>,
+    /// The cuts open at a side that the blend closes and leaves no trace of ([`open_side`]).
+    roofed: Vec<open_side::Roofed>,
 }
 
 impl Standing {
-    /// Refuses the blend `at` of `body` by `changes` where its fill stands in one of the holes, `since` being
-    /// the work charged before it.
+    /// Refuses the blend `at` of `body` by `changes` where its fill stands in one of the holes or over a cut of
+    /// [`Self::roofed`], `since` being the work charged before it.
     ///
     /// # Errors
     ///
-    /// Those of [`mouths_open`].
+    /// [`KeepError::SealedCut`] and those of [`mouths_open`].
     pub(crate) fn open(
         &self,
         body: &Brep,
@@ -933,6 +935,15 @@ impl Standing {
         since: u64,
         cx: &mut Cx<'_>,
     ) -> Result<(), InsertError> {
+        if let Some(&(face, edge, cut)) = self.roofed.first() {
+            return Err(InsertError::Kept {
+                face,
+                cause: KeepError::SealedCut {
+                    edge,
+                    cut: vec![cut],
+                },
+            });
+        }
         if self.mouths.is_empty() {
             return Ok(());
         }
@@ -1625,7 +1636,9 @@ pub(crate) fn ahead(
         features.push(feature);
     }
     // a cut open at a side of the face a boss stands on (scx issue 4364)
-    for (edge, feature) in open_side::cuts(body, asks, (&asked, &taken), budget, cx)? {
+    let (open, roofed) = open_side::cuts(body, asks, (&asked, &taken), budget, cx)?;
+    standing.roofed = roofed;
+    for (edge, feature) in open {
         taken.extend(feature.faces.iter().copied());
         of_edge.push(edge);
         features.push(feature);

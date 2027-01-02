@@ -12,21 +12,22 @@
 //! are deleted, which carries the sides on over it, the part is blended, and the mouth's prism
 //! opens the fill again, `R0 \ (C \ B)`.
 //!
-//! **Which cuts** ([`Foot::reaches`]): those with a side of the run in the blend's own reach, in closed form. A
-//! strip as wide as the blend's setback goes along each straight edge, a ring about a round one. Past a
-//! corner between two picked edges a round's ball turns about the corner and a chamfer's strips go on to their
-//! mitre. A cut that is not reached, or only touched, is none of this module's, and the blend is made as it was.
+//! **Which cuts** ([`Foot::goes_past`]): those with a side of the run that the fill goes over past a corner between
+//! two picked edges, in closed form: a round's ball turns about the corner, and a chamfer's strips go on to their
+//! mitre. A cut that is only beside an edge is none of this module's: the blend rests on its rim, or says what size
+//! has room (row PF11898). Nor is one that is not reached, or only touched. The blend is made as it was there.
 //!
 //! **Not read**: a notch whose two sides do not meet so (a line and an arc, two arcs of two circles), one with a
 //! side that is smooth or rises, and one of more than [`NOTCH_SIDES`]. Where the fill along an edge goes over its
-//! side and no ball does, the blend's own rails leave the support there, and it is made or refused as it was. A ball that turns about
-//! a corner has no rail over the support, and would roof the notch and not say so: that is **refused** by name
-//! ([`KeepError::SealedCut`]), as is a notch that is read and whose faces are not told from the rest of the body.
+//! side, the blend's own rails leave the support there, and it is made or refused as it was. A ball that turns
+//! about a corner has no rail over the support, and would roof the notch and not say so ([`Roofed`]): a blend that
+//! is made there is **refused** by name ([`super::KeepError::SealedCut`]), and one that is refused keeps its own
+//! reason. So it is with a notch that is read and whose faces are not told from the rest of the body.
 
 use super::{
     BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Budget, Character, Cx, FaceId, Feature, Frame,
-    InsertError, KeepError, Point2, Point3, Region, Segment, Size, Surface, Through, Vec2, Vec3,
-    Walk, fmath, footprint, steps_inside, upright, widest,
+    InsertError, Point2, Point3, Region, Segment, Size, Surface, Through, Vec2, Vec3, Walk, fmath,
+    footprint, steps_inside, upright, widest,
 };
 use crate::TraceError;
 use crate::wedge::{narrowest_wedge, widest_wedge_seen};
@@ -46,8 +47,10 @@ enum End {
     /// A ball turns about the corner, this far out, where it is ahead along both of these: past the one edge's end
     /// and before the other's start.
     Ball(f64, [Vec2; 2]),
-    /// It goes on this far, to the mitre with the next one.
-    Mitre(f64),
+    /// It goes on this far, to the mitre with the next one, past the corner in the same way.
+    Mitre(f64, [Vec2; 2]),
+    /// The next piece of the same edge starts there.
+    Joint,
 }
 
 /// An edge of a foot on the support, in the support's frame, and how far off it its fill stands out of the
@@ -56,6 +59,8 @@ struct Foot {
     edge: EdgeId,
     shape: Shape,
     far: f64,
+    /// What two things apart by no more are one.
+    near: f64,
 }
 
 enum Shape {
@@ -63,16 +68,20 @@ enum Shape {
     Ring(Point2, f64),
 }
 
-/// What of the line from `p` to `q` is ahead of `c` along `way`, or beside it.
-fn ahead_of(c: Point2, way: Vec2, [p, q]: [Point2; 2]) -> Option<[Point2; 2]> {
-    let (a, b) = ((p - c).dot(way), (q - c).dot(way));
-    let at = |a: f64, b: f64| p + (q - p) * (a / (a - b));
-    match (a >= 0.0, b >= 0.0) {
-        (true, true) => Some([p, q]),
-        (true, false) => Some([p, at(a, b)]),
-        (false, true) => Some([at(a, b), q]),
-        (false, false) => None,
+/// What of the line `side` is more than `near` ahead of `c` along each of `ways`.
+fn ahead_of(c: Point2, ways: [Vec2; 2], side: [Point2; 2], near: f64) -> Option<[Point2; 2]> {
+    let [mut p, mut q] = side;
+    for way in ways {
+        let (a, b) = ((p - c).dot(way) - near, (q - c).dot(way) - near);
+        let at = p + (q - p) * (a / (a - b));
+        match (a > 0.0, b > 0.0) {
+            (true, true) => {}
+            (true, false) => q = at,
+            (false, true) => p = at,
+            (false, false) => return None,
+        }
     }
+    Some([p, q])
 }
 
 /// The least and the greatest distance from `c` to a point between `p` and `q`.
@@ -103,21 +112,37 @@ fn goes_through(measures: [([f64; 2], [f64; 2]); 2]) -> bool {
 impl Foot {
     /// Whether its fill goes over a point of the line `side`.
     fn reaches(&self, side: [Point2; 2]) -> bool {
-        self.turns_over(side) || self.runs_over(side)
+        self.goes_past(side) || self.runs_over(side)
+    }
+
+    /// Whether its fill past a corner with another edge of the foot does, where neither edge's own fill is.
+    fn goes_past(&self, side: [Point2; 2]) -> bool {
+        self.turns_over(side)
+            || self.past_ends().any(|(c, end)| match end {
+                End::Mitre(_, past) => {
+                    (ahead_of(c, past, side, self.near)).is_some_and(|s| self.runs_over(s))
+                }
+                End::Free | End::Joint | End::Ball(..) => false,
+            })
     }
 
     /// Whether the fill of a ball that turns about one of its ends does.
     fn turns_over(&self, side: [Point2; 2]) -> bool {
-        let Shape::Line([a, b], ends) = &self.shape else {
-            return false;
-        };
-        [(*a, ends[0]), (*b, ends[1])].into_iter().any(|(c, end)| {
-            let End::Ball(r, [a, b]) = end else {
-                return false;
-            };
-            (ahead_of(c, a, side).and_then(|s| ahead_of(c, b, s)))
-                .is_some_and(|s| off_point(c, s)[0] < r)
+        self.past_ends().any(|(c, end)| match end {
+            End::Ball(r, past) => {
+                (ahead_of(c, past, side, self.near)).is_some_and(|s| off_point(c, s)[0] < r)
+            }
+            End::Free | End::Joint | End::Mitre(..) => false,
         })
+    }
+
+    /// The ends of a straight one.
+    fn past_ends(&self) -> impl Iterator<Item = (Point2, End)> + use<> {
+        let ends = match self.shape {
+            Shape::Line([a, b], [from, to]) => Some([(a, from), (b, to)]),
+            Shape::Ring(..) => None,
+        };
+        ends.into_iter().flatten()
     }
 
     /// Whether the fill along it does.
@@ -133,9 +158,11 @@ impl Foot {
                 let long = run.length();
                 let along = run * (1.0 / long);
                 let past = |end: End| match end {
-                    End::Mitre(on) => on,
-                    End::Free | End::Ball(..) => 0.0,
+                    End::Mitre(on, _) => on,
+                    End::Free | End::Joint | End::Ball(..) => 0.0,
                 };
+                let joint =
+                    |c: Point2, end: End| matches!(end, End::Joint) && off_point(c, side)[0] < far;
                 let of = |p: Point2| {
                     let v = p - *a;
                     (v.dot(along), along.cross(v))
@@ -145,7 +172,7 @@ impl Foot {
                     ([u0, u1], [-past(ends[0]), long + past(ends[1])]),
                     ([v0, v1], [-far, far]),
                 ];
-                goes_through(strip)
+                goes_through(strip) || joint(*a, ends[0]) || joint(*b, ends[1])
             }
         }
     }
@@ -196,6 +223,26 @@ fn turn(a: &Segment, b: &Segment) -> f64 {
 fn bows_in(s: &Segment) -> bool {
     !matches!(s, Segment::Line { .. })
         && (s.end() - s.start()).cross(s.point_at(0.5) - s.start()) > 0.0
+}
+
+/// Whether the outline `sides` turns in anywhere, as it does at each notch.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn notched(sides: &[Side], walk: &mut Walk<'_>) -> Result<bool, InsertError> {
+    let mut last = sides.last().and_then(|s| s.segs.last());
+    for side in sides {
+        walk.step()?;
+        walk.steps(side.segs.len())?;
+        for s in &side.segs {
+            if bows_in(s) || last.is_some_and(|l| turn(l, s) < -1e-9) {
+                return Ok(true);
+            }
+            last = Some(s);
+        }
+    }
+    Ok(false)
 }
 
 /// What goes on from the end of `a` to the start of `b`, the next one but the notch between them: along the line or
@@ -278,7 +325,7 @@ impl Outline<'_> {
         Ok(None)
     }
 
-    /// The edge of a foot whose fill goes over some of `segs`.
+    /// The edge of a foot whose fill goes over some of `segs`, as `over` says of it and a line.
     ///
     /// # Errors
     ///
@@ -286,10 +333,11 @@ impl Outline<'_> {
     fn any_reached(
         &self,
         segs: &[Segment],
+        over: fn(&Foot, [Point2; 2]) -> bool,
         walk: &mut Walk<'_>,
     ) -> Result<Option<EdgeId>, InsertError> {
         for s in segs {
-            if let Some(e) = self.reached(s, Foot::reaches, walk)? {
+            if let Some(e) = self.reached(s, over, walk)? {
                 return Ok(Some(e));
             }
         }
@@ -374,14 +422,15 @@ impl Outline<'_> {
         Ok(None)
     }
 
-    /// The mouths of the notches that the feet's fills reach, each with the edge of such a foot, and the sides they
-    /// reach that are of none. `open` says of a side whether a cut may have it for a side of its mouth.
+    /// The mouths of the notches that the feet's fills reach past a corner, each with the edge of such a foot, and the
+    /// sides they reach so that are of none. `open` says of a side whether a cut may have it for a side of its mouth.
     ///
     /// # Errors
     ///
     /// Those of `open`, a spent budget and a stop.
     // perf: scx issue 4364: a support with no side in the blend's reach, as of every boss clear of its plate's sides,
-    // is read once round; one with a side there looks for the two sides that go on over it, the nearest first
+    // is read once round, and its feet only where the outline turns in; one with a side there looks for the two sides
+    // that go on over it, the nearest first
     fn close(
         &self,
         open: &mut dyn FnMut(EdgeId, &mut Walk<'_>) -> Result<bool, InsertError>,
@@ -395,13 +444,15 @@ impl Outline<'_> {
             if side.asked || covered.contains(&at) {
                 continue;
             }
-            let Some(edge) = self.any_reached(&side.segs, walk)? else {
+            let Some(edge) = self.any_reached(&side.segs, Foot::goes_past, walk)? else {
                 continue;
             };
             let mut found = self.over(([at, at], 0), &covered, open, walk)?;
             // on to the next one round it, while the fill goes over what closes it too
             while let Some(mouth) = &found
-                && self.any_reached(&mouth.closing, walk)?.is_some()
+                && self
+                    .any_reached(&mouth.closing, Foot::reaches, walk)?
+                    .is_some()
                 && let Some(next) = self.over((mouth.run, 1), &covered, open, walk)?
             {
                 found = Some(next);
@@ -650,13 +701,14 @@ fn feet_on(
             };
             // `tan` of half the turn
             let on = far.max(*other) * a.cross(b).abs() / (1.0 + a.dot(b)).max(1e-6);
+            let past = [a, b * -1.0];
             if flat {
-                End::Mitre(on)
+                End::Mitre(on, past)
             } else if far - ball > near {
                 // a wall that leans out over the support: its corner leans out further
-                End::Ball(fmath::hypot(far, on), [a, b * -1.0])
+                End::Ball(fmath::hypot(far, on), past)
             } else {
-                End::Ball(far, [a, b * -1.0])
+                End::Ball(far, past)
             }
         };
         let of = |j: usize| sides.get(j).map(|s| &s.segs);
@@ -667,23 +719,22 @@ fn feet_on(
             end(before, out(before), into(i)),
             end(after, out(i), into(after)),
         ];
-        // at a joint inside an edge, all round
-        let inner = |far| End::Ball(far, [Vec2::new(0.0, 0.0); 2]);
         for (k, seg) in side.segs.iter().enumerate() {
             let mut push = |shape, far| {
                 feet.push(Foot {
                     edge: side.edge,
                     shape,
                     far,
+                    near,
                 });
             };
             match *seg {
                 Segment::Line { start, end } => {
-                    let from = if k == 0 { ends[0] } else { inner(far) };
+                    let from = if k == 0 { ends[0] } else { End::Joint };
                     let to = if k + 1 == side.segs.len() {
                         ends[1]
                     } else {
-                        inner(far)
+                        End::Joint
                     };
                     push(Shape::Line([start, end], [from, to]), far);
                 }
@@ -700,7 +751,7 @@ fn feet_on(
                     for p in seg.polyline(bow).unwrap_or_default().windows(2) {
                         if let &[a, b] = p {
                             let far = far + bow;
-                            push(Shape::Line([a, b], [inner(far); 2]), far);
+                            push(Shape::Line([a, b], [End::Joint; 2]), far);
                         }
                     }
                 }
@@ -828,7 +879,11 @@ fn faces_of(
                 if rims.contains(&e.id()) {
                     continue;
                 }
+                // the foot of a boss on the far side of the part
                 if asked.contains(&e.id()) {
+                    if whole {
+                        continue 'way;
+                    }
                     return Ok(None);
                 }
                 for fin in e.fins() {
@@ -875,19 +930,20 @@ fn faces_of(
     Ok(None)
 }
 
-/// The cut with the mouth `mouth` in the outline `sides` of `support`, `up` being the way out of it.
+/// The cut with the mouth `mouth` in the outline `sides` of `support`, `up` being the way out of it; `None` where
+/// its mouth or its faces are not told.
 ///
 /// # Errors
 ///
-/// [`KeepError::SealedCut`] where its mouth or its faces are not told; a spent budget and a stop.
+/// A spent budget and a stop.
 fn feature(
     body: &Brep,
     (support, frame, up): (FaceId, &Frame, Vec3),
-    (outline, mouth, edge): (&Outline<'_>, &Mouth, EdgeId),
+    (outline, mouth): (&Outline<'_>, &Mouth),
     asked: &BTreeSet<EdgeId>,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Feature, InsertError> {
+) -> Result<Option<Feature>, InsertError> {
     let (mut walls, mut rims) = (BTreeSet::new(), BTreeSet::new());
     let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
     let mut walk = Walk::new(budget, cx.stop);
@@ -900,13 +956,6 @@ fn feature(
             boxed.add_extent(b);
         }
     }
-    let sealed = |cut: &BTreeSet<FaceId>| InsertError::Kept {
-        face: support,
-        cause: KeepError::SealedCut {
-            edge,
-            cut: cut.iter().copied().collect(),
-        },
-    };
     let n = outline.sides.len();
     let beside: Vec<FaceId> = [(mouth.run[0] + n - 1) % n, (mouth.run[1] + 1) % n]
         .into_iter()
@@ -927,7 +976,7 @@ fn feature(
         )?
     };
     let (Some((faces, blind)), Some(footbox)) = (told, boxed.finish()) else {
-        return Err(sealed(&walls));
+        return Ok(None);
     };
     walk.steps(mouth.closing.len())?;
     // out along what closes it, and back along its run
@@ -935,7 +984,7 @@ fn feature(
         .chain(outline.run(mouth.run).rev().map(Segment::reversed))
         .collect();
     if Region::new(segs.clone(), Vec::new(), body.resolution()).is_err() {
-        return Err(sealed(&faces));
+        return Ok(None);
     }
     let normal = Vec3::from(frame.z());
     let on = (normal, frame, footbox);
@@ -946,7 +995,7 @@ fn feature(
         .map_or(f64::INFINITY, |b| b.max_length());
     let tilt = body.resolution().zone().mm() / deep;
     let sides_lean = !beside.iter().all(|&f| upright(body, f, normal, tilt));
-    Ok(Feature {
+    Ok(Some(Feature {
         support,
         faces: faces.into_iter().collect(),
         column: None,
@@ -965,23 +1014,30 @@ fn feature(
         mouths: Vec::new(),
         open: !blind,
         beside: None,
-    })
+    }))
 }
 
+/// A cut that is not read and that a ball turning about a corner would roof: the face it is open on, the edge of the
+/// foot, and a face of the cut.
+pub(super) type Roofed = (FaceId, EdgeId, FaceId);
+
+/// What [`cuts`] finds: the cuts that are read, each with an edge of a foot, and those that are not.
+type Cuts = (Vec<(EdgeId, Feature)>, Vec<Roofed>);
+
 /// The cuts open at a side of the faces that the feet in `asks` stand on, where a fill goes over them (module
-/// docs), each with an asked edge of the foot.
+/// docs), each with an asked edge of the foot, and those that are not read, or have a face in `taken`, one of
+/// another cut.
 ///
 /// # Errors
 ///
-/// [`KeepError::SealedCut`] where such a cut is not told from the rest of the body, or has a face in `taken`, one of
-/// another cut; a spent budget and a stop.
+/// A spent budget and a stop.
 pub(super) fn cuts(
     body: &Brep,
     asks: &[BlendAsk],
     (asked, taken): (&BTreeSet<EdgeId>, &BTreeSet<FaceId>),
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Vec<(EdgeId, Feature)>, InsertError> {
+) -> Result<Cuts, InsertError> {
     let zone = body.resolution().zone().mm();
     let mut of: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
     let mut supports = BTreeSet::new();
@@ -994,7 +1050,7 @@ pub(super) fn cuts(
         of.insert(e, ask);
         supports.extend(crate::flat_corner::two_faces(body, e).into_iter().flatten());
     }
-    let mut found = Vec::new();
+    let (mut found, mut closed) = (Vec::new(), Vec::new());
     for support in supports {
         let Some(face) = body.face(support) else {
             continue;
@@ -1015,21 +1071,8 @@ pub(super) fn cuts(
         else {
             continue;
         };
-        // the feet, and only where there are some the outline
-        let (mut feet, mut outline) = (Vec::new(), None);
-        for l in face.loops() {
-            let mut walk = Walk::new(budget, cx.stop);
-            walk.steps(l.uses().len())?;
-            if !l.uses().any(|u| asked.contains(&u.edge().id())) {
-                continue;
-            }
-            if let Some(read) = sides(body, (support, l), (&frame, normal), asked, &mut walk)? {
-                feet.extend(feet_on(body, (support, &read), &of, zone, budget, cx)?);
-            }
-        }
-        if feet.is_empty() {
-            continue;
-        }
+        // the outline, and only where it turns in somewhere the feet
+        let mut outline = None;
         let one = face.loops().len() == 1;
         for (l, record) in face.loops().zip(&face.record().loops) {
             let mut walk = Walk::new(budget, cx.stop);
@@ -1042,6 +1085,24 @@ pub(super) fn cuts(
         let Some(sides) = outline else {
             continue;
         };
+        if !notched(&sides, &mut Walk::new(budget, cx.stop))? {
+            continue;
+        }
+        let mut feet = Vec::new();
+        for l in face.loops() {
+            let mut walk = Walk::new(budget, cx.stop);
+            walk.steps(l.uses().len())?;
+            if !l.uses().any(|u| asked.contains(&u.edge().id())) {
+                continue;
+            }
+            if let Some(read) = self::sides(body, (support, l), (&frame, normal), asked, &mut walk)?
+            {
+                feet.extend(feet_on(body, (support, &read), &of, zone, budget, cx)?);
+            }
+        }
+        if feet.is_empty() {
+            continue;
+        }
         let outline = Outline {
             sides,
             feet: &feet,
@@ -1065,7 +1126,16 @@ pub(super) fn cuts(
             Ok(convex)
         };
         let mut walk = Walk::new(budget, cx.stop);
-        let (mouths, unread) = outline.close(&mut open, &mut walk)?;
+        let (mouths, mut unread) = outline.close(&mut open, &mut walk)?;
+        for (edge, mouth) in mouths {
+            let on = (support, &frame, up);
+            match feature(body, on, (&outline, &mouth), asked, walk.budget, cx)? {
+                Some(cut) if !cut.faces.iter().any(|f| taken.contains(f)) => {
+                    found.push((edge, cut));
+                }
+                _ => unread.extend(outline.places(mouth.run)),
+            }
+        }
         // where a ball turns over a cut that is not read, the blend would roof it and not say so
         for i in unread {
             walk.step()?;
@@ -1075,37 +1145,11 @@ pub(super) fn cuts(
             if open(side.edge, &mut walk)?
                 && let Some(edge) = outline.roofed(i, &mut walk)?
             {
-                return Err(InsertError::Kept {
-                    face: support,
-                    cause: KeepError::SealedCut {
-                        edge,
-                        cut: vec![side.across],
-                    },
-                });
+                closed.push((support, edge, side.across));
             }
-        }
-        for (edge, mouth) in &mouths {
-            let cut = feature(
-                body,
-                (support, &frame, up),
-                (&outline, mouth, *edge),
-                asked,
-                budget,
-                cx,
-            )?;
-            if cut.faces.iter().any(|f| taken.contains(f)) {
-                return Err(InsertError::Kept {
-                    face: support,
-                    cause: KeepError::SealedCut {
-                        edge: *edge,
-                        cut: cut.faces,
-                    },
-                });
-            }
-            found.push((*edge, cut));
         }
     }
-    Ok(found)
+    Ok((found, closed))
 }
 
 #[cfg(test)]
