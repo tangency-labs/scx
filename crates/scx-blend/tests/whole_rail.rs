@@ -395,7 +395,7 @@ fn a_spent_budget_is_no_other_answer() {
         }
         let settings = Settings::new();
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        stop.stop();
+        stop.set();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let out = blend_with(&b, &ask, &opts, &mut cx).map(|_| ());
         assert!(matches!(out, Err(InsertError::Stopped)), "{out:?}");
