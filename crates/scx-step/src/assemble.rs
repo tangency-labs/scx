@@ -135,7 +135,7 @@ mod sampled {
         stop: &scx_num::budget::Stop,
     ) -> Result<Unproved<scx_mass::Sign>, scx_mass::MassError> {
         use scx_brep::op::Scratch;
-        use scx_mass::{MassError, MassUnsupported, RelAccuracy, Sign};
+        use scx_mass::{MassDefect, MassError, MassUnsupported, RelAccuracy, Sign};
         let accuracy = RelAccuracy::new(ESTIMATE_ACCURACY)?;
         match scx_mass::shell_estimate(body, shell, accuracy, &mut Scratch::new(), budget, stop) {
             Ok((volume, flux))
@@ -171,7 +171,7 @@ mod sampled {
                     shell,
                 }))
             }
-            Err(MassError::Cancelled) => Err(MassError::Cancelled),
+            Err(e @ (MassError::Cancelled | MassError::Defect(MassDefect::RangesApart))) => Err(e),
             // Asked with the zone, the search told the sides after all.
             Ok(s) => Ok(lic.unproved(s)),
             // None: the file's sides are kept, as the pin keeps them.

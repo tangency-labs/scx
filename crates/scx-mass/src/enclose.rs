@@ -5028,8 +5028,8 @@ fn at_least(x: f64) -> f64 {
 
 /// Refines the weighted faces' enclosure until `done`, the faces [`rechart`] takes taken
 /// whole. When that stops short of `done` (a thin body, whose closed forms' pads are wider
-/// than it), the cells alone run too and the two enclosures, both true, are intersected:
-/// the result is never less certain than the cells' alone.
+/// than it), the cells alone run too and the two enclosures, both true, are intersected
+/// ([`both_of`]): the result is never less certain than the cells' alone.
 fn settle(
     faces: &[(Face<'_>, f64)],
     budget: &mut Budget,
@@ -5098,9 +5098,24 @@ fn settle_nets(
     e.asked = asked;
     let with = |w: Ivl| Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
     let (w, settle) = e.run_unless(&done, &spent, |w| accepts(with(w)))?;
-    let both = with(w);
+    let both = both_of(v, w)?;
     let settle = if done(both) { Settle::Reached } else { settle };
     Ok((both, settle, cells + e.cells.len()))
+}
+
+/// The common part of two enclosures of one volume, neither padded yet. Each is rounded outward,
+/// so two correct ones have one: where it is empty an enclosure is wrong, and its ends, the wrong
+/// way round, would pass for a narrow range with a sign.
+///
+/// # Errors
+///
+/// [`MassDefect::RangesApart`].
+fn both_of(v: Ivl, w: Ivl) -> Result<Ivl, MassError> {
+    let both = Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
+    if both.lo > both.hi {
+        return Err(MassError::Defect(MassDefect::RangesApart));
+    }
+    Ok(both)
 }
 
 /// The engine over a prepared set, its start's cells laid (as `start` says) and charged.
@@ -5847,7 +5862,8 @@ fn checked_width(width: f64) -> Result<f64, MassError> {
 /// [`MassRefusal::OpenBoundary`] when the edges' uses do not balance;
 /// [`MassUnsupported::ProceduralGap`] for a procedural face ([`enclose_net_volume`] reads
 /// its net); [`MassUnsupported::NoSeries`] for a face kind with no series form; a winding the trims
-/// do not close, a face with no box; the budget and the stop flag.
+/// do not close, a face with no box; [`MassDefect::RangesApart`] when two enclosures of the
+/// volume contradict each other; the budget and the stop flag.
 pub fn enclose_volume(
     body: &Brep,
     width: f64,
@@ -6130,7 +6146,7 @@ fn thick_sign_of(
             },
             |w| decided(with(w)) || (thin.is_some() && inside(with(w), t)),
         )?;
-        with(w)
+        both_of(v, w)?
     };
     if !decided(v) && thin.is_some_and(|t| inside(v, t)) {
         return Err(no_volume());
@@ -6419,6 +6435,24 @@ mod tests {
 
     use super::*;
     use crate::breaks::{Of, curve_joins};
+
+    #[test]
+    fn two_enclosures_of_one_volume_with_no_common_part_are_an_error() {
+        let at = |v: Ivl, w: Ivl| both_of(v, w).map(|r| (r.lo.to_bits(), r.hi.to_bits()));
+        let is = |lo: f64, hi: f64| Ok((lo.to_bits(), hi.to_bits()));
+        let apart = Err(MassError::Defect(MassDefect::RangesApart));
+        // One volume cannot be in both: the ends the wrong way round would read as `[1, -1]`.
+        assert_eq!(at(Ivl::new(1.0, 2.0), Ivl::new(-2.0, -1.0)), apart);
+        assert_eq!(at(Ivl::new(-2.0, -1.0), Ivl::new(1.0, 2.0)), apart);
+        assert_eq!(
+            at(Ivl::new(1.0, 1.0), Ivl::new(1.0_f64.next_up(), 2.0)),
+            apart
+        );
+        // A common end is a common part.
+        assert_eq!(at(Ivl::new(1.0, 2.0), Ivl::new(2.0, 3.0)), is(2.0, 2.0));
+        assert_eq!(at(Ivl::new(1.0, 4.0), Ivl::new(2.0, 3.0)), is(2.0, 3.0));
+        assert_eq!(at(Ivl::new(-1.0, 2.0), Ivl::whole()), is(-1.0, 2.0));
+    }
 
     #[test]
     fn a_winding_strip_needs_no_halvings_to_cover_every_lift() {
