@@ -182998,7 +182998,9 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   A body that had a fault before is not judged, as before, but for a fold on a face that had none itself: that is refused, on a solid too.
 - **Crease.** `WarningKind::FaceCreased { at, angle }`, one for each face of an open body the edit creased, at the sharpest place read. A solid is not told: a cylinder's exact net
   has a full knot at each quarter turn, and 14 of 18 single points of its wall, moved out by a tenth, crease it there. Nor is a refit, creased only at degree 1, which is asked for. It is said where the
-  two normals part by more than one degree, and by more than one degree over what the face had at that place before. `scx_surface::sharpest_crease` reads
+  two normals part by more than one degree, and by more than one degree over what the face had at that place before, where a turn under one degree counts as none
+  (0.9 made 1.1 is told). A knot is the old one only as the same number: an edit keeps the old knots bit for bit, so one close beside an old one is the edit's own.
+  Of places within 1e-9 radians of the sharpest the least by x, y, z is named, whichever way the net runs. `scx_surface::sharpest_crease` reads
   each full knot at the Greville abscissa of every control point across it; the surface check's own test reads five lines of a large net and can pass
   between them. It is a reading, not a proof: no warning is no assurance.
 - **Left.** An edit that turns two faces of a sheet against each other along their shared edge is not told, nor one that creases a
@@ -183008,4 +183010,4 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   for the check of its result, and for a second one, of the body before, where there is a fault; a limit that just sufficed for a sheet can run short.
 - **Measured.** 2,160 moves of one control point on four sheets, each against the full check of a sheet made from the moved net: 1,959 built, none with a finding; 201 refused,
   each with one. On 60 of the built ones the check leaves open whether the face folds: they owe `EditPairs`.
-- Tests: scx-local `sc_edit_face.rs` (four), scx-surface `health/tests.rs` (two).
+- Tests: scx-local `sc_edit_face.rs` (five), scx-surface `health/tests.rs` (six).

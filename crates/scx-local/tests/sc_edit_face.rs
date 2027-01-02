@@ -1102,6 +1102,54 @@ fn a_sheet_that_an_edit_creases_says_where_and_how_sharply() {
     }
 }
 
+/// The sheet 1 wide along y, linear both ways over the inner knots `knots`, its section climbing by
+/// `slopes` degrees over successive runs of 1 along x.
+fn strip(knots: &[f64], slopes: &[f64]) -> Brep {
+    let mut pts = vec![[0.0; 3], [0.0, 1.0, 0.0]];
+    let mut z = 0.0;
+    for (x, a) in (1_u32..).zip(slopes) {
+        z += a.to_radians().tan();
+        pts.extend([0.0, 1.0].map(|y| [f64::from(x), y, z]));
+    }
+    let along = [&[0.0; 2], knots, &[1.0; 2]].concat();
+    let along = KnotVector::new(1, along).unwrap();
+    let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(slopes.len() + 1, 2, pts).unwrap();
+    sheet(NurbsSurface::new(along, across, net, None).unwrap())
+}
+
+/// Two knots 5e-10 of the range apart, their lines 1 mm apart on the sheet, are two to an edit: a
+/// crease of 20 degrees it makes on the second, beside an old one of 30 on the first, is told with
+/// its own angle and place; an old one of 30 on the second, that the edit leaves as sharp, is not,
+/// though the first is flat.
+#[test]
+fn a_crease_an_edit_makes_beside_an_old_one_is_told_and_the_old_one_is_not() {
+    let pair = [0.5, 0.5 + 5e-10];
+    let tan = |a: f64| a.to_radians().tan();
+    let said = |b: &Brep, to: [f64; 2]| {
+        let moves = [0.0, 1.0].map(|y| ((3, usize::from(y > 0.5)), [to[0], y, to[1]]));
+        let r = with_cx(|cx| move_face_cvs(b, only_face(b), &moves, cx).unwrap());
+        let all: Vec<_> = r
+            .report
+            .warnings
+            .iter()
+            .filter_map(|w| match w.kind {
+                WarningKind::FaceCreased { at, angle } => Some((at.map(Mm::mm), angle.rad())),
+                _ => None,
+            })
+            .collect();
+        all
+    };
+    let first = strip(&pair, &[0.0, 30.0, 30.0]);
+    let made = said(&first, [3.0, tan(30.0) + tan(50.0)]);
+    assert_eq!(made.len(), 1, "{made:?}");
+    let (at, angle) = made[0];
+    assert!((angle - 20.0_f64.to_radians()).abs() < 1e-9, "{angle}");
+    assert!(near(at, [2.0, 0.0, tan(30.0)], 1e-9), "{at:?}");
+    let second = strip(&pair, &[0.0, 0.0, 30.0]);
+    assert_eq!(said(&second, [3.5, 1.5 * tan(30.0)]), []);
+}
+
 /// The check of a sheet is paid: with the units it takes the edit is made, with one fewer it ends
 /// as out of work, a fold included, and a stop set before ends it as stopped.
 #[test]

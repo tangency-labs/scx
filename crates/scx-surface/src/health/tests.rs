@@ -896,7 +896,7 @@ fn the_sharpest_crease_is_found_at_the_point_that_makes_it_and_paid_for() {
             (angle - scx_num::vector3d::acos(1.0 / 3.0)).abs() < 1e-12,
             "{angle}"
         );
-        // 43 knots each way of both nets, and 39 creases each way read at 41 places
+        // 43 knots along and 43 across, each way, and 39 creases each way read at 41 places
         assert!(used >= 2 * (2 * 43 + 39 * 41), "{used}");
         assert_eq!(find(&flat, &s, used).0.unwrap(), found_again(&s, &flat));
         assert!(matches!(
@@ -933,6 +933,101 @@ fn the_crease_named_does_not_depend_on_the_directions_or_on_an_old_one_beside_it
         let one = plate(&[(5, 2)], back);
         assert!(at(&one).distance(Point3::new(5.0, 8.0, 1.0)) < 1e-12);
     }
+}
+
+/// A strip 1 wide along y, linear both ways over the inner knots `knots`, its section climbing by
+/// `slopes` (radians) over successive runs of 1 along x; run from its other end with `back`.
+fn strip(knots: &[f64], slopes: &[f64], back: bool) -> NurbsSurface<3> {
+    let mut at = vec![[0.0, 0.0]];
+    for (x, a) in (1_u32..).zip(slopes) {
+        let z = at.last().unwrap()[1] + a.tan();
+        at.push([f64::from(x), z]);
+    }
+    let knots = if back {
+        at.reverse();
+        knots.iter().rev().map(|k| 1.0 - k).collect()
+    } else {
+        knots.to_vec()
+    };
+    surface(clamped(1, &knots), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let y = j as f64;
+        [at[i][0], y, at[i][1]]
+    })
+}
+
+/// Two knots 5e-10 of the range apart whose lines lie 1 mm apart on the sheet are two: a crease of 20
+/// degrees made on the second beside an old one of 30 on the first is told, with its own angle and
+/// place, and an old one of 30 on the second is not told again for the first being flat. Nor are they
+/// one where only the edited surface has the second knot: the old surface is smooth there.
+#[test]
+fn a_crease_is_held_against_the_old_one_on_its_own_knot_alone() {
+    let pair = [0.5, 0.5 + 5e-10];
+    let [flat, up, steep] = [0.0_f64, 30.0, 50.0].map(f64::to_radians);
+    let was = strip(&pair, &[flat, up, up], false);
+    let now = strip(&pair, &[flat, up, steep], false);
+    for old in [&was, &strip(&pair[..1], &[flat, up], false)] {
+        let made = found_again(&now, old).unwrap();
+        assert!(
+            (made.angle - 20.0_f64.to_radians()).abs() < 1e-9,
+            "{made:?}"
+        );
+        assert!(made.at.distance(Point3::new(2.0, 0.0, up.tan())) < 1e-9);
+    }
+    let second = strip(&pair, &[flat, flat, up], false);
+    for s in [&was, &now, &second] {
+        assert_eq!(found_again(s, s), None);
+    }
+}
+
+/// Turns within a rounding of each other, each a little sharper than the last: the place named is the
+/// first of those as sharp as the sharpest, whichever way the sheet runs, and never one that is only
+/// as sharp as its neighbour.
+#[test]
+fn of_turns_that_climb_by_less_than_a_rounding_the_same_one_is_named_both_ways() {
+    let knots = [0.25, 0.5, 0.75];
+    let slopes = [0.0, 0.1, 0.2 + 0.75e-9, 0.3 + 2.25e-9];
+    for back in [false, true] {
+        let flat = strip(&knots, &[0.0; 4], back);
+        let made = found_again(&strip(&knots, &slopes, back), &flat).unwrap();
+        assert!((made.at.x - 2.0).abs() < 1e-12, "{back}: {made:?}");
+        assert!(made.at.y.abs() < 1e-12, "{back}: {made:?}");
+    }
+}
+
+/// A turn under one degree is none (test 4 reads none), so 0.9 degrees made 1.1 is told; 5 made 5.9
+/// is not, and 5 made 6.1 is.
+#[test]
+fn an_old_turn_under_one_degree_counts_as_none() {
+    let bent = |by: f64| strip(&[0.5], &[0.0, by.to_radians()], false);
+    for (old, new, told) in [(0.9, 1.1, true), (5.0, 5.9, false), (5.0, 6.1, true)] {
+        let found = found_again(&bent(new), &bent(old));
+        assert_eq!(found.is_some(), told, "{old} {new}: {found:?}");
+    }
+}
+
+/// A ridge 1 high over two rows of patches, the second row climbing by `c` along it: normals
+/// `(-1, -c, 1)` and `(1, -c, 1)`, of cosine `c^2 / (2 + c^2)`, so 90 degrees on the level and
+/// `acos(1/3)` at `c = 1`. Laid level, the second row is sharper from where it begins, though the
+/// first is as sharp there already from its own side.
+#[test]
+fn a_ridge_made_sharper_beside_one_as_sharp_is_told_from_where_it_begins() {
+    let ridge = |c: f64| {
+        surface(clamped(1, &[0.5]), clamped(1, &[0.5]), |i, j| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64, j as f64);
+            let z = if i == 1 { 1.0 } else { 0.0 };
+            [x, y, z + if j == 2 { c } else { 0.0 }]
+        })
+    };
+    let climbs = found_again(&ridge(1.0), &ridge(0.0));
+    assert_eq!(climbs, None, "70 degrees after 90 is no sharper");
+    let made = found_again(&ridge(0.0), &ridge(1.0)).unwrap();
+    assert!((made.angle - core::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    assert!(
+        made.at.distance(Point3::new(1.0, 1.0, 1.0)) < 1e-12,
+        "{made:?}"
+    );
 }
 
 /// The sharpest crease of `now` against `was` on no limit.
