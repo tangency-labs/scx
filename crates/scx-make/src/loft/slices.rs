@@ -503,6 +503,9 @@ pub(super) fn apart(s: &NurbsSurface<3>, n: Vec3) -> bool {
 /// every line's `j`th, the heights rise and so does the piece. Pieces not in order so are halved.
 /// `false` is no proof that one falls: a height that stands still at one place is not proved to rise.
 ///
+/// Its pieces are halved in `(w h, w)`, where a sum rounds by a part of itself only above the least
+/// normal number. So weights that are not [`wide_enough`] prove nothing.
+///
 /// # Errors
 ///
 /// What `meter` answers, before the work it is asked for.
@@ -516,6 +519,11 @@ pub(super) fn rises(
     let way = n.to_array();
     let height = |p: [f64; 3]| -> f64 { p.iter().zip(way).map(|(x, n)| x * n).sum() };
     let reach = points.iter().flatten().fold(0.0_f64, |r, x| r.max(x.abs()));
+    let weights = s.weights().map_or(&[1.0][..], Net::points);
+    meter.step(weights.len())?;
+    if !wide_enough(weights, reach) {
+        return Ok(false);
+    }
     let Some(lines) = lines(s) else {
         return Ok(false);
     };
@@ -541,6 +549,18 @@ pub(super) fn rises(
     Ok(spans > 0)
 }
 
+/// Whether means of `weights`, and of their products with coordinates up to `reach`, round by less than
+/// [`rises`] leaves room for: nothing overflows, and the least weight times that room is a normal number,
+/// so what underflow loses in a step, half the least subnormal number at most, is less than a part in
+/// 2^53 of it. A mean of weights is no less than the least of them, so this holds for every half too.
+fn wide_enough(weights: &[f64], reach: f64) -> bool {
+    let of = |(a, b): (f64, f64), &w: &f64| (a.min(w), b.max(w));
+    let (least, most) = weights.iter().fold((f64::INFINITY, 0.0), of);
+    let room = (ROUNDING * reach).min(1.0);
+    // (a height is a sum of three products)
+    least * room >= f64::MIN_POSITIVE && most * reach.max(1.0) <= f64::MAX / 8.0
+}
+
 /// [`rises`] for one piece of each line, `[w h, w]` at a control point, more than `slack` a step.
 fn in_order(
     part: &[Vec<[f64; 2]>],
@@ -555,6 +575,10 @@ fn in_order(
     for line in part {
         for (row, [h, w]) in rows.iter_mut().zip(line) {
             let h = h / w;
+            // (`min` and `max` would pass over a NaN)
+            if !h.is_finite() {
+                return Ok(false);
+            }
             *row = [row[0].min(h), row[1].max(h)];
         }
     }
@@ -1154,6 +1178,34 @@ mod tests {
             &cubic(3.9, 1.0, |_, j| if j == 1 { 2.0 } else { 1.0 }),
             UP
         ));
+    }
+
+    /// Weights of 7 and 8 times the least number there is: every line falls by 0.002 between 0.64 and
+    /// 0.65, and halves that round by a seventh of a weight hid it.
+    #[test]
+    fn weights_too_small_to_halve_prove_no_rise() {
+        let (mut budget, clear) = (Budget::unlimited(), Stop::new());
+        let mut up =
+            |s: &NurbsSurface<3>| rises(s, UP, &mut Meter::new(&mut budget, &clear)).unwrap();
+        for unit in [f64::from_bits(1), 1e-300, 1e-100, 1.0, 1e100] {
+            let weight = |_: usize, j: usize| if j < 2 { 7.0 * unit } else { 8.0 * unit };
+            assert!(!up(&cubic(4.5, 1.0, weight)), "{unit:e}");
+            // one that does rise is proved wherever its halves are right
+            assert_eq!(up(&cubic(3.5, 1.0, weight)), unit > 1e-200, "{unit:e}");
+        }
+    }
+
+    #[test]
+    fn weights_are_wide_enough_down_to_a_normal_product_with_the_rounding() {
+        let least = f64::MIN_POSITIVE / (ROUNDING * 10.0);
+        assert!(wide_enough(&[1.0, least * 1.001], 10.0));
+        assert!(!wide_enough(&[1.0, least * 0.999], 10.0));
+        // far out the weight itself must be normal
+        assert!(wide_enough(&[f64::MIN_POSITIVE], 1e20));
+        assert!(!wide_enough(&[f64::MIN_POSITIVE / 2.0], 1e20));
+        assert!(!wide_enough(&[1.0, f64::MAX / 10.0], 10.0));
+        assert!(!wide_enough(&[1.0], 0.0));
+        assert!(!wide_enough(&[1.0], f64::INFINITY));
     }
 
     #[test]
