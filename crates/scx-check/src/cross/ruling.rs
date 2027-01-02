@@ -6,7 +6,7 @@
 pub(super) mod meridian;
 
 use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::{
     budget::{Budget, Stop},
     extent1d::Extent1d,
@@ -472,6 +472,102 @@ fn heights(
     Some(range)
 }
 
+/// A bound on how far the edge `curve` lies over `on` from its image `q` on the wall `surface`,
+/// `None` where none is found under `goal`. One search for either wall: a placed blend is read as
+/// its exact net, whose rail is its boundary row and whose traced trim composes over the knot cells;
+/// a cylinder's arc, chart spline or matched cubic has a bound of its own there, and any other
+/// edge is searched.
+///
+/// That search takes a cylinder's `u` as if it stood at the period it is stored in without
+/// rounding. What the rounding adds ([`lift_rounding`]) is counted here on top.
+fn trim_gap(
+    surface: &Surface,
+    (q, curve, on): (&Curve2, &Curve, &Extent1d),
+    goal: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<f64> {
+    let trim = match q {
+        Curve2::Nurbs(trim) => trim.knots().len(),
+        _ => 0,
+    };
+    let edge = match curve {
+        Curve::Nurbs(edge) => edge.knots().len(),
+        _ => 0,
+    };
+    // The search sorts both knot sequences before its first unit.
+    let work = u64::try_from(edge.checked_add(trim)?).ok()?;
+    budget.charge(work).ok()?;
+    let lift = match surface {
+        Surface::Cylinder(_) => lift_rounding(q, on)?,
+        _ => 0.,
+    };
+    let left = goal - lift;
+    if left <= 0. {
+        return None;
+    }
+    let aim = scx_surface::Aim::near(left);
+    let bound = scx_surface::pcurve_edge_gap(surface, q, curve, on, aim, budget, stop).ok()?;
+    let upper = (Ivl::from(bound.upper()) + Ivl::from(lift)).hi;
+    (upper <= goal).then_some(upper)
+}
+
+/// How many units of relative rounding of the largest `u` [`lift_rounding`] counts.
+const LIFT_ROUNDINGS: f64 = 16.;
+
+/// How far along a cylinder the rounding of `u` can move the image of `q` over `on`, mm.
+///
+/// `u` is a length round the wall. On a copy of the chart many periods away, each number `u` is made
+/// of is as large as the lift and rounded at that size, by half a unit of relative rounding at most:
+/// the stored start or reference, the whole periods added to it, the length of a period times their
+/// number, the sum, the middle of the arc that it lies on and the step from there. A point moves by
+/// at most 1.06 times the change of `u` (a rational quarter at its middle). [`LIFT_ROUNDINGS`] is
+/// several times the sum of these.
+fn lift_rounding(q: &Curve2, on: &Extent1d) -> Option<f64> {
+    let by = LIFT_ROUNDINGS * f64::EPSILON * largest_u(q, on)?;
+    by.is_finite().then_some(by)
+}
+
+/// A bound on the absolute `u` of `q` over `on`, and on that of the numbers it is added up from.
+/// `None` where there is none for the kind.
+///
+/// - A line's `u` is `o + d t`, at most `|o| + |d| |t|`.
+/// - An angle line's or wave's is the arcs' parameter of the angle `start + s t`. That parameter grows
+///   with the angle and is odd round a whole turn, so it is at most the parameter of `|start| + |t|`,
+///   over however many turns. A half turn's or a single arc's has poles where that sum can lie past one
+///   though every angle of the image is small: `None`.
+/// - A chart curve's is the copy nearest a straight line in `t`, so within half a period of it
+///   everywhere, wherever the poles of its space curve lie. The line is largest at an end of `on`, where
+///   it is within half a period of the curve in turn: the larger end and one period more.
+/// - A spline's is a mean of its poles with weights that are positive, at most the largest pole's.
+/// - Any other's is in its enclosure.
+fn largest_u(q: &Curve2, on: &Extent1d) -> Option<f64> {
+    let t = on.min().abs().max(on.max().abs());
+    // `max` would pass over one that is not a number
+    let most = |m: f64, x: f64| {
+        if x.is_finite() {
+            m.max(x.abs())
+        } else {
+            f64::INFINITY
+        }
+    };
+    let u = match q {
+        Curve2::Line(l) => l.origin().x.abs() + l.direction().x.abs() * t,
+        Curve2::AngleLine(a) if a.axis() == AngleAxis::U && a.arcs().is_turn() => {
+            a.arcs().parameter(a.start().abs() + t)
+        }
+        Curve2::AngleWave(a) if a.arcs().is_turn() => a.arcs().parameter(a.start().abs() + t),
+        Curve2::AngleLine(_) | Curve2::AngleWave(_) => return None,
+        Curve2::OnChart(o) => {
+            let ends = [on.min(), on.max()].map(|t| o.point(t).x);
+            ends.into_iter().fold(0_f64, most) + o.chart().periods()[0]?
+        }
+        Curve2::Nurbs(n) => n.points().iter().map(|p| p[0]).fold(0_f64, most),
+        _ => q.enclose_over(on.min(), on.max()).x.mag(),
+    };
+    (u.is_finite() && u >= 0.).then_some(u)
+}
+
 /// A ring and a ruled step along one shared trim (see `linear`), or
 /// a cylinder or an exact blend net and a spline patch meeting
 /// along a planar trim. Follow a ruling or a monotone parameter
@@ -613,26 +709,23 @@ pub(super) fn near_trim(
     if joined > allowed {
         return None;
     }
-    let slope = if blend {
-        Some(along_blend(surface, wall, n, along, &mut step)?)
-    } else {
-        None
+    let slope = match surface {
+        Surface::Cylinder(c) => Ivl::from(travel(n, c.frame().z().as_vec(), 0., 1.)?),
+        _ => along_blend(surface, wall, n, along, &mut step)?,
     };
     let sides = [(above, low), (below, high)];
     let cap = allowed * 0.25;
-    // For a blend with travel factor m we need
+    // With travel factor m we need
     // m (past + reach + gap) + gap <= allowed. Use the resulting
-    // target only to guide a search. The interval test below still
+    // goal only to guide a search. The interval test below still
     // has to certify the measured upper bound for the whole wall.
-    let target = slope.map(|m| {
-        sides
-            .into_iter()
-            .filter(|&(_, reach)| reach <= allowed)
-            .map(|(past, reach)| (allowed - m.hi * (past + reach)) / (1. + m.hi))
-            .fold(0., f64::max)
-            .min(cap)
-    });
-    if target.is_some_and(|goal| goal <= 0.) {
+    let goal = sides
+        .into_iter()
+        .filter(|&(_, reach)| reach <= allowed)
+        .map(|(past, reach)| (allowed - slope.hi * (past + reach)) / (1. + slope.hi))
+        .fold(0., f64::max)
+        .min(cap);
+    if goal <= 0. {
         return None;
     }
     let mut gap = joined;
@@ -655,53 +748,14 @@ pub(super) fn near_trim(
         if on != interval {
             return None;
         }
-        // Decided by the wall: a placed blend is read as its exact net, whose
-        // rail is its boundary row and whose traced trim composes over the
-        // knot cells; a cylinder's image is bounded by its derivatives.
-        if let Some(goal) = target {
-            let trim = match q {
-                Curve2::Nurbs(trim) => trim.knots().len(),
-                _ => 0,
-            };
-            let edge = match curve {
-                Curve::Nurbs(edge) => edge.knots().len(),
-                _ => 0,
-            };
-            // The search sorts both knot sequences before its first unit.
-            let work = u64::try_from(edge.checked_add(trim)?).ok()?;
-            budget.charge(work).ok()?;
-            let aim = scx_surface::Aim::near(goal);
-            let bound =
-                scx_surface::pcurve_edge_gap(surface, q, curve, on, aim, budget, stop).ok()?;
-            if bound.upper() > goal {
-                return None;
-            }
-            gap = gap.max(bound.upper());
-            continue;
-        }
-        gap = gap.max(super::band::image_gap(
-            surface,
-            q,
-            curve,
-            (on.min(), on.max()),
-            cap,
-            cap,
-            || {
-                stop.check().ok()?;
-                budget.charge(1).ok()
-            },
-        )?);
+        gap = gap.max(trim_gap(surface, (q, curve, on), goal, budget, stop)?);
     }
     for (past, reach) in sides {
         if reach > allowed {
             continue;
         }
         let depth = Ivl::from(reach) + Ivl::from(gap);
-        let dist = match (surface, slope) {
-            (Surface::Cylinder(c), _) => travel(n, c.frame().z().as_vec(), past, depth.hi)?,
-            (_, Some(mult)) => ((Ivl::from(past) + depth) * mult).hi,
-            _ => return None,
-        };
+        let dist = ((Ivl::from(past) + depth) * slope).hi;
         if (Ivl::from(dist) + Ivl::from(gap)).hi <= allowed {
             return Some(());
         }

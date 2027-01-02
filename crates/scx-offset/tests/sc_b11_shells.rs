@@ -226,6 +226,13 @@ fn shell_of_a_filleted_box() {
     );
     let s = shelled(&b, &[[30.0, 20.0, 30.0]], 2.0).unwrap_or_else(|e| panic!("{e:?}"));
     sound("shell", &s);
+    // #5129: the arcs its rounds share with their corners are bounded in closed form, not cut into
+    // thousands of pieces: the check took 58,000 units in 0.13.0, and 125,000 after #4543
+    let paid = with_cx(|cx| {
+        scx_check::check(&s, cx, scx_check::Scope::Full).unwrap();
+        cx.scratch.charged()
+    });
+    assert!(paid < 30_000, "{paid} units");
     let want = rounded_box(60.0, 40.0, 30.0, 5.0, 3.0) - rounded_box(56.0, 36.0, 28.0, 3.0, 1.0);
     let v = vol(&s);
     assert!(rel(v, want) < 1e-9, "{v} vs {want}");
