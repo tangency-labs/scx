@@ -119,12 +119,12 @@ fn ask(body: &Brep, picks: [Point3; 2], size: f64, round: bool) -> BlendAsk {
 }
 
 /// `body` with the two edges blended, checked in full; what it takes.
-fn takes(body: &Brep, ask: BlendAsk, proofs: Proofs) -> Result<(Brep, f64), String> {
+fn takes(body: &Brep, ask: BlendAsk, proofs: Proofs) -> Result<(Brep, f64), InsertError> {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let made = blend_with(body, &[ask], &BlendOptions::default(), &mut cx);
-    let made = made.map_err(|e| e.to_string())?.done.body;
+    let made = made?.done.body;
     sound("blended", &made);
     let taken = vol(body) - vol(&made);
     Ok((made, taken))
@@ -248,10 +248,22 @@ type Held = [(Point3, bool)];
 /// end leaves of the wall, and the block. `None` where it is, else how it is not.
 fn beside_a_wall(
     plain: &Brep,
+    walls: (&Brep, Option<&Brep>),
+    picks: &Held,
+    size: (f64, bool),
+) -> Option<String> {
+    let orders = beside_a_wall_or_refused(plain, walls, picks, size, |_| false);
+    orders.into_iter().flatten().next()
+}
+
+/// As [`beside_a_wall`], of each order by itself, where a refusal that `may` takes is as good as the body.
+fn beside_a_wall_or_refused(
+    plain: &Brep,
     (wall, block): (&Brep, Option<&Brep>),
     picks: &Held,
     (size, round): (f64, bool),
-) -> Option<String> {
+    may: fn(&InsertError) -> bool,
+) -> [Option<String>; 2] {
     let ask = |body: &Brep, all: bool, turned: bool| {
         let of = picks.iter().filter(|(_, held)| all || !held);
         let mut edges: Vec<_> = of.map(|&(p, _)| edge_at(body, p)).collect();
@@ -278,9 +290,10 @@ fn beside_a_wall(
     if let Some(block) = block {
         (part, want) = (union(&part, block), union(&want, block));
     }
-    [false, true].into_iter().find_map(|turned| {
+    [false, true].map(|turned| {
         let made = match takes(&part, ask(&part, true, turned), Proofs::Sample) {
             Ok((made, _)) => made,
+            Err(e) if may(&e) => return None,
             Err(e) => return Some(format!("turned {turned}: {e}")),
         };
         let off = vol(&made) - vol(&want);
@@ -355,12 +368,18 @@ fn a_slope_holds_no_pick_that_ends_elsewhere() {
                         (2.0, (2.0, true)),
                         (3.0, (2.0, true)),
                     ];
-                    if block.is_none() && refused.contains(&(degrees, set)) {
-                        continue;
-                    }
                     let picks = [(beside.top, true), (other, false)];
                     let [_, cut_off, sloped] = &beside.bodies;
-                    let got = beside_a_wall(cut_off, (sloped, block), &picks, set);
+                    // (never another refusal, nor a body that is not the one by hand)
+                    let may: fn(&InsertError) -> bool =
+                        if block.is_none() && refused.contains(&(degrees, set)) {
+                            |e| matches!(e, InsertError::Trim { .. })
+                        } else {
+                            |_| false
+                        };
+                    let walls = (sloped, block);
+                    let got = beside_a_wall_or_refused(cut_off, walls, &picks, set, may);
+                    let got = got.into_iter().flatten();
                     wrong
                         .extend(got.map(|got| format!("{what} {degrees} {turned} {set:?}: {got}")));
                 }
