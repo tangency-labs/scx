@@ -32537,6 +32537,9 @@ impl Insert<'_> {
         touched.sort_unstable();
         touched.dedup();
         touched.retain(|f| !self.gone.contains(f));
+        // a support both rounds took whole, as a full round's middle, has no loop left to join or
+        // turn at a knot: where one of its rims has a vertex on it and the other none
+        knots.retain(|k| !self.gone.contains(&k.support));
         // Two blends' rails can also meet at a vertex both have already, and then neither is
         // split there and no knot says so (#641): two closed rails that both start at the
         // contact, or one that starts where two pieces of the other join. A loop passes a vertex

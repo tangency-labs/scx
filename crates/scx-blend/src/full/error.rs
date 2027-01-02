@@ -87,7 +87,8 @@ pub enum FullError {
     TooShort {
         /// The wall. Of a wall split into panels, one whose edge ends it too soon: where several do
         /// within a hundredth of the resolution of each other, the wider first, and `reaches` is
-        /// the joined wall's limit, not promised to be this panel's own.
+        /// the joined wall's limit, not promised to be this panel's own. Where other rounds asked
+        /// leave too little of the wall, the panel at the middle of the line that is lost.
         face: FaceId,
         /// How much wall there is from the middle face on, or how much the other rounds asked
         /// leave of it, at its shortest.

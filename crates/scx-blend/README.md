@@ -24,6 +24,9 @@ Fillets and chamfers on the edges of a body, and rounds between walls that stand
   - **Split middle.** For one round with one face per wall, name every patch of a split
     flat middle. A patch away from the others or left beside the round is named in the
     refusal. `MadeFull::between` names the original patch at the wall's edge.
+  - **Split walls.** Name every panel of a straight wall that is split into faces of one plane,
+    in one round or in several of a call, also where two rounds share the wall. The solid is the
+    one of the unsplit wall.
   - **Wedge.** Straight walls that run together may lean at different angles. The ball rolls
     past the ends, and the end planes, square to the middle, cut the cone. `radii` covers
     the centres over the middle, `construction_radii` also those that reach the wall

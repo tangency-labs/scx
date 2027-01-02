@@ -890,6 +890,30 @@ fn vertices_that_end_no_split_stay() {
     }
 }
 
+/// A vertex on one rim of the middle and none across from it, as a round built before leaves
+/// one, or two that are not across from each other: the round is the one without them.
+#[test]
+fn a_vertex_on_one_rim_divides_no_round() {
+    for groove in [false, true] {
+        let (b, z) = body(groove);
+        let ids = faces(&b, z);
+        let ask = FullAsk {
+            sides: [vec![ids[0]], vec![ids[1]]],
+            middle: vec![ids[2]],
+        };
+        let added = if groove { ROUND } else { -ROUND };
+        for at in [
+            vec![p3(1.0, -5.0, z)],
+            vec![p3(1.0, 5.0, z), p3(-3.0, 5.0, z)],
+            vec![p3(1.0, -5.0, z), p3(-3.0, 5.0, z)],
+            vec![p3(1.0, -5.0, z), p3(1.0, 5.0, z)],
+        ] {
+            let s = with_vertices(&b, &at);
+            built(&s, &ask, added, &format!("vertices at {at:?}"));
+        }
+    }
+}
+
 /// The panel told as too short is the one that ends above the contact, or the one over it, and
 /// not another whose split only happens to lie as deep: on either side, over a round arch, and
 /// either of two over one ledge.

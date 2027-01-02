@@ -283,6 +283,7 @@ mod full_round_on_floor;
 mod full_round_past;
 mod full_rounds_far;
 mod full_split_walls;
+mod full_split_walls_together;
 mod full_wedge_ring;
 mod g2_band_over_hole;
 mod g2_boss_rim;
