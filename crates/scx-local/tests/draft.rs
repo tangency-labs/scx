@@ -618,8 +618,9 @@ fn a_budget_spent_on_the_picks_is_exhausted_and_no_refusal() {
 /// limit, and at every limit below it is `Exhausted`, naming the limit given and not what was left
 /// of it for a later step. The cube's sides with its top, one side of it, whose reading of the
 /// block's other end names the face and no limit; a block with a bore, its sides and the bore's
-/// wall, and that wall alone; a pin narrowing (a Boolean), widening and closing in a point; and the
-/// cube's sides closing in a roof.
+/// wall, and that wall alone; a pin narrowing (a Boolean), widening and closing in a point; the
+/// cube's sides closing in a roof; and a side leant past the end of its boss, whose wall's loop then
+/// crosses itself, with the boss's seam down and up.
 #[test]
 fn a_draft_needs_the_work_it_reports_and_names_the_limit_given() {
     let (cube, block) = (cube(), holed(20.0, 10.0, [10.0, 10.0], 3.0));
@@ -636,6 +637,8 @@ fn a_draft_needs_the_work_it_reports_and_names_the_limit_given() {
     let bore = [*upright.iter().find(round).unwrap()];
     let wall = [pin.faces.wall];
     let point = fmath::atan(0.5) / DEG;
+    let bosses = [-1.0, 1.0].map(side_boss);
+    let leant = bosses.each_ref().map(at_twenty);
     let cases = [
         ("cube", &cube.body, &all[..], 5.0),
         ("cube, steeper", &cube.body, &all[..], 12.0),
@@ -646,6 +649,8 @@ fn a_draft_needs_the_work_it_reports_and_names_the_limit_given() {
         ("pin out", &pin.body, &wall[..], -5.0),
         ("pin to a point", &pin.body, &wall[..], point),
         ("roof", &cube.body, &all[..4], 60.0),
+        ("past a boss", &bosses[0], &leant[..1], -20.0),
+        ("past a boss, seam up", &bosses[1], &leant[1..], -20.0),
     ];
     for (name, b, faces, degrees) in cases {
         let run = |limit: u64| {
@@ -684,6 +689,70 @@ fn a_draft_needs_the_work_it_reports_and_names_the_limit_given() {
             assert_eq!(named, limit, "{name}, of {work}");
         }
     }
+}
+
+/// A block 20 x 20 x 10 with a boss of radius 4 along x, 3 high, on its side x = 20 about
+/// (20, 10, 5), the boss's seam up or down by the sign of `seam`.
+fn side_boss(seam: f64) -> Brep {
+    let to = Vec3::new(0.0, 0.0, seam);
+    let along_x = Frame::new(Point3::new(20.0, 10.0, 5.0), Vec3::X, to).unwrap();
+    let boss = with_cx(|cx| scx_make::cylinder(&along_x, mm(4.0), mm(3.0), cx)).unwrap();
+    let block = block_at([0.0; 3], [20.0, 20.0, 10.0]);
+    let joined = with_cx(|cx| boolean(&block.body, &boss.body, BooleanOp::Union, cx));
+    joined.unwrap().body
+}
+
+/// The flat face of `b` on x = 20.
+fn at_twenty(b: &Brep) -> FaceId {
+    let on = |x: f64| (x - 20.0).abs() < 1e-3;
+    let side = b.faces().find(|f| {
+        let reach = f.bounding_box().unwrap();
+        matches!(f.surface(), Surface::Plane(_)) && on(reach.min().x) && on(reach.max().x)
+    });
+    side.unwrap().id()
+}
+
+/// A side leant past the end of its boss, so that the boss wall's loop crosses itself: what its
+/// rebuild took is told, and where the wall is of a kind not rebuilt (a boss with a step in its end,
+/// in the stretch to cut off) too. A replacement's report has its calls alone, as before, and
+/// the scratch has the rest.
+#[test]
+fn a_rebuild_of_a_wall_crossing_itself_tells_what_it_took() {
+    let angle = DraftAngle::FromPull(-20.0 * DEG);
+    for seam in [-1.0, 1.0] {
+        let b = side_boss(seam);
+        let side = [at_twenty(&b)];
+        let mut own = PlainCx::new();
+        let made = draft_faces(&b, &side, &floor(), up(), angle, &mut own.cx(&doc()));
+        // 16 for the rebuild, one of them its section.
+        let work = made.unwrap().report.work;
+        assert_eq!((work, own.charged()), (210 + 16, 210 + 16), "{seam}");
+
+        let (sin, cos) = fmath::sin_cos(20.0 * DEG);
+        let x = Vec3::new(cos, 0.0, -sin);
+        let leant = Plane::new(Frame::new(Point3::new(20.0, 0.0, 0.0), x, Vec3::Y).unwrap());
+        let with = [(side[0], Surface::Plane(leant))];
+        let mut own = PlainCx::new();
+        let made = scx_local::replace_faces(&b, &with, &mut own.cx(&doc()));
+        let work = made.unwrap().report.work;
+        assert_eq!((work, own.charged()), (11, 59 + 15), "{seam}");
+    }
+
+    let step = block_at([22.5, 10.0, 0.0], [5.0, 20.0, 10.0]);
+    let b = side_boss(-1.0);
+    let b = with_cx(|cx| boolean(&b, &step.body, BooleanOp::Subtract, cx));
+    let b = b.unwrap().body;
+    let mut own = PlainCx::new();
+    let made = draft_faces(
+        &b,
+        &[at_twenty(&b)],
+        &floor(),
+        up(),
+        angle,
+        &mut own.cx(&doc()),
+    );
+    assert!(matches!(refusal(made), DraftRefusal::BreaksThrough { .. }));
+    assert_eq!(own.charged(), 65 + 37);
 }
 
 /// Row `PF3130`: a stadium 20 long along x (flat sides `y = +-5` from `z = 0` to 10, half

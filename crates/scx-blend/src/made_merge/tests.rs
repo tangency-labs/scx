@@ -302,6 +302,32 @@ fn a_candidates_cap_is_not_the_operations_end() {
     assert!(matches!(got, Err(InsertError::Stopped)));
 }
 
+/// A stop set inside the candidate's work is the answer, and what was done up to it is paid: below the cap, past the
+/// cap alone, and past all the operation had. Without the stop the same work past its cap is declined, the cap paid.
+#[test]
+fn a_stop_inside_a_candidates_work_leaves_that_work_paid() {
+    for (limit, cap, units, paid) in [
+        (100, 90, 37, 37),
+        (100, 90, 95, 90),
+        (100, 100, 100, 100),
+        (30, 90, 37, 37),
+    ] {
+        let stop = Stop::new();
+        let mut budget = Budget::new(limit);
+        let got = share(&mut budget, cap, &stop, |own| {
+            let on = own.charge(units).is_ok();
+            stop.set();
+            on
+        });
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+        assert_eq!(budget.used(), paid, "{units} of {cap} of {limit}");
+    }
+    let (go, mut budget) = (Stop::new(), Budget::new(100));
+    let got = share(&mut budget, 90, &go, |own| own.charge(95).is_ok());
+    assert!(matches!(got, Ok(false)), "{got:?}");
+    assert_eq!(budget.used(), 90);
+}
+
 /// Two nets of one plane, `n` points along u by 2 and 2 by `n` along v: 4n numbers, and `(n - 1)^2` cells
 /// between their knots. The cells are paid before one is made, either net first, and past the limit none
 /// is: the two are not compared. Nets with the same knots one way have no such grid and no limit.

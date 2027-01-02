@@ -314,7 +314,7 @@ fn gapped(sheet: &Brep, gap: u32) -> Brep {
     draft.finish(&Document::default()).unwrap().0
 }
 
-/// What a thicken reports buys it again, for a flat sheet and for one taken apart at an uneven bend, and with
+/// What a thicken reports is its charge and buys it again, for a flat sheet and for one taken apart at an uneven bend, and with
 /// an even bend too the report has all that the search for uneven bends was charged, once: freed vertices
 /// behind the sheet's own add as much to the report as to the charge.
 #[test]
@@ -339,17 +339,12 @@ fn the_report_has_the_search_for_uneven_bends_once() {
                 assert_eq!(work - work_0, told - told_0, "{name}");
                 // a unit for 16 slots, more where the parts are copied with theirs
                 assert!(told - told_0 >= u64::from(gap / 16), "{name}");
-                // what a bend's check for faces that cross takes was never in the report
-                if !name.starts_with("even") {
-                    let again = granted(&sheet, how, work).0;
-                    assert!(again.is_ok(), "{name}: {work} {:?}", again.err());
-                }
-                // the charge of the sheet thickened as it is buys it, and one less does not
-                if !name.starts_with("uneven") {
-                    assert!(granted(&sheet, how, told).0.is_ok(), "{name}: {told}");
-                    let short = granted(&sheet, how, told - 1).0.unwrap_err();
-                    assert_eq!(short.kind(), ErrorKind::Exhausted, "{name}: {short:?}");
-                }
+                // the report is the charge: it buys the thicken, and one less does not
+                assert_eq!(work, told, "{name}");
+                let again = granted(&sheet, how, told).0;
+                assert!(again.is_ok(), "{name}: {told} {:?}", again.err());
+                let short = granted(&sheet, how, told - 1).0.unwrap_err();
+                assert_eq!(short.kind(), ErrorKind::Exhausted, "{name}: {short:?}");
             }
         }
     }

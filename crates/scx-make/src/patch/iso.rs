@@ -90,6 +90,11 @@
 //!   up to [`MAX_ISO_SPANS`] spans and [`MAX_BANDED_POINTS`] free points. A fill that then
 //!   still misses the angle or a point, or folds, is refused ([`PatchUnsupported::IsoShort`]).
 //!
+//! **Work**: one unit a refinement, and one for each
+//! [`PRODUCTS_A_UNIT`](scx_num::budget::PRODUCTS_A_UNIT) products of its equations: the fairing
+//! energies, the normal equations of each round and their solve. They are charged by their sizes
+//! before they are made, row by row, and the stop is asked with each charge.
+//!
 //! The boundary is exact by construction; each side's distance from its patches is certified
 //! as the Coons patch's. The station angles decide refinement only: the joins of the faces
 //! placed are proved on the result by the caller.
@@ -124,7 +129,8 @@ use super::matched::{Station as SideStation, StationsFn};
 use super::n_sided::{edge_use, iso_edge};
 use super::{
     ArcForm, H, MAX_FILL_POINTS, MatchedAcross, PatchError, PatchRefusal, PatchSide,
-    PatchUnsupported, Side, defect, from_net, held, looped, side_bound, target, unit,
+    PatchUnsupported, Pay, Side, defect, from_net, held, looped, products, side_bound, target,
+    unit,
 };
 use crate::Made;
 use crate::error::{Defect, MakeError};
@@ -461,7 +467,8 @@ fn iso_within(
             halve(&mut extra, &mut spans, &quilt, cramped);
             continue;
         }
-        let (quilt, achieved, along) = solve(quilt, &at, spec)?;
+        let mut meter = scx_num::budget::Meter::new(budget, stop);
+        let (quilt, achieved, along) = solve(quilt, &at, spec, &mut |n| meter.charge(n))?;
         let folded = quilt.patches.iter().any(folds)
             || (freed && plan.is_some_and(|up| turned_over(&quilt, up, spec.angle_tol)));
         let mut wanted = along.missing(order, size, spec.angle_tol);
@@ -2827,11 +2834,13 @@ fn scaled(c: Vec<Term>, x: f64) -> Vec<Term> {
 }
 
 /// The free points by least squares, rounds of them with points or orders above G1, and
-/// what the last achieves along each direction (the pin's `solve`).
+/// what the last achieves along each direction (the pin's `solve`). `pay` is asked for the
+/// equations' products before they are made.
 fn solve(
     mut quilt: Quilt,
     stations: &[Station],
     spec: &IsoSpec<'_>,
+    pay: &mut Pay<'_>,
 ) -> Result<(Quilt, IsoAchieved, Along), PatchError> {
     let spoke_count = spoke_count(&quilt);
     if quilt.unknowns == 0 {
@@ -2852,7 +2861,7 @@ fn solve(
     let energy = quilt
         .patches
         .iter()
-        .map(|p| energy(p, fairing))
+        .map(|p| energy(p, fairing, pay))
         .collect::<Result<Vec<_>, _>>()?;
     let smooth = knot_line_rows(&quilt, spec.angle_tol)?;
     let regularization = scx_forms::fill::guide_regularization(
@@ -2924,7 +2933,7 @@ fn solve(
                 1.0,
             );
         }
-        let solved = least_squares(&quilt, &rows, &energy, regularization, origin)?;
+        let solved = least_squares(&quilt, &rows, &energy, regularization, origin, pay)?;
         quilt.set(&solved);
         located = spec.points.iter().map(|p| nearest(&quilt, *p)).collect();
         (achieved, most) = measure(&quilt, stations, spec.points, &located, spoke_count)?;
@@ -3221,12 +3230,16 @@ fn knot_line_rows(quilt: &Quilt, angle_tol: f64) -> Result<Vec<Row>, PatchError>
 /// conditions ask (of curvature, of its rate) over the fill rather than squeezing it into
 /// the first span along its sides; the thin plate, whose null space (the planes) the loop
 /// pins, keeps the system definite where the higher order's is not.
-fn energy(patch: &Patch, m: usize) -> Result<Vec<(usize, usize, f64)>, PatchError> {
-    let thin = energy_of(patch, 2)?;
+fn energy(
+    patch: &Patch,
+    m: usize,
+    pay: &mut Pay<'_>,
+) -> Result<Vec<(usize, usize, f64)>, PatchError> {
+    let thin = energy_of(patch, 2, pay)?;
     if m <= 2 {
         return Ok(thin);
     }
-    let high = energy_of(patch, m)?;
+    let high = energy_of(patch, m, pay)?;
     let trace = |e: &[(usize, usize, f64)]| {
         e.iter()
             .filter(|(a, b, _)| a == b)
@@ -3248,7 +3261,11 @@ fn energy(patch: &Patch, m: usize) -> Result<Vec<(usize, usize, f64)>, PatchErro
 /// `i * cv + j`): `int int sum_r C(m, r) |d_u^r d_v^(m - r) S|^2`, the terms
 /// `G_u^(r) x G_v^(m - r)` of the spaces' Gram matrices; order 2 is the thin plate
 /// `S_uu^2 + 2 S_uv^2 + S_vv^2` (the pin's `energy_of`).
-fn energy_of(patch: &Patch, m: usize) -> Result<Vec<(usize, usize, f64)>, PatchError> {
+fn energy_of(
+    patch: &Patch,
+    m: usize,
+    pay: &mut Pay<'_>,
+) -> Result<Vec<(usize, usize, f64)>, PatchError> {
     let (gu, gv) = (gram(&patch.ku, m)?, gram(&patch.kv, m)?);
     let at = |g: &[Vec<Vec<f64>>], r: usize, a: usize, b: usize| {
         g.get(r)
@@ -3260,6 +3277,8 @@ fn energy_of(patch: &Patch, m: usize) -> Result<Vec<(usize, usize, f64)>, PatchE
     let [cu, cv] = patch.counts;
     let mut out = Vec::new();
     for i in 0..cu {
+        // a product an order, for each pair with a point of this row
+        pay(products(cu * (m + 1), cv * cv))?;
         for k in 0..cu {
             for j in 0..cv {
                 for l in 0..cv {
@@ -3329,6 +3348,7 @@ fn least_squares(
     energy: &[Vec<(usize, usize, f64)>],
     regularization: f64,
     origin: Point3,
+    pay: &mut Pay<'_>,
 ) -> Result<Vec<Point3>, PatchError> {
     let flat =
         |p: usize, i: usize, j: usize| quilt.patches.get(p).map_or(usize::MAX, |x| x.flat(i, j));
@@ -3339,6 +3359,7 @@ fn least_squares(
         | SolveError::FitSingular
         | SolveError::PatchNonFinite
         | SolveError::PatchSingular => PatchError::Unsupported(PatchUnsupported::IsoSingular),
+        SolveError::Halted(e) => e.into(),
         _ => defect("the fill's normal equations"),
     };
     let mut a = if quilt.seams.is_empty() {
@@ -3401,6 +3422,7 @@ fn least_squares(
         }
         let rhs = r.value - known;
         let w2 = r.weight * r.weight;
+        pay(products(unknown.len(), unknown.len()))?;
         for &(x, cx) in &unknown {
             for &(y, cy) in &unknown {
                 a.add(x, y, w2 * cx * cy);
@@ -3426,6 +3448,7 @@ fn least_squares(
         1.0
     };
     for (p, entries) in energy.iter().enumerate() {
+        pay(products(3, entries.len()))?;
         for &(f, g, e) in entries {
             let held = !quilt.is_free(p, g);
             for (x, cx) in quilt.terms(p, f) {
@@ -3445,7 +3468,7 @@ fn least_squares(
             }
         }
     }
-    let x = a.solve(b).map_err(solve_err)?;
+    let x = a.solve_paid(b, pay).map_err(solve_err)?;
     Ok((0..quilt.unknowns)
         .map(|i| {
             origin
@@ -3747,6 +3770,8 @@ fn folds(patch: &Patch) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+    use scx_num::budget::Meter;
+
     use super::*;
 
     /// A polynomial homogeneous curve of `degree` on `knots` through `points` (z 0).
@@ -3943,10 +3968,8 @@ mod tests {
         assert!((beta - 1.0).abs() < 1e-12 && (alpha + 1.5).abs() < 1e-12);
     }
 
-    /// [`past_rim`] is nought on a ring lying in its rim's plane, and the height its inside is
-    /// lifted by above it.
-    #[test]
-    fn a_ring_lifted_off_its_rim_is_read_past_it() {
+    /// A circle's four quarters, and what a fill of them through `points` is asked for.
+    fn quarters(points: &[Point3]) -> (Vec<Side>, IsoSpec<'_>) {
         let frame = scx_num::frame::Frame::WORLD;
         let r = scx_num::units::Length::from_mm(9.0);
         let circle = scx_curve::Circle::new(frame, r, Sense::Forward).unwrap();
@@ -3962,11 +3985,57 @@ mod tests {
             tol: 1e-5,
             angle_tol: 1e-3,
             corner_turn: 0.02,
-            points: &[],
+            points,
             crown: 0.0,
             arcs: ArcForm::Exact,
             ring: None,
         };
+        (work, spec)
+    }
+
+    /// The rounds of one refinement, of one patch and of a ring's five: a stop set at any of their
+    /// charges ends them there, and a budget short of them is `Exhausted`.
+    #[test]
+    fn a_refinement_hears_its_stop_and_its_budget_within_a_solve() {
+        let points = [Point3::new(1.0, -2.0, 4.0)];
+        let (work, spec) = quarters(&points);
+        let halves = || vec![0.25, 0.5, 0.75];
+        for layout in [IsoLayout::One, IsoLayout::Ring] {
+            let run = |limit: u64, at: usize| {
+                let extra = [halves(), halves()];
+                let quilt = Quilt::new(layout, &work, &extra, 2, &spec, &[Corner::Open; 4]);
+                let (mut budget, stop, mut calls) = (Budget::new(limit), Stop::new(), 0_usize);
+                let mut meter = Meter::new(&mut budget, &stop);
+                let made = solve(quilt.unwrap(), &[], &spec, &mut |products| {
+                    calls += 1;
+                    if calls == at {
+                        stop.set();
+                    }
+                    meter.charge(products)
+                });
+                (made.map(|(q, ..)| q.values()), budget.charged(), calls)
+            };
+            let (free, cost, calls) = run(u64::MAX, 0);
+            assert!(free.is_ok() && cost > 0, "{layout:?}: {cost}");
+            assert_eq!(run(cost, 0), (free, cost, calls));
+            for limit in (0..20).map(|k| cost * k / 20) {
+                let (made, used, _) = run(limit, 0);
+                let out = scx_num::budget::Exhausted { limit };
+                assert_eq!(made, Err(PatchError::Exhausted(out)), "{layout:?}");
+                assert!(used > limit && used <= cost, "{used} of {cost}");
+            }
+            for at in (0..20).map(|k| 1 + (calls - 1) * k / 19) {
+                let (made, _, heard) = run(u64::MAX, at);
+                assert_eq!((made, heard), (Err(PatchError::Stopped), at), "{layout:?}");
+            }
+        }
+    }
+
+    /// [`past_rim`] is nought on a ring lying in its rim's plane, and the height its inside is
+    /// lifted by above it.
+    #[test]
+    fn a_ring_lifted_off_its_rim_is_read_past_it() {
+        let (work, spec) = quarters(&[]);
         let none = [Vec::new(), Vec::new()];
         let mut quilt =
             Quilt::new(IsoLayout::Ring, &work, &none, 2, &spec, &[Corner::Open; 4]).unwrap();

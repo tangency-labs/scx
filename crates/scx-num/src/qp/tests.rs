@@ -742,12 +742,9 @@ fn a_count_of_products_ends_at_its_end() {
     let square = u64::try_from((usize::MAX as u128).pow(2)).unwrap_or(u64::MAX);
     assert_eq!(super::products(usize::MAX, usize::MAX), square);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut meter = Meter {
-        budget: &mut budget,
-        stop: &stop,
-        rest: 1,
-    };
-    meter.part(u64::MAX).unwrap();
+    let mut meter = Meter::new(&mut budget, &stop);
+    meter.charge(1).unwrap();
+    meter.charge(u64::MAX).unwrap();
     assert_eq!(budget.charged(), u64::MAX / PRODUCTS_A_UNIT);
 }
 

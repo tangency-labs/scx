@@ -17,10 +17,11 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, NoRoomWhy, Size, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -270,6 +271,41 @@ fn a_pyramid_apex_chamfer_past_its_faces_is_not_refused_no_room() {
         let got = chamfer_with(&body, e, 15.0, proofs);
         assert!(got.is_ok(), "{proofs:?}: {got:?}");
     }
+}
+
+/// What a blend judged by its rails under Sample takes is all on its own budget: at each limit below its work it
+/// ends out of it, never as built or refused, and at its work it is the blend without a limit.
+#[test]
+fn an_apex_chamfer_judged_under_sample_ends_at_every_limit_below_its_work() {
+    let (body, e) = pyramid();
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(mm(15.0))),
+        section: Section::Chord,
+    }];
+    let within = |limit: Option<u64>| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let settings = limit.map_or(settings, |units| settings.with_budget(units));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = blend_with(&body, &asks, &BlendOptions::default(), &mut cx);
+        made.map(|made| {
+            let Done { body, report, .. } = made.done;
+            let faces: Vec<_> = body.faces().map(|f| (f.id(), f.surface())).collect();
+            let edges: Vec<_> = body.edges().map(|e| (e.id(), e.shape())).collect();
+            (format!("{faces:?} {edges:?}"), report.warnings, report.work)
+        })
+    };
+    let whole = within(None).unwrap();
+    let work = whole.2;
+    for limit in (0..20).map(|k| work * k / 20).chain([work - 1]) {
+        match within(Some(limit)) {
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}"),
+            Ok(_) => panic!("built within {limit} of {work}"),
+        }
+    }
+    assert_eq!(within(Some(work)).unwrap(), whole);
 }
 
 /// Row PF4521: under Prove the notched floor's inside chamfer past the notch was built

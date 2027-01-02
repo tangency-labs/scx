@@ -16,8 +16,8 @@
 //!   route `In` takes, so the two never differ. A part inward no thicker than the resolution is no
 //!   wall for a shell to make; there it is the solid offset inward, as the pin's always is.
 //!
-//! **One budget.** Every step, a read of the record too, draws on what the steps before it left,
-//! and the report's work is what they took together.
+//! **One budget.** Every step, a read of the record too, draws on what the steps before it left.
+//! [`thicken`](crate::thicken()) reports what they took together.
 //!
 //! A sheet with one shell round both sides of its faces (as the makers of closed sheets write one)
 //! says no such thing, and its up side stays its faces'.
@@ -125,7 +125,7 @@ pub(crate) fn thicken_closed(
             }
         }
     };
-    let (body, changes, mut report): (Brep, Changes, Report<Thickened>) = match (inside, out) {
+    let (body, changes, report): (Brep, Changes, Report<Thickened>) = match (inside, out) {
         (Some(inside), None) => {
             let done = walled_in(&solid, inside, &mut left, cx)?;
             (done.body, done.changes, done.report.kind())
@@ -138,8 +138,6 @@ pub(crate) fn thicken_closed(
         (None, None) => return Err(OffsetError::Thickness { value: 0.0 }),
     };
     let changes = filled.then(changes, &body, |o| o);
-    // (the reads before the first step too: the budget is the operation's)
-    report.work = left.budget.used();
     // The old wall and the new one, or the two new ones, were made apart, and no step read one
     // against the other.
     let made = Done::new(body, changes, report);

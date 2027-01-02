@@ -321,6 +321,106 @@ impl fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
+/// Why work that is paid for as it goes went no further ([`Meter`]): it says nothing of the answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Halted {
+    /// The caller's [`Budget`] ran out.
+    Exhausted(Exhausted),
+    /// The caller's [`Stop`] was set.
+    Stopped,
+}
+
+impl Halted {
+    /// [`ErrorKind::Exhausted`] or [`ErrorKind::Cancelled`].
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Exhausted(x) => x.kind(),
+            Self::Stopped => Stopped.kind(),
+        }
+    }
+
+    /// The cause's stable name (62 D6).
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Exhausted(x) => x.name(),
+            Self::Stopped => Stopped.name(),
+        }
+    }
+}
+
+impl fmt::Display for Halted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exhausted(x) => x.fmt(f),
+            Self::Stopped => Stopped.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Halted {}
+
+/// What a dense solve pays with: the caller's budget, one unit for each [`PRODUCTS_A_UNIT`]
+/// products, and its stop, asked with each charge.
+///
+/// A charge comes before the products it pays for. What is over of a unit counts for the next
+/// charge, so small ones add up, and work past the last charge is less than a unit.
+#[derive(Debug)]
+pub struct Meter<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    /// The products since the last unit they filled.
+    rest: u64,
+}
+
+impl<'a> Meter<'a> {
+    /// A meter on `budget` and `stop`, no products counted.
+    #[must_use]
+    pub const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            rest: 0,
+        }
+    }
+
+    /// Asks the stop alone, nothing charged.
+    ///
+    /// # Errors
+    ///
+    /// [`Halted::Stopped`].
+    pub fn poll(&self) -> Result<(), Halted> {
+        self.stop.check().map_err(|_| Halted::Stopped)
+    }
+
+    /// Asks for `products` about to be made.
+    ///
+    /// # Errors
+    ///
+    /// [`Halted`]: the stop is set, or the budget doesn't hold them.
+    pub fn charge(&mut self, products: u64) -> Result<(), Halted> {
+        self.pay(0, products)
+    }
+
+    /// [`charge`](Meter::charge), with a unit for the step that makes them.
+    ///
+    /// # Errors
+    ///
+    /// As for [`charge`](Meter::charge).
+    pub fn step(&mut self, products: u64) -> Result<(), Halted> {
+        self.pay(1, products)
+    }
+
+    fn pay(&mut self, steps: u64, products: u64) -> Result<(), Halted> {
+        self.poll()?;
+        let sum = self.rest.saturating_add(products);
+        self.rest = sum % PRODUCTS_A_UNIT;
+        let units = sum / PRODUCTS_A_UNIT + steps;
+        self.budget.charge(units).map_err(Halted::Exhausted)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,6 +643,39 @@ mod tests {
         assert!(s.is_set());
         assert_eq!(s.check(), Err(Stopped));
         assert!(!Stop::default().is_set());
+    }
+
+    /// Small counts add up to units, a count at its end wraps to nothing smaller, and a stop is
+    /// heard before anything is charged.
+    #[test]
+    fn a_meter_charges_a_unit_for_its_products() {
+        let (mut b, stop) = (Budget::new(3), Stop::new());
+        let mut meter = Meter::new(&mut b, &stop);
+        for _ in 0..4 {
+            assert_eq!(meter.charge(PRODUCTS_A_UNIT / 4), Ok(()));
+        }
+        assert_eq!(meter.charge(PRODUCTS_A_UNIT - 1), Ok(()));
+        assert_eq!(meter.step(0), Ok(()));
+        assert_eq!(meter.charge(1), Ok(()));
+        let out = Halted::Exhausted(Exhausted { limit: 3 });
+        assert_eq!(meter.step(0), Err(out));
+        assert_eq!(b.charged(), 4);
+        let mut b = Budget::unlimited();
+        let mut meter = Meter::new(&mut b, &stop);
+        assert_eq!((meter.charge(1), meter.charge(u64::MAX)), (Ok(()), Ok(())));
+        assert_eq!(meter.poll(), Ok(()));
+        stop.set();
+        assert_eq!(meter.poll(), Err(Halted::Stopped));
+        assert_eq!(meter.step(u64::MAX), Err(Halted::Stopped));
+        assert_eq!(b.charged(), u64::MAX / PRODUCTS_A_UNIT);
+        assert_eq!(
+            (out.kind(), out.name()),
+            (ErrorKind::Exhausted, "budget_exhausted")
+        );
+        assert_eq!(
+            (Halted::Stopped.kind(), Halted::Stopped.name()),
+            (ErrorKind::Cancelled, "stopped")
+        );
     }
 
     #[test]
