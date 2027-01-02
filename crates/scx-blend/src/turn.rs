@@ -1128,8 +1128,10 @@ pub(crate) fn trim(
 }
 
 /// The joint of `rail`'s curve just inside its run, where that is to end at `t` (its end `k`) and the
-/// two places are closer together than the rail's own bound tells apart: the rail ends on the joint and
-/// not at `t`. `None` where there is none.
+/// whole stretch between the two is proved no longer than the rail's own bound: the rail ends on the
+/// joint and not at `t`. `None` where there is none, where `t` is a joint itself, and where the length is
+/// not proved: two joints may lie near each other with a bend between them. The bound says how far the
+/// rail may stand off the supports, not how far `t` may lie along it; here it is the most that is let go.
 ///
 /// A wall that goes straight on past a tip (issue 3695) has its joint at the tip itself, and so has
 /// the rail of a round traced on it. The foot of the tip on a sampled rail is found beside that joint, on
@@ -1140,15 +1142,25 @@ fn joint_beside(rail: &FaceRail, k: usize, t: f64, res: Resolution) -> Option<f6
         return None;
     };
     let knots = c.knots();
+    let joint = |at: f64| {
+        let held = knots.partition_point(|&u| u <= at) - knots.partition_point(|&u| u < at);
+        held >= c.degree()
+    };
+    // the next knot, so that one piece lies between
     let at = if k == 0 {
         *knots.get(knots.partition_point(|&u| u <= t))?
     } else {
         *knots.get(knots.partition_point(|&u| u < t).checked_sub(1)?)?
     };
-    let held = knots.partition_point(|&u| u <= at) - knots.partition_point(|&u| u < at);
     let inside = rail.over.min() < at && at < rail.over.max();
-    let apart = || rail.curve.point(at).distance(rail.curve.point(t));
-    (inside && held >= c.degree() && apart() <= bound.min(res.approx().mm())).then_some(at)
+    if !inside || !joint(at) || joint(t) {
+        return None;
+    }
+    let (from, to) = (t.min(at), t.max(at));
+    let [speed] = rail.curve.enclose_jet_over(from, to).d;
+    let most = (norm3_upper([speed.x.mag(), speed.y.mag(), speed.z.mag()]) * (to - from).next_up())
+        .next_up();
+    (most <= bound.min(res.approx().mm())).then_some(at)
 }
 
 /// Whether `rail` is a closed-form line or circle on its support, which runs on past its
@@ -8933,6 +8945,44 @@ mod joint_tests {
             bound,
             pole: false,
         }
+    }
+
+    /// A cubic in the plane z = 0 with joints at 1 and 1.001, 1e-8 mm apart, and a bend between them that
+    /// goes 0.84 mm away: a cut on either joint stays there, and one a hair from a joint never lets the bend go.
+    #[test]
+    fn a_bend_between_two_joints_near_each_other_is_kept() {
+        let knots = [[0.0; 4].as_slice(), &[1.0; 3], &[1.001; 3], &[2.0; 4]].concat();
+        let places = [
+            [0.0, -1.0],
+            [0.0, -0.7],
+            [0.0, -0.3],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [1e-8, 0.0],
+            [0.3, -0.3],
+            [0.6, -0.6],
+            [1.0, -1.0],
+        ];
+        let points = places.map(|[x, y]| [x, y, 0.0]).to_vec();
+        let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        let bent = FaceRail {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            over: Extent1d::new(0.0, 2.0).unwrap(),
+            ..rail(2, Some(1e-7))
+        };
+        let far = bent.curve.point(1.0005).distance(bent.curve.point(1.0));
+        assert!((far - 0.838_525).abs() < 1e-6, "{far}");
+        let near = |k, t| joint_beside(&bent, k, t, Resolution::DEFAULT);
+        for k in [0, 1] {
+            assert_eq!(near(k, 1.0), None, "{k}");
+            assert_eq!(near(k, 1.001), None, "{k}");
+        }
+        assert_eq!(near(0, 1.0 + 1e-11), None);
+        assert_eq!(near(1, 1.001 - 1e-11), None);
+        // what is let go the other way is 4e-8 mm of the bend's end
+        assert_eq!(near(1, 1.0 + 1e-11), Some(1.0));
+        assert_eq!(near(0, 1.001 - 1e-11), Some(1.001));
     }
 
     #[test]
