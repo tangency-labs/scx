@@ -90,6 +90,13 @@ const NEARLY: f64 = 3.0;
 const MAX_SPANS: usize = 128;
 /// The weight of `phi = 0` along the loop against its Poisson residual inside.
 const EDGE_WEIGHT: f64 = 30.0;
+/// The weight of `phi`'s second derivatives past the loop against its Poisson residual inside (the
+/// pin's `PAST`). A loop can leave much of its box empty, half of it for a triangle, and the penalty
+/// on the jumps alone leaves `phi` so loose there that rounding decides whether its equations have an
+/// answer: the finest grid was then lost from some of the loop's lines and not from others.
+const PAST: f64 = 1e-4;
+/// The second derivatives held to zero past the loop.
+const SECOND: [[usize; 2]; 3] = [[2, 0], [1, 1], [0, 2]];
 /// The weights of the fifth derivative's jumps for `phi` and for the dome.
 const JUMPS: [f64; 2] = [1e-6, 1e-10];
 /// The weight of the points past the loop against those inside.
@@ -689,6 +696,12 @@ impl Grid {
             let weight = EDGE_WEIGHT * length / (area * step);
             poisson.add(&Row::new(u, v, &[[0, 0]]), 0.0, weight);
         }
+        // perf: three more rows at each lattice point past the loop, as the pin has them.
+        for (u, v) in &outside {
+            for order in SECOND {
+                poisson.add(&Row::new(u, v, &[order]), 0.0, PAST * share);
+            }
+        }
         let phi = poisson.solve()?;
         let depth: Vec<f64> = within
             .iter()
@@ -709,7 +722,7 @@ impl Grid {
         }
         for (u, v) in &outside {
             dome.add(&Row::new(u, v, &[[0, 0]]), 0.0, OUTSIDE * share);
-            for order in [[2, 0], [1, 1], [0, 2]] {
+            for order in SECOND {
                 let weight = level.bend * share * area * area;
                 dome.add(&Row::new(u, v, &[order]), 0.0, weight);
             }

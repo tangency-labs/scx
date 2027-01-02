@@ -309,25 +309,25 @@ fn a_dome_over_a_square_is_centred_and_symmetric() {
     }
 }
 
-/// A large triangle is a dome whichever way it is turned (#37200): at some turns no grid that can
-/// be solved is within the closeness asked inside, and the finest that keeps the loop is taken.
+/// A large triangle is a dome whichever way it is turned (#37200), whichever line it starts with and
+/// whichever way round it runs: half of its box is empty, and where nothing held `phi` there,
+/// rounding chose whether the finest grid could be solved.
 /// The equilateral triangle's `phi` is the product of the distances to its sides, over twice its
 /// height, so the dome is (27 d1 d2 d3 / t^3)^2 of its height, t the triangle's height, 1.5 R.
 #[test]
 fn a_large_triangle_is_a_dome_at_every_turn() {
     let r = 300.0;
-    for (degrees, crown) in [
-        (0.0, 0.12),
-        (7.0, 0.12),
-        (30.0, 0.12),
-        (60.0, 0.12),
-        (90.0, 0.12),
-        (0.0, 0.5),
-        (30.0, 0.5),
-        (60.0, 0.5),
-    ] {
+    let orders = || (0..3).flat_map(|k| [(k, false), (k, true)]);
+    let asked = [0.0, 7.0, 30.0, 60.0, 90.0]
+        .iter()
+        .flat_map(|&turn| orders().map(move |order| (turn, 0.12, order)))
+        .chain([0.0, 30.0, 60.0].map(|turn| (turn, 0.5, (0, false))));
+    for (degrees, crown, (start, back)) in asked {
         let out = |k: usize| PI * (degrees / 180.0 + 2.0 * k as f64 / 3.0);
-        let corner = |k: usize| [r * cos(out(k)), r * sin(out(k))];
+        let corner = |k: usize| {
+            let k = (if back { start + 3 - k } else { start + k }) % 3;
+            [r * cos(out(k)), r * sin(out(k))]
+        };
         let d = dome(&polygon(&[corner(0), corner(1), corner(2)]), 6e-4, crown, 1).unwrap();
         for i in 0..12 {
             for rho in [0.0, 40.0, 90.0, 140.0] {
@@ -340,7 +340,8 @@ fn a_large_triangle_is_a_dome_at_every_turn() {
                 let off = (over(&d, q) / d.height - share * share).abs();
                 assert!(
                     off < 1e-3,
-                    "turned {degrees}, crown {crown}: {off:e} of the height off at {q:?}"
+                    "turned {degrees}, crown {crown}, from {start}, back {back}: {off:e} of the \
+                     height off at {q:?}"
                 );
             }
         }
