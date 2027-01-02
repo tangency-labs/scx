@@ -92,6 +92,8 @@ pub(crate) struct Records<'p> {
     pub datums: Vec<(usize, &'p Datum<On>)>,
     pub dimensions: Vec<(usize, &'p Dimension<On>)>,
     pub targets: Vec<(usize, &'p Target<On>)>,
+    /// The letters of the datums their targets alone establish.
+    pub on_targets: &'p [String],
     pub tolerances: Vec<(usize, &'p Tolerance<On>)>,
     pub overall: Vec<(usize, &'p Tolerance<On>)>,
     pub unspecified: Vec<(usize, &'p Tolerance<On>)>,
@@ -163,11 +165,13 @@ impl<'p> Records<'p> {
     pub fn counts(&self) -> [(Count, u64); 7] {
         let dimensions: Vec<_> = self.dimensions.iter().map(|r| r.1).collect();
         let tolerances: Vec<_> = self.every_tolerance().map(|r| r.1).collect();
+        let targets: Vec<_> = self.targets.iter().map(|r| r.1).collect();
         counts::of_records(
             self.datums.len(),
             &dimensions,
             &tolerances,
-            self.targets.len(),
+            &targets,
+            self.on_targets,
         )
     }
 }
@@ -274,6 +278,7 @@ impl<'p> Held<'p> {
                 datums: pmi.datums.iter().enumerate().collect(),
                 dimensions: pmi.dimensions.iter().enumerate().collect(),
                 targets: pmi.targets.iter().enumerate().collect(),
+                on_targets: &pmi.on_targets,
                 tolerances: pmi.tolerances.iter().enumerate().collect(),
                 overall: pmi.overall.iter().enumerate().collect(),
                 unspecified: pmi.unspecified.iter().enumerate().collect(),

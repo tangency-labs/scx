@@ -97,7 +97,8 @@ pub enum TargetKind<I> {
 /// establishing a datum.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target<I> {
-    /// The letters of the datum it helps establish, one of the part's datums.
+    /// The letters of the datum it helps establish, one of the part's datums or of those its
+    /// targets alone establish ([`Pmi::on_targets`](super::Pmi::on_targets)).
     pub datum: String,
     /// Its number in the datum (`A1`'s `1`); not empty, each once per datum.
     pub id: String,

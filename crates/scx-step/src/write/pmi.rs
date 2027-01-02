@@ -25,6 +25,8 @@ use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_p21::protocol::Ap242Edition;
 
+use super::construction;
+use super::curves::SetOut;
 use super::drawn::RecordOut;
 use super::error::PmiCause;
 use super::topology::Named;
@@ -36,7 +38,7 @@ use crate::pmi::{
     TargetKind, TargetShape, Tolerance, UNSPECIFIED,
 };
 
-pub(crate) use check::{check, written};
+pub(crate) use check::{There, check};
 pub(crate) use records::{First, Held, Records, first, needs};
 
 /// What one body of the part wrote.
@@ -61,13 +63,35 @@ pub(crate) struct Anchors<'a> {
     pub ctx: u64,
     pub solid_rep: Option<u64>,
     pub sheet_rep: Option<u64>,
+    /// The representation of the free curves.
+    pub wire_rep: Option<u64>,
     pub bodies: &'a [BodyOut<'a>],
+    pub construction: &'a construction::Out,
+    pub curves: &'a [SetOut],
 }
 
 impl Anchors<'_> {
     /// The written entities of `on` with their representations.
     pub(crate) fn entities(&self, on: &On) -> Result<Vec<(u64, u64)>, PmiCause> {
         let not = || PmiCause::NotWritten { item: on.clone() };
+        // Those of the part are named where they were written, in a representation of their own
+        // (RP 4.1 §6.8).
+        let of_part = match on.item {
+            Item::Construction(k) => Some((
+                self.construction.rep,
+                self.construction.items.get(k).copied(),
+            )),
+            Item::Curves(k) => Some((self.wire_rep, self.curves.get(k).map(|set| set.id))),
+            Item::Curve { set, curve } => {
+                let set = self.curves.get(set);
+                let id = set.and_then(|set| set.curves.get(curve)).copied();
+                Some((self.wire_rep, id))
+            }
+            _ => None,
+        };
+        if let Some((rep, id)) = of_part {
+            return Ok(vec![rep.zip(id).ok_or_else(not)?]);
+        }
         let b = self.bodies.get(on.body).ok_or_else(not)?;
         let ids: Vec<u64> = match &on.item {
             Item::Face(f) => b.faces.iter().filter(|x| x.0 == *f).map(|x| x.1).collect(),
@@ -79,6 +103,7 @@ impl Anchors<'_> {
                 .map(|x| x.1)
                 .collect(),
             Item::Centre(_) | Item::CentreOf(_) => return Err(PmiCause::CentreNotAlone),
+            Item::Construction(_) | Item::Curves(_) | Item::Curve { .. } => return Err(not()),
         };
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -387,10 +412,16 @@ impl Out<'_, '_, '_> {
 
     /// The `DATUM` of `letters` established by `feature`.
     fn datum_of(&mut self, letters: &str, feature: u64) -> R<u64> {
+        let datum = self.new_datum(letters)?;
+        self.relate(feature, datum)?;
+        Ok(datum)
+    }
+
+    /// The `DATUM` of `letters`, for what establishes it to relate to.
+    fn new_datum(&mut self, letters: &str) -> R<u64> {
         let mut p = self.four("", false);
         p.push(s(letters));
         let datum = self.add("DATUM", p)?;
-        self.relate(feature, datum)?;
         self.datums.insert(letters.to_owned(), datum);
         Ok(datum)
     }
@@ -649,11 +680,12 @@ impl Out<'_, '_, '_> {
         else {
             return Err(no(PmiCause::TargetGeometry));
         };
-        let datum = *self.datums.get(&t.datum).ok_or_else(|| {
-            no(PmiCause::UnknownDatum {
-                letters: t.datum.clone(),
-            })
-        })?;
+        // One that no feature established before is of its targets alone ([`Pmi::on_targets`]), or
+        // the target would not be among the records: the first of them makes it.
+        let datum = match self.datums.get(&t.datum) {
+            Some(&datum) => datum,
+            None => self.new_datum(&t.datum)?,
+        };
         let sizes = match *shape {
             TargetShape::Point => vec![],
             TargetShape::Line { length } => vec![("target length", length)],
@@ -909,7 +941,8 @@ struct Figures {
 }
 
 /// The area of the faces and the length of the edges `items` name, each once, on the bodies
-/// `brep` gives.
+/// `brep` gives. Construction geometry has neither, and with a free curve among them no length is
+/// stated: that of the edges alone would be too little.
 fn figures<'b>(
     brep: impl Fn(usize) -> Option<&'b Brep>,
     items: &[On],
@@ -918,7 +951,9 @@ fn figures<'b>(
     let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
     let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
     let (mut failed, mut owed, mut gaps_proved) = (None, None, true);
-    for on in items {
+    let free = |on: &On| matches!(on.item, Item::Curves(_) | Item::Curve { .. });
+    let free = items.iter().any(free);
+    for on in items.iter().filter(|on| !on.item.is_of_part()) {
         let Some(b) = brep(on.body) else {
             continue;
         };
@@ -958,7 +993,7 @@ fn figures<'b>(
                     }
                 }
             }
-            &Item::Edge(e) => {
+            &Item::Edge(e) if !free => {
                 if edges.insert((on.body, e)) {
                     let got = b
                         .edge(e)
@@ -979,7 +1014,11 @@ fn figures<'b>(
                     }
                 }
             }
-            Item::Vertex(_) => {}
+            Item::Edge(_)
+            | Item::Vertex(_)
+            | Item::Construction(_)
+            | Item::Curves(_)
+            | Item::Curve { .. } => {}
         }
     }
     let accuracy = m.accuracy.get();

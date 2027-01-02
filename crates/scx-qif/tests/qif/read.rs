@@ -402,7 +402,9 @@ fn numbered(pmi: &Pmi<On>, entities: &[EntityId]) -> Pmi<(bool, u32)> {
             Item::Centre(f) => (true, Entity::Face(f)),
             Item::Edge(e) => (false, Entity::Edge(e)),
             Item::Vertex(v) => (false, Entity::Vertex(v)),
-            Item::CentreOf(_) => panic!("no element of a document is one"),
+            Item::CentreOf(_) | Item::Construction(_) | Item::Curves(_) | Item::Curve { .. } => {
+                panic!("no element of a document is one")
+            }
         };
         numbers.get(&e).map(|n| vec![(axis, *n)]).ok_or(e)
     });

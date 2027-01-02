@@ -7,11 +7,12 @@ use std::collections::BTreeSet;
 
 use super::check::{self, Check, Given};
 use super::{About, Callout, Drawn, DrawnCause, NAMED_VIEWS, PLACEHOLDERS, Piece, Plane, View};
-use crate::pmi::{Item, On, Pmi, Record};
+use crate::pmi::{Item, Record};
 use crate::write::edition::{Element, Needs, Taken};
 use crate::write::pmi::Records;
-use crate::write::topology::{Named, writable};
-use crate::write::{Body, Omitted};
+use crate::write::pmi::There;
+use crate::write::topology::Named;
+use crate::write::{Omitted, Part};
 
 /// The pieces of a part's drawn PMI that go into its file, and those that do not.
 pub(in crate::write) struct Held<'d> {
@@ -44,20 +45,19 @@ impl<'d> Held<'d> {
         }
     }
 
-    /// Leaves out what writes in no edition; `records` are those of the part's `pmi` that write,
+    /// Leaves out what writes in no edition; `records` are those of the PMI of `part` that write,
     /// and `names` the names of the file's views so far.
     pub fn check(
         &mut self,
-        bodies: &[Body<'_>],
-        pmi: &Pmi<On>,
+        part: &Part<'_>,
         records: &Records<'_>,
         zone: f64,
         names: &mut BTreeSet<&'d str>,
     ) {
         let drawn = self.drawn;
         let at = Given {
-            bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
-            pmi,
+            there: There::of(part),
+            pmi: &part.pmi,
             zone,
         };
         for (k, p) in drawn.planes.iter().enumerate() {
@@ -201,7 +201,12 @@ impl<'d> Held<'d> {
                 Item::Vertex(v) => {
                     named.vertices.insert(*v);
                 }
-                Item::Face(_) | Item::Centre(_) | Item::CentreOf(_) => {}
+                Item::Face(_)
+                | Item::Centre(_)
+                | Item::CentreOf(_)
+                | Item::Construction(_)
+                | Item::Curves(_)
+                | Item::Curve { .. } => {}
             }
         }
     }

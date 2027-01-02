@@ -457,6 +457,9 @@ impl<'a> Work<'a, '_> {
             dimensions,
             tolerances,
             targets,
+            // No definition is made of a datum without a feature, so its targets and frames name
+            // an unknown datum.
+            on_targets: _,
             // Left out by name before the first record is made.
             notes: _,
             general: _,

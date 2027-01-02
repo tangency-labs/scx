@@ -20,7 +20,12 @@ pub(super) fn faces(item: &Item) -> Option<&[FaceId]> {
     match item {
         Item::Centre(f) => Some(core::slice::from_ref(f)),
         Item::CentreOf(faces) => Some(faces),
-        Item::Face(_) | Item::Edge(_) | Item::Vertex(_) => None,
+        Item::Face(_)
+        | Item::Edge(_)
+        | Item::Vertex(_)
+        | Item::Construction(_)
+        | Item::Curves(_)
+        | Item::Curve { .. } => None,
     }
 }
 

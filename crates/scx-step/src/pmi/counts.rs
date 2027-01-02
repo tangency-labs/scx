@@ -12,7 +12,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
 use super::property::{Checks, checks};
-use super::{Dimension, Note, NoteOn, Pmi, Read, Reader, Record, Tolerance};
+use super::{Dimension, Note, NoteOn, Pmi, Read, Reader, Record, Target, Tolerance};
 use crate::validation;
 
 /// One of the part-level counts of RP 4.1 Tables 22 and 17.
@@ -105,11 +105,13 @@ impl<I> Pmi<I> {
         let dimensions: Vec<_> = self.dimensions.iter().collect();
         let general = self.overall.iter().chain(&self.unspecified);
         let tolerances: Vec<_> = self.tolerances.iter().chain(general).collect();
+        let targets: Vec<_> = self.targets.iter().collect();
         of_records(
             self.datums.len(),
             &dimensions,
             &tolerances,
-            self.targets.len(),
+            &targets,
+            &self.on_targets,
         )
     }
 
@@ -120,13 +122,14 @@ impl<I> Pmi<I> {
     }
 }
 
-/// Each count of `Count::WRITTEN` of these records, `features` of them datum features and
-/// `targets` datum targets.
+/// Each count of `Count::WRITTEN` of these records, `features` of them datum features; the targets
+/// alone establish the datums `on_targets`.
 pub(crate) fn of_records<I>(
     features: usize,
     dimensions: &[&Dimension<I>],
     tolerances: &[&Tolerance<I>],
-    targets: usize,
+    targets: &[&Target<I>],
+    on_targets: &[String],
 ) -> [(Count, u64); 7] {
     use super::Measured::{Angle, Distance};
     let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
@@ -135,8 +138,13 @@ pub(crate) fn of_records<I>(
         .iter()
         .filter(|d| matches!(d.measured, Distance { .. } | Angle { .. }))
         .count();
-    // A datum's letters are written once, whether from a datum feature or from a size.
-    let datums = features + dimensions.iter().filter(|d| d.datum.is_some()).count();
+    // A datum's letters are written once, whether from a datum feature, from a size or from the
+    // targets that alone establish it.
+    let of_sizes = dimensions.iter().filter(|d| d.datum.is_some()).count();
+    let of_targets: BTreeSet<&str> = targets.iter().map(|t| t.datum.as_str()).collect();
+    let alone: BTreeSet<&str> = on_targets.iter().map(String::as_str).collect();
+    let datums = features + of_sizes + of_targets.intersection(&alone).count();
+    let targets = targets.len();
     [
         (
             Count::Elements,

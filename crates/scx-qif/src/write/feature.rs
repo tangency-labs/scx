@@ -431,6 +431,9 @@ impl<'m> Features<'m> {
             Item::Edge(e) => Entity::Edge(*e),
             Item::Vertex(v) => Entity::Vertex(*v),
             Item::CentreOf(_) => return Err(Omission::Unsaid(Unsaid::CentreOfFaces).into()),
+            Item::Construction(_) | Item::Curves(_) | Item::Curve { .. } => {
+                return Err(Omission::Unsaid(Unsaid::PartGeometry).into());
+            }
         };
         self.numbers
             .get(&(on.body, entity))
@@ -513,6 +516,8 @@ impl<'m> Features<'m> {
                     .ok_or_else(missing)?;
                 Ok(Form::Point(p.1))
             }
+            // None is written under a number.
+            Item::Construction(_) | Item::Curves(_) | Item::Curve { .. } => Err(missing()),
         }
     }
 

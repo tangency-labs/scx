@@ -93,8 +93,8 @@ pub enum FilterLoss {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum PmiCause {
-    /// An item the write did not write: a body the part does not have, or an entity of the
-    /// body no shell uses.
+    /// An item the write did not write: a body the part does not have, an entity of the
+    /// body no shell uses, or a place past the end of the part's construction geometry or curves.
     NotWritten {
         /// The item.
         item: On,
@@ -378,14 +378,22 @@ impl PmiCause {
     }
 }
 
-/// A PMI item's kind as words, with its article.
-const fn item_word(item: &Item) -> &'static str {
-    match item {
-        Item::Face(_) => "a face",
-        Item::Edge(_) => "an edge",
-        Item::Vertex(_) => "a vertex",
-        Item::Centre(_) => "the centre of a face",
-        Item::CentreOf(_) => "the centre of several faces",
+/// A PMI item in words: its kind and the body it is of, or its place in the part's list.
+struct Words<'a>(&'a On);
+
+impl fmt::Display for Words<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.0.item {
+            Item::Face(_) => "a face",
+            Item::Edge(_) => "an edge",
+            Item::Vertex(_) => "a vertex",
+            Item::Centre(_) => "the centre of a face",
+            Item::CentreOf(_) => "the centre of several faces",
+            Item::Construction(k) => return write!(f, "construction item {k}"),
+            Item::Curves(k) => return write!(f, "curve set {k}"),
+            Item::Curve { set, curve } => return write!(f, "curve {curve} of curve set {set}"),
+        };
+        write!(f, "{kind} of body {}", self.0.body)
     }
 }
 
@@ -393,18 +401,12 @@ impl fmt::Display for PmiCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotWritten { item } => {
-                write!(
-                    f,
-                    "{} of body {} was not written",
-                    item_word(&item.item),
-                    item.body
-                )
+                write!(f, "{} was not written", Words(item))
             }
             Self::NotACylinder { item } => write!(
                 f,
-                "{} of body {} is not a cylinder, so it has no centre",
-                item_word(&item.item),
-                item.body
+                "{} is not a cylinder, so it has no centre",
+                Words(item)
             ),
             Self::CentreNotAlone => {
                 f.write_str("a centre is in one feature with something that is none")
@@ -414,9 +416,8 @@ impl fmt::Display for PmiCause {
             Self::UnknownDatum { letters } => write!(f, "no datum `{letters}` is written"),
             Self::NoCentre { item } => write!(
                 f,
-                "{} of body {} is no axis and no middle plane of two faces or more",
-                item_word(&item.item),
-                item.body
+                "{} is no axis and no middle plane of two faces or more",
+                Words(item)
             ),
             Self::Contradiction(c) => c.fmt(f),
             Self::ModifierRule { word } => write!(
@@ -880,6 +881,13 @@ pub enum IdCause {
         /// The centre.
         on: On,
     },
+    /// An identifier on construction geometry or a free curve of the part, for which there is none.
+    Geometry {
+        /// The part.
+        part: usize,
+        /// The item.
+        on: On,
+    },
     /// Something that is not in the file: a part the root does not reach, a body, an entity or a
     /// record the part does not have, or an entity no loop of a face runs on. An identifier on
     /// several items goes with the first of them that is not there.
@@ -911,6 +919,7 @@ impl IdCause {
         match self {
             Self::Vertex { on, .. } => Self::Vertex { part: to, on },
             Self::Centre { on, .. } => Self::Centre { part: to, on },
+            Self::Geometry { on, .. } => Self::Geometry { part: to, on },
             Self::NotWritten { target } => Self::NotWritten {
                 target: target.of_part(to),
             },
@@ -929,6 +938,7 @@ impl IdCause {
             Self::NoItems => "step_id_no_items",
             Self::Vertex { .. } => "step_id_vertex",
             Self::Centre { .. } => "step_id_centre",
+            Self::Geometry { .. } => "step_id_geometry",
             Self::NotWritten { .. } => "step_id_not_written",
             Self::RecordLeftOut { .. } => "step_id_record_left_out",
             Self::Circular => "step_id_circular",
@@ -953,6 +963,7 @@ impl fmt::Display for IdCause {
                 "the centre of a face of body {} of part {part} is no item of the body",
                 on.body
             ),
+            Self::Geometry { part, on } => write!(f, "{} of part {part} takes none", Words(on)),
             Self::NotWritten { target } => match target {
                 Target::Product { part } | Target::Version { part } => {
                     write!(f, "part {part} was not written")
@@ -963,12 +974,9 @@ impl fmt::Display for IdCause {
                 Target::Body { part, body } => {
                     write!(f, "body {body} of part {part} was not written")
                 }
-                Target::Item { part, on } => write!(
-                    f,
-                    "{} of body {} of part {part} was not written",
-                    item_word(&on.item),
-                    on.body
-                ),
+                Target::Item { part, on } => {
+                    write!(f, "{} of part {part} was not written", Words(on))
+                }
                 Target::Record { part, record } => {
                     let (what, k) = record_words(*record);
                     write!(f, "PMI {what} {k} of part {part} was not written")
@@ -1738,6 +1746,7 @@ impl scx_brep::Located for IdCause {
         match self {
             Self::Vertex { on, .. }
             | Self::Centre { on, .. }
+            | Self::Geometry { on, .. }
             | Self::NotWritten {
                 target: Target::Item { on, .. },
             } => on.loci(),

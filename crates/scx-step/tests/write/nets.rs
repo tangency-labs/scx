@@ -116,7 +116,11 @@ impl Was {
             let mut all: Vec<VertexId> = match item {
                 Item::Edge(e) => ends(e),
                 Item::Vertex(v) => vec![v],
-                Item::Centre(_) | Item::CentreOf(_) => panic!(),
+                Item::Centre(_)
+                | Item::CentreOf(_)
+                | Item::Construction(_)
+                | Item::Curves(_)
+                | Item::Curve { .. } => panic!(),
                 Item::Face(f) => {
                     let face = b.face(f).unwrap();
                     let uses = face.loops().flat_map(scx_brep::Loop::uses);

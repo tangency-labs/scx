@@ -149,6 +149,7 @@ pub fn product_data() -> Result<String, String> {
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
         targets: Vec::new(),
+        on_targets: Vec::new(),
         datums: vec![datum("A", of(&faces, 0)), datum("B", of(&edges, 0))],
         dimensions: vec![
             dimension(

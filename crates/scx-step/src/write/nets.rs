@@ -678,7 +678,11 @@ impl<'a> Held<'a> {
                         Item::Edge(e) => named.edges.insert(e) | named.single_edges.insert(e),
                         Item::Vertex(v) => named.vertices.insert(v),
                         Item::Face(f) => named.single_faces.insert(f),
-                        Item::Centre(_) | Item::CentreOf(_) => false,
+                        Item::Centre(_)
+                        | Item::CentreOf(_)
+                        | Item::Construction(_)
+                        | Item::Curves(_)
+                        | Item::Curve { .. } => false,
                     };
                 }
             }

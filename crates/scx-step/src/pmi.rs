@@ -140,7 +140,8 @@ pub use zone::{
     AffectedPlane, Projection, Runout, RunoutReference, Zone, ZoneDirection, ZoneWithDatum,
 };
 
-/// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
+/// What a record of a part's PMI is on: a face, an edge or a vertex of a written body, the centre
+/// of a cylinder face, or an item of the part itself that no body has ([`On::of_part`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Item {
     /// A face.
@@ -155,15 +156,54 @@ pub enum Item {
     /// The one centre of two faces or more together, in the file's order: the axis of a hole in
     /// halves, the middle plane of a slot's two sides. In its feature with other centres only.
     CentreOf(Vec<FaceId>),
+    /// A plane, an axis or a point of the part's construction geometry, by its place in
+    /// [`Part::construction`](crate::write::Part::construction).
+    Construction(usize),
+    /// A whole set of free curves, by its place in [`Part::curves`](crate::write::Part::curves).
+    Curves(usize),
+    /// One curve of such a set.
+    Curve {
+        /// The set's place in [`Part::curves`](crate::write::Part::curves).
+        set: usize,
+        /// The curve's among the set's.
+        curve: usize,
+    },
 }
 
-/// An item of one body of a part: the body's index in the part (or in the imported bodies).
+impl Item {
+    /// Whether it is an item of the part itself, which is of no body.
+    #[must_use]
+    pub const fn is_of_part(&self) -> bool {
+        matches!(
+            self,
+            Self::Construction(_) | Self::Curves(_) | Self::Curve { .. }
+        )
+    }
+}
+
+/// An item of one body of a part: the body's index in the part (or in the imported bodies). Or one
+/// of the part itself ([`On::of_part`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct On {
-    /// The body's index.
+    /// The body's index. Not looked at for an item that is of no body ([`Item::is_of_part`]).
     pub body: usize,
     /// The item.
     pub item: Item,
+}
+
+impl On {
+    /// The [`body`](Self::body) of an item that is of none. It is no index of any list, so nothing
+    /// takes such an item for one of the first body.
+    pub const NO_BODY: usize = usize::MAX;
+
+    /// `item` of the part itself, its construction geometry or its free curves: on no body.
+    #[must_use]
+    pub const fn of_part(item: Item) -> Self {
+        Self {
+            body: Self::NO_BODY,
+            item,
+        }
+    }
 }
 
 /// An item as the file names it: the entity id of an `ADVANCED_FACE`, `EDGE_CURVE` or
@@ -182,9 +222,10 @@ pub enum FileItem {
     CentreOf(Vec<u64>),
     /// Supplemental geometry the file names instead of a face, an edge or a vertex (RP 4.1
     /// §6.8: a point, a curve or a curve set, a surface, an axis, or a whole solid), by its
-    /// entity id. No imported body has it, so [`on_bodies`] leaves a record with it out; the
-    /// construction geometry of the file ([`ProductTree::construction`](crate::ProductTree))
-    /// lists it by that id.
+    /// entity id. No imported body has it, so [`on_bodies`] leaves a record with it out;
+    /// [`on_items`] takes what the caller has for it. The construction geometry of the file
+    /// ([`ProductTree::construction`](crate::ProductTree)) lists it by that id, or its free curves
+    /// and points do ([`Import::curves`](crate::Import::curves)).
     Geometry(u64),
 }
 
@@ -613,6 +654,7 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
             }
         }
     }
+    r.on_targets(&mut parts);
     // What no chain led to: a cycle of frames below one another, or a relationship of one.
     for &id in &r.lowers {
         if done.frames.insert(id) {
@@ -708,7 +750,7 @@ pub struct PartOnBodies {
     pub left: Vec<(Record, FileItem)>,
 }
 
-/// What [`on_bodies`] makes of a [`Read`].
+/// What [`on_bodies`] and [`on_items`] make of a [`Read`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OnBodies {
     /// Each part of the [`Read`], in its order.
@@ -729,6 +771,24 @@ pub struct OnBodies {
 /// [`Filtration::Filters`] with the edited list from its [`FrameIds::filters`].
 #[must_use]
 pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) -> OnBodies {
+    on_items(read, built, |_, _| Vec::new())
+}
+
+/// [`on_bodies`], with what is on the parts themselves. `geometry` is asked for each
+/// [`FileItem::Geometry`] with the part whose PMI names it and its entity id, and gives what stands
+/// for it there: [`On::of_part`] with the places in the lists the caller makes of the import. That
+/// may be several, as for a curve of several pieces; for none the record is left out.
+///
+/// The lists to look in are [`ProductTree::construction`](crate::ProductTree::construction) and
+/// [`Import::curves`](crate::Import::curves), whose curves and points have entity ids of their own.
+/// Files name a single curve or point of a set more often than the set. A point of a set is written
+/// as construction geometry ([`Construction::Point`](crate::write::Construction::Point)).
+#[must_use]
+pub fn on_items<'b>(
+    read: &Read,
+    built: impl IntoIterator<Item = &'b Built>,
+    mut geometry: impl FnMut(&PartPmi, u64) -> Vec<On>,
+) -> OnBodies {
     let mut faces: BTreeMap<u64, Vec<On>> = BTreeMap::new();
     let mut edges: BTreeMap<u64, Vec<On>> = BTreeMap::new();
     let mut vertices: BTreeMap<u64, Vec<On>> = BTreeMap::new();
@@ -770,12 +830,12 @@ pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) ->
         ) => Some((*body, *f)),
         _ => None,
     };
-    let on = |item: &FileItem| {
+    let mut on = |part: &PartPmi, item: &FileItem| {
         let found = match item {
             FileItem::Face(id) => faces.get(id).cloned(),
             FileItem::Edge(id) => edges.get(id).cloned(),
             FileItem::Vertex(id) => vertices.get(id).cloned(),
-            FileItem::Geometry(_) => None,
+            FileItem::Geometry(id) => Some(geometry(part, *id)),
             FileItem::Centre(id) => one_face(id).map(|(body, f)| {
                 vec![On {
                     body,
@@ -805,7 +865,7 @@ pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) ->
             .parts
             .iter()
             .map(|part| {
-                let (mut pmi, left) = part.pmi.map(on);
+                let (mut pmi, left) = part.pmi.map(|item| on(part, item));
                 let ids = part.ids.without(&left);
                 let file = read.file.unwrap_or_default();
                 filter::mark_sources(&mut pmi.tolerances, &ids.tolerances, file);
@@ -1789,6 +1849,30 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Names the datums of `parts` that have targets and no feature in the file, read or not.
+    fn on_targets(&self, parts: &mut BTreeMap<u64, (Pmi<FileItem>, RecordIds)>) {
+        if parts.values().all(|(pmi, _)| pmi.targets.is_empty()) {
+            return;
+        }
+        let features = ["DATUM_FEATURE", "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE"];
+        let all = self.all.iter();
+        let featured = all.filter(|(_, e)| features.iter().any(|n| e.has(n)));
+        let featured: BTreeSet<u64> = featured
+            .filter_map(|(id, _)| Some(self.established(id)?.1))
+            .collect();
+        for (pmi, ids) in parts.values_mut() {
+            // Of two datums with the same letters the one with a feature is the one meant.
+            let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
+            let given = pmi.datums.iter().map(|d| d.letters.as_str());
+            let mut given: BTreeSet<&str> = given.chain(of_sizes).collect();
+            for (t, datum) in pmi.targets.iter().zip(&ids.targets) {
+                if !featured.contains(datum) && given.insert(&t.datum) {
+                    pmi.on_targets.push(t.datum.clone());
+                }
+            }
+        }
+    }
+
     /// Whether the letters of the `DATUM` `datum` name another one in the part `shape`, and it is
     /// none of the part's own. A part may have two of the same letters, each a
     /// [`Loss::DuplicateDatumLetters`].
@@ -2299,6 +2383,7 @@ impl scx_brep::Located for Item {
             Self::Edge(c0) => c0.loci(),
             Self::Vertex(c0) => c0.loci(),
             Self::CentreOf(c0) => c0.loci(),
+            Self::Construction(_) | Self::Curves(_) | Self::Curve { .. } => Vec::new(),
         }
     }
 }

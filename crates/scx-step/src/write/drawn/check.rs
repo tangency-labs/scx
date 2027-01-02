@@ -4,7 +4,6 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
-use scx_brep::Brep;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_p21::protocol::Ap242Edition;
@@ -14,8 +13,7 @@ use crate::callouts::{Drawing, Extent, Look, Role, Stroke};
 use crate::pmi::{Item, On, Pmi, Record};
 use crate::views::{MAX_DEPTH, Section, Setup};
 use crate::write::error::PmiCause;
-use crate::write::pmi::written;
-use crate::write::topology::Named;
+use crate::write::pmi::There;
 
 /// The fonts a `DRAUGHTING_PRE_DEFINED_CURVE_FONT` may name (its WR1).
 const FONTS: [&str; 5] = [
@@ -182,8 +180,8 @@ fn finite(mut points: impl Iterator<Item = Point3>) -> Check {
 
 /// What the pieces are checked against.
 pub(super) struct Given<'a> {
-    /// The part's bodies, with their edges and vertices that can have an entity.
-    pub bodies: Vec<(&'a Brep, Named)>,
+    /// What the part has for a callout to be about.
+    pub there: There<'a>,
     pub pmi: &'a Pmi<On>,
     /// How near two ends are one, mm.
     pub zone: f64,
@@ -191,7 +189,7 @@ pub(super) struct Given<'a> {
 
 impl Given<'_> {
     fn item(&self, on: &On) -> Check {
-        written(&self.bodies, on).map_err(DrawnCause::Items)
+        self.there.written(on).map_err(DrawnCause::Items)
     }
 
     fn face(&self, on: &On) -> Check {

@@ -378,6 +378,19 @@ fn an_identifier_that_cannot_stand_is_left_out_with_its_cause() {
     };
     assert_eq!(on_centre, [(id_(5), cause)]);
 
+    let axis = Item::Construction(0);
+    let on_axis = left(&|i| i.identifiers[5].on = vec![item(0, axis.clone())]);
+    let [(place, cause)] = &on_axis[..] else {
+        panic!("{on_axis:?}")
+    };
+    assert_eq!(*place, id_(5));
+    assert!(matches!(cause, IdCause::Geometry { part: 0, on } if on.item == axis));
+    assert_eq!(cause.name(), "step_id_geometry");
+    assert_eq!(
+        cause.to_string(),
+        "construction item 0 of part 0 takes none"
+    );
+
     let on_nothing = left(&|i| i.identifiers[6].on.clear());
     assert_eq!(on_nothing, [(id_(6), IdCause::NoItems)]);
     // Beside an item that is there: with that one alone it would read as if the other were gone.

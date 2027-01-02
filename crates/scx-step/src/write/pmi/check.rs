@@ -7,20 +7,21 @@ use std::collections::BTreeSet;
 
 use scx_brep::Brep;
 
-use super::super::Body;
+use super::super::Part;
 use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
 use super::records::{Check, Held, One};
 use super::tolerance::Toleranced;
 use super::{centre, dimensions};
 use crate::pmi::{
-    Applies, Cell, Datum, Dimension, General, Item, Measured, Note, NoteOn, On, Pmi, Record,
-    Target, TargetKind, TargetShape, Tolerance,
+    Applies, Cell, Datum, Dimension, General, Item, Measured, Note, NoteOn, On, Record, Target,
+    TargetKind, TargetShape, Tolerance,
 };
 
-/// The records of `pmi`, on the part's `bodies`, that write, and why the others do not. With
-/// `figures` a target must have an area or length its validation property can state.
-pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) -> Held<'p> {
+/// The records of the PMI of `part` that write, and why the others do not. With `figures` a target
+/// must have an area or length its validation property can state.
+pub(crate) fn check<'p>(part: &'p Part<'_>, figures: bool) -> Held<'p> {
+    let (bodies, pmi) = (&part.bodies, &part.pmi);
     let mut out = Held::all(pmi);
     if pmi.is_empty() {
         return out;
@@ -36,9 +37,16 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
         let rest = |t: &Tolerance<On>| pmi.untoleranced(&faces, t.kind);
         out.records.rest = pmi.unspecified.iter().map(rest).collect();
     }
+    // A datum of targets alone is there where it has a target.
+    let on_targets: BTreeSet<&str> = pmi.on_targets.iter().map(String::as_str).collect();
+    let on_targets = pmi
+        .targets
+        .iter()
+        .filter_map(|t| on_targets.get(t.datum.as_str()));
+    let on_targets = on_targets.copied().filter(|letters| !letters.is_empty());
     let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
     let mut seen = Seen {
-        bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
+        there: There::of(part),
         figures,
         records: [
             pmi.datums.len(),
@@ -53,6 +61,7 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
             .iter()
             .map(|d| d.letters.as_str())
             .chain(of_sizes)
+            .chain(on_targets)
             .collect(),
         datums: BTreeSet::new(),
         targets: BTreeSet::new(),
@@ -83,24 +92,52 @@ enum Bare<'a> {
     Rest(&'a [On]),
 }
 
-/// That `on` has an entity in the file: every face of the part's `bodies` has, and the edges and
-/// vertices its faces' loops run on, which each body has with it.
-pub(crate) fn written(bodies: &[(&Brep, Named)], on: &On) -> Check {
-    let not = || PmiCause::NotWritten { item: on.clone() };
-    let (b, named) = bodies.get(on.body).ok_or_else(not)?;
-    let written = match &on.item {
-        Item::Face(f) => b.face(*f).is_some(),
-        Item::Edge(e) => named.edges.contains(e),
-        Item::Vertex(v) => named.vertices.contains(v),
-        Item::Centre(_) | Item::CentreOf(_) => return Err(PmiCause::CentreNotAlone),
-    };
-    if written { Ok(()) } else { Err(not()) }
+/// What a part has for its PMI to be on.
+pub(crate) struct There<'a> {
+    /// Its bodies, with their edges and vertices that can have an entity.
+    bodies: Vec<(&'a Brep, Named)>,
+    /// How many items of construction geometry it has.
+    construction: usize,
+    /// How many curves each of its sets has.
+    curves: Vec<usize>,
+}
+
+impl<'a> There<'a> {
+    pub fn of(part: &Part<'a>) -> Self {
+        let bodies = part.bodies.iter();
+        Self {
+            bodies: bodies.map(|b| (b.body, writable(b.body))).collect(),
+            construction: part.construction.len(),
+            curves: part.curves.iter().map(|set| set.curves.len()).collect(),
+        }
+    }
+
+    /// That `on` has an entity in the file: every face of the part's bodies has, the edges and
+    /// vertices its faces' loops run on, which each body has with it, and all that is in the part's
+    /// own lists.
+    pub fn written(&self, on: &On) -> Check {
+        let not = || PmiCause::NotWritten { item: on.clone() };
+        let body = || self.bodies.get(on.body).ok_or_else(not);
+        let written = match on.item {
+            Item::Face(f) => body()?.0.face(f).is_some(),
+            Item::Edge(e) => body()?.1.edges.contains(&e),
+            Item::Vertex(v) => body()?.1.vertices.contains(&v),
+            Item::Centre(_) | Item::CentreOf(_) => {
+                body()?;
+                return Err(PmiCause::CentreNotAlone);
+            }
+            Item::Construction(k) => k < self.construction,
+            Item::Curves(k) => k < self.curves.len(),
+            Item::Curve { set, curve } => self.curves.get(set).is_some_and(|n| curve < *n),
+        };
+        if written { Ok(()) } else { Err(not()) }
+    }
 }
 
 /// What the records are checked against, and what those checked so far establish.
 struct Seen<'a, 'p> {
-    /// The part's bodies, with their edges and vertices that can have an entity.
-    bodies: Vec<(&'a Brep, Named)>,
+    /// What the part has.
+    there: There<'a>,
     /// Whether a target's area or length is stated.
     figures: bool,
     /// How many datums, dimensions, tolerances, datum targets, tolerances of the whole part and
@@ -120,7 +157,7 @@ impl<'p> Seen<'_, 'p> {
         if items.is_empty() {
             return Err(PmiCause::NoItems);
         }
-        items.iter().try_for_each(|on| written(&self.bodies, on))
+        items.iter().try_for_each(|on| self.there.written(on))
     }
 
     /// The items of a feature, or centres and nothing else.
@@ -129,7 +166,7 @@ impl<'p> Seen<'_, 'p> {
             return self.items(items);
         }
         items.iter().try_for_each(|on| {
-            let brep = self.bodies.get(on.body).map(|b| b.0);
+            let brep = self.there.bodies.get(on.body).map(|b| b.0);
             centre::of(brep, on).map(|_| ())
         })
     }
@@ -306,7 +343,7 @@ impl<'p> Seen<'_, 'p> {
         super::tolerance::modifiers_fit(t, on)?;
         // A plane lies beside the representation of a body, and one without a face has none.
         let shown = |b: &(&Brep, Named)| b.0.faces().next().is_some();
-        if !t.affected_planes.is_empty() && !self.bodies.iter().any(shown) {
+        if !t.affected_planes.is_empty() && !self.there.bodies.iter().any(shown) {
             return Err(PmiCause::NoItems);
         }
         let zone = t.zone_with_datum.as_ref();

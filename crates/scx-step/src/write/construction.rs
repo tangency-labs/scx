@@ -69,8 +69,15 @@ impl Construction<'_> {
     }
 }
 
-/// Tie the list to the part's shape, even when that shape has no bodies. These items
-/// have no PMI owner and need no shape aspect or presentation.
+/// The items written, by their places in the part's list, and the representation that has them.
+#[derive(Default)]
+pub(super) struct Out {
+    pub rep: Option<u64>,
+    pub items: Vec<u64>,
+}
+
+/// Tie the list to the part's shape, even when that shape has no bodies. An item needs no shape
+/// aspect or presentation; PMI on one names it here.
 pub(super) fn write(
     w: &mut Writer,
     part: usize,
@@ -78,9 +85,9 @@ pub(super) fn write(
     shape: u64,
     ctx: u64,
     stop: &Stop,
-) -> Result<(), WriteError> {
+) -> Result<Out, WriteError> {
     if items.is_empty() {
-        return Ok(());
+        return Ok(Out::default());
     }
     let mut ids = Vec::with_capacity(items.len());
     for (item, entry) in items.iter().enumerate() {
@@ -93,8 +100,8 @@ pub(super) fn write(
             error: Box::new(error),
         })?);
     }
-    supplemental(w, shape, ctx, &ids)?;
-    Ok(())
+    let rep = Some(supplemental(w, shape, ctx, &ids)?);
+    Ok(Out { rep, items: ids })
 }
 
 /// A list beside the shape, also used for the geometry identified with a PMI aspect.

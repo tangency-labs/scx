@@ -123,6 +123,8 @@ pub enum Unsaid {
     Elements,
     /// The one centre of several faces, but for a distance to that of one whole cylinder.
     CentreOfFaces,
+    /// An item of the part itself: its construction geometry or a free curve.
+    PartGeometry,
     /// A path a dimension is measured along.
     Path,
     /// That a dimension has no value.
@@ -155,6 +157,7 @@ impl Unsaid {
             Self::UpperLimit => "an upper limit of the tolerance",
             Self::Elements => "elements of several items",
             Self::CentreOfFaces => "the one centre of several faces",
+            Self::PartGeometry => "construction geometry or a free curve",
             Self::Path => "a path the dimension is measured along",
             Self::NoValue => "a dimension without a value",
             Self::Bound => "a value that is itself a limit",

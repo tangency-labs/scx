@@ -26,6 +26,9 @@ pub struct Pmi<I> {
     pub tolerances: Vec<Tolerance<I>>,
     /// Its datum targets.
     pub targets: Vec<Target<I>>,
+    /// The letters of the datums without a feature, which their targets alone establish (RP 4.1
+    /// §6.6). Such a datum is no record of its own: it is there as long as one of its targets is.
+    pub on_targets: Vec<String>,
     /// Its text notes.
     pub notes: Vec<Note<I>>,
     /// Surface texture and hardness on the faces the file names. Read only.
@@ -51,6 +54,7 @@ impl<I> Default for Pmi<I> {
             dimensions: Vec::new(),
             tolerances: Vec::new(),
             targets: Vec::new(),
+            on_targets: Vec::new(),
             notes: Vec::new(),
             surfaces: Vec::new(),
             general: Vec::new(),
@@ -110,6 +114,7 @@ impl<I> Pmi<I> {
         let mut out = Pmi {
             standard: self.standard.clone(),
             general: self.general.clone(),
+            on_targets: self.on_targets.clone(),
             ..Pmi::default()
         };
         let mut left = Vec::new();

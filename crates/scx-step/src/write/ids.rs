@@ -460,6 +460,12 @@ impl<'a, 'p> There<'a, 'p> {
                             on: on.clone(),
                         });
                     }
+                    (Item::Construction(_) | Item::Curves(_) | Item::Curve { .. }, _) => {
+                        return Err(IdCause::Geometry {
+                            part,
+                            on: on.clone(),
+                        });
+                    }
                     (_, None) => false,
                     (Item::Face(f), Some(b)) => b.body.face(*f).is_some(),
                     (Item::Edge(e), Some(_)) => {

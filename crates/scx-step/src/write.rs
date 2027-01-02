@@ -598,8 +598,8 @@ pub struct Part<'a> {
     pub children: Vec<Child<'a>>,
     /// Its user attributes, which [`crate::attributes`] reads back.
     pub attributes: Vec<Attribute<'a>>,
-    /// Its semantic PMI ([`crate::pmi`]) on its bodies' items, written after its
-    /// representations. A record that does not write is left out and listed, or refuses the
+    /// Its semantic PMI ([`crate::pmi`]) on its bodies' items and on its construction geometry and
+    /// curves ([`On::of_part`](crate::pmi::On::of_part)), written after its representations. A record that does not write is left out and listed, or refuses the
     /// whole file ([`WriteOptions::unwritable`]); the empty default writes nothing.
     pub pmi: Pmi<On>,
 }
@@ -1726,7 +1726,7 @@ fn instances(
     let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();
     for &pi in &order {
         if let Some(p) = parts.get(pi) {
-            let mut checked = pmi::check(&p.bodies, &p.pmi, opts.validation.is_some());
+            let mut checked = pmi::check(p, opts.validation.is_some());
             checked.within_own(&p.pmi, first);
             refused(pi, &checked)?;
             pmi::needs(pi, &p.pmi, &checked.records, first, &mut needs);
@@ -1764,7 +1764,7 @@ fn instances(
     let mut view_names: BTreeSet<&str> = BTreeSet::new();
     for (&pi, drawn) in &mut held_drawn {
         if let (Some(p), Some(held)) = (parts.get(pi), held.get(&pi)) {
-            drawn.check(&p.bodies, &p.pmi, &held.records, zone, &mut view_names);
+            drawn.check(p, &held.records, zone, &mut view_names);
             refused_drawn(pi, drawn)?;
             drawn.needs(pi, &mut needs);
         }
@@ -1967,7 +1967,7 @@ fn instances(
                 item: construction_left,
             },
         )?;
-        construction::write(&mut w, pi, &p.construction, srep, ctx, cx.stop)?;
+        let constructed = construction::write(&mut w, pi, &p.construction, srep, ctx, cx.stop)?;
         identified.part(pi, d, pds);
         for slot in [
             (&mut pd, d),
@@ -2199,7 +2199,8 @@ fn instances(
                 v.push(written.vertices.iter().map(|&(e, id, _)| (e, id)).collect());
             }
         }
-        let sets = curves.write(&mut w, pi, &p.curves, cx.stop)?;
+        let curve_sets = curves.write(&mut w, pi, &p.curves, cx.stop)?;
+        let sets = curve_sets.iter().map(|set| set.id).collect();
         let mut reps = [None; 4];
         for (slot, (kind, list)) in reps.iter_mut().zip([
             ("ADVANCED_BREP_SHAPE_REPRESENTATION", solids),
@@ -2377,7 +2378,10 @@ fn instances(
                 ctx,
                 solid_rep,
                 sheet_rep,
+                wire_rep,
                 bodies: &bodies,
+                construction: &constructed,
+                curves: &curve_sets,
             };
             let mut checks = checks.remove(&pi);
             if let Some((checks, _)) = &checks {

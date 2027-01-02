@@ -481,7 +481,12 @@ datum (`A1`'s `1`) and a `TargetKind`:
   optional `movable` direction (§6.6.4).
 - **Explicit** (`DATUM_TARGET`, §6.6.2): `Area` or `Curve` with the items its usages name.
   Their geometry is supplemental, so they are read only: the writer refuses them
-  (`step_pmi_target_geometry`), as the only supplemental geometry it writes is a centre's axis.
+  (`step_pmi_target_geometry`).
+
+A datum may have no feature and be established by its targets alone (NIST ctc_02: A, B, C and K).
+The reader names its letters in `Pmi::on_targets`, and the writer makes the `DATUM` with the first
+of its targets that writes. It is no record of its own. Without a target left it is gone, and what
+names it goes too. Letters that neither a datum, a size nor `on_targets` gives stay unknown.
 
 The writer writes each placed target after the datums and sizes (it relates to its `DATUM` by a
 `SHAPE_ASPECT_RELATIONSHIP` named `datum target`), its placement and sizes in the
@@ -1449,6 +1454,22 @@ no named face (`NotFaces`).
 Until a public mapping is verified, STEP export lists each omitted
 `Record::Surface` with `PmiCause::SurfaceMapping` or refuses it in strict mode.
 An independent semantic note can still be written as a note.
+
+## Records on construction geometry and free curves (12-30, scx issue 933)
+
+`Item::Construction`, `Item::Curves` and `Item::Curve` name a place in `Part::construction` and
+`Part::curves`. `On::of_part` makes an `On` of one, on no body. The writer names the entity the item
+was written as, with the representation that lists it (RP 4.1 §6.8), so the file has it once. An
+index past the end of its list is `PmiCause::NotWritten`, before the file is begun, and takes with it
+what rests on the record. The validation properties state no area for such an item. With a free curve
+in the feature they state no length either: that of the edges alone would be too little. A
+persistent identifier on one is refused (`step_id_geometry`).
+
+`on_items` puts a file's records on the bodies and on such items. The caller says which place each
+entity has in the lists it makes of the import, since it is the caller who makes them. The corpus
+names single members of a set, not the set: eight datum targets of ctc_02 are on one point each, two
+dimensions and two tolerances of stc_09 on one trimmed curve each. The writer's sets hold curves
+alone, so a point of a set is written as construction geometry. Both files come back that way.
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.

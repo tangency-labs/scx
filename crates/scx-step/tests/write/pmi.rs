@@ -29,6 +29,8 @@ mod documents;
 mod drawn;
 #[path = "edition.rs"]
 pub(super) mod edition;
+#[path = "geometry.rs"]
+mod geometry;
 #[path = "ids.rs"]
 mod ids;
 #[path = "left_out.rs"]
@@ -401,6 +403,7 @@ fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
                 .filter(|x| x.0 == v)
                 .map(|x| FileItem::Vertex(x.1))
                 .collect(),
+            Item::Construction(_) | Item::Curves(_) | Item::Curve { .. } => return Err(()),
         })
     });
     assert!(left.is_empty());
@@ -525,7 +528,9 @@ fn the_pmi_of_a_write_comes_back_on_the_imported_bodies_and_writes_again() {
                 .filter(|x| x.1 == f)
                 .map(|x| FileItem::Face(x.0))
                 .collect(),
-            Item::CentreOf(_) => unreachable!("none is written here"),
+            Item::CentreOf(_) | Item::Construction(_) | Item::Curves(_) | Item::Curve { .. } => {
+                unreachable!("none is written here")
+            }
             &Item::Centre(f) => b
                 .faces
                 .iter()

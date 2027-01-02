@@ -1797,6 +1797,15 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
             }),
             Unsaid::CentreOfFaces,
         ),
+        // Of the part's own items the document has none.
+        (
+            with(&|t| t.items = vec![On::of_part(Item::Construction(0))]),
+            Unsaid::PartGeometry,
+        ),
+        (
+            with(&|t| t.items.push(On::of_part(Item::Curve { set: 0, curve: 0 }))),
+            Unsaid::PartGeometry,
+        ),
         // Of a frame below it, too.
         (
             with(&|t| {

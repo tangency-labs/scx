@@ -218,6 +218,12 @@ impl CurveUse<'_> {
     }
 }
 
+/// A set written, with its curves by their places in it.
+pub(super) struct SetOut {
+    pub id: u64,
+    pub curves: Vec<u64>,
+}
+
 /// What the reader follows across all parts. Each use has its own trim, so it pays
 /// for its basis even where another use has the same one.
 #[derive(Default)]
@@ -233,7 +239,7 @@ impl Counts {
         part: usize,
         sets: &[CurveSet<'_>],
         stop: &Stop,
-    ) -> Result<Vec<u64>, WriteError> {
+    ) -> Result<Vec<SetOut>, WriteError> {
         let mut ids = Vec::new();
         for (set, given) in sets.iter().enumerate() {
             let at = |curve, cause| WriteError::Curve {
@@ -265,7 +271,10 @@ impl Counts {
                 members.push(entry.write(w).map_err(|e| at(Some(i), e))?);
             }
             let item = Instance::simple("GEOMETRIC_CURVE_SET", vec![s(given.name), refs(&members)]);
-            ids.push(w.add_distinct(item).map_err(|e| at(None, e.into()))?);
+            ids.push(SetOut {
+                id: w.add_distinct(item).map_err(|e| at(None, e.into()))?,
+                curves: members,
+            });
         }
         Ok(ids)
     }

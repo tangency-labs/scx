@@ -13,7 +13,8 @@ pub enum Material {
     Least,
 }
 
-/// A datum feature and the datum it establishes.
+/// A datum feature and the datum it establishes. A datum without a feature is in
+/// [`Pmi::on_targets`](super::Pmi::on_targets).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Datum<I> {
     /// The datum's letters (`A`, `AB`).

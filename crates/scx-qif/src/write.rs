@@ -199,6 +199,7 @@ impl Requirements {
                 dimensions: Vec::new(),
                 tolerances: Vec::new(),
                 targets: Vec::new(),
+                on_targets: Vec::new(),
                 notes: Vec::new(),
                 general: Vec::new(),
                 overall: Vec::new(),

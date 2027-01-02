@@ -83,7 +83,8 @@ them.
   A construction axis along the line belongs to `Part::construction`. It shares the
   line's origin and direction and has no end points or edges of its own.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
-  PMI (dimensions, tolerances and datums). A modifier may be a plain enumeration word.
+  PMI (dimensions, tolerances and datums), on faces, edges and vertices, on the part's
+  construction geometry and on its free curves. A modifier may be a plain enumeration word.
   If the file supplies a type, the reader checks it against the attribute. For example,
   `MAXIMUM_MATERIAL_REQUIREMENT` can occur on both a tolerance and a datum reference.
   Swapping their types leaves the affected modifier out and reports the word and supplied

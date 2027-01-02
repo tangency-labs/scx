@@ -363,6 +363,110 @@ fn a_datum_with_no_target_left_is_left_out() {
     );
 }
 
+/// A datum its targets alone establish has a `DATUM` and no feature, whose targets relate to it, and
+/// the file counts it among its datums. With one of them gone it is another datum, and with all of
+/// them there is none: what names it goes too. Letters nobody declares so stay unknown.
+#[test]
+fn a_datum_of_targets_alone_is_there_as_long_as_one_of_them_is() {
+    let b = [block([0.0; 3], [10.0, 8.0, 3.0])];
+    let top = on(0, Item::Face(plane(&b[0], 2, 3.0)));
+    let point = |id: &str, x, on: On| Target {
+        datum: "A".into(),
+        id: id.into(),
+        kind: TargetKind::Placed {
+            shape: TargetShape::Point,
+            at: at([x, 3.0, 3.0]),
+            on: vec![on],
+            movable: None,
+        },
+    };
+    let frame = |name: &str, datums| {
+        let items = vec![top.clone()];
+        let kind = ToleranceKind::Parallelism;
+        tol(kind, name, 0.05, Zone::Width, None, datums, items)
+    };
+    let given = |first: &On, second: &On| Pmi {
+        tolerances: vec![frame("F1", vec![to("A", None)])],
+        targets: vec![
+            point("1", 1.0, first.clone()),
+            point("2", 8.0, second.clone()),
+        ],
+        on_targets: vec!["A".into()],
+        ..Pmi::default()
+    };
+    let w = left_out(&b, &given(&top, &top));
+    assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+    assert_eq!(stated(&w, Count::Datums), 1);
+    assert_eq!(stated(&w, Count::DatumTargets), 2);
+    let ex = &w.clone().into_parts().0.exchange;
+    let [(datum, _)] = named(ex, "DATUM")[..] else {
+        panic!("one datum")
+    };
+    assert!(named(ex, "DATUM_FEATURE").is_empty());
+    let relating = named(ex, "SHAPE_ASPECT_RELATIONSHIP").into_iter();
+    let relating = relating.filter(|(_, r)| rid(&r.params()[3]) == datum);
+    let relating: Vec<u64> = relating.map(|(_, r)| rid(&r.params()[2])).collect();
+    let targets = named(ex, "PLACED_DATUM_TARGET_FEATURE").into_iter();
+    assert_eq!(relating, targets.map(|t| t.0).collect::<Vec<_>>());
+    let read = read_pmi(ex);
+    assert_eq!(counts::check(ex, &read).mismatches, []);
+    let got = reread(&w);
+    assert_eq!((got.datums.len(), got.targets.len()), (0, 2));
+    assert_eq!(got.on_targets, ["A"]);
+    assert_eq!(got.tolerances[0].datums, [to("A", None)]);
+
+    let gone = on(7, top.item.clone());
+    let not_written = |k| {
+        let item = gone.clone();
+        pmi_left(Record::Target(k), PmiCause::NotWritten { item })
+    };
+    let letters = || "A".to_owned();
+    let cause = PmiCause::DatumTargetLeftOut { letters: letters() };
+    let one = left_out(&b, &given(&top, &gone));
+    let want = [
+        not_written(1),
+        pmi_left(Record::Tolerance(0), cause),
+        set_left("A", 2, 1),
+    ];
+    assert_eq!(one.omitted, want);
+    assert_eq!(stated(&one, Count::Datums), 1);
+    // One without a datum keeps the file from being empty of PMI.
+    let mut pmi = given(&gone, &gone);
+    pmi.tolerances.push(Tolerance {
+        kind: ToleranceKind::Flatness,
+        ..frame("F2", vec![])
+    });
+    let none = left_out(&b, &pmi);
+    let cause = PmiCause::DatumLeftOut { letters: letters() };
+    let want = [
+        not_written(0),
+        not_written(1),
+        pmi_left(Record::Tolerance(0), cause),
+        set_left("A", 2, 0),
+    ];
+    assert_eq!(none.omitted, want);
+    assert_eq!(stated(&none, Count::Datums), 0);
+
+    // Not declared: a target and a frame name letters nobody gives. Declared without a target:
+    // so does the frame.
+    let unknown = |record| pmi_left(record, PmiCause::UnknownDatum { letters: letters() });
+    let mut undeclared = given(&top, &top);
+    undeclared.on_targets.clear();
+    let whole = |records| (0, Omitted::WholePmi { records });
+    let want = [
+        whole(3),
+        unknown(Record::Target(0)),
+        unknown(Record::Target(1)),
+        unknown(Record::Tolerance(0)),
+        set_left("A", 2, 0),
+    ];
+    assert_eq!(left_out(&b, &undeclared).omitted, want);
+    let mut bare = given(&top, &top);
+    bare.targets.clear();
+    let want = [whole(1), unknown(Record::Tolerance(0))];
+    assert_eq!(left_out(&b, &bare).omitted, want);
+}
+
 /// Every edge and vertex of a body can be asked for: a record on one either is in the file, on
 /// the entity the write gives for it, or is listed. A collapsed edge has none; a whole sphere's
 /// seam has one for the record alone.
