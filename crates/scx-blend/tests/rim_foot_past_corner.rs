@@ -104,7 +104,7 @@ pub(crate) fn blended(
 }
 
 /// [`blended`] under `settings`.
-fn under(
+pub(crate) fn under(
     body: &Brep,
     edges: Vec<EdgeId>,
     (size, section): (f64, Section),
@@ -142,7 +142,7 @@ pub(crate) fn part(rim: Rim, seam: f64) -> (Brep, Vec<EdgeId>) {
 }
 
 /// The edges of `rim` on the top of `body`.
-fn ring(body: &Brep, rim: Rim) -> Vec<EdgeId> {
+pub(crate) fn ring(body: &Brep, rim: Rim) -> Vec<EdgeId> {
     let Rim { big, r, a, h, .. } = rim;
     edges(body, |q| {
         (fmath::hypot(q.x - big - a, q.y - h) - r).abs() < 1e-6 && (q.z - TOP).abs() < 1e-7
@@ -150,7 +150,7 @@ fn ring(body: &Brep, rim: Rim) -> Vec<EdgeId> {
 }
 
 /// `rounded` with the hole or boss of `rim`.
-fn bored(rounded: &Brep, rim: Rim, seam: f64) -> Brep {
+pub(crate) fn bored(rounded: &Brep, rim: Rim, seam: f64) -> Brep {
     let Rim { of, big, r, a, h } = rim;
     let round = |z: f64, height: f64| {
         let doc = Document::default();
@@ -584,7 +584,7 @@ fn a_rims_foot_changes_with_another_edge_asked() {
 
 /// The block of [`part`] with a corner that is no circle: a cubic across it, its middle poles 0.8 of
 /// `big` along the flats, extruded as a spline.
-fn spline_corner(big: f64) -> Brep {
+pub(crate) fn spline_corner(big: f64) -> Brep {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
     // the profile's (height, x)
@@ -619,7 +619,7 @@ fn spline_corner(big: f64) -> Brep {
 
 /// Which faces of a part are written as splines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Splines {
+pub(crate) enum Splines {
     /// The side the rim ends on.
     Side,
     /// The flat top.
@@ -632,7 +632,7 @@ enum Splines {
 }
 
 /// `body` with those of its faces as splines, the same places to the last digit but for rounding.
-fn as_splines(body: &Brep, which: Splines) -> Brep {
+pub(crate) fn as_splines(body: &Brep, which: Splines) -> Brep {
     let picked = |f: &scx_brep::Face<'_>| match f.surface() {
         Surface::Plane(p) => {
             let (o, z) = (p.frame().origin(), p.frame().z().as_vec());

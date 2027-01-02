@@ -26,7 +26,10 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
-use crate::rim_foot_past_corner::{Of, Rim, SECTIONS, TOP, blended, edges, moved, part};
+use crate::rim_foot_past_corner::{
+    Of, Rim, SECTIONS, Splines, TOP, as_splines, blended, bored, edges, moved, part, ring,
+    spline_corner, under,
+};
 
 /// The shape of the issue.
 const HOLE: Rim = Rim {
@@ -390,5 +393,54 @@ fn a_rims_foot_back_on_less_than_it_takes_ends_in_the_budget() {
         assert!(enough(full) && !enough(full - 1), "{full} of {work}");
         let e = within(most, true).0.unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Cancelled, "{section:?}: {e:?}");
+    }
+}
+
+/// The hole and the boss with some of their faces written as splines, and read as the planes and
+/// cylinders they are or not: each blend takes what it takes on the drawn part. Over a round written as
+/// a spline the way back was not looked for, and the blend was refused.
+#[test]
+fn a_rims_foot_is_back_beside_splines() {
+    use Splines::{All, Round, Side, Top, Wall};
+    for (of, truths) in [
+        (Of::Hole, [41.767_944, 17.230_145]),
+        (Of::Boss, [41.753_556, 17.201_351]),
+    ] {
+        let rim = Rim { of, ..HOLE };
+        let drawn = part(rim, 90.0).0;
+        for which in [Side, Top, Round, Wall, All] {
+            let body = as_splines(&drawn, which);
+            for off in [false, true] {
+                let settings = Settings::new().with_geometry_promotion_disabled(off);
+                for (section, truth) in SECTIONS.into_iter().zip(truths) {
+                    let what = format!("{of:?} {which:?} {section:?}, promotion off {off}");
+                    let out = under(&body, ring(&body, rim), (2.3, section), &settings)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let got = moved(of, &body, &out);
+                    assert!((got - truth).abs() < 3e-5, "{what}: {got}, not {truth}");
+                }
+            }
+        }
+    }
+}
+
+/// A corner that is no circle, a true spline: the foot goes over it and is back before the side.
+#[test]
+fn a_rims_foot_is_back_beside_a_spline_corner() {
+    for (of, truths) in [
+        (Of::Hole, [41.762_349, 17.215_387]),
+        (Of::Boss, [41.759_279, 17.209_576]),
+    ] {
+        let rim = Rim { of, ..HOLE };
+        let body = bored(&spline_corner(rim.big), rim, 90.0);
+        for (section, truth) in SECTIONS.into_iter().zip(truths) {
+            let out = blended(&body, ring(&body, rim), (2.3, section), Proofs::Prove)
+                .unwrap_or_else(|e| panic!("{of:?} {section:?}: {e:?}"));
+            let got = moved(of, &body, &out);
+            assert!(
+                (got - truth).abs() < 3e-5,
+                "{of:?} {section:?}: {got}, not {truth}"
+            );
+        }
     }
 }

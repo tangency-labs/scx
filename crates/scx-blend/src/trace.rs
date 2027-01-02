@@ -18210,7 +18210,6 @@ impl<'a> Tracer<'a> {
             {
                 creeps = true;
             }
-            //
             // A piece that has to come back before the chain's end is read so too, inside the edge as
             // well (#3416): round a face that curves away the ball's path turns along the edge's
             // planes, and it does not come back past there.
