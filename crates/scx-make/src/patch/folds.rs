@@ -491,11 +491,18 @@ pub fn surface_turns_back(
             cells.extend(cell.quarters());
             continue;
         }
-        if let Some(uv) = turn_in(s, cell, size, budget, stop)? {
-            return Ok(Some(uv));
+        let found = turn_in(s, cell, size, budget, stop)?;
+        if found.is_some() {
+            return Ok(found);
         }
     }
     Ok(None)
+}
+
+/// The middle of a cell.
+const fn middle(c: &Cell) -> [f64; 2] {
+    let [u0, u1, v0, v1] = c.rect;
+    [f64::midpoint(u0, u1), f64::midpoint(v0, v1)]
 }
 
 /// Where in the last cell `cell` the surface turns. Its normals oppose, no direction has all of them
@@ -509,10 +516,6 @@ fn turn_in(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, PatchError> {
-    let middle = |c: &Cell| {
-        let [u0, u1, v0, v1] = c.rect;
-        [f64::midpoint(u0, u1), f64::midpoint(v0, v1)]
-    };
     let knots = s.knots(ParamAxis::U).len() + s.knots(ParamAxis::V).len();
     let whole = middle(&cell);
     let mut cells = vec![cell];

@@ -31,9 +31,9 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{
     GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon, gordon_or_flat,
-    loft_curves, seamed, tube,
+    loft_curves, seamed, surface_turns_back, tube,
 };
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -907,50 +907,169 @@ fn cubic_across(four: &[PatchSide; 4], t: f64) -> PatchSide {
     PatchSide::new(Curve::Nurbs(Arc::new(c.unwrap())), whole)
 }
 
-/// A network whose surface turns back on itself is refused by name (#4531): two weighted splines
-/// with an arc close over each, and one or two cubics across. With a third across it does not turn
-/// back, and builds. The second network's folds the full check left undecided.
-#[test]
-fn a_network_that_turns_back_is_refused() {
-    let mild = [1.0, 0.7, 1.3, 0.8, 1.0];
-    let wide = [
-        weighted(8.0, 0.0, mild),
-        arc(2.0, 9.0, -1.2, 1.2),
-        weighted(8.0, 15.0, mild),
-        arc(16.0, 9.0, -1.2, 1.2),
-    ];
-    let narrow = [
+/// Two splines of weights `w` at the heights 0 and 15, an arc of radius 9 and `h` rad each way close
+/// over each.
+fn close_pairs(w: [f64; 5], h: f64) -> [PatchSide; 4] {
+    [
+        weighted(8.0, 0.0, w),
+        arc(2.0, 9.0, -h, h),
+        weighted(8.0, 15.0, w),
+        arc(16.0, 9.0, -h, h),
+    ]
+}
+
+const MILD: [f64; 5] = [1.0, 0.7, 1.3, 0.8, 1.0];
+
+/// An arc, a spline and two arcs, whose sides come within 0.45 mm of each other.
+fn narrow_four() -> [PatchSide; 4] {
+    [
         arc(0.0, 9.0, -0.2, 0.2),
-        weighted(8.0, 7.5, [1.0, 0.3, 3.0, 0.3, 1.0]),
+        weighted(8.0, 7.5, MILD),
         arc(15.0, 9.0, -0.2, 0.2),
         arc(22.0, 6.0, -0.2, 0.2),
-    ];
+    ]
+}
+
+/// A network whose surface turns back on itself with its sections at their places by length is placed
+/// again (#4531): through the four of [`close_pairs`] where the cubic through the crossings is the
+/// curve across, and through an arc, a spline and two arcs, whose sides come within 0.45 mm, with the
+/// end intervals halved. With a third curve across the first does not turn back.
+#[test]
+fn a_network_that_turns_back_is_placed_again() {
+    let wide = close_pairs(MILD, 1.2);
+    let narrow = narrow_four();
     for (four, across) in [
         (&wide, &[0.0][..]),
         (&wide, &[1.0]),
         (&wide, &[0.5]),
         (&wide, &[0.0, 1.0]),
+        (&wide, &[0.0, 0.5, 1.0]),
+        (&narrow, &[0.5]),
+        (&narrow, &[0.0, 1.0]),
         (&narrow, &[0.0, 0.5, 1.0]),
     ] {
         let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(four, t)).collect();
-        let why = refusal(four, &vs);
+        let (_, faces) = made(four, &vs);
+        all_within(&faces);
+    }
+}
+
+/// How the curve across is written is no part of the surface that is placed again: run at another
+/// pace by its weights, or cut by knots it does not need, it gives the same points.
+#[test]
+fn a_network_placed_again_does_not_read_how_a_side_is_written() {
+    let wide = close_pairs(MILD, 1.2);
+    for (four, at) in [(&wide, 0.0), (&wide, 0.5), (&narrow_four(), 0.5)] {
+        let plain = cubic_across(four, at);
+        let Curve::Nurbs(c) = &plain.curve else {
+            panic!("a cubic");
+        };
+        let weights = vec![1.0, 3.0, 9.0, 27.0];
+        let paced = NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), Some(weights));
+        let cut = c.insert_knot(0.3, 1).unwrap().insert_knot(0.71, 3).unwrap();
+        let (a, _) = made(four, core::slice::from_ref(&plain));
+        for other in [paced.unwrap(), cut] {
+            let other = PatchSide::new(Curve::Nurbs(Arc::new(other)), plain.interval);
+            let (b, _) = made(four, &[other]);
+            for (u, v) in grid() {
+                let off = self::at(&a, u, v).distance(self::at(&b, u, v));
+                assert!(off < 1e-5, "{at}: {off} at {u} {v}");
+            }
+        }
+    }
+}
+
+/// Nor is the order the curves are given in, or the way round one is drawn.
+#[test]
+fn a_network_placed_again_does_not_read_the_order_of_its_curves() {
+    let wide = close_pairs(MILD, 1.2);
+    for (four, across) in [
+        (&wide, &[0.0][..]),
+        (&wide, &[0.5]),
+        (&wide, &[0.0, 1.0]),
+        (&narrow_four(), &[0.5]),
+        (&narrow_four(), &[0.0, 1.0]),
+    ] {
+        let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(four, t)).collect();
+        let (a, _) = made(four, &vs);
+        let mut back = four.clone();
+        back.reverse();
+        let turned: Vec<PatchSide> = vs
+            .iter()
+            .map(|side| {
+                let Curve::Nurbs(c) = &side.curve else {
+                    panic!("a cubic");
+                };
+                let points = c.points().iter().rev().copied().collect();
+                let c = NurbsCurve::new(c.knot_vector().clone(), points, None).unwrap();
+                PatchSide::new(Curve::Nurbs(Arc::new(c)), side.interval)
+            })
+            .collect();
+        for (us, vs, turns) in [(&back, &vs, false), (four, &turned, true)] {
+            let (b, _) = made(us, vs);
+            for (u, v) in grid() {
+                let other = at(&b, u, if turns { 1.0 - v } else { v });
+                let off = at(&a, u, v).distance(other);
+                assert!(off < 1e-5, "{across:?} {turns}: {off} at {u} {v}");
+            }
+        }
+    }
+}
+
+/// A budget that ends while a network is placed again is exhausted, not a network that turns back: with
+/// more it is built. Its cost is enough and one unit less is not, with one curve across, with two, and
+/// for a network that every place turns back.
+#[test]
+fn a_budget_that_ends_while_a_network_is_placed_again_is_exhausted() {
+    for (h, across) in [(1.2, &[0.5][..]), (1.2, &[0.0, 1.0]), (2.0, &[0.0])] {
+        let four = close_pairs(MILD, h);
+        let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(&four, t)).collect();
+        let mut cx = PlainCx::new();
+        let whole = gordon(&four, &vs, &mut cx.cx(&doc())).is_ok();
+        assert_eq!(whole, h < 2.0);
+        let cost = cx.charged();
+        let enough = gordon(&four, &vs, &mut PlainCx::with_budget(cost).cx(&doc()));
+        assert_eq!(enough.is_ok(), whole);
+        for grant in (1..16).map(|k| cost * k / 16).chain([cost - 1]) {
+            let got = gordon(&four, &vs, &mut PlainCx::with_budget(grant).cx(&doc()));
+            let got = got.map(|m| m.faces.us);
+            assert!(
+                matches!(got, Err(PatchError::Exhausted(_))),
+                "{h} {across:?} {grant} of {cost}: {got:?}"
+            );
+        }
+    }
+}
+
+/// A network whose surface turns back on itself from every place is refused by name: with wider arcs
+/// the curve across swings below the first section and back under sections that hardly differ, and
+/// with narrower ones its sides run over each other.
+#[test]
+fn a_network_that_turns_back_is_refused() {
+    for (h, across) in [
+        (2.0, &[0.0][..]),
+        (2.0, &[0.5]),
+        (2.0, &[0.0, 1.0]),
+        (0.1, &[0.5]),
+        (0.1, &[0.0, 0.5, 1.0]),
+    ] {
+        let four = close_pairs(MILD, h);
+        let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(&four, t)).collect();
+        let why = refusal(&four, &vs);
         assert!(
             matches!(why, PatchRefusal::SurfaceTurnsBack { .. }),
-            "{across:?}: {why:?}"
+            "{h} {across:?}: {why:?}"
         );
-        let got = gordon_or_flat(four, &vs, &mut PlainCx::new().cx(&doc())).map(|m| m.faces.us);
+        let got = gordon_or_flat(&four, &vs, &mut PlainCx::new().cx(&doc())).map(|m| m.faces.us);
         let why = got.expect_err("only a flat one is handed out");
         assert!(
             matches!(
                 why,
                 PatchError::Refused(PatchRefusal::SurfaceTurnsBack { .. })
             ),
-            "{across:?}: {why:?}"
+            "{h} {across:?}: {why:?}"
         );
     }
-    let three = [0.0, 0.5, 1.0].map(|t| cubic_across(&wide, t));
-    let (_, faces) = made(&wide, &three);
-    all_within(&faces);
 }
 
 /// Three parabolas of half width `a` one over the other bend on a radius of `a^2 / 20`, 0.0005 to
@@ -992,18 +1111,59 @@ fn a_network_over_a_tight_bend_is_built() {
     }
 }
 
-/// A strip 0.00015 to 0.00025 mm wide along one edge, 0.3 mm long, has its normal turned over: it is
-/// wider than the resolution and refused, with the curve across at the start, at the end, at both, and
-/// with the two families given the other way round.
+/// The weights of a spline that bends very sharply at its second and fourth points.
+const WILD: [f64; 5] = [1.0, 0.05, 20.0, 0.05, 1.0];
+
+/// A strip along one edge has its normal turned over. It is less than a thousandth of the surface
+/// wide, but wider than the resolution: refused, with the curve across at the start, at the end, at
+/// both, and with the two families given the other way round.
 #[test]
 fn a_narrow_strip_turned_over_is_refused() {
-    let wild = [1.0, 0.05, 20.0, 0.05, 1.0];
-    let four = [
-        weighted(8.0, 0.0, wild),
-        arc(2.0, 9.0, -0.35, 0.35),
-        weighted(8.0, 15.0, wild),
-        arc(16.0, 9.0, -0.35, 0.35),
-    ];
+    for (h, across) in [
+        (0.2, &[0.0][..]),
+        (0.2, &[1.0]),
+        (0.1, &[0.0]),
+        (0.35, &[0.0, 1.0]),
+    ] {
+        let four = close_pairs(WILD, h);
+        let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(&four, t)).collect();
+        for (us, vs) in [(&four[..], &vs[..]), (&vs[..], &four[..])] {
+            let why = refusal(us, vs);
+            let PatchRefusal::SurfaceTurnsBack { uv: [u, v] } = why else {
+                panic!("{h} {across:?}: {why:?}");
+            };
+            let edge = [u, 1.0 - u, v, 1.0 - v].into_iter().fold(1.0, f64::min);
+            assert!(edge < 1e-3, "{h} {across:?}: {u} {v}");
+        }
+    }
+}
+
+/// Where the sections can be placed so that there is no such strip, the network is built (#4531): the
+/// look for a turn finds none any more, and the full check finds nothing.
+#[test]
+fn a_narrow_strip_turned_over_is_placed_again() {
+    let four = close_pairs(WILD, 0.35);
+    for at in [0.0, 1.0] {
+        let across = cubic_across(&four, at);
+        let m = gordon(&four, &[across], &mut PlainCx::new().cx(&doc())).unwrap();
+        all_within(&m.faces);
+        let s = nurbs_of(&m.body, m.faces.face);
+        let turn = surface_turns_back(&s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(turn, None, "{at}");
+        let (d, mut plain) = (doc(), PlainCx::new());
+        let found = scx_check::check(&m.body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{at}: {found:?}"
+        );
+    }
+}
+
+/// Placed again, this network's surface bends smoothly by more than 140 degrees within 0.01 mm, where
+/// the full check finds that the sheet meets itself: it is no turn, and the network stays refused.
+#[test]
+fn a_network_placed_again_into_a_hairpin_stays_refused() {
+    let four = close_pairs(WILD, 1.2);
     for across in [&[0.0][..], &[1.0], &[0.0, 1.0]] {
         let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(&four, t)).collect();
         for (us, vs) in [(&four[..], &vs[..]), (&vs[..], &four[..])] {
@@ -1013,5 +1173,124 @@ fn a_narrow_strip_turned_over_is_refused() {
                 "{across:?}: {why:?}"
             );
         }
+    }
+}
+
+/// `side` at `k` times its size.
+fn sized(side: &PatchSide, k: f64) -> PatchSide {
+    match &side.curve {
+        Curve::Nurbs(c) => {
+            let points = c.points().iter().map(|p| p.map(|x| x * k)).collect();
+            let weights = c.weights().map(<[f64]>::to_vec);
+            let c = NurbsCurve::new(c.knot_vector().clone(), points, weights).unwrap();
+            PatchSide::new(Curve::Nurbs(Arc::new(c)), side.interval)
+        }
+        Curve::Circle(c) => {
+            let (z, r) = (c.frame().origin().z * k, c.radius().mm() * k);
+            arc(z, r, side.interval.min(), side.interval.max())
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Networks whose surface, placed again, folds (the first), folds and runs through itself (the second)
+/// or runs through itself where the full check finds nothing (the third), each with the places of its
+/// curves across; and one of narrow sides, whose answer once depended on its size.
+fn placed_into_itself() -> [([PatchSide; 4], Vec<f64>); 4] {
+    let cubic = |z: f64, points: [[f64; 2]; 5], weights: [f64; 5]| {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let c = NurbsCurve::new(
+            KnotVector::new(3, knots).unwrap(),
+            points.map(|[x, y]| [x, y, z]).to_vec(),
+            Some(weights.to_vec()),
+        );
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        PatchSide::new(Curve::Nurbs(Arc::new(c.unwrap())), whole)
+    };
+    let spline = |z: f64| weighted(8.0, z, MILD);
+    [
+        (
+            [
+                spline(0.0),
+                arc(2.0, 9.0, -1.2, 1.2),
+                arc(15.0, 9.0, -1.2, 1.2),
+                arc(16.0, 9.0, -1.2, 1.2),
+            ],
+            vec![0.5],
+        ),
+        (
+            [
+                arc(0.0, 9.0, -2.0, 2.0),
+                spline(2.0),
+                spline(15.0),
+                spline(16.0),
+            ],
+            vec![0.0, 1.0],
+        ),
+        (
+            [
+                cubic(
+                    0.0,
+                    [[5.5, -4.0], [5.5, -2.0], [6.0, 0.0], [7.5, 2.0], [8.0, 4.0]],
+                    [1.0, 1.0, 2.0, 1.0, 0.5],
+                ),
+                cubic(
+                    3.0,
+                    [[7.5, -4.0], [6.5, -2.0], [6.5, 0.0], [7.0, 2.0], [5.5, 4.0]],
+                    [0.5, 1.0, 1.0, 1.0, 1.0],
+                ),
+                cubic(
+                    14.0,
+                    [[7.5, -2.0], [6.0, -1.0], [6.5, 0.0], [7.5, 1.0], [5.5, 2.0]],
+                    [0.5, 2.0, 2.0, 1.0, 2.0],
+                ),
+                cubic(
+                    16.0,
+                    [[7.0, -6.0], [6.5, -3.0], [7.0, 0.0], [6.5, 3.0], [6.5, 6.0]],
+                    [1.0, 1.0, 2.0, 1.0, 1.0],
+                ),
+            ],
+            vec![1.0],
+        ),
+        (
+            [
+                arc(0.0, 9.0, -0.2, 0.2),
+                spline(2.0),
+                arc(15.0, 9.0, -0.2, 0.2),
+                arc(16.0, 9.0, -0.2, 0.2),
+            ],
+            vec![0.0, 1.0],
+        ),
+    ]
+}
+
+/// A surface placed again that folds or runs through itself is not handed out (#4531): these stay
+/// refused, at ten times the size too.
+#[test]
+fn a_network_placed_again_into_itself_stays_refused_at_every_size() {
+    for (i, (four, at)) in placed_into_itself().iter().enumerate() {
+        for k in [1.0, 10.0] {
+            let four = four.each_ref().map(|side| sized(side, k));
+            let vs: Vec<PatchSide> = at.iter().map(|&t| cubic_across(&four, t)).collect();
+            let why = refusal(&four, &vs);
+            assert!(
+                matches!(why, PatchRefusal::SurfaceTurnsBack { .. }),
+                "{i} at {k}: {why:?}"
+            );
+        }
+    }
+}
+
+/// One that is placed again and lies open is built at ten times the size too.
+#[test]
+fn a_network_is_placed_again_at_every_size() {
+    let wide = close_pairs(MILD, 1.2);
+    let vs = [0.0, 1.0].map(|t| cubic_across(&wide, t));
+    for k in [1.0, 10.0] {
+        let (us, vs) = (
+            wide.each_ref().map(|s| sized(s, k)),
+            vs.each_ref().map(|s| sized(s, k)),
+        );
+        all_within(&made(&us, &vs).1);
     }
 }

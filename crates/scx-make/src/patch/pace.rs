@@ -214,6 +214,11 @@ impl Pace {
         at.all(|(s, x)| (s - x).abs() * self.length <= zone)
     }
 
+    /// The curve's length.
+    pub(super) const fn length(&self) -> f64 {
+        self.length
+    }
+
     pub(super) fn share_at(&self, own: f64) -> f64 {
         Self::read(&self.own, &self.share, own)
     }

@@ -219,6 +219,7 @@ fn stretches(
 }
 
 /// What the network does to a closed curve: the maps of the rings and where their refits break.
+#[derive(Clone)]
 pub(super) struct Round {
     /// Each ring's map from the common parameter to its own.
     pub(super) maps: Vec<Monotone>,
@@ -941,6 +942,7 @@ fn network(
             paced,
             given: s.given.clone(),
         }),
+        maps: [None, None],
     })
 }
 
