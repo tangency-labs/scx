@@ -91,7 +91,7 @@ use crate::surface::offset_over;
 ///
 /// One rule for the whole set, chosen before a rail is read: where something may be left of one
 /// round, dropped here within a tolerance or by [`crate::sharpen`], every rail is asked
-/// [`TANGENT_ANGLE`] itself.
+/// [`TANGENT_ANGLE`] itself. All of it is read on `budget`, for the caller to note.
 ///
 /// # Errors
 ///
@@ -100,16 +100,16 @@ use crate::surface::offset_over;
 pub(crate) fn collapsing(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(BTreeSet<FaceId>, bool), OffsetError> {
     let (tol, zone) = (
         body.resolution().xsect().mm(),
         body.resolution().zone().mm(),
     );
-    let mut budget = cx.budget();
     let stop = cx.stop;
     let made = offsets_by(body, asks, stop, |face, along| {
-        rest(face.surface(), along, (tol, zone), &mut budget, stop)
+        rest(face.surface(), along, (tol, zone), budget, stop)
     })
     .map_err(|e| match e {
         OffsetFacesError::Stopped => OffsetError::Stopped,
@@ -201,7 +201,7 @@ pub(crate) fn collapsing(
                 .edge(e)
                 .is_some_and(|x| rules(face.surface(), x.shape()))
                 || rules_net(face, e, tol);
-            match tangent_by(body, e, TANGENT_ANGLE, &mut budget, stop) {
+            match tangent_by(body, e, TANGENT_ANGLE, budget, stop) {
                 Ok(Tangency::Tangent { .. }) => {
                     let to = body
                         .edge(e)
@@ -226,7 +226,7 @@ pub(crate) fn collapsing(
             // (row PF1960; the pin's executive drops it alike): the round's own material lies
             // in its supports' corner, outside every ball of its radius inside the body
             // without it, so the cavity is that body's offset too (module docs).
-            match convex_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
+            match convex_along(body, e, TANGENT_ANGLE, budget, stop) {
                 Ok(ConvexAlong::Concave) => {}
                 Ok(ConvexAlong::Convex) if !ruling => convex_end = true,
                 Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
@@ -234,7 +234,7 @@ pub(crate) fn collapsing(
                 Ok(_) | Err(_) => return none(),
             }
         }
-        if convex_end && !in_a_corner(face, face.uses(), &rails, &mut budget, stop)? {
+        if convex_end && !in_a_corner(face, face.uses(), &rails, budget, stop)? {
             return none();
         }
     }
@@ -736,7 +736,11 @@ pub(crate) fn dropped(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Dropped, OffsetError> {
-    let (mut faces, nothing_left) = collapsing(body, asks, cx)?;
+    let mut budget = cx.budget();
+    let collapsed = collapsing(body, asks, &mut budget, cx);
+    let looked = budget.used();
+    cx.scratch.note_charged(looked);
+    let (mut faces, nothing_left) = collapsed?;
     let (strips, with_cylinder) = crate::strip::eliminated(body, asks, cx)?;
     // A sector goes with its cylinder only where that cylinder is dropped too.
     let mut first = if with_cylinder.iter().any(|f| faces.contains(f)) {
@@ -746,9 +750,8 @@ pub(crate) fn dropped(
     };
     first.extend(riding(body, &faces, nothing_left, cx)?);
     faces.extend(strips);
-    let mut budget = cx.budget();
     let ends = crate::law_end::ends(body, asks, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.used() - looked);
     let ends = ends?;
     faces.extend(ends.gone);
     Ok(Dropped {
@@ -1115,7 +1118,9 @@ mod tests {
 
     use scx_blend::{BlendAsk, Chamfer, Size, blend};
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::op::{Cx, Done, Event, NoTrace, Proofs, Report, Scratch, Settings, Trace};
+    use scx_brep::op::{
+        Cx, Done, Event, NoTrace, PlainCx, Proofs, Report, Scratch, Settings, Trace,
+    };
     use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_local::blend::stored_supports;
     use scx_make::{Span, Turn};
@@ -1265,7 +1270,9 @@ mod tests {
             .unwrap()
             .body;
         let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-2.0))).collect();
-        let dropped = with_cx(|cx| super::collapsing(&b, &asks, cx)).unwrap().0;
+        let dropped = with_cx(|cx| super::collapsing(&b, &asks, &mut cx.budget(), cx))
+            .unwrap()
+            .0;
         assert!(dropped.is_empty(), "{dropped:?}");
     }
 
@@ -1394,7 +1401,9 @@ mod tests {
             .filter(|f| f.bounding_box().is_some_and(|x| x.max().z > 1.0))
             .map(|f| (f.id(), mm(-6.0)))
             .collect();
-        let dropped = with_cx(|cx| super::collapsing(&b, &asks, cx)).unwrap().0;
+        let dropped = with_cx(|cx| super::collapsing(&b, &asks, &mut cx.budget(), cx))
+            .unwrap()
+            .0;
         let rim: BTreeSet<FaceId> = dropped
             .iter()
             .copied()
@@ -1498,7 +1507,7 @@ mod tests {
                 .collect();
             with_sample(|cx| {
                 let mark = cx.scratch.owed_mark();
-                let set = super::collapsing(b, &asks, cx).unwrap().0;
+                let set = super::collapsing(b, &asks, &mut cx.budget(), cx).unwrap().0;
                 let owed = cx.scratch.take_owed(mark);
                 (set, owed.iter().any(|o| o.owed == Owed::TraceAtSeam))
             })
@@ -1660,7 +1669,7 @@ mod tests {
         let read = |settings: Settings, stop: &Stop| {
             let mut scratch = Scratch::new();
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-            super::collapsing(&b, &asks, cx)
+            super::collapsing(&b, &asks, &mut cx.budget(), cx)
         };
         let stop = Stop::new();
         // nothing but the one net's reading takes work here: with no neighbour it has no rail
@@ -1682,6 +1691,39 @@ mod tests {
         stop.set();
         let stopped = read(Settings::new(), &stop);
         assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
+    }
+
+    /// Which rounds drop out, their rails proved tangent, is read on the budget that is given: on any less
+    /// than it takes that is spent, which doesn't say that none does, and neither does a stop.
+    #[test]
+    fn what_drops_out_is_read_on_the_budget_given() {
+        let size = [20.0, 16.0, 12.0].map(Length::from_mm);
+        let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), size, cx)).unwrap();
+        let ask = BlendAsk {
+            edges: vec![edge_at(&block.body, |p| p.y == 0.0 && p.z == 12.0)],
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        };
+        let b = with_cx(|cx| blend(&block.body, &[ask], cx));
+        let b = b.unwrap().done.body;
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), Length::from_mm(-1.5))).collect();
+        let doc = Document::default();
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let read = |grant: u64, stop: &Stop| {
+            let (mut own, mut budget) = (PlainCx::with_budget(0), Budget::new(grant));
+            let cx = &mut own.cx_stopping(&doc, stop);
+            let found = super::collapsing(&b, &asks, &mut budget, cx);
+            (found.map(|(f, _)| f.len()), budget.used())
+        };
+        let (found, cost) = read(u64::MAX, &go);
+        assert_eq!(found, Ok(1));
+        assert!(cost > 0);
+        assert_eq!(read(cost, &go), (Ok(1), cost));
+        for grant in 0..cost {
+            assert_eq!(read(grant, &go).0, Err(OffsetError::Exhausted), "{grant}");
+        }
+        assert_eq!(read(cost, &halt).0, Err(OffsetError::Stopped));
     }
 
     /// A round used up beside one of which 1e-5 is left: one rule for both, told before any rail is
@@ -1713,7 +1755,8 @@ mod tests {
         ] {
             let by = Length::from_mm(-wall);
             let asks: Vec<_> = b.faces().map(|f| (f.id(), by)).collect();
-            let (faces, told) = with_cx(|cx| super::collapsing(&b, &asks, cx)).unwrap();
+            let (faces, told) =
+                with_cx(|cx| super::collapsing(&b, &asks, &mut cx.budget(), cx)).unwrap();
             assert_eq!((faces.len(), told), (gone, used_up), "{wall}");
         }
     }

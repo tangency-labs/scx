@@ -7,7 +7,7 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeShape, FaceId, Origin, RegionId, ShellRecord, VertexRecord,
 };
@@ -17,6 +17,7 @@ use scx_local::{DeleteUnsupported, LocalCause, LocalError};
 use scx_make::Turn;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -460,6 +461,27 @@ fn a_net_bore_is_read_as_a_cylinder_only_where_geometry_is_promoted() {
         "{:?}",
         made.map(|d| vol(&d.body))
     );
+}
+
+/// The work that move says is the least limit that makes it: the nets the hole is found on are in it, and a
+/// net left unread for want of budget is no answer about the hole.
+#[test]
+fn a_net_bore_moves_on_the_work_it_says() {
+    let b = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 1.2));
+    let wall = face_at(&b, [53.4, 20.0, 1.5]);
+    let net = scx_bodyq::nurbs_twin_of(&b, &[wall]).unwrap().body;
+    let asks = [(face_at(&net, [10.0, 25.0, 3.0]), mm(-0.9))];
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&net, &asks, Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
 /// A bridge of the same solid over the hole, with a hollow the drill would take whole as it runs

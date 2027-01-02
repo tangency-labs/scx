@@ -16,10 +16,11 @@
 #![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::FRAC_1_SQRT_2;
-use scx_brep::op::{Removal, Warning, WarningKind};
-use scx_brep::{Brep, Entity, FaceId};
+use scx_brep::op::{Done, PlainCx, Removal, Warning, WarningKind};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal, move_faces};
 
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{acos, asin, cos};
 use scx_offset::{Join, OffsetError, offset_faces, shell};
 
@@ -73,7 +74,7 @@ fn step(zone: f64) -> (Brep, f64) {
 /// (`k = -1` is joined by the winding route, named and recorded, below.)
 #[test]
 fn a_step_left_under_the_zone_is_gone_with_a_warning() {
-    let zone = scx_brep::Document::default().resolution().zone().mm();
+    let zone = Document::default().resolution().zone().mm();
     let (b, top) = step(zone);
     let tread = face_at(&b, [15.0, 10.0, 5.0]);
     let riser = face_at(&b, [10.0, 10.0 + 1.5 * zone, 5.0]);
@@ -186,6 +187,25 @@ fn a_step_left_under_the_zone_is_gone_with_a_warning() {
     }
 }
 
+/// The work it says of a tread that lands is the least limit that makes it, the last look at the body with it.
+#[test]
+fn a_step_lands_on_the_work_it_says() {
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let (b, _) = step(zone);
+    let asks = [(face_at(&b, [15.0, 10.0, 5.0]), mm(3.0 * zone))];
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
+}
+
 /// The signed area of polygon `pts`.
 fn shoelace(pts: &[[f64; 2]]) -> f64 {
     0.5 * pts
@@ -244,7 +264,7 @@ fn lands(profile: &[[f64; 2]], tread: [f64; 3], gone: &[[f64; 3]], d: f64, truth
 /// slope is named too.
 #[test]
 fn a_landing_bounds_the_region_it_replaces() {
-    let zone = scx_brep::Document::default().resolution().zone().mm();
+    let zone = Document::default().resolution().zone().mm();
     for hr in [1.0, 5.0] {
         let top = 10.0 + hr;
         let profile = [

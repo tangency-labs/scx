@@ -46,7 +46,6 @@ use scx_brep::{
     VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve};
-use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -56,7 +55,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Plane, Procedural, Revolution, SpindlePart, Surface, TorusPart};
 
-use super::{apart, apex_height, outward, plane, radial};
+use super::{Reads, apart, apex_height, outward, plane, radial};
 
 /// A rim of a pinched hole: the circle where its wall meets a plane square to its axis.
 #[derive(Debug, Clone, Copy)]
@@ -336,7 +335,7 @@ pub(crate) fn pinched_holes(body: &Brep, d: f64) -> Vec<Hole> {
 /// The face of `o` the outset by `d` made of `rim`'s plane: a plane square to the rim's axis
 /// at `d` over it that holds the moved rim's centre and its moved point (the pin's
 /// `moved_disc`, which finds the disc its filled body kept apart; here the plane is whole).
-fn moved_top(o: &Brep, rim: &HoleRim, d: f64, stop: &Stop) -> Option<FaceId> {
+fn moved_top(o: &Brep, rim: &HoleRim, d: f64, reads: &mut Reads<'_>) -> Option<FaceId> {
     let tol = o.resolution().xsect().mm();
     let centre = rim.centre + rim.out * d;
     let at = rim.at + rim.out * d;
@@ -348,10 +347,7 @@ fn moved_top(o: &Brep, rim: &HoleRim, d: f64, stop: &Stop) -> Option<FaceId> {
         if n.dot(rim.out) < 1.0 - 1e-9 || (p - centre).dot(rim.out).abs() > tol {
             continue;
         }
-        let holds = |q: Point3| {
-            scx_bodyq::face_contains(o, f.id(), q, &mut Budget::unlimited(), stop).unwrap_or(false)
-        };
-        if holds(centre) && holds(at) {
+        if reads.holds(o, f.id(), centre)? && reads.holds(o, f.id(), at)? {
             if found.is_some() {
                 return None;
             }
@@ -576,21 +572,21 @@ fn floored(draft: &mut Draft, ring: &Ring, u: f64, faces: &Faces<'_>, doc: Docum
 }
 
 /// `o` (the outset of the filled body) with each of `holes`' rims' dimples cut out of the
-/// moved plane over it (module notes); `None` where the moved plane is not found or the body
-/// does not finish.
+/// moved plane over it (module notes); `None` where the moved plane is not found, a read of
+/// `reads` ended or the body does not finish.
 #[allow(clippy::too_many_lines)] // one construction, in order
 pub(crate) fn dimpled(
     o: &Brep,
     holes: &[Hole],
     d: f64,
     doc: Document,
-    stop: &Stop,
+    reads: &mut Reads<'_>,
 ) -> Option<(Brep, Changes)> {
     // the moved planes, read on the finished outset before the edit
     let mut tops = Vec::new();
     for hole in holes {
         for rim in &hole.rims {
-            tops.push(moved_top(o, rim, d, stop)?);
+            tops.push(moved_top(o, rim, d, reads)?);
         }
     }
     let mut draft = o.edit();
@@ -651,11 +647,7 @@ pub(crate) fn dimpled(
             };
             let half = 0.5 * fmath::asin((rho / d).min(1.0));
             let probe = rim_point + e_r * (-d * fmath::sin(half)) + a * (d * fmath::cos(half));
-            let uv = surface
-                .invert(probe, None, None, &mut Budget::unlimited(), stop)
-                .ok()?
-                .foot()
-                .at;
+            let uv = reads.foot(&surface, probe)?;
             let n = surface.normal(uv, [Approach::Above; 2])?.as_vec();
             let torus_front_out = n.dot(probe - rim_point) > 0.0;
             let sides = if torus_front_out {

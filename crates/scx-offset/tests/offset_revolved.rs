@@ -11,12 +11,13 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use scx_brep::op::PlainCx;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Turn;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -218,6 +219,25 @@ fn an_oblate_spheroid_grows_and_shrinks_by_either_join() {
             close(vol(&made), spheroid_offset_volume(d));
             assert_eq!(class(&made), Class::Solid);
         }
+    }
+}
+
+/// The work it says is the least limit that makes it, the last look at the grown or shrunk body with it.
+#[test]
+fn a_spheroid_goes_on_the_work_it_says() {
+    let (b, doc) = (spheroid(), doc());
+    for (d, join) in [(0.5, Join::Extend), (-0.5, Join::Round)] {
+        let asks = all(&b, d);
+        let run = |grant: u64| {
+            let mut own = PlainCx::with_budget(grant);
+            let made = offset_faces(&b, &asks, join, &mut own.cx(&doc));
+            // counted only: nothing is made of the report here
+            made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+                .map_err(|e| e.kind())
+        };
+        let (whole, work) = run(u64::MAX).unwrap();
+        assert_eq!(run(work), Ok((whole, work)));
+        assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
     }
 }
 

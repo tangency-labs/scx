@@ -19,6 +19,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Turn, Wall};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -1272,6 +1273,24 @@ fn a_round_ending_on_the_opening_drops_out_past_the_wall() {
         || shelled(&b, &[], -w).unwrap().body,
         PI * 36.0 * 4.0 - 2.0 * round_cut() - PI * (6.0 - w) * (6.0 - w) * (4.0 - 2.0 * w),
     );
+}
+
+/// The work it says is the least limit that makes it: whether the rounds drop out is read from it too.
+#[test]
+fn a_round_drops_out_on_the_work_the_shell_says() {
+    let b = rounded_puck(true);
+    let top = plane_faces(&b, [1.0, 4.0, 0.0]);
+    let doc = doc();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = shell(&b, &top, mm(-1.5), Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|scx_brep::op::Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
 // ---- the rounded wall (research 74 §95, CO17) ----

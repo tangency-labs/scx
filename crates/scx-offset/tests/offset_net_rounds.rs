@@ -11,12 +11,13 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{atan, cos, sin, tan};
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -208,6 +209,29 @@ fn a_mitred_pair_of_nets_moves_with_the_top_and_the_front() {
             assert_eq!(faces, if d < R { 8 } else { 7 }, "d {d}");
         }
     }
+}
+
+/// The work that move says is the least limit that makes it: whether the rounds' ends are by choice is
+/// read from it too, and is no answer where it ran out.
+#[test]
+fn a_mitred_pair_of_nets_moves_on_the_work_it_says() {
+    let b = block(0.0, true);
+    let net = nets(&b);
+    let [front, right] = rounds(&b)[..].try_into().unwrap();
+    let asks =
+        [front, right, flat(&b, Vec3::Z), flat(&b, -Vec3::Y)].map(|f| (f, Length::from_mm(0.5)));
+    let run = |grant: u64| {
+        let made = with_cx(&Settings::new().with_budget(grant), |cx| {
+            offset_faces(&net, &asks, Join::Extend, cx)
+        });
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (body.faces().count(), report.warnings, report.work))
+            .map_err(|e| e.kind())
+    };
+    let whole = run(u64::MAX).unwrap();
+    let work = whole.2;
+    assert_eq!(run(work), Ok(whole));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
 #[test]
