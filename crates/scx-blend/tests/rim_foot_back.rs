@@ -417,7 +417,11 @@ fn a_rims_foot_is_back_beside_splines() {
                     let out = under(&body, ring(&body, rim), (2.3, section), &settings)
                         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     let got = moved(of, &body, &out);
-                    assert!((got - truth).abs() < 3e-5, "{what}: {got}, not {truth}");
+                    // the blend's face is over 20 mm² large, and fitted as close as on the drawn part
+                    assert!(
+                        (got - truth).abs() < 20.0 * FITTED,
+                        "{what}: {got}, not {truth}"
+                    );
                 }
             }
         }
