@@ -5,14 +5,15 @@
 
 use scx_brep::EdgeId;
 use scx_curve::CurveError;
-use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::Surface;
 
-use super::{pole_of_side, poles};
+#[cfg(test)]
+use super::Walk;
+use super::{Steps, Work, pole_of_side, poles};
 use crate::assemble::{Assembler, Result, Rules};
 use crate::import::BuildError;
 
@@ -55,12 +56,7 @@ impl Assembler<'_> {
     /// between them is at it within the allowance. The corner stays, and what it stands off the
     /// edges' new ends is measured and recorded with the other gaps. Where either edge's curve goes
     /// past the pole instead (a small rim round it), nothing is changed.
-    pub(super) fn reach_poles(
-        &mut self,
-        fi: usize,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<()> {
+    pub(super) fn reach_poles(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
         if self.rules == Rules::Of0_8 {
             return Ok(());
         }
@@ -72,18 +68,16 @@ impl Assembler<'_> {
             Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_) | Surface::Procedural(_) => 0,
             _ => return Ok(()),
         };
-        stop.check().map_err(|_| BuildError::Cancelled)?;
-        let uses: usize = f.loops.iter().map(Vec::len).sum();
-        let work = points.saturating_add(uses) as u64;
-        budget.charge(work).map_err(BuildError::Exhausted)?;
+        work.charge(points)?;
         let at = pole_points(&f.surface);
         let net = matches!(f.surface, Surface::Nurbs(_));
         let reach = self.allowance();
         let mut moves: Vec<(End, f64)> = Vec::new();
         for lp in &f.loops {
-            let before = lp.iter().cycle().skip(lp.len().saturating_sub(1));
-            for (k, (&prev, &next)) in before.zip(lp).enumerate() {
-                crate::geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+            work.charge(lp.len().max(1))?;
+            let mut steps = Steps::default();
+            for (&prev, &next) in lp.last().into_iter().chain(lp).zip(lp) {
+                steps.next(&mut |n| work.charge(n))?;
                 let corner = self.start_of(next).and_then(|v| self.point_of(v));
                 let Some(pole) = corner.and_then(|p| nearest(&at, p, reach)) else {
                     continue;
@@ -98,13 +92,17 @@ impl Assembler<'_> {
                         last: next.1 == Sense::Reversed,
                     },
                 ];
-                let [a, b] = ends.map(|end| self.to_pole(end, pole, net, budget, stop));
+                let [a, b] = ends.map(|end| self.to_pole(end, pole, net, work));
                 if let (Some(a), Some(b)) = (a?, b?) {
                     moves.extend([(ends[0], a), (ends[1], b)]);
                 }
             }
         }
+        let mut steps = Steps::default();
         for (End { edge, last }, t) in moves {
+            #[cfg(test)]
+            work.walks(Walk::Moves);
+            steps.next(&mut |n| work.charge(n))?;
             let Some(old) = self.edge_in(edge).map(|e| e.interval) else {
                 continue;
             };
@@ -128,8 +126,7 @@ impl Assembler<'_> {
         End { edge, last }: End,
         pole: Point3,
         net: bool,
-        budget: &mut Budget,
-        stop: &Stop,
+        work: &mut Work<'_>,
     ) -> Result<Option<f64>> {
         let Some(edge) = self.edge_in(edge) else {
             return Ok(None);
@@ -145,7 +142,7 @@ impl Assembler<'_> {
         if off > self.allowance() {
             return Ok(None);
         }
-        let foot = match curve.invert_within(pole, None, budget, stop) {
+        let foot = match curve.invert_within(pole, None, work.budget, work.stop) {
             Ok(found) => *found.foot(),
             Err(CurveError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
             Err(CurveError::Stopped) => return Err(BuildError::Cancelled),
@@ -169,7 +166,7 @@ impl Assembler<'_> {
             return Ok(None);
         }
         let piece = [t.min(at), t.max(at)];
-        let near = Self::no_longer(curve, piece, 2.0 * self.allowance(), budget, stop)?;
+        let near = Self::no_longer(curve, piece, 2.0 * self.allowance(), work.budget, work.stop)?;
         Ok(near.then_some(at))
     }
 }
@@ -180,3 +177,81 @@ const ALREADY: f64 = 0.5;
 /// [`ALREADY`] for a net, whose pcurves are fitted: an edge that runs over the pole by any more than
 /// rounding has one that turns there.
 const ALREADY_NET: f64 = 1e-6;
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::round_slit::tests::with_slits;
+    use super::super::{BLOCK, Walk, Work};
+    use crate::import::BuildError;
+
+    /// `n` loops out and back along a meridian of a net's ball that stops 2e-6 short of both poles;
+    /// what came out, whether the meridian was run on to the poles, and the looks, the moves and the
+    /// units it took.
+    #[allow(clippy::type_complexity)]
+    fn run(
+        n: usize,
+        look: Option<usize>,
+        at_move: Option<usize>,
+        grant: u64,
+    ) -> (Result<(), BuildError>, bool, [usize; 2], u64) {
+        with_slits(false, 0, &[(0, [-90, 90])], [false; 2], |asm| {
+            let slit = asm.faces[0].loops[1].clone();
+            let edge = slit[0].0;
+            let old = asm.edge_in(edge).unwrap().interval;
+            let short = Extent1d::new(old.min() + 4e-7, old.max() - 4e-7).unwrap();
+            asm.re_end(edge, short);
+            asm.faces[0].loops = vec![slit; n];
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let mut work = Work::new(&mut budget, &stop);
+            work.looks.1 = look;
+            work.walked.1 = at_move.map(|at| (Walk::Moves, at));
+            let out = asm.reach_poles(0, &mut work);
+            let moves = work.walked.0.get(&Walk::Moves).copied().unwrap_or(0);
+            let looks = work.looks.0;
+            let now = asm.edge_in(edge).unwrap().interval;
+            let on = now.max() - now.min() > short.max() - short.min() + 7e-7;
+            (out, on, [looks, moves], budget.used())
+        })
+    }
+
+    /// Both ends go on to the poles. A stop set at any look on the way, half way and the last one
+    /// too, ends it as [`BuildError::Cancelled`], and a grant that is short as
+    /// [`BuildError::Exhausted`]; neither changes an edge before all its places are found.
+    #[test]
+    fn a_stop_and_a_short_budget_end_the_way_to_the_poles() {
+        let (out, on, [looks, moves], paid) = run(3, None, None, 1 << 40);
+        assert_eq!((out, on, moves), (Ok(()), true, 12));
+        assert!(looks > 4 && paid > 9, "{looks} {paid}");
+        for look in 1..=looks {
+            let (out, on, ..) = run(3, Some(look), None, 1 << 40);
+            assert_eq!((out, on), (Err(BuildError::Cancelled), false), "{look}");
+        }
+        for grant in 0..paid {
+            let (out, on, ..) = run(3, None, None, grant);
+            let short = matches!(out, Err(BuildError::Exhausted(_)));
+            assert!(short && !on, "{grant} of {paid}: {out:?}");
+        }
+        assert_eq!(run(3, None, None, paid).0, Ok(()));
+    }
+
+    /// Where the ends are moved the stop is heard before the first and within a block of where it is set,
+    /// and four times the loops cost no more than four times as much.
+    #[test]
+    fn a_stop_is_heard_while_the_ends_are_moved() {
+        let n = BLOCK / 2;
+        let (out, _, [_, moves], paid) = run(n, None, None, 1 << 40);
+        assert_eq!((out, moves), (Ok(()), 4 * n));
+        for at in [1, BLOCK / 2, BLOCK] {
+            let (out, _, [_, moves], _) = run(n, None, Some(at), 1 << 40);
+            assert_eq!(out, Err(BuildError::Cancelled), "{at}");
+            assert!((at..=at + BLOCK).contains(&moves), "{at}: {moves}");
+        }
+        let (_, _, [_, more], all) = run(4 * n, None, None, 1 << 40);
+        assert!(more == 4 * moves && all <= 4 * paid, "{all} {paid}");
+    }
+}

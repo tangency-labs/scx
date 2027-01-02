@@ -471,7 +471,9 @@ fn wrong(
     if let Some(u) = r.unbuilt.first() {
         return Some(u.why.to_string());
     }
-    let b = r.built.first()?;
+    let Some(b) = r.built.first() else {
+        return Some("nothing came out".into());
+    };
     let (v, n) = (volume_of(b), b.body.faces().len());
     let clean = b.findings.list.is_empty() && b.findings.undecided.is_empty();
     let whole = b.kind == SolidOrSheet::Solid && b.surfaces.is_none() && n == faces;
@@ -544,11 +546,13 @@ fn a_half_ball_of_radius_10_is_read_within_0_005() {
 }
 
 /// A ball smaller than the accuracy the file states has both its poles within it of any corner: an edge
-/// never goes on to the far one. Such a body may be refused, but none comes out with another volume.
+/// never goes on to the far one. Of these only the ball in two walls with its corner off the pole may be
+/// refused, and none comes out with another volume, on either side.
 #[test]
 fn a_ball_smaller_than_the_stated_accuracy_is_never_read_as_another() {
     let r = 0.05;
     let want = 2.0 / 3.0 * core::f64::consts::PI * r * r * r;
+    let mut read_ones = [0; 2];
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for wall in WALLS {
             let want = if wall == Wall::Cone { want / 2.0 } else { want };
@@ -556,10 +560,13 @@ fn a_ball_smaller_than_the_stated_accuracy_is_never_read_as_another() {
                 for below in [false, true] {
                     for off in [[0.0; 3], [0.002, 0.0, 0.0], [-0.002, 0.001, 0.0]] {
                         let text = dome_of(wall, parts, [r, 0.11], off, [0.0, 1.9], below);
-                        for b in read(&text, &ReadOptions::default(), proofs).built {
-                            let what = format!("{proofs:?} {wall:?} {parts} {below} {off:?}");
+                        let what = format!("{proofs:?} {wall:?} {parts} {below} {off:?}");
+                        let built = read(&text, &ReadOptions::default(), proofs).built;
+                        let may_fail = wall == Wall::Sphere && parts == 2 && off != [0.0; 3];
+                        assert!(built.len() == 1 || may_fail, "{what}: refused");
+                        read_ones[usize::from(below)] += built.len();
+                        for b in built {
                             let v = volume_of(&b);
-                            println!("TINY {what} {v}");
                             assert!((v - want).abs() < 1e-3 * want, "{what}: {v} for {want}");
                         }
                     }
@@ -567,6 +574,8 @@ fn a_ball_smaller_than_the_stated_accuracy_is_never_read_as_another() {
             }
         }
     }
+    // 60 on each side.
+    assert!(read_ones.iter().all(|&n| n >= 52), "{read_ones:?}");
 }
 
 /// Past the accuracy the file states, a corner off the pole is not taken as on it: the wall is named, or

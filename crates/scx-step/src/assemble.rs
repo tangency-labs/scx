@@ -2795,8 +2795,8 @@ impl<'a> Assembler<'a> {
                         })?;
                     let line = line.filter(|_| fit.rules != Rules::Of0_8);
                     if let (Some(_), Surface::Nurbs(n)) = (line, &face.surface) {
-                        // `line_reach` reads the net at most four times: its box, and three lines.
-                        let work = 4 * n.points().points().len() as u64;
+                        // `line_reach` reads the net at most three times: its box, and two lines.
+                        let work = 3 * n.points().points().len() as u64;
                         fit.stop.check().map_err(|_| BuildError::Cancelled)?;
                         fit.budget.charge(work).map_err(BuildError::Exhausted)?;
                     }
@@ -2860,8 +2860,9 @@ impl<'a> Assembler<'a> {
     /// end at the apex, and the vertex where they meet, past it, stands off the pole by the
     /// overrun). Where the writer names the `line` of a net the joint runs along, the edge records
     /// what it needs to stand for that line ([`pcurve::line_reach`]: a face whose sides end a little
-    /// before they reach the net's pole, or whose fitted pcurves do). `None` where that gap is past
-    /// the file's `allowance`: no accuracy is raised past the file's for a pole.
+    /// before they reach the net's pole, or whose fitted pcurves do). `None` where what the line needs
+    /// is not proved, and where the gap is past the file's `allowance`: no accuracy is raised past
+    /// the file's for a pole.
     fn pole_edge(
         draft: &Draft,
         surface: &Surface,
@@ -2874,7 +2875,7 @@ impl<'a> Assembler<'a> {
         let vx = draft.vertex(v)?;
         let own = zone + vx.accuracy().map_or(0.0, |r| r.acc.length().mm());
         let far = match line {
-            Some(line) => pcurve::line_reach(surface, line, vx.point(), own),
+            Some(line) => Some(pcurve::line_reach(surface, line, vx.point(), own)?),
             None => pcurve::pole_reach(surface, vx.point()),
         };
         let far = far.filter(|&far| far > own);
@@ -4481,6 +4482,7 @@ mod gap_tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use scx_brep::VertexRecord;
 
     const ZONE: f64 = 1e-5;
 
@@ -4506,6 +4508,50 @@ mod gap_tests {
             Some(1.372e-4)
         );
         assert_eq!(ended(0.0, 0.5 * ZONE, Short::Precision).unwrap(), None);
+    }
+
+    /// The side of a net that bows away from its corner: 8.06e-6 off at its ends, 1.2e-5 in the middle,
+    /// no two of its points 1e-5 apart. The collapsed edge along it records what reaches the middle
+    /// where the file allows that, and there is none where it does not or where nothing is proved.
+    #[test]
+    fn a_pole_edge_records_the_way_to_all_of_its_line() {
+        let points = vec![
+            [-1e-6, 0.0, 8e-6],
+            [-1.0, 1.0, 0.0],
+            [0.0, 0.0, 16e-6],
+            [0.0, 1.0, 0.0],
+            [1e-6, 0.0, 8e-6],
+            [1.0, 1.0, 0.0],
+        ];
+        let knots = |degree, at: &[f64]| scx_nurbs::KnotVector::new(degree, at.to_vec()).unwrap();
+        let net = NurbsSurface::new(
+            knots(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            knots(1, &[0.0, 0.0, 1.0, 1.0]),
+            scx_nurbs_surface::Net::new(3, 2, points).unwrap(),
+            None,
+        );
+        let surface = Surface::Nurbs(Arc::new(net.unwrap()));
+        let mut draft = Draft::new();
+        let v = (draft.add_vertex(VertexRecord::new(Point3::ORIGIN))).unwrap();
+        let edge = |range: Option<[f64; 2]>, allowance: f64| {
+            let line = range.map(|range| pcurve::IsoLine {
+                axis: ParamAxis::U,
+                at: 0.0,
+                range,
+            });
+            let doc = Document::default();
+            Assembler::pole_edge(&draft, &surface, v, line, doc, allowance)
+                .map(|e| e.accuracy.map(|r| r.acc.length().mm()))
+        };
+        for range in [[0.0, 1.0], [1.0, 0.0]] {
+            let got = edge(Some(range), 0.01).unwrap().unwrap();
+            assert!((1.2e-5..=3.3e-5).contains(&got), "{range:?}: {got}");
+            assert_eq!(edge(Some(range), 1.1e-5), None, "{range:?}");
+        }
+        // Of a line at no place nothing is proved.
+        assert_eq!(edge(Some([f64::NAN, 1.0]), 0.01), None);
+        // With no line named the vertex's own reach is all that is asked, as before.
+        assert_eq!(edge(None, 0.01), Some(None));
     }
 
     /// Under a source's reach (0.0508 mm, CTC-01's), a gap decided within it by a bound past the

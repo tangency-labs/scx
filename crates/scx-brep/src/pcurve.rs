@@ -4471,13 +4471,16 @@ fn open_line(surface: &Surface, axis: ParamAxis, end: Point2, start: Point2) -> 
 /// is within it of `p`, and it is no less than the line is across, both certified
 /// ([`scx_surface::point_patch_reach`], [`NurbsSurface::collapsed`]). The line need not be the net's
 /// pole: a face trimmed a little short of the pole ends on one beside it, whose own length is what
-/// the edge leaves out. A line that is one point within `own`, the reach the edge has already, needs
-/// no more than that. `None` for another surface, or where either is not bounded.
+/// the edge leaves out. `own`, the reach the edge has already, is the least answer: it is given where
+/// both hold within it. `None` for another surface, or where either is not bounded.
 #[must_use]
 pub fn line_reach(surface: &Surface, line: IsoLine, p: Point3, own: f64) -> Option<f64> {
     let Surface::Nurbs(n) = surface else {
         return None;
     };
+    if !p.is_finite() {
+        return None;
+    }
     let dom = surface.domain();
     let held = |d: &ParamDomain, x: f64| match d {
         ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
@@ -4495,10 +4498,9 @@ pub fn line_reach(surface: &Surface, line: IsoLine, p: Point3, own: f64) -> Opti
         ParamAxis::V => ([at, range[0]], Extent2d::from_bounds(at, lo, at, hi)?),
     };
     let one = |reach: f64| n.collapsed(axis, from, reach, Some(range)) == Ok(true);
-    if one(own) {
-        return Some(own);
-    }
-    let far = scx_surface::point_patch_reach(surface, flat, p).ok()?;
+    let far = scx_surface::point_patch_reach(surface, flat, p)
+        .ok()?
+        .max(own);
     // No two points within `far` of `p` are more than twice that apart.
     [far, 2.0 * far].into_iter().find(|&r| one(r))
 }
@@ -7759,6 +7761,63 @@ mod side_runs {
                     None => assert!(!stated, "{what}"),
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod line_reach_tests {
+    use std::sync::Arc;
+
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::Surface;
+
+    use super::{IsoLine, line_reach};
+
+    /// A net whose side `v = 0` bows away from the origin: no two of its points are 1e-5 apart, its
+    /// ends are 8.06e-6 from the origin and its middle 1.2e-5.
+    fn bowed() -> Surface {
+        let points = [
+            [-1e-6, 0.0, 8e-6],
+            [-1.0, 1.0, 0.0],
+            [0.0, 0.0, 16e-6],
+            [0.0, 1.0, 0.0],
+            [1e-6, 0.0, 8e-6],
+            [1.0, 1.0, 0.0],
+        ];
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 2, points.to_vec()).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// The accuracy reaches every point of the line, not its ends or its length alone, whichever way the
+    /// line is run.
+    #[test]
+    fn a_short_line_that_bows_away_from_its_corner_needs_more_than_its_length() {
+        let s = bowed();
+        for range in [[0.0, 1.0], [1.0, 0.0]] {
+            let line = |at| IsoLine {
+                axis: ParamAxis::U,
+                at,
+                range,
+            };
+            let reach = |p, own| line_reach(&s, line(0.0), p, own);
+            let got = reach(Point3::ORIGIN, 1e-5).unwrap();
+            assert!((1.2e-5..=3.3e-5).contains(&got), "{range:?}: {got}");
+            // What the edge has reaches the line already: no more is asked.
+            assert_eq!(reach(Point3::ORIGIN, 1e-4), Some(1e-4));
+            // From the middle of it, the line is within 1e-5 all along.
+            let middle = Point3::new(0.0, 0.0, 12e-6);
+            assert_eq!(reach(middle, 1e-5), Some(1e-5), "{range:?}");
+            // A corner far off the line is as far off as it is, however short the line.
+            let off = reach(Point3::new(0.0, 0.0, -0.01), 1e-5).unwrap();
+            assert!((0.010_012..0.010_02).contains(&off), "{range:?}: {off}");
+            // Nothing is proved of a corner at no place.
+            let nowhere = Point3::new(f64::NAN, 0.0, 0.0);
+            assert_eq!(reach(nowhere, 1e-5), None, "{range:?}");
         }
     }
 }

@@ -543,6 +543,8 @@ enum Walk {
     Mine,
     /// The same uses, asked for their count.
     Counted,
+    /// The ends of edges run on to a pole.
+    Moves,
 }
 
 /// The most uses of a loop that are gone through between two looks at the stop.
@@ -720,7 +722,7 @@ impl Assembler<'_> {
     pub(super) fn split_at_poles(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let res = self.doc.resolution();
         for fi in 0..self.faces.len() {
-            self.reach_poles(fi, budget, stop)?;
+            self.reach_poles(fi, &mut Work::new(budget, stop))?;
             let Some(f) = self.faces.get(fi) else {
                 continue;
             };
