@@ -239,11 +239,14 @@ pub(crate) fn two_prod_err(a: f64, b: f64, p: f64) -> f64 {
 
 /// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
 /// underflow, so a smaller product that is not zero by a zero factor is not shown to be. For a
-/// `w` not finite it is `false`.
+/// `w` or a `p` not finite it is `false`.
 #[must_use]
 pub fn exact_product(w: f64, p: f64, q: f64) -> bool {
-    if p == 0.0 || w == 1.0 {
-        return q == p && w.is_finite();
+    if w == 0.0 || p == 0.0 {
+        return q == 0.0 && w.is_finite() && p.is_finite();
+    }
+    if w == 1.0 {
+        return q == p && p.is_finite();
     }
     let (product, rest) = two_prod(w, p);
     product == q && rest == 0.0 && product.abs() > 1e-250 && product.is_finite()
@@ -310,6 +313,37 @@ mod tests {
         }
         assert!(exact_product(3.0, 0.0, 0.0) && exact_product(1.0, 0.1, 0.1));
         assert!(exact_product(3.0, 0.5, 1.5) && !exact_product(3.0, 0.1, 3.0 * 0.1));
+    }
+
+    /// A zero factor of either sign on either side makes an exact product of 0, and of nothing
+    /// else, also where the other factor is at an end of the range.
+    #[test]
+    fn a_zero_factor_on_either_side_makes_an_exact_zero() {
+        let others = [0.0, 0.1, 1.0, 5.0, f64::MAX, f64::MIN_POSITIVE, 5e-324];
+        for zero in [0.0, -0.0] {
+            for x in others.into_iter().flat_map(|x| [x, -x]) {
+                for (w, p) in [(zero, x), (x, zero)] {
+                    assert!(exact_product(w, p, 0.0), "{w} {p}");
+                    assert!(exact_product(w, p, -0.0), "{w} {p}");
+                    for q in [5e-324, 1.0, f64::INFINITY, f64::NAN] {
+                        assert!(!exact_product(w, p, q), "{w} {p} {q}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A point that is not finite has no exact product, by a weight of 1 or 0 no more than by
+    /// another.
+    #[test]
+    fn a_product_by_a_point_not_finite_is_not_exact() {
+        for p in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            for w in [0.0, -0.0, 1.0, -1.0, 2.0, 0.5] {
+                for q in [0.0, p, w * p] {
+                    assert!(!exact_product(w, p, q), "{w} {p} {q}");
+                }
+            }
+        }
     }
 
     /// Exact rational check through integers: every value here is a small dyadic.
