@@ -3,6 +3,8 @@
 //! spline corner, even at a pole where the spline collapses. On a
 //! ring a ruled step can also be decided along a nonplanar trim.
 
+pub(super) mod meridian;
+
 use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::{
