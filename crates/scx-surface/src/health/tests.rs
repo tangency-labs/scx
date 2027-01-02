@@ -911,6 +911,30 @@ fn the_sharpest_crease_is_found_at_the_point_that_makes_it_and_paid_for() {
     }
 }
 
+/// A ridge of two equal peaks, one at each end of the plate: the nearer to the origin is named
+/// whichever way the plate's directions run. A crease as sharp as an old one, elsewhere on the same
+/// knot line, is told.
+#[test]
+fn the_crease_named_does_not_depend_on_the_directions_or_on_an_old_one_beside_it() {
+    let inner: Vec<f64> = (1..10).map(|k| f64::from(k) / 10.0).collect();
+    let plate = |peaks: &[(usize, usize)], back: bool| {
+        surface(clamped(1, &inner), clamped(1, &inner), |i, j| {
+            let (i, j) = if back { (10 - i, 10 - j) } else { (i, j) };
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64, j as f64);
+            [x, y, if peaks.contains(&(i, j)) { 1.0 } else { 0.0 }]
+        })
+    };
+    for back in [false, true] {
+        let flat = plate(&[], back);
+        let two = plate(&[(5, 2), (5, 8)], back);
+        let at = |was| found_again(&two, was).unwrap().at;
+        assert!(at(&flat).distance(Point3::new(5.0, 2.0, 1.0)) < 1e-12);
+        let one = plate(&[(5, 2)], back);
+        assert!(at(&one).distance(Point3::new(5.0, 8.0, 1.0)) < 1e-12);
+    }
+}
+
 /// The sharpest crease of `now` against `was` on no limit.
 fn found_again(now: &NurbsSurface<3>, was: &NurbsSurface<3>) -> Option<CreasePlace> {
     sharpest_crease(was, now, &mut Budget::unlimited(), &Stop::new()).unwrap()

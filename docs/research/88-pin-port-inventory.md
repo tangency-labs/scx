@@ -182997,11 +182997,13 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   `field_face`, `move_face_cvs`, `move_face_net`, `rebuild_face` and `edit_faces`, which share the splice, and the fairing of a face, which calls `move_face_cvs`.
   A body that had a fault before is not judged, as before, but for a fold on a face that had none itself: that is refused, on a solid too.
 - **Crease.** `WarningKind::FaceCreased { at, angle }`, one for each face the edit creased, at the sharpest place read, on a solid as on a sheet. It is said where the
-  two normals part by more than one degree, and by more than one degree over what the face had there before. `scx_surface::sharpest_crease` reads
+  two normals part by more than one degree, and by more than one degree over what the face had at that place before. `scx_surface::sharpest_crease` reads
   each full knot at the Greville abscissa of every control point across it; the surface check's own test reads five lines of a large net and can pass
   between them. It is a reading, not a proof: no warning is no assurance.
 - **Left.** An edit that turns two faces of a sheet against each other along their shared edge is not told. A single face that passes through itself is
   refused where the check finds it; that was not tried.
 - pin-shape: none. sampled: a question the check leaves open on a sheet is owed as on a solid (`EditPairs`). retries: none. slow-downs: an edit of a sheet now pays
   for the check of its result, and for a second one, of the body before, where there is a fault; a limit that just sufficed for a sheet can run short.
-- Tests: scx-local `sc_edit_face.rs` (four), scx-surface `health/tests.rs` (one).
+- **Measured.** 2,160 moves of one control point on four sheets, each against the full check of a sheet made from the moved net: 1,959 built, none with a finding; 201 refused,
+  each with one. On 60 of the built ones the check leaves open whether the face folds: they owe `EditPairs`.
+- Tests: scx-local `sc_edit_face.rs` (four), scx-surface `health/tests.rs` (two).
