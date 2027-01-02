@@ -32,6 +32,15 @@
 //! taken the way round it that passes the stretch's middle, through the loop's start where
 //! it does (PF1536 remainder, kc-make5).
 //!
+//! At a peak of the chain the two cuts can cross: an arc carries the peak nearer to the path than
+//! the lead does, and its one cut runs over the other's next segment. The faces of the two
+//! segments would both cover what lies between the peaks and the crossing. They end at the
+//! crossing instead: both cuts are split there, each face runs on past its own cut's peak
+//! to that vertex, and the straight edge between the peaks goes ([`Crossed`]). Each cut edge
+//! bounds one face still, so the sheet stays joined. The two faces share the crossing alone, as
+//! the region between two curves that cross does. So do the faces on both sides of the path where one
+//! segment passes it on a plane that leans further than the corner's own.
+//!
 //! Where the section crosses the plane: a line's, circle's or ellipse's crossings in closed
 //! form, a cubic's, Bézier's or hyperbola's certified ([`scx_planar::crossings`] against the
 //! plane's trace line, kc-make6), so a stretch never hides a crossing its ends do not show.
@@ -57,13 +66,14 @@
 //! undecided (a cluster the resolution does not separate, a stretch on the plane), a cut end
 //! or crossing that is not a vertex of the run's cut (as where a chain end's image on the
 //! line side runs past the path's end), a cut of more than two paths, an arc that does not
-//! carry its point to the plane within its own turn.
+//! carry its point to the plane within its own turn; and a chain so narrow that the arc carries it
+//! past its own width, whose cuts lie beside each other and never cross ([`overlaps`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, SplitError, VertexId};
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Curve, CurveError, Line, Meeting};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
@@ -537,7 +547,7 @@ impl Corner<'_> {
         if !(parallel || rise <= self.zone) {
             return None;
         }
-        scx_curve::Line::through(p, q).ok().map(Curve::Line)
+        Line::through(p, q).ok().map(Curve::Line)
     }
 
     /// The side whose lead carries a point where the runs meet ([`Corner::lead_image`]).
@@ -571,7 +581,7 @@ impl Corner<'_> {
             segment: 0,
         };
         match *s {
-            Segment::Line { start, end } => scx_curve::Line::through(image(start), image(end))
+            Segment::Line { start, end } => Line::through(image(start), image(end))
                 .ok()
                 .map(Curve::Line),
             Segment::Arc {
@@ -911,10 +921,14 @@ impl<'b> Cut<'b> {
                 return Err(defect());
             };
             let span = interval.max() - interval.min();
-            // a fraction along the path's run to the curve's parameter
-            let param = |u: f64| match sense {
-                Sense::Forward => interval.min() + u * span,
-                Sense::Reversed => interval.max() - u * span,
+            // a fraction along the path's run to the curve's parameter, not past the edge's own by a rounding:
+            // the curve may end there
+            let param = |u: f64| {
+                let t = match sense {
+                    Sense::Forward => interval.min() + u * span,
+                    Sense::Reversed => interval.max() - u * span,
+                };
+                t.clamp(interval.min(), interval.max())
             };
             let acc = edge.accuracy().copied();
             let (v0, v1) = match sense {
@@ -974,6 +988,35 @@ pub(super) struct Filled {
     pub(super) faces: Vec<Brep>,
     pub(super) arriving: Option<Brep>,
     pub(super) leaving: Option<Brep>,
+    /// Whether the two cuts may cross where it is not decided: the faces are made as if they
+    /// did not.
+    pub(super) undecided: bool,
+    /// The refusal of faces that lie over each other, for the caller to give once the sheet's own walls
+    /// are asked whether they cross: that says more, and where.
+    pub(super) overlap: Option<MakeError>,
+}
+
+/// A stretch the runs part over and where each reaches the plane at its ends.
+struct Gap {
+    stretch: Stretch,
+    arriving: [Point3; 2],
+    leaving: [Point3; 2],
+    /// Whether the next gap goes on from this one's end, a vertex of the chain off the plane.
+    goes_on: bool,
+}
+
+/// The two runs' cuts over one gap, both the way the chain runs.
+struct Runs {
+    arriving: Vec<Copied>,
+    leaving: Vec<Copied>,
+}
+
+/// Where the arriving run's cut over one gap meets the leaving run's over another one of
+/// the same row: the gap and the point on each.
+#[derive(Clone, Copy)]
+struct Crossed {
+    arriving: (usize, Point3),
+    leaving: (usize, Point3),
 }
 
 /// The gap faces at corner `c` between the arriving run's cut sheet `a` and the leaving
@@ -1025,8 +1068,9 @@ pub(super) fn filled(
             }
         }
     };
-    // (stretch, its ends on the arriving run, on the leaving run)
-    let mut gaps = Vec::new();
+    let mut gaps: Vec<Gap> = Vec::new();
+    // whether the stretch before is a gap that ends at a vertex off the plane
+    let mut open = false;
     // the exact curves of each run's cut: where the runs meet, the lead's image of the
     // segment on both; over a gap, that image on the side with no arc and an arc run's
     // ruling
@@ -1038,6 +1082,7 @@ pub(super) fn filled(
                 exact_a.push(image.clone());
                 exact_b.push(image);
             }
+            open = false;
             continue;
         }
         let st = Stretch {
@@ -1057,10 +1102,27 @@ pub(super) fn filled(
             exact_a.extend(c.ruling(&c.arriving, d, [fa, ta]));
             exact_b.extend(c.ruling(&c.leaving, d, [fb, tb]));
         }
-        gaps.push((st, [fa, ta], [fb, tb]));
+        if let Some(before) = gaps.last_mut() {
+            before.goes_on = open && matches!(st.from, End::Chain(_));
+        }
+        open = matches!(st.to, End::Chain(_));
+        gaps.push(Gap {
+            stretch: st,
+            arriving: [fa, ta],
+            leaving: [fb, tb],
+            goes_on: false,
+        });
     }
-    let split_a = split_at(&cut_a, gaps.iter().flat_map(|g| g.1), cx)?;
-    let split_b = split_at(&cut_b, gaps.iter().flat_map(|g| g.2), cx)?;
+    // round a closed chain the last one may go on into the first
+    let round = cut_a.closed
+        && cut_b.closed
+        && (gaps.first())
+            .is_some_and(|g| g.stretch.seg == 0 && matches!(g.stretch.from, End::Chain(_)));
+    if let Some(last) = gaps.last_mut() {
+        last.goes_on = round && open;
+    }
+    let split_a = split_at(&cut_a, gaps.iter().flat_map(|g| g.arriving), cx)?;
+    let split_b = split_at(&cut_b, gaps.iter().flat_map(|g| g.leaving), cx)?;
     let (Some(cut_a), Some(cut_b)) = (
         Cut::of(split_a.as_ref().unwrap_or(a), c, c.arriving.rim),
         Cut::of(split_b.as_ref().unwrap_or(b), c, c.leaving.rim),
@@ -1078,30 +1140,120 @@ pub(super) fn filled(
     else {
         return Err(c.refused());
     };
-    let mut out = Vec::new();
-    // the arriving run's cuts the leaving run's lie on (gaps of no area)
-    let mut onto = Vec::new();
-    for (st, [fa, ta], [fb, tb]) in gaps {
+    let runs = runs_over(c, &gaps, [&cut_a, &cut_b], cx)?;
+    let (crossed, mut undecided) = crossings_between(c, &gaps, &runs, [&cut_a, &cut_b], cx)?;
+    if !crossed.is_empty() {
+        match crossed_faces(c, &gaps, &crossed, [&cut_a, &cut_b], cx) {
+            Ok(Some(made)) => {
+                return Ok(Filled {
+                    arriving: made.arriving.or(arriving),
+                    leaving: made.leaving.or(leaving),
+                    undecided: undecided || made.undecided,
+                    ..made
+                });
+            }
+            // no faces from crossing to crossing fill it: as where none is known
+            Ok(None) | Err(MakeError::Unsupported(Unsupported::CornerOnArc { .. })) => {
+                undecided = true;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let pieces: Vec<_> = (runs.into_iter().map(|r| [r.arriving, r.leaving])).collect();
+    let over = overlaps(c, &pieces, cut_a.tol.max(cut_b.tol), cx)?;
+    let (faces, leaving_b) = faces_of(c, pieces, [&cut_a, &cut_b], cx)?;
+    drop(cut_b);
+    Ok(Filled {
+        faces,
+        leaving: leaving_b.or(leaving),
+        arriving,
+        undecided: undecided || over.is_none(),
+        overlap: (over == Some(true)).then(|| c.refused()),
+    })
+}
+
+/// The faces of the gaps of two `cuts` that are `crossed`, both cuts split there; `None` where the two
+/// don't meet in one order.
+fn crossed_faces(
+    c: &Corner<'_>,
+    gaps: &[Gap],
+    crossed: &[Crossed],
+    [cut_a, cut_b]: [&Cut<'_>; 2],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Filled>, MakeError> {
+    let arriving = split_at(cut_a, crossed.iter().map(|x| x.arriving.1), cx)?;
+    let leaving = split_at(cut_b, crossed.iter().map(|x| x.leaving.1), cx)?;
+    let a = arriving.as_ref().unwrap_or(cut_a.body);
+    let b = leaving.as_ref().unwrap_or(cut_b.body);
+    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c, c.arriving.rim), Cut::of(b, c, c.leaving.rim))
+    else {
+        return Ok(None);
+    };
+    let runs = runs_over(c, gaps, [&cut_a, &cut_b], cx)?;
+    let tol = cut_a.tol.max(cut_b.tol);
+    let Some(pieces) = between_crossings(gaps, runs, crossed, tol) else {
+        return Ok(None);
+    };
+    let over = overlaps(c, &pieces, tol, cx)?;
+    let (faces, leaving_b) = faces_of(c, pieces, [&cut_a, &cut_b], cx)?;
+    drop((cut_a, cut_b));
+    Ok(Some(Filled {
+        faces,
+        leaving: leaving_b.or(leaving),
+        arriving,
+        undecided: over.is_none(),
+        overlap: (over == Some(true)).then(|| c.refused()),
+    }))
+}
+
+/// The pieces of both `cuts` (the arriving run's, the leaving run's) over each gap.
+fn runs_over(
+    c: &Corner<'_>,
+    gaps: &[Gap],
+    [cut_a, cut_b]: [&Cut<'_>; 2],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Runs>, MakeError> {
+    let mut out = Vec::with_capacity(gaps.len());
+    for g in gaps {
         cx.stop.check()?;
+        let ([fa, ta], [fb, tb]) = (g.arriving, g.leaving);
         let mut on = |cut: &Cut<'_>, p: Point3| -> Result<f64, MakeError> {
             cut.locate(p, cx)?.ok_or_else(|| c.refused())
         };
-        let (a0, a1) = (on(&cut_a, fa)?, on(&cut_a, ta)?);
-        let (b0, b1) = (on(&cut_b, fb)?, on(&cut_b, tb)?);
+        let (a0, a1) = (on(cut_a, fa)?, on(cut_a, ta)?);
+        let (b0, b1) = (on(cut_b, fb)?, on(cut_b, tb)?);
         // the stretch's middle on each cut, which way round a closed cut runs
         let (ma, mb) = if cut_a.closed || cut_b.closed {
-            let ia = c.reach(st.mid, true);
-            let ib = c.reach(st.mid, false);
+            let ia = c.reach(g.stretch.mid, true);
+            let ib = c.reach(g.stretch.mid, false);
             let (ia, ib) = ia.zip(ib).ok_or_else(|| c.refused())?;
-            (on(&cut_a, ia)?, on(&cut_b, ib)?)
+            (on(cut_a, ia)?, on(cut_b, ib)?)
         } else {
             (a0, b0)
         };
-        let run_a = cut_a.around(a0, ma, a1)?;
-        let run_b = cut_b.around(b0, mb, b1)?;
-        if run_a.is_empty() || run_b.is_empty() {
+        let arriving = cut_a.around(a0, ma, a1)?;
+        let leaving = cut_b.around(b0, mb, b1)?;
+        if arriving.is_empty() || leaving.is_empty() {
             return Err(c.refused());
         }
+        out.push(Runs { arriving, leaving });
+    }
+    Ok(out)
+}
+
+/// The faces between `pieces` of the two cuts, and the leaving run's body with each of its cuts
+/// over a gap of no area written on the arriving run's own (`None`: unchanged).
+fn faces_of(
+    c: &Corner<'_>,
+    pieces: impl IntoIterator<Item = [Vec<Copied>; 2]>,
+    [cut_a, cut_b]: [&Cut<'_>; 2],
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<Brep>, Option<Brep>), MakeError> {
+    let mut out = Vec::new();
+    // the arriving run's cuts the leaving run's lie on (gaps of no area)
+    let mut onto = Vec::new();
+    for [run_a, run_b] in pieces {
+        cx.stop.check()?;
         // a gap of no area: the cuts lie on one curve there, so the leaving run's cut over it
         // takes the arriving run's own (the two runs' fits of one section, both on a curve
         // that has no closed form, e.g. two arcs' tori cut through their mirror plane)
@@ -1109,19 +1261,442 @@ pub(super) fn filled(
             ([one], [_]) => Some(one.curve.clone()),
             _ => None,
         };
-        match lens(c, &cut_a, run_a, run_b, *cx.doc)? {
+        match lens(c, cut_a, run_a, run_b, *cx.doc)? {
             Some(face) => out.push(face),
             None => onto.extend(single),
         }
     }
-    let shared_b = shared(&cut_b, &onto, cx)?;
-    drop(cut_b);
-    let leaving = shared_b.or(leaving);
-    Ok(Filled {
-        faces: out,
-        arriving,
-        leaving,
-    })
+    Ok((out, shared(cut_b, &onto, cx)?))
+}
+
+/// Where the arriving run's cut over one gap meets the leaving run's over another that goes on
+/// from it, through others or none, and whether any of it is undecided; and where the two cuts of one
+/// gap meet inside it. A gap with no area has no face, so nothing overlaps it, and a meeting at a
+/// vertex of the chain on either cut leaves the faces beside each other. None, and undecided, where
+/// two such cuts run along each other.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn crossings_between(
+    c: &Corner<'_>,
+    gaps: &[Gap],
+    runs: &[Runs],
+    [cut_a, cut_b]: [&Cut<'_>; 2],
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<Crossed>, bool), MakeError> {
+    let tol = cut_a.tol.max(cut_b.tol);
+    let (mut out, mut undecided) = (Vec::new(), false);
+    let mut budget = cx.budget();
+    // each cut's pieces over the gaps with area, with the row and the gap they are of
+    let (mut over_a, mut over_b) = (Vec::new(), Vec::new());
+    let mut ask = || -> Result<bool, MakeError> {
+        for (r, (row, _)) in rows_of(gaps).iter().enumerate() {
+            for &i in row {
+                let Some(run) = runs.get(i) else { continue };
+                // the two cuts of one gap cross where the chain passes the path, if at all: there both
+                // runs reach one point, a vertex of each
+                for p in run.arriving.iter().skip(1).map(|p| p.start.0) {
+                    for q in run.leaving.iter().skip(1).map(|q| q.start.0) {
+                        budget.charge(1).map_err(spent)?;
+                        if p.distance(q) <= tol {
+                            out.push(Crossed {
+                                arriving: (i, p),
+                                leaving: (i, q),
+                            });
+                        }
+                    }
+                }
+                let back = run.leaving.iter().rev().cloned().map(Copied::reversed);
+                let round: Vec<Copied> = run.arriving.iter().cloned().chain(back).collect();
+                let (_, area, perimeter) = extent(c, &round)?;
+                if 0.5 * area.abs() > c.zone * perimeter {
+                    over_a.extend(run.arriving.iter().map(|p| ([r, i], p)));
+                    over_b.extend(run.leaving.iter().map(|q| ([r, i], q)));
+                }
+            }
+        }
+        let boxes = |of: &[([usize; 2], &Copied)]| -> Vec<Extents> {
+            (of.iter())
+                .map(|(_, p)| box_of(&p.curve, p.interval))
+                .collect()
+        };
+        let pairs = near_pairs(&boxes(&over_a), &boxes(&over_b), tol, &mut budget, cx.stop)?;
+        for (k, l) in pairs {
+            let (Some(&([r, i], p)), Some(&([s, j], q))) = (over_a.get(k), over_b.get(l)) else {
+                continue;
+            };
+            if r != s || i == j {
+                continue;
+            }
+            let met =
+                (p.curve).meetings(p.interval, &q.curve, q.interval, tol, &mut budget, cx.stop);
+            let met = match met {
+                Ok(met) => met,
+                Err(CurveError::Unsupported(_)) => {
+                    undecided = true;
+                    continue;
+                }
+                Err(e) => return Err(ended(e, &budget, cx.stop)),
+            };
+            undecided |= !met.proved;
+            for m in met.meets {
+                let Meeting::Point { t: [s, t], .. } = m else {
+                    // one only sampled may be none
+                    if met.owed.is_some() {
+                        continue;
+                    }
+                    return Ok(true);
+                };
+                let (at_a, at_b) = (p.curve.point(s), q.curve.point(t));
+                let at_vertex = gaps.iter().any(|g| {
+                    g.arriving.iter().any(|v| v.distance(at_a) <= tol)
+                        || g.leaving.iter().any(|v| v.distance(at_b) <= tol)
+                });
+                let known = out.iter().any(|x: &Crossed| {
+                    x.arriving.1.distance(at_a) <= tol && x.leaving.1.distance(at_b) <= tol
+                });
+                if !at_vertex && !known {
+                    out.push(Crossed {
+                        arriving: (i, at_a),
+                        leaving: (j, at_b),
+                    });
+                }
+            }
+        }
+        Ok(false)
+    };
+    let along = ask();
+    cx.scratch.note_charged(budget.used());
+    if along? {
+        return Ok((Vec::new(), true));
+    }
+    Ok((out, undecided))
+}
+
+/// What a curve keeps to along each axis, from its least to its greatest.
+type Extents = [[f64; 2]; 3];
+
+/// The pairs of an `a` and a `b` that come within `tol` of each other, in order. Both are sorted along the axis
+/// they reach over the farthest, so that only those beside each other there are compared, each
+/// comparison paid for.
+fn near_pairs(
+    a: &[Extents],
+    b: &[Extents],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, MakeError> {
+    let reach = |axis: usize| {
+        let on = |e: &Extents| e.get(axis).copied().unwrap_or_default();
+        let all = a.iter().chain(b).map(on);
+        let (lo, hi) = all.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), [l, h]| {
+            (lo.min(l), hi.max(h))
+        });
+        hi - lo
+    };
+    let axis = (0..3).max_by(|&i, &j| reach(i).total_cmp(&reach(j)));
+    let axis = axis.unwrap_or_default();
+    // every one by where it begins; those still open when another begins are beside it
+    let mut all: Vec<([f64; 2], bool, usize)> = Vec::with_capacity(a.len() + b.len());
+    for (of_a, boxes) in [(true, a), (false, b)] {
+        let on = |e: &Extents| e.get(axis).copied().unwrap_or_default();
+        all.extend(boxes.iter().enumerate().map(|(i, e)| (on(e), of_a, i)));
+    }
+    budget.charge(all.len() as u64).map_err(spent)?;
+    all.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]));
+    let mut open_a: Vec<(f64, usize)> = Vec::new();
+    let mut open_b: Vec<(f64, usize)> = Vec::new();
+    let mut out = Vec::new();
+    for ([from, to], of_a, i) in all {
+        stop.check()?;
+        let (own, others) = if of_a {
+            (&mut open_a, &mut open_b)
+        } else {
+            (&mut open_b, &mut open_a)
+        };
+        budget.charge(others.len() as u64).map_err(spent)?;
+        others.retain(|&(end, _)| end + tol >= from);
+        for &(_, j) in others.iter() {
+            let (k, l) = if of_a { (i, j) } else { (j, i) };
+            if let (Some(p), Some(q)) = (a.get(k), b.get(l))
+                && near(p, q, tol)
+            {
+                out.push((k, l));
+            }
+        }
+        own.push((to, i));
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// A straight end of a gap's face, from the one cut to the other, or a piece of a cut beside it.
+#[derive(Clone)]
+struct Bound {
+    curve: Curve,
+    interval: Extent1d,
+    ends: [Point3; 2],
+    extent: Extents,
+}
+
+impl Bound {
+    fn of(p: &Copied) -> Self {
+        Self {
+            curve: p.curve.clone(),
+            interval: p.interval,
+            ends: [p.start.0, p.end.0],
+            extent: box_of(&p.curve, p.interval),
+        }
+    }
+
+    /// The straight edge from `p` to `q`; `None` where they are one place.
+    fn straight(p: Point3, q: Point3, tol: f64) -> Option<Self> {
+        let apart = p.distance(q) > tol;
+        let curve = Curve::Line(Line::new(p, apart.then_some(q - p)?).ok()?);
+        let interval = Extent1d::new(0.0, 1.0)?;
+        Some(Self {
+            extent: box_of(&curve, interval),
+            curve,
+            interval,
+            ends: [p, q],
+        })
+    }
+
+    fn ends_at(&self, p: Point3, tol: f64) -> bool {
+        self.ends.iter().any(|e| e.distance(p) <= tol)
+    }
+}
+
+/// Whether faces over `pieces` of the two cuts lie over each other though no two cuts cross, as where
+/// the arc carries a narrow chain past all of its width: a cut, or the end of another face, comes into a
+/// face over the straight end it has between the cuts. So does a face that lies over itself there. What is
+/// not found so is built; `None` where some of it is not decided.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn overlaps(
+    c: &Corner<'_>,
+    pieces: &[[Vec<Copied>; 2]],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<bool>, MakeError> {
+    // each face's straight ends, each with the way into the face, and what may come in over them: the
+    // two cuts of each, and the straight ends of another
+    let (mut straight, mut sides) = (Vec::new(), Vec::new());
+    for (i, [a, b]) in pieces.iter().enumerate() {
+        let back = b.iter().rev().cloned().map(Copied::reversed);
+        let round: Vec<Copied> = a.iter().cloned().chain(back).collect();
+        let (_, area, perimeter) = extent(c, &round)?;
+        let (Some(a0), Some(a1), Some(b0), Some(b1)) = (a.first(), a.last(), b.first(), b.last())
+        else {
+            continue;
+        };
+        if 0.5 * area.abs() <= c.zone * perimeter {
+            continue;
+        }
+        // the loop runs up the arriving cut and back down the leaving one
+        let ends = [(a1.end.0, b1.end.0), (b0.start.0, a0.start.0)];
+        for (p, q) in ends {
+            let into = c.normal.cross(q - p) * (area.signum() / p.distance(q));
+            if let Some(end) = Bound::straight(p, q, tol) {
+                straight.push((i, end, into));
+            }
+        }
+        sides.extend(a.iter().chain(b).map(|p| (i, false, Bound::of(p))));
+    }
+    for (i, end, _) in &straight {
+        sides.push((*i, true, end.clone()));
+    }
+    let mut budget = cx.budget();
+    let mut overlap = || -> Result<Option<bool>, MakeError> {
+        let ends: Vec<Extents> = straight.iter().map(|(_, e, _)| e.extent).collect();
+        let over: Vec<Extents> = sides.iter().map(|(_, _, s)| s.extent).collect();
+        let mut decided = true;
+        for (k, l) in near_pairs(&ends, &over, tol, &mut budget, cx.stop)? {
+            let (Some((i, end, into)), Some((j, is_end, side))) = (straight.get(k), sides.get(l))
+            else {
+                continue;
+            };
+            // a face's own cuts may cross its straight end as well, its other end does not
+            if i == j && *is_end {
+                continue;
+            }
+            match comes_in(end, *into, side, tol, &mut budget, cx.stop)? {
+                Some(true) => return Ok(Some(true)),
+                Some(false) => {}
+                None => decided = false,
+            }
+        }
+        Ok(decided.then_some(false))
+    };
+    let found = overlap();
+    cx.scratch.note_charged(budget.used());
+    found
+}
+
+/// Whether `side` meets the straight `end` of a face away from both its ends and goes on `into` the face
+/// there; `None` where that is not decided.
+fn comes_in(
+    end: &Bound,
+    into: Vec3,
+    side: &Bound,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, MakeError> {
+    let met = (end.curve).meetings(end.interval, &side.curve, side.interval, tol, budget, stop);
+    let met = match met {
+        Ok(met) => met,
+        Err(CurveError::Unsupported(_)) => return Ok(None),
+        Err(e) => return Err(ended(e, budget, stop)),
+    };
+    let found = met.meets.iter().any(|m| {
+        let Meeting::Point { t: [s, t], .. } = *m else {
+            return false;
+        };
+        let at = end.curve.point(s);
+        if end.ends_at(at, 2.0 * tol) {
+            return false;
+        }
+        // the nearest place of it on either hand that is off the straight end for certain
+        [side.interval.min() - t, side.interval.max() - t]
+            .iter()
+            .any(|way| {
+                let steps = (0..40).scan(*way, |step, _| {
+                    *step *= 0.5;
+                    Some(*step)
+                });
+                let depths = steps.map(|step| (side.curve.point(t + step) - at).dot(into));
+                (depths.filter(|d| d.abs() > 2.0 * tol).last()).is_some_and(|d| d > 0.0)
+            })
+    });
+    // two lines are near each other along one stretch at most, which is then all there is
+    let lines = matches!(side.curve, Curve::Line(_)) && met.owed.is_none();
+    Ok((found || met.proved || lines).then_some(found))
+}
+
+/// The gaps in rows, each going on from the one before it, and whether a row closes on itself.
+fn rows_of(gaps: &[Gap]) -> Vec<(Vec<usize>, bool)> {
+    let n = gaps.len();
+    // the first that none goes on into; where there is none they are one closed row
+    let from = (0..n).find(|&i| {
+        let before = (i + n - 1) % n;
+        gaps.get(before).is_some_and(|g| !g.goes_on)
+    });
+    let Some(from) = from else {
+        return vec![((0..n).collect(), true)];
+    };
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    for i in (from..n).chain(0..from) {
+        row.push(i);
+        if gaps.get(i).is_some_and(|g| !g.goes_on) {
+            rows.push((core::mem::take(&mut row), false));
+        }
+    }
+    rows
+}
+
+/// The box of the points of `curve` along `over`.
+fn box_of(curve: &Curve, over: Extent1d) -> Extents {
+    let b = curve.enclose_over(over.min(), over.max());
+    [b.x, b.y, b.z].map(|s| [s.lo, s.hi])
+}
+
+/// Whether two boxes come within `tol` of each other.
+fn near(a: &Extents, b: &Extents, tol: f64) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| x[0] <= y[1] + tol && y[0] <= x[1] + tol)
+}
+
+/// The pieces of both cuts that bound each face, from crossing to crossing: between two a row of
+/// gaps is parted at each vertex of the chain that both cuts pass there. `None` where the two
+/// cuts don't meet in one order.
+fn between_crossings(
+    gaps: &[Gap],
+    runs: Vec<Runs>,
+    crossed: &[Crossed],
+    tol: f64,
+) -> Option<Vec<[Vec<Copied>; 2]>> {
+    let mut runs: Vec<Option<Runs>> = runs.into_iter().map(Some).collect();
+    let mut out = Vec::new();
+    for (row, closed) in rows_of(gaps) {
+        // both cuts over the whole row, and where each gap starts on them
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let mut starts = Vec::with_capacity(row.len());
+        for &i in &row {
+            let r = runs.get_mut(i)?.take()?;
+            starts.push([a.len(), b.len()]);
+            a.extend(r.arriving);
+            b.extend(r.leaving);
+        }
+        let place = |on: &[Copied], k: usize, side: usize, p: Point3| -> Option<usize> {
+            let from = *starts.get(k)?.get(side)?;
+            let to = starts
+                .get(k + 1)
+                .map_or(Some(on.len()), |s| s.get(side).copied())?;
+            let far = |i: usize| {
+                let at = on.get(i).map(|q| q.start.0);
+                let at = at.or_else(|| on.last().map(|q| q.end.0));
+                at.map_or(f64::INFINITY, |q| q.distance(p))
+            };
+            let at = (from..=to).min_by(|&x, &y| far(x).total_cmp(&far(y)))?;
+            (far(at) <= tol).then_some(at)
+        };
+        let mut cuts = Vec::new();
+        for x in crossed {
+            let k = |i: usize| row.iter().position(|&r| r == i);
+            let (Some(i), Some(j)) = (k(x.arriving.0), k(x.leaving.0)) else {
+                continue;
+            };
+            cuts.push([
+                place(&a, i, 0, x.arriving.1)?,
+                place(&b, j, 1, x.leaving.1)?,
+            ]);
+        }
+        cuts.sort_unstable();
+        if closed && let Some(&[p, q]) = cuts.first() {
+            // start the row at its first crossing
+            let (n, m) = (a.len(), b.len());
+            a.rotate_left(p % n.max(1));
+            b.rotate_left(q % m.max(1));
+            for s in starts.iter_mut().chain(&mut cuts) {
+                *s = [(s[0] + n - p) % n.max(1), (s[1] + m - q) % m.max(1)];
+            }
+            starts.sort_unstable();
+            cuts.sort_unstable();
+        }
+        // where the faces part: at a crossing, and at a chain's vertex both cuts pass between two
+        let ends = [[0, 0], [a.len(), b.len()]];
+        let mut stops: Vec<[usize; 2]> = cuts.iter().chain(&ends).copied().collect();
+        stops.sort_unstable();
+        stops.dedup();
+        let in_order = |s: &[[usize; 2]]| {
+            let mut steps = s.iter().zip(s.iter().skip(1));
+            steps.all(|(x, y)| x[0] < y[0] && x[1] < y[1])
+        };
+        if !in_order(&stops) {
+            return None;
+        }
+        let both = |&[i, j]: &[usize; 2]| {
+            let mut spans = stops.iter().zip(stops.iter().skip(1));
+            spans.any(|(&[a0, b0], &[a1, b1])| a0 < i && i < a1 && b0 < j && j < b1)
+        };
+        let mut parts: Vec<[usize; 2]> = starts.iter().filter(|s| both(s)).copied().collect();
+        parts.extend(&stops);
+        parts.sort_unstable();
+        if !in_order(&parts) {
+            return None;
+        }
+        for w in parts.windows(2) {
+            let &[[a0, b0], [a1, b1]] = w else { continue };
+            out.push([a.get(a0..a1)?.to_vec(), b.get(b0..b1)?.to_vec()]);
+        }
+    }
+    Some(out)
 }
 
 /// `cut`'s body with each cut edge that lies on one of `curves` written on it: where the runs
@@ -1447,7 +2022,6 @@ fn lens(
         parts.push(apart);
     }
     let mut uses: Vec<(EdgeId, Sense)> = Vec::with_capacity(n + 2);
-    let mut outline: Vec<Point3> = Vec::new();
     for (i, p) in ps.iter().enumerate() {
         let from = *starts.get(i).ok_or_else(defect)?;
         let next = (i + 1) % n;
@@ -1463,15 +2037,6 @@ fn lens(
             Sense::Forward => [from, to],
             Sense::Reversed => [to, from],
         };
-        let (lo, hi) = (p.interval.min(), p.interval.max());
-        for k in 0..8_u8 {
-            let f = f64::from(k) / 8.0;
-            let t = match p.sense {
-                Sense::Forward => lo + f * (hi - lo),
-                Sense::Reversed => hi - f * (hi - lo),
-            };
-            outline.push(p.curve.point(t));
-        }
         let e = asm.edge_within(p.curve.clone(), p.interval, ends, p.accuracy)?;
         uses.push((e, p.sense));
         if parts {
@@ -1479,22 +2044,7 @@ fn lens(
         }
     }
     // the plane faces the way the loop turns about it
-    let axis = c
-        .normal
-        .cross(c.arriving.tangent)
-        .normalized()
-        .ok_or(MakeError::Defect(Defect::PlaneFrame))?
-        .as_vec();
-    let other = c.normal.cross(axis);
-    let mut area = 0.0;
-    let mut perimeter = 0.0;
-    for (i, p) in outline.iter().enumerate() {
-        let q = outline.get((i + 1) % outline.len()).ok_or_else(defect)?;
-        perimeter += p.distance(*q);
-        let (pu, pv) = ((*p - c.at).dot(axis), (*p - c.at).dot(other));
-        let (qu, qv) = ((*q - c.at).dot(axis), (*q - c.at).dot(other));
-        area += pu * qv - qu * pv;
-    }
+    let (axis, area, perimeter) = extent(c, &ps)?;
     // A gap with no area (the section and the path in one plane: both cuts on one line of
     // the mitre plane) is no face; the stitch cuts the longer cut at the shorter's end.
     if 0.5 * area.abs() <= c.zone * perimeter {
@@ -1504,6 +2054,39 @@ fn lens(
     let frame = Frame::new(c.at, z, axis).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     asm.sheet_face(Surface::Plane(Plane::new(frame)), &[uses])?;
     asm.finish().map(Some)
+}
+
+/// An axis of the plane, and twice the signed area and the perimeter of the loop `ps` run round on
+/// it, each piece read at eight points.
+fn extent(c: &Corner<'_>, ps: &[Copied]) -> Result<(Vec3, f64, f64), MakeError> {
+    let mut outline: Vec<Point3> = Vec::with_capacity(8 * ps.len());
+    for p in ps {
+        let (lo, hi) = (p.interval.min(), p.interval.max());
+        for k in 0..8_u8 {
+            let f = f64::from(k) / 8.0;
+            let t = match p.sense {
+                Sense::Forward => lo + f * (hi - lo),
+                Sense::Reversed => hi - f * (hi - lo),
+            };
+            outline.push(p.curve.point(t));
+        }
+    }
+    let axis = c
+        .normal
+        .cross(c.arriving.tangent)
+        .normalized()
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?
+        .as_vec();
+    let other = c.normal.cross(axis);
+    let mut area = 0.0;
+    let mut perimeter = 0.0;
+    for (p, q) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+        perimeter += p.distance(*q);
+        let (pu, pv) = ((*p - c.at).dot(axis), (*p - c.at).dot(other));
+        let (qu, qv) = ((*q - c.at).dot(axis), (*q - c.at).dot(other));
+        area += pu * qv - qu * pv;
+    }
+    Ok((axis, area, perimeter))
 }
 
 const fn flip(s: Sense) -> Sense {

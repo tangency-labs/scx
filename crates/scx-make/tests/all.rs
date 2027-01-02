@@ -309,6 +309,7 @@ mod sweep_collinear_upright;
 mod sweep_corner_beside_arc;
 mod sweep_corner_faces;
 mod sweep_corner_near_tangent;
+mod sweep_corner_peaks;
 mod sweep_crosses;
 mod sweep_envelope;
 mod sweep_general;
