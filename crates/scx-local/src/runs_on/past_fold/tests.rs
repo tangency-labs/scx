@@ -26,6 +26,11 @@ fn step(cx: &mut Cx<'_>) -> Brep {
         [10., 8.],
         [0., 6.],
     ];
+    along_y(section, cx)
+}
+
+/// The section (x, z), 10 deep.
+fn along_y(section: [[f64; 2]; 6], cx: &mut Cx<'_>) -> Brep {
     let at = |y: f64| section.map(|[x, z]| Point3::new(x, y, z));
     let corners: Vec<Point3> = at(0.).into_iter().chain(at(10.)).collect();
     let mut rings = vec![(0..6).collect::<Vec<_>>(), (6..12).rev().collect()];
@@ -412,5 +417,56 @@ fn a_valley_beside_another_moved_face_is_no_end() {
             let got = look(&ids, u64::MAX, Some(grant)).0;
             assert_eq!(got, Err((ErrorKind::Cancelled, true)), "stop {grant}");
         }
+    }
+}
+
+/// The low flat of a step goes up by 2, past the high one 1.5 above it. Where the high one runs level, to within the
+/// resolution over the whole of it, the riser's plane goes on. So it does, as before, where the high one rises away from the
+/// riser; where it falls by more than the resolution it takes over, as it did. The reading is paid for: its exact grant is enough, none smaller is, and a stop is a stop.
+#[test]
+fn a_level_flat_past_the_riser_takes_nothing_over() {
+    for (far, want) in [
+        (10.0, Takes::Own),
+        (10.000_005, Takes::Own),
+        (9.999_995, Takes::Own),
+        (10.000_05, Takes::Own),
+        (9.999_95, Takes::Next),
+    ] {
+        let section = [
+            [0., 0.],
+            [20., 0.],
+            [20., 8.5],
+            [10., 8.5],
+            [9.7, 10.],
+            [0., far],
+        ];
+        let body = on(u64::MAX, |cx| along_y(section, cx));
+        let low = body.faces().find(|f| {
+            f.outward_flat()
+                .is_some_and(|(at, n)| n.z > 0.9 && (at.z - 8.5).abs() < 1e-9)
+        });
+        let low = low.unwrap().id();
+        let read = |grant: u64| {
+            on(grant, |cx| {
+                let ask = |i: usize| (i == 0).then_some((low, Goes::Out(2.)));
+                let ends = EndsPassed::read(&body, (1, ask), PastEnd::Stop, cx)?;
+                let takes: Vec<Takes> = ends.places.iter().map(|p| p.takes).collect();
+                Ok::<_, LocalError>((takes, ends.work))
+            })
+        };
+        let (takes, spent) = read(u64::MAX).unwrap();
+        assert_eq!(takes, [want], "{far}");
+        assert_eq!(read(spent).unwrap().0, [want], "{far}");
+        for grant in 0..spent {
+            let e = read(grant).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{far}, {grant}");
+        }
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        stop.set();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = |i: usize| (i == 0).then_some((low, Goes::Out(2.)));
+        let halted = EndsPassed::read(&body, (1, ask), PastEnd::Stop, cx);
+        assert!(matches!(halted, Err(LocalError::Stopped)), "{far}");
     }
 }

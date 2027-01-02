@@ -234,6 +234,7 @@ mod pin_move_pm1_4c;
 mod pin_move_pm1_5c;
 mod pin_move_pm1_8c;
 mod pin_move_pm1_8c_d;
+mod pocket_step;
 mod post_with_an_arm;
 mod probe3_c_offset_face_room;
 mod probe3_c_shell_ball_corners;

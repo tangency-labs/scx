@@ -735,3 +735,44 @@ fn a_bevel_round_a_pockets_floor_is_a_foot() {
     }
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
+
+/// A plate whose side leans as the bevel beside it does: the two lie like the flats of a step, the plate's top between
+/// them like its riser. But the bevels next to that one go on round the post. Where the side comes in under them, 4 along x,
+/// a foot is named by each way to move it. 2 in it stands clear, and the part is right.
+#[test]
+fn a_foot_beside_a_side_that_leans_as_it_does_is_named() {
+    let plate = along_y(&[[-30.0, 0.0], [36.0, 0.0], [30.0, 6.0], [-30.0, 6.0]]);
+    let whole = union(&plate, &block([15.0, -5.0, 5.0], [10.0, 10.0, 9.0]));
+    let foot = [
+        [25.0, 0.0, 6.0],
+        [20.0, 5.0, 6.0],
+        [15.0, 0.0, 6.0],
+        [20.0, -5.0, 6.0],
+    ];
+    let whole = chamfer(&whole, &foot, 2.0);
+    let long = vol(&plate) / (63.0 * 6.0);
+    let nets = scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body;
+    for (kind, part) in [("part", &whole), ("nets", &nets)] {
+        let side = face_at(part, [33.0, 0.0, 3.0]);
+        let feet =
+            [[26.0, 0.0, 7.0], [20.0, 6.0, 7.0], [20.0, -6.0, 7.0]].map(|p| face_at(part, p));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for along in [2.0, 4.0] {
+                let d = -along / 2f64.sqrt();
+                for (way, made) in three_ways_of(part, side, d, proofs).into_iter().enumerate() {
+                    let case = format!("{kind} {proofs:?} {along} way {way}");
+                    match made {
+                        Ok(b) if along < 3.0 => {
+                            let want = vol(part) - along * 6.0 * long;
+                            assert!(rel(vol(&b), want) < 1e-9, "{case}");
+                        }
+                        Err(Some(named)) if along > 3.0 => {
+                            assert!(feet.contains(&named), "{case}");
+                        }
+                        other => panic!("{case}: {:?}", other.map(|b| vol(&b))),
+                    }
+                }
+            }
+        }
+    }
+}

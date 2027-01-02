@@ -135,10 +135,10 @@ fn is_right(
     }
 }
 
-/// The low flat of the step up past the high one, beside a side wall that slants across it, by [`PastEnd::AsBefore`]
-/// alone. The flat goes past the riser's end there, and the two choices of a new feature are refused by name.
+/// The low flat of the step up past the high one, beside a side wall that slants across it, by [`PastEnd::Stop`]
+/// and by [`PastEnd::AsBefore`]. The high flat past the riser's end runs level with it and bounds it nowhere.
 #[test]
-fn the_low_flat_goes_up_past_the_high_one_as_before() {
+fn the_low_flat_goes_up_past_the_high_one() {
     for (top, by, want) in [
         (LOW_STEP, 1.6, 1_864.365_842),
         (LOW_STEP, 2.0, 1_891.979_25),
@@ -147,12 +147,9 @@ fn the_low_flat_goes_up_past_the_high_one_as_before() {
         (WIDER_STEP, 2.0, 1_892.859_028),
         (WIDER_STEP, 3.0, 1_965.481_25),
     ] {
-        is_right(
-            (ACROSS, top),
-            (&[Top(2)], by),
-            (PastEnd::AsBefore, true),
-            want,
-        );
+        for past in [PastEnd::Stop, PastEnd::AsBefore] {
+            is_right((ACROSS, top), (&[Top(2)], by), (past, true), want);
+        }
     }
 }
 
@@ -173,15 +170,16 @@ fn the_high_flat_goes_down_past_the_low_one() {
     }
 }
 
-/// A flat of the step past the other and a stretch of the side wall, in one move and in both orders. Where the low flat goes
-/// up, by [`PastEnd::AsBefore`] alone.
+/// A flat of the step past the other and a stretch of the side wall, in one move and in both orders.
 #[test]
 fn a_flat_goes_past_the_other_as_a_side_wall_moves() {
     let as_before = PastEnd::AsBefore;
     let both = |picks: &[At], by, top, want, past| {
         is_right((ACROSS, top), (picks, by), (past, true), want);
     };
-    both(&[Side(0), Top(2)], 2.0, LOW_STEP, 2_085.312_583, as_before);
+    for past in [PastEnd::Stop, as_before] {
+        both(&[Side(0), Top(2)], 2.0, LOW_STEP, 2_085.312_583, past);
+    }
     both(&[Side(2), Top(0)], -2.0, LOW_STEP, 1_456.656_917, as_before);
     both(
         &[Side(2), Top(0)],
@@ -263,6 +261,37 @@ fn a_step_with_its_wall_or_its_riser_divided_is_the_same_step() {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let (size, ..) = moved((&given, &asks), PastEnd::Stop, proofs).unwrap();
             assert!((size - 1_518.990_25).abs() < 2e-6, "{at:?}: {size}");
+        }
+    }
+}
+
+/// The low flat up past the high one, where the high one, the riser or the side wall is divided in two: the same volume.
+#[test]
+fn a_divided_step_is_passed_by_its_low_flat_too() {
+    let whole = bar(ACROSS, LOW_STEP);
+    for (at, on, way) in [
+        (Top(0), Point3::new(-0.35, 0.0, 0.0), Vec3::X),
+        (Top(0), Point3::new(0.0, 4.0, 0.0), Vec3::Y),
+        (Top(1), Point3::new(0.0, 4.0, 0.0), Vec3::Y),
+        (Top(1), Point3::new(0.0, 0.0, 9.2), Vec3::Z),
+        (Side(1), Point3::new(-0.35, 0.0, 0.0), Vec3::X),
+    ] {
+        let aside = if way == Vec3::X { Vec3::Y } else { Vec3::X };
+        let cut = Surface::Plane(Plane::new(Frame::new(on, way, aside).unwrap()));
+        let pick = [face(&whole, (ACROSS, LOW_STEP), at)];
+        let given = run(Proofs::Prove, |cx| {
+            split_faces(&whole, &pick, &[Tool::Surface(&cut)], cx)
+        });
+        let given = given.unwrap().body;
+        assert_eq!(given.faces().count(), whole.faces().count() + 1);
+        let asks = [(
+            face(&given, (ACROSS, LOW_STEP), Top(2)),
+            Length::from_mm(2.0),
+        )];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (size, ..) = moved((&given, &asks), PastEnd::Stop, proofs)
+                .unwrap_or_else(|e| panic!("{at:?} {way:?}: {e}"));
+            assert!((size - 1_891.979_25).abs() < 2e-6, "{at:?} {way:?}: {size}");
         }
     }
 }

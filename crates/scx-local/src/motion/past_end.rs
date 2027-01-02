@@ -21,6 +21,12 @@ pub enum PastEnd {
     ///
     /// Only such a face has an end here. One that gets longer as the moved face goes has none: a wall that goes out under a
     /// roof takes the roof along, past a fold of it too, and no gap is left under the roof's next part.
+    ///
+    /// Past a neighbour that is used up whole the next face takes over, and where that is not built the move is refused by
+    /// name. A next face that runs level with the moved one never meets it and takes nothing over: the low flat of a step
+    /// that goes up past the high one ends on the riser's own plane there too, and the step leans the other way. Where that
+    /// plane would come past a fold of a wall beside the riser, or the moved face would touch what stands on the level one,
+    /// the move is refused by name.
     #[default]
     Stop,
     /// The moved face goes on past the end to the next face there, and no further. Refused by name where that is not

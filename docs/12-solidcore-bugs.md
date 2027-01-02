@@ -256,6 +256,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`narrowing-flat-chamfers-refused-by-pick-order`](#narrowing-flat-chamfers-refused-by-pick-order): chamfers of two sizes on both edges of a flat that narrows are built with the narrower pick first and refused with it last.
 - [`thinning-plate-on-two-rails-leans`](#thinning-plate-on-two-rails-leans): a plate that thins along a loft on two rails leans over instead of widening, 6 % of its volume missing; half of it loses all three flat sides.
 - [`loft-on-one-rail-refused-from-its-level-end`](#loft-on-one-rail-refused-from-its-level-end): a shallow dish lofted on one rail is refused given bottom first and built given top first.
+- [`floor-of-a-stepped-pocket-past-the-other-refused`](#floor-of-a-stepped-pocket-past-the-other-refused): one floor of a pocket with a step in it is not moved past the other, up or down.
 - [`raster-ball-end-cut-refused-no-material`](#raster-ball-end-cut-refused-no-material): a plate machined by a ball-end mill in raster passes over a curved surface (each straight move swept, then cut) has the cut of its 199th move refused (`ResultBoundsNoMaterial`), though material is left.
 - [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod): a rod lying outside a cone along its ruling, past both of its ends and turned a hair about the ruling, united with the cone, gives the cone alone.
 - [`cone-rod-inside-subtract-uncut`](#cone-rod-inside-subtract-uncut): a cone less a rod lying inside it along its ruling, turned 4.714e-6 about the ruling, comes back uncut.
@@ -11502,3 +11503,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (b30d8bc706, run): 8420.165333, which is the first flat alone. Its round of 3 there is right, 8396.100133. With both flats cut up to their common line beforehand, it refuses the round and the chamfer (`TooLarge`).
 - scx: the truth in each of these, proved and sampled, Full clean. Until PF14242 it gave one flat's answer for the round too.
 - Row: PF14242. Evidence: scx-blend `tests/two_flats_at_inner_corner.rs`.
+
+### `floor-of-a-stepped-pocket-past-the-other-refused`
+
+**One floor of a pocket with a step in it is not moved past the other.**
+
+- Input: a block x -20 to 15, y -5 to 15, z 0 to 20, with a pocket open at the top, x -15 to 10, y 0 to 8. Its floor is at z = 10 up to x = -0.3, falls to z = 8.5 at x = 0 and stays there. The high floor offset by -2, or the low one by 2.
+- Truth: every other face stays on its plane, so the step leans the other way: 11639.8 and 12041.4. With the wall at y = 8 slanting from (-2, 6.5) to (3, 8): 11918.14725 and 12273.05825.
+- solidcore (pin b30d8bc706, run in the lab): `OffsetRefused` in all four. The high floor by -1, short of the low one, is right.
+- scx: the truth in all four, proved and sampled, on plane faces and on their spline copies, Full clean.
+- Row: PF14454, PF14458. Evidence: scx-offset `tests/pocket_step.rs`. Public issues 5122 and 5127.

@@ -27,6 +27,13 @@
 //! its walls. Where a wall stops at the plane of the next one and leaves a flat lip there, the lip lies in that plane
 //! and looks back too, but the face beside it goes on behind the plane and meets the lip in a hollow edge: nothing
 //! hangs (row `PF13598`).
+//!
+//! **The lower flat of a step is no foot on its riser.** In the floor of a pocket it leans up from a riser that leans
+//! back, ends up the walls, and a wall that slants beside the step is the next piece round. Where the other flat goes down
+//! past it, the riser turns over and comes to lie under it as an underside would (row `PF14454`). It is told by both flats
+//! of the step: before the move the riser goes up from the one to the other, which runs level with it, and afterwards down,
+//! between the same faces at its sides, which look the same way. Where another face has come to end it there, more than the riser has changed.
+//! The next bevel or cone round a post runs level with no side of the plate that has gone past it, and is named.
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
@@ -327,17 +334,17 @@ impl<'b> Read<'b> {
         Ok(false)
     }
 
-    /// Whether `f` ends in a face that lies in the plane it stands on and looks the other way, `f` itself not
-    /// behind that plane there (module docs), one of
+    /// The faces `f` ends in that lie in the plane it stands on and look the other way, `f` itself not
+    /// behind that plane there (module docs), of
     /// `among` where that is given. That plane is `on`, or, where the flat moved as well, the one
     /// beside `f` now that faces as `on` does.
-    fn has_underside(
+    fn undersides(
         &mut self,
         f: FaceId,
         on: Flat,
         among: Option<&BTreeSet<FaceId>>,
         (budget, stop): (&mut Budget, &Stop),
-    ) -> Result<bool, LocalError> {
+    ) -> Result<BTreeSet<FaceId>, LocalError> {
         let zone = self.body.resolution().zone().mm();
         let sides = self.across(f, (&mut *budget, stop))?;
         let with = |n: Vec3| n.dot(on.1) > 0.0 && n.cross(on.1).length() <= PARALLEL;
@@ -348,6 +355,7 @@ impl<'b> Read<'b> {
                 .filter(|s| with(s.other))
                 .map(|s| (s.at, s.other)),
         );
+        let mut found = BTreeSet::new();
         for s in &sides {
             let behind = s.other.dot(s.into) > PARALLEL;
             if behind || !with(-s.other) || among.is_some_and(|a| !a.contains(&s.face)) {
@@ -355,11 +363,134 @@ impl<'b> Read<'b> {
             }
             crate::room::pay(flats.len(), budget, stop)?;
             if flats.iter().any(|&on| one((s.at, -s.other), on, zone)) {
+                found.insert(s.face);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The way out of `f` where it is flat as far as its edges tell, a net too: one way at the middle of each, and no
+    /// bend along any.
+    fn flat_way(
+        &mut self,
+        f: FaceId,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<Option<Vec3>, LocalError> {
+        let sides = self.across(f, (&mut *budget, stop))?;
+        let Some(way) = sides.first().map(|s| s.own) else {
+            return Ok(None);
+        };
+        crate::room::pay(sides.len(), budget, stop)?;
+        let flat = sides.iter().all(|s| !s.bends && level(s.own, way));
+        Ok(flat.then_some(way))
+    }
+
+    /// Whether `riser` ends in another flat face than `tread` that runs level with it: in an outer edge (`over`), as the
+    /// riser of a step does in the higher of its two treads, or in a hollow one, as it does in the lower.
+    fn has_other_tread(
+        &mut self,
+        riser: FaceId,
+        (tread, way): (FaceId, Vec3),
+        over: bool,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<bool, LocalError> {
+        for s in self.across(riser, (&mut *budget, stop))? {
+            crate::room::pay(1, budget, stop)?;
+            let bend = s.other.dot(s.into);
+            let fits = if over {
+                bend < -PARALLEL
+            } else {
+                bend > PARALLEL
+            };
+            if fits
+                && s.face != tread
+                && level(s.other, way)
+                && self.flat_way(s.face, (&mut *budget, stop))?.is_some()
+            {
                 return Ok(true);
             }
         }
         Ok(false)
     }
+
+    /// The faces at the sides of the step whose lower tread is `f`, or `None` where it is none: flat, and one of the
+    /// faces in the plane `on` that it stands on is a riser up to another that runs level with it.
+    fn low_tread(
+        &mut self,
+        f: FaceId,
+        on: Flat,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<Option<Vec<(FaceId, Vec3)>>, LocalError> {
+        let zone = self.body.resolution().zone().mm();
+        let Some(way) = self.flat_way(f, (&mut *budget, stop))? else {
+            return Ok(None);
+        };
+        let (mut is, mut beside) = (false, Vec::new());
+        let mut read = BTreeSet::new();
+        for p in self.across(f, (&mut *budget, stop))? {
+            crate::room::pay(1, budget, stop)?;
+            if !one((p.at, p.other), on, zone) || !read.insert(p.face) {
+                continue;
+            }
+            is |= self.has_other_tread(p.face, (f, way), true, (&mut *budget, stop))?;
+            beside.extend(self.beside_step(p.face, (f, way), (&mut *budget, stop))?);
+        }
+        Ok(is.then_some(beside))
+    }
+
+    /// The faces that meet `riser` where its edge with `tread` ends, but for those that run level with that, and the way
+    /// out of each.
+    fn beside_step(
+        &mut self,
+        riser: FaceId,
+        (tread, way): (FaceId, Vec3),
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<Vec<(FaceId, Vec3)>, LocalError> {
+        let sides = self.across(riser, (&mut *budget, stop))?;
+        crate::room::pay(sides.len(), budget, stop)?;
+        // (a corner is one point, whichever edge it is read on)
+        let key = |p: Point3| [p.x, p.y, p.z].map(f64::to_bits);
+        let of_tread = sides.iter().filter(|s| s.face == tread);
+        let ends: BTreeSet<[u64; 3]> = of_tread.flat_map(|s| s.ends.map(key)).collect();
+        let mut found = Vec::new();
+        for s in sides.iter().filter(|s| !level(s.other, way)) {
+            crate::room::pay(1, budget, stop)?;
+            if s.ends.iter().any(|&e| ends.contains(&key(e))) {
+                found.push((s.face, s.other));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether each of `risers`, which the flat `f` ends in, goes down from it to another face that runs level with it,
+    /// between faces that `same` holds of, each at the cost of `asks`.
+    fn is_high_tread(
+        &mut self,
+        f: FaceId,
+        risers: &BTreeSet<FaceId>,
+        (asks, same): (usize, impl Fn((FaceId, Vec3)) -> bool),
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<bool, LocalError> {
+        let Some(way) = self.flat_way(f, (&mut *budget, stop))? else {
+            return Ok(false);
+        };
+        for &r in risers {
+            if !self.has_other_tread(r, (f, way), false, (&mut *budget, stop))? {
+                return Ok(false);
+            }
+            let beside = self.beside_step(r, (f, way), (&mut *budget, stop))?;
+            crate::room::pay(beside.len() * asks, budget, stop)?;
+            if !beside.into_iter().all(&same) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Whether two ways out are one.
+fn level(a: Vec3, b: Vec3) -> bool {
+    a.dot(b) > 0.0 && a.cross(b).length() <= PARALLEL
 }
 
 /// Whether `a` and `b` are one plane beside each other, facing one way.
@@ -454,7 +585,7 @@ pub fn hanging_foot(
     let mut found: Option<FaceId> = None;
     for g in beside {
         crate::room::pay(1, budget, stop)?;
-        let mut before = from.remove(&g).unwrap_or_default();
+        let mut before = from.get(&g).cloned().unwrap_or_default();
         if body.face(g).is_some() {
             before.insert(g);
         }
@@ -463,11 +594,27 @@ pub fn hanging_foot(
                 continue;
             }
             for on in was.stands_on(f, (&mut *budget, stop))? {
-                if now.has_underside(g, on, Some(&new), (&mut *budget, stop))?
-                    && !was.has_underside(f, on, None, (&mut *budget, stop))?
+                let under = now.undersides(g, on, Some(&new), (&mut *budget, stop))?;
+                if under.is_empty()
+                    || !was
+                        .undersides(f, on, None, (&mut *budget, stop))?
+                        .is_empty()
                 {
-                    found = Some(f);
+                    continue;
                 }
+                // (the lower flat of a step, which is the higher one now: its riser has turned over)
+                if let Some(beside) = was.low_tread(f, on, (&mut *budget, stop))? {
+                    // (a wall run on past its end looks the other way there)
+                    let same = |(g, now): (FaceId, Vec3)| {
+                        let of = from.get(&g);
+                        let is = |f: &FaceId| *f == g || of.is_some_and(|of| of.contains(f));
+                        beside.iter().any(|(f, was)| is(f) && was.dot(now) > 0.0)
+                    };
+                    if now.is_high_tread(g, &under, (beside.len(), same), (&mut *budget, stop))? {
+                        continue;
+                    }
+                }
+                found = Some(f);
             }
         }
     }

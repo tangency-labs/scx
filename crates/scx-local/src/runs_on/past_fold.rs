@@ -18,7 +18,8 @@
 //! **The end is passed whole.** Where the neighbour is used up, with every piece in its plane, and has ended all at once at a
 //! face that lies no farther on, the next face takes over: [`Takes::Next`]. The neighbour's plane run on from there would
 //! only flare, a fin over a face that the moved one has passed: a plate's front past the whole of the slanted wall beside it, a
-//! pocket's floor past its chamfers and its rim. Where it ended bit by bit a lip has formed on the way, and it is followed
+//! pocket's floor past its chamfers and its rim. But a face that runs level with the moved one never meets it and takes
+//! nothing over: the riser of a step runs on in its plane where the low flat goes up past the high one. Where it ended bit by bit a lip has formed on the way, and it is followed
 //! on: losing the last of the neighbour must not cut it off. So this is told from the whole move, never from steps of it.
 //!
 //! **An opening is no end.** A notch through the moved face and the bevel beside it has walls that end at its roof, under the
@@ -42,7 +43,7 @@
 
 mod sweep;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use super::{
     Cx, Done, Edge, End, FaceId, Goes, LocalError, Meter, Point3, Vec3, Went, straight,
@@ -1282,6 +1283,9 @@ impl<'a> End<'a> {
     /// where it goes the way of the move. Where it leans, it would flare, and it holds only for a neighbour of which
     /// something is left. A place farther on is reached over the next face: that one takes over where the neighbour was
     /// used up before it, for at such a fold it lies on the side that the move goes over.
+    ///
+    /// A face that runs level with the moved one takes nothing over: the two never meet. So the low floor of a step that
+    /// goes up past the high one ends on the riser's plane there too (row `PF14458`).
     fn takes(
         &self,
         strip: &Strip,
@@ -1312,8 +1316,222 @@ impl<'a> End<'a> {
                 Takes::Own
             });
         }
-        let gone = self.corners(support, used_up, meter)?;
-        Ok(if gone { Takes::Next } else { Takes::Own })
+        if !self.corners(support, used_up, meter)? {
+            return Ok(Takes::Own);
+        }
+        // (a cut past a level face is asked where its place is read)
+        if self.way > 0.
+            && self.runs_level(strip, &place.past, meter)?
+            && self.over_past_alone(strip, place, support, meter)?
+        {
+            return Ok(Takes::Own);
+        }
+        Ok(Takes::Next)
+    }
+
+    /// Whether the moved face, its neighbour's plane run on, comes to lie over the level faces past the end and over
+    /// nothing else: each side of the strip that it adds goes along a wall that has not ended yet, and nothing that
+    /// stands on those faces reaches into it. Else the neighbour's plane would come out through another wall. What is not
+    /// flat counts with the box of its edges.
+    ///
+    /// **Cost.** A unit an edge of the faces past the end, and of each face beside them.
+    fn over_past_alone(
+        &self,
+        strip: &Strip,
+        place: &Place,
+        support: &BTreeSet<FaceId>,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        let (Some(line), zone) = (strip.line, self.zone) else {
+            return Ok(false);
+        };
+        let (up, own) = (strip.to.1, strip.own.1);
+        let back = up * own.dot(up) - own;
+        let Some(&[at, _]) = place.foot.first() else {
+            return Ok(false);
+        };
+        if back.length() <= EFF_ZERO_RAD {
+            return Ok(false);
+        }
+        let back = back / back.length();
+        let along = up.cross(back);
+        let (far, side) = (
+            |p: Point3| (p - at).dot(back),
+            |p: Point3| (p - at).dot(along),
+        );
+        let feet = || place.foot.iter().flatten().copied();
+        let [Some(first), Some(last)] = [
+            feet().min_by(|p, q| side(*p).total_cmp(&side(*q))),
+            feet().max_by(|p, q| side(*p).total_cmp(&side(*q))),
+        ] else {
+            return Ok(false);
+        };
+        let [a, b] = line;
+        let to = if side(a) <= side(b) { [a, b] } else { [b, a] };
+        let most = far(a).max(far(b));
+        // the edges round the faces past the end, each with the face across it. Pieces of their plane are one with them.
+        let mut round: Vec<(Edge<'_>, FaceId)> = Vec::new();
+        let mut planes: BTreeMap<FaceId, Option<Flat>> = BTreeMap::new();
+        let mut seen = place.past.clone();
+        let mut todo: Vec<FaceId> = seen.iter().copied().collect();
+        while let Some(f) = todo.pop() {
+            for u in self.body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+                meter.spend(1)?;
+                let e = u.edge();
+                let Some(other) = e.fins().map(|x| x.face).find(|&g| g != f) else {
+                    return Ok(false);
+                };
+                if seen.contains(&other) || support.contains(&other) {
+                    continue;
+                }
+                if let Entry::Vacant(v) = planes.entry(other) {
+                    let Some(face) = self.body.face(other) else {
+                        return Ok(false);
+                    };
+                    v.insert(meter.flat(face)?.map(|(p, n, _)| (p, n)));
+                }
+                let plane = planes.get(&other).copied().flatten();
+                if plane.is_some_and(|q| one_plane((at, up), q, zone)) {
+                    seen.insert(other);
+                    todo.push(other);
+                } else {
+                    round.push((e, other));
+                }
+            }
+        }
+        // the two walls along which the strip goes on, each as far as it goes
+        let mut walls: Vec<Flat> = Vec::with_capacity(2);
+        for (from, to) in [(first, to[0]), (last, to[1])] {
+            meter.spend(round.len())?;
+            let ends = |e: Edge<'_>| [e.start().point(), e.end().point()];
+            let touches =
+                |e: Edge<'_>, p: Point3| ends(e).iter().any(|q| (*q - p).length() <= zone);
+            let goes = |e: Edge<'_>| ends(e).into_iter().any(|q| far(q) > zone);
+            let wall = round
+                .iter()
+                .find(|(e, _)| straight(*e) && touches(*e, from) && goes(*e));
+            let Some(&(_, wall)) = wall else {
+                return Ok(false);
+            };
+            let Some((p, n)) = planes.get(&wall).copied().flatten() else {
+                return Ok(false);
+            };
+            if (to - p).dot(n).abs() > zone {
+                return Ok(false);
+            }
+            walls.push((p, n));
+        }
+        let middle = a + (b - a) * 0.5;
+        // where either wall ends, and whether each other face keeps out of the strip
+        let mut reached = [(0.0_f64, None::<VertexId>); 2];
+        // (of a point: how far along the strip from the foot, and how far off each wall to the side that the strip is on)
+        let wall_side: Vec<(Flat, f64)> = (walls.iter())
+            .map(|&(q, n)| ((q, n), (middle - q).dot(n)))
+            .collect();
+        let read = |p: Point3| {
+            let mut to = [far(p), 0.0, 0.0];
+            for (to, &((q, n), on)) in to.iter_mut().skip(1).zip(&wall_side) {
+                *to = (p - q).dot(n) * on.signum();
+            }
+            to
+        };
+        // (a face that many of the edges lead to is read once)
+        let mut above: BTreeMap<FaceId, Extent> = BTreeMap::new();
+        for &(e, f) in &round {
+            let plane = planes.get(&f).copied().flatten();
+            let of = plane.and_then(|q| walls.iter().position(|&w| one_plane(w, q, zone)));
+            if let Some(reached) = of.and_then(|i| reached.get_mut(i)) {
+                for v in [e.start(), e.end()] {
+                    if far(v.point()) > reached.0 {
+                        *reached = (far(v.point()), Some(v.id()));
+                    }
+                }
+                continue;
+            }
+            let mut over = match above.entry(f) {
+                Entry::Occupied(o) => *o.get(),
+                Entry::Vacant(v) => {
+                    // (what of the face stands above those it stands on)
+                    let mut over = Extent::NONE;
+                    for u in self.body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+                        meter.spend(1)?;
+                        for p in ends_or_box(u.edge()) {
+                            if (p - at).dot(up) > zone {
+                                over.add(read(p));
+                            }
+                        }
+                    }
+                    *v.insert(over)
+                }
+            };
+            for p in ends_or_box(e) {
+                over.add(read(p));
+            }
+            let Extent { least, most: top } = over;
+            // (what the strip would only touch keeps clear of nothing)
+            let clear = least[0] > most + zone
+                || top[0] <= zone
+                || (wall_side.iter().zip(&top[1..]))
+                    // (past a wall, on the other side of it than the strip)
+                    .any(|(&(_, on), &top)| on.abs() > zone && top <= zone);
+            if !clear {
+                return Ok(false);
+            }
+        }
+        // Each wall has to go on up to the moved plane as well: the fold it ends at may lean.
+        let rise = (strip.to.0 - at).dot(up).abs();
+        for ((ended, wall), to) in reached.into_iter().zip(&walls).zip(to) {
+            let (mut least, Some(end)) = ended else {
+                return Ok(false);
+            };
+            meter.spend(round.len())?;
+            for (e, f) in &round {
+                let next = planes.get(f).copied().flatten();
+                if ![e.start().id(), e.end().id()].contains(&end)
+                    || next.is_some_and(|q| one_plane(*wall, q, zone))
+                {
+                    continue;
+                }
+                let above = next.and_then(|q| meet([*wall, q, strip.to]));
+                least = least.min(above.map_or(ended.0 - rise, far));
+            }
+            if least < far(to) - zone {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether each of `faces` runs level with the moved plane of `strip`: flat, looking its way, and at one depth
+    /// within the zone over the whole of its box. Such a face never meets the moved one, so it bounds it nowhere.
+    fn runs_level(
+        &self,
+        strip: &Strip,
+        faces: &BTreeSet<FaceId>,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        let out = strip.to.1;
+        for &f in faces {
+            let Some(face) = self.body.face(f) else {
+                return Ok(false);
+            };
+            let Some((_, n, _)) = meter.flat(face)? else {
+                return Ok(false);
+            };
+            // (its box is read off its edges)
+            for _ in face.uses() {
+                meter.spend(1)?;
+            }
+            let Some(over) = face.bounding_box() else {
+                return Ok(false);
+            };
+            // how far apart the two planes come over the box, from where they are one
+            let apart = n.cross(out).length() * (over.max() - over.min()).length();
+            if n.dot(out) <= 0. || apart > self.zone {
+                return Ok(false);
+            }
+        }
+        Ok(!faces.is_empty())
     }
 
     /// Whether the neighbour, whose pieces are `support`, is a wall of an opening in the moved face and in the face `next`
@@ -2023,6 +2241,35 @@ fn over_footprint(
 fn feet_least(strip: &Strip, place: &Place) -> f64 {
     let feet = place.foot.iter().flatten().map(|&p| strip.depth(p));
     feet.fold(f64::INFINITY, f64::min)
+}
+
+/// The ends of `e`, or the corners of its box where it is not straight.
+fn ends_or_box(e: Edge<'_>) -> impl Iterator<Item = Point3> {
+    let is = straight(e);
+    let ends = is.then(|| [e.start().point(), e.end().point()]);
+    let corners = if is { None } else { e.bounding_box() };
+    (ends.into_iter().flatten()).chain(corners.into_iter().flat_map(|b| b.corners()))
+}
+
+/// The least and the most of three readings over some points.
+#[derive(Clone, Copy)]
+struct Extent {
+    least: [f64; 3],
+    most: [f64; 3],
+}
+
+impl Extent {
+    const NONE: Self = Self {
+        least: [f64::INFINITY; 3],
+        most: [f64::NEG_INFINITY; 3],
+    };
+
+    fn add(&mut self, of: [f64; 3]) {
+        for ((least, most), of) in self.least.iter_mut().zip(&mut self.most).zip(of) {
+            *least = least.min(of);
+            *most = most.max(of);
+        }
+    }
 }
 
 /// Whether `p` lies in the material of `body`; `None` on its skin, or where that isn't told.
