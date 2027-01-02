@@ -3813,6 +3813,8 @@ struct CutBlends {
     has_other: bool,
     /// The faces of those blends on `out`.
     others: BTreeSet<FaceId>,
+    /// Those of `extra_own` that are the blends of the edges this opening parts.
+    parted: BTreeSet<FaceId>,
 }
 
 /// What every opening's look at the blends reads, read once for all of them ([`cut_blends_for`]).
@@ -4000,7 +4002,10 @@ fn cut_blends_for(
             continue;
         }
         // The blend of another edge the same opening parts (a wall's second foot) must be cut too.
-        if split_edges.contains(&mf.edge) || edge_on(filled, mf.edge, &exits, m, cx)? {
+        if split_edges.contains(&mf.edge) {
+            blends.add_now(mf.face, &mut out.extra_own, m, cx)?;
+            blends.add_now(mf.face, &mut out.parted, m, cx)?;
+        } else if edge_on(filled, mf.edge, &exits, m, cx)? {
             blends.add_now(mf.face, &mut out.extra_own, m, cx)?;
         } else {
             out.has_other = true;
@@ -4052,139 +4057,59 @@ fn in_lumps(body: &Brep, f: FaceId, lumps: &BTreeSet<RegionId>) -> bool {
     })
 }
 
-/// Pays for reading every border of `body`, and how much it costs to go over all of it once.
+/// The way the blend face `f` of `body` faces square to the unit `run`, told where its normal leans
+/// furthest out of it: a round's foot faces along the run. `None` where it faces along it all over.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn whole_paid(body: &Brep, m: &mut Meter, cx: &mut Cx<'_>) -> Result<u64, InsertError> {
-    let mut whole = 0;
-    for f in body.faces() {
-        whole += border_paid(f, m, cx)?;
-    }
-    Ok(whole + (body.edges().len() + body.vertices().len()) as u64)
-}
-
-/// The side of the blend face `f` of `body` the air is on, over the box `ext`, where the opening runs along
-/// `run`: all that the blend adds there lies on the other. Of a flat face and a cone's. `None` for a flat
-/// one square to the run, which doesn't tell what is beside it, and for another: a round adds nothing past
-/// the lines where it touches its faces, and its cylinder doesn't tell where they are.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-fn air_side(
+fn faces_across(
     body: &Brep,
     f: FaceId,
-    (ext, run): (&Extent3d, Vec3),
+    run: Vec3,
     m: &mut Meter,
     cx: &mut Cx<'_>,
-) -> Result<Option<Support>, InsertError> {
-    let told = match Quadric::of(body, f) {
-        Some(Quadric::Plane { normal, .. }) => normal.cross(run).length() > SQUARE,
-        Some(Quadric::Cone { tan, .. }) => tan != 0.0,
-        None => false,
-    };
-    let Some(face) = body.face(f).filter(|_| told) else {
+) -> Result<Option<Vec3>, InsertError> {
+    let Some(face) = body.face(f) else {
         return Ok(None);
     };
     border_paid(face, m, cx)?;
-    let mut uses = face.loops().flat_map(scx_brep::Loop::uses);
-    let end = uses.find_map(|u| body.vertex(*u.edge().ends().first()?));
-    let (lo, hi) = (ext.min(), ext.max());
-    let corners: [Point3; 8] = core::array::from_fn(|i| {
-        Point3::new(
-            if i & 1 == 0 { lo.x } else { hi.x },
-            if i & 2 == 0 { lo.y } else { hi.y },
-            if i & 4 == 0 { lo.z } else { hi.z },
-        )
-    });
-    let reach = lo.distance(hi) + 1.0;
-    let behind = end.and_then(|v| support(body, f, v.point(), &corners, reach));
-    Ok(behind.map(Support::turned_over))
+    let uses = face.loops().flat_map(scx_brep::Loop::uses);
+    let ends = uses.flat_map(|u| u.edge().ends());
+    let most = ends
+        .filter_map(|v| crate::cliff::outward_at(body, f, body.vertex(v)?.point()))
+        .map(|n| n - run * n.dot(run))
+        .fold(
+            Vec3::ZERO,
+            |a, b| if b.length() > a.length() { b } else { a },
+        );
+    if most.length() <= SQUARE {
+        return Ok(None);
+    }
+    Ok(most.normalized().map(Vec3::from))
 }
 
-/// What the cut of an opening leaves of `between`, the stretch of its run past the end of its own blend,
-/// where others of its blends, with the faces `own`, reach further: of the pieces there with faces of
-/// `others`, the blends that aren't the opening's, all that isn't behind a face of `own` ([`air_side`]).
-/// Where that is not told of every face, the pieces that hang together with none of them. `Some(None)`
-/// where nothing is left, or no face of `own` is there to tell by. `None` where a step gives nothing.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-fn theirs_between(
-    taken: &Done<NoItems>,
-    (own, others): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
-    (between, run): (&Brep, Vec3),
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
-) -> Step<Option<Brep>> {
-    let Some(met) = m.op(&taken.body, between, BooleanOp::Intersect, cx)? else {
-        return Ok(None);
-    };
-    let went = met.changes.faces.kept_index(|n| m.pay(n as u64, cx))?;
-    let mut there = |faces: &BTreeSet<FaceId>| -> Result<_, InsertError> {
-        let (mut now, mut lumps) = (BTreeSet::new(), BTreeSet::new());
-        for &f in faces {
-            m.pay(1, cx)?;
-            for g in went.of(f) {
-                m.pay(1, cx)?;
-                let Some(face) = met.body.face(g) else {
-                    continue;
-                };
-                now.insert(g);
-                for side in [scx_brep::FaceSide::Front, scx_brep::FaceSide::Back] {
-                    let region = face.shell(side).region();
-                    if region.is_solid() {
-                        lumps.insert(region.id());
-                    }
-                }
-            }
-        }
-        Ok((now, lumps))
-    };
-    let ((own, ours), (_, mut held)) = (there(own)?, there(others)?);
-    let (Some(ext), false) = (met.body.bounding_box(), ours.is_empty()) else {
-        return Ok(Some(None));
-    };
-    let (tol, size) = (
-        met.body.resolution().zone().mm(),
-        ext.min().distance(ext.max()),
-    );
-    let (mut on, mut sides): (Vec<Quadric>, Vec<Support>) = (Vec::new(), Vec::new());
-    for &f in &own {
-        m.pay(1 + on.len() as u64, cx)?;
-        let here = Quadric::of(&met.body, f);
-        // the pieces of one face are told once
-        if here.is_some_and(|q| on.iter().any(|o| o.same(&q, tol, size))) {
-            continue;
-        }
-        on.extend(here);
-        let Some(side) = air_side(&met.body, f, (&ext, run), m, cx)? else {
-            sides.clear();
-            held.retain(|r| !ours.contains(r));
-            break;
-        };
-        sides.push(side);
+/// The side of the blend face `f` of `body` the air is on, over a box about `mid` that reaches `half` every
+/// way: all that the blend adds there lies on the other. Of a flat face and a cone's; `None` for another. A
+/// round adds nothing past the lines where it touches its faces, and its cylinder doesn't tell where they
+/// are.
+fn air_side(body: &Brep, f: FaceId, (mid, half): (Point3, f64)) -> Option<Support> {
+    if matches!(Quadric::of(body, f)?, Quadric::Cone { tan, .. } if tan == 0.0) {
+        return None;
     }
-    if held.is_empty() {
-        return Ok(Some(None));
-    }
-    let whole = whole_paid(&met.body, m, cx)?;
-    m.pay(whole, cx)?;
-    let held: Vec<RegionId> = held.into_iter().collect();
-    let Ok((mut theirs, _)) = met.body.part(&held, cx.doc) else {
-        return Ok(None);
-    };
-    for side in &sides {
-        let Some(rest) = within(&theirs, side, m, cx)? else {
-            return Ok(None);
-        };
-        theirs = rest;
-    }
-    let any = theirs.lumps().next().is_some();
-    Ok(Some(any.then_some(theirs)))
+    let corners: [Point3; 8] = core::array::from_fn(|i| {
+        let off = |k: usize| if i & k == 0 { -half } else { half };
+        mid + Vec3::new(off(1), off(2), off(4))
+    });
+    let end = *(body
+        .face(f)?
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .next()?)
+    .edge()
+    .ends()
+    .first()?;
+    support(body, f, body.vertex(end)?.point(), &corners, 4.0 * half).map(Support::turned_over)
 }
 
 /// Clips `tool` along the opening's run at any open end where another blend elsewhere on the part
@@ -4194,13 +4119,14 @@ fn theirs_between(
 /// opening's own `fills`, which end on the faces it comes out through. Measuring `own_lumps` directly handles
 /// the case where `tool` is wholly submerged inside another blend and meets none of its faces.
 ///
-/// Where a blend of `extra_own` reaches further than the opening's own blend and its fills, and one that
-/// isn't the opening's stands past their end too, as the next wall's foot under a ceiling's blend, what
-/// that one has there is left out of `tool` ([`theirs_between`]). Where the two are one piece there and
-/// the side of a face of `extra_own` is not told ([`air_side`]), all of it is still cut.
+/// A blend of `extra_own` that faces back at the parted edges', as a ceiling's over a window does at the
+/// foot's, stands only on its side of the opening. Where it reaches further than all the others and a blend
+/// that isn't the opening's is there too, as the next wall's foot, the cut past the others' end takes only
+/// what isn't before its face ([`air_side`]). One beside the opening, as at a room's upright corner, stands
+/// before all of it, and the cut goes straight to its end.
 ///
-/// perf: #4249: only there, a prism and a Boolean, one of each for every face of `extra_own` there, and one
-/// Boolean for what is left.
+/// perf: #4249: only there, a prism, one more and a Boolean for each such face, and one Boolean to leave
+/// what is before them out of `tool`. None of them is on the part.
 ///
 /// Where an `extra_own` face or a fill is not read, `in_frame` does not finish, or `own_lumps` does not
 /// extend past that end, the end stays as long as today.
@@ -4231,12 +4157,14 @@ fn clip_to_blend(
     if lump_faces.is_empty() {
         return Ok(Some(()));
     }
-    let (mut extra_in_lump, mut others_in_lump) = (BTreeSet::new(), BTreeSet::new());
+    let (mut extra_in_lump, mut others_in_lump, mut parted_in_lump) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     if !blends.extra_own.is_empty() {
         let went = taken.changes.faces.kept_index(|n| m.pay(n as u64, cx))?;
         for (faces, to) in [
             (&blends.extra_own, &mut extra_in_lump),
             (&blends.others, &mut others_in_lump),
+            (&blends.parted, &mut parted_in_lump),
         ] {
             for &f in faces {
                 m.pay(1, cx)?;
@@ -4283,6 +4211,14 @@ fn clip_to_blend(
             filled = [filled[0].min(lo), filled[1].max(hi)];
         }
     }
+    // the side the blends of the parted edges face, as a foot's faces up
+    let mut up = None;
+    for &ft in &parted_in_lump {
+        up = faces_across(&taken.body, ft, run, m, cx)?;
+        if up.is_some() {
+            break;
+        }
+    }
     // what the boxes of faces reach past them by
     let loose = 2.0 * taken.body.resolution().zone().mm();
     let mut theirs: Vec<Brep> = Vec::new();
@@ -4305,7 +4241,15 @@ fn clip_to_blend(
     {
         let Some(cut_at) = cut_at else { continue };
         let d = run * way;
+        let Some(ext) = tool.bounding_box() else {
+            return Ok(None);
+        };
+        let half = ext.min().distance(ext.max()) + 1.0;
+        let mid = ext.min() + (ext.max() - ext.min()) * 0.5;
         let mut limit = cut_at * way;
+        // where the cut would end but for the blends that face back at the parted edges', and those
+        let mut nearer = limit.max(fill_at * way);
+        let mut facing: Vec<(f64, FaceId, Support)> = Vec::new();
         let mut unread = false;
         for &ft in &extra_in_lump {
             let Some([lo, hi]) = levels_of(ft, m, cx)? else {
@@ -4314,6 +4258,16 @@ fn clip_to_blend(
             };
             let far = if way > 0.0 { hi } else { -lo };
             limit = limit.max(far);
+            let back = match up {
+                Some(up) if far > nearer + loose => faces_across(&taken.body, ft, run, m, cx)?
+                    .is_some_and(|w| w.dot(up) < -core::f64::consts::FRAC_1_SQRT_2),
+                _ => false,
+            };
+            match air_side(&taken.body, ft, (mid, half)).filter(|_| back) {
+                Some(side) => facing.push((far, ft, side)),
+                None if far > nearer + loose => nearer = far,
+                None => {}
+            }
         }
         limit = limit.max(fill_at * way);
         // The boxes above reach past their faces by the part's resolution: no reason to cut further.
@@ -4323,16 +4277,9 @@ fn clip_to_blend(
         if unread {
             continue;
         }
-        let Some(ext) = tool.bounding_box() else {
-            return Ok(None);
-        };
-        let half = ext.min().distance(ext.max()) + 1.0;
-        let mid = ext.min() + (ext.max() - ext.min()) * 0.5;
         // the middle of the tool's box, moved to a height along `d`
         let middle = |h: f64| mid - d * ((mid - o).dot(d) - h);
         let (x, y) = if way > 0.0 { (fx, fy) } else { (fy, fx) };
-        // where the cut would end but for the blends of `extra_own`
-        let nearer = (cut_at * way).max(fill_at * way);
         let mut reached = false;
         if limit > nearer + loose {
             for &ft in &others_in_lump {
@@ -4345,14 +4292,30 @@ fn clip_to_blend(
         }
         if reached {
             let span = [nearer - limit, 0.0];
-            let Some(between) = slab((middle(limit), x, y), half, span, m, cx)? else {
+            let Some(mut before) = slab((middle(limit), x, y), half, span, m, cx)? else {
                 return Ok(None);
             };
-            let faces = (&extra_in_lump, &others_in_lump);
-            let Some(left) = theirs_between(taken, faces, (&between, d), m, cx)? else {
-                return Ok(None);
-            };
-            theirs.extend(left);
+            m.pay(facing.len() as u64, cx)?;
+            let mut told: Vec<Quadric> = Vec::new();
+            for (far, ft, side) in &facing {
+                let Some(on) = Quadric::of(&taken.body, *ft).filter(|_| *far > nearer + loose)
+                else {
+                    continue;
+                };
+                m.pay(told.len() as u64, cx)?;
+                // the pieces of one face have one side
+                if told.iter().any(|o| o.same(&on, loose, half)) {
+                    continue;
+                }
+                told.push(on);
+                let Some(rest) = within(&before, side, m, cx)? else {
+                    return Ok(None);
+                };
+                before = rest;
+            }
+            if before.lumps().next().is_some() {
+                theirs.push(before);
+            }
         }
         if limit >= level * way - plan.tolerance {
             continue;
@@ -4443,7 +4406,11 @@ fn short_of_others(
         return Ok(Some(vec![tool]));
     }
     // taking one piece out goes over all of the body: each time that is paid first, and the stop looked at
-    let whole = whole_paid(&taken.body, m, cx)?;
+    let mut whole = 0;
+    for f in taken.body.faces() {
+        whole += border_paid(f, m, cx)?;
+    }
+    whole += (taken.body.edges().len() + taken.body.vertices().len()) as u64;
     let (mut cuts, mut others, mut own_lumps) = (Vec::new(), Vec::new(), Vec::new());
     for r in pieces {
         m.pay(whole, cx)?;
@@ -6968,7 +6935,7 @@ pub(crate) mod tests {
                 let blends = CutBlends {
                     extra_own,
                     has_other: true,
-                    others: BTreeSet::new(),
+                    ..CutBlends::default()
                 };
                 let clip = |taken: &Done<NoItems>, fills: &[Brep], grant: u64, stop: &Stop| {
                     let settings = Settings::new().with_budget(grant);
@@ -7032,8 +6999,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// A cut, 2 wide and 8 high, over a base 2 high, where the opening's own blend ends. On the base stands
-    /// another blend of the opening's, and beside it other blends' posts, past the cut's far end.
+    /// A cut, 2 wide and 8 high, over a base. At its far side in x stands the blend of the edge the opening
+    /// parts, 2 high, its face to the other side. Across from it stands another blend of the opening's, and
+    /// between them other blends' posts, past the cut's far end.
     struct Posts {
         taken: Done<NoItems>,
         tool: Brep,
@@ -7045,7 +7013,7 @@ pub(crate) mod tests {
 
     impl Posts {
         /// The opening's other blend has the outline `own` in x and z, its face the piece from the first of
-        /// its points to the second. Each of the `others` spans what it names of x.
+        /// its points to the second. Each of the `others` spans what it names of x, from 2 on.
         fn new(own: &[[f64; 2]], others: &[[f64; 2]]) -> Self {
             let (doc, stop) = (Document::default(), Stop::new());
             let settings = Settings::new();
@@ -7062,14 +7030,17 @@ pub(crate) mod tests {
                 let made = scx_make::extrude(&region, &upright, span, &mut cx);
                 made.unwrap().body
             };
-            let mut wall =
-                |[x0, x1]: [f64; 2], h: f64| prism(&[[x0, 0.0], [x1, 0.0], [x1, h], [x0, h]]);
-            let long = others.iter().map(|o| o[1]).fold(4.0, f64::max);
-            let (fill, tool) = (wall([0.0, long], 2.0), wall([0.0, long], 8.0));
-            let posts: Vec<Brep> = others.iter().map(|o| wall(*o, 9.0)).collect();
-            let over = prism(own);
-            let out = posts.iter().chain([&over]).fold(fill.clone(), |b, post| {
-                boolean(&b, post, BooleanOp::Union, &mut cx).unwrap().body
+            let wall = |[x0, x1]: [f64; 2], h: f64| [[x0, 0.0], [x1, 0.0], [x1, h], [x0, h]];
+            let long = others.iter().map(|o| o[1]).fold(4.0, f64::max) + 3.0;
+            let (fill, tool) = (
+                prism(&wall([0.0, long], 0.5)),
+                prism(&wall([0.0, long], 8.0)),
+            );
+            let foot = [[long, 2.0], [long - 2.0, 0.0], [long, 0.0]];
+            let mut blends: Vec<Brep> = others.iter().map(|o| prism(&wall(*o, 9.0))).collect();
+            blends.extend([prism(&foot), prism(own)]);
+            let out = blends.iter().fold(fill.clone(), |b, blend| {
+                boolean(&b, blend, BooleanOp::Union, &mut cx).unwrap().body
             });
             let taken = boolean(&out, &tool, BooleanOp::Intersect, &mut cx).unwrap();
             // the faces through the line from `a` to `b` in x and z
@@ -7082,10 +7053,16 @@ pub(crate) mod tests {
                 };
                 out.faces().filter(all_on).map(scx_brep::Face::id).collect()
             };
-            let extra_own = through(own[0], own[1]);
-            assert_eq!(extra_own.len(), 1);
+            let parted = through(foot[0], foot[1]);
+            let over = through(own[0], own[1]);
+            assert_eq!((parted.len(), over.len()), (1, 1));
             let sides = |x: &f64| through([*x, 0.0], [*x, 1.0]);
-            let theirs = others.iter().flatten().flat_map(sides).collect();
+            let blends = CutBlends {
+                extra_own: parted.union(&over).copied().collect(),
+                has_other: true,
+                others: others.iter().flatten().flat_map(sides).collect(),
+                parted,
+            };
             let plan = square_opening(
                 Frame::WORLD,
                 2.0,
@@ -7093,11 +7070,6 @@ pub(crate) mod tests {
                 (Vec::new(), BTreeSet::new()),
                 doc.resolution(),
             );
-            let blends = CutBlends {
-                extra_own,
-                has_other: true,
-                others: theirs,
-            };
             Self {
                 taken,
                 tool,
@@ -7123,6 +7095,10 @@ pub(crate) mod tests {
         }
     }
 
+    /// The opening's other blend across from its parted edge's: from 6 over x 0 down to the base at x 4.5,
+    /// so past the nearer end at 2 it stands over x 0 to 3.
+    const ACROSS: [[f64; 2]; 3] = [[4.5, 0.0], [0.0, 6.0], [0.0, 0.0]];
+
     /// Whether `cut` holds each of the places, in x and z, amid its width.
     fn holds<const N: usize>(cut: &Brep, places: [[f64; 2]; N]) -> [bool; N] {
         in_cx(|cx| {
@@ -7133,68 +7109,81 @@ pub(crate) mod tests {
         })
     }
 
-    /// A cut that goes past its own blend's end for another blend over the opening takes that one, and
-    /// leaves what other blends have there: a post that stands apart from it, and of one that runs into it
-    /// what isn't behind its face, also where the post hides the foot of that face. The work it takes is
-    /// enough, one unit less is not, no grant at all is exhaustion, and a stop at any payment is heard.
+    /// A cut that goes past the end of its parted edge's blend for another over the opening, which faces
+    /// back at that one, takes what is behind its face and leaves what is before it: a post that stands
+    /// apart, and one that runs into it, also where that hides the foot of the face. A blend that faces
+    /// along the run stands before all of the opening: the cut goes straight to its end, 5, post and all.
+    /// The work it takes is enough, one unit less is not, no grant at all is exhaustion, and a stop at any
+    /// payment is heard.
     #[test]
-    fn what_others_have_past_the_nearer_end_is_left_and_paid_for() {
-        // flat on top at 5, and leaning from 6 at x 0 down to the base's top at x 3
+    fn what_others_have_before_a_facing_blend_is_left_and_paid_for() {
         let level = [[2.0, 5.0], [0.0, 5.0], [0.0, 0.0], [2.0, 0.0]];
-        let leaning = [[4.5, 0.0], [0.0, 6.0], [0.0, 0.0]];
-        let apart = Posts::new(&level, &[[4.0, 6.0]]);
-        let joined = Posts::new(&leaning, &[[2.5, 6.0]]);
-        let of_apart = [[1.0, 1.0], [1.0, 4.5], [1.0, 5.5], [5.0, 1.0], [5.0, 3.0]];
-        let of_joined = [[0.1, 5.8], [2.6, 1.0], [2.6, 2.4], [2.6, 2.7], [2.9, 4.0]];
-        let stop = Stop::new();
-        let rows = [
-            (apart, of_apart, [true, true, false, true, false]),
-            (joined, of_joined, [true, true, true, false, false]),
+        let places = [
+            [0.1, 5.7],
+            [2.6, 1.0],
+            [2.6, 2.4],
+            [2.6, 2.7],
+            [5.5, 1.5],
+            [5.5, 4.5],
         ];
-        for (posts, places, want) in rows {
+        let rows = [
+            (
+                Posts::new(&ACROSS, &[[5.0, 6.0]]),
+                [true, true, true, false, true, false],
+            ),
+            (
+                Posts::new(&ACROSS, &[[2.5, 6.0]]),
+                [true, true, true, false, true, false],
+            ),
+            (
+                Posts::new(&level, &[[5.0, 6.0]]),
+                [false, true, true, true, true, true],
+            ),
+        ];
+        let stop = Stop::new();
+        for (row, (posts, want)) in rows.iter().enumerate() {
             let mut free = (Ok(None), 0);
             let pays = steps(&stop, "pay", || free = posts.clipped(u64::MAX, &stop));
             let (cut, work) = free;
-            let cut = cut.unwrap().unwrap();
-            assert_eq!(holds(&cut, places), want);
+            assert_eq!(holds(&cut.unwrap().unwrap(), places), *want, "row {row}");
             assert_eq!(posts.clipped(work, &stop).1, work);
             for grant in [0, work / 2, work - 1] {
                 let short = posts.clipped(grant, &stop).0;
                 assert!(
                     matches!(short, Err(ref e) if e.kind() == ErrorKind::Exhausted),
-                    "{grant} of {work}"
+                    "row {row}: {grant} of {work}"
                 );
             }
             for at in 0..pays {
                 let stop = Stop::new();
                 let fails = fail_after(&stop, ("pay", at));
                 let (done, used) = posts.clipped(u64::MAX, &stop);
-                assert!(!fails.waits(), "payment {at} of {pays}");
+                assert!(!fails.waits(), "row {row}: payment {at} of {pays}");
                 assert!(
                     matches!(done, Err(InsertError::Stopped)),
-                    "payment {at} of {pays}"
+                    "row {row}: payment {at} of {pays}"
                 );
-                assert!(used <= work, "payment {at} of {pays}");
+                assert!(used <= work, "row {row}: payment {at} of {pays}");
             }
         }
     }
 
-    /// Ten posts beside the opening's own blend cost more to tell apart than one, and all of them are left.
+    /// Ten posts before the facing blend cost more than one, and no more than ten times as much. All of them
+    /// are left.
     #[test]
     fn a_row_of_posts_left_costs_what_it_has() {
-        let level = [[2.0, 5.0], [0.0, 5.0], [0.0, 0.0], [2.0, 0.0]];
         let stop = Stop::new();
         let [one, ten] = [1, 10].map(|n| {
             let at = |i: u32| 4.0 * f64::from(i);
             let posts: Vec<[f64; 2]> = (1..=n).map(|i| [at(i), at(i) + 2.0]).collect();
-            let (cut, work) = Posts::new(&level, &posts).clipped(u64::MAX, &stop);
+            let (cut, work) = Posts::new(&ACROSS, &posts).clipped(u64::MAX, &stop);
             let cut = cut.unwrap().unwrap();
             for i in 1..=n {
                 assert_eq!(holds(&cut, [[at(i) + 1.0, 3.0]]), [false], "{i} of {n}");
             }
             work
         });
-        assert!(ten > 4 * one, "{one} for one, {ten} for ten");
+        assert!(one < ten && ten < 10 * one, "{one} for one, {ten} for ten");
     }
 
     /// The whole call, a window 1 from a room's corner under rounds of 5, along the axes and turned: a grant

@@ -3784,45 +3784,56 @@ fn a_cut_under_a_ceilings_blend_leaves_the_next_walls_foot() {
     assert!(out.is_empty(), "{out:#?}");
 }
 
-/// Each blend over a window is cut where it stands, and the other blends there are left whole beside it.
-/// The same room, its ceiling's edge chamfered by 9: that face is z = 28 - x, and passes the end of the
-/// foot's chamfer, x 17.5, at z 10.5.
+/// Each blend over a window is cut where it stands. The same room, its ceiling's edge chamfered by 9: that
+/// face is z = 28 - x, and passes the end of the foot's chamfer, x 17.5, at z 10.5.
 ///
-/// - with the upright edge between the two walls chamfered by 4, the face y = 36 - x. The next wall's foot
-///   runs into it past x 17.5, and is left where it isn't behind that face.
 /// - with a block against the next wall, its foot chamfered by 8, and so up to z 13 at its side. Past
 ///   x 17.5 it runs into the ceiling's chamfer, and is left up to that face.
+/// - with the upright edge between the two walls chamfered by 4. That stands beside the window at every
+///   height, so the cut goes straight to its end, and only past that leaves the next wall's foot. It comes
+///   out of that foot, on the window's side, at y 20 - 17.5 / 17.
 #[test]
-fn each_blend_over_a_window_is_cut_only_where_it_stands() {
+fn each_blend_over_a_window_is_cut_where_it_stands() {
     let [room, window, _] = CORNER.built(7.5);
     let window = cut(&window, &block([5.0, -25.0, 0.0], [9.0, 50.0, 25.0]));
-    // past the foot's end, under the ceiling's face: an outline in x and the depth under z 20
-    let under = [[10.0, 20.0], [17.5, 20.0], [17.5, 9.5], [10.0, 2.0]];
-    let under = along_y(&under, -25.0, 25.0);
-    let beside = [[10.0, -25.0], [17.5, -25.0], [17.5, 18.5], [10.0, 26.0]];
-    let beside = crate::sc::extrude_xy(polygon(&beside), vec![], 0.0, 20.0);
+    // from x 10 to `x`, under the ceiling's face: an outline in x and the depth under z 20
+    let under = |x: f64| {
+        along_y(
+            &[[10.0, 20.0], [x, 20.0], [x, x - 8.0], [10.0, 2.0]],
+            -25.0,
+            25.0,
+        )
+    };
     let blocked = union(&room, &block([0.0, 19.1, 4.0], [16.5, 1.9, 11.0]));
     let foot = [Some(20.0), None, Some(5.0)];
     let next = [None, Some(20.0), Some(5.0)];
     let upright = [Some(20.0), Some(20.0), None];
     let block_foot = [None, Some(19.1), Some(5.0)];
+    let ceiling = [Some(20.0), None, Some(17.0)];
     let rows = [
-        (
-            "upright edge",
-            &room,
-            cut(&window, &crate::sc::common(&under, &beside)),
-            vec![(vec![foot, next], 2.5), (vec![upright], 4.0)],
-        ),
         (
             "block",
             &blocked,
-            cut(&window, &under),
-            vec![(vec![foot], 2.5), (vec![block_foot], 8.0)],
+            cut(&window, &under(17.5)),
+            vec![
+                (vec![foot], 2.5),
+                (vec![block_foot], 8.0),
+                (vec![ceiling], 9.0),
+            ],
+        ),
+        (
+            "upright edge",
+            &room,
+            cut(&window, &under(16.0 + 17.5 / 17.0)),
+            vec![
+                (vec![foot, next], 2.5),
+                (vec![upright], 4.0),
+                (vec![ceiling], 9.0),
+            ],
         ),
     ];
     let mut out = Vec::new();
-    for (case, whole, right, mut asks) in rows {
-        asks.push((vec![[Some(20.0), None, Some(17.0)]], 9.0));
+    for (case, whole, right, asks) in rows {
         let of = |b: &Brep| -> Vec<BlendAsk> {
             let on = |lines: &[[Option<f64>; 3]]| {
                 edges_along(b, |p| lines.iter().any(|at| meets(p, *at)))
