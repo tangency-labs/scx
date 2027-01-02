@@ -248,9 +248,8 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   test shows no cavity for it, as the pin refuses `WallLeavesNoRoom` ([`no_room`], row
 ///   `PF4924`: a prism with an arc in its section past its room, PF1699);
 ///   [`OffsetError::NoSolid`] when the cavity vanishes where the room is not measured and
-///   the room test shows room or does not prove its witness; [`OffsetError::VoidsTouch`] with no face
-///   open, where a dome's inset ball would touch the main cavity at one point
-///   ([`crate::thin`]); [`OffsetError::BossInsetsPart`] with no face open, where the shell is
+///   the room test shows room or does not prove its witness;
+///   [`OffsetError::BossInsetsPart`] with no face open, where the shell is
 ///   refused otherwise and the wall parts the insets of two crossing bosses;
 ///   [`OffsetError::WallsMeetAcross`], where the shell is refused otherwise and two planar
 ///   faces face each other across material twice the wall apart;
@@ -258,6 +257,14 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
 ///   [`OffsetError::Defect`].
+///
+/// Where two parts of a body meet in an inner edge and the wall is so thick that their moved walls no
+/// longer meet there (two rings stacked about one axis, a ball on a plate, two posts side by side),
+/// the hollow goes on from part to part and is rounded about the edge, so the wall is as thick as
+/// asked for (issue #4671). As long as the moved walls meet, their corner is sharp. This is built where the
+/// edge is a circle about an axis both faces share, or a line along posts, and between two crossing round
+/// bars (issue #4755) up to the wall at which the round folds or comes to another face
+/// ([`ShellWhy::RoundMeets`]). Any other such edge (a ball on a post's side) is refused.
 ///
 /// A solid with closed cavities shelled inward (no open face on a cavity's wall) is shelled
 /// shell by shell: the outer shell's solid shelled alone, a skin of the wall round each
@@ -409,13 +416,6 @@ fn shelled(
         Ok(Some(done)) => Ok(done),
         Err(e) => Err(e),
         Ok(None) => {
-            // A dome whose inset ball would touch the main cavity at one point, decided up
-            // front from the geometry, as the pin's `shell_brep` (solidcraft#22788).
-            if open.is_empty()
-                && let Some((face, at)) = crate::thin::voids_touch(body, thickness)
-            {
-                return Err(OffsetError::VoidsTouch { face, at });
-            }
             // A feature standing on an opened face that overhangs a face tangent to it would
             // be held only along a curve: refused by name, before the offset (the pin's
             // #25732, `crate::overhang`).
@@ -1943,7 +1943,7 @@ fn fell_back(
 /// The work of attempts made one after another, for the budget of the next. A scratch counts what was
 /// charged in it and what no report carries, and the two overlap: of a stretch that tells no more,
 /// at least the larger was done.
-struct Tried {
+pub(crate) struct Tried {
     /// What no report carried at the start.
     start: u64,
     /// The scratch's two counts at the end of what `done` holds.
@@ -1971,7 +1971,7 @@ impl Refused {
 }
 
 impl Tried {
-    fn new(cx: &Cx<'_>) -> Self {
+    pub(crate) fn new(cx: &Cx<'_>) -> Self {
         Self {
             start: cx.scratch.unreported(),
             since: (cx.scratch.charged(), cx.scratch.unreported()),
@@ -2030,7 +2030,7 @@ impl Tried {
     }
 
     /// [`Self::next_if`] of an attempt that tells all it did ([`Self::told`]).
-    fn next_told(
+    pub(crate) fn next_told(
         &mut self,
         cx: &mut Cx<'_>,
         f: impl FnOnce(&mut u64, &mut Cx<'_>) -> Result<Option<Done<Shelled>>, OffsetError>,
@@ -2945,6 +2945,19 @@ fn hollow_whole(
                             return fell_back(made.map(|done| refused.told(done, cx)), cx);
                         }
                     }
+                }
+            }
+            // Two bars that cross, whose moved sides part: one hollow, rounded about the edge between
+            // them (`crate::parted_bars`), decided from the two cylinders. No way below rounds it.
+            if t < 0.0 && join == Join::Extend {
+                let bars = tried.next_told(cx, |spent, cx| {
+                    let other = crate::parted_bars::hollow(source, opened, &asks, t, spent, cx)
+                        .map_err(|e| wall(e, thickness, body))?;
+                    (other.map(|other| by_boolean(outer, &other, t, Report::empty(0), cx)))
+                        .transpose()
+                })?;
+                if let Some(done) = bars {
+                    return fell_back(Ok(done), cx);
                 }
             }
             // An empty cavity is refused (`NoSolid`): the offset's touch is local, and an
@@ -4711,13 +4724,13 @@ fn by_features(
 }
 
 /// Whether the offset's refusal is a change of topology the plane reading may settle.
-fn reshapes(e: &OffsetError) -> bool {
+pub(crate) fn reshapes(e: &OffsetError) -> bool {
     matches!(
         e,
         OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
             | OffsetError::WallsTouch { .. }
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
-                ReplaceRefusal::ConePastApex { .. }
+                ReplaceRefusal::ConePastApex { .. } | ReplaceRefusal::ClosesBand { .. }
             )))
     )
 }

@@ -1,9 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! PF4420 (SolidCraft's shell calls): two round bosses whose sides cross, standing on a
 //! block, shelled closed. Where the wall parts the bosses' insets (radii less the wall, on the
-//! same axes, missing each other or only touching), the edge where the sides cross has no
-//! offset, and the shell is refused by name with the wall it must stay under, as the pin's
-//! `BossInsetsPart` (solidcraft#18284, `thin_features::crossing_bosses`). Built from makers;
+//! same axes, missing each other or only touching), the way between them is rounded about the edge
+//! where the sides cross. Built from makers;
 //! the pin's answers come from the same body written to STEP and shelled by solidcore.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -15,7 +14,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, shell};
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
@@ -71,17 +70,16 @@ fn a_wall_inside_the_crossing_still_shells() {
     assert!((got - pin).abs() < 1e-9 * pin, "{got} vs {pin}");
 }
 
+/// At 1 the insets of radius 4, 8 apart, touch; at 2 they miss. The cavity is one, its way from boss to
+/// boss rounded about the old edge and flat at the moved top (issue #4671; up to 0.11.0 refused, as
+/// by solidcore then). By hand: the block and ten times the bosses' section, less the same of the
+/// section's points at least the wall from its outline.
 #[test]
-fn a_wall_that_parts_two_crossing_bosses_insets_is_refused_by_name() {
+fn a_wall_that_parts_two_crossing_bosses_insets_leaves_a_rounded_way() {
     let b = two_bosses();
-    // At 1 the insets of radius 4, 8 apart, touch; at 2 they miss. The pin refuses both,
-    // "a wall must be thinner than 1".
-    for t in [-1.0, -2.0] {
-        match with_cx(|cx| shell(&b, &[], Length::from_mm(t), Join::Extend, cx)) {
-            Err(OffsetError::BossInsetsPart { below, .. }) => {
-                assert!((below.mm() - 1.0).abs() < 1e-12, "{t}: {below:?}");
-            }
-            other => panic!("{t}: {:?}", other.map(|d| d.body.faces().count())),
-        }
+    for (t, want) in [(-1.0, 3_956.202_391), (-2.0, 7_257.572_927)] {
+        let done = with_cx(|cx| shell(&b, &[], Length::from_mm(t), Join::Extend, cx)).unwrap();
+        let got = vol(&done.body);
+        assert!((got - want).abs() < 1e-6 * want, "{t}: {got} for {want}");
     }
 }

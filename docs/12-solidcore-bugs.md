@@ -11243,6 +11243,48 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF12341): builds this body's like (half axes 20 and 16, ring 20 and 5, 2 thick, 40 high) from 0.01 to 9.4, the added volume within 2e-7 of the integral up to 0.5; under Prove the check leaves a pair undecided from 7 up.
 - Row: PF12341. Evidence: scx-offset `tests/ring_groove_post.rs`.
 
+### `shelled-posts-on-a-block-keep-a-fin`
+
+**A closed shell of a block with two crossing posts on top keeps a fin between the posts' hollows that is thicker than the wall.**
+
+- Input: a block 100 x 100 x 50 with two posts of radius 10 and height 20 on its top, their axes 18 apart, shelled closed by 2, so that the moved sides of the posts (radius 8) miss each other.
+- Truth, by an integral over the posts' section: 80117.578013, the hollow being every point at least 2 from the surface beside the edge where the posts cross.
+- solidcore (pin ad0b97bd24): 80352.989794, valid. Two such posts without the block it builds right (radius 5, height 60, 8 apart, wall 2: 5487.626615). At a wall of 1, where the moved sides touch, it refuses with the block and builds without it.
+- scx (PF13967): 80117.578 within 1e-3. Up to 0.11.0 refused by name.
+- Row: PF13967. Evidence: scx-offset `tests/sc_b11_shells.rs`, `tests/shell_gist_1207.rs`.
+
+### `shell-of-two-crossing-balls-refused`
+
+**A closed shell of two balls that cross is refused once the wall pulls their moved surfaces apart.**
+
+- Input: two balls of radius 10, centres 14 apart, shelled closed by 3.5 and by 5.
+- Truth, by an integral over the section: 5465.850079 and 6734.126348, one hollow, rounded about the circle where the balls meet.
+- solidcore (pin ad0b97bd24): `OffsetRefused` for both; by 2, where the moved balls still meet, it builds 3627.492317.
+- Nor does it build balls of radius 10 and 4, centres (0, 0, 0) and (9, 0, 5), by 3.9: 3401.166033, each ball with a hollow rounded about that circle.
+- scx (PF13967): right at 3.1, 3.5, 5 and 8, and for the second pair, within 1e-6 of the volume. Up to 0.11.0 the first pair gave 5567.949 and 6821.445, the second 3406.201.
+- Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`.
+
+### `shell-of-crossing-bars-with-an-open-end-refused`
+
+**A shell of two crossing bars is refused with an end open; closed it is right.**
+
+- Input: bars of radius 5, 40 long, along x at z = 0 and along y at z = 8, the end at x = 20 open, wall 0.5, 1.5 and 2.
+- Truth for 1.5 and 2, by one integral along the edge the bars meet in: 3280.887283 and 4089.925021, one hollow, rounded about that edge.
+- solidcore (pin ad0b97bd24): `OffsetRefused` for all three. Closed it builds 3338.614055 and 4146.473692, which are right.
+- scx (PF14031): right with no end, one end and two ends open, within 1e-6 of the volume. Up to 0.11.0 it gave 3321.144 and 4134.423.
+- Row: PF14031. Evidence: scx-offset `tests/shell_crossing_bars.rs`.
+
+### `closed-shell-under-a-dome-keeps-two-hollows`
+
+**A closed shell of a block with a half ball or a flatter cap on top leaves solid between two hollows that is thicker than the wall; with a face open it builds the one hollow.**
+
+- Input: a block 60 x 40 x 25 and a ball of radius 4 whose centre lies in the top, shelled closed by 2 and 2.4; 1 under the top, by 3. And the same block with the centre 1 over the top, shelled closed by 1.5, where the moved ball only touches the moved top.
+- Truth, by an integral over the section: 17742.956835 and 20840.162411, 25175.518649, and 13699.044308, the hollow being every point at least the wall from the surface beside the rim.
+- solidcore (pin ad0b97bd24): the half ball is refused by 2, where the two hollows touch, and has 20867.476002 by 2.4; the cap has 25196.634211; both valid, with two hollows. With the bottom open 16176.866412 and 19667.518649, one hollow and right. It refuses the last; by 2.4 it builds that body right, 20885.928092.
+- scx (PF13967): right in all of them within 1e-6 of the volume. Up to 0.13.0 the closed ones came out as solidcore's.
+- The two hollows were a choice (solidcraft#22788); D218 (2027-01-01) gives every dome one, in new shells and in saved designs, which change when they are opened.
+- Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`, `tests/pin_move_pm1_3a.rs`.
+
 ### `seam-a-hair-beside-an-edge-refused`
 
 **A box and a round body can't be joined, cut or intersected where the body's seam passes about the resolution beside a box edge.**

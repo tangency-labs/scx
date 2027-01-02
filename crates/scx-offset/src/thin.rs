@@ -65,11 +65,8 @@
 //! from `p`. The pin takes such a single face whose rim is all creases where its inset
 //! collapses; the radius is that collapse, certified.
 //!
-//! **A dome's own void** (the pin's `dome_void`, solidcraft#22788): a dome whose radius is
-//! past the wall but whose inset ball misses the insets of the planes it stands on keeps that
-//! ball as a void of its own; the offset of its sphere face builds it so. Where the ball
-//! touches one of those insets at one point the two voids would meet there, and the shell is
-//! refused by name before any offset ([`voids_touch`], [`OffsetError::VoidsTouch`]).
+//! A dome whose radius is past the wall has one hollow with its block, rounded about its rim once
+//! the moved ball and the moved plane part (D218, issue #4671, `crate::terms`).
 //!
 //! Not built (research 80 `OF13 as built`): features on curved bases or on an open face,
 //! faces of other kinds (a dome of several faces, a torus), outward
@@ -78,12 +75,10 @@
 
 use std::collections::BTreeSet;
 
-use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
-use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, SurfaceError};
@@ -92,7 +87,7 @@ use crate::caps::Work as CapWork;
 use crate::error::OffsetError;
 use crate::features::{BandedPocket, count, pay, pay_for, region_for};
 use crate::join::{Join, offset_body_by};
-use crate::shell::{Outer, Shelled, by_boolean, operands_as, solid_boolean};
+use crate::shell::{Outer, Shelled, by_boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;
@@ -727,33 +722,20 @@ pub(crate) fn shell_without_pins(
     look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let mut pins = thin_pins(body, opened, thickness, look, cx)?;
+    let pins = thin_pins(body, opened, thickness, look, cx)?;
     if pins.is_empty() {
         return Ok(None);
     }
-    // The domes whose inset balls are voids of their own come off with the pins and their
-    // balls are cut back in after (the pin's #26445, `steps` and `taking_off`): the offset of
-    // the body without the pins is built face by face and refuses the ball as a change of
-    // topology, where the shell's direct route builds it.
-    let domes = if opened.is_empty() {
-        let work = &mut CapWork {
-            budget: &mut *look,
-            stop: cx.stop,
-        };
-        pay_domes(body, work)?;
-        dome_voids(body, thickness)
-    } else {
-        Vec::new()
-    };
-    pins.extend(domes.iter().map(|d| d.0));
-    pins.sort_unstable();
-    pins.dedup();
     let kept = |e: OffsetError| match e {
         OffsetError::Stopped => Err(e),
         e if e.out_of_work() => Err(OffsetError::of_spent(e.kind()).unwrap_or(e)),
         _ => Ok(None),
     };
-    let base = match scx_local::delete_picks_alone(body, &pins, cx) {
+    let Done {
+        body: left,
+        report: removal,
+        ..
+    } = match scx_local::delete_picks_alone(body, &pins, cx) {
         Ok(d) => d,
         Err(e) => {
             return match OffsetError::of_spent(e.kind()) {
@@ -765,206 +747,77 @@ pub(crate) fn shell_without_pins(
     };
     // What is left is hollowed as a body of its own: bores whose grown interiors are proved to
     // overlap take the feature split, chosen from the body (row `PF7690`, `crate::features`).
-    let banded = crate::features::cavity_in_bands(&base.body, opened, thickness, look, cx)
+    let banded = crate::features::cavity_in_bands(&left, opened, thickness, look, cx)
         .map_err(|e| crate::shell::wall(e, thickness, body))?;
     if let (None, Some(pocket)) = (&banded, chosen) {
         return Err(pocket.lost());
     }
     let in_bands = banded.is_some();
     let kept = |e: OffsetError| if in_bands { Err(e) } else { kept(e) };
+    // `None`: the offset changes the topology of what is left.
+    let mut tried = crate::shell::Tried::new(cx);
     let other = if let Some(other) = banded {
-        other
+        Some(other)
     } else if let Some(cross) =
-        crate::features::CrossHoles::of(&base.body, opened, thickness.mm(), look, cx)?
+        crate::features::CrossHoles::of(&left, opened, thickness.mm(), look, cx)?
     {
-        match cross.cavity(&base.body, opened, thickness, look, cx) {
-            Ok(other) => other,
+        match cross.cavity(&left, opened, thickness, look, cx) {
+            Ok(other) => Some(other),
             Err(e) => return kept(e),
         }
-    } else if crate::features::bores_meet(&base.body, opened, thickness.mm(), look, cx)? {
-        match crate::features::cavity(&base.body, opened, thickness, Join::Extend, look, cx) {
-            Ok(Some(o)) => o,
+    } else if crate::features::bores_meet(&left, opened, thickness.mm(), look, cx)? {
+        match crate::features::cavity(&left, opened, thickness, Join::Extend, look, cx) {
+            Ok(Some(o)) => Some(o),
             Ok(None) => return Ok(None),
             Err(e) => return kept(e),
         }
     } else {
-        let asks: Vec<(FaceId, Length)> = base
-            .body
+        let asks: Vec<(FaceId, Length)> = left
             .faces()
             .map(Face::id)
             .filter(|f| !opened.contains(f))
             .map(|f| (f, thickness))
             .collect();
-        let other = match offset_body_by(&base.body, &asks, Join::Extend, cx) {
-            Ok(o) => o,
+        let other = match offset_body_by(&left, &asks, Join::Extend, cx) {
+            Ok(o) => Some(o),
+            Err(e) if crate::shell::reshapes(&e) => None,
             Err(e) => return kept(e),
         };
         // The kept source's cone apexes take the ball about them, as on the shell's direct
         // route (the pin's extended offset caps every apex: `crate::apex`). The route is the
         // shell's once its offset is made, so a cap refused is the shell's refusal, not a route
         // missed.
-        crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
-            .map_err(|e| crate::shell::wall(e, thickness, body))?
-    };
-    let mut done = match by_boolean(outer, &other, thickness.mm(), base.report.kind(), cx) {
-        Ok(done) => done,
-        Err(e) => return kept(e),
-    };
-    for (dome, frame, radius) in domes {
-        // O(1) per dome: one sphere and one Boolean, as the pin.
-        let ball = match scx_make::sphere(&frame, Length::from_mm(radius), cx) {
-            Ok(ball) => ball,
-            Err(e) => match OffsetError::of_spent(e.kind()) {
-                Some(spent) => return Err(spent),
-                None if in_bands => return Err(crate::direct::feature::construction(&e)),
-                None => return Ok(None),
-            },
-        };
-        let cut = match solid_boolean(&done.body, &ball.body, BooleanOp::Subtract, cx) {
-            Ok(cut) => cut,
-            Err(e) => match OffsetError::of_spent(e.kind()) {
-                Some(spent) => return Err(spent),
-                None => return kept(OffsetError::Boolean(e)),
-            },
-        };
-        // The ball's faces are the dome's inset; its edges and vertices are new.
-        let own = operands_as(cut.changes, |x| match x {
-            Entity::Face(_) => vec![Origin::Offset(Entity::Face(dome))],
-            _ => vec![Origin::Free],
+        let capped = other.map(|other| {
+            crate::apex::capped(&left, &asks, Join::Extend, other, cx)
+                .map_err(|e| crate::shell::wall(e, thickness, body))
         });
-        let changes = done.changes.then(own, &cut.body, |o| o);
-        done = Done::new(cut.body, changes, done.report.then(cut.report.kind()));
-    }
-    Ok(Some(done))
-}
-
-/// A dome's inset ball for an inward shell with no face open (the pin's `DomeInset`).
-enum DomeInset {
-    /// It touches the inset of a plane the dome stands on at this point.
-    Touches(Point3),
-    /// It misses every inset: a void of its own, its frame (the sphere's) and radius.
-    Void(Frame, f64),
-}
-
-/// Pays for [`dome_voids`]: a look at every face, and where one is a sphere the box of every face, and
-/// for each sphere every face again.
-fn pay_domes(body: &Brep, work: &mut CapWork<'_>) -> Result<(), OffsetError> {
-    let mut balls = 0;
-    for f in body.faces() {
-        pay(work, 1)?;
-        balls += usize::from(matches!(f.surface(), Surface::Sphere(_)));
-    }
-    if balls == 0 {
-        return Ok(());
-    }
-    for f in body.faces() {
-        pay_for(f, work)?;
-        region_for(f, work)?;
-        pay(work, count(balls))?;
-    }
-    Ok(())
-}
-
-/// The domes of `body` whose inset balls for the wall `t < 0` are voids of their own: each
-/// face, its sphere's frame and the ball's radius.
-fn dome_voids(body: &Brep, t: Length) -> Vec<(FaceId, Frame, f64)> {
-    body.faces()
-        .filter_map(|face| match dome_inset(body, face, -t.mm())? {
-            DomeInset::Void(frame, r) => Some((face.id(), frame, r)),
-            DomeInset::Touches(_) => None,
-        })
-        .collect()
-}
-
-/// The first dome of `body` whose inset ball, for an inward shell by `t < 0` with no face open,
-/// touches the inset of a plane it stands on at one point: the face and that point (the pin's
-/// `dome_void` and `domes`, `thin_features.rs`, solidcraft#22788; the shell refuses it by name,
-/// [`OffsetError::VoidsTouch`], before any offset). `None` where there is none.
-///
-/// A dome is a sphere face holding its material inside ([`holds_inside`]), radius `r > |t|`,
-/// standing only on planes (every face across its edges). Its inset ball, radius `r - |t|`
-/// about the centre, against each plane's inset (the plane `|t|` inside along its outward
-/// normal): the centre's distance `s` from it decides, exactly from the definitions, within the
-/// body's crossing resolution. Below `r - |t|` the ball crosses the inset and runs into the main
-/// cavity (no decision here, as the pin); at it, it touches. A ball that misses every inset is
-/// a void of its own, which the shell's offset builds as such (the pin takes the dome off and
-/// cuts the ball back in; scx's offset of the sphere face is that ball already).
-///
-/// The touch is the cavity's only where nothing else comes into the ball: each plane the dome
-/// stands on meets the sphere only along the dome's rim, outside its footprint, so every point
-/// of it is at least `r` from the centre; every other face is shown at least `r` from it by its
-/// box or, where the box comes nearer, by the certified floor of its surface's distance over its
-/// uv box (the pin's `face_distance_lower_bound`, [`scx_surface::Surface::distance_floor`]). A
-/// face neither proves declines the decision, and the shell goes on as before.
-pub(crate) fn voids_touch(body: &Brep, t: Length) -> Option<(FaceId, Point3)> {
-    body.faces()
-        .find_map(|face| match dome_inset(body, face, -t.mm())? {
-            DomeInset::Touches(at) => Some((face.id(), at)),
-            DomeInset::Void(..) => None,
-        })
-}
-
-/// The inset ball of `face` for the wall `wall > 0` ([`voids_touch`]'s dome, the pin's
-/// `dome_void`): `None` where `face` is no dome, its ball crosses a plane's inset, or another
-/// face is not proved clear of the ball.
-fn dome_inset(body: &Brep, face: Face<'_>, wall: f64) -> Option<DomeInset> {
-    if wall.is_nan() || wall <= 0.0 {
-        return None;
-    }
-    let tol = body.resolution().xsect().mm();
-    let Surface::Sphere(s) = face.surface() else {
-        return None;
+        capped.transpose()?
     };
-    if !holds_inside(face, s) {
-        return None;
-    }
-    let r = s.radius().mm();
-    let inner = r - wall;
-    if inner.is_nan() || inner <= 0.0 {
-        return None;
-    }
-    let centre = s.frame().origin();
-    let mut feet: BTreeSet<FaceId> = BTreeSet::new();
-    let mut touch = None;
-    for u in face.uses() {
-        for g in u.edge().fins().map(|x| x.face) {
-            if g == face.id() || !feet.insert(g) {
-                continue;
-            }
-            let (o, n) = outward_plane(body.face(g)?)?;
-            // The inset plane lies `wall` inside along -n: the centre's distance from it.
-            let d = n.dot(centre - o) + wall;
-            if d.abs() < inner - tol {
-                return None;
-            }
-            if d.abs() <= inner + tol {
-                touch = Some(centre - n * (inner * d.signum()));
-            }
+    let done = if let Some(other) = other {
+        match by_boolean(outer, &other, thickness.mm(), removal.kind(), cx) {
+            Ok(done) => done,
+            Err(e) => return kept(e),
         }
-    }
-    if feet.is_empty() {
-        return None;
-    }
-    let point = scx_num::extent3d::Extent3d::from_point(centre)?;
-    // Two certificates, either proves: the face's box (cheap), else the certified floor of its
-    // surface's distance over its uv box (the pin's `face_distance_lower_bound`).
-    let clear = body
-        .faces()
-        .filter(|g| g.id() != face.id() && !feet.contains(&g.id()))
-        .all(|g| {
-            g.bounding_box()
-                .is_some_and(|b| b.min_distance(&point) >= r)
-                || g.surface()
-                    .distance_floor(centre, g.uv_box().as_ref(), r)
-                    .is_some_and(|d| d >= r)
+    } else {
+        // perf: what is left is read as a union of terms where its offset is refused, as the shell of
+        // a body without pins is (`crate::terms`).
+        let t = thickness.mm();
+        let before = removal.work;
+        let made = crate::shell::on_the_rest(before, cx, |cx| {
+            tried.next_told(cx, |spent, cx| {
+                crate::terms::by_terms(&left, opened, outer, t, spent, cx)
+            })
         });
-    if !clear {
-        return None;
-    }
-    Some(match touch {
-        Some(at) => DomeInset::Touches(at),
-        None => DomeInset::Void(*s.frame(), inner),
-    })
+        // what the pins' deletion did is told with the shell, or in no report
+        if !matches!(made, Ok(Some(_))) {
+            cx.scratch.note_unreported(before);
+        }
+        let Some(done) = made? else {
+            return Ok(None);
+        };
+        Done::new(done.body, done.changes, removal.kind().then(done.report))
+    };
+    Ok(Some(done))
 }
 
 /// Whether the sphere face `face` (on `s`) holds its material inside the sphere: its solid
@@ -1018,7 +871,7 @@ const BOSS_TANGENT: f64 = 0.5 * core::f64::consts::PI / 180.0;
 /// (`|r_a - r_b| < d < r_a + r_b`). The edge is a line where the two sides cross, and its
 /// offset is where the inset cylinders, of radii `r_a - wall` and `r_b - wall` on the same
 /// axes, meet. With `(r_a - wall) + (r_b - wall) <= d` (within the body's crossing resolution,
-/// as [`voids_touch`] reads a touch) they miss each other or touch along one line only: the
+/// where the two would meet in a line) they miss each other or touch along one line only: the
 /// edge has no offset to mate and the hollow it should give changes topology there (the void
 /// splits under the bosses' shared top). Insets that cross by more are left to the offset; so
 /// is a pair with an inset of no radius, which is the inset's collapse.

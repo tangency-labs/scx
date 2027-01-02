@@ -561,6 +561,10 @@ fn found_each(
             match (section, &size) {
                 (Section::Circle, AskSize::Radius(_)) => match exact_radius(body, f, d, cx)? {
                     None if split.contains(&f) => parted::route(f, supports, None, &asked)?,
+                    // two bars the move parts leave the ball no edge to roll along
+                    Some(_) if crate::parted_bars::rolls_on_nothing(body, supports, d1, cx)? => {
+                        Route::Moved(d)
+                    }
                     to => Route::Exact(to),
                 },
                 // asked itself (at `d`, the distance check above): offset on its net, as

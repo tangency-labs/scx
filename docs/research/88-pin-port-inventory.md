@@ -183313,3 +183313,7 @@ A round at a wall's foot, wider than the floor between the wall and a slot besid
 - **Still refused:** a slot so narrow that the ball meets its far side, 21 of the 27 (solidcore builds 14 of these, with the ball standing in the slot's side); a post lower than the fill at the wall, 4 of them; a foot that only touches the post's side; a chamfer beside a slot, with a post or without. With geometry promotion disabled (the lab's `nurbs=on`) every round that rests on an edge of a body of nets is refused, with a post or without (PF6194); with it on, the nets build as the exact body does.
 - sampled: none new; under Prove these bodies owe `NurbsEdgeFoot`, at the site it has already: the union that joins the fill owes it where a round fill ends on a round post, and not at a square post. retries: none. splits: none. slow-downs: at a curved end one read of the off face's edges, and in the ball's check one split more for each hollow end. Not timed.
 - Tests: `scx-blend/tests/foot_round_to_post.rs`, `end_solid.rs`.
+
+## PF13967 as built (01-02, area-lab-stack-ring-3): one hollow under every dome
+
+- `offset::thin_features::{dome_void, domes}` -> replaced by `scx_offset::terms::neck` (D218, #4671): a closed shell's hollow goes on under a dome, rounded about its rim, once the wall is half the dome's radius or more. `thin::{voids_touch, dome_inset, dome_voids}` and `OffsetError::VoidsTouch` are gone; `thin_features::{steps, taking_off}` stay ported for thin pins alone. The earlier entries on them (12-06, 12-07) tell what stood before.

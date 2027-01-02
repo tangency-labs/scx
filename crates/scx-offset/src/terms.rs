@@ -46,6 +46,9 @@
 //! That the cavity then lacks nothing is not proved. All that these terms cost, the choice of them too, is on
 //! what the certificate and the cavity of the other terms leave of the budget.
 //!
+//! **Sides that part.** Where the moved sides of a concave edge no longer meet, the union of the moved
+//! terms lacks the way between them: [`neck`] adds it, or the reading is given up.
+//!
 //! **More terms.** A shell every other route refused by name is read once more ([`by_more_terms`],
 //! [`Reach::More`]): with more concave pairs, whose terms are then those of the at most
 //! [`MAX_TERMS`] minimal vertex covers, and with open planes in concave pairs. No other caller
@@ -74,6 +77,8 @@
 //! asked to, as a long bar's end does a short one beside it ([`past_opening`]). Nor may the cavity
 //! come nearer than the wall to a closed face from its own opening: past an open side of the one
 //! term there is no closed face of the other, but for one that meets it.
+
+mod neck;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1826,12 +1831,38 @@ struct Reading {
     pairs: Vec<(usize, usize)>,
     /// The terms proved inside the body that cover it, by side.
     kept: Vec<Vec<usize>>,
+    /// The concave pairs whose moved sides part, each with its section ([`neck`]): the cavity needs the
+    /// way between them.
+    necks: Vec<(usize, usize, neck::Section)>,
+    /// The wall.
+    wall: f64,
     /// The points the terms were tried on.
     samples: Samples,
     /// The box every term is read in, past the wall.
     bx: Extent3d,
     /// Twice the box's diagonal: a plane side's block.
     big: f64,
+}
+
+/// `body` with its nets that are tori written as such, every id kept; `None` where there are none, or
+/// geometry promotion is disabled. The other kinds are read before the shell starts.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`].
+// perf: one reading of each net, for a body with nets that the offset refused.
+fn on_tori(body: &Brep, budget: &mut Budget, cx: &Cx<'_>) -> Result<Option<Brep>, OffsetError> {
+    pay(budget, cx.stop, body.faces().len())?;
+    let nets: BTreeSet<FaceId> = (body.faces())
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .map(Face::id)
+        .collect();
+    if nets.is_empty() || !cx.promotes() {
+        return Ok(None);
+    }
+    let proofs = cx.settings.proofs;
+    let made = scx_boolean::with_rounds(body, &nets, cx.doc, proofs, budget, cx.stop);
+    made.or_else(|e| OffsetError::of_spent(e.kind()).map_or(Ok(None), Err))
 }
 
 /// [`by_terms`] with the points tried before the certificate, which alone accepts.
@@ -1844,6 +1875,8 @@ fn sampled(
     purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let rings = on_tori(body, purse.budget, cx)?;
+    let body = rings.as_ref().unwrap_or(body);
     let Some(reading) = read(body, opened, (t, Reach::Few), samples, purse, cx)? else {
         return Ok(None);
     };
@@ -1894,7 +1927,8 @@ impl Reading {
     }
 
     /// The union of the kept terms, `moved`, and of those with both sides of a concave pair that add to it,
-    /// their sides standing as `at` has them; `None` where there is nothing in it.
+    /// their sides standing as `at` has them; `None` where there is nothing in it, or where a way between
+    /// two terms is not built ([`neck`]).
     ///
     /// # Errors
     ///
@@ -1907,7 +1941,15 @@ impl Reading {
         purse: &mut Purse<'_>,
         cx: &mut Cx<'_>,
     ) -> Result<Option<Brep>, OffsetError> {
-        let made = union_of(moved, &self.bx, self.big, purse, cx)?;
+        let made = if self.necks.is_empty() {
+            union_of(moved, &self.bx, self.big, purse, cx)?
+        } else {
+            let made = purse.on_the_rest(cx, |purse, cx| self.with_necks(body, at, purse, cx))?;
+            if made.is_none() {
+                return Ok(None);
+            }
+            made
+        };
         if self.pairs.is_empty() {
             return Ok(made);
         }
@@ -2172,6 +2214,9 @@ fn cavity_with(
     let Some(reading) = read(body, opened, (d, Reach::Few), Samples::of, purse, cx)? else {
         return Ok(None);
     };
+    if !reading.necks.is_empty() {
+        return Ok(None);
+    }
     let moved: Vec<Side> = (reading.sides.iter().enumerate())
         .map(|(i, s)| {
             if reading.open.contains(&i) {
@@ -2193,7 +2238,7 @@ fn cavity_with(
 }
 
 /// How far apart two places near `body` may read by the rounding of their coordinates.
-fn rounding(body: &Brep) -> f64 {
+pub(crate) fn rounding(body: &Brep) -> f64 {
     body.bounding_box().map_or(0.0, |b| {
         let far = |p: Point3| p.to_vec().length();
         64.0 * f64::EPSILON * far(b.min()).max(far(b.max()))
@@ -2282,9 +2327,21 @@ fn read(
     // Read for more terms, faces that only touch have parted too: the cavities would meet in a line
     // or in less than the resolution. An overlap of just the resolution stays (D190), also where
     // the coordinates' rounding makes it read a hair less.
+    //
+    // Where both sides are closed and have a section in common, the way between them can be built, and
+    // the pair is kept (`neck`). That is read for the few terms of a shell alone. Faces that overlap by
+    // less than the resolution have parted there.
+    let neck::Found { necks, sections } = if more {
+        neck::Found::default()
+    } else {
+        purse.on_the_rest(cx, |purse, cx| {
+            neck::find(body, opened, (&sides, &of_face, &pairs), -t, purse, cx)
+        })?
+    };
     let at = |i: usize| sides.get(i).map(|s| s.moved(-t));
     let touch = if more { rounding(body) - tol } else { tol };
-    if pairs.iter().any(|&(a, b)| match (at(a), at(b)) {
+    let unread = || pairs.iter().filter(|pair| !sections.contains(pair));
+    if unread().any(|&(a, b)| match (at(a), at(b)) {
         (Some(a), Some(b)) => parted(a, b, touch),
         _ => false,
     }) {
@@ -2381,6 +2438,24 @@ fn read(
         Some((rest, _)) if empty(&rest) => {}
         _ => return Ok(None),
     }
+    // Any other pair of curved sides is asked whether an edge it meets in is lost by the move.
+    if !more {
+        let open = |i: &usize| open.contains(i);
+        for &(a, b) in unread().filter(|(a, b)| !open(a) && !open(b)) {
+            let (Some(&p), Some(&q)) = (sides.get(a), sides.get(b)) else {
+                continue;
+            };
+            if matches!((p, q), (Side::Plane { .. }, Side::Plane { .. })) {
+                continue;
+            }
+            let lost = purse.try_to(|purse| {
+                purse.on_the_rest(cx, |purse, cx| neck::lost(p, q, -t, &bx, big, purse, cx))
+            })?;
+            if lost != Some(false) {
+                return Ok(None);
+            }
+        }
+    }
     // The Booleans so far were read for emptiness and their bodies dropped: of what they report the
     // reading of one pair keeps the work alone. The wider one rests on them for its proof, and keeps
     // all they say.
@@ -2395,6 +2470,8 @@ fn read(
         concave_open,
         joins: pairs.len(),
         pairs,
+        necks,
+        wall: -t,
         kept,
         samples,
         bx,
@@ -2449,8 +2526,8 @@ mod tests {
     }
 
     /// The wall at, past and short of the dome's radius: a ball the wall takes whole is an
-    /// empty term, never a ball of the radius past zero. Short of it the dome keeps the ball
-    /// that is left, above the box's cavity.
+    /// empty term, never a ball of the radius past zero. Short of it the box's cavity goes on into the
+    /// ball that is left, rounded about the dome's rim.
     #[test]
     fn a_ball_the_wall_takes_whole_is_empty() {
         let doc = Document::default();
@@ -2470,7 +2547,12 @@ mod tests {
             let made = by_terms(&body, &shut, Outer::own(&body, &shut), -w, &mut 0, &mut cx)
                 .unwrap()
                 .unwrap_or_else(|| panic!("dome {r}: no reading"));
-            let ball = 4.0 / 3.0 * PI * left * left * left;
+            let ball = if r > w {
+                PI * (r * r * w - PI * r * w * w / 2.0 + 2.0 / 3.0 * w * w * w)
+                    + 2.0 / 3.0 * PI * left * left * left
+            } else {
+                0.0
+            };
             let want = 4000.0 + 2.0 / 3.0 * PI * r * r * r - 18.0 * 18.0 * 8.0 - ball;
             let got = vol(&made.body);
             assert!(

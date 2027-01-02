@@ -512,7 +512,20 @@ fn no_offset_reports_more_work_than_its_limit() {
             "pocket past a bore" => 14,
             _ => 13,
         };
-        (name, entry, work + shelf + look + ends + parted, extra)
+        // An offset inwards: a unit for each face it made, looked at for a round between two bars (#4755).
+        let faces = match (entry, name) {
+            ("move", _) => 0,
+            (_, "slot past a bore") => 12,
+            (_, "pocket past a bore") => 13,
+            (_, "slot over a bore") => 11,
+            _ => 10,
+        };
+        (
+            name,
+            entry,
+            work + shelf + look + ends + parted + faces,
+            extra,
+        )
     });
     assert_eq!(costs, pinned);
 }

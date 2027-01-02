@@ -1087,7 +1087,7 @@ fn sheet_regions(
 ///
 /// # Errors
 /// Those of [`scx_planar::boolean`], and [`RegionBooleanError::Pinched`].
-fn unpinched(
+pub(crate) fn unpinched(
     a: &[&Region],
     b: &[&Region],
     op: RegionOp,
@@ -1161,7 +1161,7 @@ fn right_of_axis(r: &Region, tol: f64) -> bool {
     })
 }
 
-fn planar_err(e: RegionBooleanError) -> Option<OffsetError> {
+pub(crate) fn planar_err(e: RegionBooleanError) -> Option<OffsetError> {
     match e {
         RegionBooleanError::Stopped => Some(OffsetError::Stopped),
         RegionBooleanError::Exhausted(_) => Some(OffsetError::Exhausted),
@@ -1933,7 +1933,7 @@ fn rect(b: [f64; 4], res: scx_num::units::Resolution) -> Option<Region> {
 }
 
 /// The closed polygon through `pts` as line segments.
-fn ring(pts: &[[f64; 2]]) -> Vec<Segment> {
+pub(crate) fn ring(pts: &[[f64; 2]]) -> Vec<Segment> {
     pts.iter()
         .zip(pts.iter().cycle().skip(1))
         .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
