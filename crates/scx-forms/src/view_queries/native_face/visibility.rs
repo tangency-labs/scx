@@ -26,6 +26,9 @@ use crate::view_queries::Projection;
 /// The screen size under which a tile near the selection boundary is not split further.
 const SCREEN_UNCERTAINTY: f64 = 0.25;
 
+/// The most work of the probes at a root tile's corners (the pin's 16,384).
+const CORNER_WORK: u64 = 16_384;
+
 const UNRESOLVED: &str =
     "Form face visibility remains unresolved; move the selection boundary or view slightly";
 
@@ -571,9 +574,10 @@ impl PreparedFace {
     }
 
     /// A narrow strip at a trim corner can hold a visible point while the trim ends and the
-    /// tile's middle are hidden: probe inward at several scales, on a sixteenth of the
-    /// budget (at most 16,384), before whole deepening passes. A probe only ever supplies a
-    /// verified visible witness.
+    /// tile's middle are hidden: probe inward at several scales, on at most
+    /// [`CORNER_WORK`] units, before whole deepening passes. A probe only ever supplies a
+    /// verified visible witness. The pin gives the probes no more than a sixteenth of the
+    /// budget; here a budget that ends in them ends the query.
     fn root_corner_visible<V>(
         &self,
         proj: &Projection,
@@ -585,8 +589,7 @@ impl PreparedFace {
     where
         V: FnMut(Point3, &mut Budget) -> Result<bool>,
     {
-        let allowance = (budget.remaining() / 16).min(16_384);
-        let mut work = Budget::new(allowance);
+        let mut work = budget.part(CORNER_WORK);
         let found = (|| {
             let tensor = tile.controls.len() * (tile.degree[0] + tile.degree[1] + 2);
             for exponent in (3..=19).step_by(2) {
@@ -614,7 +617,7 @@ impl PreparedFace {
         })();
         // perf: a probe that runs its allowance out is charged the whole allowance (the pin
         // charges the probes that fit); the work is the same either way.
-        budget.charge(work.used().min(allowance))?;
+        budget.charge(work.charged().min(CORNER_WORK))?;
         match found {
             Err(error) if cancelled(&error) => Err(error),
             Ok(found) => Ok(found),
