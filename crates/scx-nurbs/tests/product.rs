@@ -195,6 +195,168 @@ fn a_product_with_a_rational_curve() {
     }
 }
 
+/// A curve of degree `p` on `[0, 2]` with the simple interior knots `inner`, its coefficients
+/// and weights (positive) from a fixed sequence.
+fn wavy<const D: usize>(p: usize, inner: &[f64], weights: bool) -> NurbsCurve<D> {
+    let knots = [&vec![0.0; p + 1], inner, &vec![2.0; p + 1]].concat();
+    let kv = KnotVector::new(p, knots).unwrap();
+    let n = kv.point_count();
+    let at = |i: usize| (i * 7919 % 97) as f64 / 97.0;
+    let points = (0..n)
+        .map(|i| core::array::from_fn(|k| 1.0 + at(3 * i + k + 1)))
+        .collect();
+    let weights = weights.then(|| (0..n).map(|i| 0.5 + at(5 * i + 2)).collect());
+    NurbsCurve::new(kv, points, weights).unwrap()
+}
+
+/// A span far shorter than its neighbours, in both factors or in one of them: the products and
+/// the sums built of them are the curves' own at every parameter. Solved to a fixed middle, the
+/// removal of the knots was up to `1e21` off on such curves.
+#[test]
+fn a_product_across_a_very_short_span_evaluates_to_the_product() {
+    for (p, q) in [(3, 3), (5, 5), (3, 7), (7, 3), (7, 7), (9, 9)] {
+        for ratio in [1e-3, 1e-6, 1e-9, 1e-12] {
+            let all = [0.5, 0.5 + 0.5 * ratio, 1.25];
+            for (fi, ci) in [
+                (&all[..], &all[..]),
+                (&all[..], &[][..]),
+                (&[][..], &all[..]),
+                (&all[..1], &all[1..]),
+            ] {
+                let f = wavy::<1>(p, fi, false);
+                let (plain, c) = (wavy::<2>(q, ci, false), wavy::<2>(q, ci, true));
+                let other = wavy::<2>(p, fi, true);
+                let products = [plain.times(&f), c.times(&f), c.reweighted(&f)];
+                let [fp, fc, same] = products.map(Result::unwrap);
+                let (sum, less) = (other.sum(&c).unwrap(), other.difference(&c).unwrap());
+                let steps = |a: f64, b: f64| (0..=8).map(move |k| a + (b - a) * f64::from(k) / 8.0);
+                for u in [
+                    (0.0, all[0]),
+                    (all[0], all[1]),
+                    (all[1], all[2]),
+                    (all[2], 2.0),
+                ]
+                .into_iter()
+                .flat_map(|(a, b)| steps(a, b))
+                {
+                    let at = |c: &NurbsCurve<2>| c.point(u, Approach::Below).unwrap();
+                    let (s, a, b, o) = (at1(&f, u), at(&plain), at(&c), at(&other));
+                    for i in 0..2 {
+                        for (got, want) in [
+                            (at(&fp)[i], s * a[i]),
+                            (at(&fc)[i], s * b[i]),
+                            (at(&same)[i], b[i]),
+                            (at(&sum)[i], o[i] + b[i]),
+                            (at(&less)[i], o[i] - b[i]),
+                        ] {
+                            let off = (got - want).abs();
+                            assert!(off < 1e-13, "{p} by {q}, {ratio:e}, u={u}: {off:e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `count` simple knots that part `[0, 2]` evenly.
+fn even(count: usize) -> Vec<f64> {
+    let parts = (count + 1) as f64;
+    (1..=count).map(|i| 2.0 * i as f64 / parts).collect()
+}
+
+/// A function of degree `p` on `[0, 2]` with the simple knots `inner`, its coefficients of both
+/// signs and up to 1.8.
+fn mixed(p: usize, inner: &[f64], seed: usize) -> NurbsCurve<1> {
+    let knots = [&vec![0.0; p + 1], inner, &vec![2.0; p + 1]].concat();
+    let kv = KnotVector::new(p, knots).unwrap();
+    let at = |i: usize| ((7919 * (3 * i + 1) + 104_729 * seed) % 97) as f64 / 97.0;
+    let points = (0..kv.point_count())
+        .map(|i| [3.0 * (at(i) - 0.4)])
+        .collect();
+    NurbsCurve::new(kv, points, None).unwrap()
+}
+
+/// How far `h` is from the product of `f` and `g`, and a ten millionth of the largest product of
+/// two of their coefficients, which is the most that is answered.
+fn off(h: &NurbsCurve<1>, f: &NurbsCurve<1>, g: &NurbsCurve<1>) -> (f64, f64) {
+    let size = |c: &NurbsCurve<1>| c.points().iter().fold(0.0_f64, |m, p| m.max(p[0].abs()));
+    let off = (0..=400)
+        .map(|k| f64::from(k) / 200.0)
+        .map(|u| (at1(h, u) - at1(f, u) * at1(g, u)).abs())
+        .fold(0.0, f64::max);
+    (off, 1e-7 * size(f) * size(g))
+}
+
+/// Knots in a factor of a high degree and none in the other: the bound that the joining carries
+/// passes the limit, the product does not. It is measured then, and built.
+#[test]
+fn a_right_product_past_the_bound_of_its_joining_is_built() {
+    for (p, q, count) in [
+        (20, 2, 5),
+        (22, 3, 5),
+        (24, 6, 5),
+        (26, 2, 2),
+        (28, 1, 2),
+        (26, 5, 15),
+    ] {
+        for seed in 1..=6 {
+            let (f, g) = (mixed(p, &even(count), seed), mixed(q, &[], 10 * seed));
+            for h in [g.times(&f), f.times(&g)] {
+                let (off, most) = off(&h.unwrap(), &f, &g);
+                assert!(off <= most, "{p} by {q}, {count} knots, {seed}: {off:e}");
+            }
+        }
+    }
+    // The least bound does not always give the best joining: this one is 2e-7 off by it and 8e-9 by
+    // the middle equation, which is tried after it.
+    let (f, g) = (mixed(28, &even(3), 6), mixed(3, &[], 60));
+    let (off, most) = off(&f.times(&g).unwrap(), &f, &g);
+    assert!(off <= most, "{off:e}");
+}
+
+/// No joining keeps these products within the limit (they were up to `1e7` off): they are refused
+/// by name, and answered where the other factor has the knots.
+#[test]
+fn a_product_that_no_joining_keeps_is_refused() {
+    let many = even(15);
+    for seed in 1..=6 {
+        let (high, low) = (mixed(28, &many, seed), mixed(1, &[], 10 * seed));
+        assert_eq!(low.times(&high), Err(NurbsError::Unstable));
+        assert_eq!(high.times(&low), Err(NurbsError::Unstable));
+        let (high, low) = (mixed(28, &[], seed), mixed(1, &many, 10 * seed));
+        let (off, _) = off(&low.times(&high).unwrap(), &low, &high);
+        assert!(off < 1e-13, "{off:e}");
+    }
+}
+
+/// The weights are held against the weights and the points against the points. These weights come
+/// out a millionth off. One point far out makes the largest coordinate ten thousand times the
+/// largest weight, and it is refused all the same.
+#[test]
+fn a_weight_is_measured_against_the_weights() {
+    let product = |count: usize, far: f64| {
+        let w = mixed(28, &even(count), 1);
+        let weights: Vec<f64> = w.points().iter().map(|p| 2.5 + p[0]).collect();
+        let mut points = vec![[0.0, 0.0]; weights.len()];
+        points[0] = [far, -far];
+        let c = NurbsCurve::new(w.knot_vector().clone(), points, Some(weights)).unwrap();
+        let h = c.reweighted(&wavy(1, &[], false));
+        (c, h)
+    };
+    for far in [1.0, 1e4] {
+        assert_eq!(product(3, far).1, Err(NurbsError::Unstable), "{far:e}");
+        // with one knot fewer it is right
+        let (c, h) = product(2, far);
+        let h = h.unwrap();
+        for k in 0..=100 {
+            let u = f64::from(k) / 50.0;
+            let [got, want] = [&h, &c].map(|c| c.point(u, Approach::Below).unwrap()[0]);
+            assert!((got - want).abs() < 1e-6 * far, "{far:e}, u={u}");
+        }
+    }
+}
+
 /// A rational factor and unclamped knots are refused.
 #[test]
 fn a_product_refuses_a_rational_factor_and_unclamped_knots() {
