@@ -183165,3 +183165,15 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: a straight move of a flat reads each face of the body once, one unit each, and a curved one near
   the plane closer. Not measured.
 - Tests: `scx-offset/tests/loose_foot_piece.rs`.
+
+## PF12184 as built (2027-01-02): tapered shells whose hollow closes, or whose corners run out (issue #2680)
+
+- **Fault.** PF12069's route took a convex outline whose corners run from cap to cap and a hollow that reaches both its ends. Everything else went to the ordinary offset and was refused (`ConePastApex`, `EdgeVanishes`, `WallTooThin`).
+- **Closing hollow.** Where the walls meet below the narrow end, the drafted extrusion ends in its ridge or point. An end asked open that they cover stays closed, has its full wall (D200) and is named `ShellSealed`; the body is that of the shell without the pick. The issue's example is 2498.818992. solidcore's 2480.216346 is the cavity up to its ridge, with 1.095 over it (docs/12, `covered-pick-cavity-ends-in-its-plane`).
+- **Inside corners, holes, corners of the part's own that run out.** Such an outline is no intersection of its sides. `regions/leaned/outline.rs` moves the outline itself, read at a height where the part has all its corners, from one event to the next (`scx_planar::offset_charged`), and the cavity is the drafted extrusion of its widest section. How far the outline read stands from the faces goes into the same bound as before (`corner_off`, half the resolution).
+- **A side of the hollow that runs out** is taken where the hollow has no inside corner: the corners are measured at both ends, and those between are where three walls meet, two of which turn by a third of a turn at most.
+- **A wall just under a triangle's corner radius** (2.49999 for 2.5), the issue's third kind, already built on the main of 9dea5b59fa; a test holds it.
+- **Measured** against the main before it: 6,461 shells (Sample) of 13 outlines, drafts of 1 to 25 degrees both ways, three heights and seven walls, judged by an integral over the height. 1,476 refused ones and two more build now, each right and clean in the full check; of those built before, none is lost and no volume moved.
+- **Left, refused by name:** a hollow with inside corners that parts at a neck or loses a side; an inside corner of the hollow that runs out towards the wide end; a part with a corner that ends in a tip whose cones are written as splines up to the tip, as such a net is not read as its cone.
+- sampled: none new; both modes take the route on the same bound. retries: none. splits: none. slow-downs: a shell with a cone among its walls is read further than before where it has inside corners or tips; not measured.
+- Tests: `scx-offset/tests/closed_hollow.rs`.

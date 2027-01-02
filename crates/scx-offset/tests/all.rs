@@ -37,6 +37,7 @@ mod chamfered_tray_floor;
 mod chamfers_consumed;
 mod clipped_caps;
 mod closed_chain;
+mod closed_hollow;
 mod closed_sheet_side;
 mod closed_sheet_turned;
 mod closed_shell_no_cavity;
