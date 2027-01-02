@@ -142,6 +142,35 @@ fn chamfer_between_two_cone_apexes_builds() {
     );
 }
 
+/// The same chamfer where each cone stands 4.8e-6 off its place, less than the tolerance, so that its apex is off
+/// the vertex and off the side plane, on either side of it: built, and the same volume.
+#[test]
+fn a_cone_off_its_apex_by_less_than_the_tolerance_is_still_clear() {
+    let text = include_str!("data/apex_end_chamfer.txt");
+    for off in [4.8e-6, -4.8e-6] {
+        let moved = [-1.447_777_718_000_785, 1.447_777_718_005_465_8_f64]
+            .iter()
+            .fold(text.to_owned(), |text, y| {
+                let old = format!("live cone -59.82526200861221 {y} 41 ");
+                assert_eq!(text.matches(&old).count(), 1);
+                let new = format!("live cone -59.82526200861221 {} 41 ", y + y.signum() * off);
+                text.replace(&old, &new)
+            });
+        let b = scx_record::read_text(&moved, &Document::default(), scx_record::Limits::default())
+            .unwrap();
+        let e = edge_near(&b, Point3::new(-62.825_262_008_612_23, 0.0, 41.0));
+        let d = 2.043;
+        let size = Size::Chamfer(Chamfer::Equal(Length::from_mm(d)));
+        let added = vol(&blended(&b, e, size, Section::Chord)) - vol(&b);
+        let rise = d / 2.0_f64.sqrt();
+        let want = between_end_planes(d * rise / 2.0, rise / 3.0);
+        assert!(
+            (added - want).abs() <= 2e-9 * vol(&b),
+            "{added} against {want}"
+        );
+    }
+}
+
 /// The volume a round of radius `r` adds in a concave corner turning by `th`, closed by the
 /// end planes: the section's area `r² (tan(th/2) - th/2)` and its first moment about the top
 /// in closed form. In the corner's axes (`s` along the top away from the chamfer, height `h`)

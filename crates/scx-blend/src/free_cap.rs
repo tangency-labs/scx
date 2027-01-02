@@ -6959,43 +6959,125 @@ impl Triangle {
         })
     }
 
-    /// Whether a cone whose apex is the triangle's vertex misses the open triangle (row
-    /// PF3160: an earlier chamfer's cone ending at the vertex). A plane through a cone's apex
-    /// meets the cone in that point and in none, one or two of its rulings, each a half-line
-    /// from the apex on the face's nappe, and such a half-line misses the open triangle where
-    /// it leaves the vertex outside the triangle's corner ([`Self::apart`] of a segment of it
-    /// reaching past the triangle). `false` for a cone whose apex is elsewhere.
+    /// Whether a face on a cone whose apex is the triangle's vertex (within the tolerance) misses the open
+    /// triangle (row PF3160: an earlier chamfer's cone ending at the vertex). `false` where it is not proved, and
+    /// for a cone whose apex is elsewhere.
+    ///
+    /// The apex may stand off the triangle's plane by a part of the tolerance, and where the plane all but
+    /// touches the cone along a ruling, its cut then spreads sideways like the square root of that. So no
+    /// ruling is drawn: the cone, where it stands, is asked about the triangle drawn in by the tolerance from
+    /// each side, which holds every point deeper than that.
+    ///
+    /// At a height `t` along the axis and `p` off it, a point is inside the face's nappe where
+    /// `g = r + k t - |p| > 0`, and `g` is concave. So the smaller triangle is inside where its three corners
+    /// are. It is outside where some `e` square to the axis, no longer than 1, has `e . p > r + k t` at all three: that is
+    /// linear, so it holds over the triangle, and `|p| >= e . p`. The best `e` for the least of the three
+    /// differences is a unit one toward a corner, a unit one that makes two of them equal, or a shorter one that
+    /// makes all three equal. It is found in rounded numbers and then proved: the corners and both conditions
+    /// are enclosed.
     fn apex_clear(&self, k: &scx_surface::Cone, uv: Option<Extent2d>) -> bool {
-        let apex = k.pole().point;
         let Some(uv) = uv else { return false };
-        if (apex - self.o).length() > self.tol {
+        let apex = k.pole();
+        let off = (apex.point - self.o).length();
+        // a face that runs past its apex onto the other nappe may do so within the tolerance of the vertex
+        let on_nappe = |v: f64| {
+            let past = (v - apex.v) * k.half_angle() < 0.0;
+            let at = k.point(Point2::new(uv.x_min(), v));
+            !past || off + (at - apex.point).length() <= self.tol
+        };
+        if !(off <= self.tol && on_nappe(uv.y_min()) && on_nappe(uv.y_max())) {
             return false;
         }
-        // the nappe's axis, from the apex toward the face
-        let z = Vec3::from(k.frame().z());
-        let z = if (k.point(uv.mid()) - apex).dot(z) < 0.0 {
-            -z
-        } else {
-            z
+        let Some(corners) = self.drawn_in(k.frame().origin()) else {
+            return false;
         };
-        let Some(along) = (z - self.n * z.dot(self.n)).normalized() else {
-            // the plane square to the axis meets the cone at the apex only
-            return true;
-        };
-        let along = along.as_vec();
-        let c = fmath::cos(k.half_angle().abs()) / (z - self.n * z.dot(self.n)).length();
-        if c > 1.0 + ALONG {
+        let dot = |[a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]| a * x + b * y + c * z;
+        let axes =
+            [k.frame().x(), k.frame().y(), k.frame().z()].map(|a| [a.x, a.y, a.z].map(Ivl::from));
+        // how far the stored axes are off unit and square moves a point by that share of its distance
+        let [x, y, z] = axes;
+        let one = Ivl::from(1.0);
+        let skew = [dot(x, y), dot(y, z), dot(z, x)].map(|d| d.mag() * 2.0);
+        let long = [dot(x, x), dot(y, y), dot(z, z)].map(|d| (d - one).mag());
+        let share = skew.into_iter().chain(long).map(Ivl::from);
+        let share = share.fold(Ivl::from(0.0), |sum, d| sum + d);
+        let arm = corners
+            .map(|q| dot(q, q).sqrt().hi)
+            .into_iter()
+            .fold(0.0, f64::max);
+        let slack = (Ivl::from(arm) * share / (one - share)).hi;
+        let (r, rate) = (Ivl::from(k.radius().mm()), Ivl::from(k.slope_along_z()));
+        let at = corners.map(|q| {
+            let [x, y, t] = axes.map(|a| dot(q, a) + Ivl::new(-slack, slack));
+            (x, y, r + rate * t)
+        });
+        if at
+            .iter()
+            .all(|&(x, y, rho)| (rho - (x.square() + y.square()).sqrt()).is_positive())
+        {
             return true;
         }
-        let across = self.n.cross(along) * (1.0 - c * c).max(0.0).sqrt();
-        let reach = 2.0
-            * self
-                .feet
-                .iter()
-                .fold(0.0_f64, |m, &q| m.max((q - self.o).length()));
-        [along * c + across, along * c - across]
-            .iter()
-            .all(|&d| self.apart(&[[0.0, 0.0], self.flat(self.o + d * reach)]))
+        let beyond = |[ex, ey]: [f64; 2], inner: bool| {
+            let (ex, ey) = (Ivl::from(ex), Ivl::from(ey));
+            let length = (ex.square() + ey.square()).sqrt();
+            let length = if inner { one } else { length };
+            at.iter()
+                .all(|&(x, y, rho)| (ex * x + ey * y - length * rho).is_positive())
+        };
+        let mid = at.map(|(x, y, rho)| [x.mid(), y.mid(), rho.mid()]);
+        let [a, b, c] = mid;
+        let less = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        // all three equal, where the plane passes the axis beyond the apex
+        let ([ax, ay, ar], [bx, by, br]) = (less(a, c), less(b, c));
+        let det = ax * by - ay * bx;
+        let even = [(ar * by - ay * br) / det, (ax * br - ar * bx) / det];
+        mid.iter().any(|&[x, y, _]| beyond([x, y], false))
+            || [(a, b), (b, c), (c, a)].iter().any(|&(p, q)| {
+                let [x, y, rise] = less(p, q);
+                let length = fmath::hypot(x, y);
+                let across = ((length - rise) * (length + rise)).max(0.0).sqrt();
+                [across, -across]
+                    .iter()
+                    .any(|h| beyond([rise * x - h * y, rise * y + h * x], false))
+            })
+            || (fmath::hypot(even[0], even[1]) < 1.0 - ALONG && beyond(even, true))
+    }
+
+    /// The corners, from `origin`, of the triangle drawn in by the tolerance from each side: moved toward the
+    /// centre of its inner circle by the tolerance's share of that circle's radius. `None` where nothing is
+    /// proved to be left.
+    fn drawn_in(&self, origin: Point3) -> Option<[[Ivl; 3]; 3]> {
+        let apart = |p: Point3, q: Point3| {
+            let d = Ivl::difference;
+            [d(p.x, q.x), d(p.y, q.y), d(p.z, q.z)]
+        };
+        let length = |v: [Ivl; 3]| {
+            let [x, y, z] = v.map(Ivl::square);
+            (x + y + z).sqrt()
+        };
+        let [f0, f1] = self.feet;
+        let sum = |[a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]| [a + x, b + y, c + z];
+        let (a, b) = (apart(f0, self.o), apart(f1, self.o));
+        let (along_a, along_b) = (length(a), length(b));
+        let around = along_a + along_b + length(apart(f1, f0));
+        let ([ax, ay, az], [bx, by, bz]) = (a, b);
+        let twice = length([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]);
+        if !twice.is_positive() {
+            return None;
+        }
+        let share = Ivl::from(self.tol) * around / twice;
+        if !(share.hi < 1.0) {
+            return None;
+        }
+        // each corner weighs as the side across from it
+        let centre = sum(a.map(|x| x * along_b), b.map(|x| x * along_a)).map(|x| x / around);
+        let (kept, moved) = (Ivl::from(1.0) - share, centre.map(|x| x * share));
+        let start = sum(apart(self.o, origin), moved);
+        Some([
+            start,
+            sum(start, a.map(|x| x * kept)),
+            sum(start, b.map(|x| x * kept)),
+        ])
     }
 
     /// Whether a cone misses the open triangle, read over the triangle alone (row `PF14202`: the round of a
@@ -9234,6 +9316,188 @@ mod tests {
             }
         }
         assert!(clear > 50 && across > 50, "{clear} clear, {across} across");
+    }
+
+    /// How a cone stands to the triangle drawn in by the tolerance from each side: the least and the most of
+    /// `r + k t - |p|` over it, whose zero is the cone. It is concave, so its least is at a corner, and its most
+    /// is the most over `s` of the most over the chord at the share `s` of the way from the vertex, each
+    /// closed in on by thirds.
+    fn standing(t: &Triangle, k: &scx_surface::Cone) -> [f64; 2] {
+        let (origin, axis) = (k.frame().origin(), Vec3::from(k.frame().z()));
+        let over = |q: Point3| {
+            let d = q - origin;
+            k.radius().mm() + k.slope_along_z() * d.dot(axis) - d.cross(axis).length()
+        };
+        // along a corner's bisector, the tolerance over the sine of half its angle
+        let all = [t.o, t.feet[0], t.feet[1]];
+        let [c, a, b] = [0, 1, 2].map(|i| {
+            let way = |j: usize| (all[(i + j) % 3] - all[i]).normalized().expect("a side");
+            let (p, q) = (way(1).as_vec(), way(2).as_vec());
+            let along = (p + q).normalized().expect("a corner").as_vec();
+            all[i] + along * (t.tol / along.cross(p).length())
+        });
+        let most = |f: &dyn Fn(f64) -> f64| {
+            let (mut lo, mut hi, mut most) = (0.0, 1.0, f64::NEG_INFINITY);
+            for _ in 0..70 {
+                let third = (hi - lo) / 3.0;
+                let (x, y) = (f(lo + third), f(hi - third));
+                most = most.max(x).max(y);
+                if x < y {
+                    lo += third;
+                } else {
+                    hi -= third;
+                }
+            }
+            most
+        };
+        let least = [a, b, c]
+            .map(over)
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        let at = |s: f64| {
+            let (p, q) = (c + (a - c) * s, c + (b - c) * s);
+            most(&|r| over(p + (q - p) * r))
+        };
+        [least, most(&at).max(over(c)).max(over(a)).max(over(b))]
+    }
+
+    /// The cap in `z = 0` from the origin, its spokes of length `size` at the angles `from` and `to`.
+    fn cap_of(size: f64, [from, to]: [f64; 2]) -> Triangle {
+        let at = |a: f64| Point3::new(size * fmath::cos(a), size * fmath::sin(a), 0.0);
+        Triangle {
+            o: Point3::ORIGIN,
+            n: Vec3::Z,
+            u: Vec3::X,
+            w: Vec3::Y,
+            feet: [at(from), at(to)],
+            tol: 5e-6,
+        }
+    }
+
+    /// The cone of `half` from the apex `at`, its axis `lean` off the plane `z = 0` along `x`, its
+    /// origin `arm` along the axis; and a box of its parameters from near the apex.
+    fn from_apex(
+        at: Vec3,
+        lean: f64,
+        half: f64,
+        arm: f64,
+        sense: Sense,
+    ) -> (Surface, Option<Extent2d>) {
+        let axis = Vec3::new(fmath::cos(lean), 0.0, fmath::sin(lean));
+        let frame = scx_num::frame::Frame::new(
+            Point3::ORIGIN + at + axis * arm,
+            axis * sense.sign(),
+            Vec3::new(axis.z, 0.0, -axis.x),
+        )
+        .unwrap();
+        let r = scx_num::units::Length::from_mm(arm * fmath::tan(half));
+        let k = scx_surface::Cone::new(frame, r, half, sense).unwrap();
+        (
+            Surface::Cone(k),
+            Extent2d::from_bounds(0.0, -0.9 * arm, 1.0, arm),
+        )
+    }
+
+    /// The review's own (1456L): the plane touches a cone whose apex is less than the tolerance below it. The
+    /// ruling it would touch along at the apex leaves beside the triangle, but 0.5 mm out the cut stands 0.0019 mm
+    /// inside, at a point of the face.
+    #[test]
+    fn a_cone_that_touches_from_an_apex_below_the_plane_is_not_clear() {
+        let t = Triangle {
+            feet: [
+                Point3::new(1.0, 0.0001, 0.0),
+                Point3::new(-0.0001, 1.0, 0.0),
+            ],
+            ..cap_of(1.0, [0.0, 1.0])
+        };
+        let cone = |below: f64| {
+            let frame = scx_num::frame::Frame::new(
+                Point3::new(0.8, 0.0, 0.6 - below),
+                Vec3::new(0.8, 0.0, 0.6),
+                Vec3::new(0.6, 0.0, -0.8),
+            )
+            .unwrap();
+            let r = scx_num::units::Length::from_mm(0.75);
+            scx_surface::Cone::new(frame, r, fmath::atan(0.75), Sense::Forward).unwrap()
+        };
+        let uv = Extent2d::from_bounds(0.0, -0.75, 1.0, -0.5);
+        let k = cone(4.8e-6);
+        let cut = k.point(Point2::new(0.001_116_572_999_545_713_5, -0.599_997_12));
+        assert!(cut.z.abs() < 1e-12 && (cut.x - 0.5).abs() < 1e-8 && cut.y > 0.0018);
+        assert!(!k_clear(&t, &k, uv));
+        // with the apex in the plane, or above it, where the plane passes the cone by, it is clear
+        for below in [0.0, -4.8e-6] {
+            assert!(k_clear(&t, &cone(below), uv), "{below}");
+        }
+    }
+
+    /// The answer of both calls, which agree where the other closed form does not prove it.
+    fn k_clear(t: &Triangle, k: &scx_surface::Cone, uv: Option<Extent2d>) -> bool {
+        let told = t.apex_clear(k, uv);
+        let whole = t.clear_of(&Surface::Cone(*k), uv, 0.0);
+        assert_eq!(whole, told || t.beside_cone(k));
+        told
+    }
+
+    /// Cones from within the tolerance of the vertex, touching the cap's plane, all but touching it and far from
+    /// it, with the touched ruling inside the corner, along a spoke and beside it, over four scales: one found
+    /// clear is nowhere deeper than the tolerance in the triangle, and one that stands off it is found clear.
+    #[test]
+    fn a_cone_from_about_the_vertex_is_clear_where_it_stands_off() {
+        let (mut clear, mut across) = (0, 0);
+        let places = [-1.0, -1e-3, -1e-4, 0.0, 1e-4, 0.1, 1.5]
+            .into_iter()
+            .flat_map(|from| [0.3, 2.9].map(|corner| [from, from + corner]));
+        let caps: Vec<[f64; 2]> = places.collect();
+        let angles = [0.1, 0.7, 1.3].into_iter().flat_map(|lean| {
+            [0.0, 1e-8, 1e-5, 0.1, -1e-8, -1e-5, -1e-3].map(|wider| (lean, lean + wider))
+        });
+        let angles: Vec<(f64, f64)> = angles.filter(|&(_, half)| half > 0.0).collect();
+        for (size, up) in [0.01, 1.0, 10.0, 1000.0]
+            .into_iter()
+            .flat_map(|size| [0.0, 1e-15, 1e-10, -1e-7, 1e-6, 4.8e-6, -4.8e-6].map(|up| (size, up)))
+        {
+            for (i, &(lean, half)) in angles.iter().enumerate() {
+                let sense = [Sense::Forward, Sense::Reversed][i % 2];
+                let (Surface::Cone(k), uv) =
+                    from_apex(Vec3::new(0.0, 0.0, up), lean, half, size, sense)
+                else {
+                    panic!("a cone")
+                };
+                for &[from, to] in &caps {
+                    let t = cap_of(size, [from, to]);
+                    let told = k_clear(&t, &k, uv);
+                    assert_eq!(told, k_clear(&cap_of(size, [to, from]), &k, uv));
+                    let [least, most] = standing(&t, &k);
+                    let what = format!("{size} {up} {lean} {half} {from} {to}: {least} {most}");
+                    let (bar, far) = (1e-14 * size, 1e-10 * size);
+                    assert!(!(told && least < -bar && most > bar), "{what}");
+                    assert!(told || (least <= far && most >= -far), "{what}");
+                    clear += usize::from(told);
+                    across += usize::from(least < -bar && most > bar);
+                }
+            }
+        }
+        assert!(
+            clear > 1000 && across > 1000,
+            "{clear} clear, {across} across"
+        );
+    }
+
+    /// A face that runs past its cone's apex onto the other nappe is not proved clear by the one; one
+    /// that does by a rounding is.
+    #[test]
+    fn a_face_on_both_nappes_is_not_read_as_one() {
+        let (Surface::Cone(k), _) =
+            from_apex(Vec3::new(0.0, 0.0, 0.0), 0.0, 0.3, 1.0, Sense::Forward)
+        else {
+            panic!("a cone")
+        };
+        let t = cap_of(1.0, [1.0, 2.0]);
+        for (past, clear) in [(0.0, true), (1e-12, true), (1e-5, false), (0.5, false)] {
+            let uv = Extent2d::from_bounds(0.0, -1.0 - past, 1.0, 1.0);
+            assert_eq!(t.apex_clear(&k, uv), clear, "{past}");
+        }
     }
 
     #[test]
