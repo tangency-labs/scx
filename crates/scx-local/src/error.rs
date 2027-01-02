@@ -766,8 +766,8 @@ impl fmt::Display for MoveRefusal {
                 };
                 write!(
                     f,
-                    "the moved face goes past the end of a face beside it, and to {chosen}, as chosen, is not built; the \
-                     other choices are to {other}, or, for a feature saved without one, to make it as before"
+                    "the moved face goes past the end of a face beside it, and to {chosen}, as chosen, is not built here; \
+                     the other choice, to {other}, was not tried and may be refused too"
                 )?;
                 match cause {
                     Some(cause) => write!(f, " ({cause})"),
