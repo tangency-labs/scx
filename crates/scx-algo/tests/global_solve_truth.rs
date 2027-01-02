@@ -175,6 +175,37 @@ fn a_tight_point_splits_a_range_wherever_it_stands_in_the_list() {
     }
 }
 
+/// A tight point a ten-thousandth of the way along a range splits it on both sides of zero, in both
+/// orders of adding and for both joins, on a tolerance of 0. Its first parameter ties with the
+/// range's start and its second is the lower one, so the point stands first.
+#[test]
+fn a_tight_point_near_a_falling_range_s_start_splits_it() {
+    let u = Contact::Unclassified;
+    for from in [-2.0, -0.5, 0.5] {
+        let (start, mid, end) = ([from, 2.0], [from + 1e-6, 1.9999], [from + 0.01, 1.0]);
+        let whole = range2(5e-6, start, 5e-6, end, u);
+        let tight: Sol = Solution::point(1e-9, mid).with_objects([Some(Obj)]);
+        let parts = [
+            range2(1e-9, mid, 5e-6, end, u),
+            range2(5e-6, start, 1e-9, mid, u),
+        ];
+        for join in [Join::Touching, Join::Overlapping] {
+            for pair in [[whole, tight], [tight, whole]] {
+                let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+                for s in &pair {
+                    acc.add_sorted(s, SortKey::ByAllParameters, join);
+                }
+                assert_eq!(
+                    acc.solutions(),
+                    parts,
+                    "{from} {join:?} {:?}",
+                    pair[0].kind()
+                );
+            }
+        }
+    }
+}
+
 /// Two tight points in one range make three parts in every order of adding, also where both
 /// points stand before the range: the part that the first point becomes holds the second.
 #[test]
