@@ -890,6 +890,20 @@ impl<I: Id + Ord, S> Snaps<I, S> {
 /// The entities gone through between two looks at a stop, where each is but a few words.
 const HEARD: usize = 64;
 
+/// Counts one more look in `looks`, and asks `charge` for nothing before each that follows [`HEARD`]
+/// others: a stop is heard there, where the work is paid for already.
+pub(crate) fn heard<E>(
+    looks: &mut usize,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), E> {
+    if *looks == HEARD {
+        *looks = 0;
+        charge(0)?;
+    }
+    *looks += 1;
+    Ok(())
+}
+
 /// What a draft records as it edits, for [`Changes`].
 #[derive(Debug, Clone)]
 pub(crate) struct Log {
@@ -1061,7 +1075,8 @@ impl Log {
     /// sent by itself: what came through one that goes to a part does not go along.
     ///
     /// `charge` comes before the origins are read, each with every part, and before each merge followed,
-    /// which is once.
+    /// which is once. It is asked for nothing after each [`HEARD`] looks at an origin and a part, and once
+    /// more before anything is recorded.
     ///
     /// # Errors
     ///
@@ -1083,14 +1098,17 @@ impl Log {
         let mut sent: Vec<(Entity, Entity)> = Vec::new();
         // whether an old entity had come to `from`
         let mut came: BTreeMap<Entity, bool> = BTreeMap::new();
+        let mut looks = 0;
         for (i, &o) in all.iter().enumerate() {
             let mut first = None;
             for (part, list) in &mut given {
+                heard(&mut looks, &mut charge)?;
                 if holds(o, *part) {
                     list.push(o);
                     first = first.or(Some(*part));
                 }
             }
+            heard(&mut looks, &mut charge)?;
             let to = first.filter(|_| !holds(o, from)).unwrap_or(from);
             // the first of an old entity's is its own id, which it did not take in
             if to == from && !(own && i == 0) {
@@ -1119,6 +1137,7 @@ impl Log {
                 sent.push((e, to));
             }
         }
+        charge(0)?;
         for (part, list) in given {
             self.derive(part, list);
         }

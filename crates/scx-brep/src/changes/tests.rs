@@ -728,6 +728,72 @@ fn what_a_parted_face_took_in_is_paid_for() {
     assert!(many > 3 * few && many <= 4 * few, "{few} and {many}");
 }
 
+/// Where no merge is to be followed, a stop is heard all the same: set while an origin is looked at with a
+/// part, it ends the walk before 64 more looks, and set at the last one, before anything is recorded. The
+/// history is as it was. What is paid is the parts and, at once, each origin with every part and the face.
+#[test]
+fn a_stop_is_heard_among_origins_that_no_merge_brought() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    for n in [1_u32, 8, 64, 200] {
+        let mut d = Draft::new();
+        let origin = |i: u32| Origin::Operand(Operand::from_raw(1), VertexId::from_raw(i).into());
+        let mut vertex = |x: u32| {
+            let at = Point3::new(f64::from(x), 0.0, 0.0);
+            d.add_vertex(VertexRecord::new(at)).unwrap()
+        };
+        let from = vertex(0);
+        let made: Vec<VertexId> = (1..=n).map(&mut vertex).collect();
+        for i in 0..n {
+            d.derive(from, origin(i)).unwrap();
+        }
+        // the last part holds the first origin, and so on
+        let mine: BTreeMap<VertexId, Origin> = (made.iter().rev().copied())
+            .zip((0..n).map(origin))
+            .collect();
+        let log = |d: Draft| done(d).1;
+        let before = log(d.clone());
+        // the stop is set at look `at`
+        let run = |d: &mut Draft, at: u64| {
+            let (looks, mut paid) = (AtomicU64::new(0), Vec::new());
+            let holds = |o: Origin, v: VertexId| {
+                looks.fetch_add(1, Relaxed);
+                mine.get(&v) == Some(&o)
+            };
+            let told = d.derive_parts(from, &made, holds, |units| {
+                if units > 0 {
+                    paid.push(units);
+                }
+                if looks.load(Relaxed) >= at {
+                    Err(())
+                } else {
+                    Ok(())
+                }
+            });
+            (told, looks.load(Relaxed), paid)
+        };
+        let m = u64::from(n);
+        let mut parted = d.clone();
+        let (told, all, paid) = run(&mut parted, u64::MAX);
+        assert_eq!(told, Ok(Ok(())));
+        let after = log(parted);
+        for (&v, &o) in &mine {
+            assert_eq!(after.vertices.origins(v).unwrap().as_slice(), [o], "{n}");
+        }
+        assert_eq!(paid, [m, (m + 1) * (m + 1)], "{n}");
+        for at in [1, 2, 63, 64, 65, all / 2, all - 1, all] {
+            if at == 0 || at > all {
+                continue;
+            }
+            let mut stopped = d.clone();
+            let (told, looks, _) = run(&mut stopped, at);
+            assert_eq!(told, Err(()), "{at} of {all}");
+            assert!(looks - at < 64, "{n}: {looks} looks, the stop at {at}");
+            assert!(log(stopped) == before, "{n}: the stop at {at} of {all}");
+        }
+    }
+}
+
 /// An operand's face goes to every new face made of it, alone or with another operand's, then to
 /// each face of the body that took in a piece of it. Not to the face it was only found lying on,
 /// and not by its number alone: another operand's face, the body's own and an edge of that number

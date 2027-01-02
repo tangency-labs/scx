@@ -43,7 +43,7 @@ use scx_surface::Surface;
 use crate::body::{BodyCells, Seed};
 use crate::brep::Brep;
 use crate::cells::FaceCells;
-use crate::changes::{Changes, LineageError, Log, Operand, Origin, Tracked};
+use crate::changes::{Changes, LineageError, Log, Operand, Origin, Tracked, heard};
 use crate::check;
 use crate::document::Document;
 use crate::error::{Absent, TableFull};
@@ -1121,7 +1121,9 @@ impl Draft {
     /// [`Draft::derive`] would name every one of them on each part, and leave them all on `from`.
     ///
     /// `charge` comes before the work, for the caller to pay for it and poll its stop: a unit for each
-    /// part, for each origin asked of each of them and of `from`, and for each merge that is followed.
+    /// part, for each origin asked of each of them and of `from`, and for each merge that is followed. It
+    /// is asked for 0 units after each 64 looks that are paid for, and before anything is recorded, so that
+    /// a stop is heard there too.
     ///
     /// The inner result is [`LineageError::NotCreated`] when one of `made` is not live or the draft started
     /// with it, and [`LineageError::UnknownOrigin`] when the draft does not hold `from`. Nothing is recorded
@@ -1143,7 +1145,9 @@ impl Draft {
         }
         charge(u64::try_from(made.len()).unwrap_or(u64::MAX))?;
         let parts: Vec<Entity> = made.iter().map(|&i| i.into()).collect();
+        let mut looks = 0;
         for &entity in &parts {
+            heard(&mut looks, &mut charge)?;
             if self.log.started_with(entity) || !self.holds(entity) {
                 return Ok(Err(LineageError::NotCreated { entity }));
             }
