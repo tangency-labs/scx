@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use scx_blend::{Chamfer, Size};
 use scx_bodyq::{BodyqError, ChamferShapes, StripShape, Unclear, chamfer_shape};
+use scx_boolean::{Tool, split_faces};
 use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
@@ -19,8 +20,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Corner, Region, Segment};
-use scx_surface::Surface;
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
+use scx_surface::{Plane, Surface};
 use scx_taper::{Span, Taper};
 
 use crate::sc_b11::{
@@ -717,6 +718,123 @@ fn a_bulge_on_one_piece_of_a_split_strip_is_met_from_both() {
                 wrong.push(format!("lost, or not marked: {name}"));
             }
         }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// `b` with the plane `faces` all on one net over the run 0 to 40 and the way `across` from `from`, both ways of degree 4
+/// in two halves. `off` moves the pole of a row along x and a column.
+fn sheet_on_net(
+    b: &Brep,
+    faces: &[FaceId],
+    [from, across]: [Vec3; 2],
+    off: impl Fn(usize, usize) -> Vec3,
+) -> Brep {
+    let halves = clamped(4, &[0.5; 4]);
+    let mut draft = b.edit();
+    for &f in faces {
+        let Surface::Plane(was) = b.face(f).unwrap().surface() else {
+            panic!("a plane");
+        };
+        // the net looks the way the plane did
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let back = x.cross(across).dot(was.frame().z().as_vec()) < 0.0;
+        let mut net = Vec::new();
+        for i in 0..9 {
+            let i = if back { 8 - i } else { i };
+            for j in 0..9 {
+                let p = from + x * (5.0 * i as f64) + across * (j as f64 / 8.0) + off(i, j);
+                net.push([p.x, p.y, p.z]);
+            }
+        }
+        let net = Net::new(9, 9, net).unwrap();
+        let net = NurbsSurface::new(halves.clone(), halves.clone(), net, None).unwrap();
+        draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    }
+    finished(draft, faces)
+}
+
+/// A face beside the strip that is split in two stays one side, and the answer is proved only where the motion carries both
+/// pieces. Where both lie on one net that bulges on one of them, the strip keeps its shape and its sizes, and the answer is
+/// read. So with the top parted along the run, whichever corner its outline starts at, with the top parted across the run,
+/// whichever half bulges, and with a strip on the far edge whose other wall is parted. Flat pieces change nothing.
+#[test]
+fn a_side_in_pieces_is_proved_only_where_all_of_them_are_carried() {
+    let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+    let mut wrong = Vec::new();
+    let mut look = |name: String, b: &Brep, want: bool| {
+        let got = read(b, face_at(b, [20.0, 0.75, 19.25]));
+        let StripShape::Chamfer(c) = &got else {
+            wrong.push(format!("{name}: {got:?}"));
+            return;
+        };
+        let mut widths = c.sides.each_ref().map(|s| s.width.mm());
+        widths.sort_by(f64::total_cmp);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        if short(&got) != EQUAL
+            || !near(widths[0], 20.0)
+            || !near(widths[1], 30.0)
+            || c.sides.iter().map(|s| s.faces.len()).max() != Some(2)
+            || c.sampled != want
+        {
+            wrong.push(format!("{name}: {c:?}"));
+        }
+    };
+    let top = [v(0.0, 1.5, 20.0), v(0.0, 28.5, 0.0)];
+    let mut outline = [
+        [1.5, 20.0],
+        [0.0, 18.5],
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 20.0],
+        [15.75, 20.0],
+    ];
+    for turn in 0..outline.len() {
+        let b = along_x(&outline);
+        let lid = [8.0, 22.0].map(|y| face_at(&b, [20.0, y, 20.0]));
+        look(format!("along, {turn}, planes"), &b, false);
+        for up in [0.0, 0.8] {
+            let bulge = |i: usize, j: usize| v(0.0, 0.0, if (i, j) == (4, 6) { up } else { 0.0 });
+            let b = sheet_on_net(&b, &lid, top, bulge);
+            look(format!("along, {turn}, {up}"), &b, up > 0.0);
+        }
+        outline.rotate_left(1);
+    }
+    let cut = Surface::Plane(Plane::new(frame(
+        [20.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let whole = bevelled(1.5, 1.5);
+    let lid = [face_at(&whole, [20.0, 15.0, 20.0])];
+    let b = with_cx(|cx| split_faces(&whole, &lid, &[Tool::Surface(&cut)], cx))
+        .unwrap()
+        .body;
+    let lid = [10.0, 30.0].map(|x| face_at(&b, [x, 15.0, 20.0]));
+    look("across, planes".to_owned(), &b, false);
+    for (row, up) in [(2, 0.0), (2, 0.8), (6, 0.8)] {
+        let bulge = |i: usize, j: usize| v(0.0, 0.0, if (i, j) == (row, 6) { up } else { 0.0 });
+        let b = sheet_on_net(&b, &lid, top, bulge);
+        look(format!("across, {row}, {up}"), &b, up > 0.0);
+    }
+    // the strip on the far edge gives the top its full width back, by the wall's upper piece; here the top is whole
+    let b = along_x(&[
+        [1.5, 20.0],
+        [0.0, 18.5],
+        [0.0, 9.25],
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 9.25],
+        [30.0, 18.5],
+        [28.5, 20.0],
+    ]);
+    let wall = [14.0, 4.0].map(|z| face_at(&b, [20.0, 30.0, z]));
+    look("far, planes".to_owned(), &b, false);
+    for up in [0.0, 0.8] {
+        let bulge = |i: usize, j: usize| v(0.0, if (i, j) == (4, 6) { up } else { 0.0 }, 0.0);
+        let way = [v(0.0, 30.0, 18.5), v(0.0, 0.0, -18.5)];
+        let b = sheet_on_net(&b, &wall, way, bulge);
+        look(format!("far, {up}"), &b, up > 0.0);
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }

@@ -54,7 +54,7 @@
 //!
 //! **What is proved, and what is read.** This tells what somebody meant, and proves nothing about the body. Everything is
 //! read at a limited number of places: on each edge 16 or more, and seven across the strip. Where the two faces beside the strip are planes,
-//! cylinders, cones, spheres or tori that one translation or one turn carries into themselves, bounds say
+//! cylinders, cones, spheres or tori that one translation or one turn carries into themselves, every piece of them, bounds say
 //! that a chamfer's setbacks, its straight section and the greater part of its widths hold between the places too. Then
 //! [`ChamferShape::sampled`] is false. For any other pair, and where no bound is found, the places alone decide, and it is true:
 //! a bulge, a swing of an edge or a slot that lies wholly between two places is missed there, however high it is. How far
@@ -338,7 +338,8 @@ struct Fit {
     sections: [Vec<Section>; 2],
     /// The two surfaces carried on.
     on: [Read; 2],
-    /// What carries the two into themselves ([`Work::motion`]), if with it the setbacks are bounded between the places.
+    /// What carries the two into themselves ([`Work::motion`]), if with it the setbacks are bounded between the places. Each
+    /// is read on the first of its pieces that was met: [`Work::all_carried`] says it of the rest.
     way: Option<(Motion, f64)>,
     /// By how much the setbacks may change.
     spread: f64,
@@ -687,7 +688,7 @@ impl<'a> Work<'a, '_> {
         let Some((a, b, fit, proved, spans)) = read.pop() else {
             return Ok(StripShape::Other);
         };
-        let sampled = !(proved && self.proved && fit.way.is_some());
+        let way = fit.way.filter(|_| proved && self.proved);
         let unclear = |why| StripShape::Unclear {
             why,
             between: vec![between(a, b)],
@@ -718,6 +719,10 @@ impl<'a> Work<'a, '_> {
             }
             Room::Wide => return Ok(StripShape::Other),
         }
+        let sampled = match way {
+            Some((way, _)) => !self.all_carried(way, &[a, b])?,
+            None => true,
+        };
         let side = |s: &Side<'a>, k: usize| ChamferSide {
             faces: s.faces.clone(),
             setback: Length::from_mm(fit.setbacks.get(k).copied().unwrap_or(0.0)),
@@ -1962,7 +1967,10 @@ impl<'a> Work<'a, '_> {
             let d = fit.setbacks[0];
             whole &= own.whole && beyond.whole;
             sure &= fit.sure;
-            proved &= fit.way.is_some();
+            proved = match fit.way {
+                Some((way, _)) if proved => self.all_carried(way, &[own, beyond])?,
+                _ => false,
+            };
             most = most.max(d);
             let [[low, high], _] = fit.ranges;
             range = [range[0].min(low), range[1].max(high)];
@@ -1987,9 +1995,11 @@ impl<'a> Work<'a, '_> {
         // between the places it is known to be the same only where one motion carries both into themselves
         for &face in &faces {
             let round = self.surface(face)?.surface;
-            proved &= self
-                .motion([&own.read.surface, &round], &own.rails)?
-                .is_some();
+            let way = self.motion([&own.read.surface, &round], &own.rails)?;
+            proved = match way {
+                Some((way, _)) if proved => self.all_carried(way, &[own])?,
+                _ => false,
+            };
         }
         Ok(Cut {
             back,

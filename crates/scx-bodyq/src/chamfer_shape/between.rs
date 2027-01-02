@@ -85,6 +85,14 @@ impl Motion {
         }
     }
 
+    /// How far the motion takes what lies at `points`, of which `first` is one, for [`misfit`].
+    fn reach(self, first: Point3, points: impl Iterator<Item = Point3>) -> f64 {
+        match self {
+            Self::Along(_) => 2.0 * points.map(|p| p.distance(first)).fold(0.0, f64::max),
+            Self::About(..) => points.map(|p| self.flat(p).x).fold(0.0, f64::max),
+        }
+    }
+
     /// A point of the section through `x` that its plane is held by.
     const fn base(self, x: Point3) -> Point3 {
         match self {
@@ -177,19 +185,44 @@ impl<'a> Work<'a, '_> {
         let Some(first) = points().next() else {
             return Ok(None);
         };
-        let size = 2.0 * points().map(|p| p.distance(first)).fold(0.0, f64::max);
         let mut best: Option<(Motion, f64)> = None;
         for way in ways {
-            let far = match way {
-                Motion::Along(_) => size,
-                Motion::About(..) => points().map(|p| way.flat(p).x).fold(0.0, f64::max),
-            };
+            let far = way.reach(first, points());
             let off = misfit(a, way, far) + misfit(b, way, far);
             if off <= self.approx && best.is_none_or(|(_, x)| off < x) {
                 best = Some((way, off));
             }
         }
         Ok(best)
+    }
+
+    /// Whether `way` carries every piece of `sides` into itself to within the resolution, and not only the one that each side
+    /// is read on: another piece of the same net can bulge.
+    pub(super) fn all_carried(
+        &mut self,
+        way: Motion,
+        sides: &[&Side<'a>],
+    ) -> Result<bool, BodyqError> {
+        let points = || {
+            let rails = sides.iter().flat_map(|s| &s.rails);
+            rails.flat_map(|r| &r.run.points).map(|(_, p)| *p)
+        };
+        for side in sides {
+            for rail in &side.rails {
+                self.pay(rail.run.points.len())?;
+            }
+        }
+        let Some(first) = points().next() else {
+            return Ok(false);
+        };
+        let far = way.reach(first, points());
+        for &face in sides.iter().flat_map(|s| &s.faces) {
+            let read = self.surface(face)?;
+            if misfit(&read.surface, way, far) > self.approx {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// What the edge can do between the places at `s` and `t`, whose points are `ends`, where a translation carries the two
