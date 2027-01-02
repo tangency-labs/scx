@@ -254,7 +254,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-cadir-model`](api/scx-cadir-model.md) | 0 | scx's neutral CAD model: plain data types and their JSON form, with no kernel and no dependencies. | 82 |
 | [`scx-fmath`](api/scx-fmath.md) | base | solidcorex's own elementary functions, correctly rounded, with the same bits on every platform (`fmath`), and the error-free transformations they stand on (`eft`). | 40 |
 | [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1147 |
-| [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 707 |
+| [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 768 |
 | [`scx-field`](api/scx-field.md) | 1 | Field graph v1 and scalar extensions v2. | 71 |
 | [`scx-nurbs`](api/scx-nurbs.md) | 1 | solidcorex layer 1: NURBS as plain data over `scx-num`. | 421 |
 | [`scx-p21`](api/scx-p21.md) | 1 | solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure. | 259 |
@@ -300,7 +300,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-sheetmetal`](api/scx-sheetmetal.md) | 11 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 385 |
 | [`scx-taper`](api/scx-taper.md) | 11 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 17 |
 | [`scx-weld`](api/scx-weld.md) | 11 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 103 |
-| [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 616 |
+| [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 696 |
 | [`scx-hybrid`](api/scx-hybrid.md) | 12 | Revisioned solid adapters for external field nodes. | 106 |
 | [`scx-paths`](api/scx-paths.md) | 12 | Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89). | 126 |
 | [`scx-prismatic`](api/scx-prismatic.md) | 12 | Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89). | 79 |

@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor).
 
-**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 707 (707 with a doc comment)
+**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 768 (768 with a doc comment)
 
 ### Entry-point functions
 
@@ -124,6 +124,17 @@
 | `scx_algo::sort::insert_sorted` | `fn insert_sorted<T>(sorted: &mut Vec<(f64, T)>, value: f64, payload: T, order: Order) -> usize` | [sort.rs](../../crates/scx-algo/src/sort.rs) | Inserts `(value, payload)` into `sorted` (sorted by its values in `order`) after every entry whose value is not past `value`, and returns where it went (`smgu_AddSorted`). |
 | `scx_algo::sort::sort` | `fn sort(values: &mut [f64])` | [sort.rs](../../crates/scx-algo/src/sort.rs) | Sorts `values` increasing by `f64::total_cmp`, equal values kept in order (`smgu_ShellSort_double_array`). |
 | `scx_algo::sort::sorted_indices` | `fn sorted_indices(values: &[f64]) -> Vec<usize>` | [sort.rs](../../crates/scx-algo/src/sort.rs) | The indices of `values` in increasing order of their values, ties by index. |
+| `scx_algo::spatial::accumulate_proxy_bvh_distances` | `fn accumulate_proxy_bvh_distances(cell: &Extent3d, nodes: &[FlatBvhNode], tris: &[FlatProxyTri], max_reach: f64, site_bounds: &mut [Option<Ivl>], stop: &Stop) -> Result<u64, SpatialError>` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | Traverse the flat BVH to accumulate tight conservative distance intervals per site for all proxy triangles within `max_reach` of `cell`. |
+| `scx_algo::spatial::box_to_box_min_distance` | `fn box_to_box_min_distance(cell: &Extent3d, bmin: [f32; 3], bmax: [f32; 3]) -> f64` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | Minimum Euclidean distance between an `Extent3d` cell and an `f32` AABB `(bmin, bmax)`. |
+| `scx_algo::spatial::build_flat_bvh` | `fn build_flat_bvh(tris: &mut [FlatProxyTri], budget: &mut Budget, stop: &Stop) -> Result<Vec<FlatBvhNode>, SpatialError>` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | Build a contiguous flat BVH over `tris`, reordering `tris` in place so each leaf references a contiguous slice, charging `budget` for every triangle and node processed and polling `stop` throughout. |
+| `scx_algo::spatial::canonicalize_candidates` | `fn canonicalize_candidates(candidates: &mut Vec<CandidateSitePair>)` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Canonical post-oracle sort and deduplication barrier (`§5.3` rule 4). |
+| `scx_algo::spatial::cell_overlaps_inflated_box` | `fn cell_overlaps_inflated_box(cell: &Extent3d, b: [f32; 6], margin: f64) -> bool` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | Whether `cell` overlaps `[b[0]..=b[3]] × [b[1]..=b[4]] × [b[2]..=b[5]]` inflated by `margin`. |
+| `scx_algo::spatial::cell_to_analytic_distance` | `fn cell_to_analytic_distance(cell: &Extent3d, site: &FlatAnalyticSite) -> Ivl` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | Conservative unsigned Euclidean distance interval `[d_min, d_max]` from an octree `cell` to an analytic primitive or 1D edge site. |
+| `scx_algo::spatial::f32_ulp_margin` | `fn f32_ulp_margin(scale: f64) -> f64` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Conservative ULP slack for a coordinate/parameter stored in `f32`. |
+| `scx_algo::spatial::f64_to_f32_down` | `fn f64_to_f32_down(v: f64) -> f32` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Convert `f64` to `f32` rounding toward `-infinity` so lower bounds stay conservative. |
+| `scx_algo::spatial::f64_to_f32_up` | `fn f64_to_f32_up(v: f64) -> f32` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Convert `f64` to `f32` rounding toward `+infinity` so upper bounds stay conservative. |
+| `scx_algo::spatial::morton_decode_3d` | `const fn morton_decode_3d(code: u64) -> [u32; 3]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Decode a 63-bit Morton code back into 21-bit 3D integer coordinates `[ix, iy, iz]`. |
+| `scx_algo::spatial::morton_encode_3d` | `const fn morton_encode_3d(ix: u32, iy: u32, iz: u32) -> u64` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Encode 21-bit 3D integer coordinates `(ix, iy, iz)` into a 63-bit Morton code. |
 
 ### Types
 
@@ -601,6 +612,47 @@
 | `scx_algo::solution::SortKey` | `enum SortKey` | [solution.rs](../../crates/scx-algo/src/solution.rs) | The order `add_sorted` and the solver's accumulator keep (`SmSortKeyType`). |
 | `scx_algo::sort::Order` | `enum Order` | [sort.rs](../../crates/scx-algo/src/sort.rs) | Which way a list runs. |
 | `Order::cmp` | `fn cmp(self, a: f64, b: f64) -> Ordering` | [sort.rs](../../crates/scx-algo/src/sort.rs) | `a` against `b` in this order. |
+| `scx_algo::spatial::AnalyticKind` | `enum AnalyticKind` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Analytic geometry kind stored in `FlatAnalyticSite::kind`. |
+| `AnalyticKind::from_raw` | `const fn from_raw(raw: u32) -> Option<Self>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Decode a raw `u32` analytic kind tag. |
+| `AnalyticKind::as_raw` | `const fn as_raw(self) -> u32` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Encode this analytic kind as its raw `u32` tag. |
+| `scx_algo::spatial::CandidateSitePair` | `struct CandidateSitePair` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Flat 32-byte, 16-byte-aligned candidate `(site_a, site_b, seed_box)` output record produced by a `crate::spatial::SpatialSiteOracle`. |
+| `CandidateSitePair::morton` | `const fn morton(&self) -> u64` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Full 64-bit Morton code of the seed cell. |
+| `CandidateSitePair::canonical_key` | `const fn canonical_key(&self) -> (u32, u32, u64)` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Canonical ordering key `(site_a, site_b, morton)` for the post-oracle sort barrier. |
+| `CandidateSitePair::seed_extent` | `fn seed_extent(&self) -> Option<Extent3d>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Seed box as an `f64` `Extent3d` centered at `box_center` with radius `half_extent`. |
+| `CandidateSitePair::to_le_bytes` | `fn to_le_bytes(&self) -> [u8; 32]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Pack into 32 little-endian bytes matching the `#[repr(C)]` GPU layout. |
+| `scx_algo::spatial::CpuSpatialOracle` | `struct CpuSpatialOracle` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Default deterministic pure-CPU broadphase oracle using level-order (breadth-first) narrow-band octree refinement over flat analytic primitives and flat-BVH proxy triangles. |
+| `CpuSpatialOracle::query_with_executor` | `fn query_with_executor(&self, snapshot: &SpatialBandSnapshot, query: &OracleQuery, executor: &dyn Executor, budget: &mut Budget, stop: &Stop) -> Result<Vec<CandidateSitePair>, SpatialError>` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Run the level-order narrow-band octree query using a caller-supplied `Executor`. |
+| `scx_algo::spatial::ExecutorSpatialOracle` | `struct ExecutorSpatialOracle<'a>` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Caller-driven `SpatialSiteOracle` backed by any `Executor`. |
+| `ExecutorSpatialOracle::new` | `const fn new(executor: &'a dyn Executor) -> Self` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Wrap a caller-supplied `Executor` as a `SpatialSiteOracle`. |
+| `scx_algo::spatial::FlatAnalyticSite` | `struct FlatAnalyticSite` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Flat 64-byte, 16-byte-aligned analytic primitive or 1D edge site record. |
+| `FlatAnalyticSite::analytic_kind` | `const fn analytic_kind(&self) -> Option<AnalyticKind>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Decode the analytic kind tag. |
+| `FlatAnalyticSite::role` | `const fn role(&self) -> Option<SiteRole>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Decode the site role from the low 16 bits of `role_and_flags`. |
+| `FlatAnalyticSite::to_le_bytes` | `fn to_le_bytes(&self) -> [u8; 64]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Pack into 64 little-endian bytes matching the `#[repr(C)]` GPU layout. |
+| `scx_algo::spatial::FlatBvhNode` | `struct FlatBvhNode` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Flat 32-byte, 16-byte-aligned BVH node for contiguous index-buffer traversal. |
+| `FlatBvhNode::is_leaf` | `const fn is_leaf(&self) -> bool` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Whether this node is a leaf. |
+| `FlatBvhNode::leaf_range` | `const fn leaf_range(&self) -> Option<(u32, u32)>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Leaf triangle range `(first, count)` if this is a leaf. |
+| `FlatBvhNode::children` | `const fn children(&self) -> Option<(u32, u32)>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Internal child indices `(left, right)` if this is an internal node. |
+| `FlatBvhNode::to_le_bytes` | `fn to_le_bytes(&self) -> [u8; 32]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Pack into 32 little-endian bytes matching the `#[repr(C)]` GPU layout. |
+| `scx_algo::spatial::FlatProxyTri` | `struct FlatProxyTri` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Flat 48-byte, 16-byte-aligned chord-bounded proxy triangle for `Surface::Nurbs` and `Surface::Procedural` faces (ADR-01). |
+| `FlatProxyTri::inflated_bounds` | `fn inflated_bounds(&self) -> ([f32; 3], [f32; 3])` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Axis-aligned bounding box of the triangle, inflated by `chord_margin` in `f64`. |
+| `FlatProxyTri::to_le_bytes` | `fn to_le_bytes(&self) -> [u8; 48]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Pack into 48 little-endian bytes matching the `#[repr(C)]` GPU layout. |
+| `scx_algo::spatial::OctreeCellKey` | `struct OctreeCellKey` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Flat 16-byte, 16-byte-aligned level-order octree cell key. |
+| `OctreeCellKey::new` | `const fn new(morton: u64, level: u32) -> Self` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Construct a cell key from a 64-bit Morton code and level. |
+| `OctreeCellKey::from_coords` | `const fn from_coords(ix: u32, iy: u32, iz: u32, level: u32) -> Self` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Construct a cell key from grid coordinates `(ix, iy, iz)` at `level`. |
+| `OctreeCellKey::morton` | `const fn morton(&self) -> u64` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Full 64-bit Morton code. |
+| `OctreeCellKey::coords` | `const fn coords(&self) -> [u32; 3]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Decode `(ix, iy, iz)` coordinates at `self.level`. |
+| `OctreeCellKey::children` | `const fn children(&self) -> [Self; 8]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Compute the 8 children of this cell at `self.level + 1`. |
+| `OctreeCellKey::bounds` | `fn bounds(&self, root_min: [f64; 3], root_size: f64) -> Option<Extent3d>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Compute the `Extent3d` world bounds of this cell inside a cubic root domain. |
+| `OctreeCellKey::to_le_bytes` | `fn to_le_bytes(&self) -> [u8; 16]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Pack into 16 little-endian bytes matching the `#[repr(C)]` GPU layout. |
+| `scx_algo::spatial::OracleQuery` | `struct OracleQuery` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Parameters controlling narrow-band octree subdivision in a `SpatialSiteOracle`. |
+| `scx_algo::spatial::SiteMeta` | `struct SiteMeta` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Flat 32-byte, 16-byte-aligned per-site metadata table entry. |
+| `SiteMeta::site_role` | `const fn site_role(&self) -> Option<SiteRole>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Decode the site role. |
+| `SiteMeta::to_le_bytes` | `fn to_le_bytes(&self) -> [u8; 32]` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Pack into 32 little-endian bytes matching the `#[repr(C)]` GPU layout. |
+| `scx_algo::spatial::SiteRole` | `enum SiteRole` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Classification role of a site inside a narrow-band spatial snapshot. |
+| `SiteRole::from_raw` | `const fn from_raw(raw: u32) -> Option<Self>` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Decode a raw `u32` role tag stored in a flat snapshot record. |
+| `SiteRole::as_raw` | `const fn as_raw(self) -> u32` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Encode this role as its raw `u32` tag. |
+| `scx_algo::spatial::SpatialBandSnapshot` | `struct SpatialBandSnapshot` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Flat narrow-band scene snapshot ready for both CPU and future GPU broadphase oracles. |
+| `SpatialBandSnapshot::is_well_formed` | `fn is_well_formed(&self) -> bool` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Validate that root bounds and internal indices are finite and in range. |
 | `scx_algo::split_tree::Node` | `struct Node<T>` | [split_tree.rs](../../crates/scx-algo/src/split_tree.rs) | One node: a box, a piece, and either no children or two. |
 | `Node::bbox` | `const fn bbox(&self) -> &Extent3d` | [split_tree.rs](../../crates/scx-algo/src/split_tree.rs) | The node's box. |
 | `Node::children` | `const fn children(&self) -> Option<[NodeId; 2]>` | [split_tree.rs](../../crates/scx-algo/src/split_tree.rs) | The two children, in the order they were given; `None` for a leaf. |
@@ -669,6 +721,8 @@
 | `SolutionObject::parameter_count` | `fn parameter_count(&self) -> Option<usize>` | [solution.rs](../../crates/scx-algo/src/solution.rs) | The parameters the object takes in a solution, in order: 0 for a vertex, 1 for a curve or an edge, 2 for a surface or a face, 3 for a volume. |
 | `SolutionObject::parameter_interval` | `fn parameter_interval(&self, axis: usize) -> Option<Extent1d>` | [solution.rs](../../crates/scx-algo/src/solution.rs) | The interval of the object's parameter `axis` (`GetNaturalInterval`, the edge interval, an axis of the UV domain); `None` when the object has no such parameter. |
 | `SolutionObject::tolerance` | `fn tolerance(&self) -> f64` | [solution.rs](../../crates/scx-algo/src/solution.rs) | The object's zone tolerance (`SmTol::GetZoneTol3d`). |
+| `scx_algo::spatial::SpatialSiteOracle` | `trait SpatialSiteOracle: Sync` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Pluggable conservative broadphase oracle for Tier-3 spatial blend planning (`D10`). |
+| `SpatialSiteOracle::query_candidates` | `fn query_candidates(&self, snapshot: &SpatialBandSnapshot, query: &OracleQuery, budget: &mut Budget, stop: &Stop) -> Result<Vec<CandidateSitePair>, SpatialError>` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Query conservative candidate `(site_a, site_b, seed_box)` pairs from `snapshot`. |
 
 ### Errors
 
@@ -699,6 +753,9 @@
 | `PlaneGapError::kind` | `const fn kind(&self) -> ErrorKind` | [plane_gap.rs](../../crates/scx-algo/src/geom/plane_gap.rs) | Always `ErrorKind::Refused`. |
 | `PlaneGapError::name` | `const fn name(&self) -> &'static str` | [plane_gap.rs](../../crates/scx-algo/src/geom/plane_gap.rs) | A stable name. |
 | `scx_algo::global_solve::Unfinished` | `struct Unfinished<O, E>` | [global_solve.rs](../../crates/scx-algo/src/global_solve.rs) | A solve that stopped with an error, and the accumulator as it stood: the solutions found and the best value so far, which bound the answer of a solve cut short by its budget or stop flag. |
+| `scx_algo::spatial::SpatialError` | `enum SpatialError` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Errors returned by a `SpatialSiteOracle` query. |
+| `SpatialError::kind` | `const fn kind(&self) -> ErrorKind` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Classify this error into `scx`'s five-kind error taxonomy. |
+| `SpatialError::name` | `const fn name(&self) -> &'static str` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Stable machine-readable error name. |
 
 ### Constants, statics and macros
 
@@ -738,6 +795,10 @@
 | `scx_algo::ode::QUADRATURE_ERROR_WEIGHTS` | `const QUADRATURE_ERROR_WEIGHTS: [f64; 6]` | [ode.rs](../../crates/scx-algo/src/ode.rs) | The weights of the quadrature estimate on the same samples: `(-1/960)` times the fifth divided difference (`quadrature_estimate`). |
 | `scx_algo::solution::MAX_OBJECTS` | `const MAX_OBJECTS: usize` | [solution.rs](../../crates/scx-algo/src/solution.rs) | Most objects (and tree nodes) a solution refers to (`SM_SA_MAX_TREES`). |
 | `scx_algo::solution::MAX_PARAMS` | `const MAX_PARAMS: usize` | [solution.rs](../../crates/scx-algo/src/solution.rs) | Most parameters a solution end holds (`SM_SA_MAX_TREES*2`). |
+| `scx_algo::spatial::BVH_LEAF_MASK` | `const BVH_LEAF_MASK: u32` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Bit mask for the leaf marker in `FlatBvhNode::count_or_right`. |
+| `scx_algo::spatial::SITE_FLAG_CONCAVE` | `const SITE_FLAG_CONCAVE: u32` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Bit flag in `SiteMeta::flags` / `FlatAnalyticSite::role_and_flags`: indicates negative (concave) support orientation when set. |
+| `scx_algo::spatial::SITE_FLAG_EDGE_1D` | `const SITE_FLAG_EDGE_1D: u32` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Bit flag in `SiteMeta::flags` / `FlatAnalyticSite::role_and_flags`: indicates a 1D curve/edge site (hold-line barrier) when set. |
+| `scx_algo::spatial::SITE_FLAG_HAS_PROXY_TRIS` | `const SITE_FLAG_HAS_PROXY_TRIS: u32` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Bit flag in `SiteMeta::flags` / `FlatAnalyticSite::role_and_flags`: indicates the site carries chord-inflated proxy triangles in the flat BVH. |
 
 ### Public modules
 
@@ -783,6 +844,10 @@
 | `scx_algo::pseudo_box` | [pseudo_box.rs](../../crates/scx-algo/src/pseudo_box.rs) | Pseudo boxes: boxes spanned by three unit, possibly non-orthogonal, basis vectors and an interval along each (tight bounding volumes for curves and surfaces). |
 | `scx_algo::solution` | [solution.rs](../../crates/scx-algo/src/solution.rs) | Solver results: a solution end (one point of a solution space), a solution (a point or a range over a set of objects), how the end of one solution lies against another, the duplicate tests, and the sorted, de-duplicating insertion into a list of solutions. |
 | `scx_algo::sort` | [sort.rs](../../crates/scx-algo/src/sort.rs) | Sorting `f64`s: one total order, ties kept in the order they came. |
+| `scx_algo::spatial` | [spatial.rs](../../crates/scx-algo/src/spatial.rs) | Pure-CPU, GPU-ready flat Structure-of-Arrays (`SoA`) spatial primitives and pluggable narrow-band broadphase oracle (`D1`, `D10`). |
+| `scx_algo::spatial::bvh` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | Deterministic flat-BVH construction and conservative cell-to-site distance bounds. |
+| `scx_algo::spatial::oracle` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | Pluggable spatial site oracle trait, canonical post-oracle sort barrier, and the default deterministic pure-CPU level-order narrow-band octree oracle. |
+| `scx_algo::spatial::types` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | Flat, 16-byte-aligned `#[repr(C)]` Structure-of-Arrays (`SoA`) snapshot types for narrow-band spatial queries. |
 | `scx_algo::split_tree` | [split_tree.rs](../../crates/scx-algo/src/split_tree.rs) | A subdivision tree: boxes over a caller's pieces (Bezier spans, patches, faces), each either a leaf or split into two children, for the global solver (`crate::global_solve`). |
 
 ### Re-exports
@@ -802,5 +867,34 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_algo::local_solve1d::Outcome` | `Outcome` | [local_solve_nd.rs](../../crates/scx-algo/src/local_solve_nd.rs) | [local_solve1d.rs](../../crates/scx-algo/src/local_solve1d.rs) |
 | `scx_algo::local_solve1d::Residual` | `Residual` | [local_solve_nd.rs](../../crates/scx-algo/src/local_solve_nd.rs) | [local_solve1d.rs](../../crates/scx-algo/src/local_solve1d.rs) |
 | `scx_algo::local_solve1d::TerminationReason` | `TerminationReason` | [local_solve_nd.rs](../../crates/scx-algo/src/local_solve_nd.rs) | [local_solve1d.rs](../../crates/scx-algo/src/local_solve1d.rs) |
+| `scx_algo::spatial::AnalyticKind` | `AnalyticKind` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::BVH_LEAF_MASK` | `BVH_LEAF_MASK` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::CandidateSitePair` | `CandidateSitePair` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::CpuSpatialOracle` | `CpuSpatialOracle` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::ExecutorSpatialOracle` | `ExecutorSpatialOracle` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::FlatAnalyticSite` | `FlatAnalyticSite` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::FlatBvhNode` | `FlatBvhNode` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::FlatProxyTri` | `FlatProxyTri` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::OctreeCellKey` | `OctreeCellKey` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::OracleQuery` | `OracleQuery` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::SITE_FLAG_CONCAVE` | `SITE_FLAG_CONCAVE` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::SITE_FLAG_EDGE_1D` | `SITE_FLAG_EDGE_1D` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::SITE_FLAG_HAS_PROXY_TRIS` | `SITE_FLAG_HAS_PROXY_TRIS` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::SiteMeta` | `SiteMeta` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::SiteRole` | `SiteRole` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::SpatialBandSnapshot` | `SpatialBandSnapshot` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::SpatialError` | `SpatialError` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::SpatialSiteOracle` | `SpatialSiteOracle` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::accumulate_proxy_bvh_distances` | `accumulate_proxy_bvh_distances` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::box_to_box_min_distance` | `box_to_box_min_distance` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::build_flat_bvh` | `build_flat_bvh` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::canonicalize_candidates` | `canonicalize_candidates` | [oracle.rs](../../crates/scx-algo/src/spatial/oracle.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::cell_overlaps_inflated_box` | `cell_overlaps_inflated_box` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::cell_to_analytic_distance` | `cell_to_analytic_distance` | [bvh.rs](../../crates/scx-algo/src/spatial/bvh.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::f32_ulp_margin` | `f32_ulp_margin` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::f64_to_f32_down` | `f64_to_f32_down` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::f64_to_f32_up` | `f64_to_f32_up` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::morton_decode_3d` | `morton_decode_3d` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
+| `scx_algo::spatial::morton_encode_3d` | `morton_encode_3d` | [types.rs](../../crates/scx-algo/src/spatial/types.rs) | [spatial.rs](../../crates/scx-algo/src/spatial.rs) |
 
 <!-- api:end -->

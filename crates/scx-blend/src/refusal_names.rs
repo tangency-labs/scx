@@ -254,6 +254,8 @@ impl InsertError {
             | Self::Lineage(_)
             | Self::Exhausted(_)
             | Self::Stopped
+            | Self::ExecutorIncomplete
+            | Self::InvalidSpatialSnapshot
             | Self::Foot(_)
             | Self::NearStraight { .. } => {}
         }
