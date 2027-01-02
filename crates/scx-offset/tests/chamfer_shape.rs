@@ -1484,3 +1484,239 @@ fn one_reader_for_all_faces_says_the_same_for_less() {
         }
     }
 }
+
+/// `b` with the strip's face on a net over the run 0 to 40 and the way from the top, at `d` from the corner, down to the side:
+/// `off` moves the pole of a row and a column out of the plane by so much in `y` and in `z`.
+fn strip_on_net(
+    b: &Brep,
+    strip: FaceId,
+    d: f64,
+    [along, across]: [&KnotVector; 2],
+    off: impl Fn(usize, usize) -> f64,
+) -> Brep {
+    let mean = |k: &KnotVector, i: usize| {
+        let p = k.degree();
+        k.knots()[i + 1..=i + p].iter().sum::<f64>() / p as f64
+    };
+    let count = |k: &KnotVector| k.knots().len() - k.degree() - 1;
+    let (n, m) = (count(along), count(across));
+    // the net looks the way the plane did
+    let Surface::Plane(was) = b.face(strip).unwrap().surface() else {
+        panic!("a plane");
+    };
+    let turned = was.frame().z().as_vec().y < 0.0;
+    let across = if turned {
+        let knots = across.knots().iter().rev().map(|k| 1.0 - k).collect();
+        KnotVector::new(across.degree(), knots).unwrap()
+    } else {
+        across.clone()
+    };
+    let mut net = Vec::new();
+    for i in 0..n {
+        for j in 0..m {
+            let v = mean(&across, j);
+            let y = d * if turned { v } else { 1.0 - v };
+            let s = off(i, if turned { m - 1 - j } else { j });
+            net.push([40.0 * mean(along, i), y - s, 20.0 - d + y + s]);
+        }
+    }
+    let net = Net::new(n, m, net).unwrap();
+    let net = NurbsSurface::new(along.clone(), across, net, None).unwrap();
+    let mut draft = b.edit();
+    draft.face_mut(strip).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    finished(draft, &[strip])
+}
+
+fn clamped(degree: usize, inner: &[f64]) -> KnotVector {
+    let mut knots = vec![0.0; degree + 1];
+    knots.extend(inner);
+    knots.extend(vec![1.0; degree + 1]);
+    KnotVector::new(degree, knots).unwrap()
+}
+
+/// The box with one edge cut by `d`, and its strip; then the same with every other face a spline.
+fn cut_edge(d: f64) -> [(Brep, FaceId); 2] {
+    let b = bevelled(d, d);
+    let on = [20.0, 0.5 * d, 20.0 - 0.5 * d];
+    let strip = face_at(&b, on);
+    let net = scx_bodyq::nurbs_twin(&b, &[strip]).unwrap().body;
+    let same = face_at(&net, on);
+    [(b, strip), (net, same)]
+}
+
+/// A strip whose section bulges on a short piece of its way is none, wherever the piece lies: between the places that are
+/// read as well as under one. A bulge that stays within what is allowed changes nothing. The bulge is `sqrt(2) s / 3` high at
+/// most, 1 in 1000 of the width `sqrt(2) d` is allowed.
+#[test]
+fn a_bulge_between_the_places_is_no_chamfer() {
+    let along = clamped(2, &[]);
+    let (mut wrong, mut asked_for) = (Vec::new(), 0);
+    let mut look = |name: String, b: &Brep, strip: FaceId, want: &str| {
+        asked_for += 1;
+        let other = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .find(|f| *f != strip)
+            .unwrap();
+        for got in asked(b, [strip, other])
+            .into_iter()
+            .take(1)
+            .chain([short(&read(b, strip))])
+        {
+            if got != want {
+                wrong.push(format!("{name}: {got}, not {want}"));
+            }
+        }
+    };
+    for d in [0.3, 0.75, 1.5, 3.0, 5.0] {
+        let equal = format!("{d:.4} {d:.4}");
+        for (kind, (b, strip)) in ["exact", "spline"].into_iter().zip(cut_edge(d)) {
+            // the inner knots of the part sent back, and the same ones in other places
+            for shift in [-0.25, -0.1, 0.0, 0.1, 0.168, 0.3, 0.45, 0.6] {
+                let inner = [0.300, 0.316, 0.332, 0.348, 0.364].map(|k| k + shift);
+                let across = clamped(3, &inner);
+                for s in [0.015, -0.015, 0.04, -0.04] {
+                    let s = s * d / 1.5;
+                    let bulge = |i: usize, j: usize| if (i, j) == (1, 4) { s } else { 0.0 };
+                    let b = strip_on_net(&b, strip, d, [&along, &across], bulge);
+                    look(format!("{kind} {d} {shift} {s}"), &b, strip, "other");
+                }
+                let small = |i: usize, j: usize| if (i, j) == (1, 4) { 1e-3 * d } else { 0.0 };
+                let b = strip_on_net(&b, strip, d, [&along, &across], small);
+                look(format!("{kind} {d} {shift} small"), &b, strip, &equal);
+            }
+            // in every span, the short ones and the long ones
+            let across = clamped(3, &[0.2, 0.22, 0.24, 0.5, 0.52, 0.9]);
+            for at in 1..9 {
+                let bulge = |i: usize, j: usize| if (i, j) == (1, at) { 0.03 * d } else { 0.0 };
+                let b = strip_on_net(&b, strip, d, [&along, &across], bulge);
+                look(format!("{kind} {d} pole {at}"), &b, strip, "other");
+            }
+            // on a short piece of the run as well, between two of the sections that are read
+            let run = clamped(2, &[0.345, 0.35, 0.355, 0.36]);
+            let bulge = |i: usize, j: usize| if (i, j) == (3, 2) { 0.1 * d } else { 0.0 };
+            let b = strip_on_net(&b, strip, d, [&run, &clamped(3, &[0.5])], bulge);
+            look(format!("{kind} {d} short run"), &b, strip, "other");
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {asked_for}: {wrong:#?}",
+        wrong.len()
+    );
+}
+
+/// Chamfers written again on nets of any degree and knots, their poles off the plane by less than the resolution, stay
+/// chamfers: none of them is uncertain.
+#[test]
+fn a_chamfer_written_on_any_net_is_one() {
+    let mut seed = 0x9e37_79b9_u64;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let (mut wrong, mut uncertain, mut all) = (Vec::new(), 0, 0);
+    for d in [0.3, 0.75, 1.5, 3.0, 5.0] {
+        let want = format!("{d:.4} {d:.4}");
+        for (b, strip) in cut_edge(d) {
+            for _ in 0..40 {
+                let mut knots = || {
+                    let degree = 1 + (4.0 * next()) as usize;
+                    let mut inner: Vec<f64> = (0..(6.0 * next()) as usize)
+                        .map(|_| 0.02 + 0.96 * next())
+                        .collect();
+                    inner.sort_by(f64::total_cmp);
+                    clamped(degree, &inner)
+                };
+                let (along, across) = (knots(), knots());
+                let last = |k: &KnotVector| k.knots().len() - k.degree() - 2;
+                let (n, m) = (last(&along), last(&across));
+                let size = 2e-6 * next();
+                let off = |i: usize, j: usize| {
+                    if i == 0 || j == 0 || i == n || j == m {
+                        0.0
+                    } else if (i + j) % 2 == 0 {
+                        size
+                    } else {
+                        -size
+                    }
+                };
+                let b = strip_on_net(&b, strip, d, [&along, &across], off);
+                let got = short(&read(&b, strip));
+                all += 1;
+                uncertain += usize::from(got == "uncertain");
+                if got != want {
+                    wrong.push(format!("{d}: {got}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{uncertain} uncertain of {all}: {wrong:#?}"
+    );
+}
+
+/// Slots that leave 2.8 of the top between the places that are read, on more than half of the run: never a chamfer of 1.5,
+/// though every place reads a wide top. With slots on less than half it stays one.
+#[test]
+fn slots_between_the_places_are_met() {
+    for (half, want) in [(0.7, false), (0.3, true)] {
+        let mut b = bevelled(1.5, 1.5);
+        for k in 0..15 {
+            let middle = 2.5 * f64::from(k + 1);
+            let slot = block([middle - half, 2.8, 15.0], [2.0 * half, 4.0, 10.0]);
+            b = cut(&b, &slot);
+        }
+        let got = short(&read(&b, face_at(&b, [20.0, 0.75, 19.25])));
+        assert_eq!(got == EQUAL, want, "{half}: {got}");
+    }
+}
+
+/// A strip whose edge on the top runs out by 0.05 on a fiftieth of the run, between two places that are read, has no
+/// constant setback, and is no chamfer.
+#[test]
+fn an_edge_that_swings_out_between_the_places_is_no_chamfer() {
+    let b = bevelled(1.5, 1.5);
+    let strip = face_at(&b, [20.0, 0.75, 19.25]);
+    let top = face_at(&b, [20.0, 15.0, 20.0]);
+    for at in [0.3, 0.41, 0.5, 0.77] {
+        let knots = clamped(2, &[at, at + 0.004, at + 0.008, at + 0.012]);
+        let off = |i: usize| if i == 3 { 0.05 } else { 0.0 };
+        let mean = |i: usize| 0.5 * (knots.knots()[i + 1] + knots.knots()[i + 2]);
+        let out = |i: usize| [40.0 * mean(i), 1.5 + off(i), 20.0];
+        let low = |i: usize| [40.0 * mean(i), 0.0, 18.5];
+        let Surface::Plane(was) = b.face(strip).unwrap().surface() else {
+            panic!("a plane");
+        };
+        let turned = was.frame().z().as_vec().y < 0.0;
+        let net = (0..7).flat_map(|i| {
+            if turned {
+                [low(i), out(i)]
+            } else {
+                [out(i), low(i)]
+            }
+        });
+        let net = Net::new(7, 2, net.collect()).unwrap();
+        let net = NurbsSurface::new(knots.clone(), clamped(1, &[]), net, None).unwrap();
+        let mut draft = b.edit();
+        draft.face_mut(strip).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        let e = between(&b, strip, top);
+        let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+            panic!("a curve");
+        };
+        let back = curve.point(interval.min()).x > 20.0;
+        let curve = NurbsCurve::new(knots.clone(), (0..7).map(out).collect(), None).unwrap();
+        let curve = if back { curve.reversed() } else { curve };
+        let interval = curve.domain();
+        draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+            interval,
+            curve: Curve::Nurbs(Arc::new(curve)),
+        };
+        let b = finished(draft, &[strip, top]);
+        let got = short(&read(&b, strip));
+        assert!(got == "uncertain" || got == "other", "{at}: {got}");
+    }
+}

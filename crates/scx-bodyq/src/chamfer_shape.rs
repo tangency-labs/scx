@@ -60,11 +60,13 @@
 //! grows with the edges of the faces beside the strip, and with the square of the number of those faces.
 //! [`ChamferShapes`] reads each thing once for all faces that are asked.
 
+mod between;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve, enclosure_units};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -81,6 +83,7 @@ use crate::error::BodyqError;
 use crate::face_surface::face_surface;
 use crate::geom::ABOVE;
 use crate::one_surface::{face_covers, faces_on_one_surface};
+use between::{Motion, stray};
 
 /// A strip is a chamfer where each setback is at most this part of its face's full width (ruling D216), within
 /// [`SAME`] of it.
@@ -187,6 +190,10 @@ struct Run<'b> {
     points: Vec<(f64, Point3)>,
     /// How far along the edge each point is.
     lengths: Vec<f64>,
+    /// How far the curve may leave the chord from each point to the next.
+    strays: Vec<f64>,
+    /// The circle it is proved to run along, and within what.
+    arc: Option<(Circle, f64)>,
 }
 
 /// A [`Run`] and the face behind it, or beside the strip.
@@ -201,6 +208,18 @@ struct Rim<'b> {
 #[derive(Clone, Copy)]
 struct Place {
     at: Point3,
+    edge: EdgeId,
+    /// Its parameter, and those of the places before and after it on the edge.
+    t: f64,
+    span: [f64; 2],
+    /// The places before and after it.
+    from: Point3,
+    to: Point3,
+    /// How far the edge may leave the chord between those two, and how much longer than it the edge can be.
+    stray: f64,
+    longer: f64,
+    /// How far the edge may lie from it in the section, as far as those two.
+    wander: f64,
     /// The unit direction into the face, square to the edge.
     into: Vec3,
     /// The length of edge it stands for; 0 at an edge's ends.
@@ -242,15 +261,17 @@ struct Setback {
     /// Where the virtual edge can lie, as setbacks from the places read: the least and the greatest.
     corner: [f64; 2],
     sections: Vec<Section>,
-    /// Whether it is known to be constant.
+    /// Whether it is known to be constant, between the places too.
     sure: bool,
+    /// By how much it may change.
+    spread: f64,
 }
 
 /// A full width, and the weight of the place it was read at.
 type Width = (f64, f64);
 
-/// The widths, and the least and the greatest they can be where a setback isn't known to be constant.
-type Widths = (Vec<Width>, Option<[Vec<Width>; 2]>);
+/// The widths, and the least and the greatest they can be anywhere near their places.
+type Widths = (Vec<Width>, [Vec<Width>; 2]);
 
 /// A place, the normal of the section through it, and the setback there.
 type Section = (Place, Vec3, f64);
@@ -286,6 +307,10 @@ struct Fit {
     sections: [Vec<Section>; 2],
     /// The two surfaces carried on.
     on: [Read; 2],
+    /// What carries the two into themselves ([`Work::motion`]).
+    way: Option<(Motion, f64)>,
+    /// By how much the setbacks may change.
+    spread: f64,
     /// Whether both setbacks are known to be constant, and every place was read.
     sure: bool,
 }
@@ -520,6 +545,23 @@ fn within_part(widths: &[(f64, f64)], setback: f64, limit: f64) -> Option<bool> 
     ((good - 0.5 * all).abs() > doubt || turns == 0).then_some(good >= 0.5 * all)
 }
 
+/// As [`room`] where each width holds for all of the run about its place, the least or the greatest it can be there:
+/// nothing lies between two of them. `doubt` is how far the run's length isn't known.
+fn room_there(widths: &[(f64, f64)], setback: f64, doubt: f64) -> Option<Room> {
+    let all: f64 = widths.iter().map(|x| x.1).sum();
+    let part = |limit: f64| {
+        let fits = |w: f64| setback <= limit * (1.0 + SAME) * w;
+        let good: f64 = widths.iter().filter(|x| fits(x.0)).map(|x| x.1).sum();
+        ((good - 0.5 * all).abs() > doubt).then_some(good > 0.5 * all)
+    };
+    match (part(NARROW), part(WIDE)) {
+        (Some(true), _) => Some(Room::Narrow),
+        (Some(false), Some(true)) => Some(Room::Unclear),
+        (_, Some(false)) => Some(Room::Wide),
+        _ => None,
+    }
+}
+
 fn room(widths: &[(f64, f64)], setback: f64) -> Option<Room> {
     match (
         within_part(widths, setback, NARROW),
@@ -572,9 +614,10 @@ impl<'a> Work<'a, '_> {
                 if crossing(a, b, self.zone()) {
                     continue;
                 }
-                if let Some(fit) = self.corner(a, b)?
-                    && self.straight(face, a, b, &fit)?
+                if let Some(mut fit) = self.corner(a, b)?
+                    && let Some(sure) = self.straight(&strip, a, b, &fit)?
                 {
+                    fit.sure &= sure;
                     fits.push((i, j, fit));
                 }
             }
@@ -634,7 +677,7 @@ impl<'a> Work<'a, '_> {
         }
         let level = matches!(self.surface(face)?.surface, Surface::Plane(_));
         let sampled = !(flat(a) && flat(b) && level);
-        let side = |s: &Side<'_>, k: usize| ChamferSide {
+        let side = |s: &Side<'a>, k: usize| ChamferSide {
             faces: s.faces.clone(),
             setback: Length::from_mm(fit.setbacks.get(k).copied().unwrap_or(0.0)),
             width: Length::from_mm(spans.get(k).map_or(0.0, |x| x.width)),
@@ -879,10 +922,30 @@ impl<'a> Work<'a, '_> {
             sum += d;
             lengths.push(sum);
         }
+        let units = enclosure_units(curve) as usize;
+        let mut strays = Vec::new();
+        for pair in points.windows(2) {
+            self.pay(units)?;
+            if let &[(s, p), (t, q)] = pair {
+                strays.push(stray(curve, [s, t], [p, q])[0]);
+            }
+        }
+        let arc = match curve {
+            Curve::Circle(c) => Some((c.clone(), 0.0)),
+            Curve::Nurbs(c) if c.degree() == 2 && c.weights().is_some() => {
+                self.pay(units * points.len())?;
+                curve
+                    .as_arc_within(*interval, self.approx)
+                    .map(|(c, _, off)| (c, off))
+            }
+            _ => None,
+        };
         let run = Arc::new(Run {
             curve,
             points,
             lengths,
+            strays,
+            arc,
         });
         self.known.runs.insert(edge, Some(Arc::clone(&run)));
         Ok(Some(run))
@@ -969,12 +1032,32 @@ impl<'a> Work<'a, '_> {
             if carried.is_none() && n.as_vec().cross(m.as_vec()).length() <= SHALLOW {
                 carried = Some(self.carried_by(face, 2.0 * AWAY * self.zone())?);
             }
-            places.push(self.place(
+            let place = self.place(
                 [(&own, p, uv), (&other, q, st)],
                 carried.as_ref().unwrap_or(&own),
                 (jet.point, into.as_vec()),
-                weight,
-            )?);
+                (edge, t, weight),
+            )?;
+            places.push(place);
+        }
+        let units = enclosure_units(run.curve) as usize;
+        let near: Vec<(f64, Point3)> = places.iter().map(|p: &Place| (p.t, p.at)).collect();
+        for (k, place) in places.iter_mut().enumerate() {
+            self.pay(units)?;
+            let (s, from) = near
+                .get(k.saturating_sub(1))
+                .copied()
+                .unwrap_or((place.t, place.at));
+            let (t, to) = near.get(k + 1).copied().unwrap_or((place.t, place.at));
+            let [stray, longer] = stray(run.curve, [s, t], [from, to]);
+            *place = Place {
+                span: [s, t],
+                from,
+                to,
+                stray,
+                longer,
+                ..*place
+            };
         }
         Ok(Some(Rail {
             rim,
@@ -996,7 +1079,7 @@ impl<'a> Work<'a, '_> {
         feet: [(&Surface, Point3, Point2); 2],
         carried: &Surface,
         (at, into): (Point3, Vec3),
-        weight: f64,
+        (edge, t, weight): (EdgeId, f64, f64),
     ) -> Result<Place, BodyqError> {
         let [(own, p, uv), (other, q, st)] = feet;
         let sin = match (own.normal(uv, ABOVE), other.normal(st, ABOVE)) {
@@ -1044,6 +1127,14 @@ impl<'a> Work<'a, '_> {
         };
         Ok(Place {
             at,
+            edge,
+            t,
+            span: [0.0; 2],
+            from: at,
+            to: at,
+            stray: f64::INFINITY,
+            longer: f64::INFINITY,
+            wander: f64::INFINITY,
             into,
             weight,
             off,
@@ -1082,7 +1173,10 @@ impl<'a> Work<'a, '_> {
                 let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
                     return Ok(f64::INFINITY);
                 };
-                let [du, dv] = [su, sv].map(|d| 2.0 * reach / d.length());
+                // the two may stand aslant, and then a step along both goes less far than each
+                let aslant = su.cross(sv).length() / (su.length() * sv.length());
+                let steps = [su, sv].map(|d| 2.0 * reach / (d.length() * aslant));
+                let [du, dv] = steps;
                 let all = net.domain();
                 let over = Extent2d::from_bounds(
                     (uv.x - du).max(all.x_min()),
@@ -1098,6 +1192,10 @@ impl<'a> Work<'a, '_> {
                 };
                 self.pay(BLOCK * parts)?;
                 s.jets_over(over).map_or(f64::INFINITY, |jets| {
+                    // every way out of the box is as long as the reach, or the bound says nothing of what lies there
+                    if jets.iter().any(|j| !goes_far(j, steps, reach)) {
+                        return f64::INFINITY;
+                    }
                     jets.iter().map(steepest).fold(0.0, f64::max)
                 })
             }
@@ -1307,12 +1405,14 @@ impl<'a> Work<'a, '_> {
 
     /// `a` and `b` as the two sides of a strip (module docs, 2): `None` where they meet in no sharp edge, or a
     /// setback is not positive and constant.
-    fn corner(&mut self, a: &Side<'_>, b: &Side<'_>) -> Result<Option<Fit>, BodyqError> {
+    fn corner(&mut self, a: &Side<'a>, b: &Side<'a>) -> Result<Option<Fit>, BodyqError> {
         let (on_a, on_b) = (self.carried(a, b)?, self.carried(b, a)?);
-        let Some(first) = self.setback(&a.places, &on_a, &on_b)? else {
+        let rims: Vec<Rim<'a>> = a.rails.iter().chain(&b.rails).cloned().collect();
+        let way = self.motion([&on_a.surface, &on_b.surface], &rims)?;
+        let Some(first) = self.setback(&a.places, [&on_a, &on_b], way, &a.rails)? else {
             return Ok(None);
         };
-        let Some(second) = self.setback(&b.places, &on_b, &on_a)? else {
+        let Some(second) = self.setback(&b.places, [&on_b, &on_a], way, &b.rails)? else {
             return Ok(None);
         };
         let mut widths = Vec::new();
@@ -1333,11 +1433,13 @@ impl<'a> Work<'a, '_> {
             sure: first.sure && second.sure && a.whole && b.whole,
             sections: [first.sections, second.sections],
             on: [on_a, on_b],
+            way,
+            spread: first.spread.max(second.spread),
         }))
     }
 
     /// The surface of `a`, carried on far enough to meet `b`'s where it is a net.
-    fn carried(&mut self, a: &Side<'_>, b: &Side<'_>) -> Result<Read, BodyqError> {
+    fn carried(&mut self, a: &Side<'a>, b: &Side<'a>) -> Result<Read, BodyqError> {
         let Surface::Nurbs(net) = &a.read.surface else {
             return Ok(a.read.clone());
         };
@@ -1365,8 +1467,9 @@ impl<'a> Work<'a, '_> {
     fn setback(
         &mut self,
         places: &[Place],
-        own: &Read,
-        other: &Read,
+        [own, other]: [&Read; 2],
+        way: Option<(Motion, f64)>,
+        rails: &[Rim<'a>],
     ) -> Result<Option<Setback>, BodyqError> {
         // the least and the greatest a setback can be, and those it must reach
         let (mut low, mut high) = (f64::INFINITY, 0.0_f64);
@@ -1378,6 +1481,7 @@ impl<'a> Work<'a, '_> {
         let same = |d: f64| (SAME * d).max(resolution);
         let mut sure = true;
         let (mut sections, mut all) = (Vec::new(), Vec::new());
+        let mut before: Option<Met> = None;
         for &place in places {
             let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
                 return Ok(None);
@@ -1405,8 +1509,48 @@ impl<'a> Work<'a, '_> {
             if reached - least > same(least) {
                 return Ok(None);
             }
+            // what lies between this place and the one before it
+            let met = Met {
+                at: place.at,
+                v,
+                t: place.t,
+                d,
+                off,
+                drawn,
+            };
+            let mut wander = 0.0;
+            if let Some(last) = before.replace(met).filter(|m| m.t < place.t)
+                && let Some(rail) = rails.iter().find(|r| r.edge == place.edge)
+            {
+                self.pay(rails.len())?;
+                let mut between = [0.0, f64::INFINITY];
+                wander = f64::INFINITY;
+                if let Some((way, loose)) = way {
+                    let ends = [last.at, place.at];
+                    let bow = self.wander(&rail.run, way, [last.t, place.t], ends)?;
+                    let [from, to] = ends.map(|p| way.flat(p) - way.flat(last.v));
+                    let more = bow * (1.0 + 2.0 / sin) + 2.0 * loose / sin;
+                    between = [
+                        off_segment(Vec3::ZERO, from, to) - more,
+                        last.d.max(d) + more,
+                    ];
+                    wander = (from - to).length() + bow;
+                }
+                let [near, far] = between;
+                let (off, drawn) = (off.max(last.off), drawn.max(last.drawn));
+                (low, high) = (low.min(near - off), high.max(far + off));
+                range = [range[0].min(near - drawn), range[1].max(far + drawn)];
+                let bare = far - last.d.max(d);
+                virtual_edge = [virtual_edge[0].min(near - corner), virtual_edge[1] + bare];
+                if let Some((p, ..)) = sections
+                    .last_mut()
+                    .filter(|(p, ..): &&mut Section| p.t == last.t && p.edge == place.edge)
+                {
+                    p.wander = p.wander.max(wander);
+                }
+            }
             if place.weight > 0.0 {
-                sections.push((place, along, d));
+                sections.push((Place { wander, ..place }, along, d));
                 all.push((d, place.weight));
             }
         }
@@ -1417,18 +1561,25 @@ impl<'a> Work<'a, '_> {
             corner: virtual_edge.map(|d| d.max(0.0)),
             sections,
             sure,
+            spread: high - low,
         }))
     }
 
-    /// Whether the strip's section is a straight line: the line between its two edges is on it, read at the
-    /// places [`ACROSS`]. On a plane one place says it.
+    /// Whether the strip's section is a straight line: the line between its two edges is on it. It isn't where that fails
+    /// at one of the places [`ACROSS`], and then there is no strip (`None`). It is where a bound says so for every section
+    /// ([`Work::straight_all_along`]), and otherwise that is untold. On a plane one place says it.
     fn straight(
         &mut self,
-        face: FaceId,
-        a: &Side<'_>,
-        b: &Side<'_>,
+        faces: &[FaceId],
+        a: &Side<'a>,
+        b: &Side<'a>,
         fit: &Fit,
-    ) -> Result<bool, BodyqError> {
+    ) -> Result<Option<bool>, BodyqError> {
+        let Some(&face) = faces.first() else {
+            return Ok(None);
+        };
+        let within = (BOW * fit.width).max(2.0 * self.approx);
+        let mut ends = None;
         let strip = self.surface(face)?.surface;
         let across: &[f64] = if matches!(strip, Surface::Plane(_)) {
             &[0.5]
@@ -1441,25 +1592,35 @@ impl<'a> Work<'a, '_> {
                 let Some(q) = nearest(to, place.at, along) else {
                     continue;
                 };
+                ends = ends.or(Some([place.at, q]));
                 for part in across {
                     let mid = place.at + (q - place.at) * *part;
                     let Some((on, _)) = self.foot(&strip, None, mid)? else {
-                        return Ok(false);
+                        return Ok(None);
                     };
-                    if on.distance(mid) > (BOW * fit.width).max(2.0 * self.approx) {
-                        return Ok(false);
+                    if on.distance(mid) > within {
+                        return Ok(None);
                     }
                 }
             }
         }
-        Ok(true)
+        let Some(ends) = ends else {
+            return Ok(Some(false));
+        };
+        Ok(
+            match self.straight_all_along(faces, ends, fit.way, within - fit.spread)? {
+                Some(true) => Some(true),
+                Some(false) => None,
+                None => Some(false),
+            },
+        )
     }
 
     /// The full widths of a pair's faces beside `strip`, and the room its setbacks have there.
     fn spans(
         &mut self,
-        a: &Side<'_>,
-        b: &Side<'_>,
+        a: &Side<'a>,
+        b: &Side<'a>,
         fit: &Fit,
         strip: &[FaceId],
     ) -> Result<[Span; 2], BodyqError> {
@@ -1469,13 +1630,13 @@ impl<'a> Work<'a, '_> {
             self.span(
                 a,
                 (da, fit.ranges[0], fit.corners[0], &fit.sections[0]),
-                [on_a, on_b],
+                ([on_a, on_b], fit.way),
                 strip,
             )?,
             self.span(
                 b,
                 (db, fit.ranges[1], fit.corners[1], &fit.sections[1]),
-                [on_b, on_a],
+                ([on_b, on_a], fit.way),
                 strip,
             )?,
         ])
@@ -1485,9 +1646,9 @@ impl<'a> Work<'a, '_> {
     /// other face's.
     fn span(
         &mut self,
-        side: &Side<'_>,
+        side: &Side<'a>,
         (setback, mut ends, corner, sections): (f64, [f64; 2], [f64; 2], &[Section]),
-        on: [&Read; 2],
+        (on, way): ([&Read; 2], Option<(Motion, f64)>),
         strip: &[FaceId],
     ) -> Result<Span, BodyqError> {
         let mut rims = Vec::new();
@@ -1507,9 +1668,23 @@ impl<'a> Work<'a, '_> {
             cuts: strip.iter().map(|&f| (f, this)).collect(),
             edges: BTreeMap::new(),
         };
-        let (mut widths, mut others) = self.widths(side, &rims, sections, &mut beyond)?;
+        let (mut widths, mut others) =
+            self.widths(side, &rims, (sections, ends, way), &mut beyond)?;
         let mut found = room(&widths, setback);
-        if found.is_none() {
+        let mut doubt: f64 = sections.iter().map(|(p, ..)| p.longer).sum();
+        // where it is told at some places and at others not, more of them may say it
+        let [least, most] = &others;
+        let told = least.iter().zip(most).filter(|(x, y)| {
+            [NARROW, WIDE].iter().all(|limit| {
+                let fits = |w: f64| setback <= limit * (1.0 + SAME) * w;
+                fits(x.0) == fits(y.0)
+            })
+        });
+        let (told, all) = (told.count(), least.len());
+        let open = others
+            .iter()
+            .any(|w| room_there(w, setback, doubt) != found);
+        if found.is_none() || (open && 4 * told > all) {
             let least = DENSE.div_ceil(side.rails.len().max(1));
             let mut places = Vec::new();
             let mut whole = true;
@@ -1522,25 +1697,25 @@ impl<'a> Work<'a, '_> {
                     places.extend_from_slice(&more.places);
                 }
             }
-            if whole && let Some(more) = self.setback(&places, on[0], on[1])? {
-                (widths, others) = self.widths(side, &rims, &more.sections, &mut beyond)?;
+            if whole && let Some(more) = self.setback(&places, on, way, &side.rails)? {
+                let sections = (more.sections.as_slice(), more.range, way);
+                (widths, others) = self.widths(side, &rims, sections, &mut beyond)?;
                 found = room(&widths, setback);
                 self.sure &= more.sure;
-                ends = [ends[0].min(more.range[0]), ends[1].max(more.range[1])];
+                // the finer look bounds what lies between as the coarser one did
+                ends = [ends[0].max(more.range[0]), ends[1].min(more.range[1])];
+                doubt = more.sections.iter().map(|(p, ..)| p.longer).sum();
             }
         }
         // Neither what may count or not changes the answer, nor the least or the greatest this setback can be (the full
         // width stays where the strip's edge moves), or nothing can be told.
         let same = |w: &Vec<Width>| {
             let at = [setback, ends[0], ends[1]];
-            at.iter().all(|&s| room(w, s) == found)
+            at.iter().all(|&s| room_there(w, s, doubt) == found)
         };
-        let told = same(&widths) && others.iter().flatten().all(same);
+        let told = found.is_some() && others.iter().all(same);
         let width = median(widths).unwrap_or(0.0);
-        let [least, most] = match others {
-            Some(others) => others.map(|w| median(w).unwrap_or(0.0)),
-            None => [width; 2],
-        };
+        let [least, most] = others.map(|w| median(w).unwrap_or(0.0));
         Ok(Span {
             width,
             share: [ends[0] / most, ends[1] / least],
@@ -1575,14 +1750,13 @@ impl<'a> Work<'a, '_> {
     /// the same.
     fn widths(
         &mut self,
-        side: &Side<'_>,
+        side: &Side<'a>,
         rims: &[Rim<'_>],
-        sections: &[Section],
+        (sections, ends, way): (&[Section], [f64; 2], Option<(Motion, f64)>),
         beyond: &mut Beyond,
     ) -> Result<Widths, BodyqError> {
         let mut widths = Vec::new();
         let mut others = [Vec::new(), Vec::new()];
-        let mut unsure = false;
         for &(place, along, setback) in sections {
             self.pay(count(rims))?;
             let mut found: Vec<(f64, Point3, &Rim<'_>)> = rims
@@ -1623,7 +1797,6 @@ impl<'a> Work<'a, '_> {
                     let bare = setback + d;
                     wide = Some(cut.full(bare));
                     let counts = cut.can_be(bare, lies);
-                    unsure |= wide != Some(counts[0]) || wide != Some(counts[1]);
                     can = Some(counts);
                     break;
                 }
@@ -1637,16 +1810,19 @@ impl<'a> Work<'a, '_> {
                 setback + all().map(|(_, q)| q.distance(place.at)).fold(0.0, f64::max)
             };
             widths.push((wide, place.weight));
-            for (all, other) in others.iter_mut().zip(can.unwrap_or([wide; 2])) {
+            let can = can.unwrap_or([wide; 2]);
+            let near = self.reaches(side, rims, (&place, ends), way, beyond)?;
+            let near = near.map_or(can, |x| [can[0].min(x[0]), can[1].max(x[1])]);
+            for (all, other) in others.iter_mut().zip(near) {
                 all.push((other, place.weight));
             }
         }
-        Ok((widths, unsure.then_some(others)))
+        Ok((widths, others))
     }
 
     /// How far `behind`, a strip or a round on an edge of `side`, has cut it back from its virtual edge with
     /// the face beyond: 0 where there is no such edge, or more than one.
-    fn cut_back(&mut self, side: &Side<'_>, behind: FaceId) -> Result<Cut, BodyqError> {
+    fn cut_back(&mut self, side: &Side<'a>, behind: FaceId) -> Result<Cut, BodyqError> {
         self.pay(1)?;
         if let Some(&known) = self.known.cuts.get(&(side.name, behind)) {
             return Ok(known);
@@ -1656,7 +1832,7 @@ impl<'a> Work<'a, '_> {
         Ok(cut)
     }
 
-    fn cut_back_read(&mut self, side: &Side<'_>, behind: FaceId) -> Result<Cut, BodyqError> {
+    fn cut_back_read(&mut self, side: &Side<'a>, behind: FaceId) -> Result<Cut, BodyqError> {
         let faces = self.joined(behind)?;
         let beside = self.beside(&faces)?;
         self.pay(beside.len())?;
@@ -1700,6 +1876,16 @@ impl<'a> Work<'a, '_> {
         for p in own.places.iter().filter(|p| p.weight > 0.0) {
             smooth = [smooth[0] | p.smooth[0], smooth[1] | p.smooth[1]];
         }
+        // between the places it is the same only where one motion carries both into themselves
+        for &face in faces.iter() {
+            let round = self.surface(face)?.surface;
+            if self
+                .motion([&own.read.surface, &round], &own.rails)?
+                .is_none()
+            {
+                smooth = [true; 2];
+            }
+        }
         Ok(Cut {
             back,
             range,
@@ -1717,12 +1903,9 @@ impl<'a> Work<'a, '_> {
         &mut self,
         strip: &[FaceId],
         own: (Room, [[f64; 2]; 2]),
-        near: &Side<'_>,
-        far: &Side<'_>,
+        near: &Side<'a>,
+        far: &Side<'a>,
     ) -> Result<bool, BodyqError> {
-        let Some(&face) = near.faces.first() else {
-            return Ok(false);
-        };
         let beside = self.beside(&near.faces)?;
         self.pay(beside.len() * strip.len())?;
         let at = beside.iter().position(|s| strip.contains(&s.name));
@@ -1743,7 +1926,7 @@ impl<'a> Work<'a, '_> {
                 && let Some(it) = at.and_then(|i| beside.get(i))
                 && !crossing(it, behind, self.zone())
                 && let Some(fit) = self.corner(it, behind)?
-                && self.straight(face, it, behind, &fit)?
+                && self.straight(&near.faces, it, behind, &fit)?.is_some()
             {
                 let spans = self.spans(it, behind, &fit, &near.faces)?;
                 let shares = spans.each_ref().map(|x| x.share);
@@ -1787,6 +1970,28 @@ impl Rim<'_> {
     }
 }
 
+/// A place with its virtual edge point `v` and setback `d`.
+struct Met {
+    at: Point3,
+    v: Point3,
+    t: f64,
+    d: f64,
+    off: f64,
+    drawn: f64,
+}
+
+/// The distance from `x` to the segment from `a` to `b`.
+fn off_segment(x: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let d = b - a;
+    let all = d.dot(d);
+    let s = if all > 0.0 {
+        ((x - a).dot(d) / all).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (x - (a + d * s)).length()
+}
+
 /// The points of `rims`, each read once for every section.
 fn count(rims: &[Rim<'_>]) -> usize {
     rims.iter().map(|r| r.run.points.len()).sum()
@@ -1826,6 +2031,15 @@ fn drawn(s: &Surface) -> Surface {
         Surface::Procedural(p) => Surface::Nurbs(Arc::clone(p.shared_net())),
         _ => s.clone(),
     }
+}
+
+/// Whether a way over a surface with the partials `jet` that makes one whole one of `steps` in `u` or in `v` is at least
+/// `reach` long: its speed is at least the least singular value of the two partials, each times its step.
+fn goes_far(jet: &Jet, [du, dv]: [f64; 2], reach: f64) -> bool {
+    let across = jet.su.cross(jet.sv);
+    let area = across.dot(across).lo.max(0.0).sqrt() * du * dv;
+    let all = jet.su.dot(jet.su).hi * du * du + jet.sv.dot(jet.sv).hi * dv * dv;
+    area >= reach * all.sqrt()
 }
 
 /// The greatest curvature that a surface with the partials `jet` can have, by the sizes they can take.
