@@ -296,6 +296,14 @@ fn mapped(knots: &[f64], [a, b]: [f64; 2]) -> Vec<f64> {
         .collect()
 }
 
+/// How far apart two knots on `[a, b]` may be and still be one: [`KNOT_TOL`] of its width, so that
+/// knots that differ stay apart on a narrow range too, and one rounding step of the larger end, as
+/// each of the two is off its place by up to half a step.
+fn knot_tol([a, b]: [f64; 2]) -> f64 {
+    let end = a.abs().max(b.abs());
+    KNOT_TOL * (b - a).abs() + (end.next_up() - end)
+}
+
 /// The distinct values of a non-decreasing knot vector with their multiplicities, a value
 /// within `tol` of the one before counted as that one.
 fn multiplicities(knots: &[f64], tol: f64) -> Vec<(f64, usize)> {
@@ -694,7 +702,7 @@ impl OffsetField {
         let mut a = raised(raised(base.clone(), p, ParamAxis::U)?, q, ParamAxis::V)?;
         let mut b = raised(raised(field, p, ParamAxis::U)?, q, ParamAxis::V)?;
         for (axis, [lo, hi]) in [(ParamAxis::U, bu), (ParamAxis::V, bv)] {
-            let tol = KNOT_TOL * (hi - lo).abs().max(1.0);
+            let tol = knot_tol([lo, hi]);
             let into_a = missing(a.knots(axis), b.knots(axis), tol);
             // The field takes the surface's own values for the knots they share, so both end
             // on one knot vector, bit for bit.
@@ -725,7 +733,7 @@ impl OffsetField {
         let along = |axis: ParamAxis, mine: &KnotVector| -> Option<usize> {
             let theirs = base.knot_vector(axis);
             let ends = [*theirs.knots().first()?, *theirs.knots().last()?];
-            let tol = KNOT_TOL * (ends[1] - ends[0]).abs().max(1.0);
+            let tol = knot_tol(ends);
             let p = theirs.degree().max(mine.degree());
             let a = raised_multiplicities(theirs.knots(), tol, p - theirs.degree());
             let b = raised_multiplicities(&mapped(mine.knots(), ends), tol, p - mine.degree());

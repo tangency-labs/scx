@@ -548,3 +548,58 @@ fn another_range_is_told_by_its_width() {
         assert_eq!(field.range_changed(&on(now)), changed, "{was:?} {now:?}");
     }
 }
+
+/// Two knots are one in units of the range's width, however narrow it is: on ranges from 1 down to
+/// 1e-13 long, a field whose inner knot is at 0.4 on a sheet with its own at 0.41 holds both, and the
+/// sum is `S + D` at every place, `D` being the saved net with the moves for its points.
+#[test]
+fn knots_apart_on_a_narrow_range_stay_apart() {
+    for width in [1.0, 1e-6, 1e-10, 1e-12, 1e-13] {
+        let on = |inner: f64| flat(&[0.0, inner * width, width], &[0.0, 1.0]);
+        let (saved, now) = (on(0.4), on(0.41));
+        let by = [1.0, 2.0, -3.0];
+        let field = OffsetField::from_moves(&saved, &[((1, 1), by)], Locks::default()).unwrap();
+        let sum = field.apply(&now).unwrap();
+        let dims = [sum.points().nrows(), sum.points().ncols()];
+        assert_eq!(dims, [4, 2], "{width}");
+        assert_eq!(field.joint_dims(&now), Some(dims), "{width}");
+        let mut moves = vec![[0.0; 3]; 6];
+        moves[3] = by;
+        let moved = saved.with_points(Net::new(3, 2, moves).unwrap()).unwrap();
+        let at = |s: &NurbsSurface<3>, u: f64, v: f64| s.point([u, v], ABOVE).unwrap();
+        for i in 0..=50_u32 {
+            for v in [0.0, 0.3, 1.0] {
+                let u = width * (f64::from(i) / 50.0);
+                let (s, d, got) = (at(&now, u, v), at(&moved, u, v), at(&sum, u, v));
+                for k in 0..3 {
+                    assert!((got[k] - s[k] - d[k]).abs() < 1e-12, "{width}: ({u}, {v})");
+                }
+            }
+        }
+    }
+}
+
+/// A knot the field and the sheet share is one wherever the range lies: a field made on `[0, 1]` adds
+/// no point to the same net on a range far from 0, where a knot is off by the rounding of its place.
+#[test]
+fn a_shared_knot_is_one_far_from_zero() {
+    let inner: Vec<f64> = (0..=37).map(|k| f64::from(k) / 37.0).collect();
+    let saved = flat(&inner, &[0.0, 1.0]);
+    let moves = [((1, 1), [1.0, 2.0, -3.0])];
+    let field = OffsetField::from_moves(&saved, &moves, Locks::default()).unwrap();
+    for (from, width) in [
+        (1.0, 1e-3),
+        (1e3, 1e-3),
+        (-1e3, 1e-3),
+        (1e4, 1.0),
+        (1e6, 1e-3),
+        (1e9, 1.0),
+    ] {
+        let knots: Vec<f64> = inner.iter().map(|t| from + t * width).collect();
+        let now = flat(&knots, &[0.0, 1.0]);
+        let sum = field.apply(&now).unwrap();
+        let dims = [sum.points().nrows(), sum.points().ncols()];
+        assert_eq!(dims, [38, 2], "{from} {width}");
+        assert_eq!(field.joint_dims(&now), Some(dims), "{from} {width}");
+    }
+}
