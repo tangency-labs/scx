@@ -4406,31 +4406,41 @@ fn through(
         .bounding_box()
         .map_or(f64::INFINITY, |b| 4.0 * b.max_length());
     let run = match &crossing {
-        Some(c) => Some((c.run, c.face, true)),
-        None => own_run(body, walls, normal, &ahead, budget, cx)?
-            .map(|(run, all_along)| (run, support, all_along)),
+        Some(c) => Some((c.run, c.face, true, None)),
+        None => own_run(body, walls, normal, &ahead, budget, cx)?.map(
+            |OwnLine {
+                 run,
+                 far,
+                 all_along,
+             }| (run, support, all_along, Some(far)),
+        ),
     };
     // square to the support over all of the prism its own frame reads the mouth as it is
     let leans = |run: Vec3| run.cross(normal).length() * run_out > zone * 1e-3;
-    let slants = crossing.is_none() && run.is_some_and(|(run, _, _)| leans(run));
+    let slants = crossing.is_none() && run.is_some_and(|(run, ..)| leans(run));
     // walls that leave the line behind the mouth, by little, are nearly in the prism's own sides there: it ends at the
     // mouth, and the cut is opened as it is
     let behind = match (run, corners, middle) {
-        (Some((run, _, false)), Some(corners), Some(middle)) if slants => Some(
+        (Some((run, _, false, _)), Some(corners), Some(middle)) if slants => Some(
             (corners.iter().map(|&c| (c - middle).dot(run).abs())).fold(0.0, f64::max)
                 + PAST_MOUTH * zone,
         ),
         _ => None,
     };
-    let (up, frame, segs) = match run {
-        Some((run, other, _)) if leans(run) => {
+    let (up, frame, segs, far) = match run {
+        Some((run, other, _, far)) if leans(run) => {
             let turned = along_run(&frame, &segs, run, zone);
             let Some((frame, segs)) = turned else {
                 return Err(not_carried(support, other, walls));
             };
-            (run, frame, if slants { whole_circle(segs) } else { segs })
+            let segs = if slants { whole_circle(segs) } else { segs };
+            (run, frame, segs, far)
         }
-        _ => (normal, frame, segs),
+        _ => (normal, frame, segs, None),
+    };
+    let far = match far {
+        Some(far) => far,
+        None => ahead.length(up, &mut Walk::new(budget, cx.stop))?,
     };
     let on = (up, &frame, footbox);
     let inside = steps_inside(body, faces, (walls, rims), on, &segs, budget, cx)?;
@@ -4445,11 +4455,22 @@ fn through(
         crossing,
         goes: if slants { Goes::Slanting } else { Goes::Up },
         middle,
-        far: ahead.length(up),
+        far,
         ends_in_other: false,
         base: support,
         opened: None,
     })
+}
+
+/// The line a cut with one mouth runs along ([`own_run`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OwnLine {
+    /// Its way, a unit one on the side of the support's normal.
+    run: Vec3,
+    /// The reach taken for it ([`FillAhead::length`]).
+    far: f64,
+    /// Whether all walls run along it behind the mouth too, over the body's diagonal or `far` if that is longer.
+    all_along: bool,
 }
 
 /// The way a cut with one mouth runs, where its `walls` there are told to run along one line: that line, on the
@@ -4461,8 +4482,7 @@ fn through(
 /// and a chamfer by distance and angle whose section is not read, that is 1,000 body diagonals ([`NO_BOUND`]), so a
 /// small taper can send the cut straight up even where it would stay within the resolution over the fill itself. Every line that some of the walls give, and the
 /// normal, is tried, and the one with the smallest greatest departure is taken; of those alike the nearest to the
-/// normal. So neither the order of the faces nor the corner a cutter was drawn from counts. Also whether all walls run
-/// along it behind the mouth too, over the body's diagonal or the reach ahead if that is longer.
+/// normal. So neither the order of the faces nor the corner a cutter was drawn from counts.
 ///
 /// perf: scx issue 4036: a certificate for each net at the mouth, and for `n` walls the lines of all pairs, each
 /// against the walls until one departs too far: up to `n³ / 2` comparisons for a straight hole.
@@ -4477,7 +4497,7 @@ fn own_run(
     ahead: &FillAhead,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<(Vec3, bool)>, InsertError> {
+) -> Result<Option<OwnLine>, InsertError> {
     let mut walk = Walk::new(budget, cx.stop);
     for &w in walls {
         walk.step()?;
@@ -4573,8 +4593,8 @@ struct Tried<'a> {
     zone: f64,
     /// The smallest greatest departure so far, the zone at most.
     least: f64,
-    /// The runs that held when they were tried, each with its greatest departure.
-    told: Vec<(f64, Vec3)>,
+    /// The runs that held when they were tried, each with its greatest departure and the reach taken for it.
+    told: Vec<(f64, Vec3, f64)>,
 }
 
 impl Tried<'_> {
@@ -4589,14 +4609,13 @@ impl Tried<'_> {
     ///
     /// A spent budget and a stop.
     fn line(&mut self, line: Vec3, walk: &mut Walk<'_>) -> Result<(), InsertError> {
-        // the fills asked for its length, and the run itself
-        walk.steps(1 + self.ahead.fills.len())?;
+        walk.step()?;
         let up = line.dot(self.normal);
         if up.abs() <= self.zone {
             return Ok(());
         }
         let run = if up < 0.0 { -line } else { line };
-        let far = self.ahead.length(run);
+        let far = self.ahead.length(run, walk)?;
         let most = self.least + self.same();
         let mut departs = 0.0_f64;
         for wall in self.walls {
@@ -4607,7 +4626,7 @@ impl Tried<'_> {
         }
         if departs <= self.zone {
             self.least = self.least.min(departs);
-            self.told.push((departs, run));
+            self.told.push((departs, run, far));
         }
         Ok(())
     }
@@ -4624,7 +4643,7 @@ fn line_of<'a>(
     ahead: &FillAhead,
     zone: f64,
     walk: &mut Walk<'_>,
-) -> Result<Option<(Vec3, bool)>, InsertError> {
+) -> Result<Option<OwnLine>, InsertError> {
     let mut walls = Vec::new();
     for s in surfaces {
         let Some(ways) = Ways::of(s, walk)? else {
@@ -4664,21 +4683,25 @@ fn line_of<'a>(
         }
     }
     let same = tried.same();
-    walk.steps(tried.told.len())?;
-    let run = (tried.told.iter())
-        .filter(|(departs, _)| *departs <= tried.least + same)
-        .map(|(_, run)| *run)
-        .max_by(|a, b| {
-            (a.dot(normal).total_cmp(&b.dot(normal)))
-                .then(a.x.total_cmp(&b.x))
-                .then(a.y.total_cmp(&b.y))
-                .then(a.z.total_cmp(&b.z))
-        });
-    let Some(run) = run.filter(|run| run.cross(normal).length() * ahead.length(*run) > same) else {
+    let mut best: Option<(Vec3, f64)> = None;
+    for &(departs, run, far) in &tried.told {
+        walk.step()?;
+        let nearer = |b: Vec3| {
+            (run.dot(normal).total_cmp(&b.dot(normal)))
+                .then(run.x.total_cmp(&b.x))
+                .then(run.y.total_cmp(&b.y))
+                .then(run.z.total_cmp(&b.z))
+                .is_ge()
+        };
+        if departs <= tried.least + same && best.is_none_or(|(b, _)| nearer(b)) {
+            best = Some((run, far));
+        }
+    }
+    let Some((run, far)) = best.filter(|(run, far)| run.cross(normal).length() * far > same) else {
         return Ok(None);
     };
     // behind the mouth the walls are in the body
-    let reach = ahead.across.max(ahead.length(run));
+    let reach = ahead.across.max(far);
     let mut all_along = true;
     for wall in &walls {
         if wall.departs(run, (reach, same), walk)? > same {
@@ -4686,7 +4709,11 @@ fn line_of<'a>(
             break;
         }
     }
-    Ok(Some((run, all_along)))
+    Ok(Some(OwnLine {
+        run,
+        far,
+        all_along,
+    }))
 }
 
 /// More than the distance between any two points of the body: the diagonal of its box, rounded up.
@@ -4813,10 +4840,20 @@ impl FillAhead {
     /// The reach taken for a cut along `run` from its mouth to the far end of the fills. An estimate: by a fill's section
     /// where it is read, else by its size and the body's diagonal, or [`NO_BOUND`] diagonals, which is no proof for a run
     /// that leaves the stock.
-    fn length(&self, run: Vec3) -> f64 {
-        let far = |fill: &FillSection| fill.length(run, self.up);
-        self.whole
-            .unwrap_or_else(|| self.fills.iter().map(far).fold(0.0, f64::max))
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop: each fill is paid for before it is read.
+    fn length(&self, run: Vec3, walk: &mut Walk<'_>) -> Result<f64, InsertError> {
+        if let Some(whole) = self.whole {
+            return Ok(whole);
+        }
+        let mut far = 0.0_f64;
+        for fill in &self.fills {
+            walk.step()?;
+            far = far.max(fill.length(run, self.up));
+        }
+        Ok(far)
     }
 }
 
@@ -12777,7 +12814,7 @@ mod tests {
         ]
     }
 
-    fn told(walls: &[Surface], ahead: &FillAhead) -> Option<(Vec3, bool)> {
+    fn told(walls: &[Surface], ahead: &FillAhead) -> Option<OwnLine> {
         let (stop, mut all) = (Stop::new(), Budget::unlimited());
         line_of(
             walls.iter(),
@@ -12789,6 +12826,11 @@ mod tests {
         .unwrap()
     }
 
+    fn reach(ahead: &FillAhead, run: Vec3) -> f64 {
+        let (stop, mut all) = (Stop::new(), Budget::unlimited());
+        ahead.length(run, &mut Walk::new(&mut all, &stop)).unwrap()
+    }
+
     /// From (0.25, 0.4, 0) along (0, 1, 1) a line is still in a cube of 10 at (0.25, 9.4, 9), 12.728 on. A wall that
     /// leans from it by 9e-7 is off by 1.15e-5 there, though by 9e-6 only after the cube's 10.
     #[test]
@@ -12797,11 +12839,12 @@ mod tests {
         let cube = prism_of(&cube, Point3::ORIGIN, Vec3::Z, 10.0);
         let run = Vec3::new(0.0, 1.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
         let ahead = FillAhead::whole(&cube);
-        assert!(ahead.length(run) >= 9.0 * core::f64::consts::SQRT_2);
+        assert!(reach(&ahead, run) >= 9.0 * core::f64::consts::SQRT_2);
         assert!(diagonal(&cube) >= 300.0_f64.sqrt());
         assert!(told(&square_hole(9e-7), &ahead).is_none());
-        let (way, all_along) = told(&square_hole(0.0), &ahead).unwrap();
-        assert!((way - run).length() < 1e-15 && all_along);
+        let own = told(&square_hole(0.0), &ahead).unwrap();
+        assert!((own.run - run).length() < 1e-15 && own.all_along);
+        assert_eq!(own.far, reach(&ahead, own.run));
     }
 
     /// A floor 1 thick in a cube of 10 with a wall on it whose foot is a spline. Its fill is not read by its section, so
@@ -12894,7 +12937,7 @@ mod tests {
                 &cx,
             )
             .unwrap();
-            let far = ahead.length(run);
+            let far = reach(&ahead, run);
             assert!(ahead.whole.is_none() && ahead.fills.len() == 1, "{ask:?}");
             assert!(far >= rise * core::f64::consts::SQRT_2, "{ask:?}: {far}");
             assert!(far >= 300.0_f64.sqrt(), "{ask:?}: {far}");
@@ -12964,6 +13007,39 @@ mod tests {
         }
     }
 
+    /// Between flat walls the stop is polled at every unit of the work, also while the fills are read for a length and
+    /// while the lines that hold are compared at the end: 12 walls about one line give 66 lines along it, and all hold.
+    #[test]
+    fn the_fills_and_the_lines_that_hold_are_read_with_the_stop_polled() {
+        let walls: Vec<_> = (0..12)
+            .map(|i| {
+                let a = f64::from(i) * core::f64::consts::PI / 12.0;
+                flat([fmath::cos(a), fmath::sin(a), 0.0])
+            })
+            .collect();
+        let used = |fills: u32| {
+            let fill = |i: u32| FillSection {
+                height: 1.0 + f64::from(i),
+                beside: 0.0,
+                flat: None,
+            };
+            let ahead = FillAhead {
+                up: Vec3::Z,
+                fills: (0..fills).map(fill).collect(),
+                across: 10.0,
+                whole: None,
+            };
+            let read = |w: &mut Walk<'_>| line_of(walls.iter(), Vec3::Z, &ahead, 1e-5, w);
+            let (stop, mut all) = (Stop::new(), Budget::unlimited());
+            assert_eq!(read(&mut Walk::new(&mut all, &stop)).unwrap(), None);
+            assert_eq!(every_stop(read), all.used(), "{fills} fills");
+            all.used()
+        };
+        // the normal and the 66 lines each read every fill
+        let (few, many) = (used(16), used(64));
+        assert_eq!(many - few, 67 * 48 / u64::from(READ_PER_UNIT));
+    }
+
     /// The same from the body's own faces: a stop set before, and a budget of nothing, end it before a wall is read.
     #[test]
     fn a_hole_s_own_run_is_paid_for_from_its_first_wall() {
@@ -12996,8 +13072,8 @@ mod tests {
             )
         };
         let mut all = Budget::unlimited();
-        let (run, all_along) = read(&mut all, &Stop::new()).unwrap().unwrap();
-        assert!((run - up).length() < 1e-12 && all_along);
+        let own = read(&mut all, &Stop::new()).unwrap().unwrap();
+        assert!((own.run - up).length() < 1e-12 && own.all_along);
         let work = all.used();
         assert!(
             read(&mut Budget::new(work), &Stop::new())
