@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! A round held as a net, with a second blend on its end arc, beside a face that moves while no net
-//! may be read as the cylinder it is: the round and the blend stay put, run on along their own
-//! surfaces, and the moved face cuts them.
+//! A round held as a net, with a second blend on its end arc, beside a face that moves with geometry
+//! promotion disabled. A round is told by its shape (row `PF13676`, D214), so it has to go along with
+//! the face. With the second blend on its end it doesn't come off yet, and the move is refused. It may
+//! not stay put and be cut by the moved face, which is another part.
 use super::*;
 use scx_blend::Chamfer;
 use scx_boolean::{BooleanOp, boolean};
@@ -161,44 +162,29 @@ fn in_both_modes(test: impl Fn(&str, &mut Cx<'_>)) {
     }
 }
 
-/// The volumes are integrals over sections square to x, made apart from the kernel. With t the
-/// distance from the round's end, a section is the corner of the moved floor and wall less what the
-/// round takes, joined to the disc about the round's axis that the second blend fills: its radius
-/// is 1 + d - t for a chamfer d, and 1 + d - sqrt(d^2 - (t - d)^2) for a ball d. On the step air
-/// and material change places. Tilts are turned about the edge the round took off.
 #[test]
-fn a_moved_face_cuts_a_net_round_and_the_blend_on_its_end() {
+fn a_moved_face_never_cuts_a_net_round_with_a_blend_on_its_end() {
     let push = |d: f64| Motion::Offset(mm(d));
-    let corner = Point3::new(12., 12., 0.);
+    let tilt = turn(Point3::new(12., 12., 0.), Vec3::X, 0.02);
     in_both_modes(|mode, cx| {
-        for (step, second, pick, by, volume) in [
-            (false, chamfer(0.3), 1, push(-0.125), 6_699.074_558_758),
-            (false, round(0.5), 0, push(-0.125), 6_677.035_455_089),
-            (
-                false,
-                chamfer(0.66),
-                1,
-                turn(corner, Vec3::X, 0.02),
-                6_686.776_425_949,
-            ),
-            (true, chamfer(0.3), 0, push(0.5), 4_715.938_908_209),
+        for (step, second, pick, by) in [
+            (false, chamfer(0.3), 1, push(-0.125)),
+            (false, round(0.5), 0, push(-0.125)),
+            (false, chamfer(0.66), 1, tilt),
+            (true, chamfer(0.3), 0, push(0.5)),
         ] {
             let what = format!("{mode} step {step} {second:?} {pick} {by:?}");
             let (b, faces, _) = dressed(step, second, (0., false), cx);
-            let made = direct::move_faces(&b, &[faces[pick]], by, cx)
-                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-            let got = valid(&made.body, cx);
-            assert!((got - volume).abs() < 1e-7, "{what}: {got} for {volume}");
+            let made = direct::move_faces(&b, &[faces[pick]], by, cx);
+            let volume = made.map(|m| valid(&m.body, cx));
+            assert!(declined(&volume), "{what}: {volume:?}");
         }
     });
 }
 
-/// The ball blend leaves the round square to its end, so a wall tilted inside the round's own top
-/// line no longer meets it there: nothing closes the blend, and the move is refused. The order the
-/// far chamfer was made in turns the blend's edge on the wall round; with the chamfer first the
-/// move once closed the blend on the far crossing of the end face and the wall, 0.38 up for 1.61.
-/// The corner stays at its own crossing, 1.66 up (row PF12122), which no one curve joins to the
-/// blend's other end.
+/// The wall tilted inside the round's own top line, the round ending in a ball blend: refused
+/// whichever way the order the far chamfer was made in turns the blend's edge on the wall. With the
+/// chamfer first the move once closed the blend on the far crossing of the end face and the wall.
 #[test]
 fn a_ball_blend_a_tilted_wall_leaves_open_is_refused_whichever_way_its_edge_runs() {
     in_both_modes(|mode, cx| {
@@ -208,20 +194,7 @@ fn a_ball_blend_a_tilted_wall_leaves_open_is_refused_whichever_way_its_edge_runs
             let made = direct::prepare_with_chamfers(&b, &[wall], &named, cx)
                 .and_then(|p| p.apply(tilt, cx))
                 .map(|made| made.body.faces().len());
-            assert!(
-                matches!(
-                    &made,
-                    Err(scx_offset::OffsetError::Local(
-                        scx_local::LocalError::Refused(scx_local::LocalRefusal::Replace(
-                            scx_local::ReplaceRefusal::GapDoesNotClose {
-                                cause: scx_local::GapCause::NoCurve { .. },
-                                ..
-                            }
-                        ))
-                    ))
-                ),
-                "{mode} {far:?}: {made:?}"
-            );
+            assert!(declined(&made), "{mode} {far:?}: {made:?}");
         }
     });
 }

@@ -203,6 +203,7 @@ impl scx_brep::Located for DeleteRefusal {
             | Self::PatchEnclosesFace { face }
             | Self::IncompleteChain { face }
             | Self::BadReach { face }
+            | Self::NotContinued { face, .. }
             | Self::Disconnected { face }
             | Self::PastOutline { face } => face.loci(),
             Self::GapDoesNotClose { faces, .. }
@@ -306,6 +307,15 @@ pub enum DeleteRefusal {
         faces: Vec<FaceId>,
         /// Why.
         why: NoClosure,
+    },
+    /// A neighbour's surface can't be continued as far past its sides as the gap asks, by the
+    /// surface's own refusal ([`scx_surface::extend_sides`], row `PF13676`): a net whose
+    /// continuation is not held to its tolerance so far, one with a weight that would vanish.
+    NotContinued {
+        /// The neighbour.
+        face: FaceId,
+        /// The surface's refusal.
+        cause: SurfaceError,
     },
     /// The faces share an edge with no face left: they are whole shells.
     NoNeighbours,
@@ -454,7 +464,8 @@ pub enum DeleteUnsupported {
         face: FaceId,
     },
     /// A loop whose sense does not show: a hole's (a loop round a cylinder, an unproved area), or
-    /// one that winds round its surface once the gap is closed and needs a seam edge.
+    /// one that winds round its surface once the gap is closed and needs a seam edge, or runs over
+    /// the seam of a net and would have to be split there.
     LoopSense {
         /// The face.
         face: FaceId,
@@ -14172,13 +14183,18 @@ fn wide_enough(
 }
 
 /// The refusal of a face `f` of the body whose loop, closed, winds round its surface: it needs a
-/// seam edge there, which the closure does not lay (row `PF10420`: a cone's chamfered rim). Any
-/// other error is as it was.
+/// seam edge there, which the closure does not lay (row `PF10420`: a cone's chamfered rim). So does
+/// one with an edge over the seam of its net, where the fit asks for the edge in two
+/// ([`scx_brep::FitCause::Jumps`], row `PF13676`). Any other error is as it was.
 fn wound(f: FaceId, e: LocalError) -> LocalError {
     match e {
-        LocalError::Defect(LocalDefect::Pcurves(scx_brep::PcurveWriteError::Winds { .. })) => {
-            DeleteUnsupported::LoopSense { face: f }.into()
-        }
+        LocalError::Defect(LocalDefect::Pcurves(
+            scx_brep::PcurveWriteError::Winds { .. }
+            | scx_brep::PcurveWriteError::Fit {
+                cause: scx_brep::FitCause::Jumps { .. },
+                ..
+            },
+        )) => DeleteUnsupported::LoopSense { face: f }.into(),
         e => e,
     }
 }

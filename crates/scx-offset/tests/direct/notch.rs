@@ -529,34 +529,30 @@ fn a_round_on_a_net_that_is_not_read_is_refused_by_name() {
     });
 }
 
-/// With geometry promotion off a net is no round but the face it is: it stays, and the moved
-/// face cuts it. The bottom moved in by `d` meets the unit round's circle `s` from its rail, so
-/// the body is the rounded one less all that lies under the new bottom.
+/// A round is told by its shape, with geometry promotion off as with it on: it follows the moved face
+/// at its own size. It stayed where it was and was cut (row PF13676: the top of a block moved in by 1
+/// beside a round of 1.5 gave 22799.576 for 22785.514).
 #[test]
-fn a_round_on_a_net_stays_and_is_cut_with_promotion_off() {
+fn a_round_on_a_net_follows_with_promotion_off() {
     in_both(|cx| {
         let settings = cx.settings.with_geometry_promotion_disabled(true);
         let cx = &mut Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-        let (b, round, faces, _) = rounded_corner(false, cx);
-        let b = on_nets(&b, 0., cx);
-        let before = valid(&b, cx);
-        let (bottom, area) = faces[0];
-        for d in [0.125_f64, 0.7] {
-            let out = direct::move_faces(&b, &[bottom], Motion::Offset(mm(-d)), cx).unwrap();
-            // at the height z the round is 1 - sqrt(1 - (1 - z)^2) inside the wall, over 8 mm
-            let u = 1. - d;
-            let half = |u: f64| (u * (1. - u * u).sqrt() + scx_num::fmath::asin(u)) / 2.;
-            let missing = d - (half(1.) - half(u));
-            let volume = valid(&out.body, cx);
-            assert!(
-                (volume - (before - area * d + 8. * missing)).abs() < 1e-6,
-                "{d}: {volume}"
-            );
-            let kept = out.changes.faces.kept(round);
-            assert!(matches!(
-                out.body.face(kept[0]).unwrap().surface(),
-                Surface::Nurbs(_)
-            ));
+        for step in [false, true] {
+            let (b, round, faces, _) = rounded_corner(step, cx);
+            let b = on_nets(&b, 0., cx);
+            let before = valid(&b, cx);
+            for (face, area) in faces {
+                for d in [0.125, -0.125, 0.5, -0.7] {
+                    let out = direct::move_faces(&b, &[face], Motion::Offset(mm(d)), cx).unwrap();
+                    let volume = valid(&out.body, cx);
+                    assert!(
+                        (volume - before - area * d).abs() < 1e-6,
+                        "{step} {d}: {volume}"
+                    );
+                    assert_eq!(out.body.faces().len(), b.faces().len());
+                    assert_eq!(out.changes.faces.kept(round).len(), 1);
+                }
+            }
         }
     });
 }

@@ -300,12 +300,18 @@ impl LocalError {
 }
 
 impl LocalError {
-    /// `cause`, of continuing `face`'s surface past its sides: [`LocalDefect::Extension`]
-    /// naming the face; a spent budget or a stop as itself.
+    /// `cause`, of continuing `face`'s surface past its sides for a deletion, naming the face. A
+    /// surface that declines the distance is the deletion's refusal
+    /// ([`DeleteRefusal::NotContinued`]); a request it can't take, or a failure inside it, is the
+    /// kernel's own ([`LocalDefect::Extension`]); a spent budget or a stop is itself.
     pub(crate) fn extension(face: FaceId, cause: SurfaceError) -> Self {
         let cause = halt_of_fit(cause);
         match cause {
             SurfaceError::Stopped | SurfaceError::Exhausted(_) => cause.into(),
+            SurfaceError::NotExact { .. }
+            | SurfaceError::NotReached { .. }
+            | SurfaceError::WeightVanishes { .. }
+            | SurfaceError::OverATurn { .. } => DeleteRefusal::NotContinued { face, cause }.into(),
             cause => Self::Defect(LocalDefect::Extension { face, cause }),
         }
     }
@@ -838,6 +844,12 @@ impl fmt::Display for MoveUnsupported {
 impl fmt::Display for DeleteRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::NotContinued { face, cause } => {
+                return write!(
+                    f,
+                    "{face}: can't be continued far enough to close the faces' gap: {cause}"
+                );
+            }
             Self::PatchIntersectsFace { .. } => {
                 "a retained face meets the surface the heal extends"
             }
@@ -906,7 +918,9 @@ impl fmt::Display for DeleteUnsupported {
             Self::Surface { .. } => {
                 f.write_str("a collapsing neighbour is not on a plane, cylinder or cone")
             }
-            Self::LoopSense { .. } => f.write_str("a hole loop's sense does not show"),
+            Self::LoopSense { .. } => f.write_str(
+                "a loop's sense does not show, or it needs a seam edge or a split at a seam",
+            ),
             Self::UnreadOutline { .. } => f.write_str(
                 "a flat face's outline cannot be read, so the new edge on it is not shown clear of it",
             ),
@@ -1414,6 +1428,18 @@ mod tests {
         let e = LocalError::extension(face, SurfaceError::SideNotAtFormEnd { at: 0.5, end: 1.0 });
         assert_eq!((e.kind(), e.loci()), (ErrorKind::Defect, face.loci()));
         assert!(e.to_string().contains("f4: "), "{e}");
+        // one that declines the distance is no fault of the kernel's
+        for cause in [
+            SurfaceError::NotExact {
+                workable: Some(0.5),
+            },
+            SurfaceError::NotReached { distance: 2.0 },
+            SurfaceError::WeightVanishes { workable: None },
+        ] {
+            let e = LocalError::extension(face, cause);
+            assert_eq!((e.kind(), e.loci()), (ErrorKind::Refused, face.loci()));
+            assert!(e.to_string().contains("f4: "), "{e}");
+        }
         let spent = SurfaceError::Exhausted(Exhausted { limit: 0 });
         let e = LocalError::extension(face, spent);
         assert_eq!(e.kind(), ErrorKind::Exhausted);

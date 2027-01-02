@@ -55,6 +55,13 @@ mod thin_wall;
 mod unread_round;
 mod web;
 
+/// Whether `made` is a move declined by name: refused or not built yet. A body is not, and neither is
+/// an internal error, a stop or a spent budget.
+fn declined<T>(made: &Result<T, scx_offset::OffsetError>) -> bool {
+    use scx_num::error::ErrorKind;
+    matches!(made, Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported))
+}
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }

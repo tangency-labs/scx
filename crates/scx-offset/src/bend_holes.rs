@@ -14,7 +14,9 @@
 //! none does, the body is moved as it is. No refusal is retried. A hole that breaks out through the
 //! round leaves it in two strips, each tangent to one flat, or takes the whole line it ran into a flat
 //! along: it is filled as well, and the round is one again while it moves (row `PF10906`; the pin
-//! fills the first since #41724 and refuses what does not follow then). A notch, open to the side too and
+//! fills the first since #41724 and refuses what does not follow then). One that cuts the round clean
+//! across leaves two pieces that each run into both flats: each is a round by itself and follows the
+//! move as one, so that hole is not filled (row `PF13677`). A notch, open to the side too and
 //! standing on a flat that is not its own, parts a round as well; it is left to the other routes.
 //!
 //! **What a hole is.** Its walls either turn about one axis (cylinders and cones, with the flat
@@ -1053,6 +1055,45 @@ fn touches_over(
     (Ivl::from(gap.enclosure().mag()) + run).hi <= tol
 }
 
+/// Whether the round `face` on the cylinder `own` still runs into two flats, each along a line of its
+/// own: nothing has parted it from either. One that a hole cuts clean across is two such pieces. Each
+/// is a round by itself, comes off and goes back on its own stretch of the edge, and leaves the
+/// hole where it is (row `PF13677`).
+///
+/// **Cost.** A unit an edge of `face`, and the nets among the faces beside it.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn whole_across(
+    look: &mut Look<'_>,
+    face: Face<'_>,
+    own: &Cylinder,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let body = look.body;
+    let mut first: Option<Vec3> = None;
+    for u in face.uses() {
+        read(budget, 1, look.rd.stop)?;
+        let Some(g) = across(u.edge(), face.id()).filter(|&g| g != face.id()) else {
+            continue;
+        };
+        let Some((p, n)) = look.flat(g, budget)? else {
+            continue;
+        };
+        if !touches(body, face, own, (p, n)) {
+            continue;
+        }
+        match first {
+            None => first = Some(n),
+            // another piece of the same flat is no second one; the flat across a half round is
+            Some(m) if m.cross(n).length() > PARALLEL || m.dot(n) < 0.0 => return Ok(true),
+            Some(_) => {}
+        }
+    }
+    Ok(false)
+}
+
 /// The faces across one face from `face` that something opens on and that turn about the axis of
 /// the round `face`, where it is nearer than the corner `face`'s two flats run on to: the other
 /// side of a sheet's bend. The flats meet there while the round is off, past the far side, so
@@ -1119,6 +1160,33 @@ struct Rounds {
     parted: BTreeSet<FaceId>,
 }
 
+/// Whether the round `face` and each of the other pieces of it, `strips`, is whole across
+/// ([`whole_across`]).
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn all_whole(
+    look: &mut Look<'_>,
+    (face, strips): (Face<'_>, &[FaceId]),
+    own: &Cylinder,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    if !whole_across(look, face, own, budget)? {
+        return Ok(false);
+    }
+    for &h in strips {
+        read(budget, 1, look.rd.stop)?;
+        let Some(piece) = look.body.face(h) else {
+            return Ok(false);
+        };
+        if !whole_across(look, piece, own, budget)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The [`Rounds`] of `asks`, whose faces are `asked`.
 ///
 /// **Cost.** On `budget`: a unit an edge of each asked flat, of the cylinders tangent to it and of the
@@ -1157,6 +1225,9 @@ fn rounds(
             if touches(body, round, &own, (p, n)) && !tangent(e, budget)? {
                 let beyond = past_walls(look, round, budget)?;
                 let strips = other_strips(look, round, &own, &beyond, budget)?;
+                if all_whole(look, (round, &strips), &own, budget)? {
+                    continue;
+                }
                 out.beside.insert(g);
                 for h in strips.into_iter().filter(|h| !asked.contains(h)).chain([g]) {
                     out.opened.insert(h);
@@ -1197,6 +1268,7 @@ fn rounds(
                     m.cross(n).length() > PARALLEL && touches(body, round, &own, (p, m))
                 });
             }
+            parted = parted && !all_whole(look, (round, &strips), &own, budget)?;
             let mut cut = BTreeSet::new();
             if parted {
                 cut.insert(g);

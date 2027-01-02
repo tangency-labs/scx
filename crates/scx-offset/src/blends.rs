@@ -276,7 +276,10 @@ fn found_each(
     // The rounds alone beside a face in pieces.
     let mut split: BTreeSet<FaceId> = BTreeSet::new();
     // Rounds stored as nets and asked themselves, with the rounds they end on (row PF9872).
-    if picks == Picks::Read && moves == Moves::Offset {
+    // Under a turn those that end on each other beside a turned face come off together as well (row
+    // PF13676).
+    let whole = picks == Picks::Not && moves == Moves::Turned;
+    if picks == Picks::Read && moves == Moves::Offset || whole {
         let before = cx.scratch.overruns();
         let read = nets::picked(body, &asked, cx);
         // A read that ran out of work says "no round" or refuses, as `direct::prepare` has it:
@@ -479,12 +482,10 @@ fn found_each(
                 continue;
             }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
-            // (row `PF1448`), and as an analytic one follows a turn, unless geometry promotion
-            // is off: a turn then moves the net as the plain face it is (row `PF8350`). One asked
-            // itself, or that ends on another, is read by `nets::picked` (row `PF9872`).
-            Surface::Nurbs(_)
-                if !asked.contains_key(&f) && (moves == Moves::Offset || cx.promotes()) =>
-            {
+            // (row `PF1448`), and as an analytic one follows a turn (row `PF8350`). Which face is a
+            // round is read off its shape, so geometry promotion has no say in it (row `PF13676`).
+            // One asked itself, or that ends on another, is read by `nets::picked` (row `PF9872`).
+            Surface::Nurbs(_) if !asked.contains_key(&f) => {
                 let read = sampled(body, f, &asked, cx)?;
                 if moves == Moves::Turned
                     && let Some((supports, ..)) = &read
@@ -2958,7 +2959,7 @@ fn told(
 /// issue 1402), and a half round between parallel faces (the pin's
 /// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
 /// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
-/// built before refuses. A direct move that may promote geometry refuses it instead where it is
+/// built before refuses. A direct move refuses it instead where it is
 /// smooth with the moved face and another ([`BlendWhy::Unread`], row `PF8350`).
 ///
 /// **Cost.** Only a NURBS face across an edge of an asked face is read: `identify`'s sampled
@@ -3015,9 +3016,11 @@ fn sampled(
 /// a torus or a net, which one can be written as. What stands on a net is not read as a blend
 /// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
 /// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138). A net that is a plane all over is
-/// none, as a plane is none: a plate's top on an exact spline copy (issue 3968).
+/// none, as a plane is none: a plate's top on an exact spline copy (issue 3968). Nor is one that is a
+/// cylinder: the wall of a hole through the round (row `PF13676`). A net that is neither, an oval
+/// hole's wall, can't be told from a blend here, and the move is refused, naming the round.
 ///
-/// perf: the plane's certificate for each net across the round's ends.
+/// perf: the certificate of a plane or a cylinder for each net across the round's ends.
 ///
 /// # Errors
 ///
@@ -3046,7 +3049,7 @@ fn ends_on_a_blend(
             Some(Surface::Cone(_) | Surface::Torus(_)) => true,
             Some(s @ Surface::Nurbs(n)) => {
                 feet::pay((&mut *budget, stop))?;
-                !is_a_plane((s, n.domain()), body.resolution(), (&mut *budget, stop))?
+                !is_a_wall((s, n.domain()), body.resolution(), (&mut *budget, stop))?
             }
             Some(Surface::Procedural(p)) => matches!(p.definition(), Definition::Blend(_)),
             _ => false,
@@ -3058,19 +3061,21 @@ fn ends_on_a_blend(
     Ok(false)
 }
 
-/// Whether the net `s` is proved a plane over its domain `over`, within the resolution.
+/// Whether the net `s` is proved a plane or a cylinder over its domain `over`, within the resolution.
 ///
 /// # Errors
 ///
 /// The budget's end and a stop.
-fn is_a_plane(
+fn is_a_wall(
     (s, over): (&Surface, Extent2d),
     res: Resolution,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<bool, OffsetError> {
-    let (within, kind) = (res.zone_accuracy(), RecognizeKinds::Plane);
+    let (within, kind) = (res.zone_accuracy(), RecognizeKinds::UpToCylinder);
     match recognize_kinds(s, &over, within, kind, budget, stop) {
-        Ok(read) => Ok(read.is_some()),
+        Ok(read) => Ok(read.is_some_and(|r| {
+            r.owed.is_empty() && matches!(r.surface, Surface::Plane(_) | Surface::Cylinder(_))
+        })),
         Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
         Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
         Err(e) => Err(OffsetError::Local(e.into())),
@@ -3925,7 +3930,7 @@ fn turned_over(
     Ok(())
 }
 
-/// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round
+/// The blends that follow `faces` turned by a draft. A net round
 /// beside them that is not read is refused by name, as in a direct move ([`turn::all_read`]):
 /// the draft would leave it where it stands, or follow with the read ones alone.
 /// So is a cylinder or torus another face cuts along its rails ([`turn::left_behind`]).
@@ -3940,9 +3945,7 @@ fn turned(
     let carried = cx.metered(&mut budget, |cx| {
         found(body, &OwnSurfaces::new(), &asks, Moves::Turned, picks, cx)
     })?;
-    if cx.promotes() {
-        cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
-    }
+    cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
     let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
     let left = cx.metered(&mut budget, |cx| {
         turn::uncarried(body, faces, &carried, (&mut relied, &mut on_edges), cx)
@@ -4139,6 +4142,48 @@ fn carried_mitres(
         }
     }
     turns
+}
+
+/// A round of `rounds` at a vertex of `direct` ([`carried_mitres`]) where `made`, the blend's corners, has a fill:
+/// where the blend has no mitre of two nets it fills the corner, also where the mitre is asked, and
+/// the rounds met there without one (row `PF13677`).
+///
+/// It checks no more than that. A vertex with more than two rounds' ends, or two ends of one round,
+/// is not in `direct`; a patch the blend doesn't report as a fill is not seen; and any fill at the
+/// vertex counts, whatever made it.
+///
+/// **Cost.** A unit each corner, each of `direct` and each of `rounds`, paid before they are read;
+/// nothing where `direct` is empty.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn filled_mitre(
+    made: &[scx_blend::MadeCorner],
+    direct: &[scx_blend::EdgeTurn],
+    rounds: &[(EdgeId, FaceId)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FaceId>, OffsetError> {
+    if direct.is_empty() {
+        return Ok(None);
+    }
+    let units = made.len() + direct.len() + rounds.len();
+    crate::between::read(budget, units, stop)?;
+    let filled: BTreeSet<VertexId> = made
+        .iter()
+        .filter(|c| c.is_filled())
+        .map(scx_blend::MadeCorner::vertex)
+        .collect();
+    let turn = direct
+        .iter()
+        .find(|t| t.vertex.is_some_and(|v| filled.contains(&v)));
+    Ok(turn.and_then(|turn| {
+        rounds
+            .iter()
+            .find(|(edge, _)| *edge == turn.edge)
+            .map(|&(_, face)| face)
+    }))
 }
 
 /// [`charged`], the work added to `work` as well, which the report tells: once, however `f` ends.
@@ -4475,12 +4520,13 @@ fn rebuild<K>(
             styles.again(&moved, &blend_asks, whose, cx)
         })?;
         styling += budget.used() - spent;
+        let direct = carried_mitres(body, &moved, &rounds, bridges);
         let opts = scx_blend::BlendOptions {
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
             // a round moved into a cavity is refused, as the pin's: only a blend asked for
             // opens one (row PF7217)
             voids: scx_blend::Voids::Keep,
-            edge_turns: carried_mitres(body, &moved, &rounds, bridges),
+            edge_turns: direct.clone(),
             mixed_patch,
             surface_extension: scx_blend::SurfaceExtension::Follow,
             edge_extensions: ends.listed.clone(),
@@ -4497,6 +4543,12 @@ fn rebuild<K>(
             },
             |m| Some(&m.done.report),
         )?;
+        let filled = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            filled_mitre(&made.corners, &direct, &rounds, budget, stop)
+        })?;
+        if let Some(face) = filled {
+            return Err(unsupported(face, BlendWhy::Chain));
+        }
         let unasked = ends.said(&moved, &made, cx)?;
         for m in &made.made {
             if asks_sampled.get(m.ask()) == Some(&true) {
@@ -6785,5 +6837,54 @@ mod turned_over_tests {
             ),
             "{named:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod filled_mitre_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// The look is paid before it is made, all of it or nothing, and ends as what ended it. With no mitre
+    /// to look for it is free.
+    #[test]
+    fn the_look_for_a_filled_mitre_is_paid_first() {
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let doc = Document::default();
+        let b = scx_make::block(
+            &f,
+            [1.0; 3].map(Length::from_mm),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let face = b.faces().next().unwrap().id();
+        let rounds: Vec<_> = b.edges().map(|e| (e.id(), face)).collect();
+        let direct = [scx_blend::EdgeTurn::new(
+            rounds[0].0,
+            scx_blend::TurnChoice::Mitre,
+            0,
+        )];
+        let units = (rounds.len() + direct.len()) as u64;
+        let look = |direct: &[scx_blend::EdgeTurn], grant, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let found = filled_mitre(&[], direct, &rounds, &mut budget, stop);
+            (found, budget.used())
+        };
+        let go = Stop::new();
+        assert!(matches!(look(&direct, units, &go), (Ok(None), used) if used == units));
+        let short = look(&direct, units - 1, &go);
+        assert!(matches!(short.0, Err(OffsetError::Exhausted)));
+        assert!(matches!(look(&[], 0, &go), (Ok(None), 0)));
+        go.set();
+        assert!(matches!(
+            look(&direct, units, &go),
+            (Err(OffsetError::Stopped), 0)
+        ));
     }
 }

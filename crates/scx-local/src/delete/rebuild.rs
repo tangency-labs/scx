@@ -53,7 +53,8 @@
 //! loop and the hole's walls) closes it, for holes of lines, arcs and splines alike, to the
 //! pin's cavities (offset-drop-6). A NURBS neighbour meets the others by section and its
 //! crossings, as an analytic one does (PF1943: a spline prism rounded on every edge, shelled
-//! past its rounds).
+//! past its rounds). It is continued past the ends of its net first ([`continue_nurbs`], row
+//! `PF13676`): a top whose net stops at the rails of its rim's rounds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,7 +72,7 @@ use scx_surface::Surface;
 
 use super::{
     Bound, CurveError, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, Reach, arc,
-    edge_middle, gap_box, gap_face, nth, planned_reach, span_of,
+    continue_nurbs, edge_middle, gap_box, gap_face, nth, planned_reach, span_of,
 };
 use crate::blend::is_rail;
 use crate::error::{LocalDefect, LocalError};
@@ -150,6 +151,16 @@ pub(super) fn close(
         return Ok(None);
     };
     let cover = build(work, faces, cycles, &shape, limits, plan)?;
+    for (_, runs) in &shape.rings {
+        for r in runs {
+            pay(work)?;
+            for f in [r.n, r.m] {
+                if let Some(x) = work.wide.get(&f) {
+                    plan.wide.insert(f, x.clone());
+                }
+            }
+        }
+    }
     // perf: every face is read against each piece, where it was against one box: the cube with its
     // twelve edges cut back deletes for 2.53 M instructions, 2.04 M over the one box; with one edge
     // cut back, 0.75 M and 0.74 M. The one box names faces the heal never meets.
@@ -1017,6 +1028,16 @@ fn build(
     let point = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
     };
+    // A net ends where its face does, at the rails: it is continued past them before its meets are
+    // sought, as for one round (row `PF13676`).
+    for (_, runs) in &shape.rings {
+        for r in runs {
+            pay(work)?;
+            for f in [r.n, r.m] {
+                continue_nurbs(work, f)?;
+            }
+        }
+    }
     let corners = work.work_box(&BTreeSet::new())?;
     // The spokes' ends, moved to where each spoke crosses the face across.
     let mut moved: BTreeMap<VertexId, Point3> = BTreeMap::new();

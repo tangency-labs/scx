@@ -57,8 +57,8 @@ pub(crate) type Levels<'a> =
 /// The blends that follow a move of `faces`, taken off, but a cut round ([`super::cuts`]) whose faces
 /// all stay ([`Stays`], asked only of those): it is where it belongs, and what cuts it may be in
 /// the way of taking it off. A net round beside them that is not
-/// among those is refused by name: as an ordinary face it would stay where it is. With geometry
-/// promotion off no net is read as a round, and that plain cut is the answer (row `PF8350`).
+/// among those is refused by name: as an ordinary face it would stay where it is (row `PF8350`),
+/// whether or not the operation promotes geometry: a round is told by its shape (row `PF13676`).
 /// A cylinder or torus that would stay is the caller's to ask for ([`left_behind`]).
 ///
 /// The blend round a post's foot or a hole's mouth that runs out over one of the rounds comes off before
@@ -77,9 +77,7 @@ pub(crate) fn prepare_turn(
         take_off(body, faces, chamfers, stays, Some(levels), cx)
     })?;
     let carried = turn.as_ref().map_or(&[][..], |t| &t.carried);
-    if cx.promotes() {
-        cx.metered(&mut budget, |cx| all_read(body, faces, carried, cx))?;
-    }
+    cx.metered(&mut budget, |cx| all_read(body, faces, carried, cx))?;
     Ok(turn)
 }
 
