@@ -33,7 +33,7 @@ use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cone, Cylinder, Plane, RecognizeKinds, Sphere, Surface, Torus};
 
 use super::Held;
-use super::eaten::{Bounds, eats_flat, judged};
+use super::eaten::{Bounds, eats_flat, judged, near_outlines};
 use super::flat::Flat;
 use super::slide::tests::{Step, enter, with_errors};
 use super::{
@@ -1520,6 +1520,87 @@ fn a_rail_on_splines_marks_its_flat_unread() {
         eats_flat(&mut work, (&bounds[0], &bounds[1..]), &wider, &mut plan).unwrap();
         assert_eq!(plan.rings.contains(&f.id()), marks, "{name}");
         assert_eq!(budget.used(), used, "{name}");
+    }
+}
+
+/// The chamfer of a post's corner deleted on a plate with a row of `n` holes: the plate's top is
+/// marked where a hole lies in the sharp corner, and not where the nearest is clear of it. Every use
+/// of the top is paid for before it is read: each shorter grant is exhausted, a stop is told at the
+/// unit it is set at, and four times the holes cost no more than five times the work.
+#[test]
+fn a_flat_a_corner_runs_on_over_is_marked_on_the_grant() {
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let p = Point2::new;
+    let solid = |at: &[Point2], holes, from: f64, to: f64| {
+        let sides = (0..at.len())
+            .map(|i| Segment::line(at[i], at[(i + 1) % at.len()]))
+            .collect();
+        let region = Region::new(sides, holes, doc.resolution()).unwrap();
+        let span = scx_make::Span::new(mm(from), mm(to));
+        scx_make::extrude(&region, &upright(), span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let post = [p(4., 0.), p(20., 0.), p(20., 20.), p(0., 20.), p(0., 4.)];
+    let made = |n: u32, first: f64| {
+        let hole = |x: f64, y: f64| vec![Segment::circle(p(x, y), 0.3, Sense::Reversed)];
+        let mut holes = vec![hole(first, first)];
+        holes.extend((1..n).map(|i| hole(-40. + f64::from(i), -20.)));
+        let square = [p(-50., -50.), p(50., -50.), p(50., 50.), p(-50., 50.)];
+        let plate = solid(&square, holes, 0., 10.);
+        let post = solid(&post, vec![], 10., 20.);
+        both(&plate, &post, scx_boolean::BooleanOp::Union, doc)
+    };
+    let run = |body: &Brep, limit: u64, at: Option<u64>| {
+        let top = (body.faces().filter(|f| f.loops().count() > 2))
+            .find(|f| f.uses().all(|u| (u.start().point().z - 10.).abs() < 1e-9))
+            .unwrap()
+            .id();
+        let off = |q: Point3| (q.x + q.y - 4.).abs() < 1e-9;
+        let chamfer = (body.faces())
+            .find(|f| f.uses().all(|u| off(u.start().point())))
+            .unwrap()
+            .id();
+        let gone = BTreeSet::from([chamfer]);
+        let res = doc.resolution();
+        let of = (res, res.xsect().mm());
+        let mut free = Budget::unlimited();
+        let quiet = Stop::new();
+        let mut work = planning(body, of, &mut free, &quiet, Distances::Automatic);
+        let extend = (super::Rebuild::Extend, &[][..]);
+        let mut cx = PlainCx::new();
+        let cx = &mut cx.cx(&doc);
+        let mut plan = super::plan(&mut work, &gone, &BTreeMap::new(), true, extend, cx).unwrap();
+        near_outlines(&mut work, &mut plan).unwrap();
+        let marked = plan.near.contains(&top);
+        plan.near.clear();
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        let steps = at.map(|k| (Step::Charged(k), LocalError::Stopped));
+        let out = with_errors(&stop, steps.into_iter().collect(), || {
+            let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
+            near_outlines(&mut work, &mut plan)
+        });
+        if out.is_ok() {
+            assert_eq!(plan.near.contains(&top), marked);
+        }
+        (out, budget.used(), marked)
+    };
+    for (first, marks) in [(1.0, true), (-1.0, false)] {
+        let few = made(10, first);
+        let (out, total, marked) = run(&few, u64::MAX, None);
+        assert!(out.is_ok() && marked == marks, "{first}: {out:?}");
+        for k in 0..total {
+            let (out, ..) = run(&few, k, None);
+            assert!(ran_out(&out, k), "{first} {k}: {out:?}");
+        }
+        assert!(run(&few, total, None).0.is_ok());
+        let (out, used, _) = run(&few, u64::MAX, Some(0));
+        assert!(matches!(out, Err(LocalError::Stopped)) && used == 0);
+        let (out, used, _) = run(&few, u64::MAX, Some(total / 2));
+        assert!(matches!(out, Err(LocalError::Stopped)) && used < total);
+        let (_, more, _) = run(&made(40, first), u64::MAX, None);
+        assert!(more <= 5 * total, "{first}: {total} {more}");
     }
 }
 
@@ -5013,7 +5094,7 @@ fn groups_taken_off_in_turn_keep_what_each_says() {
             &BTreeMap::new(),
             true,
             (super::Rebuild::Extend, &[]),
-            (super::Facing::Out, Distances::Automatic),
+            (super::Facing::Out, Distances::Automatic, super::Flats::Read),
             cx,
         )
         .unwrap();

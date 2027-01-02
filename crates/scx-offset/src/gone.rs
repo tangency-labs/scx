@@ -67,7 +67,7 @@ pub(crate) struct Closed {
 ///
 /// # Errors
 ///
-/// Those of the deletion ([`crate::passes::deleted`]); [`OffsetError::Exhausted`];
+/// Those of the deletion ([`crate::passes::deleted_for_good`]); [`OffsetError::Exhausted`];
 /// [`OffsetError::Stopped`].
 pub(crate) fn closed(
     body: &Brep,
@@ -148,7 +148,8 @@ pub(crate) fn closed(
     if !rest.is_empty() {
         let asked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
         let from = done.as_ref().map_or(body, |d| &d.body);
-        let cut = crate::passes::deleted(from, &rest, &asked, cx)?;
+        // (where nothing else moves this is the result, which no gate reads)
+        let cut = crate::passes::deleted_for_good(from, &rest, &asked, cx)?;
         done = Some(match done {
             Some(d) => d.then(cut),
             None => cut,

@@ -611,7 +611,8 @@ pub(super) fn under_square_ends(
     }
     let mut without = |b: &Brep, layer: &[Carried]| {
         let gone = super::with_ends(body, layer, picks, cx)?;
-        scx_local::delete_faces(b, &gone, cx)
+        // (only read, and the edit that follows has its own gate)
+        scx_local::delete_faces_before_gate(b, &gone, cx)
             .map(|done| done.body)
             .map_err(OffsetError::Local)
     };

@@ -47,9 +47,9 @@ use scx_surface::Surface;
 
 use super::held::spacing;
 use super::{
-    Bound, DeleteUnsupported, Deleted, Distances, Facing, Held, Rebuild, Work, bound_use, bounds,
-    counted, cycles, delete_facing, edges_box, face_points, gap_face, interrupted, misses_boxes,
-    net_apart, nth, one_side::OneSide, pieces, planning, ruled, underside,
+    Bound, DeleteUnsupported, Deleted, Distances, Facing, Flats, Held, Rebuild, Work, bound_use,
+    bounds, counted, cycles, delete_facing, edges_box, face_points, gap_face, interrupted,
+    misses_boxes, net_apart, nth, one_side::OneSide, pieces, planning, ruled, underside,
 };
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::replace::absent;
@@ -505,7 +505,7 @@ fn heal(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    let way = (Facing::Out, Distances::Shorter);
+    let way = (Facing::Out, Distances::Shorter, Flats::Read);
     let rebuild = (Rebuild::Extend, caps);
     cx.metered(budget, |cx| {
         delete_facing(body, faces, &BTreeMap::new(), true, rebuild, way, cx)

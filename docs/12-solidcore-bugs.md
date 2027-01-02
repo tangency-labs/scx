@@ -11513,3 +11513,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (read in the pin's source, not run on this part): `fillet_cut_free` tells the piece and the face isn't moved with its rounds; its own test of a move in expects a refusal.
 - scx (PF14243): builds it, the volume of the part drawn anew, Full clean. Until #4947 it left the round behind without a word.
 - Row: none. Evidence: scx-offset `tests/loose_foot_piece.rs`.
+
+### `chamfer-above-a-rounded-band-lifts-the-band`
+
+- Input: a post 53 x 37 x 20 with one upright edge chamfered by 4, and round it a band from 8.5 to 11.5 up that stands out by 1, its corners rounded by 8. The chamfer above the band is deleted. The post's sharp corner lies past the band's rounded one.
+- Truth: the corner hangs over the band's top, 39574.886150: the body and 0.5 x 4 x 4 x 8.5.
+- solidcore (pin b30d8bc706, the application's fixes on, run): 40157.116360, called valid. Three sides of the band, its rounded corner among them, run up from 11.5 to the post's top at 20. Pin ad0b97bd24 refused it. With the band's corners sharp, or rounded by 3, both pins are right.
+- scx: refused, `PastOutline`, the band's top named. Until #4654 it gave a body whose top of the band has loops that cross, and said nothing.
+- Row: PF13934. Evidence: scx-local `tests/delete_over_band.rs`.

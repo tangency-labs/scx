@@ -1289,7 +1289,7 @@ fn take_off(
         crate::direct::stage(
             cx,
             &mut budget,
-            |cx| scx_local::delete_picks_alone(b, ids, cx).map_err(OffsetError::Local),
+            |cx| scx_local::delete_before_gate(b, ids, cx).map_err(OffsetError::Local),
             |d| Some(&d.report),
         )
         .map_err(|e| super::cuts::not_off(cut, e))
@@ -1378,7 +1378,7 @@ fn strip<K>(
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let off = peel(stock, layer, gone, |b, ids| {
-        scx_local::delete_picks_alone(b, ids, cx).map_err(OffsetError::Local)
+        scx_local::delete_before_gate(b, ids, cx).map_err(OffsetError::Local)
     })?;
     let laid = (&[][..], Offsetting::Faces, MixedPatch::Current);
     let mut done = rebuild(
@@ -1922,7 +1922,7 @@ impl By {
     ) -> Result<Done<scx_local::Deleted>, LocalError> {
         match self {
             Self::Person => scx_local::delete_picks_and_ends(b, faces, cx),
-            Self::Step => scx_local::delete_picks_alone(b, faces, cx),
+            Self::Step => scx_local::delete_before_gate(b, faces, cx),
         }
     }
 }
@@ -1990,7 +1990,7 @@ fn heal_with(
         cx,
         &mut budget,
         |cx| {
-            scx_local::delete_picks_alone(&turn.sharp.body, &[*pick], cx)
+            scx_local::delete_before_gate(&turn.sharp.body, &[*pick], cx)
                 .map_err(OffsetError::Local)
         },
         |d| Some(&d.report),

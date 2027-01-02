@@ -66,7 +66,8 @@ impl Aside {
             return Ok(None);
         }
         let gone = flat_end::with(body, &carried, cx)?;
-        let sharp = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
+        let sharp =
+            scx_local::delete_faces_before_gate(body, &gone, cx).map_err(OffsetError::Local)?;
         Ok(Some(Self {
             carried,
             sharp,

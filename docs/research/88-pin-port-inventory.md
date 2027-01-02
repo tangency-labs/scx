@@ -183177,3 +183177,49 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - **Left, refused by name:** a hollow with inside corners that parts at a neck or loses a side; an inside corner of the hollow that runs out towards the wide end; a part with a corner that ends in a tip whose cones are written as splines up to the tip, as such a net is not read as its cone.
 - sampled: none new; both modes take the route on the same bound. retries: none. splits: none. slow-downs: a shell with a cone among its walls is read further than before where it has inside corners or tips; not measured.
 - Tests: `scx-offset/tests/closed_hollow.rs`.
+
+## PF13934 as built (2027-01-01): a corner run on past the outline of the flat it stands on (#4654)
+
+The four rounds of a post above a band with rounded corners, deleted, moved the post's sharp corners past the
+band's rounded ones. The closure never read the band's top again, so its loops crossed and nothing said so.
+
+- **Cause.** The check that a closure's new edge keeps to the flat's outline (`bounds_region`, PF11984) was asked
+  for rings and bands only, not for a gap that closes to an edge or a point.
+- **Now.** `eaten::near_outlines` runs once after every plan, whatever closures made it. It marks a flat whose
+  change comes within the resolution of another edge of that flat, by boxes in the flat's own plane. The two edges
+  beside a change are not held to it. A marked flat's loops are read once the body is made (`eaten::loops_cross`).
+- **Loops that touch** (2027-01-02). A corner that comes to stand on the flat's outline crosses nothing, and the
+  arc it stands on runs past it with no vertex: the body does not say that they touch, and the full check finds
+  nothing. The plane's reading does, and tells the point. It is let pass where the body has one vertex there
+  for every pass of the loops, or where the same flat of the body given touched itself there already without one
+  (compared in the flat's plane). Any other touch counts as a crossing. What the wedges leave is read the same
+  way: the Boolean gives the arc its vertex. Two bevels side by side have no wedge each, and are refused, also
+  within the resolution of the arc.
+- **Where the plane's reading is open** (a place more than 1e9 out, a spline span shorter than the resolution),
+  the full check's search over the edges in space is asked. It proves a crossing where it
+  finds one. None found is no proof, and the body then stands unsaid, as before this row.
+- **Where they cross**, each picked face goes through solidcore's `heal_by_wedge`, already here for a closure
+  through another face: a Boolean with the corner's solid, which leaves a small flat underside. solidcore comes to
+  it the same way (`confirm_planar_heal`, its check of the healed faces), for one face only. Here several that
+  share no edge are taken in turn. Each wedge is read off the body given, so the order decides nothing; where one
+  that is added and one that is taken away are not parted by a side of either, there is no such deletion.
+- The wedge reads spline copies of flats and rounds, so a copy is healed as the body itself.
+- **Refused by name** (`DeleteRefusal::PastOutline`, with the flat) where no wedge fits: a chamfer or the end of a
+  wedge (four straight edges), a flat on a round post.
+- **A deletion that is a step** of another operation is not read at the step: the rounds put back, the draft or the
+  wall moved may take the corner off again. `delete_as_step` gives the flats to be read on the finished body
+  (`LeftFlats::hold`); `delete_before_gate` is for the offsets, whose gate reads the loops of every face.
+- retries: the wedge after the first closure's outline is found crossed, as solidcore does it; in turn over several
+  faces is ours.
+  No pair of picks was found that reaches the rule on an added and a taken-away wedge: a small round inside the
+  corner's own region is refused by the closure before (`PatchIntersectsFace`). It stands as a guard, with a unit test.
+- **Measured** on 251 deletions (posts with bands, chamfers, wedge ends, flats on round posts; spline copies, turned
+  bodies), against the same build without the reading: 76 wrong bodies are right by hand volume with a clean full
+  check, 10 are refused by name, and all 164 right ones stay at the sizes
+  measured. Close to contact a right body may have other faces than before: a corner nearer to the arc than the
+  resolution gets its vertex there, and four of them cut the top in four. The plane's reading was open twice, and the
+  search in space proved the crossing both times.
+- slow-downs: deleting one round 0.19 to 0.30 ms, four 0.31 to 0.47 ms; on a plate with 400 holes 4.8 to 5.3 ms. A
+  corner that hangs over costs a Boolean each, 6 ms, where a wrong body came before. Shells that drop the
+  rounds: 8.4 to 8.9 ms before and after. sampled: none. pin-shape: none.
+- Tests: scx-local `delete_over_band.rs`, scx-offset `step_over_band.rs`.

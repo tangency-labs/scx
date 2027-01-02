@@ -385,6 +385,8 @@ fn a_corner_costs_the_same_however_many_come_before_it() {
         }
         full
     });
-    let one = used[0];
-    assert_eq!(used, [one, 2 * one, 4 * one, 8 * one]);
+    // (a flat they share is read for once, and the boxes on it are looked up in a tree)
+    for (one, two) in used.iter().zip(&used[1..]) {
+        assert!(*two <= 2 * one + one / 16, "{used:?}");
+    }
 }

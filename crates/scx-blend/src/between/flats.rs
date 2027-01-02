@@ -1061,9 +1061,9 @@ impl<'a> Flats<'a> {
         cx: &mut Cx<'_>,
     ) -> Result<Filled, BetweenError> {
         let between: Vec<FaceId> = pieces.iter().flat_map(|p| p.between.clone()).collect();
-        let deleted = cx
+        let (deleted, left) = cx
             .metered(budget, |cx| {
-                scx_local::delete_picks_alone(self.body, &between, cx)
+                scx_local::delete_as_step(self.body, &between, cx)
             })
             .map_err(BetweenError::sharp)?;
         let sharp = deleted.body;
@@ -1105,6 +1105,9 @@ impl<'a> Flats<'a> {
                 blend_with(&sharp, &[ask], &BlendOptions::default(), cx)
             })
             .map_err(BetweenError::round)?;
+        // the walls run on may pass a flat's outline until the round cuts them (row PF13934)
+        cx.metered(budget, |cx| left.hold(&done.body, &done.changes, cx))
+            .map_err(BetweenError::sharp)?;
         let rounds: Vec<FaceId> = made.iter().map(crate::MadeFace::face).collect();
         let before = budget.uncounted();
         let mut work = Work {

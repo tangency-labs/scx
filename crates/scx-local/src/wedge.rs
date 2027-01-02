@@ -30,13 +30,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, PointClass};
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin};
-use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_brep::{Brep, Changes, EdgeShape, Entity, Face, FaceId, Origin};
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Surface, recognize};
 
 use crate::delete::Deleted;
 use crate::error::{LocalDefect, LocalError};
@@ -247,12 +248,93 @@ fn straight_edges(body: &Brep, face: FaceId) -> Option<[(Point3, Point3); 2]> {
     }
 }
 
+/// The plane `n . p = d` a face lies in: its own, or for a spline copy of a flat the one its net lies in
+/// ([`Face::outward_flat_by`]), paid for before it is read. `None` for any other face.
+fn flat_of(f: Face<'_>, budget: &mut Budget) -> Result<Option<(Vec3, f64)>, LocalError> {
+    let flat = match f.surface() {
+        Surface::Plane(pl) => Some((pl.frame().origin(), pl.frame().z().as_vec())),
+        Surface::Nurbs(_) => f
+            .outward_flat_by(|units| budget.charge(units))
+            .map_err(CurveError::Exhausted)?
+            .map(|(at, n, _)| (at, n)),
+        _ => None,
+    };
+    Ok(flat.map(|(at, n)| (n, n.dot(at.to_vec()))))
+}
+
+/// What the gap face is, its normal turned out of the material (`flipped` where its surface's own
+/// points in). A spline copy of a flat is read by [`flat_of`], one of a round as the cylinder it is proved
+/// to be.
+fn gap_face(
+    f: Face<'_>,
+    flipped: bool,
+    budget: &mut Budget,
+    (zone, stop): (Accuracy, &Stop),
+) -> Result<Option<GapFace>, LocalError> {
+    let known;
+    let surface = match f.surface() {
+        s @ Surface::Nurbs(net) => {
+            if let Some((n, _)) = flat_of(f, budget)? {
+                return Ok(Some(GapFace::Plane { n }));
+            }
+            known = recognize(s, &net.domain(), zone, budget, stop)?.map(|r| r.surface);
+            known.as_ref()
+        }
+        s => Some(s),
+    };
+    Ok(match surface {
+        Some(Surface::Plane(pl)) => {
+            let n = pl.frame().z().as_vec();
+            Some(GapFace::Plane {
+                n: if flipped { -n } else { n },
+            })
+        }
+        Some(Surface::Cylinder(q)) => Some(GapFace::Cylinder {
+            o: q.frame().origin(),
+            a: q.frame().z().as_vec(),
+            r: q.radius().mm(),
+            convex: (q.sense() == Sense::Forward) != flipped,
+        }),
+        _ => None,
+    })
+}
+
+/// A face closed by its wedge ([`heal_by_wedge`]).
+#[derive(Debug)]
+pub(crate) struct Wedged {
+    pub(crate) done: Done<Deleted>,
+    /// The wedge was added, not taken away.
+    pub(crate) add: bool,
+    /// The solid added or taken away.
+    pub(crate) solid: Prism,
+}
+
+/// A wedge's solid: what its sides `n . p <= d` leave, and its corners.
+#[derive(Debug)]
+pub(crate) struct Prism {
+    sides: Vec<(Vec3, f64)>,
+    pts: Vec<Point3>,
+}
+
+impl Prism {
+    /// Whether the plane of a side of one has the whole other beyond it, or on it within `tol`, so that
+    /// the two share no volume however the body is turned. Two that only an oblique plane would part are
+    /// not told apart.
+    pub(crate) fn apart(&self, other: &Self, tol: f64) -> bool {
+        let parts = |a: &Self, b: &Self| {
+            let beyond = |&(n, d): &(Vec3, f64)| b.pts.iter().all(|p| n.dot(p.to_vec()) >= d - tol);
+            a.sides.iter().any(beyond)
+        };
+        parts(self, other) || parts(other, self)
+    }
+}
+
 /// Whether the wedge `w` is a gap's of `body` ([`Wedge::middle`], [`Wedge::segment`]).
 ///
 /// # Errors
 ///
 /// The stop, or the spent budget.
-fn confirmed(body: &Brep, w: &Wedge, budget: &mut Budget, cx: &Cx<'_>) -> Result<bool, LocalError> {
+fn fits(body: &Brep, w: &Wedge, budget: &mut Budget, cx: &Cx<'_>) -> Result<bool, LocalError> {
     let mut class = |p: Point3| match scx_bodyq::classify_witness_under(
         body,
         p,
@@ -279,43 +361,23 @@ fn confirmed(body: &Brep, w: &Wedge, budget: &mut Budget, cx: &Cx<'_>) -> Result
     Ok(body.region(r).is_some_and(scx_brep::Region::is_solid) == w.add)
 }
 
-/// The deletion of the one face `face` closed by its wedge, or `None` where the gap is not
-/// one face between two walls, its wedge does not confirm against the body, or the Boolean
-/// refuses (the caller keeps its refusal). Every neighbour must be a plane, as the
-/// pin's planar heal that this one stands behind asks. The report counts what was read of `body`
-/// too; where there is no report, that work is in the scratch.
-///
-/// # Errors
-///
-/// [`LocalError::Stopped`] when the stop flag was set, and a spent budget as such: neither says that no
-/// wedge closes the gap. A defect of `flipped`.
-pub(crate) fn heal_by_wedge(
+/// The wedge of the face `face` of `body`, confirmed against it, or `None` ([`heal_by_wedge`]).
+fn confirmed(
     body: &Brep,
     face: FaceId,
     flipped: impl Fn(FaceId) -> Result<bool, LocalError>,
     tol: f64,
-    cx: &mut Cx<'_>,
-) -> Result<Option<Done<Deleted>>, LocalError> {
+    (budget, cx): (&mut Budget, &mut Cx<'_>),
+) -> Result<Option<Wedge>, LocalError> {
     let Some(f) = body.face(face) else {
         return Ok(None);
     };
     let Some(edges) = straight_edges(body, face) else {
         return Ok(None);
     };
-    let gap = match f.surface() {
-        Surface::Plane(pl) => {
-            let n = pl.frame().z().as_vec();
-            GapFace::Plane {
-                n: if flipped(face)? { -n } else { n },
-            }
-        }
-        Surface::Cylinder(q) => GapFace::Cylinder {
-            o: q.frame().origin(),
-            a: q.frame().z().as_vec(),
-            r: q.radius().mm(),
-            convex: (q.sense() == Sense::Forward) != flipped(face)?,
-        },
-        _ => return Ok(None),
+    let zone = body.resolution().zone_accuracy();
+    let Some(gap) = gap_face(f, flipped(face)?, budget, (zone, cx.stop))? else {
+        return Ok(None);
     };
     // The neighbours' planes, by face, so the wedge is the same on every run.
     let mut planes: BTreeMap<FaceId, FacePlane> = BTreeMap::new();
@@ -324,34 +386,56 @@ pub(crate) fn heal_by_wedge(
             return Ok(None);
         };
         for n in edge.fins().map(|x| x.face).filter(|&x| x != face) {
-            let Some(Surface::Plane(pl)) = body.face(n).map(scx_brep::Face::surface) else {
+            let Some(beside) = body.face(n) else {
                 return Ok(None);
             };
-            let z = pl.frame().z().as_vec();
-            planes.insert(
-                n,
-                FacePlane {
-                    face: n,
-                    n: z,
-                    d: z.dot(pl.frame().origin().to_vec()),
-                },
-            );
+            let Some((z, d)) = flat_of(beside, budget)? else {
+                return Ok(None);
+            };
+            planes.insert(n, FacePlane { face: n, n: z, d });
         }
     }
     let planes: Vec<FacePlane> = planes.into_values().collect();
     let Some(w) = wedge(edges, gap, &planes, tol) else {
         return Ok(None);
     };
-    let since = cx.scratch.unreported();
-    let mut budget = cx.budget();
     cx.rest_on_nets(body);
-    let fits = confirmed(body, &w, &mut budget, cx);
-    // noted as the tool's own look is ([`crate::plug::made`])
-    cx.scratch.note_charged(budget.used());
-    cx.scratch.note_unreported(budget.used());
-    if !fits? {
+    if !fits(body, &w, budget, cx)? {
         return Ok(None);
     }
+    Ok(Some(w))
+}
+
+/// The deletion of the one face `face` closed by its wedge, or `None` where the gap is not
+/// one face between two walls, its wedge does not confirm against the body, or the Boolean
+/// refuses (the caller keeps its refusal). Every neighbour must be a plane, as the
+/// pin's planar heal that this one stands behind asks, or a flat net (a spline copy of one).
+///
+/// The wedge is read off `body` and added to or taken from `at`: `body` itself, or what other wedges of
+/// it left, which still has the walls by their ids (a split keeps the id on one piece). The report counts
+/// what was read of `body`; where there is no report, that work is in the scratch.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] when the stop flag was set, and a spent budget as such: neither says that no
+/// wedge closes the gap. A defect of `flipped`.
+pub(crate) fn heal_by_wedge(
+    body: &Brep,
+    at: &Brep,
+    face: FaceId,
+    flipped: impl Fn(FaceId) -> Result<bool, LocalError>,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Wedged>, LocalError> {
+    let since = cx.scratch.unreported();
+    let mut budget = cx.budget();
+    let found = confirmed(body, face, flipped, tol, (&mut budget, cx));
+    // what was read of the body, whatever came of it, as the tool's own look is ([`crate::plug::made`])
+    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_unreported(budget.used());
+    let Some(w) = found? else {
+        return Ok(None);
+    };
     let Some((pts, rings)) = corners(&w.sides, tol) else {
         return Ok(None);
     };
@@ -373,7 +457,7 @@ pub(crate) fn heal_by_wedge(
     } else {
         BooleanOp::Subtract
     };
-    let done = match scx_boolean::boolean(body, &made.body, op, cx) {
+    let done = match scx_boolean::boolean(at, &made.body, op, cx) {
         Ok(done) => done,
         Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
         Err(e @ BooleanError::Exhausted { .. }) => return Err(LocalError::Boolean(e)),
@@ -383,7 +467,14 @@ pub(crate) fn heal_by_wedge(
     tool_faces_as(&mut changes, |g| side_face.get(&g).copied().flatten());
     let mut report = done.report.kind();
     report.work += cx.scratch.take_unreported(since);
-    Ok(Some(Done::new(done.body, changes, report)))
+    Ok(Some(Wedged {
+        done: Done::new(done.body, changes, report),
+        add: w.add,
+        solid: Prism {
+            sides: w.sides.iter().map(|&(n, d, _)| (n, d)).collect(),
+            pts,
+        },
+    }))
 }
 
 /// A Boolean's changes against a tool (operand 1) read as an edit of the body: a tool face
@@ -422,11 +513,51 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_make::Span;
-    use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
+
+    /// A prism on the corner at `at`, `size` along x and y, one high, turned by `turn` about z.
+    fn prism(at: [f64; 2], size: f64, turn: f64) -> Prism {
+        let (c, s) = (fmath::cos(turn), fmath::sin(turn));
+        let to = |x: f64, y: f64, z: f64| Point3::new(c * x - s * y, s * x + c * y, z);
+        let n = |x: f64, y: f64| Vec3::new(c * x - s * y, s * x + c * y, 0.0);
+        let ([x, y], r) = (at, core::f64::consts::FRAC_1_SQRT_2);
+        let sides = vec![
+            (n(-1.0, 0.0), -x),
+            (n(0.0, -1.0), -y),
+            (n(1.0, 1.0) * r, (x + y + size) * r),
+            (Vec3::new(0.0, 0.0, -1.0), 0.0),
+            (Vec3::new(0.0, 0.0, 1.0), 1.0),
+        ];
+        let ends = [[x, y], [x + size, y], [x, y + size]];
+        let pts = (ends.iter())
+            .flat_map(|&[x, y]| [to(x, y, 0.0), to(x, y, 1.0)])
+            .collect();
+        Prism { sides, pts }
+    }
+
+    /// Two wedges that share volume, one inside the other or across it, aren't apart. Two with a gap, or a side
+    /// in common, are, though their boxes meet once they are turned. Either may ask.
+    #[test]
+    fn two_wedges_are_apart_where_a_side_parts_them() {
+        for turn in [0.0, 0.3, 1.1] {
+            let a = prism([0.0, 0.0], 4.0, turn);
+            for (at, size, apart) in [
+                ([1.0, 1.0], 0.5, false),
+                ([-1.0, 1.0], 2.0, false),
+                ([0.0, 0.0], 4.0, false),
+                ([-2.0, 0.0], 2.0, true),
+                ([-3.0, 0.0], 2.0, true),
+                ([2.5, 2.5], 1.0, true),
+            ] {
+                let b = prism(at, size, turn);
+                let why = format!("{at:?} {size} {turn}");
+                assert_eq!([a.apart(&b, 1e-9), b.apart(&a, 1e-9)], [apart; 2], "{why}");
+            }
+        }
+    }
 
     fn plane(face: u32, n: [f64; 3], d: f64) -> FacePlane {
         FacePlane {
@@ -500,7 +631,7 @@ mod tests {
         let mut plain = PlainCx::new();
         let made = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc));
         let body = made.unwrap().body;
-        let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        let round = |f: &Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
         let face = body.faces().find(round).unwrap().id();
         (body, face)
     }
@@ -515,12 +646,12 @@ mod tests {
         let tol = doc.resolution().xsect().mm();
         let run = |limit| {
             let mut short = PlainCx::with_budget(limit);
-            heal_by_wedge(&body, face, |_| Ok(false), tol, &mut short.cx(&doc))
+            heal_by_wedge(&body, &body, face, |_| Ok(false), tol, &mut short.cx(&doc))
         };
         let mut limit = 0;
         let done = loop {
             match run(limit) {
-                Ok(done) => break done.unwrap(),
+                Ok(made) => break made.unwrap().done,
                 Err(e) => assert!(e.spent(), "{limit}: {e:?}"),
             }
             limit += 1;
@@ -547,7 +678,7 @@ mod tests {
         let run = |settings: Settings| {
             let mut scratch = Scratch::new();
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let healed = heal_by_wedge(&body, face, |_| Ok(false), tol, cx);
+            let healed = heal_by_wedge(&body, &body, face, |_| Ok(false), tol, cx);
             (healed, scratch.charged(), scratch.unreported())
         };
 
@@ -590,7 +721,7 @@ mod tests {
         let rest = union.report.work + scratch.unreported();
 
         let (healed, _, left) = run(settings);
-        assert_eq!(healed.unwrap().unwrap().report.work, looks + rest);
+        assert_eq!(healed.unwrap().unwrap().done.report.work, looks + rest);
         assert_eq!(left, 0);
         for limit in 0..looks {
             let (healed, charged, left) = run(Settings::new().with_budget(limit));

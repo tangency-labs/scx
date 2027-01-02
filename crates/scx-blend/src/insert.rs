@@ -2192,7 +2192,8 @@ pub enum InsertError {
         cause: scx_local::LocalError,
     },
     /// A corner face its rounds use up whole (row `PF8547`, [`crate::corner_face`]) was not
-    /// deleted ahead of the corner's rounds.
+    /// deleted ahead of the corner's rounds. Or a strip the ball passes over was (row `PF7802`), and
+    /// what closed over it still runs past a flat's outline once the blend is made.
     CornerFace {
         /// The face.
         face: FaceId,
@@ -8611,8 +8612,8 @@ fn past_flat(
     if let Some(edge) = found.picked {
         return Err(gone(edge));
     }
-    let deleted = scx_local::delete_picks_alone(body, &[found.flat], cx)
-        .map_err(|cause| crate::flat_corner::deleted(found.flat, cause))?;
+    let refused = |cause| crate::flat_corner::deleted(found.flat, cause);
+    let (deleted, left) = scx_local::delete_as_step(body, &[found.flat], cx).map_err(refused)?;
     let healed = deleted.body;
     // every pick is still the edge it was: live, whole, and none joined to it
     let edges = &deleted.changes.edges;
@@ -8638,6 +8639,7 @@ fn past_flat(
         corners,
         ends: _,
     } = blend_asked(&healed, &on, opts, earlier, cx)?;
+    left.hold(&done.body, &done.changes, cx).map_err(refused)?;
     let corners = made_corner::traced(corners, &deleted.changes);
     let (again, made): (Vec<_>, Vec<_>) = made.into_iter().partition(|m| m.ask == asks.len());
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
@@ -8752,8 +8754,8 @@ fn flat_corner(
     cx: &mut Cx<'_>,
     blend: impl FnOnce(&Brep, &[BlendAsk], &mut Cx<'_>) -> Result<Blended, InsertError>,
 ) -> Result<Blended, InsertError> {
-    let deleted = scx_local::delete_picks_alone(body, &[found.flat], cx)
-        .map_err(|cause| crate::flat_corner::deleted(found.flat, cause))?;
+    let refused = |cause| crate::flat_corner::deleted(found.flat, cause);
+    let (deleted, left) = scx_local::delete_as_step(body, &[found.flat], cx).map_err(refused)?;
     let mut draft = deleted.body.edit();
     draft.note_removed(found.removed);
     let (healed, noted) = draft
@@ -8773,6 +8775,8 @@ fn flat_corner(
         ends: _,
     } = blend(&healed, &on, cx)
         .map_err(|e| picked_named(e, &BTreeMap::from([(corner, found.edges[0])])))?;
+    // the sharp corner may run past a flat's outline until the blend cuts it (row PF13934)
+    left.hold(&done.body, &done.changes, cx).map_err(refused)?;
     for m in &mut made {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
         // the blend in the two picks' place answers for the first, the larger round's
@@ -8833,7 +8837,7 @@ fn corner_faces(
     };
     let on = flat.as_ref().map_or(body, |(flat, _)| flat);
     let faces: Vec<FaceId> = found.iter().map(|c| c.face).collect();
-    let deleted = scx_local::delete_picks_alone(on, &faces, cx).map_err(refused)?;
+    let (deleted, flats) = scx_local::delete_as_step(on, &faces, cx).map_err(refused)?;
     let mut draft = deleted.body.edit();
     for c in found {
         draft.note_removed(c.removed);
@@ -8848,6 +8852,7 @@ fn corner_faces(
         corners,
         ends: _,
     } = blend_asked(&healed, &left, opts, earlier, cx)?;
+    flats.hold(&done.body, &done.changes, cx).map_err(refused)?;
     for m in &mut made {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
     }
@@ -9943,13 +9948,23 @@ fn blend_unopened(
     }
     // a strip the ball passes over a crease, read before the blend: blended with the strip off
     // (row `PF7802`, pin #31776 and #36446)
-    if let Some((on, named)) = crate::passed_strip::ahead(body, asks, opts, &mut budget, cx)? {
+    if let Some((on, named, left)) = crate::passed_strip::ahead(body, asks, opts, &mut budget, cx)?
+    {
+        let beyond = on.face;
         let mut built = crate::split_support::blend_merged(on, opts, &mut budget, cx)?;
         for m in &mut built.made {
             if let Some(&(_, asked)) = named.iter().find(|(new, _)| *new == m.edge) {
                 m.edge = asked;
             }
         }
+        // the faces run on may pass a flat's outline until the blend cuts them (row PF13934)
+        cx.metered(&mut budget, |cx| {
+            left.hold(&built.done.body, &built.done.changes, cx)
+        })
+        .map_err(|cause| InsertError::CornerFace {
+            face: beyond,
+            cause,
+        })?;
         // that no contact lies on the strip is read at sections of the edge
         let mark = cx.scratch.owed_mark();
         cx.scratch.rest_on(Owed::RollSections);

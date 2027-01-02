@@ -73,6 +73,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::LocalError;
+use crate::delete::Flats;
 use crate::motion::TANGENT_ANGLE;
 use crate::nets_back::NetsRead;
 use crate::runs_on::Meter;
@@ -607,7 +608,32 @@ pub fn deleted<K>(
     moved: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, PassError> {
-    crate::delete::delete_once(body, faces, cx)
+    deleted_as(body, faces, moved, Flats::Read, cx)
+}
+
+/// [`deleted`] for an edit that goes on with the body and whose own result has every face's loops read
+/// ([`crate::delete_before_gate`]).
+///
+/// # Errors
+///
+/// Those of [`deleted`].
+pub fn deleted_before_gate<K>(
+    body: &Brep,
+    faces: &[FaceId],
+    moved: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, PassError> {
+    deleted_as(body, faces, moved, Flats::Left, cx)
+}
+
+fn deleted_as<K>(
+    body: &Brep,
+    faces: &[FaceId],
+    moved: &[FaceId],
+    flats: Flats,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, PassError> {
+    crate::delete::delete_once_as(body, faces, flats, cx)
         .map(Done::kind)
         .map_err(|e| match e {
             e @ (LocalError::Refused(_) | LocalError::Unsupported(_)) => {

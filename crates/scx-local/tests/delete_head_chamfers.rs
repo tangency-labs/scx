@@ -408,7 +408,8 @@ fn a_short_grant_or_a_stop_ends_a_head_s_deletion() {
 }
 
 /// Every other corner of a head, each a closure of its own beside those before it: the work grows
-/// with their number alone, all of it is asked of the grant, and one short of it is no body.
+/// with their number, and by a sixteenth at most with the depth of the tree their boxes are looked up
+/// in; all of it is asked of the grant, and one short of it is no body.
 #[test]
 fn every_other_corner_costs_the_same_however_many_there_are() {
     let used = [6, 12, 24].map(|n| {
@@ -444,7 +445,9 @@ fn every_other_corner_costs_the_same_however_many_there_are() {
         }
         full
     });
-    assert_eq!([used[1], used[2]], [2 * used[0], 4 * used[0]], "{used:?}");
+    for (one, two) in used.iter().zip(&used[1..]) {
+        assert!(*two <= 2 * one + one / 16, "{used:?}");
+    }
 }
 
 /// Half of a corner's chamfer, cut along a straight line of its cone as a seam in an imported file

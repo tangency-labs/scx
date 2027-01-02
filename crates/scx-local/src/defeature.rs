@@ -545,7 +545,11 @@ fn own_closed(
         &reach,
         strict,
         (rebuild, &[]),
-        (Facing::Either, crate::delete::Distances::Automatic),
+        (
+            Facing::Either,
+            crate::delete::Distances::Automatic,
+            crate::delete::Flats::Read,
+        ),
         cx,
     )?;
     Ok(if turned {

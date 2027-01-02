@@ -414,6 +414,7 @@ mod stands_beside_rounds;
 mod step_fillet;
 mod step_frames;
 mod step_landing;
+mod step_over_band;
 mod step_passes_its_flat;
 mod stops_at_an_end;
 mod swallowed_hollow;

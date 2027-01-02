@@ -47,7 +47,7 @@
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
-use scx_local::LocalError;
+use scx_local::{LeftFlats, LocalError};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::fmath;
 use scx_num::math::UnitVec3;
@@ -95,7 +95,7 @@ pub(crate) fn ahead(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<(Merged, Named)>, InsertError> {
+) -> Result<Option<(Merged, Named, LeftFlats)>, InsertError> {
     let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     if !asked.iter().any(|&e| curved(body, e))
         || !opts.setbacks.is_empty()
@@ -130,7 +130,7 @@ pub(crate) fn ahead(
     {
         return Ok(None);
     }
-    let without = match scx_local::delete_picks_alone(body, &taken, cx) {
+    let (without, left) = match scx_local::delete_as_step(body, &taken, cx) {
         Ok(done) => done,
         Err(LocalError::Stopped) => return Err(InsertError::Stopped),
         // no body without them: the blend answers on this one
@@ -194,6 +194,7 @@ pub(crate) fn ahead(
             face,
         },
         named,
+        left.from_start(),
     )))
 }
 

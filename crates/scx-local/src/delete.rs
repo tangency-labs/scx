@@ -80,6 +80,11 @@
 //!   surface is the one the meets are traced on and the one the face keeps; a refused
 //!   extension leaves the surface as it was. Edges on a continued or NURBS surface take
 //!   fitted pcurves.
+//! - **Past a flat's outline** (`PF13934`). A flat whose change comes near another edge of its own is
+//!   read once the body is made ([`eaten`]). Where the new corner lies past the flat's outline or over a
+//!   hole, each deleted face closes by its wedge instead ([`crate::wedge`]), which hangs over there; with
+//!   no such wedge it is [`DeleteRefusal::PastOutline`]. An operation that goes on with the body, and may
+//!   cut the corner away again, reads the flats on its own result ([`delete_as_step`]).
 //!
 //! The predicate of §2.6 (a closure through other faces needs the Boolean branch) is checked
 //! conservatively: a face outside `G` and `N` whose box meets the closing patch's box (the
@@ -162,7 +167,10 @@ mod chord;
 mod cut_edges;
 mod cut_flat;
 mod eaten;
-use eaten::{Bounds, bounds_region, eats_flat};
+use eaten::{Bounds, bounds_region, eats_flat, near_outlines, runs_past};
+mod step;
+use step::left_past;
+pub use step::{LeftFlats, delete_as_step, delete_before_gate, delete_faces_before_gate};
 mod end_panels;
 use end_panels::EndPanels;
 pub use end_panels::{ChordEnds, chord_ends, name_ends_left};
@@ -195,7 +203,8 @@ impl scx_brep::Located for DeleteRefusal {
             | Self::PatchEnclosesFace { face }
             | Self::IncompleteChain { face }
             | Self::BadReach { face }
-            | Self::Disconnected { face } => face.loci(),
+            | Self::Disconnected { face }
+            | Self::PastOutline { face } => face.loci(),
             Self::GapDoesNotClose { faces, .. }
             | Self::LoopNotPlanar { faces }
             | Self::LeavesUnderside { faces } => faces.loci(),
@@ -385,6 +394,13 @@ pub enum DeleteRefusal {
     LeavesUnderside {
         /// The undersides, ascending.
         faces: Vec<FaceId>,
+    },
+    /// The faces beside the deleted ones, run on until they meet, leave a flat face they stand on:
+    /// its loops would cross. So the sharp corner of a post lies past the rounded corner of the band
+    /// or plate under it, and would hang over the edge there.
+    PastOutline {
+        /// The flat face, as the body had it.
+        face: FaceId,
     },
 }
 
@@ -588,7 +604,8 @@ pub fn delete_picks_alone(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     let mut budget = cx.budget();
-    delete_named(body, faces, &BTreeMap::new(), &mut budget, cx)
+    let none = BTreeMap::new();
+    delete_named(body, faces, &none, Flats::Read, &mut budget, cx)
 }
 
 /// Whether another face of `body` stands where a deletion of `faces` together would heal: its
@@ -635,14 +652,19 @@ pub(crate) fn delete_once(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    delete_by(
-        body,
-        faces,
-        &BTreeMap::new(),
-        true,
-        (Rebuild::Extend, &[]),
-        cx,
-    )
+    delete_once_as(body, faces, Flats::Read, cx)
+}
+
+/// [`delete_once`], its flats read or left as `flats` says.
+pub(crate) fn delete_once_as(
+    body: &Brep,
+    faces: &[FaceId],
+    flats: Flats,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let (none, extend) = (BTreeMap::new(), (Rebuild::Extend, &[][..]));
+    let facing = (Facing::Out, Distances::Automatic, flats);
+    delete_facing(body, faces, &none, true, extend, facing, cx).map(|(done, _)| done)
 }
 
 /// [`delete_faces`] with each face of `reach` grown at most that far (`PT39`, the pin's
@@ -667,7 +689,7 @@ pub fn delete_faces_within(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     told_if_refused(cx, |budget, cx| {
-        delete_with_caps(body, faces, reach, budget, cx)
+        delete_all(body, faces, reach, Flats::Read, budget, cx)
     })
 }
 
@@ -687,17 +709,18 @@ fn told_if_refused<R>(
     made
 }
 
-/// [`delete_faces_within`] on `budget`.
-fn delete_with_caps(
+/// [`delete_faces_within`] on `budget`, its flats read or left as `flats` says.
+fn delete_all(
     body: &Brep,
     faces: &[FaceId],
     reach: &BTreeMap<FaceId, Length>,
+    flats: Flats,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     if !reach.is_empty() {
         // a reach holds the faces that would close over an end, so nothing more goes
-        return delete_named(body, faces, reach, budget, cx);
+        return delete_named(body, faces, reach, flats, budget, cx);
     }
     // A chamfer between two tubes goes with the caps it ends in where they turn tangent (row PF9744), each
     // one said; the picks stay what was asked.
@@ -712,7 +735,7 @@ fn delete_with_caps(
     let all: Vec<FaceId> = (faces.iter().copied())
         .chain(caps.iter().map(|c| c.face))
         .collect();
-    let mut done = delete_ending(body, &all, &ends, budget, cx)
+    let mut done = delete_ending(body, &all, &ends, flats, budget, cx)
         .map_err(|e| tips::named(body, &ends.with(faces), &caps, e))?;
     if let Some(c) = caps.iter().find(|c| !tips::closed_at(body, &done.body, c)) {
         let (face, by) = (c.face, c.by);
@@ -740,7 +763,7 @@ pub fn delete_picks_and_ends(
         let ends = counted(budget, cx, |b, stop| {
             EndPanels::of(body, faces, &[], b, stop)
         })?;
-        delete_ending(body, faces, &ends, budget, cx)
+        delete_ending(body, faces, &ends, Flats::Read, budget, cx)
     })
 }
 
@@ -762,6 +785,7 @@ fn delete_ending(
     body: &Brep,
     faces: &[FaceId],
     ends: &EndPanels,
+    flats: Flats,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
@@ -775,7 +799,7 @@ fn delete_ending(
     {
         return Err(end_panels::stays(stays));
     }
-    match delete_named(body, &gone, &BTreeMap::new(), budget, cx) {
+    match delete_named(body, &gone, &BTreeMap::new(), flats, budget, cx) {
         Ok(done) => {
             // the other gaps of the pick close, and have no cause of their own to tell
             let lost = match left {
@@ -801,6 +825,7 @@ fn delete_named(
     body: &Brep,
     faces: &[FaceId],
     reach: &BTreeMap<FaceId, Length>,
+    flats: Flats,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
@@ -811,7 +836,7 @@ fn delete_named(
             reach,
             true,
             (Rebuild::Extend, &[]),
-            (Facing::Out, Distances::Shorter),
+            (Facing::Out, Distances::Shorter, flats),
             cx,
         )
     });
@@ -837,7 +862,7 @@ pub(crate) fn delete_by(
         reach,
         strict,
         rebuild,
-        (Facing::Out, Distances::Automatic),
+        (Facing::Out, Distances::Automatic, Flats::Read),
         cx,
     )
     .map(|(done, _)| done)
@@ -853,6 +878,16 @@ pub(crate) enum Distances {
     Automatic,
     /// The automatic distance, then the shorter ones.
     Shorter,
+}
+
+/// Whether the flats a closure changes near their own outline are read on the made body (row
+/// `PF13934`, [`eaten::near_outlines`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flats {
+    /// They are, and one whose loops cross is closed another way or refused.
+    Read,
+    /// They are left to the caller, which goes on with the body ([`delete_as_step`]).
+    Left,
 }
 
 /// Which way the body a closure leaves may face.
@@ -875,7 +910,7 @@ pub(crate) fn delete_facing(
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
     rebuild: (Rebuild, &[(EdgeId, Rebuild)]),
-    facing: (Facing, Distances),
+    facing: (Facing, Distances, Flats),
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
     // the notes of the operations run inside the closures (the trims' sections and splits,
@@ -893,7 +928,7 @@ fn closed_facing(
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
     (rebuild, loops): (Rebuild, &[(EdgeId, Rebuild)]),
-    (facing, distances): (Facing, Distances),
+    (facing, distances, flats): (Facing, Distances, Flats),
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
     for (&f, l) in reach {
@@ -956,7 +991,7 @@ fn closed_facing(
             reach,
             strict,
             (rebuild, loops),
-            (facing, distances),
+            (facing, distances, flats),
             cx,
         );
     }
@@ -968,6 +1003,12 @@ fn closed_facing(
     // the loops it leaves to be checked once built.
     let made = plan(&mut work, &gone, reach, strict, (rebuild, loops), cx)
         .map_err(lift)
+        .and_then(|mut plan| {
+            if flats == Flats::Read {
+                near_outlines(&mut work, &mut plan)?;
+            }
+            Ok(plan)
+        })
         .and_then(
             |plan| match apply(body, &gone, &plan, facing, work.budget, cx) {
                 Ok(made) => {
@@ -978,7 +1019,8 @@ fn closed_facing(
                             break;
                         }
                     }
-                    for &n in plan.rings.iter().filter(|n| !plan.apart.contains_key(n)) {
+                    let rails = plan.rings.iter().filter(|n| !plan.apart.contains_key(n));
+                    for &n in rails {
                         if crossed.is_some() {
                             break;
                         }
@@ -997,11 +1039,16 @@ fn closed_facing(
                         }
                         match read {
                             Bounds::Region => {}
-                            Bounds::Crossed => crossed = Some((n, None, true)),
+                            Bounds::Crossed | Bounds::Pinched => crossed = Some((n, None, true)),
                             Bounds::Unread => {
                                 return Err(DeleteUnsupported::UnreadOutline { face: n }.into());
                             }
                         }
+                    }
+                    if crossed.is_none()
+                        && let Some(face) = runs_past(&mut work, (&made.0, &made.1), &plan.near)?
+                    {
+                        return Err(DeleteRefusal::PastOutline { face }.into());
                     }
                     match crossed {
                         None => {
@@ -1052,9 +1099,11 @@ fn closed_facing(
                 let mut one = gone.iter().copied();
                 if let (Some(face), None) = (one.next(), one.next())
                     && matches!(e, LocalError::Refused(_))
-                    && let Some(done) = crate::wedge::heal_by_wedge(body, face, flipped, tol, cx)?
+                    && let Some(w) =
+                        crate::wedge::heal_by_wedge(body, body, face, flipped, tol, cx)?
+                    && (flats == Flats::Left || left_past(body, &w.done, cx)?.is_none())
                 {
-                    return Ok((done, false));
+                    return Ok((w.done, false));
                 }
                 if let Some(done) = crate::plug::heal_by_plug(body, &gone, flipped, tol, cx)? {
                     return Ok((done, false));
@@ -1066,6 +1115,20 @@ fn closed_facing(
                 }
                 e => e,
             });
+        }
+        // The closed corner leaves a flat it stands on: each face between two walls closes by its
+        // wedge, which hangs over the flat's edge there. Where its corner only comes up to that edge, the
+        // body made may still have loops that touch, so it is read as well.
+        Err(e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::PastOutline { .. }))) => {
+            let extend = rebuild == Rebuild::Extend && loops.iter().all(|l| l.1 == Rebuild::Extend);
+            if extend
+                && (reach.is_empty() || !strict)
+                && let Some(done) = wedged_in_turn(body, &gone, tol, cx)?
+                && left_past(body, &done, cx)?.is_none()
+            {
+                return Ok((done, false));
+            }
+            return Err(e);
         }
         Err(e @ LocalError::Unsupported(_)) => {
             return Err(incomplete_chain(body, &gone, work.budget, cx)?.map_or(e, Into::into));
@@ -1088,6 +1151,65 @@ fn closed_facing(
         ),
         turned,
     ))
+}
+
+/// The deletion of `gone`, no two of them sharing an edge, each closed by its own wedge
+/// ([`crate::wedge::heal_by_wedge`]). `None` where one of them has no wedge, and nothing is deleted
+/// then. solidcore closes a single face so and refuses several, though it takes the same ones one
+/// after the other.
+///
+/// Every wedge is read off `body`, not off what the ones before left, so that the order decides
+/// nothing: wedges that are all added, or all taken away, give one solid whichever goes first. One
+/// added where another is taken away would not, and is `None`; two that meet in a face, an edge or a
+/// corner are no such pair.
+// perf: PF13934: a Boolean for each face, where the closure of them all together left an outline.
+fn wedged_in_turn(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Deleted>>, LocalError> {
+    let mut budget = cx.budget();
+    let mut looks = 0;
+    let apart = pieces_by(body, gone, &mut |n| {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        looks += n;
+        Ok(budget.charge(n).map_err(CurveError::Exhausted)?)
+    });
+    cx.scratch.note_charged(looks);
+    if apart?.into_values().collect::<BTreeSet<_>>().len() != gone.len() {
+        return Ok(None);
+    }
+    let flipped = |f| out_reversed(body, f);
+    let mut made: Option<Done<Deleted>> = None;
+    // the wedges taken away, and those added
+    let mut solids: [Vec<crate::wedge::Prism>; 2] = [Vec::new(), Vec::new()];
+    for &f in gone {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        let at = made.as_ref().map_or(body, |d| &d.body);
+        let healed = cx.metered(&mut budget, |cx| {
+            crate::wedge::heal_by_wedge(body, at, f, flipped, tol, cx)
+        })?;
+        let Some(crate::wedge::Wedged { done, add, solid }) = healed else {
+            return Ok(None);
+        };
+        let [cut, added] = &mut solids;
+        let (own, other) = if add { (added, cut) } else { (cut, added) };
+        for o in other.iter() {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            cx.scratch.note_charged(1);
+            budget.charge(1).map_err(CurveError::Exhausted)?;
+            if !o.apart(&solid, tol) {
+                return Ok(None);
+            }
+        }
+        own.push(solid);
+        made = Some(match made {
+            None => done,
+            Some(was) => was.then(done),
+        });
+    }
+    Ok(made)
 }
 
 /// The work a deletion plans in: nothing known yet, the heal held in the world frame.
@@ -1251,7 +1373,7 @@ fn delete_groups(
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
     rebuild: (Rebuild, &[(EdgeId, Rebuild)]),
-    facing: (Facing, Distances),
+    facing: (Facing, Distances, Flats),
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
     let mut made: Option<Done<Deleted>> = None;
@@ -1563,6 +1685,9 @@ struct Plan {
     /// The flats a ring's or a band's new rail may eat into ([`eats_flat`]), judged as `apart`'s caps
     /// are; one whose loops cannot be read is refused by that name.
     rings: BTreeSet<FaceId>,
+    /// The flats another closure changes near an edge of their own that stays ([`near_outlines`]),
+    /// judged as `rings` are and refused by their own name ([`DeleteRefusal::PastOutline`]).
+    near: BTreeSet<FaceId>,
     /// Neighbours whose loops change shape.
     touched: BTreeSet<FaceId>,
     /// Gap edges kept: each becomes the seam between two neighbours on one surface.
@@ -4788,9 +4913,19 @@ fn cycles(bounds: &[Bound]) -> Result<Vec<Vec<Bound>>, LocalError> {
 /// The deleted faces in pieces joined by shared edges, each face's piece number (pieces by
 /// their lowest face).
 fn pieces(body: &Brep, gone: &BTreeSet<FaceId>) -> Result<BTreeMap<FaceId, usize>, LocalError> {
+    pieces_by(body, gone, &mut |_| Ok(()))
+}
+
+/// [`pieces`], `charge` asked for a unit before each face and each use is read.
+fn pieces_by(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    charge: &mut impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<BTreeMap<FaceId, usize>, LocalError> {
     let mut piece: BTreeMap<FaceId, usize> = BTreeMap::new();
     let mut next = 0;
     for &start in gone {
+        charge(1)?;
         if piece.contains_key(&start) {
             continue;
         }
@@ -4799,6 +4934,7 @@ fn pieces(body: &Brep, gone: &BTreeSet<FaceId>) -> Result<BTreeMap<FaceId, usize
         while let Some(f) = stack.pop() {
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
             for u in face.uses() {
+                charge(1)?;
                 let e = u.record().edge;
                 let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
                 for fin in edge.fins() {
