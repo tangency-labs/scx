@@ -46,7 +46,21 @@ fn a_laminate_says_the_same_in_each_unit() {
         assert!(a.iter().zip(&b).all(|(a, b)| near(*a, *b)), "{a:?} {b:?}");
         let found = powers(&first, &ex, unit.mm());
         if unit == LengthUnit::Inch {
-            assert_eq!(lines(&found), [""; 0]);
+            assert_eq!(
+                lines(&found),
+                [
+                    "CARTESIAN_POINT 1: 1",
+                    "DIRECTION 1: 0",
+                    "INTEGER_REPRESENTATION_ITEM 1: 0",
+                    "MEASURE_REPRESENTATION_ITEM 1 AREA_MEASURE: 2",
+                    "MEASURE_REPRESENTATION_ITEM 1 LENGTH_MEASURE: 1",
+                    "MEASURE_REPRESENTATION_ITEM 1 PLANE_ANGLE_MEASURE: 0",
+                    "MEASURE_REPRESENTATION_ITEM 1 POSITIVE_RATIO_MEASURE: 0",
+                    "RATIO_MEASURE_WITH_UNIT 0 RATIO_MEASURE: 0",
+                    "UNCERTAINTY_MEASURE_WITH_UNIT 0 LENGTH_MEASURE: 1",
+                    "VECTOR 2: 1",
+                ]
+            );
         }
     }
 }

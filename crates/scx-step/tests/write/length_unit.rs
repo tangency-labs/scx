@@ -219,7 +219,28 @@ fn an_assembly_with_every_record_says_the_same_in_each_unit() {
         // Every number of the file followed the unit, or is none of a length.
         let found = powers(&first, &ex, size);
         if unit == LengthUnit::Inch {
-            assert_eq!(lines(&found), [""; 0]);
+            assert_eq!(
+                lines(&found),
+                [
+                    "CARTESIAN_POINT 1: 1",
+                    "CIRCLE 2: 1",
+                    "COLOUR_RGB 1: 0",
+                    "COLOUR_RGB 2: 0",
+                    "CYLINDRICAL_SURFACE 2: 1",
+                    "DIRECTION 1: 0",
+                    "INTEGER_REPRESENTATION_ITEM 1: 0",
+                    "LENGTH_MEASURE_WITH_UNIT 0 LENGTH_MEASURE: 1",
+                    "MEASURE_REPRESENTATION_ITEM 1 AREA_MEASURE: 2",
+                    "MEASURE_REPRESENTATION_ITEM 1 LENGTH_MEASURE: 1",
+                    "MEASURE_REPRESENTATION_ITEM 1 POSITIVE_RATIO_MEASURE: 0",
+                    "MEASURE_REPRESENTATION_ITEM 1 VOLUME_MEASURE: 3",
+                    "MEASURE_WITH_UNIT 0 LENGTH_MEASURE: 1",
+                    "MEASURE_WITH_UNIT 0 PLANE_ANGLE_MEASURE: 0",
+                    "SURFACE_STYLE_TRANSPARENT 0: 0",
+                    "UNCERTAINTY_MEASURE_WITH_UNIT 0 LENGTH_MEASURE: 1",
+                    "VECTOR 2: 1",
+                ]
+            );
         }
     }
 }
@@ -290,7 +311,39 @@ fn drawings_meshes_and_scans_follow_the_unit() {
         let ex = file(unit);
         let found = powers(&first, &ex, size);
         if unit == LengthUnit::Inch {
-            assert_eq!(lines(&found), [""; 0]);
+            assert_eq!(
+                lines(&found),
+                [
+                    "ANNOTATION_PLACEHOLDER_OCCURRENCE_WITH_LEADER_LINE 4: 1",
+                    "APLL_POINT 1: 1",
+                    "APLL_POINT_WITH_SURFACE 1: 1",
+                    "CARTESIAN_POINT 1: 1",
+                    "CIRCLE 2: 1",
+                    "COLOUR_RGB 1: 0",
+                    "COLOUR_RGB 2: 0",
+                    "COLOUR_RGB 3: 0",
+                    "COORDINATES_LIST 2: 1",
+                    "CURVE_STYLE 2 POSITIVE_LENGTH_MEASURE: 1",
+                    "CYLINDRICAL_SURFACE 2: 1",
+                    "DIRECTION 1: 0",
+                    "INTEGER_REPRESENTATION_ITEM 1: 0",
+                    "LENGTH_MEASURE_WITH_UNIT 0 LENGTH_MEASURE: 1",
+                    "MEASURE_REPRESENTATION_ITEM 1 AREA_MEASURE: 2",
+                    "MEASURE_REPRESENTATION_ITEM 1 VOLUME_MEASURE: 3",
+                    "MEASURE_WITH_UNIT 0 LENGTH_MEASURE: 1",
+                    "PLANAR_BOX 1: 1",
+                    "PLANAR_BOX 2: 1",
+                    "POINT_CLOUD_DATASET 1: 1",
+                    "REAL_REPRESENTATION_ITEM 1: 0",
+                    "SCANNER_BASIC_PROPERTIES 3: 1",
+                    "TRIANGULATED_FACE 3: 0",
+                    "TRIMMED_CURVE 2 PARAMETER_VALUE: 0",
+                    "TRIMMED_CURVE 3 PARAMETER_VALUE: 0",
+                    "UNCERTAINTY_MEASURE_WITH_UNIT 0 LENGTH_MEASURE: 1",
+                    "VECTOR 2: 1",
+                    "VIEW_VOLUME 2: 1",
+                ]
+            );
         }
         let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
         close(measure(&imp.built[0].body).0, measure(&body).0, 1e-9);
