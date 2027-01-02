@@ -182741,8 +182741,9 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   lump or void, is shown by enclosures to keep the resolution or more from the flat and from what was cut off (`Cut::clears`): below the flat, or
   apart from a box over the two, or on a surface that misses that box. Exactly the resolution stays (D190). What is not shown keeps its refusal.
   What is thinner by more than the rounding is refused. The gap is read about a corner of the flat, and along each axis only the rounding of the numbers
-  that axis is read from is given off: some 1e-13 mm on a part of a few centimetres, nothing more for a place far out along the flat, and 4e-9 mm for
-  one 9e6 mm out along the gap, where the coordinates themselves are rounded to 2e-9.
+  that axis is read from is given off: some 1e-13 mm on a part of a few centimetres, nothing more for a place far out along the flat, and for a
+  place far out along the gap half the spacing of the doubles there for each of the two stored heights, 1.9e-9 mm in all at 9e6. A gap that is still
+  short with that is refused.
 - **Faces that end on the flat (01-02)** touch it, so they are asked something else (`delete/one_side.rs`). The one cylinder, cone or sphere whose
   section the rim is meets the plane nowhere else. Any other face, a torus, a net or a procedural one alike, must climb to the flat wherever it is
   nearer than the resolution or past it: one of the height's two slopes over the parameters keeps its sign there, shown by enclosures, and its other

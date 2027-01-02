@@ -231,6 +231,12 @@ fn most_along(dirs: &[(Vec3, f64)], z: Vec3) -> Option<Vec3> {
     dirs.get(best.1).map(|d| d.0)
 }
 
+/// How far the next double lies from each coordinate of `v`, away from zero.
+pub(super) fn spacing(v: Vec3) -> Vec3 {
+    let of = |x: f64| x.abs().next_up() - x.abs();
+    Vec3::new(of(v.x), of(v.y), of(v.z))
+}
+
 /// A rotation about a point and its inverse.
 #[derive(Debug, Clone, Copy)]
 struct Turn {
@@ -634,10 +640,10 @@ impl Held {
     ///
     /// An axis sums the three parts of a difference from the point, each rounded a few times, so the
     /// sum is off by no more than a few units in the last place of the parts' sizes: 64 are taken. The
-    /// stored coordinates are themselves rounded, by half a unit in their last place, wherever
-    /// the point is: for two of them one unit of the point's own part along the axis. Counted by reading,
-    /// as [`Held::drift`].
-    pub(super) fn slack(&self, reach: Vec3) -> [f64; 3] {
+    /// stored coordinates are themselves rounded, each by half the spacing of the doubles where it lies:
+    /// those of the point, and those of the other place, whose spacings `other` holds. Counted by
+    /// reading, as [`Held::drift`].
+    pub(super) fn slack(&self, reach: Vec3, other: Vec3) -> [f64; 3] {
         let Some(t) = self.into else {
             return [self.drift(reach.x + reach.y + reach.z); 3];
         };
@@ -646,8 +652,8 @@ impl Held {
         let [x, y, z] = axes;
         // the sizes of the world's coordinates of what lies within `reach`, about the point
         let near = x * reach.x + y * reach.y + z * reach.z;
-        let stored = size(t.from);
-        axes.map(|a| f64::EPSILON * (64.0 * a.dot(near) + 2.0 * a.dot(stored)))
+        let stored = (spacing(t.from) + other) * 0.5;
+        axes.map(|a| 64.0 * f64::EPSILON * a.dot(near) + a.dot(stored))
     }
 
     /// The box in the frame of face `face`: its stored box in world coordinates; in a turned

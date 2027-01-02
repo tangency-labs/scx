@@ -691,7 +691,8 @@ fn moved(b: &Brep, by: &Affine) -> Brep {
 }
 
 /// A gap is what it is wherever the part stands: a place far out along the flat gives nothing off, and one
-/// far out along the gap no more than the coordinates are rounded there, which is 2e-9 at 9e6.
+/// far out along the gap half the spacing of the doubles for each of the two heights, 1.9e-9 in all at
+/// 9e6.
 #[test]
 fn a_part_far_out_keeps_the_same_resolution() {
     let to = |x: f64, y: f64, z: f64| Affine::translation(Vec3::new(x, y, z));
@@ -704,13 +705,17 @@ fn a_part_far_out_keeps_the_same_resolution() {
         to(0.0, 9e6, 0.0),
         to(0.0, 0.0, 1e5),
         to(0.0, 0.0, 9e6),
+        to(0.0, 0.0, -9e6),
+        to(0.0, 0.0, 16_777_200.0),
         slant.unwrap(),
     ];
-    for gap in [8e-6, 9e-6, 9.9e-6, 9.99e-6, 9.999e-6, 1e-5] {
+    for gap in [
+        8e-6, 9e-6, 9.9e-6, 9.99e-6, 9.994e-6, 9.995e-6, 9.997e-6, 9.999e-6, 1e-5,
+    ] {
         let home = domed_less(&round_bore(20.0, 14.0 - gap));
         for (i, by) in places.iter().enumerate() {
-            // the last thinner gap is less than a unit in the last place of 9e6 off the resolution
-            if i == 6 && gap == 9.999e-6 {
+            // closer to the resolution than the spacing out there
+            if (6..9).contains(&i) && gap == 9.999e-6 {
                 continue;
             }
             let b = moved(&home, by);

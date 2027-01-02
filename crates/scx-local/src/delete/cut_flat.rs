@@ -45,6 +45,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 
+use super::held::spacing;
 use super::{
     Bound, DeleteUnsupported, Deleted, Distances, Facing, Held, Rebuild, Work, bound_use, bounds,
     counted, cycles, delete_facing, edges_box, face_points, gap_face, interrupted, misses_boxes,
@@ -286,7 +287,7 @@ impl<'a> Cut<'a> {
                 }
                 continue;
             }
-            let need = |h: Held, a: &Extent3d, b: &Extent3d| least(res.zone().mm(), h, a, b);
+            let need = |h: Held, a: &Extent3d, b: &Extent3d| least(res.zone().mm(), h, f, a, b);
             let by = need(held, &own, &whole);
             if own.max().z < level - by.z || parted(&own, &whole, by) {
                 continue;
@@ -336,7 +337,7 @@ impl<'a> Cut<'a> {
         interrupted::pay_face(work, f)?;
         let (_, whole) = self.boxes(held, work)?;
         let own = tight(work.body, held, f)?;
-        let [slack, ..] = held.slack(reach(&own, &whole));
+        let [slack, ..] = held.slack(reach(&own, &whole), stored(held, f, &own));
         Ok(own.min().x >= whole.max().x - slack)
     }
 
@@ -364,7 +365,7 @@ impl<'a> Cut<'a> {
             flat: self.flat,
             up: if over { -self.up } else { self.up },
             held,
-            need: least(work.res.zone().mm(), held, own, flat).z,
+            need: least(work.res.zone().mm(), held, f, own, flat).z,
         };
         if side.holds(f, work)? {
             return Ok(true);
@@ -380,7 +381,7 @@ impl<'a> Cut<'a> {
         let held = Held::about(self.from, [m, y, m.cross(y)]);
         self.pay(work)?;
         let flat = edges_box(work.body, held, &self.sides)?;
-        let [mut slack, ..] = held.slack(reach(&flat, &flat));
+        let [mut slack, ..] = held.slack(reach(&flat, &flat), spacing(p.frame().origin().to_vec()));
         for u in &self.sides {
             interrupted::pay(work)?;
             let e = work
@@ -441,15 +442,40 @@ fn face_box(held: Held, f: Face<'_>) -> Result<Extent3d, LocalError> {
     Ok(whole.and_then(|w| w.intersect(own)).unwrap_or(own))
 }
 
-/// What the boxes `a` and `b` of the frame `held` stand apart by at least along each axis where what
+/// What the box `a` of `f` and the box `b`, both of the frame `held`, stand apart by at least along each axis where what
 /// they hold is `zone` apart there: less by the rounding of the numbers that axis is read from
 /// ([`Held::slack`]), some 1e-13 mm on a part of a few centimetres. Where that rounding is no small part
 /// of the resolution the gap is not told from a thinner one, and the rounding is asked on top.
-fn least(zone: f64, held: Held, a: &Extent3d, b: &Extent3d) -> Vec3 {
+fn least(zone: f64, held: Held, f: Face<'_>, a: &Extent3d, b: &Extent3d) -> Vec3 {
     let [x, y, z] = held
-        .slack(reach(a, b))
+        .slack(reach(a, b), stored(held, f, a))
         .map(|s| if s <= zone * TOLD { zone - s } else { zone + s });
     Vec3::new(x, y, z)
+}
+
+/// The spacing of the doubles at the coordinates `f` is stored by, whose box in the frame `held` is `own`:
+/// at the origin of its surface, and no more than where its box is farthest out, as a wall's origin may
+/// lie far along it. A surface with no such origin is stored by points round it, so there it is the
+/// spacing where the box is nearest to zero.
+fn stored(held: Held, f: Face<'_>, own: &Extent3d) -> Vec3 {
+    let corners = held.corners(own).map(|p| spacing(p.to_vec()));
+    let of = |pick: fn(f64, f64) -> f64| {
+        corners
+            .into_iter()
+            .reduce(|a, b| Vec3::new(pick(a.x, b.x), pick(a.y, b.y), pick(a.z, b.z)))
+    };
+    let origin = match f.surface() {
+        Surface::Plane(s) => s.frame().origin(),
+        Surface::Cylinder(s) => s.frame().origin(),
+        Surface::Cone(s) => s.frame().origin(),
+        Surface::Sphere(s) => s.frame().origin(),
+        Surface::Torus(s) => s.frame().origin(),
+        _ => return of(f64::min).unwrap_or(Vec3::new(0.0, 0.0, 0.0)),
+    };
+    let (at, far) = (spacing(origin.to_vec()), of(f64::max));
+    far.map_or(at, |far| {
+        Vec3::new(at.x.min(far.x), at.y.min(far.y), at.z.min(far.z))
+    })
 }
 
 /// Whether `a` and `b` stand apart by `by` along one axis, each measured with its own.
