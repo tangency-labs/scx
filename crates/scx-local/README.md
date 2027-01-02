@@ -61,6 +61,8 @@ conical strip between two faces that would meet in a sharp edge, so imported and
   `MoveRefusal::ChamferSize`.
 - `MovedChamfers::KeepPlane`: it stays in its plane and gets wider or narrower. So it did before there was a choice,
   and a move saved then holds this one.
+  It has no effect on a chain of chamfers stored as blends, as one round a leaning corner is: Move Face in scx-offset
+  makes that again at its size whatever is chosen.
 
 Save the choice by its `code()`. To make a saved move again, start from `MoveOptions::as_saved()` and put the saved
 choices on top. A `PastEnd` or an `AtPlate` passed alone leaves chamfers in their planes, so a caller that knows nothing of

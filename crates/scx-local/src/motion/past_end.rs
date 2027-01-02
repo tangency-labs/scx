@@ -71,9 +71,10 @@ pub enum MovedChamfers {
     /// it is never left in its plane instead.
     #[default]
     KeepSize,
-    /// A flat or conical strip stays where it is, and gets wider or narrower, as it did before there was a choice. A
-    /// chain of chamfers stored as blends, as round a leaning corner, is no such strip: the moves that carry blends on
-    /// make it again at its size, here too.
+    /// A flat or conical strip stays where it is, and gets wider or narrower, as it did before there was a choice.
+    ///
+    /// **It has no effect on a chain of chamfers that is stored as blends**, as one round a leaning corner is: Move Face
+    /// (`scx_offset::direct`) makes such a chain again at its size whatever is chosen here.
     KeepPlane,
 }
 
