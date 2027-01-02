@@ -1210,17 +1210,17 @@ fn take_off(
         outer,
         middle,
         inner,
-    } = stop::layers(body, &carried, cx)?;
+    } = stop::layers(body, &carried, &mut budget, cx)?;
     // The end triangles of nested bevels stay until their own layer.
     // Refuse an explicitly picked triangle before any layer is removed.
-    let between = with_ends(body, &middle, faces, cx)?;
-    let inside = with_ends(body, &inner, faces, cx)?;
+    let between = with_ends(body, &middle, faces, &mut budget, cx)?;
+    let inside = with_ends(body, &inner, faces, &mut budget, cx)?;
     if let Some(&end) = between.iter().find(|id| inside.contains(id)) {
         return Err(unsupported(end, BlendWhy::Supports));
     }
     let mut gone = swept_ends(body, &outer);
     stop::include(body, &outer, faces, &mut gone)?;
-    flat_end::include(body, &outer, faces, &mut gone, cx)?;
+    flat_end::include(body, &outer, faces, &mut gone, &mut budget, cx)?;
     // The upright round of two that meet runs up to the cap and the rim round ends on it: the
     // flat's own move would swap which of them passes the other, and is not built (row PF7933).
     let swaps = |b: &Brep, rounds: &[Carried], gone: &[FaceId]| {
@@ -1286,11 +1286,12 @@ fn with_ends(
     body: &Brep,
     layer: &[Carried],
     picks: &[FaceId],
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
     let mut ids = layer.iter().map(|c| c.face).collect();
     stop::include(body, layer, picks, &mut ids)?;
-    flat_end::include(body, layer, picks, &mut ids, cx)?;
+    flat_end::include(body, layer, picks, &mut ids, budget, cx)?;
     Ok(ids)
 }
 
@@ -1570,11 +1571,12 @@ fn apply_turn<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
+    let mut ends = cx.budget();
     let stop::Layers {
         outer,
         middle,
         inner,
-    } = stop::layers(body, carried, cx)?;
+    } = stop::layers(body, carried, &mut ends, cx)?;
     let laid = (bridges, Offsetting::Faces, mixed_patch);
     let mut out = rebuild(
         body,
@@ -1592,11 +1594,11 @@ fn apply_turn<K>(
             // perf: each layer is a removal of its own. Where the walls are nets its cut can take
             // minutes in scx-boolean's edge and face contacts: seen on a block with four blends
             // in a chain, an edit that was refused at once while the bevel's size was misread.
-            let inside = with_ends(body, &inner, &[], cx)?;
+            let inside = with_ends(body, &inner, &[], &mut ends, cx)?;
             if middle.is_empty() {
                 return strip(stock, &inner, &inside, cx, step).map(Some);
             }
-            let between = with_ends(body, &middle, &[], cx)?;
+            let between = with_ends(body, &middle, &[], &mut ends, cx)?;
             strip(stock, &middle, &between, cx, |base, cx| {
                 strip(base, &inner, &inside, cx, step).map(Some)
             })
@@ -1604,7 +1606,7 @@ fn apply_turn<K>(
         },
     )?;
     for c in carried {
-        stop::restore(body, c, &mut out, cx)?;
+        stop::restore(body, c, &mut out, &mut ends, cx)?;
         let mut found = false;
         for id in out.changes.faces.kept(c.face) {
             let Some(face) = out.body.face(id) else {
@@ -1626,6 +1628,7 @@ fn apply_turn<K>(
             return Err(unsupported(c.face, BlendWhy::NoEdge));
         }
     }
+    out.report = out.report.plus_work(ends.used());
     Ok(out)
 }
 
@@ -1869,7 +1872,7 @@ fn heal_with(
         .ok_or_else(lost)?;
     // The rims must be off already. Where a blend stands on one of them
     // only that blend is, and the heal below would meet the round itself.
-    if !stop::layers(body, &turn.carried, cx)?.inner.is_empty() {
+    if !(stop::layers(body, &turn.carried, &mut budget, cx)?.inner).is_empty() {
         return Err(unsupported(wall, BlendWhy::Chain));
     }
     let mut patches = Vec::new();

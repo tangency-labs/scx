@@ -15,12 +15,13 @@ use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -416,4 +417,23 @@ fn a_nurbs_hole_through_the_round_is_drilled_up_to_the_moved_top() {
         "volume {v:.13}, want {want:.13}, retried {}",
         retried(&got.body)
     );
+}
+
+/// The work that move says is the least limit that makes it: the looks for the hole and the net of its wall
+/// are in it, and a wall left unread for want of budget is not a move without a hole.
+#[test]
+fn a_nurbs_hole_through_the_round_is_drilled_on_the_work_it_says() {
+    let body = frustum_with_nurbs_hole(0.85);
+    let asks = [(flat_at(&body, 3.0), mm(0.8))];
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&body, &asks, Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }

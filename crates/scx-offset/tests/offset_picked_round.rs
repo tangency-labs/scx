@@ -23,11 +23,12 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -369,6 +370,24 @@ fn a_picked_fillet_moved_by_its_radius_leaves_the_edge_sharp() {
     }
 }
 
+/// The work that move says is the least limit that makes it, the readings of the round's ends with it.
+#[test]
+fn a_picked_fillet_goes_on_the_work_it_says() {
+    let b = l_prism_with_a_concave_fillet();
+    let asks = [(the_fillet(&b, 10.0), Length::from_mm(-10.0))];
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
+}
+
 /// The pin's `l_prism_with_a_pad_on_its_top_round`: [`l_prism_with_a_concave_fillet`] with
 /// its top edge at y = 0 (between the top z = 40 and the side y = 0) rounded 4, and a pad
 /// 20 x 9, 5 high (x 40 to 60, y 1 to 10, z 40 to 45) standing on the top across the round's
@@ -407,6 +426,25 @@ fn a_picked_fillet_moves_with_a_top_a_pad_stands_on_over_its_round() {
     let after = 100.0 * (60.0 * 42.0 - 30.0 * 22.0 + spandrel * (144.0 - 16.0)) + 20.0 * 9.0 * 3.0;
     close(vol(&m), after, "after");
     assert_eq!(counts(&m), counts(&b));
+}
+
+/// The work that move says is the least limit that makes it: the look for the pad over the round is in it, and
+/// ends with the limit rather than find nothing there.
+#[test]
+fn a_top_a_pad_stands_on_moves_on_the_work_it_says() {
+    let b = l_prism_with_a_pad_on_its_top_round();
+    let asks = [plane(&b, 2, 40.0), the_fillet(&b, 10.0)].map(|f| (f, Length::from_mm(2.0)));
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
 /// The step z = 20 of [`l_prism_with_a_concave_fillet`] split by the plane x = 50 leaves the

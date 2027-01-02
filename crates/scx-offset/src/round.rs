@@ -64,11 +64,13 @@ use scx_bodyq::{BodyqError, ConvexAlong, TubeRegularity, convex_along, tube_regu
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
 use scx_local::Offsetting;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::tan;
 use scx_num::units::Length;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::blends::charged;
 use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
 use crate::join::{Offset, extend, gate_as};
 
@@ -78,7 +80,7 @@ use crate::join::{Offset, extend, gate_as};
 pub(crate) const SMOOTH: f64 = 1e-4;
 
 /// `body` with `asks` offset and joined by [`Join::Round`](crate::Join::Round) (module docs).
-/// The work is the extended join's plus the blend's.
+/// The work is the extended join's, the reading of the edges that part and the blend's.
 pub(crate) fn round(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -97,7 +99,14 @@ pub(crate) fn round(
     }
     let mut ext = extend(body, asks, cx)?;
     ext.report.extend(Report::empty(read.work));
-    let tubes = gaps(body, asks, cx)?;
+    // which edges part is read on what the join left of the budget
+    let Report { work: before, .. } = ext.report;
+    let mut left = cx.budget();
+    left.record(before);
+    let tubes = charged(cx, &mut left, |budget, stop| gaps(body, asks, budget, stop));
+    let read = left.used() - before;
+    let tubes = tubes.inspect_err(|_| cx.scratch.note_unreported(read))?;
+    ext.report.extend(Report::empty(read));
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
     if tubes.is_empty() {
@@ -213,11 +222,12 @@ fn apex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
 }
 
 /// The edges of `body` whose offsets part, each with its tube's radius and whether it lies
-/// out of the body (an outward offset), in id order.
+/// out of the body (an outward offset), in id order. Their convexity is read on `budget`.
 fn gaps(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<(EdgeId, f64, bool)>, OffsetError> {
     let dist: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let join = |edge, why| {
@@ -227,7 +237,6 @@ fn gaps(
         })
     };
     let mut out = Vec::new();
-    let mut budget = cx.budget();
     for edge in body.edges() {
         let e = edge.id();
         let Some([fa, fb]) = body.edge_face_pair(e) else {
@@ -243,7 +252,7 @@ fn gaps(
         if da == 0.0 && db == 0.0 {
             continue;
         }
-        let bend = match convex_along(body, e, SMOOTH, &mut budget, cx.stop) {
+        let bend = match convex_along(body, e, SMOOTH, budget, stop) {
             Ok(ConvexAlong::Convex) => Bend::Convex,
             Ok(ConvexAlong::Concave) => Bend::Concave,
             Ok(ConvexAlong::Tangent) => Bend::Tangent,
@@ -303,4 +312,42 @@ enum Bend {
     Convex,
     Concave,
     Tangent,
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// Which edges part is read on the budget that is given: what it takes is enough, on any less it is
+    /// spent, and a stop is a stop. Neither says that none parts.
+    #[test]
+    fn the_edges_that_part_are_read_on_the_budget_given() {
+        let doc = Document::default();
+        let size = [30.0, 20.0, 10.0].map(Length::from_mm);
+        let made = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc));
+        let b = made.unwrap().body;
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        for (d, parting) in [(1.0, 12), (-1.0, 0)] {
+            let asks: Vec<_> = b.faces().map(|f| (f.id(), Length::from_mm(d))).collect();
+            let read = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let found = gaps(&b, &asks, &mut budget, stop);
+                (found.map(|g| g.len()), budget.used())
+            };
+            let (found, cost) = read(u64::MAX, &go);
+            assert_eq!(found, Ok(parting));
+            assert_eq!(read(cost, &go), (Ok(parting), cost));
+            for grant in 0..cost {
+                assert_eq!(read(grant, &go).0, Err(OffsetError::Exhausted), "{grant}");
+            }
+            assert_eq!(read(cost, &halt).0, Err(OffsetError::Stopped));
+        }
+    }
 }

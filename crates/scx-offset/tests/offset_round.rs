@@ -30,6 +30,7 @@ use scx_check::{Class, Finding, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -257,6 +258,25 @@ fn a_block_erodes_to_the_smaller_block() {
         round(&m.body, &all(&block_faces(&m), -6.0)),
         Err(OffsetError::NoRoom { .. })
     ));
+}
+
+/// The work it says is the least limit that makes it: which of its edges part is read from it too.
+#[test]
+fn a_block_on_its_bottom_rounds_on_the_work_it_says() {
+    let m = block(30.0, 20.0, 10.0);
+    let mut asks = vec![(m.faces.top, mm(1.0))];
+    asks.extend(m.faces.sides.map(|f| (f, mm(1.0))));
+    let doc = doc();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&m.body, &asks, Join::Round, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
 #[test]
