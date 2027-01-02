@@ -22,7 +22,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use std::sync::Arc;
 
-use super::{Closed, Seated, seated};
+use super::{Closed, SEAM_ROUND, Seated, seated};
 
 const CLOSED: [Closed; 1] = [Closed {
     k: 0,
@@ -402,6 +402,46 @@ fn a_tilt_is_late_where_the_end_that_stays_differs() {
             late: Vec::new(),
         }
     );
+}
+
+/// Four lines, the seam edge's twins written within a rounding of a period apart, so that at the
+/// bottom both neighbours run past the seam by a rounding and agree. That end stays, as in 0.8.0:
+/// nothing is tilted where the top is on the seam, and the top alone where it is off it.
+#[test]
+fn two_exact_rims_a_rounding_past_both_sides_leave_the_seam_where_it_is() {
+    let r = SEAM_ROUND * TAU;
+    let loop_of = |top: [f64; 2]| {
+        vec![
+            line([0.0, 0.0], [0.0, 1.0]),
+            line([top[0], 1.0], [top[1], 1.0]),
+            line([TAU + 0.9 * r, 1.0], [TAU + 1.8 * r, 0.0]),
+            line([TAU + 1.15 * r, 0.0], [-1.05 * r, 0.0]),
+        ]
+    };
+    let twin = vec![Some(2), None, Some(0), None];
+    // On a cylinder so wide that a rounding of its period is past the zone.
+    let wide = |a: Point2, b: Point2| 10_000.0 * cylinder_chord(a, b);
+    let written = loop_of([0.0, TAU]);
+    let mut uses = written.clone();
+    assert_eq!(
+        seated(&mut uses, &twin, &CLOSED, &wide, 1e-5),
+        Seated::default()
+    );
+    assert_eq!(uses, written);
+    let d = 1e-3;
+    let mut uses = loop_of([-d, TAU - d]);
+    assert_eq!(
+        seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 1e-5),
+        Seated {
+            moved: Vec::new(),
+            tilts: vec![vec![0, 2]],
+            late: Vec::new(),
+        }
+    );
+    let (a, b) = (ends(&uses[0]), ends(&uses[2]));
+    assert!((a.0.x).abs() < 1e-12 && (a.1.x + d).abs() < 1e-12, "{a:?}");
+    assert!((b.0.x - TAU + d).abs() < 1e-12, "{b:?}");
+    assert!((b.1.x - TAU - 1.8 * r).abs() < 1e-12, "{b:?}");
 }
 
 /// A fitted rim whose two ends lie past the seam on both sides of it: the seam follows the end the

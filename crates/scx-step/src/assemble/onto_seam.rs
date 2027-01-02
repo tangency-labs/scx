@@ -564,13 +564,19 @@ fn tilted(
         // Which neighbours are past the period, and which of them starts at the vertex: at `a`'s
         // end, `na` (next) starts there and `nb` (before `b`) ends there; at `a`'s start, the other
         // way round. Where only the one that ends there is past, the vertex is read as on the seam.
+        // Both can be past where the two agree too, each by a rounding of the seam uses' own places:
+        // there the one at `lo` is asked alone, as 0.8.0 did.
         let (past_a, past_b) = (wa < lo - round, wb > hi + round);
-        let (past, starts) = if a_end { (na, past_a) } else { (nb, past_b) };
-        if !starts {
-            if past_a || past_b {
-                continue;
-            }
+        if !(past_a || past_b) {
             return Tilted::default();
+        }
+        let (past, starts) = match (a_end, apart) {
+            (true, _) => (na, past_a),
+            (false, true) => (nb, past_b),
+            (false, false) => (nb, !past_a),
+        };
+        if !starts {
+            continue;
         }
         // A point (a collapsed edge) is nothing to tilt onto.
         if kind(past).is_none() || moved.contains(&(past % n)) {
