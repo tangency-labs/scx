@@ -1000,10 +1000,23 @@ fn a_support_pays_for_the_box_it_is_judged_on() {
     // the move alone looks for rounds in an S beside the end: the pick, and each use of it twice (#3771); and for
     // a short wall on nets there: the pick and each use once more (#3892)
     let look = 2 + 3 * b.face(end(&b)).unwrap().uses().count();
-    assert!(
-        replace + look as u64 >= direct + least as u64,
-        "{replace} {direct} {least} {look}"
-    );
+    // The rest both do with the end as the filled bevel leaves it, of 8 edges. The move alone reads what closes on the
+    // way (row PF3485): each edge for a net beside it, the pick and its place among the moved, the pick and its edges
+    // again, the 64 edges of the faces beside it, and 48 of the faces across those.
+    let edges = 8;
+    let closes = edges + 2 + (1 + edges) + 64 + 48;
+    // It reads the walls for one passed whole (row PF11257): the pick and its edges, and each wall up to its first
+    // edge that is not.
+    let passed = (1 + edges) + edges;
+    // And it looks round the rim for a shelf to sweep over.
+    let shelf = 16;
+    // The support alone is asked whether it passes the far end of an edge: the pick, and at each corner the three
+    // edges with their two faces each.
+    let ends = 1 + edges * (1 + 3 * (1 + 2));
+    // What is left between the two is the box.
+    let in_box = replace + look as u64 + closes + passed + shelf - ends - direct;
+    assert_eq!(in_box, 164, "{replace} {direct} {look}");
+    assert!(in_box >= least as u64, "{least}");
 }
 
 /// All that lies under the plane `z = p[0] x + p[1] y + p[2]`, as a big block.

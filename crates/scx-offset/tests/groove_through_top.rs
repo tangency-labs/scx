@@ -147,17 +147,19 @@ fn shells(open: Open, wall: f64, left: bool) {
 }
 
 /// The block shelled closed by `wall`, each step within `grant`, against its own volume less the void.
-fn shells_within(open: Open, wall: f64, left: bool, grant: &mut Budget) {
+/// The work the shell tells.
+fn shells_within(open: Open, wall: f64, left: bool, grant: &mut Budget) -> u64 {
     let block = open.cut(BooleanOp::Subtract);
     let block = if left { mirrored(&block) } else { block };
     let case = format!("{open:?} by {wall}, left {left}");
     let made = with(Proofs::Sample, |cx| {
         cx.metered(grant, |cx| shell(&block, &[], mm(-wall), Join::Extend, cx))
     });
-    let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}")).body;
+    let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
     let side = 30.0 - 2.0 * wall;
     let void = side * side * (open.top() - 2.0 * wall) - open.volume(Wall::all(wall), -wall);
-    holds(&made, vol(&block) - void, &case);
+    holds(&made.body, vol(&block) - void, &case);
+    made.report.work
 }
 
 /// The turns meet from a wall of 0.2157 on.
@@ -183,12 +185,23 @@ fn a_left_hand_thread_that_runs_out_through_the_top_shells_so_too() {
 }
 
 /// Each step of a threaded hole's shell gets by on a grant far below what one of an application's calls
-/// has: beside dense nets a rim is paid what it reads (row `PF12845`).
+/// has: beside dense nets a rim is paid what it reads (row `PF12845`). 7,093,597 and 15,928,993 units are
+/// the least that are enough here, and what the shell tells. 2,558,487 and 5,718,903 of them are what the
+/// replacements take past the number of their meetings.
 #[test]
 fn a_thread_from_the_mouth_shells_within_a_small_grant() {
-    for (above, grant) in [(1.0, 5_000_000), (6.0, 12_000_000)] {
+    for (above, grant) in [(1.0, 7_500_000), (6.0, 17_000_000)] {
         let open = Open { above, start: 0.0 };
-        shells_within(open, 0.5, false, &mut Budget::new(grant));
+        let told = shells_within(open, 0.5, false, &mut Budget::new(grant));
+        let block = open.cut(BooleanOp::Subtract);
+        let short = with(Proofs::Sample, |cx| {
+            let grant = &mut Budget::new(told - 1);
+            cx.metered(grant, |cx| shell(&block, &[], mm(-0.5), Join::Extend, cx))
+        });
+        assert!(
+            matches!(short, Err(OffsetError::Exhausted)),
+            "{above} {told}"
+        );
     }
 }
 
