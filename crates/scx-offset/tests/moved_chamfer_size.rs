@@ -477,8 +477,8 @@ fn a_stored_chamfer_out_of_its_place_is_refused_by_name() {
         let mut budget = cx.budget();
         let kept = scx_local::kept_strips(&b, &asks, &mut budget, cx).unwrap();
         assert!(kept.strips.is_empty());
-        // four straight pieces and four round the uprights
-        assert_eq!(kept.stored.len(), 8);
+        // the four straight pieces; those round the leaning uprights are not asked
+        assert_eq!(kept.stored.len(), 4);
         let still = (&b, &scx_brep::Changes::default());
         let e = scx_local::stored_kept_their_size(still, &kept.stored, &mut budget, cx.stop);
         assert!(format!("{:?}", e.unwrap_err()).contains("ChamferSize"));
