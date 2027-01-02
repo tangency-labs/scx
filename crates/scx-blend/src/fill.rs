@@ -1312,8 +1312,8 @@ fn growth(
                 failed.push(tried);
                 Ok(false)
             }
-            // asked setbacks grown past where they are placed
-            Err(FillError::Hole(_)) if asked => {
+            // asked setbacks grown past where they are placed; a spent budget or a stop is not that
+            Err(FillError::Hole(e)) if asked && !e.halts() => {
                 failed.push(tried);
                 Ok(false)
             }
@@ -1586,24 +1586,38 @@ fn springs_refusal(
         least = least.max(s.least.mm() / s.chosen.mm());
         longest = longest.max(s.chosen.mm());
     }
-    let mut off = |k: f64| -> Result<bool, FillError> {
-        let Ok(at) = scaled_options(body, plan, asks, corner, opts, k, budget, stop) else {
-            return Ok(true);
-        };
-        let (Ok(h), Ok(Some(c))) = (
-            setback_hole(body, plan, asks, corner, &at, budget, stop),
-            curved_setbacks(body, plan, asks, corner, &at),
-        ) else {
-            return Ok(true);
-        };
-        Ok(springs_off(body, &h, &c, stop)?.is_some())
-    };
+    let off = |k: f64| off_at_scale(body, plan, asks, corner, opts, k, budget, stop);
     let tol = body.resolution().approx().mm();
-    let clear = largest_clear_scale(least, longest, tol, &mut off)?;
+    let clear = largest_clear_scale(least, longest, tol, off)?;
     Ok(Some(FillError::Curved(match at_base {
         Off::Leaves(face) => CurvedFillWhy::SpringLeaves { face, clear },
         Off::Holds(face) => CurvedFillWhy::PieceHolds { face, clear },
     })))
+}
+
+/// Whether a spring is off its face or a piece holds an edge ([`springs_off`]) with the corner's
+/// setbacks at `k` times those under `opts`. A hole or setbacks not made there count as off; a
+/// spent budget and a stop say nothing of the scale and are handed up.
+#[allow(clippy::too_many_arguments)] // the corner's, the scale and the limits
+fn off_at_scale(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    k: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, FillError> {
+    let placed = scaled_options(body, plan, asks, corner, opts, k, budget, stop).and_then(|at| {
+        let hole = setback_hole(body, plan, asks, corner, &at, budget, stop)?;
+        Ok((hole, curved_setbacks(body, plan, asks, corner, &at)?))
+    });
+    match placed {
+        Ok((hole, Some(curved))) => Ok(springs_off(body, &hole, &curved, stop)?.is_some()),
+        Err(e) if e.halts() => Err(e.into()),
+        Ok((_, None)) | Err(_) => Ok(true),
+    }
 }
 
 /// The largest scale at or above `least` at which `off` is false, `off(1)` known true
