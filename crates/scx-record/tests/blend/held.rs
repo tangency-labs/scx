@@ -3,7 +3,7 @@
 //! are equal, and a record that is none is refused by name.
 
 use scx_num::fmath;
-use scx_surface::blend::{BlendError, HoldLine, HoldLineError};
+use scx_surface::blend::{BlendError, HoldLine, HoldLineError, HoldSection};
 use scx_surface::{ProceduralError, SurfaceError};
 
 use super::*;
@@ -12,6 +12,10 @@ use super::*;
 /// it: the floor's contact 1.5 from its foot at x = 0 and `grow` more for each millimetre. The
 /// kept support first, or second.
 fn on_a_line(grow: f64, kept: usize) -> Blend {
+    on_a_line_with(grow, kept, HoldSection::Envelope)
+}
+
+fn on_a_line_with(grow: f64, kept: usize, section: HoldSection) -> Blend {
     let top = Point3::new(0.0, 0.0, 2.0);
     let floor = plane(Point3::ORIGIN, Vec3::Z);
     let wall = plane(top, Vec3::new(0.0, fmath::cos(0.4), fmath::sin(0.4)));
@@ -25,7 +29,7 @@ fn on_a_line(grow: f64, kept: usize) -> Blend {
         Side::Front,
         line_rail(Point2::ORIGIN, Vec2::new(1.0, 0.0)),
     );
-    held(floor, wall, x_line(top), [0.0, 10.0], kept)
+    held_with(floor, wall, x_line(top), [0.0, 10.0], kept, section)
 }
 
 /// The round held on a quarter of the circle of radius 10 in the top z = 2, the floor's contact
@@ -43,6 +47,17 @@ fn on_a_circle(kept: usize) -> Blend {
 }
 
 fn held(floor: Support, wall: Support, edge: Curve, span: [f64; 2], kept: usize) -> Blend {
+    held_with(floor, wall, edge, span, kept, HoldSection::Envelope)
+}
+
+fn held_with(
+    floor: Support,
+    wall: Support,
+    edge: Curve,
+    span: [f64; 2],
+    kept: usize,
+    section: HoldSection,
+) -> Blend {
     let sides = if kept == 0 {
         [floor, wall]
     } else {
@@ -51,12 +66,13 @@ fn held(floor: Support, wall: Support, edge: Curve, span: [f64; 2], kept: usize)
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
     let asked = Size::Constant(mm(3.0));
     let blend = Blend::new(sides, edge.clone(), asked, Section::Circle).unwrap();
-    let least = blend.least_hold_radius(kept, &edge, span, budget, stop);
+    let least = blend.least_hold_radius_for(kept, &edge, span, section, budget, stop);
     let line = HoldLine {
         kept_support: kept,
         cliff_curve: edge,
         cliff_span: span,
         min_effective_r: least.unwrap(),
+        section,
     };
     blend.with_hold_line(line, budget, stop).unwrap()
 }
@@ -75,19 +91,19 @@ fn ruled(blend: &Blend, n: usize) -> NurbsSurface<3> {
     let (mut points, mut weights) = (Vec::new(), Vec::new());
     for i in 0..=n {
         let s = blend.hold_line_station(at(i)).unwrap();
-        let [k, p] = [s.kept_point, s.cliff_point].map(|p| p - s.center);
+        let [k, p] = [s.kept_point, s.cliff_point].map(|p| p - s.section_center);
         let half = k + p;
-        let apex = half * (2.0 * s.effective_r * s.effective_r / half.dot(half));
+        let apex = half * (2.0 * s.section_radius * s.section_radius / half.dot(half));
         let mut row = [
             (k, 1.0),
-            (apex, half.length() / (2.0 * s.effective_r)),
+            (apex, half.length() / (2.0 * s.section_radius)),
             (p, 1.0),
         ];
         if line.kept_support == 1 {
             row.reverse();
         }
         for (d, w) in row {
-            let q = s.center + d;
+            let q = s.section_center + d;
             points.push([q.x, q.y, q.z]);
             weights.push(w);
         }
@@ -208,51 +224,60 @@ fn a_placed_face_lies_on_the_placed_balls() {
 #[test]
 fn an_older_header_holds_no_held_face() {
     let magic = scx_record::Magic::new(*b"TEST").unwrap();
-    let held = face(BlendSurface::from(net(&on_a_line(0.0, 0), 1)));
-    // a blend with that face for a support, whose record holds it
-    let rail = || line_rail(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0));
-    let outer = Blend::new(
-        [
-            support(held.clone(), Side::Front, rail()),
-            support(plane(Point3::ORIGIN, Vec3::Z), Side::Front, rail()),
-        ],
-        x_line(Point3::ORIGIN),
-        Size::Constant(mm(1.0)),
-        Section::Circle,
-    )
-    .unwrap();
-    let bytes = |put: &dyn Fn(&mut Writer)| {
-        let mut w = Writer::new();
-        w.header(magic);
-        put(&mut w);
-        w.finish()
-    };
-    let [alone, inside] = [
-        bytes(&|w| held.put(w).unwrap()),
-        bytes(&|w| outer.put(w).unwrap()),
-    ];
-    for version in [37_u16, 40, scx_record::FORMAT_VERSION] {
-        let read = |from: &[u8], nested: bool| {
-            let mut from = from.to_vec();
-            from[4..6].copy_from_slice(&version.to_le_bytes());
-            let mut r = Reader::new(&from);
-            assert_eq!(r.header(magic).unwrap(), version);
-            if nested {
-                Blend::take(&mut r).map(|b| assert!(b == outer))
-            } else {
-                Surface::take(&mut r).map(|s| assert!(s == held))
-            }
+    for (section, tag, since) in [
+        (HoldSection::GreatCircle, 17_u16, 41_u16),
+        (HoldSection::Envelope, 18_u16, 43_u16),
+    ] {
+        let held = face(BlendSurface::from(net(&on_a_line_with(0.0, 0, section), 1)));
+        // a blend with that face for a support, whose record holds it
+        let rail = || line_rail(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0));
+        let outer = Blend::new(
+            [
+                support(held.clone(), Side::Front, rail()),
+                support(plane(Point3::ORIGIN, Vec3::Z), Side::Front, rail()),
+            ],
+            x_line(Point3::ORIGIN),
+            Size::Constant(mm(1.0)),
+            Section::Circle,
+        )
+        .unwrap();
+        let bytes = |put: &dyn Fn(&mut Writer)| {
+            let mut w = Writer::new();
+            w.header(magic);
+            put(&mut w);
+            w.finish()
         };
-        for (from, nested) in [(&alone, false), (&inside, true)] {
-            let got = read(from, nested);
-            if version >= 41 {
-                got.unwrap();
-            } else {
-                let cause = ReadCause::BadTag {
-                    record: "surface",
-                    found: 17,
-                };
-                assert_eq!(got.unwrap_err().cause, cause, "{version} {nested}");
+        let [alone, inside] = [
+            bytes(&|w| held.put(w).unwrap()),
+            bytes(&|w| outer.put(w).unwrap()),
+        ];
+        for version in [37_u16, 40, 41, 42, scx_record::FORMAT_VERSION] {
+            let read = |from: &[u8], nested: bool| {
+                let mut from = from.to_vec();
+                from[4..6].copy_from_slice(&version.to_le_bytes());
+                let mut r = Reader::new(&from);
+                assert_eq!(r.header(magic).unwrap(), version);
+                if nested {
+                    Blend::take(&mut r).map(|b| assert!(b == outer))
+                } else {
+                    Surface::take(&mut r).map(|s| assert!(s == held))
+                }
+            };
+            for (from, nested) in [(&alone, false), (&inside, true)] {
+                let got = read(from, nested);
+                if version >= since {
+                    got.unwrap();
+                } else {
+                    let cause = ReadCause::BadTag {
+                        record: "surface",
+                        found: tag,
+                    };
+                    assert_eq!(
+                        got.unwrap_err().cause,
+                        cause,
+                        "{section:?} {version} {nested}"
+                    );
+                }
             }
         }
     }
@@ -456,7 +481,7 @@ fn kept_face() -> Surface {
         Point3::new(5.0, -7.0, 11.0),
     );
     let part = Extent1d::new(0.25, 1.0);
-    let net = net(&on_a_line(0.0, 1), 1);
+    let net = net(&on_a_line_with(0.0, 1, HoldSection::GreatCircle), 1);
     face(BlendSurface::placed_across(net, &place, [true, false], part).unwrap())
 }
 
@@ -483,6 +508,7 @@ fn a_held_face_of_version_41_reads_with_its_values() {
         assert_eq!(blend.size(), &Size::Constant(mm(3.0)));
         let line = blend.hold_line().unwrap();
         assert!(line.kept_support == 1 && line.cliff_span == [0.0, 10.0]);
+        assert_eq!(line.section, HoldSection::GreatCircle);
         assert_eq!(line.cliff_curve, x_line(Point3::new(0.0, 0.0, 2.0)));
         // (1.5^2 + 2^2) / 4
         assert_eq!(line.min_effective_r, mm(1.5625));
@@ -490,5 +516,135 @@ fn a_held_face_of_version_41_reads_with_its_values() {
         assert!(s == kept_face());
         assert!(bytes[6..] == bin(&s)[..], "the binary record changed");
         assert!(text.ends_with(&txt(&s)), "the text record changed");
+    }
+}
+
+/// A varying-radius held face (`grow = 0.1`, great-circle sections) written by `main` at
+/// `9a18bf7e7f` under format version 42 (`face_v42_held_grow0_1.bin`, 7,312 bytes) still reads
+/// back as [`HoldSection::GreatCircle`] with the exact mid-point it was saved with, writes back
+/// to the exact same bytes, and stays [`HoldSection::GreatCircle`] when rewritten under format
+/// version 43.
+#[test]
+fn a_varying_radius_v42_great_circle_face_survives_read_and_rewrite() {
+    let magic = scx_record::Magic::new(*b"TEST").unwrap();
+    let v42_raw: &[u8] = include_bytes!("../data/face_v42_held_grow0_1.bin");
+    assert_eq!(v42_raw.len(), 7312);
+    let expected_mid = Point3::new(5.0, 0.585786437626905, 0.5857864376269047);
+
+    // Verify the great-circle mid-point differs measurably from the envelope section (> 0.05 mm).
+    let env_mid = on_a_line(0.1, 0)
+        .hold_line_station(5.0)
+        .unwrap()
+        .point_at(0.5)
+        .unwrap();
+    assert!(expected_mid.distance(env_mid) > 0.05);
+
+    // Read the raw v42 Surface record directly and also framed under a v42 file header.
+    let mut r_raw = Reader::new(v42_raw);
+    let read_raw = Surface::take(&mut r_raw).unwrap();
+    r_raw.finish().unwrap();
+
+    let mut v42_framed = b"TEST".to_vec();
+    v42_framed.extend(42_u16.to_le_bytes());
+    v42_framed.extend(v42_raw);
+    let mut r_framed = Reader::new(&v42_framed);
+    assert_eq!(r_framed.header(magic).unwrap(), 42);
+    let read_framed = Surface::take(&mut r_framed).unwrap();
+    r_framed.finish().unwrap();
+
+    for read in [read_raw, read_framed] {
+        let blend = blend_of(&read).base().blend();
+        assert_eq!(blend.hold_line().unwrap().section, HoldSection::GreatCircle);
+        let st = blend.hold_line_station(5.0).unwrap();
+        assert!(st.effective_r_deriv.is_none());
+        assert!(st.center_deriv.is_none());
+        assert!(
+            read.point(Point2::new(5.0, 0.5)).distance(expected_mid) < 1e-12,
+            "got {:?}",
+            read.point(Point2::new(5.0, 0.5))
+        );
+        // Rewriting raw Surface bytes reproduces the exact 7,312 v42 bytes bit-for-bit.
+        assert_eq!(bin(&read), v42_raw, "the binary record changed");
+        assert!(txt(&read).starts_with("blend_hold_line\n"));
+        assert!(from_txt::<Surface>(&txt(&read)).unwrap() == read);
+
+        // Rewriting under current format (43) preserves GreatCircle (`blend_hold_line`).
+        let mut wb = Writer::new();
+        wb.header(magic);
+        read.put(&mut wb).unwrap();
+        let rewritten_bin = wb.finish();
+        assert_eq!(&rewritten_bin[6..], v42_raw);
+        let mut r2 = Reader::new(&rewritten_bin);
+        assert_eq!(r2.header(magic).unwrap(), 43);
+        let reread = Surface::take(&mut r2).unwrap();
+        r2.finish().unwrap();
+        assert!(reread == read);
+        assert_eq!(
+            blend_of(&reread)
+                .base()
+                .blend()
+                .hold_line()
+                .unwrap()
+                .section,
+            HoldSection::GreatCircle
+        );
+        assert!(reread.point(Point2::new(5.0, 0.5)).distance(expected_mid) < 1e-12);
+    }
+}
+
+/// A strongly tapering varying-radius held face (`|r'/|C'|| ~ 0.35..0.60`) round-trips bit-for-bit
+/// in binary and text under `FORMAT_VERSION` (43, `blend_hold_envelope`), and every evaluated
+/// point on the read-back surface satisfies both the sphere and the envelope equation.
+#[test]
+fn a_varying_radius_envelope_face_round_trips_in_v43() {
+    assert_eq!(scx_record::FORMAT_VERSION, 43);
+    let top = Point3::new(0.0, 0.0, 2.0);
+    let floor = plane(Point3::ORIGIN, Vec3::Z);
+    let wall = plane(top, Vec3::new(0.0, fmath::cos(0.4), fmath::sin(0.4)));
+    let blend = held(
+        support(
+            floor,
+            Side::Front,
+            line_rail(Point2::new(0.0, 2.0), Vec2::new(1.0, 0.4)),
+        ),
+        support(
+            wall,
+            Side::Front,
+            line_rail(Point2::ORIGIN, Vec2::new(1.0, 0.0)),
+        ),
+        x_line(top),
+        [0.0, 5.0],
+        0,
+    );
+    let made = face(BlendSurface::from(net(&blend, 64)));
+    let (b, t) = (bin(&made), txt(&made));
+    assert!(t.starts_with("blend_hold_envelope\n"));
+    for back in [
+        from_bin::<Surface>(&b).unwrap(),
+        from_txt::<Surface>(&t).unwrap(),
+    ] {
+        assert!(back == made);
+        assert_eq!(bin(&back), b);
+        assert_eq!(txt(&back), t);
+        let back_blend = blend_of(&back).base().blend();
+        assert_eq!(
+            back_blend.hold_line().unwrap().section,
+            HoldSection::Envelope
+        );
+        for u in [0.5, 2.5, 4.5] {
+            let st = back_blend.hold_line_station(u).unwrap();
+            assert!(st.section_radius < st.effective_r - 0.05);
+            let r_d = st.effective_r_deriv.unwrap();
+            let c_d = st.center_deriv.unwrap();
+            for v in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let p = back.point(Point2::new(u, v));
+                let sphere_err = (p.distance(st.center) - st.effective_r).abs();
+                let env_err = ((p - st.center).dot(c_d) + st.effective_r * r_d).abs();
+                assert!(
+                    sphere_err <= 1.1e-4 && env_err <= 2e-4,
+                    "u={u} v={v}: sphere={sphere_err:e} env={env_err:e}"
+                );
+            }
+        }
     }
 }
