@@ -435,6 +435,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`jacobi-short-tangent-by-size`](#jacobi-short-tangent-by-size): eigenvalues of a symmetric matrix of 4 or more rows can be wrong, or NaN, where a tiny entry stands between equal diagonal ones.
 - [`small-point-set-fit-direction`](#small-point-set-fit-direction): the best-fit line and plane of a small set of points can have a wrong direction, with no error.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
+- [`quadratic-without-a-square-answers-nan`](#quadratic-without-a-square-answers-nan): a quadratic equation whose square term is exactly 0 gets NaN for its roots when the tolerance is 0 or NaN.
 - [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
 **Differences by choice**
@@ -4216,6 +4217,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: right; all 34 recorded failures pass.
 - Evidence: research 71 (summary and §5); research 87, QK11.
 - Seen: earlier pin. One case, #22595, has since been fixed in solidcore.
+
+### `quadratic-without-a-square-answers-nan`
+
+**A quadratic equation whose square term is exactly 0 gets NaN for its roots when the tolerance is 0 or NaN.**
+
+- Input: `solve_quadratic(&[1.0, 2.0, 0.0], 0.0)`, which is 1 + 2x, and the same with a tolerance of NaN.
+- Truth: -0.5, the one root of 1 + 2x. A constant has none.
+- solidcore: NaN twice. It drops the square term only where it is below the tolerance, and nothing is below 0 or NaN, so it divides by 0.
+- scx: right. A leading coefficient of exactly 0 drops the degree whatever the tolerance.
+- Evidence: issue #5033. Solidcore's quadratic is the form scx had before: the comparison with it found the two the same to the bit. Not run again for this entry. scx-algo `a_zero_leading_coefficient_drops_the_degree_at_any_tolerance`.
+- Seen: earlier pin.
 
 ### `sin-cos-reduction-by-point-tau`
 
