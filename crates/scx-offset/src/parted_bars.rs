@@ -35,6 +35,7 @@
 //! a net is read as the cylinder it is proved to be. A pair that meets by less than the resolution
 //! has parted.
 
+use core::cell::OnceCell;
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
@@ -57,7 +58,7 @@ use crate::join::{Join, Offset, offset_faces_opened};
 use crate::regions::outward;
 use crate::round::{SMOOTH, round_some, tubes_regular};
 use crate::terms::{pay, rounding};
-use crate::thin::{net_cover, outward_plane};
+use crate::thin::{net_part, outward_plane};
 
 /// Under this sine two axes run one way: their moved sides are read in a section (`crate::terms`).
 const ONE_WAY: f64 = 1e-12;
@@ -263,11 +264,13 @@ fn clear_rounds(
     stop: &Stop,
 ) -> Result<(), OffsetError> {
     pay(budget, stop, body.faces().len())?;
+    // each face with its box, made for the first round that is asked
+    let mut boxed: Option<Vec<(Face<'_>, Option<Extent3d>)>> = None;
     for f in body.faces() {
         let Surface::Nurbs(net) = f.surface() else {
             continue;
         };
-        let (mut beside, mut moved) = (BTreeSet::from([f.id()]), false);
+        let mut moved = false;
         for u in f.uses() {
             pay(budget, stop, 1)?;
             let edge = u.edge();
@@ -279,10 +282,17 @@ fn clear_rounds(
                     }
                 )
             });
-            beside.extend(edge.fins().map(|fin| fin.face));
         }
         if !moved {
             continue;
+        }
+        // an edge may have any number of faces
+        let mut beside = BTreeSet::from([f.id()]);
+        for u in f.uses() {
+            for fin in u.edge().fins() {
+                pay(budget, stop, 1)?;
+                beside.insert(fin.face);
+            }
         }
         let mut bars: Vec<Bar> = Vec::new();
         for g in beside.iter().filter(|g| **g != f.id()) {
@@ -300,8 +310,19 @@ fn clear_rounds(
         if !apart {
             continue;
         }
-        for g in body.faces().filter(|g| !beside.contains(&g.id())) {
-            if !clear(f, net, g, zone.length().mm(), budget, stop)? {
+        let boxed = match &mut boxed {
+            Some(boxed) => boxed,
+            none => none.insert(boxes(body, budget, stop)?),
+        };
+        pay(budget, stop, boxed.len())?;
+        let round = Round {
+            face: f,
+            net,
+            bx: (boxed.iter().find(|(g, _)| g.id() == f.id())).and_then(|(_, b)| *b),
+            part: OnceCell::new(),
+        };
+        for &(g, box_g) in boxed.iter().filter(|(g, _)| !beside.contains(&g.id())) {
+            if !clear(&round, (g, box_g), zone.length().mm(), budget, stop)? {
                 // the face by a name the input has, else the round
                 let face = if input.face(g.id()).is_some() {
                     g.id()
@@ -319,30 +340,89 @@ fn clear_rounds(
 /// How often a piece of a round is cut in four before it is given up as not clear.
 const CUTS: u32 = 10;
 
-/// Whether the face `f` on `net` is shown more than `zone` from the face `g`. Each piece of the net is
-/// held by the box of its control points. It is clear where that box stands off the box of `g`, where
-/// `g` is a plane and the box lies on its hollow side, or where a bound of the distance from `g`'s
-/// surface says so; a piece that is not is cut in four. Against a net the two are cut by turns.
-fn clear(
-    f: Face<'_>,
+/// The faces of `body`, each with its box. The boxes and the rims they are widened by are paid for before
+/// they are read.
+fn boxes<'a>(
+    body: &'a Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Face<'a>, Option<Extent3d>)>, OffsetError> {
+    body.read_boxes_by(|n| pay(budget, stop, n))?;
+    let mut all = Vec::new();
+    for f in body.faces() {
+        pay(budget, stop, 1)?;
+        for _ in f.uses() {
+            pay(budget, stop, 1)?;
+        }
+        all.push((f, f.bounding_box()));
+    }
+    Ok(all)
+}
+
+/// The part of its net a face is on, and how far from the net over it the face goes ([`net_part`]).
+type Part = (Extent2d, f64);
+
+/// A round moved in place.
+struct Round<'a> {
+    face: Face<'a>,
+    net: &'a NurbsSurface<3>,
+    bx: Option<Extent3d>,
+    /// The [`part`] of it, once a face whose box it meets has asked for it.
+    part: OnceCell<Option<Part>>,
+}
+
+/// The [`Part`] of `net` that `face` is on, paid for before each read: its trim and, where it runs on past
+/// an open end, the weights and the control points.
+fn part(
+    face: Face<'_>,
     net: &NurbsSurface<3>,
-    g: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Part>, OffsetError> {
+    let cover = face
+        .net_cover_past_within(|n| pay(budget, stop, usize::try_from(n).unwrap_or(usize::MAX)))?;
+    let Some((uv, past)) = cover else {
+        return Ok(None);
+    };
+    if past != 0.0 {
+        let weights = net.weights().map_or(0, |w| w.points().len());
+        pay(budget, stop, net.points().points().len() + weights)?;
+    }
+    Ok(net_part(net, (uv, past)))
+}
+
+/// Whether the `round` is shown more than `zone` from the face `g` with its box: by the two boxes, else
+/// piece by piece. Each piece of the net is held by the box of its control points. It is clear where
+/// that box stands off the box of `g`, where `g` is a plane and the box lies on its hollow side, or where a
+/// bound of the distance from `g`'s surface says so; a piece that is not is cut in four. Against a net the
+/// two are cut by turns.
+fn clear(
+    round: &Round<'_>,
+    (g, box_g): (Face<'_>, Option<Extent3d>),
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
     pay(budget, stop, 1)?;
-    let (Some((over, past)), Some(box_g)) = (net_cover(f, net), g.bounding_box()) else {
+    let Some(box_g) = box_g else {
         return Ok(false);
     };
-    if f.bounding_box()
-        .is_some_and(|b| b.min_distance(&box_g) > zone)
-    {
+    if (round.bx).is_some_and(|b| b.min_distance(&box_g) > zone) {
         return Ok(true);
     }
+    let net = round.net;
+    let of_round = if let Some(read) = round.part.get() {
+        *read
+    } else {
+        let read = part(round.face, net, budget, stop)?;
+        *round.part.get_or_init(|| read)
+    };
+    let Some((over, past)) = of_round else {
+        return Ok(false);
+    };
     let plane = outward_plane(g);
     let other = match g.surface() {
-        Surface::Nurbs(n) => net_cover(g, n).map(|(over, past)| (&**n, over, past)),
+        Surface::Nurbs(n) => part(g, n, budget, stop)?.map(|(over, past)| (&**n, over, past)),
         _ => None,
     };
     let far = zone + past + other.map_or(0.0, |o| o.2);
@@ -605,6 +685,123 @@ mod tests {
                 matches!(halted, Err(OffsetError::Stopped)),
                 "{left}: {halted:?}"
             );
+        }
+    }
+
+    /// A block 16 x 1 x 1 whose top is a net of 300 rows with weights that ends 1e-7 short of the block, and
+    /// that top; its low corner at `o`.
+    fn past_its_net(o: [f64; 3]) -> (Brep, FaceId) {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let (doc, mut p) = (Document::default(), PlainCx::new());
+        let f = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+        let size = [16.0, 1.0, 1.0].map(Length::from_mm);
+        let made = scx_make::block(&f, size, &mut p.cx(&doc)).unwrap();
+        let up = |f: &Face<'_>| outward_plane(*f).is_some_and(|(_, n)| n.z > 0.99);
+        let top = made.body.faces().find(up).unwrap().id();
+        let (rows, end) = (300_u32, 16.0 - 1e-7);
+        let at = |k: u32| end * (f64::from(k) / f64::from(rows - 1));
+        let knots = [vec![0.0], (0..rows).map(at).collect(), vec![end]].concat();
+        let points = (0..rows)
+            .flat_map(|k| [-1.0, 2.0].map(|y| [o[0] + at(k), o[1] + y, o[2] + 1.0]))
+            .collect();
+        // all alike, so that the rows stay evenly spaced between knots
+        let weights = vec![1.5; 2 * rows as usize];
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap(),
+            Net::new(rows as usize, 2, points).unwrap(),
+            Some(Net::new(rows as usize, 2, weights).unwrap()),
+        )
+        .unwrap();
+        assert!(net.weights().is_some());
+        let mut d = made.body.edit();
+        d.face_mut(top).unwrap().surface = net.into();
+        let (body, _) = d.finish(&doc).unwrap();
+        assert!(body.face(top).unwrap().net_cover_past().unwrap().1 > 0.0);
+        (body, top)
+    }
+
+    /// A round that runs on past its net: a face whose box stands off costs the one unit and reads nothing of it. Its
+    /// 600 weights and the 1200 numbers of its hull are paid for before they are read, once for all the faces
+    /// near it, and so are those of a face beside it that runs on past its own.
+    #[test]
+    fn a_round_past_its_net_is_read_only_for_a_face_near_it_and_paid() {
+        let (a, f) = past_its_net([0.0; 3]);
+        let (b, near) = past_its_net([0.0, 0.5, 0.0]);
+        let (c, far) = past_its_net([0.0, 0.0, 9.0]);
+        let [f, near, far] = [(&a, f), (&b, near), (&c, far)].map(|(b, f)| b.face(f).unwrap());
+        let Surface::Nurbs(net) = f.surface() else {
+            panic!("a net");
+        };
+        let side = b
+            .faces()
+            .find(|g| outward_plane(*g).is_some_and(|(_, n)| n.y < -0.99));
+        let side = side.unwrap();
+        // whether each face is clear and the work after it
+        let run = |faces: &[Face<'_>], grant: u64, stop: &Stop| {
+            let round = Round {
+                face: f,
+                net,
+                bx: f.bounding_box(),
+                part: OnceCell::new(),
+            };
+            let (mut budget, mut told) = (Budget::new(grant), Vec::new());
+            for &g in faces {
+                match clear(&round, (g, g.bounding_box()), 1e-5, &mut budget, stop) {
+                    Ok(clear) => told.push((clear, budget.used())),
+                    Err(e) => return (told, budget.used(), Some(e)),
+                }
+            }
+            (told, budget.used(), None)
+        };
+        let all = |faces: &[Face<'_>]| {
+            let (told, used, e) = run(faces, u64::MAX, &Stop::new());
+            assert!(e.is_none(), "{e:?}");
+            (told, used)
+        };
+        assert_eq!(all(&[far; 50]).0.last(), Some(&(true, 50)));
+        let one = all(&[side]).1;
+        let two = all(&[side, side]).1;
+        assert!(one > 1800 && two - one < one - 1800, "{one}, {two}");
+        let netted = all(&[near]).1;
+        assert!(netted > 2 * 1800, "{netted}");
+        for (g, need) in [(side, one), (near, netted)] {
+            assert!(run(&[g], need, &Stop::new()).2.is_none());
+            // within the weights, within the hull, and the last unit; where `g` is the net, in its own too
+            for grant in [need - 1, 1700, 1000, 300, 1, 0] {
+                let short = run(&[g], grant, &Stop::new()).2;
+                assert!(
+                    matches!(short, Some(OffsetError::Exhausted)),
+                    "{grant} of {need}: {short:?}"
+                );
+            }
+        }
+        // a stop at each payment of the two covers
+        for (face, name) in [(f, "the round"), (near, "the face beside it")] {
+            let Surface::Nurbs(net) = face.surface() else {
+                panic!("a net");
+            };
+            let (mut free, mut last, mut within) = (Budget::unlimited(), 0, 0);
+            part(face, net, &mut free, &Stop::new()).unwrap();
+            for left in 0..10_000 {
+                let (made, used) = payments::stopped_after(left, |stop| {
+                    let mut budget = Budget::unlimited();
+                    (part(face, net, &mut budget, stop), budget.used())
+                });
+                if made.is_ok() {
+                    assert_eq!(used, free.used());
+                    break;
+                }
+                assert!(
+                    matches!(made, Err(OffsetError::Stopped)),
+                    "{name}: {made:?}"
+                );
+                within += u32::from(used - last == 256);
+                last = used;
+            }
+            // the blocks of 256 of the 600 weights, and the hull of 1200 numbers after them
+            assert_eq!((within, free.used() - last), (2, 1200), "{name}");
         }
     }
 
