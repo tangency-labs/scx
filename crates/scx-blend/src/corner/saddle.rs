@@ -55,8 +55,9 @@
 //! tolerances above, the second pass builds on the strip that is left. Two are refused, naming a
 //! size that builds: a strip of one resolution to [`crate::insert::vertex_reach`], which may not go
 //! and which no pass builds, and an odd round of one convexity that is tighter than the pair's, as
-//! its patch ([`crate::tight`]) has no wall to end on. Past the thickness by a resolution or more the
-//! corner is dropped as before.
+//! its patch ([`crate::tight`]) has no wall to end on. So is a reach that the coordinates' rounding
+//! leaves on either side of one resolution. Past the thickness by a resolution or more, the rounding
+//! taken off, the corner is dropped as before.
 //!
 //! **Nets** (rows `PF7351`, `PF7566`, `PF7638`). A corner of one convexity and unequal radii is
 //! taken beside nets too, flat or curved, with geometry promotion on or off: no net is read as
@@ -941,31 +942,39 @@ enum LeftOf {
     Past,
     /// A strip that the second pass builds, though the one pass has no room for its patch.
     Narrow,
-    /// A strip that stays and that no pass builds ([`crate::insert::vertex_reach`]).
+    /// A strip that stays and that no pass builds ([`crate::insert::vertex_reach`]), or so nearly one
+    /// resolution, over the edge or under, that the coordinates' rounding hides which it is.
     Thin(f64),
     /// Nothing, to within the resolution: the rounds are built to reach this far in all.
     Nothing(f64),
 }
 
-/// What rounds that reach `reach` in all along the odd edge `e` leave of it.
+/// What rounds that reach `reach` in all along the odd edge `e` leave of it. Each answer but
+/// [`LeftOf::Thin`], which is refused, holds over all of the reading's rounding.
 fn left_of(body: &Brep, e: EdgeId, reach: f64, tol: f64) -> LeftOf {
     let ends = || {
         let [s, t] = body.edge(e)?.ends();
         Some([body.vertex(s)?.point(), body.vertex(t)?.point()])
     };
-    let (Some(len), Some([p, q])) = (length_of(body, &[e]), ends()) else {
+    let Some([p, q]) = ends() else {
         return LeftOf::Past;
     };
-    let left = len - reach;
-    // a strip exactly as wide as the resolution stays, so the coordinates' rounding counts for it
-    let far = [p.x, p.y, p.z, q.x, q.y, q.z]
+    let len = (q - p).length();
+    if len <= 0.0 {
+        return LeftOf::Past;
+    }
+    // A coordinate's own rounding moves the length by as much of it as the edge runs along that
+    // axis: nothing where both ends have it alike, wherever the body stands.
+    let along: f64 = [(p.x, q.x), (p.y, q.y), (p.z, q.z)]
         .iter()
-        .fold(reach, |m: f64, x| m.max(x.abs()));
-    let rounding = gamma(8) * far;
+        .map(|(a, b)| (b - a).abs() / len * a.abs().max(b.abs()))
+        .sum();
+    let rounding = gamma(8) * (along + len + reach);
+    let left = len - reach;
     let zone = body.resolution().zone().mm();
-    if left.abs() < zone - rounding {
+    if left.abs() + rounding < zone {
         LeftOf::Nothing(len)
-    } else if left < 0.0 {
+    } else if left + rounding <= -zone {
         LeftOf::Past
     } else if left <= crate::insert::vertex_reach(tol, rounding) {
         LeftOf::Thin(left)
@@ -1844,6 +1853,47 @@ mod tests {
             &mut Budget::unlimited(),
             &Stop::new(),
         )
+    }
+
+    /// What is left of an upright 2 long (row `PF14138`), read on its own ends: the same wherever
+    /// the plate stands beside it, and where it stands far along the upright too, but for a reach
+    /// whose distance from one resolution the coordinates' rounding hides, which is refused.
+    #[test]
+    fn what_is_left_of_an_upright_is_read_on_its_own_ends() {
+        let tol = block(26.0, 18.0, 2.0).resolution().approx().mm();
+        let hair = 1e-12;
+        for (x, z) in [(0.0, 0.0), (1e4, 0.0), (1e6, 0.0), (0.0, 1e6)] {
+            let at = Frame::new(Point3::new(x, x, z), Vec3::Z, Vec3::X).unwrap();
+            let size = [26.0, 18.0, 2.0].map(Length::from_mm);
+            let b = made::block(&at, size, &Document::default()).unwrap().body;
+            let upright = b
+                .edges()
+                .find(|e| {
+                    let [p, q] = e.ends().map(|v| b.vertex(v).unwrap().point());
+                    (p.z - q.z).abs() > 1.0
+                })
+                .unwrap()
+                .id();
+            for (reach, near) in [
+                (2.0 - 1e-5 + hair, LeftOf::Nothing(2.0)),
+                (2.0, LeftOf::Nothing(2.0)),
+                (2.0 + 1e-5 - hair, LeftOf::Nothing(2.0)),
+                (2.0 + 1e-5 + hair, LeftOf::Past),
+                (2.0 + 1.1e-5, LeftOf::Past),
+            ] {
+                let got = left_of(&b, upright, reach, tol);
+                let hidden = z > 0.0 && ((reach - 2.0).abs() - 1e-5).abs() < 2.0 * hair;
+                if hidden {
+                    assert!(matches!(got, LeftOf::Thin(_)), "{x} {z} {reach}: {got:?}");
+                } else {
+                    assert_eq!(got, near, "{x} {z} {reach}");
+                }
+            }
+            for reach in [2.0 - 1e-5 - hair, 2.0 - 1.5e-5] {
+                let got = left_of(&b, upright, reach, tol);
+                assert!(matches!(got, LeftOf::Thin(_)), "{x} {z} {reach}: {got:?}");
+            }
+        }
     }
 
     /// Beside nets the corner is told without recognizing one as a plane, with promotion on or

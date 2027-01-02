@@ -1503,3 +1503,75 @@ fn a_corner_with_no_body_at_the_thickness_names_a_radius_that_builds() {
         assert_clean(&out, &name);
     }
 }
+
+/// Row `PF14138`: where the plate stands does not count. A hair inside one resolution of the
+/// thickness, under it and over, it is the thickness that is built, far from the origin too, where
+/// the top rounds ran straight on once more: only the upright's own ends are measured, and they differ
+/// in `z` alone. Turned far off, where the coordinates' rounding hides the last of that hair, the
+/// call is refused by name or right.
+#[test]
+fn a_plate_far_off_turns_its_corner_as_at_the_origin() {
+    use scx_num::cert::Proofs;
+    use scx_num::math::Affine;
+    let run = |b: &Brep, asks: &[BlendAsk], proofs: Proofs| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(b, asks, &mut cx).map(|o| o.done.body)
+    };
+    let want = plate_left(468.0, 2.0, &[3.0], 38.0, 2.0, 1.0);
+    let hair = 1e-5 - 1e-12;
+    let near = boxed([0.0, 0.0, 0.0], [26.0, 18.0, 2.0]);
+    let mut wrong = Vec::new();
+    for x in [0.0, 1e4, 1e6] {
+        let there = boxed([x, 0.0, 0.0], [x + 26.0, 18.0, 2.0]);
+        let turned = {
+            let doc = Document::default();
+            let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.51).unwrap();
+            let mut draft = near.edit();
+            draft.transform(&turn, &doc).unwrap();
+            let off = Affine::translation(Vec3::new(x, 0.5 * x, -x));
+            draft.transform(&off, &doc).unwrap();
+            draft.finish(&doc).unwrap().0
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for off in [-hair, 0.0, hair] {
+                let asks = |at: f64| {
+                    let b = if at > 0.0 { &there } else { &near };
+                    [
+                        ask(edge_at(b, p(at + 26.0, 18.0, 1.0)), 3.0),
+                        ask(edge_at(b, p(at + 13.0, 18.0, 2.0)), 2.0 + off),
+                        ask(edge_at(b, p(at + 26.0, 9.0, 2.0)), 2.0 + off),
+                    ]
+                };
+                let [up, a, c] = asks(x);
+                // the turned plate keeps the names of the one it was made from
+                let of_near = asks(0.0);
+                let decided = off == 0.0 || x == 0.0;
+                for (what, got, sure) in [
+                    (
+                        "as picked",
+                        run(&there, &[up.clone(), a.clone(), c.clone()], proofs),
+                        true,
+                    ),
+                    ("another order", run(&there, &[c, a, up], proofs), true),
+                    ("turned", run(&turned, &of_near, proofs), decided),
+                ] {
+                    let right = match &got {
+                        Ok(b) => (vol(b) - want).abs() < 2e-5,
+                        Err(InsertError::TooLarge { fits, .. }) => !sure && *fits < 2.0,
+                        Err(_) => false,
+                    };
+                    if !right {
+                        let got = got.map(|b| vol(&b));
+                        wrong.push(format!(
+                            "{what}, {x}, {off}, {proofs:?}: {got:?}, not {want}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
