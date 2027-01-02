@@ -3,6 +3,11 @@
 
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
+use scx_num::budget::{Budget, Stop};
+use scx_nurbs_surface::{Net, NurbsSurface};
+
+use super::PatchError;
+use super::across::smooth_at_joints;
 use super::coons::net;
 use super::{H, project, standard, unit};
 
@@ -142,5 +147,57 @@ fn the_bottom_row_is_the_bottom_bit_for_bit() {
             assert!(((p[0] * p[0] + p[1] * p[1]).sqrt() - 1.0).abs() < 1e-14);
             assert!((p[2] - f64::from(j) / 8.0).abs() < 1e-14);
         }
+    }
+}
+
+/// The flat strip `[0, 1]` by `[0, 1]` in `n` pieces along, a full knot between each two.
+fn strip(n: usize) -> NurbsSurface<3> {
+    let at = |i: usize| i as f64 / n as f64;
+    let along = [vec![0.0], (0..=n).map(at).collect(), vec![1.0]].concat();
+    let points = (0..=n).flat_map(|i| [[at(i), 0.0, 0.0], [at(i), 1.0, 0.0]]);
+    NurbsSurface::new(
+        KnotVector::new(1, along).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(n + 1, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// The search for a crease passes the knots and the corners once, side by side: with a corner at
+/// every knot it pays one unit a knot, 4 times as many for 4 times as long. A grant one short
+/// and a stop set while it passes the corners come out as themselves.
+#[test]
+fn corners_are_passed_once_paid_and_stopped() {
+    for n in [1000, 4000] {
+        let s = strip(n);
+        let corners = || (1..n).map(|i| i as f64 / n as f64);
+        let search = |grant: u64| {
+            let mut budget = Budget::new(grant);
+            let out = smooth_at_joints(&s, corners(), 1e-9, &mut budget, &Stop::new());
+            (out, budget.used())
+        };
+        let all = n as u64 + 1;
+        assert_eq!(search(u64::MAX), (Ok(()), all));
+        assert_eq!(search(all).0, Ok(()));
+        for grant in [0, 1, all / 2, all - 1] {
+            assert!(matches!(search(grant).0, Err(PatchError::Exhausted(_))));
+        }
+        // without the corners each inner knot is searched at 31 places
+        let mut budget = Budget::unlimited();
+        smooth_at_joints(&s, core::iter::empty(), 1e-9, &mut budget, &Stop::new()).unwrap();
+        assert_eq!(budget.used(), all + 31 * (n as u64 - 1));
+
+        let stop = Stop::new();
+        let stopping = corners().enumerate().map(|(i, c)| {
+            if i == n / 2 {
+                stop.set();
+            }
+            c
+        });
+        let mut budget = Budget::unlimited();
+        let out = smooth_at_joints(&s, stopping, 1e-9, &mut budget, &stop);
+        assert_eq!(out, Err(PatchError::Stopped));
+        assert!(budget.used().abs_diff(n as u64 / 2) <= 2, "{budget:?}");
     }
 }

@@ -45,12 +45,12 @@ mod pcurve;
 
 use std::collections::BTreeMap;
 
-use scx_brep::op::{Cx, Scratch};
+use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Edge as BrepEdge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId,
-    Shell as BrepShell, UseGeom, VertexId,
+    Brep, Edge as BrepEdge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Shell as BrepShell,
+    UseGeom, VertexId,
 };
-use scx_mass::{Sign, volume_sign};
+use scx_mass::outer_shell;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::frame::Sense as Way;
@@ -283,7 +283,11 @@ impl<'a> Writer<'a> {
                 continue;
             }
             let shells: Vec<BrepShell<'_>> = region.shells().collect();
-            let (outer, voids) = split(b, region.id(), &shells, budget, stop)?;
+            let (outer, voids) = outer_shell(b, &shells, budget, stop)
+                .map_err(WriteError::Sign)?
+                .ok_or_else(|| WriteError::NoOuterShell {
+                    at: WriteError::region(region.id()),
+                })?;
             let body = id("b", self.model().bodies.len());
             let rid = id("r", self.model().regions.len());
             let mut shell_ids = Vec::with_capacity(1 + voids.len());
@@ -626,34 +630,4 @@ impl<'a> Writer<'a> {
         self.out.faces.push((face.id(), fid.clone()));
         Ok(fid)
     }
-}
-
-/// A solid region's outer shell and its voids' linings, in shell id order. A region with one
-/// shell is bounded by it; with several, the outer one is the one whose volume sign is
-/// certified positive.
-fn split<'b>(
-    b: &Brep,
-    region: RegionId,
-    shells: &[BrepShell<'b>],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(BrepShell<'b>, Vec<BrepShell<'b>>), WriteError> {
-    let none = || WriteError::NoOuterShell {
-        at: WriteError::region(region),
-    };
-    let [only] = shells else {
-        let mut outer = None;
-        let mut voids = Vec::new();
-        for &sh in shells {
-            match volume_sign(b, sh.id(), &mut Scratch::new(), budget, stop)
-                .map_err(WriteError::Sign)?
-            {
-                Sign::Positive if outer.is_none() => outer = Some(sh),
-                Sign::Negative => voids.push(sh),
-                _ => return Err(none()),
-            }
-        }
-        return Ok((outer.ok_or_else(none)?, voids));
-    };
-    Ok((*only, Vec::new()))
 }

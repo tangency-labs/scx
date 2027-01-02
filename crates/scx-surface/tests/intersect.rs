@@ -35,8 +35,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{
-    Aim, Bracket, Cone, Contact, CurveSurfaceHit, Cylinder, OnSurface, Plane, Sphere, Surface,
-    SurfaceError, Torus, closed_crossing, curve_on_surface, curve_point_past,
+    Aim, Bracket, ClosedCrossing, Cone, Contact, CurveSurfaceHit, Cylinder, OnSurface, Plane,
+    Sphere, Surface, SurfaceError, Torus, closed_crossing, curve_on_surface, curve_point_past,
     curve_surface_end_gaps, curve_surface_gap, intersect_curve, intersect_curve_apart,
 };
 use scx_testkit::analytic;
@@ -525,10 +525,15 @@ fn curve_origin(c: &Curve) -> Point3 {
     }
 }
 
-/// PF3793 fix round: every crossing `intersect_curve` solves in closed form stands within its
-/// stated error of T2's exact root (double-double): 16 ulps (scx-boolean's
+/// PF3793: the solve error along the curve, 16 ulps (scx-boolean's
 /// `COORD_ROUNDINGS`) of its coordinates, twice the frames' origins and the surface
 /// equation's terms ([`closed_crossing`]), over the sine of the curve's angle to the surface.
+fn crossing_bound(point: Point3, origins: f64, x: ClosedCrossing) -> f64 {
+    16.0 * f64::EPSILON * (inf(point) + 2.0 * origins + x.terms) / x.sine
+}
+
+/// Every crossing `intersect_curve` solves in closed form stands within its
+/// stated error of T2's exact root (double-double).
 /// The model is first order; crossings closer to tangent than a millionth are left to the
 /// tangent rule and not read here.
 #[test]
@@ -562,8 +567,7 @@ fn closed_crossings_stand_within_their_stated_error() {
                         .map(|(q, ..)| (*q - point).length())
                         .fold(f64::INFINITY, f64::min);
                     let origins = inf(o).max(inf(curve_origin(&p.c)));
-                    let bound =
-                        16.0 * f64::EPSILON * (inf(point) + 2.0 * origins + x.terms) / x.sine;
+                    let bound = crossing_bound(point, origins, x);
                     worst = worst.max(near / bound);
                     crossings += 1;
                     assert!(
@@ -578,6 +582,81 @@ fn closed_crossings_stand_within_their_stated_error() {
     }
     eprintln!("{crossings} crossings, the worst at {worst} of its stated error");
     assert!(crossings > 1000, "{crossings}");
+}
+
+/// #2306: at each offset tilt a tangent through all six grazing angles.
+/// At the equator the curved surfaces have the same radius. Even at sine
+/// 1e-6 the chord dips about r * sine² / 2 = 1e-8 mm into the circle, so
+/// a 1e-9 mm zone separates the two crossings from a single touch.
+#[test]
+fn grazing_line_crossings_stand_within_their_stated_error() {
+    let r = 20_000.0;
+    let angle = PI / 4.0;
+    let mut worst = 0.0_f64;
+    for offset in [0.0, 1_000.0, 1_000_000.0] {
+        let o = Point3::new(offset, 0.0, 0.0);
+        let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let tilted = Frame::new(o, Vec3::new(3.0, 4.0, 0.0), Vec3::Z).unwrap();
+        let rim = |tangent: Vec3, radial: f64| {
+            let d = tangent * (1.0 - radial * radial).sqrt() + Vec3::X * radial;
+            line(o + Vec3::X * r, d, r / 2.0)
+        };
+        for sine in [1e-6_f64, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1] {
+            // Cross the inclined plane a quarter radius along the line.
+            let normal = *tilted.z();
+            let d = *tilted.y() * (1.0 - sine * sine).sqrt() + normal * sine;
+            let across = line(o - normal * (r / 4.0 * sine), d, r / 2.0);
+            let forward = Sense::Forward;
+            for (s, p, count) in [
+                (plane(tilted), across, 1),
+                (cylinder(f, r, forward), rim(Vec3::Y, sine), 2),
+                (sphere(f, r, forward), rim(Vec3::Z, sine), 2),
+                (torus(f, 0.75 * r, 0.25 * r, forward), rim(Vec3::Y, sine), 2),
+                // The cone's unit normal projects onto the radius by cos(angle).
+                (
+                    cone(f, r, angle, forward),
+                    rim(Vec3::Y, sine / fmath::cos(angle)),
+                    2,
+                ),
+            ] {
+                let case = || format!("{:?}, offset {offset}, sine {sine:e}", s.kit);
+                let roots = truth(&p, &s).expect("isolated roots");
+                let hits =
+                    run(&p, &s, &full(&s.s), 1e-9).unwrap_or_else(|e| panic!("{}: {e}", case()));
+                assert_eq!(roots.len(), count, "{}", case());
+                assert_eq!(hits.len(), count, "{}: {hits:?}", case());
+                // Both lists are ordered along the line. Check each root once,
+                // including the smallest angle even if its sine rounds down.
+                for (hit, (q, multiplicity, _)) in hits.iter().zip(roots) {
+                    assert_eq!(multiplicity, 1, "{}", case());
+                    let CurveSurfaceHit::Point {
+                        t,
+                        point,
+                        contact: Contact::Crossing,
+                        ..
+                    } = *hit
+                    else {
+                        panic!("{}: {hit:?}", case());
+                    };
+                    let x = closed_crossing(&p.c, &p.ce, &s.s, t).expect("a closed form");
+                    assert!((x.sine - sine).abs() < 0.01 * sine, "{}: {x:?}", case());
+                    let error = point.distance(q);
+                    let bound = crossing_bound(point, inf(o).max(inf(curve_origin(&p.c))), x);
+                    assert!(
+                        error <= bound,
+                        "{}: {error:e} from {q:?}, past {bound:e}",
+                        case()
+                    );
+                    worst = worst.max(error / bound);
+                }
+            }
+        }
+    }
+    eprintln!("worst grazing crossing at {worst} of its stated error");
+    assert!(
+        worst > 0.01,
+        "no crossing would catch a hundredfold reduction"
+    );
 }
 
 impl Surf {

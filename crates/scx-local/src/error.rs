@@ -19,7 +19,7 @@ use scx_make::{EditableError, MakeError};
 use scx_num::error::ErrorKind;
 use scx_nurbs_surface::net_edit::NetEditError;
 use scx_nurbs_surface::offset_field::FieldError;
-use scx_surface::{OffsetError, SurfaceError};
+use scx_surface::{ApproximateError, OffsetError, ProceduralError, SurfaceError};
 
 use crate::cvs::{NetRefusal, NetUnsupported};
 use crate::delete::{DeleteRefusal, DeleteUnsupported};
@@ -132,6 +132,9 @@ pub enum LocalCause {
     Boundary(MakeError),
     /// No box of the face's uv could be found to put the outer loop back on.
     NoUvBox(FaceId),
+    /// The whole of a torus whose tube touches its own axis ([`crate::Untrim::Whole`]): the face would run through that
+    /// one point, the surface's pole, which has to be a vertex.
+    WholeThroughPole(FaceId),
     /// The face is a sheet's and its outer boundary is shared with another face, so
     /// replacing it would tear the sheet.
     SharedBoundary {
@@ -229,22 +232,25 @@ impl LocalError {
     /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
     /// short charge is carried, row PF6291; a body query's, row PF6248, whose stop is
     /// [`ErrorKind::Cancelled`] too; a maker's of either, row PF9764; the clip of a prism's end,
-    /// row PF10840; a face's exact form's or image's, row PF11032); a Boolean's own kind for
-    /// [`LocalError::Boolean`].
+    /// row PF10840; the turn of parallel ends and the tangency of a moved face's edge, which keeps
+    /// the edge, row PF13173; a face's exact form's or image's, row PF11032). [`LocalError::Boolean`]
+    /// keeps the Boolean's own kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
-            Self::Unsupported(LocalCause::Move(MoveUnsupported::ClipBudget { .. })) => {
-                ErrorKind::Exhausted
-            }
-            Self::Unsupported(_) => ErrorKind::Unsupported,
-            Self::Defect(
+            Self::Unsupported(LocalCause::Move(
+                MoveUnsupported::ClipBudget { .. }
+                | MoveUnsupported::CarryExhausted
+                | MoveUnsupported::TangencyUndecided { .. },
+            ))
+            | Self::Defect(
                 LocalDefect::Curve(CurveError::Exhausted(_))
                 | LocalDefect::Surface(SurfaceError::Exhausted(_)),
             )
             | Self::RailProjectionExhausted(_)
             | Self::SeamProofExhausted(_) => ErrorKind::Exhausted,
+            Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(LocalDefect::Pcurves(e)) => match e.kind() {
                 spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
                 _ => ErrorKind::Defect,
@@ -297,6 +303,7 @@ impl LocalError {
     /// `cause`, of continuing `face`'s surface past its sides: [`LocalDefect::Extension`]
     /// naming the face; a spent budget or a stop as itself.
     pub(crate) fn extension(face: FaceId, cause: SurfaceError) -> Self {
+        let cause = halt_of_fit(cause);
         match cause {
             SurfaceError::Stopped | SurfaceError::Exhausted(_) => cause.into(),
             cause => Self::Defect(LocalDefect::Extension { face, cause }),
@@ -433,9 +440,23 @@ impl From<CurveError> for LocalError {
     }
 }
 
+/// `e`, with the stop or the spent budget of a procedural surface's fit as the surface's own: both are the
+/// caller's, not a fault of the fit.
+fn halt_of_fit(e: SurfaceError) -> SurfaceError {
+    match e {
+        SurfaceError::Procedural(ProceduralError::Fit(ApproximateError::Stopped(_))) => {
+            SurfaceError::Stopped
+        }
+        SurfaceError::Procedural(ProceduralError::Fit(ApproximateError::Exhausted(spent))) => {
+            SurfaceError::Exhausted(spent)
+        }
+        e => e,
+    }
+}
+
 impl From<SurfaceError> for LocalError {
     fn from(e: SurfaceError) -> Self {
-        match e {
+        match halt_of_fit(e) {
             SurfaceError::Stopped => Self::Stopped,
             e => Self::Defect(LocalDefect::Surface(e)),
         }
@@ -522,6 +543,11 @@ impl fmt::Display for LocalError {
                 write!(f, "the face's natural boundary is not made: {}", e.name())
             }
             Self::Unsupported(LocalCause::NoUvBox(face)) => write!(f, "{face}: no box of its uv"),
+            Self::Unsupported(LocalCause::WholeThroughPole(face)) => write!(
+                f,
+                "face {face} is on a ring whose tube touches its own axis at one point, and all of such a \
+                 ring can't be made as one face yet; untrim it to its own outline's span instead"
+            ),
             Self::Unsupported(LocalCause::SharedBoundary { face, edge }) => {
                 write!(
                     f,
@@ -681,7 +707,6 @@ impl fmt::Display for LocalDefect {
 impl fmt::Display for DomeUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Inward => f.write_str("a dome cut into the body is not made"),
             Self::EdgeCurve { .. } => {
                 f.write_str("an outline edge's curve has no exact NURBS form here")
             }
@@ -733,9 +758,25 @@ impl fmt::Display for MoveRefusal {
             }
             Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
+            Self::PastFold { way, cause, .. } => {
+                let (chosen, other) = if *way == crate::PastEnd::CutThrough {
+                    ("cut through to the next face", "stop there")
+                } else {
+                    ("stop there", "cut through to the next face")
+                };
+                write!(
+                    f,
+                    "the moved face goes past the end of a face beside it, and to {chosen}, as chosen, is not built; the \
+                     other choices are to {other}, or, for a feature saved without one, to make it as before"
+                )?;
+                match cause {
+                    Some(cause) => write!(f, " ({cause})"),
+                    None => Ok(()),
+                }
+            }
             Self::PassesAsNet { .. } => f.write_str(
-                "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and reading \
-                 such a face as the analytic surface it is is turned off",
+                "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and a face \
+                 of the body it makes can't be put back on the NURBS surface it came from",
             ),
             Self::PassesThrough { .. } => {
                 f.write_str("the move would take a face through another face of the body")
@@ -743,6 +784,11 @@ impl fmt::Display for MoveRefusal {
             Self::PassesEnd { .. } => f.write_str(
                 "the move takes the face past the end of a wall beside it: a hole's floor, a shelf or \
                  a boss's foot or top; move it less far, or remove the hole, step or boss first",
+            ),
+            Self::PastRim { .. } => f.write_str(
+                "the move takes a hollow's floor past the whole of a flat wall beside it and out over the \
+                 face behind that wall, and the floor would grow past its outline there; move it less \
+                 far, make the hollow with its final depth, or delete its faces to fill it",
             ),
             Self::WebOver { .. } => f.write_str(
                 "two walls beside the moved face meet before they reach it, past the face they \
@@ -772,6 +818,9 @@ impl fmt::Display for MoveUnsupported {
             Self::ClipSection { .. } => "the tilted section could not be closed",
             Self::StopAtPlate { .. } => {
                 "stopping this tilt at the plate is not built yet; cutting into the plate may be"
+            }
+            Self::HangingFoot { .. } => {
+                "the round or chamfer round a post's foot would be left hanging over the edge of its plate"
             }
             Self::ClipBudget { .. } => "the budget ran out before the tilted section closed",
             Self::CarryExhausted => "the budget ran out before the parallel ends could turn",
@@ -1118,7 +1167,10 @@ impl fmt::Display for ExtendRefusal {
             Self::CrossesAtCorner(_) => {
                 "two faces grow past the corner where a side runs on free: their extensions would cross there (extend them at each other)"
             }
-            Self::CrossesFace(_) => "the extended face would cross another face of the sheet",
+            Self::CrossesFace(_) => "the extended face would cross or touch another face of the sheet",
+            Self::UsedUp(_) => {
+                "the edge beside it at an inner corner is used up: the moved edge goes past its end, or to within twice the resolution of it: extend it a shorter distance"
+            }
             Self::PastEnd(_) => "the extension runs past the end of the face next to it: the lengthened side would run on to the end of that face's edge or past it",
         })
     }
@@ -1139,11 +1191,14 @@ impl fmt::Display for ExtendUnsupported {
             Self::RunBackUndecided(_) => "whether the extension runs back through the face it extends is not proved either way",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
-            Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
+            Self::Unchecked(_) => "the extended face's outline can't be checked for crossings: it has an edge of a kind the check does not read, or the check does not decide",
             Self::TangentPastCorner(_) => "a side running on past a corner meets the face beside it tangent: that face would grow with it, past an edge between two faces",
             Self::Along(_) => "a side running on past a corner would run along an edge of a face next to it",
             Self::CornerSecondPick(_) => "the extended faces can't meet at their corner: a face with another picked edge would have to move on to meet its neighbour at a corner (it grows once, by one distance, past all its picked edges)",
             Self::CornerShallow(_) => "the extended faces can't meet at their corner: a face would have to move its edge more than four times the distance to meet its neighbour at the corner (they meet the side they share at very different angles)",
+            Self::PoleOnRim(_) => "a ball's new rim runs so near a pole of the ball that the pole's side of it is not told, or through one where the ball's seam can't end",
+            Self::BallSeam(_) => "a ball's moved edges don't bound a part of it where its seam and poles are: a pole came into the face or left it, or an edge runs over one",
+            Self::BallRims(_) => "a ball's new rims are not circles apart from each other, so its seam can't be laid again",
             Self::CornerStill(_) => "the extended faces can't meet at their corner: a face's corner does not move along the side as its edge moves out",
             Self::CornerUnmet(_) => "the extended faces can't be made to meet exactly at their corner: a face's moved edge can't be found to the kernel's tolerance",
         })
@@ -1170,6 +1225,10 @@ impl fmt::Display for GapCause {
                 f,
                 "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
             ),
+            Self::MeetingEnded { edge, face } => write!(
+                f,
+                "edge {edge} no longer meets face {face} near its end, only farther on, past where it turns back"
+            ),
             Self::NearTouch { vertex } => write!(
                 f,
                 "the new surfaces round vertex {vertex} nearly touch, and which of their crossings is its own is not told"
@@ -1184,17 +1243,19 @@ impl fmt::Display for GapCause {
                 f,
                 "vertex {vertex}'s new place is off the new surface of face {face}"
             ),
-            Self::WallEnds { wall, end, most } => {
+            Self::WallEnds {
+                wall, end, most, ..
+            } => {
                 write!(f, "face {wall} ")?;
                 f.write_str(match end {
                     WallEnd::Axis => "comes to its axis before the moved face",
                     WallEnd::BendsBack => "bends back before it comes to the moved face",
-                    WallEnd::NotFarther => "is not followed as far as the moved face",
+                    WallEnd::NotFarther => "is not carried on as far as the moved face",
                 })?;
                 match most {
                     Some(most) => {
                         let most = f64::from(*most) / 1000.0;
-                        write!(f, ": it reaches a move of at most {most} mm")
+                        write!(f, ": the largest move is {most} mm")
                     }
                     None => Ok(()),
                 }
@@ -1233,7 +1294,7 @@ impl fmt::Display for ReplaceUnsupported {
             Self::Section { cause, .. } => write!(f, "an edge's section is not made: {cause}"),
             Self::Undecided { .. } => f.write_str("no curve at a vertex was found to meet a surface there, and the intersection was not decided"),
             Self::NodeRunPastLimit { .. } => f.write_str("a vertex at a crossing node would need an accuracy past the ratio limit to hold the node run"),
-            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),
+            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close, or closes together with another edge's"),
             Self::KeptEdgeUnproved { .. } => f.write_str("a recorded edge kept on its curve is not proved within the ratio limit of its faces over its new run"),
             Self::EdgeMoves { .. } => f.write_str("an edge that must stay where it is would leave its curve past the tolerance"),
             Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),
@@ -1260,7 +1321,7 @@ impl scx_brep::Located for LocalCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Boundary(c0) => c0.loci(),
-            Self::NoUvBox(c0) => c0.loci(),
+            Self::NoUvBox(c0) | Self::WholeThroughPole(c0) => c0.loci(),
             Self::SharedBoundary { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::Dome(c0) => c0.loci(),
             Self::Replace(c0) => c0.loci(),
@@ -1323,6 +1384,7 @@ impl scx_brep::Located for LocalRefusal {
             Self::NoFace(c0) | Self::NoOuterLoop(c0) | Self::NothingToUntrim(c0) => c0.loci(),
             Self::NoEdge(c0) => c0.loci(),
             Self::NotAHole { face, .. } => face.loci(),
+            Self::Dome(c0) => c0.loci(),
             Self::Replace(c0) => c0.loci(),
             Self::Delete(c0) => c0.loci(),
             Self::Extend(c0) => c0.loci(),
@@ -1335,7 +1397,6 @@ impl scx_brep::Located for LocalRefusal {
             | Self::NoFaces
             | Self::EveryFace
             | Self::JoinAngle
-            | Self::Dome(..)
             | Self::Fans(..)
             | Self::EdgeEdit(..) => Vec::new(),
         }
@@ -1345,7 +1406,7 @@ impl scx_brep::Located for LocalRefusal {
 #[cfg(test)]
 mod tests {
     use scx_brep::Located;
-    use scx_num::budget::Exhausted;
+    use scx_num::budget::{Exhausted, Stopped};
     use scx_num::error::ErrorKind;
 
     use super::*;
@@ -1363,6 +1424,42 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exhausted);
         let e = LocalError::extension(face, SurfaceError::Stopped);
         assert_eq!(e, LocalError::Stopped);
+    }
+
+    /// The same for a stop and a spent budget inside a procedural surface's fit; a fit that fails for its own
+    /// reason is a defect.
+    #[test]
+    fn a_fits_stop_and_spent_budget_are_the_callers() {
+        let fit = |e| SurfaceError::Procedural(ProceduralError::Fit(e));
+        let face = FaceId::from_raw(4);
+        let both = |e: ApproximateError| {
+            [
+                LocalError::from(fit(e)),
+                LocalError::extension(face, fit(e)),
+            ]
+        };
+        for e in both(ApproximateError::Stopped(Stopped)) {
+            assert_eq!(e, LocalError::Stopped);
+        }
+        let spent = Exhausted { limit: 7 };
+        for e in both(ApproximateError::Exhausted(spent)) {
+            let own = LocalDefect::Surface(SurfaceError::Exhausted(spent));
+            assert_eq!(e, LocalError::Defect(own));
+            assert_eq!(e.kind(), ErrorKind::Exhausted);
+        }
+        for e in both(ApproximateError::RunsIn) {
+            assert_eq!(e.kind(), ErrorKind::Defect, "{e:?}");
+        }
+    }
+
+    /// The refusal of a net that does not go back comes with geometry promotion on too, so it speaks of the
+    /// net and not of a setting.
+    #[test]
+    fn a_net_that_does_not_go_back_is_named_as_the_reason() {
+        let faces = vec![FaceId::from_raw(4)];
+        let says = MoveRefusal::PassesAsNet { faces }.to_string();
+        let of_the_net = says.contains("can't be put back on the NURBS surface it came from");
+        assert!(of_the_net && !says.contains("turned off"), "{says}");
     }
 
     /// A maker's stop and a full table keep their kinds in a local defect; its own fault is one.

@@ -553,6 +553,10 @@ fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     joined(bodies, cx)
 }
 
+/// Match `scx-make`'s `ARC_PATH_GAP` in mm. Axes within the document's zone can still
+/// put the end of a wide profile off the path if read as a single turn.
+const ARC_PATH_GAP: f64 = 1e-9;
+
 /// `sweep` (profile, path, frame, cap): `scx_paths::sweep_point_path` of each region the
 /// profile bounds along the path's pieces (lines, arcs, NURBS: `scx_paths::curve_segs`), the
 /// pin's `sweep_placed`. `frame: follow` keeps the profile square to the path (the plane at the
@@ -584,12 +588,11 @@ fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
         return sweep_open(p, &segs, translate, cx);
     }
     // the pin's arc route (a path of arcs is no line, the route before it)
-    let zone = cx.doc.resolution().zone().mm();
     // (one arc's walls along it are already the turn's, one column; a profile the revolve
     // does not take, the walls along the path take, as before)
     if !translate
         && segs.len() > 1
-        && let Some(arc) = scx_paths::path_as_arc(&segs, zone)
+        && let Some(arc) = scx_paths::path_as_arc(&segs, ARC_PATH_GAP)
     {
         let profile = get(p, "profile");
         match turned(profile, arc.centre, arc.axis.as_vec(), arc.angle, false, cx) {
@@ -673,7 +676,7 @@ fn sweep_open(
         ))
         .map(Ran::made);
     }
-    if !translate && let Some(arc) = scx_paths::path_as_arc(segs, zone) {
+    if !translate && let Some(arc) = scx_paths::path_as_arc(segs, ARC_PATH_GAP) {
         let profile = get(p, "profile");
         return turned(profile, arc.centre, arc.axis.as_vec(), arc.angle, true, cx);
     }
@@ -792,15 +795,30 @@ fn thicken(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Lan
         .map_err(|e| landed(e.kind(), e.name()))
 }
 
+/// The choices `past_end` and `walls_on` of a face move by their names, [`scx_local::PastEnd::AsBefore`] and
+/// [`scx_local::WallsOn::Straight`] for a record that has none.
+fn past_end(op: &str, p: &Json) -> Result<scx_local::MoveOptions, Land> {
+    let word = |name| match get(p, name) {
+        Json::Null => None,
+        word => Some(word.as_str().unwrap_or_default()),
+    };
+    let past =
+        scx_local::PastEnd::from_code(word("past_end")).ok_or_else(|| input(op, "past_end"))?;
+    let walls =
+        scx_local::WallsOn::from_code(word("walls_on")).ok_or_else(|| input(op, "walls_on"))?;
+    Ok(scx_local::MoveOptions::from(past).walls_on(walls))
+}
+
 /// `offset_faces` (faces, distance) of one operand: `scx_offset::offset_faces` with every
 /// picked face moved `distance` along its outward normal, the faces around extended or
-/// trimmed to meet ([`scx_offset::Join::Extend`]).
+/// trimmed to meet ([`scx_offset::Join::Extend`]). Past the end of a face beside it as `past_end` says.
 fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let o = one("offset_faces", inputs)?;
     let d = num(get(p, "distance")).ok_or_else(|| input("offset_faces", "distance"))?;
     let faces = picked("offset_faces", crate::pick::faces(get(p, "faces"), o, cx))?;
     let asks: Vec<_> = faces.iter().map(|&f| (f, Length::from_mm(d))).collect();
-    scx_offset::offset_faces(o.body, &asks, scx_offset::Join::Extend, cx)
+    let past = past_end("offset_faces", p)?;
+    scx_offset::offset_faces_with(o.body, &asks, scx_offset::Join::Extend, past, cx)
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
@@ -814,7 +832,7 @@ fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran
 /// pin's `FaceMotion` (turned `angle` radians about `axis` through `origin`, then moved by
 /// `translate`); the other faces meet the moved one again. A zero axis is not well formed,
 /// even with no turn (the pin's `FaceMotion::new`). A motion that leaves the face's surface as
-/// it was returns the operand as it was (the pin's `Ok(false)`).
+/// it was returns the operand as it was (the pin's `Ok(false)`). Past the end of a face beside it as `past_end` says.
 fn transform_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     use scx_local::Motion;
     let o = one("transform_face", inputs)?;
@@ -836,7 +854,8 @@ fn transform_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<R
         angle,
         shift,
     };
-    scx_local::move_faces(o.body, &[*face], by, cx)
+    let past = past_end("transform_face", p)?;
+    scx_local::move_faces_with(o.body, &[*face], by, past, cx)
         .map(|d| Ran {
             body: d.body,
             work: d.report.work,
@@ -1176,7 +1195,11 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         _ => None,
     };
     if let Some(out) = planar {
-        return made(scx_make::loft::loft_piecewise(&out, cx));
+        return made(scx_make::loft::loft_piecewise(
+            &out,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ));
     }
     let loops = looped?;
     if !one_loop {
@@ -1185,11 +1208,21 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         if !cap {
             return Err(Land::Unsupported("loft open with holes".into()));
         }
-        return made(scx_make::loft::loft_capped_loops(&loops, degree, cx));
+        return made(scx_make::loft::loft_capped_loops(
+            &loops,
+            degree,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ));
     }
     let sides: Vec<_> = loops.into_iter().flatten().collect();
     if cap {
-        made(scx_make::loft::loft_capped(&sides, degree, cx))
+        made(scx_make::loft::loft_capped(
+            &sides,
+            degree,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ))
     } else {
         let free = [scx_make::loft::Leave::default(); 2];
         made(scx_make::loft::loft_sheet(&sides, degree, free, cx))

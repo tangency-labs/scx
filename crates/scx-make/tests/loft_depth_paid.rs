@@ -9,15 +9,17 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_curve::Curve;
-use scx_make::loft::{Leaves, Loft, Section, loft, loft_sheet};
+use scx_make::loft::{Leave, Leaves, Loft, LoftEnd, LoftRules, Section, loft, loft_sheet};
 use scx_make::{MakeError, PatchSide};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -118,7 +120,12 @@ fn paid(what: &str, made: &dyn Fn(&mut PlainCx) -> Result<usize, MakeError>) -> 
 fn the_place_and_the_depth_of_a_fold_are_paid_for() {
     let doc = Document::default();
     let run = |sections: &[Section], cx: &mut PlainCx| {
-        loft(sections, &Loft::new(), &mut cx.cx(&doc)).map(|m| m.body.faces().count())
+        loft(
+            sections,
+            &Loft::new(LoftRules::as_saved()),
+            &mut cx.cx(&doc),
+        )
+        .map(|m| m.body.faces().count())
     };
     let folded = [curled(0.0, -3.0), curled(10.0, 6.0)];
     let (got, _) = said(&|cx| run(&folded, cx), None);
@@ -185,8 +192,8 @@ fn a_wall_read_and_made_again_is_paid_for() {
     let doc = Document::default();
     let circle =
         |[r, z]: [f64; 2]| level(z, vec![Segment::circle(Point2::ORIGIN, r, Sense::Forward)]);
-    let run = |sections: &[Section], cx: &mut PlainCx| {
-        let made = loft(sections, &Loft::new(), &mut cx.cx(&doc))?;
+    let by = |sections: &[Section], rules: LoftRules, cx: &mut PlainCx| {
+        let made = loft(sections, &Loft::new(rules), &mut cx.cx(&doc))?;
         // (which wall it is shows in its rows across; and whether it is warned of)
         let rows = made.body.faces().filter_map(|f| match f.surface() {
             Surface::Nurbs(n) => Some(n.points().ncols()),
@@ -194,6 +201,8 @@ fn a_wall_read_and_made_again_is_paid_for() {
         });
         Ok(rows.sum::<usize>() * 10 + made.faces.warnings.len())
     };
+    let run = |sections: &[Section], cx: &mut PlainCx| by(sections, LoftRules::as_saved(), cx);
+    let new = |sections: &[Section], cx: &mut PlainCx| by(sections, LoftRules::for_new_loft(), cx);
     // Made again; kept, and warned of; refused for its rim.
     let squares = [square(0.0, 40.0), square(2.0, 10.0), square(40.0, 36.0)];
     let kept = [[20.0, 0.0], [18.0, 9.5], [10.0, 10.0]].map(circle);
@@ -209,4 +218,99 @@ fn a_wall_read_and_made_again_is_paid_for() {
     assert!(both > least + 97 * 96 / 64, "{both} {least}");
     let refused = paid("refused", &|cx| run(&tight, cx));
     assert!(refused > least + 97 * 96 / 64, "{refused} {least}");
+    // Spaced by points on the curves: those are paid for on top, 17 places on each of three circles,
+    // and where that wall is seen wrong it is made again from the same grant.
+    let curves = paid("spaced on the curves", &|cx| new(&plain, cx));
+    assert!(curves > least, "{curves} {least}");
+    let again = paid("spaced on the curves and made again", &|cx| new(&kept, cx));
+    assert!(again > curves, "{again} {curves}");
+}
+
+/// Reading a section by its whole curves is paid for: the parts put together, the faces cut where
+/// they meet, and how far the two walls of circles that leave the slab reach.
+#[test]
+fn sections_read_by_their_curves_are_paid_for() {
+    let doc = Document::default();
+    // the circle of radius r at height z, in n equal arcs from `from` radians
+    let cut = |r: f64, z: f64, from: f64, n: u32| {
+        let at = |k: u32| {
+            let (s, c) = fmath::sin_cos(from + f64::from(k % n) * TAU / f64::from(n));
+            Point2::new(r * c, r * s)
+        };
+        let arc = |k| Segment::arc(Point2::ORIGIN, at(k), at(k + 1), Sense::Forward);
+        level(z, (0..n).map(arc).collect())
+    };
+    let by = |sections: &[Section], rules: LoftRules, cx: &mut PlainCx| {
+        let made = loft(sections, &Loft::new(rules), &mut cx.cx(&doc))?;
+        Ok(made.faces.walls.len())
+    };
+    let new = LoftRules::for_new_loft();
+    let three = |n| {
+        [
+            cut(20.0, 0.0, 0.7, n),
+            cut(40.0, 1.0, 0.7, n),
+            cut(41.0, 2.0, 0.7, n),
+        ]
+    };
+    let least = [3, 12, 48].map(|n| {
+        let sections = three(n);
+        let least = paid("circles in parts", &|cx| by(&sections, new, cx));
+        let drawn = by(&sections, new, &mut PlainCx::new()).unwrap();
+        assert_eq!(drawn, n as usize);
+        least
+    });
+    // 36 parts more, each on three sections, are more work than 9.
+    let [few, some, many] = least;
+    assert!(few < some && some - few < many - some, "{least:?}");
+}
+
+/// A stop set before the loft is one, whatever it reads of its sections.
+#[test]
+fn a_stop_is_a_stop_where_sections_are_read_by_their_curves() {
+    let doc = Document::default();
+    let circle =
+        |r: f64, z: f64| level(z, vec![Segment::circle(Point2::ORIGIN, r, Sense::Forward)]);
+    let sections = [circle(20.0, 0.0), circle(40.0, 1.0), circle(41.0, 2.0)];
+    let mut cx = PlainCx::new();
+    let cx = cx.cx(&doc);
+    cx.stop.set();
+    let mut cx = cx;
+    let got = loft(&sections, &Loft::new(LoftRules::for_new_loft()), &mut cx);
+    assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled);
+}
+
+/// A loft with conditioned ends spaced by its curves pays for its points on them and for its edges read
+/// for too sharp a turn, whether it is built or refused for one.
+#[test]
+fn conditioned_ends_spaced_by_the_curves_are_paid_for() {
+    let doc = Document::default();
+    let circle =
+        |[r, z]: [f64; 2]| level(z, vec![Segment::circle(Point2::ORIGIN, r, Sense::Forward)]);
+    let by = |sections: &[Section], start: LoftEnd, rules: LoftRules, cx: &mut PlainCx| {
+        let how = Loft::new(rules).with_ends(start, LoftEnd::Free);
+        Ok(loft(sections, &how, &mut cx.cx(&doc))?.faces.walls.len())
+    };
+    let strong = LoftEnd::Leave(Leave {
+        angle: 0.0,
+        strength: 1.2,
+    });
+    let square = LoftEnd::Square {
+        weight: 2.5,
+        order: 1,
+    };
+    let (new, saved) = (LoftRules::for_new_loft(), LoftRules::as_saved());
+    let plain = [[20.0, 0.0], [10.0, 5.0], [20.0, 40.0]].map(circle);
+    let out = [[5.0, 0.0], [20.0, 2.0], [8.0, 40.0]].map(circle);
+    let least = paid("by control points", &|cx| by(&plain, strong, saved, cx));
+    let held = paid("by the curves", &|cx| by(&plain, strong, new, cx));
+    // (two spans of 64 places at 16 visits, 64 visits a unit)
+    assert!(held > least + 16, "{held} {least}");
+    let refused = paid("too sharp", &|cx| by(&out, square, new, cx));
+    assert!(refused > 0, "{refused}");
+    let mut cx = PlainCx::new();
+    let cx = &mut cx.cx(&doc);
+    cx.stop.set();
+    let how = Loft::new(new).with_ends(strong, LoftEnd::Free);
+    let stopped = loft(&plain, &how, cx).unwrap_err();
+    assert_eq!(stopped.kind(), ErrorKind::Cancelled);
 }

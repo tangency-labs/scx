@@ -1,0 +1,77 @@
+points 1
+pin ad0b97bd24
+
+point new_rules
+  note Circles 20, 12, 20 at 0, 16, 160 by a new loft's rules: the neck is as wide as drawn. V: solidcore's, 116156.349176.
+  row PF7220
+  mode sample
+  param at 16.0
+  param drawn whole
+  param nurbs off
+  param rules new
+  param top 160.0
+  param waist 12.0
+  pin {"area":17847.73222103936,"edges":3,"faces":3,"outcome":"valid","rank":4,"vertices":2,"volume":116156.34917592797}
+  expect match
+
+point new_rules_nurbs
+  note NURBS twin of new_rules: Circles 20, 12, 20 at 0, 16, 160 by a new loft's rules: the neck is as wide as drawn. V: solidcore's, 116156.349176.
+  mode sample
+  param at 16.0
+  param drawn whole
+  param nurbs on
+  param rules new
+  param top 160.0
+  param waist 12.0
+  pin {"area":17847.73222103936,"edges":3,"faces":3,"outcome":"valid","rank":4,"vertices":2,"volume":116156.34917592797}
+  expect match
+
+point waist_10_by_hand
+  note Circles 20, 10, 20 at 0, 5, 40: the wall is a parabola in radius and height turned about the axis, 16624.367010 by hand.
+  row PF7220
+  mode sample
+  param at 5.0
+  param drawn whole
+  param nurbs off
+  param rules new
+  param top 40.0
+  param waist 10.0
+  pin {"area":6230.404117310822,"edges":3,"faces":3,"outcome":"valid","rank":4,"vertices":2,"volume":16624.367009673642}
+  expect match
+
+point waist_10_by_hand_nurbs
+  note NURBS twin of waist_10_by_hand: Circles 20, 10, 20 at 0, 5, 40: the wall is a parabola in radius and height turned about the axis, 16624.367010 by hand.
+  mode sample
+  param at 5.0
+  param drawn whole
+  param nurbs on
+  param rules new
+  param top 40.0
+  param waist 10.0
+  pin {"area":6230.404117310822,"edges":3,"faces":3,"outcome":"valid","rank":4,"vertices":2,"volume":16624.367009673642}
+  expect match
+
+point waist_10_in_thirds
+  note The same circles, each in three arcs: the same volume by hand, 16624.367010.
+  row PF7220
+  mode sample
+  param at 5.0
+  param drawn thirds
+  param nurbs off
+  param rules new
+  param top 40.0
+  param waist 10.0
+  pin {"area":6230.40411731082,"edges":3,"faces":3,"outcome":"valid","rank":4,"vertices":2,"volume":16624.367009673624}
+  expect match
+
+point waist_10_in_thirds_nurbs
+  note NURBS twin of waist_10_in_thirds: The same circles, each in three arcs: the same volume by hand, 16624.367010.
+  mode sample
+  param at 5.0
+  param drawn thirds
+  param nurbs on
+  param rules new
+  param top 40.0
+  param waist 10.0
+  pin {"area":6230.40411731082,"edges":3,"faces":3,"outcome":"valid","rank":4,"vertices":2,"volume":16624.367009673624}
+  expect match

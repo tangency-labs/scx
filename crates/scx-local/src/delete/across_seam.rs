@@ -48,7 +48,7 @@ use super::{
     Bound, DeleteUnsupported, Ins, Plan, Reach, edges_box, loop_cover, nth, out_reversed,
     outer_loop, pcurve_box, planned_reach, ruled, whole_loop,
 };
-use crate::error::{LocalCause, LocalDefect, LocalError};
+use crate::error::{LocalDefect, LocalError};
 use crate::replace::{Work, absent};
 
 /// A stretch of a loop on the gap: its uses' places in order, and the uses before and after it.
@@ -691,7 +691,7 @@ pub(super) fn rest_of_ball(
     let whole = Extent2d::from_corners(Point2::new(at, south.v), Point2::new(at + turn, north.v))
         .ok_or(LocalDefect::NoBox)?;
     let made = scx_make::face(&rec.surface, &Trim::Box(whole), cx)
-        .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
+        .map_err(super::extended::face_not_made)?;
     let seam = made.body.edges().find_map(|e| match e.shape() {
         EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
         EdgeShape::Collapsed => None,

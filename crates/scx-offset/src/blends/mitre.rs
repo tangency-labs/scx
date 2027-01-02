@@ -36,6 +36,7 @@ use super::relied::{Claim, Relied};
 use super::{AskSize, Brep, Carried, Cx, FaceId, OffsetError, Section, Surface};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -228,7 +229,10 @@ impl Wedge {
         let inside = |p: &Point2| p.x <= r + clear && p.x * own.x + p.y * own.y <= r - clear;
         let ends = [Point2::new(r, 0.0), Point2::new(r * own.x, r * own.y)];
         let side = |a: Point2, b: Point2| {
-            if !ends.iter().all(|&e| apart(e, a, b) >= clear) {
+            if !ends
+                .iter()
+                .all(|&e| distance_to_segment_2d(e, a, b) >= clear)
+            {
                 return false;
             }
             // the part of the side between the two normals, a little more of it than that
@@ -259,18 +263,6 @@ impl Wedge {
 /// How far `p` lies over the line along `n` on the side of the first axis.
 fn over(n: Point2, p: Point2) -> f64 {
     p.x * n.y - p.y * n.x
-}
-
-/// How far `p` is from the segment between `a` and `b`.
-fn apart(p: Point2, a: Point2, b: Point2) -> f64 {
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let long = dx * dx + dy * dy;
-    let t = if long > 0.0 {
-        (((p.x - a.x) * dx + (p.y - a.y) * dy) / long).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    fmath::hypot(a.x + dx * t - p.x, a.y + dy * t - p.y)
 }
 
 struct Read<'a, 'b> {

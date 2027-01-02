@@ -1,27 +1,35 @@
 // Written for solidcorex. Apache-2.0.
 //! Disjoint sets of indices as a forest in a slice: `parent[i]` is the index above `i` in its
 //! set, and a root is its own parent. A caller starts from `(0..n).collect()`, each index a set
-//! of its own.
+//! of its own. The indices are of any integer type: `usize`, or `u32` where a list is long and
+//! half the memory counts.
 //!
 //! [`join`] keeps the lower of two roots, so where every join is by it a set's root is its
 //! lowest index, whatever the order of the joins and of their arguments. A caller that has to
 //! keep another root writes that parent itself and reads the sets by [`root`] all the same.
+//! [`groups`] lists what is in each set.
 //!
 //! [`Sets`] is the same for keys that are no indices from zero up: ids of faces or vertices, of
 //! which only some are in it.
 
 use std::collections::BTreeMap;
 
+/// Where `i` is in a list. One that no `usize` holds is outside every list.
+#[inline]
+fn place<T: TryInto<usize>>(i: T) -> usize {
+    i.try_into().unwrap_or(usize::MAX)
+}
+
 /// The root of `i`'s set, halving the path to it: each index passed is hung from the one two
 /// above it, which changes no set and no root. An index outside `parent` is its own root.
 #[inline]
-pub fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = parent.get(i) {
+pub fn root<T: Copy + Eq + TryInto<usize>>(parent: &mut [T], mut i: T) -> T {
+    while let Some(&p) = parent.get(place(i)) {
         if p == i {
             break;
         }
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(i) {
+        let up = parent.get(place(p)).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(place(i)) {
             *slot = up;
         }
         i = up;
@@ -32,11 +40,26 @@ pub fn root(parent: &mut [usize], mut i: usize) -> usize {
 /// Makes the sets of `a` and `b` one, under the lower of their roots. It joins nothing where a
 /// root is outside `parent`.
 #[inline]
-pub fn join(parent: &mut [usize], a: usize, b: usize) {
+pub fn join<T: Copy + Eq + TryInto<usize>>(parent: &mut [T], a: T, b: T) {
     let (a, b) = (root(parent, a), root(parent, b));
-    if let Some(slot) = parent.get_mut(a.max(b)) {
-        *slot = a.min(b);
+    let (low, high) = if place(a) < place(b) { (a, b) } else { (b, a) };
+    if let Some(slot) = parent.get_mut(place(high)) {
+        *slot = low;
     }
+}
+
+/// The `items`, each given with its index, in the sets of `parent`: the sets by ascending root, the
+/// items of each in the order given. A set that no item is in is left out. An index outside
+/// `parent` is a set of its own, as [`root`] reads it.
+///
+/// A root is the lowest index of its set only where every join was by [`join`]. Where a caller
+/// keeps other roots, the sets come in the order of those.
+pub fn groups<I>(parent: &mut [usize], items: impl IntoIterator<Item = (usize, I)>) -> Vec<Vec<I>> {
+    let mut sets: BTreeMap<usize, Vec<I>> = BTreeMap::new();
+    for (i, item) in items {
+        sets.entry(root(parent, i)).or_default().push(item);
+    }
+    sets.into_values().collect()
 }
 
 /// Disjoint sets of keys, each set named by its lowest key.
@@ -98,6 +121,16 @@ impl<K: Copy + Ord> Sets<K> {
         self.top(key).map_or(key, |(_, node)| node.least)
     }
 
+    /// The sets by their lowest key, the keys of each ascending.
+    #[must_use]
+    pub fn groups(&self) -> Vec<Vec<K>> {
+        let mut sets: BTreeMap<K, Vec<K>> = BTreeMap::new();
+        for key in self.keys() {
+            sets.entry(self.root(key)).or_default().push(key);
+        }
+        sets.into_values().collect()
+    }
+
     /// Makes the sets of `a` and `b` one, and says whether they were two.
     pub fn join(&mut self, a: K, b: K) -> bool {
         let ((a, x), (b, y)) = (self.top_or_add(a), self.top_or_add(b));
@@ -155,7 +188,7 @@ impl<K: Copy + Ord> FromIterator<K> for Sets<K> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sets, join, root};
+    use super::{Sets, groups, join, root};
     use crate::hash::Rng;
 
     fn roots(parent: &mut [usize]) -> Vec<usize> {
@@ -197,6 +230,36 @@ mod tests {
             steps += 1;
         }
         assert_eq!(steps, 50);
+    }
+
+    /// The same joins and questions on a list of `u32`, some of them outside it: after each the
+    /// two lists are equal, so every root and every halved path is.
+    #[test]
+    fn a_list_of_u32_is_read_as_one_of_usize() {
+        let mut draw = Rng::new(13);
+        for n in [0_u32, 1, 2, 5, 40, 300] {
+            let mut short: Vec<u32> = (0..n).collect();
+            let mut long: Vec<usize> = (0..n as usize).collect();
+            for _ in 0..4 * n + 4 {
+                let mut one = || u32::try_from(draw.next_u64() % (u64::from(n) + 2)).unwrap_or(0);
+                let (a, b, c) = (one(), one(), one());
+                join(&mut short, a, b);
+                join(&mut long, a as usize, b as usize);
+                assert_eq!(root(&mut short, c) as usize, root(&mut long, c as usize));
+                assert!(short.iter().map(|&p| p as usize).eq(long.iter().copied()));
+            }
+            assert_eq!(root(&mut short, u32::MAX), u32::MAX);
+        }
+    }
+
+    /// An index that no `usize` holds is outside, as any other past the end.
+    #[test]
+    fn an_index_below_zero_is_outside() {
+        let mut parent = vec![0_i32, 0];
+        assert_eq!(root(&mut parent, -1), -1);
+        join(&mut parent, -1, 1);
+        join(&mut parent, 1, -1);
+        assert_eq!(parent, [0, 0]);
     }
 
     #[test]
@@ -251,6 +314,84 @@ mod tests {
         assert_eq!(roots(&mut parent), [2, 2, 2, 2]);
     }
 
+    /// Against a label kept for each index: after each of many joins the groups are the items of
+    /// one label, by ascending label and in the order given. The items are of indices in no order,
+    /// some more than once, some not at all and some outside the list.
+    #[test]
+    fn groups_are_the_items_of_each_set() {
+        let mut draw = Rng::new(17);
+        for n in [0_usize, 1, 2, 5, 40] {
+            let mut parent: Vec<usize> = (0..n).collect();
+            let mut label: Vec<usize> = (0..n + 2).collect();
+            for _ in 0..=2 * n {
+                let mut one = || usize::try_from(draw.next_u64() % (n as u64 + 2)).unwrap_or(0);
+                let (a, b) = (one(), one());
+                join(&mut parent, a, b);
+                if a < n && b < n {
+                    let (x, y) = (label[a], label[b]);
+                    for l in &mut label {
+                        if *l == x || *l == y {
+                            *l = x.min(y);
+                        }
+                    }
+                }
+                let items: Vec<(usize, usize)> = (0..n + 3).map(|k| (one(), k)).collect();
+                let mut expected: Vec<Vec<usize>> = vec![Vec::new(); n + 2];
+                for &(i, k) in &items {
+                    expected[label[i]].push(k);
+                }
+                expected.retain(|set| !set.is_empty());
+                assert_eq!(groups(&mut parent, items), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn groups_keep_the_order_given_and_leave_out_empty_sets() {
+        // the sets {0, 2, 5}, {1, 4} and {3}
+        let mut parent: Vec<usize> = (0..6).collect();
+        for (a, b) in [(5, 2), (4, 1), (2, 0)] {
+            join(&mut parent, a, b);
+        }
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let all = names.iter().copied().enumerate();
+        assert_eq!(
+            groups(&mut parent, all.clone()),
+            [vec!["a", "c", "f"], vec!["b", "e"], vec!["d"]]
+        );
+        assert_eq!(
+            groups(&mut parent, all.clone().rev()),
+            [vec!["f", "c", "a"], vec!["e", "b"], vec!["d"]]
+        );
+        // without its lowest index a set stands where it did, and one with no item is gone
+        assert_eq!(
+            groups(&mut parent, all.filter(|&(i, _)| i > 3)),
+            [["f"], ["e"]]
+        );
+        let none: Vec<Vec<&str>> = groups(&mut parent, []);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn an_index_outside_is_a_group_of_its_own() {
+        let mut parent = vec![0, 0];
+        let items = [(9, 'a'), (1, 'b'), (7, 'c'), (0, 'd'), (9, 'e')];
+        assert_eq!(
+            groups(&mut parent, items),
+            [vec!['b', 'd'], vec!['c'], vec!['a', 'e']]
+        );
+        assert_eq!(groups(&mut [], [(3, 'a'), (0, 'b')]), [['b'], ['a']]);
+    }
+
+    /// Roots a caller chose, none the lowest of its set: the sets come by those roots.
+    #[test]
+    fn groups_come_in_the_order_of_the_roots_kept() {
+        // {0, 3} under 3 and {1, 2} under 2
+        let mut parent = vec![3, 2, 2, 3];
+        let items = (0..4).map(|i| (i, i));
+        assert_eq!(groups(&mut parent, items), [[1, 2], [0, 3]]);
+    }
+
     /// Keys far apart and in no order, joined at random: at every step the same keys are
     /// together as with a label kept for each, each set is named by its lowest key, and `join`
     /// says whether two sets became one. The list version, on the keys' places, agrees.
@@ -282,6 +423,10 @@ mod tests {
                 assert_eq!(got, label);
                 let listed: Vec<u64> = roots(&mut parent).iter().map(|&i| sorted[i]).collect();
                 assert_eq!(got, listed);
+                assert_eq!(
+                    sets.groups(),
+                    groups(&mut parent, sorted.iter().copied().enumerate())
+                );
             }
             assert!(sets.keys().eq(sorted));
         }
@@ -304,6 +449,8 @@ mod tests {
         sets.add(4);
         assert_eq!([2, 4, 5, 9, 7].map(|k| sets.root(k)), [2, 2, 5, 9, 7]);
         assert!(!sets.contains(7));
+        assert_eq!(sets.groups(), [vec![2, 4], vec![5], vec![9]]);
+        assert!(Sets::<u32>::default().groups().is_empty());
     }
 
     /// The ends and pairs a caller has by name: any key that is copied and ordered will do.

@@ -13,8 +13,11 @@
 //!   included; otherwise [`NetWhy::Uncertified`]. Under `Proofs::Defer` (row PF2827, research
 //!   99 §9.1a option (b)) the net is fitted by the pin's sampled rule and stands in where a
 //!   certified one would (its stated estimate within the bar, folds still proved); the join
-//!   records the deferral (`Owed::OffsetFit`). A deferred search that misses is refused as
-//!   under Prove: the pin's retry certified is not ported.
+//!   records the deferral (`Owed::OffsetFit`). A deferred search that misses is fitted once
+//!   more certified, as the pin retries it (#2996: a chamfer's ruled part moved by 1, its box
+//!   running to where its rulings nearly meet, took 696 sampled knots and missed; certified it
+//!   takes 92), and refused only where that has no net either. A net taken so owes
+//!   `Owed::PinRetry`.
 //! - **Room to grow.** An outward offset moves a face's edges past its old box. The base is
 //!   continued past its domain where it must be ([`scx_surface::extend`], the same surface
 //!   on the old domain), and the net is fitted over the face's box grown past each side by
@@ -36,7 +39,15 @@
 //!   normal, SolidCraft's railed-loft shell, PF2625). Every face, not that face alone: its
 //!   Natural neighbours' sections against its Ruled continuation left the shell's Full check
 //!   undecided there. Ruled always, as the pin, moved seven builds the pin makes to refusals
-//!   here (row PF2941).
+//!   here (row PF2941). The margin is more than the meets need: the offset's length on top of the
+//!   reach, and more again where the grown rows are not shown to reach it. A run-on that narrows
+//!   can come to a point inside it and lose its normal there, though every meet lies short of
+//!   that: a turned side that draws in to its open end, shelled (#3728). Such a net is
+//!   cut back before it is asked ([`crate::run_on_tip`]).
+//!   Where the join isn't built with the shorter one it is refused for the lost normal.
+//!   Any other net that has a point with no proved normal past the face, so that no offset is made
+//!   there, stops on a side that goes on straight short of where the net or its offset is estimated
+//!   to turn over ([`defined_or_cut`], row `PF12647`).
 //! - **Folds on the face.** The fold check reads the face's own box, not the margin (row
 //!   `PF1908`, the pin's `refuse_folding_offset` over the face's `uv_domain`): a base
 //!   continued past its domain may bend tighter there than anywhere on the face (a patch
@@ -89,6 +100,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_base::error::ErrorKind;
 use scx_brep::op::{Cx, MarginFold};
 use scx_brep::{Brep, Face, FaceId, UvSide};
 use scx_local::Fit;
@@ -111,6 +123,7 @@ use crate::error::{NetWhy, OffsetDefect, OffsetFacesError, OffsetSurfaceError};
 use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
+use crate::run_on_tip::{past_tip, short_of_tip};
 use crate::surface::{
     Apex, Regular, Route, SurfaceOffset, clamped, continued, continued_screw, fold_on, offset_with,
     revolved, screwed,
@@ -208,8 +221,13 @@ pub(crate) struct Ask {
     closes: Option<Closes>,
     /// The implicit offset of `base` over `over`.
     pub(crate) implicit: Surface,
+    /// Why the face can't be had with its whole run-on, where `base` is cut back short of the point that
+    /// narrows to ([`crate::run_on_tip`]): what a join that doesn't build with it is refused for.
+    pub(crate) whole: Option<OffsetSurfaceError>,
     /// The body's zone: the join lets a runaway fit be fitted again at its floor (#33805).
     zone: f64,
+    /// Where `base` had no normal before it was cut back ([`defined_or_cut`]), `None` for one not cut.
+    pub(crate) undefined: Option<Extent2d>,
 }
 
 /// The nets fitted by [`Ask::fit`], by the thread that fitted them, read by the test that a
@@ -255,21 +273,51 @@ impl Ask {
                 None => m.push((me, 1)),
             }
         }
-        let made = crate::surface::fitted(
-            &self.base,
-            self.along,
-            (self.over, Some(regular)),
-            (aim, Some(self.zone), proofs),
-            budget,
-            stop,
-        )?;
-        Ok(taken_net(
-            &made,
-            &self.base,
-            self.closes,
-            self.owed,
-            (aim, proofs),
-        ))
+        let mut fit = |proofs: Proofs| -> Result<Meet, OffsetSurfaceError> {
+            let made = crate::surface::fitted(
+                &self.base,
+                self.along,
+                (self.over, Some(regular)),
+                (aim, Some(self.zone), proofs),
+                budget,
+                stop,
+            )?;
+            let owed = self.owed.clone();
+            Ok(taken_net(
+                &made,
+                &self.base,
+                self.closes,
+                owed,
+                (aim, proofs),
+            ))
+        };
+        let met = fit(proofs)?;
+        if !(proofs.defers() && matches!(met, Meet::No(NetWhy::Uncertified))) {
+            return Ok(met);
+        }
+        fitted_again(met, fit(Proofs::Prove))
+    }
+}
+
+/// What a sampled net's miss `met` comes to, its face fitted `again` certified: that net, which owes
+/// the retry, or the miss where the offset is refused one.
+///
+/// # Errors
+///
+/// What is no refusal of the offset, as itself: the budget, the stop, a defect.
+fn fitted_again(
+    met: Meet,
+    again: Result<Meet, OffsetSurfaceError>,
+) -> Result<Meet, OffsetSurfaceError> {
+    match again {
+        Ok(mut again) => {
+            if let Meet::Net { owed, .. } = &mut again {
+                owed.push(Owed::PinRetry);
+            }
+            Ok(again)
+        }
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(met),
+        Err(e) => Err(e),
     }
 }
 
@@ -297,7 +345,7 @@ fn taken_net(
     } else {
         o.proof().is_certified()
     };
-    // A net whose fit at `aim` was given up was fitted again at the coarsest aim
+    // A net whose fit at `aim` was given up or ended at its cap has the coarsest aim
     // (the pin's retry, #33805, [`crate::surface::refit_coarse`]): it is held to that aim, as
     // the pin raises the face's tolerance to the net's bound, and owes `Owed::PinRetry`.
     let refit = crate::surface::refit_coarse(&made.surface, aim);
@@ -439,7 +487,7 @@ pub(crate) fn folds_first(
             return Ok(());
         }
         let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-        let Some(over) = clamped(fb, &face.surface().domain()) else {
+        let Some(over) = clamped(fb, face.surface()) else {
             return Ok(());
         };
         fold_on(face.surface(), along, over, &OnFace(face), budget, stop)
@@ -544,6 +592,32 @@ pub(crate) struct Moved {
     pub(crate) by: f64,
 }
 
+/// What the surface health of a net says of its folds and creases, read once.
+#[derive(Clone, Copy)]
+struct Seen {
+    folds: bool,
+    creases: bool,
+}
+
+impl Seen {
+    fn of(n: &NurbsSurface<3>, budget: &mut Budget) -> Result<Self, crate::OffsetError> {
+        pay_for(n, budget)?;
+        let flaws = scx_surface::nurbs_health(n).flaws;
+        Ok(Self {
+            folds: flaws.contains(&Flaw::Folds),
+            creases: flaws.iter().any(|f| matches!(f, Flaw::Crease { .. })),
+        })
+    }
+}
+
+/// Charges for one reading or one cut of `n`: a unit, and one more for every 64 control points.
+fn pay_for(n: &NurbsSurface<3>, budget: &mut Budget) -> Result<(), crate::OffsetError> {
+    let units = u64::try_from(n.points().points().len() / 64).unwrap_or(u64::MAX);
+    budget
+        .charge(units.saturating_add(1))
+        .map_err(|_| crate::OffsetError::Exhausted)
+}
+
 /// The faces of `made`, a join's result (`changes` its faces'), whose net lies further than `aim` from
 /// what it stands for, each with how far at most: the bound its source's net was `fitted` to and what
 /// a cut `moved` that face's own copy of it by. A source split or taken into another face is
@@ -599,27 +673,34 @@ pub(crate) fn fits_past(
 /// The part kept is a box that holds every use of the face, run on past the net's end or not
 /// ([`used_whole`]). A net is cut first only at places that leave every span the face reads as
 /// it is, bit for bit: what was proved of the face, its edges and its uses against the net is true of
-/// the cut one. Where it folds still, or has no such place (that chamfer is one span across, and
-/// folds across), the other sides are cut at the box too, and how far that moves the net there,
-/// proved, is added to what the uses and edges state ([`Draft::recut_surface`]) and to the net's fit
-/// ([`fits_past`]). A net that cannot be cut so, or folds still, is left whole and
-/// the face named.
+/// the cut one. Where it folds or creases still, or has no such place (that chamfer is one span across, and
+/// folds across), the other sides are cut at the box too, and then, where it does still between
+/// the box and such a place (a foot chamfer that ends in a span a few micrometres wide, near the
+/// apex of its offset, row `PF12647`), every side. Each is a cut of the net as it was fitted, not of the
+/// one before. The first with no fold and no crease is taken, else the first with no fold; how far
+/// it moves the net, proved, is added to what the uses and edges state
+/// ([`Draft::recut_surface`]) and to the net's fit ([`fits_past`]). A net that cannot be cut so, or
+/// folds still, is left whole and the face named.
+///
+/// A net that has a crease and no fold is cut alike where that takes the crease away, and else left as
+/// it is, unnamed: the crease may be the face's own. So a net that comes out of here can have
+/// one, and nothing is said of it: the health it is read by is sampled, too.
 ///
 /// [`Draft::recut_surface`]: scx_brep::Draft::recut_surface
 ///
 /// # Errors
 ///
-/// [`crate::OffsetError::Stopped`] and [`crate::OffsetError::Exhausted`], asked before each net;
+/// [`crate::OffsetError::Stopped`] and [`crate::OffsetError::Exhausted`], asked before each net is read
+/// and before each cut;
 /// [`OffsetDefect::Finish`] for a body that does not finish.
-// perf: one pass over each net's control points; for those that turn back alone the surface health,
-// the uses' enclosures (a unit of the budget for each use), one cut or two and each piece's health
+// perf: the surface health of each net and, for one with a fold or a crease, the uses' enclosures (a unit
+// of the budget for each use), up to three cuts and each piece's health once ([`pay_for`])
 pub(crate) fn cut_past_folds(
     (made, changes): (&Brep, &scx_brep::EntityChanges<FaceId>),
     nets: &[(FaceId, Surface)],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<MarginsCut, crate::OffsetError> {
-    let folds = |n: &NurbsSurface<3>| scx_surface::nurbs_health(n).flaws.contains(&Flaw::Folds);
     let mut cut = MarginsCut {
         body: None,
         moved: Vec::new(),
@@ -630,7 +711,9 @@ pub(crate) fn cut_past_folds(
     for (source, net) in nets {
         cx.stop.check().map_err(|_| crate::OffsetError::Stopped)?;
         let Surface::Nurbs(n) = net else { continue };
-        if !scx_surface::net_turns_back(n) || !folds(n) {
+        let seen = Seen::of(n, budget)?;
+        let folding = seen.folds && scx_surface::net_turns_back(n);
+        if !folding && !seen.creases {
             continue;
         }
         for id in changes.kept(*source) {
@@ -654,18 +737,43 @@ pub(crate) fn cut_past_folds(
                 .charge(uses)
                 .map_err(|_| crate::OffsetError::Exhausted)?;
             let keep = used_whole(face, n);
-            let piece = |other| scx_surface::cut_margin(n, keep?, other).ok();
-            let piece = piece(OtherSides::Whole)
-                .filter(|c| !folds(&c.net))
-                .or_else(|| piece(OtherSides::Inside));
-            let Some(MarginCut { net: piece, moved }) = piece else {
-                cut.folding.push((id, MarginFold::NotCut));
-                continue;
-            };
-            if folds(&piece) {
-                cut.folding.push((id, MarginFold::StillFolds));
+            let mut best: Option<(MarginCut, Seen)> = None;
+            let mut tried: Option<Extent2d> = None;
+            let mut why = MarginFold::NotCut;
+            for sides in [Some(OtherSides::Whole), Some(OtherSides::Inside), None] {
+                cx.stop.check().map_err(|_| crate::OffsetError::Stopped)?;
+                pay_for(n, budget)?;
+                let piece = keep.and_then(|keep| match sides {
+                    Some(other) => scx_surface::cut_margin(n, keep, other).ok(),
+                    None => scx_surface::cut_margin_at_part(n, keep).ok(),
+                });
+                let Some(piece) = piece else {
+                    why = MarginFold::NotCut;
+                    continue;
+                };
+                // the piece just read, cut at the same places
+                if tried.replace(piece.net.domain()) == Some(piece.net.domain()) {
+                    continue;
+                }
+                why = MarginFold::StillFolds;
+                let seen = Seen::of(&piece.net, budget)?;
+                // the first with neither, else the first that does not fold
+                if !seen.folds && (!seen.creases || best.is_none()) {
+                    let sound = !seen.creases;
+                    best = Some((piece, seen));
+                    if sound {
+                        break;
+                    }
+                }
+            }
+            // a crease that is still there is the face's own, or none a cut takes away
+            if !folding && best.as_ref().is_none_or(|(_, seen)| seen.creases) {
                 continue;
             }
+            let Some((MarginCut { net: piece, moved }, _)) = best else {
+                cut.folding.push((id, why));
+                continue;
+            };
             let draft = draft.get_or_insert_with(|| made.edit());
             match draft.recut_surface(id, Surface::Nurbs(Arc::new(piece)), moved, zone) {
                 Some(()) => {
@@ -748,7 +856,7 @@ impl FaceRegion for Within<'_> {
 }
 
 /// A surface query's refusal as the offset's: the stop, the budget, else no box to read.
-fn surface_error(e: SurfaceError) -> OffsetSurfaceError {
+pub(crate) fn surface_error(e: SurfaceError) -> OffsetSurfaceError {
     match e {
         SurfaceError::Stopped => OffsetSurfaceError::Stopped,
         SurfaceError::Exhausted(e) => OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(
@@ -793,10 +901,10 @@ pub(crate) fn continued_ruled(
 /// [`RevolvedError::CrossesAxis`] at the parameter a revolution's offset was cut at, where all of the box
 /// lies past that; [`OffsetSurfaceError::NoBox`] for any other offset that holds none of it.
 fn held_box(fb: Extent2d, made: &SurfaceOffset) -> Result<Extent2d, OffsetSurfaceError> {
-    let held = made.surface.domain();
-    if let Some(b) = clamped(fb, &held) {
+    if let Some(b) = clamped(fb, &made.surface) {
         return Ok(b);
     }
+    let held = made.surface.domain();
     let passed = |e: Extent1d, p: &ParamDomain| match *p {
         ParamDomain::Bounded(k) if e.max() < k.min() => Some(k.min()),
         ParamDomain::Bounded(k) if e.min() > k.max() => Some(k.max()),
@@ -1111,7 +1219,7 @@ pub(crate) fn meet_surface(
             owed: Vec::new(),
         });
     }
-    let (base, over, regular, owed) = match s {
+    let (base, over, regular, owed, straight) = match s {
         Surface::Nurbs(n) if along.mm() != 0.0 => {
             let fb = match turn {
                 Some(t) => t.face,
@@ -1125,7 +1233,7 @@ pub(crate) fn meet_surface(
                 && scx_surface::continuation_for(s, fb, ContinueAs::Ruled, acc, budget, stop)
                     .map_err(surface_error)?
                     == ContinueAs::Natural;
-            let (base, to, owed) = if analytic {
+            let (base, to, owed, straight) = if analytic {
                 // Natural past every side, by the margins the other routes take there: the
                 // pin's one margin with the Ruled join, each side's own past the meets else.
                 let m = extension_margins(face, distances, zone);
@@ -1149,13 +1257,15 @@ pub(crate) fn meet_surface(
                     }
                 };
                 let (grown, to) = scx_surface::extend_by_side_margins(s, fb, margins);
-                (grown, to, Vec::new())
+                (grown, to, Vec::new(), Some([false; 4]))
             } else if ruled {
                 // The pin's one margin for every side, at least a carried edge's gap.
                 let margin = extension_margins(face, distances, zone)
                     .map_or(0.0, |m| m.all)
                     .max(room.u_min.max(room.u_max).max(room.v_min.max(room.v_max)));
-                scx_surface::extend_ruled_by_margin(s, fb, margin, budget, stop)
+                let (grown, to, owed) =
+                    scx_surface::extend_ruled_by_margin(s, fb, margin, budget, stop);
+                (grown, to, owed, Some([true; 4]))
             } else {
                 // Ruled past the sides where a neighbour's offset parts from this one's (a
                 // join by extension, whose truth is the pin's tangent continuation, row
@@ -1227,17 +1337,25 @@ pub(crate) fn meet_surface(
                         grown = Surface::Nurbs(Arc::new(cut));
                     }
                 }
+                // Ruled only past the net's own end ([`scx_surface::extend_ruled_past`])
+                let (d, [u_min, u_max, v_min, v_max]) = (n.domain(), parted);
+                let straight = [
+                    u_min && fb.x_min() <= d.x_min(),
+                    u_max && fb.x_max() >= d.x_max(),
+                    v_min && fb.y_min() <= d.y_min(),
+                    v_max && fb.y_max() >= d.y_max(),
+                ];
                 // The parted sides are read at stations, not proved (row PF2977).
                 if m.is_some_and(|m| m.parted_read) {
                     owed.push(Owed::PartedSampled);
                 }
-                (grown, to, owed)
+                (grown, to, owed, (!ruled_torus).then_some(straight))
             };
-            let over = clamped(to, &base.domain()).ok_or(OffsetSurfaceError::NoBox)?;
+            let over = clamped(to, &base).ok_or(OffsetSurfaceError::NoBox)?;
             // The fold is proved over the face's own box (module docs, "Folds on the face").
-            (base, Some(over), Some(fb), owed)
+            (base, Some(over), Some(fb), owed, straight)
         }
-        _ => (s.clone(), None, None, Vec::new()),
+        _ => (s.clone(), None, None, Vec::new(), None),
     };
     let reach = || match (&over, s) {
         (Some(o), _) => Some(*o),
@@ -1259,7 +1377,52 @@ pub(crate) fn meet_surface(
             }
             return Ok(Meet::Exact(made.surface));
         }
-        crate::surface::defined_past(&base, along, (over, regular), budget, stop)?;
+        let own = match s {
+            Surface::Nurbs(n) => straight.map(|straight| (&**n, straight)),
+            _ => None,
+        };
+        // Which cut, by the net: a run-on that goes straight past every side and through the point all its
+        // lines come together at is cut short of that point before it is asked; any other is asked as it
+        // is, and cut where it has no normal
+        let past = match own {
+            Some((own, _)) if ruled && straight == Some([true; 4]) => {
+                past_tip(&base, own, over, budget, stop)?.map(|cell| (own, cell))
+            }
+            _ => None,
+        };
+        let cut = match past {
+            Some((own, cell)) => {
+                short_of_tip(&base, own, along, over, budget, stop)?.map(|cut| (cut, cell))
+            }
+            None => None,
+        };
+        let (base, over, whole, undefined) = if let Some(((base, over), cell)) = cut {
+            let whole = no_normal(cell);
+            // The fold check may end undecided just past the least radius the face bends with. Nothing made
+            // of the shorter run-on stands there, but the fit would run to its cap twice before it is refused.
+            if crate::surface::read_to_fold(s, along, (regular, &OnFace(face)), budget, stop)? {
+                return Err(whole);
+            }
+            if let Err(e) =
+                crate::surface::defined_past(&base, along, (over, regular), budget, stop)
+            {
+                // what is left is refused for the point it was cut short of
+                return Err(match e.kind() {
+                    ErrorKind::Refused | ErrorKind::Unsupported => whole,
+                    _ => e,
+                });
+            }
+            (base, over, Some(whole), None)
+        } else {
+            let (base, over, undefined) = defined_or_cut(
+                (base, over, regular),
+                own,
+                (along, Length::from_mm(zone)),
+                budget,
+                stop,
+            )?;
+            (base, over, None, undefined)
+        };
         let implicit = crate::surface::implicit(&base, along, over)?;
         let closes = match (turn, s) {
             (Some(t), Surface::Nurbs(n)) => Some(Closes {
@@ -1276,7 +1439,9 @@ pub(crate) fn meet_surface(
             owed,
             closes,
             implicit,
+            whole,
             zone,
+            undefined,
         }));
     }
     // The replacement makes the face's edges again: a cone is not held to its old radii.
@@ -1299,6 +1464,58 @@ pub(crate) fn meet_surface(
     }
     // a torus's spindle, defined clear of its fold
     Ok(taken_net(&made, &base, None, owed, (aim, proofs)))
+}
+
+/// `grown`, a face's net continued for an offset by `along` over the box `over`, with the part of `over`
+/// left and, for a net that was cut, where it had no normal: as it is where its normal is proved past the face's box `regular`
+/// ([`crate::surface::defined_past`]), also where the offset alone turns over there. Elsewhere (a
+/// cone's net run on through its apex) no offset of it can be made, and it is cut back where it or its
+/// offset is taken to turn over past the whole net as it was, of which the face may use less
+/// ([`scx_surface::offset_short_of_crossing`], an estimate, row `PF12647`; module docs, "Room to grow").
+/// `res` is the resolution the cut net's rows are held to; `own` is that net and the sides that go on straight, `None` for one that is not cut.
+///
+/// # Errors
+///
+/// The first question's own for a net that is not cut, the same question's of the cut net, and
+/// [`OffsetSurfaceError`] for the budget and the stop.
+// perf: a net that is cut is asked twice; the others once, as the fit refuses on
+fn defined_or_cut(
+    (grown, over, regular): (Surface, Extent2d, Extent2d),
+    own: Option<(&NurbsSurface<3>, [bool; 4])>,
+    (along, res): (Length, Length),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Surface, Extent2d, Option<Extent2d>), OffsetSurfaceError> {
+    let defined = |s: &Surface, over, budget: &mut Budget| {
+        crate::surface::defined_past(s, along, (over, regular), budget, stop)
+    };
+    let cell = match defined(&grown, over, budget) {
+        Ok(()) => return Ok((grown, over, None)),
+        Err(OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(
+            ProceduralError::Unbounded { cell },
+        ))) => cell,
+        Err(e) => return Err(e),
+    };
+    let (Surface::Nurbs(net), Some((own, straight))) = (&grown, own) else {
+        return Err(no_normal(cell));
+    };
+    let (net, own, by) = (Arc::clone(net), own.domain(), (along.mm(), res));
+    let cut = scx_surface::offset_short_of_crossing(net, own, by, straight, budget, stop)
+        .map_err(surface_error)?;
+    let cut = cut.and_then(|cut| {
+        let cut = Surface::Nurbs(cut);
+        let over = clamped(over, &cut)?;
+        Some((cut, over))
+    });
+    let (cut, over) = cut.ok_or_else(|| no_normal(cell))?;
+    defined(&cut, over, budget)?;
+    Ok((cut, over, Some(cell)))
+}
+
+/// A continuation that has no normal over `cell`.
+pub(crate) fn no_normal(cell: Extent2d) -> OffsetSurfaceError {
+    let e = ProceduralError::Unbounded { cell };
+    OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(e))
 }
 
 /// The offset of a net proved on a canal surface (a pin record's exact round,
@@ -1586,6 +1803,70 @@ mod tests {
     use scx_planar::{Region, Segment, Sense};
 
     use super::*;
+
+    /// Only a refusal of the certified fit leaves the sampled net's miss: its budget, its stop and a
+    /// fault in it, each as deep in the error as the fit puts it, come out as they are.
+    #[test]
+    fn only_a_refused_second_fit_leaves_the_miss() {
+        let again = |e: ApproximateError| {
+            let e = SurfaceOffsetError::Definition(ProceduralError::Fit(e));
+            fitted_again(
+                Meet::No(NetWhy::Uncertified),
+                Err(OffsetSurfaceError::Surface(e)),
+            )
+        };
+        let miss = |r: &Result<Meet, _>| matches!(r, Ok(Meet::No(NetWhy::Uncertified)));
+        assert!(miss(&again(ApproximateError::RunsIn)));
+        assert!(miss(&fitted_again(
+            Meet::No(NetWhy::Uncertified),
+            Ok(Meet::No(NetWhy::Uncertified)),
+        )));
+        let stop = Stop::new();
+        stop.set();
+        for (e, kind) in [
+            (
+                ApproximateError::Defect { why: "no progress" },
+                ErrorKind::Defect,
+            ),
+            (
+                ApproximateError::Exhausted(Budget::new(0).charge(1).unwrap_err()),
+                ErrorKind::Exhausted,
+            ),
+            (
+                ApproximateError::Stopped(stop.check().unwrap_err()),
+                ErrorKind::Cancelled,
+            ),
+        ] {
+            let kept = again(e).map(|_| ()).unwrap_err();
+            assert_eq!(kept.kind(), kind);
+            let OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(ProceduralError::Fit(
+                f,
+            ))) = kept
+            else {
+                panic!("{kept:?}");
+            };
+            assert_eq!(f, e);
+        }
+    }
+
+    /// The net of a certified second fit owes the pin's retry, beside what it owed: no shell's volume
+    /// tells that it was fitted twice.
+    #[test]
+    fn a_net_of_the_second_fit_owes_the_retry() {
+        let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let second = Meet::Net {
+            net: plane.clone(),
+            exact: plane,
+            bound: 1e-6,
+            deferred: false,
+            owed: vec![Owed::SurfaceClosure],
+        };
+        let met = fitted_again(Meet::No(NetWhy::Uncertified), Ok(second)).unwrap();
+        let Meet::Net { owed, .. } = met else {
+            panic!("no net");
+        };
+        assert_eq!(owed, [Owed::SurfaceClosure, Owed::PinRetry]);
+    }
 
     /// Every fit to `aim` under `proofs`.
     fn fits_under(aim: f64, proofs: Proofs) -> MeetFits {
@@ -2416,7 +2697,7 @@ mod tests {
     /// so the join stays Natural (on the base the join went Ruled).
     #[test]
     fn a_revolution_offset_face_whose_continuation_has_no_normal_keeps_the_join_natural() {
-        use scx_make::loft::{Loft, Section, loft};
+        use scx_make::loft::{Loft, LoftRules, Section, loft};
         use scx_num::frame::{Frame, Sense};
         use scx_num::vector3d::Vec3;
         use scx_planar::Segment;
@@ -2435,9 +2716,13 @@ mod tests {
                 )
             })
             .collect();
-        let cut = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-            .unwrap()
-            .body;
+        let cut = loft(
+            &sections,
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
         let d = 1.0;
         let asks: Vec<(FaceId, Length)> =
             cut.faces().map(|f| (f.id(), Length::from_mm(d))).collect();
@@ -2529,6 +2814,61 @@ mod tests {
         d.write_pcurves_fitting(wall, &doc, Proofs::Prove, &mut budget, &stop)
             .unwrap();
         (d.finish(&doc).map_err(|u| u.cause).unwrap().0, wall)
+    }
+
+    /// Issue #4013: a face of many spans whose fit ends at the search's cap meets the join by that
+    /// net where it is within the coarser aim (a ten-thousandth of the distance), and owes the
+    /// retry. A sheet wavy both ways, 40 spans each, moved by 0.5: refused as uncertified before.
+    #[test]
+    fn a_face_whose_fit_ends_at_the_cap_meets_by_that_net_and_owes_the_retry() {
+        let (n, p) = (40_u32, 5);
+        let mut knots = vec![0.0; p + 1];
+        knots.extend((1..n).map(f64::from));
+        knots.extend(vec![f64::from(n); p + 1]);
+        let k = KnotVector::new(p, knots).unwrap();
+        let count = k.point_count();
+        let at: Vec<f64> = (0..count)
+            .map(|i| k.knots()[i + 1..=i + p].iter().sum::<f64>() / 5.0)
+            .collect();
+        let c = |x: f64| scx_num::fmath::cos(core::f64::consts::FRAC_PI_2 * x);
+        let points = at
+            .iter()
+            .flat_map(|&x| at.iter().map(move |&y| [x, y, 0.15 * c(x) * c(y)]))
+            .collect();
+        let net = Net::new(count, count, points).unwrap();
+        let base = NurbsSurface::new(k.clone(), k, net, None).unwrap();
+        let body = scx_make::nurbs_sheet(base, None, &mut PlainCx::new().cx(&Document::default()))
+            .unwrap()
+            .body;
+        let face = body.faces().next().unwrap();
+        let aim = body.resolution().approx().mm();
+        let zone = body.resolution().zone().mm();
+        let meet = meet_surface(
+            face,
+            Length::from_mm(0.5),
+            &BTreeMap::from([(face.id(), 0.5)]),
+            (aim, Proofs::Sample),
+            (zone, false, SideMargins::default()),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let meet = match meet {
+            Meet::Ask(ask) => ask
+                .fit(
+                    face,
+                    (aim, Proofs::Sample),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap(),
+            met => met,
+        };
+        let Meet::Net { bound, owed, .. } = &meet else {
+            panic!("no net");
+        };
+        assert!(*bound > aim && *bound <= 0.5e-4, "{bound:e}");
+        assert!(owed.contains(&Owed::PinRetry));
     }
 
     /// Row PF1512 (the pin's `analytic_extended_sides`): a NURBS face its certificate proves a

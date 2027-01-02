@@ -21,7 +21,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_planar::Segment;
@@ -117,7 +117,11 @@ fn between(low: Vec<Segment>, high: Vec<Segment>, top: f64) -> Brep {
         LoftSection::new(at(20.0), low),
         LoftSection::new(at(top), high),
     ];
-    as_drawn(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+    as_drawn(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 fn square(a: f64) -> Vec<Segment> {

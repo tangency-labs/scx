@@ -908,13 +908,14 @@ fn through(
     on_balance(left, cx, read, |_| 0)?
 }
 
-/// `blend`'s answer within the route on what is `left`: `None` where it is refused.
+/// `blend`'s answer within the route of the pick `at` on what is `left`: `None` where it is refused.
 ///
 /// # Errors
 ///
-/// A spent budget, a stop, or a defect.
+/// A spent budget, a stop, a defect, or an end whose place was not told.
 fn step(
     body: &Brep,
+    at: EdgeId,
     ask: &BlendAsk,
     opts: &BlendOptions,
     left: &mut Budget,
@@ -926,6 +927,7 @@ fn step(
     let work = |r: &Result<Blended, InsertError>| r.as_ref().map_or(0, |m| m.done.report.work);
     match on_balance(left, cx, build, work)? {
         Ok(made) => Ok(Some(made)),
+        Err(e) if e.end_unread() => Err(e.end_on_part(at)),
         Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(None),
         Err(e) => Err(e),
     }
@@ -1244,7 +1246,7 @@ fn steps(
     })?;
     let edges: BTreeSet<EdgeId> = picks.iter().map(|p| p.0).collect();
     let edges = edges.into_iter().collect();
-    let Some(walls) = step(&sunk, &ask(edges), opts, left, cx)? else {
+    let Some(walls) = step(&sunk, m.named, &ask(edges), opts, left, cx)? else {
         return Ok(None);
     };
     // the part under the floor all the way down, the floor's rim run on behind the walls: whatever the sinking
@@ -1349,7 +1351,7 @@ fn steps(
         }
     }
     edges.sort_unstable();
-    let Some(under) = step(&slab.body, &ask(edges), opts, left, cx)? else {
+    let Some(under) = step(&slab.body, m.named, &ask(edges), opts, left, cx)? else {
         return Ok(None);
     };
     cx.trace.event(Event::Phase("mouth.join"));

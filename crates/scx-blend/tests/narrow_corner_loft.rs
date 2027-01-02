@@ -19,7 +19,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Leave, LeaveRule, Loft, LoftEnd, Section as Profile, loft};
+use scx_make::loft::{Leave, LeaveRule, Loft, LoftEnd, LoftRules, Section as Profile, loft};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -63,8 +63,8 @@ fn square(split: bool, e: f64) -> Vec<Segment> {
         .collect()
 }
 
-/// The loft from the square (z 0) to the circle of radius 5 (z 20), its control points leaving at
-/// 15 and 30 degrees.
+/// The loft from the square (z 0) to the circle of radius 5 (z 20) as a design saved before
+/// 2026-12-24 has it: its control points leaving at 15 and 30 degrees, a split side two curves.
 fn lofted(split: bool) -> Brep {
     let level = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let circle = Segment::circle(p2(0.0, 0.0), 5.0, Sense::Forward);
@@ -78,7 +78,7 @@ fn lofted(split: bool) -> Brep {
             strength: 1.0,
         })
     };
-    let how = Loft::new()
+    let how = Loft::new(LoftRules::as_saved())
         .with_ends(leave(15.0), leave(30.0))
         .with_leave_rule(LeaveRule::ControlPoints);
     sampled(|cx| loft(&sections, &how, cx)).unwrap().body

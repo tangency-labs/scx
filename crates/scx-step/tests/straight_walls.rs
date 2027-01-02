@@ -367,13 +367,38 @@ fn a_low_straight_wall_is_written_and_read_back() {
 }
 
 /// The same plate in a file that does say its wall is on a ball: the wall's upright edge ends beside
-/// the ball's pole, 0.006 mm off the ball, and no pcurve is found for it that the finished body's
-/// check takes. The solid is refused at that face, by its name in the file, and comes in as a
+/// the ball's pole, 0.008 mm from it and 0.006 mm off the ball. The corner does not reach the pole, so
+/// the edge turns as it goes by it and the plate comes in whole, on the ball the file states. It is
+/// larger than the plate with the straight wall by what the ball stands over that wall on average.
+#[test]
+fn a_wall_on_a_ball_with_a_corner_beside_its_pole_comes_in_whole() {
+    let plate = Plate {
+        ball: true,
+        ..PLATE
+    };
+    let (r, h) = (plate.r, plate.high);
+    let over = h * h / (4.0 * r) - h * h / (6.0 * r);
+    let want = plate.volume() + over * r * (plate.to - plate.from) * h;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for opts in [
+            ReadOptions::default(),
+            ReadOptions::default().closing_gaps(),
+        ] {
+            let (b, v) = sound(&plate.step(), &opts, proofs);
+            assert_eq!(b.body.faces().len(), 6);
+            assert!((v - want).abs() <= 1e-5, "{v} for {want}");
+        }
+    }
+}
+
+/// The same with the wall begun 0.005 mm past the ball's pole: its rim runs across the pole, where a
+/// face's edge must end. The solid is refused at that face, by its name in the file, and comes in as a
 /// surface of its other faces.
 #[test]
 fn a_solid_refused_at_a_face_comes_in_as_its_other_faces() {
     let text = Plate {
         ball: true,
+        from: -0.003,
         ..PLATE
     }
     .step();

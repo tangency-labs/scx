@@ -23,7 +23,9 @@
 //! holds at every point of the section ([`along`], which says what the part along `T` is and
 //! how the rows are raised to store it); on any other end, and on every end under
 //! [`LeaveRule::ControlPoints`], at the control points only, each
-//! about the tangent at its Greville parameter with its part along `T` kept, as the pin does.
+//! about the tangent at its Greville parameter with its part along `T` kept, as the pin did up
+//! to its 0.71.0. [`LeaveRule::ControlNormals`] is the pin's rule since: the same but where the
+//! end's weights differ ([`normal_control`], [`join_turns`]).
 //! At a corner (two pieces meeting there with tangents [`smooth`] does not join) the vector
 //! is `h n + q`, `h` the mean of the two pieces' turned heights `h_i = H cos a − α_i sin a` and
 //! `q` in the plane with `q·N_i = h (α_i cos a + H sin a) / h_i`: both walls' tangent planes
@@ -159,6 +161,18 @@ pub enum LeaveRule {
     /// word of it: the pin's loft, and this kernel's before 2026-12-24, kept so that a loft saved
     /// from then is made again as it was.
     ControlPoints,
+    /// At the section's control points only, as [`ControlPoints`](Self::ControlPoints), but on an
+    /// end whose control points have unequal weights each one that lies off the curve is turned by
+    /// how far off it lies, and a smooth joint between two pieces by what its two neighbours are.
+    /// The angle still drifts between the control points, with no word of it, but where the free
+    /// loft leaves evenly all round a whole circle the turned one does too.
+    ///
+    /// **Only for a saved loft with an end angle whose saved walls solidcore 0.72.0 or later made**, so
+    /// that it comes out again as it was. One whose walls solidcore made before that, or this kernel
+    /// before 2026-12-24, asks for [`ControlPoints`](Self::ControlPoints), and a new one for neither. The
+    /// two differ on an end with an arc or another curve of unequal weights in it. On an end of
+    /// straight lines and splines without weights they are the same bit for bit.
+    ControlNormals,
 }
 
 /// The [`Leave`]s of a surface loft's two ends and the rule they are held by
@@ -398,7 +412,7 @@ fn conditions(
                 let turned = if leave.angle == 0.0 {
                     into
                 } else {
-                    turned_field(&section, &into, leave.angle, which)?
+                    turned_field(&section, &into, leave.angle, which, rule)?
                 };
                 Ok(Field::Net(turned.iter().map(|d| d.scale(back)).collect()))
             },
@@ -439,7 +453,7 @@ fn conditions(
         raised: false,
         off,
     };
-    if rule == LeaveRule::ControlPoints {
+    if rule != LeaveRule::AlongEnd {
         return Ok(at_control_points(fields(false)?, Vec::new()));
     }
     let held = fields(true)?;
@@ -764,13 +778,72 @@ fn euclid(section: &NurbsCurve<3>, l: &Homogeneous, j: usize, at: Vec3) -> Vec3 
     (Vec3::from_array(l.xyz) - at * l.w) * (1.0 / weight_of(section, j))
 }
 
+/// The vector [`LeaveRule::ControlNormals`] turns the control point `at` of `section` by, in place
+/// of the unit normal `outward` at its Greville parameter `u`: `N + κ (at − X)`, `X` the curve's
+/// point at `u` and `κ` its curvature there, positive where it turns away from `N`; in the plane
+/// of the unit normal `n`. On an arc about `C` of radius `r` that is `(at − C) / r`, on a straight
+/// piece `N`. `None` where it has no length.
+fn normal_control(
+    section: &NurbsCurve<3>,
+    u: f64,
+    at: Vec3,
+    outward: Vec3,
+    n: Vec3,
+) -> Option<Vec3> {
+    let [x, d1, d2] = section
+        .derivs::<3>(u, Approach::Above)
+        .ok()?
+        .map(Vec3::from_array);
+    let curvature = -d2.dot(outward) / d1.dot(d1);
+    let m = outward + (at - x) * curvature;
+    let m = m - n * m.dot(n);
+    let size = m.dot(m);
+    (size > 0.0 && size.is_finite()).then_some(m)
+}
+
+/// Gives each smooth joint of `joints` (increasing indices into `points`) the change its two
+/// neighbours' make there: `s` of the way from one neighbour to the next it takes `1 − s` of the
+/// first's and `s` of the second's. `turns` holds each control point's vector before and after its
+/// turn. The control points and weights beside a joint stand in the same relation, so the turn adds
+/// no crease across it. The first and last points of a closed section are one joint. A joint that
+/// does not lie between its neighbours keeps its own turn.
+///
+/// From degree 2 on no joint's neighbour is a joint. At degree 1 every point is one, and a joint
+/// reads what the joint before it was given, as in the lofts this is to make again.
+fn join_turns(turns: &mut [(Vec3, Vec3)], joints: &[usize], points: &[Vec3]) {
+    let last = points.len().saturating_sub(1);
+    for &j in joints {
+        let prev = if j == 0 { last } else { j }.saturating_sub(1);
+        let next = if j == last { 1 } else { j + 1 };
+        let (Some(&a), Some(&p), Some(&b)) = (points.get(prev), points.get(j), points.get(next))
+        else {
+            continue;
+        };
+        let chord = b - a;
+        let share = (p - a).dot(chord) / chord.dot(chord);
+        if !(share > 0.0 && share < 1.0) {
+            continue;
+        }
+        let change = |i: usize| turns.get(i).map(|&(before, after)| after - before);
+        let (Some(from), Some(to)) = (change(prev), change(next)) else {
+            continue;
+        };
+        if let Some((before, after)) = turns.get_mut(j) {
+            *after = *before + from * (1.0 - share) + to * share;
+        }
+    }
+}
+
 /// The leaving derivatives `field` (one per control point of `section`, into the loft) turned
-/// by `angle` about the section's tangent ([module](self)), for the end `end`.
+/// by `angle` about the section's tangent ([module](self)), for the end `end`: by the control
+/// vectors of the normal where `rule` is [`LeaveRule::ControlNormals`] and the weights differ, by
+/// the unit normals else.
 fn turned_field(
     section: &NurbsCurve<3>,
     field: &[Homogeneous],
     angle: f64,
     end: End,
+    rule: LeaveRule,
 ) -> Result<Vec<Homogeneous>, LoftError> {
     let off = || LoftError::Refused(LoftRefusal::LeaveOffPlane { end });
     let flat = || LoftError::Refused(LoftRefusal::LeaveTurnedFlat { end });
@@ -800,7 +873,19 @@ fn turned_field(
         return Err(off());
     };
     let last = cpts.len().saturating_sub(1);
-    let mut out = Vec::with_capacity(field.len());
+    #[allow(clippy::float_cmp)] // weights that are equal bit for bit draw a polynomial curve
+    let controls = rule == LeaveRule::ControlNormals
+        && section
+            .weights()
+            .is_some_and(|w| w.iter().any(|x| Some(x) != w.first()));
+    // `inside` with the normal's control vector `m` for the unit normal.
+    let along = |l: Vec3, m: Vec3| {
+        let h = l.dot(n);
+        let al = (l - n * h).dot(m) / m.dot(m);
+        l - n * h + m * (al * (cos - 1.0) + h * sin) + n * (h * cos - al * sin)
+    };
+    let mut turns = Vec::with_capacity(field.len());
+    let mut joints = Vec::new();
     for (j, (l, at)) in field.iter().zip(&points).enumerate() {
         let window = knots.get(j + 1..=j + p).ok_or_else(off)?;
         #[allow(clippy::cast_precision_loss)] // a degree, at most 3
@@ -829,6 +914,9 @@ fn turned_field(
             (t, t)
         };
         let ll = euclid(l, j, *at);
+        if controls && through && matches!((before, after), (Some(a), Some(b)) if smooth(a, b)) {
+            joints.push(j);
+        }
         let turned = match (before, after) {
             (Some(a), Some(b)) if !smooth(a, b) => {
                 let (n1, n2) = (outward(a), outward(b));
@@ -862,8 +950,21 @@ fn turned_field(
                     shared
                 }
             }
-            (a, b) => inside(ll, b.or(a).ok_or_else(off)?),
+            (a, b) => {
+                let t = b.or(a).ok_or_else(off)?;
+                if controls && !through {
+                    let m = normal_control(section, greville, *at, outward(t), n);
+                    along(ll, m.ok_or_else(off)?)
+                } else {
+                    inside(ll, t)
+                }
+            }
         };
+        turns.push((ll, turned));
+    }
+    join_turns(&mut turns, &joints, &points);
+    let mut out = Vec::with_capacity(field.len());
+    for (j, ((l, at), (_, turned))) in field.iter().zip(&points).zip(turns).enumerate() {
         // One rule for every point: the turned direction leaves into the loft.
         let height = turned.dot(n);
         if height.is_nan() || height <= 0.0 {
@@ -984,6 +1085,52 @@ mod tests {
         };
         assert!(crease(0.0) < 1e-12);
         assert!(crease(0.5) < 1e-12, "{}", crease(0.5));
+    }
+
+    /// Circles off one axis, both ends turned at the control points: by the normals of the control
+    /// points the wall runs on smoothly across a quarter's joint, on the sections and between them,
+    /// and by the unit normals it creases there by degrees.
+    #[test]
+    fn control_normals_keep_a_leaning_wall_smooth_at_its_knots() {
+        let mut far = circle(75.0);
+        let moved = |[x, y, z]: [f64; 3]| [0.6 * x + 14.0, 0.6 * y - 5.0, z];
+        let points = far.points().iter().map(|&p| moved(p)).collect();
+        let weights = far.weights().map(<[f64]>::to_vec);
+        far = NurbsCurve::new(far.knot_vector().clone(), points, weights).unwrap();
+        let wires = CompatibleCurves::from_curves(&[circle(0.0), far]).unwrap();
+        let v = [0.0, 1.0];
+        let today = free(&wires, &v);
+        let turn = |degrees: f64| Leave {
+            angle: degrees.to_radians(),
+            strength: 1.1,
+        };
+        let crease = |rule: LeaveRule| {
+            let leaves = Leaves::from([turn(20.0), turn(-15.0)]).with_rule(rule);
+            let stop = Stop::new();
+            let made = left(&wires, &v, &today, leaves, Swell::AsAsked, 1e-5, &stop);
+            let s = made.unwrap().skin.surface;
+            [0.25, 0.5, 0.75]
+                .into_iter()
+                .flat_map(|u| [0.0, 0.3, 0.5, 1.0].map(|at| (u, at)))
+                .map(|(u, at)| {
+                    let way = if at == 1.0 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                    let [a, b] = [Approach::Below, Approach::Above].map(|side| {
+                        let j = s.jet::<1>([u, at], [side, way]).unwrap();
+                        let n = Vec3::from_array(j.get(1, 0).unwrap())
+                            .cross(Vec3::from_array(j.get(0, 1).unwrap()));
+                        n / n.length()
+                    });
+                    a.cross(b).length()
+                })
+                .fold(0.0, f64::max)
+        };
+        let [normals, points] = [LeaveRule::ControlNormals, LeaveRule::ControlPoints].map(crease);
+        assert!(normals < 1e-12, "{normals}");
+        assert!(points > 0.02, "{points}");
     }
 
     /// At angle 0 and strength 1 on both ends the conditioned skin is the free one to rounding,

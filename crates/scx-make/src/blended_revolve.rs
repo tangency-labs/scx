@@ -21,7 +21,7 @@
 //! as its radius `r`, its height `h` and its weight `w` over its curve's first weight (a
 //! rational curve's weights scaled alike are the same curve). The wall of a pair is the
 //! tensor product of the curve (`u`, across) and a turn of rational quadratic arcs (`v`,
-//! along), each arc at most a quarter turn (`n` spans of half angle `a`): its control column
+//! along), each arc at most a quarter turn within its rounding (`n` spans of half angle `a`): its control column
 //! `j` (of `2 n + 1`) is at the turn `j a`, its `r`, `h` and `w` the first region's moved
 //! `j / 2n` of the way to the second's, the middle column of each span `r / cos(a)` out with
 //! its weight times `cos(a)`, and each joint of two spans the homogeneous midpoint of its two
@@ -85,6 +85,12 @@ use crate::sweep::stitched_face;
 /// end-weight ratios are one within this of the larger: the pin's own `1e-12` (a layout or a
 /// ratio is equal or not; this absorbs only the rounding of scaling the knots).
 const SAME: f64 = 1e-12;
+
+/// A turn within this many quarter turns past a whole number of them takes that number of
+/// arcs. A bound for the rounding of the angle, not a tolerance for shapes. The number is
+/// part of the surface's definition where the two regions differ, and an angle read off a
+/// part that lies askew comes out at 90 degrees or a rounding past it.
+const WHOLE: f64 = 1e-9;
 
 /// Why a [`blended_revolve`]'s two regions do not pair up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,7 +260,7 @@ fn placed(frame: &Frame, r: f64, h: f64, (sin, cos): (f64, f64)) -> Point3 {
 
 /// The wall of the pair `(a, b)` turned `angle` about `frame`'s y axis (see the module).
 fn wall(frame: &Frame, a: &Form, b: &Form, angle: f64) -> Result<NurbsSurface<3>, MakeError> {
-    let spans = (angle / FRAC_PI_2).ceil().max(1.0);
+    let spans = (angle / FRAC_PI_2 - WHOLE).ceil().max(1.0);
     let half = 0.5 * angle / spans;
     let spans = spans as usize;
     let columns = 2 * spans + 1;
@@ -317,6 +323,12 @@ fn wall(frame: &Frame, a: &Form, b: &Form, angle: f64) -> Result<NurbsSurface<3>
 /// same half-plane coordinates and placed at the end of the turn (see the module): `from` the
 /// start cap, `to` the end cap, segment `i` of each loop of `from` blending into segment `i`
 /// of the same loop of `to`.
+///
+/// Where the two regions differ the number of arcs of the turn is part of the shape: one for
+/// each quarter turn begun. An angle up to 1e-9 quarter turns (about 9e-8 degrees) past a whole
+/// number of them counts as that number, whether it is a rounding or meant; past that it takes
+/// one arc more, and the body steps to another one there (the triangle of legs 5 blended into
+/// that of legs 4 over 90 degrees: 23.883018 mm³ with one arc, 24.012104 with two).
 ///
 /// # Errors
 ///

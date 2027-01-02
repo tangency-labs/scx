@@ -39,7 +39,7 @@ use crate::geom::{Operands, Side};
 use crate::imprint::unbounded;
 use crate::points::Point;
 use crate::wires::face_shell;
-use scx_base::union_find;
+use scx_base::union_find::{self, Sets};
 use scx_curve::Inversion;
 use scx_num::cert::Recorded;
 use scx_num::units::Length;
@@ -473,9 +473,9 @@ impl Wire<'_> {
         let mut shells: BTreeMap<usize, ShellRecord> = BTreeMap::new();
         // Beside a sheet: a piece holding a sheet vertex (or one cut into a sheet edge)
         // joins the sheet's shell there; a piece holding two shells' vertices makes them one
-        // (`merged`: each shell to the one it joins, the lowest of its set).
+        // (`merged`, each set named by its lowest).
         let mut into: BTreeMap<usize, ShellId> = BTreeMap::new();
-        let mut merged: BTreeMap<ShellId, ShellId> = BTreeMap::new();
+        let mut merged: Sets<ShellId> = Sets::default();
         if let Some(sheet) = self.sheet {
             for (k, &(v, _)) in self.verts.iter().enumerate() {
                 let s = if let Some(&s) = self.cut.get(&v) {
@@ -486,10 +486,12 @@ impl Wire<'_> {
                 } else {
                     continue;
                 };
-                let s = joined(&merged, s);
+                let s = merged.root(s);
                 let root = union_find::root(&mut parent, k);
                 match into.get(&root).copied() {
-                    Some(t) => join(&mut merged, s, t),
+                    Some(t) => {
+                        merged.join(s, t);
+                    }
                     None => {
                         into.insert(root, s);
                     }
@@ -501,7 +503,7 @@ impl Wire<'_> {
             let root = index
                 .get(&v0)
                 .map_or(0, |&i| union_find::root(&mut parent, i));
-            if let Some(s) = into.get(&root).map(|&s| joined(&merged, s)) {
+            if let Some(s) = into.get(&root).map(|&s| merged.root(s)) {
                 self.draft
                     .shell_mut(s)
                     .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
@@ -538,34 +540,16 @@ impl Wire<'_> {
     }
 }
 
-/// Makes the shells `s` and `t` one in `merged`, which maps each shell to the one it joins,
-/// the lowest of its set.
-pub(crate) fn join(merged: &mut BTreeMap<ShellId, ShellId>, s: ShellId, t: ShellId) {
-    let (s, t) = (joined(merged, s), joined(merged, t));
-    if s == t {
-        return;
-    }
-    let (lo, hi) = (s.min(t), s.max(t));
-    for to in merged.values_mut() {
-        if *to == hi {
-            *to = lo;
-        }
-    }
-    merged.insert(hi, lo);
-}
-
-/// The joined shells of `draft` made one: each shell of `merged`'s keys gives its faces, wires
-/// and lone vertices to the shell it maps to, and goes.
-pub(crate) fn merge_shells(
-    draft: &mut Draft,
-    merged: &BTreeMap<ShellId, ShellId>,
-) -> Result<(), BooleanError> {
-    if merged.is_empty() {
+/// The joined shells of `draft` made one: each shell of `merged` that is not the lowest of its
+/// set gives its faces, wires and lone vertices to that one, and goes.
+pub(crate) fn merge_shells(draft: &mut Draft, merged: &Sets<ShellId>) -> Result<(), BooleanError> {
+    let goes = |s: ShellId| merged.root(s) != s;
+    if !merged.keys().any(goes) {
         return Ok(());
     }
     let faces: Vec<_> = draft
         .faces()
-        .filter(|f| f.record().sides.iter().any(|s| merged.contains_key(s)))
+        .filter(|f| f.record().sides.iter().any(|&s| goes(s)))
         .map(scx_brep::Face::id)
         .collect();
     for f in faces {
@@ -573,25 +557,20 @@ pub(crate) fn merge_shells(
             .face_mut(f)
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
         for side in &mut rec.sides {
-            *side = joined(merged, *side);
+            *side = merged.root(*side);
         }
     }
-    for (&from, &to) in merged {
+    for from in merged.keys().filter(|&s| goes(s)) {
         let gone = draft
             .remove_shell(from)
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
         let into = draft
-            .shell_mut(to)
+            .shell_mut(merged.root(from))
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
         into.wires.extend(gone.wires);
         into.lone_vertices.extend(gone.lone_vertices);
     }
     Ok(())
-}
-
-/// The shell `s` is now part of: its entry in `merged`, or itself.
-pub(crate) fn joined(merged: &BTreeMap<ShellId, ShellId>, s: ShellId) -> ShellId {
-    merged.get(&s).copied().unwrap_or(s)
 }
 
 /// A new entity of the wire body.

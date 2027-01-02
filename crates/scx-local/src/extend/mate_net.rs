@@ -59,7 +59,7 @@ impl Grow<'_, '_> {
     ) -> Result<Plan, LocalError> {
         let body = self.work.body;
         let f = body.face(face).ok_or_else(|| absent(face.into()))?;
-        if body.faces().count() != 1 || f.loops().count() != 1 {
+        if body.faces().len() != 1 || f.loops().count() != 1 {
             return Err(ExtendUnsupported::Surface(face).into());
         }
         // A NURBS face's box is its net's; a procedural one's the box its straight pcurves

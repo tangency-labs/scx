@@ -138,8 +138,12 @@ pub(crate) fn own(
         gap,
         seams: met.as_deref(),
         own: true,
+        ask_bodies: None,
+        bodies: None,
+        bodies_of: None,
         proofs,
         marks: Vec::new(),
+        on_wall: None,
     };
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
         b.vertices(budget, stop)?;

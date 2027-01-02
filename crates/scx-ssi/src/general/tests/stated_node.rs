@@ -1542,10 +1542,13 @@ fn a_second_crossing_at_the_touch_on_another_sheet_is_not_the_end_s() {
             )
             .map(|d| d.settle_with(|_| ()).0.branches.len())
             .map_err(|r| r.error);
-            assert!(
-                matches!(got, Err(SsiError::Unresolved { .. })),
-                "{told:?} {proofs:?}: {got:?}"
+            // A touch told is asked for its arms, and refused as owing them.
+            let refused = matches!(
+                (told, &got),
+                (RimCrossing::Touch { .. }, Err(SsiError::NodeArms { .. }))
+                    | (_, Err(SsiError::Unresolved { .. }))
             );
+            assert!(refused, "{told:?} {proofs:?}: {got:?}");
         }
     }
 }

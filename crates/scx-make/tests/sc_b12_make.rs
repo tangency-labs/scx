@@ -13,7 +13,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Span, block, extrude};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -130,9 +130,13 @@ fn loft_joined_onto_a_box_top_is_one_shell() {
             ),
             Section::new(up(35.0), polygon(&hex)),
         ];
-        loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-            .unwrap()
-            .body
+        loft(
+            &sections,
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
     };
     let union = |a: &Brep, b: &Brep| {
         boolean(a, b, BooleanOp::Union, &mut PlainCx::new().cx(&doc)).map(|d| d.body)

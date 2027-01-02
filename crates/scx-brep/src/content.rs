@@ -176,7 +176,7 @@ pub(crate) type Pay<'p, E> = dyn FnMut(usize) -> Result<(), E> + 'p;
 const WORDS: usize = 8;
 
 /// The most of a list read on one payment: words of a record, or items of a run of ids.
-const BLOCK: usize = 1024;
+pub(crate) const BLOCK: usize = 1024;
 
 /// Pays for `n` units, [`BLOCK`] at a time at most, so that a stop is heard on the way.
 pub(crate) fn in_blocks<E>(n: usize, pay: &mut Pay<'_, E>) -> Result<(), E> {
@@ -670,7 +670,9 @@ fn edge_use(w: &mut dyn Words, u: &EdgeUse) {
 
 /// Whether two surfaces have the same content (module doc), as a face's content holds it.
 pub(crate) fn same_surface(a: &Surface, b: &Surface) -> bool {
-    core::ptr::eq(a, b) || same_words(a, b, surface)
+    core::ptr::eq(a, b)
+        || matches!((a,b),(Surface::Nurbs(p),Surface::Nurbs(q)) if core::ptr::eq(p.as_ref(), q.as_ref()))
+        || same_words(a, b, surface)
 }
 
 /// [`same_surface`] for a caller that pays, as [`same_face_by`].
@@ -755,6 +757,32 @@ pub(crate) fn same_edge(a: &EdgeGeom, b: &EdgeGeom) -> bool {
     }
     if cells_differ(a.cells.content().get(), b.cells.content().get()) {
         return false;
+    }
+    // A changed span or endpoint already disproves equality, without
+    // serializing every pole of a long shared curve. For identical
+    // immutable splines only the interval and accuracy remain to read.
+    if let (
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(x),
+            interval: u,
+        },
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(y),
+            interval: v,
+        },
+    ) = (&a.shape, &b.shape)
+    {
+        if u.min().to_bits() != v.min().to_bits()
+            || u.max().to_bits() != v.max().to_bits()
+            || x.points().len() != y.points().len()
+            || x.points().first() != y.points().first()
+            || x.points().last() != y.points().last()
+        {
+            return false;
+        }
+        if core::ptr::eq(x.as_ref(), y.as_ref()) {
+            return same_words(a, b, |w, g| recorded(w, g.accuracy.as_deref()));
+        }
     }
     same_words(a, b, edge)
 }

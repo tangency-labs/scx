@@ -28,7 +28,7 @@ and changed as each file's header records. Every file derived from solidcore
 names the solidcore file it derives from, and keeps that file's own record of
 the upstream file it derives from.
 
-exact_root.rs, ln_table.rs and fast_ln in log.rs, all in crates/scx-num/src/fmath/, are derived
+exact_root.rs, ln_table.rs and fast_ln in log.rs, all in crates/scx-fmath/src/fmath/, are derived
 from Rattle (https://github.com/anthropics/rattle, commit
 3237c1496bb7566637d2bacf51c67d8c984d4e56), licensed under the Apache License,
 Version 2.0. Its NOTICE reads:
@@ -67,12 +67,12 @@ Apache License, Version 2.0, with LLVM Exceptions. The notices of the first two:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
-The steps of atanh in crates/scx-num/src/fmath/hyper_inverse.rs follow
+The steps of atanh in crates/scx-fmath/src/fmath/hyper_inverse.rs follow
 ln_of_quotient in the same log.rt of Rattle, at the same commit. The notices of
 Rattle, of Arm's optimized routines and of CORE-MATH above also hold for them.
 
 The last step of diagonal and the rounding test of hypot in
-crates/scx-num/src/fmath/root.rs are derived from Rattle
+crates/scx-fmath/src/fmath/root.rs are derived from Rattle
 (https://github.com/anthropics/rattle, commit
 3237c1496bb7566637d2bacf51c67d8c984d4e56), licensed under the Apache License,
 Version 2.0. Its NOTICE reads:
@@ -109,7 +109,7 @@ License, Version 2.0, with LLVM Exceptions. The other two have this license:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
-Parts of cube_start and cube_root in crates/scx-num/src/fmath/root.rs, the fast
+Parts of cube_start and cube_root in crates/scx-fmath/src/fmath/root.rs, the fast
 path of cbrt, come through Fushimi (https://github.com/mattiasgronlund/fushimi,
 commit 2a14f1be, src/dyadic/root.rs) from src/binary64/cbrt/cbrt.c of CORE-MATH
 (https://core-math.gitlabpages.inria.fr/). The rounding test of cbrt is the one

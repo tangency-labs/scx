@@ -78,7 +78,10 @@ use crate::mesh::{Mesh, weld_mapped};
 use scx_base::union_find;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath as det;
+use scx_num::key_bits;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 type V3 = Point3;
@@ -435,11 +438,7 @@ fn same_points(positions: &[V3]) -> Result<Vec<u32>, RepairRefusal> {
         .map_err(|_| RepairRefusal::Limit)?;
     for (i, p) in positions.iter().enumerate() {
         let i = u32::try_from(i).map_err(|_| RepairRefusal::Limit)?;
-        out.push(
-            *first
-                .entry(p.map(|c| (c + 0.0).to_bits()).to_array())
-                .or_insert(i),
-        );
+        out.push(*first.entry(p.map(key_bits).to_array()).or_insert(i));
     }
     Ok(out)
 }
@@ -1683,13 +1682,8 @@ fn by_ears(
     };
     // Turns under this (twice an area, mm²) are straight: a corner there is no ear.
     let tiny = {
-        let mut low = [f64::INFINITY; 2];
-        let mut high = [f64::NEG_INFINITY; 2];
-        for p in &flat {
-            low = [low[0].min(p[0]), low[1].min(p[1])];
-            high = [high[0].max(p[0]), high[1].max(p[1])];
-        }
-        let size = (high[0] - low[0]).max(high[1] - low[1]);
+        let size = Extent2d::hull(flat.iter().map(|&p| Point2::from(p)))
+            .map_or(f64::INFINITY, |b| b.x_length().max(b.y_length()));
         (size * size * 1e-12).max(f64::MIN_POSITIVE)
     };
     let angle = |a: usize, b: usize, c: usize| {
@@ -1825,20 +1819,14 @@ fn by_ears(
     Ok(fill)
 }
 
-/// The edge-connected piece of each triangle, as the index of one triangle of it.
+/// The edge-connected piece of each triangle, as the index of its first triangle.
 fn pieces(tris: &[Tri]) -> Vec<usize> {
     let mut group: Vec<usize> = (0..tris.len()).collect();
     let mut first: HashMap<(u32, u32), usize> = HashMap::new();
     for (index, t) in tris.iter().enumerate() {
         for (a, b) in sides(*t) {
             if let Some(&other) = first.get(&key(a, b)) {
-                let (x, y) = (
-                    union_find::root(&mut group, index),
-                    union_find::root(&mut group, other),
-                );
-                if let Some(slot) = group.get_mut(x) {
-                    *slot = y;
-                }
+                union_find::join(&mut group, index, other);
             } else {
                 first.insert(key(a, b), index);
             }

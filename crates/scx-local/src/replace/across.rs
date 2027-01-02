@@ -66,7 +66,7 @@ use super::flip::plane;
 use super::oval::{self, Oval};
 use super::step::Step;
 use super::{GapCause, SIDES, Work, absent, gap};
-use crate::error::{LocalDefect, LocalError};
+use crate::error::LocalError;
 
 /// How the side of a round moves along one of its rulings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -734,14 +734,7 @@ impl Round {
 
 /// The least length of a vector on its way straight from `a` to `b`.
 fn least([a, b]: [Vec3; 2]) -> f64 {
-    let step = b - a;
-    let len2 = step.dot(step);
-    let t = if len2 > 0.0 {
-        (-a.dot(step) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (a + step * t).length()
+    scx_num::line::distance_to_segment(Point3::ORIGIN, a.to_point(), b.to_point())
 }
 
 /// Whether the stretches `by` cover `over`, no gap longer than `tol`: one of them at least, however
@@ -832,8 +825,7 @@ impl Work<'_, '_> {
                 self.res.zone_accuracy(),
                 self.budget,
                 self.stop,
-            )
-            .map_err(LocalDefect::Surface)?;
+            )?;
             if let Some(found) = found {
                 self.rounds.insert(f, found);
             }

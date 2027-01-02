@@ -456,7 +456,7 @@ fn taken_out(
     Ok(finished(draft, &took, asks, cx).map(|on| PutBack {
         on,
         floors: floors.into_iter().collect(),
-        may_go: true,
+        may_go: super::MayGo::Yes,
     }))
 }
 

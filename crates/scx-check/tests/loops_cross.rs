@@ -41,7 +41,7 @@ fn recorded(mm: f64) -> Option<Arc<Recorded>> {
 }
 
 /// A sheet of one face, built edge by edge.
-struct Sheet {
+pub(crate) struct Sheet {
     d: Draft,
     v: Vec<VertexId>,
     /// Every edge gets this recorded accuracy.
@@ -104,17 +104,17 @@ impl Sheet {
     }
 
     /// The closed polygons through the vertices given by index.
-    fn polygons(mut self, rings: &[&[usize]]) -> Brep {
+    pub(crate) fn polygons(mut self, rings: &[&[usize]]) -> Brep {
         let loops: Vec<Vec<Use>> = rings.iter().map(|r| self.ring(r)).collect();
         self.on(&plane(), &loops)
     }
 }
 
-fn plane() -> Surface {
+pub(crate) fn plane() -> Surface {
     Surface::Plane(Plane::new(Frame::WORLD))
 }
 
-fn flat(points: &[[f64; 2]]) -> Sheet {
+pub(crate) fn flat(points: &[[f64; 2]]) -> Sheet {
     Sheet::new(&points.iter().map(|&[x, y]| [x, y, 0.0]).collect::<Vec<_>>())
 }
 
@@ -1101,7 +1101,7 @@ fn a_boundary_that_runs_back_along_an_arc_is_an_overlap() {
 
 /// A cubic from (0, 0) to (4, 0) over `y = 0`: with its inner poles swapped about it makes a
 /// loop of its own.
-fn looped(inner: [f64; 2]) -> Brep {
+pub(crate) fn looped(inner: [f64; 2]) -> Brep {
     let mut s = flat(&[[0.0, 0.0], [4.0, 0.0], [4.0, -3.0], [0.0, -3.0]]);
     let c = cubic([[0.0, 0.0], [inner[0], 4.0], [inner[1], 4.0], [4.0, 0.0]]);
     let e = s.edge(c, 0.0, 1.0, 0, 1);

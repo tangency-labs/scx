@@ -490,15 +490,23 @@ mod tests {
         }
     }
 
-    /// A gap the blend left on nets is read with geometry promotion on and off.
+    /// A gap a blend left on nets is read with geometry promotion on and off. The gap is that of a
+    /// chamfer asked to cut under the boss; one asked to stop at it leaves none (issue 3841).
     #[test]
     fn a_gap_on_nets_is_read_without_promotion() {
         let doc = Document::default();
         let bar = scx_bodyq::nurbs_twin(&bossed(doc), &[]).unwrap().body;
         let asks = [chamfer(&bar, 5.0)];
         let opts = BlendOptions::default();
-        let made = crate::insert::blend_unplaced(&bar, &asks, &opts, &mut PlainCx::new().cx(&doc));
-        let made = made.unwrap();
+        let blended = |opts: &BlendOptions| {
+            let cx = &mut PlainCx::new();
+            crate::insert::blend_unplaced(&bar, &asks, opts, &mut cx.cx(&doc)).unwrap()
+        };
+        let (stopped, mut plain) = (blended(&opts), PlainCx::new());
+        assert!(refused(&bar, &asks, &opts, &stopped, 0, &mut plain.cx(&doc)).is_ok());
+        let mut under = opts.clone();
+        under.wall_foot = WallFoot::CutUnder;
+        let made = blended(&under);
         for disabled in [false, true] {
             let mut plain = PlainCx::new();
             let settings = scx_brep::op::Settings::new().with_geometry_promotion_disabled(disabled);

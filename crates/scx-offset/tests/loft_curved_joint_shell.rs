@@ -18,7 +18,7 @@
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -73,7 +73,9 @@ fn through(sections: Vec<(Frame, Vec<Segment>)>) -> Brep {
             Section::new(at, of).with_joins(joins)
         })
         .collect();
-    let made = run(Proofs::Prove, |cx| loft(&sections, &Loft::new(), cx));
+    let made = run(Proofs::Prove, |cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+    });
     made.unwrap().body
 }
 

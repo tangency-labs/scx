@@ -68,6 +68,7 @@ mod extend;
 mod fans;
 mod feet;
 mod grown;
+mod hanging_foot;
 mod junction;
 mod least_gap;
 mod left_standing;
@@ -79,6 +80,7 @@ mod nets_back;
 mod notched_bevel;
 pub mod paid;
 mod part;
+mod part_gone;
 pub mod passes;
 mod places;
 mod plug;
@@ -91,6 +93,7 @@ pub mod ring;
 mod roof;
 pub mod room;
 mod runs_on;
+mod s_joint;
 mod seams;
 mod subdivide;
 mod swept;
@@ -137,22 +140,27 @@ pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, loc
 pub use extend::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, Measure, MeetRefusal,
     MeetUnsupported, extend_each_other, extend_sheet, extend_sheet_to_cut, mate_sheet_edge,
+    mate_sheet_edges,
 };
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};
+pub use hanging_foot::hanging_foot;
 pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use least_gap::LeastGap;
 pub use left_standing::{Goes, say_left_standing};
 pub use loops::{flat_face, nurbs_spans};
+pub use scx_brep::op::WallsOn;
+
 pub use motion::{
-    AtPlate, Motion, MoveRefusal, MoveUnsupported, Moved, Passes, TANGENT_ANGLE, clip_end,
-    move_faces, move_faces_alone, move_faces_straight, move_faces_through, move_faces_unread,
+    AtPlate, Motion, MoveOptions, MoveRefusal, MoveUnsupported, Moved, PastEnd, TANGENT_ANGLE,
+    clip_end, largest, move_faces, move_faces_alone, move_faces_through, move_faces_unread,
     move_faces_with, replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use nets_back::NetsRead;
 pub use notched_bevel::{Notched, Unbevelled, pay, went, without_notched_bevels};
 pub use part::{touches_apart, touching_edges};
+pub use part_gone::say_part_gone;
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,
@@ -162,9 +170,12 @@ pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
     Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, WallEnd,
     replace_faces, replace_faces_crossing, replace_faces_given, replace_faces_opened,
-    touching_loops_hold,
+    replace_faces_walled, touching_loops_hold,
 };
-pub use runs_on::{Meter, only_a_lip, say_runs_on};
+pub use runs_on::{
+    Along, AlongBy, EndPassed, EndsPassed, Meter, MoveReach, move_reach, only_a_lip, say_runs_on,
+};
+pub use s_joint::{NoRoll, Opening, Rolled, SJoint, edge_look, met as s_joint, wall_used_up};
 pub use seams::ball::{ball_in_one, ball_run_on};
 pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};

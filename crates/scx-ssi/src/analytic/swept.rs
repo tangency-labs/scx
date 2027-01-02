@@ -104,8 +104,6 @@
 //! meets such pairs with its general NURBS-cylinder intersector; scx's general route left
 //! row PF2241's pair (a parallel the two touch along beside a crossing) unresolved.
 
-use core::f64::consts::{PI, TAU};
-
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -113,6 +111,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Surface, net_revolution};
@@ -572,8 +571,7 @@ pub(super) fn revolution(
         let (mut last, mut turned) = (first, 0.0_f64);
         for q in at {
             let a = angle(q);
-            let step = (a - last + PI).rem_euclid(TAU) - PI;
-            turned += step;
+            turned += wrap_angle(a - last);
             last = a;
         }
         let window = if turned >= 0.0 {

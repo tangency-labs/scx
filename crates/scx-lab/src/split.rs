@@ -39,6 +39,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find::{join, root};
 use scx_brep::{Brep, EdgeShape, Face};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -211,20 +212,6 @@ fn same(a: &Analytic, b: &Analytic, over: &Extent3d, zone: f64) -> bool {
         .is_some_and(|r| same_surface(&a.surface, &b.surface, over, r))
 }
 
-fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = parent.get(i) {
-        if p == i {
-            break;
-        }
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(i) {
-            *slot = up;
-        }
-        i = p;
-    }
-    i
-}
-
 fn read<'a>(body: &'a Brep, budget: &mut Budget, stop: &Stop) -> Read<'a> {
     let resolution = crate::pin::resolution(body);
     let faces: Vec<Face<'a>> = body.faces().collect();
@@ -264,10 +251,7 @@ fn read<'a>(body: &'a Brep, budget: &mut Budget, stop: &Stop) -> Read<'a> {
         if split {
             splits += 1;
             if let [a, b] = on.as_slice() {
-                let (ra, rb) = (root(&mut parent, *a), root(&mut parent, *b));
-                if let Some(slot) = parent.get_mut(ra) {
-                    *slot = rb;
-                }
+                join(&mut parent, *a, *b);
             }
         } else {
             for p in [e.start().point(), e.end().point()] {

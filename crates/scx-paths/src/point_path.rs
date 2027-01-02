@@ -30,7 +30,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames};
+use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames, radial_from_axis};
 use scx_surface::{Inversion, Plane, Surface, SurfaceError};
 
 use crate::error::Caused;
@@ -61,6 +61,18 @@ pub enum PathPiece {
 pub struct PointPath {
     /// The pieces, each starting where the one before it ended.
     pub pieces: Vec<PathPiece>,
+}
+
+impl PathPiece {
+    /// How many points or segments it holds, told without going over them.
+    pub(crate) const fn stored(&self) -> usize {
+        match self {
+            Self::Polyline(points) => points.len(),
+            Self::Exact(pieces) => pieces.len(),
+            Self::Segs(segs) => segs.len(),
+            Self::Spline { fit, .. } => fit.len(),
+        }
+    }
 }
 
 /// Why a path was not made.
@@ -174,7 +186,7 @@ impl PointPath {
                                 angle,
                                 rise,
                             } => Piece::Helix {
-                                centre,
+                                centre: beside(centre, axis, a),
                                 axis: (axis * angle.signum())
                                     .normalized()
                                     .ok_or(PathCause::Interval)?,
@@ -217,6 +229,19 @@ impl PointPath {
     }
 }
 
+/// The point beside `start` of the axis through `centre` along `axis`. A sweep's piece holds its axis
+/// as a unit vector, whose rounding a point far along it would take with it.
+fn beside(centre: Point3, axis: Vec3, start: Point3) -> Point3 {
+    let foot = start - radial_from_axis(centre, axis, start);
+    // where the axis does not leave a coordinate, its every point has the centre's
+    let of = |along: f64, centre: f64, foot: f64| if along == 0.0 { centre } else { foot };
+    Point3::new(
+        of(axis.x, centre.x, foot.x),
+        of(axis.y, centre.y, foot.y),
+        of(axis.z, centre.z, foot.z),
+    )
+}
+
 /// Where a piece ends.
 fn end_of(p: &Piece) -> Point3 {
     match *p {
@@ -240,8 +265,7 @@ fn end_of(p: &Piece) -> Point3 {
                 0.0
             };
             let n = axis.as_vec();
-            let d = start - centre;
-            let radial = d - n * n.dot(d);
+            let radial = radial_from_axis(centre, n, start);
             let foot = start - radial;
             let (s, c) = scx_num::fmath::sin_cos(angle);
             foot + radial * c + n.cross(radial) * s + n * (rise * angle)
@@ -559,9 +583,20 @@ impl PointPath {
     /// [`PathCause::BadPoint`] for a point not finite (the length test would drop the lines
     /// beside it and leave a shorter path), [`PathCause::SplineNotFinite`].
     pub fn segs(&self) -> Result<Vec<PathSeg>, PathCause> {
+        Ok(self.numbered_segs()?.0)
+    }
+
+    /// [`PointPath::segs`], and for each segment the number of the piece of path it is of, counted
+    /// as [`PointPath::pieces`] counts them for the exact sweep (each line of a polyline, each piece
+    /// held exactly and each segment), a drawn spline as one however many spans it is made of.
+    pub(crate) fn numbered_segs(&self) -> Result<(Vec<PathSeg>, Vec<usize>), PathCause> {
         let mut out: Vec<PathSeg> = Vec::new();
+        let mut numbers: Vec<usize> = Vec::new();
         for piece in &self.pieces {
+            let next = numbers.last().map_or(0, |n| n + 1);
             if let Some(spans) = piece.spans()? {
+                let one = matches!(piece, PathPiece::Spline { .. });
+                numbers.extend((0..spans.len()).map(|i| if one { next } else { next + i }));
                 out.extend(spans);
                 continue;
             }
@@ -576,8 +611,9 @@ impl PointPath {
                 [a, b] if a.distance(*b) > MIN_LINE => Some(PathSeg::Line { a: *a, b: *b }),
                 _ => None,
             }));
+            numbers.extend(next..next + (out.len() - numbers.len()));
         }
-        Ok(out)
+        Ok((out, numbers))
     }
 }
 

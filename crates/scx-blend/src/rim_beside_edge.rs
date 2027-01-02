@@ -301,9 +301,7 @@ impl Clear<'_> {
             // the nearest of a line or a circle to the hole's axis; no other curve is read
             let near = if straight(curve, *interval, self.zone, budget, stop)? {
                 let (p, q) = (e.start().point(), e.end().point());
-                let v = q - p;
-                let t = ((hole.centre - p).dot(v) / v.dot(v)).clamp(0.0, 1.0);
-                (hole.centre - (p + v * t)).length()
+                scx_num::line::distance_to_segment(hole.centre, p, q)
             } else if let Curve::Circle(c) = curve {
                 let apart = (c.frame().origin() - hole.centre).length();
                 (apart - c.radius().mm()).abs()

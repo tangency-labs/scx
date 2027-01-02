@@ -801,7 +801,7 @@ impl Steps {
         let edges = picks().map(|p| p.edge).collect();
         let mut budget = cx.budget();
         let on = crate::flat::Flats::default().round_edges(body, &edges, &mut budget, cx);
-        cx.scratch.note_unreported(budget.used());
+        cx.scratch.note_unreported(budget.uncounted());
         on
     }
 
@@ -945,7 +945,11 @@ pub(crate) fn build(
         edge_extensions: opts.extensions_on(body, &at, of.iter().copied()),
         ..with(rules)
     };
-    let next = turn(&at, &asked, &then, cx).map_err(|e| as_asked(e, &of, body))?;
+    let next = turn(&at, &asked, &then, cx).map_err(|e| {
+        let picks = of.iter().copied().collect();
+        let chains = made.iter().map(|m| m.chain + 1).max().unwrap_or(0);
+        as_asked(e, &of, body).end_as_asked(body, (&at, &done.changes), &picks, chains)
+    })?;
     let work = found.work + done.report.work + next.done.report.work;
     let out = next.done.body;
     // what the first turn says of a pick it used up stands; the rest goes on to what it became
@@ -1120,6 +1124,112 @@ mod tests {
             for v in [own.start().id(), own.end().id()] {
                 let own = extension_at(opts.surface_extension, ends, *now, v);
                 assert_eq!(own, Some(SurfaceExtension::Follow), "{what}: {ends:?}");
+            }
+        }
+    }
+
+    /// An end whose place is not told in the second turn: on an edge the first turn made for the foot it is the
+    /// cause of the foot's own refusal, whatever end a rule names, and where the foot is still there it is named
+    /// on the part as given. No turn is made after it.
+    #[test]
+    fn an_unread_end_of_the_second_turn_is_told_of_the_foot_asked() {
+        use crate::end_unread::with_unread_pass;
+        let doc = Document::default();
+        let settings = Settings::new();
+        let mm = Length::from_mm;
+        for (wall, end) in [true, false]
+            .into_iter()
+            .flat_map(|w| [None, Some(0.0), Some(10.0)].map(|x| (w, x)))
+        {
+            let what = format!("wall {wall}, end {end:?}");
+            let body = {
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let block = |y, z, wide, high, cx: &mut Cx<'_>| {
+                    let at = Frame::new(Point3::new(0.0, y, z), Vec3::Z, Vec3::X).unwrap();
+                    let size = [mm(10.0), mm(wide), mm(high)];
+                    scx_make::block(&at, size, cx).unwrap().body
+                };
+                let mut body = block(0.0, 0.0, 10.8, 3.0, cx);
+                for (y, wide, high) in [(6.0, 4.8, 1.5), (6.8, 4.0, 6.5)] {
+                    if wall || y < 6.5 {
+                        let pad = block(y, 3.0, wide, high, cx);
+                        body = boolean(&body, &pad, BooleanOp::Union, cx).unwrap().body;
+                    }
+                }
+                body
+            };
+            let along = |z: f64| {
+                let on = |p: Point3| (p.y - 6.0).abs() + (p.z - z).abs() < 1e-9;
+                let mut e = body
+                    .edges()
+                    .filter(|e| on(e.start().point()) && on(e.end().point()));
+                e.next().unwrap().id()
+            };
+            let (top, foot) = (along(4.5), along(3.0));
+            let asks = [foot, top].map(|edge| BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(mm(1.0)),
+                section: Section::Circle,
+            });
+            let ends = body.edge(foot).unwrap();
+            let vertex = end.map(|x| {
+                let mut two = [ends.start(), ends.end()].into_iter();
+                let v = two.find(|v| (v.point().x - x).abs() < 1e-9);
+                v.unwrap().id()
+            });
+            let opts = BlendOptions {
+                edge_turns: vec![EdgeTurn {
+                    vertex,
+                    ..EdgeTurn::new(foot, TurnChoice::Swept, 2)
+                }],
+                edge_overflow: crate::EdgeOverflow::RollPast,
+                ..BlendOptions::default()
+            };
+            let run = |unread| {
+                let stop = Stop::new();
+                with_unread_pass(&stop, unread, || {
+                    let mut scratch = Scratch::new();
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    crate::blend_with(&body, &asks, &opts, cx).map(|_| ())
+                })
+            };
+            let (got, passes) = run(None);
+            assert_eq!(got, Ok(()), "{what}");
+            if wall {
+                assert_eq!(passes, 3, "{what}");
+            }
+            for k in 0..passes {
+                let (got, came) = run(Some(k));
+                let what = format!("{what}, pass {k} of {passes}");
+                assert_eq!(came, k + 1, "{what}");
+                let (pick, held) = match got.unwrap_err() {
+                    InsertError::RunOutDefect { edge, cause } => {
+                        let crate::RunOutWhy::Blend(cause) = *cause else {
+                            panic!("{what}: {cause:?}");
+                        };
+                        assert!(cause.end_unread(), "{what}: {cause:?}");
+                        (edge, true)
+                    }
+                    InsertError::Geom {
+                        cause: crate::GeomError::EndUnread { edge, face, end },
+                        ..
+                    } => {
+                        assert!(body.face(face).is_some(), "{what}: {face:?}");
+                        assert!(body.vertex(end).is_some(), "{what}: {end:?}");
+                        (edge, false)
+                    }
+                    e => panic!("{what}: {e:?}"),
+                };
+                assert!([foot, top].contains(&pick), "{what}: {pick:?}");
+                if k + 1 == passes {
+                    assert_eq!(pick, foot, "{what}");
+                }
+                // before the wall: the top's run on a part made for it, then the edge made for the foot
+                if wall && k > 0 {
+                    let want = if k == 1 { top } else { foot };
+                    assert_eq!((pick, held), (want, true), "{what}");
+                }
             }
         }
     }

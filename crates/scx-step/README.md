@@ -71,6 +71,7 @@ them.
   name in their own file. Each takes a budget and a stop. Keep the
   findings and pass the working exchange to `read` or `import`, which checks each use.
   Points take their units from the representation using them. Direction ratios have no units.
+  A supplying file that states another length unit is read the same way and named in `other_units`.
   The application chooses and limits the files. `write::Written::into_point_files` splits
   out only the points, in memory.
 - Tessellated shapes, kept as meshes beside the bodies.
@@ -119,6 +120,87 @@ them.
 
 A file that names no length or angle unit is refused unless the caller says what to assume. A body
 that cannot be built is reported with its cause, and the rest of the file is still built.
+
+## Saving which body or face was picked
+
+`ImportedBody::number` and `Built::face_numbers()` number the bodies of a file and
+the faces of each body by the file's own lists (`Numbering::File`). The same STEP
+text, read with the same options and numbering rule, gives in every later version
+the same body numbers, and each face the number of its place in the file.
+
+- **Bodies:** the solids and surface models in the order in which the
+  representations, by id, first list them. A surface model has one number for each
+  shell it lists, because its shells may be read as one body or as several.
+- **Faces:** the shells of the solid or model in their order, the faces of each in
+  its order. A face listed again is counted again.
+- A body or face left out keeps its number unused. Faces made one have the lowest
+  of their numbers.
+- The pieces of a split face, and walls the reader adds, come after the file's
+  faces. A piece's number depends on its own face alone, but another version may
+  cut that face otherwise.
+
+Not covered: the faces of a solid given by its construction (`BLOCK`, a swept
+solid, a tree), and the bodies of a file whose topology no representation lists.
+
+The numbers hold for the same file text. In a file that was changed even a listed
+place can be another face, and a number another body: compare the shape there.
+
+To save a pick and find it again:
+
+1. Save `Numbering::code()` of the rule, the body's `source.numbers()` (all of them), and
+   `Built::saved_face(face)`: the face's number and how many faces the file listed.
+   Keep them together: under another rule the same number can be another face.
+   Where a part is placed more than once, save the `Occurrence` too
+   (`Imported::placements(number)`): the way to that placement through the assembly.
+2. Ask `Numbering::from_code(code)` for the rule. `None` is a code this version does
+   not know: refuse the saved numbers there, before anything is read, and don't use
+   another rule. With `Some(rule)`, read the same text under
+   `ReadOptions::numbering_by(rule)`.
+3. Ask `Imported::holding(numbers)` for the body, and compare the whole list. It is
+   the saved one if one body comes back and its `source.numbers()` are all the saved
+   ones and no others. Otherwise the model's shells are now put together in another
+   way, or the body is not read. `Imported::numbered(n)` is not enough: it looks at
+   the first number of each body only.
+4. Ask `Built::find_face(saved)` for the face. `Became::Face` is one face, the one
+   saved. `Split`, `Joined` and `LeftOut` say that it is no longer one face of its
+   own: tell the user, and don't take a neighbour. `healed` says that the
+   import-time heal changed it. `NotComparable` says that the file was changed and
+   lists another count of faces.
+
+`Built::source_faces()` gives the same answer for every face the file lists.
+
+Numbers saved from 0.8.0 are read with `Numbering::V0_8`, which counts what was read.
+Steps 1 to 3 are the same, but that rule has no report: `find_face` gives `None` and
+`source_faces` is empty. Ask `Built::face_of_0_8(number)` for the face.
+`OldFace::Face` is the one saved. `OldFace::Unresolved` says that 0.8.0 had, or may have
+had, a face with that number and why none is known to be it, and `OldFace::None` that
+there never was one: let the user pick again. Never look the number up under
+`Numbering::File` then: there the same number can be another face.
+
+This needs a number that 0.8.0 gave, the same file text, and the import settings the
+number was saved with: the options but for the numbering, the document's resolution, and
+how the operation proves and how much work it may do. The lookup can't see whether they
+are the same.
+
+0.8.0 refused some bodies that are read now, and gave them as a sheet of some of their
+faces where the caller asked for that: one with a wide gap, with a cone placed from past
+its apex, with a `FACE` of polygons beside other faces, with a face on a scaled
+`SURFACE_REPLICA`, with an edge over the gap of a rim that is not quite closed, or with a
+wall of no width along a closed spline. A void outside its solid was kept: the numbers of its
+faces name none now. A surface model whose closed shells touch was one body. To find which
+faces the sheet had, such a body or model is built again by the reader's rules of 0.8.0,
+and so is each body that is surfaces now. So is a body with a face whose surface 0.8.0 read
+as another kind, or whose small rim it took for a point, within the accuracy the file states:
+another face of it may have been gone for that. The surface is read twice to see it. That is
+under this rule only: the second reading of all surfaces has once the work allowed for one
+build, and so has each of up to two more builds and the search for the faces. All of it is in
+the work counted for the body. The body you get is the same as
+without it. The rules are the reader's: what a change in the kernel below does to a face
+is not seen.
+
+The shells of a model that touch are a body each now. The first one has the model's
+number. The faces of all of them have the numbers they had in the model, and
+`ImportWarning::ClosedShellsApart` names it.
 
 ## Writing instructions for a region of a ply
 

@@ -9,14 +9,17 @@
 
 use scx_brep::{Brep, EdgeShape, Face, FaceId, Stage, UseGeom, UvSide};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::hull::Hull;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Plane, Surface};
+
+use crate::insert::{InsertError, spend_units};
 
 /// The points of a curved edge taken with a face's vertices, as shares of its range.
 const ON_CURVE: [f64; 3] = [0.25, 0.5, 0.75];
@@ -283,11 +286,53 @@ pub(crate) fn flush(body: &Brep, face: FaceId, at: Point3, n: Vec3, tol: f64) ->
     if leaves(f, at, n, tol) {
         return Flush::Not;
     }
-    match measured(f, net, at, n, tol) {
+    stands(measured(f, net, at, n, tol))
+}
+
+/// What [`measured`] found, as [`flush`] answers it.
+const fn stands(own: OwnPlane) -> Flush {
+    match own {
         OwnPlane::On { .. } => Flush::On,
         OwnPlane::Off { .. } => Flush::Not,
         OwnPlane::Untold { seen, .. } => Flush::Untold { seen },
     }
+}
+
+/// [`flush`] of `face` at `at` square to `n` within `tol`, a net's work paid for before each part of
+/// it: its outline and region, the three points of each use, then the points of its hulls, the pieces
+/// past its four open ends, and the places tried, each against every use. A plane is one read, the
+/// caller's.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(crate) fn flush_paid(
+    body: &Brep,
+    (face, at, n, tol): (FaceId, Point3, Vec3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Flush, InsertError> {
+    let net = body.face(face).and_then(|f| match f.surface() {
+        Surface::Nurbs(net) => Some((f, net)),
+        _ => None,
+    });
+    let Some((f, net)) = net else {
+        return Ok(flush(body, face, at, n, tol));
+    };
+    crate::crease::ceiling::pay_region(body, face, budget, stop)?;
+    let uses = f.uses().count();
+    spend_units(budget, stop, 3 * uses as u64)?;
+    if leaves(f, at, n, tol) {
+        return Ok(Flush::Not);
+    }
+    let rows = net.points().rows().len();
+    let across = net.points().points().len() / rows.max(1);
+    let [p, q] = [ParamAxis::U, ParamAxis::V].map(|axis| net.degree(axis));
+    // a patch for each knot span at most, of as many points as its degrees give
+    let patches = rows.saturating_sub(p) * across.saturating_sub(q);
+    let work = patches * (p + 1) * (q + 1) + PLACES * (4 + uses);
+    spend_units(budget, stop, work as u64)?;
+    Ok(stands(measured(f, net, at, n, tol)))
 }
 
 /// The plane through `at` square to the unit `normal`, as a surface whose natural normal it is.
@@ -308,7 +353,7 @@ pub(crate) mod tests {
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, ParamAxis};
+    use scx_nurbs_surface::Net;
     use scx_testkit::bodies::made;
 
     use super::*;
@@ -534,6 +579,37 @@ pub(crate) mod tests {
                 assert!(on(own), "{what}, to the cut: {own:?}");
                 assert_eq!((cut, cover.1), (base + 1.0, base + 1.0), "{what}");
             }
+        }
+    }
+
+    /// Row `PF13504`: [`flush_paid`] answers as [`flush`] does, on the whole of its work and not on
+    /// one unit less, read before or not; a stop set before it is seen.
+    #[test]
+    fn a_net_s_own_plane_is_paid_for_before_it_is_read() {
+        for (bow, off) in [(0.0, 0.0), (0.0, 1.0), (1e-3, 0.0)] {
+            let made = || passing([8.0; 3], ParamAxis::U, 0.0, 0.0, bow);
+            let ask = |(b, id): &(Brep, FaceId), limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let at = Point3::new(0.0, 0.0, 8.0 + off);
+                let got = flush_paid(b, (*id, at, Vec3::Z, tol()), &mut budget, stop);
+                (got, budget.used())
+            };
+            let (read, go) = (made(), Stop::new());
+            let (got, full) = ask(&read, u64::MAX, &go);
+            let at = Point3::new(0.0, 0.0, 8.0 + off);
+            assert_eq!(got.unwrap(), flush(&read.0, read.1, at, Vec3::Z, tol()));
+            for b in [&read, &made()] {
+                let (got, used) = ask(b, full, &go);
+                assert!(got.is_ok() && used == full, "{got:?}: {used} of {full}");
+            }
+            for b in [&read, &made()] {
+                let (got, _) = ask(b, full - 1, &go);
+                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+            }
+            let stopped = Stop::new();
+            stopped.set();
+            let (got, _) = ask(&made(), u64::MAX, &stopped);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
         }
     }
 

@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 
 use scx_base::union_find;
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, Fin, ShellId, Use, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Fin, ShellId, Use};
 use scx_num::frame::Sense;
 
 pub use scx_brep::{Pinch, pinched};
@@ -118,9 +118,6 @@ pub(crate) struct OddSurface {
     pub(crate) loops: usize,
 }
 
-/// A node of a link on a surface: one end (`0` the start) of one copy of an edge.
-type CopyEnd = (EdgeId, usize, u8);
-
 /// The closed surfaces of `body` whose Euler count is odd, by lowest face (row `PF1801`).
 ///
 /// A surface here is a set of faces joined across edges, each edge resolved into its
@@ -141,18 +138,39 @@ type CopyEnd = (EdgeId, usize, u8);
 ///
 /// Records only: one walk over the uses and the fins, `O(n log n)`.
 pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
-    let faces: Vec<FaceId> = body.faces().map(Face::id).collect();
-    let index: BTreeMap<FaceId, usize> = faces.iter().enumerate().map(|(i, &f)| (f, i)).collect();
-    let n = faces.len();
+    let mut all = closed_surfaces(body);
+    all.retain(|s| (s.vertices + s.loops + s.edges) % 2 == 1);
+    all
+}
+
+/// Every closed surface of `body` with its counts, by lowest face ([`odd_surfaces`]).
+fn closed_surfaces(body: &Brep) -> Vec<OddSurface> {
+    // perf: every table is dense, by the ids' own numbers or by the copies' places in one run, as this is
+    // asked at every feature and of the whole body: whether a surface is odd hangs on all of it.
+    let n = body.face_slots();
     let mut root: Vec<usize> = (0..n).collect();
     let mut bad = vec![false; n];
-    // Each fin's copy of its edge: the edge's copies in radial order, `None` for an edge not
-    // resolved (its faces' surfaces are then not counted).
+    // The copies of the edges with a curve in one run, each edge's in radial order from its `first`: a face
+    // of each, `None` for the one of an edge not resolved (its faces' surfaces are then not counted).
+    let mut copies: Vec<Option<usize>> = Vec::with_capacity(body.edge_slots());
+    let mut first = vec![0_usize; body.edge_slots()];
+    // Which of its edge's copies a fin is on, for an edge of more than one.
     let mut copy: BTreeMap<(EdgeId, FaceId, u8), usize> = BTreeMap::new();
-    let mut copies: BTreeMap<(EdgeId, usize), Vec<usize>> = BTreeMap::new();
-    let mut open: Vec<usize> = Vec::new();
     for e in body.edges() {
         if matches!(e.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
+        if let Some(at) = first.get_mut(e.id().index()) {
+            *at = copies.len();
+        }
+        let k = e.fins().len();
+        if k == 2 {
+            let mut faces = e.fins().map(|f| f.face.index());
+            let (a, b) = (faces.next(), faces.next());
+            if let (Some(a), Some(b)) = (a, b) {
+                union_find::join(&mut root, a, b);
+            }
+            copies.push(a);
             continue;
         }
         let fins: Vec<Fin> = e.fins().collect();
@@ -165,132 +183,107 @@ pub(crate) fn odd_surfaces(body: &Brep) -> Vec<OddSurface> {
                 .is_some_and(|face| face.shell(side).region().is_solid())
         };
         let solid: Vec<bool> = fins.iter().map(after).collect();
-        let k = fins.len();
-        let turns = k == 2
-            || (k >= 4
-                && k.is_multiple_of(2)
-                && (0..k).all(|i| solid.get(i) != solid.get((i + 1) % k)));
+        let turns =
+            k >= 4 && k.is_multiple_of(2) && (0..k).all(|i| solid.get(i) != solid.get((i + 1) % k));
         if !turns {
-            open.extend(fins.iter().filter_map(|f| index.get(&f.face).copied()));
-            continue;
-        }
-        // Round each solid sector (after fin `i`, counter-clockwise), or the one pair.
-        let starts: Vec<usize> = if k == 2 {
-            vec![0]
-        } else {
-            (0..k).filter(|&i| solid.get(i) == Some(&true)).collect()
-        };
-        for (c, &i) in starts.iter().enumerate() {
-            for j in [i, (i + 1) % k] {
-                if let Some(f) = fins.get(j) {
-                    copy.insert((e.id(), f.face, f.sense as u8), c);
-                    if let Some(&x) = index.get(&f.face) {
-                        copies.entry((e.id(), c)).or_default().push(x);
-                    }
+            for f in &fins {
+                if let Some(b) = bad.get_mut(f.face.index()) {
+                    *b = true;
                 }
             }
+            copies.push(None);
+            continue;
         }
-    }
-    for &i in &open {
-        if let Some(b) = bad.get_mut(i) {
-            *b = true;
-        }
-    }
-    for at in copies.values() {
-        if let [a, b] = at[..] {
-            union_find::join(&mut root, a, b);
-        }
-    }
-    let copy_of = |u: Use<'_>| {
-        copy.get(&(u.edge().id(), u.face().id(), u.sense() as u8))
-            .copied()
-            .unwrap_or(0)
-    };
-    let (mut v, mut e, mut f, mut l) = (
-        vec![0usize; n],
-        vec![0usize; n],
-        vec![0usize; n],
-        vec![0usize; n],
-    );
-    let mut arcs: BTreeMap<VertexId, Vec<(CopyEnd, CopyEnd)>> = BTreeMap::new();
-    for (i, face) in body.faces().enumerate() {
-        let r = union_find::root(&mut root, i);
-        let add = |c: &mut Vec<usize>, k: usize| {
-            if let Some(x) = c.get_mut(r) {
-                *x += k;
-            }
-        };
-        add(&mut f, 1);
-        for lp in face.loops() {
-            add(&mut l, 1);
-            let kept: Vec<Use<'_>> = lp.uses().filter(|&u| !collapsed(u)).collect();
-            if kept.is_empty() {
-                add(&mut v, 1);
+        // Round each solid sector: after fin `i`, counter-clockwise.
+        let starts = (0..k).filter(|&i| solid.get(i) == Some(&true));
+        for (c, i) in starts.enumerate() {
+            let (Some(a), Some(b)) = (fins.get(i), fins.get((i + 1) % k)) else {
                 continue;
+            };
+            for f in [a, b] {
+                copy.insert((e.id(), f.face, f.sense as u8), c);
             }
-            for (k, &u) in kept.iter().enumerate() {
-                let Some(&next) = kept.get((k + 1) % kept.len()) else {
-                    continue;
-                };
-                arcs.entry(u.end().id()).or_default().push((
-                    (u.edge().id(), copy_of(u), ends_at(u.sense(), true)),
-                    (
-                        next.edge().id(),
-                        copy_of(next),
-                        ends_at(next.sense(), false),
-                    ),
-                ));
+            union_find::join(&mut root, a.face.index(), b.face.index());
+            copies.push(Some(a.face.index()));
+        }
+    }
+    // The node of the end of the use's copy that the use starts at, or ends at.
+    let node = |u: Use<'_>, end_of_use: bool| {
+        let e = u.edge().id();
+        let nth = if copy.is_empty() {
+            None
+        } else {
+            copy.get(&(e, u.face().id(), u.sense() as u8)).copied()
+        };
+        let at = first.get(e.index()).copied().unwrap_or(0) + nth.unwrap_or(0);
+        2 * at + usize::from(ends_at(u.sense(), end_of_use))
+    };
+    let mut counts = vec![[0_usize; 4]; n];
+    let mut add = |r: usize, what: usize| {
+        if let Some(x) = counts.get_mut(r).and_then(|c| c.get_mut(what)) {
+            *x += 1;
+        }
+    };
+    let [v, e, f, l] = [0, 1, 2, 3];
+    // The links of all vertices at once: a copy's end is at one vertex, so no arc joins two links.
+    let mut link: Vec<usize> = (0..2 * copies.len()).collect();
+    let mut seen = vec![false; link.len()];
+    for face in body.faces() {
+        let i = face.id().index();
+        let r = union_find::root(&mut root, i);
+        add(r, f);
+        for lp in face.loops() {
+            add(r, l);
+            let mut kept = lp.uses().filter(|&u| !collapsed(u));
+            let Some(start) = kept.next() else {
+                add(r, v);
+                continue;
+            };
+            let mut last = start;
+            for u in kept.chain([start]) {
+                let corner = [node(last, true), node(u, false)];
+                for at in corner {
+                    if let Some(s) = seen.get_mut(at) {
+                        *s = true;
+                    }
+                }
+                union_find::join(&mut link, corner[0], corner[1]);
+                last = u;
             }
         }
-        if bad.get(i).copied().unwrap_or(false)
+        if bad.get(i) == Some(&true)
             && let Some(b) = bad.get_mut(r)
         {
             *b = true;
         }
     }
-    let surface_of = |key: (EdgeId, usize), root: &mut Vec<usize>| {
-        copies
-            .get(&key)
-            .and_then(|at| at.first())
-            .map(|&i| union_find::root(root, i))
-    };
-    for &key in copies.keys() {
-        if let Some(r) = surface_of(key, &mut root)
-            && let Some(x) = e.get_mut(r)
+    for face in copies.iter().flatten() {
+        add(union_find::root(&mut root, *face), e);
+    }
+    for (k, _) in seen.iter().enumerate().filter(|(_, s)| **s) {
+        if union_find::root(&mut link, k) == k
+            && let Some(face) = copies.get(k / 2).copied().flatten()
         {
-            *x += 1;
+            add(union_find::root(&mut root, face), v);
         }
     }
-    for arcs in arcs.values() {
-        let mut nodes: Vec<CopyEnd> = arcs.iter().flat_map(|&(a, b)| [a, b]).collect();
-        nodes.sort_unstable();
-        nodes.dedup();
-        let at = |n| nodes.binary_search(&n).unwrap_or(0);
-        let mut link: Vec<usize> = (0..nodes.len()).collect();
-        for &(a, b) in arcs {
-            union_find::join(&mut link, at(a), at(b));
-        }
-        for (k, &(edge, c, _)) in nodes.iter().enumerate() {
-            if union_find::root(&mut link, k) == k
-                && let Some(r) = surface_of((edge, c), &mut root)
-                && let Some(x) = v.get_mut(r)
-            {
-                *x += 1;
-            }
-        }
-    }
-    (0..n)
-        .filter(|&i| union_find::root(&mut root, i) == i && !bad.get(i).copied().unwrap_or(true))
-        .filter_map(|i| {
-            let [vi, ei, fi, li] = [&v, &e, &f, &l].map(|c| c.get(i).copied().unwrap_or(0));
-            let face = *faces.get(i)?;
-            ((vi + li + ei) % 2 == 1).then_some(OddSurface {
-                face,
-                vertices: vi,
-                edges: ei,
-                faces: fi,
-                loops: li,
+    body.faces()
+        .filter(|face| {
+            let i = face.id().index();
+            union_find::root(&mut root, i) == i && bad.get(i) == Some(&false)
+        })
+        .filter_map(|face| {
+            let [vertices, edges, faces, loops] = *counts.get(face.id().index())?;
+            Some(OddSurface {
+                face: face.id(),
+                vertices,
+                edges,
+                faces,
+                loops,
             })
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

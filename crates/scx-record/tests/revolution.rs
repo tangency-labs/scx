@@ -24,8 +24,8 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
-use scx_record::{ReadError, Reader, Record, Source, TextReader, TextWriter, Writer};
-use scx_surface::{Procedural, Revolution, Surface};
+use scx_record::{ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer};
+use scx_surface::{Procedural, ProceduralError, Revolution, Surface, SurfaceError};
 
 fn bin<T: Record>(v: &T) -> Vec<u8> {
     let mut w = Writer::new();
@@ -189,4 +189,59 @@ fn a_revolution_reads_back_to_the_bit() {
             assert_eq!(txt(&back), t, "{name} {how} (text)");
         }
     }
+}
+
+/// Every record that reads is the writer's: each revolution's record with its reversals
+/// restated is refused as not canonical or reads as a face written as that same record.
+#[test]
+fn every_revolution_record_that_reads_is_the_writers() {
+    let states = ["false false", "true false", "false true", "true true"];
+    let mut refused = 0;
+    for (name, s) in surfaces() {
+        let t = txt(&s);
+        let made = states.iter().find(|f| t.contains(*f)).unwrap();
+        for f in states.iter().filter(|f| *f != made) {
+            let restated = t.replacen(made, f, 1);
+            match from_txt::<Surface>(&restated) {
+                Ok(back) => assert_eq!(txt(&back), restated, "{name} {f}"),
+                Err(e) => {
+                    let want = ReadCause::NonCanonical {
+                        record: "revolution",
+                    };
+                    assert_eq!(e.cause, want, "{name} {f}");
+                    refused += 1;
+                }
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
+/// A record is read to its end before its numbers are judged: cut off, it is `Truncated`,
+/// whatever its range and its axis are. Whole, its axis is judged before its range.
+#[test]
+fn a_record_cut_off_is_truncated_whatever_its_numbers() {
+    let (_, s) = surfaces().swap_remove(1);
+    let b = bin(&s);
+    // the record ends with the range, the axis's point and the axis
+    let (range, axis) = (b.len() - 64, b.len() - 24);
+    let mut turned = b.clone();
+    turned[range..range + 8].copy_from_slice(&b[range + 8..range + 16]);
+    turned[range + 8..range + 16].copy_from_slice(&b[range..range + 8]);
+    let mut long = turned.clone();
+    long[axis + 16..].copy_from_slice(&2.0_f64.to_le_bytes());
+    for bad in [&turned, &long] {
+        for n in range..b.len() {
+            let e = from_bin::<Surface>(&bad[..n]).unwrap_err();
+            assert_eq!(e.cause, ReadCause::Truncated, "{n}");
+        }
+    }
+    let e = from_bin::<Surface>(&turned).unwrap_err();
+    let want = SurfaceError::Procedural(ProceduralError::Range { min: 5.0, max: 0.0 });
+    assert_eq!(e.cause, ReadCause::Surface(Box::new(want)));
+    let e = from_bin::<Surface>(&long).unwrap_err();
+    let want = ReadCause::NonCanonical {
+        record: "revolution",
+    };
+    assert_eq!(e.cause, want);
 }

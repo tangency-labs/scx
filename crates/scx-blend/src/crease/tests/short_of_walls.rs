@@ -114,7 +114,7 @@ fn a_boolean_that_fails_is_settled_once() {
         cuboid([1.0, 1.0, -1.0], [9.0; 3]),
     );
     let mut budget = Budget::new(1_000_000);
-    let done = paid_whole(&mut budget, cx, |cx| {
+    let done = nested(&mut budget, cx, |cx| {
         cx.scratch.note_unreported(700);
         Err(CreaseError::NoRound)
     });

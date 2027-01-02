@@ -6,7 +6,8 @@
 // bound. The pin's planar path (each round solved afresh, the raw slack) reaches the same
 // solution of a strictly convex programme by more work. The work counters come back with the
 // outcome ([`Solve`]); a dimension that does not match, or a table read past its end, is a
-// [`QpError`]. The arithmetic, and the order of every sum, are the pin's.
+// [`QpError`]. An infinite pivot of `G` is refused (the pin gives its unknown 0). The arithmetic,
+// and the order of every sum, are the pin's.
 //! Strictly convex quadratic programmes, `min 1/2 y' G y + g' y` subject to `C y >= b`, by the
 //! dual active-set method of Goldfarb and Idnani: from the unconstrained minimum, the most
 //! violated row joins each step and rows whose multipliers would turn negative leave.
@@ -26,10 +27,10 @@
 
 use core::fmt;
 
+use crate::dense::{CholeskyError, cholesky_factor};
 use crate::error::ErrorKind;
 use crate::fmath;
 use crate::matrix::Matrix;
-use crate::vector3d::sqrt;
 
 /// The most rows taken into the working set in one round (the pin's).
 pub const BLOCK: usize = 2000;
@@ -58,7 +59,7 @@ pub enum QpOutcome {
         /// `proven`, and `y = 1e15` meets it), or one that meets them only within the tolerance.
         proven: bool,
     },
-    /// `G` is not positive definite.
+    /// `G` is not positive definite. One with an infinite pivot counts as that.
     NotDefinite,
 }
 
@@ -280,25 +281,13 @@ struct State {
 
 /// The start: `G = L L'`, `J = L^-T` and the unconstrained minimum `y = -J J' g`; `None` where
 /// `G` is not positive definite.
-#[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN pivot is not positive
 fn start(gm: &[f64], g: &[f64], n: usize) -> Result<Option<State>> {
-    let mut l = vec![0.0; n * n];
-    for j in 0..n {
-        let mut s = at(gm, j * n + j)?;
-        for k in 0..j {
-            s -= at(&l, j * n + k)? * at(&l, j * n + k)?;
-        }
-        if !(s > 0.0) {
-            return Ok(None);
-        }
-        *at_mut(&mut l, j * n + j)? = sqrt(s);
-        for i in j + 1..n {
-            let mut t = at(gm, i * n + j)?;
-            for k in 0..j {
-                t -= at(&l, i * n + k)? * at(&l, j * n + k)?;
-            }
-            *at_mut(&mut l, i * n + j)? = t / at(&l, j * n + j)?;
-        }
+    let mut l = gm.to_vec();
+    match cholesky_factor(&mut l, n) {
+        Ok(()) => {}
+        Err(CholeskyError::NotDefinite { .. }) => return Ok(None),
+        // [`dual_qp`] has refused a `G` of another size
+        Err(CholeskyError::Shape { .. }) => return Err(QpError::Defect),
     }
     let mut jm = vec![0.0; n * n];
     for c in 0..n {

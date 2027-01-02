@@ -36,7 +36,7 @@ use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
     ArcForm, IsoLayout, IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, MatchedStationsFn,
-    PatchError, PatchRefusal, PatchSide, PatchUnsupported, iso_fill,
+    PatchError, PatchRefusal, PatchSide, PatchUnsupported, iso_fill, spoke_foot,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -1446,5 +1446,91 @@ fn a_hole_across_a_ridge_is_filled_in_its_two_planes() {
             lo >= least - 1e-3 && hi <= most + 1e-3,
             "{rise}: {lo}..{hi}"
         );
+    }
+}
+
+/// The join at a spoke's foot, by hand from `da + beta db = alpha l`: straight on, a corner in
+/// the opening, and two sides that dip out of every plane the spoke lies in. The same whichever
+/// side comes first, and the kink the same at any length of the three.
+#[test]
+fn a_spoke_foot_joins_smoothly_or_keeps_a_kink() {
+    let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+    let angle = 1.0_f64.to_radians();
+    for (da, db, l, beta, alpha, kink) in [
+        (
+            v(0.0, 4.0, 0.0),
+            v(0.0, -2.0, 0.0),
+            v(-5.0, 0.0, 0.0),
+            2.0,
+            0.0,
+            false,
+        ),
+        (
+            v(3.0, 1.0, 0.0),
+            v(3.0, -1.0, 0.0),
+            v(-5.0, 0.0, 0.0),
+            1.0,
+            -1.2,
+            false,
+        ),
+        (
+            v(0.0, 1.0, -0.1),
+            v(0.0, -1.0, -0.1),
+            v(-5.0, 0.0, 0.25),
+            1.0,
+            0.0,
+            true,
+        ),
+    ] {
+        let foot = spoke_foot(da, db, l, angle);
+        assert!((foot.beta - beta).abs() < 1e-12, "{foot:?}");
+        assert!((foot.alpha - alpha).abs() < 1e-12, "{foot:?}");
+        assert_eq!(foot.kink, kink, "{foot:?}");
+        assert_eq!(spoke_foot(db, da, l, angle).kink, kink);
+        for (a, b, c) in [(1e-3, 1.0, 1.0), (1.0, 1e3, 1.0), (1e4, 1e4, 1e-4)] {
+            assert_eq!(
+                spoke_foot(da * a, db * b, l * c, angle).kink,
+                kink,
+                "{a} {b} {c}"
+            );
+        }
+    }
+}
+
+/// The angle a kink is told from is the sides' off the plane through the spoke: two that dip by
+/// a little less run on, by a little more make a kink, long or short.
+#[test]
+fn a_spoke_foot_keeps_a_kink_from_the_angle_asked() {
+    let l = Vec3::new(-5.0, 0.0, 0.0);
+    for degrees in [0.1_f64, 1.0, 20.0] {
+        let angle = degrees.to_radians();
+        for (share, kink) in [(0.999, false), (1.001, true)] {
+            let dip = -scx_num::fmath::tan(angle * share);
+            for (p, q) in [(1.0, 1.0), (1e3, 1e-3)] {
+                let (da, db) = (Vec3::new(0.0, 1.0, dip) * p, Vec3::new(0.0, -1.0, dip) * q);
+                assert_eq!(
+                    spoke_foot(da, db, l, angle).kink,
+                    kink,
+                    "{degrees} {share} {p}"
+                );
+            }
+        }
+    }
+}
+
+/// A direction of no length has no plane to leave: no kink, and the numbers the text gives.
+#[test]
+fn a_spoke_foot_of_no_length_has_no_kink() {
+    let (da, db) = (Vec3::new(0.0, 4.0, -1.0), Vec3::new(0.0, -2.0, -0.5));
+    let (l, none) = (Vec3::new(-5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0));
+    for (da, db, l, beta) in [
+        (none, db, l, 0.0),
+        (da, none, l, 1.0),
+        (da, db, none, 2.0),
+        (none, none, l, 1.0),
+        (none, none, none, 1.0),
+    ] {
+        let foot = spoke_foot(da, db, l, 1.0_f64.to_radians());
+        assert_eq!((foot.beta, foot.alpha, foot.kink), (beta, 0.0, false));
     }
 }

@@ -71,6 +71,7 @@ use core::fmt;
 use std::borrow::Cow;
 use std::collections::BinaryHeap;
 
+use scx_num::binomial::binomial;
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -320,17 +321,6 @@ fn blossom(
     })
 }
 
-/// The binomial coefficient, each step an integer and so exact.
-#[allow(clippy::cast_precision_loss)] // small counts
-fn binom(n: usize, k: usize) -> f64 {
-    let mut v = 1.0_f64;
-    for i in 0..k.min(n.saturating_sub(k)) {
-        v *= (n - i) as f64;
-        v /= (i + 1) as f64;
-    }
-    v
-}
-
 /// `2^64`.
 const FAR: f64 = 18_446_744_073_709_551_616.0;
 
@@ -424,17 +414,17 @@ impl Span {
         let n = 2 * p - 1;
         let cone = (0..=n)
             .map(|kk| {
-                let norm = binom(n, kk);
+                let norm = binomial(n, kk);
                 let lam = (0..p)
                     .filter_map(|i| {
                         let jj = kk.checked_sub(i).filter(|&jj| jj <= p)?;
-                        Some((i, jj, binom(p - 1, i) * binom(p, jj) / norm))
+                        Some((i, jj, binomial(p - 1, i) * binomial(p, jj) / norm))
                     })
                     .collect();
                 let mu = (0..=p)
                     .filter_map(|i| {
                         let jj = kk.checked_sub(i).filter(|&jj| jj < p)?;
-                        Some((i, jj, binom(p, i) * binom(p - 1, jj) / norm))
+                        Some((i, jj, binomial(p, i) * binomial(p - 1, jj) / norm))
                     })
                     .collect();
                 (lam, mu)
@@ -1042,13 +1032,27 @@ pub fn at_most_by_halving<S: Pieces>(
     limit: f64,
     most: usize,
 ) -> Result<Option<bool>, LengthError> {
-    if !(limit.is_finite() && limit >= 0.0) {
-        return Err(LengthError::Width { width: limit });
-    }
+    at_most_by_halving_paid(parts, limit, most, &mut |_| Ok(()))
+}
+
+/// [`at_most_by_halving`], the same answer, each further piece paid for: `pay` is asked for it
+/// before it is made, the `parts` being the caller's, and for nothing, a poll, at every
+/// [`SUM_EVERY`]th of the `parts` and before the answer; its error ends the halving.
+///
+/// # Errors
+///
+/// As [`at_most_by_halving`]; those of `pay`.
+pub fn at_most_by_halving_paid<S: Pieces, E: From<LengthError>>(
+    parts: Vec<(S, f64, f64)>,
+    limit: f64,
+    most: usize,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<bool>, E> {
+    sizes([limit, 0.0])?;
     if parts.is_empty() {
         return Ok(Some(true));
     }
-    let mut h = Halving::of(parts, &mut |_| Ok::<_, LengthError>(()))?;
+    let mut h = Halving::of(parts, pay)?;
     let mut pieces = h.queue.len();
     let mut halvings = 0_usize;
     let most = most.min(MAX_PIECES);
@@ -1068,13 +1072,16 @@ pub fn at_most_by_halving<S: Pieces>(
         if halvings.is_multiple_of(SUM_EVERY)
             && let Some(answer) = settled(&h)
         {
+            pay(0)?;
             return Ok(Some(answer));
         }
         // at the cap or the floor, the bracket as it stands, summed once more (PF2991: it was
         // left unread between sums, a hyperbola's two pieces settling it unasked)
         if pieces >= most {
+            pay(0)?;
             return Ok(settled(&h));
         }
+        pay(1)?;
         match h.halve()? {
             Some(true) => {
                 pieces += 1;
@@ -1163,16 +1170,27 @@ impl NurbsCurve<3> {
         limit: f64,
         most: usize,
     ) -> Result<Option<bool>, LengthError> {
-        if !(limit.is_finite() && limit >= 0.0) {
-            return Err(LengthError::Width { width: limit });
-        }
+        self.length_at_most_paid(range, limit, most, &mut |_| Ok(()))
+    }
+
+    /// [`NurbsCurve::length_at_most`], the same answer, each piece paid for before it is made
+    /// ([`at_most_by_halving_paid`]), those the knots cut too: `most` bounds the halving and not them,
+    /// of which there are as many as `range` holds knots.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsCurve::length_at_most`]; those of `pay`.
+    pub fn length_at_most_paid<E: From<LengthError>>(
+        &self,
+        range: Extent1d,
+        limit: f64,
+        most: usize,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<bool>, E> {
+        sizes([limit, 0.0])?;
         if range.max() <= range.min() {
             return Ok(Some(true));
         }
-        at_most_by_halving(
-            spans_of(self, range, false, &mut |_| Ok::<_, LengthError>(()))?,
-            limit,
-            most,
-        )
+        at_most_by_halving_paid(spans_of(self, range, false, pay)?, limit, most, pay)
     }
 }

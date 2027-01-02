@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27).
 
-**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 613 (613 with a doc comment)
+**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 616 (616 with a doc comment)
 
 ### Entry-point functions
 
@@ -173,7 +173,7 @@
 | `scx_blend::CreaseSheet` | `struct CreaseSheet` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | A chain's round as the lamina a crease trim sections (the module docs). |
 | `CreaseSheet::body` | `const fn body(&self) -> &Brep` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | The lamina: every face's both sides outside. |
 | `CreaseSheet::faces` | `fn faces(&self) -> &[SheetFace]` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | Its faces in chain order. |
-| `CreaseSheet::inside` | `fn inside(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Inside>, InsertError>` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | The sheet split by the faces of `body` it crosses, the pieces inside `body` kept (the pin's `trim_sheet_into`, step 2; module docs): a lamina (empty where no piece is in material: `Inside::bare_edge` names a link that keeps none), or `None` where the split is refused, a piece lies on the body's boundary, and for a concave chain's sheet. |
+| `CreaseSheet::inside` | `fn inside(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Inside>, InsertError>` | [crease_sheet.rs](../../crates/scx-blend/src/crease_sheet.rs) | The sheet split by the faces of `body` it crosses, the pieces inside `body` kept (the pin's `trim_sheet_into`, step 2; module docs): a lamina (empty where no piece is in material: `Inside::bare_edge` names a link that keeps none), or `None` where the split is refused, a piece lies on the body's boundary, and for a concave chain's sheet that is not run on past its end faces (whose pieces are kept outside the material). |
 | `scx_blend::Crest` | `struct Crest` | [geom.rs](../../crates/scx-blend/src/geom.rs) | A crest end's cap (row `NG4`, `FaceEnd::Crest`): the run-out rail's support `support`, its edge `edge` on the end face, which re-ends at `point` (`Q`, where it crosses the section's plane), the cap's plane, its normal toward the round's empty side, with its sides as a `crate::corner::Cap`'s, and the end face's crossing of the plane from `Q`. |
 | `scx_blend::CrossingMiss` | `enum CrossingMiss` | [corner.rs](../../crates/scx-blend/src/corner.rs) | Why the rails beside a face were not found crossing on it (`SetbackError::NoCrossing`). |
 | `scx_blend::CurvedFace` | `enum CurvedFace` | [spring_on.rs](../../crates/scx-blend/src/setback/spring_on.rs) | A curved face's surface, in the terms its spring is built in. |
@@ -381,6 +381,9 @@
 | `Rib::on_blend` | `const fn on_blend(&self) -> &Curve2` | [geom.rs](../../crates/scx-blend/src/geom.rs) | Its pcurve on the blend face's surface. |
 | `Rib::on_face` | `const fn on_face(&self) -> Option<&Curve2>` | [geom.rs](../../crates/scx-blend/src/geom.rs) | Its pcurve on the end face it cuts, for a `FaceEnd::Cut`. |
 | `scx_blend::RimBound` | `enum RimBound` | [fill_past_rim.rs](../../crates/scx-blend/src/fill_past_rim.rs) | The solid inside a surface holding the material, within the plan's box: what the application intersects or subtracts (the pin's `Bound`). |
+| `scx_blend::RimCorner` | `enum RimCorner` | [rim_corner.rs](../../crates/scx-blend/src/rim_corner.rs) | What a round of an upright edge and the short edge at its top is, where the rounds of a rim meet there (module docs). One value per blend call. |
+| `RimCorner::code` | `const fn code(self) -> &'static str` | [rim_corner.rs](../../crates/scx-blend/src/rim_corner.rs) | The stable code, to save with a feature. |
+| `RimCorner::from_code` | `fn from_code(code: &str) -> Option<Self>` | [rim_corner.rs](../../crates/scx-blend/src/rim_corner.rs) | The rule of a saved `Self::code`; `None` for any other word. |
 | `scx_blend::Roll` | `struct Roll` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | One overflow built across: the round of chain `Roll::chain`'s one edge, continued past the face `Roll::off` it rolled off and trimmed on the face `Roll::onto` across it. |
 | `Roll::chain` | `const fn chain(&self) -> usize` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | The chain's index in `Plan::chains`. |
 | `Roll::edge` | `const fn edge(&self) -> EdgeId` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | The rounded edge. |
@@ -797,6 +800,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::Rib` | `Rib` | [geom.rs](../../crates/scx-blend/src/geom.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RimBound` | `RimBound` | [fill_past_rim.rs](../../crates/scx-blend/src/fill_past_rim.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RimConeError` | `RimConeError` | [rim_cone.rs](../../crates/scx-blend/src/rim_cone.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::RimCorner` | `RimCorner` | [rim_corner.rs](../../crates/scx-blend/src/rim_corner.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::Roll` | `Roll` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RollRefusedWhy` | `RollRefusedWhy` | [insert.rs](../../crates/scx-blend/src/insert.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::RollWhy` | `RollWhy` | [overflow.rs](../../crates/scx-blend/src/overflow.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |

@@ -15,7 +15,8 @@ use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, cmax};
-use scx_nurbs_surface::bezier::{Patch, patches_within};
+use scx_num::vector2d::Point2;
+use scx_nurbs_surface::bezier::{Patch, patch_on, patches_within, spans_within};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Surface, restricted_from};
 
@@ -372,12 +373,9 @@ fn stored_size(n: &NurbsSurface<3>, uv: &Extent2d) -> (f64, f64) {
     let met = |axis: ParamAxis, count: usize, lo: f64, hi: f64| {
         let (t, p) = (n.knots(axis), n.degree(axis));
         // control `i` acts over `t[i] .. t[i + p + 1]`
-        let first = (0..count).find(|i| t.get(i + p + 1).is_some_and(|x| *x > lo));
-        let last = (0..count).rfind(|i| t.get(*i).is_some_and(|x| *x < hi));
-        match (first, last) {
-            (Some(a), Some(b)) if a <= b => a..b + 1,
-            _ => 0..count,
-        }
+        let first = t.partition_point(|x| *x <= lo).saturating_sub(p + 1);
+        let end = t.partition_point(|x| *x < hi).min(count);
+        if first < end { first..end } else { 0..count }
     };
     let (us, vs) = if uv.is_contained_by(&n.domain(), 0.0) {
         (
@@ -445,6 +443,23 @@ impl Held {
     /// than a period: what lies past is read a period back, over no less than its stretch there.
     /// `None` where a weight is not proved positive or a patch cannot be read.
     pub(super) fn over(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Vec<Self>> {
+        let read = Self::over_paid(n, uv, &mut |_| Ok::<_, core::convert::Infallible>(()));
+        match read {
+            Ok(held) => held,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`Self::over`], with `pay` asked for a patch's points before each patch is read.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s, at once.
+    pub(super) fn over_paid<E>(
+        n: &NurbsSurface<3>,
+        uv: &Extent2d,
+        pay: &mut dyn FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<Vec<Self>>, E> {
         let have = n.domain();
         let ways = |lo: f64, hi: f64, min: f64, max: f64| -> Option<Vec<[f64; 2]>> {
             if min <= lo && hi <= max {
@@ -464,18 +479,39 @@ impl Held {
             };
             Some([-1.0, 0.0, 1.0].into_iter().filter_map(back).collect())
         };
-        let us = ways(uv.x_min(), uv.x_max(), have.x_min(), have.x_max())?;
-        let vs = ways(uv.y_min(), uv.y_max(), have.y_min(), have.y_max())?;
+        let (Some(us), Some(vs)) = (
+            ways(uv.x_min(), uv.x_max(), have.x_min(), have.x_max()),
+            ways(uv.y_min(), uv.y_max(), have.y_min(), have.y_max()),
+        ) else {
+            return Ok(None);
+        };
         let rational = n.weights().is_some();
+        let each = (n.degree(ParamAxis::U) + 1) * (n.degree(ParamAxis::V) + 1);
         let mut out = Vec::new();
         for [a, b] in us {
             for &[c, d] in &vs {
-                for p in patches_within(n, &Extent2d::from_bounds(a, c, b, d)?)? {
-                    out.push(Self::of(&p, rational)?);
+                let spans = |axis, lo, hi| spans_within(n, axis, lo, hi, usize::MAX);
+                let (Some(su), Some(sv)) = (spans(ParamAxis::U, a, b), spans(ParamAxis::V, c, d))
+                else {
+                    return Ok(None);
+                };
+                if su.is_empty() || sv.is_empty() {
+                    return Ok(None);
+                }
+                for &(i, a, b) in &su {
+                    for &(j, c, d) in &sv {
+                        pay(each as u64)?;
+                        let (lo, hi) = (Point2::new(a, c), Point2::new(b, d));
+                        let held = patch_on(n, i, j, lo, hi).and_then(|p| Self::of(&p, rational));
+                        let Some(held) = held else {
+                            return Ok(None);
+                        };
+                        out.push(held);
+                    }
                 }
             }
         }
-        (!out.is_empty()).then_some(out)
+        Ok((!out.is_empty()).then_some(out))
     }
 }
 

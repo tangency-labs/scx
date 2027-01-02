@@ -197,9 +197,10 @@ pub(crate) fn level_ends(
 ) -> Result<(Vec<LoneEnd>, Vec<Unread>), InsertError> {
     let mut budget = cx.budget();
     budget.charge(cx.scratch.charged().saturating_sub(before))?;
-    let start = budget.used();
+    let start = budget.uncounted();
     let found = read(body, asks, known, forms, &mut budget, cx);
-    cx.scratch.note_charged(budget.used().saturating_sub(start));
+    cx.scratch
+        .note_charged(budget.uncounted().saturating_sub(start));
     found
 }
 
@@ -913,7 +914,7 @@ fn first_crossed(
 
 /// Whether the loops of a face `wall` of `body` went to in `now` cross, and `wall`'s own did not: a face that
 /// came crossed is not the blend's doing.
-fn wall_crossed(
+pub(crate) fn wall_crossed(
     now: &Brep,
     body: &Brep,
     (wall, kept): (FaceId, &KeptIndex<FaceId>),

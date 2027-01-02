@@ -92,6 +92,7 @@ mod lens;
 mod partition;
 mod run_on;
 mod seam_off;
+mod slit_order;
 mod wafer;
 mod wedge;
 mod whole;
@@ -181,7 +182,7 @@ pub(crate) fn loses(
         let uv = view
             .surface()
             .invert(at, None, domain.as_ref(), budget, stop)
-            .map_err(|_| defect())?
+            .map_err(|_| unanswered(budget, stop))?
             .foot()
             .at;
         if !matches!(view.contains_uv(uv), Some(UvSide::Outside)) {
@@ -343,7 +344,7 @@ fn slit(
     } else {
         let uv = surface
             .invert(mid, None, domain.as_ref(), budget, stop)
-            .map_err(|_| defect())?
+            .map_err(|_| unanswered(budget, stop))?
             .foot()
             .at;
         let half = lr.uses.first().and_then(|u| match &u.geom {
@@ -2249,7 +2250,7 @@ fn selected(
             at: Entity::Face(at),
         }))
     };
-    let mut slits: Vec<(EdgeId, FaceId, FaceId, Side)> = Vec::new();
+    let mut slits: Vec<slit_order::Lost> = Vec::new();
     for (i, s) in ff.sections.iter().enumerate() {
         let e = *m.sections.get(i).ok_or_else(defect)?;
         if s.contact != analytic::Contact::Tangent || !keeps(s.faces) {
@@ -2284,10 +2285,13 @@ fn selected(
             let (Some(p), true) = (lose, other_along) else {
                 continue;
             };
-            if !slit(&mut m, ops, (side, of), e, p, doc, budget, stop)? {
-                return lost(of);
-            }
-            slits.push((e, p, of, side));
+            slits.push(slit_order::Lost {
+                edge: e,
+                piece: p,
+                of,
+                side,
+                pairs: vec![s.faces],
+            });
         }
     }
     for (i, l) in ff.lying.iter().enumerate() {
@@ -2321,10 +2325,32 @@ fn selected(
             continue;
         }
         if let Some(p) = loses(&m, e, other, l.face, budget, stop)? {
-            if !slit(&mut m, ops, (other, l.face), e, p, doc, budget, stop)? {
-                return lost(l.face);
-            }
-            slits.push((e, p, l.face, other));
+            let pairs = ops.of(l.side).edge(l.edge).into_iter().flat_map(|x| {
+                x.fins().map(|f| match l.side {
+                    Side::A => [f.face, l.face],
+                    Side::B => [l.face, f.face],
+                })
+            });
+            slits.push(slit_order::Lost {
+                edge: e,
+                piece: p,
+                of: l.face,
+                side: other,
+                pairs: pairs.collect(),
+            });
+        }
+    }
+    let slits = slit_order::ordered(ops, &m, slits, budget, stop)?;
+    for &slit_order::Lost {
+        edge: e,
+        piece: p,
+        of,
+        side,
+        ..
+    } in &slits
+    {
+        if !slit(&mut m, ops, (side, of), e, p, doc, budget, stop)? {
+            return lost(of);
         }
     }
     // A slit is a contact only beside two faces of the other side: else the line bounds
@@ -2334,7 +2360,14 @@ fn selected(
     // slit's two is a kept face of the other side, an even count. Their radial order is
     // then the Boolean's certified one ([`pinch::order_fins`] in [`edges`]), which refuses
     // faces it cannot tell apart; any other count stays refused.
-    for &(e, p, of, side) in &slits {
+    for &slit_order::Lost {
+        edge: e,
+        piece: p,
+        of,
+        side,
+        ..
+    } in &slits
+    {
         let fins: Vec<_> = m.draft.edge(e).ok_or_else(defect)?.fins().collect();
         let twice = fins.iter().filter(|f| f.face == p).count() == 2;
         let joins = fins.len() > 4
@@ -2975,6 +3008,16 @@ const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
 }
 
+/// Why a search of the build gave no answer: the stop if it is set, else the budget if it is spent,
+/// else a defect of the build.
+fn unanswered(budget: &mut Budget, stop: &Stop) -> BooleanError {
+    match (stop.check(), budget.charge(0)) {
+        (Err(e), _) => e.into(),
+        (_, Err(e)) => e.into(),
+        _ => defect(),
+    }
+}
+
 /// Each face a merge absorbed, to its survivor and the operand face it was a piece of.
 type Absorbed = BTreeMap<FaceId, (FaceId, Side, FaceId)>;
 
@@ -3191,13 +3234,9 @@ fn merge(
             grown.insert(survivor, on);
         }
     }
-    let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-    for &f in kept.keys() {
-        groups.entry(set.root(f)).or_default().push(f);
-    }
     let mut absorbed = Absorbed::new();
     let mut joined = Vec::new();
-    for faces in groups.into_values().filter(|g| g.len() > 1) {
+    for faces in set.groups().into_iter().filter(|g| g.len() > 1) {
         stop.check()?;
         let survivor = survivor_of(m, kept, &faces).ok_or_else(defect)?;
         if let Some(on) = grown.remove(&survivor) {
@@ -4077,11 +4116,7 @@ impl Parting {
     /// How near this parting and `o`, parallel to rounding, come: the least distance of an end of
     /// one from the other.
     fn gap(&self, o: &Self) -> f64 {
-        let from = |p: Point3, [a, b]: [Point3; 2]| {
-            let d = b - a;
-            let t = ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
-            p.distance(a + d * t)
-        };
+        let from = |p: Point3, [a, b]: [Point3; 2]| scx_num::line::distance_to_segment(p, a, b);
         let ours = self.ends.map(|p| from(p, o.ends));
         let theirs = o.ends.map(|p| from(p, self.ends));
         ours.into_iter().chain(theirs).fold(f64::INFINITY, f64::min)
@@ -6008,7 +6043,7 @@ fn drop_lenses(
             let projected = m
                 .draft
                 .write_pcurves_projecting(g, &doc, Length::from_mm(zone), budget, stop)
-                .map_err(|_| defect())?;
+                .map_err(|_| unanswered(budget, stop))?;
             // a gap not at or below the zone (NaN included) is off
             let off = |g: f64| {
                 !matches!(
@@ -6016,8 +6051,9 @@ fn drop_lenses(
                     Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
                 )
             };
+            // one the budget left wider than that is not measured to its end
             if projected.iter().any(|p| off(p.gap.upper())) {
-                return Err(defect());
+                return Err(unanswered(budget, stop));
             }
         }
         warnings.push(Warning {
@@ -6910,7 +6946,9 @@ fn apply_join(
     // Seeded from the faces as they stand, before the kept edge takes the joined curve.
     for &f in &faces {
         if let Entry::Vacant(e) = uses.entry(f) {
-            e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?);
+            let kept = m.draft.kept_uses_under(f, &doc, m.proofs);
+            let kept = kept.ok_or_else(defect)?;
+            e.insert(kept);
         }
     }
     let (shape, ends, accuracy) = {
@@ -7035,14 +7073,11 @@ fn shells(
             set.join(f.face, g.face);
         }
     }
-    let mut comps: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-    for &f in &live {
-        comps.entry(set.root(f)).or_default().push(f);
-    }
+    let comps = set.groups();
     let mut claimed: BTreeSet<ShellId> = BTreeSet::new();
     // Each set's material shell and void shell.
     let mut pairs: Vec<(ShellId, ShellId)> = Vec::new();
-    for faces in comps.values() {
+    for faces in &comps {
         let reuse = faces
             .iter()
             .find(|f| kept.get(f).is_some_and(|k| k.side == Side::A))
@@ -7118,7 +7153,7 @@ fn shells(
         // `pairs` is in `comps`' order: each set beside its shells.
         let whole: Vec<Option<Sign>> = pairs
             .iter()
-            .zip(comps.values())
+            .zip(&comps)
             .map(|(_, faces)| whole_shell(ops, m, kept, absorbed, faces))
             .collect();
         let mut known: BTreeMap<ShellId, Sign> = BTreeMap::new();
@@ -7260,6 +7295,30 @@ pub(crate) fn unused(m: &mut Imprint, claimed: &BTreeSet<ShellId>) {
         .collect();
     for r in gone {
         m.draft.remove_region(r);
+    }
+}
+
+#[cfg(test)]
+mod unanswered_tests {
+    use super::{Budget, Stop, defect, unanswered};
+    use crate::error::BooleanError;
+
+    /// The stop comes first, then the spent budget, and only a search neither ended is a defect.
+    #[test]
+    fn a_search_without_an_answer_is_a_defect_only_past_the_stop_and_the_budget() {
+        let (clear, set) = (Stop::new(), Stop::new());
+        set.set();
+        let mut spent = Budget::new(3);
+        assert!(spent.charge(4).is_err());
+        let mut whole = Budget::new(3);
+        assert!(whole.charge(3).is_ok());
+        assert_eq!(unanswered(&mut whole, &clear), defect());
+        assert_eq!(
+            unanswered(&mut spent, &clear),
+            BooleanError::Exhausted { limit: 3 }
+        );
+        assert_eq!(unanswered(&mut spent, &set), BooleanError::Cancelled);
+        assert_eq!(unanswered(&mut whole, &set), BooleanError::Cancelled);
     }
 }
 

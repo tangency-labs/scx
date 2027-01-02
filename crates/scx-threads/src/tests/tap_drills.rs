@@ -329,6 +329,7 @@ fn the_metric_drill_and_its_ties() {
 #[test]
 fn the_inch_and_pipe_drills() {
     let t = Thread::from_designation("1/4-20 UNC").unwrap();
+    assert_eq!(Thread::from_designation("1/4 - 20 UNC"), Ok(t));
     assert_eq!(t.series(), Series::Unc);
     let d = &t.drills(Class::Iso).unwrap()[0];
     assert_eq!(

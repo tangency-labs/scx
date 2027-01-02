@@ -9,7 +9,9 @@ use core::f64::consts::PI;
 
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
-use scx_make::loft::{Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft_rails};
+use scx_make::loft::{
+    Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, loft_rails,
+};
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -70,7 +72,7 @@ fn along_or_not(
 ) -> Result<Made<LoftFaces>, MakeError> {
     loft_rails(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         core::slice::from_ref(rail),
         RailFit::Scale,
         Accuracy::new(Length::from_mm(tol)).unwrap(),
@@ -93,7 +95,7 @@ fn ended(
 ) -> Made<LoftFaces> {
     loft_rails(
         sections,
-        &Loft::new().with_ends(start, LoftEnd::Free),
+        &Loft::new(LoftRules::as_saved()).with_ends(start, LoftEnd::Free),
         rails,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(tol)).unwrap(),
@@ -406,7 +408,7 @@ fn a_corner_cut_by_a_step_is_whole_or_named() {
                     } else {
                         let refused = loft_rails(
                             &sections,
-                            &Loft::new(),
+                            &Loft::new(LoftRules::as_saved()),
                             &[chords(&rail)],
                             RailFit::Scale,
                             Accuracy::new(Length::from_mm(4e-3)).unwrap(),
@@ -1084,7 +1086,7 @@ fn a_rail_across_the_middle_of_its_loft_is_refused() {
                 let what = format!("{what}, {fit:?} {tol}, back {back}");
                 let made = loft_rails(
                     &sections,
-                    &Loft::new(),
+                    &Loft::new(LoftRules::as_saved()),
                     core::slice::from_ref(&rail),
                     fit,
                     Accuracy::new(Length::from_mm(tol)).unwrap(),

@@ -15,3 +15,13 @@ crates/scx-blend/tests/data/smooth_v38_*.bin binary
 # The same for the version that brought format 40.
 crates/scx-blend/tests/data/smooth_v40_*.txt text eol=lf
 crates/scx-blend/tests/data/smooth_v40_*.bin binary
+# Published versions' own bodies and their lists of ids, compared the same way.
+crates/scx-record/tests/data/body_v*_gaps.txt text eol=lf
+crates/scx-record/tests/data/body_v*_gaps.ids text eol=lf
+crates/scx-record/tests/data/body_v*_gaps.bin binary
+crates/scx-record/tests/data/body_v*_owed.txt text eol=lf
+crates/scx-record/tests/data/body_v*_owed.ids text eol=lf
+crates/scx-record/tests/data/body_v*_owed.bin binary
+# A face kept in both encodings from the version that brought its kind.
+crates/scx-record/tests/data/face_v*.txt text eol=lf
+crates/scx-record/tests/data/face_v*.bin binary

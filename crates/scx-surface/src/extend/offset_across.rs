@@ -23,8 +23,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{Boundary, ParamAxis};
 
 use super::{
-    ACROSS_STOP, ByDistance, ContinueAs, extend_by_distance, extend_offset_by_distance, flipped,
-    offset_of_grown, offset_side,
+    ACROSS_STOP, ByDistance, ContinueAs, extend_by_distance_paid, extend_offset_by_distance,
+    flipped, offset_of_grown, offset_side,
 };
 use crate::blend::{GAUSS_NODES, GAUSS_WEIGHTS};
 use crate::procedural::{Definition, Offset};
@@ -94,7 +94,7 @@ pub fn extend_offset_across(
         if !(ask.is_finite() && ask > 0.0) {
             return Err(not_reached());
         }
-        let base = extend_by_distance(o.base(), base_dom, base_side, ask, how)?;
+        let base = extend_by_distance_paid(o.base(), base_dom, base_side, ask, how, budget, stop)?;
         let ran = length_across(o, &base, base_dom, base_side).ok_or_else(not_reached)?;
         let off = ran - distance;
         if off.abs() <= MET * distance {

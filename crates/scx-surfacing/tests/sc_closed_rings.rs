@@ -41,7 +41,7 @@ fn g0(source: CurveSource) -> BoundaryCurve {
     BoundaryCurve {
         source,
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 

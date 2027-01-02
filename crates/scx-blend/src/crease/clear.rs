@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::BooleanOp;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId};
 use scx_num::budget::Budget;
@@ -27,8 +27,8 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
-    Check, CreaseError, Cut, Round, Turned, heights, keep_side, kept_turns, rounding, run_past,
-    section_kept, section_reach, unit,
+    Check, CreaseError, Cut, Round, Turned, combined, heights, keep_side, kept_turns, rounding,
+    run_past, section_kept, section_reach, unit,
 };
 use crate::{InsertError, RollWhy};
 
@@ -553,6 +553,7 @@ pub(super) fn piece_stays(
     of: [(&[Option<Cut>; 2], usize); 2],
     body: &Brep,
     gap: f64,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, CreaseError> {
     let Some(b) = piece.bounding_box() else {
@@ -577,13 +578,11 @@ pub(super) fn piece_stays(
         let middle = b.mid();
         let foot = middle - n * (middle - c.at).dot(n);
         let big = 2.0 * b.max_length() + 1.0;
-        let past = keep_side(piece, foot, -n, e1, big, cx)?;
+        let past = keep_side(piece, foot, -n, e1, big, budget, cx)?;
         if past.faces().next().is_none() {
             continue;
         }
-        let held = boolean(&past, body, BooleanOp::Intersect, cx)
-            .map_err(CreaseError::Boolean)?
-            .body;
+        let held = combined(&past, body, BooleanOp::Intersect, budget, cx)?;
         if held.faces().next().is_some() {
             return Ok(false);
         }

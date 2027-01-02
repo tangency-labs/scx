@@ -15,9 +15,9 @@
 //
 //   split  on: the sketch's inner square touches each side at its middle, so each side is two
 //          pieces with a smooth vertex between (the design's 5 regions merged); off: one piece
-//          per side (Brett: the inner square as construction lines). Not the same loft on
-//          either kernel: 8 walls against 4 (PF6127, sag 2: 5105.4 against 5177.2 on scx, 5278.1
-//          on solidcore, whose walls are off the asked angles between their control points).
+//          per side (Brett: the inner square as construction lines). The same loft on
+//          scx, each half with a face of its own (issue 1497); not with `hold` points, nor on
+//          solidcore: 8 walls against 4 (PF6127, sag 2: 5105.4 against 5278.1).
 //   start, cw  which side the section's loop starts with (0 -y, 1 +x, 2 +y, 3 -x) and its sense
 //          (cw: the pieces in reverse order, starting with the end of the side before `start`):
 //          the same solid, another parameterisation of the loft (PF6126: some orders refuse the
@@ -31,16 +31,17 @@
 //          section that reaches 10).
 //   hold   all, the default: scx holds the angles at every point of both ends. points: at the
 //          sections' control points only, the rule before PF8131, which a design saved then keeps
-//          (Brett's D137; scx only: solidcore has this rule alone).
+//          (Brett's D137; scx only: solidcore has this rule alone), and its sections are read as
+//          they are drawn (without `LoftRules::whole_curves`).
 //   leave  which ends take their angle: both, first (a0 only), last (a1 only), none.
 //
 // Truth: the loft has no closed form. With split off, at sag 2, it is 5177.184734411, the wall
 // that holds the asked angles all along both ends, integrated apart from both kernels; scx
-// builds it, solidcore 5278.116014 (docs/12 loft-leave-creases-circles). With split on it is
-// 5158.620948, found the same way from the free loft's points. The four seam rounds are far apart and independent (one removes a quarter
+// builds it, solidcore 5278.116014 (docs/12 loft-leave-creases-circles). With split on it is the
+// same (issue 1497). The four seam rounds are far apart and independent (one removes a quarter
 // of what all four do).
 // What a seam round takes has an integral with no kernel in it (PF6184): with both ends turned
-// 30.285762960 a seam unsplit, 30.392442119 split; with the base alone 33.517805773.
+// 30.285762960 a seam; with the base alone 33.517805773.
 // The sag of a square's side is at most
 // 10 (sqrt 2 - 1) = 4.1421: past it neighbouring arcs cross at their corner (refused by `arcs`);
 // from about 4.13 a corner's leave runs along its sides (scx: loft_end_along_side).

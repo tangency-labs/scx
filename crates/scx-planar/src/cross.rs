@@ -66,7 +66,9 @@ use scx_algo::bernstein::binomial;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{MarkSampled, Owed, Proofs, Site};
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, cmax, cmin};
+use scx_num::key_bits;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -634,27 +636,15 @@ impl Rat {
     /// The squared diagonal of the control points' box: the longer of two curves of one
     /// rank is the implicit one.
     fn reach(&self) -> f64 {
-        let (lo, hi) = self.points.iter().fold(
-            (
-                Point2::new(f64::INFINITY, f64::INFINITY),
-                Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-            ),
-            |(lo, hi), p| {
-                (
-                    Point2::new(lo.x.min(p.x), lo.y.min(p.y)),
-                    Point2::new(hi.x.max(p.x), hi.y.max(p.y)),
-                )
-            },
-        );
-        let (dx, dy) = (hi.x - lo.x, hi.y - lo.y);
-        dx * dx + dy * dy
+        Extent2d::hull(self.points.iter().copied())
+            .map_or(f64::INFINITY, |b| b.size().length_squared())
     }
 
     /// A total order on the numbers, to choose between two curves of one rank.
     fn key(&self) -> Vec<u64> {
         let p = self.points.iter().flat_map(|p| [p.x, p.y]);
         p.chain(self.weights.iter().copied())
-            .map(|x| (x + 0.0).to_bits())
+            .map(key_bits)
             .collect()
     }
 

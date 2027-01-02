@@ -137,6 +137,7 @@ Shared base helpers, plain mathematics and geometry. Nothing here knows what a b
 | Crate | What it is for |
 |---|---|
 | [scx-base](crates/scx-base/README.md) | Shared non-numeric helpers: error kinds, fixed hashing, seeded RNG and disjoint sets |
+| [scx-fmath](crates/scx-fmath/README.md) | Elementary functions, correctly rounded, with the same bits on every platform, and error-free transformations |
 | [scx-num](crates/scx-num/README.md) | Vectors, transforms, intervals, exact predicates, units and work budgets |
 | [scx-algo](crates/scx-algo/README.md) | Root finding, solvers, triangulation and search trees |
 | [scx-nurbs](crates/scx-nurbs/README.md) | Knot vectors and NURBS curves |
@@ -312,7 +313,7 @@ The [xtask README](xtask/README.md) lists the other checks.
 | [docs/08-glossary.md](docs/08-glossary.md) | What each word means |
 | [docs/09-tolerances.md](docs/09-tolerances.md) | Resolution, accuracy and certificates |
 | [docs/11-api.md](docs/11-api.md) | The API reference: an overview, then a page for each of the main crates |
-| [Known issues](https://github.com/tangency-labs/scx/issues?q=is%3Aissue+is%3Aopen+label%3A%22known+issue%22) | Known faults, as open issues, with a way round each where there is one |
+| [Open faults](https://github.com/tangency-labs/scx/issues?q=is%3Aissue+is%3Aopen+label%3A%22type%3A+wrong+result%22%2C%22type%3A+refused%22) | Wrong results and refusals, as open issues, with a way round where there is one |
 | [docs/04-decisions.md](docs/04-decisions.md) | Every decision, with its evidence |
 | [docs/research/](docs/research/README.md) | Investigations and plans |
 

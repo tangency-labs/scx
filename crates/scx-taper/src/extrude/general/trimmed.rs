@@ -205,10 +205,7 @@ impl Build<'_> {
         let reach = (b - a).length() + self.h_top;
         let (Some(we), Some(pe)) = (
             Extent2d::spanning(Point2::new(at, 0.0), Point2::new(past, self.h_top)),
-            Extent2d::spanning(
-                Point2::new(a.x.min(b.x) - reach, a.y.min(b.y) - reach),
-                Point2::new(a.x.max(b.x) + reach, a.y.max(b.y) + reach),
-            ),
+            Extent2d::spanning(a, b).and_then(|e| e.expanded(reach)),
         ) else {
             return Ok(None);
         };

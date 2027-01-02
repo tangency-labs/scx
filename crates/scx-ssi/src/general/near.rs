@@ -15,7 +15,6 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
-use super::field::grow;
 use super::net::Held;
 use crate::error::SsiError;
 
@@ -59,7 +58,7 @@ pub(super) fn near(
     let (Surface::Nurbs(s), Surface::Nurbs(t)) = (s, t) else {
         return Ok(Near::Whole);
     };
-    let Some(b) = box_of(t, g).and_then(|b| grow(&b, 2.0 * tol)) else {
+    let Some(b) = box_of(t, g).and_then(|b| b.grown(2.0 * tol)) else {
         return Ok(Near::Whole);
     };
     if !e.is_contained_by(&s.domain(), 0.0) {

@@ -15,6 +15,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use scx_base::union_find::{join, root};
+use scx_num::key_bits;
+
 use crate::scene::{Scene, along, cross, dot, norm, segment_nearest, sub};
 
 /// Which way the plane faces.
@@ -250,8 +253,8 @@ impl Skin {
             .positions
             .iter()
             .map(|p| {
-                // `+ 0.0` makes -0 and 0 one place
-                *at.entry(p.map(|x| (x + 0.0).to_bits())).or_insert_with(|| {
+                // -0 and 0 are one place
+                *at.entry(p.map(key_bits)).or_insert_with(|| {
                     out.points.push(*p);
                     (out.points.len() - 1) as u32
                 })
@@ -430,20 +433,6 @@ fn axes(n: [f64; 3]) -> [[f64; 3]; 2] {
     [u, cross(n, u)]
 }
 
-/// The root of `k` in the forest `up`.
-fn root(up: &mut [usize], mut k: usize) -> usize {
-    while let Some(&p) = up.get(k)
-        && p != k
-    {
-        let g = up.get(p).copied().unwrap_or(p);
-        if let Some(x) = up.get_mut(k) {
-            *x = g;
-        }
-        k = g;
-    }
-    k
-}
-
 impl Section {
     /// Cuts `skin` by `cut`.
     #[must_use]
@@ -491,10 +480,7 @@ impl Section {
                     *e += n;
                 }
             }
-            let (f, t) = (root(&mut up, f), root(&mut up, t));
-            if let Some(x) = up.get_mut(f) {
-                *x = t;
-            }
+            join(&mut up, f, t);
         }
         let loose: std::collections::HashSet<usize> = ends
             .iter()

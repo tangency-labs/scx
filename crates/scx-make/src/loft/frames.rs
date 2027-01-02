@@ -78,6 +78,7 @@ pub fn loft_end_frames(
     at: [SectionPoint; 2],
     cx: &mut Cx<'_>,
 ) -> Result<[EndFrame; 2], MakeError> {
+    how.rules.check()?;
     let last = last_of(sections.len())?;
     let foot = |k: usize, p: SectionPoint| -> Result<Point3, LoftError> {
         let off = || LoftError::Refused(LoftRefusal::PointOffSection { section: k });
@@ -91,6 +92,7 @@ pub fn loft_end_frames(
     };
     let feet = [foot(0, at[0])?, foot(last, at[1])?];
     let to = Holds {
+        unguided: false,
         apex: None,
         connectors: &how.connectors,
         corners: &[],
@@ -138,7 +140,7 @@ pub fn loft_sheet_end_frames(
     at: [SectionPoint; 2],
     cx: &mut Cx<'_>,
 ) -> Result<[EndFrame; 2], MakeError> {
-    loft_sheet_end_frames_by(sections, degree, at, LoftRules::new(), cx)
+    loft_sheet_end_frames_by(sections, degree, at, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_sheet_end_frames`] of the sheet [`loft_sheet_by`](super::loft_sheet_by) makes by the
@@ -154,6 +156,7 @@ pub fn loft_sheet_end_frames_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<[EndFrame; 2], MakeError> {
+    rules.check()?;
     let last = last_of(sections.len())?;
     let (free, feet) = free_sheet_of(sections, degree, [(0, at[0]), (last, at[1])], rules, cx)?;
     Ok(frames(

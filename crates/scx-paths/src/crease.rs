@@ -18,6 +18,7 @@
 //! `P' W - P W'`) the three are polynomials, read by their Bernstein coefficients over pieces
 //! of the span, the rounding of their products charged ([`wall_turn`]).
 
+use scx_num::binomial::bernstein_product;
 use scx_num::certified::gamma;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -42,6 +43,23 @@ impl Rate {
     /// section, a small one turns the wall by much.
     pub(crate) fn runs_on(&self, after: &Self) -> bool {
         self.origin == after.origin && self.x == after.x && self.y == after.y
+    }
+
+    /// The rate of the section `size` times as large about its origin, which grows by `grows` per unit
+    /// of path: its axes are `size` times the whole one's `axes`.
+    pub(crate) fn sized(&self, (size, grows): (f64, f64), axes: (Vec3, Vec3)) -> Self {
+        let x = self.x * size + axes.0 * grows;
+        let y = self.y * size + axes.1 * grows;
+        let far = (axes.0.length() + axes.1.length()) * grows.abs();
+        Self {
+            origin: self.origin,
+            x,
+            y,
+            unsure: [
+                self.unsure[0],
+                self.unsure[1] * size + gamma(8) * (far + x.length() + y.length()),
+            ],
+        }
     }
 
     /// How far the velocity may be off at `|p_x| + |p_y| = far`.
@@ -120,25 +138,6 @@ impl Outline {
     }
 }
 
-/// `n` choose `k`.
-fn choose(n: usize, k: usize) -> f64 {
-    (0..k.min(n - k)).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64)
-}
-
-/// The product of two polynomials in Bernstein form.
-fn times(a: &[f64], b: &[f64]) -> Vec<f64> {
-    let (m, n) = (a.len() - 1, b.len() - 1);
-    let mut out = vec![0.0; m + n + 1];
-    for (i, &ai) in a.iter().enumerate() {
-        for (j, &bj) in b.iter().enumerate() {
-            if let Some(c) = out.get_mut(i + j) {
-                *c += ai * bj * (choose(m, i) * choose(n, j) / choose(m + n, i + j));
-            }
-        }
-    }
-    out
-}
-
 /// A vector polynomial in Bernstein form, by components.
 type Poly3 = [Vec<f64>; 3];
 
@@ -147,7 +146,11 @@ fn minus(a: &[f64], b: &[f64]) -> Vec<f64> {
 }
 
 fn dot([ax, ay, az]: &Poly3, [bx, by, bz]: &Poly3) -> Vec<f64> {
-    let (x, y, z) = (times(ax, bx), times(ay, by), times(az, bz));
+    let (x, y, z) = (
+        bernstein_product(ax, bx),
+        bernstein_product(ay, by),
+        bernstein_product(az, bz),
+    );
     x.iter()
         .zip(&y)
         .zip(&z)
@@ -157,9 +160,9 @@ fn dot([ax, ay, az]: &Poly3, [bx, by, bz]: &Poly3) -> Vec<f64> {
 
 fn cross([ax, ay, az]: &Poly3, [bx, by, bz]: &Poly3) -> Poly3 {
     [
-        minus(&times(ay, bz), &times(az, by)),
-        minus(&times(az, bx), &times(ax, bz)),
-        minus(&times(ax, by), &times(ay, bx)),
+        minus(&bernstein_product(ay, bz), &bernstein_product(az, by)),
+        minus(&bernstein_product(az, bx), &bernstein_product(ax, bz)),
+        minus(&bernstein_product(ax, by), &bernstein_product(ay, bx)),
     ]
 }
 
@@ -240,7 +243,12 @@ pub(crate) fn wall_turn(
                 .collect()
         };
         // the drawn tangent's direction, `P' W - P W'`
-        let along = |p: &[f64]| minus(&times(&slope(p), &w), &times(p, &slope(&w)));
+        let along = |p: &[f64]| {
+            minus(
+                &bernstein_product(&slope(p), &w),
+                &bernstein_product(p, &slope(&w)),
+            )
+        };
         let (tx, ty) = (along(&px), along(&py));
         let d = components(tx.iter().zip(&ty).map(|(&a, &b)| x * a + y * b));
         let moved = |r: &Rate| {
@@ -270,9 +278,11 @@ pub(crate) fn wall_turn(
         let (e0, e1) = (off(before), off(after));
         let unsure = e0 * s1 + e1 * s0 + e0 * e1;
         // operations deep: a product of Bernstein forms of degree `m`, `n` or less adds `n + 8`,
-        // three in a row (`d`, a cross, a dot) with their sums under `3 n + 60`, each halving `2
-        // n'` at the product's degree `n' <= 6 n`, [`DEPTH`] of them `144 n`; no triple product
-        // of the factors has more than six terms, each at most the three sizes' product
+        // three in a row (`d`, a cross, a dot) with their sums under `3 n + 60`, each halving `n'`
+        // at the product's degree `n' <= 6 n`, [`DEPTH`] of them `72 n`. They are counted twice,
+        // which leaves room for the last product's longer sums and for the binomials past row 56
+        // (each off by under 6 roundings up to row 186); no triple product of the factors has more
+        // than six terms, each at most the three sizes' product
         let rounding = gamma(60 + 147 * n);
         let (slack_across, slack_on) = (
             tangent * (6.0 * rounding * velocity + unsure),

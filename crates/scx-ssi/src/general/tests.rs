@@ -779,7 +779,7 @@ fn kept_crossing_asks_give_the_same_answer_work_mark_and_cut() {
 /// again by the pair's later asks in that frame, and each NURBS side's window moved onto its
 /// knots likewise; the answer is the bits of [`intersect`] at every ask. Each marched pair
 /// moved far off (so a frame is used), asked three times in each order on one store: one
-/// moved copy a surface, one window a NURBS side. (A dense net was copied and moved again
+/// moved copy a surface, one window and one box a NURBS side. (A dense net was copied and moved again
 /// for every ask, thousands of asks a face pair on a fuselage skin.)
 #[test]
 fn kept_moves_and_windows_give_the_same_answer() {
@@ -830,6 +830,7 @@ fn kept_moves_and_windows_give_the_same_answer() {
         assert_eq!(kept.store.moved.len(), 2);
         assert!(kept.store.moved.values().all(Option::is_some));
         assert_eq!(kept.store.knotted.len(), nurbs);
+        assert_eq!(kept.store.boxes.len(), nurbs);
     }
 }
 
@@ -1169,6 +1170,7 @@ mod border_node;
 mod bowed_side;
 mod corner_clip;
 mod corner_graze;
+mod crossed_on_seam;
 mod curve_kind;
 mod extrusion_corner;
 mod far_net;
@@ -1183,6 +1185,7 @@ mod leave_found;
 mod node_join;
 mod over_cut;
 mod own_crossing;
+mod planar_paid;
 mod plane;
 mod pole_floor;
 mod pole_limit;
@@ -1190,6 +1193,7 @@ mod region;
 mod restated;
 mod rim_along;
 mod rim_and_crossing;
+mod rim_clear;
 mod rim_contact;
 mod rim_contact_start;
 mod rim_corner;

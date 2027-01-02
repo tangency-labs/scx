@@ -210,7 +210,8 @@ fn closing_the_wall_reports_its_distance_and_work() {
             .unwrap();
             assert!(budget.used() >= 12);
             if asks.len() == 1 {
-                assert_eq!(done.report.work, deleted.report.work + 12);
+                // 42 of the 54 read whether the bore stops at an end, on the edges of the plates beside it.
+                assert_eq!(done.report.work, deleted.report.work + 54);
             }
             let mut events = done
                 .report
@@ -417,7 +418,8 @@ fn a_closing_wall_spends_its_grant_once() {
                     // Past the 12 of the look, the join a declined wall is left to has its own ways of
                     // looking for a reason once it has failed.
                     if builds || asks.len() == 1 || grant <= 12 {
-                        assert!(used <= grant + 8, "{grant} {used}");
+                        // The last charge is made whole: the gate comes to a face by its loops and uses.
+                        assert!(used <= grant + 11, "{grant} {used}");
                     }
                 }
             }

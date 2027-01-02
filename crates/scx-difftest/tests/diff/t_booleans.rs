@@ -38,6 +38,9 @@
 //! The truth is `expected.volume_mm3` of a case whose one result body is the call's output
 //! (the rig's rule; a case with several results or none gets none). Where the pin disagrees
 //! with a met truth the line says `built truth` alone and the write-up (81 §59) lists it.
+//! Where scx is the one to change, the row is named here: PF13701 for
+//! `3012-filleted-boxes-1e-4-apart-cut` both ways round, whose two flat strips 1e-4 wide
+//! scx drops and the pin keeps.
 //!
 //! **The gate.** This is a progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `booleans_count.txt` records, lands another way at the same rank (a
@@ -192,6 +195,18 @@ fn true_volume(name: &str, recorded: f64) -> f64 {
     );
     *v
 }
+
+/// Cases that expect a refusal and say the sliver itself would be right too: its volume, and the
+/// relative error the integral and scx's own section curve leave it.
+///
+/// `38456-ball-in-a-coil-that-touches-it-shared`: the depth of the coil's recorded wall inside
+/// the ball (1.85e-5 at most, more than the resolution), integrated over the wall on grids of
+/// 161 and 321 points a side: 4.00933e-9 and 4.00927e-9.
+const SLIVERS: [(&str, f64, f64); 1] = [(
+    "38456-ball-in-a-coil-that-touches-it-shared",
+    4.0093e-9,
+    0.02,
+)];
 
 /// The relative accuracy both sides' volumes and areas are asked for.
 const ACCURACY: f64 = 1e-8;
@@ -621,6 +636,8 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
                 }
                 _ => None,
             };
+            let sliver = SLIVERS.iter().find(|c| refusal_expected && c.0 == name);
+            let truth = truth.or_else(|| sliver.map(|c| (c.1, serde_json::json!({ "rel": c.2 }))));
             out.push(Call {
                 key,
                 op,

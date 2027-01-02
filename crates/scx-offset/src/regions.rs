@@ -432,7 +432,7 @@ pub(crate) fn by_section(
     };
     let clipped = |q: &[Region], by: &Region, budget: &mut scx_num::budget::Budget| {
         let refs: Vec<&Region> = q.iter().collect();
-        scx_planar::boolean(&refs, &[by], RegionOp::Intersect, res, budget, cx.stop)
+        unpinched(&refs, &[by], RegionOp::Intersect, res, budget, cx.stop)
             .map(|v| v.into_iter().map(|p| p.region).collect::<Vec<_>>())
     };
     let right = match clipped(&p, &right_box, &mut budget) {
@@ -943,7 +943,7 @@ fn sheet_regions(
         return Ok(None);
     };
     let refs: Vec<&Region> = regions.iter().collect();
-    match scx_planar::boolean(
+    match unpinched(
         &refs,
         &[&frame_box],
         RegionOp::Intersect,
@@ -954,6 +954,27 @@ fn sheet_regions(
         Ok(p) => Ok(Some(p.into_iter().map(|p| p.region).collect())),
         Err(e) => planar_err(e).map_or(Ok(None), Err),
     }
+}
+
+/// [`scx_planar::boolean`] for a section a solid is made of. One pinched at a point is a solid whose
+/// walls touch along a line, which bounds none: [`RegionBooleanError::Pinched`], so that the route
+/// answers `None` and the general one names the two walls. No operand here is pinched.
+///
+/// # Errors
+/// Those of [`scx_planar::boolean`], and [`RegionBooleanError::Pinched`].
+fn unpinched(
+    a: &[&Region],
+    b: &[&Region],
+    op: RegionOp,
+    res: scx_num::units::Resolution,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Vec<scx_planar::RegionPiece>, RegionBooleanError> {
+    let pieces = scx_planar::boolean(a, b, op, res, budget, stop)?;
+    if pieces.iter().any(|p| !p.region.pinches().is_empty()) {
+        return Err(RegionBooleanError::Pinched);
+    }
+    Ok(pieces)
 }
 
 /// A planar Boolean's refusal as the route's: a stop or the budget stands, any other is no
@@ -978,7 +999,7 @@ fn round(
     } else {
         RegionOp::Subtract
     };
-    let m: Vec<Region> = scx_planar::boolean(&pr, &nr, op, res, budget, cx.stop)?
+    let m: Vec<Region> = unpinched(&pr, &nr, op, res, budget, cx.stop)?
         .into_iter()
         .map(|p| p.region)
         .collect();
@@ -988,7 +1009,7 @@ fn round(
     }
     let refs: Vec<&Region> = m.iter().collect();
     Ok(Some(
-        scx_planar::boolean(
+        unpinched(
             &refs,
             &[right_box],
             RegionOp::Intersect,
@@ -1283,7 +1304,7 @@ fn certified(
     let pr: Vec<&Region> = p.iter().collect();
     let qr: Vec<&Region> = q.iter().collect();
     for (a, b) in [(&pr, &qr), (&qr, &pr)] {
-        match scx_planar::boolean(a, b, RegionOp::Subtract, res, budget, cx.stop) {
+        match unpinched(a, b, RegionOp::Subtract, res, budget, cx.stop) {
             Ok(left) if left.iter().all(|l| l.region.area().abs() <= tol * tol) => {}
             Ok(_) => return Ok(Some(false)),
             Err(RegionBooleanError::Stopped) => return Err(RegionBooleanError::Stopped),
@@ -1409,7 +1430,7 @@ fn erode(
     };
     let pr: Vec<&Region> = p.iter().collect();
     let nr: Vec<&Region> = near.iter().collect();
-    let left = scx_planar::boolean(&pr, &nr, RegionOp::Subtract, res, budget, cx.stop)?;
+    let left = unpinched(&pr, &nr, RegionOp::Subtract, res, budget, cx.stop)?;
     Ok(Some(
         left.into_iter()
             .map(|l| l.region)
@@ -1527,7 +1548,7 @@ fn intersect(
         }
         .map_err(|_| RegionBooleanError::Undecided)?;
         let refs: Vec<&Region> = acc.iter().collect();
-        acc = scx_planar::boolean(&refs, &[&region], RegionOp::Intersect, res, budget, cx.stop)?
+        acc = unpinched(&refs, &[&region], RegionOp::Intersect, res, budget, cx.stop)?
             .into_iter()
             .map(|p| p.region)
             .collect();
@@ -1559,7 +1580,7 @@ fn intersect(
         let region =
             Region::new(outside, Vec::new(), res).map_err(|_| RegionBooleanError::Undecided)?;
         let refs: Vec<&Region> = acc.iter().collect();
-        acc = scx_planar::boolean(&refs, &[&region], RegionOp::Subtract, res, budget, cx.stop)?
+        acc = unpinched(&refs, &[&region], RegionOp::Subtract, res, budget, cx.stop)?
             .into_iter()
             .map(|p| p.region)
             .collect();
@@ -1594,7 +1615,7 @@ fn intersect(
                 res,
             )
             .map_err(|_| RegionBooleanError::Undecided)?;
-            scx_planar::boolean(&[&wedge], &[&disc], RegionOp::Union, res, budget, cx.stop)?
+            unpinched(&[&wedge], &[&disc], RegionOp::Union, res, budget, cx.stop)?
                 .into_iter()
                 .map(|p| p.region)
                 .collect()
@@ -1603,7 +1624,7 @@ fn intersect(
         };
         let refs: Vec<&Region> = acc.iter().collect();
         let by: Vec<&Region> = side.iter().collect();
-        acc = scx_planar::boolean(&refs, &by, RegionOp::Intersect, res, budget, cx.stop)?
+        acc = unpinched(&refs, &by, RegionOp::Intersect, res, budget, cx.stop)?
             .into_iter()
             .map(|p| p.region)
             .collect();
@@ -1619,7 +1640,7 @@ fn intersect(
         )
         .map_err(|_| RegionBooleanError::Undecided)?;
         let refs: Vec<&Region> = acc.iter().collect();
-        acc = scx_planar::boolean(&refs, &[&disc], RegionOp::Subtract, res, budget, cx.stop)?
+        acc = unpinched(&refs, &[&disc], RegionOp::Subtract, res, budget, cx.stop)?
             .into_iter()
             .map(|p| p.region)
             .collect();
@@ -1782,7 +1803,7 @@ fn add_side(
 /// `None` for any other surface: the generator as NURBS (exact for a conic) proved a circular arc within
 /// `tol` ([`scx_curve::Curve::as_arc`], the pin's `create_analytic_curve` read-back). A net is read
 /// only where the operation `promotes` geometry; a stored revolution always.
-fn arc_revolution(s: &Surface, tol: f64, promotes: bool) -> Option<ArcRevolution> {
+pub(crate) fn arc_revolution(s: &Surface, tol: f64, promotes: bool) -> Option<ArcRevolution> {
     let (n, o, axis, gap) = match s {
         Surface::Procedural(p) => {
             let scx_surface::Definition::Revolution(r) = p.definition() else {
@@ -1823,18 +1844,18 @@ fn arc_revolution(s: &Surface, tol: f64, promotes: bool) -> Option<ArcRevolution
 }
 
 /// A revolution of a circular arc ([`arc_revolution`]).
-struct ArcRevolution {
+pub(crate) struct ArcRevolution {
     /// A point of the axis.
-    origin: Point3,
+    pub origin: Point3,
     /// The axis's unit direction.
-    axis: Vec3,
+    pub axis: Vec3,
     /// The circle's centre.
-    centre: Point3,
+    pub centre: Point3,
     /// The centre's distance from the axis in the generator's half-plane, negative past the
     /// axis.
-    rho: f64,
+    pub rho: f64,
     /// The circle's radius.
-    radius: f64,
+    pub radius: f64,
 }
 
 impl ArcRevolution {

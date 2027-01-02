@@ -172,6 +172,7 @@ use scx_num::cert::{Owed, Proofs};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Hull3d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -1628,13 +1629,7 @@ impl Hermite {
     /// Newton steps on `(c - q) . c' = 0`.
     fn nearest(&self, q: Point3) -> f64 {
         let [b0, .., b3] = self.b;
-        let d = b3 - b0;
-        let dd = d.dot(d);
-        let mut s = if dd > 0.0 {
-            ((q - b0).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let (_, mut s) = scx_num::line::nearest_on_segment(q, b0, b3);
         for _ in 0..4 {
             let (c1, c2) = self.derivs(s);
             let e = self.point(s) - q;
@@ -2026,7 +2021,7 @@ fn on_share<T>(
     work: impl FnOnce(&mut Budget) -> Result<Option<T>, SsiError>,
 ) -> Result<(Option<T>, u64), SsiError> {
     let cap = share.min(budget.remaining());
-    let mut own = Budget::new(cap);
+    let mut own = budget.part(cap);
     let got = work(&mut own);
     // A charge that failed on what the caller had left has failed on the caller's budget too.
     let spent = own.used().min(share);
@@ -2699,8 +2694,7 @@ pub(super) fn reaches_found_end(
 
 /// A tenth of the size of the extents' images (sampled), the longest step.
 fn longest(sides: &[Side<'_>; 2]) -> f64 {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut hull = Hull3d::EMPTY;
     for sd in sides {
         for i in 0..=4 {
             for j in 0..=4 {
@@ -2709,15 +2703,11 @@ fn longest(sides: &[Side<'_>; 2]) -> f64 {
                     sd.e.x_min() + (sd.e.x_max() - sd.e.x_min()) * fu,
                     sd.e.y_min() + (sd.e.y_max() - sd.e.y_min()) * fv,
                 );
-                let p = sd.s.point(uv).to_array();
-                for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                    *l = l.min(x);
-                    *h = h.max(x);
-                }
+                hull.add(sd.s.point(uv));
             }
         }
     }
-    let d = lo.iter().zip(hi).fold(0.0_f64, |m, (l, h)| m.max(h - l));
+    let d = hull.finish().map_or(0.0, |b| b.max_length());
     if d.is_finite() && d > 0.0 {
         d / LONGEST
     } else {
@@ -5591,7 +5581,58 @@ impl March<'_, '_> {
             sided: false,
             limited: None,
         };
-        Some((v, at))
+        Some((self.arriving_on_its_side(st, t, &at, v), at))
+    }
+
+    /// The vertex `v` of an arc that arrives at the stated end `t` from `st`, inside the end's proved
+    /// disc or on the way into it, as the last span may arrive there.
+    ///
+    /// A line of a surface's parameters no span runs across (a periodic seam, a side of the extent, a knot line spans
+    /// are cut at: [`Self::cell`]) may pass through the end, and the curve, which the nets' gap turns
+    /// aside from the end, may stand on the other side of it than the arm it belongs to. A span
+    /// along that arm would come to the line from beyond, and no vertex can cut it there: the span
+    /// stands for the section over the disc and the curve does not follow it. Over the disc the two
+    /// surfaces are within the resolution of each other, so any way there is as good: the span then
+    /// arrives along the line itself, of all the ways that stay on its own side the one nearest the
+    /// arm (row PF13366). `v` as it is where the arm's own way stays, or no line's does.
+    fn arriving_on_its_side(&self, st: &State, t: &TouchEnd, at: &State, v: Vert) -> Vert {
+        if t.held <= 0.0 {
+            return v;
+        }
+        let third = (v.p - st.p).length() / 3.0;
+        // whether the span's last control point is in the cell its ends are in
+        let stays = |v: &Vert, k: usize, axis: usize| {
+            let end = coord(&v.uv, k, axis);
+            let (lo, hi) = self.cell(k, axis, coord(&st.uv, k, axis), end);
+            let before = end - certify::comp(v, k, axis) * third;
+            (lo..=hi).contains(&before)
+        };
+        let sides = [(0, 0), (0, 1), (1, 0), (1, 1)];
+        let along = |&(k, axis): &(usize, usize)| {
+            if stays(&v, k, axis) {
+                return None;
+            }
+            let j = at.j.get(k)?;
+            let line = if axis == 0 { j.sv } else { j.su }.normalized()?.as_vec();
+            let line = if line.dot(v.t) < 0.0 { -line } else { line };
+            let [ja, jb] = at.j;
+            let mut vel = [ja.velocity(line)?, jb.velocity(line)?];
+            // none across the line, to the bit
+            let across = vel.get_mut(k)?;
+            if axis == 0 {
+                across.x = 0.0;
+            } else {
+                across.y = 0.0;
+            }
+            let on = Vert { t: line, vel, ..v };
+            sides
+                .iter()
+                .all(|&(k, axis)| stays(&on, k, axis))
+                .then_some(on)
+        };
+        (sides.iter().filter_map(along))
+            .max_by(|x, y| x.t.dot(v.t).total_cmp(&y.t.dot(v.t)))
+            .unwrap_or(v)
     }
 
     /// Whether a seed lies beside the last span of an arc from `st` along `d0` into touch end
@@ -5808,7 +5849,16 @@ impl March<'_, '_> {
                     let (v, at) = self
                         .touch_vert(&st, &t, d)
                         .ok_or_else(|| stalled(st.p, h))?;
-                    if self.touch_beside(&st, dir, &t, &v) || self.strays(&st, &v, &t) {
+                    // Beside a seam that runs through a stated end the curve may be on its way over to
+                    // the other side, too steep for the last span to turn back within its cell: the
+                    // cut of its velocities that keeps it there ([`Self::limit`]) takes the end's too,
+                    // and the span leaves the surfaces (row PF13366: 2e-5 off, 7.2e-3 from the end of
+                    // a curve that crosses the seam at 6.6e-3). The walk goes on, over the seam, and
+                    // the end is joined from the other side. A line that lies between the
+                    // two is no such case: the span is cut there.
+                    let over =
+                        t.held > 0.0 && (verts.last()).is_some_and(|from| !self.keeps_in(from, &v));
+                    if over || self.touch_beside(&st, dir, &t, &v) || self.strays(&st, &v, &t) {
                         h = h.min(halfway);
                     } else {
                         let n = self.made_node(&at, NodeKind::Crossing);

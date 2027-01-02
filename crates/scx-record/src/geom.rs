@@ -46,11 +46,14 @@ use scx_num::Length;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, SpineMap};
+use scx_nurbs_surface::{
+    CanalError, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, SpineMap,
+};
 use scx_surface::{
-    Cone, Cylinder, Definition, Motion, Plane, Sphere, Surface, SurfaceError, Torus,
+    Cone, Cylinder, Definition, Motion, Plane, ProceduralError, Sphere, Surface, SurfaceError,
+    Torus,
 };
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
@@ -140,6 +143,7 @@ tags! {
         BlendRevolved = 14, "blend_revolved";
         BlendCoarse = 15, "blend_coarse";
         BlendSpined = 16, "blend_spined";
+        BlendHoldLine = 17, "blend_hold_line";
     }
 }
 
@@ -199,6 +203,26 @@ pub(crate) fn take_n<const N: usize, R: Source>(r: &mut R) -> Result<[f64; N], R
     Ok(out)
 }
 
+/// A point's three numbers, `x` first.
+pub(crate) fn put_point<S: Sink>(w: &mut S, p: Point3) -> Result<(), WriteError> {
+    put_all(w, &[p.x, p.y, p.z])
+}
+
+pub(crate) fn take_point<R: Source>(r: &mut R) -> Result<Point3, ReadError> {
+    let [x, y, z] = take_n::<3, R>(r)?;
+    Ok(Point3::new(x, y, z))
+}
+
+/// A vector's three numbers, `x` first.
+pub(crate) fn put_vec<S: Sink>(w: &mut S, v: Vec3) -> Result<(), WriteError> {
+    put_all(w, &[v.x, v.y, v.z])
+}
+
+pub(crate) fn take_vec<R: Source>(r: &mut R) -> Result<Vec3, ReadError> {
+    let [x, y, z] = take_n::<3, R>(r)?;
+    Ok(Vec3::new(x, y, z))
+}
+
 pub(crate) fn put_sense<S: Sink>(w: &mut S, sense: Sense) {
     w.tag(match sense {
         Sense::Forward => SenseTag::Forward,
@@ -231,9 +255,32 @@ pub(crate) fn surface_at(at: usize) -> impl FnOnce(SurfaceError) -> ReadError {
     move |e| ReadError::new(at, ReadCause::Surface(Box::new(e)))
 }
 
-/// The error for a value of a kind this crate has no record for: a variant added to a
-/// `#[non_exhaustive]` enum after this module.
-fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
+/// The error of a procedural face's record that started at `at`.
+pub(crate) fn face_refused(at: usize) -> impl Fn(ProceduralError) -> ReadError + Copy {
+    move |e| surface_at(at)(SurfaceError::Procedural(e))
+}
+
+/// The range of a procedural face's record that started at `at`; one that is not in order is
+/// [`ProceduralError::Range`].
+pub(crate) fn face_range(min: f64, max: f64, at: usize) -> Result<Extent1d, ReadError> {
+    Extent1d::new(min, max).ok_or_else(|| face_refused(at)(ProceduralError::Range { min, max }))
+}
+
+/// The error at `at` for a spelling the writer of `record` never makes.
+pub(crate) fn not_canonical(at: usize, record: &'static str) -> ReadError {
+    ReadError::new(at, ReadCause::NonCanonical { record })
+}
+
+/// `v` as the unit vector a `record` holds, kept to the bit ([`UnitVec3::checked`]). One a
+/// constructor would normalize again would write back as another record, so it is refused
+/// ([`not_canonical`]).
+pub(crate) fn unit_vec(v: Vec3, at: usize, record: &'static str) -> Result<UnitVec3, ReadError> {
+    UnitVec3::checked(v).ok_or_else(|| not_canonical(at, record))
+}
+
+/// The error for a value this crate has no record for: a variant added to a
+/// `#[non_exhaustive]` enum after this crate, or a face its definition does not build again.
+pub(crate) fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
     WriteError::new(w.at(), WriteCause::NoRecord { record })
 }
 
@@ -415,7 +462,7 @@ fn put_points<S: Sink, const D: usize>(w: &mut S, points: &[[f64; D]]) -> Result
 /// `n` points, grown as they are read: a corrupt count costs no more than the input holds.
 fn take_points<R: Source, const D: usize>(r: &mut R, n: usize) -> Result<Vec<[f64; D]>, ReadError> {
     r.line();
-    let mut out = Vec::with_capacity(n.min(r.remaining()));
+    let mut out = Vec::with_capacity(n.min(crate::wire::ROOM));
     for _ in 0..n {
         out.push(take_n::<D, _>(r)?);
     }
@@ -424,7 +471,7 @@ fn take_points<R: Source, const D: usize>(r: &mut R, n: usize) -> Result<Vec<[f6
 
 fn take_weights<R: Source>(r: &mut R, n: usize) -> Result<Vec<f64>, ReadError> {
     r.line();
-    let mut out = Vec::with_capacity(n.min(r.remaining()));
+    let mut out = Vec::with_capacity(n.min(crate::wire::ROOM));
     for _ in 0..n {
         out.push(r.f64()?);
     }
@@ -692,14 +739,27 @@ impl Record for NurbsSurface<3> {
         };
         // Nor a canal: the net is proved on it again. A canal the net is not proved on is
         // dropped and the net kept, as an import keeps a net its proof refuses: the record's
-        // net is read whole, only its claim is not taken (unreadable bytes are refused above).
-        Ok(match canal {
-            Some((spine, map, radius)) => net
-                .clone()
-                .with_proved_canal(spine, map, radius)
-                .unwrap_or(net),
-            None => net,
-        })
+        // net is read whole, only its claim is not taken (unreadable bytes are refused above). A
+        // proof the reader's budget or stop ended says nothing of the net: the read ends with it.
+        let Some((spine, map, radius)) = canal else {
+            return Ok(net);
+        };
+        let (budget, stop) = r.work();
+        // (the proof takes a copy, so that the net is there where it is refused)
+        stop.check()
+            .map_err(NurbsSurfaceError::Stopped)
+            .map_err(fail)?;
+        budget
+            .charge(net.points().points().len() as u64)
+            .map_err(NurbsSurfaceError::Exhausted)
+            .map_err(fail)?;
+        let proved = (net.clone()).with_proved_canal_within(spine, map, radius, budget, stop);
+        match proved {
+            Err(CanalError::Surface(
+                e @ (NurbsSurfaceError::Exhausted(_) | NurbsSurfaceError::Stopped(_)),
+            )) => Err(fail(e)),
+            proved => Ok(proved.unwrap_or(net)),
+        }
     }
 }
 
@@ -1129,6 +1189,11 @@ fn put_surface<S: Sink>(surface: &Surface, w: &mut S) -> Result<(), WriteError> 
             n.put(w)
         }
         Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(b) if !b.base().blend().two_sided() => {
+                w.tag(SurfaceKind::BlendHoldLine);
+                w.line();
+                crate::blend::put_hold_line(w, b)
+            }
             Definition::Blend(b) if !b.base().blend().spine().is_single() => {
                 w.tag(SurfaceKind::BlendSpined);
                 w.line();
@@ -1244,6 +1309,19 @@ fn take_surface<R: Source>(r: &mut R) -> Result<Surface, ReadError> {
                 ));
             }
             take_blend_face(r, inner, at, Some(pieces))
+        }
+        SurfaceKind::BlendHoldLine => {
+            if r.version().is_some_and(|v| v < 41) {
+                return Err(ReadError::new(
+                    at,
+                    ReadCause::BadTag {
+                        record: SurfaceKind::RECORD,
+                        found: SurfaceKind::BlendHoldLine.code().into(),
+                    },
+                ));
+            }
+            r.line();
+            crate::blend::take_hold_line(r, at)
         }
         SurfaceKind::Sweep => {
             r.line();

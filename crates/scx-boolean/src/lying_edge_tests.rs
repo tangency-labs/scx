@@ -134,7 +134,7 @@ fn read(lift: f64, basis: Basis, [bulge, past]: [f64; 2]) -> (Option<(Side, Edge
         &trace,
         Extent1d::new(0.0, 1.0).unwrap(),
         [&held[0], &held[1]],
-        OFF,
+        (OFF, false),
         None,
         &mut Budget::unlimited(),
         &Stop::new(),

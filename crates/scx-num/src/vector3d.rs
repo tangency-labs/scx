@@ -16,6 +16,7 @@
 // `IndexMut<Axis>` on `Vec3` and `Point3`. Angle tolerances are radians:
 // `is_parallel_to(o, max_angle)`, `is_perpendicular_to(o, max_angle)`, and
 // `alignment(o, max_angle) -> Alignment` in place of `parallel_sense`'s `(bool, Option<bool>)`.
+// Then `Point3::value_cmp` is new.
 //! Three-dimensional vectors, points and unit vectors ([`Vec3`] / [`Point3`] /
 //! [`UnitVec3`]): affine arithmetic, lengths,
 //! angles, projections, rotation, orthonormal frames and derivatives of unit vectors,
@@ -402,6 +403,16 @@ impl Point3 {
             || self.distance_squared(o) > max * max)
     }
 
+    /// The order of places: by `x`, then `y`, then `z`, each by [`value_cmp`](crate::value_cmp), so
+    /// equal points are level whatever the signs of their zeros. Not upstream.
+    #[must_use]
+    #[inline]
+    pub fn value_cmp(self, o: Self) -> core::cmp::Ordering {
+        crate::value_cmp(self.x, o.x)
+            .then_with(|| crate::value_cmp(self.y, o.y))
+            .then_with(|| crate::value_cmp(self.z, o.z))
+    }
+
     /// Upstream's tolerant equality (`operator==`) on points: the L1 distance is below
     /// `EFF_ZERO * (1 + self.max_dimension())`. Not symmetric in general.
     #[must_use]
@@ -591,9 +602,10 @@ impl Mul<UnitVec3> for f64 {
     }
 }
 
-/// `x^2`, enclosed with a nonnegative lower bound. Not [`Ivl::square`], though both enclose:
-/// this one keeps a finite lower end where the upper one is infinite, which that one gives up as
-/// the whole line, and solidcore's recorded norms (difftest `v_ops`) hold it to its bits.
+/// `x^2`, enclosed with a nonnegative lower bound. Not [`Ivl::square`], though the two agree
+/// wherever the ends are numbers in order: of ends out of order this one still takes the products,
+/// where that one gives the whole line, and solidcore's recorded norms (difftest `v_ops`) have such
+/// ends and hold them to their bits.
 fn square(x: Ivl) -> Ivl {
     let s = x * x;
     Ivl::new(s.lo.max(0.0), s.hi)

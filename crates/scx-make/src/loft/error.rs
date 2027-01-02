@@ -413,13 +413,28 @@ pub enum LoftRefusal {
         /// Between which sections (`span` and `span + 1`).
         span: usize,
     },
-    /// Two rails that swap places round a closed loft meet on it between sections, at one point
-    /// of the station there, but ask for points farther apart than the loft's tolerance: no
-    /// station passes through both (`PF5446`).
+    /// Two rails pass each other round the sections between two of them: at one height both guide
+    /// the same point of the station, but ask for points farther apart than the loft's tolerance,
+    /// so no station passes through both (`PF5446`, `PF12938`). Rails that end on their own sides
+    /// of each other are lofted, and so are rails that pass while all run along the walls the loft
+    /// has without them; so are these with a section more between, where that keeps them from
+    /// passing.
     RailsMeetApart {
         /// Between which sections.
         span: usize,
         /// How far across the span they meet (`0` to `1`).
+        at: f64,
+        /// The two rails.
+        rails: [usize; 2],
+    },
+    /// Two rails cross at one point between two sections, off the walls the loft has without them,
+    /// and beside that point the stations through both would be sized and turned by how the two
+    /// draw apart alone: neither only moved with the rails nor sized about their own middle. How
+    /// large the loft is there is then nothing the rails say (`PF12938`).
+    CrossingUnsized {
+        /// Between which sections.
+        span: usize,
+        /// How far across the span they cross (`0` to `1`).
         at: f64,
         /// The two rails.
         rails: [usize; 2],
@@ -501,7 +516,19 @@ pub enum LoftRefusal {
     ///
     /// Or, on any planes, a solid loft's wall proved to have a point on an end face, off that
     /// face's own section (PF6872).
-    BackThroughEnd,
+    BackThroughEnd {
+        /// Which end.
+        end: End,
+    },
+    /// The wall of a loft that leaves an end at an angle, with a strength, square or drafted, and is
+    /// spaced by its curves ([`LoftRules::curve_spacing_at_ends`](super::LoftRules::curve_spacing_at_ends)), turns on
+    /// a radius too small for an edge: the check of a body refuses such an edge. Seen at a place of it.
+    HeldTooSharp {
+        /// The end to change: of those that ask for something the nearer one.
+        end: End,
+        /// About where.
+        place: Point3,
+    },
     /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
     /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
     /// sections' heights can place, within the zone of a point (PF6872); or its wall goes through
@@ -868,6 +895,10 @@ pub enum LoftRefusal {
         /// The wires skinned.
         wires: usize,
     },
+    /// Both [`LoftRules::weighted_spacing`](super::LoftRules::weighted_spacing) and
+    /// [`LoftRules::curve_spacing`](super::LoftRules::curve_spacing) are asked for: each spaces the
+    /// sections in its own way, and no loft was made by both.
+    TwoSpacings,
     /// The last skin measured asked for more stations, and spaced with them by
     /// [`LoftRules::weighted_spacing`](super::LoftRules::weighted_spacing) two neighbouring wires come
     /// to one parameter, which no skin goes through. No skin of the larger set was made: all but `wire`
@@ -1014,6 +1045,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::TurnUndecided { .. }) => "loft_turn_undecided",
             Self::Refused(LoftRefusal::KeptPlanesLost { .. }) => "loft_kept_planes_lost",
             Self::Refused(LoftRefusal::RailsMeetApart { .. }) => "loft_rails_meet_apart",
+            Self::Refused(LoftRefusal::CrossingUnsized { .. }) => "loft_crossing_unsized",
             Self::Refused(LoftRefusal::OffApex { .. }) => "loft_rail_off_apex",
             Self::Refused(LoftRefusal::Turning { .. }) => "loft_sections_turn",
             Self::Refused(LoftRefusal::NotConvex { .. }) => "loft_hull_not_convex",
@@ -1023,7 +1055,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::NotJoined) => "loft_not_joined",
             Self::Refused(LoftRefusal::StationCount { .. }) => "loft_station_count",
             Self::Refused(LoftRefusal::StationMap { .. }) => "loft_station_map",
-            Self::Refused(LoftRefusal::BackThroughEnd) => "loft_back_through_end",
+            Self::Refused(LoftRefusal::BackThroughEnd { .. }) => "loft_back_through_end",
+            Self::Refused(LoftRefusal::HeldTooSharp { .. }) => "loft_held_too_sharp",
             Self::Refused(LoftRefusal::BackOnCap { .. }) => "loft_back_on_cap",
             Self::Refused(LoftRefusal::Pinched { .. }) => "loft_pinched",
             Self::Refused(LoftRefusal::TurnsOver { .. }) => "loft_turns_over",
@@ -1078,6 +1111,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
             Self::Refused(LoftRefusal::WidthLost { .. }) => "loft_width_lost",
             Self::Refused(LoftRefusal::StationsTogether { .. }) => "loft_stations_together",
+            Self::Refused(LoftRefusal::TwoSpacings) => "loft_two_spacings",
             Self::Refused(LoftRefusal::StepAtCorner { .. }) => "loft_step_at_corner",
             Self::Refused(LoftRefusal::TurnsWithin { .. }) => "loft_turns_within",
             Self::Refused(LoftRefusal::EndAtTurn { .. }) => "loft_end_at_turn",
@@ -1238,7 +1272,7 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::LeaveTurnedFlat { end }) => write!(
                 f,
-                "the {} section's angle turns the loft into the section's plane",
+                "the {} section's angle turns the loft into the section's plane: another angle or a free end may help",
                 end.name()
             ),
             Self::Refused(LoftRefusal::LeaveAlongSide { end }) => write!(
@@ -1254,7 +1288,7 @@ impl fmt::Display for LoftError {
                 };
                 write!(
                     f,
-                    "the loft's walls may fold with the angle and strength {at}: lower the strength or the angle"
+                    "the loft's walls may fold with the angle and strength {at}: lower the strength or the angle, or leave that end free"
                 )
             }
             Self::Refused(LoftRefusal::LeaveDegree { degree, sections }) => write!(
@@ -1324,7 +1358,15 @@ impl fmt::Display for LoftError {
                 rails: [a, b],
             }) => write!(
                 f,
-                "rails {a} and {b} meet on the loft {at} of the way across span {span} but ask for different points there"
+                "rails {a} and {b} pass each other round the sections {at} of the way across span {span}: both guide the same point there but are apart; start the rails so that they do not pass, or add a section between"
+            ),
+            Self::Refused(LoftRefusal::CrossingUnsized {
+                span,
+                at,
+                rails: [a, b],
+            }) => write!(
+                f,
+                "rails {a} and {b} cross {at} of the way across span {span}, and do not say how large the loft is there; draw them so that they do not cross, or add a section where they do"
             ),
             Self::Refused(LoftRefusal::StationFolds { span, at, rails }) => {
                 let [a, b] = rails;
@@ -1367,10 +1409,19 @@ impl fmt::Display for LoftError {
                 f,
                 "section {section} reaches the plane of end section {end} inside it: the loft's wall would lie back on the end face"
             ),
-            Self::Refused(LoftRefusal::BackThroughEnd) => write!(
+            Self::Refused(LoftRefusal::BackThroughEnd { end }) => write!(
                 f,
-                "the loft's wall would come back through the inside of an end section"
+                "the loft's wall would come back through the inside of its {} section: where an end asks an angle, a strength or to be square, another one or a free end may help",
+                end.name()
             ),
+            Self::Refused(LoftRefusal::HeldTooSharp { end, place }) => {
+                let Point3 { x, y, z } = place;
+                write!(
+                    f,
+                    "the loft's wall turns too sharply near ({x}, {y}, {z}) with what its {} section asks: another angle, strength or weight there, or a free end, may help",
+                    end.name()
+                )
+            }
             Self::Refused(LoftRefusal::Pinched { at }) => write!(
                 f,
                 "the loft would thin to nothing between its ends, at v = {at}"
@@ -1411,7 +1462,7 @@ impl fmt::Display for LoftError {
                     ),
                     (Crossed::Centre, _) => write!(
                         f,
-                        "the loft wall runs through its own centre and back between sections, near ({x}, {y}, {z}), by about {by} mm"
+                        "the loft wall runs through its own centre and back between sections, near ({x}, {y}, {z}), by about {by} mm: where an end asks an angle, a strength or to be square, another one or a free end may help"
                     ),
                 }
             }
@@ -1665,6 +1716,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::WidthLost { span, wires }) => write!(
                 f,
                 "the rails thin the loft to almost nothing after section {span}: on {wires} wires two of its corners are not proved to stay farther apart than the resolution"
+            ),
+            Self::Refused(LoftRefusal::TwoSpacings) => write!(
+                f,
+                "the loft is asked for with two ways to space its sections, by weighted control points and by points on the curves: ask for one"
             ),
             Self::Refused(LoftRefusal::StationsTogether {
                 wire,

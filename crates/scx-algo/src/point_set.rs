@@ -69,11 +69,9 @@
 //!   bent to one side of its plane is [`PointSetType::Scattered`], with the frame and box
 //!   that follow.
 
-use core::cmp::Ordering;
-
 use scx_num::error::Result;
 use scx_num::extent3d::Extent3d;
-use scx_num::predicates::orient2d;
+use scx_num::polygon::convex_hull;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
@@ -279,10 +277,11 @@ impl PointSet {
         let [x0, y0, z] = start.basis().vectors();
         let flat: Vec<[f64; 2]> = points
             .iter()
-            .map(|p| [p.to_vec().dot(x0), p.to_vec().dot(y0)])
+            // + 0.0: a negative zero is a zero
+            .map(|p| [p.to_vec().dot(x0), p.to_vec().dot(y0)].map(|c| c + 0.0))
             .filter(|q| q[0].is_finite() && q[1].is_finite())
             .collect();
-        let Some([ex, ey]) = least_area_direction(&convex_hull(flat)) else {
+        let Some([ex, ey]) = least_area_direction(&convex_hull(flat, Point2::from)) else {
             return start;
         };
         let turned = BoxBasis::new(ex * x0 + ey * y0, -ey * x0 + ex * y0, z)
@@ -292,52 +291,6 @@ impl PointSet {
             _ => start,
         }
     }
-}
-
-/// The counter-clockwise convex hull of `pts` with no three vertices collinear (Andrew's
-/// monotone chain); fewer than three vertices when the points are coincident or collinear.
-fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
-    // -0 is made +0: `total_cmp` puts it first, and the chains need the order of the numbers
-    for q in &mut pts {
-        *q = q.map(|c| c + 0.0);
-    }
-    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    pts.dedup();
-    if pts.len() < 3 {
-        return pts;
-    }
-    // Exact: a point given twice, one rounding step apart, gives a turn that is all rounding,
-    // and the wrong sign keeps a point inside the hull and loses an edge.
-    let at = |[x, y]: [f64; 2]| Point2::new(x, y);
-    let left = |o, a, b| orient2d(at(o), at(a), at(b)) == Ordering::Greater;
-    let mut hull: Vec<[f64; 2]> = Vec::with_capacity(pts.len() + 1);
-    // the lower chain left to right, then the upper one back
-    for pass in [pts.as_slice(), &[]] {
-        let _ = pass;
-    }
-    for &p in &pts {
-        while let [.., a, b] = hull[..] {
-            if left(a, b, p) {
-                break;
-            }
-            hull.pop();
-        }
-        hull.push(p);
-    }
-    let lower = hull.len() + 1;
-    for &p in pts.iter().rev().skip(1) {
-        while hull.len() >= lower {
-            let [.., a, b] = hull[..] else { break };
-            if left(a, b, p) {
-                break;
-            }
-            hull.pop();
-        }
-        hull.push(p);
-    }
-    // the last point is the first again
-    hull.pop();
-    hull
 }
 
 /// The unit direction of the hull edge that the least-area bounding rectangle of the

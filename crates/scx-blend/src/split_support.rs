@@ -53,6 +53,8 @@
 //! edge with the one it was joined to: the lower id holds what is left, which lies in the face
 //! beyond ([`crate::own_splits`] tells its merges the same way).
 
+use std::collections::BTreeMap;
+
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Fin, UvSide, VertexId};
 use scx_curve::Curve;
@@ -272,14 +274,7 @@ fn past(
                     w - d * w.dot(d)
                 };
                 let (a, b) = (off(a), off(b));
-                let span = b - a;
-                let dd = span.dot(span);
-                let t = if dd > 0.0 {
-                    (-a.dot(span) / dd).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                (a + span * t).length() > far
+                scx_num::line::distance_to_segment(Point3::ORIGIN, a.to_point(), b.to_point()) > far
             }
             Across::Turn(o, z) => {
                 // a circle about the axis is one point of the meridian section: its height
@@ -372,6 +367,17 @@ pub(crate) fn merged(
     finished(draft, &took, asks, cx)
 }
 
+/// What each face of `took`, the one absorbed and the one that took it in, in the order of the merges, is part of
+/// after them all.
+pub(crate) fn survivors(took: &[(FaceId, FaceId)]) -> BTreeMap<FaceId, FaceId> {
+    let mut into = BTreeMap::new();
+    for &(absorbed, survivor) in took.iter().rev() {
+        let last = into.get(&survivor).copied().unwrap_or(survivor);
+        into.insert(absorbed, last);
+    }
+    into
+}
+
 /// [`Merged`] from `draft`, whose merges took each face of `took` into the one beside it, in
 /// order; `None` where it does not finish or nothing was merged.
 pub(crate) fn finished(
@@ -381,12 +387,8 @@ pub(crate) fn finished(
     cx: &Cx<'_>,
 ) -> Option<Merged> {
     let (body, changes) = draft.finish(cx.doc).ok()?;
-    let kept = |f: FaceId| {
-        took.iter().fold(
-            f,
-            |f, &(absorbed, survivor)| if f == absorbed { survivor } else { f },
-        )
-    };
+    let into = survivors(took);
+    let kept = |f: FaceId| into.get(&f).copied().unwrap_or(f);
     let face = kept(took.last()?.1);
     let asks = asks
         .iter()

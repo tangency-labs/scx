@@ -582,9 +582,9 @@ const DIFFERS: [(&str, &str); 62] = [
 ///   rows): the solid's own prism, uprights and straight lengths, and at each such corner the
 ///   corner's ball rolled on along the crease of the larger rounds
 ///   (`scx_testkit::tight_corner::holds`), which slices of the space the ball leaves agree with to
-///   2e-8. The pin's patch there is no ball's (bug:pin-tight-corner-not-a-ball). With the pin
+///   2e-8. The pin's patch there was no ball's until its #42251 (repin c44). With that
 ///   patch's closed form `R ((R^2 - r^2) tan(t / 2) + r^2 t / 2) / 3` at a turn `t` in its place each
-///   sum gives the pin's recorded volume to 3e-11 mm3, so nothing else of the shape differs. They are
+///   sum gives the volume the pin had before to 3e-11 mm3, so nothing else of the shape differs. They are
 ///   the wedges, the pocket and the notched prism of
 ///   `same_convexity_valence3_unequal_radii_exact_corners`, the #17346 block and pockets, #11429's
 ///   prism and #15487's plates (whose `expected` volumes are the pin patch's).
@@ -3215,7 +3215,8 @@ fn pin_tests_fillets_progress() {
 /// bit the same run after run in one process, and the same on one worker as on several running
 /// it at once. (First asked of `pt-2ed1184276428415`, whose stall text moved between two bless
 /// runs by a code change, PF2346's settled creeping leg, not a varying march; since row PF7410
-/// that one is refused too large, at the pin's own fit.)
+/// that one is refused too large, at the pin's own fit. Since #4037 this one is too, as the pin
+/// refuses it: its march still stalls, sooner, and the refusal names the size that fits.)
 #[test]
 fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
     let cs = calls_in(&pt_corpus(), |n| n == "pt-13a20d764d5c5b14");
@@ -3225,7 +3226,7 @@ fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
     for c in &cs {
         let first = guarded(|| scx_run(c));
         assert!(
-            matches!(first, Land::Unsupported(_)) && first.why().contains("trace_stalled"),
+            matches!(first, Land::Refused(_)) && first.why().contains("blend_too_large"),
             "{}#{} lands {} {}",
             c.case,
             c.index,
@@ -3258,6 +3259,46 @@ fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
                 c.case, c.index
             );
         }
+    }
+}
+
+/// A march stalls where its ball has no place left (#2399): there the plane of the section touches
+/// the curve of the ball's centres, and the feet move without bound toward that place. Steps read
+/// over the knot's one span crept to a stall about 4e-5 before it, 1.1e-3 mm, where the ball has a
+/// place on either side.
+/// - `pt-13a20d764d5c5b14`: a ball of 2 rolls up a plane that falls by 3.8 over 32 and inside a
+///   cylinder of 3 whose axis is at z = 4. Its centre stands 2 over the plane and 1 off the axis,
+///   so it is highest 1 over the axis. The ball turns back there, at 0.2069 of the edge, and since
+///   #4037 the look ahead says so before the march stalls: the round is refused as too large.
+/// - `pt-2ed1184276428415`: a ball of 4 rolls inside a cylinder of 5 along an ellipse of half axes
+///   `a = 35.92648267163861` and 5, on a plane whose normal's z is 0.1391731009600654. Its centres
+///   are an ellipse of a fifth the size, 28.46 further along the long axis: with `s` its
+///   parameter, `tan s tan t = -(5 / a)^2` and the centre at `s` lies in the section at `t`. The
+///   parameter is that pair's, solved outside scx by bisection.
+#[test]
+fn a_stalled_march_gets_to_where_its_ball_has_no_place_left() {
+    for c in &calls_in(&pt_corpus(), |n| n == "pt-13a20d764d5c5b14") {
+        let land = guarded(|| scx_run(c));
+        assert!(
+            matches!(land, Land::Refused(_)) && land.why().contains("blend_too_large"),
+            "{}: {} {}",
+            c.case,
+            land.category(),
+            land.why()
+        );
+    }
+    let (case, last, within) = ("pt-2ed1184276428415", -0.922_424_108_934_942, 1e-7);
+    for c in &calls_in(&pt_corpus(), |n| n == case) {
+        let land = guarded(|| scx_run(c));
+        let why = land.why();
+        let t = why
+            .split_once("stalls at t = ")
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .and_then(|(t, _)| t.parse::<f64>().ok());
+        assert!(
+            t.is_some_and(|t| (t - last).abs() < within),
+            "{case}: the last place is at {last}: {why}"
+        );
     }
 }
 

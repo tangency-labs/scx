@@ -20,7 +20,7 @@ use scx_p21::{Exchange, Instance, Param};
 use super::Recognize;
 use crate::LocalSplineFault as Fault;
 use basis::{Axis, Grid};
-pub(crate) use locals::{Locals, surface_below};
+pub(crate) use locals::{Given, Locals, surface_below};
 
 mod basis;
 mod locals;
@@ -126,8 +126,15 @@ pub(crate) fn remaining<'a>(rec: &'a mut Recognize<'_>, moved: f64) -> Recognize
         let left = (rec.accuracy.length().mm() - moved).next_down().max(0.0);
         Accuracy::new(Length::from_mm(left)).unwrap_or(Accuracy::ZERO)
     };
+    let kind = if moved == 0.0 {
+        rec.kind
+    } else {
+        (rec.kind - moved).next_down().max(0.0)
+    };
     Recognize {
         accuracy,
+        kind,
+        rims: rec.rims.clone(),
         hull: rec.hull.as_deref_mut(),
         budget: rec.budget,
         stop: rec.stop,

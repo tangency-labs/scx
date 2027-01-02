@@ -2328,31 +2328,11 @@ fn connected(faces: Vec<FaceB>) -> Vec<Vec<FaceB>> {
     let mut first: BTreeMap<usize, usize> = BTreeMap::new();
     for (fi, f) in faces.iter().enumerate() {
         for &(e, _) in f.loops.iter().flatten() {
-            let other = *first.entry(e).or_insert(fi);
-            let (a, b) = (
-                union_find::root(&mut parent, fi),
-                union_find::root(&mut parent, other),
-            );
-            if let Some(x) = parent.get_mut(a) {
-                *x = b;
-            }
+            union_find::join(&mut parent, fi, *first.entry(e).or_insert(fi));
         }
     }
-    let roots: Vec<usize> = (0..faces.len())
-        .map(|i| union_find::root(&mut parent, i))
-        .collect();
-    let mut slot: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut out: Vec<Vec<FaceB>> = Vec::new();
-    for (f, r) in faces.into_iter().zip(roots) {
-        let k = *slot.entry(r).or_insert_with(|| {
-            out.push(Vec::new());
-            out.len() - 1
-        });
-        if let Some(g) = out.get_mut(k) {
-            g.push(f);
-        }
-    }
-    out
+    // By their first face: each group's root is its least face, so in root order.
+    union_find::groups(&mut parent, faces.into_iter().enumerate())
 }
 
 /// The trimmed surfaces `seqs` sewn into shells: solids where a shell closes, surface models
@@ -2640,5 +2620,37 @@ mod tests {
             [0.1, 0.7, 0.3, 0.0],
         ]);
         assert_eq!((flat.mirrors(), flat.scale()), (false, 0.0));
+    }
+
+    /// Faces that share an edge, directly or through others, are one group, the groups by their
+    /// first face and each in file order. Face 3 meets face 0 first and face 2 after, so the two
+    /// are joined through it, and face 1 between them stays by itself.
+    #[test]
+    fn faces_joined_through_a_later_one_come_by_their_first() {
+        // each face by the edges it shares, after a loop of its own that tells which it is
+        let groups = |shared: &[&[usize]]| -> Vec<Vec<usize>> {
+            let face = |(i, on): (usize, &&[usize])| FaceB {
+                surface: Arc::new(Surface::Plane {
+                    position: placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                }),
+                sense: true,
+                loops: vec![
+                    vec![(100 + i, true)],
+                    on.iter().map(|&e| (e, true)).collect(),
+                ],
+                colour: None,
+            };
+            connected(shared.iter().enumerate().map(face).collect())
+                .iter()
+                .map(|g| g.iter().map(|f| f.loops[0][0].0 - 100).collect())
+                .collect()
+        };
+        assert_eq!(
+            groups(&[&[0], &[], &[1], &[0, 1]]),
+            [vec![0, 2, 3], vec![1]]
+        );
+        assert_eq!(groups(&[&[0], &[1], &[0], &[1]]), [[0, 2], [1, 3]]);
+        assert_eq!(groups(&[&[], &[], &[]]), [[0], [1], [2]]);
+        assert!(groups(&[]).is_empty());
     }
 }

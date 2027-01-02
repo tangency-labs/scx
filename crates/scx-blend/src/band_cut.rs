@@ -136,9 +136,9 @@ pub(crate) fn whole_mouth(
 ) -> Result<crate::Blended, InsertError> {
     stop.check().map_err(|_| InsertError::Stopped)?;
     let blend = match built {
-        // A build that fails in any way leaves the sampled answer standing. Only a stop and
-        // a spent budget are answers of their own.
-        Err(e) if !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
+        // A build that fails leaves the sampled answer standing, unless its error is final
+        // ([`InsertError::is_final`]): that is an answer of its own.
+        Err(e) if !e.is_final() => {
             return Err(cut.unwrap_or(e));
         }
         other => other?,
@@ -196,8 +196,31 @@ fn parted(
     Ok(Some(InsertError::too_large(rim, 0.0)))
 }
 
-/// `made`, the chamfer of [`closed_mouth`]'s rim on `given`, each point at which it touches itself
-/// and `given` did not said ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched)). Asked of
+/// Whether `asks` are three to six whole circles, as the crease trim cuts together (#649): from both ends
+/// of a low disc and of its bore the cuts may leave the thin wall between them holding at one point.
+fn many_rims(body: &Brep, asks: &[BlendAsk]) -> bool {
+    let whole = |e: &EdgeId| {
+        body.edge(*e).is_some_and(|e| {
+            let [a, b] = e.ends();
+            a == b
+                && matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                )
+        })
+    };
+    let most = crate::crease::MOST_RIMS;
+    asks.len() <= most
+        && (3..=most).contains(&asks.iter().map(|a| a.edges.len()).sum::<usize>())
+        && asks.iter().flat_map(|a| &a.edges).all(whole)
+}
+
+/// `made`, the chamfer of [`closed_mouth`]'s rim on `given` or the blends of [`many_rims`], each point at
+/// which it touches itself and `given` did not said
+/// ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched)). Asked of
 /// the finished operation, as a route that edits the body first drops what its steps say. `spent` is
 /// the operation's work before this.
 pub(crate) fn touches_said(
@@ -207,7 +230,7 @@ pub(crate) fn touches_said(
     spent: u64,
     cx: &mut Cx<'_>,
 ) -> Result<crate::Blended, InsertError> {
-    if closed_mouth(given, asks).is_none() {
+    if closed_mouth(given, asks).is_none() && !many_rims(given, asks) {
         return Ok(made);
     }
     let mut budget = cx.budget();
@@ -452,6 +475,20 @@ fn judge(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
+    licences: (Option<&Licence<'_>>, Option<&Licence<'_>>),
+) -> Result<Option<InsertError>, InsertError> {
+    let mut budget = cx.budget();
+    crate::balance::noted(&mut budget, cx, |budget, cx| {
+        judge_on(body, asks, budget, cx, licences)
+    })
+}
+
+/// [`judge`] on `budget`, to which it charges all it does.
+fn judge_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
     (licence, solve): (Option<&Licence<'_>>, Option<&Licence<'_>>),
 ) -> Result<Option<InsertError>, InsertError> {
     // perf: 32 station solves and judgements per asked convex edge on every convex blend,
@@ -463,7 +500,6 @@ fn judge(
     // 22.4M -> 6.9M against the pin's 7.8M, one round 11.4M -> 3.6M (pin 4.5M). Not yet
     // tried: one solve per chain instead of per station, crossings against the edges near
     // the band only.
-    let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
     let mut asked: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
     for (a, ask) in asks.iter().enumerate() {
@@ -486,7 +522,7 @@ fn judge(
     let mut all: Vec<Sections> = Vec::new();
     for (a, ask) in asks.iter().enumerate() {
         for &e in &ask.edges {
-            if let Some(s) = j.sections(a, e, &mut budget)? {
+            if let Some(s) = j.sections(a, e, budget)? {
                 all.push(s);
             }
         }
@@ -505,10 +541,10 @@ fn judge(
                 && let Some(v) = end_vertex(body, e, end)
                 && let Some(kept) = beyond.get_mut(end)
             {
-                *kept = j.kept_beyond(e, v, &mut budget)?;
+                *kept = j.kept_beyond(e, v, budget)?;
             }
         }
-        if let Some(fits) = j.cut_of(&mut s, beyond, &mut budget)?
+        if let Some(fits) = j.cut_of(&mut s, beyond, budget)?
             && worst.is_none_or(|(_, w)| fits < w)
         {
             worst = Some((e, fits));

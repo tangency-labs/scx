@@ -31,8 +31,9 @@
 // the pin bisects an isolated root from the whole piece (64 de Casteljau evaluations at
 // most), `simple_root` refines it by safeguarded Newton in O(n) a step, certifies it by
 // de Casteljau's signs four units in the last place either side, and bisects between those
-// to rounding, falling back to the pin's bisection where either step fails. The place moves
-// only where the pin's 64 halvings stop short of rounding (a root within about 5e-4 of
+// to rounding, falling back to the pin's bisection where either step fails, then halving the
+// count of floats left until two neighbouring ones are (62 more at most). The place moves only
+// where the pin's 64 halvings stop short of rounding (a root within about 5e-4 of
 // the piece's start) or the sign of de Casteljau's value changes more than once near the
 // root; the difftest judges those against the exact polynomial (`bern_roots`).
 //! Tensor-product Bernstein polynomials on the unit square: the exact algebra the offset
@@ -116,7 +117,7 @@ const fn invalid(reason: Invalid) -> NumError {
 }
 
 /// [`Bernstein2::mul_within`] of two bicubics scaled by their binomials
-/// ([`Bernstein2::bicubic`]): the same sums in the same order as [`accumulate`] (`a`'s row,
+/// ([`Bernstein2::bicubic`]): the same sums in the same order as [`accumulate_any`] (`a`'s row,
 /// `b`'s row, `a`'s column), in arrays of the known sizes, then over the product's
 /// binomials; the coefficients row by row (row SD157: the patches a NURBS inversion bounds
 /// are bicubic, and the general loop's slices and allocations were most of its work).
@@ -145,21 +146,22 @@ fn bicubic_product(a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]) -> Vec<f64> {
     flat
 }
 
-/// [`Bernstein2::mul_within`]'s sums for `other`'s rows `N` long: `a`'s rows `wa` long into
-/// `out`'s `w` long, each coefficient's terms in `a`'s order (`a`'s row, then its column).
-fn accumulate<const N: usize>(a: &[f64], b: &[f64], (wa, w): (usize, usize), out: &mut [f64]) {
-    if wa == 0 {
-        return;
-    }
-    for (ia, ra) in a.chunks_exact(wa).enumerate() {
-        for (ib, rb) in b.as_chunks::<N>().0.iter().enumerate() {
-            let row = (ia + ib) * w;
-            let Some(dst) = out.get_mut(row..row + w) else {
-                continue;
-            };
-            for (ja, &x) in ra.iter().enumerate() {
-                let Some(slots) = dst
-                    .get_mut(ja..ja + N)
+/// [`Bernstein2::mul_within`]'s sums for `b`'s rows `N` long: `a`'s coefficients times their
+/// binomials, each times all of `b` (scaled already), into `out`'s rows `w` long. The terms of
+/// a coefficient of the product come in `a`'s order, row by row.
+// perf: `b`'s rows run inside `a`'s columns. With these two loops the other way round, a run
+// of `out` overlaps the run written just before it, and its read waits for that write.
+// Inlined, the loops lose that the slices are apart, and take up to 1.7 times as long.
+#[inline(never)]
+fn accumulate<const N: usize>(a: &Bernstein2, b: &[f64], w: usize, out: &mut [f64]) {
+    let (bu, bv) = (binomials(a.du), binomials(a.dv));
+    for (ia, (ra, &bi)) in a.rows().zip(bu).enumerate() {
+        for (ja, (&x, &bj)) in ra.iter().zip(bv).enumerate() {
+            let x = x * bi * bj;
+            for (ib, rb) in b.as_chunks::<N>().0.iter().enumerate() {
+                let at = (ia + ib) * w + ja;
+                let Some(slots) = out
+                    .get_mut(at..at + N)
                     .and_then(|s| <&mut [f64; N]>::try_from(s).ok())
                 else {
                     continue;
@@ -172,7 +174,9 @@ fn accumulate<const N: usize>(a: &[f64], b: &[f64], (wa, w): (usize, usize), out
     }
 }
 
-/// [`accumulate`] for `other`'s rows of any length `wb`.
+/// [`accumulate`] for `b`'s rows of any length `wb` and `a`'s rows `wa` long, `a` scaled too.
+// perf: `b`'s rows run outside `a`'s columns here, as these rows are long: the wait for the
+// run before is then a small part, and all of `b` at each column would leave the first cache.
 fn accumulate_any(a: &[f64], b: &[f64], (wa, wb, w): (usize, usize, usize), out: &mut [f64]) {
     if wa == 0 || wb == 0 {
         return;
@@ -454,36 +458,34 @@ impl Bernstein2 {
                 return Self::new_within(du, dv, bicubic_product(&a, &b), bound);
             }
         }
-        // each factor's coefficients times their binomials, once: `(c C(du, i)) C(dv, j)`,
-        // the same products in the same order as scaling at every use, so the same bits
-        // (into one allocation of the known size: collected from a flattened iterator it
-        // grew by reallocation, about a sixth of the product's work, SD48)
-        // (each binomial row read once, the same values as `binomial`)
+        // a factor's coefficients times their binomials: `(c C(du, i)) C(dv, j)`
         let scaled = |f: &Self| -> Vec<f64> {
             let (bu, bv) = (binomials(f.du), binomials(f.dv));
-            let mut out = Vec::with_capacity(f.c.len());
-            for (r, &bi) in f.rows().zip(bu) {
-                out.extend(r.iter().zip(bv).map(|(&x, &bj)| x * bi * bj));
+            let mut out = f.c.clone();
+            for (row, &bi) in out.chunks_mut(f.dv + 1).zip(bu) {
+                for (x, &bj) in row.iter_mut().zip(bv) {
+                    *x = *x * bi * bj;
+                }
             }
             out
         };
-        let a = scaled(self);
-        // a square's factors are one: scaled once
-        let b_own;
-        let b = if core::ptr::eq(self, other) {
-            &a
-        } else {
-            b_own = scaled(other);
-            &b_own
-        };
         let (wa, wb, w) = (self.dv + 1, other.dv + 1, dv + 1);
+        let b = scaled(other);
         let mut out = vec![0.0; (du + 1) * w];
         match wb {
-            2 => accumulate::<2>(&a, b, (wa, w), &mut out),
-            3 => accumulate::<3>(&a, b, (wa, w), &mut out),
-            4 => accumulate::<4>(&a, b, (wa, w), &mut out),
-            5 => accumulate::<5>(&a, b, (wa, w), &mut out),
-            _ => accumulate_any(&a, b, (wa, wb, w), &mut out),
+            2 => accumulate::<2>(self, &b, w, &mut out),
+            3 => accumulate::<3>(self, &b, w, &mut out),
+            4 => accumulate::<4>(self, &b, w, &mut out),
+            5 => accumulate::<5>(self, &b, w, &mut out),
+            6 => accumulate::<6>(self, &b, w, &mut out),
+            7 => accumulate::<7>(self, &b, w, &mut out),
+            8 => accumulate::<8>(self, &b, w, &mut out),
+            9 => accumulate::<9>(self, &b, w, &mut out),
+            10 => accumulate::<10>(self, &b, w, &mut out),
+            11 => accumulate::<11>(self, &b, w, &mut out),
+            12 => accumulate::<12>(self, &b, w, &mut out),
+            13 => accumulate::<13>(self, &b, w, &mut out),
+            _ => accumulate_any(&scaled(self), &b, (wa, wb, w), &mut out),
         }
         let (bu, bv) = (binomials(du), binomials(dv));
         for (row, &bi) in out.chunks_mut(w).zip(bu) {
@@ -706,11 +708,8 @@ impl Bernstein2 {
     /// reparametrised to `[0, 1]` (de Casteljau).
     #[must_use]
     pub fn split_v(&self, t: f64) -> (Self, Self) {
-        let mut left = Vec::with_capacity(self.c.len());
-        let mut right = Vec::with_capacity(self.c.len());
-        for row in self.rows() {
-            split_1d_into(row, t, &mut left, &mut right);
-        }
+        let (mut left, mut right) = (self.c.clone(), self.c.clone());
+        halve_rows(&mut left, &mut right, self.dv + 1, t);
         (
             Self {
                 du: self.du,
@@ -725,30 +724,11 @@ impl Bernstein2 {
         )
     }
 
-    /// The two halves split at `t` of the first parameter: [`split_1d_into`]'s levels run
-    /// on whole rows, each coefficient by the same arithmetic as down its column, so the
-    /// same bits as splitting the transpose along `v`.
+    /// The two halves split at `t` of the first parameter, each reparametrised to `[0, 1]`.
     #[must_use]
     pub fn split_u(&self, t: f64) -> (Self, Self) {
-        let w = self.dv + 1;
-        let mut left = Vec::with_capacity(self.c.len());
-        let mut right = self.c.clone();
-        for k in 0..=self.du {
-            if k > 0 {
-                for i in 0..=self.du - k {
-                    for j in 0..w {
-                        let (a, b) = (
-                            right.get(i * w + j).copied().unwrap_or(0.0),
-                            right.get((i + 1) * w + j).copied().unwrap_or(0.0),
-                        );
-                        if let Some(x) = right.get_mut(i * w + j) {
-                            *x = (1.0 - t) * a + t * b;
-                        }
-                    }
-                }
-            }
-            left.extend_from_slice(right.get(..w).unwrap_or(&[]));
-        }
+        let (mut left, mut right) = (self.c.clone(), self.c.clone());
+        halve_columns(&mut left, &mut right, self.dv + 1, t);
         (
             Self {
                 du: self.du,
@@ -811,39 +791,7 @@ impl Bernstein2 {
     /// the answer undecided unless another refutes.
     #[must_use]
     pub fn nonneg(&self, eps: f64, depth: usize) -> Nonneg {
-        let c = &self.c;
-        let last = c.len().saturating_sub(1);
-        let corners = [0, self.dv, self.du * (self.dv + 1), last];
-        if corners.iter().any(|&i| c.get(i).is_some_and(|&x| x < -eps)) {
-            return Nonneg::Refuted;
-        }
-        // the first least coefficient by `<`
-        let least =
-            c.iter().skip(1).fold(
-                c.first().copied().unwrap_or(0.0),
-                |m, &x| {
-                    if x < m { x } else { m }
-                },
-            );
-        if least >= -eps {
-            return Nonneg::Proved;
-        }
-        let Some(depth) = depth.checked_sub(1) else {
-            return Nonneg::Undecided;
-        };
-        let (low, high) = self.split_u(0.5);
-        let mut out = Nonneg::Proved;
-        for half in [low, high] {
-            let (a, b) = half.split_v(0.5);
-            for piece in [a, b] {
-                match piece.nonneg(eps, depth) {
-                    Nonneg::Refuted => return Nonneg::Refuted,
-                    Nonneg::Undecided => out = Nonneg::Undecided,
-                    Nonneg::Proved => {}
-                }
-            }
-        }
-        out
+        nonneg(&self.c, self.dv + 1, eps, depth)
     }
 
     /// The determinant of a 3 x 3 matrix of polynomials, by its first row:
@@ -961,32 +909,85 @@ impl Algebra for Bernstein2 {
     }
 }
 
-/// de Casteljau's halves of the Bernstein coefficients `c` at `t`.
-fn split_1d_into(c: &[f64], t: f64, left: &mut Vec<f64>, right: &mut Vec<f64>) {
-    // The levels run in place over the right half's slots: level `k` writes its values over
-    // the first `n - k`, so the slot `n - 1 - k` keeps level `k`'s last value, which is the
-    // right half's coefficient there; the left half takes each level's first. Each value is
-    // `(1 - t) a + t b` of the level before, as a level built anew from it.
-    let start = right.len();
-    right.extend_from_slice(c);
-    let Some(w) = right.get_mut(start..) else {
-        return;
+/// [`Bernstein2::nonneg`] of the coefficients `c`, the rows `w` long.
+fn nonneg(c: &[f64], w: usize, eps: f64, depth: usize) -> Nonneg {
+    let last = c.len().saturating_sub(1);
+    let corners = [0, w - 1, c.len().saturating_sub(w), last];
+    if corners.iter().any(|&i| c.get(i).is_some_and(|&x| x < -eps)) {
+        return Nonneg::Refuted;
+    }
+    // the first least coefficient by `<`
+    let least = c.iter().skip(1).fold(
+        c.first().copied().unwrap_or(0.0),
+        |m, &x| {
+            if x < m { x } else { m }
+        },
+    );
+    if least >= -eps {
+        return Nonneg::Proved;
+    }
+    let Some(depth) = depth.checked_sub(1) else {
+        return Nonneg::Undecided;
     };
-    let n = w.len();
-    for k in 0..n {
-        if k > 0 {
-            for i in 0..n - k {
-                let (a, b) = (
-                    w.get(i).copied().unwrap_or(0.0),
-                    w.get(i + 1).copied().unwrap_or(0.0),
-                );
-                if let Some(x) = w.get_mut(i) {
-                    *x = (1.0 - t) * a + t * b;
-                }
+    let (mut low, mut high, mut left) = (c.to_vec(), c.to_vec(), c.to_vec());
+    halve_columns(&mut low, &mut high, w, 0.5);
+    let mut out = Nonneg::Proved;
+    for right in [&mut low, &mut high] {
+        halve_rows(&mut left, right, w, 0.5);
+        for piece in [&left, &*right] {
+            match nonneg(piece, w, eps, depth) {
+                Nonneg::Refuted => return Nonneg::Refuted,
+                Nonneg::Undecided => out = Nonneg::Undecided,
+                Nonneg::Proved => {}
             }
         }
-        if let Some(&first) = w.first() {
-            left.push(first);
+    }
+    out
+}
+
+/// de Casteljau's halves at `t` of each row of `right`, the rows `w` long: `right` becomes the
+/// upper halves, `left` (of the same length, its values not read) the lower ones.
+fn halve_rows(left: &mut [f64], right: &mut [f64], w: usize, t: f64) {
+    // The levels run in place over a row of `right`: level `k` writes its values over the first
+    // `w - k`, so the slot `w - 1 - k` keeps level `k`'s last value, which is the upper half's
+    // coefficient there; the lower half takes each level's first. Each value is
+    // `(1 - t) a + t b` of the level before.
+    let s = 1.0 - t;
+    for (low, row) in left.chunks_mut(w).zip(right.chunks_mut(w)) {
+        for (k, slot) in low.iter_mut().enumerate() {
+            if k > 0 {
+                let level = row.get_mut(..w - k + 1).unwrap_or(&mut []);
+                for i in 1..level.len() {
+                    if let Some([a, b]) = level.get_mut(i - 1..=i) {
+                        *a = s * *a + t * *b;
+                    }
+                }
+            }
+            *slot = row.first().copied().unwrap_or(0.0);
+        }
+    }
+}
+
+/// [`halve_rows`] of each column of `right`: the same levels run on whole rows, each
+/// coefficient by the same arithmetic as along a row.
+fn halve_columns(left: &mut [f64], right: &mut [f64], w: usize, t: f64) {
+    let s = 1.0 - t;
+    let mut len = right.len();
+    for (k, low) in left.chunks_mut(w).enumerate() {
+        if k > 0 {
+            let mut rows = right.get_mut(..len).unwrap_or(&mut []).chunks_mut(w);
+            if let Some(mut a) = rows.next() {
+                for b in rows {
+                    for (x, &y) in a.iter_mut().zip(&*b) {
+                        *x = s * *x + t * y;
+                    }
+                    a = b;
+                }
+            }
+            len -= w;
+        }
+        for (slot, &x) in low.iter_mut().zip(&*right) {
+            *slot = x;
         }
     }
 }
@@ -1669,37 +1670,62 @@ const CERTIFICATE_ULPS: usize = 4;
 /// ([`CERTIFICATE_ULPS`]) and bisected between those two to rounding. Where the refinement
 /// gives up or the certificate fails, bisection from the whole of `[0, 1]`. Either way the
 /// place returned lies between two adjacent values at which [`eval_1d`] has the sign of
-/// `first` and not (or the 64 halvings' limit).
+/// `first` and not.
 fn simple_root(c: &[f64], first: f64) -> f64 {
     let mut scratch = Vec::with_capacity(c.len());
+    simple_root_by(c, first, |t| eval_1d(c, t, &mut scratch))
+}
+
+/// [`simple_root`], with the value of `c` at a place given by `value`, which it asks at most
+/// `2 + PIN_HALVINGS + 62` times.
+fn simple_root_by(c: &[f64], first: f64, mut value: impl FnMut(f64) -> f64) -> f64 {
+    let mut side = |t: f64| (value(t) > 0.0) == (first > 0.0);
     if let Some(x) = newton_root(c, first) {
         let (mut a, mut b) = (x, x);
         for _ in 0..CERTIFICATE_ULPS {
             a = a.next_down().max(0.0);
             b = b.next_up().min(1.0);
         }
-        let side = |v: f64| (v > 0.0) == (first > 0.0);
-        if side(eval_1d(c, a, &mut scratch)) && !side(eval_1d(c, b, &mut scratch)) {
-            return bisect(c, first, a, b, &mut scratch);
+        if side(a) && !side(b) {
+            return bisect(c, a, b, side);
         }
     }
-    bisect(c, first, 0.0, 1.0, &mut scratch)
+    bisect(c, 0.0, 1.0, side)
 }
 
-/// Bisection of `[a, b]`, at whose ends `c` has the sign of `first` and not, to rounding
-/// (or 64 halvings): the midpoint of the last bracket.
-fn bisect(c: &[f64], first: f64, mut a: f64, mut b: f64, scratch: &mut Vec<f64>) -> f64 {
-    for _ in 0..64 {
+/// The halvings by value [`bisect`] takes first, all the pin takes.
+const PIN_HALVINGS: usize = 64;
+
+/// Bisection of `[a, b]` in `[0, 1]`, at whose ends `side` (whether `c` has the sign of its
+/// first coefficient there) is true and false, to rounding, however near 0 the root is: the
+/// midpoint of the last bracket, two neighbouring numbers.
+fn bisect(c: &[f64], mut a: f64, mut b: f64, mut side: impl FnMut(f64) -> bool) -> f64 {
+    for _ in 0..PIN_HALVINGS {
         let m = 0.5 * (a + b);
         if !(m > a && m < b) {
             break;
         }
-        let value = eval_1d(c, m, scratch);
-        if (value > 0.0) == (first > 0.0) {
+        if side(m) {
             a = m;
         } else {
             b = m;
         }
+    }
+    // Coefficients that are not finite have no root to come nearer to.
+    if c.iter().all(|x| x.is_finite()) {
+        // Numbers from 0 up are ordered as their bit patterns are, so the middle pattern halves how
+        // many numbers are left, where the middle value takes a halving for each power of two on
+        // the way to 0. `[0, 1]` holds fewer than 2^62: at most 62 halvings.
+        let (mut low, mut high) = (a.to_bits(), b.to_bits());
+        while high.saturating_sub(low) > 1 {
+            let middle = low + (high - low) / 2;
+            if side(f64::from_bits(middle)) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        (a, b) = (f64::from_bits(low), f64::from_bits(high));
     }
     0.5 * (a + b)
 }
@@ -1811,4 +1837,43 @@ fn bernstein_halves(c: &[f64]) -> (Vec<f64>, Vec<f64>) {
     }
     right.reverse();
     (left, right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A root far below the pin's 64 halvings is found to its own digits in at most 128 values of
+    /// the polynomial. One coefficient of -1e-300 and `n` of 1: the root is
+    /// `1 - (1 + 1e-300)^(-1/n)`, which is `1e-300 / n` to a part in 1e300.
+    #[test]
+    fn a_root_very_near_the_start_takes_a_bounded_number_of_values() {
+        for degree in [64_u32, 128] {
+            for sign in [1.0, -1.0] {
+                let mut c = vec![sign; degree as usize + 1];
+                if let Some(first) = c.first_mut() {
+                    *first = -1e-300 * sign;
+                }
+                let mut asked = 0;
+                let mut scratch = Vec::new();
+                let place = simple_root_by(&c, -sign, |t| {
+                    asked += 1;
+                    eval_1d(&c, t, &mut scratch)
+                });
+                assert!(asked <= 128, "degree {degree}, sign {sign}: {asked} values");
+                let root = 1e-300 / f64::from(degree);
+                assert!(
+                    (place - root).abs() <= 1e-14 * root,
+                    "degree {degree}, sign {sign}: {place:e} for {root:e}"
+                );
+                let none = RootLimits {
+                    depth: 0,
+                    subdivisions: 0,
+                };
+                let found = bernstein_roots(&c, 0.0, 1.0, none);
+                assert!(found.isolated, "degree {degree}, sign {sign}");
+                assert_eq!(found.places, [place], "degree {degree}, sign {sign}");
+            }
+        }
+    }
 }

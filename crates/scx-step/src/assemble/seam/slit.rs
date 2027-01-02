@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, CurveError};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -40,7 +40,9 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Aim, Pole, Sphere, Surface, curve_curve_gap, pcurve_of};
+use scx_surface::{
+    Aim, GapError, Pole, Short, Sphere, Surface, SurfaceError, curve_curve_gap, pcurve_of,
+};
 
 use super::{
     Assembler, BLOCK, EdgeIn, Result, STEPS, Steps, Work, poles, reversed, revolution, seam_curve,
@@ -360,7 +362,7 @@ impl Assembler<'_> {
             }
             Surface::Sphere(s) => match self.meridian_slit(entity, &path, s, work)? {
                 Some(m) => (Some(m), None),
-                None => match self.seated(&path, s, work) {
+                None => match self.seated(&path, s, work)? {
                     Some(seat) => (
                         self.meridian_slit(entity, &path, &seat, work)?,
                         Some(Surface::Sphere(seat)),
@@ -414,17 +416,29 @@ impl Assembler<'_> {
 
     /// Whether edge `x` (not a circle, or a circle off the centre) lies on `circle` over `[0, over]` within the
     /// allowance ([`Self::lies_along`]).
-    fn lies_on(&self, x: &EdgeIn, circle: &Circle, over: f64, work: &mut Work<'_>) -> bool {
-        Extent1d::new(0.0, over)
-            .is_some_and(|arc| self.lies_along(x, &Curve::Circle(*circle), &arc, work))
+    fn lies_on(&self, x: &EdgeIn, circle: &Circle, over: f64, work: &mut Work<'_>) -> Result<bool> {
+        Extent1d::new(0.0, over).map_or(Ok(false), |arc| {
+            self.lies_along(x, &Curve::Circle(*circle), &arc, work)
+        })
     }
 
     /// Whether edge `x` lies on `line` over `over` within the allowance: certified, by the
-    /// one-sided distance from it to that run ([`curve_curve_gap`]). A distance that does not
-    /// decide is not on it.
-    fn lies_along(&self, x: &EdgeIn, line: &Curve, over: &Extent1d, work: &mut Work<'_>) -> bool {
+    /// one-sided distance from it to that run ([`curve_curve_gap`]). A distance that rounding leaves
+    /// open about the allowance is not on it, as one just past it is not.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`] where the budget or the stop ended
+    /// the search: nothing is known of the edge then.
+    fn lies_along(
+        &self,
+        x: &EdgeIn,
+        line: &Curve,
+        over: &Extent1d,
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
         let reach = self.allowance();
-        curve_curve_gap(
+        let gap = curve_curve_gap(
             &x.curve,
             &x.interval,
             line,
@@ -432,8 +446,19 @@ impl Assembler<'_> {
             Aim::Against(reach),
             work.budget,
             work.stop,
-        )
-        .is_ok_and(|b| b.exceeds(reach) == Some(false))
+        );
+        match gap {
+            Ok(b) => Ok(b.exceeds(reach) == Some(false)),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => Err(BuildError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(BuildError::Cancelled),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Whether the vertex `v` is at `p`, within the allowance.
@@ -556,17 +581,25 @@ impl Assembler<'_> {
         };
         let reach = self.allowance();
         // Each edge on the circle: a circle in closed form, another curve certified.
-        let along = |s: &Self, k: &Ring, work: &mut Work<'_>| {
-            path.iter().all(|&(e, _)| {
-                s.edge_in(e).is_some_and(|x| match &x.curve {
-                    Curve::Circle(_) => k.holds(&x.curve, reach),
-                    _ => k.circle(pa).is_some_and(|c| s.lies_on(x, &c, TAU, work)),
-                })
-            })
+        let along = |s: &Self, k: &Ring, work: &mut Work<'_>| -> Result<bool> {
+            for &(e, _) in path {
+                let on = match s.edge_in(e).map(|x| (x, &x.curve)) {
+                    Some((_, c @ Curve::Circle(_))) => k.holds(c, reach),
+                    Some((x, _)) => match k.circle(pa) {
+                        Some(c) => s.lies_on(x, &c, TAU, work)?,
+                        None => false,
+                    },
+                    None => false,
+                };
+                if !on {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         };
-        let (circle, other) = if along(self, &tube, work) {
+        let (circle, other) = if along(self, &tube, work)? {
             (tube, ring)
-        } else if along(self, &ring, work) {
+        } else if along(self, &ring, work)? {
             (ring, tube)
         } else {
             return Ok(None);
@@ -633,7 +666,7 @@ impl Assembler<'_> {
         let [south, north] = s.poles().map(|p| p.point);
         let c = s.frame().origin();
         let z = s.frame().z().as_vec();
-        if self.half_meridian(path, s, work).is_none() {
+        if self.half_meridian(path, s, work)?.is_none() {
             return Ok(None);
         }
         let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
@@ -691,25 +724,34 @@ impl Assembler<'_> {
     /// from it. Each edge a circle on that half meridian's circle, its middle on that half and no
     /// pole inside its arc; or another curve on the half meridian from pole to pole (certified).
     /// A path through a pole runs on two halves and is no meridian's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lies_along`].
     pub(super) fn half_meridian(
         &self,
         path: &[(EdgeId, Sense)],
         s: &Sphere,
         work: &mut Work<'_>,
-    ) -> Option<Vec3> {
+    ) -> Result<Option<Vec3>> {
         let (c, z, r) = (s.frame().origin(), s.frame().z().as_vec(), s.radius().mm());
         let [south, north] = s.poles().map(|p| p.point);
         let reach = self.allowance();
         let mut farthest: Option<(f64, Vec3)> = None;
         for &(e, _) in path {
-            let x = self.edge_in(e)?;
+            let Some(x) = self.edge_in(e) else {
+                return Ok(None);
+            };
             let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
             let off = mid - z * mid.dot(z);
             if farthest.is_none_or(|(d, _)| off.length() > d) {
                 farthest = Some((off.length(), off));
             }
         }
-        let radial = farthest.and_then(|(_, off)| off.normalized())?.as_vec();
+        let Some(radial) = farthest.and_then(|(_, off)| off.normalized()) else {
+            return Ok(None);
+        };
+        let radial = radial.as_vec();
         // Started at the south pole, its normal turning it toward the slit.
         let half = Ring {
             centre: c,
@@ -717,25 +759,28 @@ impl Assembler<'_> {
             radius: r,
         };
         for &(e, _) in path {
-            let x = self.edge_in(e)?;
+            let Some(x) = self.edge_in(e) else {
+                return Ok(None);
+            };
             // A circle off the centre (a small circle's arc within the allowance of the
             // meridian) is read as any other curve.
             let Some(k) = (match &x.curve {
                 Curve::Circle(k) if (k.frame().origin() - c).length() <= reach => Some(k),
                 _ => None,
             }) else {
-                if !half
-                    .circle(south)
-                    .is_some_and(|k| self.lies_on(x, &k, core::f64::consts::PI, work))
-                {
-                    return None;
+                let on = match half.circle(south) {
+                    Some(k) => self.lies_on(x, &k, core::f64::consts::PI, work)?,
+                    None => false,
+                };
+                if !on {
+                    return Ok(None);
                 }
                 continue;
             };
             let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
             let on_half = mid.dot(radial) > 0.0;
             if !half.holds(&x.curve, reach) || !on_half {
-                return None;
+                return Ok(None);
             }
             let (lo, hi) = (x.interval.min(), x.interval.max());
             let pad = reach / r;
@@ -744,11 +789,11 @@ impl Assembler<'_> {
                 let at = fmath::atan2(d.dot(k.frame().y().as_vec()), d.dot(k.frame().x().as_vec()));
                 let at = lo + (at - lo).rem_euclid(TAU);
                 if at > lo + pad && at < hi - pad {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
-        Some(radial)
+        Ok(Some(radial))
     }
 
     /// A slit along a meridian of a revolution closed at both ends of its generator (the pin's
@@ -835,7 +880,7 @@ impl Assembler<'_> {
         work: &mut Work<'_>,
     ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
         let reach = self.allowance();
-        let Some((u, column, over)) = self.column_of(path, surface, n, work) else {
+        let Some((u, column, over)) = self.column_of(path, surface, n, work)? else {
             return Ok(None);
         };
         let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
@@ -853,6 +898,8 @@ impl Assembler<'_> {
             };
             match column.invert_within(p, Some(&over), work.budget, work.stop) {
                 Ok(Inversion::Inside(f)) if f.distance <= reach => *v = f.at,
+                Err(CurveError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+                Err(CurveError::Stopped) => return Err(BuildError::Cancelled),
                 _ => return Ok(None),
             }
         }
@@ -864,20 +911,29 @@ impl Assembler<'_> {
     /// `path`: its `u`, that of the first edge's middle's foot brought into the knots, and the
     /// spline's iso curve there over its range. `None` when an edge is not certified within the
     /// allowance of it ([`Self::lies_along`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lies_along`].
     pub(super) fn column_of(
         &self,
         path: &[(EdgeId, Sense)],
         surface: &Surface,
         n: &NurbsSurface<3>,
         work: &mut Work<'_>,
-    ) -> Option<(f64, Curve, Extent1d)> {
+    ) -> Result<Option<(f64, Curve, Extent1d)>> {
         let (ulo, uhi) = n.knot_vector(ParamAxis::U).ends();
         let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
-        let first = self.edge_in(path.first()?.0)?;
+        let Some(first) = path.first().and_then(|&(e, _)| self.edge_in(e)) else {
+            return Ok(None);
+        };
         let mid = first.curve.point(first.interval.mid());
-        let foot = surface
-            .invert(mid, None, None, work.budget, work.stop)
-            .ok()?;
+        let foot = match surface.invert(mid, None, None, work.budget, work.stop) {
+            Ok(foot) => foot,
+            Err(SurfaceError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+            Err(SurfaceError::Stopped) => return Err(BuildError::Cancelled),
+            Err(_) => return Ok(None),
+        };
         let mut u = foot.into_foot().at.x;
         if let Some(period) = n.period(ParamAxis::U) {
             u = ulo + (u - ulo).rem_euclid(period);
@@ -885,14 +941,20 @@ impl Assembler<'_> {
                 u = ulo;
             }
         }
-        let column = Curve::Nurbs(Arc::new(n.iso(ParamAxis::U, u).ok()?));
-        let over = Extent1d::new(lo, hi)?;
+        let (Ok(column), Some(over)) = (n.iso(ParamAxis::U, u), Extent1d::new(lo, hi)) else {
+            return Ok(None);
+        };
+        let column = Curve::Nurbs(Arc::new(column));
         for &(e, _) in path {
-            if !self.lies_along(self.edge_in(e)?, &column, &over, work) {
-                return None;
+            let on = match self.edge_in(e) {
+                Some(x) => self.lies_along(x, &column, &over, work)?,
+                None => false,
+            };
+            if !on {
+                return Ok(None);
             }
         }
-        Some((u, column, over))
+        Ok(Some((u, column, over)))
     }
 
     /// The slit `path` along the meridian `u` of `surface` (a revolution's, or a spline's
@@ -1018,7 +1080,45 @@ impl Assembler<'_> {
     /// Sphere `s` seated on a slit along a great circle off its meridians (the pin's
     /// `seated`): the same sphere with its north pole at the slit's start, its x axis through
     /// the slit's middle, so the great circle is a meridian. `None` when an edge is no great circle of the sphere.
-    fn seated(&self, path: &[(EdgeId, Sense)], s: &Sphere, work: &mut Work<'_>) -> Option<Sphere> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lies_along`].
+    fn seated(
+        &self,
+        path: &[(EdgeId, Sense)],
+        s: &Sphere,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Sphere>> {
+        let c = s.frame().origin();
+        let reach = self.allowance();
+        let Some((great, start)) = self.great_circle(path, s) else {
+            return Ok(None);
+        };
+        // A circle about the centre is compared in closed form; any other curve, a small
+        // circle's arc too, by its certified distance from the great circle.
+        for &(e, _) in path {
+            let on = match self.edge_in(e).map(|x| (x, &x.curve)) {
+                Some((_, curve @ Curve::Circle(k)))
+                    if (k.frame().origin() - c).length() <= reach =>
+                {
+                    great.holds(curve, reach)
+                }
+                Some((x, _)) => match great.circle(start) {
+                    Some(k) => self.lies_on(x, &k, TAU, work)?,
+                    None => false,
+                },
+                None => false,
+            };
+            if !on {
+                return Ok(None);
+            }
+        }
+        Ok(self.turned_onto(path, s))
+    }
+
+    /// The great circle of `s` that the first edge of `path` lies on, if any, and that edge's start.
+    fn great_circle(&self, path: &[(EdgeId, Sense)], s: &Sphere) -> Option<(Ring, Point3)> {
         let (c, r) = (s.frame().origin(), s.radius().mm());
         let reach = self.allowance();
         let &(e, _) = path.first()?;
@@ -1042,20 +1142,12 @@ impl Assembler<'_> {
             normal: n,
             radius: r,
         };
-        // A circle about the centre is compared in closed form; any other curve, a small
-        // circle's arc too, by its certified distance from the great circle.
-        if !path.iter().all(|&(e, _)| {
-            self.edge_in(e).is_some_and(|x| match &x.curve {
-                Curve::Circle(k) if (k.frame().origin() - c).length() <= reach => {
-                    great.holds(&x.curve, reach)
-                }
-                _ => great
-                    .circle(start)
-                    .is_some_and(|k| self.lies_on(x, &k, TAU, work)),
-            })
-        }) {
-            return None;
-        }
+        Some((great, start))
+    }
+
+    /// `s` with its north pole at the start of `path` and its x axis through the path's middle.
+    fn turned_onto(&self, path: &[(EdgeId, Sense)], s: &Sphere) -> Option<Sphere> {
+        let c = s.frame().origin();
         let a = self.start_of(*path.first()?)?;
         let z = (self.point_of(a)? - c).normalized()?.as_vec();
         // Its x axis through the slit's middle: the middle of its middle edge.
@@ -1072,13 +1164,127 @@ impl Assembler<'_> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use scx_base::hash::Rng;
-    use scx_num::frame::Sense;
+    use std::sync::Arc;
 
-    use super::super::BuildError;
+    use scx_base::hash::Rng;
+    use scx_brep::Document;
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Sphere, Surface};
+
+    use super::super::super::{Assembler, BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
+    use super::super::{BuildError, Work};
     use super::{BLOCK, Loops, slit_path, spliced};
+    use crate::import::Waits;
+    use crate::{ShellRole, SolidOrSheet, Uncertainty};
 
     type Use = (usize, Sense);
+
+    /// A whole ball of radius 5 whose one bound is a slit, out and back, along a spline beside the meridian
+    /// at 30 degrees, from 40 degrees south to 50 north and `off` outside the ball.
+    fn with_a_slit_beside<R>(off: f64, run: impl FnOnce(&mut Assembler<'_>) -> R) -> R {
+        let doc = Document::default();
+        let mut asm = Assembler::new(
+            &doc,
+            SolidOrSheet::Sheet,
+            Uncertainty::Absent,
+            crate::ProvedTo::Document,
+            vec![ShellSpec {
+                entity: 1,
+                role: ShellRole::Outer,
+                reversed: false,
+            }],
+            None,
+        );
+        let (o, r) = (Point3::ORIGIN, 5.0);
+        let ball = Sphere::new(
+            Frame::new(o, Vec3::Z, Vec3::X).unwrap(),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap();
+        let (s, c) = fmath::sin_cos(core::f64::consts::PI / 6.0);
+        let out = Vec3::new(c, s, 0.0);
+        let at = |deg: f64, r: f64| {
+            let (up, along) = fmath::sin_cos(deg.to_radians());
+            out * (r * along) + Vec3::Z * (r * up)
+        };
+        // the arc as a rational parabola, its middle weight the cosine of half its turn
+        let (weight, far) = (fmath::cos(45.0_f64.to_radians()), r + off);
+        let poles = [at(-40.0, far), at(5.0, far / weight), at(50.0, far)];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = poles.map(|p| [p.x, p.y, p.z]).to_vec();
+        let arc = NurbsCurve::new(knots, net, Some(vec![1.0, weight, 1.0])).unwrap();
+        let [start, end] =
+            [(2, poles[0]), (3, poles[2])].map(|(key, p)| asm.add_vertex(key, o + p).unwrap());
+        let spec = EdgeSpec {
+            entity: 4,
+            curve_entity: 5,
+            curve: Curve::Nurbs(Arc::new(arc)),
+            start,
+            end,
+            same_sense: true,
+        };
+        let (e, s) = asm
+            .add_edge(spec, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        asm.add_face(FaceSpec {
+            entity: 7,
+            shell: 0,
+            surface: Surface::Sphere(ball),
+            natural: true,
+            bounds: vec![BoundSpec {
+                uses: vec![(e, s), (e, s.reversed())],
+                outer: false,
+                pcurves: Vec::new(),
+            }],
+            points: Vec::new(),
+        });
+        run(&mut asm)
+    }
+
+    /// A slit a hundredth nearer its meridian than the allowance is run on to both poles; one a hundredth
+    /// farther waits for a seam, by that name. On any fewer units than that takes the budget has run out,
+    /// and on a set stop the search was stopped: neither says that the slit is off its meridian.
+    #[test]
+    fn a_slit_is_off_its_meridian_by_its_distance_and_not_by_the_budget() {
+        for (share, on) in [(0.99, true), (1.01, false)] {
+            let off = share * Document::default().resolution().zone().mm();
+            let ask = |limit: u64, stop: &Stop| {
+                with_a_slit_beside(off, |asm| {
+                    let mut budget = Budget::new(limit);
+                    let got = asm.complete_slit(0, &mut Work::new(&mut budget, stop));
+                    (got, asm.faces[0].loops[0].len(), budget.used())
+                })
+            };
+            let right = |(got, uses, _): &(super::Result<bool>, usize, u64)| match got {
+                Ok(done) => on && *done && *uses == 6,
+                Err(BuildError::Pending { waits, .. }) => !on && *waits == Waits::Seamless,
+                Err(_) => false,
+            };
+            let whole = ask(u64::MAX, &Stop::new());
+            assert!(right(&whole), "{share}: {whole:?}");
+            let took = whole.2;
+            assert!(took > 1, "{share}: {took}");
+            let exact = ask(took, &Stop::new());
+            assert!(right(&exact), "{share}: {exact:?}");
+            let few = took.min(64);
+            for short in (0..few).chain([took / 4, took / 2]).chain(took - few..took) {
+                let (got, ..) = ask(short, &Stop::new());
+                let spent = matches!(got, Err(BuildError::Exhausted(_)));
+                assert!(spent, "{share}, {short} of {took}: {got:?}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let (got, ..) = ask(u64::MAX, &stop);
+            assert!(matches!(got, Err(BuildError::Cancelled)), "{got:?}");
+        }
+    }
 
     /// Each time something was paid: how much, and how many starts of uses were asked for by then.
     type Looks = Vec<(usize, usize)>;

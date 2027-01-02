@@ -54,6 +54,7 @@
 
 use core::fmt;
 
+use scx_num::binomial::binomial;
 use scx_num::certified::Verdict;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -420,22 +421,15 @@ impl Ctl {
 /// The Bernstein coefficients of the product of two polynomials given by theirs.
 fn product(a: &[Iv], b: &[Iv]) -> Vec<Iv> {
     let (m, n) = (a.len().saturating_sub(1), b.len().saturating_sub(1));
-    let binom = |n: usize, k: usize| -> f64 {
-        let mut r = 1.0_f64;
-        for i in 0..k {
-            r = r * (n - i) as f64 / (i + 1) as f64;
-        }
-        r.round()
-    };
     (0..=m + n)
         .map(|k| {
-            let denom = Iv::exact(binom(m + n, k));
+            let denom = Iv::exact(binomial(m + n, k));
             let mut acc = Iv::exact(0.0);
             for (i, ai) in a.iter().enumerate() {
                 if let Some(j) = k.checked_sub(i)
                     && let Some(bj) = b.get(j)
                 {
-                    let num = Iv::exact(binom(m, i) * binom(n, j));
+                    let num = Iv::exact(binomial(m, i) * binomial(n, j));
                     acc = acc + (*ai * *bj) * num.div(denom);
                 }
             }

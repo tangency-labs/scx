@@ -8,6 +8,9 @@
 //! footprint in both. So does a face past a shelf or an open notch in Offset Face, and what it passes
 //! stays (ruling D129, row PF7643); the plain move refuses those (row PF8482).
 //! What stands wholly on the wall beside the face is no end of that wall and stays (row PF8580).
+//!
+//! These hold what a saved move does past an end ([`scx_local::PastEnd::AsBefore`]): what a hole holds goes along. By default it stays
+//! (Brett's D211 and D212, `stops_at_an_end.rs`).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -15,14 +18,14 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces_with};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath::{acos, asin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces_with, shell};
 use scx_surface::Surface;
 
 fn mm(x: f64) -> Length {
@@ -120,12 +123,18 @@ fn both(b: &Brep, picks: &[FaceId], by: f64) -> Vec<f64> {
     let mut all = Vec::new();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         all.push(run(proofs, |cx| {
-            let made = offset_faces(b, &asks, Join::Extend, cx);
+            let made = offset_faces_with(b, &asks, Join::Extend, scx_local::PastEnd::AsBefore, cx);
             let made = made.unwrap_or_else(|e| panic!("{by}: {e:?}"));
             clean_volume(&made.body, cx)
         }));
         all.push(run(proofs, |cx| {
-            let made = move_faces(b, picks, Motion::Translate(Vec3::Z * by), cx);
+            let made = move_faces_with(
+                b,
+                picks,
+                Motion::Translate(Vec3::Z * by),
+                scx_local::PastEnd::AsBefore,
+                cx,
+            );
             let made = made.unwrap_or_else(|e| panic!("{by}: {e:?}"));
             clean_volume(&made.body, cx)
         }));
@@ -144,7 +153,7 @@ fn cuts_its_footprint(b: &Brep, picks: &[FaceId], by: f64, volume: f64) {
     let asks: Vec<_> = picks.iter().map(|&f| (f, mm(by))).collect();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let got = run(proofs, |cx| {
-            let made = offset_faces(b, &asks, Join::Extend, cx);
+            let made = offset_faces_with(b, &asks, Join::Extend, scx_local::PastEnd::AsBefore, cx);
             let made = made.unwrap_or_else(|e| panic!("{by}: {e:?}"));
             clean_volume(&made.body, cx)
         });
@@ -156,7 +165,14 @@ fn cuts_its_footprint(b: &Brep, picks: &[FaceId], by: f64, volume: f64) {
 /// The plain move names the end it would pass.
 fn plain_refused(b: &Brep, picks: &[FaceId], by: f64, proofs: Proofs) {
     let moved = run(proofs, |cx| {
-        move_faces(b, picks, Motion::Translate(Vec3::Z * by), cx).map(|m| m.body)
+        move_faces_with(
+            b,
+            picks,
+            Motion::Translate(Vec3::Z * by),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .map(|m| m.body)
     });
     assert!(
         matches!(
@@ -276,7 +292,14 @@ fn a_top_raised_past_a_pins_head_leaves_no_pit() {
     builds(&b, &top, 4., 1600. * 9. + PI * 36.);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let moved = run(proofs, |cx| {
-            move_faces(&b, &top, Motion::Translate(Vec3::Z * 10.), cx).map(|m| m.body)
+            move_faces_with(
+                &b,
+                &top,
+                Motion::Translate(Vec3::Z * 10.),
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .map(|m| m.body)
         });
         assert!(
             matches!(
@@ -288,7 +311,14 @@ fn a_top_raised_past_a_pins_head_leaves_no_pit() {
             moved.map(|b| b.faces().count())
         );
         let got = run(proofs, |cx| {
-            let made = offset_faces(&b, &[(top[0], mm(10.))], Join::Extend, cx).unwrap();
+            let made = offset_faces_with(
+                &b,
+                &[(top[0], mm(10.))],
+                Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap();
             clean_volume(&made.body, cx)
         });
         assert!((got - 1600. * 15.).abs() < 1e-5, "{got}");
@@ -366,14 +396,23 @@ fn a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let got = run(proofs, |cx| {
             let to = Motion::Translate(Vec3::Z * -19.);
-            let made = move_faces(&knob, &[level(&knob, 60.)], to, cx).unwrap();
+            let made = move_faces_with(
+                &knob,
+                &[level(&knob, 60.)],
+                to,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap();
             clean_volume(&made.body, cx)
         });
         assert!((got - (1600. * 41. + 216.)).abs() < 1e-6, "{got}");
         for (b, stands) in [(&pad, 216. + 60. * 42.), (&corner, 216.)] {
             let (got, said) = run(proofs, |cx| {
                 let to = Motion::Translate(Vec3::Z * -19.);
-                let made = move_faces(b, &[level(b, 60.)], to, cx).unwrap();
+                let made =
+                    move_faces_with(b, &[level(b, 60.)], to, scx_local::PastEnd::AsBefore, cx)
+                        .unwrap();
                 let left = |w: &scx_brep::op::Warning| {
                     matches!(w.kind, scx_brep::op::WarningKind::LeftStanding { .. })
                 };
@@ -449,7 +488,14 @@ fn a_boss_sunk_into_its_plate_past_a_void() {
             let top = level(&b, 30.);
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let got = run(proofs, |cx| {
-                    let made = offset_faces(&b, &[(top, mm(by))], Join::Extend, cx).unwrap();
+                    let made = offset_faces_with(
+                        &b,
+                        &[(top, mm(by))],
+                        Join::Extend,
+                        scx_local::PastEnd::AsBefore,
+                        cx,
+                    )
+                    .unwrap();
                     clean_volume(&made.body, cx)
                 });
                 assert!((got - volume).abs() < 1e-5, "{x} {by}: {got} for {volume}");
@@ -479,7 +525,7 @@ fn two_bosses_sunk_at_once_leave_two_pockets() {
     let go = |b: &Brep, picks: &[FaceId], proofs: Proofs| {
         run(proofs, |cx| {
             let to = Motion::Translate(Vec3::Z * -25.);
-            let made = move_faces(b, picks, to, cx)?;
+            let made = move_faces_with(b, picks, to, scx_local::PastEnd::AsBefore, cx)?;
             Ok::<_, LocalError>(clean_volume(&made.body, cx))
         })
     };
@@ -564,7 +610,14 @@ fn a_leaning_holes_top_offset_past_a_void_is_refused() {
     for by in [-15., -20.] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let got = run(proofs, |cx| {
-                offset_faces(&b, &[(top[0], mm(by))], Join::Extend, cx).map(|m| m.body)
+                offset_faces_with(
+                    &b,
+                    &[(top[0], mm(by))],
+                    Join::Extend,
+                    scx_local::PastEnd::AsBefore,
+                    cx,
+                )
+                .map(|m| m.body)
             });
             assert!(
                 matches!(
@@ -593,8 +646,14 @@ fn a_leaning_holes_top_moved_past_a_void_is_right_or_refused() {
     ] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let got = run(proofs, |cx| {
-                move_faces(&b, &top, Motion::Translate(Vec3::Z * by), cx)
-                    .map(|m| clean_volume(&m.body, cx))
+                move_faces_with(
+                    &b,
+                    &top,
+                    Motion::Translate(Vec3::Z * by),
+                    scx_local::PastEnd::AsBefore,
+                    cx,
+                )
+                .map(|m| clean_volume(&m.body, cx))
             });
             println!("PF8477 {by} {proofs:?}: {got:?} for {volume}");
             if let Ok(got) = got {

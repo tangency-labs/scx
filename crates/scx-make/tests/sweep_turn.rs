@@ -30,12 +30,13 @@ use scx_make::{
     block, cylinder, extrude, revolve, sphere, sweep_solid,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
-use scx_planar::{Region, Segment};
+use scx_planar::{Region, RegionBooleanError, Segment};
 
 fn doc() -> Document {
     Document::default()
@@ -500,6 +501,20 @@ fn a_stepped_body_sweeps_each_slab() {
         volume(&s.body),
         pappus(2.0, 5.0, 3.0, 2.0, theta) + pappus(2.0, 4.0, 2.0, 2.0, theta),
     );
+}
+
+/// The box `[3, 10] x [0, 4]` turned until its corner (3, 4), 5 from the axis, comes down on the side
+/// `y = 0` it started from, at (5, 0). The swept section has a hole that touches its outline there
+/// and nowhere else, so the solid would touch itself along a line: not supported, and no defect.
+#[test]
+fn a_box_turned_until_its_corner_touches_its_own_side_is_not_supported() {
+    let body = boxed([3.0, 10.0], [0.0, 4.0], [0.0, 2.0]);
+    let e = turn(&body, TAU - fmath::atan2(4.0, 3.0)).unwrap_err();
+    assert!(
+        matches!(e, SweepSolidError::Planar(RegionBooleanError::Pinched)),
+        "{e:?}"
+    );
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
 }
 
 #[test]

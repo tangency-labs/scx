@@ -28,7 +28,7 @@ use scx_num::jet::CurveJet;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-use super::{PairZero, dot, extents, holds_zero, ivl3, meet, pt, square, sub, vc};
+use super::{PairZero, dot, extents, holds_zero, ivl3, meet, pt, sub, vc};
 use crate::Curve;
 
 /// The halvings of a bracket at most: a double has 53 bits, and the bracket starts at no more
@@ -147,7 +147,7 @@ fn beyond(value: Ivl, rate: Ivl, bend: Ivl, most: f64) -> Option<f64> {
     if value.lo > 0.0 && rate.lo >= 0.0 {
         return None;
     }
-    let under = square(d).sub_ulp(c.mul_ulp(v).times_point(2.0));
+    let under = d.square_ulp().sub_ulp(c.mul_ulp(v).times_point(2.0));
     if under.hi < 0.0 {
         return None;
     }
@@ -455,5 +455,5 @@ fn bend(j: &CurveJet<2, Ivl>, tau: [Ivl; 3], nu: [Ivl; 3]) -> Ivl {
     dot(dd, nu)
         .mul_ulp(run)
         .sub_ulp(dot(d, nu).mul_ulp(dot(dd, tau)))
-        .div_ulp(run.mul_ulp(square(run)))
+        .div_ulp(run.mul_ulp(run.square_ulp()))
 }

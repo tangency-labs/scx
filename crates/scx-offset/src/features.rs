@@ -48,7 +48,10 @@
 //! there (docs/12 `shell-notch-wall-ends-at-step`); the split carries it up to the opening.
 //! A hollow round (a cylinder with its material outside) tangent to a notch's wall is of the
 //! notch too (row `PF6814`): the round end of a slot, or a fillet at its floor. The tangent
-//! edge is smooth in `B` as in the body, and both offsets keep it so. A notch joined so whose
+//! edge is smooth in `B` as in the body, and both offsets keep it so. So is a round on a net (row
+//! `PF13495`), where a flat face it is tangent to shows it hollow ([`hollow_net`]): the round of a tunnel
+//! that climbs. Two faces of a notch may meet in a convex edge too, as the halves of a tunnel do where it
+//! starts to climb: that is a concave edge of `B`, and both offsets meet there. A notch joined so whose
 //! deletion refuses is not split off, as a pocket is not.
 //!
 //! **Caps** (rows `PF9004`, `PF10155`). A lump's faces are the pockets' own walls and its caps,
@@ -76,6 +79,13 @@
 //! What it covers besides is the mitre again, long where the wall leans far. Of that, a piece whose
 //! intersection with the lump grown by `t` to round edges, all its faces moved, comes out empty stays
 //! (row `PF11498`, [`over_caps`]). Any other is taken whole, with what of it no wall asks for.
+//!
+//! Where a corner of the lump comes out past the wall that hid it, nothing of the body ends it, and a stub of wall would
+//! stand in the hollow along it, past the face that ends it. The split is refused by name ([`corner_runs_on`]).
+//!
+//! What is taken so and is asked for by no wall may stand in the hollow: a cap that meets a wall at a sharp angle runs
+//! on far past it, and a wall came out 24 mm^3 too thick. The hollow then ends on the plane the cap moved to, where
+//! no wall of the body puts it, and the split is refused by name ([`on_no_wall`]).
 //!
 //! The cap of an open face moves too, to run past the opening, but for a step's: where the lump
 //! runs on past the plane of the one open face (row `PF10193`), a cap moved out would pass the
@@ -161,6 +171,7 @@
 //! itself (`SmMerge::PiecewiseMerge`). That self-merge is the route not taken here: it is
 //! row PF1491. There each piece of a side is offset, or left open, as the face it is.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
@@ -168,7 +179,7 @@ use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean, unc
 use scx_brep::op::{Cx, Done, Event, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, LoopRecord, Origin,
-    PartError, RegionId, UseGeom, UvSide,
+    PartError, RegionId, UseGeom, UvSide, Vertex, VertexId,
 };
 use scx_local::{LocalDefect, LocalError};
 use scx_make::{ExtrudeFaces, Made, MakeError, Span, extrude};
@@ -220,7 +231,6 @@ impl Outlines {
         face: FaceId,
         work: &mut CapWork<'_>,
     ) -> Result<Option<&Outline>, OffsetError> {
-        use std::collections::btree_map::Entry;
         Ok(match self.faces.entry(face) {
             Entry::Occupied(read) => Some(read.into_mut()),
             Entry::Vacant(slot) => {
@@ -517,9 +527,42 @@ pub(crate) fn full_round(face: Face<'_>) -> bool {
         && !hollow_round(face)
 }
 
+/// Whether `face`, on a net, is a hollow round beside `flat`, a flat face it is tangent to: its control
+/// points, and so the surface, lie on the open side of that plane, and not all in it. The net's points
+/// are charged before they are read.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn hollow_net(
+    body: &Brep,
+    face: Face<'_>,
+    flat: Face<'_>,
+    work: &mut CapWork<'_>,
+) -> Result<bool, OffsetError> {
+    let Surface::Nurbs(net) = face.surface() else {
+        return Ok(false);
+    };
+    let Some((o, n)) = crate::between::outward_flat(flat, work.budget, work.stop)? else {
+        return Ok(false);
+    };
+    let points = net.points().points();
+    pay(work, count(points.len()))?;
+    let zone = body.resolution().zone().mm();
+    let mut most = 0.0_f64;
+    for &[x, y, z] in points {
+        let out = (Point3::new(x, y, z) - o).dot(n);
+        if out.is_nan() || out < -zone {
+            return Ok(false);
+        }
+        most = most.max(out);
+    }
+    Ok(most > zone)
+}
+
 /// The notches of `body` among faces no pocket took (module docs, **Notches**): each set of
 /// two or more faces joined by edges concave along their whole length, or tangent along it to a
-/// hollow round, every edge it shares
+/// hollow round ([`hollow_round`], [`hollow_net`]), every edge it shares
 /// with the rest of the body convex along its whole length, with something of the body left
 /// beside it. Each is a feature that leaves the body across several faces, so one
 /// whose deletion refuses stays in `A` (as a through feature does).
@@ -562,8 +605,15 @@ fn notches(
                         continue;
                     }
                     let turns = along(e.id(), work)?;
-                    let tangent = turns == Some(ConvexAlong::Tangent)
-                        && (hollow_round(gf) || body.face(x.face).is_some_and(hollow_round));
+                    let tangent = match body.face(x.face) {
+                        Some(h) if turns == Some(ConvexAlong::Tangent) => {
+                            hollow_round(gf)
+                                || hollow_round(h)
+                                || hollow_net(body, gf, h, work)?
+                                || hollow_net(body, h, gf, work)?
+                        }
+                        _ => false,
+                    };
                     if tangent || turns == Some(ConvexAlong::Concave) {
                         smooth |= tangent;
                         piece.insert(x.face);
@@ -990,6 +1040,7 @@ fn split(
         })
     };
     let mut in_bands = false;
+    let mut bare = Vec::new();
     for &lump in &lumps {
         if touching {
             pay(&mut work_of(look, stop), count(material.body.edge_slots()))?;
@@ -1090,7 +1141,7 @@ fn split(
                 let caps = moved_caps(&b, &came, &stay, work)?;
                 if stands_past(&made.body, &caps, work)? {
                     let lump = (&b, b_asks.as_slice(), &came);
-                    made = over_caps(made, lump, &caps, &mouths, look, cx)?;
+                    made = over_caps(made, lump, &caps, &mut bare, &mouths, look, cx)?;
                     continue;
                 }
             }
@@ -1137,6 +1188,18 @@ fn split(
         let less = solid_boolean(&made.body, &wall.body, BooleanOp::Subtract, cx)
             .map_err(OffsetError::Boolean)?;
         made = made.then(less.kind());
+    }
+    let work = &mut work_of(look, stop);
+    if on_no_wall(&made.body, (body, &bare), work)?
+        || (join == Join::Extend && corner_runs_on(&made.body, (body, asked, wall), work)?)
+    {
+        return Err(
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                faces: Vec::new(),
+                cause: None,
+            })
+            .into(),
+        );
     }
     // The identity's cavity is empty: the grown pockets cover the body's inward offset, so
     // the walls cross everywhere and no cavity stays (a cup whose floor and walls are both
@@ -1374,6 +1437,429 @@ fn moved_caps(
     Ok(caps)
 }
 
+/// The plane a cap of a lump moved to where what the lump grows by is taken over it ([`over_caps`]), with the
+/// box of a piece taken.
+struct Bare {
+    at: Point3,
+    n: Vec3,
+    within: Extent3d,
+}
+
+/// Whether the cavity `made` ends on one of the planes `bare`, in the reach of the piece taken there: with what was
+/// taken from it over a moved cap behind that face, and no wall that asks for it, as no wall of the body lies the
+/// thickness before the plane of a cap that is none of its walls.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+fn on_no_wall(
+    made: &Brep,
+    (body, bare): (&Brep, &[Bare]),
+    work: &mut CapWork<'_>,
+) -> Result<bool, OffsetError> {
+    if bare.is_empty() {
+        return Ok(false);
+    }
+    pay(work, 4 * count(body.faces().len()))?;
+    let normals = || body.faces().map(|f| outward_plane(f).map(|p| p.1));
+    // Where a wall leans, or is none, the split is taken as it was.
+    if normals().any(|n| n.is_none()) || !crate::planar::upright(&normals().flatten()) {
+        return Ok(false);
+    }
+    let zone = made.resolution().zone().mm();
+    for f in made.faces() {
+        pay(work, 1 + count(bare.len()))?;
+        let Some((o, n)) = outward_plane(f) else {
+            continue;
+        };
+        let mut on = bare.iter().filter(|b| {
+            n.dot(b.n) < 0.0
+                && n.cross(b.n).length() <= EFF_ZERO_RAD
+                && (o - b.at).dot(b.n).abs() <= zone
+        });
+        // perf: a face's box only where the face is on such a plane
+        if on.any(|b| {
+            f.bounding_box()
+                .is_none_or(|x| x.min_distance_squared(&b.within) <= zone * zone)
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// An edge of the body on the line two planes cross in: from where to where it was, and how far it may reach once the
+/// planes have moved.
+struct Stretch {
+    was: [f64; 2],
+    ends: [f64; 2],
+}
+
+/// Whether a corner of the cavity `made` runs on past its end: along the line two faces of `body` cross in when they
+/// have moved in by `wall` (the `open` ones stand), further than the face that ends their edge in the body, moved
+/// too, where the corner has left that face past a wall beside it that is parallel to the edge. Nothing ends the
+/// corner there: it stood in another slot, over whose floor the body has no such corner, and came out of that slot's
+/// wall. An end on a face the corner is still on, or has left past a wall that crosses the edge, is not read, nor one
+/// past a wall that stands between the corner's own two: they meet where it has closed.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+fn corner_runs_on(
+    made: &Brep,
+    (body, open, wall): (&Brep, &BTreeSet<FaceId>, f64),
+    work: &mut CapWork<'_>,
+) -> Result<bool, OffsetError> {
+    let zone = made.resolution().zone().mm();
+    let same = |(o, n): (Point3, Vec3), (at, m): (Point3, Vec3)| {
+        n.dot(m) > 0.0 && n.cross(m).length() <= EFF_ZERO_RAD && (o - at).dot(m).abs() <= zone
+    };
+    // The planes the faces of the body move to, each once, and the one each face is on.
+    let mut planes: Vec<(Point3, Vec3)> = Vec::new();
+    let mut on: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for g in body.faces() {
+        pay(work, 1 + count(planes.len()))?;
+        let Some((at, n)) = outward_plane(g) else {
+            continue;
+        };
+        let by = if open.contains(&g.id()) { 0.0 } else { wall };
+        let plane = (at - n * by, n);
+        let i = planes.iter().position(|&p| same(plane, p));
+        on.insert(g.id(), i.unwrap_or(planes.len()));
+        if i.is_none() {
+            planes.push(plane);
+        }
+    }
+    let of = |i: usize| planes.get(i).copied();
+    // How far each edge of the body reaches on the line its two planes cross in, by the planes beside its ends.
+    let mut spans: BTreeMap<[usize; 2], Vec<Stretch>> = BTreeMap::new();
+    // The faces round each corner, collected once for all the edges that end there.
+    let mut rounds: BTreeMap<VertexId, Vec<FaceId>> = BTreeMap::new();
+    let cut = closed_corners(body, (open, wall), (&planes, &on), &mut rounds, work)?;
+    // Where a strip closes, the wall a corner goes by may be gone by then, and its edge says nothing of that corner.
+    let strips = cut.is_some();
+    let cut = cut.unwrap_or_default();
+    // The planes the cavity has a face on, by their place in `planes`.
+    let mut at: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for f in made.faces() {
+        pay(work, 1 + count(planes.len()))?;
+        if let Some(i) = outward_plane(f).and_then(|p| planes.iter().position(|&q| same(p, q))) {
+            at.insert(f.id(), i);
+        }
+    }
+    let stands: BTreeSet<usize> = at.values().copied().collect();
+    // Where a strip closes, the lines of corners that end at a face they have left and that no wall covers from end to end.
+    let mut hidden: BTreeSet<[usize; 2]> = BTreeSet::new();
+    for e in body.edges() {
+        pay(work, 1)?;
+        let mut two = e.fins().map(|f| on.get(&f.face).copied());
+        let (Some(Some(i)), Some(Some(j)), None) = (two.next(), two.next(), two.next()) else {
+            continue;
+        };
+        let pair = [i.min(j), i.max(j)];
+        let (Some(a), Some(b)) = (of(pair[0]), of(pair[1])) else {
+            continue;
+        };
+        let Some(way) = a.1.cross(b.1).normalized() else {
+            continue;
+        };
+        let way = way.as_vec();
+        // No end is read but the one on a face the corner has left.
+        let mut ends = [f64::NEG_INFINITY, f64::INFINITY];
+        let was = [e.start(), e.end()].map(|v| v.point().to_vec().dot(way));
+        // Where the corner's ends go by their faces, and the walls it has left those past.
+        let (mut goes, mut past) = (was, Vec::new());
+        for (k, (v, far)) in [(e.start(), e.end()), (e.end(), e.start())]
+            .into_iter()
+            .enumerate()
+        {
+            let low = v.point().to_vec().dot(way) < far.point().to_vec().dot(way);
+            let Some(c) = third_face(v, pair, &on, &mut rounds, work)? else {
+                continue;
+            };
+            let (Some(face), Some(third)) = (body.face(c), on.get(&c).copied().and_then(of)) else {
+                continue;
+            };
+            let Some(end) = planes_meet([a, b, third]) else {
+                continue;
+            };
+            if let Some(to) = goes.get_mut(k) {
+                *to = end.to_vec().dot(way);
+            }
+            let mut left = false;
+            for u in face.loops().flat_map(scx_brep::Loop::uses) {
+                pay(work, 1)?;
+                for f in u.edge().fins().filter(|f| f.face != c) {
+                    let Some((d, by)) = (on.get(&f.face).copied().and_then(of))
+                        .zip(Some(if open.contains(&f.face) { 0.0 } else { wall }))
+                    else {
+                        continue;
+                    };
+                    if left
+                        || d.1.dot(way).abs() > EFF_ZERO_RAD
+                        || (v.point() - (d.0 + d.1 * by)).dot(d.1) <= zone
+                        || (end - d.0).dot(d.1) >= -zone
+                    {
+                        continue;
+                    }
+                    // The corner goes by the wall itself, not by the plane it lies on: where it crosses that plane, it is
+                    // between the ends the wall's edge on the face has by then.
+                    let before = (v.point() - (d.0 + d.1 * by)).dot(d.1);
+                    let part = before / (before - (end - d.0).dot(d.1));
+                    let here = v.point() + (end - v.point()) * part;
+                    let two = [on.get(&c), on.get(&f.face)].map(Option::<&usize>::copied);
+                    let [Some(i), Some(j)] = two else { continue };
+                    let mut inside = true;
+                    let e = u.edge();
+                    for (x, o) in [(e.start(), e.end()), (e.end(), e.start())] {
+                        // An end that is no corner of three planes bounds nothing.
+                        let to = third_face(x, [i, j], &on, &mut rounds, work)?
+                            .and_then(|n| of(on.get(&n).copied()?))
+                            .and_then(|n| planes_meet([third, d, n]));
+                        let Some(to) = to else { continue };
+                        let at = x.point() + (to - x.point()) * part;
+                        let along = o.point() - x.point();
+                        inside &= (here - at).dot(along) >= -zone * along.length();
+                    }
+                    if !inside && !strips {
+                        continue;
+                    }
+                    // A wall between the two of the corner that closes leaves them to meet beyond it. Where a strip closes,
+                    // one the cavity still has has not.
+                    let mut beside = [false; 2];
+                    for x in body.face(f.face).into_iter().flat_map(Face::loops) {
+                        for x in x.uses() {
+                            pay(work, 1)?;
+                            for o in x.edge().fins().filter(|o| o.face != f.face) {
+                                let k = on.get(&o.face);
+                                beside[0] |= k == Some(&pair[0]);
+                                beside[1] |= k == Some(&pair[1]);
+                            }
+                        }
+                    }
+                    left = beside != [true; 2]
+                        || strips && on.get(&f.face).is_some_and(|k| stands.contains(k));
+                    // Past an open face the corner is out in the opening, and behind no wall.
+                    if left && !open.contains(&f.face) {
+                        past.extend(on.get(&f.face).copied());
+                    }
+                }
+            }
+            if left {
+                let s = end.to_vec().dot(way);
+                if low {
+                    ends[0] = s;
+                } else {
+                    ends[1] = s;
+                }
+            }
+        }
+        if strips && !past.is_empty() {
+            let goes = if was[0] < was[1] {
+                goes
+            } else {
+                [goes[1], goes[0]]
+            };
+            // A corner whose ends have passed each other is gone.
+            let mut covered = goes[1] <= goes[0];
+            for f in made.faces() {
+                pay(work, 1)?;
+                // perf: the walls it went past only
+                if covered || !at.get(&f.id()).is_some_and(|k| past.contains(k)) {
+                    continue;
+                }
+                let mut over = [f64::INFINITY, f64::NEG_INFINITY];
+                for u in f.loops().flat_map(scx_brep::Loop::uses) {
+                    pay(work, 1)?;
+                    let z = u.start().point().to_vec().dot(way);
+                    over = [over[0].min(z), over[1].max(z)];
+                }
+                covered = over[0] <= goes[0] + 4.0 * zone && over[1] >= goes[1] - 4.0 * zone;
+            }
+            if !covered {
+                hidden.insert(pair);
+            }
+        }
+        for &(v, to) in cut.get(&e.id()).into_iter().flatten() {
+            pay(work, 1)?;
+            let to = to.dot(way);
+            if (was[0] < was[1]) == (e.start().id() == v) {
+                ends[0] = ends[0].max(to);
+            } else {
+                ends[1] = ends[1].min(to);
+            }
+        }
+        let was = [was[0].min(was[1]), was[0].max(was[1])];
+        spans.entry(pair).or_default().push(Stretch { was, ends });
+    }
+    for e in made.edges() {
+        pay(work, 1)?;
+        let mut two = e.fins().filter_map(|f| at.get(&f.face).copied());
+        let (Some(i), Some(j)) = (two.next(), two.next()) else {
+            continue;
+        };
+        let pair = [i.min(j), i.max(j)];
+        hidden.remove(&pair);
+        let (Some(a), Some(b), Some(spans)) = (of(pair[0]), of(pair[1]), spans.get(&pair)) else {
+            continue;
+        };
+        let Some(way) = a.1.cross(b.1).normalized() else {
+            continue;
+        };
+        pay(work, count(spans.len()))?;
+        let [s, t] = [e.start(), e.end()].map(|v| v.point().to_vec().dot(way.as_vec()));
+        let (s, t) = (s.min(t), s.max(t));
+        // The edges of the body that lie along this one hold it together; where none does, any one of the line may.
+        let slack = 4.0 * zone;
+        let on_it = |x: &&Stretch| x.was[0] < t - zone && x.was[1] > s + zone;
+        let mut own: Vec<[f64; 2]> = spans.iter().filter(on_it).map(|x| x.ends).collect();
+        if own.is_empty() {
+            own = spans.iter().map(|x| x.ends).collect();
+        }
+        own.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut to = s;
+        for [lo, hi] in own {
+            if lo - slack <= to {
+                to = to.max(hi + slack);
+            }
+        }
+        if to < t {
+            return Ok(true);
+        }
+    }
+    // One that is nowhere on the cavity, and behind no one wall all the way, stands beyond several, one over the other: how
+    // far its own two may reach is not told.
+    Ok(!hidden.is_empty())
+}
+
+/// By edge, the ends of it that go elsewhere than to their own face, and where to.
+type CutEnds = BTreeMap<EdgeId, Vec<(VertexId, Vec3)>>;
+
+/// The edges of `body` whose corner goes as a strip beside it closes ([`crate::planar::strips_close`], #2899): at which
+/// end, and how far from there it is gone once the faces have moved. The two corners at the strip's end close on one
+/// another along the shorter one of their edges; past that one's far end the longer one is there still, as the corner of
+/// a deep slot is under the floor of a shallower one. A lump takes its corners along as if nothing closed. `None` where no
+/// strip closes.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+fn closed_corners(
+    body: &Brep,
+    (open, wall): (&BTreeSet<FaceId>, f64),
+    (planes, on): (&[(Point3, Vec3)], &BTreeMap<FaceId, usize>),
+    rounds: &mut BTreeMap<VertexId, Vec<FaceId>>,
+    work: &mut CapWork<'_>,
+) -> Result<Option<CutEnds>, OffsetError> {
+    let mut cut = CutEnds::new();
+    pay(work, count(body.faces().len()))?;
+    let asks: Vec<(FaceId, Length)> = body
+        .faces()
+        .map(Face::id)
+        .filter(|f| !open.contains(f))
+        .map(|f| (f, Length::from_mm(-wall)))
+        .collect();
+    let Some(closing) = crate::planar::strips_close(body, &asks, work.budget, work.stop)? else {
+        return Ok(None);
+    };
+    let key = |p: Vec3| [p.x, p.y, p.z].map(f64::to_bits);
+    pay(work, count(body.vertices().len()))?;
+    let at: BTreeMap<[u64; 3], Vertex<'_>> = body
+        .vertices()
+        .map(|v| (key(v.point().to_vec()), v))
+        .collect();
+    let of = |f: FaceId| planes.get(*on.get(&f)?).copied();
+    for ends in closing.ends {
+        let [Some(&v), Some(&w)] = ends.map(|p| at.get(&key(p))) else {
+            continue;
+        };
+        for x in v.edges() {
+            for y in w.edges() {
+                pay(work, 1)?;
+                let [p, q] = [(x, v), (y, w)].map(|(e, v)| {
+                    let far = if e.start().id() == v.id() {
+                        e.end()
+                    } else {
+                        e.start()
+                    };
+                    (far, far.point() - v.point())
+                });
+                // Side by side on the face that closes between them.
+                let beside = x.id() != y.id()
+                    && p.1.dot(q.1) > 0.0
+                    && p.1.cross(q.1).length() <= EFF_ZERO_RAD * p.1.length() * q.1.length()
+                    && x.fins().any(|f| y.fins().any(|g| f.face == g.face));
+                if !beside {
+                    continue;
+                }
+                let (short, far) = if p.1.length() <= q.1.length() {
+                    (x, p.0)
+                } else {
+                    (y, q.0)
+                };
+                let two: Vec<FaceId> = short.fins().map(|f| f.face).collect();
+                let &[a, b] = two.as_slice() else { continue };
+                let (Some(&i), Some(&j)) = (on.get(&a), on.get(&b)) else {
+                    continue;
+                };
+                let third = third_face(far, [i, j], on, rounds, work)?;
+                let to = third.and_then(|c| planes_meet([of(a)?, of(b)?, of(c)?]));
+                let Some(to) = to else { continue };
+                cut.entry(x.id()).or_default().push((v.id(), to.to_vec()));
+                cut.entry(y.id()).or_default().push((w.id(), to.to_vec()));
+            }
+        }
+    }
+    Ok(Some(cut))
+}
+
+/// The one face at the corner `v` that is on neither of the planes `two`; `None` where there is none, or more than one.
+/// `rounds` keeps the faces round each corner asked for, so that a corner of many edges is walked once.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+fn third_face(
+    v: Vertex<'_>,
+    two: [usize; 2],
+    on: &BTreeMap<FaceId, usize>,
+    rounds: &mut BTreeMap<VertexId, Vec<FaceId>>,
+    work: &mut CapWork<'_>,
+) -> Result<Option<FaceId>, OffsetError> {
+    let round = match rounds.entry(v.id()) {
+        Entry::Occupied(o) => o.into_mut(),
+        Entry::Vacant(at) => {
+            let mut round: Vec<FaceId> = Vec::new();
+            for x in v.edges() {
+                pay(work, 1)?;
+                round.extend(x.fins().map(|f| f.face));
+            }
+            pay(work, count(round.len()))?;
+            round.sort_unstable();
+            round.dedup();
+            at.insert(round)
+        }
+    };
+    let mut third = None;
+    for &f in round.iter() {
+        pay(work, 1)?;
+        if !on.get(&f).is_some_and(|k| two.contains(k)) && third.replace(f).is_some() {
+            return Ok(None);
+        }
+    }
+    Ok(third)
+}
+
+/// The point three planes, each by a point and its normal, meet in; `None` where two of them are parallel or all go
+/// one way.
+pub(crate) fn planes_meet(p: [(Point3, Vec3); 3]) -> Option<Point3> {
+    let [a, b, c] = p.map(|(_, n)| n);
+    let [r, s, t] = p.map(|(at, n)| at.to_vec().dot(n));
+    let det = a.dot(b.cross(c));
+    (det.abs() > EFF_ZERO_RAD)
+        .then(|| ((b.cross(c) * r + c.cross(a) * s + a.cross(b) * t) * (1.0 / det)).to_point())
+}
+
 /// Whether the cavity `made` may stand past the plane of one of `caps`: the first face of it that is
 /// not known to stay within ends the search.
 ///
@@ -1436,6 +1922,7 @@ fn over_caps(
     made: Done<Offset>,
     (b, asks, came): (&Brep, &[(FaceId, Length)], &BTreeMap<FaceId, Came>),
     caps: &BTreeMap<FaceId, (Point3, Vec3)>,
+    bare: &mut Vec<Bare>,
     mouths: &[Mouth],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -1447,6 +1934,21 @@ fn over_caps(
         Some(x) if x.takes.is_empty() => (b, x.asks.as_slice(), &x.low.body),
         _ => (b, asks, &all.body),
     };
+    let taken: Vec<&Brep> = match &read {
+        Some(x) => x.takes.iter().collect(),
+        None => vec![&all.body],
+    };
+    for (f, &(at, n)) in caps {
+        pay(&mut CapWork { budget, stop }, 1 + count(taken.len()))?;
+        let asked = came.get(f).is_some_and(|c| !c.walls.is_empty());
+        // all of them move by one distance
+        let Some(&(_, by)) = asks.first().filter(|_| !asked) else {
+            continue;
+        };
+        let at = at + n * by.mm();
+        let boxes = taken.iter().filter_map(|t| t.bounding_box());
+        bare.extend(boxes.map(|within| Bare { at, n, within }));
+    }
     if let Some(face) = under_opening(mouths, came, lump, &mut CapWork { budget, stop })? {
         return Err(Unsplit::Named(ShellWhy::OpeningLost { face }));
     }
@@ -3246,6 +3748,88 @@ mod tests {
         boolean(&blk, &hole, BooleanOp::Subtract, cx).unwrap().body
     }
 
+    /// Rows PF6814 and PF13495: a round on a net is hollow beside the flat it is tangent to where its
+    /// control points lie on the open side, and not where they lie behind it. Its points are paid for
+    /// first: one unit short of what the answer takes, and a stop, come out as themselves.
+    #[test]
+    fn a_round_on_a_net_is_hollow_on_the_open_side_of_its_flat() {
+        let p = Point2::new;
+        let prism = |cut: Vec<Segment>, cx: &mut Cx<'_>| {
+            let mut outline = vec![
+                Segment::line(p(0.0, 4.0), p(0.0, 0.0)),
+                Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+            ];
+            outline.extend(cut);
+            let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+            let span = Span::new(mm(0.0), mm(5.0));
+            let body = extrude(&region, &Frame::WORLD, span, cx).unwrap().body;
+            let all: Vec<FaceId> = body.faces().map(Face::id).collect();
+            scx_bodyq::nurbs_twin_of(&body, &all).unwrap().body
+        };
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let about = p(3.0, 3.0);
+        let notch = prism(
+            vec![
+                Segment::line(p(4.0, 0.0), p(4.0, 2.0)),
+                Segment::line(p(4.0, 2.0), p(3.0, 2.0)),
+                Segment::arc(about, p(3.0, 2.0), p(2.0, 3.0), Sense::Reversed),
+                Segment::line(p(2.0, 3.0), p(2.0, 4.0)),
+                Segment::line(p(2.0, 4.0), p(0.0, 4.0)),
+            ],
+            cx,
+        );
+        let corner = prism(
+            vec![
+                Segment::line(p(4.0, 0.0), p(4.0, 3.0)),
+                Segment::arc(about, p(4.0, 3.0), p(3.0, 4.0), Sense::Forward),
+                Segment::line(p(3.0, 4.0), p(0.0, 4.0)),
+            ],
+            cx,
+        );
+        for (body, hollow) in [(notch, true), (corner, false)] {
+            let flat = |f: Face<'_>| f.outward_flat();
+            let round = body.faces().find(|f| flat(*f).is_none()).unwrap();
+            let mut walls = 0;
+            for u in round.uses() {
+                let other = u.edge().fins().map(|x| x.face).find(|&g| g != round.id());
+                let wall = body.face(other.unwrap()).unwrap();
+                if flat(wall).unwrap().1.z.abs() > 0.5 {
+                    continue;
+                }
+                walls += 1;
+                let ask = |budget: &mut Budget, stop: &Stop| {
+                    hollow_net(&body, round, wall, &mut CapWork { budget, stop })
+                };
+                let mut all = Budget::unlimited();
+                assert_eq!(ask(&mut all, &Stop::new()).unwrap(), hollow);
+                let took = all.used();
+                assert_eq!(ask(&mut Budget::new(took), &Stop::new()).unwrap(), hollow);
+                let short = ask(&mut Budget::new(took - 1), &Stop::new());
+                assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+                let stop = Stop::new();
+                stop.set();
+                let stopped = ask(&mut Budget::unlimited(), &stop);
+                assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
+                // a flat face is no round, whichever way it is asked
+                assert!(
+                    !hollow_net(
+                        &body,
+                        wall,
+                        round,
+                        &mut CapWork {
+                            budget: &mut Budget::unlimited(),
+                            stop: &Stop::new(),
+                        },
+                    )
+                    .unwrap()
+                );
+            }
+            assert_eq!(walls, 2);
+        }
+    }
+
     /// Row PF5346: a step's geometric refusal or unsupported case declines the split; a stop,
     /// an exhausted budget and a defect are returned however deep they are wrapped (a
     /// Boolean's cancellation inside a local edit is a stop, not a decline).
@@ -3603,6 +4187,14 @@ mod tests {
             let (exact, spent) = ask(all);
             assert!(matches!(exact, Ok(Some(_))), "{exact:?}");
             assert_eq!(spent, all);
+            // Of any limit it runs out on, all is told; a step that sees it can't pay may end before it charges.
+            for limit in (0..all).step_by(13) {
+                let (short, spent) = ask(limit);
+                assert!(
+                    matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted) && spent >= limit,
+                    "{limit} of {all}: {spent}, {short:?}"
+                );
+            }
             for limit in [0, 1, all / 4, all / 2, all - all / 8, all - 1] {
                 let (short, spent) = ask(limit);
                 assert!(
@@ -3736,7 +4328,9 @@ mod tests {
             };
             let lump = (b, asks.as_slice(), &came);
             let budget = &mut Budget::unlimited();
-            let got = over_caps(inner, lump, &caps, slice::from_ref(&mouth), budget, cx);
+            let mut bare = Vec::new();
+            let mouth = slice::from_ref(&mouth);
+            let got = over_caps(inner, lump, &caps, &mut bare, mouth, budget, cx);
             if square.is_some() {
                 assert!(matches!(
                     got,
@@ -4162,6 +4756,14 @@ mod tests {
             let (exact, spent) = ask(all);
             assert!(matches!(exact, Ok(true)), "{exact:?}");
             assert_eq!(spent, all);
+            // Of any limit it runs out on, all is told; a step that sees it can't pay may end before it charges.
+            for limit in (0..all).step_by(13) {
+                let (short, spent) = ask(limit);
+                assert!(
+                    matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted) && spent >= limit,
+                    "{limit} of {all}: {spent}, {short:?}"
+                );
+            }
             for limit in [0, 1, all / 4, all / 2, all - all / 8, all - 1] {
                 let (short, spent) = ask(limit);
                 assert!(

@@ -11,7 +11,7 @@
 )]
 
 use scx_brep::Brep;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::domain::ParamDomain;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -36,7 +36,11 @@ fn neck(r: f64, [l, h]: [f64; 2], height: f64) -> Brep {
     ];
     let low = Section::new(at([0.0; 3]), circle([0.0; 2], r)).with_joins(vec![false]);
     let high = Section::new(at([0.0, 0.0, height]), slot).with_joins(vec![false; 4]);
-    with_cx(|cx| loft(&[low, high], &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&[low, high], &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// Volume between the heights `z` inside the walls of `b` moved in by `t`. A wall is ruled, so

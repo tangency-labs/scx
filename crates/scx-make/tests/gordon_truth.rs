@@ -92,8 +92,7 @@ fn all_within(f: &GordonFaces) {
     }
 }
 
-/// A polynomial patch cubic in `u` with two interior knots and a cubic Bezier in `v`, so four
-/// u-curves skin its `v` exactly and `L2 = T`, the Gordon surface is the patch.
+/// A polynomial patch cubic in `u` with two interior knots and a cubic Bezier in `v`.
 fn patch() -> NurbsSurface<3> {
     let pts: Vec<[f64; 3]> = (0..6)
         .flat_map(|i| {
@@ -113,8 +112,12 @@ fn patch() -> NurbsSurface<3> {
     NurbsSurface::new(ku, kv, Net::new(6, 4, pts).unwrap(), None).unwrap()
 }
 
+/// The patch's iso-curves run unevenly in their parameters, each at its own pace. The network runs
+/// each by its length, so its surface is a fit through all eight, each held within the zone, and
+/// not the patch, whose own pace nothing in the curves' shapes tells. (A net of one curve carried
+/// along another is its surface at any pace: `a_network_of_parabolas_is_its_quadric`.)
 #[test]
-fn the_iso_curves_of_a_patch_give_the_patch_back() {
+fn the_iso_curves_of_a_patch_are_all_held_by_their_length() {
     let s = patch();
     let us: Vec<_> = [0.0, 0.3, 0.7, 1.0]
         .iter()
@@ -125,17 +128,11 @@ fn the_iso_curves_of_a_patch_give_the_patch_back() {
         .map(|&u| side(s.iso(ParamAxis::U, u).unwrap()))
         .collect();
     let (g, f) = made(&us, &vs);
-    assert_eq!(f.fit, GordonFit::Exact);
+    assert!(matches!(f.fit, GordonFit::Refitted { .. }), "{:?}", f.fit);
     all_within(&f);
-    for i in 0..=10 {
-        for j in 0..=10 {
-            let (u, v) = (f64::from(i) / 10.0, f64::from(j) / 10.0);
-            let (got, want) = (at(&g, u, v), at(&s, u, v));
-            assert!(
-                got.distance(want) <= 1e-9,
-                "{got:?} against {want:?} at ({u}, {v})"
-            );
-        }
+    let tol = zone() + 1e-9;
+    for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        assert!(at(&g, u, v).distance(at(&s, u, v)) <= tol, "({u}, {v})");
     }
 }
 

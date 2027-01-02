@@ -465,7 +465,11 @@ fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
             .into();
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let body = within(proofs, true, |cx| {
-                scx_make::loft::loft(&sections, &scx_make::loft::Loft::new(), cx)
+                scx_make::loft::loft(
+                    &sections,
+                    &scx_make::loft::Loft::new(scx_make::loft::LoftRules::as_saved()),
+                    cx,
+                )
             })
             .unwrap()
             .body;

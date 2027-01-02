@@ -1205,16 +1205,7 @@ fn on_arc(s: &Seg2, p: Point2, tol: f64) -> bool {
 /// Whether `p` lies on the line or arc `s`, within `tol`.
 fn on_seg(s: &Seg2, p: Point2, tol: f64) -> bool {
     match *s {
-        Seg2::Line { a, b } => {
-            let d = b - a;
-            let len2 = d.length_squared();
-            if len2 == 0.0 {
-                return p.distance(a) <= tol;
-            }
-            let t = (p - a).dot(d) / len2;
-            let near = a + d * t.clamp(0.0, 1.0);
-            p.distance(near) <= tol
-        }
+        Seg2::Line { a, b } => scx_num::line::distance_to_segment_2d(p, a, b) <= tol,
         Seg2::Arc { centre, radius, .. } => {
             (p.distance(centre) - radius).abs() <= tol && on_arc(s, p, tol)
         }

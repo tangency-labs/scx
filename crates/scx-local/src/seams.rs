@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::LocalError;
 use crate::replace::{ReplaceRefusal, Verdict};
+use crate::runs_on::Meter;
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{
     Hull, Region, SeamRoom, Turned, cut_frame, or_left, seam_frame, seam_room, seam_room_beside,
@@ -220,14 +221,9 @@ fn wraps(face: Face<'_>) -> bool {
     ) {
         return false;
     }
-    let mut seen = Vec::new();
-    for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
-        if seen.contains(&u.edge) {
-            return true;
-        }
-        seen.push(u.edge);
-    }
-    false
+    let mut seen = BTreeSet::new();
+    let mut uses = face.record().loops.iter().flat_map(|l| l.uses.iter());
+    uses.any(|u| !seen.insert(u.edge))
 }
 
 /// The faces outside `replaced` that share an edge with one in it and wrap.
@@ -250,6 +246,11 @@ fn neighbours(body: &Brep, replaced: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     out
 }
 
+/// The surface `with` gives each of its faces, the first where it names one twice.
+fn surfaces(with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, &Surface> {
+    with.iter().rev().map(|(f, s)| (*f, s)).collect()
+}
+
 /// `body` with the seam of every wrapping neighbour of `replaced` turned clear of the face's
 /// loops, and of the lens its new loop will cut off ([`lens`]) or of what its moved rim loses
 /// ([`rim::passed`]), where one is to turn; `None`
@@ -263,16 +264,47 @@ pub(crate) fn clear(
     body: &Brep,
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Cleared>, LocalError> {
+    let mut budget = cx.budget();
+    let made = clear_on(
+        body,
+        with,
+        replaced,
+        &mut Meter::new(&mut budget, cx.stop),
+        cx,
+    );
+    // the balls' reading, which no report carries
+    let spent = budget.used().min(budget.limit());
+    cx.scratch.note_unreported(spent);
+    made
+}
+
+/// [`clear`], the balls read on `meter`.
+fn clear_on(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    replaced: &BTreeSet<FaceId>,
+    meter: &mut Meter<'_>,
     cx: &Cx<'_>,
 ) -> Result<Option<Cleared>, LocalError> {
     let mut draft = None;
     let mut turned = Vec::new();
-    let zone = cx.doc.resolution().zone().mm();
+    let res = cx.doc.resolution();
+    // the surface each face is given, the first where there are several: read once there is a ball
+    let mut given: Option<BTreeMap<FaceId, &Surface>> = None;
     for g in neighbours(body, replaced) {
         // A ball whose seam is laid again needs no room for the old one.
-        let to = |f| with.iter().find(|(g, _)| *g == f).map(|(_, s)| s);
-        if (body.face(g)).is_some_and(|face| ball::lifted(body, face, to, zone).is_some()) {
-            continue;
+        if let Some(face) = body.face(g)
+            && matches!(face.surface(), Surface::Sphere(_))
+        {
+            if given.is_none() {
+                meter.spend(with.len())?;
+            }
+            let to = given.get_or_insert_with(|| surfaces(with));
+            if ball::lifted(body, face, |f| to.get(&f).copied(), res, meter)?.is_some() {
+                continue;
+            }
         }
         let Some(room) = room(body, g, with, replaced, cx)? else {
             continue;
@@ -1101,7 +1133,10 @@ pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &mut Cx<'_>) -> Done<
             if loops(&made) >= loops(&body) {
                 continue;
             }
-            match crate::replace::one_loop_verdict(&made, f, cx.stop) {
+            // the loop as it stands, not by the cut that joined it: a touch is what is looked for
+            let (as_it_stands, mut budget) = (crate::replace::SeamsCut::new(), cx.budget());
+            let paid = (&mut *budget, cx.stop);
+            match crate::replace::one_loop_verdict(&made, f, &as_it_stands, paid) {
                 Ok(Some(Verdict::Refused(ReplaceRefusal::LoopCrossesItself { .. }))) => {
                     crossed.push(f);
                 }

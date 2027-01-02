@@ -80,7 +80,7 @@ enum Seen {
 /// # Errors
 ///
 /// [`BodyqError::Cancelled`] when `stop` is set, before a budget that ran out is told;
-/// [`BodyqError::Exhausted`] where `budget` had no more than the reading used up, whatever its share;
+/// [`BodyqError::Exhausted`] where `budget` had less than the reading used up, whatever its share;
 /// and [`tangent_between`]'s refusals. A pair whose surfaces it does not support is left open.
 pub fn partners(
     curve: &Curve,
@@ -90,32 +90,19 @@ pub fn partners(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Partner>, BodyqError> {
-    let alone = share < budget.remaining();
-    let mut own = Budget::new(share.min(budget.remaining()));
+    // the share is the same whatever is left, so its answer is too (row PF13345)
+    let mut own = budget.part(share);
     let found = read_pairs(curve, interval, uses, &mut own, stop);
-    budget.record(if alone {
-        own.used().min(own.limit())
-    } else {
-        own.used()
-    });
-    let (found, whole) = found?;
-    if whole || alone {
-        Ok(found)
-    } else {
-        Err(BodyqError::Exhausted {
-            limit: budget.limit(),
-        })
+    let paid = budget.charge(own.charged().min(share));
+    if !matches!(found, Err(BodyqError::Cancelled)) {
+        paid?;
     }
+    found
 }
 
-/// [`partners`] on `budget`, and whether it reached every pair.
-fn read_pairs(
-    curve: &Curve,
-    interval: Extent1d,
-    uses: &[AtEdge<'_>],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(Vec<Partner>, bool), BodyqError> {
+/// What reading two uses of the edge on `curve` costs before anything is read: a unit, and what is
+/// stored of the edge and of each face's image that the reading starts from.
+pub(crate) fn pair_cost(curve: &Curve, a: &AtEdge<'_>, b: &AtEdge<'_>) -> usize {
     let held = |c: &Curve| match c {
         Curve::Nurbs(n) => n.knots().len(),
         _ => 0,
@@ -132,13 +119,23 @@ fn read_pairs(
         };
         Form::lines_most(u.surface).saturating_add(image)
     };
+    (size(a).saturating_add(size(b)))
+        .saturating_add(of_edge)
+        .saturating_add(1)
+}
+
+/// [`partners`] on `budget`.
+fn read_pairs(
+    curve: &Curve,
+    interval: Extent1d,
+    uses: &[AtEdge<'_>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Partner>, BodyqError> {
     // perf: three readings for a T, six for a cross, one bracket each where two do not run on
     pair_off(uses, |a, b| {
         stop.check()?;
-        let cost = (size(a).saturating_add(size(b)))
-            .saturating_add(of_edge)
-            .saturating_add(1);
-        let cost = u64::try_from(cost).unwrap_or(u64::MAX);
+        let cost = pair_cost(curve, a, b) as u64;
         if budget.remaining() < cost {
             return Ok(None);
         }
@@ -161,6 +158,7 @@ fn read_pairs(
             Err(e) => Err(e),
         }
     })
+    .map(|(found, _)| found)
 }
 
 /// [`partners`] of `uses` by what `ask` says of two of them, `None` where it can read no more: it
@@ -266,6 +264,53 @@ mod tests {
             assert!(budget.used() <= grant, "{grant}: {}", budget.used());
             assert!(found.iter().skip(5).all(|p| *p == Partner::Unclear));
         }
+    }
+
+    /// Two planes are under a half turn apart from one round to the other just where the angle is, down
+    /// to a billionth of a degree either way; on the half turn neither is said. From the second round to
+    /// the first it is the other way about, and which way each plane faces changes nothing.
+    #[test]
+    fn two_faces_open_by_less_or_more_than_a_half_turn() {
+        use crate::convex_along::opens_under_half_turn;
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        for deg in [0.6, 90.0, 179.0, 180.0 - 1e-9, 180.0 + 1e-9, 181.0, 300.0] {
+            let of = fan(2, 2.0 * deg);
+            for senses in [
+                [Sense::Forward; 2],
+                [Sense::Reversed; 2],
+                [Sense::Forward, Sense::Reversed],
+            ] {
+                // a use in the other sense is on the other side of its plane
+                let turned = senses[0] != senses[1];
+                let on = uses(&of, &senses);
+                let ask = |a: usize, b: usize| {
+                    let mut free = Budget::unlimited();
+                    opens_under_half_turn(&line, over, [&on[a], &on[b]], &mut free, &Stop::new())
+                        .unwrap()
+                };
+                let under = (deg < 180.0) != turned;
+                assert_eq!(ask(0, 1), Some(under), "{deg} {senses:?}");
+                assert_eq!(ask(1, 0), Some(!under), "{deg} {senses:?}");
+            }
+        }
+        let of = fan(2, 180.0);
+        let on = uses(&of, &[Sense::Forward, Sense::Forward]);
+        let ask = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let said = opens_under_half_turn(&line, over, [&on[0], &on[1]], &mut budget, stop);
+            (said, budget.used())
+        };
+        let (said, spent) = ask(u64::MAX, &Stop::new());
+        assert_eq!(said, Ok(Some(true)));
+        assert_eq!(ask(spent, &Stop::new()).0, Ok(Some(true)));
+        for grant in 0..spent {
+            let e = ask(grant, &Stop::new()).0.unwrap_err();
+            assert!(matches!(e, BodyqError::Exhausted { .. }), "{grant}: {e:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(0, &stop).0, Err(BodyqError::Cancelled));
     }
 
     #[test]
@@ -375,8 +420,8 @@ mod tests {
     }
 
     /// A round edge's pair costs a unit to begin and two in its proof (review 1381H). A share of two
-    /// ends in the proof: two are booked, not three, and the caller goes on with the rest. A caller
-    /// with no more than that has run out itself, and a stop is told before either.
+    /// ends in the proof: two are booked, not three, and the caller goes on with the rest, if any. A
+    /// caller with less than that has run out itself, and a stop is told before either.
     #[test]
     fn a_share_that_ends_in_a_proof_books_no_more_than_the_share() {
         let mm = scx_num::units::Length::from_mm;
@@ -396,11 +441,11 @@ mod tests {
         let clear = Stop::new();
         let (found, used) = ask(3, 9, &clear);
         assert_eq!((found.unwrap(), used), (vec![Partner::None; 2], 3));
-        for had in [3, 5, 1000] {
+        for had in [2, 3, 5, 1000] {
             let (found, used) = ask(2, had, &clear);
             assert_eq!((found.unwrap(), used), (vec![Partner::Unclear; 2], 2));
         }
-        for (share, had) in [(2, 2), (5, 2), (2, 1), (1, 0)] {
+        for (share, had) in [(3, 2), (5, 2), (2, 1), (1, 0)] {
             let found = ask(share, had, &clear).0;
             let out = matches!(found, Err(BodyqError::Exhausted { limit }) if limit == had);
             assert!(out, "{share} of {had}: {found:?}");

@@ -57,16 +57,7 @@ impl V3 {
 
     /// `|self|²`, each square at least 0.
     fn norm2(self) -> Ivl {
-        sq(self.x) + sq(self.y) + sq(self.z)
-    }
-}
-
-/// `x²`, at least 0 where `x` holds 0.
-fn sq(x: Ivl) -> Ivl {
-    if x.lo >= 0.0 || x.hi <= 0.0 {
-        x * x
-    } else {
-        Ivl::new(0.0, (x * x).hi)
+        self.x.square() + self.y.square() + self.z.square()
     }
 }
 
@@ -167,13 +158,13 @@ impl Twin {
                 let (t0, tb) = (v0.dot(zz), dir.dot(zz));
                 let r0 = Ivl::from(a) + t0.times_point(k);
                 (
-                    dir.norm2() - sq(tb) - sq(tb).times_point(k * k),
+                    dir.norm2() - tb.square() - tb.square().times_point(k * k),
                     (v0.dot(dir) - t0 * tb - tb.times_point(k) * r0).times_point(2.0),
-                    v0.norm2() - sq(t0) - sq(r0),
+                    v0.norm2() - t0.square() - r0.square(),
                 )
             }
         };
-        let root = (sq(beta) - (alpha * gamma).times_point(4.0)).sqrt();
+        let root = (beta.square() - (alpha * gamma).times_point(4.0)).sqrt();
         let twice = alpha.times_point(2.0);
         let minus = Ivl::from(0.0) - beta;
         [minus + root, minus - root].map(|top| {

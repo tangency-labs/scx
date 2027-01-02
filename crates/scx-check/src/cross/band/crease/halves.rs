@@ -158,7 +158,7 @@ fn halves_within<'a>(
     let shared = &index_of(shared.iter().copied(), budget, stop)?;
     for (faces, nets) in [([a, b], [&on_a, &on_b]), ([b, a], [&on_b, &on_a])] {
         let room = budget.remaining();
-        let mut own = Budget::new(room.min(work));
+        let mut own = budget.part(room.min(work));
         let clean = clean_on(
             faces, nets, shared, allowed, zone, kept, &mut own, stop, tests,
         );
@@ -518,6 +518,26 @@ fn clear_of(poles: &Net<[Ivl; 3]>, image: &[Ivl; 3], budget: &mut Budget, stop: 
 fn height(n: Vec3) -> impl Fn(&[Ivl; 3]) -> Ivl {
     let [x, y, z] = [n.x, n.y, n.z].map(Ivl::from);
     move |p| x * p[0] + y * p[1] + z * p[2]
+}
+
+/// Holds `n . S` over `face`'s uv box, read off the poles of its net ([`poles`]); `None` for a face on
+/// no net and where the poles do not hold it.
+///
+/// # Errors
+///
+/// [`HalvesEnd`] where `budget` ran out or `stop` was set.
+pub(in crate::cross) fn heights_of(
+    face: Face<'_>,
+    n: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Ivl>, HalvesEnd> {
+    let Some(poles) = poles(face, budget, stop)? else {
+        return Ok(None);
+    };
+    let held = heights(&poles, n, stop);
+    stop.check().map_err(|_| HalvesEnd::Cancelled)?;
+    Ok(held)
 }
 
 /// The hull of `n . P` over the poles `P`; `None` once `stop` is set.
@@ -1522,7 +1542,7 @@ mod tests {
             assert!(budget.used() <= limit, "{limit}: {}", budget.used());
             f
         };
-        let (mut short, mut enough) = (6000, 7000);
+        let (mut short, mut enough) = (6000, 7500);
         while enough - short > 1 {
             let mid = u64::midpoint(short, enough);
             if run(mid).undecided.is_empty() {

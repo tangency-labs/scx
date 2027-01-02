@@ -58,11 +58,7 @@ pub(crate) fn sources(
             let Some(e) = Extent3d::hull([a, b, c]) else {
                 break;
             };
-            let pad = deviation * widen;
-            let Some(q) = Extent3d::from_corners(
-                e.min() - Vec3::new(pad, pad, pad),
-                e.max() + Vec3::new(pad, pad, pad),
-            ) else {
+            let Some(q) = e.expanded(deviation * widen) else {
                 break;
             };
             for f in body.faces_meeting(q) {

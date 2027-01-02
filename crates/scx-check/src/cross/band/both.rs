@@ -52,8 +52,8 @@
 //! rule settles; there the cells are halved until they are smaller than the allowance, and the
 //! pair is searched as before.
 //!
-//! **When it is tried** ([`foreseen`]). Readings at points along the edges tell whether the proof
-//! is likely to come out. They only spare its work: nothing is settled by them.
+//! **When it is tried** ([`foreseen`]). Readings at points along the edges, one of them beside each
+//! end, tell whether the proof is likely to come out. They only spare its work: nothing is settled by them.
 //!
 //! **Which pairs.** Neither face flat (`crease` has those) nor both of kinds the closed forms
 //! answer; each a closed form or exactly its net, not a fitted one. A face that uses a shared edge
@@ -81,8 +81,14 @@ use crate::cross::boxes_apart;
 /// choice of method, as `crease`'s count of cells is).
 const MAX_PAIRS: usize = 4096;
 
-/// How many points of each shared edge [`foreseen`] reads.
+/// How many points of each shared edge [`foreseen`] reads, even in its parameter, besides one
+/// beside each end.
 const READINGS: u32 = 15;
+
+/// How many allowances [`foreseen`] steps in from an edge's end to read beside it, at the edge's
+/// speed there (a choice of method). Along a curve the step may land nearer or farther; the point is
+/// read only where it lies over one allowance from that end, which then does not settle it.
+const FROM_END: f64 = 2.0;
 
 /// The most stretches of the edges [`foreseen`] lets a pair be tried at: each takes some pairs of
 /// cells, so an eighth of [`MAX_PAIRS`] (a choice of method).
@@ -628,8 +634,12 @@ fn reach(sides: &mut [Side<'_>; 2], j: &Joint<'_>, cells: [Extent2d; 2]) -> Opti
 /// it turns away is searched. It is turned away where
 ///
 /// - the bound beside the edge, never under `(E + E') / sin + min(E, E')` at a point of it, is
-///   over the allowance (`sin` between the faces there, each error read as no less than the
-///   rounding of the points);
+///   over the allowance (`sin` between the faces there). At the even readings each error is read as
+///   no less than the rounding of the points. The point beside each end ([`FROM_END`]) is read with
+///   the errors as they are: the proof takes them so, and a joint that is shallow at its end far
+///   from the origin is proved where that rounding would turn it away. Two rounds that match
+///   curvature close to a tangent at their mitre's end, about as the cube of the way from it, and
+///   the even readings were all steep enough (issue #1855: 200 s on two strips, and not proved);
 /// - the normals turn so much along the edge that it takes over [`MAX_STRETCHES`] stretches each
 ///   turning less than the angle between the faces.
 fn foreseen(
@@ -641,27 +651,52 @@ fn foreseen(
     let mut stretches = 0.0f64;
     for j in joints {
         let [fa, fb] = &j.feet;
+        let (t0, t1) = j.span;
+        // The faces' normals at `t`, the sine between them, and whether the bound may hold there;
+        // `None` where a face has no normal. Each image error is read as no less than `least` units
+        // in the last place of the point. So written that a bound that is no number may not.
+        let read = |t: f64, least: f64| {
+            let at = [(sa, fa), (sb, fb)]
+                .map(|(s, f)| partials(s, f.image.pcurve.point(t)).and_then(normal));
+            let [Some(na), Some(nb)] = at else {
+                return None;
+            };
+            let sin = na.cross(nb).length();
+            let p = j.curve.point(t);
+            let floor = least * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs());
+            let (ea, eb) = (fa.image.acc.max(floor), fb.image.acc.max(floor));
+            let beside = (ea + eb) / sin + ea.min(eb) <= allowed;
+            Some(([na, nb], sin, beside))
+        };
+        for (end, by, side) in [(t0, 1.0, Approach::Above), (t1, -1.0, Approach::Below)] {
+            if budget.charge(1).is_err() {
+                return false;
+            }
+            let (from, speed) = (
+                j.curve.point(end),
+                j.curve.jet::<1>(end, side).d[0].length(),
+            );
+            let t = end + by * FROM_END * allowed / speed;
+            // Where the edge starts too slowly to tell, or is too short, its end is not read.
+            let inside = t0 < t && t < t1 && (j.curve.point(t) - from).length() > allowed;
+            if inside && read(t, 0.0).is_some_and(|(.., beside)| !beside) {
+                return false;
+            }
+        }
         let mut last = None::<[Vec3; 2]>;
         for i in 1..=READINGS {
             if budget.charge(1).is_err() {
                 return false;
             }
-            let t = j.span.0 + (j.span.1 - j.span.0) * f64::from(i) / f64::from(READINGS + 1);
-            let at = [(sa, fa), (sb, fb)]
-                .map(|(s, f)| partials(s, f.image.pcurve.point(t)).and_then(normal));
-            let [Some(na), Some(nb)] = at else {
+            let t = t0 + (t1 - t0) * f64::from(i) / f64::from(READINGS + 1);
+            let Some(([na, nb], sin, beside)) = read(t, 4.0) else {
                 continue;
             };
-            let sin = na.cross(nb).length();
-            let p = j.curve.point(t);
-            let floor = 4.0 * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs());
-            let (ea, eb) = (fa.image.acc.max(floor), fb.image.acc.max(floor));
             if let Some([x, y]) = last {
                 stretches += x.cross(na).length().max(y.cross(nb).length()) / sin;
             }
             last = Some([na, nb]);
-            // So written that a reading that is no number turns the pair away.
-            let beside = (ea + eb) / sin + ea.min(eb) <= allowed;
+            // A reading that is no number turns the pair away here too.
             if !(beside && stretches <= MAX_STRETCHES) {
                 return false;
             }
@@ -789,17 +824,19 @@ mod tests {
             }
         }
 
-        fn ask(&self, swap: bool, budget: &mut Budget, stop: &Stop) -> Result<bool, Stopped> {
-            let lines: Vec<Curve2> = self
-                .edges
+        /// Each edge's pcurve, the same on both nets.
+        fn lines(&self) -> Vec<Curve2> {
+            self.edges
                 .iter()
                 .map(|e| Line2::new(Point2::new(0.0, e.1), Vec2::new(1.0, 0.0)).unwrap())
                 .map(Curve2::Line)
-                .collect();
-            let joints: Vec<_> = self
-                .edges
+                .collect()
+        }
+
+        fn joints<'a>(&'a self, lines: &'a [Curve2]) -> Vec<Joint<'a>> {
+            self.edges
                 .iter()
-                .zip(&lines)
+                .zip(lines)
                 .flat_map(|(e, pcurve)| self.spans.iter().map(move |&span| (&e.0, pcurve, span)))
                 .map(|(curve, pcurve, span)| {
                     let image = || Image {
@@ -810,7 +847,19 @@ mod tests {
                     };
                     Joint::new(image(), image())
                 })
-                .collect();
+                .collect()
+        }
+
+        /// Whether the proof is worth trying, on `budget`.
+        fn foreseen(&self, swap: bool, budget: &mut Budget) -> bool {
+            let [a, b] = &self.nets;
+            let nets = if swap { [b, a] } else { [a, b] };
+            foreseen(nets, &self.joints(&self.lines()), ALLOWED, budget)
+        }
+
+        fn ask(&self, swap: bool, budget: &mut Budget, stop: &Stop) -> Result<bool, Stopped> {
+            let lines = self.lines();
+            let joints = self.joints(&lines);
             let [a, b] = &self.nets;
             let nets = if swap { [b, a] } else { [a, b] };
             let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
@@ -977,6 +1026,84 @@ mod tests {
             assert_eq!([sizes[0] < sizes[1], sum[0] < sum[1]], [second, !second]);
             let got = halving(pair, mids, [unit; 2], sizes).unwrap();
             assert_eq!(got.0, second);
+        }
+    }
+
+    /// Issue #1855: a wall that closes onto its sheet at one end of their edge, as the cube of the
+    /// way from it, is steep enough at every even reading, and not proved by any number of cells:
+    /// the reading beside that end turns it away first, at either end and in either order. A wall
+    /// that only leans more there, and is proved, is let through for a unit a reading, no fewer.
+    #[test]
+    fn a_joint_that_closes_to_a_tangent_at_its_end_is_not_tried() {
+        let sheet = [edge(), off(&edge(), [0.0, -2.0, 0.0])];
+        // the wall's step across at the edge's four control points: along the sheet, or up by `up`
+        let pair = |up: [f64; 4]| {
+            let step = |(p, &h): (&[f64; 3], &f64)| [p[0], p[1] - 2.0 + h, p[2] + h];
+            let wall = [edge(), edge().iter().zip(&up).map(step).collect()];
+            let mut p = Pair::on([&sheet, &wall], false);
+            p.acc = 1e-10;
+            p
+        };
+        let all = u64::from(READINGS) + 2;
+        for (up, tried) in [
+            ([0.0, 0.0, 0.0, 2.0], 1),
+            ([2.0, 0.0, 0.0, 0.0], 2),
+            ([1.0, 2.0, 2.0, 2.0], all),
+        ] {
+            let p = pair(up);
+            let clear = tried == all;
+            assert_eq!(p.proved().0, clear, "{up:?}");
+            for swap in [false, true] {
+                let mut budget = Budget::unlimited();
+                assert_eq!(p.foreseen(swap, &mut budget), clear, "{up:?}");
+                assert_eq!(budget.used(), tried, "{up:?}");
+                assert_eq!(p.foreseen(swap, &mut Budget::new(tried)), clear, "{up:?}");
+                assert!(!p.foreseen(swap, &mut Budget::new(tried - 1)), "{up:?}");
+            }
+        }
+        // with the even readings alone it was tried: the bound is under the allowance at each
+        let p = pair([0.0, 0.0, 0.0, 2.0]);
+        let sin = |u: f64| {
+            let at = p.nets.each_ref().map(|s| partials(s, Point2::new(u, 0.0)));
+            let [a, b] = at.map(|d| normal(d.unwrap()).unwrap());
+            a.cross(b).length()
+        };
+        let most = (1..=READINGS)
+            .map(|i| 2.0 * p.acc / sin(f64::from(i) / f64::from(READINGS + 1)) + p.acc)
+            .fold(0.0, f64::max);
+        assert!(most < ALLOWED, "{most:e}");
+    }
+
+    /// Two faces 100 m from the origin that leave each other at 1.72e-5 at one end of their edge and
+    /// at twice that at the other, on one side of it and on either: proved in one pair of cells, and
+    /// tried. The rounding of such points, read as the images' error, is past the allowance at the
+    /// shallow end alone, and the proof does not take it so.
+    #[test]
+    fn a_joint_shallow_at_its_end_far_from_the_origin_is_tried_and_proved() {
+        let far = 1e5;
+        let least = 0.97 * 8.0 * f64::EPSILON * far / ALLOWED;
+        let row = |y: f64, z: &dyn Fn(f64) -> f64| -> Row {
+            [0.0, 0.5, 1.0].map(|u| [far + 10.0 * u, y, z(u)]).to_vec()
+        };
+        let flat = row(0.0, &|_| 0.0);
+        for shallow_first in [true, false] {
+            let lean = |u: f64| least * (1.0 + if shallow_first { u } else { 1.0 - u });
+            for way in [-1.0, 1.0] {
+                let sheet = [flat.clone(), row(-2.0, &|_| 0.0), row(-4.0, &|_| 1e-4)];
+                let wall = [
+                    flat.clone(),
+                    row(way, &|u| lean(u)),
+                    row(2.0 * way, &|u| 2.0 * lean(u) + 2.5e-5),
+                ];
+                let mut p = Pair::on([&sheet, &wall], false);
+                p.acc = 2.9e-11;
+                assert!(p.proved().0, "{shallow_first} {way}");
+                for swap in [false, true] {
+                    let mut budget = Budget::unlimited();
+                    assert!(p.foreseen(swap, &mut budget), "{shallow_first} {way}");
+                    assert_eq!(budget.used(), u64::from(READINGS) + 2);
+                }
+            }
         }
     }
 

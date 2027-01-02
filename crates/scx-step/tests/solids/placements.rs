@@ -7,7 +7,7 @@ use scx_p21::links::Problem as Link;
 use scx_p21::part42::read::Reader;
 use scx_p21::{DataSection, Instance, Param, write};
 use scx_step::external::MAX_EXTERNAL_TEXT;
-use scx_step::external::points::{Bound, Copied, Delivery, Finding, Problem, Unbound};
+use scx_step::external::points::{Bound, Copied, Delivery, Finding, OtherUnits, Problem, Unbound};
 
 use super::points::{built, member};
 use super::*;
@@ -596,4 +596,146 @@ fn the_placement_of_a_split_delivery_is_read_from_both_of_its_files() {
     let got = built(&bound.exchange);
     let body = &got.built.iter().find(|b| b.entity == 40).unwrap().body;
     near(measure(body).volume, 6., 6., "volume");
+}
+
+/// A file that means its lengths in `units` and places the block by [`TURNED_PLACE`]: a context for
+/// each, whose length unit is #`k` and which is #`k + 5`.
+fn stating(units: &[(u64, &str)]) -> Exchange {
+    let contexts: String = units
+        .iter()
+        .map(|(k, unit)| {
+            let c = k + 5;
+            format!(
+                "{unit}#{c}=(GEOMETRIC_REPRESENTATION_CONTEXT(3)\
+GLOBAL_UNIT_ASSIGNED_CONTEXT((#{k}))REPRESENTATION_CONTEXT('',''));"
+            )
+        })
+        .collect();
+    member(
+        "<place>=#42;<tip>=#43;<up>=#44;",
+        &format!("{TURNED_PLACE}{contexts}"),
+    )
+}
+
+const MM: &str = "=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+
+/// An inch of `value` units #`of`.
+fn inch(id: u64, of: u64, value: f64) -> String {
+    let measure = id + 1;
+    format!(
+        "#{id}=(CONVERSION_BASED_UNIT('INCH',#{measure})LENGTH_UNIT()NAMED_UNIT(*));\
+#{measure}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({value:?}),#{of});"
+    )
+}
+
+/// A file in inches, or one that states no unit, supplies a placement to a root in millimetres, and
+/// the other way round. The numbers are read in the root's unit, and there is a note where the two
+/// files state different ones.
+#[test]
+fn a_placement_of_a_file_in_another_unit_is_named_with_both_units() {
+    let mm = format!("#200{MM}");
+    let inch_mm = format!("#208{MM}{}", inch(200, 208, 25.4));
+    let metre = "#209=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));";
+    let inch_m = format!("{metre}{}", inch(200, 209, 0.0254));
+    let cubit = "#200=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CUBIT.,.METRE.));".to_owned();
+    let nothing: &[f64] = &[];
+    for (what, unit, states) in [
+        ("mm", Some(&mm), &[1.][..]),
+        ("inch of mm", Some(&inch_mm), &[25.4]),
+        ("inch of m", Some(&inch_m), &[25.4]),
+        ("no size", Some(&cubit), nothing),
+        ("no unit", None, nothing),
+    ] {
+        let units: Vec<_> = unit.map(|u| (200, u.as_str())).into_iter().collect();
+        let other = stating(&units);
+        for (unit, size) in [(Unit::Mm, 1.), (Unit::Inch, 25.4)] {
+            let what = &format!("{what} into {unit:?}");
+            let records = TWO_BLOCKS.replace("#91", "#95");
+            let root = model(unit, "#40,#100", "#95=<part.stp#place>;", &records);
+            let delivery = delivery(&root, &[("part.stp", &other)]);
+            let bound = bind(&delivery);
+            assert!(bound.findings.is_empty(), "{what}: {:?}", bound.findings);
+            match &bound.other_units[..] {
+                [] => assert!(states.is_empty() || states == [size], "{what}"),
+                [note] => {
+                    assert_eq!(note.document, "part.stp", "{what}");
+                    assert_ne!(states, [size], "{what}");
+                    assert_eq!((note.units.len(), note.root.len()), (1, 1), "{what}");
+                    near(note.units[0], states[0], 25.4, what);
+                    near(note.root[0], size, 25.4, what);
+                }
+                more => panic!("{what}: {more:?}"),
+            }
+            let got = built(&bound.exchange);
+            at(block(&got, 40), TURNED_BOX, size, what);
+        }
+    }
+}
+
+/// The note is for each file that a point comes from, by itself or as a location, also through
+/// another file. A direction has no unit, and a file with a context in each of two units states both.
+#[test]
+fn a_note_is_for_a_file_that_supplies_a_length() {
+    let inch = format!("#208{MM}{}", inch(200, 208, 25.4));
+    let mm = format!("#210{MM}");
+    let (inches, both) = (
+        stating(&[(200, &inch)]),
+        stating(&[(200, &inch), (210, &mm)]),
+    );
+    let point = "#40=BLOCK('',#42,1.,2.,3.);#42=AXIS2_PLACEMENT_3D('',#91,#92,$);
+#43=CARTESIAN_POINT('',(0.,0.,0.));#44=DIRECTION('',(0.,0.,1.));";
+    let notes =
+        |links: &str, records: &str, others: &[(&str, &Exchange)]| -> Vec<(String, Vec<f64>)> {
+            let root = model(Unit::Mm, "#40", links, records);
+            let delivery = delivery(&root, others);
+            let bound = bind(&delivery);
+            assert!(bound.findings.is_empty(), "{links}: {:?}", bound.findings);
+            let note = |o: &OtherUnits<'_>| {
+                assert_eq!(*o.root, [1.]);
+                (o.document.to_owned(), o.units.clone())
+            };
+            bound.other_units.iter().map(note).collect()
+        };
+    let named = |name: &str, units: &[f64]| (name.to_owned(), units.to_vec());
+    let a = ("a.stp", &inches);
+    let b = ("b.stp", &both);
+    // The point of one and the direction of the other, either way round.
+    assert_eq!(
+        notes("#91=<a.stp#tip>;#92=<b.stp#up>;", point, &[a, b]),
+        [named("a.stp", &[25.4])]
+    );
+    assert_eq!(
+        notes("#91=<b.stp#tip>;#92=<a.stp#up>;", point, &[a, b]),
+        [named("b.stp", &[1., 25.4])]
+    );
+    let own = point.replace("#91", "#43");
+    assert_eq!(notes("#92=<a.stp#up>;", &own, &[a]), []);
+    // The placement stands in one file and its location in another, which is the one that means it.
+    let mut place = member("<place>=#42;", "#42=AXIS2_PLACEMENT_3D('',#50,$,$);");
+    place.reference = Some("#50=<a.stp#tip>;".to_owned());
+    let block = "#40=BLOCK('',#91,1.,2.,3.);";
+    assert_eq!(
+        notes("#91=<c.stp#place>;", block, &[a, ("c.stp", &place)]),
+        [named("a.stp", &[25.4])]
+    );
+}
+
+/// The units of the other file are paid for before they are read.
+#[test]
+fn a_grant_that_ends_among_the_units_ends_the_binding() {
+    let inch = format!("#208{MM}{}", inch(200, 208, 25.4));
+    let (root, other) = (root(), stating(&[(200, &inch)]));
+    let delivery = delivery(&root, &[("part.stp", &other)]);
+    let mut budget = Budget::unlimited();
+    let bound = delivery.bind_placements(&mut budget, &Stop::new()).unwrap();
+    assert_eq!(bound.other_units.len(), 1);
+    let used = budget.used();
+    for limit in 0..used {
+        assert!(matches!(
+            delivery.bind_placements(&mut Budget::new(limit), &Stop::new()),
+            Err(Unbound::Exhausted(e)) if e.limit == limit
+        ));
+    }
+    let again = delivery.bind_placements(&mut Budget::new(used), &Stop::new());
+    assert_eq!(again.unwrap().other_units, bound.other_units);
 }

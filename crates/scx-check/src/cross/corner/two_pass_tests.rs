@@ -15,7 +15,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Plane;
 
 /// A clamped knot vector of degree `i` over `[lo, hi]`.
-fn knots(i: usize, lo: f64, hi: f64) -> KnotVector {
+pub(super) fn knots(i: usize, lo: f64, hi: f64) -> KnotVector {
     KnotVector::new(i, [vec![lo; i + 1], vec![hi; i + 1]].concat())
         .unwrap_or_else(|_| unreachable!())
 }
@@ -41,25 +41,30 @@ fn cubic_sheet() -> Surface {
 }
 
 /// The plane through the origin with normal `n`, its u axis along `x`.
-fn plane(n: Vec3, x: Vec3) -> Surface {
+pub(super) fn plane(n: Vec3, x: Vec3) -> Surface {
     Surface::Plane(Plane::new(
         Frame::new(Point3::ORIGIN, n, x).unwrap_or_else(|| unreachable!()),
     ))
 }
 
+/// A surface's partial derivatives at a place of its uv.
+type Partials = fn(Point2) -> [Vec3; 2];
+
 /// One face to build: its surface, its one loop's corners in uv (the vertex at the origin
-/// may appear more than once), and whether its edges are the cubic sheet's images of the
-/// uv segments (else 3D lines, for a plane).
-struct Sheet {
-    surface: Surface,
-    ring: Vec<(f64, f64)>,
-    cubic: bool,
+/// may appear more than once), and where its edges are the surface's images of the uv
+/// segments, cubics at most, its partial derivatives there (else they are 3D lines).
+pub(super) struct Sheet {
+    pub(super) surface: Surface,
+    pub(super) ring: Vec<(f64, f64)>,
+    pub(super) along: Option<Partials>,
+    /// Loops of straight edges after the first, each clockwise in uv.
+    pub(super) holes: Vec<Vec<(f64, f64)>>,
 }
 
 /// The body of `sheets` (one face each, every loop counter-clockwise in uv), its vertices
 /// merged by position and an edge between two vertices shared, used the other way by the
 /// second face; the vertex at the origin.
-fn build(sheets: Vec<Sheet>) -> (Brep, VertexId) {
+pub(super) fn build(sheets: Vec<Sheet>) -> (Brep, VertexId) {
     let doc = Document::default();
     let mut d = Draft::new();
     let shell = d
@@ -70,88 +75,92 @@ fn build(sheets: Vec<Sheet>) -> (Brep, VertexId) {
     for Sheet {
         surface,
         ring,
-        cubic,
+        along,
+        holes,
     } in sheets
     {
-        let points = ring
-            .into_iter()
-            .map(|(x, y)| Point2::new(x, y))
-            .collect::<Vec<_>>();
-        let mut ids = Vec::new();
-        for &p in &points {
-            let q = surface.point(p);
-            let id = if let Some(&(_, id)) = verts.iter().find(|(x, _)| x.distance(q) < 1e-9) {
-                id
-            } else {
-                let id = d
-                    .add_vertex(VertexRecord::new(q))
-                    .unwrap_or_else(|_| unreachable!());
-                verts.push((q, id));
-                id
-            };
-            ids.push(id);
-        }
-        let mut uses = vec![];
+        let mut loops = vec![];
         let mut given = vec![];
-        for i in 0..ids.len() {
-            let j = (i + 1) % ids.len();
-            let (p, q) = (points[i], points[j]);
-            let interval = Extent1d::new(0., 1.).unwrap_or_else(|| unreachable!());
-            if let Some(&(_, e)) = edges.iter().find(|(k, _)| *k == [ids[j], ids[i]]) {
-                uses.push((e, Sense::Reversed));
+        for ring in std::iter::once(ring).chain(holes) {
+            let points = ring
+                .into_iter()
+                .map(|(x, y)| Point2::new(x, y))
+                .collect::<Vec<_>>();
+            let mut ids = Vec::new();
+            for &p in &points {
+                let q = surface.point(p);
+                let id = if let Some(&(_, id)) = verts.iter().find(|(x, _)| x.distance(q) < 1e-9) {
+                    id
+                } else {
+                    let id = d
+                        .add_vertex(VertexRecord::new(q))
+                        .unwrap_or_else(|_| unreachable!());
+                    verts.push((q, id));
+                    id
+                };
+                ids.push(id);
+            }
+            let mut uses = vec![];
+            for i in 0..ids.len() {
+                let j = (i + 1) % ids.len();
+                let (p, q) = (points[i], points[j]);
+                let interval = Extent1d::new(0., 1.).unwrap_or_else(|| unreachable!());
+                if let Some(&(_, e)) = edges.iter().find(|(k, _)| *k == [ids[j], ids[i]]) {
+                    uses.push((e, Sense::Reversed));
+                    given.push(Given {
+                        edge: e,
+                        sense: Sense::Reversed,
+                        pcurve: Curve2::Line(
+                            Line2::new(q, p - q).unwrap_or_else(|_| unreachable!()),
+                        ),
+                        interval,
+                        bound: None,
+                    });
+                    continue;
+                }
+                let (m, n) = (surface.point(p), surface.point(q));
+                let c = if let Some(partials) = along {
+                    // The image `S(p + t (q - p))` by its ends and its derivatives there.
+                    let deriv = |at: Point2| {
+                        let [su, sv] = partials(at);
+                        su * (q.x - p.x) + sv * (q.y - p.y)
+                    };
+                    Curve::Nurbs(
+                        NurbsCurve::new(
+                            knots(3, 0., 1.),
+                            [m, m + deriv(p) / 3., n - deriv(q) / 3., n]
+                                .map(|p| [p.x, p.y, p.z])
+                                .to_vec(),
+                            None,
+                        )
+                        .unwrap_or_else(|_| unreachable!())
+                        .into(),
+                    )
+                } else {
+                    Curve::Line(Line::new(m, n - m).unwrap_or_else(|_| unreachable!()))
+                };
+                let e = d
+                    .add_edge(EdgeGeom::new(
+                        EdgeShape::Curve { curve: c, interval },
+                        [ids[i], ids[j]],
+                    ))
+                    .unwrap_or_else(|_| unreachable!());
+                edges.push(([ids[i], ids[j]], e));
+                uses.push((e, Sense::Forward));
                 given.push(Given {
                     edge: e,
-                    sense: Sense::Reversed,
-                    pcurve: Curve2::Line(Line2::new(q, p - q).unwrap_or_else(|_| unreachable!())),
+                    sense: Sense::Forward,
+                    pcurve: Curve2::Line(Line2::new(p, q - p).unwrap_or_else(|_| unreachable!())),
                     interval,
                     bound: None,
                 });
-                continue;
             }
-            let (m, n) = (surface.point(p), surface.point(q));
-            let c = if cubic {
-                // The sheet's image of the uv segment, `S(p + t (q - p))`: cubic in `t`.
-                let deriv = |u: f64| {
-                    Vec3::new(
-                        (1. - 2. * u) * (q.x - p.x),
-                        q.y - p.y,
-                        (2. * u - 3. * u * u) * (q.x - p.x),
-                    )
-                };
-                Curve::Nurbs(
-                    NurbsCurve::new(
-                        knots(3, 0., 1.),
-                        [m, m + deriv(p.x) / 3., n - deriv(q.x) / 3., n]
-                            .map(|p| [p.x, p.y, p.z])
-                            .to_vec(),
-                        None,
-                    )
-                    .unwrap_or_else(|_| unreachable!())
-                    .into(),
-                )
-            } else {
-                Curve::Line(Line::new(m, n - m).unwrap_or_else(|_| unreachable!()))
-            };
-            let e = d
-                .add_edge(EdgeGeom::new(
-                    EdgeShape::Curve { curve: c, interval },
-                    [ids[i], ids[j]],
-                ))
-                .unwrap_or_else(|_| unreachable!());
-            edges.push(([ids[i], ids[j]], e));
-            uses.push((e, Sense::Forward));
-            given.push(Given {
-                edge: e,
-                sense: Sense::Forward,
-                pcurve: Curve2::Line(Line2::new(p, q - p).unwrap_or_else(|_| unreachable!())),
-                interval,
-                bound: None,
-            });
+            loops.push(uses);
         }
         let (loops, _) = d
             .fitted_loops(
                 &surface,
-                &[uses],
+                &loops,
                 &given,
                 &doc,
                 Proofs::Prove,
@@ -166,7 +175,7 @@ fn build(sheets: Vec<Sheet>) -> (Brep, VertexId) {
         .iter()
         .find(|(p, _)| p.distance(Point3::ORIGIN) < 1e-9)
         .map_or_else(|| unreachable!(), |&(_, id)| id);
-    let (body, _) = d.finish(&doc).unwrap_or_else(|_| unreachable!());
+    let (body, _) = (d.finish(&doc)).unwrap_or_else(|e| panic!("{:?}", e.cause));
     (body, v)
 }
 
@@ -202,6 +211,15 @@ fn balls(body: &Brep, v: VertexId) -> Vec<Local> {
         .collect()
 }
 
+/// The passes of face `f` through `v`.
+fn passes_at<'b>(
+    body: &'b Brep,
+    f: Face<'b>,
+    v: VertexId,
+) -> Option<Vec<(scx_brep::Use<'b>, scx_brep::Use<'b>)>> {
+    Walk::new(body, &mut Budget::unlimited(), &Stop::new()).passes(f, v)
+}
+
 /// The witness sheet: the cubic face passing the origin at `(0, 0)` and `(1, 0)` (loop
 /// started at the first pass, or `rotated` to start at the second), and a plane face on
 /// `z = 2y/3` passing it once; no shared edge.
@@ -233,12 +251,19 @@ fn witness(rotated: bool) -> (Brep, VertexId) {
         Sheet {
             surface: cubic_sheet(),
             ring: a,
-            cubic: true,
+            along: Some(|p| {
+                [
+                    Vec3::new(1. - 2. * p.x, 0., 2. * p.x - 3. * p.x * p.x),
+                    Vec3::Y,
+                ]
+            }),
+            holes: Vec::new(),
         },
         Sheet {
             surface: plane(Vec3::new(0., -2., 3.), Vec3::X),
             ring: b,
-            cubic: false,
+            along: None,
+            holes: Vec::new(),
         },
     ])
 }
@@ -316,14 +341,15 @@ fn bow_tie(rotated: bool) -> Sheet {
     Sheet {
         surface: plane(Vec3::Z, Vec3::X),
         ring,
-        cubic: false,
+        along: None,
+        holes: Vec::new(),
     }
 }
 
 /// A fan of `wedges` about the uv origin of `surface`, each `(from, to)` in degrees
 /// counter-clockwise, its corners `1` from the origin; one loop through the origin once a
 /// wedge. A wedge ending at `0` degrees ends on the point `(1, 0)`.
-fn fan(surface: Surface, wedges: &[(f64, f64)]) -> Sheet {
+pub(super) fn fan(surface: Surface, wedges: &[(f64, f64)]) -> Sheet {
     let at = |deg: f64| {
         let t = deg.to_radians();
         if deg.rem_euclid(360.) == 0. {
@@ -339,7 +365,8 @@ fn fan(surface: Surface, wedges: &[(f64, f64)]) -> Sheet {
     Sheet {
         surface,
         ring,
-        cubic: false,
+        along: None,
+        holes: Vec::new(),
     }
 }
 
@@ -362,9 +389,9 @@ fn a_bow_tie_whose_extra_pass_meets_the_other_face_leaves_the_ball_open_either_w
         let (Some(a), Some(b)) = (fs.next(), fs.next()) else {
             unreachable!()
         };
-        assert_eq!(passes(a, v).map(|p| p.len()), Some(2));
+        assert_eq!(passes_at(&body, a, v).map(|p| p.len()), Some(2));
         assert_eq!(feet(a, v), [Point2::new(0., 0.); 2], "{rotated}");
-        assert_eq!(passes(b, v).map(|p| p.len()), Some(1));
+        assert_eq!(passes_at(&body, b, v).map(|p| p.len()), Some(1));
         for ball in balls(&body, v) {
             assert!(matches!(ball, Local::Open), "{rotated}: {ball:?}");
         }
@@ -392,8 +419,8 @@ fn two_faces_each_passing_twice_and_crossing_leave_no_ball() {
         let (Some(a), Some(bf)) = (fs.next(), fs.next()) else {
             unreachable!()
         };
-        assert_eq!(passes(a, v).map(|p| p.len()), Some(2));
-        assert_eq!(passes(bf, v).map(|p| p.len()), Some(2));
+        assert_eq!(passes_at(&body, a, v).map(|p| p.len()), Some(2));
+        assert_eq!(passes_at(&body, bf, v).map(|p| p.len()), Some(2));
         // A crossing point on each ray, inside both faces.
         for c in [Point3::new(1e-4, 1e-4, 0.), Point3::new(-1e-4, -1e-4, 0.)] {
             let dist = c.distance(Point3::ORIGIN);

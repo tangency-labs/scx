@@ -64,6 +64,56 @@ fn edge_rail() -> Curve2 {
 }
 
 #[test]
+fn cylinder_foot_normals_follow_the_angle_at_every_order() {
+    use super::{Home, K, Ser, foot_series};
+
+    for z in [Vec3::new(0., 0., 1.), Vec3::new(2., -3., 4.)] {
+        let frame = frame(Point3::new(5., -3., 7.), z);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let cylinder = Cylinder::new(frame, mm(2.), sense).unwrap();
+            for side in [Side::Front, Side::Back] {
+                let support =
+                    Support::new(Arc::new(Surface::Cylinder(cylinder)), side, edge_rail());
+                for t in [-1.5, 0.5, 4., 7., 11.] {
+                    let home = Home {
+                        at: Point2::new(t, 0.),
+                        sides: ABOVE,
+                        on_line: [false; 2],
+                    };
+                    let mut co = [Ivl::from(0.); K];
+                    co[0] = Ivl::new(t - 0.001, t + 0.001);
+                    co[1] = Ivl::from(1.);
+                    let u = Ser::of(co);
+                    for order in 1..=K {
+                        let v = Ser::of([Ivl::new(-1., 1.); K]).to_order(order);
+                        let (p, m) = foot_series(&support, home, u, v).unwrap();
+                        assert_eq!(p, cylinder.eval(u, v, home.at).to_vec());
+                        for at in [co[0].lo, t, co[0].hi] {
+                            let arc = cylinder.arcs().trig::<K>(at, Approach::Above);
+                            let mut fact = 1.;
+                            for j in 0..order {
+                                let (c, s) = arc.nth(j);
+                                let radial = frame.x().as_vec() * c + frame.y().as_vec() * s;
+                                let want = radial * (sense.sign() * side.sign() / fact);
+                                for (x, y) in m.to_array().into_iter().zip(want.to_array()) {
+                                    assert_eq!(x.order(), order);
+                                    let range = x.at(j);
+                                    assert!(
+                                        range.is_finite() && range.lo <= y && y <= range.hi,
+                                        "{sense:?} {side:?} {t} {at} {j}: {range:?} vs {y}"
+                                    );
+                                }
+                                fact *= (j + 1) as f64;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_plane_foot_has_a_constant_signed_normal_at_every_order() {
     use super::{Home, K, Ser, foot_series};
 
@@ -177,6 +227,143 @@ fn a_plane_foot_encloses_the_exact_normal_of_a_rounded_frame() {
         }
     }
     assert!(taken > 200, "{taken}");
+}
+
+/// A cylinder's foot encloses the exact point and unit normal of its stored axes (exact
+/// arithmetic, no rounding of the test's own) at the ends and the middle of its range. Every
+/// coefficient of the normal lies within what the partials' series give, and of the point too but
+/// for a few roundings. The frames: tilted at random, their axes off unit and off square by as much
+/// as a frame may be, about origins from 1e-12 to 1e12; radii from 0.005 to 2500, on every arc,
+/// over a point and up to half an arc.
+#[test]
+fn a_cylinder_foot_encloses_the_exact_normal_of_a_rounded_frame() {
+    use super::{D1, Home, K, Ser, foot_series};
+    use scx_num::expansion::Expansion;
+    use scx_num::ring::Ring as _;
+
+    // the sign of `v - b sqrt(n)`
+    let against = |v: &Expansion, b: f64, n: &Expansion| {
+        let b = Expansion::of(b);
+        if v.sign() != b.sign() {
+            return (v.sign() - b.sign()).signum();
+        }
+        v.sign() * v.mul(v).sub(&b.mul(&b).mul(n)).sign()
+    };
+    let cross = |a: &[Expansion; 3], b: &[Expansion; 3]| -> [Expansion; 3] {
+        core::array::from_fn(|k| {
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            a[i].mul(&b[j]).sub(&a[j].mul(&b[i]))
+        })
+    };
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut unit = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+    };
+    let e = f64::EPSILON;
+    let mut taken = 0;
+    for i in 0..200 {
+        let scale = [1e-12, 1.0, 1e6, 1e12][i % 4];
+        let o = Point3::new(unit() * scale, unit() * scale, unit() * scale);
+        let f = frame(o, Vec3::new(unit(), unit(), unit()));
+        let (x, z) = (f.x().as_vec(), f.z().as_vec());
+        let (x, z) = (
+            x * (1.0 + 3.0 * e * unit()) + z * (3.0 * e * unit()),
+            z * (1.0 + 3.0 * e * unit()),
+        );
+        let Ok(f) = Frame::from_axes(o, x, z) else {
+            continue;
+        };
+        taken += 1;
+        let radius = [0.01, 0.7, 5.0, 1000.0][i / 4 % 4] * (1.5 + unit());
+        let sense = [Sense::Forward, Sense::Reversed][i / 16 % 2];
+        let cylinder = Cylinder::new(f, mm(radius), sense).unwrap();
+        let span = cylinder.arcs().span();
+        let k = (i % 11) as f64 - 5.0;
+        let width = [0.0, 1e-9, 0.01, 0.5][i / 32 % 4];
+        let t = (k + 0.5 + 0.24 * unit()) * span;
+        let home = Home {
+            at: Point2::new(t, 0.0),
+            sides: ABOVE,
+            on_line: [false; 2],
+        };
+        let mut co: [Ivl; K] = core::array::from_fn(|_| Ivl::from(unit() * span));
+        co[0] = Ivl::new(t - 0.5 * width * span, t + 0.5 * width * span);
+        let u = Ser::of(co);
+        let height = 50.0 * unit();
+        let mut dv = [Ivl::new(-1.0, 1.0); K];
+        dv[0] = Ivl::from(height);
+        let v = Ser::of(dv).to_order(1 + i % K);
+        // A = Y x Z and B = Z x X; the normal is along c A + s B, with c and s by the arc's
+        // own formula, whose common denominator is positive
+        let axes = cylinder.axes();
+        let [ax, ay, az] = [axes.x, axes.y, axes.z].map(|v| v.to_array().map(Expansion::of));
+        let (a, b) = (cross(&ay, &az), cross(&az, &ax));
+        let q = core::f64::consts::FRAC_1_SQRT_2;
+        let (cm, sm) = [(q, q), (-q, q), (-q, -q), (q, -q)][k.rem_euclid(4.0) as usize];
+        let (cm, sm) = (Expansion::of(cm), Expansion::of(sm));
+        let rate = Expansion::of(2.0 * 0.414_213_562_373_095_05 / span);
+        let truth = [co[0].lo, t, co[0].hi].map(|t| {
+            let tau = Expansion::difference(t, (k + 0.5) * span).mul(&rate);
+            let one = Expansion::of(1.0).sub(&tau.mul(&tau));
+            let two = tau.add(&tau);
+            let c = cm.mul(&one).sub(&sm.mul(&two));
+            let s = sm.mul(&one).add(&cm.mul(&two));
+            let n: [Expansion; 3] = core::array::from_fn(|j| c.mul(&a[j]).add(&s.mul(&b[j])));
+            let square = n[0].mul(&n[0]).add(&n[1].mul(&n[1])).add(&n[2].mul(&n[2]));
+            // the point times the denominator `1 + tau^2`
+            let d = Expansion::of(1.0).add(&tau.mul(&tau));
+            let (c, s) = [c, s].map(|w| w.mul(&Expansion::of(radius))).into();
+            let g = d.mul(&Expansion::of(height));
+            let p: [Expansion; 3] = core::array::from_fn(|j| {
+                let o = d.mul(&Expansion::of(o.to_array()[j]));
+                let round = c.mul(&ax[j]).add(&s.mul(&ay[j]));
+                o.add(&round).add(&g.mul(&az[j]))
+            });
+            (n, square, p, d)
+        });
+        let [px, py, pz] = cylinder
+            .eval(D1::variable(u, 0), D1::variable(v, 1), home.at)
+            .to_array();
+        let n = Vec3::new(px.u, py.u, pz.u).cross(Vec3::new(px.v, py.v, pz.v));
+        for side in [Side::Front, Side::Back] {
+            let s = Support::new(Arc::new(Surface::Cylinder(cylinder)), side, edge_rail());
+            let (p, m) = foot_series(&s, home, u, v).unwrap();
+            for (j, (got, was)) in (p.to_array().iter().zip([px.f, py.f, pz.f])).enumerate() {
+                assert_eq!(got.order(), was.order());
+                for k in 0..got.order() {
+                    let (got, was) = (got.at(k), was.at(k));
+                    let size = if k == 0 { o.to_array()[j].abs() } else { 0.0 };
+                    let slack = 32.0 * e * (size + 50.0 + radius + got.mag());
+                    assert!(was.lo - slack <= got.lo && got.hi <= was.hi + slack);
+                }
+                for (_, _, p, d) in &truth {
+                    let over = |b: f64| p[j].sub(&d.mul(&Expansion::of(b))).sign();
+                    assert!(over(got.value().lo) >= 0 && over(got.value().hi) <= 0);
+                }
+            }
+            let by_partials = n * (Ser::lift(side.sign()) / n.dot(n).sqrt());
+            for (j, (got, was)) in (m.to_array().iter().zip(by_partials.to_array())).enumerate() {
+                assert_eq!(got.order(), was.order());
+                for k in 0..got.order() {
+                    let (got, was) = (got.at(k), was.at(k));
+                    assert!(was.lo <= got.lo && got.hi <= was.hi);
+                }
+                for (n, square, ..) in &truth {
+                    let n = if side.sign() < 0.0 {
+                        n[j].neg()
+                    } else {
+                        n[j].clone()
+                    };
+                    let got = got.value();
+                    assert!(against(&n, got.lo, square) >= 0 && against(&n, got.hi, square) <= 0);
+                }
+            }
+        }
+    }
+    assert!(taken > 100, "{taken}");
 }
 
 /// The round of the edge between `z = 0` and `y = 0` with the spine `spine`: its surface is
@@ -362,9 +549,27 @@ fn the_bound_is_at_least_the_sampled_distance() {
             let SpanProof::Certified { bound } = s.proof() else {
                 panic!("unproven {s:?}");
             };
-            let [lo, hi] = [s.along().min(), s.along().max()]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let seen = super::sampled(
+                &b,
+                n.layout,
+                &lo,
+                &hi,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap();
             assert!(seen <= bound, "{seen} > {bound}");
         }
     }
@@ -401,10 +606,28 @@ fn a_sampled_station_is_the_proved_one_without_its_proof() {
         let n = net(&b, along, 1e-5);
         for s in n.spans() {
             let [a, z] = [s.along().min(), s.along().max()];
-            let [pa, pz] = [a, z]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let [sa, sz] = [a, z]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Sampled).unwrap());
+            let [pa, pz] = [a, z].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let [sa, sz] = [a, z].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Sampled,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
             for (p, q) in [(&pa, &sa), (&pz, &sz)] {
                 assert_eq!((p.t, p.before.is_some()), (q.t, q.before.is_some()));
                 for (a, b) in p.x.iter().zip(&q.x) {
@@ -423,8 +646,26 @@ fn a_sampled_station_is_the_proved_one_without_its_proof() {
                     }
                 }
             }
-            let proved = super::sampled(&b, n.layout, &pa, &pz, &mut memo, super::How::Certified);
-            let sampled = super::sampled(&b, n.layout, &sa, &sz, &mut memo, super::How::Sampled);
+            let proved = super::sampled(
+                &b,
+                n.layout,
+                &pa,
+                &pz,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap();
+            let sampled = super::sampled(
+                &b,
+                n.layout,
+                &sa,
+                &sz,
+                &mut memo,
+                super::How::Sampled,
+                &Stop::new(),
+            )
+            .unwrap();
             assert!(
                 (proved - sampled).abs() <= 1e-12 * (1.0 + proved.abs()),
                 "{proved} vs {sampled}"
@@ -466,9 +707,17 @@ fn a_sampled_knot_at_a_run_s_end_reads_past_it_from_its_own_feet() {
     let b = rim_on(rail);
     let layout = b.layout();
     let mut memo = super::SectionMemo::new();
-    let proved = super::knot(&b, layout, 1.0, &mut memo, super::How::Certified).unwrap();
+    let proved = super::knot(
+        &b,
+        layout,
+        1.0,
+        &mut memo,
+        super::How::Certified,
+        &Stop::new(),
+    )
+    .unwrap();
     for how in [super::How::Sampled, super::How::Deferred] {
-        let k = super::knot(&b, layout, 1.0, &mut memo, how).unwrap();
+        let k = super::knot(&b, layout, 1.0, &mut memo, how, &Stop::new()).unwrap();
         let near = |a: &[[f64; 4]], b: &[[f64; 4]], tol: f64| {
             a.iter()
                 .zip(b)
@@ -630,13 +879,21 @@ fn a_sampled_knot_at_a_spines_knot_takes_each_side_s_derivative() {
         let b = square(1.0, Section::Circle, knotted(m));
         let layout = b.layout();
         let mut memo = super::SectionMemo::new();
-        let proved = super::knot(&b, layout, 1.0, &mut memo, super::How::Certified).unwrap();
+        let proved = super::knot(
+            &b,
+            layout,
+            1.0,
+            &mut memo,
+            super::How::Certified,
+            &Stop::new(),
+        )
+        .unwrap();
         let below = proved
             .before
             .as_ref()
             .expect("a proved knot of the spine has two sides");
         for how in [super::How::Sampled, super::How::Deferred] {
-            let k = super::knot(&b, layout, 1.0, &mut memo, how).unwrap();
+            let k = super::knot(&b, layout, 1.0, &mut memo, how, &Stop::new()).unwrap();
             assert!(near(&k.q, &proved.q, 1e-9), "{how:?} at {m}");
             let (after, before) = (&k.after.dq, &k.below().dq);
             assert!(
@@ -655,7 +912,15 @@ fn a_sampled_knot_at_a_spines_knot_takes_each_side_s_derivative() {
     // derivatives: the sides differ by more than the tolerance checked above
     let b = square(1.0, Section::Circle, knotted(3));
     let mut memo = super::SectionMemo::new();
-    let proved = super::knot(&b, b.layout(), 1.0, &mut memo, super::How::Certified).unwrap();
+    let proved = super::knot(
+        &b,
+        b.layout(),
+        1.0,
+        &mut memo,
+        super::How::Certified,
+        &Stop::new(),
+    )
+    .unwrap();
     let below = proved.before.as_ref().unwrap();
     assert!(!near(&proved.after.dq, &below.dq, 1e-3));
 }
@@ -680,9 +945,26 @@ fn a_bound_holds_on_both_sides_of_a_spines_knot() {
                     panic!("unproven {s:?} at multiplicity {m}");
                 };
                 let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
-                    super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap()
+                    super::knot(
+                        &b,
+                        n.layout,
+                        t,
+                        &mut memo,
+                        super::How::Certified,
+                        &Stop::new(),
+                    )
+                    .unwrap()
                 });
-                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+                let seen = super::sampled(
+                    &b,
+                    n.layout,
+                    &lo,
+                    &hi,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap();
                 assert!(seen <= bound, "{seen} > {bound} at {m} on {:?}", s.along());
             }
         }
@@ -992,6 +1274,93 @@ fn cove(d: f64) -> Blend {
     .unwrap()
 }
 
+/// A chamfer of 0.2 along the edge of an upright plane and a floor that leaves its level `z = 0` by
+/// `c x^4` from `x = 0`, or by `c (1 - x)^4` from `x = 1`: its line on the floor is `(x, -0.2, c x^4)`.
+fn off_level(c: f64, from_one: bool) -> Blend {
+    let heights = if from_one {
+        [c, 0.0, 0.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0, c]
+    };
+    let places = || (0..5_u32).map(|i| f64::from(i) / 4.0).zip(heights);
+    let quartic = || KnotVector::new(4, [vec![0.0; 5], vec![1.0; 5]].concat()).unwrap();
+    let straight = || KnotVector::new(1, vec![-5.0, -5.0, 5.0, 5.0]).unwrap();
+    let along = places().map(|(x, z)| [x, 0.0, z]).collect();
+    let edge = Curve::Nurbs(Arc::new(NurbsCurve::new(quartic(), along, None).unwrap()));
+    let floor = places()
+        .flat_map(|(x, z)| [[x, -5.0, z], [x, 5.0, z]])
+        .collect();
+    let floor = Net::new(5, 2, floor).unwrap();
+    let floor = NurbsSurface::new(quartic(), straight(), floor, None).unwrap();
+    let wall = [-5.0, 5.0]
+        .into_iter()
+        .flat_map(|x| [-5.0, 5.0].map(|z| [x, 0.0, z]))
+        .collect();
+    let wall = Net::new(2, 2, wall).unwrap();
+    let wall = NurbsSurface::new(straight(), straight(), wall, None).unwrap();
+    let d = 0.2;
+    let support = |s, v| {
+        let rail = Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).unwrap();
+        let s = Arc::new(Surface::Nurbs(Arc::new(s)));
+        Support::new(s, Side::Front, Curve2::Line(rail))
+    };
+    Blend::new(
+        [support(floor, -d), support(wall, d)],
+        edge,
+        Size::Chords([mm(d); 2]),
+        Section::Chord,
+    )
+    .unwrap()
+}
+
+/// Row PF13965: one cubic over the whole run is 3.1e-6 off such a line, within the tolerance, and goes
+/// 1.9e-6 to the other side of the level at a third of it. The spans at the level end are halved until
+/// what is left is rounding, `5e-5 h^4 / 27` under `16 eps` of the largest coordinate, 0.2 at the one end
+/// and 1 at the other: to 1/256 of the run at both, the others not at
+/// all, whichever end is level and whichever way the floor leaves it.
+#[test]
+fn a_sampled_line_stays_on_its_side_of_the_level_it_leaves() {
+    for (c, from_one) in [(-5e-5, false), (5e-5, false), (-5e-5, true), (5e-5, true)] {
+        let b = off_level(c, from_one);
+        let build = |budget: &mut Budget, stop: &Stop| {
+            let (along, how) = (run(0.0, 1.0), super::How::Sampled);
+            b.nurbs(along, &[], 1e-5, NetFit::Exact, budget, stop, how, true)
+        };
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+        let n = build(&mut free, &stop).unwrap();
+        let what = format!("{c} {from_one}");
+        let mut long: Vec<f64> = n.spans().iter().map(|s| s.along().length()).collect();
+        if from_one {
+            long.reverse();
+        }
+        let halved = [256.0, 256.0, 128.0, 64.0, 32.0, 16.0, 8.0, 4.0, 2.0];
+        assert_eq!(long, halved.map(|h| 1.0 / h), "{what}");
+        for i in 0..=4096 {
+            let u = f64::from(i) / 4096.0;
+            for v in [0.0, 1.0] {
+                let [_, y, z] = n.net().point([u, v], [Approach::Below; 2]).unwrap();
+                if y < -0.1 {
+                    assert!(z * c.signum() >= -1e-15, "{what}: {z} at {u}");
+                }
+            }
+        }
+        // what it used is enough and one less is not, and a stop comes out as itself
+        let used = free.used();
+        assert!(build(&mut Budget::new(used), &stop).is_ok(), "{what}");
+        for short in [used - 1, used / 2, 1] {
+            let got = build(&mut Budget::new(short), &stop);
+            assert!(
+                matches!(got, Err(NetError::Exhausted(_))),
+                "{what}, {short}"
+            );
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        let got = build(&mut Budget::unlimited(), &stopped);
+        assert!(matches!(got, Err(NetError::Stopped)), "{what}");
+    }
+}
+
 /// How the net of a [`cove`] stands at its knot: the largest angle its normals part by there, and
 /// the largest curvature across its ruling on either side, both over nine points of the ruling.
 fn at_the_knot(n: &BlendNet) -> (f64, f64) {
@@ -1034,6 +1403,7 @@ fn a_bend_stands_on_the_spans_the_net_stores() {
                 &mut budget,
                 &stop,
                 how,
+                false,
             )
             .unwrap()
         };
@@ -1089,6 +1459,7 @@ fn a_crease_a_net_stores_stays_one() {
                 &mut budget,
                 &stop,
                 how,
+                false,
             )
             .unwrap()
         };
@@ -1530,9 +1901,27 @@ fn a_smooth_bound_is_at_least_the_sampled_distance() {
             let SpanProof::Certified { bound } = s.proof() else {
                 panic!("unproven {s:?}");
             };
-            let [lo, hi] = [s.along().min(), s.along().max()]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let seen = super::sampled(
+                &b,
+                n.layout,
+                &lo,
+                &hi,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap();
             assert!(seen <= bound, "{seen} > {bound}");
         }
     }
@@ -1761,9 +2150,26 @@ fn a_lead_in_is_certified() {
                     panic!("unproven {s:?}");
                 };
                 let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
-                    super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap()
+                    super::knot(
+                        &b,
+                        n.layout,
+                        t,
+                        &mut memo,
+                        super::How::Certified,
+                        &Stop::new(),
+                    )
+                    .unwrap()
                 });
-                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+                let seen = super::sampled(
+                    &b,
+                    n.layout,
+                    &lo,
+                    &hi,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap();
                 assert!(seen <= bound, "{length}: {seen} > {bound}");
             }
         }
@@ -2234,6 +2640,7 @@ fn the_mitre_chart_holds_every_station_of_a_spine_it_takes() {
                         How::Certified,
                         Some(&frame),
                         super::Radii::Common,
+                        &Stop::new(),
                     );
                     assert!(k.unwrap().after.exact.is_some(), "{r} {way:?} {lo} {t}");
                 }
@@ -2290,6 +2697,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
         How::Certified,
         None,
         super::Radii::Common,
+        &Stop::new(),
     )
     .unwrap();
     for i in 1..=32 {
@@ -2302,6 +2710,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
             How::Certified,
             None,
             super::Radii::Common,
+            &Stop::new(),
         )
         .unwrap();
         let rows = super::coefs(&lo, &hi);
@@ -2540,7 +2949,15 @@ fn a_stored_span_is_proved_on_its_side_of_a_spines_knot() {
         .unwrap();
     let a = n.spans()[i].along().min();
     let mut memo = super::SectionMemo::new();
-    let k = super::knot(&b, n.layout, 1.0, &mut memo, super::How::Certified).unwrap();
+    let k = super::knot(
+        &b,
+        n.layout,
+        1.0,
+        &mut memo,
+        super::How::Certified,
+        &Stop::new(),
+    )
+    .unwrap();
     let step = (1.0 - a) / 3.0;
     let (mut pts, mut ws) = (Vec::new(), Vec::new());
     for (j, s) in n.laid().enumerate() {
@@ -2686,8 +3103,17 @@ fn a_span_over_a_spines_knot_is_not_proved() {
     let layout = b.layout();
     let mut memo = super::SectionMemo::new();
     let mut span = |t0: f64, t1: f64| {
-        let [p, q] =
-            [t0, t1].map(|t| super::knot(&b, layout, t, &mut memo, super::How::Certified).unwrap());
+        let [p, q] = [t0, t1].map(|t| {
+            super::knot(
+                &b,
+                layout,
+                t,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap()
+        });
         let rows = super::coefs(&p, &q);
         super::certify(&b, layout, &p, &q, &rows, 1.0, &mut memo)
     };
@@ -4965,7 +5391,15 @@ fn joined_knotted(joint: f64, scale: f64) -> Blend {
 fn a_joined_spines_break_is_a_knot_of_the_net_from_both_sides() {
     let alone = square(1.0, Section::Circle, knotted(2));
     let mut memo = super::SectionMemo::new();
-    let k = super::knot(&alone, alone.layout(), 1.0, &mut memo, super::How::Sampled).unwrap();
+    let k = super::knot(
+        &alone,
+        alone.layout(),
+        1.0,
+        &mut memo,
+        super::How::Sampled,
+        &Stop::new(),
+    )
+    .unwrap();
     let (below, above) = (k.below().dq.clone(), k.after.dq.clone());
     let off = |a: &[[f64; 4]], b: &[[f64; 4]], by: f64| {
         a.iter()
@@ -5008,7 +5442,7 @@ fn a_joined_spines_break_is_a_knot_of_the_net_from_both_sides() {
         };
         for how in [super::How::Sampled, super::How::Certified] {
             let mut memo = super::SectionMemo::new();
-            let k = super::knot(&b, b.layout(), t, &mut memo, how).unwrap();
+            let k = super::knot(&b, b.layout(), t, &mut memo, how, &Stop::new()).unwrap();
             let before = k.before.clone().expect("the side below the knot");
             let tol = 1e-7 * (1.0 + scale.abs());
             let far = [
@@ -5031,7 +5465,7 @@ fn a_joined_spines_break_is_a_knot_of_the_net_from_both_sides() {
             for up in [true, false] {
                 let past = if up { t.next_up() } else { t.next_down() };
                 let mut memo = super::SectionMemo::new();
-                let end = super::knot(&b, b.layout(), past, &mut memo, how).unwrap();
+                let end = super::knot(&b, b.layout(), past, &mut memo, how, &Stop::new()).unwrap();
                 let mut knots = if up {
                     vec![far_end(t - 0.1), k.clone(), end.clone()]
                 } else {
@@ -6286,6 +6720,7 @@ fn hermite_nets(b: &Blend) -> [BlendNet; 2] {
             &mut Budget::unlimited(),
             &Stop::new(),
             how,
+            false,
         )
         .unwrap()
     })
@@ -6448,9 +6883,27 @@ fn a_small_round_on_a_sloping_cap_keeps_a_compact_certified_net() {
             let SpanProof::Certified { bound } = s.proof() else {
                 panic!("unproven {s:?}");
             };
-            let [lo, hi] = [s.along().min(), s.along().max()]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let seen = super::sampled(
+                &b,
+                n.layout,
+                &lo,
+                &hi,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap();
             assert!(seen <= bound, "{seen} > {bound}");
         }
         supports.reverse();
@@ -6503,7 +6956,17 @@ fn laid_apart(b: &Blend, along: Extent1d, spans: u32, tol: f64) -> BlendNet {
     let knots: Vec<_> = (0..=spans)
         .map(|i| {
             let how = How::Certified;
-            knot_with(b, layout, at(i), &mut memo, how, None, Radii::Apart).unwrap()
+            knot_with(
+                b,
+                layout,
+                at(i),
+                &mut memo,
+                how,
+                None,
+                Radii::Apart,
+                &Stop::new(),
+            )
+            .unwrap()
         })
         .collect();
     let laid: Vec<_> = knots
@@ -6612,10 +7075,133 @@ fn a_coarse_nets_edit_pays_for_every_span_it_proves_again() {
         assert_eq!(short.used(), limit + 1);
     }
     // a flag set once the edit's own spans are done: the proof asks it before it pays
-    let fine = old.edited_fine(along, &mut Budget::unlimited(), &go);
+    let fine = old.edited_fine(along, &mut Budget::unlimited(), &go, false);
     let paid = &mut Budget::new(29);
     let ended = fine.and_then(|n| n.coarsened_by(0.0, Some(&mut Spend::new(paid, &set))));
     assert_eq!((ended, paid.used()), (Err(NetError::Stopped), 0));
+
+    // for a caller with no use for a net the budget ran out on, one unit more for the edit, and no
+    // net of any shorter grant; the stop is asked first
+    let just = &mut Budget::new(30);
+    assert_eq!(old.edited_paid(along, just, &go).as_ref(), Ok(&kept));
+    for limit in 0..30 {
+        let ended = old.edited_paid(along, &mut Budget::new(limit), &go);
+        assert!(
+            matches!(ended, Err(NetError::Exhausted(e)) if e.limit == limit),
+            "{limit}"
+        );
+    }
+    let unasked = &mut Budget::new(30);
+    let ended = old.edited_paid(along, unasked, &set);
+    assert_eq!((ended, unasked.used()), (Err(NetError::Stopped), 0));
+}
+
+/// A paid edit that builds the net afresh (across a rail joint, past it, a walled round) is refused
+/// at every grant short of what it takes, soon, and its rebuild hears a stop.
+#[test]
+fn a_paid_edit_built_afresh_is_no_net_of_a_short_grant() {
+    const R: f64 = 0.1;
+    let (all, go, set) = (Budget::unlimited, Stop::new(), Stop::new());
+    set.set();
+    let paid = |n: &BlendNet, along: Extent1d, what: &str| {
+        let plenty = &mut all();
+        let made = n.edited_paid(along, plenty, &go).unwrap();
+        let need = plenty.used();
+        assert!(need > 1, "{what}: {need}");
+        let just = &mut Budget::new(need);
+        assert_eq!(n.edited_paid(along, just, &go), Ok(made), "{what}");
+        assert_eq!(just.used(), need, "{what}");
+        for limit in 0..need {
+            let short = &mut Budget::new(limit);
+            let ended = n.edited_paid(along, short, &go);
+            assert!(
+                matches!(ended, Err(NetError::Exhausted(e)) if e.limit == limit),
+                "{what} at {limit} of {need}: {ended:?}"
+            );
+            assert!(short.used() <= limit + 2, "{what}: {}", short.used());
+        }
+        // a flag set once the edit itself is paid for
+        let unasked = &mut all();
+        let ended = n.edited_fine(along, unasked, &set, true);
+        let stopped = NetError::Offset(scx_curve::CurveError::Stopped);
+        assert!(
+            matches!(&ended, Err(e) if *e == NetError::Stopped || *e == stopped),
+            "{what}: {ended:?}"
+        );
+        assert!(unasked.used() < need, "{what}");
+    };
+
+    let floor = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let spine = Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    for section in [Section::Circle, Section::Chord] {
+        let on = |s: Surface| Support::new(Arc::new(s), Side::Front, edge_rail());
+        let b = Blend::new(
+            [
+                on(Surface::Nurbs(Arc::new(bent_wall()))),
+                on(Surface::Plane(Plane::new(floor))),
+            ],
+            Curve::Line(spine),
+            Size::Constant(mm(R)),
+            section,
+        )
+        .unwrap();
+        let line = KnotLine {
+            support: 0,
+            axis: ParamAxis::U,
+            knot: 0.5,
+        };
+        let seed = [Point2::new(0.5, (R + 1.0) / 3.0), Point2::new(0.5, -R)];
+        let j = [b.rail_joint(line, 0.5, seed, 1.0).unwrap().net];
+        let (over, tol, fit) = (run(0.2, 0.8), 1e-7, NetFit::Exact);
+        let sampled = b
+            .to_nurbs_sampled(over, &j, &[], tol, fit, &mut all(), &go)
+            .unwrap();
+        let proved = b
+            .to_nurbs_across(over, &j, &[], tol, fit, &mut all(), &go)
+            .unwrap();
+        for (n, how) in [(&sampled, "sampled"), (&proved, "proved")] {
+            paid(n, run(0.19, 0.81), &format!("{section:?} {how} across"));
+            paid(n, run(0.55, 0.81), &format!("{section:?} {how} past"));
+        }
+    }
+
+    // a round on the edge between a floor and an extruded wall, a parabola
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+    let poles = [[0.0, 0.0], [0.5, 0.0], [1.0, 0.05]];
+    let up = poles.iter().flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 2.0]]);
+    let up = Net::new(3, 2, up.collect()).unwrap();
+    let wall = NurbsSurface::new(ku.clone(), kv, up, None).unwrap();
+    let edge = poles.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+    let edge = NurbsCurve::new(ku, edge, None).unwrap();
+    let b = Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Back,
+                edge_rail(),
+            ),
+            Support::new(
+                Arc::new(plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0))),
+                Side::Front,
+                edge_rail(),
+            ),
+        ],
+        Curve::Nurbs(Arc::new(edge)),
+        Size::Constant(mm(R)),
+        Section::Circle,
+    )
+    .unwrap();
+    let n = b
+        .to_nurbs(run(0.2, 0.8), 1e-6, NetFit::Exact, &mut all(), &go)
+        .unwrap();
+    assert!(n.walled_foot().is_some());
+    paid(&n, run(0.1, 0.9), "walled");
 }
 
 /// The geometry's answer and the grant's stay apart: a net whose spans the radii apart do not
@@ -6635,4 +7221,26 @@ fn a_net_the_radii_apart_do_not_prove_is_kept_fine() {
     let none = &mut Budget::new(0);
     let ended = n.coarsened_by(0.0, Some(&mut Spend::new(none, &go)));
     assert!(matches!(ended, Err(NetError::Exhausted(_))));
+}
+
+/// A read ended by the stop is no distance and no missing knot: a span would be cut, or kept with an
+/// infinite one, for it.
+#[test]
+fn a_stop_between_the_sections_of_a_span_is_no_distance() {
+    let along = run(1.2, 1.9);
+    let (go, set) = (Stop::new(), Stop::new());
+    set.set();
+    for section in [Section::Circle, g(SmoothOrder::G2)] {
+        let b = square(1.0, section, bent(1.0));
+        let n = net(&b, along, 1e-5);
+        let mut memo = super::SectionMemo::new();
+        let how = super::How::Sampled;
+        let [lo, hi] = [along.min(), along.max()]
+            .map(|t| super::knot(&b, n.layout, t, &mut memo, how, &go).unwrap());
+        for read in [super::sampled, super::kept_gap, super::estimate] {
+            let mut read = |stop| read(&b, n.layout, &lo, &hi, &mut memo, how, stop);
+            assert!(read(&go).unwrap().is_finite());
+            assert!(read(&set).is_err());
+        }
+    }
 }

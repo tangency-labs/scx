@@ -371,8 +371,8 @@ fn a_piece_at_a_folded_side_is_right_or_refused() {
 }
 
 /// A slot whose level floor the blend's lower rail runs along, and one whose floor it passes under:
-/// the first ends on the slot, the other on the plane of its side carried on under the floor, refused
-/// where the faces are nets not read as planes.
+/// the first ends on the slot, the other on the plane of its side carried on under the floor, on nets
+/// not read as planes too.
 #[test]
 fn a_rail_along_a_slots_floor_or_under_it_ends_as_drawn() {
     let covers = |t: f64| [27.0 + 0.3 * t, 33.0 - 0.3 * t];
@@ -392,13 +392,9 @@ fn a_rail_along_a_slots_floor_or_under_it_ends_as_drawn() {
                 let want = taken(covers, false, 1.0)[i];
                 for proofs in MODES {
                     let what = format!("floor {floor}, at {x}, promotes {promotes}, {proofs:?}");
-                    let made = blended(body, &ask, proofs, promotes);
-                    // under a floor with nets not read as planes there is no flat to end on
-                    if !promotes && floor < 1.0 {
-                        assert!(made.is_err(), "{what}");
-                        continue;
-                    }
-                    let done = made.unwrap().done;
+                    let done = blended(body, &ask, proofs, promotes)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"))
+                        .done;
                     let took = vol(body) - vol(&done.body);
                     assert!((took - want).abs() < 3e-6, "{what}: {took} for {want}");
                 }

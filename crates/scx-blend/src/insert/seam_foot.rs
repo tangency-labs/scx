@@ -13,12 +13,13 @@
 //! parts it from the rest. The seam is not moved, and the blend is not split at it.
 
 use super::{
-    BlendFace, EdgeId, FaceId, FaceRail, FacingCrest, Insert, InsertError, Point3, VertexId, spend,
+    BlendFace, EdgeId, FaceId, FacingCrest, Insert, InsertError, Point3, VertexId, seam_exit,
+    seam_rail, spend,
 };
 use scx_brep::seam::{
-    Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges,
+    Contacts, Found, Met, OnWall, SeamEdge, SeamPiece, Stand, Turn, Unread, seam_edges,
 };
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 
@@ -69,9 +70,175 @@ fn strip<'b>(links: &[Link<'b>], v: VertexId) -> Vec<Link<'b>> {
         .collect()
 }
 
-/// What one rail's reading owes, `None` where it is proved.
-struct Reading {
+/// What the rails of one face do with its seam `piece`, gone along from its vertex `foot`.
+struct Border<'a> {
+    piece: &'a SeamEdge,
+    foot: VertexId,
+    /// Within it of a rail's end a cut there is no vertex of its own.
+    reach: f64,
+    /// How far from the seam, in space, a rail is proved clear of it.
+    clear: f64,
+    passed: Vec<Passage>,
+    /// What the readings owe together, one reason for all.
     owed: Option<Owed>,
+}
+
+impl Border<'_> {
+    /// Reads `rail`, `on_wall` on the seam's face and `sampled` or not, and adds its passages. `back` says
+    /// whether the face's loop runs along it against its parameter, asked only where it meets the seam.
+    /// `false` where it is not decided, or the rail ends on the seam past every passage. An unproved
+    /// reading is taken as the seam's cut across a hole takes it (`scx_brep::seam`, row `PF7087`), in
+    /// either mode, where what it rests on has a name. Never a crossing that only the pcurve makes, and a
+    /// miss that only the pcurve makes on a sampled rail alone, which owes for it.
+    fn add(
+        &mut self,
+        (rail, on_wall, sampled): ([usize; 3], &mut OnWall<'_>, bool),
+        back: impl FnOnce(&mut Budget) -> Result<Option<bool>, InsertError>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        spend(budget, stop)?;
+        let met = match read(&self.piece.piece, on_wall, budget, stop) {
+            Ok(met) => met,
+            Err(Unread::Stopped) => return Err(InsertError::Stopped),
+            Err(Unread::Exhausted) => {
+                // the budget's own refusal
+                budget.charge(budget.remaining().saturating_add(1))?;
+                return Ok(false);
+            }
+        };
+        let (found, owed) = match told(met, sampled) {
+            Told::Found(found, owed) => (found, owed),
+            // perf: one search, only for a rail whose pcurve keeps off the seam by less than its gap:
+            // where the curve is proved to stand off the seam in space too, it misses it
+            Told::MissOfPcurve(owed) => {
+                let seam = (self.piece.piece.curve(), self.piece.piece.interval());
+                let curve = (on_wall.curve, on_wall.over);
+                if seam_exit::stand_apart(curve, seam, self.clear, budget, stop)? {
+                    (Found::Miss, None)
+                } else if sampled {
+                    (Found::Miss, owed.or(Some(Owed::RailEnd)))
+                } else {
+                    return Ok(false);
+                }
+            }
+            Told::Nothing => return Ok(false),
+        };
+        let passes = match found {
+            Found::Miss => true,
+            Found::Contacts(c) => self.pass(rail, on_wall, &c, back(budget)?),
+        };
+        // the reader's own debt says more than a rail's gap
+        if passes && self.owed.is_none_or(|o| o == Owed::RailEnd) {
+            self.owed = owed.or(self.owed);
+        }
+        Ok(passes)
+    }
+
+    /// Adds the passages of `rail` where it meets the seam at `found`: `false` as [`Self::add`] says.
+    fn pass(
+        &mut self,
+        rail: [usize; 3],
+        on_wall: &OnWall<'_>,
+        found: &Contacts,
+        back: Option<bool>,
+    ) -> bool {
+        let Some(back) = back.filter(|_| found.along.is_empty()) else {
+            return false;
+        };
+        // the piece's sides are told along it, from its start
+        let turned = self.piece.ends[0] != self.foot;
+        let its = self.piece.piece.interval();
+        let from_foot = |stand: Stand| {
+            let s = match stand {
+                Stand::Inside(s) => s,
+                Stand::End(0) => its.min(),
+                Stand::End(_) => its.max(),
+            };
+            if turned { its.max() - s } else { s - its.min() }
+        };
+        let (curve, over) = (on_wall.curve, on_wall.over);
+        let points: [Point3; 2] = [over.min(), over.max()].map(|t| curve.point(t));
+        let mut far = f64::NEG_INFINITY;
+        for e in &found.events {
+            let Turn::Cross { ahead } = e.turn else {
+                continue;
+            };
+            let at = curve.point(e.t);
+            // at the seam's own end, or so near the rail's that the cut is no vertex of its own
+            if matches!(e.stand, Stand::End(_))
+                || points.iter().any(|p| p.distance(at) <= self.reach)
+            {
+                return false;
+            }
+            let along = from_foot(e.stand);
+            far = far.max(along);
+            self.passed.push(Passage {
+                rail,
+                t: e.t,
+                along,
+                out: (ahead != back) != turned,
+            });
+        }
+        !(found.ends.iter().flatten()).any(|e| from_foot(e.stand) >= far)
+    }
+
+    /// The passage nearest the seam's far end.
+    fn last(&self) -> Option<&Passage> {
+        self.passed
+            .iter()
+            .max_by(|a, b| a.along.total_cmp(&b.along))
+    }
+}
+
+/// `rail` read against `piece`.
+// perf: a rail whose own gap leaves it open is measured against its curve, by proof, and read once
+// more: a closed form on a net, read before as if it lay on the wall to rounding
+fn read(
+    piece: &SeamPiece,
+    rail: &mut OnWall<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Met, Unread> {
+    match piece.meets(rail, budget, stop)? {
+        Met::Undecided(u) if u.unproved.as_ref().is_none_or(|u| u.as_pcurve) => {
+            let again = seam_rail::measured(piece, rail, budget, stop)?;
+            Ok(again.unwrap_or(Met::Undecided(u)))
+        }
+        met => Ok(met),
+    }
+}
+
+/// What a reading of a rail says.
+#[derive(Debug, PartialEq)]
+enum Told {
+    /// This, which owes that: `None` where it is proved.
+    Found(Found, Option<Owed>),
+    /// The pcurve misses the seam, which may owe a debt of its own. The curve stands off its pcurve by more than that leaves, or by
+    /// nobody knows how much: a bound on that says how far, not to which side of the seam.
+    MissOfPcurve(Option<Owed>),
+    Nothing,
+}
+
+/// What `met` says of a rail, `sampled` or not. A reading that holds for the curve within its gap
+/// is taken unproved where what it rests on has a name: the reader's own, or a sampled rail's gap.
+fn told(met: Met, sampled: bool) -> Told {
+    let unproved = match met {
+        Met::Miss => return Told::Found(Found::Miss, None),
+        Met::Contacts(c) => return Told::Found(Found::Contacts(c), None),
+        Met::Undecided(u) => u.unproved,
+    };
+    match unproved {
+        Some(u) if u.as_pcurve => match u.found {
+            Found::Miss => Told::MissOfPcurve(u.owed),
+            Found::Contacts(_) => Told::Nothing,
+        },
+        Some(u) => match u.owed.or_else(|| sampled.then_some(Owed::RailEnd)) {
+            Some(owed) => Told::Found(u.found, Some(owed)),
+            None => Told::Nothing,
+        },
+        None => Told::Nothing,
+    }
 }
 
 impl Insert<'_> {
@@ -197,23 +364,29 @@ impl Insert<'_> {
         else {
             return Ok(None);
         };
-        let mut passed: Vec<Passage> = Vec::new();
-        let mut owed: Option<Owed> = None;
+        let mut border = Border {
+            piece: &piece,
+            foot,
+            reach: self.reach,
+            clear: 0.5 * zone,
+            passed: Vec::new(),
+            owed: None,
+        };
         for &([chain, i], f, _) in links {
             for (j, r) in f.rails().iter().enumerate() {
                 if r.is_pole() || r.face() != face {
                     continue;
                 }
-                let read = self
-                    .foot_rail(([chain, i, j], f, r), (&piece, foot), &mut passed, budget)?
-                    .ok_or_else(|| undecided(f.lead()))?;
-                // the reader's own debt says more than a rail's gap
-                if owed.is_none_or(|o| o == Owed::RailEnd) {
-                    owed = read.owed.or(owed);
+                let sampled = f.sampled().is_some();
+                let mut on_wall = seam_rail::on_wall(f, r);
+                let rail = ([chain, i, j], &mut on_wall, sampled);
+                let back = |budget: &mut Budget| self.loop_runs_back(f, face, budget);
+                if !border.add(rail, back, budget, self.stop)? {
+                    return Err(undecided(f.lead()));
                 }
             }
         }
-        let Some(last) = passed.iter().max_by(|a, b| a.along.total_cmp(&b.along)) else {
+        let Some(last) = border.last() else {
             return Ok(None);
         };
         if !last.out {
@@ -224,109 +397,8 @@ impl Insert<'_> {
             t: last.t,
             seam,
             foot,
-            owed,
+            owed: border.owed,
         }))
-    }
-
-    /// Reads rail `r` against `piece`, adding its passages. `None` where it is not decided, or
-    /// the rail ends on the seam past every passage. An unproved reading is taken as the seam's
-    /// cut across a hole takes it (`scx_brep::seam`, row `PF7087`), in either mode: never a
-    /// crossing that only the pcurve makes, and only where what it rests on has a name.
-    fn foot_rail(
-        &self,
-        (rail, f, r): ([usize; 3], &BlendFace, &FaceRail),
-        (piece, foot): (&SeamEdge, VertexId),
-        passed: &mut Vec<Passage>,
-        budget: &mut Budget,
-    ) -> Result<Option<Reading>, InsertError> {
-        spend(budget, self.stop)?;
-        let over = r.over();
-        let sampled = f.sampled().is_some();
-        let on_wall = OnWall {
-            curve: r.curve(),
-            pcurve: r.on_support(),
-            over,
-            gap: match r.bound() {
-                None => Bound::Unknown,
-                Some(b) if sampled => Bound::Sampled(b),
-                Some(b) => Bound::Proved(b),
-            },
-            held: [None; 2],
-        };
-        let (found, owed) = match piece.piece.meets(&on_wall, budget, self.stop) {
-            Ok(Met::Miss) => return Ok(Some(Reading { owed: None })),
-            Ok(Met::Contacts(c)) => (c, None),
-            Ok(Met::Undecided(u)) => {
-                let zone = self.body.resolution().zone().mm();
-                let Some(u) = u.unproved.filter(|u| {
-                    sampled
-                        || u.owed.is_some()
-                        || matches!(on_wall.gap, Bound::Proved(g) if g <= zone)
-                }) else {
-                    return Ok(None);
-                };
-                let owed = u.owed.or_else(|| sampled.then_some(Owed::RailEnd));
-                match u.found {
-                    Found::Miss => return Ok(Some(Reading { owed })),
-                    Found::Contacts(_) if u.as_pcurve => return Ok(None),
-                    Found::Contacts(c) => (c, owed),
-                }
-            }
-            Err(Unread::Stopped) => return Err(InsertError::Stopped),
-            Err(Unread::Exhausted) => {
-                // the budget's own refusal
-                budget.charge(budget.remaining().saturating_add(1))?;
-                return Ok(None);
-            }
-        };
-        let Contacts {
-            events,
-            ends,
-            along,
-        } = found;
-        let Some(back) = self
-            .loop_runs_back(f, r.face(), budget)?
-            .filter(|_| along.is_empty())
-        else {
-            return Ok(None);
-        };
-        // the piece's sides are told along it, from its start
-        let turned = piece.ends[0] != foot;
-        let its = piece.piece.interval();
-        let from_foot = |stand: Stand| {
-            let s = match stand {
-                Stand::Inside(s) => s,
-                Stand::End(0) => its.min(),
-                Stand::End(_) => its.max(),
-            };
-            if turned { its.max() - s } else { s - its.min() }
-        };
-        let points: [Point3; 2] = [over.min(), over.max()].map(|t| r.curve().point(t));
-        let mut far = f64::NEG_INFINITY;
-        for e in &events {
-            let Turn::Cross { ahead } = e.turn else {
-                continue;
-            };
-            let at = r.curve().point(e.t);
-            // at the seam's own end, or so near the rail's that the cut is no vertex of its own
-            if matches!(e.stand, Stand::End(_))
-                || points.iter().any(|p| p.distance(at) <= self.reach)
-            {
-                return Ok(None);
-            }
-            let along = from_foot(e.stand);
-            far = far.max(along);
-            passed.push(Passage {
-                rail,
-                t: e.t,
-                along,
-                out: (ahead != back) != turned,
-            });
-        }
-        if ends.iter().flatten().any(|e| from_foot(e.stand) >= far) {
-            return Ok(None);
-        }
-        Ok(Some(Reading { owed }))
     }
 
     /// Whether the loop of `face` runs along the rail of `f` against its parameter. `None` where
@@ -416,3 +488,7 @@ impl Insert<'_> {
         (self.passed.rolled_off(f, face)).filter(|_| !self.uses(face, f.lead()))
     }
 }
+
+#[cfg(test)]
+#[path = "seam_foot/tests.rs"]
+mod tests;

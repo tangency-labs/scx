@@ -1486,7 +1486,7 @@ pub(crate) fn degenerate(seg: &Segment, res: f64) -> Option<crate::error::Degene
 }
 
 /// The relative cross product below which two tangents at a joint are one direction.
-const SMOOTH: f64 = 1e-9;
+pub(crate) const SMOOTH: f64 = 1e-9;
 
 /// The angle kept clear of a half turn by a chain's tangent cone, radians.
 const CONE_MARGIN: f64 = 1e-6;

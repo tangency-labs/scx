@@ -87,7 +87,7 @@ impl core::ops::Deref for At<'_> {
 }
 
 /// What is left of the operation's budget.
-fn left(since: u64, cx: &Cx<'_>) -> Budget {
+pub(crate) fn left(since: u64, cx: &Cx<'_>) -> Budget {
     let spent = cx.scratch.charged().saturating_sub(since);
     Budget::new(cx.settings.budget.saturating_sub(spent))
 }
@@ -100,7 +100,7 @@ pub(crate) fn reading<T>(
 ) -> Result<T, InsertError> {
     let mut budget = left(since, cx);
     let made = f(&mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     made
 }
 
@@ -149,6 +149,8 @@ struct Run {
     kept: Option<Kept>,
     /// How the start and the end of the edge end, along the section's normal.
     ends: [Ending; 2],
+    /// How far back from each end the piece past it starts: 0 where the blend ends on the plane there.
+    back: [f64; 2],
     /// Whether the section ends at each face's own plane and goes no further out: a wall stands on
     /// the face, which is cut under.
     flush: [bool; 2],
@@ -710,12 +712,32 @@ fn planned(
     };
     // the section's normal runs from the edge's start to its end
     let ends = [ending(w.vertices[0])?, ending(w.vertices[1])?];
+    let length = (w.end - w.start).length();
+    // a blend that ends on a face across, a curved one, may end short of the plane through the edge's end:
+    // what is taken past the end then starts in the pick's own stretch (row PF13367), which the blend takes
+    // anyway: all of it, or beside a joint with another pick, whose corner is the blend's to shape, all
+    // but the blend's own reach, and half at least
+    let corner = out.reach;
+    let own = |v: VertexId| of.iter().find(|(x, _)| x.vertex == v);
+    let start = |v: VertexId, other: VertexId| match own(v) {
+        Some((x, EndStyle::RunOn)) if matches!(x.default, EndsNow::OnFace { .. }) => {
+            if own(other).is_none() {
+                (0.5 * length).max(length - corner)
+            } else {
+                length
+            }
+        }
+        _ => 0.0,
+    };
+    let [first, last] = w.vertices;
+    let back = [start(first, last), start(last, first)];
     Ok(Run {
         out,
         ask: at,
-        length: (w.end - w.start).length(),
+        length,
         kept,
         ends,
+        back,
         flush: [false; 2],
     })
 }
@@ -855,12 +877,16 @@ impl Run {
         [-past(self.ends[0]), self.length + past(self.ends[1])]
     }
 
-    /// Where it runs on from, each with the way it goes.
+    /// Where what is taken past its ends starts, each with the way it goes: at the end, or as far back in the
+    /// pick's own stretch as [`Run::back`] says.
     fn past(&self) -> Vec<(Point3, Vec3)> {
         let along = self.out.x.cross(self.out.y);
         let ends = [
-            (self.out.origin, -along),
-            (self.out.origin + along * self.length, along),
+            (self.out.origin + along * self.back[0], -along),
+            (
+                self.out.origin + along * (self.length - self.back[1]),
+                along,
+            ),
         ];
         self.ends
             .iter()
@@ -1138,7 +1164,10 @@ fn met(
         boolean(body, &tool, BooleanOp::Intersect, cx)
     });
     let met = step(met, end, RunOnWhy::NotCut, cx)?;
-    let Some(piece) = piece_holding(&met.body, run.out.inside, run.out.edge, cx)? else {
+    let Some(piece) = reading(end.since, cx, |budget, cx| {
+        piece_holding(&met.body, run.out.inside, run.out.edge, budget, cx)
+    })?
+    else {
         return Err(refused(end, RunOnWhy::NotCut));
     };
     let solids = met.body.regions().filter(|r| r.is_solid()).count();
@@ -1198,7 +1227,10 @@ fn filled(
     });
     let left = step(left, end, RunOnWhy::NotCut, cx)?.body;
     let missed = || refused(end, RunOnWhy::NotCut);
-    let mut left = piece_holding(&left, p.inside, p.edge, cx)?.ok_or_else(missed)?;
+    let mut left = reading(end.since, cx, |budget, cx| {
+        piece_holding(&left, p.inside, p.edge, budget, cx)
+    })?
+    .ok_or_else(missed)?;
     let all = run.reach_along(far);
     let behind = [
         slab_behind(body, run, (0, all), end, cx)?,
@@ -1242,7 +1274,10 @@ fn filled(
         });
         left = step(met, end, RunOnWhy::NotCut, cx)?.body;
     }
-    piece_holding(&left, p.inside, p.edge, cx)?.ok_or_else(missed)
+    reading(end.since, cx, |budget, cx| {
+        piece_holding(&left, p.inside, p.edge, budget, cx)
+    })?
+    .ok_or_else(missed)
 }
 
 /// What stands behind the `k`th face of `run` ([`backing`]), `of` all of it there and `own` how far that
@@ -1334,7 +1369,10 @@ fn slab_behind(
     });
     let met = step(met, end, RunOnWhy::NotCut, cx)?.body;
     let under = p.origin + along * (0.5 * run.length) + into * (0.5 * band) - n * (0.5 * depth);
-    let behind = piece_holding(&met, under, p.edge, cx)?.ok_or_else(bare)?;
+    let behind = reading(end.since, cx, |budget, cx| {
+        piece_holding(&met, under, p.edge, budget, cx)
+    })?
+    .ok_or_else(bare)?;
     let slab = Slab {
         origin: p.origin,
         x: along,
@@ -1376,7 +1414,9 @@ fn backing(
     let p = &run.out;
     let bare = || refused(end, RunOnWhy::Unbacked);
     let zone = cx.doc.resolution().approx().mm();
-    let prism = slab_is_prism(behind, &of.slab, p.edge, cx)?;
+    let prism = reading(end.since, cx, |budget, cx| {
+        slab_is_prism(behind, &of.slab, p.edge, budget, cx)
+    })?;
     let [a, b] = p.normals;
     // Where the faces open wider than square, the slab square to one dips under the other.
     // perf: one Boolean more beside such an edge
@@ -1393,7 +1433,7 @@ fn backing(
     let top = whole_band(behind, (p.origin, of.n), of.band, zone).ok_or_else(bare)?;
     let up = scx_local::Motion::Translate(of.n * (2.0 * p.reach));
     let moved = counted(end.since, cx, |cx| {
-        scx_local::move_faces_straight(behind, &[top], up, scx_local::Passes::Unread, cx)
+        scx_local::move_faces_unread(behind, &[top], up, cx)
     });
     Ok(step(moved, end, RunOnWhy::NotCut, cx)?.body)
 }
@@ -1431,7 +1471,10 @@ fn apart(
     let (into, band) = of.band;
     let along = of.slab.x * (0.5 * run.length);
     let middle = p.origin + along + into * (0.5 * band) - of.slab.shift * 0.5;
-    piece_holding(&left, middle, p.edge, cx)?.ok_or_else(bare)
+    reading(end.since, cx, |budget, cx| {
+        piece_holding(&left, middle, p.edge, budget, cx)
+    })?
+    .ok_or_else(bare)
 }
 
 /// Whether `behind` is all of planes, each a cap on one level of its slab or a side with an edge on
@@ -1473,7 +1516,7 @@ fn flat_sided(behind: &Brep, of: &Behind, cx: &mut Cx<'_>) -> Result<bool, Inser
             break;
         }
     }
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     Ok(flat)
 }
 

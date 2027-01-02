@@ -397,14 +397,9 @@ fn leaning_touch(
     let (c0, c1) = (centre(low), centre(high));
     let (d0, d1) = (c0.to_vec().length(), c1.to_vec().length());
     // The nearest `c` passes `a`'s axis over the shared heights.
-    let run = c1 - c0;
-    let len2 = run.dot(run);
-    let s = if len2 > 0.0 {
-        (-(c0.to_vec().dot(run)) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let dmin = (c0 + run * s).to_vec().length().min(d0).min(d1);
+    let dmin = scx_num::line::distance_to_segment_2d(Point2::ORIGIN, c0, c1)
+        .min(d0)
+        .min(d1);
     let dmax = d0.max(d1);
     let e = r2 * sin * sin / (cos.abs() * (1.0 + cos.abs()));
     let rounding = gamma(16) * (r1 + r2 + dmax + ra.reach + rb.reach);
@@ -434,9 +429,10 @@ fn leaning_touch(
     if r1 * turn > tol {
         return None;
     }
+    let run = c1 - c0;
     let near = 0.5 * most.abs().max(least.abs())
         + r1 * turn * turn / 8.0
-        + len2 / (8.0 * dmin)
+        + run.dot(run) / (8.0 * dmin)
         + e
         + rounding;
     let dir = if (p1 - p0).dot(up) < 0.0 {

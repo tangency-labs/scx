@@ -40,6 +40,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::{ExactRound, Section};
 
+use crate::balance::nested;
 use crate::ball_filled::{self, Lump, Under, filled, meet};
 use crate::flat::{Flats, OnPlanes};
 use crate::insert::{Blended, MadeBlend, MadeFace, RunOutWhy, project_cut, reported};
@@ -351,7 +352,7 @@ fn longer(
         return Ok(None);
     };
     let by = Motion::Offset(Length::from_mm(OUT * found.radius));
-    let made = scx_local::move_faces_straight(body, &found.sharp, by, scx_local::Passes::Alone, cx)
+    let made = scx_local::move_faces_alone(body, &found.sharp, by, cx)
         .map_err(|e| failed(edge, e.into(), cx))?;
     if !found.fills {
         return Ok(Some(Longer { made, all: None }));
@@ -371,7 +372,7 @@ fn longer(
     }];
     let mut budget = cx.budget();
     let read = ball_filled::ahead(&made.body, &all, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     Ok(read?.is_some().then_some(Longer {
         made,
         all: Some(all),
@@ -440,7 +441,7 @@ pub(crate) fn blend(
 ) -> Result<Option<Blended>, InsertError> {
     let mut budget = cx.budget();
     let found = ahead(body, asks, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     let Some(found) = found? else {
         return Ok(None);
     };
@@ -473,9 +474,8 @@ pub(crate) fn blend(
         return Ok(None);
     };
     let by = Motion::Offset(Length::from_mm(OUT * found.radius));
-    let wide =
-        scx_local::move_faces_straight(body, &found.rolled, by, scx_local::Passes::Alone, cx)
-            .map_err(|e| failed(edge, e.into(), cx))?;
+    let wide = scx_local::move_faces_alone(body, &found.rolled, by, cx)
+        .map_err(|e| failed(edge, e.into(), cx))?;
     let rounds = if let Some(all) = all {
         let Some(made) = ball_filled::blend(&long.body, &all, cx)? else {
             return Ok(None);
@@ -486,8 +486,10 @@ pub(crate) fn blend(
         let asks = ball_filled::sized(asks, found.radius);
         crate::insert::blend_asked(&long.body, &asks, opts, crate::plan::Earlier::default(), cx)?
     };
-    let cut = boolean(&wide.body, &rounds.done.body, BooleanOp::Intersect, cx)
-        .map_err(|e| failed(edge, e.into(), cx))?;
+    let cut = nested(&mut cx.budget(), cx, |cx| {
+        boolean(&wide.body, &rounds.done.body, BooleanOp::Intersect, cx)
+            .map_err(|e| failed(edge, e.into(), cx))
+    })?;
     let work = [
         long.report.work,
         wide.report.work,

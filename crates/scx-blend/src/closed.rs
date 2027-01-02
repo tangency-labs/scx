@@ -105,6 +105,7 @@ use scx_surface::{
     pcurve_through, spline_pcurve,
 };
 
+use crate::geom::padded;
 use crate::graze::{Wall, breaks_wall};
 use crate::leave::{self, Candidate};
 use crate::link_edge::LinkEdge;
@@ -231,6 +232,8 @@ pub(crate) struct Rims<'a> {
     proofs: Proofs,
     /// [`Rims::stops`].
     stops: bool,
+    /// [`Rims::ends_at_feet`].
+    ends_at_feet: bool,
     /// [`Rims::cut`].
     cut: crate::earlier_cut::CutEdges,
     /// Whether a trace past its faces takes the `SampledTrace` fork too ([`Rims::whole_round`]).
@@ -305,6 +308,7 @@ impl<'a> Rims<'a> {
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
             stops: false,
+            ends_at_feet: false,
             cut: crate::earlier_cut::CutEdges::default(),
             whole_round: false,
             promotes: false,
@@ -397,6 +401,18 @@ impl<'a> Rims<'a> {
     pub(crate) const fn stopping(mut self, stops: bool) -> Self {
         self.stops = stops;
         self
+    }
+
+    /// These rims for a blend that ends on the walls standing in its way, or cuts under them
+    /// ([`crate::WallFoot`]).
+    pub(crate) const fn ending_at_feet(mut self, ends: bool) -> Self {
+        self.ends_at_feet = ends;
+        self
+    }
+
+    /// Whether the plan's blend ends on the walls standing in its way ([`Rims::ending_at_feet`]).
+    pub(crate) const fn ends_at_feet(&self) -> bool {
+        self.ends_at_feet
     }
 
     /// These rims for a pass of a blend whose passes before cut the edges `cut` short.
@@ -3669,14 +3685,6 @@ fn grazes(rail: &Curve, edge: &Curve, within: f64) -> bool {
 /// whole circle within its radius times this.
 fn short_of_turn(over: &Extent1d) -> f64 {
     (core::f64::consts::TAU - over.length()).max(0.0)
-}
-
-/// `b` widened by a quarter of each side (and a little where a side has no width).
-pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
-    let (x, y) = (b.x_interval(), b.y_interval());
-    let px = 0.25 * x.length() + 1e-6;
-    let py = 0.25 * y.length() + 1e-6;
-    Extent2d::from_bounds(x.min() - px, y.min() - py, x.max() + px, y.max() + py)
 }
 
 fn up(x: f64) -> f64 {

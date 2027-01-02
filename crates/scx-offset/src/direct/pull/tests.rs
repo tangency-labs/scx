@@ -378,3 +378,104 @@ fn an_offset_that_misses_tells_its_look_for_nets_once() {
     assert!(told > look.used(), "{told}");
     assert_eq!(told, charged);
 }
+
+/// A tapered top between walls that are nets, moved past where they meet: the report says all that was
+/// charged, the reading of the nets, the search of what closes and the putting back with it.
+#[test]
+fn a_top_closed_between_nets_tells_the_work_of_the_nets() {
+    let ring = |a: f64, z: f64| {
+        [(a, a), (10. - a, a), (10. - a, 10. - a), (a, 10. - a)].map(|(x, y)| Point3::new(x, y, z))
+    };
+    let points = [ring(0., 0.), ring(3., 6.)].concat();
+    let faces = [
+        vec![3, 2, 1, 0],
+        vec![4, 5, 6, 7],
+        vec![0, 1, 5, 4],
+        vec![1, 2, 6, 5],
+        vec![2, 3, 7, 6],
+        vec![3, 0, 4, 7],
+    ];
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let flat = scx_make::polyhedron(&points, &faces, &mut own.cx(&doc))
+        .unwrap()
+        .body;
+    let nets = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
+    let top = |f: &Face<'_>| f.uses().all(|u| u.start().point().z > 5.);
+    let top = nets.faces().find(top).unwrap().id();
+    let request = Request::Motion(Motion::Offset(Length::from_mm(5.)));
+    let mut edit = PlainCx::new();
+    let made = closed(&nets, &[top], request, &mut edit.cx(&doc))
+        .unwrap()
+        .unwrap();
+    let said = &made.report;
+    assert_eq!(said.work, edit.charged());
+    let mut edit = PlainCx::new();
+    let made = super::super::bare(&nets, &[top], request, &mut edit.cx(&doc)).unwrap();
+    let said = &made.report;
+    assert_eq!(said.work, edit.charged());
+    // A grant that runs out in the reading, or in the edit after it, is exhausted as such.
+    for grant in [1, said.work / 2] {
+        let mut edit = PlainCx::with_budget(grant);
+        let short = super::super::bare(&nets, &[top], request, &mut edit.cx(&doc)).unwrap_err();
+        let kind = ErrorKind::Exhausted;
+        assert_eq!(short.kind(), kind, "{grant}: {short:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (settings, mut scratch) = (Settings::new(), scx_brep::op::Scratch::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let stopped = super::super::bare(&nets, &[top], request, &mut cx);
+    assert!(matches!(stopped, Err(OffsetError::Stopped)));
+}
+
+/// A ring on one net, and a ring cut beside its axis into nets of their own, are rings in pieces, and a lone
+/// patch is none. All that is read is paid for: with less the look runs out, and a stop ends it.
+#[test]
+fn the_look_for_a_ring_on_nets_is_paid_for() {
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let [r, tube] = [10.0, 3.0].map(Length::from_mm);
+    let ring = scx_make::torus(&Frame::WORLD, r, tube, &mut own.cx(&doc));
+    let ring = ring.unwrap().body;
+    let all = |b: &Brep| -> Vec<FaceId> { b.faces().map(Face::id).collect() };
+    let beside = Frame::new(Point3::new(2.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let beside = Surface::Plane(scx_surface::Plane::new(beside));
+    let tool = [scx_boolean::Tool::Surface(&beside)];
+    let cut = scx_boolean::split_faces(&ring, &all(&ring), &tool, &mut own.cx(&doc));
+    let cut = cut.unwrap().body;
+    assert!(cut.faces().len() > 1);
+    for b in [&ring, &cut] {
+        let b = scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        let asks: Vec<_> = (all(&b).into_iter())
+            .map(|f| (f, Length::from_mm(0.5)))
+            .collect();
+        let look = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let is = in_pieces(&b, &asks, &mut Meter::new(&mut budget, stop));
+            (budget.used(), is)
+        };
+        let (used, is) = look(u64::MAX, &Stop::new());
+        assert!(is.unwrap() && used > 0);
+        for part in 0..16 {
+            let (_, short) = look(used * part / 16, &Stop::new());
+            assert!(short.is_err_and(|e| e.kind() == ErrorKind::Exhausted));
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (_, stopped) = look(u64::MAX, &stop);
+        assert!(stopped.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
+    }
+    let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]].map(|[x, y]| Point2::new(x, y));
+    let sides = corners.iter().zip(corners.iter().cycle().skip(1));
+    let sides = sides.map(|(&start, &end)| Segment::Line { start, end });
+    let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let patch = scx_make::sheet(&[region], &Frame::WORLD, &mut own.cx(&doc));
+    let patch = scx_bodyq::nurbs_twin(&patch.unwrap().body, &[])
+        .unwrap()
+        .body;
+    let asks = [(all(&patch)[0], Length::from_mm(0.5))];
+    let mut budget = Budget::unlimited();
+    let lone = in_pieces(&patch, &asks, &mut Meter::new(&mut budget, &Stop::new()));
+    assert!(!lone.unwrap());
+}

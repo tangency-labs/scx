@@ -679,6 +679,101 @@ fn a_stop_set_during_a_long_walk_ends_it() {
     assert_eq!(ask(&c, last).0, Err(Why::Stopped));
 }
 
+/// The question of a length at most a limit has one answer, paid for or not. Each piece is paid for
+/// before it is made, those the knots cut among them, and a grant one short or a stop set at any
+/// call ends it with the payer's own error.
+#[test]
+fn a_length_at_most_a_limit_is_paid_for_by_the_piece() {
+    #[derive(Debug, PartialEq)]
+    enum Why {
+        Spent,
+        Stopped,
+        Length(LengthError),
+    }
+    impl From<LengthError> for Why {
+        fn from(e: LengthError) -> Self {
+            Self::Length(e)
+        }
+    }
+    // the answer, and what each call asked for, the flag set in call `set`
+    let ask = |c: &NurbsCurve<3>, limit: f64, most: usize, allowed: u64, set: usize| {
+        let (mut calls, mut used, mut flag) = (Vec::new(), 0, false);
+        let got: Result<Option<bool>, Why> =
+            c.length_at_most_paid(c.domain(), limit, most, &mut |pieces| {
+                if flag {
+                    return Err(Why::Stopped);
+                }
+                if used + pieces > allowed {
+                    return Err(Why::Spent);
+                }
+                used += pieces;
+                flag = calls.len() == set;
+                calls.push(pieces);
+                Ok(())
+            });
+        (got, calls)
+    };
+    let free = usize::MAX;
+    let straight = |n: u32| {
+        let at = |k: u32| f64::from(k) / f64::from(n);
+        let knots: Vec<_> = std::iter::once(0.0)
+            .chain((0..=n).map(at))
+            .chain([1.0])
+            .collect();
+        let points: Vec<_> = (0..=n).map(|k| [at(k), 0.0, 0.0]).collect();
+        spline(&points, 1, &knots)
+    };
+    let arc = quarter(1.0, 0.0, 0.0);
+    let mut halved = 0;
+    for (c, limit, most) in [
+        (&arc, 2.1, 1),
+        (&arc, 1.0, 64),
+        (&arc, FRAC_PI_2 + 1e-4, 64),
+        (&arc, FRAC_PI_2 - 1e-4, 64),
+        (&arc, FRAC_PI_2, 64),
+        (&straight(1000), 2.0, 64),
+        (&straight(1000), 0.5, 64),
+        (&straight(4000), 0.5, 64),
+    ] {
+        let what = format!("{limit}, {most}, {}", c.knots().len());
+        let (got, calls) = ask(c, limit, most, u64::MAX, free);
+        assert_eq!(
+            got,
+            Ok(c.length_at_most(c.domain(), limit, most).unwrap()),
+            "{what}"
+        );
+        let used: u64 = calls.iter().sum();
+        // the spans together, before the first is made
+        let spans = c.knots().len() as u64 - 2 * c.degree() as u64 - 1;
+        assert_eq!(calls[0], spans, "{what}");
+        assert!(used <= spans.max(most as u64), "{what}: {used}");
+        halved += usize::from(used > spans);
+        assert_eq!(ask(c, limit, most, used, free).0, got, "{what}");
+        assert_eq!(
+            ask(c, limit, most, used - 1, free).0,
+            Err(Why::Spent),
+            "{what}"
+        );
+        assert_eq!(
+            ask(c, limit, most, spans - 1, free),
+            (Err(Why::Spent), vec![]),
+            "{what}"
+        );
+        for set in 0..calls.len() - 1 {
+            let (got, made) = ask(c, limit, most, u64::MAX, set);
+            assert_eq!(
+                (got, made.len()),
+                (Err(Why::Stopped), set + 1),
+                "{what}, {set}"
+            );
+        }
+        assert!(calls.len() > 2 * c.knots().len() / 64, "{what}");
+    }
+    assert!(halved > 0);
+    let bad = ask(&arc, f64::NAN, 64, u64::MAX, free);
+    assert!(matches!(bad.0, Err(Why::Length(LengthError::Width { .. }))) && bad.1.is_empty());
+}
+
 /// A range outside the domain is refused as the bracket refuses it, one of no length too.
 #[test]
 fn a_length_up_to_a_limit_checks_its_range_as_the_bracket_does() {

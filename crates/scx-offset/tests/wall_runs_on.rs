@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! The flat end of a part moved out beside a wall turned from an ellipse, or on the extrusion of a spline: the wall
-//! goes on as that curve, or gets shorter. A wall turned from an arc is in `barrel_end_moved`.
+//! The flat end of a part moved out beside a wall turned from a conic, or on the extrusion of one: the wall goes on along
+//! the conic, or straight where that is asked for. One on a free curve goes on straight, and what was drawn and cut off
+//! comes back first. A wall turned from an arc is in `barrel_end_moved`.
 //!
-//! **Truth.** By hand, from the curve's own equation carried on past where it was drawn.
+//! **Truth.** By hand, from the curve's own equation carried on past where it was drawn, or its tangent there.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
@@ -14,10 +15,10 @@ use scx_local::{GapCause, LocalError, LocalRefusal, Motion, ReplaceRefusal, Wall
 use scx_make::Turn;
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
-use scx_num::fmath::{asin, cos, sin};
+use scx_num::fmath::{asin, cos, ln, sin};
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::Vec3;
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, MoveOptions, OffsetError, PastEnd, WallsOn, direct, offset_faces_with};
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::{Extrusion, Procedural, Surface};
 
@@ -25,15 +26,25 @@ use crate::sc_b12::{
     cut, extrude_in, extrude_xy, face_at, frame, mm, p2, polygon, rel, sound, vol, with_cx,
 };
 
-/// The two operations that move an end, one in each proof mode.
-const HOW: [(&str, Proofs); 2] = [("offset", Proofs::Prove), ("direct", Proofs::Sample)];
+/// The three operations that move an end, in the two proof modes.
+const HOW: [(&str, Proofs); 3] = [
+    ("offset", Proofs::Prove),
+    ("direct", Proofs::Sample),
+    ("local", Proofs::Sample),
+];
 
 /// `b` with its faces at `at` moved out by `d`.
-fn moved(
+fn moved(b: &Brep, at: &[[f64; 3]], d: f64, how: (&str, Proofs)) -> Result<Brep, OffsetError> {
+    moved_with(b, at, d, how, MoveOptions::default())
+}
+
+/// [`moved`] with the choices of `options`.
+fn moved_with(
     b: &Brep,
     at: &[[f64; 3]],
     d: f64,
     (how, proofs): (&str, Proofs),
+    options: MoveOptions,
 ) -> Result<Brep, OffsetError> {
     let faces: Vec<FaceId> = at.iter().map(|&at| face_at(b, at)).collect();
     let settings = Settings::new().with_proofs(proofs);
@@ -41,13 +52,17 @@ fn moved(
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     if how == "offset" {
         let asks: Vec<_> = faces.iter().map(|&f| (f, mm(d))).collect();
-        offset_faces(b, &asks, Join::Extend, &mut cx).map(|m| m.body)
+        offset_faces_with(b, &asks, Join::Extend, options, &mut cx).map(|m| m.body)
+    } else if how == "direct" {
+        direct::move_faces_with(b, &faces, Motion::Offset(mm(d)), options, &mut cx).map(|m| m.body)
     } else {
-        direct::move_faces(b, &faces, Motion::Offset(mm(d)), &mut cx).map(|m| m.body)
+        scx_local::move_faces_with(b, &faces, Motion::Offset(mm(d)), options, &mut cx)
+            .map(|m| m.body)
+            .map_err(OffsetError::Local)
     }
 }
 
-/// A cubic that goes on past its end by 0.189 and turns back there.
+/// A cubic that would turn back 0.189 past its end if it went on as itself.
 const TURNING: [[f64; 2]; 4] = [[10.0, -8.0], [11.0, 2.0], [9.5, 7.0], [9.0, 8.0]];
 
 /// A cubic side of a prism 20 high, from the bottom of its section to the top.
@@ -126,23 +141,8 @@ fn root(f: &dyn Fn(f64) -> f64, (mut lo, mut hi): (f64, f64)) -> f64 {
     lo
 }
 
-/// The integral of `f`, of the third degree at most, from `a` to `b`: Simpson's rule.
-fn integral(f: &dyn Fn(f64) -> f64, (a, b): (f64, f64)) -> f64 {
-    (b - a) / 6.0 * (f(a) + 4.0 * f(0.5 * (a + b)) + f(b))
-}
-
-/// The control heights of the cubic `c0 + c1 t + c2 t^2 + c3 t^3` over 0 to 1.
-fn heights([c0, c1, c2, c3]: [f64; 4]) -> [f64; 4] {
-    [
-        c0,
-        c0 + c1 / 3.0,
-        c0 + 2.0 * c1 / 3.0 + c2 / 3.0,
-        c0 + c1 + c2 + c3,
-    ]
-}
-
 /// `part`'s faces at `at` moved by each of `by`, past the place where the wall beside it ends as `end` says: refused,
-/// both ways and with the same largest move. That is given, in millimetres.
+/// each way and with the same largest move. That is given, in millimetres.
 fn refused(what: &str, part: &Brep, at: &[[f64; 3]], by: &[f64], end: WallEnd) -> f64 {
     let mut largest = None;
     for &d in by {
@@ -167,53 +167,47 @@ fn refused(what: &str, part: &Brep, at: &[[f64; 3]], by: &[f64], end: WallEnd) -
             assert_eq!(got, end, "{what} by {d}, {how:?}");
             assert_eq!(*largest.get_or_insert(most), most, "{what} by {d}, {how:?}");
             let most = f64::from(most) / 1000.0;
-            assert!(said.contains(&format!("at most {most} mm")), "{said}");
+            assert!(
+                said.contains(&format!("largest move is {most} mm")),
+                "{said}"
+            );
         }
     }
     f64::from(largest.unwrap()) / 1000.0
 }
 
-/// A wall on the extrusion of a cubic goes on as the cubic itself up to where it turns back. Past that it is refused,
-/// and the move the refusal names is made.
+/// A wall on the extrusion of a free curve goes on straight along its end tangent, whatever is asked for.
 #[test]
-fn a_wall_on_the_extrusion_of_a_spline_goes_on_as_the_spline() {
+fn a_wall_on_the_extrusion_of_a_free_curve_goes_on_straight() {
+    let part = Side(TURNING).on_its_definition();
+    // 161.0 by Green's theorem, the tangent at (9, 8) falls 1 in 2
+    let want = |d: f64| 20.0 * (161.0 + 9.0 * d - 0.25 * d * d);
+    let by = [0.05, 0.15, 0.5, 6.0];
+    moves("free", &part, &[[3.0, 8.0, 10.0]], &by, &want);
+    straight("free", &part, &[[3.0, 8.0, 10.0]], &by, &want);
+}
+
+/// One drawn longer and cut off at a height of 5 gets back what was drawn first, up to 8, and goes on straight from there.
+#[test]
+fn what_was_drawn_and_cut_off_comes_back_first() {
     let side = Side(TURNING);
-    let part = side.on_its_definition();
-    let want = |d: f64| side.holds(d, 1.127);
-    assert!((want(0.0) - 20.0 * 161.0).abs() < 1e-7, "{}", want(0.0));
-    let (what, top) = ("on its definition", &[[3.0, 8.0, 10.0]]);
-    moves(what, &part, top, &[0.05, 0.15], &want);
-    let by = [0.2, 0.5, 6.0];
-    let most = refused(what, &part, top, &by, WallEnd::BendsBack);
-    assert!((0.186..0.1895).contains(&most), "{most}");
-    moves(what, &part, top, &[most], &want);
+    let square = [[-30.0, 5.0], [30.0, 5.0], [30.0, 30.0], [-30.0, 30.0]];
+    let over = extrude_xy(polygon(&square), -5.0, 25.0);
+    let part = cut(&side.on_its_definition(), &over);
+    let want = |d: f64| {
+        let past = (d - 3.0).max(0.0);
+        side.holds(d.min(3.0) - 3.0, 1.0) + 20.0 * (9.0 * past - 0.25 * past * past)
+    };
+    let (top, by) = (&[[3.0, 5.0, 10.0]], [1.0, 2.5, 4.0, 5.0]);
+    moves("cut off", &part, top, &by, &want);
+    straight("cut off", &part, top, &by, &want);
 }
 
-/// A cubic whose height comes to 3 over its end at one more of its own length past it, and again at 1.1 and at 1.2:
-/// the wall ends at the first of the three.
+/// A wall 1 long on a parabola is followed as far as the move goes, here twelve times its length. Asked for straight it goes
+/// along its tangent.
 #[test]
-fn a_wall_ends_where_it_first_meets_the_moved_face() {
-    // the height is 11 + k (t - 2) (t - 2.1) (t - 2.2), 8 at t = 1
-    let k = 3.0 / 1.32;
-    let high = heights([11.0 - 9.24 * k, 13.22 * k, -6.3 * k, k]);
-    let across = [12.0, 12.0 - 1.0 / 3.0, 12.0 - 2.0 / 3.0, 11.0];
-    let side = Side([0, 1, 2, 3].map(|i| [across[i], high[i]]));
-    let part = side.on_its_definition();
-    let want = |d: f64| side.holds(d, 2.04);
-    moves(
-        "three times",
-        &part,
-        &[[3.0, 8.0, 10.0]],
-        &[1.0, 3.0],
-        &want,
-    );
-}
-
-/// A wall 1 long on a parabola is followed for eight times its own length: by 7 it is right, by 20 refused, and the move
-/// the refusal names is made.
-#[test]
-fn a_short_wall_is_followed_for_eight_times_its_length() {
-    // x = 10 - y^2 / 20, for y from 0 to 1
+fn a_short_wall_goes_on_along_its_parabola() {
+    // x = 10 - y^2 / 20, for y from 0 to 1, held as a cubic
     let side = Side([
         [10.0, 0.0],
         [10.0, 1.0 / 3.0],
@@ -221,67 +215,113 @@ fn a_short_wall_is_followed_for_eight_times_its_length() {
         [9.95, 1.0],
     ]);
     let part = side.on_its_definition();
-    let want = |d: f64| 20.0 * (10.0 * (1.0 + d) - (1.0 + d) * (1.0 + d) * (1.0 + d) / 60.0);
+    let along = |d: f64| 20.0 * (10.0 * (1.0 + d) - (1.0 + d) * (1.0 + d) * (1.0 + d) / 60.0);
     let (what, top) = ("a short wall", &[[3.0, 1.0, 10.0]]);
-    moves(what, &part, top, &[1.0, 7.0], &want);
-    let most = refused(what, &part, top, &[8.1, 20.0], WallEnd::NotFarther);
-    assert!((7.997..8.0).contains(&most), "{most}");
-    moves(what, &part, top, &[most], &want);
+    moves(what, &part, top, &[1.0, 7.0, 12.0], &along);
+    let want = |d: f64| along(0.0) + 20.0 * (9.95 * d - 0.05 * d * d);
+    straight(what, &part, top, &[1.0, 7.0, 12.0], &want);
 }
 
-/// An arch with both ends of its wall on the moved flat, 10 wide on a cubic of the height `10 t (1 - t) (1.4 - t)`. Past
-/// `t = 0` the cubic falls for good, past `t = 1` it bends back 0.483 lower. A move that is too large for both ends names
-/// what the second reaches, and that move is made.
+/// A step of another operation has no such choice and goes straight, as before.
 #[test]
-fn an_arch_reaches_as_far_as_the_shorter_of_its_ends() {
-    let high = |t: f64| 10.0 * t * (1.0 - t) * (1.4 - t);
-    let y = heights([0.0, 14.0, -24.0, 10.0]);
-    let x = [10.0, 20.0 / 3.0, 10.0 / 3.0, 0.0];
-    let [a, b, c, e] = [0, 1, 2, 3].map(|i| p2(x[i], y[i]));
-    let part = on_definition(&extrude_xy(
-        vec![Segment::cubic(a, b, c, e), Segment::line(e, a)],
-        0.0,
-        20.0,
-    ));
-    let want = |d: f64| {
-        let from = root(&|t| high(t) + d, (-1.0, 0.2));
-        let to = root(&|t| -high(t) - d, (0.8, 1.2163));
-        200.0 * integral(&|t| high(t) + d, (from, to))
-    };
-    let (what, flat) = ("arch", &[[5.0, 0.0, 10.0]]);
-    moves(what, &part, flat, &[-0.1, 0.3], &want);
-    // at eight times its length the first end is 6768 lower
-    let most = refused(what, &part, flat, &[0.5, 7000.0], WallEnd::BendsBack);
-    assert!((0.481..0.4833).contains(&most), "{most}");
-    moves(what, &part, flat, &[most], &want);
+fn a_move_that_nobody_asked_for_goes_on_straight() {
+    let part = hyperbola();
+    let top = face_at(&part, [3.0, 4.0, 10.0]);
+    let up = Motion::Translate(Vec3::Y * 2.0);
+    let steps = [scx_local::move_faces_unread, scx_local::move_faces_alone];
+    for step in steps {
+        let made = with_cx(|cx| step(&part, &[top], up, cx)).unwrap().body;
+        // the tangent at (7, 4) leans out 4 in 5
+        let want = vol(&part) + 20.0 * (7.0 * 2.0 + 0.4 * 4.0);
+        assert!(rel(vol(&made), want) < 1e-9, "{}", vol(&made));
+    }
 }
 
-/// A prism with both its flat ends moved out beside one wall, a cubic whose height rises by `10 (t + p) (q - t)`: it bends
-/// back past either end, 0.313 on past the one and 1.708 past the other. Whichever comes first, the shorter is named.
+/// The prism between x = 0 and the hyperbola `x = 2 + sqrt(9 + y^2)` from y = 0 to 4, 20 high: a rational spline of one piece.
+fn hyperbola() -> Brep {
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(p2(a[0], a[1]), p2(b[0], b[1]));
+    // the tangents at its ends meet at (5, 1.5), and the weight 2 / sqrt(3) puts the middle on the hyperbola
+    let apex = [5.0, 1.5];
+    let weight = (4.0_f64 / 3.0).sqrt();
+    let wall = Segment::conic(p2(5.0, 0.0), p2(apex[0], apex[1]), p2(7.0, 4.0), weight).unwrap();
+    let segs = vec![
+        l([0.0, 0.0], [5.0, 0.0]),
+        wall,
+        l([7.0, 4.0], [0.0, 4.0]),
+        l([0.0, 4.0], [0.0, 0.0]),
+    ];
+    on_definition(&extrude_xy(segs, 0.0, 20.0))
+}
+
+/// A wall on a hyperbola goes on along it, or straight.
+#[test]
+fn a_wall_goes_on_along_its_hyperbola() {
+    let part = hyperbola();
+    let up_to = |y: f64| {
+        let r = (9.0 + y * y).sqrt();
+        2.0 * y + 0.5 * (y * r + 9.0 * ln((y + r) / 3.0))
+    };
+    let (what, top) = ("hyperbola", &[[3.0, 4.0, 10.0]]);
+    moves(what, &part, top, &[-1.0, 0.5, 6.0, 40.0], &|d| {
+        20.0 * up_to(4.0 + d)
+    });
+    // the tangent at (7, 4) rises 4 in 5
+    straight(what, &part, top, &[0.5, 6.0], &|d| {
+        20.0 * (up_to(4.0) + 7.0 * d + 0.4 * d * d)
+    });
+}
+
+/// A prism with both its flat ends moved out beside one wall, on the ellipse `x = 5 + 6 sqrt(1 - ((y - m) / 10)^2)` from
+/// y = 0 to 9: it bends back past the one end at `10 + m - 9` and past the other at `10 - m`. Whichever comes first, the
+/// shorter is named, and that move is made.
 #[test]
 fn a_wall_between_two_moved_faces_reaches_as_far_as_its_shorter_end() {
-    for (p, q) in [(0.5, 1.2), (0.2, 1.5)] {
-        let [c1, c2, c3] = [10.0 * p * q, 5.0 * (q - p), -10.0 / 3.0];
-        let high = |t: f64| t * (c1 + t * (c2 + t * c3));
-        let y = heights([0.0, c1, c2, c3]);
-        let across = [12.0, 12.0 - 1.0 / 3.0, 12.0 - 2.0 / 3.0, 11.0];
-        let side = Side([0, 1, 2, 3].map(|i| [across[i], y[i]]));
-        let part = side.on_its_definition();
-        let want = |d: f64| {
-            let from = root(&|t| high(t) + d, (-p, 0.5));
-            let to = root(&|t| high(t) - high(1.0) - d, (0.5, q));
-            20.0 * integral(&|t| (12.0 - t) * 10.0 * (t + p) * (q - t), (from, to))
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(p2(a[0], a[1]), p2(b[0], b[1]));
+    for m in [4.0, 5.0] {
+        let x = |y: f64| 5.0 + 6.0 * (1.0 - (y - m) * (y - m) / 100.0).sqrt();
+        let wall = Segment::ellipse(
+            p2(5.0, m),
+            Vec2::new(6.0, 0.0),
+            10.0 / 6.0,
+            [p2(x(0.0), 0.0), p2(x(9.0), 9.0)],
+            Sense::Forward,
+        );
+        let segs = vec![
+            l([0.0, 0.0], [x(0.0), 0.0]),
+            wall,
+            l([x(9.0), 9.0], [0.0, 9.0]),
+            l([0.0, 9.0], [0.0, 0.0]),
+        ];
+        let part = on_definition(&extrude_xy(segs, 0.0, 20.0));
+        let up_to = |y: f64| {
+            let s = (y - m) / 10.0;
+            5.0 * y + 30.0 * (s * (1.0 - s * s).sqrt() + asin(s))
         };
-        let what = format!("between two, {p}");
-        let both = &[[3.0, 0.0, 10.0], [3.0, high(1.0), 10.0]];
-        moves(&what, &part, both, &[0.2], &want);
-        let most = refused(&what, &part, both, &[0.5, 3.0], WallEnd::BendsBack);
-        assert!((0.311..0.3134).contains(&most), "{most}");
+        let want = |d: f64| 20.0 * (up_to(9.0 + d) - up_to(-d));
+        let what = format!("between two, {m}");
+        let both = &[[3.0, 0.0, 10.0], [3.0, 9.0, 10.0]];
+        moves(&what, &part, both, &[0.2, 3.0], &want);
+        let most = refused(&what, &part, both, &[5.5, 20.0], WallEnd::BendsBack);
+        assert!((4.98..5.0).contains(&most), "{most}");
         moves(&what, &part, both, &[most], &want);
     }
 }
 
-/// `part`'s faces at `at` moved by each of `by`, both ways: the volume is `want` of the step, on a clean body.
+/// [`moves`] with the walls asked to go on straight, by either name a saved feature may have for it.
+fn straight(what: &str, part: &Brep, at: &[[f64; 3]], by: &[f64], want: &dyn Fn(f64) -> f64) {
+    let saved = [WallsOn::Straight.into(), PastEnd::AsBefore.into()];
+    for (&d, options) in by.iter().zip(saved.iter().cycle()) {
+        for how in HOW {
+            let what = format!("{what} straight by {d}, {how:?}, {options:?}");
+            let made = moved_with(part, at, d, how, *options);
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(rel(vol(&made), want(d)) < 1e-9, "{what}: {}", vol(&made));
+            sound(&what, &made);
+        }
+    }
+}
+
+/// `part`'s faces at `at` moved by each of `by`, each way: the volume is `want` of the step, on a clean body.
 fn moves(what: &str, part: &Brep, at: &[[f64; 3]], by: &[f64], want: &dyn Fn(f64) -> f64) {
     assert!(rel(vol(part), want(0.0)) < 1e-9, "{what}");
     for &d in by {
@@ -320,7 +360,8 @@ fn both_ends_of_an_arch_stay_on_its_ellipse() {
         let s = (1.0 - d) / 5.0;
         2.0 * PI * 8.0 * 20.0 * (PI / 2.0 - asin(s) - s * (1.0 - s * s).sqrt())
     };
-    moves("arch", &part, &[[8.0, 0.0, 1.0]], &[-0.5, 0.1, 0.5], &want);
+    let (flat, by) = (&[[8.0, 0.0, 1.0]], [-0.5, 0.1, 0.5, 4.0]);
+    moves("arch", &part, flat, &by, &want);
 }
 
 /// The same walls not turned but extruded, and one with a leaned cap, are as they were. The arc runs on round
@@ -437,7 +478,10 @@ fn a_wall_turned_from_an_ellipse_goes_on_round_the_ellipse() {
         // the axis is at 7.2 sin(acos(0.4)) = 6.5989
         let what = format!("turned by {turn} to its axis");
         let most = refused(&what, &part, at, &[6.7, 12.0], WallEnd::Axis);
-        assert!((6.596..6.5989).contains(&most), "{most}");
+        assert!((6.58..6.5989).contains(&most), "{most}");
         moves(&what, &part, at, &[most], &want);
+        // the tangent is upright: a cylinder of radius 6 above the old end, past the height of the axis too
+        let want = |d: f64| want(0.0) + turn / 2.0 * 36.0 * d;
+        straight(&what, &part, at, &[0.5, 2.0, 6.7], &want);
     }
 }

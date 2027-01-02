@@ -174,7 +174,7 @@ fn across(
 }
 
 /// The faces of every boss of `body` on its face `on` (module docs, **The bosses**).
-fn on_face(
+pub(crate) fn on_face(
     body: &Brep,
     on: FaceId,
     budget: &mut Budget,
@@ -207,7 +207,7 @@ fn on_face(
 }
 
 /// Whether every edge of `foot` is proved concave along its whole length. One not read is not.
-fn concave_all_along(
+pub(crate) fn concave_all_along(
     body: &Brep,
     foot: &BTreeSet<EdgeId>,
     budget: &mut Budget,
@@ -385,7 +385,7 @@ fn in_one_piece(bosses: &BTreeSet<FaceId>, came: &Came) -> bool {
 }
 
 /// The Boolean `a op b` ([`solid_boolean`]) on `budget`.
-fn joined(
+pub(crate) fn joined(
     a: &Brep,
     b: &Brep,
     op: BooleanOp,
@@ -397,7 +397,7 @@ fn joined(
 }
 
 /// Whether nothing of `part` lies outside `body`; the Boolean's report goes to `read`.
-fn within(
+pub(crate) fn within(
     part: &Brep,
     body: &Brep,
     read: &mut Report<Offset>,

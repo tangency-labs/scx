@@ -1127,8 +1127,10 @@ fn moved_in(
     };
     let exact = |[la, lb]: &[local::Asked; 2]| la.off == 0.0 && lb.off == 0.0;
     let tol = coincident(res, acc[0], acc[1]).mm();
-    let first =
-        local::Local::of(a, ae, b, be, tol, &[]).and_then(|l| Some((l, into(&mut store, &l)?)));
+    let boxes = pieces::kept_box(store.as_deref_mut(), a, ae)
+        .and_then(|x| Some([x, pieces::kept_box(store.as_deref_mut(), b, be)?]));
+    let frame_by = |rooms: &[local::Room]| local::Local::in_boxes([a, b], boxes?, tol, rooms);
+    let first = frame_by(&[]).and_then(|l| Some((l, into(&mut store, &l)?)));
     // Both surfaces move into the frame exactly, so what is proved in it is proved of the
     // surfaces given (row PF7345): into the first where they do, else into the finest they do.
     // But where a side kept a point stands off its stored place, both surfaces' displacements are
@@ -1160,7 +1162,7 @@ fn moved_in(
                 None => local::Room::of(s),
             };
             let rooms = room(a).zip(room(b));
-            let l = rooms.and_then(|(ra, rb)| local::Local::of(a, ae, b, be, tol, &[ra, rb]));
+            let l = rooms.and_then(|(ra, rb)| frame_by(&[ra, rb]));
             l.and_then(|l| {
                 let at = into(&mut store, &l)?;
                 exact(&at).then(|| (l, at.map(|x| x.surface), [0.0; 2], acc))
@@ -1396,7 +1398,7 @@ fn moved_in(
 /// The march's touch ends for a pair left undecided at the square of middle `at` and size `size`, where
 /// the caller tells of touches of the pair ([`RimCrossing::Touch`]): those of them proved at the
 /// resolution `res` with all four arms in the extents and a disc wider than that resolution
-/// ([`touch_end::stated_node`]), all of them, since
+/// ([`touch_end::stated_touch`]), all of them, since
 /// the march meets them all. `None` where none of them is near the square: the pair is then read
 /// as if none were stated. Decided before any walk, which is the only one.
 ///
@@ -1422,8 +1424,17 @@ fn told_beside(
     // Nor is one whose proved disc is no wider than the resolution: a point of a walk is known to
     // that alone and no step is shorter, so none can be put inside the rim or on an arm across it
     // (4.4e-6 about the corners of a round 0.8 wide on a notch's mouth, at a resolution of 1e-5).
+    // perf: one pass over the crossings stated, for a pair left undecided.
+    budget.charge(crossings.len() as u64)?;
+    stop.check()?;
+    let places: Vec<Point3> = (crossings.iter())
+        .filter_map(|c| match *c {
+            RimCrossing::Node { at } | RimCrossing::Touch { at } => Some(at),
+            _ => None,
+        })
+        .collect();
     let whole = |at: Point3, budget: &mut Budget| -> Result<Option<TouchEnd>, SsiError> {
-        let Some(t) = touch_end::stated_node(s, e, at, res, budget, stop)? else {
+        let Some(t) = touch_end::stated_touch(s, e, at, res, &places, budget, stop)? else {
             return Ok(None);
         };
         let through = t.held > res && march::crossed_through(s, e, &t, res, budget, stop)?;
@@ -1618,7 +1629,7 @@ fn intersect_here(
             // for the answer gives the same one at the same work (row PF6291).
             let most = budget.remaining().min(closed_walk::GENERAL_FIRST);
             let caller = most < closed_walk::GENERAL_FIRST;
-            let mut own = Budget::new(most);
+            let mut own = budget.part(most);
             let found = traced_here(
                 a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, &mut own, stop,
             );

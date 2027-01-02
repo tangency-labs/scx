@@ -21,43 +21,62 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Edge, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, UseGeom};
+use scx_brep::{Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, Use, UseGeom};
 use scx_curve::nurbs_form::FormMap;
 use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line2};
+use scx_local::LocalError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
+use scx_num::consts::MAX_ACCURACY_RATIO;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::no_width::partial_bounds_continued;
 use scx_surface::{Definition, Plane, Surface};
 
-use crate::error::OffsetError;
-use crate::net::certified_offset_net;
+use crate::error::{OffsetError, halt_of_definition};
+use crate::net::{OffsetNetError, certified_offset_net};
 
 mod image;
 
-pub(crate) use image::{Fitted, also_holds, image};
+use image::image_on;
+pub(crate) use image::{Fitted, Why, also_holds, image};
 
 /// Whether a face on `s` is offset onto a net (module docs): a NURBS surface, or a
-/// procedural one that is not a blend (its offset is a blend).
+/// procedural one that is not a blend of two tangent supports (whose offset is a blend).
 pub(crate) fn is_spline(s: &Surface) -> bool {
     match s {
         Surface::Nurbs(_) => true,
-        Surface::Procedural(p) => !matches!(p.definition(), Definition::Blend(_)),
+        Surface::Procedural(p) => {
+            !matches!(p.definition(), Definition::Blend(b) if b.base().blend().two_sided())
+        }
         _ => false,
     }
 }
 
 /// The certified net of the offset `s`, within `aim` as it stands; `None` where it has none.
-pub(crate) fn net_of(s: &Surface, aim: f64, budget: &mut Budget, stop: &Stop) -> Option<Surface> {
-    certified_offset_net(s, aim, budget, stop)
-        .ok()
-        .flatten()
-        .map(|n| n.net)
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], the refit's.
+pub(crate) fn net_of(
+    s: &Surface,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, OffsetError> {
+    match certified_offset_net(s, aim, budget, stop) {
+        Ok(net) => Ok(net.map(|n| n.net)),
+        Err(OffsetNetError::Refit(e)) => halt_of_definition(&e).map_or(Ok(None), Err),
+        Err(_) => Ok(None),
+    }
 }
 
 /// An edge's place on its face: the iso line at `at` of `axis`, the other parameter being
@@ -175,6 +194,10 @@ impl Place {
     /// The edge's image on `net` over `interval`: the net's iso curve, exact, or `N(p(t))`
     /// ([`image`]), within `aim` of the net and its gap recorded where it is fitted; `None`
     /// where it has none.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], the fit's.
     pub(crate) fn image(
         &self,
         net: &Arc<NurbsSurface<3>>,
@@ -182,12 +205,31 @@ impl Place {
         aim: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Option<Fitted> {
-        match self {
-            Self::Iso(iso) => iso
-                .image(net, interval)
-                .map(|curve| Fitted { curve, bound: None }),
-            Self::Pcurve(p) => image(net, p, interval, aim, budget, stop).ok(),
+    ) -> Result<Option<Fitted>, OffsetError> {
+        let on = Surface::Nurbs(Arc::clone(net));
+        self.image_on((net, &on), interval, aim, budget, stop)
+    }
+
+    /// [`Self::image`] on `surface`, whose exact form in the same uv `net` is.
+    fn image_on(
+        &self,
+        (net, surface): (&Arc<NurbsSurface<3>>, &Surface),
+        interval: Extent1d,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Fitted>, OffsetError> {
+        let pcurve = match self {
+            Self::Iso(iso) => {
+                let exact = iso.image(net, interval);
+                return Ok(exact.map(|curve| Fitted { curve, bound: None }));
+            }
+            Self::Pcurve(p) => p,
+        };
+        match image_on((net, surface), pcurve, interval, aim, budget, stop) {
+            Ok(fit) => Ok(Some(fit)),
+            Err(Why::Spent(e)) => Err(e),
+            Err(_) => Ok(None),
         }
     }
 
@@ -195,6 +237,112 @@ impl Place {
     pub(crate) const fn is_iso(&self) -> bool {
         matches!(self, Self::Iso(_))
     }
+}
+
+/// An edge carried with its faces: its new shape, and its record: that of the image made anew
+/// ([`kept_image`]), its own where the image is in closed form.
+pub(crate) struct CarriedEdge {
+    pub(crate) shape: EdgeShape,
+    pub(crate) held: Option<Arc<Recorded>>,
+}
+
+impl CarriedEdge {
+    /// Writes the edge into its record.
+    pub(crate) fn put(self, rec: &mut EdgeGeom) {
+        rec.shape = self.shape;
+        rec.accuracy = self.held;
+    }
+}
+
+/// How near its extremes a pcurve's box is searched for the net it runs on ([`kept_image`]), in `uv`.
+const REACH: f64 = 1e-9;
+
+/// One use of an edge that keeps its place on its face's new surface ([`kept_image`]): that surface, and
+/// the edge's pcurve on it.
+pub(crate) type Kept<'a> = (&'a Surface, Curve2);
+
+/// Whether the two are one surface: equal analytic ones, or one net held twice.
+fn same(a: &Surface, b: &Surface) -> bool {
+    match (a, b) {
+        (Surface::Nurbs(a), Surface::Nurbs(b)) => Arc::ptr_eq(a, b),
+        _ => a.is_analytic() && a == b,
+    }
+}
+
+/// The control points a comparison of `pcurve` with another reads, at least one.
+fn points_of(pcurve: &Curve2) -> u64 {
+    let points = match pcurve {
+        Curve2::Nurbs(n) => n.points().len(),
+        Curve2::OnChart(on) => match on.curve() {
+            Curve::Nurbs(n) => n.points().len(),
+            _ => 1,
+        },
+        _ => 1,
+    };
+    points as u64
+}
+
+/// The image over `over` of an edge between faces that keep their parameters: that of its first use on that
+/// face's net, or its exact net ([`Place::image`]) within `aim` of the surface itself, proved within `zone` on
+/// the surface of every other use ([`also_holds`]): two nets are each only within their own fits of one surface.
+/// A use on the same pcurve and the same surface as the first is the one proved already. `None` where it
+/// has none, or where two uses part by more.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+pub(crate) fn kept_image(
+    uses: &[Kept<'_>],
+    over: Extent1d,
+    (aim, zone): (f64, f64),
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Fitted>, OffsetError> {
+    let Some((&(surface, ref pcurve), others)) = uses.split_first() else {
+        return Ok(None);
+    };
+    let net = match surface {
+        Surface::Nurbs(net) => Arc::clone(net),
+        s if s.is_analytic() => {
+            // The net runs on past its ends on the surface, so that much short of the extremes is no matter.
+            let on = match pcurve.extent_over_within(over.min(), over.max(), REACH, budget, stop) {
+                Ok(on) => on,
+                Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
+            };
+            let Some(net) = on.and_then(|on| s.to_nurbs(&on).ok()) else {
+                return Ok(None);
+            };
+            Arc::new(net)
+        }
+        _ => return Ok(None),
+    };
+    let geom = UseGeom::Pcurve {
+        curve: pcurve.clone(),
+        interval: over,
+    };
+    let Some(place) = Place::of(&geom) else {
+        return Ok(None);
+    };
+    let Some(mut made) = place.image_on((&net, surface), over, aim, budget, stop)? else {
+        return Ok(None);
+    };
+    let proved = made.bound.as_ref().map(|b| b.acc.length().mm());
+    let (first, along) = (surface, pcurve);
+    for (surface, pcurve) in others {
+        if same(first, surface) && proved.is_some_and(|b| b <= zone) {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            let paid = budget.charge(points_of(pcurve));
+            paid.map_err(|_| OffsetError::Exhausted)?;
+            if pcurve == along {
+                continue;
+            }
+        }
+        let on = (*surface, pcurve, &made.curve);
+        let Some(held) = also_holds(made.bound.as_ref(), on, over, zone, budget, stop)? else {
+            return Ok(None);
+        };
+        made.bound = Some(held);
+    }
+    Ok(Some(made))
 }
 
 /// How the image of an edge of a sheet is made.
@@ -206,14 +354,32 @@ pub(crate) enum Image {
 }
 
 /// The image of `e`, an edge with a use on a spline face, read off its recorded uses;
-/// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge or
-/// pcurve recorded with a gap past the resolution's `zone`, or an edge with no pcurve. An
+/// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge with no
+/// pcurve, or one of two faces recorded, or with a pcurve recorded, with a gap past the
+/// resolution's `zone`. A rim of a NURBS face may have a gap short of [`MAX_ACCURACY_RATIO`] zones,
+/// where the full check calls an edge too wide, if it ends at its vertices ([`ends_met`]): its image
+/// is made on the offset's net from its pcurve. Where the solid has the sheet's own edge, `wall` thick
+/// from it, that keeps its curve and its gap, and the gap must leave a zone or more of `wall`: a curve
+/// farther off the sheet may lie within a zone of the other side's, or past it. An
 /// edge shared with any analytic face, plane or curved, takes the spline's net image.
-pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
+pub(crate) fn image_of(e: Edge<'_>, zone: Length, wall: Option<f64>) -> Result<Option<Image>, ()> {
     let mut spline = None;
     let mut iso = None;
     let mut other = None;
-    let past = |r: Option<&Recorded>| r.is_some_and(|r| r.acc.length() > zone);
+    let mut uses = e.uses();
+    let rim = match (uses.next(), uses.next()) {
+        (Some(u), None) => matches!(u.face().surface(), Surface::Nurbs(_)) && ends_met(e, u, zone),
+        _ => false,
+    };
+    let holds = |gap: f64| {
+        gap < zone.mm() * MAX_ACCURACY_RATIO && wall.is_none_or(|wall| gap + zone.mm() <= wall)
+    };
+    let past = |r: Option<&Recorded>| {
+        r.is_some_and(|r| {
+            let gap = r.acc.length();
+            gap > zone && !(rim && holds(gap.mm()))
+        })
+    };
     let mut gap = past(e.accuracy());
     for u in e.uses() {
         let face = u.face();
@@ -253,6 +419,166 @@ pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
         // wall, row `PF5878`): the spline's net carries it
         _ => iso.map(Some).ok_or(()),
     }
+}
+
+/// Whether the curve of `e` and its pcurve in the use `u` both end within `zone` of its vertices. The
+/// walls on two rims share the edge over the vertex between them: a wall ruled from the one to the
+/// offset of the other would be off that edge where either ends off it.
+fn ends_met(e: Edge<'_>, u: Use<'_>, zone: Length) -> bool {
+    let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: on, .. }) =
+        (e.shape(), u.geom())
+    else {
+        return true;
+    };
+    let face = u.face().surface();
+    [(e.start(), interval.min()), (e.end(), interval.max())]
+        .into_iter()
+        .all(|(v, t)| {
+            let near = |p: Point3| v.point().distance(p) <= zone.mm();
+            near(curve.point(t)) && near(face.point(on.point(t)))
+        })
+}
+
+/// What the pcurve of a loose rim may reach on its NURBS face: a rim recorded farther off it than the
+/// resolution, whose pcurve the sheet's own record lets run past the net's domain.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reach {
+    pub(crate) face: FaceId,
+    /// A box round the whole pcurve; `None` where there is none.
+    uv: Option<Extent2d>,
+}
+
+/// The [`Reach`] of `e`. `None` for an edge that is no loose rim of a NURBS face, or whose pcurve is used
+/// on its own knots alone and held within the domain by its control points.
+///
+/// # Errors
+///
+/// What the search of the pcurve's box ended on: the stop and the budget as themselves, a fault as one.
+pub(crate) fn reach_of(
+    e: Edge<'_>,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Reach>, OffsetError> {
+    let mut uses = e.uses();
+    let (Some(u), None) = (uses.next(), uses.next()) else {
+        return Ok(None);
+    };
+    let past = |r: Option<&Recorded>| r.is_some_and(|r| r.acc.length() > zone);
+    let (Surface::Nurbs(net), UseGeom::Pcurve { curve, interval }) = (u.face().surface(), u.geom())
+    else {
+        return Ok(None);
+    };
+    if !(past(e.accuracy()) || past(u.bound())) {
+        return Ok(None);
+    }
+    let d = net.domain();
+    if let Curve2::Nurbs(c) = curve {
+        pay((c.points().len() as u64).div_ceil(16), budget, stop)?;
+        let within = |p: &[f64; 2]| d.contains_point(Point2::new(p[0], p[1]), 0.0);
+        // the points hold the curve on its own knots only, and a use may run on past them
+        let knots = c.domain();
+        let on_them = knots.min() <= interval.min() && interval.max() <= knots.max();
+        if on_them && c.weights().is_none() && c.points().iter().all(within) {
+            return Ok(None);
+        }
+    }
+    // the search gives points of the curve, so its box may fall short by its tolerance
+    let tol = 1e-12 * (d.x_max() - d.x_min()).max(d.y_max() - d.y_min());
+    let (lo, hi) = (interval.min(), interval.max());
+    let uv = curve
+        .extent_over_within(lo, hi, tol, budget, stop)
+        .map_err(|e| OffsetError::of_read(LocalError::from(e)))?
+        .and_then(|b| {
+            Extent2d::from_bounds(
+                b.x_min() - tol,
+                b.y_min() - tol,
+                b.x_max() + tol,
+                b.y_max() + tol,
+            )
+        });
+    Ok(Some(Reach {
+        face: u.face().id(),
+        uv,
+    }))
+}
+
+impl Reach {
+    /// Whether every point the pcurve may reach past the domain of `surface`, its face's offset, is shown
+    /// within `zone` of the offset at the nearest point of the domain. The offset's edge keeps the pcurve and
+    /// has no record of a gap, so the layer's finish holds it to that; it does by each direction's run
+    /// past the domain times the speed there, which is what is bounded here, over all of the strip past
+    /// each side.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], before the bounds are read.
+    pub(crate) fn held_on(
+        &self,
+        surface: &Surface,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let Some(uv) = self.uv else {
+            return Ok(false);
+        };
+        let domain = surface.domain();
+        let ends = |d: &ParamDomain| match *d {
+            ParamDomain::Bounded(e) => [e.min(), e.max()],
+            ParamDomain::AtLeast { from, .. } => [from, f64::INFINITY],
+            ParamDomain::AtMost { to, .. } => [f64::NEG_INFINITY, to],
+            _ => [f64::NEG_INFINITY, f64::INFINITY],
+        };
+        let ([u0, u1], [v0, v1]) = (ends(&domain.u), ends(&domain.v));
+        let past_u = [u0 - uv.x_min(), uv.x_max() - u1].map(|e| e.max(0.0));
+        let past_v = [v0 - uv.y_min(), uv.y_max() - v1].map(|e| e.max(0.0));
+        let off = past_u[0].max(past_u[1]) + past_v[0].max(past_v[1]);
+        if off == 0.0 {
+            return Ok(true);
+        }
+        let Surface::Nurbs(net) = surface else {
+            return Ok(false);
+        };
+        // each strip over all the pcurve may reach of the other direction, the domain's nearest
+        // points included; round a closed direction, over all of it
+        let d = net.domain();
+        let over = |axis, lo: f64, hi: f64, [a, b]: [f64; 2]| {
+            if net.period(axis).is_some() {
+                [a, b]
+            } else {
+                [lo.min(lo.clamp(a, b)), hi.max(hi.clamp(a, b))]
+            }
+        };
+        let us = over(ParamAxis::U, uv.x_min(), uv.x_max(), [d.x_min(), d.x_max()]);
+        let vs = over(ParamAxis::V, uv.y_min(), uv.y_max(), [d.y_min(), d.y_max()]);
+        let strips = [
+            (past_u[0] > 0.0).then_some([[us[0], u0], vs]),
+            (past_u[1] > 0.0).then_some([[u1, us[1]], vs]),
+            (past_v[0] > 0.0).then_some([us, [vs[0], v0]]),
+            (past_v[1] > 0.0).then_some([us, [v1, vs[1]]]),
+        ];
+        let mut speed: f64 = 0.0;
+        for [[a, b], [c, e]] in strips.into_iter().flatten() {
+            pay(net.points().points().len() as u64, budget, stop)?;
+            let Some(([su, sv], _)) = Extent2d::from_bounds(a, c, b, e)
+                .and_then(|strip| partial_bounds_continued(net, &strip))
+            else {
+                return Ok(false);
+            };
+            speed = speed.max(su).max(sv);
+        }
+        // a hair under the zone: the finish works out the same product in plain numbers
+        Ok((Ivl::from(off) * Ivl::from(speed)).hi <= zone * (1.0 - 1e-9))
+    }
+}
+
+/// Charges `units`, after asking for a stop.
+fn pay(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    if stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    budget.charge(units).map_err(|_| OffsetError::Exhausted)
 }
 
 /// The parameter of its spline faces' one surface that `e` closes: `e` is used on two iso
@@ -620,4 +946,110 @@ fn collapsed(rail: &Side, apex: Point3) -> Option<Side> {
         map: rail.map,
         bound: None,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The image of a bent pcurve on a twisted net, and the proof that it holds for another use's pcurve: a stop and a
+    /// spent budget are told by both, and only a pcurve that runs elsewhere has no record.
+    #[test]
+    fn a_stopped_or_spent_fit_is_not_a_missing_image() {
+        let unit = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 5.0],
+        ];
+        let net = Net::new(2, 2, points).unwrap();
+        let net = Arc::new(NurbsSurface::new(unit(), unit(), net, None).unwrap());
+        let bent = |y: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0], [0.5, y], [1.0, 1.0]];
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        };
+        let (own, over, aim) = (bent(0.8), Extent1d::new(0.0, 1.0).unwrap(), 1e-6);
+        let straight = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 1.0)).unwrap();
+        let straight = Curve2::Line(straight);
+        let image = |p: &Curve2, budget: u64, stop: &Stop| {
+            let place = Place::Pcurve(p.clone());
+            place.image(&net, over, aim, &mut Budget::new(budget), stop)
+        };
+        let made = |budget: u64, stop: &Stop| image(&own, budget, stop);
+        let clear = Stop::new();
+        let fitted = made(u64::MAX, &clear).unwrap().unwrap();
+        let surface = Surface::Nurbs(Arc::clone(&net));
+        let holds = |other: &Curve2, budget: u64, stop: &Stop| {
+            let held = fitted.bound.as_ref();
+            let of = (&surface, other, &fitted.curve);
+            also_holds(held, of, over, 2.0 * aim, &mut Budget::new(budget), stop)
+        };
+        assert!(holds(&own, u64::MAX, &clear).unwrap().is_some());
+        assert!(holds(&bent(0.2), u64::MAX, &clear).unwrap().is_none());
+
+        // the net restricted to a line, exactly
+        let exact = image(&straight, u64::MAX, &clear).unwrap().unwrap();
+        assert!(exact.bound.is_none());
+        let short = image(&straight, 0, &clear);
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
+
+        assert!(matches!(made(0, &clear), Err(OffsetError::Exhausted)));
+        assert!(matches!(
+            holds(&own, 0, &clear),
+            Err(OffsetError::Exhausted)
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(made(u64::MAX, &stop), Err(OffsetError::Stopped)));
+        assert!(matches!(
+            holds(&own, u64::MAX, &stop),
+            Err(OffsetError::Stopped)
+        ));
+    }
+
+    /// Two uses on one pcurve of one torus cost one proof and the comparison, and give the one's image and
+    /// bound; a use elsewhere on the torus has none, whichever comes first.
+    #[test]
+    fn a_use_on_the_same_torus_is_proved_once() {
+        let frame = Frame::new(Point3::new(3.0, -2.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+        let (major, minor) = (Length::from_mm(10.0), Length::from_mm(3.0));
+        let torus = scx_surface::Torus::new(frame, major, minor, Sense::Forward).unwrap();
+        let surface = Surface::Torus(torus);
+        let bent = |y: f64| {
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            let points = vec![[0.05, 0.05], [0.1, y], [0.15, 0.1], [0.2, 0.2]];
+            let knots = KnotVector::new(3, knots).unwrap();
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let (own, other) = (bent(0.15), bent(0.05));
+        let made = |uses: &[&Curve2], grant: u64, stop: &Stop| {
+            let kept: Vec<Kept<'_>> = uses.iter().map(|&p| (&surface, p.clone())).collect();
+            let mut budget = Budget::new(grant);
+            let made = kept_image(&kept, over, (1e-6, 1e-5), (&mut budget, stop));
+            made.map(|m| (m, budget.used()))
+        };
+        let clear = Stop::new();
+        let (one, alone) = made(&[&own], u64::MAX, &clear).unwrap();
+        let (two, both) = made(&[&own, &own], u64::MAX, &clear).unwrap();
+        let (one, two) = (one.unwrap(), two.unwrap());
+        assert_eq!(both, alone + 4);
+        assert_eq!(one.curve, two.curve);
+        let bound = |f: &Fitted| f.bound.as_ref().unwrap().acc.length().mm();
+        assert!(bound(&one) > 0.0 && bound(&one) <= 1e-6);
+        assert_eq!(bound(&one).to_bits(), bound(&two).to_bits());
+        for uses in [[&own, &other], [&other, &own]] {
+            assert!(made(&uses, u64::MAX, &clear).unwrap().0.is_none());
+        }
+        assert!(made(&[&own, &own], both, &clear).is_ok());
+        let short = made(&[&own, &own], both - 1, &clear);
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = made(&[&own, &own], u64::MAX, &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
+    }
 }

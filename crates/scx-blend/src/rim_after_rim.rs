@@ -57,7 +57,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Sphere, Surface, Torus};
 
-use crate::balance::{Share, noted, on_balance};
+use crate::balance::{noted, on_balance};
 use crate::cone_flat::{Region, boxes_run_beside, taken_off};
 use crate::corner::BlendOptions;
 use crate::crease::{CreaseError, Nets, half_of, rims_touch, unit};
@@ -605,7 +605,7 @@ const fn ends(kind: ErrorKind) -> bool {
 ///
 /// # Errors
 ///
-/// A spent budget, a stop or a defect.
+/// A spent budget, a stop, a defect, or an end whose place was not told.
 fn region(
     rim: &Rim,
     chain: usize,
@@ -613,12 +613,16 @@ fn region(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Region>, InsertError> {
     let made = cap(rim, chain, budget, cx).and_then(|(whole, edges)| {
-        let on = (Share::One, &mut *budget);
+        let on = &mut *budget;
         taken_off(&whole, edges, rim.round, chain, on, cx)
     });
     match made {
         Ok(r) => Ok(Some(r)),
-        Err(e) if ends(e.kind()) => Err(e),
+        // (the cap's own edges mean nothing to the caller)
+        Err(e) if e.is_final() || ends(e.kind()) => Err(match rim.edges.first() {
+            Some(&edge) => e.end_on_part(edge),
+            None => e,
+        }),
         Err(_) => Ok(None),
     }
 }
@@ -1085,7 +1089,7 @@ pub(crate) fn first(
         }
     }
     noted(budget, cx, |budget, cx| {
-        crate::room::room(&at, &changes, &made, &[], budget, cx)
+        crate::room::room(&at, &made, &[], budget, cx)
     })?;
     // the last body's own records say what is sampled on it; a raise is told once, on that body
     for _ in at.faces() {

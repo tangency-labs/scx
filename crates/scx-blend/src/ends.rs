@@ -23,7 +23,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Warning, WarningKind};
+use scx_brep::op::{Cx, LeftUnderRise, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -34,6 +34,7 @@ use scx_num::math::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
+use crate::crease::rising;
 use crate::flat::Halt;
 use crate::insert::{InsertError, asks_unread};
 use crate::opening::pay;
@@ -48,11 +49,20 @@ pub enum EndStyle {
     /// The rule before D166, as the pin has it: the blend stops square at the end, or runs on past it
     /// where the next edge leaves the part to it ([`OldRule`] tells which). The default for now, and the
     /// rule of a design saved under it. Not a choice to offer: [`EndStyle::OFFERED`] leaves it out.
+    ///
+    /// Where it would cap a chamfer or round square to the edge at the bend of an end wall that leans out, and
+    /// further out above the bend, the blend goes up the wall as under [`EndStyle::RunOn`] (#3610). Where that
+    /// can't be built it is capped there, or beside an end with a style of its own ends as under [`EndStyle::Square`].
     #[default]
     AsBefore,
     /// The blend stops at the end of the edge picked: square to it, or on the face across it
     /// ([`EndsNow`] tells which). Where only a support's seam parts the edge, the
     /// edge picked is all of it, over the seam.
+    ///
+    /// At 10 degrees the two change over, that angle itself still square, so what the blend takes makes a jump
+    /// there. Where the chamfer of an upright edge picked with it parts two picks (row `PF13019`), each new
+    /// end is read so on the part with the upright cut, by itself; the short edge between two square ends stays
+    /// sharp, and the blend says so ([`WarningKind::BlendLeftLand`]).
     ///
     /// A wall across the end holds the blend on its whole plane, at every angle and also past where the
     /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
@@ -69,6 +79,14 @@ pub enum EndStyle {
     /// the wall comes back inside the front wall's plane; under [`crate::WallFoot::CutUnder`] it takes the wider of
     /// that cut and the one up to the front wall's plane. Under neither does it cut on through the stock behind.
     /// An end beside it that is not asked to run on keeps the cut its own style gives it.
+    ///
+    /// Where the edge ends on a level top that comes to rise beside it within the blend's width, it goes on up
+    /// to the top there (row `PF12983`, Brett D209), and says how far; [`EndStyle::Square`] stops on the level
+    /// top and says what stays ([`WarningKind::BlendStoppedUnderRise`]).
+    ///
+    /// Where the foot of a wall ends at the end of the plate it stands on and the wall goes on over an underside
+    /// that rises by more than 10 degrees, a run-on goes on to that underside's plane, or to the wall's far end
+    /// (row `PF13257`); [`EndStyle::Square`] stops on the plate's end face, carried on, and says so.
     RunOn,
 }
 
@@ -134,6 +152,46 @@ pub struct BlendEnd {
     /// The piece of the edge that ends at `vertex`: `edge` itself, or the last one past the seams of a
     /// support. What is read or built there is asked of it, and what is said names `edge`.
     pub(crate) piece: EdgeId,
+    /// Whether the edge ends on a level top that rises beside it ([`crate::crease::rising`]).
+    pub(crate) rises: bool,
+    /// Whether the rule before D166 may cap the blend square to the edge at the bend of an end wall that leans out,
+    /// by neither style: only the finished blend tells. Where it does, the blend goes on up the wall (#3610).
+    pub(crate) capped: Capped,
+    /// The first of the faces a chamfer asked to run on goes on over there ([`End::over_foot`]), or the
+    /// underside that rises from the end, where the end face isn't square to the edge ([`End::under_overhang`]).
+    pub(crate) foot: Option<Foot>,
+    /// Whether a blend that stops ends on the plate's end face itself under an overhang there
+    /// ([`End::under_overhang`]), so that nothing it made is past the end.
+    pub(crate) held: bool,
+}
+
+/// Where a blend asked to run on goes on over faces that carry both its own on, or under a wall's overhang.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Foot {
+    /// The first of those faces.
+    pub(crate) face: FaceId,
+    /// The unit normal, out along the edge, of the plane through its end that a blend which stops ends on.
+    pub(crate) normal: Vec3,
+    /// Under an overhang ([`End::under_overhang`]): what it leaves.
+    pub(crate) under: Option<Under>,
+}
+
+/// A blend that stops under an overhang whose underside rises from its end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Under {
+    /// The plate's end face, on whose plane it stops.
+    end: FaceId,
+    /// What stays past it.
+    pub(crate) left: LeftUnderRise,
+}
+
+/// Whether the rule before D166 may cap a blend at the bend of the wall its edge ends on ([`BlendEnd::capped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capped {
+    No,
+    Yes,
+    /// The same, with another edge of that wall picked, whose blend may move where this one ends.
+    BesidePick,
 }
 
 impl BlendEnd {
@@ -195,6 +253,10 @@ pub enum NoChoice {
     /// A wall ends the edge, and whether the opening goes on behind it could not be read. Asked to run on, for the end
     /// or for the whole blend, it is refused.
     BehindUnread,
+    /// The edge ends on a level top that rises beside it within the blend's width, and the blend can't be built on up
+    /// to it: the top bends there, or the blend is of a kind that is not followed. Asked to run on, for the end or for
+    /// the whole blend, it is refused.
+    RiseNotFollowed,
 }
 
 impl EndChoice {
@@ -277,6 +339,9 @@ impl core::fmt::Display for EndAtWhy {
             Self::NoChoice(NoChoice::BehindUnread) => {
                 f.write_str("whether the opening goes on behind the wall there could not be read")
             }
+            Self::NoChoice(NoChoice::RiseNotFollowed) => {
+                f.write_str("such a blend can't follow the top that rises beside its end")
+            }
             Self::NoChoice(NoChoice::SheetEdge) => {
                 f.write_str("the sheet ends there, with nothing to run on into")
             }
@@ -317,6 +382,9 @@ pub enum RunOnWhy {
     /// The end named does not run on, and the walls another one runs on to would change the cut there: one line of
     /// walls ends the edge at both, or they stand too near.
     TakesOtherEnd,
+    /// The top rises beside the end, and what the blend has up to it can't be built there: something in the
+    /// wall under the slope is open.
+    RiseNotCut,
 }
 
 impl RunOnWhy {
@@ -335,6 +403,7 @@ impl RunOnWhy {
             Self::NotCut => "blend_run_on_not_cut",
             Self::OverOpening => "blend_run_on_over_opening",
             Self::TakesOtherEnd => "blend_run_on_takes_other_end",
+            Self::RiseNotCut => "blend_run_on_rise_not_cut",
         }
     }
 }
@@ -355,6 +424,7 @@ impl core::fmt::Display for RunOnWhy {
                 "it follows an opening there, which can't be mixed with an end that goes straight on"
             }
             Self::TakesOtherEnd => "running on at another end would change the blend there",
+            Self::RiseNotCut => "it can't be built on up to the top that rises beside the end",
         })
     }
 }
@@ -415,7 +485,7 @@ fn ends_listed(
         Some(read) => ends_at(body, &read.asks, opts, &mut budget, cx).map_err(|e| read.refused(e)),
         None => ends_at(body, asks, opts, &mut budget, cx),
     });
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     out
 }
 
@@ -606,6 +676,7 @@ fn ends_of(
         };
         // a wall that ends the edge ends every blend of it, but one that runs on behind it
         let mut said = (default, choice, old_rule);
+        let mut opened = false;
         if openings == Openings::Read
             && place.read
             && !matches!(
@@ -621,6 +692,94 @@ fn ends_of(
                 && opts.edge_turns.is_empty()
                 && e == place.picked;
             over_opening(&walls, followed, &mut said);
+            opened = !walls.fill && (walls.wall || !walls.widens.is_empty());
+        }
+        // a level top that rises beside the end is one to run on up to
+        let (mut rises, mut capped) = (false, Capped::No);
+        if openings == Openings::Read
+            && place.read
+            && !opened
+            && matches!(said.0, EndsNow::OnFace { .. })
+            && matches!(
+                said.1,
+                EndChoice::None(NoChoice::EndsOnFace) | EndChoice::Offered
+            )
+            && let Some(rise) = rising::at(
+                body,
+                place.ask,
+                (place.picked, e, v),
+                &mut flats,
+                budget,
+                cx,
+            )?
+        {
+            rises = true;
+            said.1 = if rise.followed() {
+                EndChoice::Offered
+            } else {
+                EndChoice::None(NoChoice::RiseNotFollowed)
+            };
+            if rise.slope && !rise.fill && rise.followed() {
+                let tol = body.resolution().approx().mm();
+                let walls: BTreeSet<FaceId> = (rising::bends(body, e, v, tol).iter())
+                    .map(|b| b.wall)
+                    .collect();
+                let mut alone = true;
+                for u in (walls.iter().filter_map(|f| body.face(*f))).flat_map(scx_brep::Face::uses)
+                {
+                    pay(budget, stop)?;
+                    alone &= !picked.contains(&u.record().edge);
+                }
+                capped = match (walls.is_empty(), alone) {
+                    (true, _) => Capped::No,
+                    (false, true) => Capped::Yes,
+                    (false, false) => Capped::BesidePick,
+                };
+            }
+            // the rule before stopped on a level top in one piece, and followed the slope past a split one
+            said.2 = match (rise.splits.is_empty(), rise.fill && rise.followed()) {
+                // as a run-on where it is capped and that is built, which only the building tells
+                _ if capped != Capped::No => OldRule::Unknown,
+                (true, _) => OldRule::Is(EndStyle::Square),
+                (false, true) => OldRule::Is(EndStyle::RunOn),
+                (false, false) => OldRule::Unknown,
+            };
+        }
+        // a chamfer may go on over rounds that carry both its faces on past the end
+        let mut foot = None;
+        if place.read
+            && !opened
+            && !rises
+            && said.1 == EndChoice::None(NoChoice::EndsOnFace)
+            && let Some(over) = end
+                .over_foot(place.faces, budget, stop)
+                .map_err(InsertError::Plan)?
+        {
+            foot = Some(over);
+            said.1 = EndChoice::Offered;
+            said.2 = OldRule::Is(EndStyle::RunOn);
+        }
+        // the wall goes on past the end over an underside that rises from it: every blend but one that stops
+        // runs on there to the underside's plane. Where the end face is square to the edge it is the level top
+        // above; in a cavity the opening widens there too, and it is this end all the same
+        let mut held = false;
+        if place.read
+            && foot.is_none()
+            && (rises || opened || said.1 == EndChoice::None(NoChoice::EndsOnFace))
+            && let Some(over) = end
+                .under_overhang(place.faces, budget, stop)
+                .map_err(InsertError::Plan)?
+        {
+            held = true;
+            let plane = over
+                .under
+                .and_then(|x| crate::free_cap::flat_plane(body, x.end, place.point, over.normal));
+            if !rises {
+                foot = Some(over);
+                said.1 = EndChoice::Offered;
+            }
+            said.0 = EndsNow::OnFace { plane };
+            said.2 = OldRule::Is(EndStyle::RunOn);
         }
         let (default, choice, old_rule) = said;
         out.push(BlendEnd {
@@ -633,7 +792,84 @@ fn ends_of(
             choice,
             old_rule,
             piece: e,
+            rises,
+            capped,
+            foot,
+            held,
         });
+    }
+    Ok(out)
+}
+
+/// The picked edges' ends under an overhang whose underside rises from there ([`End::under_overhang`]) at which
+/// another picked edge meets the one: no end of the blend, so that no style is asked there. A pass that blends the
+/// one alone would take it for one, and is told to end by the rule before.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+// perf: PF13257: of a blend that stops, each vertex where just one other pick meets: its faces' normals once an edge
+pub(crate) fn met_under_overhangs(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<EndAt>, InsertError> {
+    let mut picked: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
+    let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+    for ask in asks {
+        for &e in &ask.edges {
+            pay(budget, stop)?;
+            let Some(edge) = body.edge(e).filter(|_| !picked.contains_key(&e)) else {
+                continue;
+            };
+            picked.insert(e, ask);
+            let [a, b] = edge.ends();
+            if a != b {
+                at.entry(a).or_default().push(e);
+                at.entry(b).or_default().push(e);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (v, edges) in at {
+        pay(budget, stop)?;
+        if edges.len() < 2 {
+            continue;
+        }
+        for e in edges {
+            pay(budget, stop)?;
+            let (Some(edge), Some(&ask)) = (body.edge(e), picked.get(&e)) else {
+                continue;
+            };
+            let Ok(faces) =
+                <[FaceId; 2]>::try_from(edge.fins().map(|f| f.face).collect::<Vec<_>>())
+            else {
+                continue;
+            };
+            let end = End {
+                body,
+                e,
+                v,
+                ask,
+                keeps: false,
+                direction: Vec3::ZERO,
+            };
+            match end.under_overhang(faces, budget, stop) {
+                Ok(Some(_)) => out.push(EndAt {
+                    edge: e,
+                    vertex: v,
+                    style: EndStyle::AsBefore,
+                }),
+                Err(cause)
+                    if matches!(cause.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) =>
+                {
+                    return Err(InsertError::Plan(cause));
+                }
+                // what can't be read is the blend's own to refuse
+                Ok(None) | Err(_) => {}
+            }
+        }
     }
     Ok(out)
 }
@@ -839,6 +1075,129 @@ struct End<'a> {
 }
 
 impl End<'_> {
+    /// Where a chamfer ends on faces that carry both its own on, tangent, and bend away from it
+    /// ([`crate::free_cap::FallsAway`]: the rounds at the foot of a leaning post, or at a pocket's rim): the
+    /// first of them. The two meet in one edge at the end, and the rule before D166 ran on over them (row
+    /// `PF12587`). A round ends there by every style. Where a corner's face lies between the two, as at the foot
+    /// of a post whose walls are upright, a run-on would have to take that face whole, which is not built: there
+    /// a chamfer ends flat by every style too, as before.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    // perf: PF12587: a chamfer's end where four edges meet alone; each face's foot at one vertex
+    fn over_foot(
+        &self,
+        faces: [FaceId; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Foot>, PlanError> {
+        let (body, e, v) = (self.body, self.e, self.v);
+        if self.ask.section != Section::Chord || matches!(self.ask.size, Size::Law(_)) {
+            return Ok(None);
+        }
+        // the upright, its faces' two side edges and the one the faces beyond meet in
+        let mut pay = || -> Result<(), PlanError> {
+            stop.check().map_err(|_| PlanError::Stopped)?;
+            budget.charge(1).map_err(PlanError::Exhausted)
+        };
+        let mut around = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+        let (mut star, mut beyond) = (0, None::<FaceId>);
+        loop {
+            pay()?;
+            let Some(o) = around.next() else {
+                break;
+            };
+            star += 1;
+            if star > 4 {
+                return Ok(None);
+            }
+            if o.id() == e {
+                continue;
+            }
+            for fin in o.fins() {
+                pay()?;
+                if !faces.contains(&fin.face) {
+                    beyond = Some(beyond.map_or(fin.face, |f| f.min(fin.face)));
+                }
+            }
+        }
+        let (4, Some(face)) = (star, beyond) else {
+            return Ok(None);
+        };
+        let size = self.ask.size.scale().mm();
+        let Character::Sharp(bend) = crate::plan::character(body, e, size, budget, stop)? else {
+            return Ok(None);
+        };
+        let sized = |wedge| {
+            let at = self.ask.size.at_wedge(e, faces, wedge, self.ask.section);
+            at.ok().map(|w| w.setbacks)
+        };
+        let at = crate::free_cap::FallsAway::at(body, (v, e, bend), faces, sized, budget, stop)
+            .map_err(|halt| match halt {
+                Halt::Exhausted(x) => PlanError::Exhausted(x),
+                Halt::Stopped => PlanError::Stopped,
+            })?;
+        // over side edges that curve the cut on over the rounds is not built (row `PF13441`)
+        Ok(at.filter(|at| !at.bent).map(|at| Foot {
+            face,
+            normal: at.normal(),
+            under: None,
+        }))
+    }
+
+    /// Where a blend ends under an overhang whose underside rises from the end by more than the tangency
+    /// ([`crate::free_cap::under_rising`], row `PF13257`): the underside.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop, or an edge that can't be read.
+    fn under_overhang(
+        &self,
+        faces: [FaceId; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Foot>, PlanError> {
+        let (body, e, v) = (self.body, self.e, self.v);
+        // a unit before each edge of the star is asked for, the end of them included
+        let mut star = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+        loop {
+            #[cfg(test)]
+            crate::trace::sets_the_stop(stop, budget.used());
+            stop.check().map_err(|_| PlanError::Stopped)?;
+            budget.charge(1).map_err(PlanError::Exhausted)?;
+            if star.next().is_none() {
+                break;
+            }
+        }
+        let others = crate::plan::others_at(body, v, &[(e, Reach::of_ask(self.ask))])?;
+        if others.len() != 3 {
+            return Ok(None);
+        }
+        let size = self.ask.size.scale().mm();
+        let Character::Sharp(bend) = crate::plan::character(body, e, size, budget, stop)? else {
+            return Ok(None);
+        };
+        let at = (v, e, bend);
+        let found = crate::free_cap::under_rising(body, at, &others, faces, budget, stop)?;
+        let Some((face, on)) = found else {
+            return Ok(None);
+        };
+        let sides = crate::plan::same_sides(body, v, e, &others, bend, size, budget, stop)?;
+        let cliffs = (sides.value).is_some_and(|s| s.sides.iter().all(|&(_, same)| !same));
+        Ok(cliffs.then_some(Foot {
+            face,
+            normal: on.out,
+            under: Some(Under {
+                end: on.face,
+                left: match bend {
+                    Bend::Concave => LeftUnderRise::Ledge,
+                    Bend::Convex => LeftUnderRise::Lip,
+                },
+            }),
+        }))
+    }
+
     fn read(
         &self,
         boxes: &mut Boxes,
@@ -896,25 +1255,7 @@ impl End<'_> {
             else {
                 return Ok((EndsNow::OnFace { plane }, EndChoice::Offered, same));
             };
-            let bend_of = std::iter::once((e, mine)).collect();
-            let square = crate::plan::at_smooth(
-                body,
-                v,
-                e,
-                &others,
-                (size, Reach::of_ask(self.ask)),
-                (
-                    &bend_of,
-                    Earlier {
-                        stops: true,
-                        ..Earlier::default()
-                    },
-                ),
-                budget,
-                stop,
-            )?
-            .value
-            .is_some();
+            let square = self.capped(&others, mine, size, budget, stop)?;
             if !square {
                 return Ok((EndsNow::OnFace { plane }, EndChoice::Offered, same));
             }
@@ -930,6 +1271,15 @@ impl End<'_> {
                 old => old,
             };
             return Ok((EndsNow::Square, EndChoice::Offered, old));
+        }
+        // an edge past two faces that continue both of the blend's caps it too (row PF11307)
+        if others
+            .iter()
+            .any(|&o| crate::plan::continues_at(body, e, o, v))
+            && let Character::Sharp(mine) = crate::plan::character(body, e, size, budget, stop)?
+            && self.capped(&others, mine, size, budget, stop)?
+        {
+            return Ok((EndsNow::Square, EndChoice::Offered, same));
         }
         // a side that turns out goes to the far side of the edge's line from its face
         let at = self.at()?;
@@ -951,6 +1301,34 @@ impl End<'_> {
             EndChoice::None(NoChoice::EndsOnFace)
         };
         Ok((EndsNow::OnFace { plane }, choice, same))
+    }
+
+    /// Whether a blend of an edge that bends as `mine` stops square at the end, as the corner reads
+    /// it ([`crate::plan::at_smooth`]).
+    fn capped(
+        &self,
+        others: &[EdgeId],
+        mine: Bend,
+        size: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, PlanError> {
+        let bend_of = std::iter::once((self.e, mine)).collect();
+        let earlier = Earlier {
+            stops: true,
+            ..Earlier::default()
+        };
+        let found = crate::plan::at_smooth(
+            self.body,
+            self.v,
+            self.e,
+            others,
+            (size, Reach::of_ask(self.ask)),
+            (&bend_of, earlier),
+            budget,
+            stop,
+        )?;
+        Ok(found.value.is_some())
     }
 
     /// The edge's parameter at the end.
@@ -1344,6 +1722,8 @@ pub(crate) fn built(
             (EndStyle::Square | EndStyle::RunOn, ..) => *style,
             // every rule ends on the faces there
             (EndStyle::AsBefore, choice, _) if choice.settled() => EndStyle::Square,
+            (EndStyle::AsBefore, ..) if end.capped == Capped::Yes => EndStyle::RunOn,
+            (EndStyle::AsBefore, ..) if end.capped == Capped::BesidePick => EndStyle::Square,
             (EndStyle::AsBefore, _, OldRule::Is(style)) => style,
             (EndStyle::AsBefore, _, rule) => {
                 return Err(InsertError::EndStyle {
@@ -1581,6 +1961,77 @@ mod tests {
         // the half with no other corner; the drum's seam ends on the other
         assert_eq!(faces.iter().map(corners).min(), Some(2));
         assert!(!one_surface(&cut, e, &mut Boxes::new()));
+    }
+
+    /// The edges that meet at an end are paid for one by one as they are read: where many lines run out from a
+    /// block's corner over its top, a short grant ends the count and a stop is heard within it.
+    #[test]
+    fn the_edges_at_an_end_are_paid_for_as_they_are_read() {
+        use scx_curve::Line;
+        let doc = Document::default();
+        let block = prism(
+            &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            &Frame::WORLD,
+            10.0,
+        );
+        let corner = Point3::new(0.0, 0.0, 10.0);
+        let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 9.0);
+        let top = block.faces().find(top).unwrap().id();
+        for lines in [16_u32, 64, 256] {
+            let cuts: Vec<scx_boolean::Cut> = (0..lines)
+                .map(|i| {
+                    let turn = core::f64::consts::FRAC_PI_2 * (f64::from(i) + 0.4);
+                    let (y, x) = scx_num::fmath::sin_cos(turn / f64::from(lines));
+                    let line = Line::new(corner, Vec3::new(x, y, 0.0)).unwrap();
+                    let over = scx_num::extent1d::Extent1d::new(0.0, 20.0).unwrap();
+                    scx_boolean::Cut::over(Curve::Line(line), over)
+                })
+                .collect();
+            let mut plain = PlainCx::new();
+            let made = scx_boolean::imprint_curves(&block, top, &cuts, &mut plain.cx(&doc));
+            let b = made.unwrap().done.body;
+            let at = |v: &scx_brep::Vertex<'_>| (v.point() - corner).length() < 1e-9;
+            let v = b.vertices().find(at).unwrap();
+            assert_eq!(v.edges().count(), lines as usize + 3);
+            let down = |e: &scx_brep::Edge<'_>| e.start().point().z.min(e.end().point().z) < 1.0;
+            let e = v.edges().find(down).unwrap();
+            let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            let faces = <[FaceId; 2]>::try_from(faces).unwrap();
+            let ask = BlendAsk {
+                edges: vec![e.id()],
+                size: Size::Radius(Length::from_mm(1.0)),
+                section: Section::Circle,
+            };
+            let end = End {
+                body: &b,
+                e: e.id(),
+                v: v.id(),
+                ask: &ask,
+                keeps: false,
+                direction: Vec3::ZERO,
+            };
+            let read = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let got = end.under_overhang(faces, &mut budget, stop);
+                (got, budget.used())
+            };
+            // a unit for each edge, and one for their end
+            let work = u64::from(lines) + 4;
+            let (got, used) = read(u64::MAX, &Stop::new());
+            assert!(got.unwrap().is_none());
+            assert_eq!(used, work);
+            assert!(read(work, &Stop::new()).0.is_ok());
+            let set = Stop::new();
+            set.set();
+            assert!(matches!(read(work, &set), (Err(PlanError::Stopped), 0)));
+            for units in [0, work / 2, work - 1] {
+                let short = read(units, &Stop::new()).0;
+                assert!(matches!(short, Err(PlanError::Exhausted(_))), "{units}");
+                let (got, used) = crate::trace::stops_after(units, |stop| read(u64::MAX, stop));
+                assert!(matches!(got, Err(PlanError::Stopped)), "{units}");
+                assert_eq!(used, units);
+            }
+        }
     }
 
     /// A wall parted by a line, the planes of its two halves moved apart along their normal: one surface where

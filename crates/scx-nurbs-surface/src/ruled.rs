@@ -109,6 +109,7 @@ use std::sync::OnceLock;
 use scx_algo::krawczyk::{Invert, contraction, k_operator};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::interval::{Ivl, cmax, cmin};
+use scx_num::interval_box;
 use scx_num::jet::norm;
 use scx_nurbs::{Approach, NurbsCurve, NurbsError};
 
@@ -1845,7 +1846,7 @@ fn triples(
         if apart || split || !triple_possible(rails, &x) {
             continue;
         }
-        if proved.iter().any(|(b, _)| inside3(&x, b)) {
+        if proved.iter().any(|(b, _)| interval_box::within(&x, b)) {
             continue;
         }
         let floor = |curve: &mut DoubleCurve| {
@@ -1864,7 +1865,9 @@ fn triples(
             Proof::Root(r) => {
                 // a root is unique in its box: one inside an earlier box, or an earlier one
                 // inside this box, is that root
-                if proved.iter().any(|(b, q)| inside3(&r, b) || inside3(q, &x)) {
+                let known =
+                    |(b, q): &(_, _)| interval_box::within(&r, b) || interval_box::within(q, &x);
+                if proved.iter().any(known) {
                     continue;
                 }
                 match triple_at(rails, curve, &r) {
@@ -2098,7 +2101,7 @@ where
         return Proof::Unknown;
     }
     let strict = k.iter().zip(x).all(|(k, x)| k.lo > x.lo && k.hi < x.hi);
-    let held = k.iter().zip(x).all(|(k, x)| k.lo >= x.lo && k.hi <= x.hi);
+    let held = interval_box::within(&k, x);
     if !(strict || (held && q < 1.0)) {
         return Proof::Unknown;
     }
@@ -2153,11 +2156,6 @@ where
     let g = f(&mid.map(Ivl::from));
     let (c, q) = contraction(&y, &j);
     Some((k_operator(&mid, &y, &g, &c, x), q))
-}
-
-/// `x` inside `b`.
-fn inside3(x: &[Ivl; 3], b: &[Ivl; 3]) -> bool {
-    x.iter().zip(b).all(|(x, b)| b.lo <= x.lo && x.hi <= b.hi)
 }
 
 /// `x` halved across its widest station that can be halved ([`Rails::halves`]), `None` at

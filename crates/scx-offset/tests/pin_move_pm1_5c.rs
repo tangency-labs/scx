@@ -31,7 +31,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_offset::{Join, OffsetError, offset_faces, offset_faces_with, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -480,9 +480,17 @@ fn a_rim_moved_in_past_the_walls_depth_takes_the_floor_along() {
     let rim = flat_at(&cup, 10.0);
     let area = 30.0 * 20.0 - 27.0 * 17.0;
     for d in [8.4, 8.5, 8.6, 9.0, 9.9] {
-        let got = with_cx(|cx| offset_faces(&cup, &[(rim, mm(-d))], Join::Extend, cx))
-            .unwrap_or_else(|e| panic!("rim moved in {d}: {e:?}"))
-            .body;
+        let got = with_cx(|cx| {
+            offset_faces_with(
+                &cup,
+                &[(rim, mm(-d))],
+                Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("rim moved in {d}: {e:?}"))
+        .body;
         let what = format!("rim moved in {d}");
         assert_eq!(class(&got), Class::Solid, "{what}");
         let shortened = vol(&cup) - area * d;
@@ -494,7 +502,15 @@ fn a_rim_moved_in_past_the_walls_depth_takes_the_floor_along() {
         close(&what, vol(&got), left, 1e-9);
     }
     for d in [10.0, 10.5, 20.0] {
-        let got = with_cx(|cx| offset_faces(&cup, &[(rim, mm(-d))], Join::Extend, cx));
+        let got = with_cx(|cx| {
+            offset_faces_with(
+                &cup,
+                &[(rim, mm(-d))],
+                Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+        });
         assert!(
             matches!(got, Err(OffsetError::NoRoom { .. } | OffsetError::NoSolid)),
             "rim moved in {d}: {:?}",
@@ -503,11 +519,17 @@ fn a_rim_moved_in_past_the_walls_depth_takes_the_floor_along() {
     }
     close(
         "the wall gone",
-        vol(
-            &with_cx(|cx| offset_faces(&cup, &[(rim, mm(-8.5))], Join::Extend, cx))
-                .unwrap()
-                .body,
-        ),
+        vol(&with_cx(|cx| {
+            offset_faces_with(
+                &cup,
+                &[(rim, mm(-8.5))],
+                Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+        })
+        .unwrap()
+        .body),
         30.0 * 20.0 * 1.5,
         1e-9,
     );

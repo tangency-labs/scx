@@ -1412,10 +1412,8 @@ fn proved(of: &[Support; 3]) -> Option<(Vec3, [Ivl; 3])> {
 fn holds_root(of: &Quadric, root: [Ivl; 3], tol: f64) -> bool {
     let gap = match *of {
         Quadric::Sphere { o, r, .. } => {
-            // the squares of an interval, `[0, mag²]` where it holds 0
-            let square = |x: Ivl| Ivl::new(x.mig() * x.mig(), x.mag() * x.mag());
             let [x, y, z] = root;
-            let d = |x: Ivl, o: f64| square(x - Ivl::from(o));
+            let d = |x: Ivl, o: f64| (x - Ivl::from(o)).square();
             (d(x, o.x) + d(y, o.y) + d(z, o.z)).sqrt() - Ivl::from(r)
         }
         Quadric::Plane { .. } => of.form(root).0,

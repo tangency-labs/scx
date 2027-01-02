@@ -73,6 +73,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::flat::Halt;
 use crate::unroll::Homing;
 use crate::{BlendFace, FaceRail};
 use scx_brep::FaceId;
@@ -344,8 +345,11 @@ pub(crate) fn meetings<'s>(
         let face = a.on.face();
         let on = surface(face);
         if let (Some(on), Entry::Vacant(x)) = (on, homings.entry(face)) {
-            stop.check().map_err(|_| TouchError::Stopped)?;
-            x.insert(Homing::of(on, budget).map_err(TouchError::Exhausted)?);
+            let homing = Homing::of(on, budget, stop).map_err(|e| match e {
+                Halt::Exhausted(e) => TouchError::Exhausted(e),
+                Halt::Stopped => TouchError::Stopped,
+            })?;
+            x.insert(homing);
         }
         let on = on.zip(homings.get(&face));
         match judge(a, b, on, join) {
@@ -863,16 +867,7 @@ pub(crate) fn band_width_bound(band: &FaceRail, run: &[RunEdge<'_>]) -> Option<f
         }
     }
     // a point's distance to a segment is convex, so over a box it is greatest at a corner
-    let to_segment = |q: Point3, [a, b]: [Point3; 2]| {
-        let ab = b - a;
-        let len2 = ab.dot(ab);
-        let s = if len2 > 0.0 {
-            ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (q - (a + ab * s)).length()
-    };
+    let to_segment = |q: Point3, [a, b]: [Point3; 2]| scx_num::line::distance_to_segment(q, a, b);
     let over = band.over();
     let cuts: Vec<f64> = steps(over).collect();
     let mut wide = 0.0_f64;
@@ -1476,14 +1471,7 @@ fn misses_line(l: [Point3; 2], s: [Point3; 2], reach: f64) -> bool {
     if p.length() <= reach && q.length() <= reach {
         return true;
     }
-    let e = q - p;
-    let ee = e.dot(e);
-    let t = if ee > 0.0 {
-        (-p.dot(e) / ee).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p + e * t).length() > reach
+    scx_num::line::distance_to_segment(Point3::ORIGIN, p.to_point(), q.to_point()) > reach
 }
 
 /// How much less than `TAU` the interval of a whole turn may measure: the last digits of its two

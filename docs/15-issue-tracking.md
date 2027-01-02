@@ -90,7 +90,7 @@ Choose the operation the user called, not the crate where the fix will land.
 ### Extra labels
 
 - `good first issue`: small, with the place in the code named.
-- `needs recheck`: the text comes from our notes and may be out of date. Run the shape on today's `main` first. If it already works, say so on the issue and we close it.
+- `needs recheck`: the text comes from our notes and may be out of date. Run the shape on today's `main` first. If it already works, say so on the issue and we close it. The label comes off once somebody has shown on a named commit or release that it still fails.
 - `help wanted`: we would especially like someone else to take it.
 - `needs a maintainer`: needs files or context we can't share.
 - `duplicate`: another issue covers it; a comment links to the one we keep.
@@ -102,7 +102,7 @@ Choose the operation the user called, not the crate where the fix will land.
 3. We assign you, or say so in a comment if GitHub doesn't let us assign you, and the issue moves to `state: in work`. If the tool can't tell who should have the issue, a maintainer will sort it out.
 4. Open a draft pull request early. Write `Closes #123` in its description if it does all of the issue, or `Part of #123` if it does some of it.
 
-**If the issue has the label `needs recheck`,** run its shape on today's `main` before you change any code. If it already works, say so on the issue, with the commit you tested, and we close it. If it still fails, go on.
+**If the issue has the label `needs recheck`,** run its shape on today's `main` before you change any code. If it already works, say so on the issue, with the commit you tested, and we close it. If it still fails, say that too, with the commit, and go on: we then take the label off, so nobody has to check again.
 
 A comment or a pull request alone doesn't reserve an issue, and it never takes one away from somebody who has it.
 

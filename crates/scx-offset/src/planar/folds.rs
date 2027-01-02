@@ -7,6 +7,8 @@
 //! its raw offset along there ([`again`](super::again)). It refuses some of these moves that the direct one has right,
 //! so the whole move is not handed to it.
 //!
+//! [`parted`] also makes the move in stages where two corners were joined into one ([`Planar::Parts`](super::Planar::Parts)).
+//!
 //! **So** each stage passes one place where the wall comes to a corner. It ends between that one and
 //! the next, and the rest is made on the body it leaves, where the wall ends at the next roof face. Every stage is a
 //! face offset.
@@ -243,19 +245,19 @@ fn other_end<'a>(v: Vertex<'a>, e: Edge<'a>) -> Vertex<'a> {
     }
 }
 
-/// `made`, an offset of the body that `before` left, and `before`, as one. What was used up on the way is not carried
+/// `made`, an operation on the body that `before` left, and `before`, as one. What `made` used up is not carried
 /// along: [`parted`] reads it off the whole move at the end.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Exhausted`], each entry of both histories charged before it is read, and each thing the two reports
 /// say; [`OffsetError::Stopped`].
-fn composed(
-    before: Done<Offset>,
-    mut made: Done<Offset>,
+pub(crate) fn composed<K>(
+    before: Done<K>,
+    mut made: Done<K>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Done<Offset>, OffsetError> {
+) -> Result<Done<K>, OffsetError> {
     made.report.closed.clear();
     for r in [&before.report, &made.report] {
         read(

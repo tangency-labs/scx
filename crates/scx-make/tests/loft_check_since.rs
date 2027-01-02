@@ -16,7 +16,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Finding, Findings, Scope};
 use scx_make::block;
-use scx_make::loft::{Loft, LoftEnd, Section, loft};
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -63,7 +63,7 @@ pub(crate) fn fuselage_of(n: u32) -> Brep {
             )
         })
         .collect();
-    let how = Loft::new().with_ends(LoftEnd::Free, LoftEnd::Free);
+    let how = Loft::new(LoftRules::as_saved()).with_ends(LoftEnd::Free, LoftEnd::Free);
     loft(
         &sections,
         &how,
@@ -102,7 +102,7 @@ pub(crate) fn checked(b: &Brep, base: Option<&Brep>) -> Findings {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     match base {
-        Some(base) => scx_check::check_since(b, base, &[], &mut cx, Scope::Feature),
+        Some(base) => scx_check::check_since(b, base, None, &[], &mut cx, Scope::Feature),
         None => scx_check::check(b, &mut cx, Scope::Feature),
     }
     .unwrap()
@@ -113,7 +113,7 @@ pub(crate) fn edited(b: &Brep, base: &Brep) -> Findings {
     let doc = Document::with_resolution(b.resolution());
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::check_edit(b, base, &mut cx, Scope::Feature).unwrap()
+    scx_check::check_edit(b, base, None, &mut cx, Scope::Feature).unwrap()
 }
 
 /// Every finding but the face pairs', which plain `Feature` does not ask.

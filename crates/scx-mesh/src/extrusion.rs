@@ -53,8 +53,11 @@ use scx_brep::op::Cx;
 use scx_make::{Made, MakeError, PrismFaces, Span, Unsupported, prism};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{atan2, cos};
 use scx_num::frame::{Frame, Sense};
+use scx_num::line::distance_to_segment_2d;
+use scx_num::polygon::convex_hull;
 use scx_num::predicates::orient2d;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -621,22 +624,8 @@ fn rounding(mesh: &TriMesh, turn: f64) -> f64 {
     if acc == 0.0 && turn == 0.0 {
         return 0.0;
     }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in mesh.positions() {
-        for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
-            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                *l = l.min(c);
-                *h = h.max(c);
-            }
-        }
-    }
-    let diagonal = lo
-        .iter()
-        .zip(&hi)
-        .map(|(l, h)| (h - l) * (h - l))
-        .sum::<f64>()
-        .sqrt();
+    let diagonal = Extent3d::hull(mesh.positions().iter().copied())
+        .map_or(f64::INFINITY, |b| b.size().length());
     let tan = turn / (1.0 - turn * turn).sqrt();
     2.0 * 3f64.sqrt() * acc + diagonal * tan
 }
@@ -835,7 +824,7 @@ fn along(
         Err(MakeError::Unsupported(Unsupported::Profile(e))) => {
             return not(NotExtrusion::Profile(e));
         }
-        Err(e) => return Err(MeshError::Make(Box::new(e))),
+        Err(e) => return Err(MeshError::of_maker(e)),
     };
     Ok(Recognised::Found(Swept {
         made,
@@ -1027,16 +1016,7 @@ fn segment_box(s: &Segment) -> Option<Extent2d> {
 /// The distance from `p` to a segment.
 pub(crate) fn segment_distance(s: &Segment, p: Point2) -> f64 {
     match *s {
-        Segment::Line { start, end } => {
-            let d = end - start;
-            let l2 = d.dot(d);
-            let t = if l2 > 0.0 {
-                ((p - start).dot(d) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            p.distance(start + d * t)
-        }
+        Segment::Line { start, end } => distance_to_segment_2d(p, start, end),
         Segment::Arc {
             centre,
             start,
@@ -1422,33 +1402,9 @@ fn within(
     Ok(true)
 }
 
-/// The corners of the convex hull of `parts`' points (Andrew's monotone chain, exact turns
-/// by `orient2d`, points on a side dropped): a straight run's hull is its two ends.
+/// The corners of the convex hull of `parts`' points: a straight run's hull is its two ends.
 fn hull_of(parts: &[&[Point2]]) -> Vec<Point2> {
-    let mut points: Vec<Point2> = parts.iter().flat_map(|p| p.iter().copied()).collect();
-    points.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
-    points.dedup();
-    if points.len() <= 2 {
-        return points;
-    }
-    let chain = |points: &mut dyn Iterator<Item = Point2>| {
-        let mut h: Vec<Point2> = Vec::new();
-        for p in points {
-            while let [.., o, a] = h[..] {
-                if orient2d(o, a, p) == Ordering::Greater {
-                    break;
-                }
-                h.pop();
-            }
-            h.push(p);
-        }
-        h.pop();
-        h
-    };
-    let mut lower = chain(&mut points.iter().copied());
-    let upper = chain(&mut points.iter().rev().copied());
-    lower.extend(upper);
-    lower
+    convex_hull(parts.iter().flat_map(|p| p.iter().copied()), |p| p)
 }
 
 /// The arc through a run's first and last points, its centre on their bisector, when

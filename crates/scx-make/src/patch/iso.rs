@@ -103,8 +103,10 @@ use scx_brep::{
 };
 use scx_forms::fill::basis::{TensorBasis, Term};
 use scx_forms::fill::linkage::{Jet, MAX_CONTINUITY};
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::ordered_solve::{Normal, SolveError};
@@ -1286,15 +1288,9 @@ fn asked(a: &MatchedAcross) -> usize {
 /// The diagonal of the box of the sides' control points (the pin's loop size, which carries
 /// a jump over the fill: [`turn`]).
 fn loop_size(work: &[Side]) -> f64 {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for h in work.iter().flat_map(|s| s.work.points()) {
-        for ((l, u), x) in lo.iter_mut().zip(hi.iter_mut()).zip([h[0], h[1], h[2]]) {
-            let x = x / h[3];
-            *l = l.min(x);
-            *u = u.max(x);
-        }
-    }
-    let d = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
+    let points = (work.iter().flat_map(|s| s.work.points()))
+        .map(|h| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+    let d = Extent3d::hull(points).map_or(0.0, |b| b.size().length());
     if d.is_finite() { d } else { 0.0 }
 }
 
@@ -1699,18 +1695,6 @@ fn line(a: H, b: H) -> Result<NurbsCurve<4>, PatchError> {
     NurbsCurve::new(kv, vec![a, b], None).map_err(PatchError::Compatible)
 }
 
-/// `c` (on `[0, 1]`) between `a` and `b`, on `[0, 1]`.
-fn piece(c: &NurbsCurve<4>, a: f64, b: f64) -> Result<NurbsCurve<4>, PatchError> {
-    let mut c = c.clone();
-    if b < 1.0 {
-        c = c.split(b).map_err(PatchError::Compatible)?.0;
-    }
-    if a > 0.0 {
-        c = c.split(a).map_err(PatchError::Compatible)?.1;
-    }
-    unit(&c)
-}
-
 /// `c` run back, on `[0, 1]`.
 fn back(c: &NurbsCurve<4>) -> Result<NurbsCurve<4>, PatchError> {
     unit(&c.reversed())
@@ -1880,6 +1864,9 @@ enum Corner {
 enum Hold {
     /// While a plane through the spoke is within this length of both sides' tangents.
     Within(f64),
+    /// While neither side leaves a plane through the spoke by more than this angle (radians),
+    /// however long the sides are.
+    Turned(f64),
     /// Never: no surface has a tangent plane at the corner to hold.
     Never,
     /// Whatever the loop does: the faces beside it hold the spoke.
@@ -1933,6 +1920,7 @@ fn foot_gluing(da: Vec3, db: Vec3, l: Vec3, hold: Hold) -> Foot {
         Hold::Always => false,
         Hold::Never => true,
         Hold::Within(tol) => off_plane(da, db, l) > tol,
+        Hold::Turned(angle) => off_plane_angle(da, db, l) > angle,
     };
     if crease {
         return Foot::Crease { beta };
@@ -1974,6 +1962,80 @@ fn off_plane(da: Vec3, db: Vec3, l: Vec3) -> f64 {
         a.cross(b).length() / long
     } else {
         0.0
+    }
+}
+
+/// The angle (radians) by which `da` and `db` leave the plane through `l` that is as far from
+/// both: [`off_plane`] of their directions, whatever their lengths. Nought where one of the
+/// three has no length.
+fn off_plane_angle(da: Vec3, db: Vec3, l: Vec3) -> f64 {
+    let (Some(a), Some(b)) = (da.normalized(), db.normalized()) else {
+        return 0.0;
+    };
+    fmath::asin(off_plane(a.as_vec(), b.as_vec(), l).min(1.0))
+}
+
+/// How two patches of a fill join at the outer end of a spoke, its foot on the loop
+/// ([`spoke_foot`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SpokeFoot {
+    /// How fast the second patch leaves the spoke for the speed of the first: the `beta` of
+    /// `da + beta db = alpha l`. The ratio of the lengths of `da` and `db` at a kink, and where
+    /// the two sides run straight on.
+    pub beta: f64,
+    /// How much of the spoke's own direction the two add up to: the `alpha` of
+    /// `da + beta db = alpha l`. Nought at a kink, and where the two sides run straight on.
+    pub alpha: f64,
+    /// Whether the patches keep a kink along the spoke there, no surface smooth across it
+    /// holding both sides.
+    pub kink: bool,
+}
+
+/// How the two patches beside a spoke of a fill join at its foot, its outer end on the loop:
+/// smoothly or with a kink, and how fast each leaves the spoke. It is the rule [`iso_fill`]
+/// joins the patches of a loop of more than four sides by.
+///
+/// `da` and `db` are the ways the loop's two sides leave the foot, each with its speed there,
+/// and `l` the way the spoke leaves it. A smooth join has a tangent plane, which holds `l`,
+/// `da` and `db`. So the two sides make a kink where one of them leaves the plane through `l`
+/// lying evenly between them by more than `kink_angle` (radians), however long the three are.
+/// (The fill itself has a length to allow and no angle: it asks how far their ends are off.)
+///
+/// Without a kink `beta` and `alpha` solve `da + beta db = alpha l`, by least squares where the
+/// three are not quite in one plane. Where the two sides run straight on, whatever is left is
+/// mostly off `l`, and `alpha` is nought and `beta` the ratio of their lengths.
+///
+/// A direction of no length gives no kink, and `alpha` nought. `beta` is then the ratio of the
+/// lengths of `da` and `db`: nought for a `da` of no length, and 1 for a `db` of none, which has
+/// no such ratio.
+///
+/// ```
+/// use scx_make::spoke_foot;
+/// use scx_num::vector3d::Vec3;
+///
+/// // The loop runs straight on at the foot, the first side twice as fast as the second.
+/// let foot = spoke_foot(
+///     Vec3::new(0.0, 4.0, 0.0),
+///     Vec3::new(0.0, -2.0, 0.0),
+///     Vec3::new(-5.0, 0.0, 0.0),
+///     1.0_f64.to_radians(),
+/// );
+/// assert_eq!((foot.beta, foot.alpha, foot.kink), (2.0, 0.0, false));
+/// ```
+#[must_use]
+pub fn spoke_foot(da: Vec3, db: Vec3, l: Vec3, kink_angle: f64) -> SpokeFoot {
+    match foot_gluing(da, db, l, Hold::Turned(kink_angle)) {
+        Foot::Smooth { beta, alpha } => SpokeFoot {
+            beta,
+            alpha,
+            kink: false,
+        },
+        Foot::Crease { beta } => SpokeFoot {
+            beta,
+            alpha: 0.0,
+            kink: true,
+        },
     }
 }
 
@@ -2115,10 +2177,8 @@ impl Quilt {
         let mut halves: Vec<[NurbsCurve<4>; 2]> = Vec::with_capacity(n);
         for side in work {
             // The second half runs up u = 0 of the next patch: from its end back to M.
-            halves.push([
-                piece(&side.work, 0.0, 0.5)?,
-                back(&piece(&side.work, 0.5, 1.0)?)?,
-            ]);
+            let (first, second) = side.work.split(0.5).map_err(PatchError::Compatible)?;
+            halves.push([unit(&first)?, back(&second)?]);
         }
         let mut spokes = Vec::with_capacity(n);
         for side in work {
@@ -3198,14 +3258,13 @@ fn energy_of(patch: &Patch, m: usize) -> Result<Vec<(usize, usize, f64)>, PatchE
             .unwrap_or(0.0)
     };
     let [cu, cv] = patch.counts;
-    let binom = |k: usize| (0..k).fold(1.0, |c, i| c * (m - i) as f64 / (i + 1) as f64);
     let mut out = Vec::new();
     for i in 0..cu {
         for k in 0..cu {
             for j in 0..cv {
                 for l in 0..cv {
                     let e: f64 = (0..=m)
-                        .map(|r| binom(r) * at(&gu, r, i, k) * at(&gv, m - r, j, l))
+                        .map(|r| binomial(m, r) * at(&gu, r, i, k) * at(&gv, m - r, j, l))
                         .sum();
                     if e != 0.0 {
                         out.push((i * cv + j, k * cv + l, e));

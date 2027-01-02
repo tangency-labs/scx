@@ -21,13 +21,13 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, shell};
 
 const R: f64 = 5.0;
 
@@ -178,25 +178,55 @@ fn a_shell_moves_a_balls_rim_past_its_poles() {
     }
 }
 
+/// Such a shell on every budget up to the least it is built on. The first try is refused at the ball's poles, and
+/// the one that builds comes after it: where the budget ends in that one, it is told, and not the first refusal.
+#[test]
+fn a_ball_on_the_side_short_of_budget_says_so() {
+    for (op, s) in [(BooleanOp::Union, 0.0), (BooleanOp::Subtract, -0.5)] {
+        let b = part(op, on_y(s));
+        let (doc, mut limit, mut wrong) = (Document::default(), 0, Vec::new());
+        let body = loop {
+            let mut short = PlainCx::with_budget(limit);
+            match shell(&b, &[], mm(-1.0), Join::Extend, &mut short.cx(&doc)) {
+                Ok(done) => break done.body,
+                Err(e) if e.kind() == ErrorKind::Exhausted => {}
+                Err(e) => wrong.push((limit, e)),
+            }
+            limit += 1;
+            assert!(limit < 2_000);
+        };
+        let (first, last) = (wrong.first(), wrong.last());
+        assert!(
+            wrong.is_empty(),
+            "{op:?}: {} of {limit}, {first:?} to {last:?}",
+            wrong.len()
+        );
+        assert!(limit > 50, "{limit}");
+        let (got, want) = (vol(&body), want(op, s, 1.0, false));
+        assert!((got - want).abs() < 1e-9 * want, "{op:?}: {got} {want}");
+    }
+}
+
 /// The pin's `a_ball_on_the_corner_of_a_block_is_refused_naming_its_gap`: a ball r 5 centred on
 /// a corner of the block, joined. Its rim is three arcs on three planes, about no one axis, so
-/// its sphere is not placed again, and the shell is refused as before, at the pole its rim
-/// passes through. The pin places it about the rims' area vector and refuses that shell by its
-/// full check (a vertex 1 mm off its faces), naming the gap of its first try.
+/// its sphere is not placed again; the pin refuses the shell. Here the ball's seam is laid again
+/// where the rim comes to lie (row `PF12021`, `ball_on_an_edge_shell.rs`).
+///
+/// By hand the cavity is the block 58 x 38 x 28 and a ball r 4 about a point 1 off each of the
+/// three sides at its corner, which share 7.342830159573 (the part of the ball past x, y and z = 1,
+/// by Simpson's rule).
 #[test]
-fn a_ball_on_the_corner_of_a_block_is_refused() {
+fn a_ball_on_the_corner_of_a_block_is_shelled() {
     let b = part(BooleanOp::Union, [30.0, -20.0, 30.0]);
-    assert!(with_cx(|cx| scx_local::poles_off_rims(&b, cx)).is_none());
-    let e = with_cx(|cx| shell(&b, &[], mm(-1.0), Join::Extend, cx)).unwrap_err();
     assert!(
-        matches!(
-            e,
-            OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
-                ReplaceUnsupported::Collapsed { .. }
-            )))
-        ),
-        "{e:?}"
+        with_cx(|cx| scx_local::poles_off_rims(&b, cx))
+            .unwrap()
+            .is_none()
     );
+    let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    let room = 58.0 * 38.0 * 28.0 + ball(4.0) - 7.342830159573;
+    let want = 72000.0 + 7.0 / 8.0 * ball(5.0) - room;
+    shells_to(&b, false, 1.0, want, "on the corner");
 }
 
 /// The pin's `shell_seams` test of `Clearance::SpherePoles` (#31454): a ball r 5 joined to the
@@ -216,7 +246,7 @@ fn a_balls_sphere_is_placed_about_its_rims_axis() {
         ([5.0, 0.0, 30.0], None),
     ] {
         let b = part(BooleanOp::Union, at);
-        let placed = with_cx(|cx| scx_local::poles_off_rims(&b, cx));
+        let placed = with_cx(|cx| scx_local::poles_off_rims(&b, cx)).unwrap();
         let Some(along) = along else {
             assert!(placed.is_none(), "{at:?}");
             continue;
@@ -235,7 +265,9 @@ fn a_balls_sphere_is_placed_about_its_rims_axis() {
         let class = with_cx(|cx| scx_check::check(&p, cx, Scope::Full).unwrap().class);
         assert_eq!(class, Class::Solid, "{at:?}");
         assert!(
-            with_cx(|cx| scx_local::poles_off_rims(&p, cx)).is_none(),
+            with_cx(|cx| scx_local::poles_off_rims(&p, cx))
+                .unwrap()
+                .is_none(),
             "{at:?}"
         );
     }

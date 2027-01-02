@@ -27,7 +27,8 @@
 //!   kept, so the drafted surface keeps its source axis to the bit.
 //!
 //! - **NURBS face swept along the pull** (the side of an extruded spline outline, row
-//!   `PF866`): the wall each point of its section on the neutral plane sweeps moving along
+//!   `PF866`, or any net the pull lies in all over, flat or bent: `swept_net` module, row
+//!   `PF12574`): the wall each point of its section on the neutral plane sweeps moving along
 //!   the outward normal by `-h tan(theta)` at height `h`, a [`scx_surface::DraftWall`] whose
 //!   certified net is the new surface (`wall` module). Any other NURBS face is
 //!   [`DraftRefusal::NotSweptAlongPull`].
@@ -104,7 +105,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, FirstUses, RegionId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::{Expansion, difference3, dot3, vec3};
@@ -131,8 +132,7 @@ use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::motion::{AtPlate, Tilt, Tilted, closing_end, stop_named, tilted};
 use crate::replace::{
-    Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, loops_hold_read,
-    replace_open,
+    Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, loops_hold_read, replace_open,
 };
 use crate::roof::{Roof, roof_draft, solid_behind};
 
@@ -140,6 +140,7 @@ mod apex;
 pub(crate) mod contract;
 mod covered;
 mod rim;
+mod swept_net;
 mod wall;
 
 impl scx_brep::Located for CutThrough {
@@ -339,8 +340,9 @@ pub enum DraftRefusal {
         /// The face.
         face: FaceId,
     },
-    /// The NURBS face is not swept straight along the pull from a section across it, so it
-    /// has no drafted wall (`wall` module).
+    /// The pull was not shown to lie in the NURBS face all over, to the zone: it curves or leans along
+    /// it, or its net is one the reading does not decide (`swept_net` module). So it has no drafted
+    /// wall. A flat or bent wall along the pull is read whatever its degrees.
     NotSweptAlongPull {
         /// The face.
         face: FaceId,
@@ -599,7 +601,8 @@ fn drafted(
                 ))
             })
             .collect::<Result<_, LocalError>>()?;
-        Ok((made_each(body, each, &draft, &past)?, kept, warnings))
+        let made = made_each(body, each, &draft, &past, (&mut budget, cx.stop))?;
+        Ok((made, kept, warnings))
     });
     // What the picks and the creases cost is charged however the draft ends, and the rest is
     // built on what is left.
@@ -926,23 +929,11 @@ fn draft_standing(
     // Drafted faces sharing a smooth ruling have no transverse section there: give
     // the common line (`wall`).
     let known = Known {
-        carry: None,
         given: wall::given_edges(body, &leans, draft),
-        records: BTreeMap::new(),
         fits,
-        images: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
-        finish: Finish::Oriented,
-        open: BTreeSet::new(),
-        inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
-        reaches: BTreeMap::new(),
-        pinches: crate::replace::Pinches::Part,
-        definitions: Vec::new(),
-        keep_pieces: false,
+        ..Known::default()
     };
-    let (replaced, touched) = match replace_open(body, &with, known, cx) {
+    let (replaced, mut met) = match replace_open(body, &with, known, cx) {
         Err(e) => {
             return Err(passed_wall(body, &with, &e)?.map_or(e, |m| DraftRefusal::from(m).into()));
         }
@@ -952,9 +943,10 @@ fn draft_standing(
     // `resolve_crossing_loops` on its offset faces (`crossing` module docs), before the
     // checks read the body.
     let (rebuilt, crossed) =
-        crate::crossing::resolved(&replaced.body, &touched, &BTreeSet::new(), cx)?;
+        crate::crossing::resolved(&replaced.body, &met.faces, &BTreeSet::new(), cx)?;
     let (replaced, caps) = match rebuilt {
         Some(r) => {
+            met.cut.clear();
             // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
             let caps: Vec<Surface> = crossed
                 .iter()
@@ -972,7 +964,7 @@ fn draft_standing(
     // (PF1998); one of a kind not rebuilt is refused by `loops_hold` below.
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
-    let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
+    let (replaced, found) = crate::replace::themselves_resolved(replaced, &mut met, cx)?;
     // It reads boxes in uv before `loops_hold` below judges the loops: a flat face with none, having
     // lost its outer loop, is named as that here.
     let checked = break_through(
@@ -986,7 +978,13 @@ fn draft_standing(
     .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(body, &replaced.body, &touched, &found.read, cx)?;
+    loops_hold_read(
+        body,
+        &replaced.body,
+        &met.faces,
+        (&found.read, &met.cut),
+        cx,
+    )?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
@@ -1039,7 +1037,13 @@ type Picked = (Kept, Vec<NoDraft>);
 /// Each of `faces` under the draft `draft`, each decided once from the face and the draft
 /// alone; caller errors (a face not of the body or asked twice, looked for in all of them
 /// first) and faces not handled yet are refused at once.
-fn stated_each(body: &Brep, faces: &[FaceId], draft: &Pull) -> Result<Picked, LocalError> {
+fn stated_each(
+    body: &Brep,
+    faces: &[FaceId],
+    draft: &Pull,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Picked, LocalError> {
     let mut seen = BTreeSet::new();
     for &f in faces {
         if body.face(f).is_none() {
@@ -1103,7 +1107,8 @@ fn stated_each(body: &Brep, faces: &[FaceId], draft: &Pull) -> Result<Picked, Lo
                 none(DraftRefusal::NotPlaneOrCone { face: f })
             }
             Surface::Nurbs(n) => {
-                match wall::wall_checked(n, out, draft, f, &[], body.resolution()) {
+                let read = (body.resolution(), &mut *budget, stop);
+                match wall::wall_checked(n, out, draft, f, &[], read) {
                     Ok(wall) => Ok(Ok(Stated::Wall(Box::new(wall)))),
                     Err(LocalError::Refused(LocalRefusal::Draft(r))) => none(r),
                     Err(e) => Err(e),
@@ -1133,6 +1138,7 @@ fn made_each(
     stated: Kept,
     draft: &Pull,
     past: &BTreeMap<FaceId, wall::Past>,
+    (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Made, LocalError> {
     let mut with = Vec::with_capacity(stated.len());
     let mut moves = Vec::with_capacity(stated.len());
@@ -1149,7 +1155,8 @@ fn made_each(
                     // the continued section.
                     Surface::Nurbs(n) if !past.is_empty() => {
                         let out = out_sign(body, f)?;
-                        wall::wall_checked(n, out, draft, f, past, body.resolution())?
+                        let read = (body.resolution(), &mut *budget, stop);
+                        wall::wall_checked(n, out, draft, f, past, read)?
                     }
                     _ => *own,
                 };
@@ -1181,7 +1188,7 @@ fn picked(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Kept, Vec<Warning>), LocalError> {
-    let (kept, not) = stated_each(body, faces, draft)?;
+    let (kept, not) = stated_each(body, faces, draft, budget, stop)?;
     let mut warnings = straightened(&kept, draft.angle);
     let Some(&(_, first, _)) = not.first() else {
         return Ok((kept, warnings));
@@ -1286,10 +1293,12 @@ pub fn draft_surfaces(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let (stated, not) = stated_each(body, faces, &draft)?;
+    // It has no budget and no stop to read a net on, as it has none to fit one on.
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (stated, not) = stated_each(body, faces, &draft, &mut budget, &stop)?;
     match not.first() {
         Some(&(_, refusal, _)) => Err(refusal.into()),
-        None => Ok(made_each(body, stated, &draft, &BTreeMap::new())?.0),
+        None => Ok(made_each(body, stated, &draft, &BTreeMap::new(), (&mut budget, &stop))?.0),
     }
 }
 
@@ -1887,52 +1896,7 @@ pub fn missed_wall(
 
 /// What the break-through check reads the sections of `body` with.
 fn reading<'a, 'b>(body: &'a Brep, budget: &'b mut Budget, stop: &'b Stop) -> Work<'a, 'b> {
-    let res = body.resolution();
-    Work {
-        body,
-        new: BTreeMap::new(),
-        res,
-        tol: res.xsect().mm(),
-        budget,
-        stop,
-        calls: 0,
-        off_trims: BTreeMap::new(),
-        balls: BTreeMap::new(),
-        largest: None,
-        carry: None,
-        given: BTreeMap::new(),
-        images: BTreeMap::new(),
-        touching: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
-        wide: BTreeMap::new(),
-        no_wide: false,
-        owed: Vec::new(),
-        traced: Vec::new(),
-        feet: crate::feet::Feet::default(),
-        first: FirstUses::default(),
-        sampled: None,
-        fits: BTreeMap::new(),
-        definitions: Vec::new(),
-        reaches: BTreeMap::new(),
-        proposed: None,
-        grown: None,
-        riding: BTreeMap::new(),
-        rounds: BTreeMap::new(),
-        noded: Vec::new(),
-        unplaced: None,
-        doubted: BTreeSet::new(),
-        barred: crate::replace::same_sense::Barred::default(),
-        turns: BTreeMap::new(),
-        node_runs: Vec::new(),
-        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
-        held: crate::delete::Held::WORLD,
-        open: BTreeSet::new(),
-        inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
-        cut: BTreeSet::new(),
-        distances: crate::delete::Distances::Automatic,
-    }
+    Work::new(body, body.resolution(), budget, stop)
 }
 
 /// Whether the two faces `walls` of `body` meet anywhere but at the touch `at`.
@@ -2542,9 +2506,9 @@ impl DraftRefusal {
             Self::NeutralPlanePastApex { .. } => Undrafted::NeutralPlanePastApex,
             Self::ConeCloses { .. } => Undrafted::ConeCloses,
             Self::WallFolds { .. } => Undrafted::WallFolds,
-            // A NURBS face not read as a sweep along the pull (a plane side stored with a
-            // knot inserted or its degree raised), and a wall whose net is not fitted, have
-            // a drafted surface this draft does not build yet: refused, never left undrafted.
+            // A NURBS face not read as a sweep along the pull (one that leans, say), and a wall
+            // whose net is not fitted, have a drafted surface this draft does not build yet:
+            // refused, never left undrafted.
             Self::NotSweptAlongPull { .. }
             | Self::WallNet { .. }
             | Self::AngleOutOfRange

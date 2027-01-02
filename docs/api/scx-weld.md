@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3).
 
-**Layer:** 11 · **Path:** `scx_weld` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 99 (99 with a doc comment)
+**Layer:** 11 · **Path:** `scx_weld` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 103 (103 with a doc comment)
 
 ### Entry-point functions
 
@@ -13,6 +13,7 @@
 |---|---|---|---|
 | `scx_weld::bead` | `fn bead(body: &Brep, joint: Joint, crown: Crown, run: &BeadRun, cx: &mut Cx<'_>) -> Result<Bead, BeadError>` | [bead.rs](../../crates/scx-weld/src/bead.rs) | The bead filling the inside corner at `joint.edge` of `body` with `crown`, as a new body of its own: the section (the edge's point, the toes at the legs along each face, and the crown between them) swept along the edge over `run`'s spans, each end square or shaped (`BeadRun`; `BeadRun::whole` for the whole edge, square). |
 | `scx_weld::beads` | `fn beads(parts: &[&Brep], joints: &[BeadJoint], crown: Crown, run: &BeadRun, cx: &mut Cx<'_>) -> Result<Vec<Weld>, BeadsError>` | [beads.rs](../../crates/scx-weld/src/beads.rs) | The welds along `joints` on `parts`: a joint that meets no other at a corner is a `Weld::Alone` of its bead, built as `bead`) builds an edge's and by toes along its curve between faces; joints linked through corners are one `Weld::Corners`, their beads cut and wrapped as the corners need and joined (the module docs). |
+| `scx_weld::beads_at` | `fn beads_at(parts: &[&Brep], joints: &[BeadJoint], crown: Crown, run: &BeadRun, outside: &OutsideCorners, cx: &mut Cx<'_>) -> Result<Welds, BeadsError>` | [beads.rs](../../crates/scx-weld/src/beads.rs) | `beads_with` with a choice for each outside corner: `outside` says how all are met, and how single ones are, given by their place. |
 | `scx_weld::beads_with` | `fn beads_with(parts: &[&Brep], joints: &[BeadJoint], crown: Crown, run: &BeadRun, outside: OutsideCorner, cx: &mut Cx<'_>) -> Result<Vec<Weld>, BeadsError>` | [beads.rs](../../crates/scx-weld/src/beads.rs) | `beads` with two beads round an outside corner meeting as `outside` asks (the pin's `beads_among_with` and `bead_body_with`): wrapped, or mitred to a sharp point, each bead carried past the vertex along its own line and cut on the plane halfway between the two. |
 | `scx_weld::between_angle` | `fn between_angle(parts: [&Brep; 2], faces: [FaceId; 2], joint: &FaceJoint, cx: &Cx<'_>) -> Result<f64, JointError>` | [joints.rs](../../crates/scx-weld/src/joints.rs) | The angle (radians, in `(0, π)`) between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` at the middle of `joint`, where they meet in an inside corner (the pin's `between_angle`): the angle a throat's legs are read at. |
 | `scx_weld::contour_mark` | `fn contour_mark(face: Point2, facing: Facing, size: Length, contour: WeldContour) -> Result<Seg2, SymbolError>` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The contour mark over the weld face at `face`, as one segment of `scx_planar`. |
@@ -54,6 +55,7 @@
 | `scx_weld::BeadUnsupported` | `enum BeadUnsupported` | [error.rs](../../crates/scx-weld/src/error.rs) | What this build does not make. |
 | `scx_weld::Beside` | `struct Beside` | [joint_run.rs](../../crates/scx-weld/src/joint_run.rs) | Where a face beside a run is looked for (`JointRun::beside`). |
 | `scx_weld::CornerBuild` | `enum CornerBuild` | [beads.rs](../../crates/scx-weld/src/beads.rs) | Why a corner's pieces did not build or join: the kernel's or a boolean's refusal. |
+| `scx_weld::CornerRead` | `struct CornerRead` | [corner.rs](../../crates/scx-weld/src/corner.rs) | An outside corner of a weld as it was built (`crate::beads_at`). |
 | `scx_weld::CornerWhy` | `enum CornerWhy` | [corner.rs](../../crates/scx-weld/src/corner.rs) | Why beads meeting at a corner are not built (the pin refuses each as `BeadsMeetAtVertex`). |
 | `CornerWhy::name` | `const fn name(self) -> &'static str` | [corner.rs](../../crates/scx-weld/src/corner.rs) | A stable name for the cause. |
 | `scx_weld::Crown` | `enum Crown` | [section.rs](../../crates/scx-weld/src/section.rs) | The bead's crown: the face between the two toes. |
@@ -86,6 +88,7 @@
 | `scx_weld::MeetRead` | `struct MeetRead` | [joints.rs](../../crates/scx-weld/src/joints.rs) | What `meet_read` reads where two faces meet (the pin's `MeetRead`). |
 | `scx_weld::NoItems` | `enum NoItems` | [bead.rs](../../crates/scx-weld/src/bead.rs) | The bead has no items to skip: it is made whole or refused. |
 | `scx_weld::OutsideCorner` | `enum OutsideCorner` | [corner.rs](../../crates/scx-weld/src/corner.rs) | How two beads round an outside corner meet (the pin's `OutsideCorner`): wrapped round it by default, or mitred to a sharp point. |
+| `scx_weld::OutsideCorners` | `struct OutsideCorners` | [corner.rs](../../crates/scx-weld/src/corner.rs) | How each outside corner of a weld is met: as `at` says for it, else as `all` says (`crate::beads_at`; the pin's `OutsideCorners`). |
 | `scx_weld::RunPart` | `enum RunPart` | [joint_run.rs](../../crates/scx-weld/src/joint_run.rs) | What of a run a piece covers (`JointRun::part`). |
 | `scx_weld::Section` | `struct Section` | [section.rs](../../crates/scx-weld/src/section.rs) | A checked section: its legs, wedge and signed sagitta (positive convex). |
 | `Section::new` | `fn new(legs: Legs, wedge: f64, crown: Crown, floor: Length) -> Result<Self, BeadError>` | [section.rs](../../crates/scx-weld/src/section.rs) | The section of `legs` and `crown` in a corner of `wedge` radians, checked against the resolution's zone `floor`. |
@@ -103,6 +106,7 @@
 | `scx_weld::Weld` | `enum Weld` | [beads.rs](../../crates/scx-weld/src/beads.rs) | The beads of one joint, or of joints linked through corners, as one body. |
 | `Weld::joints` | `fn joints(&self) -> Cow<'_, [usize]>` | [beads.rs](../../crates/scx-weld/src/beads.rs) | The joints whose beads it holds, in index order. |
 | `scx_weld::WeldContour` | `enum WeldContour` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The finishing contour drawn over a weld face. |
+| `scx_weld::Welds` | `struct Welds` | [beads.rs](../../crates/scx-weld/src/beads.rs) | The welds of `beads_at`, and how their outside corners were met. |
 
 ### Errors
 
@@ -145,6 +149,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_weld::BeadsError` | `BeadsError` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::Beside` | `Beside` | [joint_run.rs](../../crates/scx-weld/src/joint_run.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::CornerBuild` | `CornerBuild` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::CornerRead` | `CornerRead` | [corner.rs](../../crates/scx-weld/src/corner.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::CornerWhy` | `CornerWhy` | [corner.rs](../../crates/scx-weld/src/corner.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::Crown` | `Crown` | [section.rs](../../crates/scx-weld/src/section.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::CutShort` | `CutShort` | [joints.rs](../../crates/scx-weld/src/joints.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
@@ -164,6 +169,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_weld::MeetRead` | `MeetRead` | [joints.rs](../../crates/scx-weld/src/joints.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::NoItems` | `NoItems` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::OutsideCorner` | `OutsideCorner` | [corner.rs](../../crates/scx-weld/src/corner.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::OutsideCorners` | `OutsideCorners` | [corner.rs](../../crates/scx-weld/src/corner.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::RunPart` | `RunPart` | [joint_run.rs](../../crates/scx-weld/src/joint_run.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::Section` | `Section` | [section.rs](../../crates/scx-weld/src/section.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::Side` | `Side` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
@@ -171,8 +177,10 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_weld::TEE_PROBE` | `TEE_PROBE` | [tee.rs](../../crates/scx-weld/src/tee.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::Weld` | `Weld` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::WeldContour` | `WeldContour` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::Welds` | `Welds` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::bead` | `bead` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::beads` | `beads` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::beads_at` | `beads_at` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::beads_with` | `beads_with` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::between_angle` | `between_angle` | [joints.rs](../../crates/scx-weld/src/joints.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 | `scx_weld::contour_mark` | `contour_mark` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |

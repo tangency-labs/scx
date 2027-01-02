@@ -104,7 +104,6 @@ use std::collections::HashMap;
 use scx_base::hash::FixedState;
 use scx_brep::{EdgeUse, Face, FaceId, Use, UseGeom};
 use scx_curve::Curve2;
-use scx_num::budget::Budget;
 use scx_num::eft;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -114,6 +113,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
+use super::walk::Walk;
 use super::{Cut, Piece, WIDEST, axes};
 
 mod near;
@@ -143,7 +143,7 @@ const NARROW: f64 = 16.0;
 /// module doc, "Failing ends").
 pub(super) type Laid = (Vec<Piece>, Vec<(Extent2d, Extent2d)>);
 
-/// The budget ran out.
+/// The budget ran out, or the stop was set.
 pub(super) struct Spent;
 
 /// The boxes of a face's other uses' pcurve pieces as [`Tube::pieces`] reads them, kept for
@@ -330,16 +330,38 @@ struct Ring {
     omit: (usize, [usize; 2], [usize; 2]),
 }
 
-/// The copies of `x` moved by whole periods on the closed axes (`periods`, `u` then `v`), all
-/// but `x` itself, that meet `h` (module doc, "Closed surfaces"), each with its move's whole
-/// periods `[k_u, k_v]`; `None` where `h` spans a period or more on a closed axis (a lift of
-/// every piece in it would meet it). Each copy is widened by the rounding of its move, so it
-/// holds the exact lift.
-pub(super) fn lifts(
+/// The most moves by whole periods [`each_lift`] tries for a box narrower than a period on each
+/// closed axis, against a hull narrower than one: both widths over the period are under 2 together,
+/// so with the spare move each side there are at most 4 an axis, `4 x 4` in all. The read of the box
+/// pays for these.
+pub(super) const NEAR_MOVES: usize = 16;
+
+/// How a walk over a box's lifts ended ([`each_lift`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lifts {
+    /// Every lift that meets the hull was taken, and none was turned down.
+    All,
+    /// One was turned down, and the walk ended there.
+    Failed,
+    /// `go` said no: nothing is known of the lifts not reached.
+    Ended,
+    /// The hull spans a period or more on a closed axis (a lift of every piece in it would meet
+    /// it), or a move is not a whole number in range.
+    Refused,
+}
+
+/// Gives `each` the copies of `x` moved by whole periods on the closed axes (`periods`, `u` then
+/// `v`), all but `x` itself, that meet `h` (module doc, "Closed surfaces"), each with its move's
+/// whole periods `[k_u, k_v]`, until it says no. Each copy is widened by the rounding of its move, so
+/// it holds the exact lift. `x` may span any number of periods, so the moves are made one by one, and
+/// `go` is asked before each past the first [`NEAR_MOVES`], whether it meets `h` or not.
+pub(super) fn each_lift(
     x: Extent2d,
     h: Extent2d,
     periods: [Option<f64>; 2],
-) -> Option<Vec<(Extent2d, [i64; 2])>> {
+    go: &mut impl FnMut() -> bool,
+    mut each: impl FnMut(&Extent2d, [i64; 2]) -> bool,
+) -> Lifts {
     // The whole periods `k` on one axis whose move of `[a0, a1]` can meet `[h0, h1]`, one more
     // each side for the rounding (the meet is tested exactly below).
     let ks = |(a0, a1): (f64, f64), (h0, h1): (f64, f64), p: Option<f64>| match p {
@@ -352,16 +374,22 @@ pub(super) fn lifts(
         }
         Some(_) => None,
     };
-    let (ku, kv) = (
-        ks(span(x, 0), span(h, 0), periods[0])?,
-        ks(span(x, 1), span(h, 1), periods[1])?,
-    );
+    let (Some(ku), Some(kv)) = (
+        ks(span(x, 0), span(h, 0), periods[0]),
+        ks(span(x, 1), span(h, 1), periods[1]),
+    ) else {
+        return Lifts::Refused;
+    };
     let moved = |a: (f64, f64), k: i64, p: Option<f64>| shifted(a, p.map_or(0.0, |p| k as f64 * p));
-    let mut out = Vec::new();
+    let mut tried = 0_usize;
     for i in ku {
         for j in kv.clone() {
             if i == 0 && j == 0 {
                 continue;
+            }
+            tried = tried.saturating_add(1);
+            if tried > NEAR_MOVES && !go() {
+                return Lifts::Ended;
             }
             let (u, v) = (
                 moved(span(x, 0), i, periods[0]),
@@ -369,12 +397,28 @@ pub(super) fn lifts(
             );
             if let Some(b) = Extent2d::from_bounds(u.0, v.0, u.1, v.1)
                 && !b.are_disjoint(&h, 0.0)
+                && !each(&b, [i, j])
             {
-                out.push((b, [i, j]));
+                return Lifts::Failed;
             }
         }
     }
-    Some(out)
+    Lifts::All
+}
+
+/// The lifts of [`each_lift`] in a list; `None` where it refuses.
+#[cfg(test)]
+pub(super) fn lifts(
+    x: Extent2d,
+    h: Extent2d,
+    periods: [Option<f64>; 2],
+) -> Option<Vec<(Extent2d, [i64; 2])>> {
+    let mut out = Vec::new();
+    let all = each_lift(x, h, periods, &mut || true, |b, k| {
+        out.push((*b, k));
+        true
+    });
+    (all == Lifts::All).then_some(out)
 }
 
 /// How far two pieces' enclosures of one cut overlap by rounding, over the cut's size: a pcurve
@@ -464,8 +508,9 @@ fn met(before: Extent2d, next: Extent2d) -> Extent2d {
 /// every other boundary piece of `others` that meets the box grown `w` across and the range of
 /// `l` over it, and to [`NARROW`] times the piece's uv length. On a surface closed in `u` or
 /// `v` (`periods`) each other piece is read at its moves by whole periods too, as the claims
-/// read it ([`lifts`]; row `PF6901`). Sizing only: the claims are proved at whatever width this
-/// gives; `None` where the grown box cannot be formed.
+/// read it ([`each_lift`]; row `PF6901`). Sizing only: the claims are proved at whatever width this
+/// gives; `None` where the grown box cannot be formed, or where `go`, asked before each piece is
+/// read and before its further moves, says no: no width is given for a walk that did not end.
 // perf: row PF6901: on a closed surface only, each other piece's moves per narrowed piece.
 fn narrowed(
     w: f64,
@@ -474,6 +519,7 @@ fn narrowed(
     sense: f64,
     others: &[Extent2d],
     periods: [Option<f64>; 2],
+    mut go: impl FnMut() -> bool,
 ) -> Option<f64> {
     let (du, dv) = (d.x.abs(), d.y.abs());
     let grown = Extent2d::from_bounds(
@@ -501,17 +547,25 @@ fn narrowed(
         }
     };
     let closed = periods.iter().any(Option::is_some);
-    let w = others.iter().fold(w, |w, x| {
-        let w = cut(w, x);
-        if !closed {
-            return w;
+    let mut w = w;
+    for x in others {
+        if !go() {
+            return None;
         }
-        // where the grown box spans a period the claims fail at this width whatever is read
-        lifts(*x, grown, periods)
-            .into_iter()
-            .flatten()
-            .fold(w, |w, (x, _)| cut(w, &x))
-    });
+        w = cut(w, x);
+        if !closed {
+            continue;
+        }
+        let lifts = each_lift(*x, grown, periods, &mut go, |x, _| {
+            w = cut(w, x);
+            true
+        });
+        match lifts {
+            Lifts::Ended => return None,
+            // where the grown box spans a period the claims fail at this width whatever is read
+            Lifts::All | Lifts::Failed | Lifts::Refused => {}
+        }
+    }
     let len = e.x_length().max(e.y_length());
     let dl = du.max(dv);
     Some(if dl > 0.0 {
@@ -654,8 +708,9 @@ impl Tube<'_> {
     }
 
     /// The edge read as a ring on the cover (module doc, "Rings"), over `span`; `None` where
-    /// any condition fails, and the tube is laid as on an open edge.
-    fn ring(&self, (t0, t1): (f64, f64)) -> Option<Ring> {
+    /// any condition fails, and the tube is laid as on an open edge, or where the reads of the loops'
+    /// uses end on `walk`, which then says so.
+    fn ring(&self, (t0, t1): (f64, f64), walk: &mut Walk<'_>) -> Option<Ring> {
         let dom = self.surface.domain();
         let periods = [dom.u.period(), dom.v.period()];
         let (a, b) = (
@@ -679,11 +734,16 @@ impl Tube<'_> {
         // on the cover, and the gap pieces at its ends inside the joint or its move back one
         // lap.
         for (li, l) in self.face.loops().enumerate() {
-            let uses: Vec<Use<'_>> = l.uses().collect();
-            let Some(k) = uses
-                .iter()
-                .position(|u| core::ptr::eq(u.record(), self.own))
-            else {
+            let mut uses: Vec<Use<'_>> = Vec::new();
+            let mut at = None;
+            for u in l.uses() {
+                walk.read(1)?;
+                if at.is_none() && core::ptr::eq(u.record(), self.own) {
+                    at = Some(uses.len());
+                }
+                uses.push(u);
+            }
+            let Some(k) = at else {
                 continue;
             };
             let own = uses.get(k)?;
@@ -736,14 +796,14 @@ impl Tube<'_> {
 
     /// The tube's pieces for the edge's cut `cuts` over `span` (module doc) and their uv
     /// boxes, made disjoint for the asks; `Ok(None)` when the tube is not taken at this cut,
-    /// `Err` when the budget runs out.
+    /// `Err` when the budget runs out or the stop is set.
     pub(super) fn pieces(
         &self,
         span: (f64, f64),
         cuts: Cut,
         far: &mut f64,
         kept: &mut KeptBoxes,
-        budget: &mut Budget,
+        walk: &mut Walk<'_>,
     ) -> Result<Option<Laid>, Spent> {
         let points = cuts.points(span);
         let n = points.len() - 1;
@@ -752,7 +812,7 @@ impl Tube<'_> {
         let mut encl = Vec::with_capacity(n);
         let mut jets = Vec::with_capacity(n);
         for k in 0..n {
-            budget.charge(1).map_err(|_| Spent)?;
+            walk.charge(1).ok_or(Spent)?;
             let Some(e) = uv_box(self.pcurve.enclose_over(cut(k), cut(k + 1))) else {
                 return Ok(None);
             };
@@ -764,15 +824,23 @@ impl Tube<'_> {
         // straight gap pieces joining one use's end to the next one's start.
         // On a ring ("Rings") the seam uses beside the edge cancel on the cover and the gap
         // pieces at its ends lie in the joint: none of them is a piece of its own.
-        let ring = self.ring(span);
+        let ring = self.ring(span, walk);
+        if walk.ended() {
+            return Err(Spent);
+        }
         let omitted = |li: usize, k: usize, of: fn(&Ring) -> [usize; 2]| {
             ring.as_ref()
                 .is_some_and(|r| r.omit.0 == li && of(r).contains(&k))
         };
         let mut others: Vec<Extent2d> = Vec::new();
         for (li, l) in self.face.loops().enumerate() {
-            let ends: Vec<[Point2<Ivl>; 2]> = l.uses().map(use_ends).collect();
+            let mut ends: Vec<[Point2<Ivl>; 2]> = Vec::new();
+            for u in l.uses() {
+                walk.read(1).ok_or(Spent)?;
+                ends.push(use_ends(u));
+            }
             for (k, [_, end]) in ends.iter().enumerate() {
+                walk.read(1).ok_or(Spent)?;
                 let Some(&[start, _]) = ends.get((k + 1) % ends.len()) else {
                     return Ok(None);
                 };
@@ -785,6 +853,7 @@ impl Tube<'_> {
                 }
             }
             for (k, u) in l.uses().enumerate() {
+                walk.read(1).ok_or(Spent)?;
                 if core::ptr::eq(u.record(), self.own) || omitted(li, k, |r| r.omit.1) {
                     continue;
                 }
@@ -795,7 +864,7 @@ impl Tube<'_> {
                         // edge's vertices (module doc).
                         let c = cuts.both_ends().points((interval.min(), interval.max()));
                         for (&a, &b) in c.iter().zip(c.iter().skip(1)) {
-                            budget.charge(1).map_err(|_| Spent)?;
+                            walk.charge(1).ok_or(Spent)?;
                             let key = (self.face.id(), li, k, a.to_bits(), b.to_bits());
                             let e = *kept
                                 .0
@@ -832,7 +901,9 @@ impl Tube<'_> {
             }
             None => (Cow::Borrowed(&encl[..]), Cow::Borrowed(&encl[..])),
         };
-        let near = Near::new(&own_boxes, &others, [dom.u.period(), dom.v.period()]);
+        let periods = [dom.u.period(), dom.v.period()];
+        let near = Near::new(&own_boxes, &others, periods, |n| walk.read(n).is_some());
+        let near = near.ok_or(Spent)?;
         let lapped = Lapped {
             n,
             ring: ring.as_ref(),
@@ -847,8 +918,11 @@ impl Tube<'_> {
         let mut sides = self.face.cell_sides();
         let mut kept: Vec<Option<(Piece, Extent2d)>> = Vec::with_capacity(n);
         for k in 0..n {
-            budget.charge(1).map_err(|_| Spent)?;
-            kept.push(self.piece(k, &lapped, &others, &near, far, &mut sides));
+            walk.charge(1).ok_or(Spent)?;
+            kept.push(self.piece(k, &lapped, &others, &near, far, &mut sides, walk));
+            if walk.ended() {
+                return Err(Spent);
+            }
         }
         let first = kept.iter().position(Option::is_some);
         let last = kept.iter().rposition(Option::is_some);
@@ -876,7 +950,9 @@ impl Tube<'_> {
         Ok(Some((pieces, laid)))
     }
 
-    /// Piece `k`'s proof data and box (module doc); `None` when a claim fails.
+    /// Piece `k`'s proof data and box (module doc); `None` when a claim fails, or where the reads of
+    /// the boundary's boxes end on `walk`, which then says so.
+    #[allow(clippy::too_many_arguments)]
     fn piece<C: Fn(usize) -> f64>(
         &self,
         k: usize,
@@ -885,6 +961,7 @@ impl Tube<'_> {
         near: &Near,
         far: &mut f64,
         sides: &mut scx_brep::CellSides<'_>,
+        walk: &mut Walk<'_>,
     ) -> Option<(Piece, Extent2d)> {
         let cut = own.cut;
         let mid = 0.5 * (cut(k) + cut(k + 1));
@@ -914,7 +991,8 @@ impl Tube<'_> {
             {
                 let dom = self.surface.domain();
                 let periods = [dom.u.period(), dom.v.period()];
-                narrowed(w, e, d, self.sense, others, periods)?
+                let go = || walk.read(1).is_some();
+                narrowed(w, e, d, self.sense, others, periods, go)?
             }
         } else {
             w
@@ -1011,7 +1089,7 @@ impl Tube<'_> {
             x.are_disjoint(&h, 0.0) || gx.hi < gb.lo || gx.lo > gb.hi
         };
         let skip = |i: usize, lift: [i64; 2]| own.skipped(i, lift, lo1..hi1, joint);
-        if !near.all_clear(h, skip, clear) {
+        if !near.all_clear(h, || walk.read(1).is_some(), skip, clear) {
             return None;
         }
         // The face's own point test agrees that the far side holds no face point.
@@ -1205,21 +1283,29 @@ mod tests {
         let cap = NARROW * 0.01;
         let near = |x: Option<f64>| x.is_some_and(|x| (x - 0.0245).abs() < 1e-12);
         // Alone: the cap from the piece's length.
-        assert_eq!(narrowed(w, e, d, 1.0, &[], OPEN), Some(cap));
+        assert_eq!(narrowed(w, e, d, 1.0, &[], OPEN, || true), Some(cap));
         // Beside the piece across `d`, 0.049 away: half that.
         let beside = b(0.0, 0.05, 0.01, 0.06);
-        assert!(near(narrowed(w, e, d, 1.0, &[beside], OPEN)));
+        assert!(near(narrowed(w, e, d, 1.0, &[beside], OPEN, || true)));
         // Off `l`'s range over the grown box (further along the pcurve): not read.
         let along = b(2.0, 0.05, 3.0, 0.06);
-        assert_eq!(narrowed(w, e, d, 1.0, &[along], OPEN), Some(cap));
+        assert_eq!(narrowed(w, e, d, 1.0, &[along], OPEN, || true), Some(cap));
         // Across a period of `v` (row PF6901): the piece stored 0.951 below reads 0.049 above.
         let across = b(0.0, -0.95, 0.01, -0.94);
-        assert_eq!(narrowed(w, e, d, 1.0, &[across], OPEN), Some(cap));
+        assert_eq!(narrowed(w, e, d, 1.0, &[across], OPEN, || true), Some(cap));
         let closed = [None, Some(1.0)];
-        assert!(near(narrowed(0.4 * w, e, d, 1.0, &[across], closed)));
+        assert!(near(narrowed(
+            0.4 * w,
+            e,
+            d,
+            1.0,
+            &[across],
+            closed,
+            || true
+        )));
         // A full width under both stays.
         assert_eq!(
-            narrowed(0.01, e, d, 1.0, &[beside, along], OPEN),
+            narrowed(0.01, e, d, 1.0, &[beside, along], OPEN, || true),
             Some(0.01)
         );
     }

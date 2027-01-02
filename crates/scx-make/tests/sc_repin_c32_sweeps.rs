@@ -14,8 +14,8 @@ use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
-    Loft, LoftEnd, LoftError, LoftRefusal, OpenSection, Section, SectionPoint, SpaceSection, loft,
-    loft_open_space_paired_points,
+    Loft, LoftEnd, LoftError, LoftRefusal, LoftRules, OpenSection, Section, SectionPoint,
+    SpaceSection, loft, loft_open_space_paired_points,
 };
 use scx_make::{
     MakeError, Motion, PatchSide, Screw, ScrewAxis, Turn, cylinder, revolve, screw, sweep_solid,
@@ -106,7 +106,10 @@ fn a_groove_whose_sides_cross_is_refused_turned_and_typed() {
     let mut wrong = Vec::new();
     for degrees in [0.0, 17.0, 33.0, 90.0] {
         for decimals in [None, Some(2), Some(3), Some(4), Some(6)] {
-            let made = lofted(&groove([10.0, 0.5, 0.5], degrees, decimals), &Loft::new());
+            let made = lofted(
+                &groove([10.0, 0.5, 0.5], degrees, decimals),
+                &Loft::new(LoftRules::as_saved()),
+            );
             if !matches!(
                 made,
                 Err(MakeError::Loft(LoftError::Refused(
@@ -132,7 +135,11 @@ fn a_groove_narrowing_to_nearly_nothing_is_built() {
         (33.0, Some(3)),
         (17.0, None),
     ] {
-        let made = lofted(&groove([10.0, 2.6, 0.01], degrees, decimals), &Loft::new()).unwrap();
+        let made = lofted(
+            &groove([10.0, 2.6, 0.01], degrees, decimals),
+            &Loft::new(LoftRules::as_saved()),
+        )
+        .unwrap();
         let got = judged(&made).unwrap();
         assert!(
             (got - want).abs() < 30.0,
@@ -158,7 +165,7 @@ fn a_step_and_a_twisted_square_are_built_at_every_angle() {
             ];
             outline(z, &corners, degrees, None)
         });
-        let got = judged(&lofted(&step, &Loft::new()).unwrap()).unwrap();
+        let got = judged(&lofted(&step, &Loft::new(LoftRules::as_saved())).unwrap()).unwrap();
         assert!((got - 6104.0).abs() < 1e-5, "{degrees}: {got}");
     }
     let square = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
@@ -166,7 +173,7 @@ fn a_step_and_a_twisted_square_are_built_at_every_angle() {
         .map(|(z, degrees)| outline(z, &square, degrees, None));
     let k = 1.0 - fmath::cos(40.0_f64.to_radians());
     let want = 24_000.0 * (1.0 - 2.0 * k * k / 15.0);
-    let got = judged(&lofted(&twisted, &Loft::new()).unwrap()).unwrap();
+    let got = judged(&lofted(&twisted, &Loft::new(LoftRules::as_saved())).unwrap()).unwrap();
     assert!((got - want).abs() < 1e-4, "{got}, {want}");
 }
 
@@ -186,7 +193,7 @@ fn square_ends_between_circles_leave_no_crease() {
         weight: 1.0,
         order: 1,
     };
-    let how = Loft::new().with_ends(end, end);
+    let how = Loft::new(LoftRules::as_saved()).with_ends(end, end);
     let c = 0.5 * (15.25_f64.sqrt() + 21.5_f64.sqrt());
     // r^2 dz/dt is of degree 8: Simpson's rule on 2000 steps is exact to rounding.
     let f = |t: f64| {

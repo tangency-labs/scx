@@ -82,6 +82,59 @@ fn helices(met: Closed<Intersection>, within: f64) -> Vec<Contact> {
     curves.iter().map(|c| c.contact).collect()
 }
 
+/// A wall that crosses the cylinder and comes back to it at its edge crosses it twice, also where it ends a
+/// little short of it, and once where that is more than the tolerance.
+#[test]
+fn a_wall_that_ends_at_the_radius_crosses_there_too() {
+    for (gap, times) in [
+        (0.0, 2),
+        (1e-9, 2),
+        (1e-7, 2),
+        (6e-6, 2),
+        (-1e-9, 2),
+        (-1e-7, 2),
+        (1.2e-5, 1),
+        (1.4e-5, 1),
+    ] {
+        for degree in [1, 2] {
+            let x = [RADIUS - 0.5, RADIUS + 2.0, RADIUS + gap];
+            let up = |z: f64| if degree == 1 { z } else { 0.5 * z };
+            let mut points: Vec<[f64; 3]> = [0.0, 0.5, 1.0]
+                .iter()
+                .zip(x)
+                .map(|(&z, x)| [x, 0.0, up(z)])
+                .collect();
+            for _ in 0..2 {
+                let found = helices(meets(degree, points.clone()), gap.abs() + 1e-9);
+                assert_eq!(
+                    found,
+                    vec![Contact::Transversal; times],
+                    "{degree}, {gap:e} off"
+                );
+                points.reverse();
+            }
+        }
+    }
+    // an end farther off than the tolerance, and nearer than the wall is known to: no helix there, and not known
+    // to be clear of the cylinder either
+    let evenly = |x: &[f64]| -> Vec<[f64; 3]> {
+        let step = 1.0 / (x.len() - 1) as f64;
+        let at = |(i, &x): (usize, &f64)| [x, 0.0, 0.5 * step * i as f64];
+        x.iter().enumerate().map(at).collect()
+    };
+    let off = RADIUS + 1.2e-5;
+    let mut x = [RADIUS - 0.5, 7.0, 7.0, 6.0, off];
+    for _ in 0..2 {
+        assert_eq!(helices(meets(2, evenly(&x)), 1e-9), [Contact::Transversal]);
+        x.reverse();
+    }
+    let alone = meets(2, evenly(&[7.0, 6.0, off]));
+    assert!(
+        !matches!(alone, Closed::Solved(Intersection::Empty)),
+        "{alone:?}"
+    );
+}
+
 #[test]
 fn a_profile_within_the_resolution_of_the_radius_touches_it_and_past_it_crosses() {
     for side in [1.0, -1.0] {
@@ -205,6 +258,7 @@ fn heights(points: &[[f64; 3]], breaks: &[f64]) -> [Option<Vec<f64>>; 2] {
             window: [min, max],
             clear: RES,
             surfaces: 0.0,
+            told: RES,
             quadratic: None,
         };
         touches(&n, &at).map(|roots| roots.iter().map(|r| r.at.z).collect())

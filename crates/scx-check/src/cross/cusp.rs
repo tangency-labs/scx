@@ -483,17 +483,6 @@ struct Side<'s> {
     acc: f64,
 }
 
-fn sq(x: Ivl) -> Ivl {
-    if x.lo >= 0.0 {
-        x * x
-    } else if x.hi <= 0.0 {
-        Ivl::new(-x.hi, -x.lo) * Ivl::new(-x.hi, -x.lo)
-    } else {
-        let m = x.mag();
-        Ivl::new(0.0, (Ivl::new(m, m) * Ivl::new(m, m)).hi)
-    }
-}
-
 fn zero(x: Ivl) -> bool {
     x.lo == 0.0 && x.hi == 0.0
 }
@@ -604,12 +593,12 @@ impl Side<'_> {
             if ![x0, e0y, e0z, e1y, e1z].into_iter().all(zero) {
                 return Ok(x.is_finite().then_some(Read { x, q: None, far }));
             }
-            let den = sq(xs);
+            let den = xs.square();
             [d2[1] * half / den, d2[2] * half / den]
         } else {
             let inv = Ivl::new(1.0, 1.0) / Ivl::new(s0, s1);
-            let den = sq(x0 * inv + xs);
-            let inv2 = sq(inv);
+            let den = (x0 * inv + xs).square();
+            let inv2 = inv.square();
             [
                 (e0y * inv2 + e1y * inv + d2[1] * half) / den,
                 (e0z * inv2 + e1z * inv + d2[2] * half) / den,
@@ -677,7 +666,7 @@ impl Side<'_> {
         let Some(e) = self.read(f, cell, budget, stop)?.and_then(|r| r.q) else {
             return Ok(None);
         };
-        let x2 = sq(over).hi;
+        let x2 = over.square().hi;
         let gap = |a: Ivl, b: Ivl| (a - b).mag();
         let apart = |a: Ivl, b: Ivl| (a.lo - b.hi).max(b.lo - a.hi).max(0.0);
         let g = scx_num::fmath::hypot(gap(rq[0], e[0]), gap(rq[1], e[1]));
@@ -751,7 +740,7 @@ impl Side<'_> {
             // Radially where `Q` is open at the vertex, or where the cell's top `X` alone
             // keeps it from the room (its lower half reaches nearer the vertex); along
             // otherwise. A cell off the vertex past the room at its own least `X` is not near.
-            let past = |x: f64, least: f64| round_up(sq(Ivl::new(x, x)).lo * least) > room;
+            let past = |x: f64, least: f64| round_up(Ivl::new(x, x).square().lo * least) > room;
             let radial = match gap {
                 None => true,
                 Some((_, least)) => {
@@ -946,7 +935,7 @@ fn sized(
             if xs.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
                 continue;
             }
-            let den = sq(xs);
+            let den = xs.square();
             let half = Ivl::new(0.5, 0.5);
             let (qy, qz) = (d2[1] * half / den, d2[2] * half / den);
             let w = scx_num::fmath::hypot(qy.hi - qy.lo, qz.hi - qz.lo);

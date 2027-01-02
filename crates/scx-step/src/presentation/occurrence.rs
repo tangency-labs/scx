@@ -13,6 +13,7 @@ use super::holds::contents;
 use super::{Long, Presentation, Style, surface};
 use crate::callouts::{definition_of, refs};
 use crate::products::Related;
+use crate::skeleton::is_face;
 use crate::tessellated;
 
 pub(super) const OVERRIDE: &str = "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM";
@@ -99,7 +100,7 @@ impl Contexts {
                 .or_insert_with(|| refs(e.params().get(2)).collect());
             return on.contains(&styled) || on.contains(&item);
         }
-        if product::body_kind(e.name()).is_some() {
+        if product::body_of(e).is_some() {
             let below = &mut self.below;
             return self
                 .members
@@ -423,14 +424,13 @@ impl Paths {
 
     /// Keep only the groups of targets that a style or hide actually names.
     fn index(&mut self, ex: &Exchange, wanted: &BTreeSet<u64>) {
-        let face = |e: &Instance| e.has("ADVANCED_FACE") || e.has("FACE_SURFACE");
         let (mut meshes, mut bodies, mut below_faces) = (false, false, false);
         for e in wanted.iter().filter_map(|&id| ex.get(id)) {
             if tessellated::is_item(e) {
                 meshes = true;
-            } else if product::body_kind(e.name()).is_none() && !shape(e) {
+            } else if product::body_of(e).is_none() && !shape(e) {
                 bodies = true;
-                below_faces |= !face(e);
+                below_faces |= !is_face(ex, e);
             }
         }
         let mut roots = BTreeMap::<usize, Vec<u64>>::new();
@@ -447,8 +447,7 @@ impl Paths {
                 if wanted.contains(&item) {
                     self.items.entry(item).or_default().insert(group);
                 }
-                if (bodies && product::body_kind(e.name()).is_some())
-                    || (meshes && tessellated::is_item(e))
+                if (bodies && product::body_of(e).is_some()) || (meshes && tessellated::is_item(e))
                 {
                     roots.entry(group).or_default().push(item);
                 }
@@ -473,7 +472,7 @@ impl Paths {
                 if wanted.contains(&id) {
                     self.items.entry(id).or_default().insert(group);
                 }
-                if !below_faces && face(e) {
+                if !below_faces && is_face(ex, e) {
                     continue;
                 }
                 let room = left.saturating_sub(open.len());

@@ -134,6 +134,8 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{acos, atan2, cos, hypot, sin};
 use scx_num::interval::round_up;
+use scx_num::line::distance_to_segment_2d;
+use scx_num::polygon::convex_hull;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -682,7 +684,7 @@ impl FaceGeom<'_> {
                 }
             }
         }
-        Some(hull(points))
+        Some(convex_hull(points, |p| p))
     }
 
     /// An upper bound of the distance from every point of the convex `polygon` to the face
@@ -789,22 +791,14 @@ impl FaceGeom<'_> {
         let turn = core::f64::consts::TAU;
         let half = core::f64::consts::PI;
         let near_t0 = |t: f64| t0 + (t - t0 + half).rem_euclid(turn) - half;
-        let (mut u0, mut u1, mut z0, mut z1) = (
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for &(a, b, h) in &corners {
-            let u = r * near_t0(atan2(b, a));
-            u0 = u0.min(u);
-            u1 = u1.max(u);
-            z0 = z0.min(h);
-            z1 = z1.max(h);
-        }
+        let unrolled = corners
+            .iter()
+            .map(|&(a, b, h)| Point2::new(r * near_t0(atan2(b, a)), h));
+        let seen = Extent2d::hull(unrolled)?;
         // Grown past the rounding of the angles, and so that a flat box has an inside.
-        let grow = 1e-12 * (r * turn + (z1 - z0).abs() + z0.abs().max(z1.abs()));
-        let (u0, u1, z0, z1) = (u0 - grow, u1 + grow, z0 - grow, z1 + grow);
+        let grow = 1e-12 * (r * turn + seen.y_length() + seen.y_interval().max_dimension());
+        let seen = seen.expanded(grow)?;
+        let (u0, u1, z0, z1) = (seen.x_min(), seen.x_max(), seen.y_min(), seen.y_max());
         let shadow = [
             Point2::new(u0, z0),
             Point2::new(u1, z0),
@@ -1890,7 +1884,7 @@ struct Sides {
 impl Sides {
     /// The sides of the hull of `points`; `None` when it has no inside.
     fn new(points: &[Point2]) -> Option<Self> {
-        let corners = hull(points.to_vec());
+        let corners = convex_hull(points.iter().copied(), |p| p);
         if corners.len() < 3 {
             return None;
         }
@@ -2012,21 +2006,11 @@ fn spill(
 
 /// The distance from `p` to the hull of `points` (zero inside).
 pub(crate) fn distance_to_hull(p: Point2, points: &[Point2]) -> f64 {
-    let corners = hull(points.to_vec());
-    let seg = |a: Point2, b: Point2| {
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let l2 = dx * dx + dy * dy;
-        let t = if l2 > 0.0 {
-            (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)
-    };
+    let corners = convex_hull(points.iter().copied(), |p| p);
     match corners.as_slice() {
         [] => f64::INFINITY,
         [a] => hypot(p.x - a.x, p.y - a.y),
-        [a, b] => seg(*a, *b),
+        [a, b] => distance_to_segment_2d(p, *a, *b),
         _ => {
             if Sides::new(&corners).is_some_and(|s| s.inside(p) >= 0.0) {
                 return 0.0;
@@ -2034,7 +2018,7 @@ pub(crate) fn distance_to_hull(p: Point2, points: &[Point2]) -> f64 {
             corners
                 .iter()
                 .zip(corners.iter().cycle().skip(1))
-                .map(|(&a, &b)| seg(a, b))
+                .map(|(&a, &b)| distance_to_segment_2d(p, a, b))
                 .fold(f64::INFINITY, f64::min)
         }
     }
@@ -2069,38 +2053,6 @@ fn clip_segment(a: Point2, b: Point2, [x0, x1, y0, y1]: [f64; 4]) -> Vec<Point2>
     }
     let at = |t: f64| Point2::new(a.x + t * dx, a.y + t * dy);
     vec![at(lo), at(hi)]
-}
-
-/// The convex hull of `points` counter-clockwise (Andrew's monotone chain), collinear
-/// points dropped.
-fn hull(mut points: Vec<Point2>) -> Vec<Point2> {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    points.dedup();
-    if points.len() < 3 {
-        return points;
-    }
-    let turn =
-        |o: Point2, a: Point2, b: Point2| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-    let mut out: Vec<Point2> = Vec::with_capacity(2 * points.len());
-    let back: Vec<Point2> = points.iter().rev().copied().collect();
-    for pass in [points.as_slice(), back.as_slice()] {
-        let start = out.len();
-        for &q in pass {
-            while out.len() >= start + 2 {
-                let (Some(&b), Some(&a)) = (out.last(), out.get(out.len() - 2)) else {
-                    break;
-                };
-                if turn(a, b, q) <= 0.0 {
-                    out.pop();
-                } else {
-                    break;
-                }
-            }
-            out.push(q);
-        }
-        out.pop();
-    }
-    out
 }
 
 /// The largest upper bound of the distance from `polygon`'s corners to `t`: by convexity,
@@ -2258,20 +2210,6 @@ mod tests {
         cast.push([a, c, b]);
         assert_eq!(winding(q(1.0, 0.5), &cast), 0);
         assert_eq!(winding(q(-1.0, 0.5), &cast), 1);
-    }
-
-    #[test]
-    fn hull_drops_inner_and_collinear_points() {
-        let h = hull(vec![
-            q(0.0, 0.0),
-            q(1.0, 0.0),
-            q(2.0, 0.0),
-            q(2.0, 2.0),
-            q(1.0, 1.0),
-            q(0.0, 2.0),
-            q(0.0, 0.0),
-        ]);
-        assert_eq!(h, vec![q(0.0, 0.0), q(2.0, 0.0), q(2.0, 2.0), q(0.0, 2.0)]);
     }
 
     #[test]

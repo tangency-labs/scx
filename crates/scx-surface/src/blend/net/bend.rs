@@ -18,7 +18,7 @@
 
 use scx_num::fmath;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 
 use super::super::spine::Spine;
@@ -276,13 +276,7 @@ fn most_of([a, b, c]: [f64; 3]) -> f64 {
 
 /// The least length of a point between the two ends of `x`.
 fn nearest_origin([x, y]: [Vec3; 2]) -> f64 {
-    let d = y - x;
-    let s = (-x.dot(d) / d.dot(d)).clamp(0.0, 1.0);
-    let within = if s.is_finite() {
-        (x + d * s).length()
-    } else {
-        x.length()
-    };
+    let within = scx_num::line::distance_to_segment(Point3::ORIGIN, x.to_point(), y.to_point());
     within.min(x.length()).min(y.length())
 }
 
@@ -343,6 +337,8 @@ pub(super) fn bent(
             done.splice(i..i + 2, parts);
         }
     }
+    // a knot or proof not read for a stop was taken for none
+    spend.stop.check()?;
     Ok(done)
 }
 
@@ -379,7 +375,7 @@ fn plan(tight: &Tight<'_>, a: &Laid, b: &Laid, memo: &mut SectionMemo) -> Option
     if !breaks::at_spine_knot(blend.spine(), t) || closing(a) || closing(b) {
         return None;
     }
-    let mut at = knot(blend, tight.layout, t, memo, tight.how).ok()?;
+    let mut at = knot(blend, tight.layout, t, memo, tight.how, tight.stop).ok()?;
     // the row the neighbours share stays as stored
     at.q.clone_from(b.rows.first()?);
     let turn_at = |k: &Knot| Turn::of(&k.q, &k.before.as_ref()?.dq, &k.after.dq);
@@ -418,6 +414,7 @@ fn plan(tight: &Tight<'_>, a: &Laid, b: &Laid, memo: &mut SectionMemo) -> Option
             t,
             &mut SectionMemo::new(),
             How::Sampled,
+            tight.stop,
         )
         .ok()
         .and_then(|k| turn_at(&k))
@@ -459,7 +456,7 @@ fn laid_anew(
     let mut at = p.at.clone();
     at.before.as_mut()?.dq = now_b.map(row).to_vec();
     at.after.dq = now_a.map(row).to_vec();
-    let mut solve = |t: f64| knot(tight.blend, tight.layout, t, memo, tight.how).ok();
+    let mut solve = |t: f64| knot(tight.blend, tight.layout, t, memo, tight.how, tight.stop).ok();
     // a span's far end as it is stored: another bend may stand there
     let far = |mut k: Knot, s: &Laid, end: bool| {
         let dq = slope(s, end)?.map(row).to_vec();

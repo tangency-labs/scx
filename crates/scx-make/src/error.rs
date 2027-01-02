@@ -266,7 +266,9 @@ pub enum Refusal {
         clear_at: f64,
     },
     /// A sweep's line piece is too short for the mitres at its ends: some profile point's
-    /// two mitres are not more than the resolution apart along it, so the walls would fold.
+    /// two mitres are not more than the resolution apart along it, so the walls would fold. Or the
+    /// line lies between turns that leave one of its neighbours short past it, and the neighbours'
+    /// own lines do not meet: they are not in one plane with it, or run past each other.
     MitresMeet {
         /// The path piece.
         piece: usize,
@@ -324,6 +326,19 @@ pub enum Refusal {
         first: usize,
         /// The later path piece.
         second: usize,
+    },
+    /// An open sweep's chain leans to the path, and the arc `piece` carries it back into what the
+    /// piece `beside` it sweeps (issue 3921): the walls of the two cross at `at`. An arc carries a
+    /// point of a leaning chain back once it is far enough to the side, never farther out than the
+    /// arc's radius: a larger radius moves that place out past the chain, and a chain nearer to the
+    /// path lies before it.
+    TurnsBack {
+        /// The arc.
+        piece: usize,
+        /// The piece before or after it.
+        beside: usize,
+        /// A point where their walls are proved to cross.
+        at: Point3,
     },
     /// A sweep's closed path carries the profile back turned: the transported profile is
     /// `off` mm from where it started (more than the resolution), so its ends do not meet
@@ -386,8 +401,9 @@ pub enum Unsupported {
         /// An input region of the second.
         second: usize,
     },
-    /// The planar union of a prism's regions was not decided ([`scx_planar::boolean_chorded`]'s
-    /// cause, other than its stop and its defect).
+    /// The planar union of a prism's regions, or of the two cutters of one run of a sweep between
+    /// its corners, was not decided: the planar Boolean's cause, other than its stop and its
+    /// defect. The kind is the cause's.
     RegionUnion(RegionBooleanError),
     /// A face on a NURBS surface whose boundary meets itself (a seam of a closed surface), or
     /// that has an end of its domain no knot insertion reaches.
@@ -463,8 +479,11 @@ pub enum Unsupported {
     },
     /// A sweep's corner next to an arc piece, met by the walls in closed form: the mitre
     /// plane cuts the arc's walls (a cone, sphere or torus) in curves that are not conics.
-    /// [`sweep`](crate::sweep()) no longer returns it: it decides such a path up front and
-    /// sweeps it run by run, cut back to the mitres and united (module `sweep::cornered`).
+    /// [`sweep`](crate::sweep()) decides such a path up front and sweeps it run by run, cut back
+    /// to the mitres and united (module `sweep::cornered`). It returns this only round a closed
+    /// path cut at that corner alone, which is one run unless it can be opened at a smooth joint
+    /// too: not where the cuts at the corner reach every such joint, nor where the path brings the
+    /// profile back turned.
     /// [`sweep_open`](crate::sweep_open) fills the gap where the two runs' cuts part (module
     /// `sweep::gap`, PF1536) and returns it only where that fill is not made: a segment whose
     /// crossings of the mitre plane the certified arithmetic leaves undecided, or a run's cut
@@ -482,7 +501,7 @@ pub enum Unsupported {
     /// Boolean's cause, whose kind it keeps.
     EndsJoin(BooleanError),
     /// A hole's skin was not cut from a skinned sweep's outer one (a sweep by rails or along a
-    /// helix, module `sweep::skin`): the Boolean's cause, whose kind it keeps.
+    /// helix, module `sweep::skin`): the Boolean's cause, other than its stop, whose kind it keeps.
     SkinHole(BooleanError),
     /// Whether the two ends of a plain sweep share area in the plane they lie in was not
     /// decided ([`scx_planar::regions_overlap`]'s cause, other than its stop; the kind is
@@ -508,7 +527,7 @@ pub enum Unsupported {
     SideWork(Exhausted),
     /// The cut of a sweep's profile along the axis of a bend it reaches past (module
     /// `sweep::bent`, KC-1) was not decided: the planar Boolean's cause, other than its
-    /// stop.
+    /// stop. The kind is the cause's.
     BendCut(RegionBooleanError),
     /// A wall of a plain sweep through a corner next to an arc piece has no face left after
     /// its run is cut back to its mitre planes and the runs are united (the mitre takes it
@@ -580,8 +599,8 @@ pub enum Defect {
     /// which can put the arc's end farther from the next piece than either half's was. Its `index`
     /// is still the given path's piece after the gap.
     Station(FrameError),
-    /// The planar union of a prism's regions did not close its kept pieces into loops
-    /// ([`RegionBooleanError::Defect`]).
+    /// The planar union of a prism's regions, or of the two cutters of one run of a sweep, did
+    /// not close its kept pieces into loops ([`RegionBooleanError::Defect`]).
     RegionUnion,
     /// A cornered sweep named a face at a cut corner that no run leaves: the corner's runs
     /// were found without it.
@@ -687,6 +706,9 @@ impl MakeError {
                 | Refusal::CoilsMeet { piece: p, .. } => *p = piece(*p),
                 Refusal::PiecesMeet { first, second, .. }
                 | Refusal::PiecesUndecided { first, second } => pair(first, second),
+                Refusal::TurnsBack {
+                    piece: p, beside, ..
+                } => (*p, *beside) = (piece(*p), piece(*beside)),
                 Refusal::MitreCrossing { corner: k, .. } => *k = corner(*k),
                 Refusal::MeetsItself { first, second } => {
                     let (a, b) = (fraction(*first), fraction(*second));
@@ -797,8 +819,7 @@ impl MakeError {
             ) => *kind,
             // a spent budget or a set stop met in a surface or curve is a limit, not a fault
             Self::Unsupported(
-                Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))
-                | Unsupported::ObliqueTrim(ParameterLineError::Exhausted(_))
+                Unsupported::ObliqueTrim(ParameterLineError::Exhausted(_))
                 | Unsupported::CrossingWork(_)
                 | Unsupported::SideWork(_),
             )
@@ -807,12 +828,13 @@ impl MakeError {
                 | Defect::Curve(CurveError::Exhausted(_)),
             )
             | Self::Full(_) => ErrorKind::Exhausted,
-            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Stopped)) => {
-                ErrorKind::Cancelled
-            }
-            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Defect)) => {
-                ErrorKind::Defect
-            }
+            Self::Unsupported(
+                Unsupported::EndsOverlap(e) | Unsupported::RegionUnion(e) | Unsupported::BendCut(e),
+            ) => e.kind(),
+            Self::Defect(
+                Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
+            ) => ErrorKind::Cancelled,
+            Self::Defect(_) => ErrorKind::Defect,
             // where a cavity lies was not answered: the question's own kind
             Self::SplineBody(SplineBodyFault::Cavity {
                 cause: CavityCause::Query(e),
@@ -820,10 +842,6 @@ impl MakeError {
             }) => e.kind(),
             Self::Refused(_) | Self::SplineBody(_) | Self::Sew(_) => ErrorKind::Refused,
             Self::Unsupported(_) | Self::SewUnsupported(_) => ErrorKind::Unsupported,
-            Self::Defect(
-                Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
-            ) => ErrorKind::Cancelled,
-            Self::Defect(_) => ErrorKind::Defect,
             Self::Loft(e) => e.kind(),
         }
     }
@@ -886,6 +904,7 @@ impl MakeError {
             Self::Refused(Refusal::MeetsItself { .. }) => "meets_itself",
             Self::Refused(Refusal::PiecesMeet { .. }) => "pieces_meet",
             Self::Refused(Refusal::PiecesUndecided { .. }) => "pieces_undecided",
+            Self::Refused(Refusal::TurnsBack { .. }) => "turns_back",
             Self::Refused(Refusal::WedgeTop { .. }) => "wedge_top",
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
             Self::Unsupported(Unsupported::CornerOnArc { .. }) => "corner_on_arc",
@@ -1142,6 +1161,13 @@ impl fmt::Display for MakeError {
                 "whether the sweep of path piece {second} runs into that of path piece {first} is \
                  not decided, and the two cannot be united"
             ),
+            Self::Refused(Refusal::TurnsBack { piece, beside, at }) => write!(
+                f,
+                "the chain leans to the path, and the arc of path piece {piece} carries it back into \
+                 the sweep of path piece {beside} at ({}, {}, {}): give the arc a larger \
+                 radius or move the chain nearer to the path",
+                at.x, at.y, at.z
+            ),
             Self::Refused(Refusal::ClosedTurned { off }) => write!(
                 f,
                 "the closed path brings the profile back {off} mm from itself: its ends need a twist to meet"
@@ -1260,7 +1286,9 @@ impl core::error::Error for MakeError {
             Self::Unsupported(
                 Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
             ) => Some(e),
-            Self::Unsupported(Unsupported::EndsOverlap(e) | Unsupported::BendCut(e)) => Some(e),
+            Self::Unsupported(
+                Unsupported::EndsOverlap(e) | Unsupported::RegionUnion(e) | Unsupported::BendCut(e),
+            ) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)
             | Self::Defect(
@@ -1328,6 +1356,26 @@ impl From<PlanarError> for MakeError {
     }
 }
 
+/// The error of a planar union that a body needs: a stop is the caller's, pieces that do not
+/// close are [`Defect::RegionUnion`], and any other cause is held by
+/// [`Unsupported::RegionUnion`], a spent budget too.
+pub(crate) const fn region_union(e: RegionBooleanError) -> MakeError {
+    match e {
+        RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
+        RegionBooleanError::Defect => MakeError::Defect(Defect::RegionUnion),
+        e => MakeError::Unsupported(Unsupported::RegionUnion(e)),
+    }
+}
+
+/// The error of a Boolean of a sweep's own parts: a stop is the caller's, and any other cause is
+/// held by `held`.
+pub(crate) fn of_boolean(e: BooleanError, held: fn(BooleanError) -> Unsupported) -> MakeError {
+    match e {
+        BooleanError::Cancelled => MakeError::Stopped(Stopped),
+        e => MakeError::Unsupported(held(e)),
+    }
+}
+
 /// `value` in mm if it is finite and above `floor`, else [`Refusal::Size`] naming
 /// `dimension`. NaN is not above the floor, so it is refused too.
 pub(crate) fn size(dimension: Dimension, value: Length, floor: Length) -> Result<f64, MakeError> {
@@ -1370,7 +1418,9 @@ impl scx_brep::Located for MakeError {
             Self::SplineBody(c0) => c0.loci(),
             Self::Loft(c0) => c0.loci(),
             Self::Refused(Refusal::CircleHull(c0)) => c0.loci(),
-            Self::Refused(Refusal::PiecesMeet { at, .. }) => vec![scx_brep::Locus::Point(*at)],
+            Self::Refused(Refusal::PiecesMeet { at, .. } | Refusal::TurnsBack { at, .. }) => {
+                vec![scx_brep::Locus::Point(*at)]
+            }
             Self::Refused(..)
             | Self::Full(..)
             | Self::Stopped(..)

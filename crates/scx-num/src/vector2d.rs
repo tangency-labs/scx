@@ -14,6 +14,7 @@
 // are: `new`, `map`, `Neg`, `Add`, `Sub`, `Mul<T>` and point ± vector for any ring, so a 2-D
 // curve evaluates in intervals (research 63 §3); everything else stays `f64`. `UnitVec2::perp`,
 // `UnitVec2::X` and `UnitVec2::Y` are new (a 2-D frame's axes).
+// Then `Point2::value_cmp` is new.
 //! Two-dimensional vectors and points ([`Vec2`] / [`Point2`]), usually surface
 //! parameters `(u, v)`: arithmetic, lengths, distances, unitizing, rotation and angles.
 //!
@@ -75,6 +76,7 @@
 
 use core::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
+use crate::angle::wrap_angle;
 use crate::error::Result;
 use crate::math::{EFF_ZERO, EFF_ZERO_SQ, PI, Vec3};
 
@@ -324,7 +326,7 @@ impl Vec2 {
             return None;
         }
         if (len_sq - 1.0).abs() > EFF_ZERO_SQ {
-            let (x, y) = crate::fmath::unit2(self.x, self.y);
+            let (x, y) = scx_fmath::internal::unit2(self.x, self.y);
             return Some(UnitVec2(Self::new(x, y)));
         }
         Some(UnitVec2(self))
@@ -341,7 +343,7 @@ impl Vec2 {
         if !self.is_finite() || self == Self::ZERO {
             return None;
         }
-        let (x, y) = crate::fmath::unit2(self.x, self.y);
+        let (x, y) = scx_fmath::internal::unit2(self.x, self.y);
         Some((self.length(), UnitVec2(Self::new(x, y))))
     }
 
@@ -358,11 +360,16 @@ impl Vec2 {
         Self::new(-self.y, self.x)
     }
 
-    /// The angle of the vector counter-clockwise from X, in radians from -pi to pi:
-    /// [`fmath::atan2`](crate::fmath::atan2)`(y, x)`. 0 for the zero vector (atan2's rule).
+    /// The angle of the vector counter-clockwise from X, in radians in `(-pi, pi]`:
+    /// [`fmath::atan2`](crate::fmath::atan2)`(y, x)` with -pi as pi ([`wrap_angle`]). 0 for the
+    /// zero vector. The signs of zeros make no difference to it.
     #[must_use]
     pub fn angle(self) -> f64 {
-        crate::fmath::atan2(self.y, self.x)
+        // atan2 gives the zero vector 0, pi or -pi, by the signs of its zeros
+        if self == Self::ZERO {
+            return 0.0;
+        }
+        wrap_angle(crate::fmath::atan2(self.y, self.x))
     }
 
     /// Whether both components are finite.
@@ -527,6 +534,14 @@ impl Point2 {
     #[must_use]
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
+    }
+
+    /// The order of places: by `x`, then by `y`, each by [`value_cmp`](crate::value_cmp), so equal
+    /// points are level whatever the signs of their zeros. Not upstream.
+    #[must_use]
+    #[inline]
+    pub fn value_cmp(self, o: Self) -> core::cmp::Ordering {
+        crate::value_cmp(self.x, o.x).then_with(|| crate::value_cmp(self.y, o.y))
     }
 
     /// Upstream's tolerant equality (`operator==`) on points, as [`Vec2::approx_eq`].
@@ -768,8 +783,6 @@ mod tests {
         assert_eq!(Vec2::X.angle(), 0.0);
         assert_eq!(Vec2::Y.angle(), PI / 2.0);
         assert_eq!(Vec2::new(-1.0, 0.0).angle(), PI);
-        assert_eq!(Vec2::new(-1.0, -0.0).angle(), -PI);
-        assert_eq!(Vec2::ZERO.angle(), 0.0);
         assert!(close(Vec2::new(1.0, -1.0).angle(), -PI / 4.0));
         for k in -8..=8 {
             let t = f64::from(k) * 0.37;
@@ -791,6 +804,24 @@ mod tests {
         assert_eq!(p.lerp(q, 1.0), q);
         assert_eq!(p.lerp(q, 0.25), Point2::new(2.0, 1.0));
         assert!(p.is_finite() && !Point2::new(f64::INFINITY, 0.0).is_finite());
+    }
+
+    #[test]
+    fn a_direction_has_one_angle_whatever_the_signs_of_its_zeros() {
+        for zero in [0.0, -0.0] {
+            assert_eq!(Vec2::new(-1.0, zero).angle(), PI);
+            assert_eq!(Vec2::new(1.0, zero).angle(), 0.0);
+            assert_eq!(Vec2::new(zero, 1.0).angle(), PI / 2.0);
+            assert_eq!(Vec2::new(zero, -1.0).angle(), -PI / 2.0);
+            // no direction at all
+            for x in [0.0, -0.0] {
+                assert_eq!(Vec2::new(x, zero).angle(), 0.0, "{x:?} {zero:?}");
+            }
+        }
+        // just past the half turn the angle starts again near -pi
+        let past = Vec2::new(-1.0, -1e-15).angle();
+        assert!(past > -PI && past < -PI + 1e-14);
+        assert!(Vec2::new(-1.0, f64::NAN).angle().is_nan());
     }
 
     #[test]

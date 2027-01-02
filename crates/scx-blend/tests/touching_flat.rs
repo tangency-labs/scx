@@ -18,7 +18,7 @@
 use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, RegionId, ShellRecord, VertexRecord};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::Proofs;
@@ -507,4 +507,28 @@ fn a_bar_in_the_corner_of_the_flat_and_the_top_stays() {
     );
     let edges = rim_and_outline(&body, 50.0);
     rounds_to(&body, &edges, [50.0, 5.0], vol(&body) - taken, "bar");
+}
+
+/// A lone vertex over the top, where the cone would go on and the outline's round takes the space: it
+/// is no part of the body and stays, and the body is the one without it.
+#[test]
+fn a_lone_vertex_in_the_space_the_rounds_take_stays() {
+    let d = 49.0;
+    let plain = cone_cut_at(d);
+    let at = Point3::new(8.5, 48.95, 100.5);
+    let mut draft = plain.edit();
+    let v = draft.add_vertex(VertexRecord::new(at)).unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.lone_vertices.push(v);
+    draft.add_shell(shell).unwrap();
+    let body = draft.finish(&Document::default()).unwrap().0;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let of = |b: &Brep| round(b, rim_and_outline(b, d), 2.0, proofs).unwrap();
+        let (without, made) = (of(&plain), of(&body));
+        let out = &made.done.body;
+        let lone = out.shells().flat_map(scx_brep::Shell::lone_vertices);
+        assert_eq!(lone.map(scx_brep::Vertex::point).collect::<Vec<_>>(), [at]);
+        assert_eq!(vol(out).to_bits(), vol(&without.done.body).to_bits());
+        assert_eq!(out.faces().len(), without.done.body.faces().len());
+    }
 }

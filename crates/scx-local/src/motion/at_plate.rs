@@ -28,8 +28,7 @@ use super::cap::{Near, clipped, past, used_up};
 use super::unread::step;
 use super::{
     Affine, BTreeSet, Brep, Cx, Done, FaceId, LocalDefect, LocalError, LocalRefusal, Motion,
-    MoveUnsupported, Moved, Point3, Report, Surface, Sweep, Swept, Vec3, Walls, met_around, swept,
-    told,
+    MoveUnsupported, Moved, Point3, Report, Surface, Sweep, Swept, Vec3, met_around, swept, told,
 };
 use crate::loops::{flat_face_by, flat_net};
 use crate::swept::Search;
@@ -471,6 +470,9 @@ fn on_budget(
         (Tilt::Draft, AtPlate::AsBefore) => AtPlate::Stop,
         (_, mode) => mode,
     };
+    // Keep the plain move for a corner cut. Only a stop that runs out on a side needs the oblique
+    // clip: a turn as before keeps the body it had, though the two share a path below.
+    let allow_askew = mode == AtPlate::Stop && found.reach == Reach::Under && !found.sides_keep;
     // How far the top goes up, over all of it. One that sinks as a whole has its space.
     let rise = heights(top, (at, out), (o, n), &mut pay)?;
     let sinks = rise.is_none_or(|[_, most]| most < -zone);
@@ -489,7 +491,16 @@ fn on_budget(
     }
     // At the plate's face itself the two choices are one.
     if mode == AtPlate::Stop || found.reach == Reach::Open {
-        let done = clipped(body, cap, target, Near::Boss, cx, budget)?;
+        let done = if let Some(whole) = &found.whole {
+            let near = Near::Boss {
+                deck: whole.deck,
+                foot: whole.foot,
+                allow_askew,
+            };
+            clipped(body, cap, target, near, cx, budget)?
+        } else {
+            None
+        };
         return Ok(match done {
             Some(done) => made(done),
             None if mode == AtPlate::Stop => Tilted::Stopping(cap),
@@ -519,7 +530,7 @@ fn on_budget(
 }
 
 /// The plane a new surface is, or that its net lies within `tol` of, the net's points paid for.
-pub(super) fn plane_by(
+pub(crate) fn plane_by(
     s: &Surface,
     tol: f64,
     pay: &mut impl FnMut(u64) -> Result<(), LocalError>,
@@ -616,7 +627,7 @@ fn cut_in(
         }
         let given = (&[cap][..], with, BTreeSet::from([cap]));
         let still = BTreeSet::new();
-        let how = (Sweep::Alone, &still, AtPlate::CutIn, Walls::OwnCurve);
+        let how = (Sweep::Alone, &still, AtPlate::CutIn);
         step(
             budget,
             cx,

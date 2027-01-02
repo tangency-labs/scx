@@ -759,6 +759,17 @@ fn a_long_chain_of_placements_is_followed_without_recursion() {
     let (out, refused) = only(&r);
     assert!(refused.is_empty(), "{refused:?}");
     assert!((volume(&out.as_ref().unwrap().body) - 1.0).abs() < 1e-12);
+
+    // The chain is paid from the region's budget: one that does not reach its end is no reason to
+    // refuse the face and to read the rest as a sheet.
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(n / 2));
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let r = read(&m, Gaps::Closing, &mut cx).unwrap();
+    let (out, refused) = only(&r);
+    assert!(refused.is_empty(), "{refused:?}");
+    let why = out.as_ref().expect_err("half of the chain").kind();
+    assert_eq!(why, ErrorKind::Exhausted);
 }
 
 /// The tetrahedron (0,0,0), (1,0,0), (0,1,0), (0,0,1) with its apex split in two at `gap` mm
@@ -1109,50 +1120,6 @@ fn a_two_point_degree_one_edge_is_its_segment_whatever_the_weights() {
             "{weights:?}"
         );
     }
-}
-
-/// What the model can say and this reader cannot take yet (PF10818) refuses its face by the name
-/// of what it is, and is not read as something less: the net of a line, circle or ellipse, and a
-/// pcurve of points multiplied by their weights.
-#[test]
-fn a_form_and_a_weighted_pcurve_are_refused_by_name() {
-    let refused = |m: &Model| {
-        let r = read_model(m, Gaps::Closing);
-        let (_, refused) = only(&r);
-        assert!(!refused.is_empty());
-        refused.iter().map(|f| f.cause.clone()).collect::<Vec<_>>()
-    };
-    let cause = |kind, id: &str, name: &str| Cause::Unsupported {
-        kind,
-        id: id.into(),
-        name: name.into(),
-    };
-    let mut m = box_with_a_weighted_edge(None);
-    let n = m.curves.last_mut().unwrap();
-    let CurveCarrier::Nurbs(net) = n.carrier.clone() else {
-        panic!("not a NURBS curve");
-    };
-    n.carrier = CurveCarrier::Form(Box::new(scx_cadir::definition::CurveForm {
-        exact: "line".into(),
-        net,
-        weighted: false,
-        within: None,
-    }));
-    let form = cause(Kind::Curve, "n", "NURBS form of a line, circle or ellipse");
-    assert!(refused(&m).iter().all(|c| *c == form));
-
-    let mut m = box_with_a_weighted_edge(None);
-    let id = m.coedges[0].id.clone();
-    m.coedges[0].pcurve = Some(scx_cadir::Pcurve::NurbsWeighted(scx_cadir::NurbsPcurve {
-        degree: 1,
-        knots: vec![0.0, 0.0, 1.0, 1.0],
-        points: vec![[0.0, 0.0], [2.0, 0.0]],
-        weights: Some(vec![1.0, 2.0]),
-    }));
-    assert_eq!(
-        refused(&m),
-        [cause(Kind::Coedge, &id, "NURBS pcurve of weighted points")]
-    );
 }
 
 /// The box of [`box_with_a_weighted_edge`] with that edge the rational quadratic through

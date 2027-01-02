@@ -15,7 +15,8 @@
 //! - it is tangent to the moved face along a rail of its own, and to another face, its wall, along
 //!   another. One that rests on a sharp edge, or whose other side is parallel to the moved
 //!   face (a slot's round end) or a curved wall along the round (a drawn profile's next arc) is no round
-//!   between two walls, and is met as before.
+//!   between two walls, and is met as before. One that runs into a round bent the other way is
+//!   [`super::s_foot`]'s.
 //!
 //! What a round runs into goes along too where it is tangent to it and the map would move it off
 //! its own surface: the ball in a corner, the round of the next edge.
@@ -35,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along, tangent_as_stored};
-use scx_boolean::{BooleanError, with_analytics};
+use scx_boolean::{BooleanError, with_rounds};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Circle, Curve, Curve2, CurveError};
@@ -89,7 +90,7 @@ pub(super) struct Slid {
 ///
 /// perf: one unit for each use of a moved flat face and each fin across it, and where a curved face
 /// is among them for each edge of its outline; then the tangency of each edge between the two. A body
-/// with a net there, or beside that face, is read as its planes and cylinders first, for the answer
+/// with a net there, or beside that face, is read as its planes, cylinders and tori first, for the answer
 /// alone.
 ///
 /// # Errors
@@ -122,24 +123,26 @@ pub(super) fn foot(
         return Ok(None);
     }
     // The wall a round rests on may be a net too, beside a moved plane that is none.
-    let mut nets = beside.keys().any(|&(m, r)| net(m) || net(r));
+    let mut nets: BTreeSet<FaceId> = beside.keys().flat_map(|&(m, r)| [m, r]).collect();
+    nets.retain(|&f| net(f));
     let curved: BTreeSet<FaceId> = beside.keys().map(|k| k.1).filter(|&r| !flat(r)).collect();
     for r in curved {
         for u in body.face(r).ok_or_else(|| absent(r.into()))?.uses() {
-            if nets {
-                break;
-            }
             pay(budget, cx.stop)?;
-            nets = fins(&u.edge(), budget, cx.stop)?.into_iter().any(net);
+            let across = fins(&u.edge(), budget, cx.stop)?;
+            nets.extend(across.into_iter().filter(|&f| net(f)));
         }
     }
-    let read = if nets {
-        with_analytics(body, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| match e {
-            BooleanError::Cancelled => LocalError::Stopped,
-            e => LocalError::Boolean(e),
-        })?
-    } else {
+    // A round about an axis is a torus, which only the reading for rounds writes as one (#3891).
+    let read = if nets.is_empty() {
         None
+    } else {
+        with_rounds(body, &nets, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(
+            |e| match e {
+                BooleanError::Cancelled => LocalError::Stopped,
+                e => LocalError::Boolean(e),
+            },
+        )?
     };
     let mut at = Reading::new(read.as_ref().unwrap_or(body), budget, cx);
     let zone = body.resolution().zone().mm();
@@ -197,6 +200,34 @@ pub(super) fn foot(
         slid: by.zip(still).map(|(by, still)| Slid { still, by }),
         read,
     }))
+}
+
+/// Whether each of `rounds`, tangent to one of the flats `moved`, rises from it on its outer side: it stands in
+/// an inside corner, not on an outside edge.
+pub(super) fn all_inside(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    rounds: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, LocalError> {
+    let mut at = Reading::new(body, budget, cx);
+    for &m in moved {
+        pay(at.budget, cx.stop)?;
+        let (Surface::Plane(p), Some(out)) = (at.surface(m)?, out_side(body, m)?) else {
+            return Ok(false);
+        };
+        let n = p.frame().z().as_vec() * out;
+        let outline = at.outline(m)?;
+        let mut asked = BTreeSet::new();
+        for &r in outline.sides.iter().flat_map(|s| &s.fins) {
+            pay(at.budget, cx.stop)?;
+            if rounds.contains(&r) && asked.insert(r) && !at.above(r, p.frame().origin(), n)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether every face of `faces` is the floor of a pocket: each face beside it rises from it on its outer

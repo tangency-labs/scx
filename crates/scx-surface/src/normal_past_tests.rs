@@ -17,7 +17,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::{Ask, Cell, NormalPast, Trim, half_sum};
+use super::{Ask, Cell, Free, NormalPast, PaidTrim, Trim, half_sum};
 use crate::{Cylinder, Sphere, Surface, SurfaceError};
 
 /// `0.01` degrees.
@@ -242,6 +242,77 @@ fn the_round_kinds_answer_by_their_own_ranges() {
     assert!(matches!(spent, Err(SurfaceError::Exhausted(_))));
 }
 
+/// A paid trim's answers come from the walk's own balance: the net's knots and points, a unit a cell and
+/// three an answer, spent on one less, wherever that ends.
+#[test]
+fn a_trim_is_paid_from_the_walks_balance() {
+    struct Dear(Within, u64);
+    fn three(budget: &mut Budget, stop: &Stop) -> Result<(), SurfaceError> {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(3).map_err(SurfaceError::Exhausted)
+    }
+    impl Dear {
+        fn paid(&mut self, r: Result<(), SurfaceError>) -> Result<&mut Within, SurfaceError> {
+            r?;
+            self.1 += 1;
+            Ok(&mut self.0)
+        }
+    }
+    impl PaidTrim for Dear {
+        fn is_off(
+            &mut self,
+            cell: Extent2d,
+            budget: &mut Budget,
+            stop: &Stop,
+        ) -> Result<bool, SurfaceError> {
+            let paid = three(budget, stop);
+            Ok(self.paid(paid)?.is_off(cell))
+        }
+        fn is_inside(
+            &mut self,
+            uv: Point2,
+            budget: &mut Budget,
+            stop: &Stop,
+        ) -> Result<bool, SurfaceError> {
+            let paid = three(budget, stop);
+            Ok(self.paid(paid)?.is_inside(uv))
+        }
+    }
+    let s = net(&[
+        vec![[0.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+        vec![[10.0, 0.0, 0.0], [10.0, 10.0, 8.0]],
+    ]);
+    let face = uv(0.1, 0.2, 0.7, 0.9);
+    for angle in [0.1, 0.5, 0.7, 1.5] {
+        let ask = |grant: u64, stop: &Stop| {
+            let mut trim = Dear(Within { face, offered: 0 }, 0);
+            let mut budget = Budget::new(grant);
+            let z = Vec3::Z;
+            let got = s.normal_past_over_paid(UNIT(), z, angle, &mut trim, &mut budget, stop);
+            (got, trim.1, budget.used())
+        };
+        let free = past(&s, UNIT(), face, Vec3::Z, angle);
+        let stop = Stop::new();
+        let (got, answers, all) = ask(u64::MAX, &stop);
+        assert_eq!(got, Ok(free), "{angle}");
+        // eight knots and four points, and no more cells than answers
+        assert!(
+            3 * answers + 12 < all && all <= 4 * answers + 12,
+            "{all} for {answers}"
+        );
+        assert_eq!(ask(all, &stop).0, Ok(free));
+        for grant in 0..all {
+            let got = ask(grant, &stop).0;
+            assert!(
+                matches!(got, Err(SurfaceError::Exhausted(_))),
+                "{grant}: {got:?}"
+            );
+        }
+        stop.set();
+        assert_eq!(ask(u64::MAX, &stop), (Err(SurfaceError::Stopped), 0, 0));
+    }
+}
+
 /// The strip `z = t^2` over `u` in `[1, 1 + 3e]`, three floats' spacing wide, asked up to
 /// `1 + 2e`: past 0.86 radians for `t` in `(0.5813, 2/3)`, where the middle of the span is no
 /// float. No float there is strictly inside the trim, so the answer is `Unknown`, never
@@ -346,7 +417,7 @@ fn a_net_of_many_spans_is_read_as_it_is_charged() {
             None
         };
         let mut trim = Within { face, offered: 0 };
-        let out = s.past_on(&spans, &ask, &mut form, &mut trim, budget, stop);
+        let out = s.past_on(&spans, &ask, &mut form, &mut Free(&mut trim), budget, stop);
         (out, made)
     };
     let all = uv(0.0, 0.0, 200.0, 200.0);

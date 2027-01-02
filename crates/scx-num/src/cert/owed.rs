@@ -6,7 +6,7 @@
 // `bound(in_place)` or `bound(rerun)` for a bound site (`Basis::Deferred`: F4 proves it on the
 // body as built, or only a re-run settles it), `decision` for a decision site
 // (`Basis::Decided`). A line with no class does not build. A new kind is a new last line and a
-// new doc file; its code is the record byte the coordinator gives it ("Owed 117"), never reused. Git merges this file
+// new doc file; its code is the number the coordinator gives it ("Owed 300"), up to 65535, never reused. Git merges this file
 // as a union of lines (`.gitattributes`), so keep every entry on one line and change nothing
 // else here: an edited line merged against another edit keeps both and fails to build.
 owed_kinds! {
@@ -195,6 +195,7 @@ owed_kinds! {
     OwnEdgeCross = 66, "own_edge_cross", "none", decision;
     ChamferAlong = 67, "chamfer_along", "none", pending;
     KeptSpan = 240, "kept_span", "none", pending;
+    RailWayRound = 140, "rail_way_round", "none", pending;
     StationAxis = 72, "station_axis", "crates/kernel-solidcore/src/loft_rails.rs::unfolded", pending;
     TraceAlongKnot = 19, "trace_along_knot", "solidcore::blend::fillet_section::station::feet_on_knots", pending;
     WallReading = 207, "wall_reading", "solidcore::query::offset_wall::read_wall", pending;
@@ -259,4 +260,8 @@ owed_kinds! {
     SetsTouch = 235, "sets_touch", "none", pending;
     RoundWidth = 126, "round_width", "none", pending;
     PassedCorner = 239, "passed_corner", "none", pending;
+    InnerMeetings = 182, "inner_meetings", "none", pending;
+    // 8 was MitreNet until December 16, 2026, before the first release: no published file holds it.
+    BaseOrdersNotGiven = 8, "base_orders_not_given", "none", pending;
+    SupportKept = 162, "support_kept", "none", pending;
 }

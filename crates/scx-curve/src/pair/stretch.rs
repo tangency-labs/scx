@@ -54,7 +54,7 @@ use scx_num::vector3d::Point3;
 use super::diff::{self, Dual2, derivs3};
 use super::{
     POLISH_STEPS, PairEquations, PairZero, Result, Seen, Sys, compared, cross, diameter, dot,
-    extents, grouped, holds_zero, ivl3, meet, pt, square, square_pair, sub, sum_sq, vc,
+    extents, grouped, holds_zero, ivl3, meet, pt, square_pair, sub, sum_sq, vc,
 };
 
 /// The steps an end of a stretch is enclosed in, at most: each at least halves what is left, and
@@ -217,7 +217,7 @@ fn bend(g: [Dual2; 2], by_s: bool, first: bool) -> Ivl {
     let (hu, hv, huu, huv, hvv) = parts(h);
     let (_, kv, kuu, kuv, kvv) = parts(k);
     let vp = hu.div_ulp(hv).times_point(-1.0);
-    let vp2 = square(vp);
+    let vp2 = vp.square_ulp();
     let vpp = huu
         .add_ulp(huv.mul_ulp(vp).times_point(2.0))
         .add_ulp(hvv.mul_ulp(vp2))
@@ -387,7 +387,7 @@ fn along(
         let slope = kum.sub_ulp(kvm.mul_ulp(hum.div_ulp(hvm)));
         let taylor = other.add_ulp(slope.mul_ulp(du)).add_ulp(
             sys.curvature(boxed, by_s, first)
-                .mul_ulp(square(du))
+                .mul_ulp(du.square_ulp())
                 .times_point(0.5),
         );
         if !within(meet(bound, taylor)) {

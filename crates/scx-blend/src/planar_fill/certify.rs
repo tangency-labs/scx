@@ -231,15 +231,19 @@ pub(crate) fn certified_convex_ending(
         } else {
             return Ok(false);
         };
-        let disc = l
-            .mul(&n)
-            .and_then(|ln| ln.add_scaled(&m.mul(&m)?, -1.0))
-            .map_err(algebra)?;
-        for check in [l.scale(sign), n.scale(sign), disc] {
+        for check in [l.scale(sign), n.scale(sign)] {
             let eps = 1.0e-12 * check.f.max_abs_coefficient();
             if check.nonneg(eps, DEPTH) != Nonneg::Proved {
                 return Ok(false);
             }
+        }
+        let disc = l
+            .mul(&n)
+            .and_then(|ln| ln.add_scaled(&m.mul(&m)?, -1.0))
+            .map_err(algebra)?;
+        let eps = 1.0e-12 * disc.f.max_abs_coefficient();
+        if disc.nonneg(eps, DEPTH) != Nonneg::Proved {
+            return Ok(false);
         }
     }
     Ok(true)

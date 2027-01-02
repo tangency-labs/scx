@@ -402,8 +402,44 @@ fn a_dense_rim_of_a_flat_net_is_paid_for_as_it_is_read() {
             });
             (paid, flat.unwrap())
         };
-        let (paid, (_, normal, past)) = count();
+        // A support proof can leave the boundary unread. Stop on the first
+        // enclosure, after the stored uses, without filling a cold cache.
+        let warm = face.uv_box_is_read();
+        let uses = face.uses().count();
+        let mut calls = 0;
+        let interrupted = face.outward_flat_by(|_| {
+            calls += 1;
+            if calls > uses { Err(()) } else { Ok(()) }
+        });
+        assert_eq!(interrupted.err(), Some(()));
+        assert_eq!(face.uv_box_is_read(), warm);
+
+        let (first, answer) = count();
+        let (_, normal, past) = answer;
         assert!((normal - Vec3::Z).length() < 1e-9 && past > 0.0);
+        assert!(first.iter().all(|&n| n < 2_000), "{first:?}");
+        assert!(face.uv_box_is_read());
+
+        // Face::uv_box_by charges each enclosure on a cold read and the
+        // same work in one call on reuse. Only that block may coalesce.
+        let (paid, repeated) = count();
+        assert_eq!(repeated, answer);
+        let mut box_work = Vec::new();
+        let Ok(_) = face.uv_box_by(|n| {
+            box_work.push(n);
+            Ok::<_, core::convert::Infallible>(())
+        });
+        let (before, after) = paid.split_at(uses);
+        let (whole, tail) = after.split_first().unwrap();
+        assert_eq!(box_work, [*whole]);
+        let (start, rest) = first.split_at(uses);
+        let (parts, end) = rest.split_at(rest.len() - tail.len());
+        assert_eq!(start, before);
+        assert_eq!(parts.iter().sum::<u64>(), *whole);
+        assert_eq!(end, tail);
+        if warm {
+            assert_eq!(first, paid);
+        }
         assert!(paid.iter().all(|&n| n < 2_000), "{paid:?}");
         assert_eq!(count().0, paid);
         let rim: u64 = paid.iter().sum();
@@ -1035,4 +1071,136 @@ fn a_foot_on_the_rim_of_a_net_is_no_measured_miss() {
         });
         assert_eq!(told, [Some(true), Some(false), None]);
     });
+}
+
+/// A hole with `n` flat walls under a chamfer, its floor raised past the rim: the chamfer is named. The reading grows
+/// with the walls and no faster. One unit short of what it needs it ends as spent, and a set stop as stopped.
+#[test]
+fn a_floor_out_over_a_slope_is_read_on_the_budget() {
+    let work = [64, 256].map(|n| {
+        with_cx(|cx| {
+            let block = between([0.; 3], [40., 40., 20.], cx);
+            let section = [[30., 20.], [40., 10.], [45., 10.], [45., 20.]];
+            let at = |y: f64| section.map(|[x, z]| Point3::new(x, y, z));
+            let corners: Vec<Point3> = at(-1.).into_iter().chain(at(41.)).collect();
+            let mut rings = vec![vec![0, 1, 2, 3], vec![7, 6, 5, 4]];
+            rings.extend((0..4).map(|i| vec![4 + i, 4 + (i + 1) % 4, (i + 1) % 4, i]));
+            let off = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
+            let all = boolean(&block, &off, BooleanOp::Subtract, cx).unwrap().body;
+            let hole = prism(n, [32., 20.], 5., 6., 30., cx);
+            let body = boolean(&all, &hole, BooleanOp::Subtract, cx).unwrap().body;
+            let (floor, slope) = (
+                facing(&body, Vec3::Z, 6.),
+                facing(&body, Vec3::new(1., 0., 1.), 10.),
+            );
+            let made = move_faces(&body, &[floor], Motion::Translate(Vec3::Z * 10.), cx).unwrap();
+            let read = |budget: &mut Budget, stop: &Stop| {
+                let meter = &mut Meter::new(budget, stop);
+                let goes = Goes::By(Vec3::Z * 10.);
+                let end = End::of(&body, floor, &goes, meter)?.unwrap();
+                let mut over = BTreeSet::new();
+                end.stands_over(
+                    &BTreeSet::from([floor]),
+                    &made,
+                    &mut None,
+                    None,
+                    meter,
+                    |f| {
+                        over.insert(f);
+                    },
+                )?;
+                Ok(over)
+            };
+            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+            let over: Result<_, LocalError> = read(&mut all, &stop);
+            assert_eq!(over.unwrap(), BTreeSet::from([Some(slope)]));
+            let work = all.used();
+            assert!(read(&mut Budget::new(work), &stop).is_ok());
+            for short in [0, work / 2, work - 1] {
+                assert!(spent(&read(&mut Budget::new(short), &stop).unwrap_err()));
+            }
+            let set = Stop::new();
+            set.set();
+            let stopped = read(&mut Budget::unlimited(), &set);
+            assert!(matches!(stopped, Err(LocalError::Stopped)));
+            work
+        })
+    });
+    assert!(work[1] <= 5 * work[0], "{work:?}");
+}
+
+/// `n` square holes in a row across a step from 18 down to 14, their floors raised in one call to 19, where they have come
+/// out whole: each names the lower level. What became of the body's faces is read once for all, so four
+/// times the holes is four times the work. One unit short ends as spent, and a stop on the way as stopped.
+#[test]
+fn floors_raised_together_share_one_reading_of_the_body() {
+    let work = [4, 16].map(|n| {
+        with_cx(|cx| {
+            let long = 4. * n as f64;
+            let section = [
+                [0., 0.],
+                [16., 0.],
+                [16., 14.],
+                [8., 14.],
+                [8., 18.],
+                [0., 18.],
+            ];
+            let at = |y: f64| section.map(|[x, z]| Point3::new(x, y, z));
+            let corners: Vec<Point3> = at(0.).into_iter().chain(at(long)).collect();
+            let mut rings = vec![(0..6).collect::<Vec<_>>(), (6..12).rev().collect()];
+            rings.extend((0..6).map(|i| vec![6 + i, 6 + (i + 1) % 6, (i + 1) % 6, i]));
+            let mut body = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
+            for i in 0..n {
+                let hole = prism(4, [8.3, 4. * i as f64 + 2.], 1., 6., 30., cx);
+                body = boolean(&body, &hole, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            let floors: BTreeSet<FaceId> = (body.faces())
+                .filter(|f| {
+                    f.outward_flat()
+                        .is_some_and(|(q, m)| m.z > 0.9 && (q.z - 6.).abs() < 1e-9)
+                })
+                .map(Face::id)
+                .collect();
+            assert_eq!(floors.len(), n);
+            let level = facing(&body, Vec3::Z, 14.);
+            let asked: Vec<FaceId> = floors.iter().copied().collect();
+            let made = move_faces(&body, &asked, Motion::Translate(Vec3::Z * 13.), cx).unwrap();
+            let read = |grant: u64, stop_after: Option<u64>| {
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut meter = Meter::new(&mut budget, &stop);
+                meter.stop_after = stop_after;
+                let (mut went, mut over) = (None, BTreeSet::new());
+                let mut all = || -> Result<(), LocalError> {
+                    for &floor in &floors {
+                        let end = End::of(&body, floor, &Goes::By(Vec3::Z * 13.), &mut meter)?;
+                        end.unwrap().stands_over(
+                            &floors,
+                            &made,
+                            &mut went,
+                            None,
+                            &mut meter,
+                            |f| {
+                                over.insert((floor, f));
+                            },
+                        )?;
+                    }
+                    Ok(())
+                };
+                let done = all();
+                (done.map(|()| over), budget.used())
+            };
+            let (over, work) = read(u64::MAX, None);
+            let want: BTreeSet<_> = floors.iter().map(|&f| (f, Some(level))).collect();
+            assert_eq!(over.unwrap(), want);
+            assert!(read(work, None).0.is_ok());
+            assert!(spent(&read(work - 1, None).0.unwrap_err()));
+            for after in [1, work / 3, work / 2] {
+                let (stopped, used) = read(u64::MAX, Some(after));
+                assert!(matches!(stopped, Err(LocalError::Stopped)), "{after}");
+                assert!(used < work, "{after}: {used} of {work}");
+            }
+            work
+        })
+    });
+    assert!(work[1] <= 5 * work[0], "{work:?}");
 }

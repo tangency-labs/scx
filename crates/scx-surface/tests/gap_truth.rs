@@ -30,8 +30,8 @@ use scx_nurbs::KnotVector;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Bracket, GapError, Plane, Short, Surface, curve_surface_gap, curve_surface_gap_then,
-    pcurve_edge_gap, pcurve_of,
+    Aim, Bracket, GapError, Plane, Short, Surface, Torus, curve_surface_gap,
+    curve_surface_gap_then, pcurve_edge_gap, pcurve_of,
 };
 
 const W: f64 = 1e-9;
@@ -946,12 +946,13 @@ fn a_gap_past_its_allowance_far_out_is_still_found_past_it() {
 
 /// PF10652: where rounding keeps the points straddling the allowance the pair stays undecided,
 /// and says so for little more work than the search does by itself. A stop set before is a stop.
+/// The circle is as large as it is far, so no move to the origin takes its rounding away.
 #[test]
 fn a_gap_rounding_cannot_decide_ends_undecided_soon() {
-    let f = leaning(1e7);
+    let f = leaning(0.0);
     let (allowance, width) = (1e-5, 1e-12);
     let aim = Aim::Decide { allowance, width };
-    let (got, used) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &Stop::new());
+    let (got, used) = line_over_circle(&f, [1e7, 5e-4, 1e-5], aim, 1_000_000, &Stop::new());
     let why = |g| match g {
         Err(GapError::Undecided { why, .. }) => why,
         g => panic!("{g:?}"),
@@ -960,8 +961,23 @@ fn a_gap_rounding_cannot_decide_ends_undecided_soon() {
     assert!(used < 20_000, "{used}");
     let stop = Stop::new();
     stop.set();
-    let (got, _) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 1_000_000, &stop);
+    let (got, _) = line_over_circle(&f, [1e7, 5e-4, 1e-5], aim, 1_000_000, &stop);
     assert_eq!(why(got), Short::Stopped);
+}
+
+/// #4074: a small pair 10,000,000 mm out is decided as it is stored. Its height is 5.8e-11 under the
+/// allowance and the line's far end 2.5e-7 outside the circle: 1.000305602337e-5 apart, by the
+/// stored numbers in 50 digits.
+#[test]
+fn a_small_pair_far_out_is_decided_as_stored() {
+    let (allowance, width) = (1e-5, 1e-12);
+    let aim = Aim::Decide { allowance, width };
+    let f = leaning(1e7);
+    let (got, used) = line_over_circle(&f, [0.5, 5e-4, 1e-5], aim, 20_000, &Stop::new());
+    let b = got.unwrap_or_else(|e| panic!("{used}: {e:?}"));
+    assert_eq!(b.exceeds(allowance), Some(true), "{b:?}");
+    let truth = 1.000_305_602_337e-5;
+    assert!(b.lower() <= truth && truth <= b.upper(), "{b:?}");
 }
 
 /// PF10652: the search keeps a bracket as narrow as asked while it looks for a lower end past
@@ -1000,4 +1016,134 @@ fn an_answer_uses_no_more_work_than_granted() {
         "{got:?}"
     );
     assert!(used > no);
+}
+
+/// The arc of a radius `r` about the axis of `f`, `z` up it and `off` along its x, over three
+/// radians, as a spline.
+fn spline_ring(f: &Frame, r: f64, z: f64, off: f64) -> (Curve, Extent1d) {
+    let f = Frame::new(at(f, off, 0.0, z), *f.z(), *f.x()).unwrap();
+    let ring = Curve::from(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ring.nurbs_over(over(0.0, 3.0)).unwrap();
+    let o = n.domain();
+    (Curve::from(n), o)
+}
+
+/// The ring `major` about the axis of `f`, its tube `minor`.
+fn thin_ring(f: &Frame, major: f64, minor: f64) -> Surface {
+    let [major, minor] = [major, minor].map(Length::from_mm);
+    Surface::from(Torus::new(*f, major, minor, Sense::Forward).unwrap())
+}
+
+/// A spline arc that lies on a thin tube, along its inner, outer and top lines and between them, is
+/// decided within the zone for little work: a wall of 0.002 on a STEP body's edge took over
+/// 400,000 units for each of its two sides, and a tube of 0.02 over 130,000. So is one 3e-6 off
+/// it.
+#[test]
+fn a_spline_arc_on_a_thin_tube_is_soon_told_to_lie_on_it() {
+    let f = tilted();
+    let aim = Aim::Decide {
+        allowance: 1e-5,
+        width: 5e-6,
+    };
+    for (minor, most) in [(0.02, 10_000), (0.002, 10_000)] {
+        for (x, z) in [(-1.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-0.6, 0.8)] {
+            for (out, truth) in [(0.0, 0.0), (3e-6, 3e-6)] {
+                let by = minor + out;
+                let (c, o) = spline_ring(&f, 3.0 + x * by, z * by, 0.0);
+                let mut budget = Budget::new(most);
+                let s = thin_ring(&f, 3.0, minor);
+                let at = format!("tube {minor}, side ({x}, {z}), {out} off");
+                let b = curve_surface_gap(&c, &o, &s, aim, &mut budget, &Stop::new())
+                    .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                encloses(b, truth, &at);
+                assert_eq!(b.exceeds(1e-5), Some(false), "{at}: {b:?}");
+            }
+        }
+    }
+}
+
+/// A spline arc off a thin tube, all along it or most of all at the start of a shifted ring, is as
+/// far off as the closed form says. An arc along the tube's middle is the tube's radius off.
+#[test]
+fn a_spline_arc_off_a_thin_tube_is_its_distance() {
+    let f = tilted();
+    for minor in [0.02, 0.002] {
+        let s = thin_ring(&f, 3.0 + minor, minor);
+        let far = |r: f64, z: f64| (fmath::hypot(r - 3.0 - minor, z) - minor).abs();
+        // shifted by e along x, `rho` runs from 3 + e at the arc's start to about 3 - e at its end:
+        // rho^2 = 9 + e^2 + 6 e cos t
+        let e = 0.25 * minor;
+        let end = (9.0 + e * e + 6.0 * e * fmath::cos(3.0)).sqrt();
+        for (r, z, off, truth) in [
+            (3.0 - 3e-5, 0.0, 0.0, far(3.0 - 3e-5, 0.0)),
+            (3.0, 0.5 * minor, 0.0, far(3.0, 0.5 * minor)),
+            (3.0, 0.0, e, far(3.0 + e, 0.0).max(far(end, 0.0))),
+            (3.0 + minor, 0.0, 0.0, minor),
+        ] {
+            let (c, o) = spline_ring(&f, r, z, off);
+            let mut budget = Budget::new(10_000);
+            let at = format!("tube {minor}, ring {r} at {z}, shifted {off}");
+            let b = curve_surface_gap(&c, &o, &s, Aim::Width(5e-6), &mut budget, &Stop::new())
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            encloses(b, truth, &at);
+            assert!(b.width() <= 5e-6, "{at}: {b:?}");
+        }
+    }
+}
+
+/// A search takes no more than its budget, whether the budget is too small for two searches of a
+/// thin tube or ends the second: it ends at the budget, with a bracket that a search reached.
+#[test]
+fn a_budget_on_a_thin_tube_is_not_overspent() {
+    let f = tilted();
+    let aim = Aim::Decide {
+        allowance: 1e-5,
+        width: 5e-6,
+    };
+    let s = thin_ring(&f, 3.0, 0.0002);
+    let (c, o) = spline_ring(&f, 3.0 - 0.0002, 0.0, 0.0);
+    for most in [40, 2_000, 4_000] {
+        let mut budget = Budget::new(most);
+        let got = curve_surface_gap(&c, &o, &s, aim, &mut budget, &Stop::new());
+        let Err(GapError::Undecided {
+            reached,
+            why: Short::Exhausted(_),
+        }) = got
+        else {
+            panic!("{most}: {got:?}");
+        };
+        // The unit that did not fit is counted, as a budget counts it.
+        assert_eq!(budget.used(), most + 1, "{most}");
+        encloses(reached, 0.0, &format!("budget {most}"));
+        assert!(reached.upper().is_finite(), "{most}: {reached:?}");
+    }
+}
+
+/// A thin tube asked two questions in one search answers both, the second past the search that
+/// was given up.
+#[test]
+fn a_thin_tube_answers_a_second_question_too() {
+    let f = tilted();
+    let s = thin_ring(&f, 3.0, 0.002);
+    let (c, o) = spline_ring(&f, 3.0 - 0.002 - 3e-6, 0.0, 0.0);
+    let first = Aim::Decide {
+        allowance: 1e-5,
+        width: 5e-6,
+    };
+    let mut budget = Budget::new(100_000);
+    let (a, b) = curve_surface_gap_then(
+        &c,
+        &o,
+        &s,
+        first,
+        Aim::Width(1e-7),
+        |_| true,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    encloses(a, 3e-6, "first");
+    let b = b.expect("asked for");
+    encloses(b, 3e-6, "then");
+    assert!(b.width() <= 1e-7, "{b:?}");
 }

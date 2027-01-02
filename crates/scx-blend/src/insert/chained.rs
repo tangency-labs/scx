@@ -19,6 +19,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find::{join, root};
 use scx_brep::{EdgeId, EdgeUse, FaceRecord, LoopRecord, PaidRegion, UvSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -255,9 +256,7 @@ pub(super) fn unseamed(
         if i == j && ((a1 != b && b1 != a) || (a1 == b && b1 == a)) {
             continue;
         }
-        if let Some(x) = into.get_mut(i.max(j)) {
-            *x = i.min(j);
-        }
+        join(&mut into, i, j);
         // a loop of the seam alone leaves the other's ends to each other
         let joins = match (a1 == a, b1 == b) {
             (true, _) => [(b0, b1); 2],
@@ -296,18 +295,6 @@ pub(super) fn unseamed(
         }
     }
     Ok(out)
-}
-
-/// The loop that loop `i` has gone into.
-fn root(into: &mut [usize], mut i: usize) -> usize {
-    while let Some(&up) = into.get(i).filter(|up| **up != i) {
-        let over = into.get(up).copied().unwrap_or(up);
-        if let Some(x) = into.get_mut(i) {
-            *x = over;
-        }
-        i = over;
-    }
-    i
 }
 
 /// The faces the `loops` bound on `rec`'s surface: each outer loop, in the order given, with the

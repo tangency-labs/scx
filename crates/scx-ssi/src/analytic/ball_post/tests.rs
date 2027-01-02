@@ -264,3 +264,79 @@ fn an_arc_far_along_its_circle_is_cut_only_where_its_parameters_hold_the_places(
     assert_eq!(beside(t, 5e-7), None);
     assert_eq!(beside(1.0, 0.5), Some(1.5));
 }
+
+/// Issue #3734: a ball centred on the post's wall, or a hair to either side, its axis along the
+/// post's or leant with a pole on the wall. The section runs through its poles, and is stated as
+/// closely and along `n_a x n_b` as beside a touch, in a few hundred points at every seam.
+#[test]
+fn a_section_through_a_pole_of_the_ball_is_given_at_every_seam() {
+    let far = Point3::new(300.0, -200.0, 100.0);
+    let slant = Vec3::new(0.48, 0.6, 0.64);
+    for (o, z) in [(Point3::ORIGIN, Vec3::Z), (far, slant)] {
+        for (big, r) in [
+            (5.0, 40.0),
+            (1.0, 8.0),
+            (10.0, 80.0),
+            (6.0, 10.0),
+            (14.0, 5.0),
+        ] {
+            for (off, lean) in [
+                (0.0, 0.0),
+                (1e-7, 0.0),
+                (-1e-7, 0.0),
+                (1.9e-5, 0.0),
+                (-1.9e-5, 0.0),
+                (0.0, 0.4),
+                (1e-5, -0.4),
+            ] {
+                for seam in [0.0, 0.6131, 2.5, 5.5] {
+                    let tag = format!("R {big} r {r} off {off:e} lean {lean} seam {seam} at {o:?}");
+                    // The upper pole stands `off` outside the wall.
+                    let d = r + off + big * fmath::sin(lean);
+                    let mut walls = pair(o, z, [big, r, d - (big - r)], [0.7, seam]);
+                    let (Surface::Sphere(ball), Surface::Cylinder(post)) =
+                        (&walls[0].0, &walls[1].0)
+                    else {
+                        panic!("a ball and a post")
+                    };
+                    let up = *post.frame().z();
+                    let away = post.frame().origin() - o;
+                    let away = away / away.length();
+                    let axis = up * fmath::cos(lean) + away * fmath::sin(lean);
+                    let place = Frame::new(o, axis, up.cross(away)).unwrap();
+                    let ball = Sphere::new(place, ball.radius(), Sense::Forward).unwrap();
+                    walls[0].0 = Surface::Sphere(ball);
+                    let found = curves(&tag, &walls);
+                    assert!(!found.is_empty(), "{tag}");
+                    let mut ends = Vec::new();
+                    let mut points = 0;
+                    for c in &found {
+                        assert!(c.near.mm() <= TOL / 16.0, "{tag}: {:?}", c.near);
+                        if let scx_curve::Curve::Nurbs(n) = &c.curve {
+                            points += n.points().len();
+                        }
+                        let (t0, t1) = (c.span.min(), c.span.max());
+                        ends.push((c.curve.point(t0), c.curve.point(t1)));
+                        let t = t0 + 0.4 * (t1 - t0);
+                        let (p, on) = (c.curve.point(t), c.curve.point(t + 1e-4 * (t1 - t0)));
+                        assert!(across(&walls, p).dot(on - p) > 0.0, "{tag}: backwards");
+                        for i in 0..=1000 {
+                            let p = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 1000.0);
+                            let off = from_section(&walls, p);
+                            assert!(
+                                off <= c.near.mm() * 1.001 + 1e-15 * (big + 400.0),
+                                "{tag}: {off:e}"
+                            );
+                        }
+                    }
+                    assert!(points < 2500, "{tag}: {points} points");
+                    // Every piece goes on where another ends.
+                    for (_, end) in &ends {
+                        let on = ends.iter().any(|(start, _)| start.distance(*end) <= TOL);
+                        assert!(on, "{tag}: open at {end:?}");
+                    }
+                }
+            }
+        }
+    }
+}

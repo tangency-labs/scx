@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Pascal's triangle of binomial coefficients `C(n, k)` in `f64`.
+//! Pascal's triangle of binomial coefficients `C(n, k)` in `f64`, and the product of two
+//! polynomials in Bernstein form, which is read from it ([`bernstein_product`]).
 //!
 //! Lives in `scx-num` (layer 0) so `scx-nurbs`, `scx-algo`, and every geometry crate above them
 //! share one cached table without heap-allocating private Pascal rows per call.
@@ -115,6 +116,40 @@ fn tabled_row(n: usize) -> &'static [f64] {
     }
 }
 
+/// The Bernstein coefficients of the product of the polynomials whose coefficients are `a` (degree
+/// `p`, one less than their number) and `b` (degree `q`): degree `p + q`, each term
+/// `C(p, i) C(q, j) / C(p + q, i + j) a_i b_j` added into the coefficient `i + j` (Farouki and
+/// Rajan, "Algorithms for polynomials in Bernstein form", CAGD 5, 1988).
+///
+/// A term is worked from left to right as it stands here, and the terms are added from the least
+/// `i` up. The binomials and the products of two of them are exact up to `p + q = 56`, so there a
+/// coefficient is off by no more than `gamma(min(p, q) + 3)` of the sum of its terms' sizes, as long
+/// as no step of a term overflows or falls below the least normal number. Past 56 the
+/// binomials are rounded too, and past [`MAX_ROW`] every coefficient is NaN.
+///
+/// Empty where `a` or `b` is: no coefficients are no polynomial. A coefficient that comes to zero
+/// is `0`, never `-0`.
+#[inline]
+#[must_use]
+pub fn bernstein_product(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let (Some(p), Some(q)) = (a.len().checked_sub(1), b.len().checked_sub(1)) else {
+        return Vec::new();
+    };
+    // perf: each row is looked up once, not once a term.
+    let (of_a, of_b, of_both) = (binomials(p), binomials(q), binomials(p + q));
+    if of_both.is_empty() {
+        return vec![f64::NAN; p + q + 1];
+    }
+    let mut out = vec![0.0; p + q + 1];
+    for (i, (x, ci)) in a.iter().zip(of_a).enumerate() {
+        let sums = out.iter_mut().zip(of_both).skip(i);
+        for ((sum, ck), (y, cj)) in sums.zip(b.iter().zip(of_b)) {
+            *sum += ci * cj / ck * x * y;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +233,130 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Whole numbers from -`most` to `most`, the same ones on every run.
+    fn whole_numbers(count: usize, most: i64, seed: &mut u64) -> Vec<i64> {
+        (0..count)
+            .map(|_| {
+                *seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (*seed >> 33) as i64 % (2 * most + 1) - most
+            })
+            .collect()
+    }
+
+    fn doubles(v: &[i64]) -> Vec<f64> {
+        v.iter().map(|&x| x as f64).collect()
+    }
+
+    fn bits(v: &[f64]) -> Vec<u64> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    fn a_product_is_the_polynomials_product_within_its_rounding() {
+        const SCALE: f64 = (1_u64 << 40) as f64;
+        // (1 + t) (3 (1 - t)^2 + 2 t (1 - t) + 5 t^2)
+        let r = bernstein_product(&[1.0, 2.0], &[3.0, 1.0, 5.0]);
+        assert_eq!(r.len(), 4);
+        for (x, y) in r.iter().zip([3.0, 8.0 / 3.0, 3.0, 10.0]) {
+            assert!((x - y).abs() <= 1e-15, "{r:?}");
+        }
+        // Against the exact coefficient: a whole number over `C(p + q, k)`.
+        let mut seed = 1;
+        for p in 0..=14 {
+            for q in 0..=14 {
+                let a = whole_numbers(p + 1, 1 << 16, &mut seed);
+                let b = whole_numbers(q + 1, 1 << 16, &mut seed);
+                let r = bernstein_product(&doubles(&a), &doubles(&b));
+                assert_eq!(r.len(), p + q + 1);
+                let (mut over, mut sizes) = (vec![0_i128; p + q + 1], vec![0_i128; p + q + 1]);
+                for (i, &x) in a.iter().enumerate() {
+                    for (j, &y) in b.iter().enumerate() {
+                        let ways = (binomial(p, i) * binomial(q, j)) as i128;
+                        let term = ways * i128::from(x) * i128::from(y);
+                        over[i + j] += term;
+                        sizes[i + j] += term.abs();
+                    }
+                }
+                let bound = crate::certified::gamma(p.min(q) + 3);
+                for (k, x) in r.iter().enumerate() {
+                    let c = binomial(p + q, k);
+                    let off = (x * SCALE) as i128 * c as i128 - over[k] * SCALE as i128;
+                    // the last term is what the scaled coefficient lost as a whole number
+                    let most = bound * sizes[k] as f64 * SCALE * (1.0 + 1e-9) + c;
+                    assert!(
+                        off.unsigned_abs() as f64 <= most,
+                        "{p} {q} {k}: {off} {most}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_product_is_worked_in_the_order_it_says() {
+        let mut seed = 2;
+        // Across the low rows, the common table and the wide one.
+        for (p, q) in [
+            (0, 0),
+            (1, 1),
+            (3, 2),
+            (5, 4),
+            (5, 5),
+            (9, 9),
+            (31, 31),
+            (200, 90),
+        ] {
+            let mut a = doubles(&whole_numbers(p + 1, 1 << 30, &mut seed));
+            let mut b = doubles(&whole_numbers(q + 1, 1 << 30, &mut seed));
+            for x in &mut a {
+                *x /= 3.0;
+            }
+            for x in &mut b {
+                *x /= 7.0;
+            }
+            let mut want = vec![0.0; p + q + 1];
+            for i in 0..=p {
+                for j in 0..=q {
+                    want[i + j] +=
+                        binomial(p, i) * binomial(q, j) / binomial(p + q, i + j) * a[i] * b[j];
+                }
+            }
+            assert_eq!(bits(&bernstein_product(&a, &b)), bits(&want), "{p} {q}");
+        }
+    }
+
+    #[test]
+    fn a_product_of_nothing_of_zeros_and_of_no_numbers() {
+        assert!(bernstein_product(&[], &[1.0, 2.0]).is_empty());
+        assert!(bernstein_product(&[1.0, 2.0], &[]).is_empty());
+        assert!(bernstein_product(&[], &[]).is_empty());
+        // A constant keeps the other's coefficients.
+        assert_eq!(
+            bernstein_product(&[2.0], &[1.0, 0.1, -3.0]),
+            [2.0, 0.2, -6.0]
+        );
+        // No -0, whatever the zeros' signs.
+        let zeros = bernstein_product(&[-0.0, 0.0, -0.0], &[1.0, -1.0]);
+        assert_eq!(bits(&zeros), [0; 4]);
+        // What is no number, or has no end, stays in the coefficients it is a part of.
+        let r = bernstein_product(&[1.0, f64::NAN], &[1.0, 1.0]);
+        assert!(r[0] == 1.0 && r[1].is_nan() && r[2].is_nan());
+        let r = bernstein_product(&[1.0, f64::INFINITY], &[1.0, -1.0]);
+        assert!(r[0] == 1.0 && r[1] == f64::INFINITY && r[2] == f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn a_product_past_the_table_is_no_number() {
+        let (half, one) = (vec![1.0; MAX_ROW / 2 + 1], [1.0, 1.0]);
+        let widest = bernstein_product(&half, &half);
+        assert_eq!(widest.len(), MAX_ROW + 1);
+        assert!(widest.iter().all(|x| (x - 1.0).abs() < 1e-9));
+        let past = bernstein_product(&widest, &one);
+        assert_eq!(past.len(), MAX_ROW + 2);
+        assert!(past.iter().all(|x| x.is_nan()));
     }
 }

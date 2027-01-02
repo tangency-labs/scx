@@ -28,8 +28,8 @@
 //! not looked at: the error owed is [`Owed::SampledDisplayMesh`].
 
 use core::convert::Infallible;
+
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
 
 use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};
@@ -41,10 +41,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Surface, SurfaceJets};
+use scx_surface::Surface;
 use scx_tess_model::{EdgePolyline, FaceIndex, RefineCap};
 
-use crate::cap::to_segment;
 use crate::curved::{Corners, middle};
 use crate::error::TessError;
 use crate::face::{Capture, plan_run};
@@ -227,6 +226,10 @@ impl Bends {
 /// sample where the surface has no normal (a pole) is skipped. The caller asks [`flat`]
 /// first: a flat net has none.
 pub(crate) fn bends(surface: &Surface, lo: Point2, hi: Point2, (su, sv): (f64, f64)) -> Bends {
+    // Nine by nine tensor grid: every basis row is used in each
+    // direction. The cached reader preserves Surface::jet bitwise.
+    let mut tensor = crate::fast_jet::Tensor::new(surface, SAMPLES as usize);
+    let mut jets = surface.jets::<2>();
     let mut out = Bends::ZERO;
     let n = f64::from(SAMPLES);
     for i in 0..SAMPLES {
@@ -235,7 +238,10 @@ pub(crate) fn bends(surface: &Surface, lo: Point2, hi: Point2, (su, sv): (f64, f
                 lo.x + (hi.x - lo.x) * (f64::from(i) + 0.5) / n,
                 lo.y + (hi.y - lo.y) * (f64::from(j) + 0.5) / n,
             );
-            let jet = surface.jet::<2>(uv, [Approach::Above; 2]);
+            let jet = tensor
+                .as_mut()
+                .and_then(|f| f.sample(uv, j as usize))
+                .unwrap_or_else(|| jets.jet(uv, [Approach::Above; 2]));
             let (Some(s_u), Some(s_v), Some(s_uu), Some(s_uv), Some(s_vv)) = (
                 jet.get(1, 0),
                 jet.get(0, 1),
@@ -522,16 +528,31 @@ impl Spacing {
     }
 }
 
+/// Decisions for one interval of the depth-first walk. Reuse requires
+/// a bitwise-identical support and parameter rectangle. The current
+/// limits must reproduce all comparisons up to the first rejection.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Division {
+    a: f64,
+    b: f64,
+    spacing: Spacing,
+    passed: bool,
+    mean: f64,
+}
+
 /// One direction's reads of a face's surface for [`divide`]: its points along [`ACROSS`]
 /// iso-lines evenly over `across`, each read once (a halved interval's ends and middle are its
 /// parent's), and kept for the lines' lengths ([`Reads::lengths`]).
 pub(crate) struct Reads<'a> {
     pub(crate) spacing: Spacing,
-    surface: &'a Surface,
+    mean: f64,
+    saved: Vec<Division>,
+    basis: crate::fast_jet::Reader<'a>,
     axis: ParamAxis,
     ys: [f64; ACROSS as usize],
     /// The points read, by the parameter's bits and the iso-line.
-    points: HashMap<(u64, usize), Point3, WordState>,
+    ids: HashMap<u64, usize, WordState>,
+    points: Vec<[Option<Point3>; ACROSS as usize]>,
 }
 
 impl<'a> Reads<'a> {
@@ -541,11 +562,14 @@ impl<'a> Reads<'a> {
             across.0 + (across.1 - across.0) * f64::from(u32::try_from(k).unwrap_or(0)) / n
         });
         Self {
-            surface,
+            basis: crate::fast_jet::Reader::new(surface),
             axis,
             ys,
             spacing: Spacing::default(),
-            points: HashMap::default(),
+            mean: 0.,
+            saved: Vec::new(),
+            ids: HashMap::default(),
+            points: Vec::new(),
         }
     }
 
@@ -559,18 +583,33 @@ impl<'a> Reads<'a> {
 
     /// The surface at `x` on the `k`th iso-line.
     fn at(&mut self, x: f64, k: usize) -> Point3 {
-        let key = ((x + 0.0).to_bits(), k);
-        if let Some(p) = self.points.get(&key) {
-            return *p;
-        }
-        let p = self.surface.point(self.uv(x, k));
-        self.points.insert(key, p);
-        p
+        let id = self.station(x);
+        self.at_id(id, k)
+    }
+
+    /// Reuse station addresses across all iso-lines but only read the
+    /// requested coordinates. Signed zero shares one station as before.
+    fn station(&mut self, x: f64) -> (f64, usize) {
+        let i = self.ids.entry((x + 0.0).to_bits()).or_insert_with(|| {
+            let i = self.points.len();
+            self.points.push([None; ACROSS as usize]);
+            i
+        });
+        (x, *i)
+    }
+
+    #[inline]
+    fn at_id(&mut self, (x, i): (f64, usize), k: usize) -> Point3 {
+        let uv = self.uv(x, k);
+        let Some(slot) = self.points.get_mut(i).and_then(|r| r.get_mut(k)) else {
+            return self.basis.point(uv);
+        };
+        *slot.get_or_insert_with(|| self.basis.point(uv))
     }
 
     /// The unit normal at `x` on the `k`th iso-line; `None` where it has none (a pole).
-    fn normal(&self, x: f64, k: usize) -> Option<Vec3> {
-        let jet = self.surface.jet::<1>(self.uv(x, k), [Approach::Above; 2]);
+    fn normal(&mut self, x: f64, k: usize) -> Option<Vec3> {
+        let jet = self.basis.jet(self.uv(x, k), [Approach::Above; 2]);
         let n = jet.get(1, 0)?.cross(jet.get(0, 1)?);
         let len = n.length();
         (len.is_finite() && len > 0.0).then(|| n / len)
@@ -586,10 +625,17 @@ impl<'a> Reads<'a> {
     /// Whether the interval `[a, b]` holds to `lines` along every iso-line ([`divide`]).
     fn fine(&mut self, a: f64, b: f64, lines: &Lines) -> bool {
         // Whether the turning bound was met on an iso-line, read once the rest hold.
+        let z0 = self.station(a);
+        let z1 = self.station(b);
+        let z2 = self.station(a + (b - a) * 0.5);
+        let z3 = self.station(a + (b - a) * 0.25);
+        let z4 = self.station(a + (b - a) * 0.75);
+        self.mean = 0.;
         let mut turned = false;
         for k in 0..ACROSS as usize {
-            let (pa, pb) = (self.at(a, k), self.at(b, k));
+            let (pa, pb) = (self.at_id(z0, k), self.at_id(z1, k));
             let length = pa.distance(pb);
+            self.mean += length / f64::from(ACROSS);
             if !length.is_nan()
                 && !self
                     .spacing
@@ -598,15 +644,11 @@ impl<'a> Reads<'a> {
             {
                 return false;
             }
-            let pm = self.at(a + (b - a) * 0.5, k);
-            let sag = [
-                self.at(a + (b - a) * 0.25, k),
-                pm,
-                self.at(a + (b - a) * 0.75, k),
-            ]
-            .into_iter()
-            .map(|q| to_segment(q, pa, pb))
-            .fold(0.0, f64::max);
+            let pm = self.at_id(z2, k);
+            let sag = [self.at_id(z3, k), pm, self.at_id(z4, k)]
+                .into_iter()
+                .map(|q| scx_num::line::distance_to_segment(q, pa, pb))
+                .fold(0.0, f64::max);
             // A sag that does not evaluate fails, as one past the chord.
             if !self.spacing.sag.test(sag, lines.chord) {
                 return false;
@@ -660,6 +702,22 @@ impl<'a> Reads<'a> {
     /// needs there and no closer elsewhere: one scale per face cannot (PF3816). What is read
     /// is sampled: [`Owed::SampledDisplayMesh`].
     pub(crate) fn divide(&mut self, (a0, a1): (f64, f64), lines: &Lines) -> Vec<f64> {
+        self.replay((a0, a1), lines, &[], 0)
+    }
+
+    pub(crate) fn take_saved(&mut self) -> Vec<Division> {
+        std::mem::take(&mut self.saved)
+    }
+
+    pub(crate) fn replay(
+        &mut self,
+        (a0, a1): (f64, f64),
+        lines: &Lines,
+        old: &[Division],
+        capacity: usize,
+    ) -> Vec<f64> {
+        self.saved.clear();
+        let mut next = old.iter().peekable();
         // The whole range first: both ends exactly, the face's own box, which its boundary
         // lies on.
         if a1.partial_cmp(&a0) != Some(core::cmp::Ordering::Greater) {
@@ -673,7 +731,43 @@ impl<'a> Reads<'a> {
                 // level, its reads kept.
                 return self.levels((a0, a1), lines);
             }
-            if depth >= DIVIDE_DEPTH || self.fine(a, b, lines) {
+            let accept = if depth >= DIVIDE_DEPTH {
+                true
+            } else if self.saved.len() >= capacity || lines.angle.is_some() {
+                self.fine(a, b, lines)
+            } else {
+                // DFS visits equal lower endpoints in decreasing order
+                // of the upper endpoint. Rounding ties are checked by bits.
+                while next
+                    .peek()
+                    .is_some_and(|x| x.a < a || (x.a == a && x.b > b))
+                {
+                    next.next();
+                }
+                let row = if let Some(&row) = next.next_if(|x| {
+                    x.a.to_bits() == a.to_bits()
+                        && x.b.to_bits() == b.to_bits()
+                        && x.spacing.accepts(lines.longest)
+                        && x.spacing.accepts_chord(lines.chord)
+                }) {
+                    row
+                } else {
+                    let overall = std::mem::take(&mut self.spacing);
+                    let passed = self.fine(a, b, lines);
+                    let spacing = std::mem::replace(&mut self.spacing, overall);
+                    Division {
+                        a,
+                        b,
+                        spacing,
+                        passed,
+                        mean: self.mean,
+                    }
+                };
+                self.spacing.combine(row.spacing);
+                self.saved.push(row);
+                row.passed
+            };
+            if accept {
                 out.push(b);
             } else {
                 let m = 0.5 * (a + b);
@@ -777,13 +871,28 @@ impl<'a> Reads<'a> {
     /// triangulated in ([`crate::chart::Warp`]). Not finite where a chord does not evaluate.
     pub(crate) fn lengths(&mut self, lines: &[f64]) -> Vec<f64> {
         let n = f64::from(ACROSS);
-        let mut out = vec![0.0; lines.len().saturating_sub(1)];
-        for k in 0..ACROSS as usize {
-            for (o, w) in out.iter_mut().zip(lines.windows(2)) {
-                if let [a, b] = *w {
-                    *o += self.at(a, k).distance(self.at(b, k)) / n;
-                }
+        let mut out = Vec::with_capacity(lines.len().saturating_sub(1));
+        let mut next = 0;
+        for w in lines.windows(2) {
+            let [a, b] = *w else { continue };
+            while self
+                .saved
+                .get(next)
+                .is_some_and(|x| x.a < a || (x.a == a && x.b > b))
+            {
+                next += 1;
             }
+            if let Some(x) = self.saved.get(next).filter(|x| {
+                x.passed && x.a.to_bits() == a.to_bits() && x.b.to_bits() == b.to_bits()
+            }) {
+                out.push(x.mean);
+                continue;
+            }
+            let mut length = 0.;
+            for k in 0..ACROSS as usize {
+                length += self.at(a, k).distance(self.at(b, k)) / n;
+            }
+            out.push(length);
         }
         out
     }
@@ -913,20 +1022,31 @@ pub(crate) fn sag(surface: &Surface, t: &Corners) -> Option<Sag> {
 
 /// The readings of the sides inside a face, each by its ends ([`side_key`]): a side is read
 /// once for the two triangles on it, and again by none while its ends stay (PF4133).
-pub(crate) type Sides = Mutex<HashMap<[u64; 10], Option<(f64, f64)>, WordState>>;
+// Only the two parameter pairs are required to distribute lookups.
+// Always compare every bit of both endpoints, including world positions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SideKey([u64; 10]);
+impl core::hash::Hash for SideKey {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        let k = &self.0;
+        state.write_u64(k[0] ^ k[1].rotate_left(23));
+        state.write_u64(k[5] ^ k[6].rotate_left(23));
+    }
+}
+pub(crate) type Sides = std::sync::Mutex<HashMap<SideKey, Option<(f64, f64)>, WordState>>;
 
-/// A face's jets read through one [`SurfaceJets`]: a NURBS face's basis in each direction is
+/// A face's jets read through one [`scx_surface::SurfaceJets`]: a NURBS face's basis in each direction is
 /// computed once per parameter, and every jet is [`Surface::jet`]'s bit for bit (PF4162: a
 /// sampled grid's sides lie along its lattice lines, so most of its readings share their `u` or
 /// their `v` with others).
-pub(crate) type Jets<'s> = Mutex<SurfaceJets<'s, 1>>;
+pub(crate) type Jets<'s> = std::sync::Mutex<crate::fast_jet::Reader<'s>>;
 
 /// `surface`'s jet at `q` from above, through `jets` where given.
 pub(crate) fn jet_at(surface: &Surface, jets: Option<&Jets<'_>>, q: Point2) -> SurfaceJet<Vec3, 1> {
     match jets {
         Some(j) => j
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .jet(q, [Approach::Above; 2]),
         None => surface.jet::<1>(q, [Approach::Above; 2]),
     }
@@ -1017,19 +1137,15 @@ pub(crate) fn sag_read(
         };
         let (bend, shown) = match kept {
             Some(kept) => {
-                let key = side_key(&a, &b);
-                let known = kept
+                let key = SideKey(side_key(&a, &b));
+                // The table belongs to a single face. Computing a
+                // missing sample never re-enters it. Use one hash and
+                // one lookup for both a hit and the initial evaluation.
+                *kept
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&key)
-                    .copied();
-                known.unwrap_or_else(|| {
-                    let r = side_sag(surface, jets, a, b, side_at);
-                    kept.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(key, r);
-                    r
-                })
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .entry(key)
+                    .or_insert_with(|| side_sag(surface, jets, a, b, side_at))
             }
             None => side_sag(surface, jets, a, b, side_at),
         }?;
@@ -1437,13 +1553,21 @@ mod tests {
             Point2::new(0.0, 1.0),
             Point2::new(0.0, 0.0),
         ]);
-        let kept: Sides = Mutex::default();
+        let kept: Sides = std::sync::Mutex::default();
         let with_a = sag_read(&s, &a, None, Some(&kept), None, &SIDE_AT).unwrap();
-        let sides = kept.lock().unwrap().len();
+        let sides = kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
         assert_eq!(sides, 3);
         let with_b = sag_read(&s, &b, None, Some(&kept), None, &SIDE_AT).unwrap();
         // Two sides new, the diagonal kept.
-        assert_eq!(kept.lock().unwrap().len(), 5);
+        assert_eq!(
+            kept.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            5
+        );
         for (with, t) in [(with_a, &a), (with_b, &b)] {
             let without = sag(&s, t).unwrap();
             assert!(
@@ -1649,6 +1773,41 @@ mod tests {
             longest,
             angle: None,
             floor: 0.0,
+        }
+    }
+
+    #[test]
+    fn rehearing_each_interval_reproduces_cold_cuts_and_lengths() {
+        let surface = quarter_cylinder(3.0);
+        let domain = (0.101_048_531_768_987_7, 0.983_909_784_703_316);
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for size in [0, 1, 7, 128, 384] {
+                let mut old = Vec::new();
+                for k in 0..48 {
+                    let mut limits = lines(
+                        [0.001, 0.003, 0.01, 0.002, 0.05][k % 5],
+                        [1., 0.4, 0.7, 1.3, 1.4, 5., f64::INFINITY][k % 7],
+                    );
+                    if k % 13 == 12 {
+                        limits.angle = Some(0.25);
+                    }
+                    let mut fresh = Reads::new(&surface, axis, (0., 1.));
+                    let mut warm = Reads::new(&surface, axis, (0., 1.));
+                    let target = fresh.divide(domain, &limits);
+                    let actual = warm.replay(domain, &limits, &old, size);
+                    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(bits(&actual), bits(&target));
+                    assert_eq!(bits(&warm.lengths(&actual)), bits(&fresh.lengths(&target)));
+                    // Every previously tested comparison yields identical
+                    // limits, including failures before later iso-lines.
+                    let tests = |s: Spacing| {
+                        [s.length, s.sag, s.span].map(|l| [l.passed, l.failed].map(f64::to_bits))
+                    };
+                    assert_eq!(tests(warm.spacing), tests(fresh.spacing));
+                    old = warm.take_saved();
+                    assert!(old.len() <= size);
+                }
+            }
         }
     }
 

@@ -16,6 +16,10 @@ use super::*;
 
 #[path = "discs/cubic.rs"]
 mod cubic;
+#[path = "discs/free.rs"]
+mod free;
+#[path = "discs/mixed.rs"]
+mod mixed;
 
 /// The curves a disc is swept along, drawn in the frame of a [`Place`], from #400 on.
 struct Drawing {
@@ -581,8 +585,6 @@ fn what_is_moved_is_said() {
         let of = d.composite(&[(first, true), (second, true)], false);
         (of, [0.0, 2.0 + 1e-5])
     };
-    // A rational spline that is not cut: it starts at 10·√2 for one of its parameter.
-    let spline: Draw = |d| (quarter_spline(d, 0.0), [1e-5, 1.0]);
     // Less than the zone.
     let exact: Draw = |d| (d.circle([0.0; 3], X, Y, 10.0), [0.0, TAU - 1e-7]);
     for (what, draw, faces, along, by) in [
@@ -595,13 +597,6 @@ fn what_is_moved_is_said() {
         ("trimmed short", trim, 2, 20.0 * PI, Some(2.4e-4)),
         ("past its end", past, 4, 10.0, Some(1e-4)),
         ("apart and past", twice, 4, 20.0, Some(2e-4)),
-        (
-            "a spline",
-            spline,
-            4,
-            5.0 * PI,
-            Some(1.2e-4 * 2.0_f64.sqrt()),
-        ),
         ("exact", exact, 2, 20.0 * PI, None),
     ] {
         let mut d = Drawing::new(PLAIN);
@@ -659,8 +654,6 @@ fn an_end_in_a_coarse_document() {
 #[test]
 fn the_rim_moves_farther_than_the_curve() {
     type Draw = fn(&mut Drawing) -> (u64, [f64; 2]);
-    // At its start the spline goes 10·√2 for one of its parameter.
-    let spline: Draw = |d| (quarter_spline(d, 0.0), [5e-5, 1.0]);
     let circle: Draw = |d| (d.circle([0.0; 3], X, Y, 10.0), [0.0, TAU - 7e-5]);
     let trimmed: Draw = |d| {
         let circle = d.circle([0.0; 3], X, Y, 10.0);
@@ -671,12 +664,6 @@ fn the_rim_moves_farther_than_the_curve() {
         (d.trimmed(circle, 0.0, 1.0), [0.0, 1.0 + 7e-5])
     };
     for (what, draw, off, name) in [
-        (
-            "spline",
-            spline,
-            5e-5 * 2.0_f64.sqrt(),
-            "step_directrix_kind",
-        ),
         ("circle", circle, 7e-5, "path"),
         ("trimmed", trimmed, 7e-5, "path"),
         ("past", past, 7e-5, "step_directrix_outside"),
@@ -695,6 +682,71 @@ fn the_rim_moves_farther_than_the_curve() {
         let want = 12.0 * off;
         assert!((by - want).abs() <= 1e-3 * want, "{what}: {by} for {want}");
     }
+}
+
+/// A spline with weights is cut where the file says, by its own parameter: how far round the quarter of a
+/// circle it is at one is known from its weighted points. That goes for one in a composite curve too, also
+/// where it takes 1 of a parameter of eight hundred million.
+#[test]
+fn a_weighted_spline_is_cut_where_the_file_says() {
+    let at = |t: f64| {
+        let (a, b, c) = (
+            (1.0 - t) * (1.0 - t),
+            2.0 * t * (1.0 - t) * 0.5_f64.sqrt(),
+            t * t,
+        );
+        // The weight of the point is in both, and goes out.
+        10.0 * atan2(b + c, a + b)
+    };
+    let area = 3.0 * PI;
+    for span in [
+        [5e-5, 1.0],
+        [1e-5, 1.0],
+        [0.0, 1.0 - 3e-5],
+        [0.25, 0.75],
+        [0.0, 0.5],
+    ] {
+        for radii in [(2.0, None), (9.0, None)] {
+            let mut d = Drawing::new(PLAIN);
+            let of = quarter_spline(&mut d, 0.0);
+            let got = read(&within(&spoilt(&d, of, radii, span), Some(1e-3)));
+            let b = got.built.iter().find(|b| b.entity == 40);
+            let b = b.unwrap_or_else(|| panic!("{span:?} {radii:?}: {:?}", got.unbuilt));
+            let long = at(span[1]) - at(span[0]);
+            let area = PI * radii.0 * radii.0;
+            // Its ends may be off by less than the zone, which is not told of an arc.
+            let off = area * 1e-9 * (radii.0 + 10.0);
+            let volume = measure(&b.body).volume;
+            assert!(
+                (volume - area * long).abs() <= off,
+                "{span:?} {radii:?}: {volume}"
+            );
+            assert_eq!(b.notes, [], "{span:?} {radii:?}");
+        }
+    }
+    // A quarter of a circle that takes 1 of a parameter of eight hundred million.
+    let steep = |d: &mut Drawing| {
+        let arc = quarter_spline(d, 0.0);
+        let line = d.polyline(&[[0.0, 10.0, 0.0], [-30.0, 10.0, 0.0]]);
+        let ids = [(arc, 1.0), (line, 8e8)].map(|(id, long)| {
+            let segment = "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.";
+            let id = d.add(&format!("{segment},#{id},{long:?})"));
+            format!("#{id}")
+        });
+        d.add(&format!("COMPOSITE_CURVE('',({}),.F.)", ids.join(",")))
+    };
+    let mut d = Drawing::new(PLAIN);
+    let of = steep(&mut d);
+    let got = read(&within(&spoilt(&d, of, TUBE, [0.5, 1.0 + 8e8]), Some(1e-3)));
+    let b = got.built.iter().find(|b| b.entity == 40);
+    let b = b.unwrap_or_else(|| panic!("{:?}", got.unbuilt));
+    // Half of the quarter, and the line of 30. A parameter so large is told to 1.2e-7.
+    let long = 2.5 * PI + 30.0;
+    let volume = measure(&b.body).volume;
+    assert!(
+        (volume - area * long).abs() <= area * 20.0 * 2.4e-7,
+        "{volume}"
+    );
 }
 
 /// A weighted spline of two points is a line that does not run evenly: with the weights 1 and 1e5 it is
@@ -844,29 +896,6 @@ fn curves_no_disc_is_swept_along() {
         let of = d.add(&format!("ELLIPSE('',#{frame},10.,5.)"));
         (of, of)
     };
-    // A non-polynomial spline which is not an arc.
-    let spline: Draw = |d| {
-        let points = d.list(&cubic::INFLECTION);
-        let of = d.add(&format!(
-            "(BOUNDED_CURVE()B_SPLINE_CURVE(3,({points}),.UNSPECIFIED.,.F.,.F.)\
-             B_SPLINE_CURVE_WITH_KNOTS((4,4),(0.,1.),.UNSPECIFIED.)CURVE()\
-             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,2.,1.,1.))\
-             REPRESENTATION_ITEM(''))"
-        ));
-        (of, of)
-    };
-    // A quarter of a circle that takes 1 of a parameter of eight hundred million.
-    let steep: Draw = |d| {
-        let arc = quarter_spline(d, 0.0);
-        let line = d.polyline(&[[0.0, 10.0, 0.0], [-30.0, 10.0, 0.0]]);
-        let ids = [(arc, 1.0), (line, 8e8)].map(|(id, long)| {
-            let segment = "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.";
-            let id = d.add(&format!("{segment},#{id},{long:?})"));
-            format!("#{id}")
-        });
-        let of = d.add(&format!("COMPOSITE_CURVE('',({}),.F.)", ids.join(",")));
-        (of, arc)
-    };
     let tight = DirectrixFault::Tight(10.0);
     let square = DirectrixFault::Corner(FRAC_PI_2);
     for (what, draw, radius, span, want) in [
@@ -875,14 +904,12 @@ fn curves_no_disc_is_swept_along() {
         ("a corner", corner, 2.0, [0.0, 2.0], square),
         ("back", back, 2.0, [0.0, 2.0], DirectrixFault::Corner(PI)),
         ("a closed corner", drop, 2.0, [0.0, 2.0 + 1.5 * PI], square),
-        ("an ellipse", ellipse, 2.0, [0.0, 1.0], DirectrixFault::Kind),
-        ("a spline", spline, 2.0, [0.0, 1.0], DirectrixFault::Kind),
         (
-            "half of a short parameter",
-            steep,
-            2.0,
-            [0.5, 1.0 + 8e8],
-            DirectrixFault::Kind,
+            "an ellipse to its bend",
+            ellipse,
+            2.5,
+            [0.0, 1.0],
+            DirectrixFault::Tight(2.5),
         ),
         ("before it", bend, 2.0, [-0.1, 5.0], DirectrixFault::Outside),
         ("past it", bend, 2.0, [0.0, 33.0], DirectrixFault::Outside),
@@ -2051,10 +2078,9 @@ fn a_quadratic_moved_to_its_end() {
     }
 }
 
-/// Curves of degree two and three that are no single parabola, and a ring along one, are refused by
-/// name.
+/// Splines of a higher degree are refused by name; one that stops and goes back is told as a corner.
 #[test]
-fn quadratics_no_disc_is_swept_along() {
+fn splines_no_disc_is_swept_along() {
     let spline = |degree: u32, points: &[[f64; 3]], knots: &str| {
         let mut d = Drawing::new(PLAIN);
         let points = d.list(points);
@@ -2065,39 +2091,25 @@ fn quadratics_no_disc_is_swept_along() {
         (d, path)
     };
     let [a, b, c] = [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 5.0, 0.0]];
-    let halves = [a, [2.5, 0.0, 0.0], [5.0, 1.25, 0.0], [7.5, 2.5, 0.0], c];
-    let whole = "(3,3),(0.,1.)";
-    for (what, (d, path), inner) in [
-        (
-            "in two spans",
-            spline(2, &halves, "(3,2,3),(0.,0.5,1.)"),
-            None,
-        ),
-        (
-            "a cubic in two spans",
-            spline(
-                3,
-                &[a, b, c, [0.0, 9.0, 0.0], [0.0, 12.0, 0.0]],
-                "(4,1,4),(0.,0.5,1.)",
-            ),
-            None,
-        ),
-        (
-            "straight",
-            spline(2, &[a, b, [10.0, 0.0, 0.0]], whole),
-            None,
-        ),
-        ("back", spline(2, &[a, b, a], whole), None),
-        ("a ring", spline(2, &[a, b, c], whole), Some(0.5)),
-    ] {
+    let quartic = [a, b, c, [10.0, 12.0, 0.0], [4.0, 15.0, 0.0]];
+    let (d, path) = spline(4, &quartic, "(5,5),(0.,1.)");
+    for inner in [None, Some(0.5)] {
         let disc = d.disc(40, path, (1.0, inner), [0.0, 1.0]);
         let why = why_not(&part(Unit::Mm, "#40", &disc));
         let BuildError::Directrix { cause, .. } = &why else {
-            panic!("{what}: {why:?}")
+            panic!("{why:?}")
         };
-        assert_eq!(*cause, DirectrixFault::Kind, "{what}");
-        assert_eq!(why.kind(), ErrorKind::Unsupported, "{what}");
+        assert_eq!(*cause, DirectrixFault::Kind);
+        assert_eq!(why.kind(), ErrorKind::Unsupported);
     }
+    // It stops halfway and goes back the way it came.
+    let (d, path) = spline(2, &[a, b, a], "(3,3),(0.,1.)");
+    let disc = d.disc(40, path, (1.0, None), [0.0, 1.0]);
+    let why = why_not(&part(Unit::Mm, "#40", &disc));
+    let BuildError::Directrix { cause, .. } = &why else {
+        panic!("{why:?}")
+    };
+    assert_eq!(*cause, DirectrixFault::Corner(PI));
 }
 
 /// Of budgets each twice the one before, all up to the first that is enough are told as spent, on a wall
@@ -2194,16 +2206,11 @@ fn a_parabola_as_such() {
     ] {
         check_parabola_file(&file(place, one, trim, span), place, 1.0, on, reverse);
     }
-    for (radii, want) in [
-        ((10.0, None), DirectrixFault::Tight(10.0)),
-        ((1.0, Some(0.5)), DirectrixFault::Kind),
-    ] {
-        let why = why_not(&file(PLAIN, radii, None, [0.0, 1.0]));
-        let BuildError::Directrix { cause, .. } = &why else {
-            panic!("{why:?}")
-        };
-        assert_eq!(cause.name(), want.name(), "{radii:?}");
-    }
+    let why = why_not(&file(PLAIN, (10.0, None), None, [0.0, 1.0]));
+    let BuildError::Directrix { cause, .. } = &why else {
+        panic!("{why:?}")
+    };
+    assert_eq!(cause.name(), DirectrixFault::Tight(10.0).name());
 }
 
 /// The disc of radius 1 along a trim, from 1/64 to 49/64, of the whole of the curve that `basis` draws

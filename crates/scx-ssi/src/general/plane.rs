@@ -87,6 +87,7 @@ use scx_num::certified::gamma;
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -1156,20 +1157,12 @@ fn reweighed(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<f64> {
     if e.is_nan() || e >= 1.0 {
         return None;
     }
-    let pts = a.points();
-    let (lo, hi) = pts.iter().fold(
-        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
-        |(lo, hi), p| {
-            (
-                [lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])],
-                [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])],
-            )
-        },
-    );
+    let held = Extent3d::hull(a.points().iter().map(|&p| Point3::from(p)))?;
+    let half = |x: Extent1d| (Ivl::from(x.max()) - Ivl::from(x.min())) / Ivl::from(2.0);
     let half = Vec3::new(
-        (Ivl::from(hi[0]) - Ivl::from(lo[0])) / Ivl::from(2.0),
-        (Ivl::from(hi[1]) - Ivl::from(lo[1])) / Ivl::from(2.0),
-        (Ivl::from(hi[2]) - Ivl::from(lo[2])) / Ivl::from(2.0),
+        half(held.x_interval()),
+        half(held.y_interval()),
+        half(held.z_interval()),
     )
     .norm();
     let share = Ivl::from(2.0) * Ivl::from(e) / (Ivl::from(1.0) - Ivl::from(e));

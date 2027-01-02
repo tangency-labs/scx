@@ -78,7 +78,8 @@
 //! **Vertex joints and wall geometry** (research 74 §34, BW11). [`leaving`], [`turn_at`],
 //! [`convex_at`] and [`joint_turn`] read a joint of edges at a vertex; [`convex_along`] proves
 //! an edge's side over all of it (research 74 §87), and [`descent_along`] that a face goes down
-//! from an edge over the part of it in a box. [`facing_planes`],
+//! from an edge over the part of it in a box; [`opens_under_half_turn`] reads that side for two of the
+//! faces at an edge of more. [`facing_planes`],
 //! [`facing_cylinders`], [`wall_holds`], [`planes_meeting`], [`move_edge_onto_line`],
 //! [`wall_frame`] and the cap tests are the closed forms of a thin wall's mid-sheet, each
 //! comparing against the [`Near`] it is given (a coincidence held over a reach) instead of a
@@ -250,7 +251,7 @@ pub use continuity::{
     Continuity, ContinuityTolerances, Join, JoinTolerances, Limit, Measured, Order, Station,
     continuity, join, seam_stations,
 };
-pub use convex_along::{ConvexAlong, Descent, convex_along, descent_along};
+pub use convex_along::{ConvexAlong, Descent, convex_along, descent_along, opens_under_half_turn};
 pub use crease::{CreaseTurns, crease_closings, crease_turns, cylinders_touch};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_extent::{CylinderExtent, cylinder_extent};
@@ -272,8 +273,8 @@ pub use edge_projection::{
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
 pub use either_side::{
-    EdgeLies, RimsKnown, RimsShow, SpanOf, meet_at_rims_on_a_plane, reads_rims_on, rims_show,
-    rims_show_with_span,
+    EdgeLies, RimsKnown, RimsShow, SpanOf, meet_at_rims_on_a_plane, reads_rims_on, rims_as_drawn,
+    rims_show, rims_show_with_span,
 };
 pub use error::{
     BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported,

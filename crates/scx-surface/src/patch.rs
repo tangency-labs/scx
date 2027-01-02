@@ -1068,6 +1068,23 @@ fn placed_jet<T>(
         return None;
     };
     let t = if axis == ParamAxis::U { u } else { v };
+    let (jets, _) = generator_jets(&n, t)?;
+    place(jets, axis)
+}
+
+/// A generator's point and first two derivatives over a range.
+type GeneratorJets = [Vec3<Ivl>; 3];
+
+/// The middle of a range of a generator, with the point and first derivative there.
+type GeneratorMiddle = (f64, [Vec3<Ivl>; 2]);
+
+/// The point and first two derivatives of a generator over `t`, each derivative centred
+/// ([`placed_jet`]), and the middle with the point and first derivative there. `None` over an inside
+/// knot.
+pub(crate) fn generator_jets(
+    n: &scx_nurbs::NurbsCurve<3>,
+    t: Ivl,
+) -> Option<(GeneratorJets, GeneratorMiddle)> {
     let (lo, hi) = (t.lo, t.hi);
     if !(lo <= hi && lo.is_finite() && hi.is_finite())
         || n.knots().iter().any(|&k| lo < k && k < hi)
@@ -1083,7 +1100,7 @@ fn placed_jet<T>(
     } else {
         Approach::Above
     };
-    let (_, [m1, m2, _]) = n.jet_over::<Ivl, 3>(Ivl::from(m), side);
+    let (m0, [m1, m2, _]) = n.jet_over::<Ivl, 3>(Ivl::from(m), side);
     let dt = t - Ivl::from(m);
     let meet = |wide: [Ivl; 3], mid: [Ivl; 3], next: [Ivl; 3]| {
         Vec3::from_array(core::array::from_fn(|i| {
@@ -1096,7 +1113,7 @@ fn placed_jet<T>(
         }))
     };
     let jets = [Vec3::from_array(g), meet(g1, m1, g2), meet(g2, m2, g3)];
-    place(jets, axis)
+    Some((jets, (m, [m0, m1].map(Vec3::from_array))))
 }
 
 fn at3(x: [Ivl; 3], i: usize) -> Ivl {
@@ -1366,6 +1383,40 @@ impl Sub for Grad {
 impl Mul for Grad {
     type Output = Self;
     fn mul(self, b: Self) -> Self {
+        // Lifted coefficients, as for Jet2. Each finite value times
+        // either sign of zero gives the same outward-rounded interval.
+        // Keep both widened terms of every partial in the same order.
+        let z = Z.times_point(0.0);
+        if self.u == Z && self.v == Z && b.f.is_finite() {
+            if self.f == Z && b.u.is_finite() && b.v.is_finite() {
+                let twice = z + z;
+                return Self {
+                    f: z,
+                    u: twice,
+                    v: twice,
+                };
+            }
+            return Self {
+                f: self.f * b.f,
+                u: z + self.f * b.u,
+                v: z + self.f * b.v,
+            };
+        }
+        if b.u == Z && b.v == Z && self.f.is_finite() {
+            if b.f == Z && self.u.is_finite() && self.v.is_finite() {
+                let twice = z + z;
+                return Self {
+                    f: z,
+                    u: twice,
+                    v: twice,
+                };
+            }
+            return Self {
+                f: self.f * b.f,
+                u: self.u * b.f + z,
+                v: self.v * b.f + z,
+            };
+        }
         Self {
             f: self.f * b.f,
             u: self.u * b.f + self.f * b.u,
@@ -1408,6 +1459,42 @@ mod tests {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
     use std::sync::Arc;
+
+    #[test]
+    fn lifted_grad_products_keep_both_ends() {
+        let bits = |g: Grad| [g.f, g.u, g.v].map(|x| [x.lo.to_bits(), x.hi.to_bits()]);
+        let full = |a: Grad, b: Grad| Grad {
+            f: a.f * b.f,
+            u: a.u * b.f + a.f * b.u,
+            v: a.v * b.f + a.f * b.v,
+        };
+        let xs = [
+            Z,
+            Ivl::from(-0.0),
+            Ivl::new(-0.0, 0.0),
+            Ivl::new(-1.0, 2.0),
+            Ivl::from(f64::from_bits(1)),
+            Ivl::from(f64::MAX),
+            Ivl::whole(),
+            Ivl::from(f64::NAN),
+        ];
+        for f in xs {
+            for u in xs {
+                for v in xs {
+                    let g = Grad { f, u, v };
+                    for x in xs {
+                        let c = Grad {
+                            f: x,
+                            u: Z,
+                            v: Ivl::from(-0.0),
+                        };
+                        assert_eq!(bits(g * c), bits(full(g, c)));
+                        assert_eq!(bits(c * g), bits(full(c, g)));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lifted_products_and_paired_quotients_keep_every_endpoint() {

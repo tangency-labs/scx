@@ -48,7 +48,8 @@ use std::sync::Arc;
 
 use scx_brep::op::Scratch;
 use scx_brep::{
-    Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Loop, RegionId, ShellId, UseGeom,
+    Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Loop, RegionId, Shell, ShellId,
+    UseGeom,
 };
 use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -58,6 +59,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::key_bits;
 use scx_num::ring::Ring;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
@@ -79,9 +81,9 @@ use crate::flux::Flux;
 use crate::integrand::Set as Integral;
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
-use crate::rechart;
 use crate::sign_memo;
 use crate::tseries::{LEN, SMALL, SMALL_TOP, Ser, len};
+use crate::{rechart, screwed};
 
 /// The order a cell starts at.
 const FIRST_ORDER: usize = 3;
@@ -1834,8 +1836,9 @@ struct Engine<'a, 'm> {
     /// Each face's knot spans' ranges of `(z0 - z) J` read so far ([`span_g`]), by face and
     /// span: a bracketed cell's parts read them at every split.
     spans: BTreeMap<(usize, usize, usize), Option<Ivl>>,
-    /// The width asked for, where one is.
-    asked: Option<f64>,
+    /// The width asked for, where one is, and how much each end of the enclosure is moved out by
+    /// after the cells ([`net_pad`]).
+    asked: Option<(f64, f64)>,
     /// The strips' runs evaluated.
     #[cfg(test)]
     runs_read: usize,
@@ -2223,11 +2226,15 @@ impl<'a> Engine<'a, '_> {
         // A cell that ends on a net's line, or runs along one, passes it by its range's rounding
         // however far it is split: one formula reads it all, and `rim` bounds what that leaves out.
         // Nothing is read where the lines cannot all be told: `patches` gives no part there.
+        // Off a net only the factors are taken, and the parts are read one by one below. Every cell
+        // under the seam of a cylinder is over a line of it, and where the trim's `u` is known to its
+        // rounding only (a spline on the chart) nothing else shows that it takes in nothing (#3629).
         let (mut factors, mut one) = (Ivl::whole(), None);
         // perf: one unit more than without `rim`, and one part in four over a few.
         let on_net = (on_u || on_v) && surface.net().is_some();
+        let factored = on_net || on_u;
         let mut parts = None;
-        if on_net {
+        if factored {
             self.charge(face, 1)?;
             parts = patches(surface, u, vr);
         }
@@ -2251,6 +2258,7 @@ impl<'a> Engine<'a, '_> {
                 hits,
             };
             (factors, one) = rim(fc, flux, parts, (u, vr), &run)?;
+            one = one.filter(|_| on_net);
         }
         if (on_u || on_v) && one.is_none() {
             // Over a line where the surface may not be smooth: the integrand's range,
@@ -2269,7 +2277,7 @@ impl<'a> Engine<'a, '_> {
             cell.split_t = on_u || (on_v && from_t >= from_s) || !cuts.is_empty();
             self.charge(face, 1)?;
             let memo = &mut self.memo;
-            if !on_net {
+            if !factored {
                 parts = patches(surface, u, vr);
             }
             let Some(near) = parts else {
@@ -3192,13 +3200,15 @@ impl<'a> Engine<'a, '_> {
         })
     }
 
-    /// Whether the corners' bound (the lines' slips and the slits in it) and the stuck cells (a
+    /// Whether what no split narrows (the corners' bound, the lines' slips and the slits in it; the
+    /// faces taken whole; the nets' `pad` at each end) and the stuck cells (a
     /// trim along a line that its rounding passes or over a slit, a corner of a moved pcurve at no
     /// float) are together wider than `asked`, and the rest is small beside them. Then little
     /// progress was observed, and an early stop is taken: no proof that more cells would not reach
-    /// the width.
-    fn floored(&self, asked: f64) -> bool {
-        let (mut fixed, mut rest) = (2.0 * self.set.corners, 0.0);
+    /// the width, but where the pad alone is over it.
+    fn floored(&self, (asked, pad): (f64, f64)) -> bool {
+        let whole = self.set.whole.hi - self.set.whole.lo;
+        let (mut fixed, mut rest) = (2.0 * (self.set.corners + pad) + whole, 0.0);
         for c in &self.cells {
             let sum = if c.stuck { &mut fixed } else { &mut rest };
             *sum += c.value.hi - c.value.lo;
@@ -4715,7 +4725,11 @@ fn speeds(face: Face<'_>, [u, v]: [Ivl; 2]) -> Result<[Ivl; 2], MassError> {
     Ok(out)
 }
 
-/// Sets up the enclosure of the weighted faces.
+/// Whether any of the faces is procedural.
+fn has_procedural(faces: &[(Face<'_>, f64)]) -> bool {
+    (faces.iter()).any(|(f, _)| matches!(f.surface(), Surface::Procedural(_)))
+}
+
 /// Refuses a procedural face [`net_pad`] refuses, under [`Nets::Refused`].
 fn refuse_procedural(faces: &[(Face<'_>, f64)], nets: Nets) -> Result<(), MassError> {
     if nets == Nets::Refused {
@@ -4877,10 +4891,22 @@ fn caps_bound(areas: Ivl, reach_all: f64) -> Ivl {
 
 /// The set of weighted faces, walked: the trims' points and the closed nets' lines are paid for.
 /// With `rechart`, the faces [`rechart`] takes are taken whole.
+#[cfg(test)]
 fn prepare<'a>(
     faces: &[(Face<'a>, f64)],
     nets: Nets,
     rechart: bool,
+    meter: &mut Meter<'_>,
+) -> Result<Set<'a>, MassError> {
+    prepare_beside(faces, nets, (rechart, None), meter)
+}
+
+/// [`prepare`] beside the faces already taken whole by their definition ([`screwed`]), whose
+/// value is in the set's and which are not walked.
+fn prepare_beside<'a>(
+    faces: &[(Face<'a>, f64)],
+    nets: Nets,
+    (rechart, screwed): (bool, Option<&screwed::Whole>),
     meter: &mut Meter<'_>,
 ) -> Result<Set<'a>, MassError> {
     balanced(faces)?;
@@ -4889,9 +4915,12 @@ fn prepare<'a>(
     let mut data = Vec::new();
     let mut areas = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
-    let mut whole = Ivl::from(0.0);
+    let mut whole = screwed.map_or_else(|| Ivl::from(0.0), |x| x.value);
     let mut recharted = false;
-    for &(f, w) in faces {
+    for (k, &(f, w)) in faces.iter().enumerate() {
+        if is_taken(screwed, k) {
+            continue;
+        }
         let slits = Slits::of(f, lines_paid(f, meter))?;
         let (pieces, strips, caps) = walk(f, flux, &slits, meter)?;
         let (between, far) = seams(f, flux, &slits, lines_paid(f, meter))?;
@@ -4936,14 +4965,30 @@ fn prepare<'a>(
     })
 }
 
+/// Whether face `k` of a set was taken whole by its definition.
+fn is_taken(screwed: Option<&screwed::Whole>, k: usize) -> bool {
+    screwed.is_some_and(|x| x.taken.get(k) == Some(&true))
+}
+
 fn engine<'a, 'm>(
     faces: &[(Face<'a>, f64)],
-    mut meter: Meter<'m>,
+    meter: Meter<'m>,
     nets: Nets,
     rechart: bool,
     start: Start,
 ) -> Result<Engine<'a, 'm>, MassError> {
-    let set = prepare(faces, nets, rechart, &mut meter)?;
+    engine_beside(faces, meter, nets, (rechart, None), start)
+}
+
+/// [`engine`] beside the faces already taken whole ([`prepare_beside`]).
+fn engine_beside<'a, 'm>(
+    faces: &[(Face<'a>, f64)],
+    mut meter: Meter<'m>,
+    nets: Nets,
+    whole: (bool, Option<&screwed::Whole>),
+    start: Start,
+) -> Result<Engine<'a, 'm>, MassError> {
+    let set = prepare_beside(faces, nets, whole, &mut meter)?;
     build(set, meter, start)
 }
 
@@ -4993,8 +5038,22 @@ fn settle(
     goal: Goal,
     done: impl Fn(Ivl) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
+    // A width is asked of the volume with the definitions: the walls a screw sweeps are taken by
+    // theirs, and have no net to pad for.
+    let screwed = match (goal, nets) {
+        (Goal::Width(w), Nets::Refused) if has_procedural(faces) => {
+            let flux = Flux::of(set_box(faces)?);
+            screwed::whole(faces, flux, w, &mut Meter::new(budget, stop))?
+        }
+        _ => None,
+    };
+    let screwed = screwed.as_ref();
     let pad = if nets == Nets::Refused {
-        net_pad(faces)?
+        let left: Vec<_> = (faces.iter().enumerate())
+            .filter(|&(k, _)| !is_taken(screwed, k))
+            .map(|(_, f)| *f)
+            .collect();
+        net_pad(&left)?
     } else {
         0.0
     };
@@ -5002,7 +5061,7 @@ fn settle(
     let spent = |inner: Ivl, corners: f64| goal == Goal::Sign && signless(inner, corners, pad);
     let asked = match goal {
         // At zero, what is asked is the narrowest.
-        Goal::Width(w) if w > 0.0 => Some(w - 2.0 * pad),
+        Goal::Width(w) if w > 0.0 => Some((w, pad)),
         _ => None,
     };
     // At the cell cap a caller that asks for a sign takes any, firm or not.
@@ -5010,7 +5069,7 @@ fn settle(
         let x = padded(x, pad);
         matches!(goal, Goal::Width(_)) || x.lo > 0.0 || x.hi < 0.0
     };
-    let how = (nets, start, asked);
+    let how = (nets, start, asked, screwed);
     let (v, settle, cells) = settle_nets(faces, budget, stop, how, done, (spent, accepts))?;
     Ok((padded(v, pad), settle, cells))
 }
@@ -5020,12 +5079,13 @@ fn settle_nets(
     faces: &[(Face<'_>, f64)],
     budget: &mut Budget,
     stop: &Stop,
-    (nets, start, asked): (Nets, Start, Option<f64>),
+    (nets, start, asked, screwed): (Nets, Start, Option<(f64, f64)>, Option<&screwed::Whole>),
     done: impl Fn(Ivl) -> bool,
     (spent, accepts): (impl Fn(Ivl, f64) -> bool, impl Fn(Ivl) -> bool),
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let (v, settle, cells, recharted) = {
-        let mut e = engine(faces, Meter::new(budget, stop), nets, true, start)?;
+        let whole = (true, screwed);
+        let mut e = engine_beside(faces, Meter::new(budget, stop), nets, whole, start)?;
         e.asked = asked;
         let (v, settle) = e.run_unless(&done, &spent, &accepts)?;
         (v, settle, e.cells.len(), e.set.recharted)
@@ -5033,7 +5093,8 @@ fn settle_nets(
     if done(v) || !recharted {
         return Ok((v, settle, cells));
     }
-    let mut e = engine(faces, Meter::new(budget, stop), nets, false, start)?;
+    let whole = (false, screwed);
+    let mut e = engine_beside(faces, Meter::new(budget, stop), nets, whole, start)?;
     e.asked = asked;
     let with = |w: Ivl| Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
     let (w, settle) = e.run_unless(&done, &spent, |w| accepts(with(w)))?;
@@ -5520,10 +5581,10 @@ fn strip_of_piece(
     strips: &[Strip<'_>],
     mut look: impl FnMut() -> Result<(), MassError>,
 ) -> Result<Vec<Option<usize>>, MassError> {
-    // The curve itself, not its shape. `-0.0 + 0.0` is `0.0`: the two are one end.
+    // The curve itself, not its shape. `-0.0` and `0.0` are one end.
     let key = |c: &Curve2, lo: f64, hi: f64| {
         let at = std::ptr::from_ref(c).addr();
-        (at, (lo + 0.0).to_bits(), (hi + 0.0).to_bits())
+        (at, key_bits(lo), key_bits(hi))
     };
     let mut free: BTreeMap<_, VecDeque<usize>> = BTreeMap::new();
     for (i, st) in strips.iter().enumerate() {
@@ -6315,6 +6376,41 @@ pub fn outward(
         }
     }
     Ok(())
+}
+
+/// The outer one of `shells`, the shells of one region with a finite volume, and the others,
+/// the linings of its voids, in the order given. The outer shell is the one whose
+/// [`volume_sign`] is [`Sign::Positive`], and every other one has to be [`Sign::Negative`].
+///
+/// `None` where that does not tell them apart: no shell at all, none that is positive, a
+/// second positive one, or one that is [`Sign::Zero`]. The signs are read in order, and none
+/// after the one that shows it.
+///
+/// A single shell bounds the region alone. It is the outer one without its sign being read, so
+/// nothing is charged and a shell that is inside out is not noticed ([`outward`] checks that).
+///
+/// # Errors
+///
+/// As [`volume_sign`].
+pub fn outer_shell<'b>(
+    body: &Brep,
+    shells: &[Shell<'b>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Shell<'b>, Vec<Shell<'b>>)>, MassError> {
+    if let [only] = shells {
+        return Ok(Some((*only, Vec::new())));
+    }
+    let mut outer = None;
+    let mut voids = Vec::new();
+    for &shell in shells {
+        match volume_sign(body, shell.id(), &mut Scratch::new(), budget, stop)? {
+            Sign::Positive if outer.is_none() => outer = Some(shell),
+            Sign::Negative => voids.push(shell),
+            Sign::Positive | Sign::Zero => return Ok(None),
+        }
+    }
+    Ok(outer.map(|outer| (outer, voids)))
 }
 
 #[cfg(test)]

@@ -443,3 +443,23 @@ fn a_box_past_one_turn_is_cut_to_a_turn_with_its_trims_moved_both_ways() {
     .unwrap();
     assert_eq!(shifts.len(), 8);
 }
+
+/// A part of a trim curve with a point that is no number, or past every number, meets every rectangle: how
+/// far it reaches is not known, so no cell is cleared by it. One with its points beside the rectangle
+/// still does not.
+#[test]
+fn a_trim_part_that_is_not_finite_counts_everywhere() {
+    let mut target = target_of(&cube(2.0));
+    let mut meets = |controls: Vec<[f64; 3]>| {
+        let id = target.parts.len();
+        target.parts.push(Part {
+            controls,
+            error: 1e-12,
+            halves: None,
+        });
+        target.meeting(&[id], [0.0, 1.0, 0.0, 1.0]) == [id]
+    };
+    assert!(meets(vec![[0.0; 3], [0.0; 3]]));
+    assert!(meets(vec![[5.0, 5.0, 1.0], [5.0, 5.0, 0.0]]));
+    assert!(!meets(vec![[5.0, 5.0, 1.0], [6.0, 5.0, 1.0]]));
+}

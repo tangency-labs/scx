@@ -464,7 +464,7 @@ struct Seam {
 /// The seam's curve from `p0` to `p1` on `surface`, along an iso line: a ruling of a cylinder
 /// or a cone, the surface's own iso curve on a NURBS surface ([`nurbs_seam`]), otherwise the
 /// circle through the ends and the iso line's middle.
-fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Extent1d)> {
+pub(super) fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Extent1d)> {
     if let Surface::Nurbs(n) = surface {
         return nurbs_seam(n, p0, p1);
     }
@@ -513,15 +513,15 @@ fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Exten
 
 /// What lifting a loop by its feet spends: the build's budget and the caller's stop.
 pub(super) struct Work<'w> {
-    budget: &'w mut Budget,
-    stop: &'w Stop,
+    pub(super) budget: &'w mut Budget,
+    pub(super) stop: &'w Stop,
     /// What [`Assembler::crossing`] found of the pairs of faces it was asked about.
     crossed: BTreeMap<(usize, usize), [bool; 2]>,
     /// What [`Assembler::all_right`] found of the faces it was asked about.
     right: BTreeMap<usize, bool>,
     /// How often the stop was looked at, and the look before which a test has it set.
     #[cfg(test)]
-    looks: (usize, Option<usize>),
+    pub(super) looks: (usize, Option<usize>),
     /// How much was gone through at each place, and the step at one before which a test has the stop
     /// set.
     #[cfg(test)]
@@ -564,7 +564,7 @@ impl Steps {
 }
 
 impl<'w> Work<'w> {
-    fn new(budget: &'w mut Budget, stop: &'w Stop) -> Self {
+    pub(super) fn new(budget: &'w mut Budget, stop: &'w Stop) -> Self {
         Self {
             budget,
             stop,
@@ -595,7 +595,7 @@ impl<'w> Work<'w> {
 
     /// Charge `n` units to the budget, after a check of the stop: [`BuildError::Cancelled`]
     /// where it is set, [`BuildError::Exhausted`] where the budget runs out.
-    fn charge(&mut self, n: usize) -> Result<()> {
+    pub(super) fn charge(&mut self, n: usize) -> Result<()> {
         #[cfg(test)]
         {
             self.looks.0 += 1;
@@ -1718,6 +1718,23 @@ impl Assembler<'_> {
                 // where no seat has room for that, the sphere's own seam as its outer bound.
                 match self.sphere_outside(&surface, fi, &nat, &lifted, work)? {
                     Some(Outside::Seated(seated)) => {
+                        // Seated once already, and the lift, which reads the edges at steps, sees no
+                        // loop wind there though their exact pieces do: seated again it would be the
+                        // same. On its sphere as it was, a meridian clear of the loops settles it.
+                        if let Some(before) = self.seated.get(&fi).cloned() {
+                            let Some(u) = self.outside_meridian(&before, &nat) else {
+                                return wait(Waits::Seamless);
+                            };
+                            let Some(seam) = self.whole_meridian(&before, &mut points, u)? else {
+                                return wait(Waits::Seamless);
+                            };
+                            if let Some(f) = self.faces.get_mut(fi) {
+                                f.surface = before;
+                                f.given.clear();
+                            }
+                            return self.add_seam(fi, entity, seam);
+                        }
+                        self.seated.insert(fi, surface);
                         if let Some(f) = self.faces.get_mut(fi) {
                             f.surface = seated;
                             f.given.clear();

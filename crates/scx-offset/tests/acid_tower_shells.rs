@@ -16,7 +16,7 @@
 use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath::{cos, sin};
@@ -44,7 +44,11 @@ fn tower() -> Brep {
         )
     };
     let sections = [square(0.0, 0.0), square(45.0, 100.0)];
-    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 fn ball() -> Brep {

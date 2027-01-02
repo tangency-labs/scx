@@ -61,6 +61,7 @@ use core::ops::RangeInclusive;
 use scx_num::certified::{UNIT, gamma};
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
+use scx_nurbs::bezier;
 
 use crate::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
@@ -681,39 +682,14 @@ impl PieceBounds {
     }
 }
 
-/// The piece `[lo, hi]` of `[0, 1]` of a Bezier piece (de Casteljau at `hi`, then the left
-/// part's right at `lo / hi`): `2 p` levels.
-fn cut(piece: &[H], lo: f64, hi: f64) -> Piece {
-    let split = |c: &[H], t: f64, left: bool| -> Piece {
-        let mut level = c.to_vec();
-        let (mut l, mut r) = (Vec::new(), Vec::new());
-        while let (Some(&f), Some(&e)) = (level.first(), level.last()) {
-            l.push(f);
-            r.push(e);
-            level = level
-                .iter()
-                .zip(level.iter().skip(1))
-                .map(|(x, y)| {
-                    let mut c = [0.0; 4];
-                    for (ci, (xi, yi)) in c.iter_mut().zip(x.iter().zip(y)) {
-                        *ci = xi * (1.0 - t) + yi * t;
-                    }
-                    c
-                })
-                .collect();
-        }
-        r.reverse();
-        if left { l } else { r }
-    };
-    let mut c = if hi < 1.0 {
-        split(piece, hi, true)
-    } else {
-        piece.to_vec()
-    };
-    if lo > 0.0 {
-        c = split(&c, lo / hi, false);
-    }
-    c
+/// The part `[lo, hi]` of `[0, 1]` of a Bezier piece ([`bezier::part`]: two cuts at most, `2 p`
+/// levels).
+fn cut(piece: &[H], lo: f64, hi: f64) -> Result<Piece, AcrossError> {
+    bezier::part(piece, [lo, hi]).map_err(|_| {
+        AcrossError::Surface(NurbsSurfaceError::Defect {
+            why: "a part of a Bezier piece cannot be cut out",
+        })
+    })
 }
 
 /// The Bezier points of the span `[t_j, t_(j+1)]` of a curve of degree `p` (knots `kv`,
@@ -785,7 +761,7 @@ fn iso_pieces(
             span_bezier(kv, &pts, p, j).ok_or(AcrossError::Surface(NurbsSurfaceError::Defect {
                 why: "a span of a valid iso curve has no Bezier points",
             }))?;
-        out.push(cut(&h, (lo - s0) / (s1 - s0), (hi - s0) / (s1 - s0)));
+        out.push(cut(&h, (lo - s0) / (s1 - s0), (hi - s0) / (s1 - s0))?);
     }
     if from > to {
         out.reverse();
@@ -988,7 +964,7 @@ impl NurbsSurface<3> {
             let mut piece_polygons = 0.0_f64;
             let mut work = vec![(0.0_f64, 1.0_f64)];
             while let Some((a, b)) = work.pop() {
-                let leaf = cut(piece, a, b);
+                let leaf = cut(piece, a, b)?;
                 let pts: Vec<[f64; 3]> = leaf.iter().map(|h| euclid(*h)).collect();
                 let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else {
                     continue;

@@ -17,7 +17,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope, check};
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft, loft_piecewise};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, LoftRules, Section, loft, loft_piecewise};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -87,9 +87,9 @@ fn weld_fill(face: Contour, piecewise: bool) -> (f64, usize) {
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&d);
     let m = if piecewise {
-        loft_piecewise(&sections, cx)
+        loft_piecewise(&sections, LoftRules::as_saved(), cx)
     } else {
-        loft(&sections, &Loft::new(), cx)
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
     }
     .unwrap();
     clean(&m.body);
@@ -170,7 +170,7 @@ fn a_piecewise_loft_refuses_sections_with_joins() {
         square(10.0, 5.0).with_joins(vec![false; 4]),
     ];
     let d = Document::default();
-    match loft_piecewise(&sections, &mut PlainCx::new().cx(&d)) {
+    match loft_piecewise(&sections, LoftRules::as_saved(), &mut PlainCx::new().cx(&d)) {
         Err(MakeError::Loft(LoftError::Refused(LoftRefusal::JoinsOnPiecewise { section }))) => {
             assert_eq!(section, 1);
         }
@@ -178,7 +178,7 @@ fn a_piecewise_loft_refuses_sections_with_joins() {
     }
     // without the joins it is the frustum, h (A1 + A2 + sqrt(A1 A2)) / 3
     let plain = [square(0.0, 10.0), square(10.0, 5.0)];
-    let m = loft_piecewise(&plain, &mut PlainCx::new().cx(&d)).unwrap();
+    let m = loft_piecewise(&plain, LoftRules::as_saved(), &mut PlainCx::new().cx(&d)).unwrap();
     clean(&m.body);
     near(
         volume_of(&m.body),

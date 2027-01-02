@@ -49,6 +49,10 @@ impl Left {
         let Size::Constant(r) = b.base().blend().size() else {
             return None;
         };
+        // (a round held on an edge has another radius, its own at each place)
+        if !b.base().blend().two_sided() {
+            return None;
+        }
         let k = b.scale()?;
         let toward = crate::surface::towards_centre(face, b, k)?;
         Some(Self::of(r.mm(), (k, b.scale_bounds()?), toward * along))

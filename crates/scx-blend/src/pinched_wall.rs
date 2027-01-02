@@ -34,6 +34,7 @@
 //! breadth first in the picks' order. Where they cannot be coloured so (the chain closes on
 //! itself through other vertices), nothing is planned.
 
+use scx_base::union_find::{join, root};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Accuracy;
@@ -273,17 +274,11 @@ pub(crate) fn plan(
         let Some(&head) = ends.first() else {
             continue;
         };
-        let to = chain_of.get(head).copied().unwrap_or(head);
         for &i in ends {
-            let from = chain_of.get(i).copied().unwrap_or(i);
-            for c in &mut chain_of {
-                if *c == from {
-                    *c = to;
-                }
-            }
+            join(&mut chain_of, head, i);
         }
     }
-    let chain = |i: usize| chain_of.get(i).copied().unwrap_or(i);
+    let mut chain = |i: usize| root(&mut chain_of, i);
     // two turns: the chains coloured over the planned vertices, breadth first
     let mut turn_of_chain: Vec<Option<usize>> = vec![None; picked.len()];
     for start in 0..picked.len() {

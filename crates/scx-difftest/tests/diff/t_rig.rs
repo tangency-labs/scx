@@ -817,8 +817,8 @@ struct ResultTruth {
 /// 0.001760628 (midpoints, 2e5 steps).
 ///
 /// A round past a tighter corner is the ball rolled there (row `PF7558`): the cases' figures are
-/// the pin's volumes, whose patch in the corner is no ball's (docs/12
-/// `pin-tight-corner-not-a-ball`; t_fillets `TRUTHS`, with the integral).
+/// the pin's volumes, whose patch in the corner was no ball's until its #42251
+/// (t_fillets `TRUTHS`, with the integral).
 ///
 /// The two spline flares (row `PF7411`) state their volume as a range; the truth is the closed
 /// form in its middle, worked out again from the control points. With `t` the second zero of the

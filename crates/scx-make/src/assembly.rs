@@ -17,7 +17,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -426,6 +426,11 @@ impl<'d> Assembly<'d> {
         }
         adj.fins = order;
         Ok(())
+    }
+
+    /// The document's resolution.
+    pub(crate) fn resolution(&self) -> Resolution {
+        self.doc.resolution()
     }
 
     /// Where the vertex `v` is.

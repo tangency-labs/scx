@@ -122,7 +122,7 @@ pub enum Why {
     /// Walking the loops across the shared edges gave no loop, or two outer loops.
     Loops,
     /// The faces meet across a seam only, and exact pcurves could not be written for the
-    /// merged loops.
+    /// merged loops; or a search failed inside the fit of a joined edge's pcurve.
     Pcurves(PcurveWriteError),
     /// The edges' fins differ: not the same faces in the same senses.
     Fins,
@@ -760,17 +760,10 @@ fn reached(gap: Result<Bracket, GapError>) -> Option<Bracket> {
 }
 
 fn unproved(r: &Recorded) -> Recorded {
-    let basis = match r.basis {
-        Basis::Certified(c) => Basis::Unproven(c),
-        other @ (Basis::Unproven(_)
-        | Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => other,
-    };
-    Recorded { acc: r.acc, basis }
+    Recorded {
+        acc: r.acc,
+        basis: r.basis.unproven(),
+    }
 }
 
 /// The record of an edge the join of two moved by up to `by`, `kept` being the larger of theirs:
@@ -820,20 +813,14 @@ fn moved(
 
 /// `r` stating `acc` in place of its own accuracy: no longer proved, its bound written anew.
 fn restated(r: &Recorded, acc: Accuracy) -> Recorded {
-    let basis = match unproved(r).basis {
-        Basis::Unproven(c) => Basis::Unproven(Cert {
-            bound: acc.length(),
-            ..c
-        }),
-        other @ (Basis::Certified(_)
-        | Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => other,
+    let anew = |c: Cert| Cert {
+        bound: acc.length(),
+        ..c
     };
-    Recorded { acc, basis }
+    Recorded {
+        acc,
+        basis: r.basis.unproven().map_cert(anew),
+    }
 }
 
 /// [`run_on`] for a join whose caller names no gap: the interval, and how far the joined edge
@@ -953,10 +940,6 @@ impl Draft {
         for &(_, a, b) in &cands {
             sets.join(a, b);
         }
-        let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-        for f in sets.keys() {
-            groups.entry(sets.root(f)).or_default().push(f);
-        }
         let mut twins_of: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
         for &(e, a, _) in &cands {
             let r = sets.root(a);
@@ -971,12 +954,16 @@ impl Draft {
                 }
             }
         }
-        for (root, faces) in &groups {
+        for faces in sets.groups() {
+            // the root of a set is its lowest face
+            let Some(root) = faces.first() else {
+                continue;
+            };
             if dirty.contains(root) {
                 continue;
             }
             let twins = twins_of.get(root).cloned().unwrap_or_default();
-            match self.plan_group(faces, &twins) {
+            match self.plan_group(&faces, &twins) {
                 // Written before the next group is planned: groups share edges.
                 Ok(p) => out.faces.extend(self.apply_group(p, stars)),
                 Err(Skip::Left(why)) => {
@@ -1288,7 +1275,9 @@ impl Draft {
     /// # Errors
     ///
     /// As [`Draft::join_edges_at_anew`]; [`Why::Uses`] also where a fit is not proved or is
-    /// raised (past D10's sum). The draft is unchanged.
+    /// raised (past D10's sum); [`Refusal::Exhausted`] and [`Refusal::Stopped`] where `budget` or
+    /// `stop` cut a fit short; [`Why::Pcurves`] where a search inside one failed
+    /// ([`FitCause::Defect`]). The draft is unchanged.
     pub fn join_edges_at_fitting(
         &mut self,
         vertex: VertexId,
@@ -1298,17 +1287,33 @@ impl Draft {
     ) -> Result<EdgeJoin, Refusal> {
         let (join, faces, backup) = self.join_edges_at_rewriting(vertex, *doc)?;
         for f in faces {
-            let ok = match self.write_pcurves(f, doc) {
-                Ok(()) => true,
+            let written = match self.write_pcurves(f, doc) {
                 Err(PcurveWriteError::NeedsFit { .. }) => self
                     .write_pcurves_fitting(f, doc, Proofs::Prove, budget, stop)
-                    .is_ok_and(|fitted| fitted.iter().all(|u| u.proved && u.raise.is_none())),
-                Err(_) => false,
+                    .map(|fitted| fitted.iter().all(|u| u.proved && u.raise.is_none())),
+                exact => exact.map(|()| true),
             };
-            if !ok {
-                *self = backup;
-                return Err(Refusal::Left(Why::Uses));
-            }
+            let refused = match written {
+                Ok(true) => continue,
+                Err(PcurveWriteError::Absent(a)) => Refusal::Absent(a),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Exhausted(x),
+                    ..
+                }) => Refusal::Exhausted(x),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Stopped,
+                    ..
+                }) => Refusal::Stopped,
+                Err(
+                    e @ PcurveWriteError::Fit {
+                        cause: FitCause::Defect { .. },
+                        ..
+                    },
+                ) => Refusal::Left(Why::Pcurves(e)),
+                Ok(false) | Err(_) => Refusal::Left(Why::Uses),
+            };
+            *self = backup;
+            return Err(refused);
         }
         Ok(join)
     }

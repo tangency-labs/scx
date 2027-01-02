@@ -1163,7 +1163,8 @@ fn take_off(
     })?;
     let mut still = BTreeSet::new();
     for c in &carried {
-        if super::cuts::walls(body, c).is_empty() {
+        let poll = || cx.stop.check().map_err(|_| OffsetError::Stopped);
+        if !super::cuts::is_cut(body, c, poll)? {
             continue;
         }
         let mut all = true;

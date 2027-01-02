@@ -542,14 +542,20 @@ mod tests {
             joined: BTreeMap::new(),
             welded: None,
             fronts: BTreeSet::new(),
+            unread: BTreeMap::new(),
             stood: None,
             swept: Vec::new(),
             ways: Vec::new(),
+            parts: None,
+            unparted: false,
             given: None,
+            past: Vec::new(),
+            alone: Vec::new(),
             over: Vec::new(),
             trimmed: Vec::new(),
             looks: BTreeMap::new(),
             since: BTreeMap::new(),
+            roofs: BTreeSet::new(),
         }
     }
 

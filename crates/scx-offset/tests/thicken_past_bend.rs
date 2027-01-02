@@ -396,7 +396,11 @@ fn least_budget(sheet: &Brep, how: Thicken) -> u64 {
 /// own, so a limit of 43704 built 43737 units of work. Five more since PF10246: the search for
 /// the nearest face pays for the faces' boxes and leaves out the far faces.
 /// Nine more since PF9496: one for each use of an edge, 1 + 4 + 4, as the sheet's faces are walked.
-/// One more since PF11450: the first face is read for an inside the sheet records.)
+/// One more since PF11450: the first face is read for an inside the sheet records.
+/// Five more since PF12151: one for each edge, two seams and three circles, as the creases between
+/// flat faces on nets are looked for.
+/// Since PF12895 seven more are charged, one for the corners' slots and six for edges at them, as the bends
+/// of two walls of different heights are looked for. They are in the report, so beside the union's.)
 #[test]
 fn a_cup_thickened_past_its_bend_draws_on_one_budget() {
     let sheet = cup(4.0, 2.0, 10.0);
@@ -411,9 +415,10 @@ fn a_cup_thickened_past_its_bend_draws_on_one_budget() {
         })
     })
     .unwrap();
+    // the union's, and what looking for uneven bends was charged
     let union = made.report.work;
     assert!(union > 0);
     let least = least_budget(&sheet, how);
     assert_eq!(least, outer.used());
-    assert_eq!(least, 43_719 + union, "union {union}");
+    assert_eq!(least, 43_724 + union, "union {union}");
 }

@@ -16,6 +16,7 @@
 //! outline is not star-shaped ([`Verdict::Mixed`]).
 
 use super::spline::Hom;
+use crate::error::LocalError;
 use scx_algo::bernstein::binomial;
 
 /// How many times a Bezier span whose sign is not yet proved is split in two, at most.
@@ -56,20 +57,27 @@ impl Verdict {
     }
 }
 
-/// The verdict on a clamped curve's Bezier `spans`; `steps` counts every span examined, split
-/// halves included.
+/// What the proof asks before each span it examines, split halves included: one unit of the
+/// caller's budget, and its stop.
+pub(super) type Pay<'a> = &'a mut dyn FnMut(u64) -> Result<(), LocalError>;
+
+/// The verdict on a clamped curve's Bezier `spans`.
+///
+/// # Errors
+///
+/// The one `pay` gives.
 pub(super) fn verdict(
     spans: &[Vec<Hom>],
     centre: [f64; 3],
     normal: [f64; 3],
-    steps: &mut u64,
-) -> Verdict {
+    pay: Pay<'_>,
+) -> Result<Verdict, LocalError> {
     let mut all: Option<Verdict> = None;
     for span in spans {
-        let v = span_verdict(span, centre, normal, 0, steps);
+        let v = span_verdict(span, centre, normal, 0, pay)?;
         all = Some(all.map_or(v, |a| a.and(v)));
     }
-    all.unwrap_or(Verdict::Unproven)
+    Ok(all.unwrap_or(Verdict::Unproven))
 }
 
 /// The sign of `g` on a Bezier span of homogeneous control points `pts` (degree `p = len - 1`),
@@ -84,14 +92,14 @@ fn span_verdict(
     centre: [f64; 3],
     normal: [f64; 3],
     depth: usize,
-    steps: &mut u64,
-) -> Verdict {
-    *steps += 1;
+    pay: Pay<'_>,
+) -> Result<Verdict, LocalError> {
+    pay(1)?;
     let Some(p) = pts.len().checked_sub(1) else {
-        return Verdict::Unproven;
+        return Ok(Verdict::Unproven);
     };
     if p == 0 || pts.iter().any(|&(_, w)| w <= 0.0) {
-        return Verdict::Unproven;
+        return Ok(Verdict::Unproven);
     }
     let total = 3 * p - 1;
     let mut values = Vec::with_capacity(total + 1);
@@ -108,7 +116,7 @@ fn span_verdict(
                 let (Some(&(hi, wi)), Some(&(h0, w0)), Some(&(h1, w1)), Some(&(hm, wm))) =
                     (pts.get(i), pts.get(j), pts.get(j + 1), pts.get(m))
                 else {
-                    return Verdict::Unproven;
+                    return Ok(Verdict::Unproven);
                 };
                 let rel = [
                     hi[0] - centre[0] * wi,
@@ -129,30 +137,30 @@ fn span_verdict(
     let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if lo > 0.0 {
-        return Verdict::Sign(Turn::Positive);
+        return Ok(Verdict::Sign(Turn::Positive));
     }
     if hi < 0.0 {
-        return Verdict::Sign(Turn::Negative);
+        return Ok(Verdict::Sign(Turn::Negative));
     }
     // the first and last coefficients are the values of the numerator at the span's ends
     if let (Some(&first), Some(&last)) = (values.first(), values.last()) {
         let trusted = TRUST * lo.abs().max(hi.abs());
         let opposed = (first > trusted && last < -trusted) || (first < -trusted && last > trusted);
         if opposed {
-            return Verdict::Mixed;
+            return Ok(Verdict::Mixed);
         }
     }
     if depth >= MAX_SUBDIVISIONS {
-        return Verdict::Unproven;
+        return Ok(Verdict::Unproven);
     }
     let Some((left, right)) = split(pts) else {
-        return Verdict::Unproven;
+        return Ok(Verdict::Unproven);
     };
-    let a = span_verdict(&left, centre, normal, depth + 1, steps);
+    let a = span_verdict(&left, centre, normal, depth + 1, pay)?;
     if a == Verdict::Mixed {
-        return a;
+        return Ok(a);
     }
-    a.and(span_verdict(&right, centre, normal, depth + 1, steps))
+    Ok(a.and(span_verdict(&right, centre, normal, depth + 1, pay)?))
 }
 
 /// The two Bezier pieces of `pts` split at the middle of its parameter range (de Casteljau).
@@ -207,14 +215,24 @@ mod tests {
 
     const NORMAL: [f64; 3] = [0.0, 0.0, 1.0];
 
+    /// The verdict on `span` and what it paid.
+    fn asked(span: Vec<Hom>) -> (Verdict, u64) {
+        let mut steps = 0;
+        let mut pay = |n| {
+            steps += n;
+            Ok(())
+        };
+        let v = verdict(&[span], [0.0; 3], NORMAL, &mut pay).unwrap();
+        (v, steps)
+    }
+
     #[test]
     fn a_span_touching_zero_inside_is_unproven_at_the_limit_and_counts_its_splits() {
         // y = (t - 1/3)^3, so g = 3 (t - 1/3)^2 >= 0 with a double root: no split ever shows
         // a coefficient of each sign at its ends, and every piece over the root keeps a
         // negative coefficient
         let span = column(&[-1.0 / 27.0, 2.0 / 27.0, -4.0 / 27.0, 8.0 / 27.0]);
-        let mut steps = 0;
-        let v = verdict(&[span], [0.0; 3], NORMAL, &mut steps);
+        let (v, steps) = asked(span);
         assert_eq!(v, Verdict::Unproven);
         // one piece over the root at each depth, and its sibling that is decided: the span, then
         // two pieces for each of the MAX_SUBDIVISIONS splits
@@ -225,8 +243,7 @@ mod tests {
     fn a_span_with_a_simple_root_is_proved_mixed_once_a_split_separates_it() {
         // y = t^2 - 2t/3, g = 2t - 2/3: root at 1/3, negative before and positive after
         let span = column(&[0.0, -1.0 / 3.0, 1.0 / 3.0]);
-        let mut steps = 0;
-        let v = verdict(&[span], [0.0; 3], NORMAL, &mut steps);
+        let (v, steps) = asked(span);
         assert_eq!(v, Verdict::Mixed);
         assert!(steps <= 3, "steps {steps}");
     }
@@ -235,9 +252,25 @@ mod tests {
     fn a_span_turning_one_way_is_proved_with_one_step() {
         // a line passing the origin on its left: g > 0 everywhere
         let span = vec![([1.0, -1.0, 0.0], 1.0), ([1.0, 1.0, 0.0], 1.0)];
-        let mut steps = 0;
-        let v = verdict(&[span], [0.0; 3], NORMAL, &mut steps);
+        let (v, steps) = asked(span);
         assert_eq!(v, Verdict::Sign(Turn::Positive));
         assert_eq!(steps, 1);
+    }
+
+    #[test]
+    fn a_stop_between_two_spans_ends_the_proof_as_a_stop() {
+        let span = vec![([1.0, -1.0, 0.0], 1.0), ([1.0, 1.0, 0.0], 1.0)];
+        let mut left = 3;
+        let mut pay = |_| {
+            left -= 1;
+            if left == 0 {
+                Err(LocalError::Stopped)
+            } else {
+                Ok(())
+            }
+        };
+        let got = verdict(&vec![span; 5], [0.0; 3], NORMAL, &mut pay);
+        assert!(matches!(got, Err(LocalError::Stopped)));
+        assert_eq!(left, 0, "nothing is read after it");
     }
 }

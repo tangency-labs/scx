@@ -50,6 +50,7 @@ use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::interval_box;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -72,6 +73,10 @@ const MARGIN: f64 = 1.0 / 1_048_576.0;
 /// The length of the span about a knot whose box test's contraction gives
 /// [`RailKnot::rate`].
 const PROBE: f64 = 1.0 / 1024.0;
+
+/// How often [`Blend::rate_shorter`] reads the rate again, each time over a quarter of the span
+/// before: from [`PROBE`] down to 2e-13 of the parameter.
+const SHORTER_PROBES: u32 = 16;
 
 /// The step of the central difference a held chamfer's change along `t` is read by
 /// ([`station::drift`]), a share of the spine parameter's unit ([`super::Spine::unit`]) and `|t|`.
@@ -961,6 +966,35 @@ pub struct JointEnd {
     pub sign: f64,
 }
 
+/// Why a sampled march's step has no joint at a knot line ([`Blend::rail_joint_sampled`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointRefused {
+    /// What was not read.
+    pub cause: RailError,
+    /// Where the piece past the line has no station at the step's start: a parameter to step to on
+    /// the near piece and ask again from. That piece is read there run on over the line by its own
+    /// polynomial, which a narrow piece's bears only for a short way. `None` where anything else
+    /// was not read, or that parameter is not strictly inside the step.
+    pub nearer: Option<f64>,
+}
+
+impl From<RailError> for JointRefused {
+    fn from(cause: RailError) -> Self {
+        Self {
+            cause,
+            nearer: None,
+        }
+    }
+}
+
+/// Half the way from `from` to where its rate predicts the crossing of `line`, whatever the length
+/// of the step to `t1` that failed; `None` where that is not strictly inside the step.
+fn nearer_to(line: KnotLine, from: &RailKnot, t1: f64) -> Option<f64> {
+    let i = line.index();
+    let t = from.t() + 0.5 * (line.knot - at4(from.x(), i)) / at4(from.velocity(), i);
+    ((t - from.t()) * (t1 - t) > 0.0).then_some(t)
+}
+
 /// A rail crossing a [`KnotLine`] as two blends joined at one station (the pin's sided
 /// station at a `C0` knot, research 80 `BL45c` decision 3): the near blend, whose crossed
 /// support is the piece the march comes from, and the far blend, on the piece it goes on
@@ -1093,6 +1127,10 @@ impl Blend {
     /// NURBS surface or a knot the split refuses. The piece keeps the supports before the
     /// first cut and the lines cut ([`Blend::turned_back`]).
     pub(super) fn piece(&self, line: KnotLine, below: bool) -> Option<Self> {
+        #[cfg(test)]
+        if line.knot.to_bits() == tests::COUNTED.to_bits() {
+            tests::CUTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
         let mut supports = self.supports().clone();
         let s = supports.get_mut(line.support)?;
         let Surface::Nurbs(n) = s.surface() else {
@@ -1198,6 +1236,24 @@ impl Blend {
             .flatten()
             .filter(|&k| sliver(k))
             .min_by(|a, b| (a - pt.mid()).abs().total_cmp(&(b - pt.mid()).abs()))
+    }
+
+    /// Whether a span of the net between the station at `t`, its feet near `at`, and the run's
+    /// end `end` would be a sliver, by the feet as [`Blend::rail_joint_to`] asks it of a proved
+    /// crossing. Read without a proof: it only chooses where a sampled march's span ends.
+    #[must_use]
+    pub fn sliver_to(&self, t: f64, at: [Point2; 2], end: f64) -> bool {
+        self.is_one_station(end, t, 0.0)
+            && self
+                .feet_from(t, at)
+                .ok()
+                .zip(self.feet_from(end, at).ok())
+                .is_some_and(|(p, q)| {
+                    p.feet
+                        .iter()
+                        .zip(&q.feet)
+                        .any(|(p, q)| p.closer_than(INNER_POLE_ZONE, *q))
+                })
     }
 
     /// The rails' crossing of `line` met by a march along `dir` (`1` or `-1` in `t`) as a
@@ -1513,7 +1569,8 @@ impl Blend {
     /// [`RailError::KnotLine`] over `[from, t1]` where a piece is not cut, the far piece's
     /// foot at `from` is already past the line (no bracket; the pin's Defect), a station is
     /// not solved, or the secant does not reach the line in the pin's 60 rounds (the pin's
-    /// Defect).
+    /// Defect). Where it is the far piece's station at `from` that is not solved, with the
+    /// shorter step to ask again after ([`JointRefused::nearer`]).
     pub fn rail_joint_sampled(
         &self,
         line: KnotLine,
@@ -1522,7 +1579,7 @@ impl Blend {
         t1: f64,
         seen: Option<[f64; 4]>,
         tol: f64,
-    ) -> Result<Option<RailJoint>, RailError> {
+    ) -> Result<Option<RailJoint>, JointRefused> {
         let t0 = from.t();
         let refuse = || RailError::KnotLine {
             t: [t0.min(t1), t0.max(t1)],
@@ -1571,11 +1628,22 @@ impl Blend {
             let g = side * (at4(station_x(&st), i) - k);
             Ok((st, g))
         };
-        let (_, g1) = solve(t1)?;
+        // why the far piece has no station at `from`, with the shorter step to ask again after
+        let unread = |cause| JointRefused {
+            cause,
+            nearer: nearer_to(line, from, t1),
+        };
+        let g1 = match solve(t1) {
+            Ok((_, g1)) => g1,
+            Err(cause) => {
+                solve(t0).map_err(unread)?;
+                return Err(cause.into());
+            }
+        };
         if !(g1 > 0.0) {
             return Ok(None);
         }
-        let (s0, g0) = solve(t0)?;
+        let (s0, g0) = solve(t0).map_err(unread)?;
         let reach = 1.0e-12 * (1.0 + k.abs());
         // t2 1218zzCA: the secant's residual is in the support's parameter units, which a
         // support's parametrisation scales however it likes (u knots `h` apart read a foot
@@ -1658,29 +1726,43 @@ impl Blend {
                 // join only where the two balls and feet agree to its tolerance, as in a
                 // valley (scx-blend `Tracer::joint_sampled`); the near span then reads the
                 // near piece alone, short of the line
-                let (_, gn0) = on_near(t0)?;
-                if !(gn0 < 0.0) {
-                    return Err(refuse());
-                }
-                let (tn, sn) = met(&near, &on_near, [t0, tc], [gn0, gn]).ok_or_else(refuse)?;
-                // t2 1218zzBI: the two crossings are each piece's own, `tn` the near one's
-                // and `tc` the far one's; the far station put at `tn` has its foot on its
-                // piece's continuation, on the near side past the residual (model units),
-                // and the near foot was past the line at `tc` by more than it: else the sides
-                // are not settled
-                let (sf, _) = solve(tn)?;
-                let (mf, rf) = fold(&far, &sf).ok_or_else(refuse)?;
-                let contact = if mf < -rf {
-                    JointContact::Ridge { near: tn, far: tc }
+                let (sn0, gn0) = on_near(t0)?;
+                if gn0 < 0.0 {
+                    let (tn, sn) = met(&near, &on_near, [t0, tc], [gn0, gn]).ok_or_else(refuse)?;
+                    // t2 1218zzBI: the two crossings are each piece's own, `tn` the near one's
+                    // and `tc` the far one's; the far station put at `tn` has its foot on its
+                    // piece's continuation, on the near side past the residual (model units),
+                    // and the near foot was past the line at `tc` by more than it: else the sides
+                    // are not settled
+                    let (sf, _) = solve(tn)?;
+                    let (mf, rf) = fold(&far, &sf).ok_or_else(refuse)?;
+                    let contact = if mf < -rf {
+                        JointContact::Ridge { near: tn, far: tc }
+                    } else {
+                        JointContact::Unsided
+                    };
+                    (
+                        tn,
+                        near.rail_knot_sampled(&sn, Approach::Above)?,
+                        far.rail_knot_sampled(&sf, Approach::Above)?,
+                        contact,
+                    )
                 } else {
-                    JointContact::Unsided
-                };
-                (
-                    tn,
-                    near.rail_knot_sampled(&sn, Approach::Above)?,
-                    far.rail_knot_sampled(&sf, Approach::Above)?,
-                    contact,
-                )
+                    // `from` stands on the line: its foot chose the near piece, and solved again
+                    // it reads on the line or past it. Joined there where both pieces' feet are
+                    // off the line by no more than the solves' rounding
+                    let (mn, _) = fold(&near, &sn0).ok_or_else(refuse)?;
+                    let (mf, _) = fold(&far, &s0).ok_or_else(refuse)?;
+                    if !jumps_within([mn, mf], tol) {
+                        return Err(refuse().into());
+                    }
+                    (
+                        t0,
+                        *from,
+                        far.rail_knot_sampled(&s0, Approach::Above)?,
+                        JointContact::Unsided,
+                    )
+                }
             } else if mn >= -rn {
                 // both pieces' feet on the line at `tc`: the contacts agree at the fold
                 (
@@ -2965,6 +3047,83 @@ impl Blend {
         side: Approach,
         over: Result<Over, station::Miss>,
     ) -> Result<RailKnot, RailError> {
+        self.knot_with_fourth(s, side, over, None)
+    }
+
+    /// The contraction of the box test over a span of `length` about the point at `t`, on the box
+    /// its feet `x` sweep by their derivative `dx` ([`station::contraction_over`]).
+    fn contraction_about(
+        &self,
+        t: f64,
+        x: [f64; 4],
+        dx: [f64; 4],
+        held: station::Held,
+        length: f64,
+    ) -> Result<[f64; 2], station::Miss> {
+        // no station is read past an end with no speed, and over a box across one the spine's
+        // direction is no enclosure of its lead's: the rate read there went as `0.5 / |t - t0|`,
+        // and the march crept toward the end by the same share of the way each step, to a stall
+        // (row PF9545)
+        let mut span = Ivl::new(t - 0.5 * length, t + 0.5 * length);
+        if let Some(lead) = self.lead_at(t) {
+            if lead.sense() > 0.0 {
+                span.lo = span.lo.max(lead.t0());
+            } else {
+                span.hi = span.hi.min(lead.t0());
+            }
+        }
+        let radius = core::array::from_fn(|i| sweep(0.5 * length * at4(dx, i).abs(), at4(x, i)));
+        station::contraction_over(self, span, x, radius, held)
+    }
+
+    /// [`RailKnot::rate`] at `k`, read over a span short enough for its box test to pass (#2399).
+    ///
+    /// The knot's own rate is read over a span of one length ([`PROBE`]) whatever the spine's
+    /// parameter measures, and taken to grow with the length from there on. An edge between a flat
+    /// and a cone that lean toward each other is a hyperbola whose parameter runs over 0.0073
+    /// along the whole edge: that span is a seventh of the edge and the box its foot sweeps on the
+    /// cone 23 degrees wide, over which the cone's normal has no useful enclosure (its length
+    /// between 2 and 49, for 29). The contraction there is a thousand and more, and says nothing of
+    /// a short span. So the span is quartered until the contraction over it is at most 1.
+    ///
+    /// The knot's own rate where the test passes over its span already, where no shorter one is
+    /// found, for a sampled knot, and where the probe met a knot line
+    /// ([`RailKnot::rate_knot_line`]): that refusal is the march's to read.
+    ///
+    /// # Errors
+    ///
+    /// What `pay` answers; it is asked before each span is read.
+    pub fn rate_shorter<E>(
+        &self,
+        k: &RailKnot,
+        mut pay: impl FnMut() -> Result<(), E>,
+    ) -> Result<f64, E> {
+        if k.sampled || k.probe_met_knot_line || k.rate * PROBE <= 1.0 {
+            return Ok(k.rate);
+        }
+        let (t, x) = (k.t(), k.x());
+        let mut length = PROBE;
+        for _ in 0..SHORTER_PROBES {
+            length *= 0.25;
+            pay()?;
+            if let Ok([q, _]) = self.contraction_about(t, x, k.dx, k.held, length)
+                && q <= 1.0
+            {
+                return Ok((q / length).min(k.rate));
+            }
+        }
+        Ok(k.rate)
+    }
+
+    /// The same point solve with an optional fourth-order bound for an
+    /// entire family. Always enclose the tangent at the new point itself.
+    pub(super) fn knot_with_fourth(
+        &self,
+        s: &Station,
+        side: Approach,
+        over: Result<Over, station::Miss>,
+        shared: Option<[f64; 4]>,
+    ) -> Result<RailKnot, RailError> {
         let t = s.t();
         let x = station_x(s);
         let ts = Ivl::from(t);
@@ -2972,12 +3131,12 @@ impl Blend {
             station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })?;
-        let c = feet_coefficients(self, ts, x, &ov, side, FOURTH + 1).map_err(|_| {
-            RailError::NoSeries {
+        let order = if shared.is_some() { 2 } else { FOURTH + 1 };
+        let c =
+            feet_coefficients(self, ts, x, &ov, side, order).map_err(|_| RailError::NoSeries {
                 t: [t, t],
                 past: false,
-            }
-        })?;
+            })?;
         let coef = |i: usize, k: usize| -> Ivl {
             c.get(i)
                 .and_then(|r| r.get(k))
@@ -2986,7 +3145,7 @@ impl Blend {
         };
         let xe: [Ivl; 4] = core::array::from_fn(|i| coef(i, 0));
         let dxe: [Ivl; 4] = core::array::from_fn(|i| coef(i, 1));
-        let fourth: [f64; 4] = core::array::from_fn(|i| coef(i, FOURTH).mag());
+        let fourth = shared.unwrap_or_else(|| core::array::from_fn(|i| coef(i, FOURTH).mag()));
         let finite =
             xe.iter().chain(&dxe).all(|v| v.is_finite()) && fourth.iter().all(|v| v.is_finite());
         if !finite {
@@ -2996,21 +3155,7 @@ impl Blend {
             });
         }
         let dx = dxe.map(Ivl::mid);
-        // no station is read past an end with no speed, and over a box across one the spine's
-        // direction is no enclosure of its lead's: the rate read there went as `0.5 / |t - t0|`,
-        // and the march crept toward the end by the same share of the way each step, to a stall
-        // (row PF9545)
-        let mut probe = Ivl::new(t - 0.5 * PROBE, t + 0.5 * PROBE);
-        if let Some(lead) = self.lead_at(t) {
-            if lead.sense() > 0.0 {
-                probe.lo = probe.lo.max(lead.t0());
-            } else {
-                probe.hi = probe.hi.min(lead.t0());
-            }
-        }
-        let radius: [f64; 4] =
-            core::array::from_fn(|i| sweep(0.5 * PROBE * at4(dx, i).abs(), at4(x, i)));
-        let contraction = station::contraction_over(self, probe, x, radius, ov.held);
+        let contraction = self.contraction_about(t, x, dx, ov.held, PROBE);
         let [rate, row_rate] = contraction.map_or([f64::INFINITY; 2], |q| q.map(|q| q / PROBE));
         Ok(RailKnot {
             station: KnotAt::Proved(*s),
@@ -3681,7 +3826,7 @@ impl Blend {
     /// is sampled ([`Blend::rail_knot_sampled`]) and for a chamfer held along its sections
     /// ([`Blend::held_along`], row `PF6732`), which [`Blend::rail_span_sampled`] spans.
     pub fn rail_span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
-        self.span_by(a, b, None)
+        self.span_by(a, b, None, None)
     }
 
     /// [`Blend::rail_span`] for a span with one end at `joint`'s parameter: the span's
@@ -3702,14 +3847,17 @@ impl Blend {
         if !(a.t() == joint.t || b.t() == joint.t) {
             return Err(RailError::KnotLine { t: [a.t(), b.t()] });
         }
-        self.span_by(a, b, Some(joint))
+        self.span_by(a, b, Some(joint), None)
     }
 
-    fn span_by(
+    /// A prepared proof may only be supplied by [`super::RadiusKnots::span`] for
+    /// its own two certified endpoints on this very constant-radius blend.
+    pub(super) fn span_by(
         &self,
         a: &RailKnot,
         b: &RailKnot,
         joint: Option<&JointEnd>,
+        prepared: Option<&super::RadiusKnots<'_>>,
     ) -> Result<RailSpan, RailError> {
         let t = [a.t(), b.t()];
         if !(a.t() < b.t() && b.t().is_finite() && a.t().is_finite()) {
@@ -3787,51 +3935,76 @@ impl Blend {
             )
         });
         let held = RailKnot::held_between(a, b);
-        let ov = match station::over_box_met(self, ts, mid, radius, held) {
-            Ok(ov) => ov,
-            Err(miss) => {
-                return Err(
-                    if miss == station::Miss::KnotLine || self.crosses(xa, xb, mid) {
-                        RailError::KnotLine { t }
-                    } else {
-                        RailError::NoBox { t }
-                    },
-                );
+        let local;
+        let ov = if let Some(family) = prepared {
+            let (over, _, run) = family.proof();
+            // Use the same support pieces throughout. Both endpoint
+            // stations must still pass the ordinary branch test below.
+            if joint.is_some()
+                || !(run.lo <= ts.lo && ts.hi <= run.hi)
+                || !interval_box::within(&mid.map(Ivl::from), &over.region)
+            {
+                return Err(RailError::NoBox { t });
             }
+            over
+        } else {
+            local = match station::over_box_met(self, ts, mid, radius, held) {
+                Ok(ov) => ov,
+                Err(miss) => {
+                    return Err(
+                        if miss == station::Miss::KnotLine || self.crosses(xa, xb, mid) {
+                            RailError::KnotLine { t }
+                        } else {
+                            RailError::NoBox { t }
+                        },
+                    );
+                }
+            };
+            &local
         };
         // the ends' stations on the run's branch: each proved inside the box the run's
         // test ran on, where the run's system has one root (its tight enclosure `root` can
         // be narrower than a station's own in a component that does not move)
-        if !(breaks::within(aproved, ov.region) && breaks::within(bproved, ov.region)) {
+        if ![aproved, bproved]
+            .iter()
+            .all(|at| interval_box::within(at, &ov.region))
+        {
             return Err(RailError::Branch { t });
         }
-        let c =
-            feet_coefficients(self, ts, mid, &ov, Approach::Above, FOURTH + 1).map_err(|why| {
-                let past = match why {
-                    Unenclosed::Normal(i) => self.supports().get(i).is_some_and(|sup| {
-                        let r = |k: usize| at4i(ov.region, 2 * i + k);
-                        breaks::past_domain(sup.surface(), r(0), r(1))
-                    }),
-                    Unenclosed::Other => false,
-                };
-                RailError::NoSeries { t, past }
-            })?;
-        if let Some(j) = joint {
-            let rate = c
-                .get(j.index)
-                .and_then(|r| r.get(1))
-                .copied()
-                .unwrap_or_else(Ivl::whole);
-            if !(j.sign * rate.lo > 0.0 && j.sign * rate.hi > 0.0) {
-                return Err(RailError::KnotLine { t });
+        let fourth = if let Some(family) = prepared {
+            family.proof().1
+        } else {
+            let c = feet_coefficients(self, ts, mid, ov, Approach::Above, FOURTH + 1).map_err(
+                |why| {
+                    let past = match why {
+                        Unenclosed::Normal(i) => self.supports().get(i).is_some_and(|sup| {
+                            let r = |k: usize| at4i(ov.region, 2 * i + k);
+                            breaks::past_domain(sup.surface(), r(0), r(1))
+                        }),
+                        Unenclosed::Other => false,
+                    };
+                    RailError::NoSeries { t, past }
+                },
+            )?;
+            if let Some(j) = joint {
+                let rate = c
+                    .get(j.index)
+                    .and_then(|r| r.get(1))
+                    .copied()
+                    .unwrap_or_else(Ivl::whole);
+                if !(j.sign * rate.lo > 0.0 && j.sign * rate.hi > 0.0) {
+                    return Err(RailError::KnotLine { t });
+                }
             }
-        }
+            core::array::from_fn(|i| {
+                c.get(i)
+                    .and_then(|r| r.get(FOURTH))
+                    .map_or(f64::INFINITY, |v| v.mag())
+            })
+        };
         let h4 = (hi.sqr().sqr() / Ivl::from(16.0)).hi;
         let deviation: [f64; 4] = core::array::from_fn(|i| {
-            let x4 = c
-                .get(i)
-                .and_then(|r| r.get(FOURTH))
-                .map_or(f64::INFINITY, |v| v.mag());
+            let x4 = at4(fourth, i);
             let series = Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4);
             // the exact foot stays in the box proved over the span, and the stored cubic among
             // its coefficients, so neither leaves the box that holds both (row PF10326). Between
@@ -3866,7 +4039,7 @@ impl Blend {
             return Err(RailError::NoSeries { t, past: false });
         }
 
-        let (cells, bound) = self.cells_and_bound(&ov, mid, homes, deviation, t)?;
+        let (cells, bound) = self.cells_and_bound(ov, mid, homes, deviation, t)?;
         let ctrl = |j: usize| -> [Point2; 4] {
             stored.map(|s| Point2::new(at4(s, 2 * j), at4(s, 2 * j + 1)))
         };

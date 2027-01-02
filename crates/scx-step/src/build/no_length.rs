@@ -275,6 +275,7 @@ mod tests {
             },
             poly_sides: BTreeMap::new(),
             next_side: 0,
+            by_0_8: None,
         };
         reading.left_by_loops(body)
     }

@@ -420,17 +420,9 @@ fn hull(c: &Uv) -> (Point2, Point2) {
         // A kind this crate does not know: a box that keeps every wall.
         _ => &[],
     };
-    if pts.is_empty() {
-        let inf = f64::INFINITY;
-        return (Point2::new(-inf, -inf), Point2::new(inf, inf));
-    }
-    let inf = Point2::new(f64::INFINITY, f64::INFINITY);
-    let (mut lo, mut hi) = (inf, Point2::new(-inf.x, -inf.y));
-    for p in pts {
-        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
-    (lo, hi)
+    let inf = f64::INFINITY;
+    let all = (Point2::new(-inf, -inf), Point2::new(inf, inf));
+    Extent2d::hull(pts.iter().copied()).map_or(all, |b| (b.min(), b.max()))
 }
 
 /// The exact cuts of `curve` over `extent` by `face`, sorted with the ends, and the widest

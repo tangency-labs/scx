@@ -5,7 +5,8 @@
 //! pivot that is not a positive finite number (rounding lost the definiteness) fails the
 //! factorisation, and the solve treats it as a rejected step (it raises `μ`).
 //!
-//! - [`Dense`]: the lower triangle row by row, `n²` storage, `n³/6` multiply-adds.
+//! - [`Dense`]: the lower triangle row by row ([`cholesky_factor`]), `n²` storage, `n³/6`
+//!   multiply-adds.
 //! - [`Pattern`]: the factor's structure in a minimum-degree order, worked out once per solve
 //!   from the variables each constraint reads; every factorisation runs on that structure
 //!   only. Ties in the degree go to the lower index, so the order (and every bit after it)
@@ -15,6 +16,8 @@
 //! hashing.
 
 use std::collections::BTreeSet;
+
+use scx_num::dense::{CholeskyError, cholesky_factor};
 
 /// A dense symmetric matrix's lower triangle, row-major `n × n` (the upper part unused).
 #[derive(Debug, Clone)]
@@ -55,29 +58,13 @@ impl Dense {
     pub(crate) fn solve(&mut self, mu: f64, b: &[f64]) -> Option<Vec<f64>> {
         let n = self.n;
         self.l.copy_from_slice(&self.a);
-        for i in 0..n {
-            let (done, rest) = self.l.split_at_mut(i * n);
-            let row_i = rest.get_mut(..n)?;
-            for j in 0..=i {
-                let row_j: &[f64] = if j < i {
-                    done.get(j * n..j * n + j)?
-                } else {
-                    &[]
-                };
-                let (head, tail) = row_i.split_at_mut(j);
-                let e = tail.first_mut()?;
-                if j < i {
-                    let s = head.iter().zip(row_j).fold(*e, |s, (a, b)| s - a * b);
-                    let d = *done.get(j * n + j)?;
-                    *e = s / d;
-                } else {
-                    let s = head.iter().fold(*e + mu, |s, a| s - a * a);
-                    if !(s > 0.0 && s.is_finite()) {
-                        return None;
-                    }
-                    *e = s.sqrt();
-                }
-            }
+        for d in self.l.iter_mut().step_by(n + 1) {
+            *d += mu;
+        }
+        if let Err(e) = cholesky_factor(&mut self.l, n) {
+            // `l` is `n` by `n` from [`Self::new`] on, so the error is a pivot's
+            debug_assert!(matches!(e, CholeskyError::NotDefinite { .. }), "{e}");
+            return None;
         }
         let mut y = b.to_vec();
         // L y = b.
@@ -87,7 +74,7 @@ impl Dense {
             let s = head.iter().zip(&y).fold(*y.get(i)?, |s, (a, b)| s - a * b);
             *y.get_mut(i)? = s / d.first()?;
         }
-        // Lᵀ x = y.
+        // Lᵀ x = y, by columns of Lᵀ: the rows of L lie together.
         for i in (0..n).rev() {
             let d = *self.l.get(i * n + i)?;
             let xi = *y.get(i)? / d;

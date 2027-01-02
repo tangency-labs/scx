@@ -31,6 +31,14 @@
 //! pcurve there that is not a curve refuses the face ([`Cause::Pcurve`]). Elsewhere it is not
 //! read: the exact writer's closed forms (or the fitter, as without one) make the pcurve.
 //!
+//! A surface given by its definition ([`SurfaceCarrier::Defined`]) is read by its net, exactly as
+//! that net alone would be (a net that is a torus or a cylinder within the allowance is that, as any
+//! other), and [`RegionRead::left_out`] says for each face what was left out and why. One
+//! definition is taken: a ball patch is the sphere it states where the net is shown to lie on it
+//! within the face's own tolerance. An edge on a net that is a line, a circle or an ellipse is the
+//! net, and named too. What the model says of the distance between a net and its definition is
+//! handed on and used for nothing. Points multiplied by their weights are divided by them.
+//!
 //! The work is linear in the model: each id kind is indexed once, each face, loop, coedge, shell
 //! and region is read at most once (the owner and once-only checks), and each vertex, edge and
 //! carrier is made once and shared.
@@ -55,15 +63,18 @@ use scx_step::assemble::{
 use scx_step::carriers::{self, Recognize};
 use scx_step::{BuildError, Note, Raise, Recognition, ShellRole, SolidOrSheet, Uncertainty, Waits};
 use scx_stitch::{StitchReport, open_edges};
-use scx_surface::Surface as MadeSurface;
+use scx_surface::{Sphere, Surface as MadeSurface};
 
-use crate::carrier::{Carriers, Made, rigid};
+use crate::carrier::{Carriers, Made, Room, divides, interrupted, pay_pcurve, rigid};
 use crate::cause::{Cause, ModelError};
+use crate::definition::{Against, Claim, ClaimBasis, SurfaceDefinition};
 use crate::index::Index;
 use crate::key::{Kind, key};
 use crate::keys::KeyMap;
+use crate::left_out::{LeftOut, NotKept, WhyLeftOut, in_mm, near, sphere};
 use crate::{
-    BodyKind, Boundary, EdgeCarrier, FaceLoops, LengthUnit, Model, Pcurve, Sense, SurfaceCarrier,
+    BodyKind, Boundary, CurveCarrier, EdgeCarrier, FaceLoops, LengthUnit, Model, Pcurve, Sense,
+    SurfaceCarrier,
 };
 
 /// What to do with a region whose topology does not close.
@@ -112,6 +123,10 @@ pub struct RegionRead {
     pub id: String,
     /// The faces refused, each with its cause, in the shells' order.
     pub refused: Vec<Refusal>,
+    /// The faces read from their nets, their definition left out, and the edges whose form was, in
+    /// the order the faces are listed, an edge with the first face on it. A face refused when the
+    /// region is built is in [`Self::refused`] as well.
+    pub left_out: Vec<LeftOut>,
     /// The vertices joined across collapsed edges while deciding the region.
     pub joined: Vec<Joined>,
     /// The region built, or why it is not.
@@ -246,6 +261,12 @@ enum EdgeIs {
     },
 }
 
+/// What a face is read without, why, and what the model claims of it.
+type Without = (NotKept, WhyLeftOut, Claim);
+
+/// The surface a definition is taken as and how far its net is from it, or what the face is read without.
+type Kept = Result<(MadeSurface, Length), Without>;
+
 /// A face accepted, with what the build needs.
 #[derive(Clone)]
 struct Plan {
@@ -319,6 +340,16 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
+/// What was made of the region's surfaces, by their place in the model, each once however many faces are
+/// on it.
+#[derive(Default)]
+struct Surfaces {
+    /// The surface, and how far recognizing it as another kind moved it.
+    made: HashMap<usize, Result<(MadeSurface, Option<Length>), Cause>>,
+    /// The sphere a ball patch's net is shown to lie on ([`near`]).
+    near: HashMap<usize, Option<(Sphere, Length)>>,
+}
+
 struct Reader<'m> {
     m: &'m Model,
     ids: Index<'m>,
@@ -329,13 +360,28 @@ struct Reader<'m> {
     edges: Vec<Option<Result<EdgeIs, Cause>>>,
     /// Each curve made, with whether it runs at the model curve's own parameter.
     curves: Vec<Option<Result<(MadeCurve, bool), Cause>>>,
+    /// The size in millimetres of each source's unit, by its id; `None` where the model repeats the id
+    /// or the size is not finite and above 0.
+    sources: HashMap<&'m str, Option<f64>>,
+    /// The edges whose form was said to be left out.
+    said: Vec<bool>,
     /// The union-find of vertices joined across collapsed edges.
     parent: Vec<usize>,
 }
 
 impl<'m> Reader<'m> {
     fn new(m: &'m Model, mm: f64) -> Self {
+        let mut sources = HashMap::with_capacity(m.sources.len());
+        for s in &m.sources {
+            let size = s.units.millimetres();
+            let size = (size.is_finite() && size > 0.0).then_some(size);
+            (sources.entry(s.id.as_str()))
+                .and_modify(|v| *v = None)
+                .or_insert(size);
+        }
         Self {
+            sources,
+            said: vec![false; m.edges.len()],
             m,
             ids: Index::new(m),
             mm,
@@ -379,10 +425,13 @@ impl<'m> Reader<'m> {
             .map(|rid| {
                 let mut joined = Vec::new();
                 let mut refused = Vec::new();
-                let outcome = self.region(b, rid, kind, gaps, &mut refused, &mut joined, cx);
+                let mut left_out = Vec::new();
+                let notes = (&mut refused, &mut left_out, &mut joined);
+                let outcome = self.region(b, rid, kind, gaps, notes, cx);
                 RegionRead {
                     id: rid.clone(),
                     refused,
+                    left_out,
                     joined,
                     outcome,
                 }
@@ -413,11 +462,15 @@ impl<'m> Reader<'m> {
 
     /// The curve at `i` made, with whether it runs at the model curve's own parameter
     /// ([`carriers::edge_curve`]); `None` for a point.
-    fn made_curve(&mut self, i: usize) -> Result<Option<(MadeCurve, bool)>, Cause> {
+    fn made_curve(
+        &mut self,
+        i: usize,
+        room: &mut Room<'_>,
+    ) -> Result<Option<(MadeCurve, bool)>, Cause> {
         if let Some(Some(r)) = self.curves.get(i) {
             return r.clone().map(Some);
         }
-        let r = match self.carriers.curve(&self.ids, i)? {
+        let r = match self.carriers.curve(&self.ids, i, room)? {
             Made::Point(_) => return Ok(None),
             Made::Curve(g) => carriers::edge_curve(key(Kind::Curve, i), &g).map_err(Cause::Build),
         };
@@ -427,18 +480,29 @@ impl<'m> Reader<'m> {
         r.map(Some)
     }
 
-    fn edge(&mut self, i: usize) -> Result<EdgeIs, Cause> {
+    /// The edge at `i`, decided once. Where `room` ends it, it stays undecided.
+    fn edge(&mut self, i: usize, room: &mut Room<'_>) -> Result<EdgeIs, Cause> {
         if let Some(Some(r)) = self.edges.get(i) {
             return r.clone();
         }
-        let r = self.decide_edge(i);
+        let r = self.decide_edge(i, room);
+        if let Err(e) = &r
+            && interrupted(e)
+        {
+            return r;
+        }
         if let Some(s) = self.edges.get_mut(i) {
             *s = Some(r.clone());
         }
         r
     }
 
-    fn decide_edge(&mut self, i: usize) -> Result<EdgeIs, Cause> {
+    /// The edge at `i` of a face accepted, which decided it.
+    fn decided(&self, i: usize) -> Result<EdgeIs, Cause> {
+        (self.edges.get(i).cloned().flatten()).unwrap_or_else(|| Err(gone(Kind::Edge)))
+    }
+
+    fn decide_edge(&mut self, i: usize, room: &mut Room<'_>) -> Result<EdgeIs, Cause> {
         let m = self.m;
         let e = m.edges.get(i).ok_or_else(|| gone(Kind::Edge))?;
         let start = self.ids.get(Kind::Vertex, &e.start)?;
@@ -454,7 +518,7 @@ impl<'m> Reader<'m> {
         let Some(curve) = curve else {
             return Ok(EdgeIs::Collapsed { start, end });
         };
-        Ok(match self.made_curve(curve)? {
+        Ok(match self.made_curve(curve, room)? {
             Some((made, same_parameter)) => EdgeIs::Curve {
                 curve,
                 made,
@@ -471,23 +535,36 @@ impl<'m> Reader<'m> {
         &mut self,
         fi: usize,
         shell: usize,
-        allowance: f64,
-        surfaces: &mut HashMap<usize, Result<(MadeSurface, Option<Length>), Cause>>,
+        (allowance, own): (f64, f64),
+        surfaces: &mut Surfaces,
         rec: &mut Recognize<'_>,
-        joined: &mut Vec<Joined>,
+        (left_out, joined): (&mut Vec<LeftOut>, &mut Vec<Joined>),
     ) -> Result<Plan, Cause> {
         let m = self.m;
         let f = m.faces.get(fi).ok_or_else(|| gone(Kind::Face))?;
         let si = self.ids.get(Kind::Surface, &f.surface)?;
-        let (made, deviation) = if let Some(r) = surfaces.get(&si) {
+        let (mut made, mut deviation) = if let Some(r) = surfaces.made.get(&si) {
             r.clone()?
         } else {
-            let r = self.carriers.surface(&self.ids, si).and_then(|g| {
+            let mut room = Room {
+                budget: &mut *rec.budget,
+                stop: rec.stop,
+            };
+            let g = self.carriers.surface(&self.ids, si, &mut room);
+            let r = g.and_then(|g| {
                 carriers::surface(key(Kind::Surface, si), &g, rec).map_err(Cause::Build)
             });
-            surfaces.insert(si, r.clone());
+            surfaces.made.insert(si, r.clone());
             r?
         };
+        // What of the face was left out, and the edges whose form was: said if the face is accepted.
+        let mut lost = None;
+        let mut forms: Vec<(usize, Claim)> = Vec::new();
+        match self.without(si, (&made, deviation), own, &mut surfaces.near, rec)? {
+            Some(Ok((sphere, bound))) => (made, deviation) = (sphere, Some(bound)),
+            Some(Err((of, why, claim))) => lost = Some((of, why, claim)),
+            None => {}
+        }
         // The model's pcurves are taken where its chart is the kernel's uv: a plane or a NURBS
         // surface stated directly (not placed, not recognized as another kind), in millimetres
         // (PF1649). Elsewhere the exact writer's closed forms (or the fitter) make them.
@@ -496,7 +573,14 @@ impl<'m> Reader<'m> {
             && matches!(
                 (m.surfaces.get(si).map(|s| &s.carrier), &made),
                 (Some(SurfaceCarrier::Plane { .. }), MadeSurface::Plane(_))
-                    | (Some(SurfaceCarrier::Nurbs(_)), MadeSurface::Nurbs(_))
+                    | (
+                        Some(
+                            SurfaceCarrier::Nurbs(_)
+                                | SurfaceCarrier::NurbsWeighted(_)
+                                | SurfaceCarrier::Defined(_)
+                        ),
+                        MadeSurface::Nurbs(_)
+                    )
             );
         let mut pcurves = Vec::new();
         let loops: Vec<(&String, bool)> = match &f.loops {
@@ -539,22 +623,27 @@ impl<'m> Reader<'m> {
                 if !first(&mut self.listed.coedges, ci) {
                     return Err(twice(Kind::Coedge, cid));
                 }
-                if matches!(c.pcurve, Some(Pcurve::NurbsWeighted(_))) {
-                    return Err(Cause::Unsupported {
-                        kind: Kind::Coedge,
-                        id: cid.clone(),
-                        name: "NURBS pcurve of weighted points".to_owned(),
-                    });
-                }
                 let ei = self.ids.get(Kind::Edge, &c.edge)?;
-                match self.edge(ei)? {
-                    EdgeIs::Curve { same_parameter, .. } => {
+                let mut room = Room {
+                    budget: &mut *rec.budget,
+                    stop: rec.stop,
+                };
+                match self.edge(ei, &mut room)? {
+                    EdgeIs::Curve {
+                        same_parameter,
+                        curve,
+                        ..
+                    } => {
+                        if let Some(claim) = self.form(curve) {
+                            forms.push((ei, claim));
+                        }
                         // A pcurve is over the model curve's parameter: not taken where the
                         // edge is read at another (the writer's closed form or the fit makes it).
                         if charted
                             && same_parameter
                             && let Some(p) = &c.pcurve
                         {
+                            pay_pcurve(p, &mut room)?;
                             let p = pcurve2(p).ok_or_else(|| Cause::Pcurve { id: cid.clone() })?;
                             pcurves.push((bounds.len(), uses.len(), p));
                         }
@@ -573,6 +662,26 @@ impl<'m> Reader<'m> {
                 bounds.push((uses, outer));
             }
         }
+        left_out.extend(lost.map(|(of, why, claim)| LeftOut {
+            kind: Kind::Face,
+            id: f.id.clone(),
+            of,
+            why,
+            claim,
+        }));
+        for (ei, claim) in forms {
+            if let Some(e) = m.edges.get(ei)
+                && first(&mut self.said, ei)
+            {
+                left_out.push(LeftOut {
+                    kind: Kind::Edge,
+                    id: e.id.clone(),
+                    of: NotKept::CurveForm,
+                    why: WhyLeftOut::NotRead,
+                    claim,
+                });
+            }
+        }
         Ok(Plan {
             face: fi,
             shell,
@@ -584,6 +693,73 @@ impl<'m> Reader<'m> {
             pcurves,
             points,
         })
+    }
+
+    /// What a face on the surface at `si`, made from its net as `made`, is without: nothing (`None`);
+    /// its definition or the form of the curve it sweeps, by its name, with why and what the model
+    /// claims of it; or the net, where it is shown to lie within `own` of the sphere a ball patch
+    /// states, which it then is, with that bound.
+    fn without(
+        &self,
+        si: usize,
+        made: (&MadeSurface, Option<Length>),
+        own: f64,
+        nears: &mut HashMap<usize, Option<(Sphere, Length)>>,
+        rec: &mut Recognize<'_>,
+    ) -> Result<Option<Kept>, Cause> {
+        let Some(end) = self.carriers.surface_end(si) else {
+            return Ok(None);
+        };
+        Ok(match end {
+            SurfaceCarrier::Defined(d) => {
+                let direct = matches!(
+                    self.m.surfaces.get(si).map(|s| &s.carrier),
+                    Some(SurfaceCarrier::Defined(_))
+                );
+                let read = match &d.definition {
+                    SurfaceDefinition::BallPatch(b) if direct => {
+                        let inside = match &d.source {
+                            None => Some(self.mm),
+                            Some(id) => self.sources.get(id.as_str()).copied().flatten(),
+                        };
+                        let near = if let Some(known) = nears.get(&si) {
+                            *known
+                        } else {
+                            let found = near(made, rec)?;
+                            nears.insert(si, found);
+                            found
+                        };
+                        sphere((d, b), near, (self.mm, inside), own)
+                    }
+                    _ => Err(WhyLeftOut::NotRead),
+                };
+                let named = |why| (NotKept::of(&d.definition), why, in_mm(&d.claim, self.mm));
+                Some(read.map_err(named))
+            }
+            SurfaceCarrier::Extrusion { profile, .. }
+            | SurfaceCarrier::Revolution { profile, .. } => {
+                let claim = (self.ids.get(Kind::Curve, profile).ok()).and_then(|i| self.form(i));
+                claim.map(|c| Err((NotKept::CurveForm, WhyLeftOut::NotRead, c)))
+            }
+            _ => None,
+        })
+    }
+
+    /// What the model claims of the net of the curve at `i`, resolved, where the curve is given as the
+    /// net of a line, circle or ellipse, placed or not.
+    fn form(&self, i: usize) -> Option<Claim> {
+        match self.carriers.curve_end(i)? {
+            CurveCarrier::Form(f) => {
+                let claim = Claim {
+                    bound: f.within,
+                    basis: ClaimBasis::Estimated,
+                    against: Against::Definition,
+                    aim: None,
+                };
+                Some(in_mm(&claim, self.mm))
+            }
+            _ => None,
+        }
     }
 
     /// A collapsed edge's vertices made one, within `allowance`.
@@ -632,13 +808,13 @@ impl<'m> Reader<'m> {
         rid: &str,
         kind: Option<SolidOrSheet>,
         gaps: Gaps,
-        refused: &mut Vec<Refusal>,
-        joined: &mut Vec<Joined>,
+        (refused, left_out, joined): (&mut Vec<Refusal>, &mut Vec<LeftOut>, &mut Vec<Joined>),
         cx: &mut Cx<'_>,
     ) -> Result<Loaded, Cause> {
         let mut work = cx.budget();
         let made = cx.counted(|cx| {
-            let made = self.region_on(b, rid, kind, gaps, (refused, joined), cx, &mut work);
+            let notes = (refused, left_out, joined);
+            let made = self.region_on(b, rid, kind, gaps, notes, cx, &mut work);
             // The check of a region that comes in ends at the unit that does not fit, not done.
             let done = match &made {
                 Ok(_) => work.used().min(work.limit()),
@@ -664,7 +840,7 @@ impl<'m> Reader<'m> {
         rid: &str,
         kind: Option<SolidOrSheet>,
         gaps: Gaps,
-        (refused, joined): (&mut Vec<Refusal>, &mut Vec<Joined>),
+        (refused, left_out, joined): (&mut Vec<Refusal>, &mut Vec<LeftOut>, &mut Vec<Joined>),
         cx: &mut Cx<'_>,
         budget: &mut Budget,
     ) -> Result<Loaded, Cause> {
@@ -727,16 +903,27 @@ impl<'m> Reader<'m> {
             })
         })?;
         // Phase 1: every face decided.
-        let mut surfaces = HashMap::new();
+        let mut surfaces = Surfaces::default();
         let mut plans = Vec::with_capacity(listed.len());
         for (fid, k, fi) in listed {
             let mut rec = Recognize {
                 accuracy,
+                kind: cx.doc.resolution().zone().mm(),
+                rims: Vec::new(),
                 hull: None,
                 budget: &mut *budget,
                 stop: cx.stop,
             };
-            match fi.and_then(|fi| self.plan(fi, k, allowance, &mut surfaces, &mut rec, joined)) {
+            let stated = fi.as_ref().ok().and_then(|&fi| m.faces.get(fi)?.tolerance);
+            // The face's own limit: what it states, else the model, and no more than the region's.
+            let own = (stated.or(m.tolerance).map(|t| t * self.mm))
+                .filter(|&t| t > 0.0)
+                .map_or(Uncertainty::Absent, Uncertainty::Stated);
+            let own = scx_step::assemble::allowance(*cx.doc, own).min(allowance);
+            let notes = (&mut *left_out, &mut *joined);
+            match fi
+                .and_then(|fi| self.plan(fi, k, (allowance, own), &mut surfaces, &mut rec, notes))
+            {
                 Ok(p) => plans.push(p),
                 Err(cause) if halts(&cause, cx.stop) => return Err(cause),
                 Err(cause) => refused.push(Refusal {
@@ -919,7 +1106,7 @@ impl<'m> Reader<'m> {
         for p in plans {
             for &(e, _) in p.bounds.iter().flat_map(|(ring, _)| ring) {
                 if let Ok(EdgeIs::Curve { start, end, .. } | EdgeIs::Collapsed { start, end }) =
-                    self.edge(e)
+                    self.decided(e)
                 {
                     for v in [start, end] {
                         let r = self.root(v);
@@ -1116,7 +1303,7 @@ impl<'m> Reader<'m> {
                     // made runs that curve its own way (not turned, not a copy of another).
                     if let Some((_, _, pc)) = given.next_if(|g| g.0 == b && g.1 == i) {
                         let runs = way == Way::Forward
-                            && matches!(self.edge(e), Ok(EdgeIs::Curve { made, .. })
+                            && matches!(self.decided(e), Ok(EdgeIs::Curve { made, .. })
                                 if asm.edge_curve(eid).as_ref() == Some(&made));
                         pcurves.resize(i, None);
                         pcurves.push(runs.then(|| pc.clone()));
@@ -1173,7 +1360,7 @@ impl<'m> Reader<'m> {
             start,
             end,
             ..
-        }) = self.edge(e)
+        }) = self.decided(e)
         else {
             return Err(BuildError::Degenerate { edge: k });
         };
@@ -1285,7 +1472,16 @@ fn pcurve2(p: &Pcurve) -> Option<MadeCurve2> {
             let c = scx_nurbs::NurbsCurve::new(kv, n.points.clone(), n.weights.clone()).ok()?;
             MadeCurve2::Nurbs(std::sync::Arc::new(c))
         }
-        // Refused by name where the coedge is read.
-        Pcurve::NurbsWeighted(_) => return None,
+        // Points and weights as they stand: the kernel's own form, nothing divided.
+        Pcurve::NurbsWeighted(n) => {
+            let w = n.weights.clone()?;
+            if w.len() != n.points.len() || !divides(&w) {
+                return None;
+            }
+            let kv = scx_nurbs::KnotVector::new(usize::try_from(n.degree).ok()?, n.knots.clone())
+                .ok()?;
+            let c = scx_nurbs::NurbsCurve::from_homogeneous(kv, n.points.clone(), w).ok()?;
+            MadeCurve2::Nurbs(std::sync::Arc::new(c))
+        }
     })
 }

@@ -586,16 +586,7 @@ fn nearest_on_path(path: &Path, q: Point3, total: f64) -> Option<f64> {
     for (piece, _, _) in path.joints() {
         let len = piece.length();
         let (at, t) = match *piece {
-            Piece::Line { from, to } => {
-                let d = to - from;
-                let dd = d.dot(d);
-                let t = if dd > 0.0 {
-                    ((q - from).dot(d) / dd).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                (from + d * t, t)
-            }
+            Piece::Line { from, to } => scx_num::line::nearest_on_segment(q, from, to),
             Piece::Arc {
                 centre,
                 axis,

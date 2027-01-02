@@ -302,17 +302,15 @@ fn between_nets(
 ) -> Result<Option<Done<Drafted>>, OffsetError> {
     let mut budget = cx.budget();
     let nets = NetsRead::of(body, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    let read = budget.used();
+    cx.scratch.note_charged(read);
     let Some(nets) = nets.map_err(OffsetError::Local)? else {
         return Ok(None);
     };
     let made = cx.metered(&mut budget, |cx| {
         pocketed(&nets.body, picks, neutral, by, cx)
     })?;
-    let before = budget.used();
-    let back = nets.back(made, &mut budget, cx);
-    cx.scratch.note_charged(budget.used() - before);
-    back.map_err(OffsetError::Local)
+    crate::direct::pull::put_back(&nets, made, (&mut budget, read), cx).map_err(OffsetError::Local)
 }
 
 /// Whether `e` ends the draft whatever route is tried next: a stop or a spent budget at any
@@ -551,7 +549,10 @@ fn past(
 mod tests {
     use super::*;
     use scx_bodyq::BodyqDefect;
+    use scx_brep::Face;
     use scx_num::budget::Exhausted;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::SurfaceError;
 
     /// t2 1221zzOK: a spent budget wrapped in a local defect is the draft's
@@ -598,5 +599,54 @@ mod tests {
             within(&budget, Err::<(), _>(OffsetError::Stopped)),
             Err(OffsetError::Stopped)
         ));
+    }
+
+    /// The side of a block of nets, drafted past a pocket: the report says the work of the draft, of
+    /// reading the nets before it and of putting them back after it.
+    #[test]
+    fn a_draft_between_nets_tells_the_work_of_the_nets() {
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut block = |at: Point3, size: [f64; 3]| {
+            let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let made = scx_make::block(&at, size.map(Length::from_mm), &mut own.cx(&doc));
+            made.unwrap().body
+        };
+        let whole = block(Point3::new(-10., -10., 0.), [20.; 3]);
+        let pocket = block(Point3::new(-8., -8., 8.), [16., 16., 20.]);
+        let cut = scx_boolean::BooleanOp::Subtract;
+        let made = scx_boolean::boolean(&whole, &pocket, cut, &mut own.cx(&doc));
+        let nets = scx_bodyq::nurbs_twin(&made.unwrap().body, &[])
+            .unwrap()
+            .body;
+        let side = |f: &Face<'_>| f.uses().all(|u| (u.start().point().x - 10.).abs() < 1e-9);
+        let side = [nets.faces().find(side).unwrap().id()];
+        let foot = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
+        let (up, lean) = (UnitVec3::Z, DraftAngle::FromPull(0.15));
+        let picks = scx_local::draft_picks(&nets, &side, &foot, up, lean, &mut own.cx(&doc));
+        let picks = picks.unwrap();
+        let by = (up, lean, AtPlate::Stop);
+        let cx = &mut own.cx(&doc);
+        let mut spent = Budget::unlimited();
+        let read = NetsRead::of(&nets, &mut spent, cx).unwrap().unwrap();
+        let alone = pocketed(&read.body, &picks, &foot, by, cx).unwrap();
+        let drafted = &alone.report;
+        let work = drafted.work;
+        assert!(spent.used() > 0 && work > 0);
+        read.back(alone, &mut spent, cx).unwrap().unwrap();
+        let made = between_nets(&nets, &picks, &foot, by, cx);
+        let said = made.unwrap().unwrap().report;
+        assert_eq!(said.work, work + spent.used());
+        // The work told is grant enough, and one that runs out is exhausted as such.
+        let on = |grant: u64| {
+            let mut own = scx_brep::op::PlainCx::with_budget(grant);
+            between_nets(&nets, &picks, &foot, by, &mut own.cx(&doc))
+        };
+        let enough = on(said.work).unwrap().unwrap().report;
+        assert_eq!(enough.work, said.work);
+        for grant in [1, spent.used() / 2, work] {
+            let short = on(grant).unwrap_err();
+            assert_eq!(short.kind(), ErrorKind::Exhausted, "{grant}: {short:?}");
+        }
     }
 }

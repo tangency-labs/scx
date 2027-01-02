@@ -25,7 +25,16 @@ pub(super) struct Alone {
     /// Its faces, its bores' among them.
     pub(super) faces: BTreeSet<FaceId>,
     /// Its foot's place among its support's loops.
-    at: usize,
+    pub(super) at: usize,
+}
+
+/// Which of a face's two sides the solid made of its copy lies on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Of {
+    /// Where the body's material is: a boss.
+    Matter,
+    /// Where the body's air is: a hole, its mouth a loop of the face it is drilled in.
+    Air,
 }
 
 /// The boss `faces` whose foot is loop `at` of `support`, proved an inner one by the caller, where the two
@@ -145,7 +154,7 @@ pub(super) fn without(
         .map_err(unfinished(cx.doc.resolution()))
 }
 
-/// The `boss` on `support` of `body` as a solid, made of its own records and the cap alone, so that its cost is
+/// The `boss` on `support` of `body`, or the hole ([`Of`]), as a solid, made of its own records and the cap alone, so that its cost is
 /// the boss's and not the body's. Each entity but the cap is named as the body's it is a copy of. What
 /// the body notes stays with the body without the boss. `None` where a record is not copied.
 ///
@@ -155,11 +164,11 @@ pub(super) fn without(
 pub(super) fn solid(
     body: &Brep,
     support: FaceId,
-    boss: &Alone,
+    (boss, of): (&Alone, Of),
     walk: &mut Walk<'_>,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, InsertError> {
-    match copied(body, support, boss, walk)? {
+    match copied(body, support, (boss, of), walk)? {
         Some(draft) => (draft.finish(cx.doc))
             .map(|(made, changes)| {
                 // a draft names only entities of its own as they are: the body's come in as an operand's
@@ -178,7 +187,7 @@ pub(super) fn solid(
 fn copied(
     body: &Brep,
     support: FaceId,
-    boss: &Alone,
+    (boss, matter): (&Alone, Of),
     walk: &mut Walk<'_>,
 ) -> Result<Option<Draft>, InsertError> {
     let mut draft = Draft::new();
@@ -197,7 +206,7 @@ fn copied(
         if shells.contains_key(&was) {
             continue;
         }
-        let region = if shell.region().is_solid() {
+        let region = if shell.region().is_solid() == (matter == Of::Matter) {
             draft.add_region(true)
         } else {
             Ok(RegionId::OUTSIDE)
@@ -406,12 +415,17 @@ pub(super) mod tests {
 
     /// A post of `n` sides, 1.5 round (5, 5), `height` high from `z` up.
     pub(in super::super) fn pillar(n: u32, z: f64, height: f64) -> Brep {
+        prism(n, 1.5, z, height)
+    }
+
+    /// [`pillar`], `r` round its axis.
+    pub(in super::super) fn prism(n: u32, r: f64, z: f64, height: f64) -> Brep {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let at = |i: u32| {
             let t = core::f64::consts::TAU * f64::from(i % n) / f64::from(n);
             let (s, c) = scx_num::fmath::sin_cos(t);
-            Point2::new(5.0 + 1.5 * c, 5.0 + 1.5 * s)
+            Point2::new(5.0 + r * c, 5.0 + r * s)
         };
         let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
         let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
@@ -435,11 +449,11 @@ pub(super) mod tests {
         let boss = boss.unwrap().unwrap();
         assert_eq!(boss.faces.len(), 201);
         let mut plain = PlainCx::new();
-        let made = solid(&body, top, &boss, &mut walk, &plain.cx(&doc));
+        let made = solid(&body, top, (&boss, Of::Matter), &mut walk, &plain.cx(&doc));
         let made = made.unwrap().unwrap().0;
         assert_eq!((made.faces().count(), made.edges().count()), (202, 600));
         // 1200 uses in all: each is copied, then told its edge
-        let read = |w: &mut Walk<'_>| copied(&body, top, &boss, w).map(drop);
+        let read = |w: &mut Walk<'_>| copied(&body, top, (&boss, Of::Matter), w).map(drop);
         assert!(at_every_unit(&read) >= 2 * 1200 / 16);
         // each use, and both sides of each edge
         let sides = faces(&body, top, 1);
@@ -483,7 +497,9 @@ pub(super) mod tests {
                 let mut walk = Walk::new(&mut budget, &stop);
                 let boss = of(&body, (top, at), faces(&body, top, at), &mut walk);
                 let boss = boss.unwrap().unwrap();
-                let (made, changes) = solid(&body, top, &boss, &mut walk, &cx).unwrap().unwrap();
+                let (made, changes) = solid(&body, top, (&boss, Of::Matter), &mut walk, &cx)
+                    .unwrap()
+                    .unwrap();
                 assert_eq!((made.faces().count(), made.edges().count()), (6, 12));
                 // each but the cap is the body's own
                 let named = made.faces().filter(|f| {
@@ -527,7 +543,7 @@ pub(super) mod tests {
         let whole = boss(&mut Walk::new(&mut budget, &free)).unwrap().unwrap();
         let reads: [Read<'_>; 3] = [
             &|w| boss(w).map(drop),
-            &|w| solid(&body, top, &whole, w, &cx).map(drop),
+            &|w| solid(&body, top, (&whole, Of::Matter), w, &cx).map(drop),
             &|w| without(&body, &[(top, &whole)], w, &cx).map(drop),
         ];
         stopped_or_spent(&reads);

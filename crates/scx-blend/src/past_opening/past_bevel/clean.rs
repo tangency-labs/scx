@@ -114,10 +114,9 @@ pub(super) fn pieces_joined(
 ) -> Step<(Brep, Changes)> {
     let near = out.resolution().approx().mm();
     let within = |p: Point3| {
-        sides.into_iter().any(|(q, way)| {
-            let t = ((p - q).dot(way) / way.dot(way)).clamp(0.0, 1.0);
-            p.distance(q + way * t) <= near
-        })
+        sides
+            .into_iter()
+            .any(|(q, way)| p.distance(scx_num::line::nearest_on_run(p, q, way).0) <= near)
     };
     let new_edge = |e: EdgeId| {
         let made = &changes.edges.created;

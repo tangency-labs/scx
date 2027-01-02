@@ -92,6 +92,7 @@ mod matched;
 mod monotone;
 mod n_sided;
 mod on_curved;
+mod pace;
 mod ring;
 mod rolling;
 mod weighted;
@@ -133,7 +134,7 @@ use scx_nurbs_surface::coons::{CoonsError, surface_of_net};
 use scx_nurbs_surface::fit::SurfaceFitError;
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError};
 use scx_surface::SurfaceError;
-use scx_surface::certificate::{Node, SpanBound, span_bound};
+use scx_surface::certificate::{Node, SpanBound, SpanCertificate, span_bound};
 
 use crate::error::MakeError;
 use crate::nurbs_form::{
@@ -628,20 +629,33 @@ pub enum PatchRefusal {
         /// The strength given.
         strength: f64,
     },
-    /// A tangent strength above 1 would fold the surface: its normal vanishes (to the field's
-    /// fitting tolerance) where the surface at strength 1 is shown regular (the pin's
-    /// `StrengthFolds`, #24168; `folds`).
+    /// A tangent strength would fold the surface. One above 1: its normal vanishes (to the
+    /// field's fitting tolerance) where the surface at strength 1 is shown regular (the pin's
+    /// `StrengthFolds`, #24168; `folds`). On a loft also any other, where the full check would
+    /// name the surface as folded; where none was given, no shortened one was found that fits.
     StrengthFolds {
         /// The held curve whose strength makes the fold: the checked one nearest it.
         curve: usize,
-        /// The strength given.
+        /// The strength given, 1 where none was.
         strength: f64,
-        /// An estimate of the largest strength that fits there (the other strengths above 1
-        /// brought toward 1 in the same proportion).
+        /// The largest strength found to fit there: above 1 an estimate, the other strengths
+        /// above 1 brought toward 1 in the same proportion; else found by building the surface
+        /// at it ([`STRENGTH_STEP`](across::STRENGTH_STEP)), and where none fits beside the other
+        /// curve's tangent, with that one brought down to it too. 0 where none was found.
         largest: f64,
     },
+    /// The surface through a network's curves turns back on itself (#4531): beside this place its
+    /// normals are more than a right angle apart. Every curve is met; it is the sheet between them
+    /// that folds. Not every sheet that runs through itself is found, and a smooth bend that isn't
+    /// told from a turn within 1/4096 of a patch may be refused too (module docs of `gordon`, "It runs
+    /// on").
+    SurfaceTurnsBack {
+        /// The surface's parameters there.
+        uv: [f64; 2],
+    },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
-    /// points included: the largest bound reached.
+    /// points included: the largest bound reached. Or a held loft whose curves were brought to
+    /// one weight isn't proved within the zone of a curve as it was given: that curve's bound.
     PastTolerance {
         /// The bound.
         bound: SpanBound,
@@ -749,6 +763,25 @@ pub enum PatchUnsupported {
         /// The curve.
         curve: usize,
     },
+    /// The curves of a held loft that go into it as they are written, one with a kink in its weight
+    /// (an arc of more pieces than one), have different weights of too high a degree together to be
+    /// brought to one: built as they are, the surface could have a crease where the kink is. Their
+    /// one weight is the product of the different ones, the derivatives across are cubics times
+    /// that product, and the degree is at most 31 ([`scx_nurbs::MAX_DEGREE`]). Curves that are
+    /// refitted to run by their lengths have no weights, so only two curves that keep pace as they
+    /// are written, of degrees 29 and up together, can come to this.
+    HeldWeights {
+        /// The curve whose weight is one too many.
+        curve: usize,
+    },
+    /// A held loft with a curve of more pieces than one would have a crease of more than a degree
+    /// where the pieces meet: a curve runs on there at another speed than it came, and another
+    /// curve doesn't. A curve that changes its speed is refitted to run by its length, so this
+    /// guards the curves that are kept as they are written.
+    HeldSpeed {
+        /// Where along the curves, from 0 to 1.
+        at: f64,
+    },
     /// Held curves of both families, where one is held G2 (the pin's `CurvatureBothWays`:
     /// the corners of G2 on both are not built).
     CurvatureBothWays,
@@ -762,8 +795,9 @@ pub enum PatchUnsupported {
         v: usize,
     },
     /// A tangent strength above 1 that the fold check could not decide: the surface is not
-    /// shown regular there nor shown to fold while strength 1 is shown regular, or the check's
-    /// work ran out (the pin's `StrengthNotProved`, #24168).
+    /// shown regular there nor shown to fold while strength 1 is shown regular, the check's
+    /// work ran out, or the surface's degree is too high for the check to read (above 32, above 16
+    /// with weights) (the pin's `StrengthNotProved`, #24168).
     StrengthNotProved {
         /// The held curve.
         curve: usize,
@@ -965,6 +999,7 @@ impl PatchError {
             | R::CreasedCorner { .. }
             | R::StrengthOutOfRange { .. }
             | R::StrengthFolds { .. }
+            | R::SurfaceTurnsBack { .. }
             | R::PastTolerance { .. }
             | R::Domain(_)
             | R::CornerDerivative { .. }
@@ -1012,6 +1047,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::CreasedCorner { .. }) => "patch_creased_corner",
             Self::Refused(PatchRefusal::StrengthOutOfRange { .. }) => "patch_strength_range",
             Self::Refused(PatchRefusal::StrengthFolds { .. }) => "patch_strength_folds",
+            Self::Refused(PatchRefusal::SurfaceTurnsBack { .. }) => "patch_surface_turns_back",
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
@@ -1033,6 +1069,8 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::ConeApex(_)) => "patch_cone_apex",
             Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
+            Self::Unsupported(PatchUnsupported::HeldWeights { .. }) => "patch_held_weights",
+            Self::Unsupported(PatchUnsupported::HeldSpeed { .. }) => "patch_held_speed",
             Self::Unsupported(PatchUnsupported::CurvatureBothWays) => "patch_held_g2_both_ways",
             Self::Unsupported(PatchUnsupported::CornerFit { .. }) => "patch_held_corner_fit",
             Self::Unsupported(PatchUnsupported::StrengthNotProved { .. }) => {
@@ -1104,20 +1142,24 @@ const fn defect(why: &'static str) -> PatchError {
     PatchError::Defect { why }
 }
 
-pub use across::{AcrossFace, HeldLoftFaces, MAX_STRENGTH, MIN_STRENGTH, loft_curves_across};
+pub use across::{
+    AcrossFace, HeldLoftFaces, MAX_STRENGTH, MIN_STRENGTH, STRENGTH_STEP, loft_curves_across,
+};
 pub use bicubic::{
     CORNER_TOLERANCE, CoonsCurve, CoonsData, Corners, TWIST_TOLERANCE, coons_bicubic,
     cross_derivative, fit_cross_ends,
 };
-pub use coons::{coons, coons_chamfer};
+pub use coons::{coons, coons_by_length, coons_chamfer};
 pub use dome::{LoopDome, LoopPointFn, MAX_CONTACT, dome_loop};
+pub use folds::surface_turns_back;
 pub use gordon::rings::{Seamed, is_ring, seamed, tube};
 pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
-    gordon_across, loft_curves,
+    gordon_across, gordon_across_or_flat, gordon_or_flat, loft_curves,
 };
 pub use iso::{
-    IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, iso_fill,
+    IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, SpokeFoot,
+    iso_fill, spoke_foot,
 };
 pub use matched::{
     Across as MatchedAcross, FADE_SHARE, FIRST_SIDE_STATIONS, MAX_FILL_POINTS, MAX_MATCHED_SIDES,
@@ -1565,7 +1607,36 @@ fn side_bound(
         t: side.rail_at(s[1]),
         uv: uv[1],
     };
-    Ok(span_bound(surface, &side.rail, a, b, zone, budget, stop)?)
+    if side.rho == 1.0 {
+        return Ok(span_bound(surface, &side.rail, a, b, zone, budget, stop)?);
+    }
+    // The certificate pairs points straight between two nodes, and the standard form's parameter is
+    // not straight in the rail's: halved until the pairing is off by an eighth of the zone at most.
+    let width = side.rail.domain().max() - side.rail.domain().min();
+    let within = 0.125 * zone.length().mm();
+    let node = |f: f64| Node {
+        t: side.rail_at(s[0] + (s[1] - s[0]) * f),
+        uv: uv[0].lerp(uv[1], f),
+    };
+    let mut certificate = SpanCertificate::new(surface, &side.rail);
+    let mut out = SpanBound::Bounded(Length::from_mm(0.0));
+    let mut open = vec![(0.0, a, 1.0, b, 0)];
+    while let Some((x, a, y, b, halvings)) = open.pop() {
+        stop.check().map_err(|_| PatchError::Stopped)?;
+        let z = 0.5 * (x + y);
+        let mid = node(z);
+        let own = (mid.t - side.rail.domain().min()) / width;
+        let fast = pace::speed(&side.rail, own, Approach::Above)? / width;
+        let off = (mid.t - 0.5 * (a.t + b.t)).abs() * fast;
+        if off <= within || halvings == pace::MOST_HALVINGS {
+            out = worse(out, certificate.bound(a, b, zone, budget, stop)?);
+        } else {
+            budget.charge(1).map_err(PatchError::Exhausted)?;
+            open.push((z, mid, y, b, halvings + 1));
+            open.push((x, a, z, mid, halvings + 1));
+        }
+    }
+    Ok(out)
 }
 
 /// The larger of two bounds; unbounded if either is.
@@ -1579,6 +1650,14 @@ fn worse(a: SpanBound, b: SpanBound) -> SpanBound {
 /// The document's zone as the certificate's target.
 fn target(doc: Document) -> Result<Accuracy, PatchError> {
     Accuracy::new(doc.resolution().zone()).ok_or(defect("the zone as an accuracy"))
+}
+
+/// The target of a sheet with a curve refitted to run by its length ([`pace`]): half the zone. The
+/// face or edge the curve was taken from may be off by as much on its own side, and the two are sewn
+/// within the zone.
+fn target_by_length(doc: Document) -> Result<Accuracy, PatchError> {
+    Accuracy::new(Length::from_mm(0.5 * doc.resolution().zone().mm()))
+        .ok_or(defect("half the zone as an accuracy"))
 }
 
 /// The surface as the kind a face holds.

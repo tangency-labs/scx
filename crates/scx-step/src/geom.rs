@@ -3,7 +3,8 @@
 //! cylinders, cones, spheres and tori; lines, circles, ellipses, parabolas and hyperbolas.
 //!
 //! A B-spline surface goes through `scx_surface::recognize` over its whole domain and is a
-//! quadric only where that proves it within the body's allowance (`SP2b`, 74 §38); otherwise
+//! quadric only where that proves it within the resolution, however coarse the accuracy the file
+//! states ([`Recognize::as_kind`]; `SP2b`, 74 §38, #4145); otherwise
 //! it is the `Surface::Nurbs` the file writes, its net unchanged (`SP5`, 74 §67). A
 //! `B_SPLINE_CURVE_WITH_KNOTS` is the `Curve::Nurbs` of its net and a `POLYLINE` the degree-1
 //! spline through its points. A cone or torus whose written sizes the kinds refuse goes
@@ -384,13 +385,8 @@ fn joined_net(b: &geom::BSplineSurface, accuracy: Option<Accuracy>) -> Option<Jo
         return None;
     }
     // The control net's size and least weight, as written: the bound's terms.
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in b.points.iter().flatten() {
-        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            (*l, *h) = (l.min(*x), h.max(*x));
-        }
-    }
-    let size = Point3::from(hi).distance(Point3::from(lo));
+    let size = Extent3d::hull(b.points.iter().flatten().map(|&p| Point3::from(p)))
+        .map_or(f64::INFINITY, |b| b.size().length());
     let least_weight = b.weights.as_ref().map_or(1.0, |w| {
         w.iter().flatten().copied().fold(f64::INFINITY, f64::min)
     });
@@ -454,7 +450,7 @@ pub(crate) fn knots_joined(s: &geom::Surface, accuracy: Accuracy) -> Option<Knot
 /// domain, as the pin reads them (`assembly::spline_surface`), so its boundary is its end lines
 /// and a closed one's are one. Breaks join exactly only ([`nurbs_joined`]).
 /// A side that is one point to rounding is marked so ([`marked`]).
-fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
+pub(crate) fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
     Ok(marked(nurbs_joined(b, None)?.0))
 }
 
@@ -549,13 +545,8 @@ fn closed_within(
             .unwrap_or(1.0)
     };
     // The control net's size: no point of the surface lies farther than it from a control point.
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in points.points() {
-        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            (*l, *h) = (l.min(*x), h.max(*x));
-        }
-    }
-    let size = Point3::from(hi).distance(Point3::from(lo));
+    let size = Extent3d::hull(points.points().iter().map(|&p| Point3::from(p)))
+        .map_or(f64::INFINITY, |b| b.size().length());
     let least_weight = given_weights.as_ref().map_or(1.0, |w| {
         w.points().iter().copied().fold(f64::INFINITY, f64::min)
     });
@@ -654,11 +645,14 @@ fn closed_within(
 /// returned. A side is made a pole only where the surface narrows to it: some control line
 /// parallel to it spreads more than ten times `accuracy` from its centroid; a sliver no wider
 /// stays as it is, as does a side already a pole to rounding
-/// ([`NurbsSurface::boundary_collapsed`] at reach 0). The pin's `topology::poles_within`.
+/// ([`NurbsSurface::boundary_collapsed`] at reach 0), and one that an edge of the face may
+/// run round (`rims`): the file writes a small rim there, a cone's cut tip, and no point (#4145).
+/// The pin's `topology::poles_within`, which does not ask that.
 fn poles_within(
     n: NurbsSurface<3>,
     accuracy: Accuracy,
     corners: &[Point3],
+    rims: &[Rim],
 ) -> Result<(NurbsSurface<3>, Option<Length>), NotMade> {
     let bad = |e| surface_err(SurfaceError::Nurbs(e));
     let tol = accuracy.length().mm();
@@ -718,7 +712,7 @@ fn poles_within(
                     (c, farthest(&l, c))
                 }
             };
-            if far > tol {
+            if far > tol || rims.iter().any(|r| r.round(c, tol)) {
                 continue;
             }
             for k in 0..l.len() {
@@ -738,11 +732,22 @@ fn poles_within(
     Ok((poled, Some(Length::from_mm(moved))))
 }
 
-/// What recognition needs: the accuracy a surface may be stated within (the body's allowance),
-/// a budget for the certificate, and the stop.
+/// What recognition needs: the file's accuracy, how far a surface may be read as another kind,
+/// the face's small rims, a budget for the certificate, and the stop. A caller that knows
+/// nothing more gives the document's zone as `kind` and no `rims`; a small rim at a spline's
+/// nearly closed end is then taken for a point where `accuracy` allows it.
 pub struct Recognize<'a> {
-    /// The accuracy a surface may be stated within as another kind.
+    /// How far the file's own edges, corners, seams and poles may miss a surface.
     pub accuracy: Accuracy,
+    /// How far (mm, in the units the surface is read in) a surface may lie from the one the file
+    /// writes as another kind, however much more `accuracy` allows ([`Recognize::as_kind`]):
+    /// the proved bound may equal it. It is asked of a spline once its sides are closed, joined
+    /// and made poles, and its folds taken out, which `accuracy` allows and which move it on
+    /// their own.
+    pub kind: f64,
+    /// The face's edges that may run round the end of a spline that nearly closes to a point
+    /// ([`Rim`]): the end one may run round is a rim, and is made no pole.
+    pub rims: Vec<Rim>,
     /// The hull of the solid the surface bounds, where one is known: a spline is then read as a
     /// plane only where that moves it little beside the hull's width across the plane
     /// ([`Hull::dwarfs`]). `None` where none is, and nothing is asked.
@@ -751,6 +756,86 @@ pub struct Recognize<'a> {
     pub budget: &'a mut Budget,
     /// The stop.
     pub stop: &'a Stop,
+}
+
+/// Within which accuracy the parent of a scaled `SURFACE_REPLICA` is read ([`replica_surface`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Replicas {
+    /// The one stated for the replica, in the parent's units.
+    InTheirUnits,
+    /// The one stated for the replica, as the number it is: the rule of 0.8.0.
+    AsStated,
+}
+
+/// Whether `s` is a `SURFACE_REPLICA`, or lies on one, that is scaled, so that the
+/// [`Replicas`] rule has a part in how it is read.
+pub(crate) fn on_scaled_replica(mut s: &geom::Surface) -> bool {
+    loop {
+        s = match s {
+            geom::Surface::RectangularTrimmed { basis, .. }
+            | geom::Surface::Offset { basis, .. } => basis,
+            geom::Surface::Replica {
+                parent,
+                transformation,
+            } => {
+                let map = crate::products::operator(transformation);
+                if map.is_some_and(|a| stretch(&a).to_bits() != 1.0_f64.to_bits()) {
+                    return true;
+                }
+                parent
+            }
+            _ => return false,
+        };
+    }
+}
+
+/// The largest stretch of the map `a`.
+fn stretch(a: &scx_num::math::Affine) -> f64 {
+    a.axis_lengths().into_iter().fold(0.0, f64::max)
+}
+
+/// An edge of a face that starts and ends at nearly one place and is not known to leave it, as
+/// [`poles_within`] asks about it. Only a point of the edge proved away from its ends shows that
+/// it leaves: an enclosure that reaches far shows nothing, a spline's control points standing
+/// well off a small circle it runs round. So an edge nothing is known of is here too, and the
+/// side it may run round stays as the file writes it.
+#[derive(Clone, Copy, Debug)]
+pub struct Rim {
+    /// Its two ends.
+    pub ends: [Point3; 2],
+}
+
+impl Rim {
+    /// Whether the edge may run round `c` as a side within `tol` of it does: both its ends are
+    /// within `tol` of `c`.
+    fn round(&self, c: Point3, tol: f64) -> bool {
+        self.ends.iter().all(|e| e.distance(c) <= tol)
+    }
+
+    /// How far a point of an edge with ends within `tol` of a side's middle has to be from one
+    /// of them for the edge to leave the side: then it is more than twice `tol` from the middle,
+    /// where no curve round a side within `tol` of it goes.
+    pub(crate) fn away(tol: f64) -> f64 {
+        3.0 * tol
+    }
+}
+
+/// The [`Recognize::kind`] of a surface read on its own: the default resolution, below which two
+/// points are one. What a file states as its accuracy says how well its edges and corners meet,
+/// never what kind of surface a face is on: a pin 18 long that narrows by 0.006 is a cone in a
+/// file accurate to 0.01 as well (#4145).
+pub(crate) const KIND: f64 = scx_num::consts::ZONE_DEFAULT;
+
+impl Recognize<'_> {
+    /// The accuracy a surface may be read as another kind within: the smaller of the two.
+    pub(crate) fn as_kind(&self) -> Accuracy {
+        let own = Accuracy::new(Length::from_mm(self.kind)).unwrap_or(Accuracy::ZERO);
+        if own.length().mm() < self.accuracy.length().mm() {
+            own
+        } else {
+            self.accuracy
+        }
+    }
 }
 
 /// The surface a face names, and where it is not the kind the file wrote, the proved deviation
@@ -762,8 +847,8 @@ pub(crate) fn surface(
     cornered(s, rec, &[], None)
 }
 
-/// The surface of a face bounded by `bound` ([`cornered`]'s), where it is a cone within the
-/// accuracy of its cylinder at its datum over the face, that cylinder (the pin's
+/// The surface of a face bounded by `bound` ([`cornered`]'s), where it is a cone within
+/// [`Recognize::as_kind`] of its cylinder at its datum over the face, that cylinder (the pin's
 /// `swept::map_surface` with `round_cone`, #33979): the reading of the face's own surface, once
 /// any offset, trim or replica has composed on it, so the composed cone is what must stay
 /// within the accuracy, measured from the written cone's datum carried through the
@@ -775,14 +860,15 @@ pub(crate) fn face_surface<'b>(
     rec: &mut Recognize<'_>,
     corners: &[Point3],
     reach: Option<&Extent3d>,
+    replicas: Replicas,
     bound: impl FnOnce(&Frame) -> round_cone::FaceBound<'b>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
-    let (surf, dev) = cornered(s, rec, corners, reach)?;
+    let (surf, dev) = cornered_by(s, rec, corners, reach, replicas)?;
     let (Surface::Cone(cone), Some(datum)) = (&surf, cone_datum(s)) else {
         return Ok((surf, dev));
     };
     let before = dev.map_or(0.0, Length::mm);
-    let within = rec.accuracy.length().mm();
+    let within = rec.as_kind().length().mm();
     Ok(
         match round_cone::cylinder(cone, datum, &bound(cone.frame()), before, within) {
             Some((cyl, deviation)) => (Surface::Cylinder(cyl), Some(Length::from_mm(deviation))),
@@ -850,6 +936,24 @@ fn on_corners_nappe(
     }
 }
 
+/// Whether `s` is a cone, whatever composes on it, that a face with these `corners` has on the
+/// nappe past the written one's apex ([`on_corners_nappe`]).
+pub(crate) fn on_other_nappe(
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+    replicas: Replicas,
+) -> bool {
+    if cone_datum(s).is_none() {
+        return false;
+    }
+    let mut axis = |corners: &[Point3]| match cornered_by(s, rec, corners, None, replicas) {
+        Ok((Surface::Cone(c), _)) => Some(c.frame().z()),
+        _ => None,
+    };
+    (axis(&[]).zip(axis(corners))).is_some_and(|(a, b)| a.as_vec().dot(b.as_vec()) < 0.0)
+}
+
 /// [`surface`] for a face whose vertices are `corners`: a spline side within the accuracy of
 /// one of them is made a pole there ([`poles_within`]). `reach` is a box certified to hold the
 /// face, where the caller has one ([`reaches`]): a swept surface unbounded along a direction
@@ -860,12 +964,23 @@ pub(crate) fn cornered(
     corners: &[Point3],
     reach: Option<&Extent3d>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
+    cornered_by(s, rec, corners, reach, Replicas::InTheirUnits)
+}
+
+/// [`cornered`], the parent of a scaled replica read by the rule `replicas`.
+pub(crate) fn cornered_by(
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+    reach: Option<&Extent3d>,
+    replicas: Replicas,
+) -> Result<(Surface, Option<Length>), NotMade> {
     let mm = Length::from_mm;
     let exact = |s| Ok((s, None));
     // A kind written with sizes its constructor refuses is the kind it stands for, within
     // the deviation `recognize_written` proves.
     let written = |w: Written, rec: &Recognize<'_>| {
-        let r = recognize_written(&w, rec.accuracy).map_err(surface_err)?;
+        let r = recognize_written(&w, rec.as_kind()).map_err(surface_err)?;
         let moved = r.deviation.mm() > 0.0;
         Ok((r.surface, moved.then_some(r.deviation)))
     };
@@ -931,7 +1046,7 @@ pub(crate) fn cornered(
             let joined = joined.map(|j| j.moved).filter(|m| m.mm() > 0.0);
             let (n, closed) = closed_within(n, rec.accuracy)?;
             // A side only close to a point is an exact pole before anything is measured on it.
-            let (n, poled) = poles_within(n, rec.accuracy, corners)?;
+            let (n, poled) = poles_within(n, rec.accuracy, corners, &rec.rims)?;
             let n = marked(n);
             // A net that turns back on itself within the allowance is unfolded (the pin's
             // `unfolded_surface`), so the check reads no fold the file's wiggle made.
@@ -951,7 +1066,7 @@ pub(crate) fn cornered(
             // the quadric's side to their poles, so one whose side is missing there is not taken.
             // The move asked about is the recognition's alone, from the net as joined, closed and
             // unfolded above; a plane not taken leaves that net.
-            let mut found = recognize(&given, &over, rec.accuracy, rec.budget, rec.stop)
+            let mut found = recognize(&given, &over, rec.as_kind(), rec.budget, rec.stop)
                 .map_err(surface_err)?
                 .filter(Recognized::side_reaches_ends);
             if let (Some(r), Some(hull)) = (&found, rec.hull.as_deref_mut())
@@ -988,7 +1103,7 @@ pub(crate) fn cornered(
             // Along the basis's normal, which a trim beneath may have turned.
             let (basis, turned) = untrimmed(basis);
             let distance = if turned { -distance } else { *distance };
-            offset(basis, distance, rec, reach)
+            offset(basis, distance, rec, reach, replicas)
         }
         // The horn torus: the outer part of a degenerate torus whose radii are equal, the
         // surface the writer gives a horn torus.
@@ -1025,11 +1140,13 @@ pub(crate) fn cornered(
         }
         // The basis surface (the pin's `map_surface_in`): the trim is the face's loops. A face
         // on it is built through [`untrimmed`], which also turns its normal by the senses.
-        geom::Surface::RectangularTrimmed { basis, .. } => cornered(basis, rec, corners, reach),
+        geom::Surface::RectangularTrimmed { basis, .. } => {
+            cornered_by(basis, rec, corners, reach, replicas)
+        }
         geom::Surface::Replica {
             parent,
             transformation,
-        } => replica_surface(parent, transformation, rec, corners, reach),
+        } => replica_surface(parent, transformation, rec, corners, reach, replicas),
         _ => Err(NotMade::Waits(Waits::OtherSurface)),
     }
 }
@@ -1070,6 +1187,7 @@ fn replica_surface(
     rec: &mut Recognize<'_>,
     corners: &[Point3],
     reach: Option<&Extent3d>,
+    replicas: Replicas,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let a = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
     let back = a.inverse().ok_or(NotMade::Bad(GeomCause::Placement))?;
@@ -1085,11 +1203,23 @@ fn replica_surface(
             ))
         }))
     });
-    let stretch = a.axis_lengths().into_iter().fold(0.0, f64::max);
-    let stated = rec.accuracy;
-    rec.accuracy = Accuracy::new(Length::from_mm(stated.length().mm() / stretch)).unwrap_or(stated);
-    let made = cornered(parent, rec, &local, local_reach.as_ref());
-    rec.accuracy = stated;
+    let stretch = stretch(&a);
+    let stated = (rec.accuracy, rec.kind);
+    let carried = |r: &Rim| Rim {
+        ends: r.ends.map(|p| back.apply(p)),
+    };
+    let near = rec.rims.iter().map(carried).collect();
+    let rims = core::mem::replace(&mut rec.rims, near);
+    if replicas == Replicas::InTheirUnits {
+        rec.accuracy =
+            Accuracy::new(Length::from_mm(stated.0.length().mm() / stretch)).unwrap_or(stated.0);
+        if stretch > 0.0 {
+            rec.kind = stated.1 / stretch;
+        }
+    }
+    let made = cornered_by(parent, rec, &local, local_reach.as_ref(), replicas);
+    (rec.accuracy, rec.kind) = stated;
+    rec.rims = rims;
     let (s, deviation) = made?;
     let (image, _) = s.transformed(&a).map_err(surface_err)?;
     Ok((image, deviation.map(|d| Length::from_mm(d.mm() * stretch))))
@@ -1136,6 +1266,17 @@ pub(crate) fn reaches(s: &geom::Surface) -> bool {
         geom::Surface::Offset { basis, .. } | geom::Surface::RectangularTrimmed { basis, .. } => {
             reaches(basis)
         }
+        _ => false,
+    }
+}
+
+/// Whether `s` is a B-spline surface, or a trim or a replica of one: the surfaces whose sides
+/// may close to a point ([`poles_within`]).
+pub(crate) fn nets(s: &geom::Surface) -> bool {
+    match s {
+        geom::Surface::BSpline(_) => true,
+        geom::Surface::Replica { parent, .. } => nets(parent),
+        geom::Surface::RectangularTrimmed { basis, .. } => nets(basis),
         _ => false,
     }
 }
@@ -1295,6 +1436,7 @@ fn offset(
     distance: f64,
     rec: &mut Recognize<'_>,
     reach: Option<&Extent3d>,
+    replicas: Replicas,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let (base, dev) = if let geom::Surface::BSpline(b) = basis {
         (
@@ -1303,7 +1445,7 @@ fn offset(
         )
     } else {
         let grown = reach.and_then(|bx| bx.expanded(distance.abs()));
-        let (base, dev) = cornered(basis, rec, &[], grown.as_ref())?;
+        let (base, dev) = cornered_by(basis, rec, &[], grown.as_ref(), replicas)?;
         let exact = dev.is_none_or(|d| d.mm() == 0.0);
         let swept = matches!(base, Surface::Nurbs(_) | Surface::Procedural(_));
         if !exact || (swept && !reaches(basis)) {
@@ -1460,7 +1602,7 @@ mod tests {
         let off: [f64; 3] = [2e-4, -1e-4, 5e-5];
         let apex = [(off[0] + off[1] + off[2]) / 3.0, 0.0, 10.0];
         let far = off.iter().map(|o| (o - apex[0]).abs()).fold(0.0, f64::max);
-        let (pole, moved) = poles_within(fan(off, None), tol, &[]).unwrap();
+        let (pole, moved) = poles_within(fan(off, None), tol, &[], &[]).unwrap();
         assert_eq!(moved, Some(Length::from_mm(far)));
         let (p, was) = (pole.points(), fan(off, None));
         for i in 0..3 {
@@ -1481,16 +1623,41 @@ mod tests {
             most <= far * (1.0 + 1e-12),
             "moved {most}, farthest control point {far}"
         );
+        // An edge of the face round that end makes it a rim, whichever end is asked about, and
+        // one that runs away from it, or lies elsewhere, does not.
+        let rim = |to: [f64; 3], z: f64| {
+            let (a, b) = (Point3::new(-1e-4, 0.0, z), Point3::from(to));
+            Rim { ends: [a, b] }
+        };
+        let round = rim([2e-4, 1e-4, 10.0], 10.0);
+        for flip in [false, true] {
+            let net = if flip {
+                fan(off, None).reversed(ParamAxis::V)
+            } else {
+                fan(off, None)
+            };
+            let left = poles_within(net.clone(), tol, &[], &[round]).unwrap();
+            assert_eq!(left, (net, None), "flip {flip}");
+        }
+        for other in [rim([-1e-4, 0.0, 7.9], 10.0), rim([2e-4, 1e-4, 0.0], 0.0)] {
+            let (made, _) = poles_within(fan(off, None), tol, &[], &[other]).unwrap();
+            assert_eq!(made, pole);
+        }
         // A vertex at the apex is the pole; one farther than the accuracy is not.
         let vertex = Point3::new(0.0, 0.0, 10.0);
-        let (at_vertex, _) =
-            poles_within(fan(off, None), tol, &[Point3::new(5.0, 0.0, 0.0), vertex]).unwrap();
+        let (at_vertex, _) = poles_within(
+            fan(off, None),
+            tol,
+            &[Point3::new(5.0, 0.0, 0.0), vertex],
+            &[],
+        )
+        .unwrap();
         assert!((0..3).all(|i| at_vertex.points().get(i, 1) == Some(&[0.0, 0.0, 10.0])));
         let (off_vertex, _) =
-            poles_within(fan(off, None), tol, &[Point3::new(0.0, 0.0, 10.01)]).unwrap();
+            poles_within(fan(off, None), tol, &[Point3::new(0.0, 0.0, 10.01)], &[]).unwrap();
         assert!((0..3).all(|i| off_vertex.points().get(i, 1) == Some(&apex)));
         assert_eq!(
-            poles_within(fan([0.0; 3], None), tol, &[]).unwrap().1,
+            poles_within(fan([0.0; 3], None), tol, &[], &[]).unwrap().1,
             None,
             "already a pole"
         );
@@ -1499,11 +1666,11 @@ mod tests {
         rounding.row_mut(1).unwrap()[1][2] = ulp;
         let rounding = fan([0.0; 3], None).with_points(rounding).unwrap();
         assert_eq!(
-            poles_within(rounding, tol, &[]).unwrap().1,
+            poles_within(rounding, tol, &[], &[]).unwrap().1,
             None,
             "one to rounding"
         );
-        let spread = poles_within(fan([2e-3, 0.0, 0.0], None), tol, &[])
+        let spread = poles_within(fan([2e-3, 0.0, 0.0], None), tol, &[], &[])
             .unwrap()
             .1;
         assert_eq!(spread, None, "farther from a point than the accuracy");
@@ -1526,12 +1693,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            poles_within(sliver, tol, &[]).unwrap().1,
+            poles_within(sliver, tol, &[], &[]).unwrap().1,
             None,
             "a sliver is thin, not collapsed"
         );
         let weights = [1.0, 0.5, 2.0];
-        let (rational, _) = poles_within(fan(off, Some(weights)), tol, &[]).unwrap();
+        let (rational, _) = poles_within(fan(off, Some(weights)), tol, &[], &[]).unwrap();
         for (i, w) in weights.iter().enumerate() {
             assert_eq!(
                 rational.weights().unwrap().get(i, 1),
@@ -1661,6 +1828,8 @@ mod tests {
         }
         let mut rec = Recognize {
             accuracy: accuracy(acc),
+            kind: KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -1847,6 +2016,8 @@ mod tests {
         };
         let mut rec = Recognize {
             accuracy: accuracy(1e-3),
+            kind: KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -1867,17 +2038,19 @@ mod tests {
             major_radius: major,
             minor_radius: 2.0,
         };
-        // Within the accuracy: the sphere of the minor radius, moved by at most the major.
-        let (s, dev) = surface(&torus(5e-4), &mut rec).unwrap();
+        // Within 1e-5: the sphere of the minor radius, moved by at most the major.
+        let (s, dev) = surface(&torus(5e-6), &mut rec).unwrap();
         assert!(matches!(&s, Surface::Sphere(c) if c.radius().mm() == 2.0));
-        assert_eq!(dev, Some(Length::from_mm(5e-4)));
-        // Beyond it: the torus's own refusal, never a sphere.
-        assert!(matches!(
-            surface(&torus(0.5), &mut rec),
-            Err(NotMade::Bad(GeomCause::Surface(
-                SurfaceError::SelfIntersecting { .. }
-            )))
-        ));
+        assert_eq!(dev, Some(Length::from_mm(5e-6)));
+        // Beyond it: the torus's own refusal, never a sphere, within the file's accuracy too.
+        for major in [5e-4, 0.5] {
+            assert!(matches!(
+                surface(&torus(major), &mut rec),
+                Err(NotMade::Bad(GeomCause::Surface(
+                    SurfaceError::SelfIntersecting { .. }
+                )))
+            ));
+        }
         // SP9: a degenerate torus of equal radii, outer part, is the horn torus, exactly; a
         // spindle (major < minor) is its part's revolution, exactly (PF1067); the inner part
         // of a horn is a point, refused; a ring is the ring torus whichever part.
@@ -2005,6 +2178,8 @@ mod tests {
         };
         let mut rec = Recognize {
             accuracy: accuracy(acc),
+            kind: KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -2040,6 +2215,8 @@ mod tests {
         let mut budget = Budget::new(1);
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            kind: KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut budget,
             stop: &Stop::new(),
@@ -2065,10 +2242,10 @@ mod tests {
             surface(&offset(cone, -2.0), &mut rec),
             Err(NotMade::Bad(GeomCause::Offset(_)))
         ));
-        // A torus within the accuracy of a sphere is a recognition: its offset waits.
+        // A torus within 1e-5 of a sphere is a recognition: its offset waits.
         let torus = geom::Surface::Torus {
             position,
-            major_radius: 5e-4,
+            major_radius: 5e-6,
             minor_radius: 2.0,
         };
         assert_eq!(
@@ -2299,6 +2476,8 @@ mod tests {
             let mut budget = Budget::unlimited();
             let mut rec = Recognize {
                 accuracy: accuracy(TOL),
+                kind: KIND,
+                rims: Vec::new(),
                 hull: None,
                 budget: &mut budget,
                 stop: &Stop::new(),
@@ -2367,6 +2546,8 @@ mod tests {
     fn sheet_surface(bump: f64, acc: f64) -> Result<(Surface, Option<Length>), NotMade> {
         let mut rec = Recognize {
             accuracy: accuracy(acc),
+            kind: KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
@@ -2468,6 +2649,8 @@ mod tests {
             b.u_multiplicities = vec![3, 3 + extra as usize, 3];
             let mut rec = Recognize {
                 accuracy: accuracy(1e-3),
+                kind: KIND,
+                rims: Vec::new(),
                 hull: None,
                 budget: &mut Budget::unlimited(),
                 stop: &Stop::new(),

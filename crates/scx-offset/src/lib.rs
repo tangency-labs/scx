@@ -45,7 +45,9 @@ mod gone;
 mod holes;
 mod join;
 mod landing;
+mod law_end;
 mod law_wall;
+mod ledge;
 mod lens;
 mod margin;
 mod meeting;
@@ -67,11 +69,13 @@ mod reach;
 mod read_nets;
 mod regions;
 mod revolved;
+mod ring_step;
 mod room;
 mod round;
 mod round_end;
 mod round_left;
 mod rounded_seam;
+mod run_on_tip;
 mod run_out;
 mod sampled;
 mod seams;
@@ -82,10 +86,12 @@ mod shell;
 mod shells_meet;
 mod skins;
 mod smooth;
+mod smooth_opening;
 mod spline_rim;
 mod spline_seams;
 mod standing;
 mod stations;
+mod straddle;
 mod strip;
 mod surface;
 mod sweep;
@@ -98,6 +104,7 @@ mod thread_bands;
 mod thread_separator;
 mod tip;
 pub mod under;
+mod uneven_bend;
 mod unsplit;
 mod used_up;
 
@@ -112,12 +119,14 @@ pub use faces::{FaceOffset, offset_surfaces};
 /// controls only.
 #[doc(hidden)]
 pub use join::contact_kept;
-pub use join::{Join, Offset, offset_faces};
+pub use join::{Join, Offset, offset_faces, offset_faces_with};
 pub use mid_surface::{MidSurface, MidSurfaceError, mid_surface};
 pub use net::{OffsetNet, OffsetNetError, certified_offset_net};
 pub use outline::{OutlineTouch, outline_touch};
+pub use scx_local::{MoveOptions, PastEnd, WallsOn};
 pub use sheets::{
-    DefectCause, EdgeImage, OffsetSheets, OffsetSheetsError, Rail, SheetFace, offset_sheets,
+    DefectCause, EdgeImage, NotJoined, OffsetSheets, OffsetSheetsError, Rail, SheetCorners,
+    SheetFace, offset_sheets, offset_sheets_with,
 };
 pub use shell::{Shelled, offset_sheet, shell};
 pub use surface::{Route, SurfaceOffset, offset_surface};

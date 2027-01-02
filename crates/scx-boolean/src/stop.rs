@@ -39,6 +39,7 @@ mod tests;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Event, Report, settle};
 use scx_brep::{
     Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Operand, Origin, RegionId, ShellId, UseGeom,
@@ -49,6 +50,7 @@ use scx_num::budget::{self, Budget, Exhausted, Stopped};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::rational::scale_by_pow2;
 use scx_num::units::{Accuracy, coincident};
@@ -1164,14 +1166,8 @@ fn ends_of(b: &Brep, e: Edge<'_>) -> Option<[Point3; 2]> {
 /// The coordinate `points` spread most along, to order them by.
 fn widest(points: impl Iterator<Item = Point3>) -> fn(Point3) -> f64 {
     const AXES: [fn(Point3) -> f64; 3] = [|p| p.x, |p| p.y, |p| p.z];
-    let mut span = [(f64::INFINITY, f64::NEG_INFINITY); 3];
-    for p in points {
-        for ((lo, hi), axis) in span.iter_mut().zip(AXES) {
-            *lo = lo.min(axis(p));
-            *hi = hi.max(axis(p));
-        }
-    }
-    let [x, y, z] = span.map(|(lo, hi)| hi - lo);
+    let [x, y, z] =
+        Extent3d::hull(points).map_or([0.0; 3], |b| [b.x_length(), b.y_length(), b.z_length()]);
     let [ax, ay, az] = AXES;
     if x >= y && x >= z {
         ax
@@ -1180,20 +1176,6 @@ fn widest(points: impl Iterator<Item = Point3>) -> fn(Point3) -> f64 {
     } else {
         az
     }
-}
-
-/// The least slit of the run slit `i` is in, by the links `of`.
-fn root(of: &mut [usize], mut i: usize) -> usize {
-    while let Some(&up) = of.get(i)
-        && up != i
-    {
-        let next = of.get(up).copied().unwrap_or(up);
-        if let Some(x) = of.get_mut(i) {
-            *x = next;
-        }
-        i = next;
-    }
-    i
 }
 
 /// The slits in runs that span more than `zone`: those whose ends meet within it, and what
@@ -1229,15 +1211,14 @@ fn wide<'a>(
             cx.stop.check().map_err(halted(Phase::Select))?;
             budget.charge(1).map_err(spent(Phase::Select))?;
             if (p - q).length() <= zone + off(i) + off(j) {
-                let (a, b) = (root(&mut of, i), root(&mut of, j));
-                if let Some(x) = of.get_mut(a.max(b)) {
-                    *x = a.min(b);
-                }
+                union_find::join(&mut of, i, j);
             }
         }
     }
     let mut widths: BTreeMap<usize, f64> = BTreeMap::new();
-    let runs: Vec<usize> = (0..slits.len()).map(|i| root(&mut of, i)).collect();
+    let runs: Vec<usize> = (0..slits.len())
+        .map(|i| union_find::root(&mut of, i))
+        .collect();
     for (&r, s) in runs.iter().zip(&slits) {
         let w = widths.entry(r).or_default();
         *w = added(*w, s.width);

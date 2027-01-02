@@ -21,13 +21,14 @@
 )]
 
 use scx_num::cert::{Basis, Owed};
+use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::closure::join_lines;
 use scx_nurbs_surface::closure::{
-    BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closed_exactly, closed_exactly_axis, closes,
-    closure, ends_within, join, knot_joins, periodic, third_join,
+    BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closed_exactly, closed_exactly_axis,
+    closed_to_rounding, closes, closure, ends_within, join, knot_joins, periodic, third_join,
 };
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
@@ -506,7 +507,7 @@ fn a_smooth_cut_gives_the_period_and_a_creased_one_does_not() {
     // A drop: one cubic from a point and back to it, its ends at `turn` to each other, leaving
     // at one speed and arriving at two thirds of it.
     let drop = |turn: f64| {
-        let (s, c) = scx_num::fmath::sin_cos(turn);
+        let (s, c) = fmath::sin_cos(turn);
         let ring = [[0.0, 0.0], [3.0, 0.0], [-2.0 * c, 2.0 * s], [0.0, 0.0]];
         let rows: Vec<Vec<P>> = ring
             .iter()
@@ -1528,7 +1529,7 @@ fn a_raised_degree_keeps_the_surface_when_two_knots_are_ulps_apart() {
     for i in 0..7 {
         for j in 0..7 {
             let (x, y) = (f64::from(i), f64::from(j));
-            pts.push([x, y, scx_num::fmath::sin(x * 1.3 - y * 0.7)]);
+            pts.push([x, y, fmath::sin(x * 1.3 - y * 0.7)]);
         }
     }
     let kv = || KnotVector::new(3, u.clone()).unwrap();
@@ -1888,4 +1889,170 @@ fn a_closed_net_knows_whether_it_steps_at_its_cut() {
     let far = closed(1e-13, None).less([0.0, 1e6, 0.0]).unwrap().0;
     assert_eq!(far.period(ParamAxis::U), Some(4.0));
     assert!(!far.steps_at_cut(ParamAxis::U));
+}
+
+/// An open band of degree one each way, its cut parted by `g` in y alone, `x` from the origin.
+fn band_open_by(g: f64, x: f64, weight: Option<f64>) -> NurbsSurface<3> {
+    let round = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, g],
+    ];
+    let points: Vec<[f64; 3]> = (round.iter())
+        .flat_map(|p| [0.0, 1.0].map(|z| [p[0] + x, p[1], z]))
+        .collect();
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let weights = weight.map(|w| {
+        let mut all = vec![1.0; 12];
+        all[10..].fill(w);
+        Net::new(6, 2, all).unwrap()
+    });
+    NurbsSurface::new(u, v, Net::new(6, 2, points).unwrap(), weights).unwrap()
+}
+
+/// How `s` closes along u to rounding, no farther open than `most`, and the points read for it.
+fn rounded(s: &NurbsSurface<3>, most: f64) -> (Option<f64>, usize) {
+    let mut read = 0;
+    let Ok(c) = closed_to_rounding(s, ParamAxis::U, most, |n| {
+        read += n;
+        Ok::<_, core::convert::Infallible>(())
+    });
+    (c.map(|c| c.length), read)
+}
+
+/// Row `PF12844`: an opening is no rounding for standing far from the origin. Rounding there is.
+#[test]
+fn an_open_band_is_open_wherever_it_stands() {
+    for x in [0.0, 1e3, 1e5, 1e6] {
+        for g in [1.1e-4, 2e-5, 1e-6] {
+            assert_eq!(rounded(&band_open_by(g, x, None), 1e-6).0, None, "{g} {x}");
+        }
+        // two units in the last place of the largest coordinate
+        let ulps = 2.0 * f64::EPSILON * (1.0 + x);
+        assert_eq!(
+            rounded(&band_open_by(ulps, x, None), 1e-6).0,
+            Some(5.0),
+            "{x}"
+        );
+        // but never by more than the caller's tolerance
+        assert_eq!(rounded(&band_open_by(ulps, x, None), 0.25 * ulps).0, None);
+    }
+    let bits = |k: f64| Some(1.0 + k * f64::EPSILON);
+    assert_eq!(
+        rounded(&band_open_by(0.0, 0.0, bits(32.0)), 1e-6).0,
+        Some(5.0)
+    );
+    assert_eq!(
+        rounded(&band_open_by(0.0, 0.0, Some(1.0 + 1e-9)), 1e-6).0,
+        None
+    );
+}
+
+/// A net of 100,000 points: open, its first pair of points tells; open past that pair, its end rows
+/// do; closed to rounding, every point is read once, and a refusal to pay ends it.
+#[test]
+fn an_open_net_is_not_walked_to_be_told_open() {
+    let (rows, cols) = (1_000_usize, 100_usize);
+    let net = |open: &dyn Fn(usize) -> f64, heavy: f64| {
+        let mut points = Vec::with_capacity(rows * cols);
+        for i in 0..rows {
+            #[allow(clippy::cast_precision_loss)]
+            let a = core::f64::consts::TAU * (i % (rows - 1)) as f64 / (rows - 1) as f64;
+            for j in 0..cols {
+                let by = if i == rows - 1 { open(j) } else { 0.0 };
+                #[allow(clippy::cast_precision_loss)]
+                points.push([fmath::cos(a) + by, fmath::sin(a), j as f64]);
+            }
+        }
+        let mut weights = vec![1.0; rows * cols];
+        weights[(rows - 1) * cols..].fill(heavy);
+        let line = |n: usize| {
+            #[allow(clippy::cast_precision_loss)]
+            let inner = (0..n).map(|i| i as f64);
+            #[allow(clippy::cast_precision_loss)]
+            let end = (n - 1) as f64;
+            KnotVector::new(1, [0.0].into_iter().chain(inner).chain([end]).collect()).unwrap()
+        };
+        let points = Net::new(rows, cols, points).unwrap();
+        let weights = Net::new(rows, cols, weights).unwrap();
+        NurbsSurface::new(line(rows), line(cols), points, Some(weights)).unwrap()
+    };
+    let bits = 1.0 + 4.0 * f64::EPSILON;
+    assert_eq!(rounded(&net(&|_| 1e-3, bits), 1e-6), (None, 0));
+    let past = |j: usize| if j == 0 { 0.0 } else { 1e-3 };
+    let (l, read) = rounded(&net(&past, bits), 1e-6);
+    assert!(l.is_none() && read <= 10 * cols, "{read}");
+    let closed = net(&|_| 0.0, bits);
+    let (l, read) = rounded(&closed, 1e-6);
+    assert!(
+        l.is_some() && read >= rows * cols && read <= rows * cols + 10 * cols,
+        "{read}"
+    );
+    let mut left = 50_000_usize;
+    let spent = closed_to_rounding(&closed, ParamAxis::U, 1e-6, |n| {
+        left = left.checked_sub(n).ok_or("spent")?;
+        Ok(())
+    });
+    assert_eq!(spent, Err("spent"));
+}
+
+/// Rows of 32,768 points whose first pair is one: whichever way they close, no more than a block is
+/// read unasked, and an exactly closed net costs its rows alone.
+#[test]
+fn a_long_end_row_is_paid_for_in_blocks() {
+    let cols = 32_768_usize;
+    let round = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    #[allow(clippy::cast_precision_loss)]
+    let height = |j: usize| j as f64 / (cols - 1) as f64;
+    let v: Vec<f64> = [0.0]
+        .into_iter()
+        .chain((0..cols).map(height))
+        .chain([1.0])
+        .collect();
+    let net = |g: f64| {
+        let points: Vec<[f64; 3]> = (round.iter().enumerate())
+            .flat_map(|(i, p)| {
+                (0..cols).map(move |j| {
+                    let by = if i == 5 && j > 0 { g } else { 0.0 };
+                    [p[0], p[1] + by, height(j)]
+                })
+            })
+            .collect();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+        let v = KnotVector::new(1, v.clone()).unwrap();
+        let ones = Net::new(6, cols, vec![1.0; 6 * cols]).unwrap();
+        NurbsSurface::new(u, v, Net::new(6, cols, points).unwrap(), Some(ones)).unwrap()
+    };
+    let all = 6 * cols;
+    for (g, exact, least, most) in [
+        (0.0, Some(true), cols, 2 * cols),
+        (5e-7, None, all, all + 3 * cols),
+        (2e-5, None, cols, 2 * cols),
+    ] {
+        let net = net(g);
+        let (mut read, mut largest, mut asked) = (0, 0, 0);
+        let Ok(got) = closed_to_rounding(&net, ParamAxis::U, 1e-6, |n| {
+            (read, largest, asked) = (read + n, largest.max(n), asked + 1);
+            Ok::<_, core::convert::Infallible>(())
+        });
+        assert_eq!(got.map(|c| c.exact), exact, "{g}");
+        assert!((least..=most).contains(&read), "{g}: {read}");
+        assert!(
+            largest <= 1024 && asked >= cols / 64,
+            "{g}: {largest} {asked}"
+        );
+        let spent = closed_to_rounding(&net, ParamAxis::U, 1e-6, |_| Err("spent"));
+        assert_eq!(spent, Err("spent"), "{g}");
+    }
 }

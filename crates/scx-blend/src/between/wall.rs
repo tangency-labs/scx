@@ -8,7 +8,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::closest_to_point;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
@@ -17,6 +17,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::Segment;
 use scx_surface::{Cylinder, Surface};
 
@@ -25,6 +26,7 @@ use super::lid::{self, Ground, Leaves, Lid, Work};
 use super::section::Shape;
 use super::{BetweenError, LEAST_ZONES};
 use crate::asked_rail::{ivl_cross, ivl_dot, ivl_length};
+use crate::flat_end::plane_of;
 
 /// The share of the resolution two walls' axes may stray from parallel over their height, and
 /// the faces of one side from one cylinder: below it the walls are exact at the resolution.
@@ -250,6 +252,31 @@ pub(crate) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
     }
 }
 
+/// A point and the unit normal of the plane the face `f` lies in, pointing as its surface's own
+/// does: a plane, or a net within [`STRAY`] of the resolution of one all over.
+pub(super) fn flat_form(
+    body: &Brep,
+    f: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, Vec3)>, BetweenError> {
+    let mut work = Work { budget, stop };
+    work.pay(1)?;
+    let Surface::Nurbs(net) = f.surface() else {
+        return Ok(plane_of(f.surface(), 0.0));
+    };
+    work.pay(net.points().points().len() as u64)?;
+    let tol = body.resolution().zone().mm() * STRAY;
+    let Some((at, n)) = plane_of(f.surface(), tol) else {
+        return Ok(None);
+    };
+    let Some(own) = f.surface().normal(net.domain().mid(), [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let n = if Vec3::from(own).dot(n) < 0.0 { -n } else { n };
+    Ok(Some((at, n)))
+}
+
 /// What `face` is as a wall, and the solid it bounds; or its refusal, [`BetweenError::Wall`] for
 /// a bore and for a surface that is neither a cylinder nor a plane.
 fn kind(body: &Brep, face: FaceId) -> Result<(Kind, RegionId), BetweenError> {
@@ -306,7 +333,7 @@ pub(super) fn outlines_paid(
     for l in faces
         .iter()
         .filter_map(|&f| body.face(f))
-        .flat_map(scx_brep::Face::loops)
+        .flat_map(Face::loops)
     {
         Work { budget, stop }.pay(l.uses().len() as u64)?;
     }
@@ -333,6 +360,47 @@ impl<'a> Wall<'a> {
             .ok_or(BetweenError::NoFaces)
     }
 
+    /// Both `sides` as flat walls, where every face of each is flat: a plane, or a net that lies in
+    /// one. A net is a wall as the plane it lies in is. None too where a side's faces lie in
+    /// several planes, and for a net unless the call `promotes` one to its plane.
+    pub(super) fn read_flat(
+        body: &Brep,
+        sides: &'a [Vec<FaceId>; 2],
+        promotes: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[Self; 2]>, BetweenError> {
+        let mut all = BTreeMap::new();
+        for &face in sides.iter().flatten() {
+            let f = body.face(face).ok_or(BetweenError::NoFace { face })?;
+            if !promotes && matches!(f.surface(), Surface::Nurbs(_)) {
+                return Ok(None);
+            }
+            let Some(at) = flat_form(body, f, budget, stop)? else {
+                return Ok(None);
+            };
+            all.insert(face, at);
+        }
+        let read = |faces: &'a [FaceId]| -> Result<Option<Self>, BetweenError> {
+            let mut first: Option<(Kind, RegionId)> = None;
+            for &face in faces {
+                let &(at, n) = all.get(&face).ok_or(BetweenError::NoFace { face })?;
+                let (front, solid) = material(body, face).ok_or(BetweenError::NotSolid { face })?;
+                let out = if front { -n } else { n };
+                let kind = Kind::Flat { at, out };
+                match &first {
+                    None => first = Some((kind, solid)),
+                    Some((wall, _)) if !wall.holds(body, face, &kind) => return Ok(None),
+                    Some((_, one)) if *one != solid => return Err(BetweenError::TwoSolids),
+                    Some(_) => {}
+                }
+            }
+            Ok(first.map(|(kind, solid)| Self { faces, kind, solid }))
+        };
+        let [a, b] = sides;
+        Ok(read(a)?.zip(read(b)?).map(|(a, b)| [a, b]))
+    }
+
     /// What it is square to the axes.
     pub(super) fn shape(&self) -> Shape {
         match &self.kind {
@@ -341,8 +409,21 @@ impl<'a> Wall<'a> {
         }
     }
 
+    /// A point of a flat wall and the direction out of its material.
+    pub(super) const fn flat(&self) -> Option<(Point3, Vec3)> {
+        match self.kind {
+            Kind::Flat { at, out } => Some((at, out)),
+            Kind::Round(_) => None,
+        }
+    }
+
+    /// Whether `other`, a face of `body`, lies on this wall's own surface.
+    pub(super) fn holds(&self, body: &Brep, other: FaceId) -> bool {
+        kind(body, other).is_ok_and(|(k, _)| self.kind.holds(body, other, &k))
+    }
+
     /// The refusal of its first face as a wall.
-    fn refused(&self) -> BetweenError {
+    pub(super) fn refused(&self) -> BetweenError {
         self.faces
             .first()
             .map_or(BetweenError::NoFaces, |&face| BetweenError::Wall { face })
@@ -478,7 +559,7 @@ impl<'a> Wall<'a> {
                     && let Entry::Vacant(told) = told.entry(g)
                 {
                     outlines_paid(body, &[g], budget, stop)?;
-                    told.insert(kind(body, g).is_ok_and(|(k, _)| self.kind.holds(body, g, &k)));
+                    told.insert(self.holds(body, g));
                 }
                 let own = |g: FaceId| told.get(&g) == Some(&true);
                 let [start, end] = [lo, hi].map(|t| strip.along(seat, curve.point(t)));
@@ -688,7 +769,7 @@ pub(super) fn first_face(
 
 /// No point of `faces` lies farther from `at`: read at the corners of their boxes, since a round
 /// edge has one vertex, which may lie at `at` itself.
-fn extent(body: &Brep, faces: &[FaceId], at: Point3) -> f64 {
+pub(super) fn extent(body: &Brep, faces: &[FaceId], at: Point3) -> f64 {
     let boxes = faces.iter().map(|&f| body.face(f)?.bounding_box());
     boxes
         .map(|b| {
@@ -753,7 +834,7 @@ pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<f64, B
 /// square to the axis `z`, and the unit way out of the plane there: where the plane cuts the
 /// section at `from`. A plane that leans to the axis is met there whichever of its points `at`
 /// is. `None` for a plane square to the axis.
-fn in_section(from: Point3, z: Vec3, (at, out): (Point3, Vec3)) -> Option<(f64, Vec3)> {
+pub(super) fn in_section(from: Point3, z: Vec3, (at, out): (Point3, Vec3)) -> Option<(f64, Vec3)> {
     let (_, way) = (out - z * out.dot(z)).length_and_unit()?;
     let across = ivl_cross(&enclosed(z), &enclosed(out));
     let share = ivl_length(&across) / ivl_length(&enclosed(z));
@@ -1245,7 +1326,7 @@ impl Rim {
 
 impl Read {
     /// Puts the rims lowest first.
-    fn sort(&mut self) {
+    pub(super) fn sort(&mut self) {
         self.rims
             .sort_by(|a, b| a.height.total_cmp(&b.height).then(a.edge.cmp(&b.edge)));
     }
@@ -1257,7 +1338,7 @@ impl Read {
 
     /// The stretches of height over which the wall stands across the whole strip, as its rims
     /// pair up from the lowest. Rims of one height within `zone` count once.
-    fn stretches(&self, zone: f64) -> Vec<[f64; 2]> {
+    pub(super) fn stretches(&self, zone: f64) -> Vec<[f64; 2]> {
         let mut heights: Vec<f64> = Vec::new();
         for r in &self.rims {
             if heights.last().is_none_or(|h| r.height - h > zone) {
@@ -1624,7 +1705,7 @@ mod tests {
                 let walls = |b: &Brep| -> Vec<FaceId> {
                     b.faces()
                         .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
-                        .map(scx_brep::Face::id)
+                        .map(Face::id)
                         .collect()
                 };
                 let mut b = whole.clone();
@@ -1665,7 +1746,7 @@ mod tests {
             let frame = Frame::new(centre - out * 2.0, out, along).unwrap();
             let [r, h] = [8.0, 2.0].map(Length::from_mm);
             let pin = scx_make::cylinder(&frame, r, h, &mut cx).unwrap().body;
-            let cap = |f: &scx_brep::Face<'_>| {
+            let cap = |f: &Face<'_>| {
                 kind(&pin, f.id()).is_ok_and(|(k, _)| match k {
                     Kind::Flat { out: n, .. } => n.dot(out) > 0.5,
                     Kind::Round(_) => false,

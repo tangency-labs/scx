@@ -87,7 +87,9 @@ pub fn loft_connectors(
     rails: &[NurbsCurve<3>],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Connector>, MakeError> {
+    how.rules.check()?;
     let to = Holds {
+        unguided: false,
         apex: None,
         connectors: &how.connectors,
         corners: &[],

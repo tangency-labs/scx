@@ -11,40 +11,25 @@
 //! extrusion vector and the range of `v`. Nothing derived is stored: the profile and the net
 //! are built again by [`Extrusion::from_generator`] and [`Procedural::new`], each through its
 //! own checks. A face whose definition, built again, would not give the same bits is
-//! [`WriteCause::NoRecord`].
+//! `WriteCause::NoRecord`.
 
-use std::sync::Arc;
+use scx_surface::{Definition, Extrusion, Procedural, Surface};
 
-use scx_num::extent1d::Extent1d;
-use scx_surface::{Definition, Extrusion, Procedural, ProceduralError, Surface, SurfaceError};
-
-use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
-use crate::generator::{self, put_vec, take_vec};
-use crate::geom::{put_all, surface_at, take_n};
-use crate::sweep::{FLIPS, built, flipped};
+use crate::error::{ReadError, WriteError};
+use crate::generator;
+use crate::geom::{face_range, face_refused, no_record, put_all, put_vec, take_n, take_vec};
+use crate::sweep::{built, canonical_face, first_flip};
 use crate::wire::{Sink, Source};
-
-fn no_record<S: Sink>(w: &S) -> WriteError {
-    WriteError::new(
-        w.at(),
-        WriteCause::NoRecord {
-            record: "extrusion",
-        },
-    )
-}
 
 /// An extrusion's face: the reversals that take it back to the surface its definition
 /// builds, then that definition, as described in the [module](self) docs. A face no
-/// reversal takes back is [`WriteCause::NoRecord`].
+/// reversal takes back is `WriteCause::NoRecord`.
 pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteError> {
-    let base = FLIPS
-        .iter()
-        .find_map(|&f| Some((f, flipped(p, f, false))).filter(|(_, q)| built(q)));
-    let Some(([fu, fv], q)) = base else {
-        return Err(no_record(w));
+    let Some(([fu, fv], q)) = first_flip(p, built) else {
+        return Err(no_record(w, "extrusion"));
     };
     let Definition::Extrusion(e) = q.definition() else {
-        return Err(no_record(w));
+        return Err(no_record(w, "extrusion"));
     };
     w.bool(fu);
     w.bool(fv);
@@ -56,31 +41,18 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, p: &Procedural) -> Result<(), WriteEr
 }
 
 /// The face [`put_face`] wrote: its definition built, then reversed as the record says. A
-/// record that states reversals an earlier choice of [`FLIPS`] would also have reached is
-/// not the writer's ([`ReadCause::NonCanonical`]).
+/// record that states reversals an earlier choice would also have reached is not the writer's
+/// ([`canonical_face`]).
 pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
     let flips = [r.bool()?, r.bool()?];
     let generator = generator::take(r)?;
     let [lo, hi] = take_n::<2, R>(r)?;
     let along = take_vec(r)?;
     let [v0, v1] = take_n::<2, R>(r)?;
-    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
-    let range = Extent1d::new(lo, hi)
-        .ok_or_else(|| refused(ProceduralError::Range { min: lo, max: hi }))?;
-    let v = Extent1d::new(v0, v1)
-        .ok_or_else(|| refused(ProceduralError::Range { min: v0, max: v1 }))?;
+    let refused = face_refused(at);
+    let range = face_range(lo, hi, at)?;
+    let v = face_range(v0, v1, at)?;
     let e = Extrusion::from_generator(&generator, range, along, v).map_err(refused)?;
     let base = Procedural::new(Definition::Extrusion(e)).map_err(refused)?;
-    let p = flipped(&base, flips, true);
-    for &f in FLIPS.iter().take_while(|&&f| f != flips) {
-        if built(&flipped(&p, f, false)) {
-            return Err(ReadError::new(
-                at,
-                ReadCause::NonCanonical {
-                    record: "extrusion",
-                },
-            ));
-        }
-    }
-    Ok(Surface::Procedural(Arc::new(p)))
+    canonical_face(&base, flips, built, at, "extrusion")
 }

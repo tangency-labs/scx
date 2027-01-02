@@ -18,10 +18,10 @@
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{
-    Document, EdgeShape, FaceSide, FinishCause, GeometryCause, PcurveWriteError, StructureCause,
-    UseGeom,
+    Document, EdgeShape, Entity, FaceSide, FinishCause, GeometryCause, PcurveWriteError,
+    StructureCause, UseGeom,
 };
 use scx_check::Class;
 use scx_curve::{Curve, CurveError};
@@ -38,8 +38,8 @@ use scx_nurbs_surface::ParamAxis;
 use scx_p21::{Exchange, parse};
 use scx_step::assemble::allowance;
 use scx_step::{
-    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, ReadOptions, SolidOrSheet,
-    Uncertainty, Waits, build, build_closing_gaps, import, read,
+    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, Numbering, OldFace, ReadOptions,
+    SolidOrSheet, Uncertainty, Waits, build, build_closing_gaps, import, read,
 };
 use scx_surface::{Cylinder, Sphere, Surface, same_revolution};
 
@@ -1176,6 +1176,50 @@ fn a_cone_written_from_past_its_apex_reads_as_the_same_solid() {
                 s.notes
             );
             near(vol(&s), want);
+        }
+    }
+}
+
+/// 0.8.0 refused the solid of a cone written from past its apex, and as surfaces gave its floor and lid
+/// alone: they had the numbers 0 and 1, and by its rule still have, the cone after them. A cone
+/// written from the face's side was read, and its number is its place.
+#[test]
+fn a_cone_written_from_past_its_apex_leaves_the_numbers_of_0_8() {
+    let a = PI / 4.0;
+    let opts = ReadOptions::default().numbering_by(Numbering::V0_8);
+    for tip in [false, true] {
+        for (stated, was_read) in [
+            ((0.0, 1.0, 2.0, a), true),
+            ((0.0, -1.0, 2.0, -a), true),
+            ((-6.0, -1.0, 4.0, a), false),
+            ((-6.0, 1.0, 4.0, -a), false),
+        ] {
+            for moved in [false, true] {
+                let ex = cone_stated(tip, moved, stated);
+                let r = read(&ex, &opts).unwrap();
+                let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let b = build(&ex, &r.bodies[0], &mut cx).unwrap();
+                let want: &[usize] = match (tip, was_read) {
+                    (false, true) => &[0, 1, 2],
+                    (false, false) => &[0, 2, 1],
+                    (true, true) => &[0, 1],
+                    (true, false) => &[1, 0],
+                };
+                assert_eq!(b.face_numbers(), want, "{tip} {moved} {stated:?}");
+                let ids: Vec<_> = b.body.faces().map(scx_brep::Face::id).collect();
+                // The cone's number is none of 0.8.0's where that refused it.
+                let had = ids.len() - usize::from(!was_read);
+                for (&id, &n) in ids.iter().zip(want) {
+                    let of = if n < had {
+                        OldFace::Face(id)
+                    } else {
+                        OldFace::None
+                    };
+                    assert_eq!(b.face_of_0_8(n), Some(of));
+                }
+            }
         }
     }
 }
@@ -6017,6 +6061,196 @@ fn a_solid_no_representation_lists_is_read_unless_a_body_is_listed() {
     assert!(r.bodies[0].representation.is_some());
 }
 
+/// The six faces of the box from `lo` to `hi`, each a `FACE_SURFACE` in one `POLY_LOOP`.
+fn poly_box(w: &mut W, lo: V, hi: V) -> Vec<u64> {
+    let corner = |k: usize| [0, 1, 2].map(|i| if k >> i & 1 == 1 { hi[i] } else { lo[i] });
+    let points: Vec<u64> = (0..8).map(|k| w.pt(corner(k))).collect();
+    // corners counter-clockwise from outside, the normal and a direction in the plane
+    let sides: [([usize; 4], V, V); 6] = [
+        ([0, 2, 3, 1], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        ([4, 5, 7, 6], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0, 1, 5, 4], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([2, 6, 7, 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([0, 4, 6, 2], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([1, 3, 7, 5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    sides
+        .map(|(of, z, x)| {
+            let l = w.add(format!("POLY_LOOP('',({}))", list(&of.map(|k| points[k]))));
+            let b = w.add(format!("FACE_OUTER_BOUND('',#{l},.T.)"));
+            let on = w.plane(corner(of[0]), z, x);
+            w.add(format!("FACE_SURFACE('',(#{b}),#{on},.T.)"))
+        })
+        .to_vec()
+}
+
+/// `types` as one entity, with the outer shell of a block of 10 x 20 x 30 for `O` and the turned
+/// shells of voids of 3 x 4 x 5 and of 2 x 3 x 4 in it for `V` and `W`; and its id.
+fn of_types(types: &str, listed: bool) -> (Exchange, u64) {
+    let mut w = W::default();
+    let faces = poly_box(&mut w, [0.0; 3], [10.0, 20.0, 30.0]);
+    let outer = closed_shell(&mut w, &faces);
+    let mut void = |lo: V, hi: V| {
+        let faces = poly_box(&mut w, lo, hi);
+        let shell = closed_shell(&mut w, &faces);
+        w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"))
+    };
+    let mut types = types
+        .replace("(O)", &format!("(#{outer})"))
+        .replace(",O", &format!(",#{outer}"));
+    // Only those named: a shell that nothing names is a body of its own, also beside a body of
+    // several types whose first is no body's.
+    let first = if types.contains("(V") {
+        void([2.0; 3], [5.0, 6.0, 7.0])
+    } else {
+        0
+    };
+    types = types.replace("(V)", &format!("(#{first})"));
+    if types.contains("(V,W)") {
+        let second = void([6.0, 2.0, 2.0], [8.0, 5.0, 6.0]);
+        types = types.replace("(V,W)", &format!("(#{first},#{second})"));
+    }
+    let id = w.add(format!("({types})"));
+    let ex = if listed { w.file(&[id]) } else { w.unlisted(1) };
+    (ex, id)
+}
+
+/// The types of a plain solid with the outer shell of [`of_types`].
+const SOLID_TYPES: &str = "GEOMETRIC_REPRESENTATION_ITEM() MANIFOLD_SOLID_BREP(O) \
+                           REPRESENTATION_ITEM('n') SOLID_MODEL()";
+
+/// A body written as an entity of several types is the one those types make together, whichever
+/// comes first in the file: its outer shell is that of `MANIFOLD_SOLID_BREP`, its voids are those of
+/// `BREP_WITH_VOIDS`, its name that of `REPRESENTATION_ITEM`. A block of 10 x 20 x 30 with a void
+/// of 3 x 4 x 5.
+#[test]
+fn a_body_of_several_types_reads_each_from_its_own() {
+    let solid = SOLID_TYPES;
+    for (types, faces, volume) in [
+        (
+            format!("BREP_WITH_VOIDS((V)) FACETED_BREP() {solid}"),
+            12,
+            5940.0,
+        ),
+        (
+            format!("FACETED_BREP() BREP_WITH_VOIDS((V)) {solid}"),
+            12,
+            5940.0,
+        ),
+        (format!("BREP_WITH_VOIDS((V)) {solid}"), 12, 5940.0),
+        (format!("{solid} BREP_WITH_VOIDS((V))"), 12, 5940.0),
+        (format!("BREP_WITH_VOIDS((V,W)) {solid}"), 18, 5916.0),
+        (format!("FACETED_BREP() {solid}"), 6, 6000.0),
+        (solid.to_owned(), 6, 6000.0),
+        // all attributes in the first record, as they were always read
+        ("MANIFOLD_SOLID_BREP('n',O)".to_owned(), 6, 6000.0),
+        ("BREP_WITH_VOIDS('n',O,(V))".to_owned(), 12, 5940.0),
+        ("SHELL_BASED_SURFACE_MODEL('n',(O))".to_owned(), 6, 6000.0),
+        // the same shell in two types, and beside a type without its own attributes
+        (format!("FACETED_BREP(O) {solid}"), 6, 6000.0),
+        (
+            "FACETED_BREP('n',O) MANIFOLD_SOLID_BREP()".to_owned(),
+            6,
+            6000.0,
+        ),
+        (
+            "BREP_WITH_VOIDS('n',O,(V)) MANIFOLD_SOLID_BREP(O)".to_owned(),
+            12,
+            5940.0,
+        ),
+        // and with the voids of another, which were lost
+        (
+            "MANIFOLD_SOLID_BREP('n',O) BREP_WITH_VOIDS((V))".to_owned(),
+            12,
+            5940.0,
+        ),
+        (
+            "GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('n') \
+             SHELL_BASED_SURFACE_MODEL((O))"
+                .to_owned(),
+            6,
+            6000.0,
+        ),
+    ] {
+        let (ex, id) = of_types(&types, true);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        assert!(r.skipped.is_empty(), "{types}: {:?}", r.skipped);
+        assert_eq!((r.bodies[0].entity, r.bodies[0].name.as_str()), (id, "n"));
+        let b = built(&ex);
+        assert_eq!(b.body.faces().len(), faces, "{types}");
+        full_clean(&b);
+        near(vol(&b), volume);
+    }
+    // one that no representation lists
+    let (ex, _) = of_types(
+        &format!("BREP_WITH_VOIDS((V)) FACETED_BREP() {solid}"),
+        false,
+    );
+    near(vol(&built(&ex)), 5940.0);
+    // without the outer shell, or with a type of voids that lists none
+    for types in [
+        "BREP_WITH_VOIDS((V)) FACETED_BREP() REPRESENTATION_ITEM('n')".to_owned(),
+        format!("BREP_WITH_VOIDS() {solid}"),
+    ] {
+        let (ex, id) = of_types(&types, true);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        let skipped: Vec<u64> = r.skipped.iter().map(|s| s.entity).collect();
+        assert_eq!((r.bodies.len(), skipped), (0, vec![id]), "{types}");
+    }
+}
+
+/// A body whose types are not one body, or that has one type twice, is skipped by name in every order
+/// of the types: read by one of them, it would lose the shells of the others without a word.
+#[test]
+fn a_body_of_types_that_do_not_stand_together_is_skipped() {
+    let (kind, once) = ("a body of one kind", "a body with each of its types once");
+    let same = "a body whose types list the same shells";
+    let solid = SOLID_TYPES;
+    let surface = "GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('n')";
+    for (types, expected) in [
+        (format!("{solid} SHELL_BASED_SURFACE_MODEL((V))"), kind),
+        (format!("SHELL_BASED_SURFACE_MODEL((V)) {solid}"), kind),
+        (format!("FACE_BASED_SURFACE_MODEL((V)) {solid}"), kind),
+        (format!("CSG_SOLID(V) {solid}"), kind),
+        (
+            format!("FACE_BASED_SURFACE_MODEL((O)) {surface} SHELL_BASED_SURFACE_MODEL((V))"),
+            kind,
+        ),
+        (format!("{solid} MANIFOLD_SOLID_BREP(V)"), once),
+        (format!("MANIFOLD_SOLID_BREP(V) {solid}"), once),
+        // also with the same shell in both
+        (
+            format!("BREP_WITH_VOIDS((V)) {solid} MANIFOLD_SOLID_BREP(O)"),
+            once,
+        ),
+        (
+            format!("BREP_WITH_VOIDS((V)) BREP_WITH_VOIDS((V)) {solid}"),
+            once,
+        ),
+        // types that do stand together, one with a shell that the others do not take
+        (format!("FACETED_BREP(V) {solid}"), same),
+        (format!("{solid} FACETED_BREP((V))"), same),
+        (format!("BREP_WITH_VOIDS((V),(V)) {solid}"), same),
+        (
+            "MANIFOLD_SOLID_BREP('n',O) FACETED_BREP(V)".to_owned(),
+            same,
+        ),
+        (
+            "FACETED_BREP('n',O) MANIFOLD_SOLID_BREP(V)".to_owned(),
+            same,
+        ),
+    ] {
+        for listed in [true, false] {
+            let (ex, id) = of_types(&types, listed);
+            let r = read(&ex, &ReadOptions::default()).unwrap();
+            let skipped: Vec<u64> = r.skipped.iter().map(|s| s.entity).collect();
+            assert_eq!((r.bodies.len(), skipped), (0, vec![id]), "{types}");
+            let why = format!("{:?}", r.skipped[0].why);
+            assert!(why.contains(expected), "{types}: {why}");
+        }
+    }
+}
+
 /// Unlisted topology is read in the file's one geometric representation context: with
 /// several, which units it is in is not said and the read refuses by name; with none, only
 /// assumed units read it, and the assumption is reported.
@@ -6579,15 +6813,22 @@ fn a_shaft_shoulder_cone_split_in_two_imports_closed() {
     }
 }
 
-/// A real shallow shoulder just past the accuracy stays the cone it is: at a file uncertainty
-/// of 1e-3 mm the shoulder's taper over its 10 mm is `10 tan a`, so a semi-angle of 0.5e-4
-/// (taper 5e-4) reads as the cylinder and one of 2e-4 (taper 2e-3, twice the accuracy) is
-/// kept, with the volume of its frustum, `pi h (r^2 + r R + R^2) / 3`, on the wall's
-/// `pi r^2 10` (the pin's threshold cases, `a_cone_rounding_error_from_a_cylinder...`).
+/// A real shallow shoulder just past the resolution stays the cone it is: the shoulder's taper
+/// over its 10 mm is `10 tan a`, so a semi-angle of 0.5e-6 (taper 5e-6) reads as the cylinder
+/// and one of 2e-6 (taper 2e-5, twice the resolution) is kept, with the volume of its frustum,
+/// `pi h (r^2 + r R + R^2) / 3`, on the wall's `pi r^2 10`. The file is accurate to 1e-3 mm,
+/// which changes nothing: 0.5e-4 (taper 5e-4), which the pin reads as the cylinder there, is a
+/// cone too (#4145).
 #[test]
-fn a_shallow_shoulder_just_past_the_accuracy_stays_a_cone_with_its_frustum_volume() {
+fn a_shallow_shoulder_just_past_the_resolution_stays_a_cone_with_its_frustum_volume() {
     let r = 6.0;
-    for (a, cone) in [(0.5e-4, false), (2e-4, true), (1e-3, true)] {
+    for (a, cone) in [
+        (0.5e-6, false),
+        (2e-6, true),
+        (0.5e-4, true),
+        (2e-4, true),
+        (1e-3, true),
+    ] {
         let b = built(&shaft(r, a, false, 1e-3));
         assert_eq!(b.findings.class, Class::Solid, "{a}");
         let want = if cone { [1, 1] } else { [0, 2] };
@@ -6605,19 +6846,18 @@ fn a_shallow_shoulder_just_past_the_accuracy_stays_a_cone_with_its_frustum_volum
     }
 }
 
-/// t2's mirrored shoulder (zzGP): the unsplit shoulder at tan a 5e-5 and a file uncertainty of
+/// t2's mirrored shoulder (zzGP): the unsplit shoulder at tan a 5e-7 and a file uncertainty of
 /// 1e-3 mm, its cone written with its origin at z 10, 8 or -90 (the same cone), plain or as a
 /// `SURFACE_REPLICA` reflecting x through zero with the face written against it. The reading
 /// measures from the written datum, the pin's: from z 10 the face is 10 mm away at most
-/// (5e-4 mm) and from z 8 12 mm (6e-4 mm), each read as the cylinder of the cone's radius at
+/// (5e-6 mm) and from z 8 12 mm (6e-6 mm), each read as the cylinder of the cone's radius at
 /// the datum, with a recorded bound at least the distance at both rims; from z -90 it is
-/// 110 mm away (5.5e-3 mm, past the accuracy) and the shoulder stays the cone, with its
-/// frustum's volume (the pin's answers for the plain shoulders; the pin refuses the mirrored
-/// replica). A mirror changes none of it.
+/// 110 mm away (5.5e-5 mm, past the resolution) and the shoulder stays the cone, with its
+/// frustum's volume (the pin refuses the mirrored replica). A mirror changes none of it.
 #[test]
 fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
     let r = 6.0;
-    let a = fmath::atan(5e-5);
+    let a = fmath::atan(5e-7);
     let tan = fmath::tan(a);
     let r_top = r + 10.0 * tan;
     let frustum = PI * 10.0 * (r * r + r * r_top + r_top * r_top) / 3.0;
@@ -6658,10 +6898,8 @@ fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
             };
             let dev = rec.deviation.mm();
             let far = (r - at_datum).abs().max((r_top - at_datum).abs());
-            assert!(far <= dev && dev <= 1e-3, "{case}: {far} > {dev}");
-            // The pin's volume (the wall and the cylinder at the datum, 2261.946710584651 and
-            // 2261.9090117869673 at the pin's probe, plain; the pin refuses the mirrored
-            // replica), within `dev` over the shoulder's side of the true frustum's.
+            assert!(far <= dev && dev <= 1e-5, "{case}: {far} > {dev}");
+            // The volume of the wall and the cylinder at the datum, within `dev` over the shoulder's side of the true frustum's.
             let v = vol(&b);
             near(v, PI * (r * r + at_datum * at_datum) * 10.0);
             assert!(
@@ -6773,4 +7011,164 @@ fn independent_step_builds_collect_in_file_order() {
         assert_eq!(built.len() + got.unbuilt.len(), 8, "{limit}");
         assert_eq!(scratch.overruns(), done[0].2 + done[1].2, "{limit}");
     }
+}
+
+/// The box's six faces, each with vertices and edges of its own.
+fn loose_box(w: &mut W, lo: V, hi: V) -> Vec<u64> {
+    let all = |w: &mut W| box_faces(w, lo, hi, BoxStyle::default(), &mut |_, _| Vec::new());
+    (0..6).map(|k| all(w)[k]).collect()
+}
+
+/// A box of 6 in a box of 10 with one side `clear` of the wall at x = 10, in a file whose faces have
+/// to be sewn (#3746). The nine ways of writing it: both boxes in one shell with their edges
+/// shared, a corner written twice, and the faces of either or both boxes with edges of their own;
+/// the last two also with the inner box as the void of a `BREP_WITH_VOIDS`.
+fn boxes_to_sew(clear: f64) -> Vec<(String, Exchange)> {
+    let (lo, hi) = ([4.0, 2.0, 2.0], [10.0 - clear, 8.0, 8.0]);
+    let twice = BoxStyle {
+        dup_vertex: Some(0.0),
+        ..Default::default()
+    };
+    let shared = BoxStyle::default();
+    let ways = [
+        ("shared", shared, [false; 2]),
+        ("a corner twice", twice, [false; 2]),
+        ("outer loose", shared, [true, false]),
+        ("inner loose", shared, [false, true]),
+        ("both loose", shared, [true; 2]),
+    ];
+    let mut files = Vec::new();
+    for (how, style, loose) in ways {
+        for void in [false, true] {
+            if void && how == "shared" {
+                continue; // it closes as written
+            }
+            let mut w = W::default();
+            let mut faces = |lo, hi, style, loose| {
+                if loose {
+                    loose_box(&mut w, lo, hi)
+                } else {
+                    box_faces(&mut w, lo, hi, style, &mut |_, _| Vec::new())
+                }
+            };
+            let mut outer = faces([0.0; 3], [10.0; 3], style, loose[0]);
+            let inner = faces(lo, hi, shared, loose[1]);
+            let solid = if void {
+                let (o, i) = (closed_shell(&mut w, &outer), closed_shell(&mut w, &inner));
+                let v = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{i},.F.)"));
+                w.add(format!("BREP_WITH_VOIDS('',#{o},(#{v}))"))
+            } else {
+                outer.extend(inner);
+                let o = closed_shell(&mut w, &outer);
+                w.add(format!("MANIFOLD_SOLID_BREP('',#{o})"))
+            };
+            files.push((format!("{how}, void {void}"), w.file(&[solid])));
+        }
+    }
+    files
+}
+
+/// #3746: a file with a hollow that touches the wall it lies in is read as before, 10^3 - 6^3 = 784
+/// of one solid with a void, and the import says so: in the body's notes and warnings and in the
+/// report, by the two faces at x = 10. One 0.001 clear of the wall says nothing.
+#[test]
+fn a_hollow_on_the_wall_is_kept_and_told() {
+    let opts = ReadOptions::default().closing_gaps();
+    let flush = boxes_to_sew(0.0);
+    assert_eq!(flush.len(), 9);
+    for (what, ex) in &flush {
+        let i = imported(ex, &opts);
+        let [b] = &i.built[..] else {
+            panic!("{what}: {:?}", i.unbuilt);
+        };
+        assert!(b.stitch.is_some() && b.findings.is_clean(), "{what}");
+        assert_eq!((b.kind, b.body.faces().len()), (SolidOrSheet::Solid, 12));
+        let solids = b.body.regions().filter(|r| r.is_solid()).count();
+        assert_eq!((solids, b.body.regions().count()), (1, 3), "{what}");
+        assert!((vol(b) - 784.0).abs() < 1e-6, "{what}: {}", vol(b));
+
+        let told: Vec<_> = (b.notes.iter())
+            .filter_map(|n| match *n {
+                Note::HollowOnWall { face, wall } => Some((face.unwrap(), wall.unwrap())),
+                _ => None,
+            })
+            .collect();
+        let [(face, wall)] = told[..] else {
+            panic!("{what}: {:?}", b.notes);
+        };
+        let body = b.entity;
+        let said = ImportWarning::HollowOnWall {
+            body,
+            face: Some(face),
+            wall: Some(wall),
+        };
+        assert_eq!(i.read.report.warnings, [said], "{what}");
+        let own = |entity| b.faces.iter().find(|f| f.0 == entity).unwrap().1;
+        let (face, wall) = (own(face), own(wall));
+        let on_body = Warning {
+            entity: Entity::Face(face),
+            kind: WarningKind::HollowOnWall { wall },
+        };
+        assert!(
+            b.warnings().contains(&on_body),
+            "{what}: {:?}",
+            b.warnings()
+        );
+        // both at x = 10, the hollow's 6 x 6 and the wall's 10 x 10
+        for (id, size) in [(face, 6.0), (wall, 10.0)] {
+            let at = b.body.face(id).unwrap().surface_box().unwrap();
+            let (low, high) = (at.min(), at.max());
+            assert!((low.x - 10.0).abs() < 1e-6 && (high.x - 10.0).abs() < 1e-6);
+            assert!((high.y - low.y - size).abs() < 1e-6, "{what}: {at:?}");
+        }
+    }
+    for (what, ex) in &boxes_to_sew(0.001) {
+        let i = imported(ex, &opts);
+        let [b] = &i.built[..] else {
+            panic!("{what}: {:?}", i.unbuilt);
+        };
+        assert!((vol(b) - 784.036).abs() < 1e-6, "{what}: {}", vol(b));
+        let on_wall = |n: &Note| matches!(n, Note::HollowOnWall { .. });
+        assert!(!b.notes.iter().any(on_wall), "{what}: {:?}", b.notes);
+        assert!(i.read.report.warnings.is_empty(), "{what}");
+    }
+}
+
+/// #3746: of a copy of a solid whose hollow touches its wall, the note and the report tell. The copy
+/// lists no faces of the file, so its own warnings, which name faces of the body, don't.
+#[test]
+fn a_copy_of_a_solid_with_a_hollow_on_the_wall_is_told_of_too() {
+    let mut w = W::default();
+    let mut all = loose_box(&mut w, [0.0; 3], [10.0; 3]);
+    all.extend(loose_box(&mut w, [4.0, 2.0, 2.0], [10.0, 8.0, 8.0]));
+    let shell = closed_shell(&mut w, &all);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let to = w.add("CARTESIAN_POINT('',(20.,0.,0.))");
+    let by = w.add(format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{to},1.,$)"
+    ));
+    let copy = w.add(format!("SOLID_REPLICA('',#{solid},#{by})"));
+    let i = imported(&w.file(&[copy]), &ReadOptions::default().closing_gaps());
+    // the faces `loose_box` makes and leaves out are read as sheets beside it
+    let b = i.built.iter().find(|b| b.entity == copy).unwrap();
+    assert!((vol(b) - 784.0).abs() < 1e-6, "{}", vol(b));
+    let told: Vec<_> = (b.notes.iter())
+        .filter_map(|n| match *n {
+            Note::HollowOnWall { face, wall } => Some((face, wall)),
+            _ => None,
+        })
+        .collect();
+    let [(face, wall)] = told[..] else {
+        panic!("{:?}", b.notes);
+    };
+    assert!(face.is_some() && wall.is_some() && face != wall);
+    let said = ImportWarning::HollowOnWall {
+        body: b.entity,
+        face,
+        wall,
+    };
+    assert_eq!(i.read.report.warnings, [said]);
+    assert!(b.faces.is_empty());
+    let on_wall = |w: &Warning| matches!(w.kind, WarningKind::HollowOnWall { .. });
+    assert!(!b.warnings().iter().any(on_wall));
 }

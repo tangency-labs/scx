@@ -136,7 +136,15 @@ fn surface_of(s: &geom::Surface) -> Option<SurfaceCarrier> {
             position,
             major_radius,
             minor_radius,
-        } => SurfaceCarrier::Torus {
+        }
+        // The horn torus, whose radii are equal: STEP writes it as the outer part of a degenerate
+        // torus, and the model as the torus it is. Any other part is no torus of the model's.
+        | geom::Surface::DegenerateTorus {
+            position,
+            major_radius,
+            minor_radius,
+            select_outer: true,
+        } if *minor_radius <= *major_radius => SurfaceCarrier::Torus {
             frame: frame(position)?,
             major: *major_radius,
             minor: *minor_radius,

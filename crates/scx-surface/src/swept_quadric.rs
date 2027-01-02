@@ -137,9 +137,11 @@ pub type Swept = (Surface, Option<Length>);
 
 type Made = Result<Swept, SweptError>;
 
-/// What a recognition reads: the allowance (mm), and the budget and stop of its proofs.
+/// What a recognition reads: how far (mm) a quadric may lie from the swept surface, how far a
+/// face's corners may miss it, and the budget and stop of its proofs.
 struct Rec<'a> {
     acc: f64,
+    corners: f64,
     budget: &'a mut Budget,
     stop: &'a Stop,
 }
@@ -181,11 +183,34 @@ pub fn revolved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Made {
+    let both = [allowance; 2];
+    revolved_apart(g, origin, axis, both, reach, corners, budget, stop)
+}
+
+/// [`revolved`] with an allowance for each of the two things it is asked about: how far a
+/// quadric may lie from the swept surface to be read for it, and how far the face's `corners`
+/// may miss the half of a whole conic they choose. A file that states a coarse accuracy says
+/// the second, not the first.
+///
+/// # Errors
+///
+/// As [`revolved`].
+pub fn revolved_apart(
+    g: &SweptCurve,
+    origin: Point3,
+    axis: Vec3,
+    [quadric, miss]: [Length; 2],
+    reach: Option<&Extent3d>,
+    corners: &[Point3],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Made {
     if axis.normalized().is_none() || !origin.is_finite() {
         return Err(SweptError::Placement);
     }
     let rec = &mut Rec {
-        acc: allowance.mm(),
+        acc: quadric.mm(),
+        corners: miss.mm(),
         budget,
         stop,
     };
@@ -225,6 +250,7 @@ pub fn extruded(
     let ah = a.normalized().ok_or(SweptError::Placement)?.as_vec();
     let rec = &mut Rec {
         acc: allowance.mm(),
+        corners: allowance.mm(),
         budget,
         stop,
     };
@@ -1386,7 +1412,7 @@ fn revolve(
             // `conic_side_arc`, row PF5745); turned whole it covers the surface twice, once
             // each way round. Any other conic: its whole turn (the box only says the caller
             // can use it).
-            let range = match side_arc(g, written, corners, rec.acc)? {
+            let range = match side_arc(g, written, corners, rec.corners)? {
                 Some(((lo, hi), _)) => Extent1d::new(lo, hi),
                 None => Extent1d::new(0.0, TAU),
             }

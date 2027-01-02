@@ -12,8 +12,8 @@ use scx_brep::{Brep, Document};
 use scx_check::{Finding, Scope, Undecided, check};
 use scx_curve::{Circle, Curve};
 use scx_make::loft::{
-    Crossed, Guides, Leave, Loft, LoftEnd, LoftError, LoftRefusal, RailNode, Section, Wire, loft,
-    loft_capped, loft_guided,
+    Crossed, End, Guides, Leave, Loft, LoftEnd, LoftError, LoftRefusal, LoftRules, RailNode,
+    Section, Wire, loft, loft_capped, loft_guided,
 };
 use scx_make::{MakeError, PatchSide};
 use scx_mass::{RelAccuracy, volume};
@@ -58,8 +58,10 @@ fn found(b: &Brep) -> Vec<Finding> {
     f.list
 }
 
-/// Its wall comes back through the inside of an end section.
-const BACK_THROUGH: MakeError = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd));
+/// Its wall comes back through the inside of the section at `end`.
+const fn back_through(end: End) -> MakeError {
+    MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd { end }))
+}
 
 /// A dish: circles whose radius and sideways shift grow evenly while the height falls from 0 to
 /// -1 and rises to 1, as (height, shift, radius). The second step is twice the first for every
@@ -114,7 +116,7 @@ fn a_dish_is_made_from_the_bottom_of_its_hollow() {
     let mut other_end = dish(1.0);
     other_end.reverse();
     for (sections, back) in [(dish(1.0), true), (dish(-1.0), true), (other_end, false)] {
-        let b = made(&sections, &Loft::new());
+        let b = made(&sections, &Loft::new(LoftRules::as_saved()));
         assert_eq!(b.faces().count(), 3);
         near(vol(&b), DISH_VOLUME);
         assert!(found(&b).is_empty());
@@ -128,11 +130,11 @@ fn a_dish_is_made_from_the_bottom_of_its_hollow() {
 
 #[test]
 fn a_dish_of_runs_is_made_the_same_way() {
-    let b = made(&quartered(true), &Loft::new());
+    let b = made(&quartered(true), &Loft::new(LoftRules::as_saved()));
     assert_eq!(b.faces().count(), 3);
     near(vol(&b), DISH_VOLUME);
     assert!(found(&b).is_empty());
-    let b = made(&quartered(false), &Loft::new());
+    let b = made(&quartered(false), &Loft::new(LoftRules::as_saved()));
     assert_eq!(b.faces().count(), 6);
     near(vol(&b), DISH_VOLUME);
 }
@@ -144,7 +146,7 @@ fn a_dish_with_square_ends_is_the_same_from_either_end() {
         weight: 1.0,
         order: 1,
     };
-    let how = Loft::new().with_ends(square, square);
+    let how = Loft::new(LoftRules::as_saved()).with_ends(square, square);
     let mut other_end = dish(1.0);
     other_end.reverse();
     near(vol(&made(&dish(1.0), &how)), vol(&made(&other_end, &how)));
@@ -160,8 +162,8 @@ fn a_dish_with_drafted_ends_is_the_same_from_either_end() {
     };
     let mut other_end = dish(1.0);
     other_end.reverse();
-    let here = Loft::new().with_ends(drafted(20.0), drafted(-15.0));
-    let there = Loft::new().with_ends(drafted(-15.0), drafted(20.0));
+    let here = Loft::new(LoftRules::as_saved()).with_ends(drafted(20.0), drafted(-15.0));
+    let there = Loft::new(LoftRules::as_saved()).with_ends(drafted(-15.0), drafted(20.0));
     near(
         vol(&made(&dish(1.0), &here)),
         vol(&made(&other_end, &there)),
@@ -193,7 +195,7 @@ fn leaves([start, end]: [(f64, f64); 2]) -> Loft {
             strength,
         })
     };
-    Loft::new().with_ends(end_of(start), end_of(end))
+    Loft::new(LoftRules::as_saved()).with_ends(end_of(start), end_of(end))
 }
 
 /// Squares of these half sides at these heights, each side a line, or the same line as a cubic
@@ -409,7 +411,7 @@ fn a_guided_dish_is_refused_by_name() {
     let (mut plain, doc) = (PlainCx::new(), Document::default());
     let e = loft_guided(
         &dish(1.0),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &NoRails,
         Accuracy::new(Length::from_mm(1e-3)).unwrap(),
         &mut plain.cx(&doc),
@@ -432,12 +434,17 @@ struct Drawn {
 
 impl Drawn {
     fn body(&self) -> Brep {
-        made(&self.sections(), &Loft::new())
+        made(&self.sections(), &Loft::new(LoftRules::as_saved()))
     }
 
     fn refused(&self) -> MakeError {
         let (mut plain, doc) = (PlainCx::new(), Document::default());
-        loft(&self.sections(), &Loft::new(), &mut plain.cx(&doc)).unwrap_err()
+        loft(
+            &self.sections(),
+            &Loft::new(LoftRules::as_saved()),
+            &mut plain.cx(&doc),
+        )
+        .unwrap_err()
     }
 
     /// `loft_capped` through the same circles.
@@ -454,7 +461,7 @@ impl Drawn {
         };
         let sections: Vec<Vec<PatchSide>> = self.circles.iter().map(one).collect();
         let (mut plain, doc) = (PlainCx::new(), Document::default());
-        loft_capped(&sections, 3, &mut plain.cx(&doc)).map(|m| m.body)
+        loft_capped(&sections, 3, LoftRules::as_saved(), &mut plain.cx(&doc)).map(|m| m.body)
     }
 
     fn sections(&self) -> Vec<Section> {
@@ -616,7 +623,7 @@ const INSIDE_OUT: Drawn = Drawn {
 /// so did scx, whose check found the crossing.
 #[test]
 fn a_first_step_back_with_a_shrinking_circle_crosses_its_own_end() {
-    assert_eq!(FIRST_BACK.refused(), BACK_THROUGH);
+    assert_eq!(FIRST_BACK.refused(), back_through(End::Start));
 }
 
 /// The last step goes back inside the wall: a hollow in the end, and a good solid.
@@ -646,7 +653,10 @@ fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
             e => panic!("{e:?}"),
         });
     let folds = (1..=5).map(|k| k..5).collect();
-    let b = made(&HOLLOW_B.sections(), &Loft::new().with_folds(folds));
+    let b = made(
+        &HOLLOW_B.sections(),
+        &Loft::new(LoftRules::as_saved()).with_folds(folds),
+    );
     near(vol(&b), 174.43143140125875);
     let mut walls = b
         .faces()
@@ -678,7 +688,7 @@ fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
 /// (PF6872).
 #[test]
 fn a_loft_solidcore_returns_inside_out_crosses_its_own_end() {
-    assert_eq!(INSIDE_OUT.refused(), BACK_THROUGH);
+    assert_eq!(INSIDE_OUT.refused(), back_through(End::End));
 }
 
 /// Squares as (x, y, half side, height) of their centres, that go up and come down past the
@@ -730,6 +740,11 @@ fn a_loft_that_folds_back_past_its_start_is_refused_both_ways() {
         })
         .collect();
     let (mut plain, doc) = (PlainCx::new(), Document::default());
-    let e = loft(&sections, &Loft::new(), &mut plain.cx(&doc)).unwrap_err();
-    assert_eq!(e, BACK_THROUGH);
+    let e = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut plain.cx(&doc),
+    )
+    .unwrap_err();
+    assert_eq!(e, back_through(End::End));
 }

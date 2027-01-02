@@ -159,7 +159,7 @@
 //! | two cylinders or cones about one inscribed sphere | `a`'s sections by the two planes `L_a = +- L_b` (conics), cut at the branch points where the circles of contact cross, each a `Tangent` point | the axes' distance plus the spheres' radii apart past the tolerance; a section holding a tangent piece or a touch; the circles of contact touching |
 //! | two cylinders, axes not parallel, radii and axes at most two tolerances apart together, branches more than the tolerance apart | the section as cubics stating their distance, or empty | a neck, or the walls' overlap, within the tolerance |
 //!
-//! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it | every crossing (a quartic) |
+//! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it; with a cylinder also the section as cubics stating their distance, where the walls stand within two tolerances of touching inside the sphere or cross openly with a pole of the sphere that near the cylinder (`ball_post.rs`) | every other crossing (a quartic) |
 //! | a ring torus and a cylinder, axes parallel, extents on opposite sides of the plane through the axes | the rulings' crossings and touches of the meridians on that plane, or empty | a tilt moving a point past the tolerance, a miss between the tolerance and its slack, extents on one side (a quartic) |
 //! | two ring tori of one tube radius, axes parallel, centres level, extents outside the centre circles | the hyperbola's branch lifted onto the tubes, as cubics stating their distance from both | tubes unlike or not level by more than a rounding, an overlap within two tolerances, an extent inside a centre circle |
 //! | two ring tori linked, each centre on the other's centre circle, axes square, tube radii adding up to the major radius | the two contact circles, tangent, cut at their crossing (a branch point) | a departure from any of those past the tolerance |
@@ -199,6 +199,7 @@ mod sampled;
 mod screw;
 mod screw_corner;
 mod screw_cross;
+mod screw_ends;
 mod screw_meridian;
 mod screw_plane;
 mod screw_touch;
@@ -419,20 +420,14 @@ impl Overlap {
                 return a.point(m).distance(pc) > 0.5 * reach;
             }
             let (p, q) = (a.point(p), a.point(q));
-            let d = q - p;
-            let along = d.dot(d);
-            let t = if along > 0.0 {
-                ((pc - p).dot(d) / along).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let off = scx_num::line::distance_to_segment(pc, p, q);
             // The distance read low by its rounding (the kernel's rounding of copies at the
             // points' size), so a piece of no width is never read wide.
             let size = [p, q, pc]
                 .iter()
                 .flat_map(|x| [x.x, x.y, x.z])
                 .fold(0.0_f64, |m, c| m.max(c.abs()));
-            (p + d * t).distance(pc) - scx_num::tol::rounding_of_copies(size).mm() > 0.5 * reach
+            off - scx_num::tol::rounding_of_copies(size).mm() > 0.5 * reach
         })
     }
 }
@@ -1407,6 +1402,75 @@ pub fn asks_capture(
         return false;
     };
     crossing::Pair::of(ra, rb, tol).is_some_and(|p| p.node(tol).is_none() && p.a_rounding_apart())
+}
+
+/// Whether two cylinders, one touching the other from inside, touch only as they were placed
+/// ([`Places::Rounded`]): told by their axes and radii alone, wherever the extents lie. False for any other pair, and
+/// for one whose touch the stored numbers have.
+#[must_use]
+pub fn touches_as_placed(
+    (a, ae): (&Surface, &Extent2d),
+    (b, be): (&Surface, &Extent2d),
+    [acc_a, acc_b]: [Accuracy; 2],
+    res: Resolution,
+) -> bool {
+    if !matches!((a, b), (Surface::Cylinder(_), Surface::Cylinder(_))) {
+        return false;
+    }
+    let on = [
+        coaxial::Revolution::of(a, ae),
+        coaxial::Revolution::of(b, be),
+    ];
+    let [Some(ra), Some(rb)] = &on else {
+        return false;
+    };
+    nodal::touches_as_placed([ra, rb], coincident(res, acc_a, acc_b).mm())
+}
+
+/// The touch of two cylinders that touch only as they were placed ([`touches_as_placed`]), where it is a corner of
+/// their walls: over the whole of either wall no more than one branch of their section runs from the touch into both.
+/// A cut may then ask for them as touching too, as it takes two branches for the walls to pinch it there. The first of either
+/// list is the wall asked about. The rest are its body's other faces, of which those that go on along the same
+/// cylinder are parts of the wall: a wall divided through the touch has one branch in each pair of its parts.
+/// The answer goes by neither list's order: every pair of the parts has to be near enough its touch, and where the
+/// faces of a wall are not told alike from each of them there is none. A pair whose touch the stored numbers have is
+/// not asked about ([`touches_as_placed`]); as stored it is read as touching already.
+///
+/// # Errors
+///
+/// What `pay` answers: it is asked before each look at a face or at a pair of the walls' parts, and before each
+/// section that is solved. One look comes before it, at the axes and radii of the two walls asked about
+/// ([`touches_as_placed`]): it takes the same few steps whatever the lists hold, and a pair it turns down pays nothing.
+pub fn touch_in_a_corner<E>(
+    walls: [&[(&Surface, Extent2d)]; 2],
+    [acc_a, acc_b]: [Accuracy; 2],
+    res: Resolution,
+    mut pay: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Point3>, E> {
+    let tol = coincident(res, acc_a, acc_b).mm();
+    let [Some(a), Some(b)] = walls.map(<[_]>::first) else {
+        return Ok(None);
+    };
+    if !touches_as_placed((a.0, &a.1), (b.0, &b.1), [acc_a, acc_b], res) {
+        return Ok(None);
+    }
+    let mut parts = [Vec::new(), Vec::new()];
+    for (wall, parts) in walls.into_iter().zip(&mut parts) {
+        for (s, e) in wall {
+            pay()?;
+            if matches!(s, Surface::Cylinder(_))
+                && let Some(part) = coaxial::Revolution::of(s, e).zip(clip::Part::of(s, e))
+            {
+                parts.push(part);
+            }
+        }
+    }
+    let [parts_a, parts_b] = parts;
+    let places = Places::Rounded {
+        capture: res.capture(),
+    };
+    let clip = |a, b| clip::Clip::new(a, b, tol).placed(places, res.zone().mm());
+    nodal::touch_in_a_corner([&parts_a, &parts_b], clip, tol, pay)
 }
 
 /// How the closed form reads two cylinders on axes that cross, or pass each other within the tolerance.

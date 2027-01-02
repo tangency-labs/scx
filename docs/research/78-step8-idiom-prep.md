@@ -4542,6 +4542,11 @@ edges on plane and cylinder faces.
    the box is refused. Adversarial check: the half arch's side meets nothing forward and is
    refused with `NeverMeets(neighbour)`; it is refused, not reported Unsupported, because the
    geometry has no answer.
+   *Exception (#4016): an inner corner*, where the angle inside the sheet is more than 180
+   degrees. There the moved edge meets the neighbour between its ends: the sheet grows though the
+   neighbour gets shorter, so the reason above still holds. The nearest hit on the neighbour's own
+   stretch counts, and a neighbour the edge moves to the end of, or past, is refused with
+   `UsedUp(neighbour)`. Level and outer corners are as before.
 3. *Seam closure.* Picking one edge at a seam vertex picks the other 1-fin edges there. For: on
    an extruded arch, growing only one leg's top would tear the seam. Against: the caller gets
    more than they named. The automatic picks show in the report's counts, and a vertex with two

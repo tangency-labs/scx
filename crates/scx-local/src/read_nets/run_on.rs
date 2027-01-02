@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! How far a turned or extruded wall is read past its end, where the flat face it ends on moves
-//! outward (issue 2987): one turned from another curve than an arc, or on the extrusion of a curve.
+//! outward (issue 2987): one turned from a conic other than an arc, or on the extrusion of a conic.
 //!
 //! The wall stays, so it goes on by its own definition: a turned ellipse along its ellipse
 //! ([`scx_surface::extend`]). The replacement continues a net along its rows' end tangents, which is
@@ -14,10 +14,11 @@
 //!
 //! **How far** is read from the rows across the generator before anything is moved: the wall's end
 //! row stands nearer the new plane than the row before it and is short of it. The generator is run on
-//! by the slope between the two, then by twice as much, by [`MOST`] of its own range at most. Each stretch is read from
+//! by the slope between the two, then by twice as much. Each stretch is read from
 //! the end on, and the first thing that happens on it counts: a row past the plane (a later crossing is another one),
 //! the place where the wall bends back, or the axis. Just before either of these the wall may still reach the plane, so
-//! the place where it comes nearest is looked for. The rows choose a length and prove nothing.
+//! the place where it comes nearest is looked for. The rows choose a length and prove nothing. A spline run on is compared with
+//! the conic it is, all the way ([`Conic::holds`]), and goes no farther than the two are one.
 //!
 //! **Where it ends first** the move is refused ([`Ends`]), with the farthest the wall's own curve reaches: past its
 //! axis a turned wall runs through itself, and past the place where it bends back it has nothing on the plane. A
@@ -32,6 +33,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Definition, Plane, Procedural, Surface};
 
+use super::conic::Conic;
 use crate::WallEnd;
 
 /// The places across the generator a row is read at.
@@ -40,8 +42,8 @@ const ACROSS: u32 = 8;
 /// The places along a stretch run on that are read.
 const ALONG: u32 = 64;
 
-/// The most a generator is run on past an end, in its own range.
-const MOST: f64 = 8.0;
+/// The most a generator is run on past an end, in its own range, so that the doubling ends.
+const MOST: f64 = 1_073_741_824.0;
 
 /// The part of the face's range the slope at its end is read over.
 const STEP: f64 = 1.0 / 64.0;
@@ -68,6 +70,8 @@ struct Wall {
     over: Extent2d,
     /// Whether the generator runs along `u` (an extrusion's) and not along `v` (a revolution's).
     along_u: bool,
+    conic: Conic,
+    zone: f64,
 }
 
 impl Wall {
@@ -236,7 +240,8 @@ impl Wall {
         0.5 * (hi + past)
     }
 
-    /// The wall with its generator run on to `to`; `None` where its definition does not go there.
+    /// The wall with its generator run on to `to`; `None` where its definition does not go there, or not as the
+    /// same conic.
     fn run_to(&self, to: f64) -> Option<Self> {
         let range = self.range();
         let range = Extent1d::new(range.min().min(to), range.max().max(to))?;
@@ -250,19 +255,21 @@ impl Wall {
         let Surface::Procedural(surface) = scx_surface::extend(&whole, to).ok()?.surface else {
             return None;
         };
-        Some(Self {
+        self.conic.holds(&surface, self.zone).then_some(Self {
             surface,
             over: self.over,
             along_u: self.along_u,
+            conic: self.conic,
+            zone: self.zone,
         })
     }
 }
 
-/// The wall of `face`, on `p`, run on past each of its ends that is one of the edges `shared` with a face beside it
+/// The wall of `face`, on `p`, of the curve `conic`, run on past each of its ends that is one of the edges `shared` with a face beside it
 /// and short of `plane`, where that face has moved to. An edge within `zone` of the wall's end row is that end.
 pub(super) fn onto(
     face: Face<'_>,
-    p: &Arc<Procedural>,
+    (p, conic): (&Arc<Procedural>, Conic),
     (plane, shared): (&Plane, &[Edge<'_>]),
     zone: f64,
 ) -> RunOn {
@@ -281,6 +288,8 @@ pub(super) fn onto(
         surface: Arc::clone(p),
         over,
         along_u,
+        conic,
+        zone,
     };
     let range = wall.range();
     let length = range.length();

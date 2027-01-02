@@ -371,3 +371,23 @@ fn a_face_too_many_turns_on_is_not_told_apart() {
         }
     }
 }
+
+/// A face of no height has no part of the generator, and one past its ends none either: no side is read.
+/// One over a part has that part alone, its box no higher than it.
+#[test]
+fn a_side_has_the_generator_over_the_faces_height_and_no_more() {
+    let (o, axis) = (Point3::new(15.0, 0.0, 20.0), Vec3::Y);
+    let read = |v: [f64; 2]| {
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let arch = Curve::Nurbs(Arc::new(arch(0.0, 0.5)));
+        let r = Revolution::new(&arch, whole, o, axis).unwrap();
+        let over = Extent2d::from_bounds(0.0, v[0], 1.0, v[1]).unwrap();
+        side(r, &over, axis, o, 1e-9, 1.0)
+    };
+    for none in [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [1.5, 2.0]] {
+        assert!(read(none).is_none(), "{none:?}");
+    }
+    for some in [[0.0, 1.0], [0.5, 0.75], [0.5, 2.0]] {
+        assert!(read(some).is_some(), "{some:?}");
+    }
+}

@@ -24,7 +24,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_local::split_edge;
-use scx_make::loft::{Loft, Section as Profile, loft};
+use scx_make::loft::{Loft, LoftRules, Section as Profile, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -69,9 +69,11 @@ fn joined(ring: &[Segment], seam: f64) -> Brep {
     let lower = made::cylinder(&foot, mm(R), mm(30.0), &doc).unwrap().body;
     let sections =
         [(0.0, 30.0), (10.0, 60.0)].map(|(y, z)| Profile::new(at(y, z, Vec3::X), ring.to_vec()));
-    let upper = run(Proofs::Prove, |cx| loft(&sections, &Loft::new(), cx))
-        .unwrap()
-        .body;
+    let upper = run(Proofs::Prove, |cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+    })
+    .unwrap()
+    .body;
     run(Proofs::Prove, |cx| {
         boolean(&lower, &upper, BooleanOp::Union, cx)
     })

@@ -20,7 +20,7 @@
 use core::f64::consts::PI;
 
 use scx_brep::Brep;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 
 use crate::sc::{
     block, common, cut, edge_at, frame, polygon, rel, round, sound, union, vol, with_cx,
@@ -82,7 +82,11 @@ fn slab_and_pleat(width: f64) -> (Brep, Brep) {
         Section::new(xy(0.0), polygon(&BOTTOM)),
         Section::new(xy(90.5), polygon(&TOP)),
     ];
-    let pleat = with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body);
+    let pleat = with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    });
     (slab, pleat)
 }
 

@@ -17,8 +17,13 @@ use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Fact, Incidences, boolean, boolean_given,
 };
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId, Operand};
+use scx_brep::{
+    Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, ShellRecord,
+    VertexRecord,
+};
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -473,5 +478,181 @@ fn a_crossing_fact_off_the_face_is_refused_and_between_planes_is_unsupported() {
             fact: f,
         })) => assert_eq!(f, fact),
         other => panic!("not refused as unsupported: {other:?}"),
+    }
+}
+
+/// The lengths of `body`'s wire edges.
+fn wires(body: &Brep) -> Vec<f64> {
+    body.shells()
+        .flat_map(|s| s.record().wires.clone())
+        .map(|e| match body.edge(e).unwrap().shape() {
+            EdgeShape::Curve { interval, .. } => interval.length(),
+            EdgeShape::Collapsed => panic!("a wire with no curve"),
+        })
+        .collect()
+}
+
+/// A corner of 2 cut off a cube of 10 leaves 1000 - 8, and a wire far from both stays, with facts
+/// stated or none.
+#[test]
+fn a_wire_beside_the_solid_stays_where_facts_are_stated() {
+    let (cube, fa) = block([0.0; 3], [10.0; 3]);
+    let (corner, fb) = block([8.0; 3], [2.0; 3]);
+    let line = Line::new(Point3::new(50.0, 50.0, 50.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let doc = Document::default();
+    let wire = made::wire(&Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap();
+    let with_wire = scx_brep::compound(&[&cube, &wire], &doc).unwrap().0;
+    let tops: Incidences = [Fact::FaceOnFace {
+        a: fa.top,
+        b: fb.top,
+    }]
+    .into_iter()
+    .collect();
+    let cut = |facts: &Incidences| given(&with_wire, &corner, BooleanOp::Subtract, facts);
+    for made in [
+        plain(&with_wire, &corner, BooleanOp::Subtract),
+        cut(&Incidences::NONE),
+        cut(&tops),
+    ] {
+        let body = made.unwrap().body;
+        assert!((volume(&body) - 992.0).abs() < 1e-6, "{}", volume(&body));
+        assert_eq!(wires(&body), [1.0]);
+    }
+}
+
+/// `body` with a lone vertex at `at` in its region `region`.
+fn with_point(body: &Brep, at: [f64; 3], region: RegionId) -> Brep {
+    let mut d = body.edit();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(at[0], at[1], at[2])))
+        .unwrap();
+    let mut shell = ShellRecord::new(region);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// Where the lone vertices of `body` are, and whether each is in a hollow.
+fn points(body: &Brep) -> Vec<(Point3, bool)> {
+    let space = body.shells().filter(|s| !s.region().is_solid());
+    space
+        .flat_map(|s| {
+            let hollow = !s.region().is_outside();
+            s.lone_vertices().map(move |v| (v.point(), hollow))
+        })
+        .collect()
+}
+
+/// A cut that leaves a wall 5e-6 thick takes the wall and says so; a wire far off, which is written
+/// back into the result, changes nothing of what is said.
+#[test]
+fn what_a_cut_says_is_said_with_a_wire_beside_the_solid_too() {
+    let (cube, _) = block([0.0; 3], [10.0; 3]);
+    let (tool, _) = block([2.0, -1.0, -1.0], [8.0 - 5e-6, 12.0, 12.0]);
+    let line = Line::new(Point3::new(50.0, 50.0, 50.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let doc = Document::default();
+    let wire = made::wire(&Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap();
+    let with_wire = scx_brep::compound(&[&cube, &wire], &doc).unwrap().0;
+    let kinds =
+        |d: &Done<NoItems>| -> Vec<_> { d.report.warnings.iter().map(|w| w.kind).collect() };
+    let want = kinds(&plain(&cube, &tool, BooleanOp::Subtract).unwrap());
+    assert!(!want.is_empty());
+    for made in [
+        plain(&with_wire, &tool, BooleanOp::Subtract).unwrap(),
+        given(&with_wire, &tool, BooleanOp::Subtract, &Incidences::NONE).unwrap(),
+    ] {
+        assert_eq!(kinds(&made), want);
+        assert_eq!(wires(&made.body), [1.0]);
+        assert!((volume(&made.body) - 200.0).abs() < 1e-6);
+    }
+}
+
+/// A lone vertex beside the solid or in its hollow stays by both calls, with its hollow; one in the
+/// space the tool takes goes.
+#[test]
+fn a_lone_vertex_is_kept_or_taken_alike_by_both_calls() {
+    let (cube, _) = block([0.0; 3], [10.0; 3]);
+    let (inner, _) = block([2.0; 3], [3.0; 3]);
+    let hollow = plain(&cube, &inner, BooleanOp::Subtract).unwrap().body;
+    let void = hollow
+        .regions()
+        .find(|r| !r.is_solid() && !r.is_outside())
+        .unwrap()
+        .id();
+    let (corner, _) = block([8.0; 3], [4.0; 3]);
+    for (at, region, stays) in [
+        ([50.0; 3], RegionId::OUTSIDE, true),
+        ([3.0; 3], void, true),
+        ([11.0; 3], RegionId::OUTSIDE, false),
+    ] {
+        let body = with_point(&hollow, at, region);
+        let was = points(&body);
+        assert_eq!(was.len(), 1);
+        let id = body
+            .shells()
+            .flat_map(scx_brep::Shell::lone_vertices)
+            .next()
+            .unwrap()
+            .id();
+        let cut = plain(&body, &corner, BooleanOp::Subtract).unwrap();
+        let stated = given(&body, &corner, BooleanOp::Subtract, &Incidences::NONE).unwrap();
+        assert_eq!(cut.changes, stated.changes);
+        for made in [cut, stated] {
+            assert_eq!(points(&made.body), if stays { was.clone() } else { vec![] });
+            assert!((volume(&made.body) - 965.0).abs() < 1e-6);
+            let from = Origin::Operand(A, Entity::Vertex(id));
+            let created = &made.changes.vertices.created;
+            let told = created.iter().filter(|(_, o)| o.contains(from)).count();
+            assert_eq!(told, usize::from(stays), "{at:?}: {created:?}");
+        }
+    }
+}
+
+/// Lone vertices that all go into the tool are paid for by both calls: the work said buys the answer
+/// again, one unit less does not.
+#[test]
+fn lone_vertices_that_all_go_are_in_the_work() {
+    let (cube, _) = block([0.0; 3], [10.0; 3]);
+    let (corner, _) = block([8.0; 3], [4.0; 3]);
+    let with = |n: u32| {
+        let mut d = cube.edit();
+        for i in 0..n {
+            let at = Point3::new(11.0, 10.5 + 0.001 * f64::from(i), 11.0);
+            let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+            let v = d.add_vertex(VertexRecord::new(at)).unwrap();
+            shell.lone_vertices.push(v);
+            d.add_shell(shell).unwrap();
+        }
+        d.finish(&Document::default()).unwrap().0
+    };
+    for stated in [false, true] {
+        let cut = |body: &Brep, limit: Option<u64>| {
+            let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+            let mut settings = Settings::new();
+            if let Some(limit) = limit {
+                settings = settings.with_budget(limit);
+            }
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let op = BooleanOp::Subtract;
+            if stated {
+                boolean_given(body, &corner, op, &Incidences::NONE, &mut cx)
+            } else {
+                boolean(body, &corner, op, &mut cx)
+            }
+        };
+        let mut took = Vec::new();
+        for n in [0, 16, 128] {
+            let body = with(n);
+            let work = cut(&body, None).unwrap().report.work;
+            let made = cut(&body, Some(work)).unwrap();
+            assert_eq!((made.report.work, points(&made.body)), (work, vec![]));
+            let short = cut(&body, Some(work - 1));
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { limit }) if limit == work - 1),
+                "{stated}, {n}: {short:?}"
+            );
+            took.push(work);
+        }
+        assert!(took[0] < took[1] && took[1] < took[2], "{took:?}");
     }
 }

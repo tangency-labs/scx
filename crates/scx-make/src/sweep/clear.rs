@@ -1040,7 +1040,9 @@ fn signed(axis: UnitVec3, a: Vec3, b: Vec3) -> f64 {
 }
 
 /// The span `h` (degree `n`) split at the parameter `x`: the part before and the part after
-/// (homogeneous de Casteljau; positive weights stay positive).
+/// (homogeneous de Casteljau; positive weights stay positive). Not
+/// [`scx_nurbs::bezier::split`]: in arrays, so no cut allocates, and a coordinate that two
+/// neighbours share stays as it is to the bit.
 fn split(n: usize, h: &[H; MOST_CTRL], x: f64) -> ([H; MOST_CTRL], [H; MOST_CTRL]) {
     let (mut l, mut r) = ([[0.0; 4]; MOST_CTRL], [[0.0; 4]; MOST_CTRL]);
     let mut w = *h;

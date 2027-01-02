@@ -2404,7 +2404,7 @@ fn a_blend_on_a_straight_foot_held_as_a_cubic_goes_on_over_a_window() {
 /// A body nobody wrote a spline into: a disc with a post lofted between two circles, whose wall has its
 /// seam at `deg`.
 fn lofted_post_on_disc(deg: f64) -> Brep {
-    use scx_make::loft::{Loft, Section, loft};
+    use scx_make::loft::{Loft, LoftRules, Section, loft};
     let a = deg.to_radians();
     let x = [fmath::cos(a), fmath::sin(a), 0.0];
     let at = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], x);
@@ -2413,7 +2413,11 @@ fn lofted_post_on_disc(deg: f64) -> Brep {
         Section::new(at(12.0), round(20.0)),
         Section::new(at(42.0), round(20.0)),
     ];
-    let post = with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body);
+    let post = with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    });
     union(&cylinder([0.0; 3], [0.0, 0.0, 1.0], 40.0, 12.0), &post)
 }
 
@@ -3390,4 +3394,422 @@ fn a_round_on_a_leaning_rim_goes_on_over_a_bore_across_it() {
             assert!(off.abs() < 1e-3, "bore at {at:?} {proofs:?}: off by {off}");
         }
     }
+}
+
+/// A room 40 long inside on both sides, walls at x 20 and y 20, floor at z 5, with a window 3 wide and
+/// 1 high through the wall at x 20, flush with the floor, `from_corner` from the corner: nearer than
+/// the blend's width of 5 the two walls' blends meet at the corner and are one solid, so the window's
+/// cut ends where its own wall's blend ends, leaving the next wall's blend intact past it.
+#[test]
+fn a_window_near_a_rooms_corner_leaves_the_next_walls_blend_alone() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let room = cut(
+        &block([-25.0, -25.0, 0.0], [50.0, 50.0, 25.0]),
+        &block([-20.0, -20.0, 5.0], [40.0, 40.0, 25.0]),
+    );
+    let feet = |b: &Brep, turn: &Affine| -> Vec<EdgeId> {
+        let inv = turn.inverse().unwrap();
+        b.edges()
+            .filter(|e| match e.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    [0.0, 0.3, 0.7, 1.0].iter().all(|t| {
+                        let p = inv.apply(curve.point(interval.evaluate(*t)));
+                        (p.z - 5.0).abs() < 1e-6
+                            && ((p.x - 20.0).abs() < 1e-6 || (p.y - 20.0).abs() < 1e-6)
+                    })
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let mut out = Vec::new();
+    for deg in [0.0_f64, 37.0] {
+        let turn =
+            Affine::rotation(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), deg.to_radians()).unwrap();
+        let whole = moved(&room, &turn);
+        let dists: &[f64] = if deg == 0.0 {
+            &[1.0, 3.0, 6.0, 12.0]
+        } else {
+            &[1.0, 3.0, 6.0]
+        };
+        for &d in dists {
+            let y0 = 20.0 - d - 3.0;
+            // ends at x 15, where the wall's own blend of 5 ends
+            let win = moved(&block([15.0, y0, 5.0], [15.0, 3.0, 1.0]), &turn);
+            for round in [true, false] {
+                let of = |b: &Brep| vec![asked(feet(b, &turn), round, 5.0)];
+                let case = format!("room corner d {d}, round {round}, turned {deg}");
+                out.extend(before_and_after(&case, (&whole, &win), of));
+            }
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// Two bosses of radius 9 standing on a base, a slot 3 wide and 1 high flush with the base right
+/// through the first boss along the line joining the two, both feet blended in one go: at 30 apart
+/// the two blends overlap and are one solid, so the slot's cut ends where the slotted boss's own
+/// blend ends, leaving the other boss's blend alone past it.
+#[test]
+fn a_window_in_a_boss_leaves_an_overlapping_bosss_foot_alone() {
+    let boss_at = |x: f64, deg: f64| {
+        let a = deg.to_radians();
+        let f = frame(
+            [x, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [fmath::cos(a), fmath::sin(a), 0.0],
+        );
+        with_cx(|cx| scx_make::cylinder(&f, mm(9.0), mm(20.0), cx).unwrap().body)
+    };
+    let foot_at = |b: &Brep, cx_pos: f64| -> Vec<EdgeId> {
+        b.edges()
+            .filter(|e| match e.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    [0.0, 0.3, 0.7, 1.0].iter().all(|t| {
+                        let p = curve.point(interval.evaluate(*t));
+                        p.z.abs() < 1e-6 && (fmath::hypot(p.x - cx_pos, p.y) - 9.0).abs() < 1e-6
+                    })
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let base = block([-30.0, -30.0, -5.0], [100.0, 60.0, 5.0]);
+    let mut out = Vec::new();
+    for apart in [30.0, 40.0] {
+        let seams: &[f64] = if apart == 30.0 {
+            &[0.0, 90.0, 180.0]
+        } else {
+            &[0.0]
+        };
+        for &seam in seams {
+            let whole = union(&union(&base, &boss_at(0.0, seam)), &boss_at(apart, seam));
+            for &(r1, r2) in &[(5.0, 9.0), (9.0, 5.0)] {
+                // ends where the slotted boss's own round ends (9 + r1)
+                let win = block([-9.0 - r1, -1.5, 0.0], [2.0 * (9.0 + r1), 3.0, 1.0]);
+                let of = |b: &Brep| {
+                    vec![
+                        asked(foot_at(b, 0.0), true, r1),
+                        asked(foot_at(b, apart), true, r2),
+                    ]
+                };
+                let case = format!("bosses {apart} apart, seam {seam}, {r1}/{r2}");
+                out.extend(before_and_after(&case, (&whole, &win), of));
+            }
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// A window near a room's corner under a wider ceiling chamfer on the same wall: the next wall's
+/// foot chamfer merges at the corner, while the ceiling chamfer reaches 6 mm into the room over the
+/// window (past the 2.5 mm foot chamfer). The window's cut takes all of the ceiling chamfer before it,
+/// both unrotated and turned 37° (with a flat-top window 2 mm wide at z 14, where a world-axis box would
+/// overshoot past x 14).
+///
+/// Low down, where only the foot chamfer stands before the window, the cut should end with it, at x 17.5.
+/// It goes on to x 14 there too, and takes a piece of the next wall's foot chamfer with it. That is
+/// known, and held here as the most that may be missing: a cut that ends lower down passes as well.
+#[test]
+fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let room = cut(
+        &block([-25.0, -25.0, 0.0], [50.0, 50.0, 22.0]),
+        &block([-20.0, -20.0, 5.0], [40.0, 40.0, 12.0]),
+    );
+    // flat-topped gable: 1 high at its jambs (under the 2.5 foot chamfer) and rising to a 2 mm
+    // wide top at z 14 (under the ceiling chamfer of 9 at z 17, which reaches x 14 at z 14)
+    let gable = [
+        [16.0, 5.0],
+        [19.0, 5.0],
+        [19.0, 6.0],
+        [18.5, 14.0],
+        [16.5, 14.0],
+        [16.0, 6.0],
+    ];
+    // the right cut: before the foot chamfer, up to z 7.5, no deeper than that chamfer
+    let win_base = along_x(&gable, [14.0, 30.0]);
+    let deep_low = block([10.0, 10.0, 0.0], [7.5, 15.0, 7.5]);
+    let right_base = cut(&win_base, &deep_low);
+    // the next wall's chamfer is 2.5 - t wide at t over the floor, and the window comes to within
+    // 1 of that wall, a sixteenth further off for each unit over its jambs: 19/17 square, 3.5 long
+    let known = 3.5 * 19.0 / 17.0;
+    for deg in [0.0_f64, 37.0] {
+        let turn =
+            Affine::rotation(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), deg.to_radians()).unwrap();
+        let inv = turn.inverse().unwrap();
+        let wall_a_edge = |b: &Brep, z: f64| -> Vec<EdgeId> {
+            b.edges()
+                .filter(|e| match e.shape() {
+                    scx_brep::EdgeShape::Curve { curve, interval } => {
+                        [0.0, 0.3, 0.7, 1.0].iter().all(|t| {
+                            let p = inv.apply(curve.point(interval.evaluate(*t)));
+                            (p.x - 20.0).abs() < 1e-6 && (p.z - z).abs() < 1e-6
+                        })
+                    }
+                    scx_brep::EdgeShape::Collapsed => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect()
+        };
+        let wall_b_foot = |b: &Brep| -> Vec<EdgeId> {
+            b.edges()
+                .filter(|e| match e.shape() {
+                    scx_brep::EdgeShape::Curve { curve, interval } => {
+                        [0.0, 0.3, 0.7, 1.0].iter().all(|t| {
+                            let p = inv.apply(curve.point(interval.evaluate(*t)));
+                            (p.y - 20.0).abs() < 1e-6 && (p.z - 5.0).abs() < 1e-6
+                        })
+                    }
+                    scx_brep::EdgeShape::Collapsed => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect()
+        };
+        let whole = moved(&room, &turn);
+        let win = moved(&win_base, &turn);
+        let right_win = moved(&right_base, &turn);
+        let of = |b: &Brep| {
+            let mut feet = wall_a_edge(b, 5.0);
+            feet.extend(wall_b_foot(b));
+            vec![
+                asked(feet, false, 2.5),
+                asked(wall_a_edge(b, 17.0), false, 9.0),
+            ]
+        };
+        let first = blended(&whole, &of(&whole), &Settings::new()).unwrap();
+        let right = vol(&cut(&first.done.body, &right_win));
+        assert!((right - 37_499.434_211).abs() < 1e-5, "{right}");
+        let long = vol(&cut(&first.done.body, &win));
+        assert!((right - long - known).abs() < 1e-5, "{right} and {long}");
+        let body = cut(&whole, &win);
+        for proofs in MODES {
+            let done = blended(&body, &of(&body), &Settings::new().with_proofs(proofs))
+                .unwrap_or_else(|e| {
+                    panic!("corner with ceiling chamfer turned {deg} {proofs:?}: {e:?}")
+                });
+            sound("corner with ceiling chamfer", &done.done.body);
+            let volume = vol(&done.done.body);
+            // nothing is left in the opening, above all not of the ceiling's chamfer
+            let left = volume - vol(&cut(&done.done.body, &right_win));
+            assert!(
+                left.abs() < 1e-5,
+                "corner with ceiling chamfer turned {deg} {proofs:?}: {left} left in the opening"
+            );
+            let short = right - volume;
+            assert!(
+                (-1e-4..=known + 1e-4).contains(&short),
+                "corner with ceiling chamfer turned {deg} {proofs:?}: {short} short"
+            );
+        }
+    }
+}
+
+/// A wall that leans back above a foot (`x = 20` up to `z = 15`, then leaning back to `x = 21` at
+/// `z = 25`) meeting a perpendicular wall (`y = 20`) at a room corner, with a gabled window 1 mm
+/// from the corner coming out through both the upright and leaning wall faces: both feet blended by
+/// 2.5 (round and chamfer) keep all of the window's own blend and leave the next wall's blend alone
+/// past it.
+#[test]
+fn a_window_in_a_leaning_wall_near_a_corner_leaves_the_next_wall_alone() {
+    let long_x = |points: &[[f64; 2]]| {
+        let down: Vec<[f64; 2]> = points.iter().map(|[x, z]| [*x, 20.0 - z]).collect();
+        along_y(&down, -20.0, 25.0)
+    };
+    let wall_a = [
+        [20.0, 10.0],
+        [28.0, 10.0],
+        [28.0, 25.0],
+        [21.0, 25.0],
+        [20.0, 15.0],
+    ];
+    let room = union(
+        &union(
+            &block([-20.0, -20.0, 0.0], [48.0, 45.0, 12.0]),
+            &long_x(&wall_a),
+        ),
+        &block([-20.0, 20.0, 12.0], [48.0, 5.0, 13.0]),
+    );
+    let gable = [
+        [16.0, 12.0],
+        [19.0, 12.0],
+        [19.0, 13.0],
+        [17.5, 18.0],
+        [16.0, 13.0],
+    ];
+    // ends at x 17.5, where the foot blend of 2.5 ends
+    let win = along_x(&gable, [17.5, 32.0]);
+    let feet = |b: &Brep| -> Vec<EdgeId> {
+        b.edges()
+            .filter(|e| match e.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    [0.0, 0.3, 0.7, 1.0].iter().all(|t| {
+                        let p = curve.point(interval.evaluate(*t));
+                        (p.z - 12.0).abs() < 1e-6
+                            && ((p.x - 20.0).abs() < 1e-6 || (p.y - 20.0).abs() < 1e-6)
+                    })
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let mut out = Vec::new();
+    for round in [true, false] {
+        let case = format!("leaning wall near corner, round {round}");
+        out.extend(before_and_after(&case, (&room, &win), |b| {
+            vec![asked(feet(b), round, 2.5)]
+        }));
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// An upright cylinder standing at `at`, its seam `deg` round from x.
+fn upright(at: [f64; 3], r: f64, h: f64, deg: f64) -> Brep {
+    let a = deg.to_radians();
+    let f = frame(at, [0.0, 0.0, 1.0], [fmath::cos(a), fmath::sin(a), 0.0]);
+    with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body)
+}
+
+/// The edges of `b` on the level circle of radius `r` about `at`.
+fn level_circle(b: &Brep, at: [f64; 3], r: f64) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => {
+                [0.0, 0.3, 0.7, 1.0].iter().all(|t| {
+                    let p = curve.point(interval.evaluate(*t));
+                    let off = fmath::hypot(p.x - at[0], p.y - at[1]) - r;
+                    off.abs() < 1e-6 && (p.z - at[2]).abs() < 1e-6
+                })
+            }
+            scx_brep::EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// A plate 180 square, its top at z 0, with a post of radius 5 on it at [`POST`]. The post is far from
+/// every opening below. Its foot is blended in the same call, so that there is another blend that adds
+/// material: only then the cut of an opening is ended where the blends over it end.
+fn plate_with_a_post() -> Brep {
+    union(
+        &block([-90.0, -90.0, -5.0], [180.0, 180.0, 5.0]),
+        &upright(POST, 5.0, 20.0, 0.0),
+    )
+}
+
+const POST: [f64; 3] = [0.0, 70.0, 0.0];
+
+/// A disc of radius 24.5 on a plate, a boss of radius 18 on it, and a slot along x right through both,
+/// from 3 under the disc's top to 1 over it. The blend of 5 at the boss's foot stands over the slot as
+/// far as the disc's rim. The rim's arc across the slot's floor reaches further out there than the
+/// slot's walls do, and the slot has to stay open up to it.
+#[test]
+fn a_slot_through_a_boss_on_a_disc_is_open_up_to_the_discs_rim() {
+    let top = [0.0, 0.0, 8.0];
+    let whole = union(
+        &union(&plate_with_a_post(), &upright([0.0; 3], 24.5, 8.0, 90.0)),
+        &upright(top, 18.0, 25.0, 90.0),
+    );
+    let mut out = Vec::new();
+    for half in [3.0, 8.0] {
+        let slot = block([-50.0, -half, 5.0], [100.0, 2.0 * half, 4.0]);
+        for round in [true, false] {
+            let case = format!("slot {} wide, round {round}", 2.0 * half);
+            out.extend(before_and_after(&case, (&whole, &slot), |b| {
+                vec![
+                    asked(level_circle(b, top, 18.0), round, 5.0),
+                    asked(level_circle(b, POST, 5.0), round, 2.0),
+                ]
+            }));
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// A round wall 2 thick on a plate, its inner foot blended by 5, and a window through it flush with the
+/// plate, from y -6 to 30. The outer face's arcs reach furthest out at y 0: with the seam there that is
+/// an end of theirs, else a place between their end and their middle. The window has to be open up to
+/// there wherever the outer face's seam lies.
+#[test]
+fn a_window_in_a_round_wall_is_open_up_to_the_walls_outer_face() {
+    let plate = plate_with_a_post();
+    let window = block([4.0, -6.0, 0.0], [60.0, 36.0, 2.0]);
+    let mut out = Vec::new();
+    for seam in [0.0, 20.0, 90.0, 180.0] {
+        let wall = cut(
+            &upright([0.0; 3], 42.0, 25.0, seam),
+            &upright([0.0, 0.0, -1.0], 40.0, 30.0, 90.0),
+        );
+        let whole = union(&plate, &wall);
+        for round in [true, false] {
+            let case = format!("outer seam {seam}, round {round}");
+            out.extend(before_and_after(&case, (&whole, &window), |b| {
+                vec![
+                    asked(level_circle(b, [0.0; 3], 40.0), round, 5.0),
+                    asked(level_circle(b, POST, 5.0), round, 2.0),
+                ]
+            }));
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// A flat wall 2 thick on a plate, blended at both feet, by 5 before it and by 1 behind it, and a
+/// window 1 high through it. The blend behind the wall is the window's to cut like the one before it:
+/// the window has to be open on both sides.
+#[test]
+fn a_window_in_a_wall_blended_at_both_feet_is_open_on_both_sides() {
+    let whole = union(
+        &plate_with_a_post(),
+        &block([0.0, -40.0, 0.0], [2.0, 80.0, 25.0]),
+    );
+    let mut out = Vec::new();
+    for ([y0, y1], round) in [
+        ([-3.0, 3.0], true),
+        ([-3.0, 3.0], false),
+        ([-10.0, 5.0], true),
+    ] {
+        // from where the one blend ends to where the other does
+        let window = block([-5.0, y0, 0.0], [8.0, y1 - y0, 1.0]);
+        let case = format!("window from y {y0} to {y1}, round {round}");
+        out.extend(before_and_after(&case, (&whole, &window), |b| {
+            vec![
+                asked(feet_along_y(b, &[0.0], 0.0), round, 5.0),
+                asked(feet_along_y(b, &[2.0], 0.0), round, 1.0),
+                asked(level_circle(b, POST, 5.0), round, 2.0),
+            ]
+        }));
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// The same slot with the seams of the disc and the boss elsewhere: in the slot's middle on either side,
+/// in its floor beside the middle, and out of the slot.
+#[test]
+fn a_slot_through_a_boss_on_a_disc_is_open_wherever_the_seams_are() {
+    let top = [0.0, 0.0, 8.0];
+    let slot = block([-50.0, -3.0, 5.0], [100.0, 6.0, 4.0]);
+    let mut out = Vec::new();
+    for seam in [0.0, 5.0, 35.128, 180.0] {
+        let whole = union(
+            &union(&plate_with_a_post(), &upright([0.0; 3], 24.5, 8.0, seam)),
+            &upright(top, 18.0, 25.0, seam),
+        );
+        out.extend(before_and_after(
+            &format!("seam {seam}"),
+            (&whole, &slot),
+            |b| {
+                vec![
+                    asked(level_circle(b, top, 18.0), true, 5.0),
+                    asked(level_circle(b, POST, 5.0), true, 2.0),
+                ]
+            },
+        ));
+    }
+    assert!(out.is_empty(), "{out:#?}");
 }

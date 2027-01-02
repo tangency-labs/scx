@@ -209,7 +209,27 @@ pub(crate) struct Meter<'a> {
     spent: u64,
     /// Whether a run was still missing where an integral stopped looking for it ([`Travel`]).
     missed: bool,
+    noise: Noise,
 }
+
+/// The worst an integrand's samples round by, far above what they report and, most often, above
+/// what they do round by, where [`Tol::noise`] reads it. A piece that meets its accuracy is taken
+/// and it is not read. One that does not, its rules differing by no more than this can make them
+/// ([`SAMPLE_PASS`]), is taken too, and then its error holds this for every component. The error is
+/// estimated even so, as every piece's is: the nodes are bounded, and nothing between them.
+#[derive(Default)]
+pub(crate) struct Noise {
+    /// The largest at the nodes read or, of a whole integral, the error of the pieces taken for it
+    /// alone.
+    pub(crate) rounds: [f64; MAX_COMPONENTS],
+    /// The largest change of the integrand along the outer coordinate at those nodes.
+    pub(crate) along: [f64; MAX_COMPONENTS],
+}
+
+/// Reads into a [`Noise`] the largest over a rule's nodes, every one of them, each paid for before
+/// it is read; `false` where one has no bound, and then the noise takes nothing.
+pub(crate) type ReadNoise<'f> =
+    dyn Fn(Nodes<'_>, &mut Noise, &mut Meter<'_>) -> Result<bool, Fail> + 'f;
 
 impl<'a> Meter<'a> {
     pub(crate) fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
@@ -219,6 +239,7 @@ impl<'a> Meter<'a> {
             allowance: None,
             spent: 0,
             missed: false,
+            noise: Noise::default(),
         }
     }
 
@@ -249,6 +270,11 @@ impl<'a> Meter<'a> {
     /// error holds that by an estimate alone, as [`Meter::take_missed`] tells.
     pub(crate) const fn miss(&mut self) {
         self.missed = true;
+    }
+
+    /// What the pieces taken for their noise alone state since the last call.
+    pub(crate) fn take_noise(&mut self) -> Noise {
+        std::mem::take(&mut self.noise)
     }
 
     /// The stop flag, for a search with a budget of its own.
@@ -346,6 +372,9 @@ pub(crate) struct Tol<'f> {
     /// resolve: a pcurve's polygon rounding (research 75 §13.77). An inner integrand's is a
     /// smooth size held by its largest, far above the noise of its values, and is not.
     pub(crate) within_rounding: bool,
+    /// Reads the worst the samples round by at a rule's nodes ([`Noise`]), for a piece its accuracy
+    /// does not take.
+    pub(crate) noise: Option<&'f ReadNoise<'f>>,
     /// The run a piece's rule must account for, where it is known.
     pub(crate) travel: Option<Travel<'f>>,
 }
@@ -523,6 +552,17 @@ where
                 accepted = false;
             }
         }
+        // perf: asked only of a piece not taken, so no other integral pays for it.
+        if let (false, Some(read)) = (accepted, tol.noise) {
+            let piece = (&kron, &gauss, &size, &floor);
+            accepted = within_noise(
+                (tol, read),
+                (rule, mid, half, share),
+                piece,
+                &mut most,
+                meter,
+            )?;
+        }
         if let (true, Some(travel)) = (accepted, tol.travel) {
             // The pieces come in order, each from where the last one accepted ended.
             let from = match reached {
@@ -622,6 +662,53 @@ where
         *e += r + bound + gamma(1) * v.abs();
     }
     Ok(())
+}
+
+/// Whether every component of a piece the accuracy does not take, of half width `half` and `share`
+/// of the whole, has rules that differ by no more than its samples' noise can make them
+/// ([`Noise`]), or passes without it. The piece is its value, its estimate, its samples' size and
+/// the floor. The noise is read at every node of `rule`, those the rules' difference comes from, and
+/// not at the few that report their rounding: between them it may peak. Where the piece is taken,
+/// `most` is raised to the noise, for the error to hold.
+#[cold]
+#[inline(never)]
+fn within_noise<const N: usize>(
+    (tol, read): (Tol<'_>, &ReadNoise<'_>),
+    (rule, mid, half, share): (&Rule, f64, f64, f64),
+    (value, estimate, size, floor): (&[f64; N], &[f64; N], &[f64; N], &[f64; N]),
+    most: &mut [f64; N],
+    meter: &mut Meter<'_>,
+) -> Result<bool, Fail> {
+    let mut noise = Noise::default();
+    if !read(&mut rule.on(mid, half), &mut noise, meter)? {
+        return Ok(false);
+    }
+    let parts = value.iter().zip(estimate).zip(size.iter().zip(floor));
+    let taken = parts
+        .zip(most.iter().zip(&noise.rounds))
+        .all(|(((v, e), (s, fl)), (m, x))| {
+            let own = if tol.within_rounding { *m } else { 0.0 };
+            *e <= tol.accuracy * v.abs().max(fl * share)
+                || *e <= ROUNDING_PASS * half * s
+                || *e <= SAMPLE_PASS * half * larger(*x, own)
+        });
+    if taken {
+        for (m, x) in most.iter_mut().zip(&noise.rounds) {
+            *m = larger(*x, *m);
+        }
+        for (all, a) in meter.noise.along.iter_mut().zip(&noise.along) {
+            *all = larger(*a, *all);
+        }
+        for (all, (e, m)) in meter
+            .noise
+            .rounds
+            .iter_mut()
+            .zip(estimate.iter().zip(&*most))
+        {
+            *all += e + 2.0 * half * m;
+        }
+    }
+    Ok(taken)
 }
 
 /// The halvings one integral makes for a missed run alone ([`Travel`]): a turn is found in at most
@@ -733,6 +820,7 @@ mod tests {
             accuracy: acc,
             floor: &[0.0],
             within_rounding: false,
+            noise: None,
             travel: None,
         };
         integrate(
@@ -845,6 +933,7 @@ mod tests {
                 accuracy: 1e-14,
                 floor: &[1.0],
                 within_rounding,
+                noise: None,
                 travel: None,
             };
             let r = integrate(
@@ -870,6 +959,148 @@ mod tests {
         }
     }
 
+    /// The noise `f` gives at each node, each read paid one; `None` is a node with no bound.
+    fn noise_of(
+        f: impl Fn(f64) -> Option<f64>,
+    ) -> impl Fn(Nodes<'_>, &mut Noise, &mut Meter<'_>) -> Result<bool, Fail> {
+        move |nodes, noise, meter| {
+            for (x, _) in nodes {
+                meter.charge(1)?;
+                let Some(r) = f(x) else { return Ok(false) };
+                noise.rounds[0] = larger(r, noise.rounds[0]);
+            }
+            Ok(true)
+        }
+    }
+
+    /// Noise ([`Noise`]) takes a piece only where its accuracy does not: a smooth integrand's result
+    /// and error are the same bits with it, however large it is, and it is not read. One that does
+    /// round so is taken, its error holding the noise. Noise too small to explain what the rules
+    /// differ by takes nothing, nor does one with no bound at a single node, the first read or the
+    /// last or one between.
+    #[test]
+    fn noise_is_stated_only_where_a_piece_is_taken_for_it() {
+        const NOISE: f64 = 1e-9;
+        let run = |rough: bool, read: Option<&ReadNoise<'_>>| {
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            let mut meter = Meter::new(&mut budget, &stop);
+            let (mut v, mut e) = ([0.0], [0.0]);
+            let tol = Tol {
+                accuracy: 1e-14,
+                floor: &[1.0],
+                within_rounding: false,
+                noise: read,
+                travel: None,
+            };
+            let r = integrate(
+                &[&K15],
+                (0.0, 1.0),
+                tol,
+                &mut v,
+                &mut e,
+                &mut meter,
+                |x, s, _| {
+                    let bits =
+                        (x.to_bits() ^ (x.to_bits() >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    let unit = (bits >> 11) as f64 / (1_u64 << 53) as f64;
+                    let off = if rough {
+                        NOISE * (2.0 * unit - 1.0)
+                    } else {
+                        0.0
+                    };
+                    s.value.fill(1.0 + x + off);
+                    Ok(())
+                },
+            );
+            (r, v[0], e[0], meter.take_noise().rounds[0], budget.used())
+        };
+        let plain = run(false, None);
+        for noise in [Some(1e-20), Some(NOISE), Some(1.0), None] {
+            let with = run(false, Some(&noise_of(|_| noise)));
+            assert_eq!(with.0, Ok(()));
+            assert_eq!(with.1.to_bits(), plain.1.to_bits());
+            assert_eq!(with.2.to_bits(), plain.2.to_bits());
+            assert_eq!((with.3, with.4), (0.0, plain.4));
+        }
+        let (r, v, e, stated, used) = run(true, Some(&noise_of(|_| Some(NOISE))));
+        assert_eq!((r, used), (Ok(()), 30));
+        assert!(
+            (v - 1.5).abs() <= e && (NOISE..=16.0 * NOISE).contains(&e),
+            "{v} {e}"
+        );
+        assert!(stated >= NOISE && stated <= e, "{stated} of {e}");
+        assert_eq!(run(true, None).0, Err(Fail::Step));
+        let small = noise_of(|_| Some(NOISE * 1e-4));
+        assert_eq!(run(true, Some(&small)).0, Err(Fail::Step));
+        // one node in every piece without a bound
+        for node in 0..15 {
+            let missing = |nodes: Nodes<'_>, noise: &mut Noise, _: &mut Meter<'_>| {
+                for (i, _) in nodes.enumerate() {
+                    if i == node {
+                        return Ok(false);
+                    }
+                    noise.rounds[0] = NOISE;
+                }
+                Ok(true)
+            };
+            assert_eq!(run(true, Some(&missing)).0, Err(Fail::Step), "{node}");
+        }
+    }
+
+    /// Noise that peaks between the centre and the outermost nodes, where the samples report none of
+    /// it: it is read at all fifteen, and the error holds the miss. Read at those three alone the
+    /// piece stated 2.6e-12 and was off by 2.1e-11. The reads are paid: one unit less than they take
+    /// runs out as itself, and a stop in the middle of them is heard.
+    #[test]
+    fn noise_that_peaks_between_the_reporting_nodes_is_read_there() {
+        let g = |x: f64| 10_578_479.0 * x * x * ((1.0 - x * x) * (1.0 - x * x));
+        let run = |grant: u64, stop_at: f64| {
+            let mut budget = Budget::new(grant);
+            let stop = Stop::new();
+            let (mut v, mut e) = ([0.0], [0.0]);
+            let read = noise_of(|x| {
+                if x == stop_at {
+                    stop.set();
+                }
+                Some(3e-16 * g(x) + 5e-16)
+            });
+            let tol = Tol {
+                accuracy: 1e-13,
+                floor: &[1.0],
+                within_rounding: false,
+                noise: Some(&read),
+                travel: None,
+            };
+            let r = integrate(
+                &[&K15],
+                (-1.0, 1.0),
+                tol,
+                &mut v,
+                &mut e,
+                &mut Meter::new(&mut budget, &stop),
+                |x, s, _| {
+                    let y = 1.0 + 4.73e-8 * fmath::powi(x, 14);
+                    s.value.fill((g(x) + y) - g(x));
+                    s.rounding.fill(5e-16);
+                    Ok(())
+                },
+            );
+            (r, v[0], e[0], budget.used())
+        };
+        let (r, v, e, used) = run(1000, f64::NAN);
+        let off = (v - (2.0 + 2.0 * 4.73e-8 / 15.0)).abs();
+        assert_eq!((r, used), (Ok(()), 30));
+        assert!(
+            off > 1e-11 && off <= e && e < 1e-9,
+            "off {off:e}, stated {e:e}"
+        );
+        assert!(matches!(run(29, f64::NAN).0, Err(Fail::Exhausted(_))));
+        let fifth = K15.on(0.0, 1.0).nth(4).unwrap().0;
+        let (r, .., used) = run(1000, fifth);
+        assert_eq!((r, used), (Err(Fail::Cancelled), 20));
+    }
+
     /// A non-finite integrand is reported, not bisected to the depth bound.
     #[test]
     fn a_non_finite_integrand_is_named() {
@@ -881,6 +1112,7 @@ mod tests {
             accuracy: 1e-6,
             floor: &[0.0],
             within_rounding: false,
+            noise: None,
             travel: None,
         };
         let r = integrate(
@@ -913,6 +1145,7 @@ mod tests {
             accuracy: 1e-12,
             floor: &[0.0],
             within_rounding: false,
+            noise: None,
             travel: None,
         };
         let (a, b) = (16.0, 16.0_f64.next_up());
@@ -946,6 +1179,7 @@ mod tests {
             accuracy: 1e-6,
             floor: &[0.0],
             within_rounding: false,
+            noise: None,
             travel: None,
         };
         let stop = Stop::new();
@@ -991,6 +1225,7 @@ mod tests {
                 accuracy: 1e-9,
                 floor: &[0.0],
                 within_rounding: false,
+                noise: None,
                 travel: None,
             };
             let range = (0.0, 2.0);
@@ -1035,6 +1270,7 @@ mod tests {
                     accuracy: 1e-9,
                     floor: &[100.0],
                     within_rounding: true,
+                    noise: None,
                     travel: held.then_some(Travel {
                         at: &|t| (at(t), 1.0),
                         least: 0.0,
@@ -1089,6 +1325,7 @@ mod tests {
                     accuracy: 1e-9,
                     floor: &[1.0],
                     within_rounding: true,
+                    noise: None,
                     travel: Some(Travel {
                         at: &at,
                         least: 0.0,
@@ -1139,6 +1376,7 @@ mod tests {
                 accuracy: 1e-12,
                 floor: &[1.0],
                 within_rounding: true,
+                noise: None,
                 travel: Some(Travel {
                     at: &at,
                     least: 0.0,

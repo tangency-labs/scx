@@ -12,7 +12,7 @@ use scx_p21::error::EntityCause;
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::part42::geom::{Curve, P3, Placement, Surface};
 use scx_p21::part42::read::Reader;
-use scx_p21::product::body_kind;
+use scx_p21::product::body_of;
 use scx_p21::units::Units;
 use scx_p21::{DataSection, P21Error};
 
@@ -20,6 +20,7 @@ use super::graph::{LONG, aspect as aspect_of, items, plain, representation, text
 use super::orientation::item_name;
 use super::unit::{NoValue, angle, length, sizes};
 use super::{Unread, UnreadKind};
+use crate::places::BodySource;
 use crate::skeleton::{self, wrong};
 use crate::solids;
 use crate::units::{self, Resolved};
@@ -72,7 +73,9 @@ pub struct Shape {
     pub representations: Vec<u64>,
     /// Its solids and sheets, planned as [`read`](crate::read) plans a part's: build them with
     /// [`build_body`](crate::build_body). They are [`ImportedBody::UNNUMBERED`]; the import has
-    /// the same ones, with their numbers, in [`Imported::layers`](crate::Imported::layers).
+    /// the same ones, with their numbers, in [`Imported::layers`](crate::Imported::layers), but
+    /// that it has closed shells of one surface model that touch as a body each: build with
+    /// [`build_bodies`](crate::build_bodies) to get those.
     pub bodies: Vec<Arc<ImportedBody>>,
     /// Its surfaces outside those bodies, each with its entity id.
     pub surfaces: Vec<(u64, Arc<Surface>)>,
@@ -381,7 +384,7 @@ impl<'a> Geometry<'a> {
     /// already: a plan has all the faces of its shells, however many bodies share them. The
     /// first plan of a shell is the file's own size.
     fn charge_plan(&mut self, id: u64, e: &Instance) -> Result<()> {
-        for (shell, faces) in skeleton::listed(self.ex, e) {
+        for (shell, faces) in skeleton::listed(self.ex, id, e)? {
             if !self.planned.insert(shell) && !self.again.take(faces.len() + 1) {
                 return Err(too_many(id, super::MAX_LINKS));
             }
@@ -391,7 +394,7 @@ impl<'a> Geometry<'a> {
 
     fn read_body(&mut self, rep: u64, context: Context, id: u64) -> Result<Vec<Arc<ImportedBody>>> {
         let e = self.get(id)?;
-        let kind = body_kind(e.name()).ok_or_else(|| wrong(e, id, "a body"))?;
+        let kind = body_of(e).ok_or_else(|| wrong(e, id, "a body"))?;
         self.reader(context)?;
         let resolved = self
             .resolved(context)
@@ -402,11 +405,15 @@ impl<'a> Geometry<'a> {
         } else {
             skeleton::body(self.ex, id, kind, self.opts.closed_models)?
         };
-        let name = text(e.params(), 0);
+        let name = match text(e.params(), 0) {
+            "" => text(e.record("REPRESENTATION_ITEM").unwrap_or_default(), 0),
+            name => name,
+        };
         let pieces = skeleton::pieces(plan);
         let proved_to = self.opts.proved_to;
         let mut out = Vec::with_capacity(pieces.len());
-        for (kind, shells) in pieces {
+        let sources = BodySource::of_pieces(self.opts.numbering, &pieces);
+        for ((kind, shells), source) in pieces.into_iter().zip(sources) {
             out.push(Arc::new(ImportedBody {
                 entity: id,
                 number: ImportedBody::UNNUMBERED,
@@ -416,6 +423,7 @@ impl<'a> Geometry<'a> {
                 context: resolved,
                 shells,
                 proved_to,
+                source: Arc::new(source.unnumbered()),
             }));
         }
         Ok(out)
@@ -567,7 +575,7 @@ impl<'a> Geometry<'a> {
     ) -> core::result::Result<(), UnreadKind> {
         let bad = UnreadKind::of;
         let e = self.get(id).map_err(bad)?;
-        if self.dry && (body_kind(e.name()).is_some() || is_geometry(e)) {
+        if self.dry && (body_of(e).is_some() || is_geometry(e)) {
             return Ok(());
         }
         // What two representations of one shape list in units of one size is one item of it.
@@ -579,7 +587,7 @@ impl<'a> Geometry<'a> {
         if !stated.met.insert((units, id)) {
             return Ok(());
         }
-        if body_kind(e.name()).is_some() {
+        if body_of(e).is_some() {
             to.bodies.extend(self.body(rep, context, id).map_err(bad)?);
         } else if e.has("AXIS2_PLACEMENT_3D") {
             to.placements
@@ -897,7 +905,7 @@ fn is_basis(e: &Instance) -> bool {
 }
 
 fn is_geometry(e: &Instance) -> bool {
-    body_kind(e.name()).is_none()
+    body_of(e).is_none()
         && (is_surface(e)
             || is_basis(e)
             || is_curve(e)

@@ -13,8 +13,9 @@
 //! **Which nets.** Only a net whose certificate came within its aim ([`NetProof::Certified`]),
 //! but for one the caller takes on its estimate ([`Pick::estimated`]).
 //!
-//! **Run on.** A wall turned from another curve than a line or an arc, or extruded, whose flat end moves outward is read
-//! from its definition run on to there ([`run_on`]), and put back on that. A turned arc's net goes on round it by itself.
+//! **Run on.** A wall turned from a conic other than an arc, or on the extrusion of a conic, whose flat end moves outward is
+//! read from its definition run on to there ([`run_on`]), and put back on that. A turned arc's net goes on round it by itself,
+//! and one on any other curve goes on along its end tangent.
 //!
 //! **After.** A kept face whose net is the definition's closed form (a revolution or an
 //! extrusion of a line or conic, a screw with no approximation: the net is the definition to
@@ -29,7 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, WallsOn};
 use scx_brep::{Brep, Changes, Edge, Entity, Face, FaceId, FinishCause};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -40,8 +41,10 @@ use scx_surface::{Definition, Generator, Motion, NetProof, Plane, Procedural, Su
 
 use crate::replace::{GapCause, ReplaceRefusal};
 
+mod conic;
 mod run_on;
 
+use conic::Conic;
 use run_on::RunOn;
 
 use crate::{LocalDefect, LocalError};
@@ -133,7 +136,8 @@ pub fn read(
 }
 
 /// [`read`] for an edit that moves flat faces to the planes `onto`: a wall that `stands` beside one is read as far as it
-/// ([`run_on`]). One that the edit moves too goes on straight along its end tangents (D84), as its net is continued.
+/// ([`run_on`]), unless walls go on straight ([`WallsOn::Straight`]). One that the edit moves too goes on along its end
+/// tangents (D84), as its net is continued.
 ///
 /// # Errors
 ///
@@ -151,7 +155,8 @@ pub fn read_onto(
     let onto: BTreeMap<FaceId, Plane> = onto.iter().copied().collect();
     let mut run = BTreeMap::new();
     let mut ends: Option<Short> = None;
-    for f in picks.iter().map(|p| p.face).filter(|&f| stands(f)) {
+    let along = cx.settings.walls_on == WallsOn::AlongConic;
+    for f in picks.iter().map(|p| p.face).filter(|&f| along && stands(f)) {
         let Some(face) = body.face(f) else { continue };
         let Surface::Procedural(p) = face.surface() else {
             continue;
@@ -275,6 +280,9 @@ fn run_past(
     if goes_on_as_itself(p, zone) {
         return Ok(None);
     }
+    let Some(conic) = Conic::of(p) else {
+        return Ok(None);
+    };
     // The edges with each moved face beside the wall, so that a wall reads its own edges alone.
     let mut beside: BTreeMap<FaceId, Vec<Edge<'_>>> = BTreeMap::new();
     for edge in face.uses().map(scx_brep::Use::edge) {
@@ -289,7 +297,12 @@ fn run_past(
         let Some(plane) = onto.get(moved) else {
             continue;
         };
-        match run_on::onto(face, on.as_ref().unwrap_or(p), (plane, shared), zone) {
+        match run_on::onto(
+            face,
+            (on.as_ref().unwrap_or(p), conic),
+            (plane, shared),
+            zone,
+        ) {
             RunOn::AsItIs => {}
             RunOn::To(longer) => on = Some(longer),
             RunOn::Ends(end) => {
@@ -299,7 +312,12 @@ fn run_past(
                     .and_then(|by| thousandths(by - end.short));
                 let faces = vec![*moved, face.id()];
                 let (wall, end) = (face.id(), end.at);
-                let cause = GapCause::WallEnds { wall, end, most };
+                let cause = GapCause::WallEnds {
+                    moved: *moved,
+                    wall,
+                    end,
+                    most,
+                };
                 let e = ReplaceRefusal::GapDoesNotClose { faces, cause };
                 keep_least(&mut ends, (most, e.into()));
             }

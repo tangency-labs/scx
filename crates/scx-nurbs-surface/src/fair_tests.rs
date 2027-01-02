@@ -9,8 +9,8 @@ use scx_num::fmath::{cos, sin};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 use crate::fair::{
-    FairError, FairOptions, Hold, bending_energy, fair_curve, fair_net, fair_points, fair_surface,
-    fairness_energy,
+    FairError, FairOptions, Hold, MAX_FAIR_POINTS, bending_energy, fair_curve, fair_net,
+    fair_points, fair_surface, fairness_energy,
 };
 use crate::{Net, NurbsSurface, ParamAxis};
 
@@ -305,6 +305,47 @@ fn a_net_run_agrees_with_the_surface_run() {
     let (out, r2) = fair_surface(&s, &o).unwrap();
     assert_eq!(&net, out.points());
     assert_eq!(r1, r2);
+}
+
+/// A strip of `rows` by `cols` bicubic control points with some waves in it.
+fn strip(rows: usize, cols: usize) -> (KnotVector, KnotVector, Net<[f64; 3]>) {
+    let points = (0..rows * cols)
+        .map(|at| [(at / cols) as f64, (at % cols) as f64, sin(at as f64)])
+        .collect();
+    (
+        clamped(3, rows),
+        clamped(3, cols),
+        Net::new(rows, cols, points).unwrap(),
+    )
+}
+
+/// The entries are what is limited, not the points alone: a long narrow net of as many points
+/// as a run accepts is faired, and a square one of as many is refused.
+#[test]
+fn a_long_net_is_faired_where_a_square_one_is_too_large() {
+    let o = opts(1, Hold::Boundary, 10.0);
+    let (u, v, net) = strip(MAX_FAIR_POINTS / 8, 8);
+    let (_, report) = fair_net(&u, &v, &net, &o).unwrap();
+    assert_eq!(report.steps, 1);
+    assert!(report.energy_after < report.energy_before);
+    let (u, v, net) = strip(128, 128);
+    assert_eq!(
+        fair_net(&u, &v, &net, &o).unwrap_err(),
+        FairError::TooLarge {
+            unknowns: 126 * 126,
+            band: 3 * 126 + 3
+        }
+    );
+}
+
+/// A quadratic curve whose two spans meet with a kink: moving the free points to a straight
+/// line on each side costs no energy, so the free points have no one best place.
+#[test]
+fn a_curve_free_to_kink_is_singular() {
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let points = [[0.0, 0.0], [1.0, 1.0], [2.0, -1.0], [3.0, 1.0], [4.0, 0.0]];
+    let e = fair_points(&kv, &points, &opts(1, Hold::Boundary, 1.0)).unwrap_err();
+    assert_eq!(e, FairError::Singular);
 }
 
 #[test]

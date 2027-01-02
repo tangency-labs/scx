@@ -77,10 +77,11 @@ use scx_num::certified::{
 };
 use scx_num::fmath;
 use scx_num::units::Accuracy;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::Definition;
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use crate::chain::{Reading, TANGENCY_TOL, curve_of, read};
 use crate::flat::Halt;
@@ -967,12 +968,72 @@ pub(crate) fn joins_across(
     if !tangent_within(&at_v, angle) {
         return Ok(None);
     }
+    if opens_past(body, &at_v, (v, blended), side, [lo, hi], budget, stop)? {
+        return Ok(None);
+    }
     // the gap is made where the section's feet are, not at `v` (row PF3165): the side
     // faces' angle there bounds it as the angle at `v` does under the walls' model
     Ok(
         feet_within(body, v, blended, side, [lo, hi], angle, budget, stop)?
             .then_some(Across::Behind),
     )
+}
+
+/// Whether `side` opens up from `v` under a round of `blended` so that it can end neither on one
+/// section with the other there nor roll over `side` (row `PF12088`, the crease of a tapered
+/// block's chamfer):
+///
+/// - at `v` its ball swings over `side` within the body's zone, and where its section at `v` meets
+///   `side` by more, past which no joint's rail crosses a crease ([`crate::trace`], row `PF7802`).
+///   Walls that keep their angle along `side`, however it leans to the section (row `PF4403`),
+///   share the section [`feet_within`] bounds;
+/// - its foot on its wall stands off `side` by more than the body's intersection tolerance, so that
+///   the shared section ends beside the edge the other round's rail ends on.
+///
+/// The joint turns. Radii alone: another size states no ball. A foot that cannot be placed says
+/// nothing, as in [`feet_within`].
+///
+/// # Errors
+///
+/// As [`feet_within`].
+fn opens_past(
+    body: &Brep,
+    at_v: &Reading,
+    (v, blended): (VertexId, [(EdgeId, &BlendAsk); 2]),
+    side: EdgeId,
+    over: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (curve, _) = curve_of(body, side)?;
+    let res = body.resolution();
+    let swings = |r: &Reading, radius: f64| {
+        let [m, n] = r.n;
+        radius * fmath::atan2(m.cross(n).length(), m.dot(n)) > res.zone().mm()
+    };
+    // both sizes before either foot: the answer is the same with the two in the other order
+    let mut radii = [0.0; 2];
+    for (radius, (_, ask)) in radii.iter_mut().zip(blended) {
+        let (Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
+            return Ok(false);
+        };
+        *radius = r.mm();
+    }
+    for ((e, ask), radius) in blended.into_iter().zip(radii) {
+        if swings(at_v, radius) {
+            continue;
+        }
+        let Some((foot, t)) = foot_on_side(body, v, (e, ask), side, over, budget, stop)? else {
+            continue;
+        };
+        if (curve.point(t) - foot).length() <= res.xsect().mm() {
+            continue;
+        }
+        if swings(&read(body, side, t, budget, stop)?, radius) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `side`'s two faces are tangent within `angle` (radians) where each blend of
@@ -1003,41 +1064,58 @@ fn feet_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let side_faces: Vec<FaceId> = body
-        .edge(side)
-        .ok_or(TraceError::NoEdge { edge: side })?
-        .fins()
-        .map(|f| f.face)
-        .collect();
-    let (curve, _) = curve_of(body, side)?;
-    let Some(domain) = scx_num::extent1d::Extent1d::new(over[0], over[1]) else {
-        // no interval to invert over: the reading at `v` stands
-        return Ok(true);
-    };
-    for (e, ask) in blended {
-        let r = read(body, e, end_at(body, e, v)?.0, budget, stop)?;
-        let Some(k) = r.faces.iter().position(|f| side_faces.contains(f)) else {
+    for blend in blended {
+        let Some((_, t)) = foot_on_side(body, v, blend, side, over, budget, stop)? else {
             continue;
-        };
-        let wedge = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
-        let Ok(at) = ask.size.at_wedge(e, r.faces, wedge, ask.section) else {
-            continue;
-        };
-        let (Some(&back), Some(&into)) = (at.setbacks.get(k), r.into.get(k)) else {
-            continue;
-        };
-        let foot = r.p + into * back;
-        let t = match curve.invert_within(foot, Some(&domain), budget, stop) {
-            Ok(x) => x.foot().at,
-            Err(scx_curve::CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-            Err(scx_curve::CurveError::Stopped) => return Err(TraceError::Stopped),
-            Err(_) => continue,
         };
         if !tangent_within(&read(body, side, t, budget, stop)?, angle) {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// The foot of the blend `(e, ask)`'s section at `v` on its wall beside `side`, and the parameter of
+/// the point of `side` nearest it over the interval `over`; `None` where it cannot be placed
+/// ([`feet_within`]).
+///
+/// # Errors
+///
+/// As [`feet_within`].
+fn foot_on_side(
+    body: &Brep,
+    v: VertexId,
+    (e, ask): (EdgeId, &BlendAsk),
+    side: EdgeId,
+    over: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, f64)>, TraceError> {
+    let Some(domain) = scx_num::extent1d::Extent1d::new(over[0], over[1]) else {
+        // no interval to invert over: the reading at `v` stands
+        return Ok(None);
+    };
+    let edge = body.edge(side).ok_or(TraceError::NoEdge { edge: side })?;
+    let r = read(body, e, end_at(body, e, v)?.0, budget, stop)?;
+    let on_side = |f: &FaceId| edge.fins().any(|x| x.face == *f);
+    let Some(k) = r.faces.iter().position(on_side) else {
+        return Ok(None);
+    };
+    let wedge = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
+    let Ok(at) = ask.size.at_wedge(e, r.faces, wedge, ask.section) else {
+        return Ok(None);
+    };
+    let (Some(&back), Some(&into)) = (at.setbacks.get(k), r.into.get(k)) else {
+        return Ok(None);
+    };
+    let foot = r.p + into * back;
+    let (curve, _) = curve_of(body, side)?;
+    match curve.invert_within(foot, Some(&domain), budget, stop) {
+        Ok(x) => Ok(Some((foot, x.foot().at))),
+        Err(scx_curve::CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(scx_curve::CurveError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Two chamfers whose faces are exact, and meet in a conic exact on both ([`exact_pair`]).

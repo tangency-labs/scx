@@ -50,7 +50,9 @@
 //!   (PF5069);
 //! - [`loop_corner`]: where a loop's moved arcs and lines meet again at a corner, and what closes
 //!   one that opens; [`rolling_circle`]: where a circle rolled along a closed path cuts into the
-//!   curve it traces; [`circle_points`]: which points place a circle or a line best (PF5074).
+//!   curve it traces; [`circle_points`]: which points place a circle or a line best (PF5074);
+//! - [`meeting_sine`]: how steeply a line through a point meets a straight segment;
+//! - [`stretches_left`]: what is left of a straight side when segments on its line are taken out.
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -88,6 +90,7 @@ mod loop_crossing;
 pub mod loop_lines;
 mod loop_offset;
 mod loose;
+mod meeting_sine;
 mod nurbs_segments;
 mod offset;
 mod own_crossing;
@@ -112,6 +115,7 @@ mod slab_fill;
 mod sources;
 pub mod spline;
 mod stack;
+mod stretches;
 pub mod tidy;
 mod touch_gap;
 mod touch_split;
@@ -162,10 +166,11 @@ pub use join::{
 pub use loop_crossing::{LoopCrossing, loop_crossing, loop_crossing_wider};
 pub use loop_offset::{LoopOffsetError, offset_loop};
 pub use loose::LooseFault;
+pub use meeting_sine::meeting_sine;
 pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};
 pub use offset::{
     Above, Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PastError,
-    PieceCarrier, PlanPiece, PlanRef, PlanRing, Section, offset, offset_within,
+    PieceCarrier, PlanPiece, PlanRef, PlanRing, Section, offset, offset_charged, offset_within,
 };
 pub use placement::{
     LoopPlacement, MAX_PIECES as MAX_PLACEMENT_PIECES, PlacementError, carrier_crossings,
@@ -206,6 +211,7 @@ pub use sketch_projection::{
 pub use slab_fill::{MAX_SLAB_EDGES, SlabFillError};
 pub use sources::{GivenPiece, SourceMap};
 pub use stack::{Directed, Stack, StackCorner, StackSource};
+pub use stretches::stretches_left;
 pub use transform::{
     chord_coordinates, scale_point, scale_value, scaled_axis, scaled_positive, transform_anchor,
     transformed_point,

@@ -71,6 +71,7 @@ use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::guard::height_over;
 use crate::imprint::Imprint;
 use crate::plane_strip::{Between, plane_strip_class};
+use crate::seam_strip::BLOCK;
 
 #[cfg(test)]
 mod tests;
@@ -313,7 +314,7 @@ fn classify_pieces(
                     std::collections::btree_map::Entry::Occupied(e) => *e.get(),
                     std::collections::btree_map::Entry::Vacant(e) => *e.insert(sample(m, side, p)?),
                 };
-                if !in_band(ops, side, uv, c) {
+                if !in_band(ops, side, (q, uv), (mine, theirs), c) {
                     continue;
                 }
                 let other = ops.of(side.other());
@@ -565,16 +566,37 @@ fn classify_pieces(
         }
     }
     // PF7411: a side the faces end on before they part there seeds only a component that no clear
-    // side does (two walls whose own seams are their touch). A classifiable edge midpoint can
-    // contradict it below, as it can any seed; where there is none, nothing does.
+    // side does (two walls whose own seams are their touch), and only where no edge's middle is placed
+    // in a region: a point is sure where such a side is a guess of what lies past the face's end. At the
+    // end of a strip two faces share, the wall already a hair off the plane and turning back to
+    // it behind the block, the side read was the one past the block (#1980).
     let seeded: BTreeSet<FaceId> = unclear
         .iter()
         .map(|&(f, _)| set.root(f))
         .filter(|r| answer.contains_key(r))
         .collect();
+    let mut placed = BTreeSet::new();
     for (f, class) in unclear {
-        if !seeded.contains(&set.root(f)) {
-            put(&mut answer, &owner, &mut set, f, class)?;
+        let root = set.root(f);
+        if seeded.contains(&root) || placed.contains(&root) {
+            continue;
+        }
+        stop.check()?;
+        // perf: the points the check below asks, asked here instead
+        let own = [f];
+        let faces = comps.get(&root).map_or(&own[..], Vec::as_slice);
+        let side = owner.get(&f).map(|&(side, _)| side);
+        let point = side.map(|side| by_middles(ops, m, side, faces, &met, read, budget, stop));
+        match point {
+            Some(Ok(Some(Middle { class, sure: true }))) => {
+                put(&mut answer, &owner, &mut set, root, class)?;
+                placed.insert(root);
+            }
+            // a point the query cannot place says nothing, as in the check below
+            None | Some(Ok(_) | Err(BooleanError::Defect(BooleanDefect::Classify { .. }))) => {
+                put(&mut answer, &owner, &mut set, f, class)?;
+            }
+            Some(Err(e)) => return Err(e),
         }
     }
     // Each seeded component checked by one point (§14.35): a seed that reads the wrong
@@ -587,6 +609,9 @@ fn classify_pieces(
         // sure of a side: their class is the weld's, put before every seed, so a section's
         // seed that disagrees is already a defect of the seeds ([`put`]).
         if welded.iter().any(|&(w, _)| set.root(w) == set.root(root)) {
+            continue;
+        }
+        if placed.contains(&set.root(root)) {
             continue;
         }
         // A strip's class is proved by the pair: the strip lies within the tolerance of the other
@@ -612,11 +637,14 @@ fn classify_pieces(
             continue;
         };
         stop.check()?;
-        // PF4383: a band between the circles a cone and a ball centred on its axis cross in
+        // PF4383: a band between the circles a cone or a cylinder and a ball centred on its axis cross in
         // takes the class of the material just past it (`crate::band`, the pin's
         // `band_witness`, which `classify_remaining` reads before any point).
         let mut banded = None;
-        for &f in faces {
+        for (i, &f) in faces.iter().enumerate() {
+            if i.is_multiple_of(BLOCK) {
+                stop.check()?;
+            }
             banded = band_class(&mut between, m, &owner, side, f, budget, stop)?;
             if banded.is_some() {
                 break;
@@ -1173,7 +1201,7 @@ pub(crate) fn check_seed(
         return Ok(());
     };
     match by_middles(ops, m, side, faces, met, read, budget, stop) {
-        Ok(Some(c)) if c != seed => Err(BooleanError::Defect(BooleanDefect::Seeds {
+        Ok(Some(c)) if c.class != seed => Err(BooleanError::Defect(BooleanDefect::Seeds {
             operand: side.operand(),
             face: first,
         })),
@@ -1199,7 +1227,7 @@ fn point_class(
     stop: &Stop,
 ) -> Result<Option<(Class, Option<Placed>)>, BooleanError> {
     if let Some(c) = by_middles(ops, m, side, faces, met, read, budget, stop)? {
-        return Ok(Some((c, None)));
+        return Ok(Some((c.class, None)));
     }
     let first = *faces
         .first()
@@ -1713,6 +1741,14 @@ fn piece_reach(ops: Operands<'_>, fa: Face<'_>, gb: Face<'_>, piece: &Extent3d) 
     ops.coincidence(accuracy_near(fa, piece), accuracy_near(gb, piece))
 }
 
+/// A component's class read at an edge's middle ([`by_middles`]).
+#[derive(Debug, Clone, Copy)]
+struct Middle {
+    class: Class,
+    /// Whether the edge is no one between two merged points, whose middle may read a hair's side.
+    sure: bool,
+}
+
 /// The class of a component of `side` with `faces` at the middle of one of its first
 /// [`MIDDLES`] curve edges where the operands do not meet: the first in a region of the
 /// other operand answers. `None` when there is no such edge or every middle tried is on
@@ -1734,7 +1770,7 @@ fn by_middles(
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Class>, BooleanError> {
+) -> Result<Option<Middle>, BooleanError> {
     let other = ops.of(side.other());
     let mut tried = 0;
     // The first answer of an edge between two merged points, given if no other answers.
@@ -1768,7 +1804,10 @@ fn by_middles(
                 .class(other, p, budget, stop)
                 .map_err(|x| bodyq(x, side, f))?
             {
-                let c = class_of(other, r);
+                let c = Middle {
+                    class: class_of(other, r),
+                    sure: !between,
+                };
                 if !between {
                     return Ok(Some(c));
                 }
@@ -2892,11 +2931,30 @@ fn on_theirs(
 /// operands' material between them reaches past the resolution: a piece on that side, a
 /// lump's face, stands within the coincidence of the other plane near the crossing yet is
 /// no part of the band, so it is classed by where it lies, not read as one place with the
-/// other face. Any other pair (a surface not a plane, a region given by points) is read as
-/// before: `true`.
-fn in_band(ops: Operands<'_>, side: Side, uv: Option<Point2>, c: &Coincidence) -> bool {
-    let Some(uv) = uv else {
-        return true;
+/// other face. So for the piece of a net beside a plane, by its point `q` on the plane: the strip a
+/// wall shares with the plane ends at a knot, past which the wall may stay within the coincidence for a
+/// while. Read by the distance alone the wall's piece there was one place with the plane and the plane's
+/// piece over it was not, for the plane's was asked and the wall's was not (#1980). Any other
+/// pair (a surface not a plane, a region given by points) is read as before: `true`.
+fn in_band(
+    ops: Operands<'_>,
+    side: Side,
+    (q, uv): (Point3, Option<Point2>),
+    (mine, theirs): (FaceId, FaceId),
+    c: &Coincidence,
+) -> bool {
+    // the plane's side and its coordinates of the point
+    let (side, uv) = if let Some(uv) = uv {
+        (side, uv)
+    } else {
+        let on = |side: Side, f: FaceId| ops.of(side).face(f).map(Face::surface);
+        let (Some(Surface::Nurbs(_)), Some(Surface::Plane(p))) =
+            (on(side, mine), on(side.other(), theirs))
+        else {
+            return true;
+        };
+        let (f, d) = (p.frame(), q - p.frame().origin());
+        (side.other(), Point2::new(d.dot(*f.x()), d.dot(*f.y())))
     };
     let reach = ops.a.resolution().zone().mm();
     let mut polygons = Vec::with_capacity(c.shared.len());
@@ -2987,6 +3045,11 @@ impl Joins {
             .and_then(|i| self.faces.get(i))
             .copied()
             .unwrap_or(f)
+    }
+
+    /// The components by their lowest face, the faces of each in id order.
+    pub(crate) fn groups(&mut self) -> Vec<Vec<FaceId>> {
+        scx_base::union_find::groups(&mut self.up, self.faces.iter().copied().enumerate())
     }
 
     /// Joins the components of two members, keeping the lower root.

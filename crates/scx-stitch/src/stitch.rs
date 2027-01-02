@@ -14,6 +14,7 @@ use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
+use crate::edges::bodies::Flush;
 use crate::edges::{Edges, Met, joined_ends, match_ends_at_limit, met_seams, set_joined};
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, draft_defect, too_large};
 use crate::orient::Fill;
@@ -83,7 +84,19 @@ const UNIT: u64 = 1;
 ///
 /// **Closed sets of sheets**, for the same two: each is a solid, one inside another its cavity, and
 /// two that only stand against each other are two solids. Two that run through each other are
-/// refused ([`SolidFault::Crossing`](crate::SolidFault::Crossing)).
+/// refused ([`SolidFault::Crossing`](crate::SolidFault::Crossing)). So is one inside another that
+/// touches its wall, over an area, in a line or in a point
+/// ([`NestingPending::Touching`](crate::NestingPending::Touching)): the hollow would be open there,
+/// and the faces given have no hole for it. A Boolean subtraction makes that pocket.
+/// [`Want::AsSaved`] alone keeps such a hollow, and warns of it.
+/// Closed bodies that stand flush, so that faces of both leave one line alike, are told apart by
+/// their other edges, and each is stitched by itself with edges and vertices of its own (issue
+/// #3701). Where the edges do not tell every sheet's body, the line stays open
+/// ([`Left::Ambiguous`](crate::Left)). Where they do and the bodies are refused, as two that run
+/// through each other are, [`Want::Solid`] gives that refusal, and [`Want::Closed`] the sheets with
+/// the line open and the refusal in [`StitchReport::flush`]; where that stitch of all the sheets is
+/// refused itself, it gives the refusal of the bodies. [`stitch_within`] does the same,
+/// [`stitch_along`] does not.
 ///
 /// **A closed set of sheets beside a solid** (row `PF11389`), joined to none, for the same two:
 /// it is made a solid, nested ones cavities, as with no solid among the sheets. In a solid's void
@@ -214,13 +227,109 @@ pub(crate) fn stitched(
 }
 
 /// [`stitched`] on `budget`, along the seams given alone where they are ([`stitch_along`]).
+///
+/// Where the sheets are those of two or more closed bodies that stand flush against each other
+/// (issue #3701), the edge stage reads which sheets make each, before anything is joined, and each
+/// body's are then stitched by themselves. What that refuses is the answer of [`Want::Solid`].
+/// [`Want::Closed`] has the stitch of all the sheets together by then, its edges open there: it is
+/// the answer where the bodies are refused, and names what refused them ([`StitchReport::flush`]).
 fn stitched_on(
     sheets: &[&Brep],
     want: Want,
-    (gap, seams): (Option<f64>, Option<&[Seam]>),
+    along: (Option<f64>, Option<&[Seam]>),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Stitched, EdgeNames), StitchError> {
+    let mark = cx.scratch.owed_mark();
+    let (flush, open) = match stitched_by(sheets, want, along, Bodies::Ask, budget, cx)? {
+        Made::Stitched(s) => return Ok(*s),
+        Made::Bodies(flush, open) => (flush, open),
+    };
+    // what the reading noted and no body took is of no result
+    drop(cx.scratch.take_owed(mark));
+    let known = Bodies::Known(&flush);
+    // a file's bodies keep their hollows on a wall here too
+    let each = if want == Want::AsSaved {
+        want
+    } else {
+        Want::Solid
+    };
+    let refused = match stitched_by(sheets, each, along, known, budget, cx) {
+        Ok(Made::Stitched(s)) => return Ok(*s),
+        Ok(Made::Bodies(..)) => return Err(StitchError::Defect(StitchDefect::Draft)),
+        // a budget or a stop says nothing of the bodies, and a failure of ours is told
+        Err(
+            e @ (StitchError::Exhausted { .. } | StitchError::Cancelled | StitchError::Defect(_)),
+        ) => return Err(e),
+        Err(e) => e,
+    };
+    match open {
+        Some(mut s) => {
+            drop(cx.scratch.take_owed(mark));
+            s.0.report.flush = Some(Box::new(refused));
+            s.0.done.report.work = budget.used();
+            Ok(*s)
+        }
+        None => Err(refused),
+    }
+}
+
+/// What [`stitched_by`] is told of the bodies the sheets make.
+#[derive(Clone, Copy)]
+enum Bodies<'a> {
+    /// Nothing: it reads them where a line needs it ([`Made::Bodies`]).
+    Ask,
+    /// The bodies read: only sheets of one are joined.
+    Known(&'a Flush),
+}
+
+/// What [`stitched_by`] made.
+enum Made {
+    Stitched(Box<(Stitched, EdgeNames)>),
+    /// The bodies read, and for [`Want::Closed`] the stitch of all the sheets together, where it
+    /// is not refused. [`Want::Solid`] would refuse that one for its open edges: it is not made.
+    Bodies(Flush, Option<Box<(Stitched, EdgeNames)>>),
+}
+
+/// One pass of [`stitched_on`].
+fn stitched_by(
+    sheets: &[&Brep],
+    want: Want,
+    along: (Option<f64>, Option<&[Seam]>),
+    bodies: Bodies<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Made, StitchError> {
+    let mut flush = None;
+    let made = pass(sheets, want, along, (bodies, &mut flush), budget, cx);
+    let Some(flush) = flush else {
+        return made.and_then(|s| {
+            s.map(Made::Stitched)
+                .ok_or(StitchError::Defect(StitchDefect::Draft))
+        });
+    };
+    match made {
+        Ok(s) => Ok(Made::Bodies(flush, s)),
+        Err(
+            e @ (StitchError::Exhausted { .. } | StitchError::Cancelled | StitchError::Defect(_)),
+        ) => Err(e),
+        // The bodies by themselves may do what all the sheets together do not.
+        Err(_) => Ok(Made::Bodies(flush, None)),
+    }
+}
+
+/// [`stitched_by`]'s stitch, with the bodies it read put in `read`; `None` where they are read and
+/// [`Want::Solid`] is asked for.
+fn pass(
+    sheets: &[&Brep],
+    want: Want,
+    (gap, seams): (Option<f64>, Option<&[Seam]>),
+    (bodies, read): (Bodies<'_>, &mut Option<Flush>),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Box<(Stitched, EdgeNames)>>, StitchError> {
+    let as_saved = want == Want::AsSaved;
+    let want = if as_saved { Want::Solid } else { want };
     let res = cx.doc.resolution();
     let n = same_document(sheets, cx)?;
     // Whether every sheet is a sheet: only then can the result be oriented. A sheet that came
@@ -319,7 +428,7 @@ fn stitched_on(
         let (body, changes) = Draft::new()
             .finish(cx.doc)
             .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?;
-        return Ok((
+        return Ok(Some(Box::new((
             Stitched {
                 done: Done::new(body, changes, Report::empty(budget.used())),
                 report: StitchReport {
@@ -329,10 +438,11 @@ fn stitched_on(
                     left: Vec::new(),
                     removed,
                     inside: Vec::new(),
+                    flush: None,
                 },
             },
             BTreeMap::new(),
-        ));
+        ))));
     }
     let gather = |sheets: &[&Brep]| {
         let mut items = Vec::new();
@@ -345,7 +455,16 @@ fn stitched_on(
         (items, start)
     };
     let (mut items, mut start) = gather(sheets);
+    // Sheets of two bodies share no vertex.
+    let one_body = |items: &[Item], &(i, j): &(usize, usize)| match bodies {
+        Bodies::Known(flush) => {
+            let body = |k: usize| items.get(k).and_then(|it| flush.of.get(it.operand.index()));
+            body(i) == body(j)
+        }
+        Bodies::Ask => true,
+    };
     let mut found = pairs(&items, budget, cx.stop)?;
+    found.retain(|p| one_body(&items, p));
     // Each sheet with a pair of its own is sewn by its own pass first (the 12-06 PF1467
     // ruling): sheet 0's pass is composed into the result's changes like its slivers. The
     // pairs are found once; only a sheet's own pass makes them be found again.
@@ -419,6 +538,7 @@ fn stitched_on(
         (items, start) = gather(sheets);
         if seams.is_none() {
             found = pairs(&items, budget, cx.stop)?;
+            found.retain(|p| one_body(&items, p));
         }
     }
     let mut ix = Index {
@@ -451,10 +571,22 @@ fn stitched_on(
     let mut b = Build::new(sheets, &ix, &groups, first, cx.settings.proofs);
     (b.gap, b.seams) = (gap, met.as_deref());
     b.given_rims = given_rims;
+    b.ask_bodies =
+        (matches!(bodies, Bodies::Ask) && want != Want::Sheets && sheets_only && seams.is_none())
+            .then_some(want);
+    if let Bodies::Known(flush) = bodies {
+        b.bodies_of = Some(flush);
+    }
+    b.on_wall = as_saved.then(Vec::new);
     b.vertices(budget, cx.stop)?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
     b.copy(budget, cx.stop)?;
-    let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised)?;
+    let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised);
+    *read = b.bodies.take();
+    let edges = edges.map_err(|e| b.of_sheets(e, budget, cx.stop))?;
+    if read.is_some() && want == Want::Solid {
+        return Ok(None);
+    }
     let mut identified = identified;
     let mut joined = edges.joined;
     let mut left = edges.left;
@@ -552,13 +684,21 @@ fn stitched_on(
         _ => false,
     };
     let (mut body, changes) = if orient {
-        b.solid(&edges.left, cx, budget)?
+        let made = b.solid(&edges.left, cx, budget);
+        made.map_err(|e| b.of_sheets(e, budget, cx.stop))?
     } else {
         b.face_one_way(*cx.doc, budget, cx.stop)?;
         std::mem::replace(&mut b.draft, Draft::new())
             .finish(cx.doc)
-            .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?
+            .map_err(|u| {
+                let e = StitchError::Defect(StitchDefect::Finish(Box::new(u.cause)));
+                b.of_sheets(e, budget, cx.stop)
+            })?
     };
+    warnings.extend(b.on_wall.iter().flatten().map(|&[own, wall]| Warning {
+        entity: Entity::Face(own),
+        kind: WarningKind::HollowOnWall { wall },
+    }));
     let changes = match first_changes {
         Some(c) => c.then(changes, &body, |o| o),
         None => changes,
@@ -569,7 +709,7 @@ fn stitched_on(
         warnings.sort();
         warnings.dedup();
     }
-    Ok((
+    Ok(Some(Box::new((
         Stitched {
             done: Done::new(
                 body,
@@ -583,10 +723,11 @@ fn stitched_on(
                 left: edges.left,
                 removed,
                 inside,
+                flush: None,
             },
         },
         std::mem::take(&mut b.edge_name),
-    ))
+    ))))
 }
 
 /// The vertices of sheet `s` (operand `operand`) as identification reads them, in id order:
@@ -748,12 +889,21 @@ pub(crate) struct Build<'a> {
     /// A sheet's own pass ([`crate::own`]): one sheet, whose groups are its own vertices,
     /// merged in place, and whose own open edges are joined; nothing is cut.
     pub(crate) own: bool,
+    /// What is wanted, where the edge stage reads the sheets of each body where bodies stand flush
+    /// against each other (`edges/bodies.rs`), and what it read.
+    pub(crate) ask_bodies: Option<Want>,
+    pub(crate) bodies: Option<Flush>,
+    /// The bodies, where they were read before: only sheets of one are joined.
+    pub(crate) bodies_of: Option<&'a Flush>,
     /// The operation's proofs: which arm of a joined pair's reported gap runs
     /// ([`Owed::JoinedGap`](scx_num::cert::Owed::JoinedGap)) and of whether a curved pair
     /// is joined ([`Owed::JoinMatch`](scx_num::cert::Owed::JoinMatch)).
     pub(crate) proofs: Proofs,
     /// The marks of sampled join tests that joined no pair: the body owes them.
     pub(crate) marks: Vec<Mark>,
+    /// Where a hollow that touches the wall it lies in is kept ([`Want::AsSaved`]), a face of each
+    /// such hollow and the wall's face it touches; `None` where one is refused.
+    pub(crate) on_wall: Option<Vec<[FaceId; 2]>>,
 }
 
 /// What [`Build::accuracy`] gives: the warnings, the raises and the report's entries.
@@ -784,8 +934,12 @@ impl<'a> Build<'a> {
             gap: None,
             seams: None,
             own: false,
+            ask_bodies: None,
+            bodies: None,
+            bodies_of: None,
             proofs,
             marks: Vec::new(),
+            on_wall: None,
         }
     }
 }
@@ -1292,6 +1446,95 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_testkit::bodies::{Kind, generate};
+
+    /// A failure of the sheets put together is told at a sheet's own entity: of any face, edge or
+    /// vertex of the draft, the poles' edges too, the sheet named has it, and it is the same one. What
+    /// no sheet has is not told as if one had.
+    #[test]
+    fn a_failure_of_the_result_is_told_at_an_entity_of_a_sheet() {
+        let made = |kind, n| {
+            let draft = generate(kind, 0, n).unwrap().draft;
+            draft.finish(&Document::default()).unwrap().0
+        };
+        let bodies = [
+            made(Kind::QuadSheet, 1),
+            made(Kind::Sphere, 2),
+            made(Kind::Sphere, 3),
+        ];
+        let sheets: Vec<&Brep> = bodies.iter().collect();
+        let (mut items, mut start) = (Vec::new(), Vec::new());
+        for (i, s) in (0..).zip(&sheets) {
+            start.push(items.len());
+            items.extend(sheet_items(s, Operand::from_raw(i), None, 1e-5));
+        }
+        start.push(items.len());
+        let ix = Index {
+            group_of: vec![None; items.len()],
+            items: &items,
+            start: &start,
+        };
+        let mut b = Build::new(&sheets, &ix, &[], sheets[0], Proofs::Prove);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        b.vertices(&mut budget, &stop).unwrap();
+        b.copy(&mut budget, &stop).unwrap();
+
+        let told =
+            |at: Entity| {
+                let cause =
+                    match at {
+                        Entity::Edge(edge) => scx_brep::FinishCause::MissingCurve { edge },
+                        Entity::Face(face) => scx_brep::FinishCause::Structure(
+                            scx_brep::StructureCause::FaceWithoutLoop { face },
+                        ),
+                        Entity::Vertex(vertex) => scx_brep::FinishCause::Structure(
+                            scx_brep::StructureCause::LooseVertex { vertex },
+                        ),
+                        _ => unreachable!(),
+                    };
+                let e = StitchError::Defect(StitchDefect::Finish(Box::new(cause)));
+                b.of_sheets(e, &mut Budget::unlimited(), &Stop::new())
+            };
+        let named = |at: Entity| match told(at) {
+            StitchError::Defect(StitchDefect::Joined { operand, at, .. }) => {
+                (sheets[operand.index()], at)
+            }
+            e => panic!("{at:?}: {e:?}"),
+        };
+        let mut poles = 0;
+        for e in b.draft.edges() {
+            let (sheet, Entity::Edge(at)) = named(Entity::Edge(e.id())) else {
+                panic!("an edge")
+            };
+            let of = sheet.edge(at).unwrap();
+            assert_eq!(Some(&of.geometry().shape), e.shape());
+            assert_eq!(of.start().point(), e.start().unwrap().point());
+            poles += usize::from(e.shape() == Some(&EdgeShape::Collapsed));
+        }
+        assert!(poles > 2, "the spheres' poles");
+        for f in b.draft.faces() {
+            let (sheet, Entity::Face(at)) = named(Entity::Face(f.id())) else {
+                panic!("a face")
+            };
+            assert_eq!(sheet.face(at).unwrap().surface(), f.surface());
+        }
+        for v in b.draft.vertices() {
+            let (sheet, Entity::Vertex(at)) = named(Entity::Vertex(v.id())) else {
+                panic!("a vertex")
+            };
+            assert_eq!(sheet.vertex(at).unwrap().point(), v.point());
+        }
+        for at in [
+            Entity::Face(FaceId::from_raw(9_999)),
+            Entity::Edge(EdgeId::from_raw(9_999)),
+            Entity::Vertex(VertexId::from_raw(9_999)),
+        ] {
+            let e = told(at);
+            assert!(
+                matches!(e, StitchError::Defect(StitchDefect::Finish(_))),
+                "{e:?}"
+            );
+        }
+    }
 
     /// The pole of a sphere of many lunes holds an edge for each side of each, used by both its faces, and
     /// one of no length for each lune, which starts and ends there. Every edge and every use is paid for

@@ -73,7 +73,12 @@ impl Reach {
     }
 
     /// Whether the step changed a face that `f`, one of the body blended, went to before it.
-    fn cut(&self, f: FaceId, budget: &mut Budget, stop: &Stop) -> Result<bool, InsertError> {
+    pub(super) fn cut(
+        &self,
+        f: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
         pay(budget, stop)?;
         let Some(before) = &self.before else {
             return Ok(self.changed.contains(&f));

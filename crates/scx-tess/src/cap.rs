@@ -279,11 +279,6 @@ fn in_or_on(poly: &[Point2], q: Point2) -> bool {
     inside
 }
 
-/// The distance from `p` to the segment from `a` to `b`.
-pub(crate) fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
-}
-
 /// The inner points of a ring, `uv` and place (the pin's `cap_ring`): the line in `uv` from
 /// `a` to `b` round `pole`, divided evenly by its turn round the pole in space (`turn` in all)
 /// into [`ring_segments`] for the angle `min`, then fewer while two neighbours fall short of it
@@ -363,7 +358,7 @@ fn cap_ring(
             let [x, y] = w else { return false };
             [0.25, 0.5, 0.75].iter().any(|f| {
                 let p = on_line(surface, a, b, x.0 + f * (y.0 - x.0)).1;
-                to_segment(p, x.2, y.2) > chord
+                scx_num::line::distance_to_segment(p, x.2, y.2) > chord
             })
         });
         if !sags || n >= MOST_SEGMENTS {

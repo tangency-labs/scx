@@ -3,12 +3,14 @@
 //! body is not built.
 
 use core::fmt;
-use scx_brep::op::Outcome;
+use scx_brep::op::{Outcome, Warning, WarningKind};
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_boolean::BooleanError;
 use scx_brep::{
-    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull,
+    Brep, Changes, EdgeId, Entity, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull,
     TransformError, VertexId,
 };
 use scx_check::{CheckError, Findings};
@@ -25,7 +27,11 @@ use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
-use crate::{CurveSet, GapKind, Imported, Raise, SolidOrSheet};
+use crate::places::{NOT_OF_0_8, OldFace, OldFaces, Unresolved};
+use crate::{
+    BodySource, CurveSet, FaceOrigin, GapKind, ImportWarning, Imported, ImportedBody, Numbering,
+    Raise, SolidOrSheet,
+};
 
 /// What the analytic build leaves to a later task, by name (research 74 analytic first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,9 +258,10 @@ pub enum BuildError {
     },
     /// An edge whose vertices are the same point of a curve that does not close, or two
     /// vertices at the same parameter of one: an edge of no length. Also a `POLY_LOOP` of
-    /// fewer than three points or with a side of no length.
+    /// fewer than three points or with a side of no length, and a `FACE` whose polygons have no
+    /// area to give it a plane, or next to none.
     Degenerate {
-        /// The `EDGE_CURVE` (or the `POLY_LOOP`).
+        /// The `EDGE_CURVE` (or the `POLY_LOOP`, or the `FACE`).
         edge: u64,
     },
     /// A gap the search did not decide: the body is not built rather than built on a
@@ -720,7 +727,8 @@ impl std::error::Error for AreaFault {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DirectrixFault {
-    /// The path is not a chain of lines and circular arcs or a supported single curve for a solid disc.
+    /// The path is not all of curves that a disc is swept along: lines, circular arcs, parts of an ellipse
+    /// or of a parabola, and splines of degree 2 or 3.
     Kind,
     /// It has a corner where this curve of it starts: its direction turns there by this angle, in
     /// radians.
@@ -728,6 +736,13 @@ pub enum DirectrixFault {
     /// The disc reaches the minimum radius of curvature (mm) of a smooth path, or goes past
     /// the centre of an arc (up to it in half a turn or more).
     Tight(f64),
+    /// The wall passed the distance bound, but freedom from folds was not proved.
+    FoldUndecided {
+        /// Smallest radius of curvature (mm) found at the stations of this run.
+        bend: f64,
+        /// Parameter of the run at that station.
+        parameter: f64,
+    },
     /// The swept wall could not be bounded within the allowed distance.
     Wall,
     /// The parameters that the disc is swept between are not all on it, or are more than a whole
@@ -744,9 +759,12 @@ impl DirectrixFault {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Kind => ErrorKind::Unsupported,
-            Self::Corner(_) | Self::Tight(_) | Self::Wall | Self::Outside | Self::Unsure => {
-                ErrorKind::Refused
-            }
+            Self::Corner(_)
+            | Self::Tight(_)
+            | Self::FoldUndecided { .. }
+            | Self::Wall
+            | Self::Outside
+            | Self::Unsure => ErrorKind::Refused,
         }
     }
 
@@ -757,6 +775,7 @@ impl DirectrixFault {
             Self::Kind => "step_directrix_kind",
             Self::Corner(_) => "step_directrix_corner",
             Self::Tight(_) => "step_directrix_tight",
+            Self::FoldUndecided { .. } => "step_directrix_fold_undecided",
             Self::Wall => "step_directrix_wall",
             Self::Outside => "step_directrix_outside",
             Self::Unsure => "step_directrix_unsure",
@@ -768,7 +787,7 @@ impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kind => f.write_str(
-                "expected lines and circular arcs, or a full ellipse, one piece of a parabola or one piece of a cubic for a solid disc",
+                "expected a path of lines, circular arcs, parts of an ellipse or of a parabola, and splines of degree 2 or 3",
             ),
             Self::Corner(angle) => write!(
                 f,
@@ -780,6 +799,10 @@ impl fmt::Display for DirectrixFault {
                     "the disc reaches or exceeds the path’s radius of curvature of {radius} mm"
                 )
             }
+            Self::FoldUndecided { bend, parameter } => write!(
+                f,
+                "could not rule out a fold at the tightest sampled bend (radius {bend} mm at parameter {parameter})"
+            ),
             Self::Wall => f.write_str(
                 "the distance to the true swept wall could not be bounded within tolerance",
             ),
@@ -981,19 +1004,32 @@ impl fmt::Display for Apart {
     }
 }
 
-/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]).
+/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]), or
+/// a solid's void not found to be one ([`Note::VoidNotInside`]), or two of them not to go together
+/// ([`Note::VoidsNotApart`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HollowDoubt {
-    /// It lies in a solid and faces outward, as a solid does.
+    /// It lies in a solid and faces outward, as a solid does; of two voids, in the other, and faces
+    /// the other way, or the file has one of them both ways round
+    /// ([`Note::RepeatedVoidLeftOut`]): it may be meant as material.
     FacesOutward,
     /// It lies in a shell that faces inward itself: which of the two is material is not said.
     AroundFacesInward,
     /// It lies in a shell whose own place is not told ([`Note::ClosedShellWithin`] names that one
-    /// too): what it would be rests on what that one is.
+    /// too, and [`Note::VoidNotInside`] a void): what it would be rests on what that one is. Of two
+    /// voids that face the same way, also where what the inner one is rests on a third that faces
+    /// the other way and is round it, crosses it or was not told to be clear of it.
     AroundUntold,
-    /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
+    /// It meets the other shell: it touches the solid's faces from inside, or the two cross. Two
+    /// voids cross, or have faces that lie on each other in part.
     Meets,
+    /// Two voids lie beside each other and touch. Each takes its own space from the solid, so the
+    /// volume is right, but the wall between them has no thickness there. The Full check finds
+    /// the place, unless it is an edge both have, which is made one ([`Note::CopiesJoined`]).
+    Touches,
+    /// It lies round the other shell: a void that holds the solid's outer shell.
+    Around,
     /// Whether it lies in the other shell, or crosses it, was not settled.
     Open,
 }
@@ -1071,7 +1107,8 @@ pub enum Note {
     /// A straight edge (a line, or a B-spline whose control points lie on one line within
     /// the allowance) whose vertices both lie far off it: read as the segment between its
     /// vertices (the pin's "edges whose vertices lie off their curve read as the segment
-    /// between them", #26236).
+    /// between them", #26236). Or an edge from the end of a curve that closes only within the
+    /// allowance to its start, over the gap the curve leaves.
     SegmentBetweenVertices {
         /// The `EDGE_CURVE`.
         edge: u64,
@@ -1212,7 +1249,7 @@ pub enum Note {
         moved: f64,
     },
     /// The face's surface was written as another kind and is built as the quadric it is
-    /// within the body's allowance ([`Built::recognized`] holds the surface).
+    /// within the resolution, whatever the file's accuracy ([`Built::recognized`] holds the surface).
     Recognized {
         /// The face.
         face: u64,
@@ -1315,6 +1352,19 @@ pub enum Note {
         /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one).
         vertices: [u64; 2],
     },
+    /// With gaps closed: two vertices of a face within the allowance of each other cut a closed curve
+    /// into two pieces, and which of them is no edge is not proved (one at most twice as long as the
+    /// two are apart, and the other not). Made one, an edge between them would be the whole curve, so
+    /// they stay two, and their edges stay as the file trims them.
+    EndsKeptApart {
+        /// The first `EDGE_CURVE` between them, by entity number.
+        edge: u64,
+        /// Its two `VERTEX_POINT`s, the lower entity number first.
+        vertices: [u64; 2],
+        /// How far apart they are (mm). The faces are sewn at no more than half of it, so a gap
+        /// wider than that stays open.
+        apart: f64,
+    },
     /// The edge's certified length is no more than the accuracy its certified gap from its
     /// faces records (row PF2030): it is no edge at that accuracy (a body's finish refuses an
     /// edge no longer than its reach), so, as [`Note::EdgeCollapsed`] at the zone, its two
@@ -1387,11 +1437,14 @@ pub enum Note {
     },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
-    /// within the zone of each other, made one edge, so the faces either side of it meet.
+    /// within the zone of each other, made one edge, so the faces either side of it meet. Where
+    /// one of its long edges runs along all the others, one after another, that edge is left out
+    /// and they stand for it.
     SliverDropped {
         /// The face.
         face: u64,
-        /// The pairs of long edges made one (none for a face of short edges alone).
+        /// The pairs of long edges made one (none for a face of short edges alone), or the
+        /// edges that stand for the one they run along.
         pairs: usize,
     },
     /// The face is two edges between the same two vertices that run alongside each other
@@ -1429,8 +1482,8 @@ pub enum Note {
     },
     /// The face is a wall no wider than the file's allowance (the pin's
     /// `drop_hairpin_faces`, solidcore#3292): one loop whose two open edges are one curve over
-    /// one interval between the same two vertices, its other edges closed and proved within
-    /// the allowance of their vertex. It is left out, its closed edges left out of every other
+    /// one interval between the same two vertices, one of them at least used by another loop,
+    /// its other edges closed and proved within the allowance of their vertex. It is left out, its closed edges left out of every other
     /// loop, and its two sides made one edge (counted in the pin's "walls no wider than ...
     /// left out").
     HairpinDropped {
@@ -1504,6 +1557,79 @@ pub enum Note {
         /// The void's shell.
         shell: u64,
     },
+    /// The void lies wholly outside the solid it is listed for: neither shell is in the other, and
+    /// they keep clear of each other. It bounds no hollow of it and is left out.
+    OutsideVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+    },
+    /// The void is not one the solid can have, or was not told to be: it is kept as the file has it,
+    /// and its volume taken from the solid's, so this is possibly a wrong body. A void whose place
+    /// was not asked for want of budget is counted in [`Note::VoidsNotPlaced`] instead.
+    VoidNotInside {
+        /// The void's shell.
+        shell: u64,
+        /// The outer shell it was held against.
+        outer: u64,
+        /// What is wrong with it: [`HollowDoubt::Meets`], [`HollowDoubt::Around`] or
+        /// [`HollowDoubt::Open`].
+        why: HollowDoubt,
+    },
+    /// The void has the faces of one listed before it: the same void, listed again. It counts once,
+    /// and this one is left out. Where the file has it both ways round, which way it faces is not
+    /// said: no void is left out for lying in it, nor it for lying in another
+    /// ([`HollowDoubt::FacesOutward`]).
+    RepeatedVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+        /// The shell of the first one, the same number where the file lists one shell twice. It
+        /// stands for both: kept, unless a note of its own leaves it out.
+        first: u64,
+        /// Whether this one faces the other way than the first, or a face of it does.
+        turned: bool,
+    },
+    /// The void lies wholly in the space of another void of the solid, facing the way that one does,
+    /// and no void that faces the other way is round it or meets it: that space is empty already, and
+    /// it is left out.
+    VoidInVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+        /// The shell of the void it lies in.
+        around: u64,
+    },
+    /// Two voids of the solid are not apart from each other, or were not told to be. They are kept as
+    /// the file has them, and a space that lies in both is taken from the solid's volume twice: but
+    /// for [`HollowDoubt::Touches`], this is possibly a wrong body.
+    VoidsNotApart {
+        /// The one void's shell, the inner one where one lies in the other.
+        shell: u64,
+        /// The other's.
+        other: u64,
+        /// What is wrong with them: [`HollowDoubt::Touches`], [`HollowDoubt::Meets`],
+        /// [`HollowDoubt::FacesOutward`], [`HollowDoubt::AroundUntold`] or [`HollowDoubt::Open`].
+        why: HollowDoubt,
+    },
+    /// The part of the budget set aside for asking whether the solid's voids lie in it, and apart
+    /// from each other, did not suffice to place all of them. The rest are kept as the file has
+    /// them, and one that lies outside the solid takes its volume from the solid's, a space in two
+    /// of them twice: possibly a wrong body. More budget can place more.
+    VoidsNotPlaced {
+        /// The solid's outer shell.
+        outer: u64,
+        /// How many of its voids were not placed, to the solid or to another of them.
+        voids: usize,
+    },
+    /// The solid was closed by its gaps ([`build_closing_gaps`](crate::build_closing_gaps)), and
+    /// whether its voids lie in it, and in no other void, was not asked: a solid sewn from its faces
+    /// does not get that check, on any budget. A void in the solid and in no other is one all the
+    /// same. One that lies outside the solid or in another void became a solid of its own, which
+    /// adds its volume: the body then has more than one solid region, and is possibly wrong.
+    VoidsNotHeld {
+        /// The solid's outer shell.
+        outer: u64,
+        /// How many voids it has.
+        voids: usize,
+    },
     /// The solid's voids are triangles each written twice, and some reach outside its outer
     /// shell, so they bound no cavity: the body is a sheet of the outer shell's triangles and
     /// one copy of each of the outside voids' triangles, each a face on edges and vertices of
@@ -1522,6 +1648,16 @@ pub enum Note {
         body: u64,
         /// The faces refused alone and left out.
         left_out: usize,
+    },
+    /// The gaps of an open surface model could not be closed: it is the sheet as the file wrote it,
+    /// its faces not joined. [`Built::unsewn`] holds why. A sewing that was stopped or whose budget
+    /// ran out is never told so: the body is refused, as [`BuildError::Cancelled`] or
+    /// [`BuildError::Exhausted`].
+    NotSewn {
+        /// The body.
+        body: u64,
+        /// The face the refusal is at; `None` where it names none.
+        face: Option<u64>,
     },
     /// A raise past `MAX_ACCURACY_RATIO` of the resolution: made, but the entity is
     /// coarser than the kernel's accuracy policy keeps.
@@ -1543,6 +1679,20 @@ pub enum Note {
         gap: f64,
         /// The body's box diagonal, in millimetres.
         size: f64,
+    },
+    /// A hollow of the solid touches the wall it lies in, over an area, in a line or in a point,
+    /// within the contact tolerance, so a gap smaller than that counts too: it is open to the outside
+    /// there and the wall has no thickness. The faces were sewn ([`Built::stitch`]) and the hollow
+    /// kept as the file has it; the volume is right. A stitch or a Boolean of the caller's makes no
+    /// such body. One each such hollow; the import's report says
+    /// it too ([`ImportWarning::HollowOnWall`]), as do the body's
+    /// [`warnings`](scx_brep::op::Outcome::warnings) where [`Built::faces`] has both faces: not of
+    /// a body the file makes of others, which may have lost the hollow again.
+    HollowOnWall {
+        /// A face of the hollow that touches; `None` where no face of the file is known for it.
+        face: Option<u64>,
+        /// The wall's face it touches there, as above.
+        wall: Option<u64>,
     },
     /// The import check found faults and the import-time heal ([`ReadOptions::heal`]) left
     /// fewer: the body is the healed one.
@@ -1594,6 +1744,26 @@ impl Recognition {
     }
 }
 
+/// What [`build_bodies`](crate::build_bodies) makes of one body of the read.
+#[derive(Debug)]
+pub struct BuiltBodies<'a> {
+    /// Each body, planned, and what was built of it: the body asked for, or one for each closed
+    /// shell that touches the others, in the order of the model's list.
+    pub bodies: Vec<(Cow<'a, ImportedBody>, Result<Built, BuildError>)>,
+    /// Where there are several, [`ImportWarning::ClosedShellsApart`], as they may hold the same
+    /// space twice, and a [`ImportWarning::ShellLeftOut`] for each shell that is in none.
+    pub warnings: Vec<ImportWarning>,
+}
+
+impl<'a> BuiltBodies<'a> {
+    pub(crate) fn one(body: &'a ImportedBody, made: Result<Built, BuildError>) -> Self {
+        Self {
+            bodies: vec![(Cow::Borrowed(body), made)],
+            warnings: Vec::new(),
+        }
+    }
+}
+
 /// One body built.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -1637,7 +1807,8 @@ pub struct Built {
     /// Each `VERTEX_POINT` and its vertex, in the order first used.
     pub vertices: Vec<(u64, VertexId)>,
     /// What closing gaps joined, cut and left (SP4); `None` for a body built as the file
-    /// wrote it. A stitched body's [`edges`](Built::edges) and [`vertices`](Built::vertices)
+    /// wrote it. Whether the voids of a solid so closed are voids of it was not asked
+    /// ([`Note::VoidsNotHeld`]). A stitched body's [`edges`](Built::edges) and [`vertices`](Built::vertices)
     /// list each file entity once for every entity of the body that stands for it: each
     /// face was built on its own, so an entity two faces share has one copy per face, and
     /// the stitch merged the copies (the survivor is listed for each file entity it took
@@ -1648,6 +1819,151 @@ pub struct Built {
     /// [`build_as_surfaces`](crate::build_as_surfaces)); `None` for a body built as the file
     /// wrote it.
     pub surfaces: Option<AsSurfaces>,
+    /// Why the gaps of an open surface model could not be closed
+    /// ([`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps)): the body is the sheet as the
+    /// file wrote it, with a [`Note::NotSewn`] that names the face. `None` where they were closed, and
+    /// where that wasn't asked. Never a stop or a budget that ran out: those refuse the body.
+    pub unsewn: Option<Box<BuildError>>,
+    /// The face before each one whose number is unused ([`Self::face_numbers`]), `None` for the
+    /// first of the body: in the order of the ids.
+    pub(crate) unused_numbers: Vec<Option<FaceId>>,
+    /// Whether a rule that came after 0.8.0 had a part in the body.
+    pub(crate) read_since_0_8: bool,
+    /// Whether a curve or surface asked for was nested past the reader's limit.
+    pub(crate) met_nesting_limit: bool,
+    /// Which faces 0.8.0 numbered ([`Self::face_of_0_8`]).
+    pub(crate) old_faces: OldFaces,
+    /// Where the body stands in the file's lists: its numbers, and the rule they are given by.
+    pub source: Arc<BodySource>,
+    /// The face the file lists that each face came of ([`Self::source_faces`]): one for each it has
+    /// a share of.
+    pub(crate) origins: Vec<FaceOrigin>,
+    /// The places of the listed faces the import-time heal changed.
+    pub(crate) healed: BTreeSet<usize>,
+}
+
+impl Built {
+    /// The number of each face of [`body`](Self::body), in the order of [`Brep::faces`], by the
+    /// rule of [`source`](Self::source): for a caller that keeps a face by its number.
+    /// [`faces`](Self::faces) says which entity of the file each face is.
+    ///
+    /// Under [`Numbering::File`] it is the face's place in the lists of the file's solid or surface
+    /// model, the shells in their order and the faces of each in its order. A face left out, or one
+    /// that does not read, leaves its number unused, and a face listed again is counted again.
+    /// Faces made one have the lowest of their numbers. The pieces of a split face, and walls added
+    /// beside one, are numbered past all of these, so that no other face's number depends on them,
+    /// nor that of a piece on how another face is split; the split face's own number is then
+    /// unused. [`source_faces`](Self::source_faces) says what became of each face the file lists,
+    /// and [`find_face`](Self::find_face) of a number saved. A solid the file gives by its
+    /// construction has no lists: its faces are numbered as they come, and another version may
+    /// number them otherwise.
+    ///
+    /// Under [`Numbering::V0_8`] it is its place in that order, counting also the faces that were
+    /// left out as one edge and a chain of others along it ([`Note::SliverDropped`]) where 0.8.0 had
+    /// them in the body, and those of a void outside its solid ([`Note::OutsideVoidLeftOut`]). Such a
+    /// face leaves its number unused, so the faces after it have the numbers they had in 0.8.0. Not counted are the ones 0.8.0 did not have either: in a sewn body
+    /// ([`stitch`](Self::stitch)), one with no area at all, and the faces left out by the other
+    /// rules. Without an unused number these are 0, 1, 2 and so on. Nothing is said of the numbers
+    /// of other versions.
+    ///
+    /// Some bodies that 0.8.0 refused, and could give as a sheet ([`surfaces`](Self::surfaces)) of
+    /// those of their faces that it could build, are read whole now:
+    ///
+    /// * one with an edge a wide gap off its faces ([`Note::WideGap`]);
+    /// * one with a cone placed from past its apex;
+    /// * one with a `FACE` of polygons, which names no surface, beside other faces;
+    /// * one with a face of no area between an edge and a chain;
+    /// * one with an edge over the gap of a curve that closes only within the allowance;
+    /// * one with a wall of no width along a spline that closes on itself; or
+    /// * one with a face on a scaled `SURFACE_REPLICA`, whose parent is read within another
+    ///   accuracy.
+    ///
+    /// Closed shells of one model that touch were one body, and are a body each.
+    ///
+    /// In all of these each face 0.8.0 gave has its number, and the others come after all of them. So
+    /// it is with a body that is surfaces now. A number is unused where its face is not found again.
+    /// Where it is not known which faces 0.8.0 gave, no face has a number below 1,073,741,824, so that
+    /// a saved one names none.
+    /// [`face_of_0_8`](Self::face_of_0_8) says which it is.
+    #[must_use]
+    pub fn face_numbers(&self) -> Vec<usize> {
+        match self.source.numbering() {
+            Numbering::File => self.numbers_by_file(),
+            Numbering::V0_8 => self.numbers_of_0_8(),
+        }
+    }
+
+    /// The face that 0.8.0 gave the number `number`, under [`Numbering::V0_8`]; `None` under
+    /// [`Numbering::File`], where [`find_face`](Self::find_face) answers.
+    ///
+    /// `number` has to be one that 0.8.0 gave a face of this body, read from the same file with the
+    /// same import settings ([`ReadOptions`](crate::ReadOptions), but for the numbering, and the
+    /// document's and the operation's settings). Whether it was cannot be seen from it: a made-up
+    /// number may name a face too. The numbers that [`face_numbers`](Self::face_numbers) gives to faces
+    /// 0.8.0 did not have name none here.
+    ///
+    /// Only [`OldFace::Face`] is the face saved: for every other answer let the user pick again, and
+    /// don't take the next face or ask under another rule.
+    ///
+    /// Where 0.8.0 did not build the body as this version does, its faces are those the reader's rules of
+    /// 0.8.0 give. A change to the kernel below the reader is not seen.
+    #[must_use]
+    pub fn face_of_0_8(&self, number: usize) -> Option<OldFace> {
+        if self.source.numbering() != Numbering::V0_8 {
+            return None;
+        }
+        let left_out = OldFace::Unresolved(Unresolved::LeftOut);
+        Some(match &self.old_faces {
+            OldFaces::Counted if number < self.body.faces().len() + self.unused_numbers.len() => {
+                let mut numbered = self.body.faces().zip(self.counted());
+                let face = numbered.find(|(_, n)| *n == number);
+                face.map_or(left_out, |(face, _)| OldFace::Face(face.id()))
+            }
+            OldFaces::Unknown(why) if number < NOT_OF_0_8 => OldFace::Unresolved(why.clone()),
+            OldFaces::Given { count, faces } if number < *count => {
+                faces.get(&number).cloned().unwrap_or(left_out)
+            }
+            _ => OldFace::None,
+        })
+    }
+
+    /// [`face_numbers`](Self::face_numbers) under [`Numbering::V0_8`].
+    fn numbers_of_0_8(&self) -> Vec<usize> {
+        let (of, first) = match &self.old_faces {
+            OldFaces::Counted => return self.counted(),
+            OldFaces::Unknown(_) => (BTreeMap::new(), NOT_OF_0_8),
+            OldFaces::Given { count, faces } => {
+                let of = faces.iter().filter_map(|(&number, f)| match f {
+                    OldFace::Face(face) => Some((*face, number)),
+                    _ => None,
+                });
+                (of.collect(), *count)
+            }
+        };
+        let mut others = first..;
+        (self.body.faces())
+            .filter_map(|f| of.get(&f.id()).copied().or_else(|| others.next()))
+            .collect()
+    }
+
+    /// [`numbers_of_0_8`](Self::numbers_of_0_8) of a body 0.8.0 read with the same faces, but for
+    /// those left out.
+    fn counted(&self) -> Vec<usize> {
+        let mut unused = self.unused_numbers.iter().peekable();
+        let mut next = 0;
+        let mut numbers = Vec::with_capacity(self.body.faces().len());
+        for face in self.body.faces() {
+            while unused
+                .next_if(|before| before.is_none_or(|b| b < face.id()))
+                .is_some()
+            {
+                next += 1;
+            }
+            numbers.push(next);
+            next += 1;
+        }
+        numbers
+    }
 }
 
 /// The construction a file gives a body by ([`Built::source_solid`]).
@@ -1693,10 +2009,35 @@ impl Outcome for Built {
         Cow::Owned(Changes::made(&self.body))
     }
 
-    /// Made from nothing, so nothing to say but the body's own Sampled and Decided records
-    /// ([`marked`](scx_brep::op::marked)), read when asked.
-    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
-        Cow::Owned(scx_brep::op::marked(Vec::new(), &self.body))
+    /// The hollows kept on the wall they lie in ([`Note::HollowOnWall`]), and, the body being made
+    /// from nothing, its own Sampled and Decided records ([`marked`](scx_brep::op::marked)), read
+    /// when asked. Of a face the build split, its first piece is named. A body the file makes of
+    /// others (a `SOLID_REPLICA`, a `BOOLEAN_RESULT`) lists no faces of the file, so of a hollow in
+    /// one of those the note and the import's report tell alone.
+    fn warnings(&self) -> Cow<'_, [Warning]> {
+        let on: Vec<[u64; 2]> = self
+            .notes
+            .iter()
+            .filter_map(|n| match *n {
+                Note::HollowOnWall { face, wall } => Some([face?, wall?]),
+                _ => None,
+            })
+            .collect();
+        let mut first: BTreeMap<u64, FaceId> = BTreeMap::new();
+        if !on.is_empty() {
+            for &(entity, f) in &self.faces {
+                first.entry(entity).or_insert(f);
+            }
+        }
+        let said = on.iter().filter_map(|[face, wall]| {
+            Some(Warning {
+                entity: Entity::Face(*first.get(face)?),
+                kind: WarningKind::HollowOnWall {
+                    wall: *first.get(wall)?,
+                },
+            })
+        });
+        Cow::Owned(scx_brep::op::marked(said.collect(), &self.body))
     }
 
     fn into_body(self) -> Brep {

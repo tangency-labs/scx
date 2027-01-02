@@ -288,7 +288,8 @@ fn a_slot_s_corner_past_the_side_of_a_shallower_one_is_shelled() {
 
 /// A ledge of a block asked open, and two pockets that run into one another at an angle beside it. The filling of
 /// the pockets grows with its cap standing, in stages; one of its corners runs along a slope that cuts a rim, and
-/// an edge elsewhere has turned round, which takes nothing from it (once refused for that).
+/// an edge elsewhere has turned round, which takes nothing from it (once refused for that). With the ledge 2 under
+/// the block's top, a wall of 2.5 passes the opening there, and is whole all the same (row `PF14065`); one of 1.9 does not.
 #[test]
 fn a_filling_whose_corner_runs_along_a_slope_is_grown_in_stages() {
     let pocket = |b: &Brep, [x, y, long, wide, turn, floor]: [f64; 6]| {
@@ -310,12 +311,15 @@ fn a_filling_whose_corner_runs_along_a_slope_is_grown_in_stages() {
     let b = pocket(&b, [17., 14., 10., 2., 45., 12.]);
     let b = pocket(&b, [22., 13., 8., 3., 105., 8.]);
     each(&b, &on(&b, 2, 18.), -2.5, |made| {
+        // as with the roof 2 thick beside the opening, 8128.653945, and the half more over what the grown pockets leave
+        // of the strip 2.5 by 19 behind the step, 17.679962 by the areas of the outlines
+        let got = volume(&made.unwrap());
+        assert!((got - 8_137.493_926).abs() < 1e-5, "{got}");
+    });
+    each(&b, &on(&b, 2, 18.), -1.9, |made| {
         let made = made.unwrap();
-        // the same as before the stages, and with them
-        assert!(
-            (volume(&made) - 8_128.653_945).abs() < 1e-5,
-            "{}",
-            volume(&made)
-        );
+        // the block less the pockets grown by the wall, layer by layer, from the areas of their outlines
+        let got = volume(&made);
+        assert!((got - 6_361.897_161_526).abs() < 1e-5, "{got}");
     });
 }

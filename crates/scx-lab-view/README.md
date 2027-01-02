@@ -37,9 +37,10 @@ It is built on egui, eframe and wgpu.
 
 ## How it fits
 
-- Builds on [scx-num](../scx-num/README.md), [scx-nurbs](../scx-nurbs/README.md),
-  [scx-nurbs-surface](../scx-nurbs-surface/README.md), [scx-curve](../scx-curve/README.md),
-  [scx-surface](../scx-surface/README.md), [scx-brep](../scx-brep/README.md),
-  [scx-record](../scx-record/README.md), [scx-tess](../scx-tess/README.md),
-  [scx-lab](../scx-lab/README.md) and [scx-lab-pin](../scx-lab-pin/README.md).
+- Builds on [scx-base](../scx-base/README.md), [scx-num](../scx-num/README.md),
+  [scx-nurbs](../scx-nurbs/README.md), [scx-nurbs-surface](../scx-nurbs-surface/README.md),
+  [scx-curve](../scx-curve/README.md), [scx-surface](../scx-surface/README.md),
+  [scx-brep](../scx-brep/README.md), [scx-record](../scx-record/README.md),
+  [scx-tess](../scx-tess/README.md), [scx-lab](../scx-lab/README.md) and
+  [scx-lab-pin](../scx-lab-pin/README.md).
 - Nothing depends on it.

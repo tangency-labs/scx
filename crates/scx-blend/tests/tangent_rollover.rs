@@ -292,6 +292,10 @@ fn a_round_past_a_strip_a_little_narrower_than_the_rim_names_no_size() {
 /// The largest radius a refusal of the size tells, read off its words; `None` where it tells none.
 fn told_limit(got: Result<Blended, InsertError>) -> Option<f64> {
     let err = got.unwrap_err();
+    // a ball stuck before an open end, whose size told is a resolution under the limit (row PF13459)
+    if let InsertError::TooLarge { fits, .. } = err {
+        return Some(fits);
+    }
     assert!(
         matches!(&err, InsertError::Unrolled { overflow, .. }
             if matches!(**overflow, Overflow::Off { .. })),
@@ -323,12 +327,12 @@ fn a_round_thicker_than_the_part_tells_the_largest_that_fits() {
     let plain = {
         let (got, rim, _) = block(3.0, 2.0, 1.51);
         let most = told_limit(got).unwrap();
-        assert!((most - 1.5).abs() < 1e-9, "{most}");
+        assert!((most - 1.5).abs() < 1.1e-5, "{most}");
         rim
     };
     let leaning = leaning_in();
     let most = told_limit(run(&leaning, edge_at(&leaning, 0.0, 0.0), 1.51)).unwrap();
-    assert!((most - 1.5).abs() < 1e-9, "{most}");
+    assert!((most - 1.5).abs() < 1.1e-5, "{most}");
     // the leaning block less its rim's cut: the two tangents' kite, 2 by 4, less the sector
     let leaning_area = 0.5 * (1.25 + 5.0) * 5.0 - 4.0 * (2.0 - fmath::atan2(2.0, 1.0));
     let plain_area = 30.0 - 4.0 * (1.0 - PI / 4.0);
@@ -355,7 +359,7 @@ fn the_largest_round_told_is_half_the_blocks_width() {
         let took = changed(width - 2.0, 2.0, half - 0.02, false);
         close(vol(&got.done.body), vol(&rim) - L * took);
         let most = told_limit(block(width, 2.0, half + 0.02).0).unwrap();
-        assert!((most - half).abs() < 1e-6, "{width}: {most}");
+        assert!((most - half).abs() < 1.1e-5, "{width}: {most}");
     }
 }
 
@@ -1421,9 +1425,11 @@ fn curved_wall_truth(w: f64, chain: bool, r: f64) -> f64 {
 /// toward both ends (past `|z - 5| > 3.87`), each end its own roll-on piece over the same
 /// seam. Sound, its volume the independent truth [`curved_wall_truth`] and the pin's (pin
 /// probe, blend-roll6: 1750.253148983871). A ball of 1 never rolls (pin 1743.495345179157).
-/// At 1.5 the ball rolls over only the last 0.4 at each end: the pin refuses it ("Unable to
-/// Process Rollover", between sizes it builds, as docs/12
-/// `partial-roll-over-refused-between-built-sizes`) and so does scx, as a rail crossing.
+/// At 1.5 the ball rolls over only the last 0.4 at each end, so that the end face cuts the
+/// section where it starts to: the pin refuses it ("Unable to Process Rollover", between sizes
+/// it builds, as docs/12 `partial-roll-over-refused-between-built-sizes`). Its volume is the
+/// integral of [`curved_wall_truth`] with the balls over a point found from the spine's nearest
+/// one, as a scan of equal steps finds none beside the wall at these sizes (#2724).
 #[test]
 fn a_round_past_a_strip_narrowing_at_both_ends_rolls_on_at_both() {
     let rim = curved_wall_step(4.0, false);
@@ -1441,7 +1447,17 @@ fn a_round_past_a_strip_narrowing_at_both_ends_rolls_on_at_both() {
             "r {r}: {v} vs the pin's {pin}"
         );
     }
-    assert!(run_all(&rim, foot_edges(&rim, 4.0), 1.5).is_err());
+    for (r, truth) in [
+        (1.42, 1_745.790_343_150),
+        (1.5, 1_746.318_339_335),
+        (1.6, 1_747.019_014_673),
+    ] {
+        let got =
+            run_all(&rim, foot_edges(&rim, 4.0), r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound(&got.done.body);
+        let v = vol(&got.done.body);
+        assert!((v - truth).abs() <= 1e-7, "r {r}: {v} vs truth {truth}");
+    }
 }
 
 /// Row `PF1157`'s test gap, a chain rolling part way: [`curved_wall_step`] with the wall a

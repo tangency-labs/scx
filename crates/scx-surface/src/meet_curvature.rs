@@ -37,16 +37,28 @@ pub fn meet_curvature(
     ub: Point2,
     side: [Approach; 2],
 ) -> Option<f64> {
-    let n1 = a.normal(ua, side)?.as_vec();
-    let n2 = b.normal(ub, side)?.as_vec();
+    meet_curvature_on([a, b], [ua, ub], [side; 2])
+}
+
+/// [`meet_curvature`] of two surfaces at their points `at`, each read on its own pieces: `sides[0]`
+/// picks the first's, `sides[1]` the second's. Where both have a crease there, the crossing's arm
+/// may run below a line of the one and above a line of the other.
+#[must_use]
+pub fn meet_curvature_on(
+    [a, b]: [&Surface; 2],
+    [ua, ub]: [Point2; 2],
+    sides: [[Approach; 2]; 2],
+) -> Option<f64> {
+    let n1 = a.normal(ua, sides[0])?.as_vec();
+    let n2 = b.normal(ub, sides[1])?.as_vec();
     let cross = n1.cross(n2);
     let sine = cross.length();
     if !(sine > 0.0 && sine.is_finite()) {
         return None;
     }
     let t = cross / sine;
-    let k1 = a.normal_curvature(ua, side, t)?.along;
-    let k2 = b.normal_curvature(ub, side, t)?.along;
+    let k1 = a.normal_curvature(ua, sides[0], t)?.along;
+    let k2 = b.normal_curvature(ub, sides[1], t)?.along;
     let c = n1.dot(n2);
     let square = (k1 * k1 + k2 * k2 - 2.0 * c * k1 * k2) / (sine * sine);
     (square >= 0.0 && square.is_finite()).then(|| square.sqrt())

@@ -12,15 +12,17 @@
 //! The reader takes only that spelling: a sign, a leading zero, a longer digit string for
 //! the same `f64`, a second space or a missing newline is
 //! [`BadToken`](ReadCause::BadToken). So each value has one text, `write(read(t)) == t` for
-//! every `t` that reads, and binary → text → binary gives the same bytes.
+//! every `t` of the current version that reads, and binary → text → binary gives the same bytes.
 
 use core::fmt::{self, Write as _};
 
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::units::Resolution;
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
-use crate::wire::{Magic, Sink, Source, WrittenBy};
+use crate::wire::{Magic, OWED, Sink, Source, WrittenBy};
 
 /// Writes a record's text.
 #[derive(Debug, Clone)]
@@ -111,6 +113,11 @@ impl Sink for TextWriter {
         self.out.push_str(t.name());
     }
 
+    fn owed(&mut self, owed: Owed) {
+        self.start();
+        self.out.push_str(owed.record_word());
+    }
+
     fn depth(&mut self) -> &mut u32 {
         &mut self.depth
     }
@@ -119,6 +126,9 @@ impl Sink for TextWriter {
         self.sep = '\n';
     }
 }
+
+/// Never set: the stop flag of a reader given none.
+static NEVER: Stop = Stop::new();
 
 /// Reads a record from its text.
 #[derive(Debug, Clone)]
@@ -130,6 +140,8 @@ pub struct TextReader<'a> {
     by: WrittenBy,
     resolution: Resolution,
     depth: u32,
+    budget: Budget,
+    stop: &'a Stop,
 }
 
 impl<'a> TextReader<'a> {
@@ -144,6 +156,8 @@ impl<'a> TextReader<'a> {
             by: WrittenBy::Unstated,
             resolution: Resolution::DEFAULT,
             depth: 0,
+            budget: Budget::unlimited(),
+            stop: &NEVER,
         }
     }
 
@@ -151,6 +165,17 @@ impl<'a> TextReader<'a> {
     #[must_use]
     pub const fn written_by(mut self, by: WrittenBy) -> Self {
         self.by = by;
+        self
+    }
+
+    /// The same reader, whose proofs and fits work within `budget` and end when `stop` is set.
+    /// Not yet within the budget nor ended by `stop`: path sweeps, tapered walls and the
+    /// check of a stored blend net ([`scx_surface::blend::BlendNet::from_parts`]). Reading the
+    /// numbers themselves charges nothing and does not look at `stop`.
+    #[must_use]
+    pub const fn within(mut self, budget: Budget, stop: &'a Stop) -> Self {
+        self.budget = budget;
+        self.stop = stop;
         self
     }
 
@@ -225,6 +250,10 @@ impl fmt::Write for Same<'_> {
 }
 
 impl Source for TextReader<'_> {
+    fn work(&mut self) -> (&mut Budget, &Stop) {
+        (&mut self.budget, self.stop)
+    }
+
     /// The offset of the next word: past its separator, or the text's end where the text
     /// stops with no separator (a text cut after a word, as a version of two digits cut
     /// after its first).
@@ -306,6 +335,12 @@ impl Source for TextReader<'_> {
                 },
             )
         })
+    }
+
+    fn owed(&mut self) -> Result<Owed, ReadError> {
+        let (at, word) = self.word(OWED)?;
+        Owed::from_record_word(word)
+            .ok_or_else(|| ReadError::new(at, ReadCause::BadToken { expected: OWED }))
     }
 
     fn depth(&mut self) -> &mut u32 {

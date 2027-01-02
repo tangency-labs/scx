@@ -19,10 +19,11 @@
 )]
 
 use core::f64::consts::PI;
-use scx_brep::Brep;
-use scx_brep::op::Scratch;
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{acos, cos, sin};
 use scx_offset::{Join, OffsetError, offset_sheet};
 use scx_planar::{Segment, Sense};
@@ -214,6 +215,30 @@ fn a_pockets_round_corners_grown_past_their_radius() {
     );
     let o = grown(&x, d).unwrap_or_else(|e| panic!("pocket: {e:?}"));
     assert_cornered("pocket", &o, want, rho, d, 4);
+}
+
+/// The pocket grown by 3 on budgets from a unit up, each a twentieth more, until one builds it: every one before
+/// says that it is spent, and none that a corner collapses, the join's answer without the corners' own build.
+#[test]
+fn a_pockets_round_corners_short_of_budget_say_so() {
+    let x = cut(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &rounded_rect(10.0, 30.0, 8.0, 22.0, 2.0, 4.0, 7.0),
+    );
+    let whole = vol(&grown(&x, 3.0).unwrap());
+    let doc = Document::default();
+    let (mut limit, mut spent) = (1, 0);
+    let body = loop {
+        let mut short = PlainCx::with_budget(limit);
+        match offset_sheet(&x, mm(3.0), Join::Round, &mut short.cx(&doc)) {
+            Ok(done) => break done.body,
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+        }
+        spent += 1;
+        limit += 1 + limit / 20;
+    };
+    assert!(spent > 40, "{spent}");
+    assert_eq!(vol(&body).to_bits(), whole.to_bits());
 }
 
 /// The pocket grown by exactly its corners' radius, 2 (row PF4824): the apex `sqrt(d^2 -

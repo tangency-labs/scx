@@ -73,10 +73,10 @@
 //! rule for the corners of a rounded thread alone (`thread_land_end_on_original_turn`: "use this
 //! end instead of a root on another turn").
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::{EdgeShape, FaceId, VertexId};
+use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
@@ -128,8 +128,23 @@ pub(crate) struct Moves {
     /// The surfaces read for a thread's flank, by where each is kept, with what they were read as
     /// ([`super::turned_arc`]).
     pub(super) flanks: BTreeMap<usize, (Surface, Option<Arc<Flank>>)>,
+    /// The rails where a wall runs smoothly into a shell's flat opening ([`super::step`]).
+    pub(super) slid: BTreeMap<EdgeId, super::step::RevArc>,
+    /// The plane of each of a shell's openings, its normal out of the material, once read; `None`
+    /// for one that is not flat.
+    pub(super) flats: BTreeMap<FaceId, Option<(Point3, Vec3)>>,
+    /// How many uses each wall has whose uses were looked through once.
+    pub(super) looked: BTreeMap<FaceId, usize>,
     /// Where the moves point each corner, read once.
     pointed: BTreeMap<(VertexId, [FaceId; 3]), Option<Point3>>,
+    /// The seams whose ends passed each other below a face a hole breaks out of
+    /// ([`super::Work::seam_passes`]), written the other way round for the caller to cut the
+    /// breakout; `None` where the caller cuts none, and such an edge is refused.
+    pub(super) passed: Option<BTreeSet<EdgeId>>,
+    /// Whether a body is offset inward whole, as for a shell's cavity
+    /// ([`super::Offsetting::Body`] with `inset`): an edge whose ends pass each other may stay one,
+    /// turned over ([`super::ear`]).
+    pub(super) inset: bool,
 }
 
 impl Moves {
@@ -138,8 +153,13 @@ impl Moves {
         Self {
             along,
             flanks: BTreeMap::new(),
+            slid: BTreeMap::new(),
+            flats: BTreeMap::new(),
+            looked: BTreeMap::new(),
             places: BTreeMap::new(),
             pointed: BTreeMap::new(),
+            passed: None,
+            inset: false,
         }
     }
 }

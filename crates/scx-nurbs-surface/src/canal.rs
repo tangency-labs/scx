@@ -17,13 +17,14 @@
 
 use core::fmt;
 
-use scx_algo::bernstein::binomial;
+use scx_num::binomial::{bernstein_product, binomial};
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
-use scx_nurbs::bezier::{bezier_spans, split};
+use scx_nurbs::bezier::{bezier_spans, bezier_spans_paid, part};
 use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsCurve};
 
-use crate::bezier::patches;
+use crate::bezier::{patch_at, spans_meeting};
 use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 /// A net's proof that it lies on the canal surface of radius `radius` about `spine`, its
@@ -157,22 +158,6 @@ impl std::error::Error for CanalError {
 /// A homogeneous Bernstein polynomial of one variable: `[x, y, z, w]` coefficients.
 type Bez = Vec<[f64; 4]>;
 
-/// The Bernstein product of `a` (degree `a.len() - 1`) and `b`, coefficient by coefficient:
-/// `c[i + k] += C(p, i) C(q, k) / C(p + q, i + k) a[i] b[k]` (the pin's `BPoly::mul`).
-fn mul(a: &[f64], b: &[f64]) -> Vec<f64> {
-    let (p, q) = (a.len().saturating_sub(1), b.len().saturating_sub(1));
-    let mut c = vec![0.0; p + q + 1];
-    for (i, x) in a.iter().enumerate() {
-        for (k, y) in b.iter().enumerate() {
-            let f = binomial(p, i) * binomial(q, k) / binomial(p + q, i + k);
-            if let Some(slot) = c.get_mut(i + k) {
-                *slot += f * x * y;
-            }
-        }
-    }
-    c
-}
-
 /// The distinct values of a knot vector, in order (the pin's `breaks`).
 fn breaks(knots: &[f64]) -> Vec<f64> {
     let mut b: Vec<f64> = Vec::new();
@@ -184,26 +169,14 @@ fn breaks(knots: &[f64]) -> Vec<f64> {
     b
 }
 
-/// The homogeneous Bezier piece `seg` cut to `[lo, hi]` of its `[0, 1]` (de Casteljau at
-/// `hi`, then the right part at `lo / hi`), reversed when `lo > hi` (the pin's
-/// `sub_segment`).
+/// The homogeneous Bezier piece `seg` cut to `[lo, hi]` of its `[0, 1]` ([`part`]), reversed
+/// when `lo > hi` (the pin's `sub_segment`).
 fn sub_segment(seg: &[[f64; 4]], lo: f64, hi: f64) -> Option<Bez> {
-    let (from, to, reversed) = if lo <= hi {
-        (lo, hi, false)
-    } else {
-        (hi, lo, true)
-    };
-    let mut cut = if to < 1.0 {
-        split(seg, to).ok()?.0
-    } else {
-        seg.to_vec()
-    };
-    if from > 0.0 && to > 0.0 {
-        cut = split(&cut, from / to).ok()?.1;
+    if lo <= hi {
+        return part(seg, [lo, hi]).ok();
     }
-    if reversed {
-        cut.reverse();
-    }
+    let mut cut = part(seg, [hi, lo]).ok()?;
+    cut.reverse();
     Some(cut)
 }
 
@@ -217,23 +190,18 @@ fn spine_piece(segs: &[Bez], spine_breaks: &[f64], map: SpineMap, w0: f64, w1: f
     let span_tol = |s: f64| 8.0 * f64::EPSILON * (map.a.abs() + (map.b * s).abs() + s.abs());
     let (s0, s1) = (map.a + map.b * w0, map.a + map.b * w1);
     let mid = 0.5 * (s0 + s1);
-    let m = spine_breaks.windows(2).position(|w| match w {
-        [ka, kb] => *ka <= mid && mid <= *kb,
-        _ => false,
-    })?;
+    // the first of the pieces that holds `mid`: the breakpoints rise
+    let m = spine_breaks.partition_point(|k| *k < mid).saturating_sub(1);
     let (&ka, &kb, seg) = (spine_breaks.get(m)?, spine_breaks.get(m + 1)?, segs.get(m)?);
+    if !(ka <= mid && mid <= kb) {
+        return None;
+    }
     let local = |s: f64| -> Option<f64> {
         let t = (s - ka) / (kb - ka);
         let slack = span_tol(s) / (kb - ka);
         (t >= -slack && t <= 1.0 + slack).then(|| t.clamp(0.0, 1.0))
     };
-    let (t0, t1) = (local(s0)?, local(s1)?);
-    #[allow(clippy::float_cmp)] // the clamped ends themselves: the whole piece
-    if t0 == 0.0 && t1 == 1.0 {
-        Some(seg.clone())
-    } else {
-        sub_segment(seg, t0, t1)
-    }
+    sub_segment(seg, local(s0)?, local(s1)?)
 }
 
 /// A curve's Bezier pieces, homogeneous and moved by `-o w` (about `o`).
@@ -308,30 +276,58 @@ impl Poly2 {
 /// computing it, `gamma_K` times the size of its terms in the absolute points. A patch whose
 /// span runs over a joint of the spine's pieces, or off the spine, is not on it. On the
 /// canal, the bound in radius the accepted residual gives: `|f| <= m` with `W V >= n` makes
-/// `|d^2 - r^2| <= m / n^2`, so `|d - r| <= m / (n^2 r)`.
+/// `|d^2 - r^2| <= m / n^2`, so `|d - r| <= m / (n^2 r)`. `pay` is asked before the spine is cut
+/// into its pieces ([`bezier_spans_paid`]), for its numbers again before these are moved, for the
+/// net's knots each way before its spans are listed, and before each patch is cut and its residual
+/// made, a unit a coefficient. Its error ends the proof.
 fn lies_on_canal(
     net: &NurbsSurface<3>,
     spine: &NurbsCurve<3>,
     map: SpineMap,
     radius: f64,
+    pay: &mut dyn FnMut(usize) -> Result<(), CanalError>,
 ) -> Result<f64, CanalError> {
     let o = *spine.points().first().ok_or(CanalError::NotPaired)?;
-    let segs = pieces_about(bezier_spans(spine).ok_or(CanalError::NotPaired)?, o);
+    let segs = bezier_spans_paid(spine, pay)?.ok_or(CanalError::NotPaired)?;
+    pay(spine.knots().len() + spine.points().len())?;
+    let segs = pieces_about(segs, o);
     let spine_breaks = breaks(spine.knot_vector().knots());
-    let span_count = |axis| breaks(net.knots(axis)).len().saturating_sub(1);
-    let all = patches(net);
-    if all.len() != span_count(ParamAxis::U) * span_count(ParamAxis::V) {
-        return Err(CanalError::NotPaired);
-    }
+    let mut spans = |axis| {
+        pay(net.knots(axis).len())?;
+        let spans = spans_meeting(net, axis, f64::NEG_INFINITY, f64::INFINITY);
+        if spans.len() != breaks(net.knots(axis)).len().saturating_sub(1) {
+            return Err(CanalError::NotPaired);
+        }
+        Ok(spans)
+    };
+    let (us, vs) = (spans(ParamAxis::U)?, spans(ParamAxis::V)?);
+    let (p, q) = (net.degree(ParamAxis::U), net.degree(ParamAxis::V));
+    let along = if map.along_v {
+        ParamAxis::V
+    } else {
+        ParamAxis::U
+    };
     let mut bound = 0.0_f64;
-    for patch in &all {
-        let (w0, w1) = if map.along_v {
-            (patch.lo.y, patch.hi.y)
-        } else {
-            (patch.lo.x, patch.hi.x)
+    // each patch is cut from the net when its turn comes: a net of high degree has many times its
+    // own points in its patches
+    for (su, sv) in us.iter().flat_map(|&a| vs.iter().map(move |&b| (a, b))) {
+        let at = if map.along_v { sv } else { su };
+        let &[w0, w1] = net
+            .knots(along)
+            .get(at..at + 2)
+            .ok_or(CanalError::NotPaired)?
+        else {
+            return Err(CanalError::NotPaired);
         };
+        // (each of the spine's pieces has the spine's degree)
+        let sd = spine.degree();
+        let (rp, rq) = if map.along_v {
+            (p, q + sd)
+        } else {
+            (p + sd, q)
+        };
+        pay((2 * rp + 1) * (2 * rq + 1))?;
         let piece = spine_piece(&segs, &spine_breaks, map, w0, w1).ok_or(CanalError::NotPaired)?;
-        let sd = piece.len().saturating_sub(1);
         let turn = |k: usize| -> Poly2 {
             let c = piece
                 .iter()
@@ -344,7 +340,7 @@ fn lies_on_canal(
             }
         };
         let (y, v) = ([turn(0), turn(1), turn(2)], turn(3));
-        let (p, q) = patch.degrees;
+        let patch = patch_at(net, su, sv).ok_or(CanalError::NotPaired)?;
         let comp = |k: usize| -> Poly2 {
             let c = patch
                 .net
@@ -407,15 +403,61 @@ impl NurbsSurface<3> {
     /// [`CanalError::NotPaired`] where a patch of the net is not over one piece of the spine;
     /// [`CanalError::Off`] where the net is off the canal.
     pub fn with_proved_canal(
-        mut self,
+        self,
         spine: NurbsCurve<3>,
         map: SpineMap,
         radius: f64,
     ) -> Result<Self, CanalError> {
+        self.proved_on_canal(spine, map, radius, &mut |_| Ok(()))
+    }
+
+    /// [`Self::with_proved_canal`] within `budget`, a unit a coefficient of the residual of each
+    /// patch, for each number the spine is cut into its pieces with and then moved by, and for each
+    /// of the net's knots; ended by `stop`, which is asked first whatever the spine and the radius:
+    /// the same net where both suffice.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_proved_canal`], and [`CanalError::Surface`] with
+    /// [`NurbsSurfaceError::Exhausted`] when `budget` runs out and
+    /// [`NurbsSurfaceError::Stopped`] when `stop` is set: whether the net lies on the canal is
+    /// then not told.
+    pub fn with_proved_canal_within(
+        self,
+        spine: NurbsCurve<3>,
+        map: SpineMap,
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, CanalError> {
+        let mut pay = |n: usize| {
+            stop.check()
+                .map_err(NurbsSurfaceError::Stopped)
+                .and_then(|()| {
+                    budget
+                        .charge(n as u64)
+                        .map_err(NurbsSurfaceError::Exhausted)
+                })
+                .map_err(CanalError::Surface)
+        };
+        pay(0)?;
+        let proved = self.proved_on_canal(spine, map, radius, &mut pay);
+        // a stop set in the last patch's work is no success either
+        pay(0)?;
+        proved
+    }
+
+    fn proved_on_canal(
+        mut self,
+        spine: NurbsCurve<3>,
+        map: SpineMap,
+        radius: f64,
+        pay: &mut dyn FnMut(usize) -> Result<(), CanalError>,
+    ) -> Result<Self, CanalError> {
         if !(radius.is_finite() && radius > 0.0) {
             return Err(CanalError::Radius);
         }
-        let bound = lies_on_canal(&self, &spine, map, radius)?;
+        let bound = lies_on_canal(&self, &spine, map, radius, pay)?;
         self.set_canal(Canal {
             spine,
             map,
@@ -537,7 +579,7 @@ impl NurbsSurface<3> {
             for (bezier, y) in beziers.iter().zip(&pieces) {
                 let ws: Vec<f64> = bezier.iter().map(|c| c.1).collect();
                 let v: Vec<f64> = y.iter().map(|c| c[3]).collect();
-                let wv = mul(&ws, &v);
+                let wv = bernstein_product(&ws, &v);
                 let mut xs: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
                 for (k, x) in xs.iter_mut().enumerate() {
                     let xk: Vec<f64> = bezier
@@ -547,8 +589,8 @@ impl NurbsSurface<3> {
                         })
                         .collect();
                     let yk: Vec<f64> = y.iter().map(|c| c.get(k).copied().unwrap_or(0.0)).collect();
-                    let xv = mul(&xk, &v);
-                    let wy = mul(&ws, &yk);
+                    let xv = bernstein_product(&xk, &v);
+                    let wy = bernstein_product(&ws, &yk);
                     *x = xv
                         .iter()
                         .zip(&wy)

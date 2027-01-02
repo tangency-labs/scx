@@ -29,7 +29,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
 use scx_curve::Curve;
 use scx_make::PatchSide;
-use scx_make::loft::{Loft, LoftEnd, Section, loft, loft_sheet};
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft, loft_sheet};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -81,7 +81,7 @@ fn carved_top() -> (Brep, Vec<scx_brep::FaceId>) {
         .collect();
     let m = loft(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -188,7 +188,7 @@ fn flat(&[x, y, s, z]: &Square) -> Section {
 }
 
 fn lofted(sections: &[Section]) -> Brep {
-    made(sections, &Loft::new())
+    made(sections, &Loft::new(LoftRules::as_saved()))
 }
 
 fn made(sections: &[Section], how: &Loft) -> Brep {
@@ -509,7 +509,10 @@ fn square_ends_are_on_the_chord_length_skin() {
         (LoftEnd::Free, square, 779.1362734236752),
         (square, square, 673.2948596613103),
     ] {
-        let body = made(&sections, &Loft::new().with_ends(start, end));
+        let body = made(
+            &sections,
+            &Loft::new(LoftRules::as_saved()).with_ends(start, end),
+        );
         near(vol(&body), want, 1e-9);
         near(within(&body), want, 1e-9);
     }
@@ -746,8 +749,12 @@ fn off_centre(first: f64, reversed: bool) -> Vec<Section> {
 /// 0.05 of the sections' box across (y 20, z 8 to 32). Its volume.
 fn between_ends(what: &str, sections: &[Section], ends: [f64; 2]) -> f64 {
     let (mut plain, doc) = (PlainCx::new(), Document::default());
-    let m = loft(sections, &Loft::new(), &mut plain.cx(&doc))
-        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let m = loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut plain.cx(&doc),
+    )
+    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
     let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(found.is_clean(), "{what}: {found:?}");
     // the skin ends on the first and last sections' planes (SolidCraft's test at 22d4cd3e4c)

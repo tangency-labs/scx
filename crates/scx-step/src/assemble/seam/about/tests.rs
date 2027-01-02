@@ -287,7 +287,7 @@ fn a_loop_winds_by_its_pieces_ends_followed_along_it() {
 fn loop_pieces(frame: &Perpendicular, uses: &[(&scx_curve::Curve, f64, f64, bool)]) -> Vec<Piece> {
     let mut out = Vec::new();
     for &(c, a, b, forward) in uses {
-        let over = scx_num::extent1d::Extent1d::new(a, b).unwrap_or_else(|| panic!("{a} {b}"));
+        let over = Extent1d::new(a, b).unwrap_or_else(|| panic!("{a} {b}"));
         let form = c.nurbs_form(over).unwrap_or_else(|e| panic!("{e:?}"));
         let mut own = frame.pieces(Some(&form.curve), 1e-6);
         if !forward {

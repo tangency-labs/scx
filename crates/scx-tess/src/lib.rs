@@ -53,6 +53,7 @@ mod chart;
 mod curved;
 mod edge;
 mod face;
+mod fast_jet;
 pub mod form;
 mod grid;
 mod guided;

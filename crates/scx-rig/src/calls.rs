@@ -203,8 +203,12 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", pinched: []"),
     ("opts", ", max_scan_points: None"),
     ("opts", ", tessellated_edges: WiresAndSets"),
+    ("opts", ", numbering: File"),
     ("opts", ", net_goal: Approx"),
     ("opts", ", wedges: []"),
+    ("opts", ", old_ends: []"),
+    ("opts", ", built_on: []"),
+    ("opts", ", rim_corner: AsBefore"),
 ];
 
 /// How a case's replay landed.
@@ -388,6 +392,28 @@ fn at_plate(v: &Value) -> Read<scx_local::AtPlate> {
     v.as_str()
         .and_then(scx_local::AtPlate::from_code)
         .ok_or_else(|| format!("at_plate: {v:?}").into())
+}
+
+/// What a moved face does past the end of one beside it, by the name of the choice. A call taken before there
+/// was one holds that.
+fn past_end(v: &Value) -> Read<scx_local::PastEnd> {
+    if is_null(v) {
+        return Ok(scx_local::PastEnd::AsBefore);
+    }
+    v.as_str()
+        .and_then(|code| scx_local::PastEnd::from_code(Some(code)))
+        .ok_or_else(|| format!("past_end: {v:?}").into())
+}
+
+/// How a wall goes on to a face moved away from it, by the name of the choice. A call taken before there was one went
+/// straight.
+fn walls_on(v: &Value) -> Read<scx_local::WallsOn> {
+    let code = if is_null(v) {
+        None
+    } else {
+        Some(v.as_str().unwrap_or_default())
+    };
+    scx_local::WallsOn::from_code(code).ok_or_else(|| format!("walls_on: {v:?}").into())
 }
 
 fn is_null(v: &Value) -> bool {
@@ -587,7 +613,8 @@ impl Loaded {
     fn blend_args(&self, o: &Value) -> Read<(Vec<scx_blend::BlendAsk>, scx_blend::BlendOptions)> {
         use scx_blend::{
             BlendAsk, BlendOptions, Chamfer, ChamferCorner, ChamfersMeet, EdgeOverflow, EdgeTurn,
-            EndAt, EndStyle, MixedChamfers, Order2Fill, SetBack, Size, TakenWhole, TurnChoice,
+            EndAt, EndStyle, MixedChamfers, Order2Fill, RimCorner, SetBack, Size, TakenWhole,
+            TurnChoice,
         };
         use scx_surface::blend::{NetFit, Rho, Section};
         let mut asks = Vec::new();
@@ -671,6 +698,14 @@ impl Loaded {
                 word(get(p, "mixed_chamfers"), "mixed_chamfers")?,
                 &[MixedChamfers::FillFirst, MixedChamfers::Flat],
                 "mixed_chamfers",
+            )?;
+        }
+        // a call recorded before the choice (row PF13349) has no such option: the default
+        if !is_null(get(p, "rim_corner")) {
+            opts.rim_corner = by_debug(
+                word(get(p, "rim_corner"), "rim_corner")?,
+                &[RimCorner::AsBefore, RimCorner::Ball],
+                "rim_corner",
             )?;
         }
         // a call recorded before the choice (row PF8849) has no such option: the default
@@ -931,15 +966,19 @@ impl Loaded {
                     };
                     asks.push((FaceId::from_raw(id(fv, "face")?), mm(dv, "distance")?));
                 }
-                scx_offset::offset_faces(self.body("body")?, &asks, join(o)?, &mut cx)
+                let past = scx_local::MoveOptions::from(past_end(get(o, "past_end"))?)
+                    .walls_on(walls_on(get(o, "walls_on"))?);
+                scx_offset::offset_faces_with(self.body("body")?, &asks, join(o)?, past, &mut cx)
                     .map(|d| body_answer(d.body))
                     .map_err(|e| by_debug_name!(e))
             }
             Op::MoveFaces => {
                 let by = self.motion(get(o, "motion"))?;
-                let at = at_plate(get(o, "at_plate"))?;
+                let how = scx_local::MoveOptions::from(at_plate(get(o, "at_plate"))?)
+                    .past_end(past_end(get(o, "past_end"))?)
+                    .walls_on(walls_on(get(o, "walls_on"))?);
                 let picks = faces(get(o, "faces"))?;
-                scx_local::move_faces_with(self.body("body")?, &picks, by, at, &mut cx)
+                scx_local::move_faces_with(self.body("body")?, &picks, by, how, &mut cx)
                     .map(|d| body_answer(d.body))
                     .map_err(|e| by_debug_name!(e))
             }
@@ -951,11 +990,15 @@ impl Loaded {
             Op::Check => scx_check::check(self.body("body")?, &mut cx, scope(o)?)
                 .map(|f| findings_answer(&f))
                 .map_err(|e| named!(e)),
-            Op::CheckEdit => {
-                scx_check::check_edit(self.body("body")?, self.body("base")?, &mut cx, scope(o)?)
-                    .map(|f| findings_answer(&f))
-                    .map_err(|e| named!(e))
-            }
+            Op::CheckEdit => scx_check::check_edit(
+                self.body("body")?,
+                self.body("base")?,
+                None,
+                &mut cx,
+                scope(o)?,
+            )
+            .map(|f| findings_answer(&f))
+            .map_err(|e| named!(e)),
             Op::Mass => {
                 let spec = self.mass_spec(o)?;
                 let mut scratch = Scratch::new();
@@ -1435,6 +1478,9 @@ mod tests {
         opts.max_scan_points = Some(8);
         assert!(old.same_debug("opts", &opts).is_err());
         opts.max_scan_points = None;
+        opts.numbering = scx_step::Numbering::V0_8;
+        assert!(old.same_debug("opts", &opts).is_err());
+        opts.numbering = scx_step::Numbering::File;
         opts.closed_models = scx_step::ClosedModels::Surfaces;
         assert!(old.same_debug("opts", &opts).is_err());
     }
@@ -1462,6 +1508,16 @@ mod tests {
             assert_eq!(at_plate(&Value::Text(at.code().into())).unwrap(), at);
         }
         assert!(at_plate(&Value::Text("Stop".into())).is_err());
+    }
+
+    #[test]
+    fn a_move_taken_before_there_was_a_choice_past_an_end_is_as_before() {
+        use scx_local::PastEnd;
+        assert_eq!(past_end(&Value::Null).unwrap(), PastEnd::AsBefore);
+        for past in [PastEnd::Stop, PastEnd::CutThrough, PastEnd::AsBefore] {
+            assert_eq!(past_end(&Value::Text(past.code().into())).unwrap(), past);
+        }
+        assert!(past_end(&Value::Text("cut through".into())).is_err());
     }
 
     /// A recorded blend states the style of its ends (row PF7967); one captured before there was one was

@@ -9,7 +9,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, Fin, FinishCause, GeometryCaus
 use scx_check::{Scope, Undecided, check};
 use scx_curve::{Curve, Curve2};
 use scx_local::{DomeShape, Profile, dome};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Path, PathFrame, Piece, Screw, ScrewAxis, Shape, block, screw, sweep};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -171,7 +171,7 @@ fn pcurves_by_writer() {
     let circle = |r| vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
     let sections =
         [(0.0, 2.0), (3.0, 3.0), (6.0, 2.0)].map(|(z, r)| Section::new(level(z), circle(r)));
-    let barrel = loft(&sections, &Loft::new(), cx).unwrap();
+    let barrel = loft(&sections, &Loft::new(LoftRules::as_saved()), cx).unwrap();
 
     let lid = dome(
         &stock.body,

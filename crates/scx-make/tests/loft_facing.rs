@@ -18,7 +18,7 @@
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, LoftEnd, Section, loft};
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -58,7 +58,7 @@ fn solid(first: &Frame, second: &Frame) -> Mass {
             Section::new(*first, square(2.0)),
             Section::new(*second, square(1.5)),
         ],
-        &Loft::new().with_ends(LoftEnd::Free, LoftEnd::Free),
+        &Loft::new(LoftRules::as_saved()).with_ends(LoftEnd::Free, LoftEnd::Free),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();

@@ -173,10 +173,15 @@ pub(crate) fn split_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
 }
 
 /// The parts of a split, one body each: the lumps behind the tool, then those in front
-/// (each side's by region id); the body whole where a side is empty, as the pin's kernel
-/// `sliced` returns it.
+/// (each side's by region id), then those a sheet does not reach; the body whole where a side is
+/// empty, as the pin's kernel `sliced` returns it.
 fn parts(sides: Sides, cx: &Cx<'_>) -> Result<Outputs, Land> {
-    let Sides { done, front, back } = sides;
+    let Sides {
+        done,
+        front,
+        back,
+        clear,
+    } = sides;
     let work = done.report.work;
     let warnings = done.report.warnings;
     if front.is_empty() || back.is_empty() {
@@ -189,6 +194,7 @@ fn parts(sides: Sides, cx: &Cx<'_>) -> Result<Outputs, Land> {
     let bodies = back
         .iter()
         .chain(&front)
+        .chain(&clear)
         .map(|&r| {
             done.body
                 .part(&[r], cx.doc)

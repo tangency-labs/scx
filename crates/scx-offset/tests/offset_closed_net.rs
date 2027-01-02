@@ -17,6 +17,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -64,6 +65,19 @@ fn perimeter(a: f64, b: f64) -> f64 {
         sum += weight * c2;
     }
     4.0 * a * PI / (2.0 * x) * (1.0 - sum)
+}
+
+/// How far outside the ellipse of semi-axes `a` and `b` about the z axis `p` lies: from its foot
+/// there, found by Newton's method from the ellipse's own angle.
+fn past_the_ellipse(a: f64, b: f64, p: Point3) -> f64 {
+    let mut t = fmath::atan2(p.y / b, p.x / a);
+    for _ in 0..40 {
+        let (s, c) = (fmath::sin(t), fmath::cos(t));
+        let (x, y) = (p.x - a * c, p.y - b * s);
+        t -= (x * a * s - y * b * c) / (a * a * s * s + b * b * c * c + x * a * c + y * b * s);
+    }
+    let (s, c) = (fmath::sin(t), fmath::cos(t));
+    ((p.x - a * c) * b * c + (p.y - b * s) * a * s) / fmath::hypot(b * c, a * s)
 }
 
 /// The elliptic tube of the module docs, and its side, top and bottom.
@@ -114,10 +128,12 @@ fn an_elliptic_nurbs_tube_offset_whole_keeps_its_seam_closed_and_smooth() {
         let done = with_cx(|cx| offset_faces(&body, &asks, Join::Extend, cx)).unwrap();
         assert_eq!(class(&done.body), Class::Solid, "{d}");
         let wall = done.body.face(faces[0]).unwrap();
-        // the side lies within its recorded accuracy of the true offset, over its area
-        let acc = wall.accuracy().map_or(0.0, |x| x.length().mm());
+        // the side's net is fitted within half the body's zone of the true offset: so far over its
+        // area may the volume be off. What the face records is less: how far its edges lie from it,
+        // without the net's own error (issue #2304)
+        let within = 0.5 * done.body.resolution().zone().mm();
         let want = (PI * a * b + p * d + PI * d * d) * (10.0 + 2.0 * d);
-        let bar = acc * (p + 2.0 * PI * d) * (10.0 + 2.0 * d);
+        let bar = within * (p + 2.0 * PI * d) * (10.0 + 2.0 * d);
         let got = vol(&done.body);
         assert!(
             (got - want).abs() <= bar,
@@ -130,6 +146,12 @@ fn an_elliptic_nurbs_tube_offset_whole_keeps_its_seam_closed_and_smooth() {
         let (u0, u1) = (span.x_interval().min(), span.x_interval().max());
         assert!(wall.surface().domain().u.period().is_some(), "{d}");
         let s = wall.surface();
+        for i in 0..2000 {
+            let u = u0 + (u1 - u0) * f64::from(i) / 2000.0;
+            let at = s.point(Point2::new(u, span.y_interval().mid()));
+            let off = past_the_ellipse(a, b, at) - d;
+            assert!(off.abs() <= within, "{d} at {u}: {off:e}");
+        }
         for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
             let v = span.y_interval().min() + t * span.y_interval().length();
             let (lo, hi) = (Point2::new(u0, v), Point2::new(u1, v));

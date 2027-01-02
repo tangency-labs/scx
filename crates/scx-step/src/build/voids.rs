@@ -24,6 +24,8 @@ use std::rc::Rc;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::extent3d::Hull3d;
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_p21::part42::geom as file;
 use scx_p21::part42::read::{MAX_GEOM_DEPTH, Reader};
@@ -32,7 +34,7 @@ use scx_p21::{Exchange, Instance, Param};
 use super::uses::{Uses, loop_of};
 use super::{BuildError, Result};
 use crate::geom;
-use crate::skeleton::{REFS_AT_ONCE, boolean, reference};
+use crate::skeleton::{REFS_AT_ONCE, boolean, flat, is_own_plane, reference};
 use crate::{FacePlan, ImportedBody, ShellRole};
 
 /// A face's plane: a point of it and its unit normal.
@@ -79,6 +81,8 @@ pub(super) struct Voids<'a> {
     reader: Reader<'a>,
     /// What the reader was given of the locally refined curves.
     locals: geom::refined::Locals,
+    /// Whether the body is built by the rules of 0.8.0.
+    as_in_0_8: bool,
     /// The body's allowance: how far a point may be off a plane, or past the outer shell's
     /// box, and still be within it (the pin's tolerance of the file).
     tol: f64,
@@ -155,6 +159,7 @@ impl<'a> Voids<'a> {
             ex,
             reader: Reader::new(ex, body.context.units),
             locals: geom::refined::Locals::default(),
+            as_in_0_8: body.source.is_as_in_0_8(),
             tol,
             planes: BTreeMap::new(),
             outlines: BTreeMap::new(),
@@ -348,8 +353,7 @@ impl<'a> Voids<'a> {
         {
             return Ok(None);
         }
-        let mut lower = [f64::INFINITY; 3];
-        let mut upper = [f64::NEG_INFINITY; 3];
+        let mut hull = Hull3d::EMPTY;
         let mut seen = BTreeSet::new();
         let mut keep = BTreeSet::new();
         for f in &outer.faces {
@@ -357,15 +361,16 @@ impl<'a> Voids<'a> {
                 return Ok(None);
             };
             for p in corners {
-                for ((lo, hi), x) in lower.iter_mut().zip(&mut upper).zip(p.to_array()) {
-                    *lo = lo.min(x);
-                    *hi = hi.max(x);
-                }
+                hull.add(p);
             }
             if seen.insert(triangle_key(corners)) {
                 keep.insert(f.entity);
             }
         }
+        let Some(held) = hull.finish() else {
+            return Ok(None);
+        };
+        let (lower, upper) = (held.min().to_array(), held.max().to_array());
         let tol = self.tol;
         let mut doubled: Vec<Vec<(TriangleKey, u64)>> = Vec::with_capacity(voids.len());
         let mut seeds = Vec::new();
@@ -498,7 +503,10 @@ impl<'a> Voids<'a> {
     /// on a plane, one bound, a loop of three straight sides through three different points.
     fn triangle(&mut self, plan: &FacePlan) -> Result<Option<[Point3; 3]>> {
         self.charge(1)?;
-        if self.plane(plan.surface).is_none() {
+        // A `FACE` of polygons lies on the plane of its corners.
+        // It was none to 0.8.0.
+        let own = !self.as_in_0_8 && is_own_plane(self.ex, plan);
+        if !own && self.plane(plan.surface).is_none() {
             return Ok(None);
         }
         let Some([bound]) = self.bounds(plan.entity) else {
@@ -528,7 +536,8 @@ impl<'a> Voids<'a> {
     fn bounds(&self, id: u64) -> Option<&'a [Param]> {
         let e = self.ex.get(id)?;
         e.record("ADVANCED_FACE")
-            .or_else(|| e.record("FACE_SURFACE"))?
+            .or_else(|| e.record("FACE_SURFACE"))
+            .or_else(|| flat(e, |i| self.ex.get(i)))?
             .get(1)?
             .as_list()
     }
@@ -813,7 +822,7 @@ fn made_from(e: &Instance) -> impl Iterator<Item = u64> + '_ {
 
 /// The key of a triangle with corners `p` ([`TriangleKey`]).
 fn triangle_key(p: [Point3; 3]) -> TriangleKey {
-    let mut key = p.map(|q| q.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() }));
+    let mut key = p.map(|q| q.to_array().map(key_bits));
     key.sort_unstable();
     key
 }

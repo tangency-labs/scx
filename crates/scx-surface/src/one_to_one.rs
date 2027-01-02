@@ -15,6 +15,9 @@ use scx_nurbs::Approach;
 
 use crate::Surface;
 
+/// The vector of no length.
+const NIL: Vec3 = Vec3::new(0.0, 0.0, 0.0);
+
 /// A search cut short: no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Halted {
@@ -71,10 +74,58 @@ pub fn injective_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halted> {
-    let jet = s.jet::<1>(at, [Approach::Above; 2]);
-    let (Some(a), Some(b)) = (jet.get(1, 0), jet.get(0, 1)) else {
+    let Some(pair) = partials_at(s, at) else {
         return Ok(false);
     };
+    injective_by(s, parts, pair, most, budget, stop)
+}
+
+/// [`injective_over`] the one or two rectangles two cells touch in, the pair read midway between the
+/// partials at their middles ([`midway`]), so that a corner at the cut is read from both its sides.
+///
+/// # Errors
+///
+/// As [`injective`], and a unit is charged for each middle before any is read.
+pub(crate) fn injective_across(
+    s: &Surface,
+    parts: &[Extent2d],
+    most: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halted> {
+    if parts.len() > most {
+        return Ok(false);
+    }
+    paid(parts.len(), budget, stop)?;
+    let mut read = Vec::with_capacity(parts.len());
+    for r in parts {
+        let Some(pair) = partials_at(s, r.mid()) else {
+            return Ok(false);
+        };
+        read.push(pair);
+    }
+    let [Some(a), Some(b)] = [0, 1].map(|i| midway(read.iter().filter_map(|p| p.get(i).copied())))
+    else {
+        return Ok(false);
+    };
+    injective_by(s, parts.to_vec(), [a, b], most, budget, stop)
+}
+
+/// The two partials of `s` at `at`.
+fn partials_at(s: &Surface, at: Point2) -> Option<[Vec3; 2]> {
+    let jet = s.jet::<1>(at, [Approach::Above; 2]);
+    Some([jet.get(1, 0)?, jet.get(0, 1)?])
+}
+
+/// [`injective_over`] with the pair `a`, `b` given.
+fn injective_by(
+    s: &Surface,
+    parts: Vec<Extent2d>,
+    [a, b]: [Vec3; 2],
+    most: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halted> {
     let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
     let det = aa * bb - ab * ab;
     if det.is_nan() || det <= 0.0 {
@@ -97,6 +148,23 @@ pub fn injective_over(
             && q.is_positive()
             && (Ivl::from(p.lo) * Ivl::from(q.lo) - off.square()).is_positive()
     })
+}
+
+/// The direction midway between those of `partials`, as long as they are on average: the one that
+/// leans least from any of two, whichever is the longer. One partial alone is itself. `None` where
+/// one has no direction or two are opposite.
+fn midway(partials: impl Iterator<Item = Vec3>) -> Option<Vec3> {
+    let all: Vec<Vec3> = partials.collect();
+    if let [one] = all.as_slice() {
+        return Some(*one);
+    }
+    let (mut way, mut length, mut n) = (NIL, 0.0, 0.0);
+    for p in all {
+        way += p.normalized()?.as_vec();
+        length += p.length();
+        n += 1.0;
+    }
+    Some(way.normalized()?.as_vec() * (length / n))
 }
 
 /// Whether the images of `these` and `those` are proved clear of each other: each pair cut,
@@ -253,4 +321,44 @@ pub fn less(a: Extent2d, b: Extent2d) -> Vec<Extent2d> {
     push(Some(i.x_interval()), strip(y.min(), i.y_min()));
     push(Some(i.x_interval()), strip(i.y_max(), y.max()));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::{Budget, Extent2d, Halted, Stop, Surface, injective_across};
+
+    /// A surface that is one point has no direction at either middle, so that reading them answers
+    /// `false` at once: any other answer was given before they were read.
+    #[test]
+    fn the_middles_are_paid_for_before_they_are_read() {
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(2, 2, vec![[1.0, 2.0, 3.0]; 4]).unwrap();
+        let point = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        let s = Surface::Nurbs(Arc::new(point));
+        let parts = [[0.75, 1.0], [0.0, 0.25]]
+            .map(|[lo, hi]| Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap());
+        let (going, stopped) = (Stop::new(), Stop::new());
+        stopped.set();
+        let ask = |most, limit, stop| {
+            let mut budget = Budget::new(limit);
+            let found = injective_across(&s, &parts, most, &mut budget, stop);
+            (found, budget.used())
+        };
+        assert_eq!(ask(8, 2, &going), (Ok(false), 2), "read");
+        for short in [0, 1] {
+            let (found, _) = ask(8, short, &going);
+            assert!(matches!(found, Err(Halted::Exhausted(_))), "{short}");
+        }
+        assert_eq!(ask(8, 2, &stopped), (Err(Halted::Stopped), 0));
+        for most in [0, 1] {
+            assert_eq!(ask(most, 2, &going), (Ok(false), 0), "{most}");
+        }
+    }
 }

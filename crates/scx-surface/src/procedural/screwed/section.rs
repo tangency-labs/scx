@@ -352,12 +352,6 @@ pub(crate) struct FamilyBounds {
     pub(crate) oriented_area: Ivl,
 }
 
-/// `x^2` with a nonnegative lower end (the pin's `Ivl::square`).
-fn sq(x: Ivl) -> Ivl {
-    let s = x * x;
-    Ivl::new(s.lo.max(0.0), s.hi)
-}
-
 /// Whether every end of `x` is finite.
 fn bounded(x: Ivl) -> bool {
     x.lo.is_finite() && x.hi.is_finite()
@@ -455,7 +449,7 @@ impl LineSection {
             return Ok(None);
         }
         let (dx, dy) = (tangent.dot(e), tangent.dot(f));
-        let radius_squared = sq(x) + sq(y);
+        let radius_squared = x.square() + y.square();
         let radius = radius_squared.sqrt();
         let phase = (y / x).atan();
         let phase_rate = (x * dy - y * dx) / radius_squared;
