@@ -108,8 +108,8 @@ fn foot_of(part: &Brep, at: [f64; 2]) -> FaceId {
 }
 
 /// The foot hung over the corner's new place, 1.386, 0.872, 0.123, 1.120 and 0.016 too much. Each move is
-/// refused, naming the foot, but for the face offset beside a foot clear of the moved side: there the foot
-/// comes off first and goes back last, and the part is right. On the part's exact spline copy it is refused too, the corner's own round
+/// refused, naming the foot, but for a foot clear of the moved side: there the foot comes off first and goes
+/// back last, and the part is right. On the part's exact spline copy it is refused too, the corner's own round
 /// before the foot is asked.
 #[test]
 fn a_chamfered_foot_made_again_by_the_move_is_not_left_hanging() {
@@ -126,7 +126,7 @@ fn a_chamfered_foot_made_again_by_the_move_is_not_left_hanging() {
             for &d in ds {
                 for (how, made) in moved(part, d) {
                     let held = match kind {
-                        "part" if at == [20.0, 19.0] && how.starts_with("offset") => {
+                        "part" if at == [20.0, 19.0] => {
                             let want = volume(at, 30.0 + d);
                             made.as_ref().is_ok_and(|b| rel(vol(b), want) < 1e-9)
                         }

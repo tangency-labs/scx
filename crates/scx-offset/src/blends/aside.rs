@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 
 use scx_blend::{Chamfer, MixedPatch, SquareEnd};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, OwedMark};
 use scx_brep::{Brep, FaceId};
 use scx_local::Offsetting;
 use scx_local::blend::{Identified, Recognised};
@@ -36,6 +36,8 @@ pub(crate) struct Aside {
     sharp: Done<scx_local::Deleted>,
     /// The own surfaces of the body's faces read on nets.
     own: OwnSurfaces,
+    /// A foot among them that the edit brings a corner in under ([`super::over`]): left on, it would hang.
+    hangs: Option<FaceId>,
 }
 
 impl Aside {
@@ -69,7 +71,36 @@ impl Aside {
             carried,
             sharp,
             own: own.clone(),
+            hangs: None,
         }))
+    }
+
+    /// The blends `last` of `body`, off it: what is read to come off first and go back last
+    /// ([`super::behind`], [`super::over`]). `hangs` is the one that a refusal to take it off or to put
+    /// it back names.
+    pub(super) fn over(
+        body: &Brep,
+        own: &OwnSurfaces,
+        last: Vec<Carried>,
+        hangs: Option<FaceId>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Self, OffsetError> {
+        let mark = cx.scratch.owed_mark();
+        let gone = flat_end::with(body, &last, cx)?;
+        let mut sharp = scx_local::delete_picks_alone(body, &gone, cx)
+            .map_err(|e| hanging(hangs, OffsetError::Local(e)))?;
+        sharp.settle(cx.scratch, mark);
+        Ok(Self {
+            carried: last,
+            sharp,
+            own: own.clone(),
+            hangs,
+        })
+    }
+
+    /// What was read before they came off, since `mark`, is owed with them.
+    pub(super) fn settle(&mut self, mark: OwedMark, cx: &mut Cx<'_>) {
+        self.sharp.settle(cx.scratch, mark);
     }
 
     /// The body without them.
@@ -94,7 +125,7 @@ impl Aside {
         Relied::hold_whole(relied, &self.sharp.changes.faces, noted, done, cx)
     }
 
-    /// `edit` of the body without them, and the blends made again on it.
+    /// `edit` of the body without them, and the blends made again on it. A refusal of the edit's own stands.
     pub(crate) fn back<K>(
         &self,
         body: &Brep,
@@ -105,9 +136,24 @@ impl Aside {
         let mark = cx.scratch.owed_mark();
         let laid = (&[][..], offsetting, MixedPatch::Current);
         let sharp = self.sharp.clone().kind();
-        let mut done = rebuild(body, &self.own, &self.carried, sharp, laid, cx, edit)?;
+        let mut edited = true;
+        let step = |b: &Brep, cx: &mut Cx<'_>| {
+            let made = edit(b, cx);
+            edited = made.is_ok();
+            made
+        };
+        let done = rebuild(body, &self.own, &self.carried, sharp, laid, cx, step);
+        let mut done = done.map_err(|e| if edited { hanging(self.hangs, e) } else { e })?;
         done.settle(cx.scratch, mark);
         Ok(done)
+    }
+}
+
+/// `e`, or where the foot `hangs` would be left hanging by it the refusal that names the foot.
+fn hanging(hangs: Option<FaceId>, e: OffsetError) -> OffsetError {
+    match hangs {
+        Some(foot) if !e.spent() => super::unsupported(foot, BlendWhy::Hanging),
+        _ => e,
     }
 }
 

@@ -1871,6 +1871,7 @@ fn plan(
         } else {
             for &g in &faces {
                 let b = gap_box(body, held, g)?;
+                let b = in_its_rim(work, g, b)?;
                 hull = hull.union(b);
                 gap = Some(gap.map_or(b, |x| x.union(b)));
                 boxes.push(b);
@@ -4912,17 +4913,23 @@ impl Band {
 
     /// Whether `surface` keeps out of the band by more than `tol`: a cylinder parallel to
     /// the axis or a sphere, whose distances from the axis run over `d - r ..= d + r` (`d`
-    /// its axis's or centre's distance, `r` its radius), wholly inside `lo` or outside `hi`.
-    /// Any other surface is not cleared.
+    /// its axis's or centre's distance, `r` its radius), wholly inside `lo` or outside `hi`. A
+    /// cylinder that goes round the axis keeps `r - d` from it, and is clear past `hi` too (a plate's
+    /// rounded corner round the mouth of a hole inside it, row PF14347); a ball there runs through the
+    /// axis. Any other surface is not cleared.
     fn misses(&self, surface: &Surface, tol: f64) -> bool {
-        let (d, r) = match surface {
+        let (d, r, least) = match surface {
             Surface::Cylinder(c) if parallel(c.frame(), &self.axis) => {
-                (self.rho(c.frame().origin()), c.radius().mm())
+                let (d, r) = (self.rho(c.frame().origin()), c.radius().mm());
+                (d, r, (d - r).abs())
             }
-            Surface::Sphere(s) => (self.rho(s.frame().origin()), s.radius().mm()),
+            Surface::Sphere(s) => {
+                let (d, r) = (self.rho(s.frame().origin()), s.radius().mm());
+                (d, r, d - r)
+            }
             _ => return false,
         };
-        d.is_finite() && (d + r < self.lo - tol || d - r > self.hi + tol)
+        d.is_finite() && (d + r < self.lo - tol || least > self.hi + tol)
     }
 
     /// Whether `face` keeps out of the band by more than `tol`: its surface does
@@ -7331,6 +7338,45 @@ fn ruled(s: &Surface) -> bool {
         }
         _ => false,
     }
+}
+
+/// The box `b` of the deleted face `g`, cut to the box of its edges where `g` lies on the side of a torus's
+/// tube that looks at the axis, as the round at a hole's mouth or at a post's foot does. There the torus
+/// bends two ways at every point, so no coordinate (in any frame) has an extreme inside a region of it: each
+/// is taken on the region's boundary. The stored box holds the whole tube where a spline cuts the face
+/// (a mouth its plate's corner runs over), and with it a wall the mouth only comes up to (row PF14347).
+///
+/// A face may run past that side by the zone at most, along the tube. What lies there is no farther than
+/// that from the side.
+///
+/// perf: a unit for each step of the search for the extent of a torus in uv, for each of its edges and for
+/// what their curves store.
+fn in_its_rim(work: &mut Work<'_, '_>, g: FaceId, b: Extent3d) -> Result<Extent3d, LocalError> {
+    let body = work.body;
+    let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+    let Surface::Torus(t) = face.surface() else {
+        return Ok(b);
+    };
+    if t.major() <= t.minor() {
+        return Ok(b);
+    }
+    interrupted::pay_box(work, g)?;
+    let Some(uv) = face.uv_enclosure_within(work.budget, work.stop)? else {
+        return Ok(b);
+    };
+    // `v` in turns, 0 farthest from the axis
+    let turns = (0.5 * (uv.y_min() + uv.y_max())).floor();
+    let past = (0.25 - (uv.y_min() - turns)).max(uv.y_max() - turns - 0.75);
+    let past = past.max(0.0) * std::f64::consts::TAU * t.minor().mm();
+    let zone = work.res.zone().mm();
+    if past > zone {
+        return Ok(b);
+    }
+    let uses: Vec<EdgeUse> = face.uses().map(|u| u.record().clone()).collect();
+    let own = edges_box(body, work.held, &uses)?
+        .expanded(zone + past)
+        .ok_or(LocalDefect::NoBox)?;
+    Ok(own.intersect(b).unwrap_or(b))
 }
 
 /// The box in `held`'s frame of the edges of `uses`, grown by their uses' recorded bounds:

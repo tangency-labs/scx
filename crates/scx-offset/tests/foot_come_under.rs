@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Row `PF13159` (issue #3877): a boss's foot blend stands wholly on a plate, and a side of the plate moves in
 //! until the plate's rounded corner lies under it. The foot was left whole over the corner, up to 7.6 mm3 too
-//! much with a clean check: only the feet the corner touched before the move were asked. By the face offset the
-//! foot comes off first and goes back last, cut by the corner; the direct move is refused, naming the foot.
+//! much with a clean check: only the feet the corner touched before the move were asked. By the face offset and
+//! by the direct move the foot comes off first and goes back last, cut by the corner.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_boolean::{Tool, split_faces};
@@ -58,36 +58,31 @@ fn hangs(e: &OffsetError, foot: FaceId) -> bool {
 #[test]
 fn a_foot_that_the_corner_comes_in_under_is_not_left_hanging() {
     let mut wrong = Vec::new();
-    for (round, d, want, clear) in [
-        (false, -2.0, 17_576.868_252, false),
-        (false, -0.4, 18_064.464_219, false),
-        (true, -0.4, 18_022.650_927, false),
-        (false, -0.2, 18_124.483_556, true),
+    for (round, d, want) in [
+        (false, -2.0, 17_576.868_252),
+        (false, -0.4, 18_064.464_219),
+        (true, -0.4, 18_022.650_927),
+        (false, -0.2, 18_124.483_556),
     ] {
         let part = part(round);
         let side = face_at(&part, [30.0, 0.0, 3.0]);
-        let foot = face_at(
-            &part,
-            [
-                AT[0] - 6.0,
-                AT[1],
-                if round { 8.0 - 3f64.sqrt() } else { 7.0 },
-            ],
-        );
+        let by = Motion::Offset(mm(d));
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let offset = under(proofs, |cx| {
                 offset_faces(&part, &[(side, mm(d))], Join::Extend, cx)
             });
-            let by = Motion::Offset(mm(d));
             let direct = under(proofs, |cx| direct::move_faces(&part, &[side], by, cx));
-            for (how, made, builds) in [
-                ("offset", offset.map(|m| m.body), true),
-                ("direct", direct.map(|m| m.body), clear),
+            let drag = under(proofs, |cx| {
+                direct::prepare(&part, &[side], cx)?.apply(by, cx)
+            });
+            for (how, made) in [
+                ("offset", offset.map(|m| m.body)),
+                ("direct", direct.map(|m| m.body)),
+                ("drag", drag.map(|m| m.body)),
             ] {
                 let case = format!("{how} {proofs:?} round {round} by {d}");
                 match made {
-                    Ok(b) if builds && rel(vol(&b), want) < 1e-9 => sound(&case, &b),
-                    Err(e) if !builds && hangs(&e, foot) => {}
+                    Ok(b) if rel(vol(&b), want) < 1e-9 => sound(&case, &b),
                     other => {
                         wrong.push(format!("{case}: {:?}, want {want}", other.map(|b| vol(&b))));
                     }

@@ -38,7 +38,7 @@ use super::flat::Flat;
 use super::slide::tests::{Step, enter, with_errors};
 use super::{
     Band, Bound, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    beyond_fill, bounds_region, changed_uses, held_toward, in_cone, in_tube, keeps_out,
+    beyond_fill, bounds_region, changed_uses, held_toward, in_cone, in_its_rim, in_tube, keeps_out,
     misses_boxes, nearest_run, net_apart, net_held, net_keeps_off, off_rim, off_tube, on_seam,
     only_joints, outside_trim, plane_apart, planning, read_as, surface_pieces, within,
 };
@@ -408,8 +408,12 @@ fn a_band_clears_a_parallel_bore_or_ball_wholly_inside_or_outside_it() {
     assert!(!band.misses(&bore(0.85, 0.12, up), tol));
     assert!(!band.misses(&bore(0.78, 0.12, up), tol));
     assert!(!band.misses(&bore(1.22, 0.12, up), tol));
-    // Holding the axis and the band: not cleared.
-    assert!(!band.misses(&bore(0.0, 2.0, up), tol));
+    // Round the axis: clear where the band lies inside it, 2 - 0.8 > 1.1, and not where it crosses it or
+    // touches it within `tol`.
+    assert!(band.misses(&bore(0.0, 2.0, up), tol));
+    assert!(band.misses(&bore(0.8, 2.0, up), tol));
+    assert!(!band.misses(&bore(0.9, 2.0, up), tol));
+    assert!(!band.misses(&bore(1.0, 2.0, up), tol));
     // Tilted: its distances from the axis are not `d - r ..= d + r`, so not cleared.
     let tilted = Vec3::new(0.0, 0.6, 0.8);
     assert!(!band.misses(&bore(0.5, 0.12, tilted), tol));
@@ -420,6 +424,9 @@ fn a_band_clears_a_parallel_bore_or_ball_wholly_inside_or_outside_it() {
     assert!(band.misses(&ball(0.3, 0.5), tol));
     assert!(band.misses(&ball(2.0, 0.5), tol));
     assert!(!band.misses(&ball(1.0, 0.05), tol));
+    // One about the axis, or round it, has points at every distance from it up to its radius.
+    assert!(!band.misses(&ball(0.0, 3.0), tol));
+    assert!(!band.misses(&ball(0.5, 3.0), tol));
     // A plane is never cleared.
     assert!(!band.misses(&Surface::Plane(Plane::new(about([0.0; 3], up))), tol));
 }
@@ -3375,6 +3382,76 @@ fn an_old_edge_asks_for_no_more_of_a_net_and_counts_on_a_blend() {
             .unwrap();
         let left = changed_uses(&sheet, &draft, f).unwrap();
         assert_eq!(left.iter().map(|l| l.uses.len()).sum::<usize>(), count);
+    }
+}
+
+/// A quarter round a torus (major radius 4.5, minor 0.4), from the top of its tube in to the throat, is held
+/// by the box of its edges in any frame; one that runs on over the top is not, and keeps the box it came
+/// with. A grant one short is spent, and a stop is heard.
+#[test]
+fn a_round_that_looks_at_its_axis_is_held_by_its_rim() {
+    let doc = Document::default();
+    let torus = Surface::Torus(Torus::new(upright(), mm(4.5), mm(0.4), Sense::Forward).unwrap());
+    for (v, held_by_rim) in [
+        ([0.25, 0.5], true),
+        ([0.5, 0.75], true),
+        ([1.25, 1.5], true),
+        ([0.2, 0.5], false),
+        ([0.5, 0.8], false),
+        ([0.0, 0.25], false),
+    ] {
+        let over = Extent2d::from_bounds(0.1, v[0], 0.35, v[1]).unwrap();
+        let net = torus.to_nurbs(&over).unwrap();
+        let sheet = scx_brep::iso_face::iso_sheet(
+            &torus,
+            &net,
+            scx_brep::iso_face::box_loops(&over).unwrap(),
+            true,
+            &mut Budget::unlimited(),
+            doc,
+        )
+        .unwrap()
+        .0;
+        let face = sheet.faces().next().unwrap();
+        let ask = |mut budget: Budget, stop: &Stop, held: Held| {
+            let near = (doc.resolution(), 2e-5);
+            let mut work = planning(&sheet, near, &mut budget, stop, Distances::Automatic);
+            work.held = held;
+            let loose = held.face(face, 1e-5).unwrap().expanded(1.0).unwrap();
+            let got = in_its_rim(&mut work, face.id(), loose);
+            (got, loose, budget.used())
+        };
+        let go = Stop::new();
+        for z in [Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.3, -0.2, 1.0)] {
+            let z = *z.normalized().unwrap();
+            let x = *z.cross(Vec3::X).normalized().unwrap();
+            for held in [Held::WORLD, Held::along([x, z.cross(x), z])] {
+                let (got, loose, _) = ask(Budget::unlimited(), &go, held);
+                let got = got.unwrap();
+                assert_eq!(got != loose, held_by_rim, "{v:?}");
+                for i in 0..=40 {
+                    for j in 0..=40 {
+                        let at = |k: i32, lo: f64, hi: f64| lo + (hi - lo) * f64::from(k) / 40.0;
+                        let p = torus.point(Point2::new(at(i, 0.1, 0.35), at(j, v[0], v[1])));
+                        assert!(held.contains(&got, p, 0.0), "{v:?} {p:?} {got:?}");
+                    }
+                }
+            }
+        }
+        let (got, _, used) = ask(Budget::unlimited(), &go, Held::WORLD);
+        assert_eq!(
+            ask(Budget::new(used), &go, Held::WORLD).0.unwrap(),
+            got.unwrap()
+        );
+        let short = ask(Budget::new(used - 1), &go, Held::WORLD).0.unwrap_err();
+        assert!(
+            short.spent() && !matches!(short, LocalError::Stopped),
+            "{short:?}"
+        );
+        let halt = Stop::new();
+        halt.set();
+        let stopped = ask(Budget::unlimited(), &halt, Held::WORLD).0.unwrap_err();
+        assert!(matches!(stopped, LocalError::Stopped), "{stopped:?}");
     }
 }
 

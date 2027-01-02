@@ -710,6 +710,7 @@ pub(super) fn prepare(
     }
     sharp.report = sharp.report.plus_work(budget.used() - before);
     Ok(Some(Turn {
+        over: None,
         carried,
         sharp,
         corner: Some(c),

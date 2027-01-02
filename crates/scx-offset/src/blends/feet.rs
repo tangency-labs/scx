@@ -170,26 +170,57 @@ pub(super) fn is_foot_shape(
     Ok(match face.surface() {
         Surface::Cylinder(s) => s.sense().sign() * out < 0.0,
         Surface::Torus(s) => s.sense().sign() * out < 0.0,
-        Surface::Cone(cone) => {
-            let (mut post, mut flat) = (false, false);
-            for n in beside(body, g, (budget, stop))? {
-                let Some(n) = body.face(n) else { continue };
-                match n.surface() {
-                    // coaxial with the cone: the wall it goes round, not a corner beside it
-                    Surface::Cylinder(s) => {
-                        post |= s.sense().sign() * outward_sign(n) > 0.0
-                            && coaxial(cone.frame(), s.frame(), s.radius());
-                    }
-                    Surface::Plane(_) => flat = true,
-                    _ => {}
-                }
-            }
-            post && flat
-        }
+        Surface::Cone(cone) => round_a_wall(body, (g, cone.frame()), 1.0, (budget, stop))?,
         // (which side of a fitted or stored round is hollow is not read)
         Surface::Nurbs(_) | Surface::Procedural(_) => true,
         _ => false,
     })
+}
+
+/// Whether the face `g` has the shape of the blend at a hole's mouth: a round with the material inside its
+/// ball, or a cone, from a plane to the wall of a cylinder about its axis that goes in.
+///
+/// # Errors
+///
+/// Exhausted or stopped in the walk round it ([`beside`]).
+pub(super) fn is_mouth_shape(
+    body: &Brep,
+    g: FaceId,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(g) else {
+        return Ok(false);
+    };
+    let axis = match face.surface() {
+        Surface::Torus(s) if s.sense().sign() * outward_sign(face) > 0.0 => s.frame(),
+        Surface::Cone(s) => s.frame(),
+        _ => return Ok(false),
+    };
+    round_a_wall(body, (g, axis), -1.0, (budget, stop))
+}
+
+/// Whether a plane stands beside the face `g` about `axis`, and the wall of a cylinder about that axis which
+/// stands out (`side` 1, a post's) or goes in (-1, a hole's).
+fn round_a_wall(
+    body: &Brep,
+    (g, axis): (FaceId, &Frame),
+    side: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let (mut wall, mut flat) = (false, false);
+    for n in beside(body, g, (budget, stop))? {
+        let Some(n) = body.face(n) else { continue };
+        match n.surface() {
+            // coaxial with it: the wall it goes round, not a corner beside it
+            Surface::Cylinder(s) => {
+                wall |= s.sense().sign() * outward_sign(n) * side > 0.0
+                    && coaxial(axis, s.frame(), s.radius());
+            }
+            Surface::Plane(_) => flat = true,
+            _ => {}
+        }
+    }
+    Ok(wall && flat)
 }
 
 /// Whether the z axes of `a` and `b` can be one line, to the tangency angle at the radius `r`: how

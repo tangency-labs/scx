@@ -5,6 +5,12 @@
 //! foot, and beside a foot that stays it goes back without cutting it. So the foot comes off first and
 //! goes back last ([`super::carried_offset`]), as if it had been made after the move.
 //!
+//! The blend at a hole's mouth goes the same way (row `PF14347`): with it on, the corner's round has the flat
+//! on both sides of it and its gap is not closed, and a corner that comes to lie over it is not made again
+//! across a rounded one.
+//!
+//! The direct move asks the same of the rounds it takes off ([`super::prepare_turn`]).
+//!
 //! A foot that runs over a face that moves itself stays on: the corner ends on it there, and follows
 //! its side beside it.
 //!
@@ -30,8 +36,18 @@ use super::{AskSize, Carried, Links, Moves, Route, analytic, feet};
 use crate::error::OffsetError;
 use crate::thin::outward_plane;
 
-/// The feet over the rounds `carried` as the faces `asked` move, none of them in `open`, and the first that no
-/// round of these ends on yet: left on, it would hang.
+/// What runs out over the carried rounds.
+#[derive(Debug, Default)]
+pub(super) struct Over {
+    /// The feet of posts and the mouths of holes, to come off first and go back last.
+    pub(super) blends: Vec<Carried>,
+    /// The first foot that no carried round ends on yet: left on, it would hang.
+    pub(super) hangs: Option<FaceId>,
+    /// Whether no carried round ends on one of them yet: it is the move that brings the two together.
+    pub(super) reached: bool,
+}
+
+/// The feet and the mouths over the rounds `carried` as the faces `asked` move, none of them in `open`.
 ///
 /// # Errors
 ///
@@ -46,7 +62,7 @@ pub(super) fn feet(
     asked: &BTreeMap<FaceId, Length>,
     open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
-) -> Result<(Vec<Carried>, Option<FaceId>), OffsetError> {
+) -> Result<Over, OffsetError> {
     cx.counted(|cx| {
         let mut balance = cx.budget();
         let found = feet_on(body, carried, (asked, open), &mut balance, cx);
@@ -61,7 +77,7 @@ fn feet_on(
     (asked, open): (&BTreeMap<FaceId, Length>, &BTreeSet<FaceId>),
     balance: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Vec<Carried>, Option<FaceId>), OffsetError> {
+) -> Result<Over, OffsetError> {
     let (mut touched, mut near) = (BTreeSet::new(), BTreeSet::new());
     // the carried rounds, and with them the faces they lie between: one corner's
     let (mut rounds, mut corner) = (BTreeSet::new(), BTreeSet::new());
@@ -91,7 +107,7 @@ fn feet_on(
             }
         }
     }
-    let mut out = Vec::new();
+    let mut out = Over::default();
     for g in near {
         feet::pay((&mut *balance, cx.stop))?;
         if asked.contains_key(&g) || open.contains(&g) || rounds.contains(&g) {
@@ -100,9 +116,11 @@ fn feet_on(
         let Some(surface) = body.face(g).map(scx_brep::Face::surface) else {
             continue;
         };
-        if !matches!(surface, Surface::Torus(_) | Surface::Cone(_))
-            || !feet::is_foot_shape(body, g, (&mut *balance, cx.stop))?
-        {
+        if !matches!(surface, Surface::Torus(_) | Surface::Cone(_)) {
+            continue;
+        }
+        let foot = feet::is_foot_shape(body, g, (&mut *balance, cx.stop))?;
+        if !foot && !feet::is_mouth_shape(body, g, (&mut *balance, cx.stop))? {
             continue;
         }
         let beside = feet::beside(body, g, (&mut *balance, cx.stop))?;
@@ -135,7 +153,12 @@ fn feet_on(
             _ => chamfer(body, g, &beside, (&mut *balance, cx.stop))?,
         };
         if let Some((supports, size, section)) = read.filter(|r| !cut(r.0)) {
-            out.push(Carried {
+            let reached = !touched.contains(&g);
+            out.reached |= reached;
+            if foot && reached && out.hangs.is_none() {
+                out.hangs = Some(g);
+            }
+            out.blends.push(Carried {
                 face: g,
                 supports,
                 size,
@@ -147,8 +170,7 @@ fn feet_on(
             });
         }
     }
-    let reached = out.iter().map(|c| c.face).find(|f| !touched.contains(f));
-    Ok((out, reached))
+    Ok(out)
 }
 
 /// Where the round of a plate's corner comes to rest between its two sides, seen along its axis.
@@ -204,7 +226,9 @@ impl Corner {
     /// Whether the round, at rest, lies under the foot `f` of a round post by more than the resolution: the
     /// circle the foot ends in runs out past it. It is farthest out on the line from the round's axis through
     /// the post's, and there it is past the round where that line leaves between the two sides. Or whether a
-    /// side that moved lies under it so, the post itself still on the plate.
+    /// side that moved lies under it so, the post itself still on the plate. The mouth of a hole
+    /// is asked of the round alone: a side cuts it as it stands. And where the round opens the wall of the
+    /// hole as well, the mouth stays on: it does not go back over a bare hole.
     fn reaches(
         &self,
         body: &Brep,
@@ -231,7 +255,11 @@ impl Corner {
         let g = n.dot(m);
         let (p, q) = (to.dot(n), to.dot(m));
         let zone = body.resolution().zone().mm();
-        if p - g * q > 0.0 && q - g * p > 0.0 && far + wide > self.radius + zone {
+        let out = |by: f64| p - g * q > 0.0 && q - g * p > 0.0 && far + by > self.radius;
+        if feet::is_mouth_shape(body, f, (balance, stop))? {
+            return Ok(out(wide - zone) && !out(narrow + zone));
+        }
+        if out(wide - zone) {
             return Ok(true);
         }
         let mut under = self.sides.into_iter().zip(self.moved);
@@ -410,15 +438,20 @@ mod tests {
     }
 
     /// A plate 40 x 40 x 10 with its corner at (40, 40) rounded 8, and a boss of radius 5 whose foot,
-    /// a round or a chamfer of 1.3, runs out over that corner.
-    fn part(round: bool, limit: u64) -> Brep {
+    /// a round or a chamfer of 1.3, runs out over that corner; or a hole there for the boss, and its mouth.
+    fn part(round: bool, hole: bool, limit: u64) -> Brep {
         on(limit, |cx| {
             let at = |x, z| Frame::new(Point3::new(x, x, z), Vec3::Z, Vec3::X).unwrap();
             let plate = scx_make::block(&at(0.0, 0.0), [40.0, 40.0, 10.0].map(mm), cx).unwrap();
             let radius = |r| (Size::Radius(mm(r)), Section::Circle);
             let plate = blended(&plate.body, [40.0, 40.0, 5.0], radius(8.0), cx);
-            let boss = scx_make::cylinder(&at(33.4, 9.0), mm(5.0), mm(11.0), cx).unwrap();
-            let body = boolean(&plate, &boss.body, BooleanOp::Union, cx).unwrap();
+            let (from, how) = if hole {
+                (-1.0, BooleanOp::Subtract)
+            } else {
+                (9.0, BooleanOp::Union)
+            };
+            let tool = scx_make::cylinder(&at(33.4, from), mm(5.0), mm(12.0), cx).unwrap();
+            let body = boolean(&plate, &tool.body, how, cx).unwrap();
             let foot = if round {
                 radius(1.3)
             } else {
@@ -435,8 +468,8 @@ mod tests {
     #[test]
     fn the_feet_are_read_on_one_budget() {
         let whole = Settings::new().budget().remaining();
-        for by_round in [true, false] {
-            let body = part(by_round, whole);
+        for (by_round, hole) in [(true, false), (false, false), (true, true), (false, true)] {
+            let body = part(by_round, hole, whole);
             let corner = body
                 .faces()
                 .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(8.0)))
@@ -469,7 +502,7 @@ mod tests {
                         cx.stop.set();
                     }
                     let found = feet(&body, carried, &asked, &BTreeSet::new(), cx);
-                    found.map(|f| f.0.len())
+                    found.map(|f| f.blends.len())
                 })
             };
             let one = [round(Route::Reblend)];
