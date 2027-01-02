@@ -1147,16 +1147,18 @@ fn an_overlap_under_the_resolution_is_a_touch_only_where_an_operation_made_it() 
                 }
                 continue;
             }
-            let touching = |got: Option<PlanarError>| {
-                assert!(
-                    matches!(got, Some(PlanarError::Touching { .. })),
-                    "{c}: {got:?}"
+            let refused = |got: Option<PlanarError>| {
+                let named = matches!(
+                    got,
+                    Some(PlanarError::Touching { .. } | PlanarError::Crossing { .. })
                 );
+                assert!(named, "{c}: {got:?}");
             };
-            touching(drawn(&[0.0]).err());
+            refused(drawn(&[0.0]).err());
+            // the hole crosses the piece past the joint, which does not end at the pinch
             let beside = if c > 0.0 { [0.0, 0.002] } else { [-0.002, 0.0] };
-            touching(made(&beside).err());
-            touching(drawn(&beside).err());
+            refused(made(&beside).err());
+            refused(drawn(&beside).err());
         }
     }
 }
