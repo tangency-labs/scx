@@ -234,8 +234,8 @@ fn vector_in(w: &mut Writer, v: &Vector, sp: Space) -> Result<u64> {
         Space::Model => (v.orientation, w.length_unit().mm()),
         Space::Parameter([pu, pv]) => match v.orientation {
             _ if pu == pv => (v.orientation, pu),
-            [_, y, _] if y == 0.0 => (v.orientation, pu),
-            [x, ..] if x == 0.0 => (v.orientation, pv),
+            [_, 0.0, _] => (v.orientation, pu),
+            [0.0, ..] => (v.orientation, pv),
             [x, y, z] => {
                 // By the larger ratio first: they need not be of any size.
                 let big = x.abs().max(y.abs());
