@@ -715,6 +715,10 @@ pub fn mate_sheet_edges(
 /// runs smoothly into an arc is so placed whenever one of the two was moved: the line's new place
 /// cuts the arc's circle as far to one side of the old joint as to the other.
 ///
+/// Which of two such curves is first depends on the order the surfaces are met in: turning a sheet over or
+/// swapping the surface's axis can give the other, and two calls of their own are not shown to take the same
+/// one. Only the curve taken is searched for where a corner goes, away from a tie too.
+///
 /// # Errors
 ///
 /// As [`mate_sheet_edges`], less [`ExtendRefusal::TwoAsNear`].
@@ -733,7 +737,8 @@ pub fn meet_sheet_edges(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ties {
     Refused,
-    /// The first is taken ([`meet_sheet_edges`]), and only it is looked at for where a corner goes.
+    /// The first is taken ([`meet_sheet_edges`]), which depends on the order the surfaces are met in, and only
+    /// it is looked at for where a corner goes.
     First,
 }
 

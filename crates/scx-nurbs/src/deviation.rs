@@ -461,12 +461,13 @@ fn span_by_weight<const D: usize>(
         // each over the weight first: a weight near the least normal number would take the digits of
         // the products with it
         let bound = norm_up(&gap)? / wx + size * ((wx - wy).abs() / wx) + lost * (1.0 + wy / wx);
-        if !bound.is_finite() {
+        if bound.is_nan() {
             return None;
         }
         most = most.max(bound);
     }
-    Some(most * (1.0 + gamma(2 * units + FORM_UNITS)))
+    let most = most * (1.0 + gamma(2 * units + FORM_UNITS));
+    most.is_finite().then_some(most)
 }
 
 /// [`distance`] over `[from, to]` alone: a bound `d` with `|a(t) - b(t)| <= d` at every
