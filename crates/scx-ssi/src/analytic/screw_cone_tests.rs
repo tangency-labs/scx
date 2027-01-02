@@ -43,6 +43,20 @@ fn flank() -> (Surface, Extent2d) {
     (w, Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap())
 }
 
+/// The flank's window over `x - 5` in `[0, 1]`, on a wall that runs over `x - 5` in `whole`, its
+/// line stated from the point at `from`: the line `(5 + x, off, x / 2)`.
+fn part_of_flank(from: f64, whole: [f64; 2], off: f64) -> (Surface, Extent2d) {
+    let turn = Extent1d::new(0.0, 2.0 * TAU).unwrap();
+    let m = Screw::new(Point3::ORIGIN, Vec3::Z, PITCH, turn, None, res()).unwrap();
+    let d = Vec3::new(1.0, 0.0, 0.5);
+    let line = Line::new(Point3::new(5.0, off, 0.0) + d * from, d).unwrap();
+    let range = Extent1d::new(whole[0] - from, whole[1] - from).unwrap();
+    let sweep = Sweep::new(&Curve::Line(line), range, m).unwrap();
+    let w = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let over = Extent2d::from_bounds(0.0, -from, 2.0 * TAU, 1.0 - from).unwrap();
+    (w, over)
+}
+
 /// The cone of radius `r` at `o` on the axis `z`, narrowing at 45 degrees as `h` grows, a
 /// whole turn over the heights `[0, 3]`.
 fn cone(o: [f64; 3], z: Vec3, r: f64) -> (Surface, Extent2d) {
@@ -70,13 +84,18 @@ fn curves(r: &Closed<Intersection>) -> Vec<IntersectionCurve> {
 /// line's point at the same radius lifted `theta / pi`, least over `theta` near each turn of
 /// its own angle (golden section, to rounding).
 fn off_flank(p: Point3) -> f64 {
+    off_flank_beside(p, 0.0)
+}
+
+/// As [`off_flank`], of the line `off` beside the half plane through the axis.
+fn off_flank_beside(p: Point3, off: f64) -> f64 {
     let gap = |theta: f64| {
         let (s, c) = fmath::sin_cos(theta);
         let (x, y) = (p.x * c + p.y * s, p.y * c - p.x * s);
         let v = x - 5.0;
-        fmath::hypot(y, p.z - v / 2.0 - PITCH * theta / TAU)
+        fmath::hypot(y - off, p.z - v / 2.0 - PITCH * theta / TAU)
     };
-    let own = fmath::atan2(p.y, p.x);
+    let own = fmath::atan2(p.y, p.x) - off / 5.5;
     (-1..=3)
         .map(|k| {
             let mid = own + TAU * f64::from(k);
@@ -145,6 +164,67 @@ fn the_cone_first_runs_the_curve_the_other_way() {
     let end = |c: &IntersectionCurve| c.curve.point(c.span.max());
     assert!(start(&ab[0]).distance(end(&ba[0])) < 1e-9);
     assert!(end(&ab[0]).distance(start(&ba[0])) < 1e-9);
+}
+
+/// The flank's window on a wall over `whole`, stated from `from`, is cut by the cone
+/// `rho = 6.93 - h` as the same wall given over the window alone, for both orders of the pair:
+/// one curve, at every point within `near` of the cone and on the flank's definition within the
+/// net's bound.
+fn cut_as_the_window_alone(from: f64, whole: [f64; 2], off: f64, near: f64) {
+    let (c, ce) = cone([0.0; 3], Vec3::Z, 6.93);
+    let both = |(w, we): (Surface, Extent2d)| {
+        [
+            intersect(&w, &we, &c, &ce, acc(), res()),
+            intersect(&c, &ce, &w, &we, acc(), res()),
+        ]
+        .map(|r| curves(&r))
+    };
+    let alone = both(part_of_flank(0.0, [0.0, 1.0], off));
+    let part = both(part_of_flank(from, whole, off));
+    for (x, y) in part.iter().zip(&alone) {
+        assert_eq!((x.len(), y.len()), (1, 1), "{x:?} {y:?}");
+        for (p, q) in samples(&x[0]).zip(samples(&y[0])) {
+            assert!(p.distance(q) < 1e-9, "{p:?} against {q:?}");
+            let cone = (fmath::hypot(p.x, p.y) - (6.93 - p.z)).abs() / 2.0_f64.sqrt();
+            let flank = off_flank_beside(p, off);
+            assert!(
+                cone < near && flank < 1e-5,
+                "{cone:e} off the cone, {flank:e} off the flank: {p:?}"
+            );
+        }
+    }
+}
+
+/// The wall's range starts on the screw's axis, five millimetres before the window.
+#[test]
+fn a_window_of_a_flank_that_starts_on_the_axis_is_cut_as_the_window_alone() {
+    cut_as_the_window_alone(0.0, [-5.0, 1.0], 0.0, 1e-9);
+}
+
+/// The wall's range starts beyond the axis and passes through it before the window.
+#[test]
+fn a_window_of_a_flank_that_starts_beyond_the_axis_is_cut_as_the_window_alone() {
+    cut_as_the_window_alone(0.0, [-6.5, 1.0], 0.0, 1e-9);
+}
+
+/// The line is stated from its point on the axis, the wall is the window alone.
+#[test]
+fn a_flank_stated_from_the_axis_is_cut_as_one_stated_from_its_end() {
+    cut_as_the_window_alone(-5.0, [0.0, 1.0], 0.0, 1e-9);
+}
+
+/// The line is stated from its point on the axis and the wall starts there.
+#[test]
+fn a_window_of_a_flank_stated_from_the_axis_on_is_cut_as_the_window_alone() {
+    cut_as_the_window_alone(-5.0, [-5.0, 1.0], 0.0, 1e-9);
+}
+
+/// A line beside the half plane through the axis, which it passes at a twentieth of a millimetre:
+/// its distance from the axis bends by up to `(1/2 * 0.05 / 5.5)^2 / (2 * 5)` over the window, and
+/// the curve stands no farther than that from the cone.
+#[test]
+fn a_window_of_a_flank_that_passes_the_axis_closely_is_cut_within_its_bend() {
+    cut_as_the_window_alone(0.0, [-6.5, 1.0], 0.05, 2.1e-6);
 }
 
 /// A cone wide of the flank (radius at least 15.5 over its heights, the flank's at most 6

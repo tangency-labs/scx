@@ -395,7 +395,6 @@ impl Parser<'_> {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
     fn items(
         &mut self,
         idx: usize,
@@ -1197,7 +1196,6 @@ fn crate_purpose(cr: &Crate) -> String {
         .map_or_else(String::new, |m| summary(&m.doc))
 }
 
-#[allow(clippy::too_many_lines)]
 fn render(world: &World, c: usize, layer: usize, deps: &[String]) -> Rendered {
     let Some(cr) = world.crates.get(c) else {
         return Rendered {

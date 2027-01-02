@@ -157,6 +157,8 @@ struct Under {
     /// For a point over the corner between the side and the face that turns out from its end, a place on that face, and the
     /// way out from it to a point clear of the resolution.
     other: Option<(Point3, Vec3)>,
+    /// Whether the faces at those places are flat, so that each is on the face that stands there and not only near it.
+    flat: bool,
 }
 
 /// How far from a side the points on either side of it are: a part of the wall `d`, and clear of the resolution `tol`,
@@ -213,6 +215,7 @@ fn below(
             behind,
             clear,
             other: None,
+            flat: false,
         })
     })
 }
@@ -412,12 +415,16 @@ struct Piece {
     all: Vec<Part>,
     /// The planes its faces can lie on, by a point and the normal, and what a face of the shell there is made from.
     planes: Vec<(Flat, Origin)>,
+    /// The least thickness that is lacked: the resolution, but for the rounding.
+    least: f64,
 }
 
 impl Piece {
-    /// Every point of it to look at.
-    fn points(&self) -> impl Iterator<Item = &Under> {
-        self.all.iter().flat_map(|p| p.told.iter().flatten())
+    /// Every point of it to look at, with the part it tells of.
+    fn points(&self) -> impl Iterator<Item = (&Under, (&Cell, f64))> {
+        let of = |p| (p, self.least);
+        let all = self.all.iter();
+        all.flat_map(move |p| p.told.iter().flatten().map(move |u| (u, of(&p.cell))))
     }
 
     /// The largest parts that the wall behind the side `f` of `body` holds whole, of those that `made` lacks something
@@ -460,7 +467,8 @@ impl Piece {
                 let at = part.told.iter().filter_map(|x| x.first()).map(|x| x.at);
                 for p in at.take(if held { usize::MAX } else { 0 }) {
                     // what cannot be read is not taken for whole, nor is what is on the shell's boundary
-                    if lacks(made, p, true, proofs, budget, stop)? != Some(false) {
+                    let whose = Some((&part.cell, self.least));
+                    if lacks(made, (p, whose), true, proofs, budget, stop)? != Some(false) {
                         of.1 = true;
                         break;
                     }
@@ -487,6 +495,14 @@ impl Piece {
     }
 }
 
+/// A flat face beside a ledge, its side or its opening, or near what can be lacking there.
+struct End {
+    face: FaceId,
+    flat: Flat,
+    /// The faces it has an edge with.
+    beside: BTreeSet<FaceId>,
+}
+
 /// What a flat ledge, a flat side and a flat opening leave lacking of a wall, and where: see [`Room::parted`].
 struct Room {
     /// The wall, the resolution and the rounding of the corners.
@@ -500,7 +516,7 @@ struct Room {
 }
 
 impl Room {
-    /// The wall behind the side from the ledge's inset up to the ledge, as far as a wall past the ends of the rail. What can be
+    /// The wall behind the side from the ledge's inset up to the ledge, as far as a wall past the ends of its two edges. What can be
     /// lacking of it is past the opening's plane; the rest is there, and goes with it so that a piece is never thinner
     /// than the wall because the ledge is nearly as wide as that. `None` where the opening is not across the ledge from the
     /// side.
@@ -513,13 +529,16 @@ impl Room {
             return None;
         }
         let tiny = 0.25 * rounding;
-        let [a, b] = edges[0].map(|p| along.dot(p - at));
+        let ends = edges.iter().flatten().map(|&p| along.dot(p - at));
+        let [a, b] = ends.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], x| {
+            [a.min(x), b.max(x)]
+        });
         // the side's inset at the ledge, and how much further in or out it is at the ledge's inset
         let far = 2.0 * d * (1.0 + up.dot(side).abs()) / sine;
         let whole = Cell::between(
             at,
             [along, -up, out],
-            [[a.min(b) - d, a.max(b) + d], [0.0, d], [-far, far]],
+            [[a - d, b + d], [0.0, d], [-far, far]],
         );
         let kept = whole.parted(at, side, tiny)[0].take()?;
         let kept = kept.parted(at - side * d, side, tiny)[1].take()?;
@@ -533,20 +552,19 @@ impl Room {
     }
 
     /// The piece parted at the opening's plane, at the plane of each of the flat faces `ends`, at its inset and where its edge with the side
-    /// ends that, at the ends of the two edges, and where it is no longer squarely behind the side. Within one part each of
-    /// those walls is everywhere or nowhere, however small the part is, and one point tells which. A part thinner than the
-    /// resolution, but for the rounding, along the ledge, down from it or square to the side is no lack. With `closely`
-    /// a part is looked at near each of its corners too.
-    ///
-    /// Past the side's end, where a face of `ends` turns out from it, the two walls meet over the corner between them: a
-    /// point there is behind both, and told by the places on the two next to the corner.
+    /// ends that, at the ends of the two edges, where its edge with the ledge `l` goes through the opening, and where it is no
+    /// longer squarely behind the side. Over a corner of the side `f` with one of `ends` it is parted where the wall behind that one
+    /// starts and where the corner's edge ends. One point then tells of each part whether the wall holds it ([`Self::held`]). A part thinner
+    /// than the resolution, but for the rounding, along the ledge, down from it or square to the side is no lack. With `closely` a part is
+    /// looked at near each of its corners too.
     ///
     /// # Errors
     ///
     /// [`OffsetError::Exhausted`], each part charged before it is parted again; [`OffsetError::Stopped`].
     fn parted(
         &self,
-        ends: &[Flat],
+        [l, f]: [FaceId; 2],
+        ends: &[End],
         closely: bool,
         budget: &mut Budget,
         stop: &Stop,
@@ -555,10 +573,12 @@ impl Room {
         let ((at, up), (_, side), opening) = (self.flats[0], self.flats[1], self.flats[2]);
         let sine = up.cross(side).length();
         let along = up.cross(side) / sine;
-        let out = (side - up * up.dot(side)) / sine;
         let tiny = 0.25 * rounding;
         let [rail, rim] = self.edges;
-        pay(budget, 1, stop)?;
+        pay(budget, 1 + ends.len(), stop)?;
+        let of_ledge = ends.iter().filter(|x| x.beside.contains(&l));
+        let mut across_corner = vec![opening, (at, up)];
+        across_corner.extend(of_ledge.map(|x| x.flat));
         let mut all = vec![Part {
             cell: self.whole.clone(),
             parts: Vec::new(),
@@ -568,16 +588,42 @@ impl Room {
         let across = rail.into_iter().chain(rim).map(|p| (p, along));
         // above this one no point is squarely behind the side
         let across = across.chain([(at, side.cross(along))]);
-        let insets = ends.iter().flat_map(|&(p, n)| {
+        // where the side's edge goes through the opening's plane
+        let across = across.chain(through(opening, (at, along)));
+        let cuts = across.map(|cut| (cut, None));
+        let insets = ends.iter().flat_map(|end| {
+            let (p, n) = end.flat;
             let edge = corner((at, side), (p, n));
-            [Some((p, n)), Some((p - n * d, n)), edge]
+            // over the corner between the two: where the wall behind the other starts, and where the corner's edge ends
+            let planes = &across_corner;
+            let over = edge.into_iter().flat_map(move |(c, m)| {
+                let of = (c, side.cross(m));
+                let ends = planes.iter().map(move |&plane| through(plane, of));
+                let all = ends.chain([corner((p, n), (at, side))]).flatten();
+                all.map(move |cut| (cut, Some([(p, n), (c, m)])))
+            });
+            let walls = [Some((p, n)), Some((p - n * d, n)), edge];
+            walls
+                .into_iter()
+                .flatten()
+                .map(|cut| (cut, None))
+                .chain(over)
         });
         // the opening last: what is there and what is lacking beside it are then the two parts of one
-        for (p, n) in across.chain(insets.flatten()).chain([opening]) {
+        for ((p, n), over) in cuts.chain(insets).chain([(opening, None)]) {
             let mut next = Vec::with_capacity(leaves.len());
             for i in leaves {
                 pay(budget, 1, stop)?;
                 let Some(part) = all.get(i) else { continue };
+                // the cuts over a corner are for the parts that are behind the other face and past the side's end
+                if let Some([(q, m), (c, past)]) = over {
+                    let ([least, most], [_, on]) =
+                        (part.cell.reach(q, m), part.cell.reach(c, past));
+                    if most > tiny || least < -d - tiny || on > tiny {
+                        next.push(i);
+                        continue;
+                    }
+                }
                 let [Some(a), Some(b)] = part.cell.clone().parted(p, n, tiny) else {
                     next.push(i);
                     continue;
@@ -601,69 +647,150 @@ impl Room {
                 most - least < tol - rounding
             })
         };
-        let clear = side * off(d, tol);
-        let under = |p: Point3| {
-            let square = p + side * side.dot(at - p);
-            let behind = if up.dot(square - at) <= 0.0 {
-                [Some(square), None]
-            } else {
-                // the side leans in and is no longer there: its inset still runs up to the ledge, if it has one. A
-                // chamfer less deep than the wall is not moved in with it, and is behind no more than it is square to
-                let level = p + out * (side.dot(at - p) / sine);
-                let foot = level - up * (d + up.dot(level - at));
-                let foot = foot + out * (side.dot(at - foot) / sine);
-                [Some(level), Some(foot)]
-            };
-            let mut told = vec![Under {
-                at: p,
-                behind,
-                clear,
-                other: None,
-            }];
-            for &(q, n) in ends {
-                let deep = n.dot(q - p);
-                let Some((c, m)) = corner((at, side), (q, n)).filter(|_| deep > 0.0 && deep < d)
-                else {
-                    continue;
-                };
-                // the place of the corner square before `p`, and from there a little way on along each of the two faces
-                let line = side.cross(m);
-                let c = c + line * line.dot(p - c);
-                let step = off(d, tol);
-                let on = side - n * n.dot(side);
-                let on = on / on.length();
-                told.push(Under {
-                    at: p,
-                    behind: [Some(c + m * (2.0 * step)), None],
-                    clear,
-                    other: Some((c + on * (2.0 * step), n * step)),
-                });
-            }
-            told
-        };
         for i in leaves {
-            pay(budget, 1 + ends.len(), stop)?;
+            pay(budget, 1, stop)?;
             let Some(part) = all.get_mut(i).filter(|p| !thin(&p.cell)) else {
                 continue;
             };
             let Some(middle) = part.cell.middle() else {
                 continue;
             };
-            part.told.push(under(middle));
+            part.told
+                .push(self.held([l, f], ends, middle, budget, stop)?);
             if closely {
                 let near = |p: Point3| middle + (p - middle) * CLOSE;
                 for p in part.cell.corners() {
-                    pay(budget, 1 + ends.len(), stop)?;
-                    part.told.push(under(near(p)));
+                    part.told
+                        .push(self.held([l, f], ends, near(p), budget, stop)?);
                 }
             }
         }
         Ok(all)
     }
+
+    /// The readings by which the whole wall behind the side `f` holds `p`, a point between its planes: where faces have to stand for
+    /// each. None where it is over no part of that wall: what is there is then another face's wall, or the hollow.
+    ///
+    /// The wall is what the side moved in leaves, no more, so that nothing is added where the shell is as thick as asked:
+    /// - squarely behind the side, where that stands;
+    /// - over the ledge, where the side leans in and is no longer there but its inset still runs up to the ledge. That is so where the
+    ///   opening is across the ledge from that place of the side's edge. Where the edge has gone through the opening's
+    ///   plane, the ledge alone is over `p`, however near the plane of a side that meets it at a small angle is;
+    /// - past the side's end, where a face of `ends` turns out from it, over the corner between them alone: past the side's end and short
+    ///   of the other's start. Further on `p` is squarely behind the other face, and the corner may be many walls away.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`], each look at the faces charged before it; [`OffsetError::Stopped`].
+    fn held(
+        &self,
+        [l, f]: [FaceId; 2],
+        ends: &[End],
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Under>, OffsetError> {
+        let [d, tol, _] = self.of;
+        let ((at, up), (_, side), opening) = (self.flats[0], self.flats[1], self.flats[2]);
+        let sine = up.cross(side).length();
+        let along = up.cross(side) / sine;
+        let out = (side - up * up.dot(side)) / sine;
+        // the places are on planes, and out of the zone of one is far enough from it: a face may be narrow there
+        let step = 4.0 * tol;
+        let on_side = |behind: [Option<Point3>; 2]| Under {
+            at: p,
+            behind,
+            clear: side * step,
+            other: None,
+            flat: true,
+        };
+        pay(budget, 1 + ends.len(), stop)?;
+        // a corner's edge past its `end` goes on up to `place` through the empty space before the opening and the ledge: no
+        // further than a face that ends that, nor than the wall behind one that ends the side or the `other` face. The
+        // corner is on the plane of `other`, so no rounding may tell which side of that it is on
+        let goes_on = |other: &End, [end, place]: [Point3; 2]| {
+            !ends.iter().any(|x| {
+                let (q, n) = x.flat;
+                let ends_it = x.beside.contains(&f) || other.beside.contains(&x.face);
+                let past = (ends_it && n.dot(p - q) < -d)
+                    || (x.beside.contains(&l) && n.dot(place - q) < -tol);
+                past && n.dot(end - q) > 0.0
+            })
+        };
+        let mut told = Vec::new();
+        let square = p + side * side.dot(at - p);
+        if up.dot(square - at) <= 0.0 {
+            told.push(on_side([Some(square), None]));
+        } else if opening.1.dot(at + along * along.dot(p - at) - opening.0) > 0.0 {
+            // a chamfer less deep than the wall is not moved in with it, and is behind no more than it is square to
+            let level = p + out * (side.dot(at - p) / sine);
+            let foot = level - up * (d + up.dot(level - at));
+            let foot = foot + out * (side.dot(at - foot) / sine);
+            told.push(on_side([Some(level), Some(foot)]));
+        }
+        for x in ends {
+            let (q, n) = x.flat;
+            let deep = n.dot(q - p);
+            let Some((c, m)) = corner((at, side), (q, n)).filter(|_| deep > 0.0 && deep < d) else {
+                continue;
+            };
+            let on = side - n * n.dot(side);
+            let on = on / on.length();
+            if m.dot(p - c) > 0.0 || on.dot(p - c) > 0.0 {
+                continue;
+            }
+            // the place of the corner square before `p`, and from there a little way on along each of the two faces
+            let line = side.cross(m);
+            let c = c + line * line.dot(p - c);
+            let places = [c + m * (2.0 * step), c + on * (2.0 * step)];
+            let over = |[on_side, on_other]: [Point3; 2]| Under {
+                at: p,
+                behind: [Some(on_side), None],
+                clear: side * step,
+                other: Some((on_other, n * step)),
+                flat: true,
+            };
+            told.push(over(places));
+            // past the opening or the ledge there is no corner: its inset goes on through them from where it ends
+            let before = |x: Point3, (q, n): Flat| {
+                let (past, closing) = (n.dot(x - q) + step, n.dot(line));
+                if past > 0.0 && closing.abs() >= SMOOTH {
+                    x - line * (past / closing)
+                } else {
+                    x
+                }
+            };
+            let ended = places.map(|place| before(before(place, opening), (at, up)));
+            if ended != places {
+                pay(budget, ends.len(), stop)?;
+                if goes_on(x, [ended[0], c]) {
+                    // through the ledge only with a side that is moved in with it where it leans in, as above: one as deep as
+                    // the wall, or as far down as the opening lets it go. A chamfer less deep is not
+                    let closing = up.dot(line);
+                    let through = up.dot(places[0] - at) + step > 0.0 && closing.abs() >= SMOOTH;
+                    let foot = (through && up.dot(square - at) > 0.0).then(|| {
+                        let foot = ended[0] - line * ((up.dot(ended[0] - at) + d) / closing);
+                        before(foot, opening)
+                    });
+                    told.push(Under {
+                        behind: [Some(ended[0]), foot],
+                        ..over(ended)
+                    });
+                }
+            }
+        }
+        Ok(told)
+    }
 }
 
 /// How far out from the middle of a part towards its corners it is looked at, where a curved face is near.
 const CLOSE: f64 = 0.9375;
+
+/// Where the line through a point goes through a plane, with its direction. `None` where the two are parallel but for the rounding.
+fn through((q, n): Flat, (p, line): Flat) -> Option<(Point3, Vec3)> {
+    let closing = n.dot(line);
+    (closing.abs() >= SMOOTH).then(|| (p + line * (n.dot(q - p) / closing), line))
+}
 
 /// Where the planes of a side and of another flat face meet: a point of that line, and the direction along the side square
 /// to it, towards the outside of the other. `None` where they are all but one plane.
@@ -700,11 +827,12 @@ pub(crate) fn short(
     let mut lacking: BTreeSet<[FaceId; 2]> = BTreeSet::new();
     for ledge in &ledges {
         let of_piece = ledge.piece.iter().flat_map(Piece::points);
-        for under in ledge.under.iter().chain(of_piece) {
+        let under = ledge.under.iter().map(|u| (u, None));
+        for (under, of) in under.chain(of_piece.map(|(u, of)| (u, Some(of)))) {
             pay(budget, 1, stop)?;
             let walled = walls(body, ledge.beside[0], under, outwards, proofs, budget, stop)?;
             let lacks = match walled {
-                Some(true) => lacks(made, under.at, on, proofs, budget, stop)?,
+                Some(true) => lacks(made, (under.at, of), on, proofs, budget, stop)?,
                 Some(false) => Some(false),
                 None => None,
             };
@@ -755,6 +883,7 @@ fn walls(
         behind,
         clear,
         other,
+        flat,
     }: &Under,
     outwards: bool,
     proofs: Proofs,
@@ -768,7 +897,7 @@ fn walls(
     }
     let places = behind.into_iter().flatten().map(|p| (Some(f), (p, clear)));
     for (f, place) in places.chain(other.map(|x| (None, x))) {
-        let there = stands(body, f, place, outwards, proofs, budget, stop)?;
+        let there = stands(body, (f, flat), place, outwards, proofs, budget, stop)?;
         if there != Some(true) {
             return Ok(there);
         }
@@ -784,7 +913,7 @@ fn walls(
 /// [`OffsetError::Exhausted`], [`OffsetError::Stopped`]; a defect of the read.
 fn stands(
     body: &Brep,
-    f: Option<FaceId>,
+    (f, flat): (Option<FaceId>, bool),
     (place, clear): (Point3, Vec3),
     outwards: bool,
     proofs: Proofs,
@@ -800,6 +929,14 @@ fn stands(
     if foot.is_some_and(|x| x.gap.mm() <= clear.length() && x.side == Some(UvSide::Inside)) {
         return Ok(Some(true));
     }
+    if flat {
+        // past the end of a side that leans, a point a little way on through another face is no place on it
+        match or_none(classify_point_under(body, place, proofs, budget, stop))? {
+            Some(PointClass::On(_)) => {}
+            Some(_) => return Ok(Some(false)),
+            None => return Ok(None),
+        }
+    }
     // or it goes on there in another face; at the side's very end these two are on the face beside it, and it does not
     let inside = is_in(body, place - clear, !outwards, proofs, budget, stop)?;
     if inside != Some(true) {
@@ -809,14 +946,15 @@ fn stands(
 }
 
 /// Whether the shell `made` has no material at `p`, `None` where no ray tells; where `p` is on its boundary, whether it
-/// is told to have it there, and `on` where it is not told.
+/// is told to have it there, and `on` where it is not told. Of a part of a wall, `of`, that goes across that boundary no more than what
+/// stands out of it is lacking, which is nothing where it is thinner than the least given.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Exhausted`], [`OffsetError::Stopped`]; a defect of the read.
 fn lacks(
     made: &Brep,
-    p: Point3,
+    (p, of): (Point3, Option<(&Cell, f64)>),
     on: bool,
     proofs: Proofs,
     budget: &mut Budget,
@@ -825,13 +963,16 @@ fn lacks(
     let at = or_none(classify_point_under(made, p, proofs, budget, stop))?;
     match at {
         Some(PointClass::In(r)) => Ok(Some(made.region(r).is_some_and(|r| !r.is_solid()))),
-        Some(PointClass::On(Entity::Face(f))) if on => Ok(Some(!within(made, f, p, budget, stop)?)),
+        Some(PointClass::On(Entity::Face(f))) if on => {
+            Ok(Some(!within(made, f, (p, of), budget, stop)?))
+        }
         Some(PointClass::On(_)) => Ok(Some(on)),
         _ => Ok(None),
     }
 }
 
-/// Whether `p`, within the resolution of the face `f`, is on the material's side of it: not where that is not told.
+/// Whether `p`, within the resolution of the face `f`, is on the material's side of it, or the part `of` that it is in stands out of that
+/// by less than the least given: not where that is not told.
 ///
 /// # Errors
 ///
@@ -839,7 +980,7 @@ fn lacks(
 fn within(
     made: &Brep,
     f: FaceId,
-    p: Point3,
+    (p, of): (Point3, Option<(&Cell, f64)>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
@@ -849,7 +990,10 @@ fn within(
     let out = or_none(outward_normal_near(made, f, p, budget, stop))?.flatten();
     // a thousandth of the resolution is far more than the foot is off by, and far less than a wall may lack
     let least = 1e-3 * made.resolution().zone().mm();
-    Ok(out.is_some_and(|n| n.dot(p - foot.point) < -least))
+    Ok(out.is_some_and(|n| {
+        let thin = |(cell, least): (&Cell, f64)| cell.reach(foot.point, n)[1] < least;
+        n.dot(p - foot.point) < -least || of.is_some_and(thin)
+    }))
 }
 
 /// Whether one of `star`, the edges of a corner that a ledge's edge with the side `f` shares with its edge with the
@@ -1059,7 +1203,16 @@ impl Flats {
             }
             if let Some(flat) = self.of(body, id, budget, stop)? {
                 let (q, n) = turned(flat);
-                ends.push((q, n));
+                let mut beside = BTreeSet::new();
+                for u in x.uses() {
+                    pay(budget, 1, stop)?;
+                    beside.extend(u.edge().fins().map(|x| x.face).filter(|&g| g != id));
+                }
+                ends.push(End {
+                    face: id,
+                    flat: (q, n),
+                    beside,
+                });
                 insets.push(((q - n * d, n), Origin::Offset(Entity::Face(id))));
             } else if near && stands < Curved::Touches {
                 let tool = match &mut tool {
@@ -1083,8 +1236,13 @@ impl Flats {
             (way, Origin::Face(o)),
         ];
         planes.append(&mut insets);
-        let all = room.parted(&ends, stands == Curved::Near, budget, stop)?;
-        Ok(Some((Piece { all, planes }, stands < Curved::Touches)))
+        let all = room.parted([l, f], &ends, stands == Curved::Near, budget, stop)?;
+        let piece = Piece {
+            all,
+            planes,
+            least: tol - rounding,
+        };
+        Ok(Some((piece, stands < Curved::Touches)))
     }
 }
 
@@ -1224,7 +1382,7 @@ pub(crate) fn narrow(
                     let piece = match piece {
                         Some((piece, true)) => Some(piece),
                         Some((piece, false)) => {
-                            under.extend(piece.points().copied());
+                            under.extend(piece.points().map(|(u, _)| *u));
                             None
                         }
                         None => None,
@@ -1492,8 +1650,12 @@ mod tests {
         let edges = |long: f64| [0.4, 0.0].map(|x| [at(x, 0.0), at(x, long)]);
         let look = |n: u32, back: bool, grant: u64, stop: &Stop| {
             // n ends that face on along the ledge, 3 apart, each with its wall 1 thick behind it
-            let mut ends: Vec<Flat> = (1..=n)
-                .map(|i| (at(0.0, 3.0 * f64::from(i)), Vec3::Y))
+            let mut ends: Vec<End> = (1..=n)
+                .map(|i| End {
+                    face: FaceId::from_raw(i + 2),
+                    flat: (at(0.0, 3.0 * f64::from(i)), Vec3::Y),
+                    beside: [0, 1].map(FaceId::from_raw).into(),
+                })
                 .collect();
             if back {
                 ends.reverse();
@@ -1502,7 +1664,13 @@ mod tests {
             let long = 3.0 * f64::from(n) + 1.0;
             let of = [1.0, 1e-5, 1e-14];
             let room = Room::of(of, faces, edges(long)).unwrap();
-            let found = room.parted(&ends, false, &mut budget, stop);
+            let found = room.parted(
+                [0, 1].map(FaceId::from_raw),
+                &ends,
+                false,
+                &mut budget,
+                stop,
+            );
             let told = |all: Vec<Part>| -> Vec<Vec<Under>> {
                 all.into_iter().flat_map(|p| p.told).collect()
             };
@@ -1517,8 +1685,9 @@ mod tests {
                 for i in 0..=n {
                     let from = 3.0 * f64::from(i);
                     let within = |u: &Vec<Under>| {
-                        let u = u[0];
-                        u.at.y > from && u.at.y < from + 2.0 && u.at.x > 0.4 && u.at.x < 1.0
+                        u.first().is_some_and(|u| {
+                            u.at.y > from && u.at.y < from + 2.0 && u.at.x > 0.4 && u.at.x < 1.0
+                        })
                     };
                     assert!(found.iter().any(within), "{n} {i}");
                 }

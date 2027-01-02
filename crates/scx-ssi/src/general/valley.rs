@@ -1262,7 +1262,6 @@ fn rim_order(rows: &[Vec<f64>], e: f64, cw: f64, ex: f64) -> Option<usize> {
 }
 
 /// The valley test of `q` with its floor across `t` (`across_t`) or across `s`.
-#[allow(clippy::too_many_lines)]
 fn test(
     uv: &Extent2d,
     q: &Sq,
@@ -1881,7 +1880,6 @@ fn ipow(x: Ivl, n: usize) -> Ivl {
 /// The contact curve of order 3 or 4 of `q` across `t` (`across_t`) or across `s` (module
 /// docs, "Contact curves"; the pin's `trace2d::contact_curve`): a floor, or a shoulder where
 /// the curve is `q`'s lower edge and a square lies below; `None` where none is proved.
-#[allow(clippy::too_many_lines)]
 fn contact(
     uv: &Extent2d,
     q: &Sq,

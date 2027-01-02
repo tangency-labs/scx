@@ -504,7 +504,7 @@ fn apart(ed: Edge<'_>, g: Face<'_>, w: Face<'_>) -> bool {
 
 /// The face `ed` is a seam of: its two uses are that face's, one each way. An open wall's free edge has one use,
 /// and is where the wall ends.
-pub(crate) fn seam_of(ed: Edge<'_>) -> Option<FaceId> {
+pub(crate) fn seam_of<S: scx_brep::Stage>(ed: Edge<'_, S>) -> Option<FaceId> {
     // perf: an edge with a third use is no seam, however many more it has
     match ed.fins().take(3).collect::<Vec<_>>().as_slice() {
         [x, y] if x.face == y.face && x.sense != y.sense => Some(x.face),

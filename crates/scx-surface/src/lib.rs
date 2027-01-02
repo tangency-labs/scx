@@ -235,7 +235,7 @@ pub use gap::{
     sheet_surface_gap, vertex_curve_gap, wave_gap,
 };
 pub use geodesic_offset::{
-    EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
+    EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, PastSide, Side,
     geodesic_end, geodesic_from, geodesic_leaves, geodesic_offset, geodesic_offset_between,
     spans_period,
 };
@@ -314,7 +314,9 @@ pub use swept_quadric::{
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
 pub use torus::Torus;
-pub use trim_cut::{MarginCut, MarginKept, OtherSides, cut_margin, cut_margin_at_part};
+pub use trim_cut::{
+    MarginCut, MarginKept, OtherSides, cut_margin, cut_margin_at_part, run_on_past_sliver,
+};
 pub use trim_image::{
     HEADING_PIECES, ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_heading, certify_image,
     certify_stretch, heads_within,

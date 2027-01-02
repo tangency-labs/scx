@@ -1570,7 +1570,9 @@ fn the_work_told_buys_the_round_again() {
         )
     };
     let work = within(Settings::new()).unwrap().done.report.work;
-    assert_eq!(work, 1357);
+    // Five of it are its union's look for a closed gap (issue #3608): one for its edges, and one each for the four
+    // along which a round touches a boss.
+    assert_eq!(work, 1362);
     let again = within(Settings::new().with_budget(work)).unwrap();
     let got = vol(again.body()) - vol(&b);
     assert!((got - KNOWN[0].3).abs() < 1e-6, "{got}");

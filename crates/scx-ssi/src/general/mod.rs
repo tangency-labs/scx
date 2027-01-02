@@ -2472,6 +2472,10 @@ fn settled(
 
 /// [`settled`], `ends` the touch ends as the survey leaves them: `touch` at first, then those it meets
 /// itself, and each that squares were left to marked so ([`TouchEnd::owes`]).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one survey settled: its nodes are classified, the march runs, and its misses are judged"
+)]
 fn settled_to(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],

@@ -572,7 +572,15 @@ pub(crate) fn thin_at_contacts(
                 (1, i, own) if !a.section => ff.lying.get(i).zip(Some(own)),
                 _ => None,
             };
+            // #4242: a piece so short that its bends cannot carry the wall to the zone is bounded by those.
+            let brief = match (piece, a.depth) {
+                (Some((l, own)), [_, Some(mid), _]) => {
+                    mid + brief_spread(ops, l, own, a.at, budget, stop)?
+                }
+                _ => f64::INFINITY,
+            };
             let cap = match piece {
+                _ if brief < zone => brief,
                 Some((l, own)) => lying_cap(ops, l, own, zone, rule, labels, budget, stop)?,
                 None => f64::INFINITY,
             };
@@ -1244,6 +1252,67 @@ fn line_spread(
         };
     }
     reach * lean + stray
+}
+
+/// How much more than at `at`, its middle, the wall between the face `own` beside the lying piece `l` and the
+/// face it lies on may be thick along the piece, by the length of the piece (#4242: a round's rail 4e-5 long
+/// between two places it meets the next round at). A point's distance from a surface changes along a curve by at
+/// most the step times the cosine of the curve to the normal at the middle, and half the step squared times
+/// what the curve and the surface bend there ([`crate::contact::bend_bound`], which holds over the whole piece; a
+/// tenth more for a point off the surface by up to the resolution). Infinite for any curve but a line and a circle,
+/// a surface with no bend bound, and a step past a hundredth of a radius.
+// perf: two closed-form normals, for a piece that is refused otherwise.
+///
+/// # Errors
+///
+/// Those of the two feet.
+fn brief_spread(
+    ops: Operands<'_>,
+    l: &Lying,
+    own: FaceId,
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    let Some(EdgeShape::Curve { curve, .. }) =
+        ops.of(l.side).edge(l.edge).map(scx_brep::Edge::shape)
+    else {
+        return Ok(f64::INFINITY);
+    };
+    let Some(along) = curve.tangent_dir(l.t.mid(), Approach::Above) else {
+        return Ok(f64::INFINITY);
+    };
+    // how far either end is from the middle, along the curve
+    let (bend, step) = match curve {
+        scx_curve::Curve::Line(_) => {
+            let to = |t: f64| curve.point(t).distance(at);
+            (0.0, to(l.t.min()).max(to(l.t.max())))
+        }
+        scx_curve::Curve::Circle(c) => {
+            let r = c.radius().mm();
+            (1.0 / r, r * l.t.length() / 2.0)
+        }
+        _ => return Ok(f64::INFINITY),
+    };
+    let mut more = 0.0;
+    for (side, f) in [(l.side, own), (l.side.other(), l.face)] {
+        let Some(face) = ops.of(side).face(f) else {
+            return Ok(f64::INFINITY);
+        };
+        let Some(k) = crate::contact::bend_bound(face.surface(), at, 2.0 * step) else {
+            return Ok(f64::INFINITY);
+        };
+        if step * k.max(bend) > 0.01 {
+            return Ok(f64::INFINITY);
+        }
+        let (uv, _, _) = surface_foot(face, side, at, budget, stop)?;
+        let Some(n) = face.surface().normal(uv, [Approach::Above; 2]) else {
+            return Ok(f64::INFINITY);
+        };
+        more += step * (along.as_vec().dot(n.as_vec()).abs() + NORMAL_ROUNDING)
+            + 0.5 * step * step * (bend + 1.1 * k);
+    }
+    Ok(more)
 }
 
 /// The unit direction a net is extruded along, and how far its surface may stand off the exact

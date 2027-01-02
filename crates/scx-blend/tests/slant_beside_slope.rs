@@ -13,18 +13,21 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, EndStyle, InsertError, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EndAt, EndStyle, InsertError, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{self, Region, Span};
 
 use crate::sc::b3::{chamfer_ask, edge_at, round_ask};
-use crate::sc::{common, cut, mm, polygon, sound, union, vol, with_cx};
+use crate::sc::{
+    common, cut, cylinder, extrude_in, frame, mm, polygon, sound, union, vol, with_cx,
+};
 
 /// The profile `ring` in `y` and `z` along `x`, from `x[0]` to `x[1]`.
 fn along_x(ring: &[[f64; 2]], x: [f64; 2]) -> Brep {
@@ -44,7 +47,7 @@ struct Part {
 
 impl Part {
     fn new(degrees: f64, turned: bool) -> Self {
-        let fall = scx_num::fmath::tan(degrees.to_radians());
+        let fall = fmath::tan(degrees.to_radians());
         Self { fall, turned }
     }
 
@@ -119,12 +122,12 @@ fn ask(body: &Brep, picks: [Point3; 2], size: f64, round: bool) -> BlendAsk {
 }
 
 /// `body` with the two edges blended, checked in full; what it takes.
-fn takes(body: &Brep, ask: BlendAsk, proofs: Proofs) -> Result<(Brep, f64), String> {
+fn takes(body: &Brep, ask: BlendAsk, proofs: Proofs) -> Result<(Brep, f64), InsertError> {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let made = blend_with(body, &[ask], &BlendOptions::default(), &mut cx);
-    let made = made.map_err(|e| e.to_string())?.done.body;
+    let made = made?.done.body;
     sound("blended", &made);
     let taken = vol(body) - vol(&made);
     Ok((made, taken))
@@ -248,10 +251,22 @@ type Held = [(Point3, bool)];
 /// end leaves of the wall, and the block. `None` where it is, else how it is not.
 fn beside_a_wall(
     plain: &Brep,
+    walls: (&Brep, Option<&Brep>),
+    picks: &Held,
+    size: (f64, bool),
+) -> Option<String> {
+    let orders = beside_a_wall_or_refused(plain, walls, picks, size, |_| false);
+    orders.into_iter().flatten().next()
+}
+
+/// As [`beside_a_wall`], of each order by itself, where a refusal that `may` takes is as good as the body.
+fn beside_a_wall_or_refused(
+    plain: &Brep,
     (wall, block): (&Brep, Option<&Brep>),
     picks: &Held,
     (size, round): (f64, bool),
-) -> Option<String> {
+    may: fn(&InsertError) -> bool,
+) -> [Option<String>; 2] {
     let ask = |body: &Brep, all: bool, turned: bool| {
         let of = picks.iter().filter(|(_, held)| all || !held);
         let mut edges: Vec<_> = of.map(|&(p, _)| edge_at(body, p)).collect();
@@ -278,9 +293,10 @@ fn beside_a_wall(
     if let Some(block) = block {
         (part, want) = (union(&part, block), union(&want, block));
     }
-    [false, true].into_iter().find_map(|turned| {
+    [false, true].map(|turned| {
         let made = match takes(&part, ask(&part, true, turned), Proofs::Sample) {
             Ok((made, _)) => made,
+            Err(e) if may(&e) => return None,
             Err(e) => return Some(format!("turned {turned}: {e}")),
         };
         let off = vol(&made) - vol(&want);
@@ -308,7 +324,7 @@ fn a_ledge_before_a_flat_wall_or_a_round_post() {
     let mut walls = Vec::new();
     for lean in [30.0_f64, 60.0, 80.0, 90.0, 100.0, 120.0] {
         let angle = lean.to_radians();
-        let (s, c) = (scx_num::fmath::sin(angle), scx_num::fmath::cos(angle));
+        let (s, c) = (fmath::sin(angle), fmath::cos(angle));
         let h = core::f64::consts::FRAC_1_SQRT_2;
         let (out, along) = (Vec3::new(h * s, h * s, c), Vec3::new(h, -h, 0.0));
         let foot = Point3::new(16.0, 16.0, 10.0);
@@ -355,12 +371,18 @@ fn a_slope_holds_no_pick_that_ends_elsewhere() {
                         (2.0, (2.0, true)),
                         (3.0, (2.0, true)),
                     ];
-                    if block.is_none() && refused.contains(&(degrees, set)) {
-                        continue;
-                    }
                     let picks = [(beside.top, true), (other, false)];
                     let [_, cut_off, sloped] = &beside.bodies;
-                    let got = beside_a_wall(cut_off, (sloped, block), &picks, set);
+                    // (never another refusal, nor a body that is not the one by hand)
+                    let may: fn(&InsertError) -> bool =
+                        if block.is_none() && refused.contains(&(degrees, set)) {
+                            |e| matches!(e, InsertError::Trim { .. })
+                        } else {
+                            |_| false
+                        };
+                    let walls = (sloped, block);
+                    let got = beside_a_wall_or_refused(cut_off, walls, &picks, set, may);
+                    let got = got.into_iter().flatten();
                     wrong
                         .extend(got.map(|got| format!("{what} {degrees} {turned} {set:?}: {got}")));
                 }
@@ -685,5 +707,144 @@ fn a_short_grant_of_the_held_blend_is_spent_as_such() {
             assert_eq!(got.kind(), ErrorKind::Exhausted, "{grant} of {all}: {got}");
             assert!(spent <= grant + 100, "{spent} on {grant} of {all}");
         }
+    }
+}
+
+/// What an outline of x and y over the heights `z` shares with one of x and z over the depths `y`.
+fn post((plan, z): (&[[f64; 2]], [f64; 2]), (front, y): (&[[f64; 2]], [f64; 2])) -> Brep {
+    let (up, out, x) = ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let level = extrude_in(
+        &frame([0.0; 3], up, x),
+        polygon(plan),
+        Vec::new(),
+        z[0],
+        z[1],
+    );
+    let upright = extrude_in(
+        &frame([0.0; 3], out, x),
+        polygon(front),
+        Vec::new(),
+        -y[1],
+        -y[0],
+    );
+    common(&level, &upright)
+}
+
+/// A post with two leaning walls on the back edge's end, every face a spline: with a run-on asked there alone, the
+/// faces are put on their planes, and there no wall of the post ends the blend any more. The slight slope still
+/// holds the corner of the two picks. By hand: both edges rounded on the part without the slope, then the slope's
+/// piece with the back edge rounded, then the post.
+#[test]
+fn nets_put_on_their_planes_are_held_by_the_slope_too() {
+    let beside = Beside::new(1.0, false);
+    let corner = 42.0 + 24.0 * 6.0 / 34.0;
+    // the back edge's height at the post
+    let h = 18.0 - 28.0 * fmath::tan(1.0_f64.to_radians()) * (60.0 - corner) / (66.0 - corner);
+    let post = post(
+        (
+            &[[61.6, 32.0], [99.0, 32.0], [99.0, 42.0], [57.6, 42.0]],
+            [h - 6.0, h + 6.0],
+        ),
+        (
+            &[
+                [58.8, h - 6.0],
+                [99.0, h - 6.0],
+                [99.0, h + 6.0],
+                [61.2, h + 6.0],
+            ],
+            [32.0, 42.0],
+        ),
+    );
+    let [_, plain, wall] = &beside.bodies;
+    let old = (EndStyle::AsBefore, Proofs::Sample);
+    let both = blended(plain, &[(beside.top, 1.0), (beside.back, 1.0)], true, old).unwrap();
+    let back = blended(plain, &[(beside.back, 1.0)], true, old).unwrap();
+    let kept = union(&cut(wall, plain), &common(wall, &back));
+    let by_hand = vol(&union(&union(&both, &kept), &post));
+    assert!((by_hand - 65_757.368_930_212).abs() < 1e-6, "{by_hand}");
+
+    let part = union(&union(plain, wall), &post);
+    let nets = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+    let edge = edge_at(&nets, beside.back);
+    let x = |v| nets.vertex(v).unwrap().point().x;
+    let [a, b] = nets.edge(edge).unwrap().ends();
+    let opts = BlendOptions {
+        end_at: vec![EndAt {
+            edge,
+            vertex: if x(a) > x(b) { a } else { b },
+            style: EndStyle::RunOn,
+        }],
+        ..BlendOptions::default()
+    };
+    rounds_take_to(&nets, [beside.top, beside.back], &opts, by_hand);
+}
+
+/// Rounds the edges at `picks` by 1 in one request, in both orders and with both kinds of proof: a sound body of the
+/// volume `want`.
+fn rounds_take_to(body: &Brep, [first, second]: [Point3; 2], opts: &BlendOptions, want: f64) {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for picks in [[first, second], [second, first]] {
+            let edges = picks.iter().map(|p| edge_at(body, *p)).collect();
+            let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(body, &[round_ask(edges, 1.0)], opts, &mut cx).unwrap();
+            sound("two rounds", &made.done.body);
+            let left = vol(&made.done.body);
+            assert!((left - want).abs() < 1e-6, "{proofs:?} {picks:?}: {left}");
+        }
+    }
+}
+
+/// The rim of a hole near a long leaning wall, and the plate's front edge that ends at a post with two leaning
+/// walls, rounded in one request: the rim's round is cut off by its wall, the front's runs on into both walls of the
+/// post. By hand over the depth `t`: the round takes `u = 1 - sqrt(2 t - t^2)` of the plate's top there.
+#[test]
+fn a_rim_by_a_leaning_wall_and_an_edge_into_two_walls_in_one_request() {
+    let plate = boxed([0.0, 0.0, -10.0], [200.0, 30.0, 0.0]);
+    let wall = [[20.0, 0.0], [30.0, 0.0], [30.0, 10.0], [22.0, 10.0]];
+    let wall = along_x(&wall, [0.0, 200.0]);
+    let hole = cylinder([106.25, 16.5, -5.0], [0.0, 0.0, 1.0], 3.0, 5.0);
+    let post = post(
+        (
+            &[[20.0, -3.0], [61.2, -3.0], [58.8, 3.0], [20.0, 3.0]],
+            [-4.0, 5.0],
+        ),
+        (
+            &[[20.0, -4.0], [59.2, -4.0], [61.0, 5.0], [20.0, 5.0]],
+            [-3.0, 3.0],
+        ),
+    );
+    let part = union(&cut(&union(&plate, &wall), &hole), &post);
+
+    // midpoints over the angle, where t = 1 - cos and u = 1 - sin
+    let (n, mut takes) = (20_000, 0.0);
+    let step = core::f64::consts::FRAC_PI_2 / f64::from(n);
+    for i in 0..n {
+        let (s, c) = fmath::sin_cos((f64::from(i) + 0.5) * step);
+        let (t, u) = (1.0 - c, 1.0 - s);
+        // the ring about the hole, less what the wall carried on down holds of it
+        let (wide, off) = (3.0 + u, 3.5 - 0.2 * t);
+        let held = if off < wide {
+            wide * wide * fmath::acos(off / wide) - off * (wide * wide - off * off).sqrt()
+        } else {
+            0.0
+        };
+        let ring = core::f64::consts::PI * (wide * wide - 9.0) - held;
+        // the front edge from the wall of the post that stands farther out, 140 + max(0.4 y, 0.2 t) long
+        let turn = u.min(0.5 * t);
+        let front = 140.0 * u + 0.2 * t * turn + 0.2 * (u * u - turn * turn);
+        takes += (ring + front) * s * step;
+    }
+    assert!((takes - 34.373_307_154).abs() < 1e-6, "{takes}");
+
+    let opts = BlendOptions {
+        ends: EndStyle::RunOn,
+        ..BlendOptions::default()
+    };
+    let picks = [Point3::new(103.25, 16.5, 0.0), Point3::new(130.0, 0.0, 0.0)];
+    let nets = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+    for body in [&part, &nets] {
+        rounds_take_to(body, picks, &opts, vol(body) - takes);
     }
 }

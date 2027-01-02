@@ -68,7 +68,7 @@
 //! that stays leaves its flat so, and what closes there is another shape than this one's.
 //!
 //! Anything else leaves the gap refused as before, and so does a vertex of three edges whose
-//! faces all cross: pairwise crossings give no reason for a bevel there.
+//! faces all cross, or of four whose faces are all planes: pairwise crossings give no reason for a bevel there.
 
 use std::collections::BTreeMap;
 
@@ -162,6 +162,18 @@ impl Work<'_, '_> {
             })
     }
 
+    /// Whether the faces at `edges` all go to planes, or to nets that lie by one within the tolerance.
+    fn all_planes(&mut self, edges: &[EdgeId]) -> Result<bool, LocalError> {
+        for &e in edges {
+            for f in self.fins(e)? {
+                if self.flat_side(f)?.is_none_or(|(_, off)| off > self.tol) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// The cap of vertex `v` (module docs) with every edge's new curve in `curves`, or
     /// `None` where the gap is not one this closes. Taken only where the work takes Sampled
     /// results ([`Work::sampled`]); the cap is kept there and its corner 0 returned.
@@ -235,8 +247,14 @@ impl Work<'_, '_> {
         // a three-sided prism do not), but nothing here says the gap is a corner to bevel either:
         // a surface may just end short of the others (row `PF6187`: a drafted lens's two walls,
         // cut off flat below their crossing). No cap; with no other junction the gap is refused.
-        if runs.len() == 3 && runs.values().all(|(_, running, _)| !running) {
-            return Ok(None);
+        // Nor where four planes cross pairwise and no split was told of them, as where a fold of a bar's roof ends on
+        // a fold of its wall. Moved, such a corner parts along an edge of two opposite faces, and nothing read here
+        // tells which two (#4587). A bevel is neither of those bodies.
+        if runs.values().all(|(_, running, _)| !running) {
+            let edges: Vec<EdgeId> = runs.keys().copied().collect();
+            if edges.len() == 3 || edges.len() == 4 && self.all_planes(&edges)? {
+                return Ok(None);
+            }
         }
         // The passages of the faces' loops through the vertex.
         let mut passages: Vec<Passage> = Vec::new();

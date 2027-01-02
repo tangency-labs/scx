@@ -865,6 +865,28 @@ fn planes_meet_where_the_tolerance_says_they_meet() {
     assert_at(l.origin, ORIGIN, 1e-12);
 }
 
+/// Planes `5e-5` apart in angle and 300 from the origin: their line and their corner with a
+/// third plane are on them to a few roundings. Cramer's rule was `1.5e-10` off.
+#[test]
+fn almost_parallel_planes_meet_on_both() {
+    let tol = tight();
+    let a = plane_from_normal(p(300.1, 200.3, 100.7), v(1.0, 2.0, 2.0)).expect("a");
+    let b = plane_from_normal(p(300.6, 200.05, 100.7), v(1.0001, 1.9999, 2.0)).expect("b");
+    let c = plane_from_normal(p(299.8, 200.0, 101.1), v(-0.4, 0.1, 1.3)).expect("c");
+    let line = planes_meet(&a, &b, &tol).expect("the planes meet in a line");
+    let corner = three_planes(&a, &b, &c, &tol).expect("the planes meet in a point");
+    for (q, planes) in [(line.origin, &[a, b][..]), (corner, &[a, b, c][..])] {
+        for f in planes {
+            let off = f.z().dot(q - f.origin()).abs();
+            let size = q.to_vec().length() + f.origin().to_vec().length();
+            assert!(
+                off <= 4.0 * f64::EPSILON * size,
+                "{q:?} is {off:e} off {f:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_line_meets_a_plane_at_a_grazing_angle() {
     let tol = tight();

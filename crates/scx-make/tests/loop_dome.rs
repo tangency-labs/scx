@@ -10,6 +10,7 @@
 
 use core::f64::consts::PI;
 
+use scx_curve::Line;
 use scx_make::{LoopDome, PatchError, dome_loop};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, cos, sin};
@@ -308,25 +309,27 @@ fn a_dome_over_a_square_is_centred_and_symmetric() {
     }
 }
 
-/// A large triangle is a dome whichever way it is turned (#37200): at some turns no grid that can
-/// be solved is within the closeness asked inside, and the finest that keeps the loop is taken.
+/// A large triangle is a dome whichever way it is turned (#37200), whichever line it starts with and
+/// whichever way round it runs: half of its box is empty, and where nothing held `phi` there,
+/// rounding chose whether the finest grid could be solved.
 /// The equilateral triangle's `phi` is the product of the distances to its sides, over twice its
 /// height, so the dome is (27 d1 d2 d3 / t^3)^2 of its height, t the triangle's height, 1.5 R.
 #[test]
 fn a_large_triangle_is_a_dome_at_every_turn() {
     let r = 300.0;
-    for (degrees, crown) in [
-        (0.0, 0.12),
-        (7.0, 0.12),
-        (30.0, 0.12),
-        (60.0, 0.12),
-        (90.0, 0.12),
-        (0.0, 0.5),
-        (30.0, 0.5),
-        (60.0, 0.5),
-    ] {
+    // At 30 degrees the coarser grid came out from two of the six orders.
+    let orders = [(1, false), (2, false), (0, true), (1, true), (2, true)];
+    let asked = [0.0, 7.0, 30.0, 60.0, 90.0]
+        .map(|turn| (turn, 0.12, (0, false)))
+        .into_iter()
+        .chain([0.0, 30.0, 60.0].map(|turn| (turn, 0.5, (0, false))))
+        .chain(orders.map(|order| (30.0, 0.12, order)));
+    for (degrees, crown, (start, back)) in asked {
         let out = |k: usize| PI * (degrees / 180.0 + 2.0 * k as f64 / 3.0);
-        let corner = |k: usize| [r * cos(out(k)), r * sin(out(k))];
+        let corner = |k: usize| {
+            let k = (if back { start + 3 - k } else { start + k }) % 3;
+            [r * cos(out(k)), r * sin(out(k))]
+        };
         let d = dome(&polygon(&[corner(0), corner(1), corner(2)]), 6e-4, crown, 1).unwrap();
         for i in 0..12 {
             for rho in [0.0, 40.0, 90.0, 140.0] {
@@ -339,10 +342,46 @@ fn a_large_triangle_is_a_dome_at_every_turn() {
                 let off = (over(&d, q) / d.height - share * share).abs();
                 assert!(
                     off < 1e-3,
-                    "turned {degrees}, crown {crown}: {off:e} of the height off at {q:?}"
+                    "turned {degrees}, crown {crown}, from {start}, back {back}: {off:e} of the \
+                     height off at {q:?}"
                 );
             }
         }
+    }
+}
+
+/// Over a long strip the dome is level along the middle and `(1 - (2y / w)^2)^2` of its height across
+/// it, but near the ends. The grid has at most 128 cells along, so they get ever longer than wide:
+/// past a point the dome rises and falls along the strip, and it is refused, not handed out.
+#[test]
+fn a_strip_has_a_level_dome_or_none() {
+    for (width, close) in [(10.0, 1e-3), (4.0, 1e-3), (2.0, 2e-3), (1.0, 0.03)] {
+        let sides = polygon(&[[0.0, 0.0], [100.0, 0.0], [100.0, width], [0.0, width]]);
+        let d = dome(&sides, 1e-4, 0.1, 1).unwrap();
+        for i in 0..=20 {
+            let x = 30.0 + 2.0 * f64::from(i);
+            for y in [-0.3, -0.15, 0.0, 0.2, 0.35] {
+                let across = 1.0 - 4.0 * y * y;
+                let off = (over(&d, [x, (0.5 + y) * width]) / d.height - across * across).abs();
+                assert!(
+                    off < close,
+                    "{width} wide: {off:e} of the height off at {x}, {y}"
+                );
+            }
+        }
+    }
+    // 0.64 wide, the dome is a tenth off only once it is brought to its height.
+    for width in [0.64, 0.5, 0.2, 0.1] {
+        let sides = polygon(&[[0.0, 0.0], [100.0, 0.0], [100.0, width], [0.0, width]]);
+        let refused = dome(&sides, 1e-4, 0.1, 1).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                PatchError::Unsupported(scx_make::PatchUnsupported::MatchShort { deviation, .. })
+                    if deviation > 1e-4
+            ),
+            "{width} wide: {refused:?}"
+        );
     }
 }
 
@@ -378,6 +417,201 @@ fn a_dome_moves_and_scales_with_its_loop() {
                 gap < 1e-3 * base.height,
                 "scale {scale}, {q:?}: {gap:e} apart"
             );
+        }
+    }
+}
+
+/// A plane's frame: its origin and its two axes.
+type Placed = (Point3, Vec3, Vec3);
+
+/// The dome of crown 0.5 over the polygon `corners` on `plane`, given from its line `start`, the
+/// other way round where `back`. Each line is stored once, from its first corner, and read from its
+/// other end where the loop runs back, as a body's edges are: the corner two lines share then comes
+/// out of either, and the two readings may differ in the last bit.
+fn given(corners: &[[f64; 2]], plane: Placed, start: usize, back: bool) -> LoopDome {
+    let m = corners.len();
+    let (o, x, y) = plane;
+    let at = |k: usize| o + x * corners[k % m][0] + y * corners[k % m][1];
+    let lines: Vec<Line> = (0..m)
+        .map(|k| Line::new(at(k), at(k + 1) - at(k)).unwrap())
+        .collect();
+    let point = |k: usize, t: f64| {
+        Some(if back {
+            lines[(start + 2 * m - 1 - k) % m].point(1.0 - t)
+        } else {
+            lines[(start + k) % m].point(t)
+        })
+    };
+    placed(m, &point, 1e-4, 0.5, 1).unwrap()
+}
+
+/// How far the dome stands off `plane` along `up` over each of `places`.
+fn heights(d: &LoopDome, (o, x, y): Placed, up: Vec3, places: &[[f64; 2]]) -> Vec<f64> {
+    let stands = |q: &[f64; 2]| {
+        let p = o + x * q[0] + y * q[1];
+        let from = p - d.origin;
+        (at(d, [from.dot(d.axes[0]), from.dot(d.axes[1])]) - p).dot(up)
+    };
+    places.iter().map(stands).collect()
+}
+
+/// PF14213: on a plane whose normal has two or three parts of one size the first of them decides
+/// the side, not rounding: a rectangle has one dome from each of its lines, both ways round, on
+/// the six planes at 45 degrees and the four with three equal parts, at two origins. Its middle
+/// stands at the crown's height (the loop's size is measured along the diagonal to its farthest
+/// corner), and it is the dome the rectangle has on the level plane.
+#[test]
+fn a_rectangle_has_one_dome_on_planes_whose_normals_parts_tie() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    let places = [[2.9, 2.45], [-10.0, -12.0], [15.0, 8.0], [1.0, 20.0]];
+    let level = (Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y);
+    let want = heights(&given(&corners, level, 0, false), level, Vec3::Z, &places);
+    let diagonal = scx_num::fmath::hypot(40.0, 47.5);
+    let high = 0.5 * 1.02 * scx_num::fmath::hypot(diagonal, 2.0 * 40.0 * 47.5 / diagonal);
+    assert!((want[0] - high).abs() < 1e-3 * high, "{want:?} for {high}");
+    let normals = [
+        [1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+        [0.0, 1.0, 1.0],
+        [0.0, 1.0, -1.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, -1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, -1.0, -1.0],
+    ];
+    let mut turned = Vec::new();
+    for n in normals {
+        let up = Vec3::new(n[0], n[1], n[2]).normalized().unwrap().as_vec();
+        // Level in y where the normal allows it, as in the issue: its plane is (1, 0, -1)'s.
+        let x = if n[1] == 0.0 {
+            Vec3::Y
+        } else {
+            up.cross(Vec3::Y).normalized().unwrap().as_vec()
+        };
+        for o in [Point3::new(3.7, -1.3, 2.9), Point3::new(41.3, 7.9, -15.1)] {
+            let plane = (o, x, up.cross(x));
+            for start in 0..4 {
+                for back in [false, true] {
+                    let d = given(&corners, plane, start, back);
+                    let got = heights(&d, plane, up, &places);
+                    let apart = got.iter().zip(&want).map(|(a, b)| (a - b).abs());
+                    let apart = apart.fold(0.0, f64::max);
+                    if apart > 1e-6 * high || d.counter_clockwise == back {
+                        turned.push(format!("{n:?} {o:?} from {start}, back {back}: {got:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(turned.is_empty(), "{} of 160: {turned:#?}", turned.len());
+}
+
+/// Parts of the normal within 1e-9 of each other, relative, count as equal, so the side changes
+/// where a plane tilts past that. On either side of that edge, near the origin, far from it and
+/// mirrored, a rectangle has one dome from each of its lines, both ways round.
+#[test]
+fn a_rectangle_has_one_dome_on_either_side_of_where_the_tie_ends() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    let places = [[2.9, 2.45], [-10.0, -12.0]];
+    let mut wrong = Vec::new();
+    for (ox, mirror) in [(3.7, 1.0), (9e6 + 3.7, 1.0), (3.7, -1.0), (9e6 + 3.7, -1.0)] {
+        for e in [0.0, 0.99999e-9, 1e-9, 1.00001e-9, 1.25e-9, 1e-8] {
+            let n = Vec3::new(mirror, -1.0 - e, 0.0).normalized().unwrap();
+            let n = n.as_vec();
+            let plane = (
+                Point3::new(mirror * ox, -1.3, 2.9),
+                Vec3::Z,
+                n.cross(Vec3::Z),
+            );
+            let first = heights(&given(&corners, plane, 0, false), plane, n, &places);
+            // Near the origin rounding is far smaller than what the planes lie off the edge.
+            // Mirrored, both parts have one sign, and the first is negative with the second.
+            let up = mirror > 0.0 && e < 1e-9;
+            if ox < 10.0 && e != 1e-9 && (first[0] > 0.0) != up {
+                wrong.push(format!("{ox} {mirror} {e:e}: {first:?}"));
+            }
+            for (start, back) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+                let got = heights(&given(&corners, plane, start, back), plane, n, &places);
+                if got.iter().zip(&first).any(|(a, b)| (a - b).abs() > 1e-5) {
+                    wrong.push(format!(
+                        "{ox} {mirror} {e:e} from {start}, back {back}: {got:?}, not {first:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of 192: {wrong:#?}", wrong.len());
+}
+
+/// The tilts on either side of where the tie ends, found for each place: the two neighbouring ones
+/// between which the side changes for the loop given from its first line. From every line and both
+/// ways round the side is the same at each, though the corners' readings differ by rounding.
+/// The first is the tilt and place at which the loop run back rose to the other side.
+#[test]
+fn a_rectangle_keeps_its_side_at_the_last_tilt_that_counts_as_equal() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    let middle = [[2.9, 2.45]];
+    let height = |ox: f64, e: f64, start: usize, back: bool| {
+        let n = Vec3::new(1.0, -1.0 - e, 0.0).normalized().unwrap();
+        let n = n.as_vec();
+        let plane = (Point3::new(ox, -1.3, 2.9), Vec3::Z, n.cross(Vec3::Z));
+        heights(&given(&corners, plane, start, back), plane, n, &middle)[0]
+    };
+    let mut tilts = vec![(-66.3, 1.000_001_303_985_698e-9)];
+    for ox in [-66.3, 3.7, 41.3, 812.9, -4.1e5, 9e6] {
+        let (mut near, mut off) = (0.0, 1e-8);
+        assert!(height(ox, near, 0, false) > 0.0 && height(ox, off, 0, false) < 0.0);
+        loop {
+            let e = 0.5 * (near + off);
+            if e <= near || e >= off {
+                break;
+            }
+            if height(ox, e, 0, false) > 0.0 {
+                near = e;
+            } else {
+                off = e;
+            }
+        }
+        tilts.extend([(ox, near), (ox, off)]);
+    }
+    let mut wrong = Vec::new();
+    for (ox, e) in tilts {
+        let first = height(ox, e, 0, false);
+        for (start, back) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+            let got = height(ox, e, start, back);
+            if (got - first).abs() > 1e-5 {
+                wrong.push(format!(
+                    "{ox} {e:e} from {start}, back {back}: {got}, not {first}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A triangle with no obtuse angle has three boxes of one size. On the level plane the same one is
+/// taken whichever line the loop starts with, so the dome is the same. The two ways round are not
+/// compared with each other: they still differ, by a thousandth or two.
+#[test]
+fn a_triangle_has_one_dome_from_every_line() {
+    let corners = [[0.0, 0.0], [30.0, 0.0], [11.0, 24.0]];
+    let places = [[15.0, 8.7], [8.0, 4.0], [21.0, 6.0], [14.0, 18.0]];
+    let level = (Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y);
+    for back in [false, true] {
+        let from = |start| {
+            let d = given(&corners, level, start, back);
+            heights(&d, level, Vec3::Z, &places)
+        };
+        let first = from(0);
+        for start in 1..3 {
+            let apart = from(start)
+                .iter()
+                .zip(&first)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(apart < 1e-6, "from {start}, back {back}: {apart:e} apart");
         }
     }
 }

@@ -6918,7 +6918,14 @@ fn section_spoke(
             }) => (
                 curves
                     .into_iter()
-                    .filter(|c| c.near == Length::ZERO)
+                    // a screw wall's section states how far it stands from both surfaces, its
+                    // net's distance with it: kept within what a traced branch may stand off
+                    .filter(|c| {
+                        c.near == Length::ZERO
+                            || (matches!(support, Surface::Procedural(_))
+                                && c.on_surfaces == Some(c.near)
+                                && c.near <= res.approx())
+                    })
                     .map(|c| (c.curve, None))
                     .collect(),
                 Vec::new(),

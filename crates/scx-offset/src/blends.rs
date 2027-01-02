@@ -678,6 +678,23 @@ fn found_each(
             if stays(c) && c.supports.contains(&n.face) {
                 continue;
             }
+            // a round and the round it runs along, each moved in place by the one distance: each goes
+            // on its own net, and their edge is the later one's rail (row `PF13824`)
+            let moved = |c: &Carried| matches!(c.route, Route::Moved(_));
+            if moved(c) {
+                step()?;
+                let at = match &mut place {
+                    Some(at) => at,
+                    none => none.insert(placed(&out, &mut step)?),
+                };
+                let mate = at.get(&n.face).and_then(|i| out.get(*i));
+                let along = |o: &Carried| {
+                    moved(o) && (c.supports.contains(&o.face) || o.supports.contains(&c.face))
+                };
+                if mate.is_some_and(along) {
+                    continue;
+                }
+            }
             let mut mitred = false;
             let mitres = picks == Picks::Read && round(c);
             // (or a round in pieces over a division of its wall, whoever asks: issue 2829)
@@ -1956,7 +1973,8 @@ enum On {
     /// The records differ, as three makers write them ([`on_support`]; rows `PF4434`,
     /// `PF8990`): run on past the wall's end, or read on its net. Or a fourth: the round runs over
     /// the seam of a closed net and has the wall gone round more than once
-    /// ([`gone_round`], issue 2829). The round is moved in place
+    /// ([`gone_round`], issue 2829). Or a fifth: the round runs along another round, whose net it
+    /// keeps ([`rolled_on`], row `PF13824`). The round is moved in place
     /// ([`in_place`]), as the pin offsets a round on a B-spline wall as itself
     /// (`surface::procedural_blend::offset::procedural_offset` gives none there). Rolled again
     /// instead, the ball runs on past the wall's end over the offset of the wall alone, not of
@@ -2089,6 +2107,8 @@ fn beside(
             let Some(g) = body.face(n.face) else { continue };
             let wall = own.get(&n.face).unwrap_or_else(|| g.surface());
             pay(2 * record(g.surface()) + record(wall) + supports)?;
+            // a round that runs along another round stores that one's net for it (`rolled_on`)
+            let earlier = rolled_on(wall);
             let mut ran: Option<Option<Extent2d>> = None;
             let mut over: Option<Option<Extent3d>> = None;
             for (k, s) in blend.supports().iter().enumerate() {
@@ -2110,6 +2130,18 @@ fn beside(
                     let read = own.contains_key(&n.face);
                     kin = uv
                         .is_some_and(|uv| on_support((g.surface(), uv, read), surface, rail, res));
+                }
+                if !kin && let (Some(net), Surface::Nurbs(on)) = (&earlier, surface) {
+                    let Surface::Nurbs(own) = net else { continue };
+                    kin = gone_round(own, on, res)
+                        || apart(own, on).is_some_and(|d| d <= res.zone().mm());
+                    if !kin && let Some(rail) = rails.get(k).copied().flatten() {
+                        let uv = match ran {
+                            Some(uv) => uv,
+                            None => *ran.insert(ran_over(g, pay)?),
+                        };
+                        kin = uv.is_some_and(|uv| on_support((net, uv, false), surface, rail, res));
+                    }
                 }
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
@@ -2223,6 +2255,16 @@ fn on_support(
             .is_some_and(|(net, _)| one(wall, net)),
         _ => false,
     }
+}
+
+/// The net a later round keeps for the round `wall` where it runs along it: the trace rolls the ball
+/// on that net, whose points are the round's at the same `uv` (`Procedural::exact_shared_net`). `None` for
+/// a wall that is no stored blend. Row `PF13824`.
+fn rolled_on(wall: &Surface) -> Option<Surface> {
+    let Surface::Procedural(p) = wall else {
+        return None;
+    };
+    p.exact_shared_net().cloned().map(Surface::Nurbs)
 }
 
 /// Whether `support` is the closed net `wall` gone round more than once

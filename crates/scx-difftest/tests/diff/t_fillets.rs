@@ -152,7 +152,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 62] = [
+const DIFFERS: [(&str, &str); 61] = [
     // the chamfer 0.739 on both faces all round the rim (row PF12090): its truth is in [`TRUTHS`]
     (
         "38749-chamfer-round-a-slanted-hole-rim#6",
@@ -271,10 +271,6 @@ const DIFFERS: [(&str, &str); 62] = [
     (
         "pt-f83c36b60ad650e8#0",
         "bug:equal-chamfer-distance-held-at-one-station",
-    ),
-    (
-        "4055-chamfer-bar-edge-over-joined-pin#3",
-        "bug:chamfer-cuts-under-a-wall-foot-by-default",
     ),
     (
         "every-chamfer-pocket-rim-5-5-past-the-floor#3",
@@ -522,15 +518,6 @@ const DIFFERS: [(&str, &str); 62] = [
 /// box, the tips kept: t2's Stop truths, the case's 25490.949376675 and 25512.549152695. The
 /// pin refuses both (status 1001); scx-blend `key_on_shoulder_chamfer`.
 ///
-/// `4055-chamfer-bar-edge-over-joined-pin` #3 (row `PF5612`, Brett D69 12-18: by default a
-/// chamfer stops on the walls beside its edge carried on through the face). The pin r 8 stands
-/// under the bar's floor and the floor edge's chamfer 3 runs 1 past the pin's foot (y -8 ..
-/// -7), so it stops on the pin's wall carried up into the bar and keeps
-/// `int_-8^-7 (3 - (y + 10)) 2 sqrt(64 - y^2) dy` = 2.104508819 (midpoints, 2e6 spans): the
-/// case's `pi 64 30 + 30000 - 450` = 35581.857894892 plus that, 35583.962403712. The case's
-/// own figure is the cut under ([`scx_blend::WallFoot::CutUnder`]), which the pin builds here
-/// (docs/12 `chamfer-cuts-under-a-wall-foot-by-default`).
-///
 /// `every-chamfer-pocket-rim-5-5-past-the-floor` #3 (row `PF5612`, Brett D69): the 60 x 40 x
 /// 10 plate's pocket 30 x 20 x 5 has its rim chamfered 5.5 all round, 0.5 past the floor. By
 /// default it stops on the floor carried on under the sides and keeps what lies below the
@@ -656,7 +643,7 @@ const DIFFERS: [(&str, &str); 62] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 142] = [
+const TRUTHS: [(&str, usize, f64, f64); 141] = [
     // the hole's rim chamfered past the slanted face's edge, D59 at every station (row PF12090)
     (
         "38749-chamfer-round-a-slanted-hole-rim",
@@ -974,12 +961,6 @@ const TRUTHS: [(&str, usize, f64, f64); 142] = [
         "20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2",
         13,
         25512.549152695,
-        ACCURACY,
-    ),
-    (
-        "4055-chamfer-bar-edge-over-joined-pin",
-        3,
-        35583.962403712,
         ACCURACY,
     ),
     (
@@ -4547,8 +4528,9 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
 
 /// Row PF6951: a slot's five edges with the bore under it rounded 1, where a strip of the bore's
 /// face 0.5 wide is all there is between the slot and the bore's end wall (#22150, its call 7):
-/// too large in both modes, as the pin refuses it, and the size the refusal names under Sample
-/// builds a solid with no Full-check finding.
+/// too large in both modes, and the size the refusal names under Sample builds a solid with no
+/// Full-check finding. The pin refused it too until f449fcde2c; it takes the strip whole now and
+/// ends the round on the bore's floor (row PF14186).
 #[test]
 fn the_size_named_beside_the_bore_s_strip_builds() {
     let dir = bt_corpus();
@@ -5281,8 +5263,8 @@ fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
 /// `h = q a / (a + q)` of the contact on the ball, the ring between the ball and the round's
 /// circle, centred `R = sqrt((a + q)^2 - q^2)` from the axis. The bound is the round's area (2.68
 /// mm2, taken as 3) moved by the body's accuracy. The check finds nothing wrong; it leaves only
-/// the ball's net against the three round faces tangent to it open (row PF8610), as it did
-/// beside the pole's finding.
+/// the ball's net against one of the three round faces tangent to it open (row PF8610). The bands
+/// of the other two are held with narrow tubes (#4426).
 #[test]
 fn a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin() {
     use scx_check::Undecided;
@@ -5331,7 +5313,7 @@ fn a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin() {
     let on_the_ball =
         |u: &Undecided| matches!(u, Undecided::SsiRefused { a, b, .. } if net(*a) && round(*b));
     assert!(f.undecided.iter().all(on_the_ball), "{:?}", f.undecided);
-    assert!(f.undecided.len() <= 3, "{:?}", f.undecided);
+    assert!(f.undecided.len() <= 1, "{:?}", f.undecided);
 }
 
 /// Every blend call of the rig's corpus, the pin's blend tests (`pt/`) and blend-track's

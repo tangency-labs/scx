@@ -297,7 +297,7 @@ impl Crowns {
                 ..Item::on(&c.line, 0.0, 1.0)
             })
             .collect();
-        Ok(match pair.verdict(&items, budget, stop)? {
+        Ok(match pair.verdict(&items, false, budget, stop)? {
             Outcome::Clean => proved,
             Outcome::Over { .. } | Outcome::Open { .. } => Reading::Open,
         })

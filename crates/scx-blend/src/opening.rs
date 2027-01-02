@@ -122,6 +122,8 @@ pub(crate) fn ring_of(body: &Brep, face: FaceId, pick: EdgeId) -> Option<(Vec<Us
 
 /// One use of a loop, or one step as small, asked for the stop and paid for before it is read.
 pub(crate) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    #[cfg(test)]
+    crate::trace::sets_the_stop(stop, budget.used());
     stop.check().map_err(|_| Halt::Stopped)?;
     budget.charge(1).map_err(Halt::Exhausted)
 }

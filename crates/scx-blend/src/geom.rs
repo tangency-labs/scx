@@ -3226,6 +3226,9 @@ struct Crossed {
     /// How far from an end of its own an away edge's crossing may lie past it, or from a rail's end where it
     /// lies between the rails: the round's width.
     slack: f64,
+    /// The unit direction of a straight blended edge, for an away edge: how far a crossing lies from a
+    /// rail's end is read across it, where the end faces are steep the crossing is far off along it.
+    along: Option<Vec3>,
     /// Which side of the corner the edge's line meets the round on.
     side: MeetsAt,
 }
@@ -3362,12 +3365,19 @@ impl Crossed {
             for (t, point) in at {
                 let past = self.away && !self.interval.contains_value(t, 0.0);
                 let near = |w: &Point3| (point - *w).length() <= self.slack;
+                let beside = |w: &Point3| {
+                    self.along.is_some_and(|d| {
+                        let across = |u: Vec3| (u - d * u.dot(d)).length();
+                        let [q0, q1] = self.rails;
+                        across(point - *w) <= across(q1 - q0)
+                    })
+                };
                 if past && !self.tips.iter().any(near) {
                     // a blend far wider on one face than on the other: the edge ends on the narrow side,
                     // and the cuts meet beside the wide side's rail, farther off than the round is wide
                     // (scx #3881)
                     let on = match rails {
-                        Some(rails) if self.rails.iter().any(near) => {
+                        Some(rails) if self.rails.iter().any(|w| near(w) || beside(w)) => {
                             cx.between(point, rails, budget)?
                         }
                         _ => false,
@@ -3932,6 +3942,10 @@ fn handed_join_carried(ends: [TraceEnd; 2], rolls: [bool; 2]) -> bool {
 
 /// A run's face made ready: its ends, rails and exact round, if any.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one run's face: its two ends, its rails and its exact round are read from each other"
+)]
 fn ready(
     body: &Brep,
     plan: &Plan,
@@ -6148,7 +6162,19 @@ fn to_flat(
     q: [Point3; 2],
     tol: f64,
 ) -> Option<(f64, Point3)> {
-    let along = crate::runout::leaving(body, e, v)?;
+    flat_along(body, crate::runout::leaving(body, e, v)?, x, v, q, tol)
+}
+
+/// [`to_flat`] of edge `x` from its end `v`, which need not be the blended edge's, that edge running
+/// `along`.
+fn flat_along(
+    body: &Brep,
+    along: Vec3,
+    x: EdgeId,
+    v: VertexId,
+    q: [Point3; 2],
+    tol: f64,
+) -> Option<(f64, Point3)> {
     let line = crate::runout::leaving(body, x, v)?;
     let normal = Vec3::from((q[1] - q[0]).cross(along).normalized()?);
     let from = body.vertex(v)?.point();
@@ -9241,7 +9267,7 @@ impl Ctx<'_> {
     /// back from its apex to `b` ([`NextValley`]), and the net's cut runs from `b` to `a`.
     /// D64 (mixed): where `b` and the next lune's other cut lie within the resolution of each
     /// other, the two pieces share one foot halfway between them ([`SharedFoot`]).
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     fn cap_piece(
         &self,
         face: BlendFace,
@@ -11092,6 +11118,25 @@ impl Ctx<'_> {
                 }
             }
         }
+        // an `x` that stops short of the corner, a fill ending on both of its faces carried on (row
+        // PF14242), meets the round past its own end, farther off than it is long where it is short
+        let away = ends.is_some_and(|ends| !shared.ends().iter().any(|w| ends.contains(w)));
+        if away
+            && crate::flat::line_of(curve, interval, self.tol).is_some()
+            && let Some(along) = ends
+                .map(|[v, _]| (self.run.at_vertex(self.body, v), v))
+                .and_then(|(e, v)| crate::runout::leaving(self.body, e, v))
+        {
+            for (w, end, past) in [(s, interval.min(), &mut back), (t, interval.max(), &mut on)] {
+                let Some((d, _)) = flat_along(self.body, along, x, w, q, self.tol) else {
+                    continue;
+                };
+                let speed = curve.jet::<1>(end, Approach::Above).d[0].length();
+                if d < 0.0 && speed > 0.0 {
+                    *past = past.max(BEFORE_SPARE * -d / speed);
+                }
+            }
+        }
         let mut wide =
             Extent1d::new(interval.min() - back, interval.max() + on).unwrap_or(interval);
         // a NURBS `x` runs on past its knots as its end pieces, as the end faces do past
@@ -11108,11 +11153,10 @@ impl Ctx<'_> {
                 _ => wide = wide.intersect(d).unwrap_or(interval),
             }
         }
-        // where `x` is not at the corner (a rail run past its end face onto the face
+        // where `x` is `away` from the corner (a rail run past its end face onto the face
         // beyond, row `BL7n-b`) the crossing is on `x` itself, which bounds both faces
         // there, or past its far end by less than the round's width: beside a concave round
         // the face beyond runs on over the round's end (row `BL16-cove`)
-        let away = ends.is_some_and(|ends| !shared.ends().iter().any(|w| ends.contains(w)));
         let tips = [shared.start().point(), shared.end().point()];
         Ok(Crossed {
             x,
@@ -11123,6 +11167,10 @@ impl Ctx<'_> {
             tips,
             rails: q,
             slack: (q[1] - q[0]).length(),
+            along: match self.run.blend().spine().single() {
+                Some(Curve::Line(l)) if away => l.direction().normalized().map(Vec3::from),
+                _ => None,
+            },
             side,
         })
     }

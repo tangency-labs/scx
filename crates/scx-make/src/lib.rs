@@ -164,9 +164,9 @@ pub use sweep::skin::{
 };
 pub use sweep::{
     Beside, CornerFaces, HelixSpan, LawFault, MAX_HELIX_SKIN_STATIONS, MAX_SKIN_STATIONS,
-    MIN_SKIN_STATIONS, NearLine, Needed, Orientation, PathFrame, Placement, Rail, RailFault,
-    RailFit, RailGuide, RailKnot, Rails, RailsAt, SectionMotion, Sections, Shape, Spread,
-    Straightened, Stretches, SweepFaces, carry_back, chain_extent_along, chain_reach,
+    MIN_SKIN_STATIONS, NearLine, Needed, Orientation, Outline, PathFrame, Placement, Rail,
+    RailFault, RailFit, RailGuide, RailKnot, Rails, RailsAt, SectionMotion, Sections, Shape,
+    Spread, Straightened, Stretches, SweepFaces, carry_back, chain_extent_along, chain_reach,
     collapsed_wall, comes_back_turned, cover_helices, enlarged, facing_on, facing_on_chain,
     fractions, frame_spin, has_region_walls, has_walls, helix_step, helix_steps, law_lean,
     leans_under_laws, merged_straight, outline_extent_along, placement_at, placement_at_corner,

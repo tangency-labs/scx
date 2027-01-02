@@ -107,6 +107,17 @@ directly. The re-exports in `scx-num` are only there for crates that have not
 been switched yet; once every crate has switched, the re-exports and this note
 will be removed.
 
+## Long functions
+
+Before you add to a function that is over the 500-line `clippy::too_many_lines`
+limit, or push one past it, first consider decomposing it or making it shorter:
+smaller steps have a name, so they can be found, reused and tested on their own.
+
+An urgent fix is never held up; it may take
+`#[expect(clippy::too_many_lines, reason = "...")]` and an issue for the split.
+A split follows the real steps of the code: a helper that needs fifteen arguments
+is no improvement, and then it's better to leave the function whole and say why.
+
 ## Sending a pull request for review
 
 **Ready for review puts a PR in the review and landing queue.** A draft stays

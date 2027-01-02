@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use scx_brep::op::owing;
 use scx_brep::{
-    Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, Refusal,
+    Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Refusal,
     RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord, Why,
 };
 use scx_curve::{Circle, Curve, Curve2, Ellipse, Line};
@@ -3277,4 +3277,197 @@ fn a_joined_edge_owes_what_every_use_of_its_pieces_owes() {
             }
         }
     }
+}
+
+/// Vertices of `d` that two edges end at, both between the same two faces.
+fn parting(d: &Draft) -> BTreeSet<VertexId> {
+    let mut at: BTreeMap<VertexId, Vec<Option<[FaceId; 2]>>> = BTreeMap::new();
+    for e in d.edges() {
+        let fins: Vec<_> = e.adjacency().fins.iter().map(|f| f.face).collect();
+        let sides = match fins[..] {
+            [a, b] if a != b && e.ends()[0] != e.ends()[1] => Some([a.min(b), a.max(b)]),
+            _ => None,
+        };
+        for v in e.ends() {
+            at.entry(v).or_default().push(sides);
+        }
+    }
+    at.into_iter()
+        .filter(|(_, s)| s.len() == 2 && s[0].is_some() && s[0] == s[1])
+        .map(|(v, _)| v)
+        .collect()
+}
+
+/// [`Draft::unsplit`] with every ask granted: whether it did anything, and the asks.
+fn unsplit_asked(d: &mut Draft, merge: &[EdgeId], at: &BTreeSet<VertexId>) -> (bool, Vec<usize>) {
+    let mut asks = Vec::new();
+    let done = d.unsplit(merge, at, &doc(), |n| {
+        asks.push(n);
+        Ok::<_, ()>(())
+    });
+    (done.unwrap(), asks)
+}
+
+/// Every edge of `d` between two vertices of `at` written on a line of its own, every third the other
+/// way round, and the faces' pcurves with them.
+fn on_their_own_lines(d: &mut Draft, at: &BTreeSet<VertexId>) -> usize {
+    let ends = |e: &scx_brep::Edge<'_, scx_brep::Drafting>| e.ends().iter().any(|v| at.contains(v));
+    let edges: Vec<EdgeId> = d.edges().filter(ends).map(scx_brep::Edge::id).collect();
+    for (i, &e) in edges.iter().enumerate() {
+        let [a, b] = d.edge(e).unwrap().ends();
+        let [p, q] = [a, b].map(|v| d.vertex(v).unwrap().point());
+        let back = (q - p) * (0.25 + i as f64);
+        let curve = Curve::from(Line::new(p - back, q - p).unwrap());
+        let Curve::Line(line) = &curve else { panic!() };
+        let run = [p, q].map(|x| line.closest(x).at);
+        d.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+            interval: Extent1d::new(run[0], run[1]).unwrap(),
+            curve,
+        };
+        if i % 3 == 1 {
+            d.turn_edge(e);
+        }
+    }
+    for f in d.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        d.write_pcurves(f, &doc()).unwrap();
+    }
+    edges.len()
+}
+
+/// The splits of a lattice's edges go in one call as the single joins take them, the same body; a
+/// closed edge keeps its last two pieces. Refused at any ask, it leaves the draft as it was.
+#[test]
+fn splits_taken_out_at_once_equal_the_single_joins() {
+    for (len, n) in [([30.0, 5.0, 4.0], [9, 1, 2]), ([6.0, 5.0, 4.0], [3, 4, 2])] {
+        let mut start = lattice(len, n).draft;
+        start.merge_faces(&none(), &doc()).unwrap();
+        let at = parting(&start);
+        let (mut a, mut b) = (start.clone(), start.clone());
+        let (done, asks) = unsplit_asked(&mut a, &[], &at);
+        assert!(done && at.len() > 6);
+        for &v in &at {
+            b.join_edges_at_anew(v, &doc()).unwrap();
+        }
+        assert_eq!(bare(&a), bare(&b), "{n:?}");
+        checked(&a);
+        for last in 0..asks.len() {
+            let (mut c, mut seen) = (start.clone(), 0);
+            let refused = c.unsplit(&[], &at, &doc(), |_| {
+                seen += 1;
+                if seen > last { Err(()) } else { Ok(()) }
+            });
+            assert_eq!((refused, seen), (Err(()), last + 1), "{n:?}");
+            assert_eq!(dump(&c), dump(&start), "{n:?}: {last}");
+        }
+        // nothing left to do
+        assert!(!unsplit_asked(&mut a, &[], &at).0);
+    }
+    for k in [3, 12] {
+        let mut ring = generate(Kind::Cylinder, 3, k).unwrap().draft;
+        ring.merge_faces(&none(), &doc()).unwrap();
+        let at = parting(&ring);
+        unsplit_asked(&mut ring, &[], &at);
+        checked(&ring);
+        for v in parting(&ring) {
+            let star: Vec<_> = ring.edges().filter(|e| e.ends().contains(&v)).collect();
+            let [a, b] = [&star[0], &star[1]].map(|e| BTreeSet::from(e.ends()));
+            assert_eq!(a, b, "{k}: two halves, and no run between");
+        }
+    }
+}
+
+/// Edges on lines of their own, some running against the rest, are one edge again, each face's
+/// pcurves with them; refused at any ask, the draft is as it was, turned edges too.
+#[test]
+fn splits_on_records_of_their_own_are_taken_out() {
+    let mut start = lattice([30.0, 5.0, 4.0], [7, 1, 1]).draft;
+    start.merge_faces(&none(), &doc()).unwrap();
+    let at = parting(&start);
+    assert_eq!(on_their_own_lines(&mut start, &at), 4 * 7);
+    checked(&start);
+    let mut a = start.clone();
+    let (done, asks) = unsplit_asked(&mut a, &[], &at);
+    assert!(done);
+    assert_eq!((a.edges().count(), a.vertices().count()), (12, 8));
+    checked(&a);
+    for last in 0..asks.len() {
+        let (mut c, mut seen) = (start.clone(), 0);
+        let refused = c.unsplit(&[], &at, &doc(), |_| {
+            seen += 1;
+            if seen > last { Err(()) } else { Ok(()) }
+        });
+        assert!(refused.is_err(), "{last}");
+        assert_eq!(dump(&c), dump(&start), "{last}");
+    }
+    // turned and turned back is the same edge
+    let mut b = start.clone();
+    for e in start.edges().map(scx_brep::Edge::id).collect::<Vec<_>>() {
+        b.turn_edge(e);
+        b.turn_edge(e);
+    }
+    assert_eq!(bare(&b), bare(&start));
+    for (e, f) in b.edges().zip(start.edges()) {
+        assert_eq!(e.geometry(), f.geometry());
+        assert_eq!(e.adjacency().fins, f.adjacency().fins);
+    }
+}
+
+/// Four times the pieces of one edge cost four times the work, on a body whose other edges are many;
+/// pieces on records of their own cost more, and are paid for.
+#[test]
+fn splits_are_taken_out_in_proportion() {
+    let cost = |n: usize, own: bool| {
+        let mut d = lattice([30.0, 5.0, 4.0], [n, 1, 1]).draft;
+        d.merge_faces(&none(), &doc()).unwrap();
+        let along = |v: &VertexId| {
+            let p = d.vertex(*v).unwrap().point();
+            p.y == 0.0 && p.z == 0.0
+        };
+        let at: BTreeSet<_> = parting(&d).into_iter().filter(along).collect();
+        assert_eq!(at.len(), n - 1);
+        if own {
+            on_their_own_lines(&mut d, &at);
+        }
+        let (done, asks) = unsplit_asked(&mut d, &[], &at);
+        assert!(done);
+        asks.iter().sum::<usize>()
+    };
+    let [a, b, c] = [16, 64, 256].map(|n| cost(n, false));
+    assert!(b <= 4 * a && c <= 4 * b, "{a} {b} {c}");
+    // each join rebuilds the loops of its two faces
+    let [a, b] = [16, 64].map(|n| cost(n, true));
+    assert!(b > 4 * a && b <= 16 * a, "{a} {b}");
+}
+
+/// A face with no exact pcurves for its edges keeps its splits, and the others lose theirs.
+#[test]
+fn a_face_with_no_pcurves_keeps_its_splits() {
+    let mut d = lattice([30.0, 5.0, 4.0], [5, 1, 1]).draft;
+    d.merge_faces(&none(), &doc()).unwrap();
+    let at = parting(&d);
+    // the top stands off its edges
+    let top = d
+        .faces()
+        .find(|f| {
+            let on = |u: &EdgeUse| d.edge(u.edge).unwrap();
+            let ends = |u: &EdgeUse| on(u).ends().map(|v| d.vertex(v).unwrap().point().z);
+            let mut uses = f.record().loops.iter().flat_map(|l| &l.uses);
+            uses.all(|u| ends(u) == [4.0; 2])
+        })
+        .unwrap()
+        .id();
+    let Surface::Plane(p) = d.face(top).unwrap().surface() else {
+        panic!("a plane")
+    };
+    let frame = *p.frame();
+    let off = Frame::new(
+        frame.origin() + frame.z().as_vec(),
+        frame.z().into(),
+        frame.x().into(),
+    );
+    d.face_mut(top).unwrap().surface = Surface::Plane(Plane::new(off.unwrap()));
+    let (done, _) = unsplit_asked(&mut d, &[], &at);
+    assert!(done);
+    // two long edges beside the top in 5 pieces, two below whole, 8 short ones
+    assert_eq!(d.edges().count(), 2 * 5 + 2 + 8);
 }

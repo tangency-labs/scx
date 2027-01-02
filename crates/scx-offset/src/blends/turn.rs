@@ -1772,6 +1772,7 @@ pub(crate) fn heal_picked(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    let since = (cx.scratch.charged(), cx.scratch.unreported());
     let mut picks = faces.to_vec();
     let ends = end_bevel::include(body, &mut picks, cx.stop)?;
     let mut gone = Vec::new();
@@ -1783,6 +1784,11 @@ pub(crate) fn heal_picked(
             &gone,
         )),
         Err(OffsetError::Local(error)) => {
+            // a dome or a tip on a flat rim is cut off there, the last way asked (row PF14092)
+            let error = match scx_local::delete_cut_flat(body, &picks, error, since, cx) {
+                Ok(done) => return Ok(ends.say(done)),
+                Err(error) => error,
+            };
             let error = ends.name(body, error);
             Err(OffsetError::Local(scx_blend::name_ends_left(
                 body, &picks, &gone, error, cx,

@@ -31,7 +31,8 @@
 //! piece continued and proved afresh off both its faces (a certified record under the zone
 //! times the accuracy ratio, as a kept record's). Any other shape is left as
 //! it is (each crevice on its own: those opened before it stay open), and the replacement
-//! answers as before. Side by side, the four fins alternate in how they bend off the line;
+//! answers as before. Where the pins' ends lie in one plane, an arc between the two lines' ends
+//! parts the two ends' faces (#3608); it closes to nothing with the crevice, and goes. Side by side, the four fins alternate in how they bend off the line;
 //! a rod in a bore has both faces bend the same way at each way out, and the one bending more
 //! lies farther ([`Crevice::order_fins`]). A rod's end in the bore's mouth, joined to the
 //! plate's face across the crevice, is a face of its own again ([`split_lobes`]). A face whose other edge has no
@@ -396,16 +397,27 @@ impl Crevice {
         // or an ellipse on a slanted end), or a NURBS section (an end cut by a cylinder),
         // through the new end within the zone; its interval runs on to it.
         let mut arcs: BTreeMap<EdgeId, (Curve, Extent1d, [VertexId; 2])> = BTreeMap::new();
+        let mut shut: BTreeSet<EdgeId> = BTreeSet::new();
         for &v in at.keys() {
             for e in body.vertex(v)?.edges() {
                 let id = e.id();
-                if id == self.keep || id == self.gone || arcs.contains_key(&id) {
+                if [self.keep, self.gone].contains(&id)
+                    || arcs.contains_key(&id)
+                    || shut.contains(&id)
+                {
                     continue;
                 }
                 let EdgeShape::Curve { curve, interval } = e.shape() else {
                     return None;
                 };
                 let ends = e.geometry().ends;
+                // a cut from the one line to the other (#3608)
+                let straight = matches!(curve, Curve::Line(_));
+                if straight && ends.iter().all(|v| at.contains_key(v)) {
+                    look()?;
+                    shut.insert(id);
+                    continue;
+                }
                 let mut t = [interval.min(), interval.max()];
                 let mut to = ends;
                 for ((t, to), end) in t.iter_mut().zip(to.iter_mut()).zip(ends) {
@@ -423,10 +435,12 @@ impl Crevice {
                     *to = w;
                 }
                 let conic = !matches!(curve, Curve::Nurbs(_));
-                // An arc between the two ends of one touch would close to nothing: not the
-                // union's shape.
+                // An arc between the two ends of one touch closes to nothing: it ends the
+                // crevice, between the tops of two pins in one plane (#3608) or a top and a wall.
                 if conic && to[0] == to[1] && t[1] - t[0] < core::f64::consts::PI {
-                    return None;
+                    look()?;
+                    shut.insert(id);
+                    continue;
                 }
                 let span = Extent1d::new(t[0], t[1])?;
                 // A section run on past its end (the end cut by a cylinder): the same
@@ -444,6 +458,21 @@ impl Crevice {
                 }
                 arcs.insert(id, (curve, span, to));
             }
+        }
+        let mut faces: BTreeSet<FaceId> = self.faces.iter().copied().collect();
+        for &e in &shut {
+            for f in body.edge(e)?.fins().map(|x| x.face) {
+                for _ in body.face(f)?.uses() {
+                    look()?;
+                }
+                draft.edit_face(f, |rec| {
+                    for lp in &mut rec.loops {
+                        lp.uses.retain(|u| u.edge != e);
+                    }
+                })?;
+                faces.insert(f);
+            }
+            draft.remove_edge(e)?;
         }
         // The faces' uses of the merged line move onto the kept one.
         for &f in &self.faces {
@@ -492,7 +521,6 @@ impl Crevice {
             (draft.merge_vertices(&[g], k, &mut || look().ok_or(())).ok())??;
         }
         self.order_fins(body, draft, span)?;
-        let mut faces: BTreeSet<FaceId> = self.faces.iter().copied().collect();
         for e in arcs.keys() {
             faces.extend(body.edge(*e)?.fins().map(|x| x.face));
         }

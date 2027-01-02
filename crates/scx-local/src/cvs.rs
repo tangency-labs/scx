@@ -275,6 +275,15 @@ pub enum NetRefusal {
         /// Where the check found the fault.
         at: Entity,
     },
+    /// An offset field ([`field_face`]) that moves a side of a face whose parameter range is not
+    /// the one the field says it was made on: read in fractions of the range, it would move each
+    /// place of the side by what was saved for another.
+    RangeChanged {
+        /// The face.
+        face: FaceId,
+        /// The field's range, `[[u0, u1], [v0, v1]]`.
+        made_on: [[f64; 2]; 2],
+    },
     /// An offset field ([`field_of_moves`], [`field_face`]) the net refuses: a move past the
     /// net, not finite or held by a lock; a rational net other than the field's.
     Field(FieldError),
@@ -1850,6 +1859,7 @@ impl scx_brep::Located for NetRefusal {
         match self {
             Self::PastTolerance { face, .. }
             | Self::LoopsCross { face }
+            | Self::RangeChanged { face, .. }
             | Self::FaceFolds { face } => face.loci(),
             Self::SpansDiffer { edge, faces } => [edge.loci(), faces.loci()].concat(),
             Self::HeldEdge { edge, neighbour } => [edge.loci(), neighbour.loci()].concat(),

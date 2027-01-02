@@ -4068,3 +4068,62 @@ fn either_edge_of_a_half_disc_moves() {
         assert_eq!(class(&out), Class::Sheet, "{at:?}");
     }
 }
+
+/// A sheet on a tube closed with a sharp corner, its side `u = 0.02` the length `by` more than the
+/// way to the corner from it: [`Measure::AllAlong`], the net kept.
+fn to_the_corner(by: f64, how: Continuation) -> Result<(Brep, EdgeId), LocalError> {
+    let k = |p: usize| {
+        scx_nurbs::KnotVector::new(p, [vec![0.0; p + 1], vec![1.0; p + 1]].concat()).unwrap()
+    };
+    let row = |x: f64, y: f64| [[x, y, 0.0], [x, y, 100.0]];
+    let loop_ = [(0.0, 0.0), (1000.0, 600.0), (1000.0, -600.0), (0.0, 0.0)];
+    let pts = loop_.map(|(x, y)| row(x, y)).concat();
+    let net = scx_nurbs_surface::Net::new(4, 2, pts).unwrap();
+    let net = scx_nurbs_surface::NurbsSurface::new(k(3), k(1), net, None).unwrap();
+    let s = Surface::Nurbs(net.into());
+    let cut = polygon(&[[0.02, 0.2], [0.2, 0.2], [0.2, 0.8], [0.02, 0.8]]);
+    let cut = Region::new(cut, vec![], doc().resolution()).unwrap();
+    let b = kept_net(|cx| face(&s, &Bound::Region(cut), cx).unwrap().body);
+    let at = |u: f64| s.point(Point2::new(u, 0.5));
+    let way: f64 = (0..20_000)
+        .map(|i| at(0.02 * f64::from(i) / 2e4).distance(at(0.02 * f64::from(i + 1) / 2e4)))
+        .sum();
+    let m = at(0.02);
+    let e = edge_through(&b, [m.x, m.y, m.z]);
+    kept_net(|cx| extend_sheet(&b, &[e], mm(way + by), how, Measure::AllAlong, cx))
+        .map(|out| (out.body, e))
+}
+
+/// Issue #4869: a tube's net is not continued past its sharp corner, and an edge that passes it by
+/// less than the body's own 2e-5 is on the sheet to the tolerance. Each is the body built before an
+/// offset's end was held to its surface's side: `x` of the new edge's middle and the area to the
+/// bit, measured on 105fb78e0a. Farther past, the edge is refused as it was there.
+#[test]
+fn an_edge_within_the_tolerance_past_a_tubes_corner_is_extended_as_before() {
+    let was = [
+        (-0.1, 0x3fb5_f3c0_2ce1_5d4e_u64, 0x40de_2e23_38d2_a1bf_u64),
+        (0.0, 0x3dda_1b70_efff_ff19, 0x40de_2fa3_38d2_a1b7),
+        (1e-8, 0xbe42_35dd_f78c_846c, 0x40de_2fa3_38d5_25f4),
+        (1e-6, 0xbeac_c4fd_f551_d054, 0x40de_2fa3_39ce_4a37),
+        (1e-5, 0xbee1_fb94_401a_644d, 0x40de_2fa3_42a7_36ca),
+    ];
+    for how in HOWS {
+        for (by, x, area) in was {
+            let (b, e) = to_the_corner(by, how).unwrap_or_else(|err| panic!("{by}: {err:?}"));
+            let got = (along(&b, e, 2)[1].x, total_area(&b));
+            let want = (f64::from_bits(x), f64::from_bits(area));
+            assert_eq!(got, want, "{by} {how:?}");
+            assert_eq!(class(&b), Class::Sheet, "{by} {how:?}");
+        }
+        for by in [1e-4, 0.05] {
+            let err = to_the_corner(by, how).unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::OffSurface(_)))
+                ),
+                "{by} {how:?}: {err:?}"
+            );
+        }
+    }
+}

@@ -29,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 10] = [
+const FILES: [Known; 12] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
@@ -157,6 +157,31 @@ const FILES: [Known; 10] = [
         gone: &[],
         kind: SolidOrSheet::Solid,
         faces: 3,
+    },
+    // A cube of polygons whose top steps up by 0.002 half way (#40), in a file that states 0.1. 0.8.0
+    // refused the loops with a side no longer than that, of the step and the two walls beside it, and
+    // gave the sheet of the other five faces.
+    Known {
+        name: "step_under_the_accuracy",
+        text: include_str!("numbers_of_0_8/step_under_the_accuracy.step"),
+        shells: &[&[19, 26, 33, 40, 47, 54, 61, 68]],
+        had: &[19, 26, 33, 47, 54],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 8,
+    },
+    // The same with a step of 5e-6, thinner than the resolution: its face is left out, and it was none
+    // of the five.
+    Known {
+        name: "step_thinner_than_the_resolution",
+        text: include_str!("numbers_of_0_8/step_thinner_than_the_resolution.step"),
+        shells: &[&[19, 26, 33, 40, 47, 54, 61, 68]],
+        had: &[19, 26, 33, 47, 54],
+        had_closed: None,
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 7,
     },
 ];
 

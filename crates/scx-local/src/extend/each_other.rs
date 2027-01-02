@@ -220,9 +220,12 @@ pub fn extend_each_other(
         return Err(MeetRefusal::AlreadyMeet(corner).into());
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    for (e, f) in [(e1, f1), (e2, f2)] {
-        ends_run_free(sheet, e, f, cx)?;
-    }
+    let read = cx.own_budget(|budget, cx| {
+        for (e, f) in [(e1, f1), (e2, f2)] {
+            ends_run_free(sheet, e, f, budget, cx.stop)?;
+        }
+        Ok::<_, LocalError>(budget.used())
+    })?;
     let size = size_of(sheet, &[f1, f2]).max(1e-6);
     let mut m = Meet {
         sheet,
@@ -230,7 +233,7 @@ pub fn extend_each_other(
         corner,
         how,
         alone: BTreeMap::new(),
-        report: Report::empty(0),
+        report: Report::empty(read),
     };
     let mut ladder = MEET_REACHES
         .into_iter()
@@ -807,9 +810,15 @@ fn continuing(body: &Brep, g: FaceId, side: EdgeId, at: VertexId) -> Result<Edge
 }
 
 /// The pin's `ends_run_free`: refuses face `f` continued past its edge `e` where a side at
-/// either end can't run on free there.
-fn ends_run_free(body: &Brep, e: EdgeId, f: FaceId, cx: &mut Cx<'_>) -> Result<(), LocalError> {
-    let mut budget = cx.budget();
+/// either end can't run on free there; [`LocalError::SeamProofExhausted`] where the budget ran out
+/// before a side was proved smooth or not.
+fn ends_run_free(
+    body: &Brep,
+    e: EdgeId,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
     for (side, at) in next_to(body, f, e)? {
         let edge = body.edge(side).ok_or(LocalRefusal::NoEdge(side))?;
         if let Some(g) = edge.fins().map(|x| x.face).find(|g| *g != f) {
@@ -826,11 +835,14 @@ fn ends_run_free(body: &Brep, e: EdgeId, f: FaceId, cx: &mut Cx<'_>) -> Result<(
                 }
                 .into());
             }
-            match tangent_all_along(body, side, STRAIGHT, &mut budget, cx.stop) {
+            match tangent_all_along(body, side, STRAIGHT, budget, stop) {
                 Ok(Tangency::Tangent { .. }) => {
                     return Err(MeetUnsupported::Tangent { edge: e, side }.into());
                 }
                 Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                Err(BodyqError::Exhausted { .. }) => {
+                    return Err(LocalError::SeamProofExhausted(side));
+                }
                 // Refuted, undecided, or not read: not taken as smooth, as the pin's.
                 Ok(_) | Err(_) => {}
             }

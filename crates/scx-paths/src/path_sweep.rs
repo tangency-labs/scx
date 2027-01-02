@@ -681,6 +681,10 @@ impl<'a> Carried<'a> {
 /// [`sweep_point_path`] and [`sweep_point_path_open`]: `profile`'s body, `joins` its runs as
 /// given ([`sweep_point_path_joined`]; a chain's as its one loop).
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one decision of the route, from the exact walls to the skin"
+)]
 fn swept(
     profile: Carried<'_>,
     joins: &[Vec<bool>],
@@ -1310,22 +1314,33 @@ fn swept(
         && matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN)
     {
         let spread = across.map(|a| a.spread);
-        let clear = |curvature: &[f64]| {
-            walk.clear_of_itself(&runs, plane, start, (reach, curvature, spread), zone)
+        // where its sections lie, not only how far they reach (PF14078)
+        let outline = match loops.first() {
+            Some(outer) => {
+                scx_make::Outline::of(outer, plane, start, &mut |n| paid(n, budget, cx.stop))?
+            }
+            None => None,
+        };
+        let outline = outline.as_ref();
+        let clear = |curvature: &[f64], budget: &mut Budget| {
+            let profile = (reach, curvature, spread, outline);
+            walk.clear_of_itself(&runs, plane, start, profile, zone, &mut |n| {
+                paid(n, budget, cx.stop)
+            })
         };
         // the rough bounds prove it clear, or the sharp ones decide (PF7602): no refusal is
         // theirs
         // perf: a path not proved clear by the rough bounds is read twice
-        if let Err(met) = clear(&curvature) {
+        if let Err(met) = clear(&curvature, budget)? {
             let Some(reach) = rough else {
-                return Err(met);
+                return Err(MakeError::Refused(met).into());
             };
             let value = crate::bend::Bound::Value;
             let sharp =
                 crate::bend::search(&segs, reach, zone, value, budget, cx.stop, &mut |_, _| {
                     Ok(())
                 })?;
-            clear(&sharp)?;
+            clear(&sharp, budget)?.map_err(MakeError::Refused)?;
         }
     }
     // round a closed path that closes smoothly the skin closes smoothly too (PF3568)
@@ -3036,20 +3051,27 @@ impl<'a> Walk<'a> {
     /// frames, Sampled with it, [`Owed::PathSkin`]); on a path in one plane, its pieces turned
     /// with the tangent in closed form. The reach is the profile's from its plane's origin
     /// (`reach`) and the origin's offset from the path's start, which the stations keep within
-    /// the zone.
+    /// the zone. With the profile's `outline` the sections are read where they lie too (PF14078),
+    /// carried by the stations' frames. `spend` is asked for the work before it is done. Inside
+    /// it is the verdict: `Refusal::MeetsItself` for two parts of the path not proved apart.
     ///
     /// # Errors
     ///
-    /// `Refusal::MeetsItself` for two parts of the path not proved apart;
-    /// [`PathSweepCause::Station`] where a station does not lie on the path.
+    /// [`PathSweepCause::Station`] where a station does not lie on the path; what `spend` gives.
     fn clear_of_itself(
         &self,
         runs: &[Vec<Placed>],
         plane: &Frame,
         (p0, t0): (Point3, UnitVec3),
-        (reach, curvature, spread): (f64, &[f64], Option<scx_make::Spread>),
+        (reach, curvature, spread, outline): (
+            f64,
+            &[f64],
+            Option<scx_make::Spread>,
+            Option<&scx_make::Outline>,
+        ),
         zone: f64,
-    ) -> Result<(), PathSweepCause> {
+        spend: &mut impl FnMut(usize) -> Result<(), PathSweepCause>,
+    ) -> Result<Result<(), Refusal>, PathSweepCause> {
         let n0 = plane.z().as_vec();
         let offset = plane.origin().distance(p0);
         let sections = scx_make::Sections {
@@ -3067,7 +3089,11 @@ impl<'a> Walk<'a> {
                 .map(UnitVec3::as_vec)
                 .ok_or(PathSweepCause::Station)
         };
-        let angle = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).length(), a.dot(b));
+        // the turn carrying the profile's plane to the section's
+        let back =
+            scx_make::Rotation([plane.x(), plane.y(), plane.z()].map(UnitVec3::as_vec)).inverse();
+        let frame = |p: &Placed, n: Vec3| scx_make::Rotation([p.x, p.y, n]).after(&back);
+        spend(runs.iter().map(Vec::len).sum())?;
         let mut stretches = scx_make::Stretches::new();
         for run in runs {
             for pair in run.windows(2) {
@@ -3076,14 +3102,16 @@ impl<'a> Walk<'a> {
                     continue;
                 }
                 let (n_from, n_to) = (normal(from)?, normal(to)?);
+                let (f_from, f_to) = (frame(from, n_from), frame(to, n_to));
                 let (i, x0, x1) = self.span_of(from.u, to.u)?;
                 let seg = self.segs.get(i).ok_or(PathSweepCause::Station)?;
                 let kappa = curvature.get(i).copied().ok_or(PathSweepCause::Station)?;
                 let at = [from.u, to.u];
                 match *seg {
                     PathSeg::Line { a, b } => {
-                        let slack = angle(n_from, n_to);
-                        stretches.line((a.lerp(b, x0), a.lerp(b, x1)), n_from, slack, at, i);
+                        let slack = f_from.angle_to(&f_to);
+                        let line = (a.lerp(b, x0), a.lerp(b, x1));
+                        stretches.line_framed(line, n_from, slack, at, (i, Some(f_from)));
                     }
                     PathSeg::Arc {
                         centre,
@@ -3094,9 +3122,10 @@ impl<'a> Walk<'a> {
                         let k = axis.normalized().ok_or(PathCause::Interval)?;
                         let (start, _) = seg.along(x0).ok_or(PathCause::Interval)?;
                         let part = whole * (x1 - x0);
-                        let turned = scx_make::Rotation::about(k, part).apply(n_from);
-                        let slack = angle(turned, n_to);
-                        stretches.arc((centre, k, start, part), n_from, slack, at, i);
+                        let turned = scx_make::Rotation::about(k, part).after(&f_from);
+                        let slack = turned.angle_to(&f_to);
+                        let arc = (centre, k, start, part);
+                        stretches.arc_framed(arc, n_from, slack, at, (i, Some(f_from)));
                     }
                     PathSeg::Helix { .. } => {
                         return Err(PathSweepCause::HelixOblique { piece: i });
@@ -3110,16 +3139,15 @@ impl<'a> Walk<'a> {
                         let t0 = b.param_along_in(table, x0).ok_or(PathCause::Interval)?;
                         let t1 = b.param_along_in(table, x1).ok_or(PathCause::Interval)?;
                         let piece = b.between(t0, t1).ok_or(PathCause::Interval)?;
+                        let frames = Some((f_from, f_to));
                         stretches
-                            .span(piece.ctrl(), (n_from, n_to), kappa, at)
+                            .span_framed(piece.ctrl(), (n_from, n_to), frames, kappa, at)
                             .ok_or(PathCause::Interval)?;
                     }
                 }
             }
         }
-        stretches
-            .clear_of_itself(&sections, zone)
-            .map_err(|r| MakeError::Refused(r).into())
+        stretches.clear_of_itself_on(&sections, zone, outline, spend)
     }
 
     /// The fraction of the path's length at the parameter `x`, 0 to 1, of its segment `piece`.
@@ -4168,6 +4196,10 @@ impl<'a> Walk<'a> {
     /// are shown clear of each other all the same (`scx_make::shown_clear`, asked along lines, arcs and
     /// helices by `scx_make::sweep` too, PF7963); where they are not, it is sized past itself and
     /// refused by that name (PF8122).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one walk along the path: the frames, then the laws and rails that place each section"
+    )]
     fn lay(
         &self,
         plane: &Frame,

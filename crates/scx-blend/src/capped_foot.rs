@@ -623,7 +623,6 @@ pub(crate) fn capped_foot(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn fill(
     body: &Brep,
     asks: &[BlendAsk],
@@ -975,7 +974,6 @@ struct Under {
 
 /// `W` drafted from the mitred rounds `all`: per round a box that holds its part of `W`, and
 /// the base's seam under it.
-#[allow(clippy::too_many_lines)]
 fn write(
     d: &mut Draft,
     body: &Brep,
