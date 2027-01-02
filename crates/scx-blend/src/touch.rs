@@ -362,13 +362,14 @@ pub(crate) fn meetings<'s>(
             x.insert(homing);
         }
         let on = on.zip(homings.get(&face));
-        match judge_all(a, b, on, ([reach, join], past)) {
+        let mut pay = Pay { budget, stop };
+        match judge_all(a, b, on, ([reach, join], past), &mut pay)? {
             Ok(Some(met)) => {
                 let proved = once || only_touch(a, b, met.point, join, stop)?;
                 let more = if proved {
                     Vec::new()
                 } else {
-                    further(a, b, &met, [reach, join])
+                    further(a, b, &met, [reach, join], &mut Pay { budget, stop })?
                 };
                 for met in core::iter::once(met).chain(more) {
                     let pair = match on {
@@ -1593,18 +1594,47 @@ fn judge(
     Ok(met)
 }
 
+/// What the searches of [`judge_all`] and [`further`] charge: a unit for each point of one rail
+/// whose nearest point on the other they look for ([`foot_on`]), before they look.
+struct Pay<'p> {
+    budget: &'p mut Budget,
+    stop: &'p Stop,
+}
+
+impl Pay<'_> {
+    /// The feet of a run read at most, no longer than half a sample ([`run_middle`]).
+    const RUN: usize = 2 * (HALVE + 3);
+    /// Those of a run of any length.
+    const LONG_RUN: usize = Self::RUN + 4 * SAMPLES;
+
+    /// Pays for `feet`, the stop asked first.
+    fn take(&mut self, feet: usize) -> Result<(), TouchError> {
+        self.stop.check().map_err(|_| TouchError::Stopped)?;
+        self.budget
+            .charge(feet as u64)
+            .map_err(TouchError::Exhausted)
+    }
+}
+
 /// [`judge`], and where that finds no meeting, what the places where the rails themselves come
 /// nearest give ([`elsewhere`]). `vertex` is the distance within which two points are one vertex,
-/// `reach` the one within which two rails touch, `past` as [`meetings`] has it.
+/// `reach` the one within which two rails touch, `past` as [`meetings`] has it. The inner result
+/// is the point the rails cross at.
+///
+/// # Errors
+///
+/// A spent budget and a set stop.
 fn judge_all(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     on: Option<(&Surface, &Homing)>,
     ([vertex, reach], past): ([f64; 2], f64),
-) -> Result<Option<Meeting>, Point3> {
-    match judge(a, b, on, (reach, past))? {
-        None => elsewhere(a, b, on, ([vertex, reach], past)),
-        Some(met) => Ok(Some(centred(a, b, met, [vertex, reach]))),
+    pay: &mut Pay<'_>,
+) -> Result<Result<Option<Meeting>, Point3>, TouchError> {
+    match judge(a, b, on, (reach, past)) {
+        Ok(None) => elsewhere(a, b, on, ([vertex, reach], past), pay),
+        Ok(Some(met)) => centred(a, b, met, [vertex, reach], pay).map(|m| Ok(Some(m))),
+        Err(p) => Ok(Err(p)),
     }
 }
 
@@ -1612,14 +1642,20 @@ fn judge_all(
 /// run [`refine`] reads ends early where the foot on `b` leaves the samples next to `b`'s nearest
 /// one, and that depends on where the rails start (#4103).
 // perf: one run read again per meeting inside both rails
-fn centred(a: &Sampled<'_>, b: &Sampled<'_>, met: Meeting, [vertex, reach]: [f64; 2]) -> Meeting {
+fn centred(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    met: Meeting,
+    [vertex, reach]: [f64; 2],
+    pay: &mut Pay<'_>,
+) -> Result<Meeting, TouchError> {
     if met.a.end.is_some() || met.b.end.is_some() {
-        return met;
+        return Ok(met);
     }
-    let foot = |p: Point3| foot_on(b, p, reach);
-    met_on_run(a, b, met.a.t, foot, [vertex, reach])
+    let again = met_on_run(a, b, met.a.t, [vertex, reach], pay)?;
+    Ok(again
         .filter(|m| (m.point - met.point).length() > vertex)
-        .unwrap_or(met)
+        .unwrap_or(met))
 }
 
 /// Each sample of one rail's nearest sample of another.
@@ -1921,10 +1957,11 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Me
     refine(a, b, k, l, reach)
 }
 
-/// Rails `a` and `b` where [`judge`] finds no meeting: their meeting at the places where `a` comes
-/// nearest `b` ([`Places`]), the nearest first, or the point they cross at. The nearest samples
-/// [`meet`] refines may lie away from a touch: beside it the rails part by less than the samples
-/// of the two are out of step, and that depends on where each rail starts (#4103).
+/// Rails `a` and `b` where [`judge`] finds no meeting: their meeting at the places where the one
+/// sampled closer comes nearest the other ([`Places`]), the nearest first, or the point they cross
+/// at. The nearest samples [`meet`] refines may lie away from a touch: beside it the rails part by
+/// less than the samples of the two are out of step, and that depends on where each rail starts
+/// (#4103).
 // perf: a search per sample near the other rail and one per place, for a pair that is not proved
 // apart and whose nearest samples hold no meeting
 fn elsewhere(
@@ -1932,28 +1969,46 @@ fn elsewhere(
     b: &Sampled<'_>,
     on: Option<(&Surface, &Homing)>,
     ([vertex, reach], past): ([f64; 2], f64),
-) -> Result<Option<Meeting>, Point3> {
-    let near = Near::of(a, b);
-    let places = Places::of(a, b, &near, reach);
-    let mut met = places
-        .lows
-        .into_iter()
-        .filter_map(|i| met_beside(a, b, i, [vertex, reach]));
-    let Some(met) = met.next() else {
-        return Ok(None);
+    pay: &mut Pay<'_>,
+) -> Result<Result<Option<Meeting>, Point3>, TouchError> {
+    let (close, wide, turned) = closer_first(a, b);
+    let places = Places::of(close, wide, reach, pay)?;
+    let mut met = None;
+    for i in places.lows {
+        met = met_beside(close, wide, i, [vertex, reach], pay)?;
+        if met.is_some() {
+            break;
+        }
+    }
+    let Some(met) = met else {
+        return Ok(Ok(None));
     };
     if let Some(on) = on
-        && let Some(p) = crosses(a, b, &near, on, (reach, past))
+        && let Some(p) = crosses(a, b, &Near::of(a, b), on, (reach, past))
             .or_else(|| crosses(b, a, &Near::of(b, a), on, (reach, past)))
     {
-        return Err(p);
+        return Ok(Err(p));
     }
-    Ok(Some(met))
+    Ok(Ok(Some(met.turned(turned))))
+}
+
+/// The two rails, the one with its samples closer together first, and whether that is `b`: two
+/// touches between two samples of the other rail are apart on it, whichever rail is asked first.
+fn closer_first<'s, 'c>(
+    a: &'s Sampled<'c>,
+    b: &'s Sampled<'c>,
+) -> (&'s Sampled<'c>, &'s Sampled<'c>, bool) {
+    if b.spacing < a.spacing {
+        (b, a, true)
+    } else {
+        (a, b, false)
+    }
 }
 
 /// The other meetings of `a` and `b`, which are not proved to meet at `first` only: the rim of an
 /// ellipse and the foot of a boss touch at both ends of the short axis. Two are apart where a
-/// sample of `a` between them lies further than `reach` from `b`, on both ways round a closed `a`.
+/// sample between them of the rail sampled closer lies further than `reach` from the other, on
+/// both ways round a closed one.
 // perf: a search per sample near the other rail and one per place, for a pair that meets and is not
 // proved to meet once (#4103)
 fn further(
@@ -1961,27 +2016,31 @@ fn further(
     b: &Sampled<'_>,
     first: &Meeting,
     [vertex, reach]: [f64; 2],
-) -> Vec<Meeting> {
-    let places = Places::of(a, b, &Near::of(a, b), reach);
-    let closed = (a.curve.point(a.over.min()) - a.curve.point(a.over.max())).length() <= reach;
+    pay: &mut Pay<'_>,
+) -> Result<Vec<Meeting>, TouchError> {
+    let (close, wide, turned) = closer_first(a, b);
+    let first = first.turned(turned);
+    let places = Places::of(close, wide, reach, pay)?;
+    let ends = [close.over.min(), close.over.max()].map(|t| close.curve.point(t));
+    let closed = (ends[0] - ends[1]).length() <= reach;
     let apart = |s: f64, t: f64| {
         let (lo, hi) = (s.min(t), s.max(t));
         let off = |inside: bool| {
             (places.off.iter().enumerate())
-                .any(|(i, &d)| d > reach && (lo..=hi).contains(&param(a.over, i)) == inside)
+                .any(|(i, &d)| d > reach && (lo..=hi).contains(&param(close.over, i)) == inside)
         };
         off(true) && (!closed || off(false))
     };
     let mut met: Vec<Meeting> = Vec::new();
     for &i in &places.lows {
-        if let Some(m) = met_beside(a, b, i, [vertex, reach])
+        if let Some(m) = met_beside(close, wide, i, [vertex, reach], pay)?
             && apart(first.a.t, m.a.t)
             && met.iter().all(|x| apart(x.a.t, m.a.t))
         {
             met.push(m);
         }
     }
-    met
+    Ok(met.into_iter().map(|m| m.turned(turned)).collect())
 }
 
 /// Where rail `a` comes near rail `b`, read off the distance from `a`'s samples to `b` itself and
@@ -1995,8 +2054,15 @@ struct Places {
 }
 
 impl Places {
-    fn of(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> Self {
+    fn of(
+        a: &Sampled<'_>,
+        b: &Sampled<'_>,
+        reach: f64,
+        pay: &mut Pay<'_>,
+    ) -> Result<Self, TouchError> {
         let window = a.spacing + b.spacing + reach;
+        let near = Near::of(a, b);
+        pay.take(near.to.iter().filter(|x| x.0 <= window).count())?;
         let off: Vec<f64> = (a.points.iter().zip(&near.to))
             .map(|(&p, &(d, _))| {
                 if d <= window {
@@ -2015,7 +2081,7 @@ impl Places {
             .collect();
         lows.sort_by(|x, y| x.0.total_cmp(&y.0));
         let lows = lows.into_iter().map(|x| x.1).collect();
-        Self { off, lows }
+        Ok(Self { off, lows })
     }
 }
 
@@ -2027,6 +2093,14 @@ impl Meeting {
     fn one_vertex(&self, vertex: f64) -> bool {
         (self.a.end.is_none() && self.b.end.is_none()) || 2.0 * self.gap <= vertex
     }
+
+    /// The same meeting with the rails named the other way round, where `turned`.
+    fn turned(mut self, turned: bool) -> Self {
+        if turned {
+            core::mem::swap(&mut self.a, &mut self.b);
+        }
+        self
+    }
 }
 
 /// The meeting of `a` and `b` beside `a`'s sample `i`, if they come within `reach` there
@@ -2036,22 +2110,23 @@ fn met_beside(
     b: &Sampled<'_>,
     i: usize,
     [vertex, reach]: [f64; 2],
-) -> Option<Meeting> {
+    pay: &mut Pay<'_>,
+) -> Result<Option<Meeting>, TouchError> {
     // an end of both is their one vertex already
     let shared = |p: Point3| {
         let end = |q: Option<&Point3>| q.is_some_and(|q| (*q - p).length() <= reach);
         end(b.points.first()) || end(b.points.last())
     };
     if (i == 0 || i == SAMPLES - 1) && a.points.get(i).is_some_and(|p| shared(*p)) {
-        return None;
+        return Ok(None);
     }
-    let foot = |p: Point3| foot_on(b, p, reach);
+    pay.take(STEPS + 2)?;
     let (lo, hi) = bracket(a, i);
-    let (ta, d) = golden(lo, hi, STEPS, |t| foot(a.curve.point(t)).1);
+    let (ta, d) = golden(lo, hi, STEPS, |t| foot_on(b, a.curve.point(t), reach).1);
     if d > reach {
-        return None;
+        return Ok(None);
     }
-    met_on_run(a, b, ta, foot, [vertex, reach])
+    met_on_run(a, b, ta, [vertex, reach], pay)
 }
 
 /// The meeting of `a` and `b` about the nearest point of `a`, at `ta`, where the two can be split at
@@ -2062,12 +2137,17 @@ fn met_on_run(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     ta: f64,
-    foot: impl Fn(Point3) -> (f64, f64) + Copy,
     [vertex, reach]: [f64; 2],
-) -> Option<Meeting> {
-    met_about(a, b, ta, foot, reach, false)
-        .filter(|m| m.one_vertex(vertex))
-        .or_else(|| met_about(a, b, ta, foot, reach, true).filter(|m| 2.0 * m.gap <= vertex))
+    pay: &mut Pay<'_>,
+) -> Result<Option<Meeting>, TouchError> {
+    let foot = |p: Point3| foot_on(b, p, reach);
+    pay.take(Pay::RUN)?;
+    let short = met_about(a, b, ta, foot, reach, false).filter(|m| m.one_vertex(vertex));
+    if short.is_some() {
+        return Ok(short);
+    }
+    pay.take(Pay::LONG_RUN)?;
+    Ok(met_about(a, b, ta, foot, reach, true).filter(|m| 2.0 * m.gap <= vertex))
 }
 
 /// The nearest point of `b` to `p`, about `b`'s sample nearest it: its parameter and its distance.
@@ -2485,10 +2565,10 @@ fn parts(to_b: impl Fn(f64) -> Option<Vec3>, first: f64, last: f64, reach: f64) 
 #[cfg(test)]
 mod tests {
     use super::{
-        Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, TouchError,
-        Vec3, band_width_bound, further, in_corner_wedge, judge, judge_all, lens, misses_line,
-        one_circle, only_touch, rail_in_band, reach_band_clear, runs_along, straight_band_clear,
-        whole_crossing,
+        Extent1d, FaceId, FaceRail, Meeting, Pay, Point3, RunEdge, Sampled, Stop, Surface,
+        TouchError, Vec3, band_width_bound, further, in_corner_wedge, judge, judge_all, lens,
+        misses_line, one_circle, only_touch, rail_in_band, reach_band_clear, runs_along,
+        straight_band_clear, whole_crossing,
     };
     use crate::unroll::Homing;
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
@@ -2622,8 +2702,12 @@ mod tests {
         let homing = Homing::read(&plane);
         [[a, b], [b, a]].map(|[a, b]| {
             let (s, t) = (Sampled::of([0; 3], a), Sampled::of([1, 0, 0], b));
-            let first = judge_all(&s, &t, Some((&plane, &homing)), ([REACH; 2], REACH)).unwrap();
-            let more = |m: &Meeting| further(&s, &t, m, [REACH; 2]);
+            let (budget, stop) = (&mut scx_num::budget::Budget::unlimited(), &Stop::new());
+            let mut pay = Pay { budget, stop };
+            let on = Some((&plane, &homing));
+            let first = judge_all(&s, &t, on, ([REACH; 2], REACH), &mut pay);
+            let first = first.unwrap().unwrap();
+            let more = |m: &Meeting| further(&s, &t, m, [REACH; 2], &mut pay).unwrap();
             let more = first.as_ref().map_or_default(more);
             let all = first.into_iter().chain(more);
             all.inspect(|m| assert!(2.0 * m.gap <= REACH, "{m:?}"))
@@ -2747,6 +2831,89 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two touches that lie between two samples of the wider rail: a slender ellipse along the
+    /// inside of a circle of radius 40, flatter than it there, touches it on both sides of its own
+    /// middle, 5 mm apart. Both are found whichever rail is asked first, as the closer sampled one
+    /// is read. The two rails part so slowly, and unlike on the two sides of a touch, that the
+    /// middle of the run within the reach lies up to some thousandths along them from it.
+    #[test]
+    fn two_touches_between_two_samples_of_the_wider_rail_are_both_found() {
+        use core::f64::consts::TAU;
+
+        let (big, long, short) = (40.0_f64, 4.0_f64, 0.3_f64);
+        // the ellipse `((x - c) / short)^2 + (y / long)^2 = 1` in the circle `x^2 + y^2 = big^2`:
+        // the farthest point from the origin has `cos = c short / (long^2 - short^2)`, and
+        // `c` is where that distance is `big`
+        let d = long * long - short * short;
+        let c = ((big * big - long * long) / (1.0 + short * short / d)).sqrt();
+        let cos = c * short / d;
+        let at = [1.0, -1.0].map(|k| p(c + short * cos, k * long * (1.0 - cos * cos).sqrt()));
+        for from in [0.0, 1.0, 2.5, 4.0] {
+            for start in [0.0, 0.1, 0.9, 3.0] {
+                let f = Frame::new(p(c, 0.0), Vec3::Z, Vec3::Y).unwrap();
+                let [a, b] = [long, short].map(Length::from_mm);
+                let e = Ellipse::new(f, a, b, Sense::Forward).unwrap();
+                let slim = rail(Curve::Ellipse(e), start, start + TAU);
+                let f = Frame::new(p(0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+                let k = Circle::new(f, Length::from_mm(big), Sense::Forward).unwrap();
+                let wide = rail(Curve::Circle(k), from, from + TAU);
+                for got in places(&wide, &slim) {
+                    assert_eq!(got.len(), 2, "{from} {start}: {got:?}");
+                    for w in at {
+                        let near = got.iter().any(|q| q.distance(w) < 1e-2);
+                        assert!(near, "{from} {start}: {got:?}, not {w:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The searches past the first one pay for what they read before they read it: the grant they
+    /// use is enough, one unit less is not, and a stop comes out as a stop.
+    #[test]
+    fn the_searches_for_a_touch_pay_first_and_stop() {
+        use core::f64::consts::{PI, TAU};
+
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let homing = Homing::read(&plane);
+        // the seams of #4103 whose nearest samples lie away from the touch
+        let f = Frame::new(p(-0.5, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(f, Length::from_mm(3.5), Sense::Forward).unwrap();
+        let foot = rail(Curve::Circle(c), 0.0, TAU);
+        let f = Frame::new(p(0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(f, Length::from_mm(4.0), Sense::Forward).unwrap();
+        let rim = rail(Curve::Circle(c), 0.5 * PI, 0.5 * PI + TAU);
+        let (s, t) = (Sampled::of([0; 3], &rim), Sampled::of([1, 0, 0], &foot));
+        let on = Some((&plane, &homing));
+        assert!(matches!(judge(&s, &t, on, (REACH, REACH)), Ok(None)));
+        let all =
+            |budget: &mut scx_num::budget::Budget, stop: &Stop| -> Result<usize, TouchError> {
+                let mut pay = Pay { budget, stop };
+                let met = judge_all(&s, &t, on, ([REACH; 2], REACH), &mut pay)?;
+                let met = met.unwrap().unwrap();
+                Ok(1 + further(&s, &t, &met, [REACH; 2], &mut pay)?.len())
+            };
+        let mut free = scx_num::budget::Budget::unlimited();
+        assert_eq!(all(&mut free, &Stop::new()).unwrap(), 1);
+        let used = free.used();
+        assert!(used > 0);
+        assert_eq!(
+            all(&mut scx_num::budget::Budget::new(used), &Stop::new()).unwrap(),
+            1
+        );
+        for short in [0, 1, used / 2, used - 1] {
+            let got = all(&mut scx_num::budget::Budget::new(short), &Stop::new());
+            assert!(
+                matches!(got, Err(TouchError::Exhausted(_))),
+                "{short}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = all(&mut scx_num::budget::Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(TouchError::Stopped)), "{got:?}");
     }
 
     /// A turn from a start past zero may be a hair short of `TAU`, and a turned body's circle may
