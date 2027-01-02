@@ -602,14 +602,17 @@ fn with_ends(s: &NurbsSurface<3>, ends: [&Edge<3>; 2]) -> Option<NurbsSurface<3>
         let (moves, rates) = match edge {
             Edge::Held(points) => (points, None),
             Edge::Homogeneous { points, weights } => (points, Some(weights)),
-            _ => return None,
+            Edge::Point => return None,
         };
         if moves.len() != width || rates.is_some() != weights.is_some() {
             return None;
         }
         for (i, h) in moves.iter().enumerate() {
-            let (p, d) = (*points.get(from * width + i)?, d1(h)?);
-            *points.get_mut(to * width + i)? = core::array::from_fn(|k| p[k] + d[k] * third);
+            let mut p = *points.get(from * width + i)?;
+            for (x, rate) in p.iter_mut().zip(d1(h)?) {
+                *x += rate * third;
+            }
+            *points.get_mut(to * width + i)? = p;
         }
         if let Some((weights, rates)) = weights.as_mut().zip(rates) {
             for (i, h) in rates.iter().enumerate() {
