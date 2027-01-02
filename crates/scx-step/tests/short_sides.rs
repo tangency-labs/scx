@@ -373,22 +373,116 @@ fn a_step_thinner_than_the_resolution_closes_up() {
     }
 }
 
+/// The solid is refused by the name of a loop, not built with two faces back to back.
+fn refused_by_its_loop(points: &[V], faces: &[Vec<usize>], what: &str) {
+    for kind in [Kind::OnPlanes, Kind::Bare] {
+        for reversed in [false, true] {
+            let mut faces = faces.to_vec();
+            if reversed {
+                faces.reverse();
+            }
+            let mut w = W::new(1.0);
+            let item = w.solid(points, &faces, kind);
+            let made = read(&w.file(item, 1e-3), Proofs::Prove);
+            let notes = made.built.first().map(|b| &b.notes);
+            assert!(notes.is_none(), "{what} {kind:?}: {notes:?}");
+            let [un] = &made.unbuilt[..] else {
+                panic!("{what} {kind:?}: {:?}", made.unbuilt)
+            };
+            assert!(
+                matches!(un.why, BuildError::Degenerate { .. }),
+                "{what} {kind:?}: {un:?}"
+            );
+        }
+    }
+}
+
+/// The block 10 by 10 by 10 with a fin 10 long, 5 high and `thick` on its top, flush with its front:
+/// front and fin are one face. With `slit` a groove as deep and wide, beside a front wall of 2.
+fn fin(thick: f64, slit: bool) -> (Vec<V>, Vec<Vec<usize>>) {
+    // The outline across, anticlockwise seen from x = 10.
+    let across: Vec<[f64; 2]> = if slit {
+        let y = 2.0 + thick;
+        vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [y, 10.0],
+            [y, 5.0],
+            [2.0, 5.0],
+            [2.0, 10.0],
+            [0.0, 10.0],
+        ]
+    } else {
+        vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [thick, 10.0],
+            [thick, 15.0],
+            [0.0, 15.0],
+        ]
+    };
+    let n = across.len();
+    let points = [0.0, 10.0]
+        .into_iter()
+        .flat_map(|x| across.iter().map(move |&[y, z]| [x, y, z]))
+        .collect();
+    let mut faces: Vec<Vec<usize>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
+    faces.extend((0..n).map(|k| vec![k, (k + 1) % n, (k + 1) % n + n, k + n]));
+    (points, faces)
+}
+
+/// A fin and a slit thinner than the resolution would leave two faces back to back; at 2e-5 each
+/// is the solid it is.
+#[test]
+fn a_fin_or_a_slit_thinner_than_the_resolution_is_refused() {
+    for slit in [false, true] {
+        let (points, faces) = fin(5e-6, slit);
+        refused_by_its_loop(&points, &faces, if slit { "slit" } else { "fin" });
+        let (points, faces) = fin(2e-5, slit);
+        let mut w = W::new(1.0);
+        let item = w.solid(&points, &faces, Kind::Bare);
+        let b = solid(&w.file(item, 0.1), Proofs::Prove, "2e-5 thick");
+        let n = points.len() / 2;
+        let by_hand = 1000.0 + if slit { -1e-3 } else { 1e-3 };
+        holds(&b, [n + 2, 3 * n, 2 * n], by_hand, 1e-8, "2e-5 thick");
+    }
+}
+
+/// A wedge whose blunt edge is thinner than the resolution is a sharp one: its two sides are apart
+/// all but there. 10 long, 10 wide and 3 high at the back: 150.
+#[test]
+fn a_wedges_blunt_edge_closes_to_a_sharp_one() {
+    for blunt in [5e-6, 2e-5] {
+        let across = [[0.0, 0.0], [10.0, 0.0], [10.0, 3.0], [0.0, blunt]];
+        let points: Vec<V> = [0.0, 10.0]
+            .into_iter()
+            .flat_map(|x| across.map(|[y, z]| [x, y, z]))
+            .collect();
+        let mut faces = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        faces.extend((0..4).map(|k| vec![k, (k + 1) % 4, (k + 1) % 4 + 4, k + 4]));
+        for kind in [Kind::OnPlanes, Kind::Bare] {
+            let mut w = W::new(1.0);
+            let item = w.solid(&points, &faces, kind);
+            let what = format!("{kind:?} blunt {blunt}");
+            let b = solid(&w.file(item, 0.1), Proofs::Prove, &what);
+            let want = if blunt < 1e-5 { [5, 9, 6] } else { [6, 12, 8] };
+            holds(&b, want, 150.0 + 50.0 * blunt, 1e-3, &what);
+        }
+    }
+}
+
 /// A plate thinner than the resolution is no solid: nothing of it is left but one face twice.
 #[test]
 fn a_plate_thinner_than_the_resolution_is_refused() {
-    for kind in [Kind::OnPlanes, Kind::Bare] {
-        let corner = |i: usize| [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]][i % 4];
-        let points: Vec<V> = (0..8)
-            .map(|i| [corner(i)[0], corner(i)[1], if i < 4 { 0.0 } else { 5e-6 }])
-            .collect();
-        let mut faces = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
-        faces.extend((0..4).map(|i| vec![i, (i + 1) % 4, (i + 1) % 4 + 4, i + 4]));
-        let mut w = W::new(1.0);
-        let item = w.solid(&points, &faces, kind);
-        let made = read(&w.file(item, 1e-3), Proofs::Prove);
-        assert!(made.built.is_empty(), "{kind:?}: {:?}", made.built[0].notes);
-        println!("{kind:?}: {:?}", made.unbuilt);
-    }
+    let corner = |i: usize| [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]][i % 4];
+    let points: Vec<V> = (0..8)
+        .map(|i| [corner(i)[0], corner(i)[1], if i < 4 { 0.0 } else { 5e-6 }])
+        .collect();
+    let mut faces = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    faces.extend((0..4).map(|i| vec![i, (i + 1) % 4, (i + 1) % 4 + 4, i + 4]));
+    refused_by_its_loop(&points, &faces, "plate");
 }
 
 /// Short sides one after another, farther round than the resolution: none is taken out, and the body is
@@ -523,8 +617,8 @@ fn an_outlines_short_side_stays_in_what_is_swept_from_it() {
     }
 }
 
-/// Every point looked at is paid for, and a stop is a stop: neither comes out as a refusal of the
-/// file.
+/// Work that runs out says so at every limit up to the one that is enough, and a stop is a stop:
+/// neither comes out as a refusal of the file, nor as another body.
 #[test]
 fn work_that_runs_out_or_is_stopped_says_so() {
     let (points, faces) = stepped(5e-6);
@@ -532,18 +626,33 @@ fn work_that_runs_out_or_is_stopped_says_so() {
     let item = w.solid(&points, &faces, Kind::Bare);
     let ex = w.file(item, 0.1);
     let doc = Document::default();
-    for limit in [1, 20, 45, 60] {
+    let mut enough = false;
+    for limit in 0..4_000 {
         let settings = Settings::new().with_budget(limit);
         let (mut scratch, stop) = (Scratch::default(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let made = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+        if let [b] = &made.built[..] {
+            assert_eq!(counts(&b.body), [7, 15, 10], "{limit}");
+            enough = true;
+            continue;
+        }
         let [un] = &made.unbuilt[..] else {
             panic!("{limit}: {:?}", made.unbuilt)
         };
-        assert!(matches!(un.why, BuildError::Exhausted(_)), "{un:?}");
+        assert!(
+            matches!(un.why, BuildError::Exhausted(_)),
+            "{limit}: {un:?}"
+        );
+        assert!(!enough, "{limit}: enough before, and now {un:?}");
     }
+    assert!(enough);
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
     stop.set();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    assert!(import(&ex, &ReadOptions::default(), &mut cx).is_err());
+    if let Ok(made) = import(&ex, &ReadOptions::default(), &mut cx) {
+        assert!(made.built.is_empty());
+        let stopped = |u: &scx_step::Unbuilt| matches!(u.why, BuildError::Cancelled);
+        assert!(made.unbuilt.iter().all(stopped), "{:?}", made.unbuilt);
+    }
 }

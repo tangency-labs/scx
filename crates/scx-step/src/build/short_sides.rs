@@ -12,14 +12,19 @@
 //! Short sides may follow one another. Their points are one corner only where no two of them are the
 //! resolution apart; otherwise none of them moves, and the build refuses the loop by its name ([`BuildError::Degenerate`]), as it does a loop that is still
 //! too small with others beside it in its face.
+//!
+//! Nor does any move where a face that would go stands between two that then lie back to back: the
+//! two sides of a plate, a fin or a slit thinner than the resolution ([`Reading::folds`]). Without it
+//! they would bound nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use scx_base::union_find::Sets;
 use scx_brep::{farthest, shortest_edge};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Hull3d;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::{Exchange, Param};
 
 use super::{Reading, Result, geom, uses};
@@ -138,7 +143,7 @@ impl Reading<'_> {
                 None => left |= !self.joins.dropped.contains(&face),
             }
         }
-        if !left {
+        if !left || self.folds(&faces, &gone, &corners, budget, stop)? {
             return Ok(());
         }
         let mut told = BTreeSet::new();
@@ -161,11 +166,135 @@ impl Reading<'_> {
         Ok(())
     }
 
+    /// Whether two of `faces` that meet in what is left of one that is `gone`, a side, lie on the
+    /// same side of it in one plane to within the resolution.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`].
+    fn folds(
+        &self,
+        faces: &BTreeSet<u64>,
+        gone: &BTreeMap<u64, usize>,
+        corners: &BTreeMap<u64, u64>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let ex = self.ex;
+        let zone = self.asm.resolution().zone().mm();
+        let corner = |p: &Param| {
+            p.as_ref_id()
+                .map(|id| corners.get(&id).copied().unwrap_or(id))
+        };
+        // What is left of each face that goes, and the loops of the others that run along it.
+        let mut along: BTreeMap<[u64; 2], Vec<Side>> = BTreeMap::new();
+        for stays in [false, true] {
+            for &face in faces {
+                stop.check().map_err(|_| BuildError::Cancelled)?;
+                if gone.contains_key(&face) == stays || self.joins.dropped.contains(&face) {
+                    continue;
+                }
+                let mut outline: Option<(f64, usize)> = None;
+                let mut found = Vec::new();
+                for (k, bound) in uses::bounds(ex, face).iter().enumerate() {
+                    let polygon = bound.as_ref_id().and_then(|b| uses::loop_of(ex, b));
+                    let Some(points) = polygon.and_then(|l| polygon_of(ex, l)) else {
+                        continue;
+                    };
+                    budget
+                        .charge(1 + points.len() as u64)
+                        .map_err(BuildError::Exhausted)?;
+                    let mut ring: Vec<(u64, Point3)> = Vec::new();
+                    for (i, p) in points.iter().enumerate() {
+                        geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+                        ring.extend(corner(p).and_then(|id| Some((id, self.point_at(id)?))));
+                    }
+                    if !stays {
+                        let ends = ring.iter().map(|c| c.0);
+                        if let (Some(a), Some(b)) = (ends.clone().min(), ends.max())
+                            && a != b
+                        {
+                            along.entry([a, b]).or_default();
+                        }
+                        continue;
+                    }
+                    let twice = twice_area(&ring);
+                    if outline.is_none_or(|(most, _)| twice.length() > most) {
+                        outline = Some((twice.length(), k));
+                    }
+                    let all: Rc<[Point3]> = ring.iter().map(|c| c.1).collect();
+                    let next = ring.iter().cycle().skip(1);
+                    for (i, (&(a, pa), &(b, pb))) in ring.iter().zip(next).enumerate() {
+                        geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+                        let pair = [a.min(b), a.max(b)];
+                        if a != b && along.contains_key(&pair) {
+                            found.push((k, pair, twice.cross(pb - pa), pa, twice, Rc::clone(&all)));
+                        }
+                    }
+                }
+                for (k, pair, into, at, normal, ring) in found {
+                    // A hole's loop has the face outside it.
+                    let hole = outline.is_some_and(|(_, l)| l != k);
+                    let into = if hole { -into } else { into };
+                    if let (Some(of), Some(normal)) = (along.get_mut(&pair), normal.normalized()) {
+                        of.push(Side {
+                            into,
+                            at,
+                            normal: normal.as_vec(),
+                            ring,
+                        });
+                    }
+                }
+            }
+        }
+        for (k, sides) in along.values().enumerate() {
+            geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+            let [a, b] = sides.as_slice() else { continue };
+            budget
+                .charge((a.ring.len() + b.ring.len()) as u64)
+                .map_err(BuildError::Exhausted)?;
+            if a.into.dot(b.into) > 0.0 && (a.holds(b, zone) || b.holds(a, zone)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Where `CARTESIAN_POINT` `id` is; `None` where it cannot be read here.
     fn point_at(&self, id: u64) -> Option<Point3> {
         let [x, y, z] = self.reader.point(id).ok()?;
         Some(Point3::new(x, y, z))
     }
+}
+
+/// A loop along what is left of a face that goes.
+struct Side {
+    /// Which way its face lies from there, along the face.
+    into: Vec3,
+    /// A point of the side, and the loop's normal: its plane.
+    at: Point3,
+    normal: Vec3,
+    ring: Rc<[Point3]>,
+}
+
+impl Side {
+    /// Whether all corners of `other` are within `zone` of this one's plane.
+    fn holds(&self, other: &Self, zone: f64) -> bool {
+        (other.ring.iter()).all(|&p| (p - self.at).dot(self.normal).abs() < zone)
+    }
+}
+
+/// Twice the area of the polygon `ring` along its normal, the way it turns.
+fn twice_area(ring: &[(u64, Point3)]) -> Vec3 {
+    let Some(&(_, o)) = ring.first() else {
+        return Vec3::ZERO;
+    };
+    let next = ring.iter().skip(1);
+    ring.iter()
+        .zip(next)
+        .fold(Vec3::ZERO, |sum, (&(_, a), &(_, b))| {
+            sum + (a - o).cross(b - o)
+        })
 }
 
 /// Whether every two of `points` are less than `reach` apart. Told by the box round them where that
