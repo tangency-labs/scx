@@ -675,7 +675,7 @@ fn in_all(done: Done<Offset>, cx: &Cx<'_>) -> Result<Done<Offset>, OffsetError> 
 
 /// Notes in the scratch what `done` says of its work and no step noted there, the scratch having
 /// stood at `before`: a caller that keeps its own balance reads it from the scratch.
-fn note_said(done: &Done<Offset>, before: u64, cx: &mut Cx<'_>) {
+pub(crate) fn note_said(done: &Done<Offset>, before: u64, cx: &mut Cx<'_>) {
     let report = &done.report;
     let noted = cx.scratch.charged() - before;
     cx.scratch.note_charged(report.work.saturating_sub(noted));
@@ -707,14 +707,12 @@ pub(crate) fn offset_faces_opened(
     // An inward offset (every distance below zero) is the pin's inset.
     let inset = asks.iter().all(|&(_, d)| d.mm() < 0.0);
     let read = flanks_apart(body, asks, cx)?;
-    let mut made = offset_faces_as(
-        body,
-        &OwnSurfaces::new(),
-        asks,
-        Offsetting::Body { open, inset },
-        join,
-        cx,
-    )
+    // the move is on what that left of the limit
+    cx.scratch.note_charged(read);
+    let as_body = Offsetting::Body { open, inset };
+    let mut made = crate::shell::on_the_rest(read, cx, |cx| {
+        offset_faces_as(body, &OwnSurfaces::new(), asks, as_body, join, cx)
+    })
     .inspect_err(|_| cx.scratch.note_unreported(read))?;
     made.done.report.extend(Report::empty(read));
     Ok(made)
@@ -1178,9 +1176,8 @@ fn joined_whole(
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
         let mut made = joined(&lens.cut.body, own, &rest, offsetting, join, cx)?;
-        // the check is on what the cut and the offset left, and told with them
-        let (Report { work: cut, .. }, Report { work, .. }) = (&lens.cut.report, &made.done.report);
-        let before = cut.saturating_add(*work);
+        // the check is on what the offset left, and told with it; the cut is with the look
+        let Report { work: before, .. } = made.done.report;
         let mut left = cx.budget();
         left.record(before);
         let inside = lens.inside(body, &made.done, &mut left, cx);

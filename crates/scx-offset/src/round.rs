@@ -99,15 +99,16 @@ pub(crate) fn round(
     }
     let mut ext = extend(body, asks, cx)?;
     ext.report.extend(Report::empty(read.work));
-    // which edges part is read on what the join left of the budget
+    // which edges part, and whether their tubes fold, is read on what the join left of the budget
     let Report { work: before, .. } = ext.report;
     let mut left = cx.budget();
     left.record(before);
-    let tubes = charged(cx, &mut left, |budget, stop| gaps(body, asks, budget, stop));
+    let tubes = charged(cx, &mut left, |budget, stop| {
+        regular_gaps(body, asks, budget, stop)
+    });
     let read = left.used() - before;
     let tubes = tubes.inspect_err(|_| cx.scratch.note_unreported(read))?;
     ext.report.extend(Report::empty(read));
-    tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
     if tubes.is_empty() {
         gate_told(&mut ext, offsetting, cx)?;
@@ -159,22 +160,8 @@ pub(crate) fn round(
     // A tube that runs through a face it does not meet (two tubes crossing where the walls
     // pinch, research 80 `BL40`) is the self-crossing body the gate below refuses: the same
     // refusal, so a shell takes its erosion route as before the blend refused it itself.
-    // The offset is the Minkowski sum: where two tubes meet across an edge of the other
-    // convexity they cross in a crease (the mitre), never the ball's swept turn a fillet
-    // takes by default (PF505).
-    let opts = BlendOptions {
-        turn: TurnChoice::Mitre,
-        // the tubes roll past a face's far edge, as the pin's session does (row PF3892)
-        edge_overflow: scx_blend::EdgeOverflow::RollPast,
-        // a tube that reaches a cavity is refused, below; only a blend asked for opens one
-        voids: scx_blend::Voids::Keep,
-        // a tube ends on the face that stays carried on, level where it meets the edge or not: the
-        // points within `d` of the moved faces reach it (row PF9502), as the pin's
-        surface_extension: scx_blend::SurfaceExtension::Follow,
-        ..BlendOptions::default()
-    };
     let blended =
-        scx_blend::blend_step(&ext.body, &blend_asks, &opts, cx).map_err(|e| match e {
+        scx_blend::blend_step(&ext.body, &blend_asks, &rolled(), cx).map_err(|e| match e {
             InsertError::BreaksThrough(b) => {
                 let faces = match b.by() {
                     Breaker::Round { edge, .. } => {
@@ -189,6 +176,24 @@ pub(crate) fn round(
     let mut done = ext.then(blended.done.kind());
     gate_told(&mut done, offsetting, cx)?;
     Ok(done)
+}
+
+/// How the tubes are laid on the edges that part.
+fn rolled() -> BlendOptions {
+    BlendOptions {
+        // The offset is the Minkowski sum: where two tubes meet across an edge of the other
+        // convexity they cross in a crease (the mitre), never the ball's swept turn a fillet
+        // takes by default (PF505).
+        turn: TurnChoice::Mitre,
+        // the tubes roll past a face's far edge, as the pin's session does (row PF3892)
+        edge_overflow: scx_blend::EdgeOverflow::RollPast,
+        // a tube that reaches a cavity is refused ([`round`]); only a blend asked for opens one
+        voids: scx_blend::Voids::Keep,
+        // a tube ends on the face that stays carried on, level where it meets the edge or not: the
+        // points within `d` of the moved faces reach it (row PF9502), as the pin's
+        surface_extension: scx_blend::SurfaceExtension::Follow,
+        ..BlendOptions::default()
+    }
 }
 
 /// The first asked cone face, in ask order, that reaches its apex where the offsets part
@@ -219,6 +224,18 @@ fn apex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
             .map_or(0.0, |b| rho(b.y_min()).min(rho(b.y_max())));
         (least <= tol).then_some(id)
     })
+}
+
+/// [`gaps`], the tubes of which are proved not to fold ([`tubes_regular`]).
+fn regular_gaps(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(EdgeId, f64, bool)>, OffsetError> {
+    let tubes = gaps(body, asks, budget, stop)?;
+    tubes_regular(body, &tubes, budget, stop)?;
+    Ok(tubes)
 }
 
 /// The edges of `body` whose offsets part, each with its tube's radius and whether it lies
@@ -278,15 +295,15 @@ fn gaps(
 
 /// Refuses a tube that folds over itself, or is not proved not to (research 80 `OF14`; the
 /// pin's #13685 refusal): each parting edge's tube of its radius on its offset's side,
-/// decided by [`tube_regularity`] before the blend builds it.
+/// decided by [`tube_regularity`] on `budget` before the blend builds it.
 fn tubes_regular(
     body: &Brep,
     tubes: &[(EdgeId, f64, bool)],
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), OffsetError> {
-    let mut budget = cx.budget();
     for &(edge, r, outward) in tubes {
-        match tube_regularity(body, edge, r, outward, &mut budget, cx.stop) {
+        match tube_regularity(body, edge, r, outward, budget, stop) {
             Ok(TubeRegularity::Regular) => {}
             Ok(TubeRegularity::Folds { largest }) => {
                 return Err(OffsetError::TubeFolds {
@@ -324,8 +341,8 @@ mod tests {
 
     use super::*;
 
-    /// Which edges part is read on the budget that is given: what it takes is enough, on any less it is
-    /// spent, and a stop is a stop. Neither says that none parts.
+    /// Which edges part, and whether their tubes fold, is read on the budget that is given: what it
+    /// takes is enough, on any less it is spent, and a stop is a stop. Neither says that none parts.
     #[test]
     fn the_edges_that_part_are_read_on_the_budget_given() {
         let doc = Document::default();
@@ -338,7 +355,7 @@ mod tests {
             let asks: Vec<_> = b.faces().map(|f| (f.id(), Length::from_mm(d))).collect();
             let read = |grant: u64, stop: &Stop| {
                 let mut budget = Budget::new(grant);
-                let found = gaps(&b, &asks, &mut budget, stop);
+                let found = regular_gaps(&b, &asks, &mut budget, stop);
                 (found.map(|g| g.len()), budget.used())
             };
             let (found, cost) = read(u64::MAX, &go);
@@ -349,5 +366,38 @@ mod tests {
             }
             assert_eq!(read(cost, &halt).0, Err(OffsetError::Stopped));
         }
+    }
+
+    /// A rounded offset tells each of its steps, the look at the tubes with them: a block on its bottom, every edge
+    /// of its top and sides rounded.
+    #[test]
+    fn the_look_at_the_tubes_is_told() {
+        let doc = Document::default();
+        let own = || PlainCx::new();
+        let size = [30.0, 20.0, 10.0].map(Length::from_mm);
+        let made = scx_make::block(&Frame::WORLD, size, &mut own().cx(&doc)).unwrap();
+        let (b, top) = (made.body, made.faces.top);
+        let asks = made.faces.sides.into_iter().chain([top]);
+        let asks: Vec<_> = asks.map(|f| (f, Length::from_mm(1.0))).collect();
+        let (mut looked, go) = (Budget::unlimited(), Stop::new());
+        let edges = gaps(&b, &asks, &mut looked, &go).unwrap();
+        let before = looked.used();
+        tubes_regular(&b, &edges, &mut looked, &go).unwrap();
+        assert!(looked.used() > before && edges.len() == 8);
+        let convex = crate::convex_round::convex(&b, &asks, &go).unwrap();
+        assert!(convex.plan.is_none());
+        let moved = extend(&b, &asks, &mut own().cx(&doc)).unwrap();
+        let ask = BlendAsk {
+            edges: edges.iter().map(|e| e.0).collect(),
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        };
+        let laid = scx_blend::blend_step(&moved.body, &[ask], &rolled(), &mut own().cx(&doc));
+        let mut laid = laid.unwrap().done;
+        gate_told(&mut laid, Offsetting::Faces, &mut own().cx(&doc)).unwrap();
+        let whole = round(&b, &asks, Offsetting::Faces, &mut own().cx(&doc)).unwrap();
+        let (Report { work: moved, .. }, Report { work: laid, .. }) = (moved.report, laid.report);
+        let Report { work, .. } = whole.report;
+        assert_eq!(work, convex.work + moved + looked.used() + laid);
     }
 }
