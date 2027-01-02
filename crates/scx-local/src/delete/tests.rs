@@ -1558,7 +1558,7 @@ fn a_stop_set_while_a_region_is_made_is_told_before_its_answer() {
 }
 
 /// Whether `out` says that `limit` units of work ran out.
-fn ran_out<T>(out: &Result<T, LocalError>, limit: u64) -> bool {
+pub(super) fn ran_out<T>(out: &Result<T, LocalError>, limit: u64) -> bool {
     matches!(
         out,
         Err(LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(x)))) if x.limit == limit

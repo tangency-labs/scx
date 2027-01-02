@@ -72,6 +72,8 @@
 //!   itself fuses the short way round its turn, or past half a turn where it closes round
 //!   over the gap, bounded by the new edges' circles alone (a shaft's flat past the axis,
 //!   PF3099, the pin's `wraps_loops`).
+//!   The flat ends of a blend along part of a curved edge may lie in one plane too. They are no
+//!   pieces of one face, and the gap stays refused ([`blend_ends`], #4903).
 //! - **Continued neighbours.** A collapse's NURBS neighbour is continued past its domain
 //!   before its meets are sought, as the pin's fillet removal grows a face
 //!   (`blend/fillet_removal.rs`, `grow_face`, `intersect_tangent_surfaces`): its domain grows
@@ -158,6 +160,7 @@ mod across_seam;
 mod apexes;
 mod arms;
 mod ball_gap;
+mod blend_ends;
 mod chord;
 mod cut_edges;
 mod cut_flat;
@@ -10453,7 +10456,8 @@ fn onward(
 /// spoke's line does not reach the next junction; two pairs closing is ambiguous. A seam
 /// `carried` on a side face's run is carried up its line to the pair's surface, which cuts that
 /// side's new edge there (as [`meet_edge`] cuts a collapse's); `None` where one stands on no
-/// side run or its line meets the side's new edge nowhere inside it.
+/// side run or its line meets the side's new edge nowhere inside it. A pair that is shown to be
+/// the flat ends of a blend between the sides is not fused ([`blend_ends`]).
 fn fuse_pair(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
@@ -10522,6 +10526,16 @@ fn fuse_pair(
                 && (on_own_face(work, a.face, &eb)? || on_own_face(work, a.face, &ed)?)
             {
                 continue;
+            }
+            // A blend's flat ends in one plane are no pieces of one face: joined, they take parts of the
+            // two sides off with the blend ([`blend_ends`], #4903).
+            // perf: two distinct faces read the surface past each of their edges on the gap; beside a
+            // blend also the flats' edges and, where they come to points, a few feet on the sides.
+            if a.face != c.face {
+                let sides = [(b, nth(spokes, t + 1)?.0), (d, nth(spokes, (t + 3) % 4)?.0)];
+                if blend_ends::are_ends(work, &gone, [a, c], sides)? {
+                    continue;
+                }
             }
             // Carried seams stand on the side runs only.
             if carried
