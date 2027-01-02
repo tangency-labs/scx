@@ -3251,6 +3251,76 @@ mod tests {
         (d.finish(&Document::default()).unwrap().0, id, whole)
     }
 
+    /// Row PF13824: a face that goes on past the end of a net that turns back on its last 2e-8. The
+    /// span before that runs on over it, and what the uses state grows by how far the two nets part
+    /// where the face reads them, past the end too, several times as far as on the net itself.
+    /// (The sheet stands for the face a join wrote.)
+    #[test]
+    fn a_face_past_a_sliver_states_how_far_the_run_on_moves_it_there() {
+        use scx_num::cert::{Basis, Recorded};
+
+        let end = 1.0 + 2.0e-8;
+        let (out, back) = (1.0e-7, -1.0e-7);
+        let points = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 1.0],
+            [2.0 + out, 1.0 + out],
+            [2.0 + back, 1.0 + back],
+        ];
+        let points = (points.iter())
+            .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let short = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, end, end, end]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let far = end + 2.0e-8;
+        let part = Extent2d::from_bounds(0.0, 0.0, far, 1.0).unwrap();
+        let sheet = part_of(short.extended(part).unwrap(), part);
+        let id = sheet.faces().next().unwrap().id();
+        let whole = Surface::Nurbs(Arc::new(short.clone()));
+        let mut d = sheet.into_draft();
+        d.edit_face(id, |f| {
+            f.surface = whole.clone();
+            for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(1e-7)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+            }
+        })
+        .unwrap();
+        let doc = Document::default();
+        let sheet = d.finish(&doc).unwrap().0;
+        let faces = scx_brep::Changes::default().faces;
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let free = &mut Budget::unlimited();
+        let cut = cut_past_folds((&sheet, &faces), &[(id, whole)], free, &cx).unwrap();
+        assert_eq!(cut.folding, vec![]);
+        let body = cut.body.unwrap();
+        let face = body.face(id).unwrap();
+        let Surface::Nurbs(net) = face.surface() else {
+            panic!("{:?}", face.surface());
+        };
+        let at = |n: &NurbsSurface<3>| {
+            Point3::from_array(
+                n.point([far, 0.3], [scx_nurbs::Approach::Above; 2])
+                    .unwrap(),
+            )
+        };
+        let off = at(&short).distance(at(net));
+        assert!(off > 1.2445e-6, "{off}");
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let stated = u.bound.as_ref().unwrap().acc.length().mm();
+            assert!(stated >= 1e-7 + off && stated < 4.0e-6, "{stated}, {off}");
+        }
+    }
+
     /// A net fitted for one face and read by two after a split: the piece under a new id is cut inside a
     /// span, and its move alone takes the net past the aim. The report names that piece, not the
     /// one that kept the id. (The sheet stands for the face a join wrote.)

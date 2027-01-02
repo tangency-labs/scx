@@ -300,6 +300,48 @@ fn a_sliver_at_the_end_is_run_over_by_the_span_before_it() {
             }
         }
     }
+    // a part that goes on past the net's ends, along u and v: there each net is its end piece's own
+    // polynomial, and over the sliver's length once more the two part several times as far
+    for (n, past) in [(&n, [0.0, end + 2.0e-8]), (&turned, [-2.0e-8, end])] {
+        let within = run_on_past_sliver(n, keep(0.0, end)).unwrap();
+        for (kept, least) in [
+            (keep(past[0], past[1]), 1.2445e-6),
+            // what a turned copy's face holds: a rounding past the end
+            (keep(-1.2e-15, end + 1.2e-15), 0.0),
+            (
+                Extent2d::from_bounds(past[0], -0.5, past[1], 1.5).unwrap(),
+                1.2445e-6,
+            ),
+        ] {
+            let MarginCut { net, moved } = run_on_past_sliver(n, kept).unwrap();
+            assert_eq!(net, within.net);
+            assert!(moved >= least && moved < 4.0e-6, "{moved}");
+            let mut most = 0.0_f64;
+            for i in 0..=64 {
+                let f = f64::from(i) / 64.0;
+                let (lo, hi) = (kept.x_min(), kept.x_max());
+                for u in [lo + (hi - lo) * f, lo + 4.0e-8 * f, hi - 4.0e-8 * f] {
+                    for v in [kept.y_min(), 0.3, kept.y_max()] {
+                        let at = |s: &NurbsSurface<3>| {
+                            Point3::from_array(s.point([u, v], [Approach::Above; 2]).unwrap())
+                        };
+                        most = most.max(at(n).distance(at(&net)));
+                    }
+                }
+            }
+            assert!(most >= least && most <= moved, "{most} past {moved}");
+        }
+    }
+    // a weight that falls from 1 to a half over the sliver is gone before its length twice more:
+    // nothing bounds what the net does there
+    let weights = [1.0, 1.0, 1.0, 1.0, 0.5];
+    let weights = weights.iter().flat_map(|&w| [w, w]).collect();
+    let falls = strip(2, &knots, &[0.0, 1.0, 2.0, 2.0, 2.0], Some(weights));
+    assert!(run_on_past_sliver(&falls, keep(0.0, end)).is_ok());
+    assert_eq!(
+        run_on_past_sliver(&falls, keep(0.0, end + 4.0e-8)).unwrap_err(),
+        MarginKept::Changed
+    );
     assert_eq!(
         run_on_past_sliver(&n, keep(0.0, 1.0)).unwrap_err(),
         MarginKept::NoRoom

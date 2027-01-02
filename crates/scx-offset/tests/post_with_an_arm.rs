@@ -20,7 +20,7 @@ use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_check::{Class, Finding, Scope};
 use scx_num::budget::Stop;
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::Owed;
 use scx_num::fmath::{cos, sin};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, shell};
@@ -171,14 +171,9 @@ impl Ask {
         let spline = |f| matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_));
         assert!(!copy || b.faces().all(|f| matches!(f.surface(), Surface::Nurbs(_))));
         let owes = made.edges().any(|e| {
-            let moved = e.accuracy().is_some_and(|r| {
-                matches!(
-                    r.basis.lead(),
-                    Basis::Sampled {
-                        owed: Owed::MovedRound
-                    }
-                )
-            });
+            // whichever of its debts leads
+            let moved = (e.accuracy())
+                .is_some_and(|r| r.basis.debts().sampled().any(|o| o == Owed::MovedRound));
             moved && (!copy || e.fins().all(|fin| spline(fin.face)))
         });
         assert!(owes, "{name}: no edge owes its moved round");
