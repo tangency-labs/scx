@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use scx_base::hash::Rng;
@@ -13,7 +14,7 @@ use scx_p21::product::{
 use scx_p21::units::Context;
 use scx_p21::{Exchange, Limit, P21Error};
 
-use super::{Copies, Duplicates, Listing, Related, Searches, Unsettled};
+use super::{Copies, Duplicates, Left, Listing, Related, Searches, Unsettled};
 use crate::complete::Later;
 use crate::products::{
     Lengths, MAX_LOOKED_AT, MAX_SEARCHED, ProductTree, TEMPLATE_WORK, World, tree, tree_within,
@@ -235,6 +236,142 @@ fn the_groups_and_searches_are_those_of_a_plain_search() {
     }
     assert!(closed.iter().all(|&n| n > 1_000), "{closed:?}");
     assert!(said.iter().flatten().all(|&n| n > 100), "{said:?}");
+}
+
+/// [`Copies::search`] as it was with a set of its own for what it has met.
+fn searched_with_a_set(
+    copies: &Copies,
+    related: &Related,
+    start: usize,
+    left: &mut Left,
+    duplicates: impl FnOnce() -> Rc<Duplicates>,
+) -> (Vec<usize>, Unsettled) {
+    let shape = copies.shape(start);
+    let closed = copies.closed.get(shape) == Some(&true);
+    let all = copies.copied(start);
+    let mut met = vec![start];
+    let mut seen = BTreeSet::from([start]);
+    let mut found = vec![start];
+    let mut duplicates = Some(duplicates);
+    let mut open: Option<(Rc<Duplicates>, BTreeMap<usize, usize>)> = None;
+    let mut unsettled = Unsettled::default();
+    let mut at = 0;
+    while let Some(&r) = met.get(at).filter(|_| found.len() < all.len()) {
+        at += 1;
+        let next = if closed {
+            copies.own.get(r).map_or(&[][..], Vec::as_slice)
+        } else {
+            let next = related.links(r);
+            if let Some(more) = left.all.checked_sub(next.len()) {
+                left.all = more;
+            } else {
+                left.all = 0;
+                if let Some(duplicates) = duplicates.take() {
+                    let of = duplicates();
+                    let needed = of.all.iter().map(|d| d.needed).enumerate();
+                    let mut needed = needed.collect();
+                    for &r in &found {
+                        of.found(r, &mut needed);
+                    }
+                    open = Some((of, needed));
+                }
+                let Some((of, needed)) = open.as_ref().filter(|o| !o.1.is_empty()) else {
+                    break;
+                };
+                let Some(more) = left.duplicates.checked_sub(next.len()) else {
+                    left.duplicates = 0;
+                    for d in needed.keys().filter_map(|&d| of.all.get(d)) {
+                        unsettled.first |= !d.in_order;
+                        unsettled.order |= d.in_order;
+                    }
+                    break;
+                };
+                left.duplicates = more;
+            }
+            next
+        };
+        related.looked_at(next.len());
+        for &next in next {
+            if seen.insert(next) {
+                met.push(next);
+                if copies.shape(next) == shape {
+                    found.push(next);
+                    if let Some((of, needed)) = &mut open {
+                        of.found(next, needed);
+                    }
+                }
+            }
+        }
+    }
+    if found.len() < all.len() {
+        found.extend(all.iter().filter(|r| !seen.contains(r)));
+    }
+    (found, unsettled)
+}
+
+/// Searches that share their marks, one after the other from every representation in any order, are
+/// each what a search with a set of its own gives: what is found and in which order, what is not
+/// settled, what is left of the work, and how much was looked at. In graphs with rings, shapes kept
+/// apart that are related through others, representations related to none, and with work for all,
+/// for some and for none of the searches.
+#[test]
+fn searches_one_after_the_other_are_as_each_by_itself() {
+    let mut rng = Rng::new(0x3A2C);
+    // Searches of a shape of one representation, closed ones, and those with and without enough work.
+    let mut met = [0_usize; 4];
+    for _ in 0..1_500 {
+        let mut pick = |n: usize| usize::try_from(rng.next_u64() % n as u64).unwrap();
+        let n = 1 + pick(24);
+        let links: Vec<_> = (0..pick(2 * n)).map(|_| (pick(n), pick(n))).collect();
+        let parts = 1 + pick(3);
+        let apart: Vec<usize> = (0..n).map(|_| pick(parts)).collect();
+        let related = Related::new(|_| None, &structure(n, &links));
+        let copies = Copies::new(&related, &apart);
+        let listings: Vec<_> = (0..pick(12))
+            .map(|_| (pick(3) as u64, pick(n), pick(6)))
+            .collect();
+        let in_order = pick(2) == 0;
+        let duplicates = |reps: &[usize]| {
+            let of = listings.iter().filter(|&&(_, rep, _)| reps.contains(&rep));
+            let of = of.map(|&(item, rep, at)| Listing {
+                item,
+                rep,
+                place: (!in_order).then_some(at),
+                unit: in_order.then_some(at),
+            });
+            Duplicates::new(of, |a, b| b - a <= 1, false)
+        };
+        let mut starts: Vec<usize> = (0..n).collect();
+        for at in 1..n {
+            starts.swap(at, pick(at + 1));
+        }
+        let most = [0, 1 + pick(40), 1_000_000][pick(3)];
+        let mut searches = Searches::new(most);
+        let mut left = Left {
+            all: most,
+            duplicates: most,
+        };
+        for &start in &starts {
+            let before = related.looked();
+            let (found, unsettled) = searches.from(&related, &copies, start, duplicates);
+            let between = related.looked();
+            let of = || Rc::new(duplicates(copies.copied(start)));
+            let (want, not) = searched_with_a_set(&copies, &related, start, &mut left, of);
+            let case = || format!("{start} of {starts:?}, {links:?}, {apart:?}, {most}");
+            assert_eq!(*found, *want, "{}", case());
+            assert_eq!(unsettled, not, "{}", case());
+            let now = [searches.left.all, searches.left.duplicates];
+            assert_eq!(now, [left.all, left.duplicates], "{}", case());
+            assert_eq!(between - before, related.looked() - between, "{}", case());
+            let of = match (found.len(), copies.closed[copies.shape(start)]) {
+                (1, _) => 0,
+                (_, true) => 1,
+                _ => 2 + usize::from(left.all == 0),
+            };
+            met[of] += 1;
+        }
+    }
+    assert!(met.iter().all(|&n| n > 500), "{met:?}");
 }
 
 /// Chains, rings and stars of 20,000 representations: a search looks at each relationship once

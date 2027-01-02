@@ -244,19 +244,30 @@ impl Copies {
     /// relationship looked at is taken from `left`. Where that does not suffice for all, the search
     /// goes on until it has the listings of each of `duplicates` whose order counts; the rest follow
     /// in the order of the file, which then changes no placement.
+    ///
+    /// `seen` has for each representation the start of the last search that met it. No two searches
+    /// with one such list have the same start, so what those before have met needs no clearing.
+    /// It has a place for every one that can be met: [`plain_links`] relates only those of the file.
     fn search(
         &self,
         related: &Related,
         start: usize,
         left: &mut Left,
+        seen: &mut Vec<usize>,
         duplicates: impl FnOnce() -> Rc<Duplicates>,
     ) -> (Vec<usize>, Unsettled) {
         let shape = self.shape(start);
         let closed = self.closed.get(shape) == Some(&true);
         let all = self.copied(start);
         let mut met = vec![start];
-        let mut seen = BTreeSet::from([start]);
         let mut found = vec![start];
+        // perf: with nothing to look for no list is made.
+        if found.len() < all.len() {
+            seen.resize(self.of.len(), usize::MAX);
+            if let Some(seen) = seen.get_mut(start) {
+                *seen = start;
+            }
+        }
         let mut duplicates = Some(duplicates);
         // Once the work for all does not suffice: the duplicates, and how many listings
         // of each are to be found yet, of those with any.
@@ -299,7 +310,9 @@ impl Copies {
             };
             related.looked_at(next.len());
             for &next in next {
-                if seen.insert(next) {
+                let seen = seen.get_mut(next).filter(|seen| **seen != start);
+                if let Some(seen) = seen {
+                    *seen = start;
                     met.push(next);
                     if self.shape(next) == shape {
                         found.push(next);
@@ -311,7 +324,7 @@ impl Copies {
             }
         }
         if found.len() < all.len() {
-            found.extend(all.iter().filter(|r| !seen.contains(r)));
+            found.extend(all.iter().filter(|&&r| seen.get(r) != Some(&start)));
         }
         (found, unsettled)
     }
@@ -503,10 +516,14 @@ fn closed(
 /// beside it, and the visits have a limit, past which it asks for none; so what is held is at most
 /// that many representations, one search more for each level of mapped items it is in, and the
 /// shapes first met past the depth limit. These count no visit, but each shape comes there once, so
-/// they are at most the representations of the file.
+/// they are at most the representations of the file. The marks of what a search has met are a number
+/// for each representation of the file, kept from one search to the next.
 pub(super) struct Searches {
     made: BTreeMap<usize, Rc<[usize]>>,
     left: Left,
+    /// The start of the last search that met each representation, `usize::MAX` if none did; empty
+    /// before the first that looks for any. Each start is searched from once ([`Self::made`]).
+    seen: Vec<usize>,
     /// The duplicates of each shape they were asked of.
     duplicates: BTreeMap<usize, Rc<Duplicates>>,
 }
@@ -521,6 +538,7 @@ impl Searches {
                 all: limit,
                 duplicates: limit,
             },
+            seen: Vec::new(),
             duplicates: BTreeMap::new(),
         }
     }
@@ -540,7 +558,7 @@ impl Searches {
         }
         let known = self.duplicates.entry(copies.shape(rep));
         let of = || Rc::clone(known.or_insert_with(|| Rc::new(duplicates(copies.copied(rep)))));
-        let (found, unsettled) = copies.search(related, rep, &mut self.left, of);
+        let (found, unsettled) = copies.search(related, rep, &mut self.left, &mut self.seen, of);
         let found: Rc<[usize]> = found.into();
         self.made.insert(rep, Rc::clone(&found));
         (found, unsettled)
