@@ -7528,35 +7528,41 @@ fn periods_on(a: &Arc3, b: &Arc3, seams: [[Option<f64>; 2]; 2]) -> Option<([Poin
 /// unless it could go on there as well: a third arc that starts there as `j` does and runs on from
 /// `i`, or ends there as `i` does and runs on into `j`, of their contact and with pcurves that meet
 /// too. Two curves cross on the seam then, and the first pair found may turn from one into the other
-/// (#4808). Such an arc counts also where its curve could not be joined; one without a pcurve to
-/// compare does not.
+/// (#4808). Such an arc counts also where its curve could not be joined, and where it ends there in a
+/// node and not across a rim, which is only how the trace recorded it. One with a pcurve on one side
+/// counts by that side; one without a pcurve to compare does not count.
 fn rim_join(
     arcs: &[Arc3],
     seams: [[Option<f64>; 2]; 2],
     tol: f64,
     apart: &[(usize, usize)],
 ) -> Option<(usize, usize, [Point2; 2])> {
-    // Where each open arc starts, and ends, across a rim.
+    // Where each open arc starts, and ends.
     let ends: Vec<[Option<[f64; 3]>; 2]> = arcs
         .iter()
         .map(|a| {
             let d = a.curve.domain();
             let at = |t: f64| a.curve.point(t, Approach::Above).ok();
-            [(a.rims[0], d.min()), (a.rims[1], d.max())]
-                .map(|(rim, t)| (rim && !a.closed).then(|| at(t)).flatten())
+            [d.min(), d.max()].map(|t| (!a.closed).then(|| at(t)).flatten())
         })
         .collect();
+    // Of an arc's `ends`, those across a rim.
+    let across = |a: &Arc3, [start, end]: [Option<[f64; 3]>; 2]| {
+        [start.filter(|_| a.rims[0]), end.filter(|_| a.rims[1])]
+    };
     let all = || arcs.iter().zip(&ends).enumerate();
     let meet =
         |p: Option<[f64; 3]>, q: Option<[f64; 3]>| p.zip(q).is_some_and(|(p, q)| dist(p, q) <= tol);
     // Whether `b`'s start is seen to run on from `a`'s end, where the two meet.
     let runs_on =
         |a: &Arc3, b: &Arc3| periods_on(a, b, seams).is_some_and(|(_, compared)| compared);
-    for (i, (a, &[_, p])) in all() {
+    for (i, (a, &at)) in all() {
+        let [_, p] = across(a, at);
         if p.is_none() {
             continue;
         }
-        for (j, (b, &[q, _])) in all() {
+        for (j, (b, &at)) in all() {
+            let [q, _] = across(b, at);
             // Only arcs of one contact join (the pin's `join_arcs`, row PF2262).
             if i == j || b.contact != a.contact || !meet(p, q) || apart.contains(&(i, j)) {
                 continue;
@@ -7568,12 +7574,15 @@ fn rim_join(
             // seam. Another rim end there, of a third arc or of these two, makes it a junction.
             let still = shift.iter().all(|d| d.x == 0.0 && d.y == 0.0);
             let junction = || {
-                all().any(|(k, (_, &[start, end]))| {
+                all().any(|(k, (c, &at))| {
+                    let [start, end] = across(c, at);
                     (k != j && meet(p, start)) || (k != i && meet(p, end))
                 })
             };
+            // A third arc that could go on there as well: across a seam, one in a node there too.
             let another = || {
-                all().any(|(k, (c, &[start, end]))| {
+                all().any(|(k, (c, &at))| {
+                    let [start, end] = if still { across(c, at) } else { at };
                     k != i
                         && k != j
                         && c.contact == a.contact
@@ -20965,9 +20974,14 @@ mod rim_join_tests {
     }
 
     /// `arc`'s pcurve on the first side: straight in `u` from `u0` to `u1`.
-    fn along(mut a: Arc3, u0: f64, u1: f64) -> Arc3 {
+    fn along(a: Arc3, u0: f64, u1: f64) -> Arc3 {
+        along_on(0, a, u0, u1)
+    }
+
+    /// `arc`'s pcurve on `side`: straight in `u` from `u0` to `u1`.
+    fn along_on(side: usize, mut a: Arc3, u0: f64, u1: f64) -> Arc3 {
         let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        a.pcurves[0] = Some(NurbsCurve::new(kv, vec![[u0, 0.5], [u1, 0.5]], None).unwrap());
+        a.pcurves[side] = Some(NurbsCurve::new(kv, vec![[u0, 0.5], [u1, 0.5]], None).unwrap());
         a
     }
 
@@ -21010,39 +21024,128 @@ mod rim_join_tests {
         assert_eq!(joined(&[a, back(&past)]), Some((0, 1)));
     }
 
+    /// Where the seam of the first side lies in `u`: a period runs from there to one on.
+    const SEAMS: [f64; 3] = [0.0, 0.25, -0.4];
+
+    /// An arc that arrives at the point where the pairs meet, and one that leaves it.
+    fn from(contact: Contact) -> Arc3 {
+        arc(0.0, contact, true)
+    }
+    fn into(contact: Contact) -> Arc3 {
+        arc(1.0, contact, false)
+    }
+
+    /// `a` ending at that point in `node` and not across a rim.
+    fn in_node(a: &Arc3, node: Option<usize>) -> Arc3 {
+        Arc3 {
+            ends: a.rims.map(|rim| node.filter(|_| rim)),
+            rims: [false; 2],
+            ..a.clone()
+        }
+    }
+
+    /// Third arcs at the point where a pair meets across the seam at `s`, and whether each could go
+    /// on there. The pair's pcurves run on along the second side from 5 through 6.
+    fn thirds(s: f64) -> Vec<(Arc3, bool)> {
+        let (across, tangent) = (Contact::Transversal, Contact::Tangent);
+        let second = |a, u0, u1| along_on(1, a, u0, u1);
+        vec![
+            // a pcurve on the first side only
+            (along(into(across), s, s + 0.25), true),
+            (along(into(across), s + 1.0, s + 1.25), true),
+            (along(from(across), s + 0.75, s + 1.0), true),
+            (along(from(across), s + 0.25, s), true),
+            (along(into(across), s + 0.25, s + 0.5), false),
+            (along(from(across), s + 0.5, s + 0.75), false),
+            // on the second side only
+            (second(into(across), 6.0, 6.5), true),
+            (second(from(across), 5.5, 6.0), true),
+            (second(into(across), 6.25, 6.5), false),
+            (second(from(across), 5.5, 5.75), false),
+            // on both, and on neither
+            (second(along(into(across), s, s + 0.25), 6.0, 6.5), true),
+            (second(along(into(across), s, s + 0.25), 6.25, 6.5), false),
+            (into(across), false),
+            (from(across), false),
+            // of another contact
+            (along(into(tangent), s, s + 0.25), false),
+            (along(from(tangent), s + 0.75, s + 1.0), false),
+        ]
+    }
+
+    /// The pair found among `a`, `b` and `c`, with `c` put at `at`: whether it is `a` and `b`, and
+    /// none at all else.
+    fn joins_beside([a, b]: [&Arc3; 2], c: &Arc3, at: usize) -> bool {
+        let mut arcs = vec![a.clone(), b.clone()];
+        arcs.insert(at, c.clone());
+        let pair = [(1, 2), (0, 2), (0, 1)][at];
+        let found = rim_join(&arcs, [[Some(1.0), None], [None; 2]], 1e-9, &[]);
+        let found = found.map(|(i, j, _)| (i, j));
+        assert!(found.is_none_or(|ij| ij == pair), "{found:?} at {at}");
+        found.is_some()
+    }
+
+    /// The thirds, each as its seam, its number and its place among the arcs, beside which a pair
+    /// that meets across the seam is joined though they could go on there, or is not though they
+    /// could not. Each third is taken as `of` makes it.
+    fn wrong_beside(of: impl Fn(&Arc3) -> Arc3) -> Vec<(f64, usize, usize)> {
+        let mut wrong = Vec::new();
+        for s in SEAMS {
+            let a = along(from(Contact::Transversal), s + 0.5, s + 1.0);
+            let b = along(into(Contact::Transversal), s, s + 0.5);
+            let (a, b) = (along_on(1, a, 5.0, 6.0), along_on(1, b, 6.0, 7.0));
+            for (n, (c, goes_on)) in thirds(s).iter().enumerate() {
+                for at in 0..3 {
+                    if joins_beside([&a, &b], &of(c), at) == *goes_on {
+                        wrong.push((s, n, at));
+                    }
+                }
+            }
+        }
+        wrong
+    }
+
     /// Two arcs that meet across a seam stay apart where a third could go on there as well, out of
     /// the first or into the second, wherever it stands among them. One of another contact, one
-    /// whose pcurve doesn't meet theirs, and one without a pcurve could not.
+    /// whose pcurve doesn't meet theirs on a side, and one without a pcurve could not. A pcurve on
+    /// one side only is asked there.
     #[test]
     fn arcs_meeting_across_a_seam_join_where_no_third_goes_on_there() {
-        let whole = [[Some(1.0), None], [None, None]];
-        let (from, into) = (
-            |contact| arc(0.0, contact, true),
-            |contact| arc(1.0, contact, false),
-        );
-        let (a, b) = (
-            along(from(Contact::Transversal), 0.5, 1.0),
-            along(into(Contact::Transversal), 0.0, 0.5),
-        );
-        let thirds = [
-            (along(into(Contact::Transversal), 0.0, 0.25), true),
-            (along(into(Contact::Transversal), 1.0, 1.25), true),
-            (along(from(Contact::Transversal), 0.75, 1.0), true),
-            (along(from(Contact::Transversal), 0.25, 0.0), true),
-            (along(into(Contact::Transversal), 0.25, 0.5), false),
-            (along(from(Contact::Transversal), 0.5, 0.75), false),
-            (along(into(Contact::Tangent), 0.0, 0.25), false),
-            (along(from(Contact::Tangent), 0.75, 1.0), false),
-            (into(Contact::Transversal), false),
-            (from(Contact::Transversal), false),
-        ];
-        for (n, (c, goes_on)) in thirds.iter().enumerate() {
-            for at in 0..3 {
-                let mut arcs = vec![a.clone(), b.clone()];
-                arcs.insert(at, c.clone());
-                let pair = [(1, 2), (0, 2), (0, 1)][at];
-                let found = rim_join(&arcs, whole, 1e-9, &[]).map(|(i, j, _)| (i, j));
-                assert_eq!(found, (!goes_on).then_some(pair), "third {n} at {at}");
+        assert_eq!(wrong_beside(Arc3::clone), []);
+    }
+
+    /// So they do where the third ends there in a node, one it could be joined at or a crossing.
+    #[test]
+    fn arcs_meeting_across_a_seam_stay_apart_where_one_in_a_node_goes_on() {
+        for node in [Some(0), None] {
+            assert_eq!(wrong_beside(|c| in_node(c, node)), [], "{node:?}");
+        }
+    }
+
+    /// Two arcs that meet at one uv, across no seam, join beside an arc that ends there in a node,
+    /// and stay apart beside the same arc across a rim.
+    #[test]
+    fn arcs_meeting_at_one_uv_join_beside_an_arc_in_a_node() {
+        let contact = Contact::Transversal;
+        for s in SEAMS {
+            let a = along(from(contact), s + 0.5, s + 1.0);
+            let b = along(into(contact), s + 1.0, s + 1.5);
+            let thirds = [
+                along(into(contact), s + 1.0, s + 1.25),
+                along(into(contact), s, s + 0.25),
+                along(from(contact), s + 0.75, s + 1.0),
+                along(from(contact), s + 0.25, s),
+                into(contact),
+            ];
+            for (n, c) in thirds.iter().enumerate() {
+                for at in 0..3 {
+                    let joins = |c: &Arc3| joins_beside([&a, &b], c, at);
+                    assert!(!joins(c), "third {n} at {at}, seam at {s}");
+                    for node in [Some(0), None] {
+                        let c = in_node(c, node);
+                        assert!(joins(&c), "third {n} in {node:?} at {at}, seam at {s}");
+                    }
+                }
             }
         }
     }
@@ -23273,6 +23376,20 @@ mod rim_pairs_tests {
         (curves, budget.used() - before)
     }
 
+    /// [`traced`] of `arcs` over a seam at one point of the square, wherever the first image's period
+    /// starts: the answer is the same with the seam in three places.
+    fn over_a_seam(arcs: &[Straight]) -> (Vec<[[f64; 2]; 2]>, u64) {
+        let [got, second, third] = [0.0, 0.25, -0.4].map(|s| {
+            let arcs: Vec<Straight> = (arcs.iter())
+                .map(|&(degree, ends, du)| (degree, ends, du + s))
+                .collect();
+            traced(&arcs, Some(1.0))
+        });
+        assert_eq!(got, second);
+        assert_eq!(got, third);
+        got
+    }
+
     /// The curves made of level `arcs` that meet across no seam, each as its height and its ends
     /// in `x`.
     fn curves(arcs: &[(usize, f64, [f64; 2])]) -> Vec<(f64, [f64; 2])> {
@@ -23363,7 +23480,7 @@ mod rim_pairs_tests {
                     let arcs = o.iter().map(|&k| arcs[k]);
                     let arcs: Vec<Straight> = before.iter().copied().chain(arcs).collect();
                     let apart: Vec<_> = arcs.iter().map(|&(_, ends, _)| ends).collect();
-                    traced(&arcs, Some(1.0)).0 != apart
+                    over_a_seam(&arcs).0 != apart
                 };
                 orders(arcs.len()).iter().filter(|&o| in_order(o)).count()
             })
@@ -23377,7 +23494,7 @@ mod rim_pairs_tests {
     fn a_curve_cut_at_a_seam_is_joined_past_a_pair_that_cannot_be() {
         let (from, p, to) = ([0.25, 0.35], [0.5, 0.6], [0.75, 0.85]);
         let steep = [(1, [from, p], 0.5), (1, [p, to], -0.5)];
-        let (curves, _) = traced(&[UNLIKE, steep].concat(), Some(1.0));
+        let (curves, _) = over_a_seam(&[UNLIKE, steep].concat());
         let [line, cubic] = UNLIKE.map(|(_, ends, _)| ends);
         assert_eq!(curves, [line, cubic, [from, to]]);
     }
@@ -23391,7 +23508,7 @@ mod rim_pairs_tests {
                 UNLIKE.map(|(degree, ends, du)| (degree, ends.map(|[x, y]| [x, y + up]), du))
             };
             let arcs: Vec<Straight> = (0..pairs).flat_map(at).collect();
-            let (curves, work) = traced(&arcs, Some(1.0));
+            let (curves, work) = over_a_seam(&arcs);
             assert_eq!(curves.len(), arcs.len());
             assert_eq!(work, (0..=pairs).map(|passed| 1 + passed).sum::<u64>());
         }
