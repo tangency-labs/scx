@@ -167,6 +167,8 @@ mod end_panels;
 use end_panels::EndPanels;
 pub use end_panels::{ChordEnds, chord_ends, name_ends_left};
 pub(crate) mod extended;
+mod far_ridge;
+pub use far_ridge::flats_close_up;
 mod flat;
 mod foot;
 mod frustum;
@@ -8108,12 +8110,22 @@ fn collapse_runs(
         // not to run through a place the first pair meets at ([`through::stands`]); else the
         // crossed spoke's refusal is the answer.
         let mut crossed = None;
+        // Two flat sides close to parallel meet past the work box: the box reaches there for them.
+        let far = if carried.is_empty() && riders.is_empty() && end.is_none() {
+            far_ridge::reach(work, &runs, &spokes, &corners)?
+        } else {
+            None
+        };
         for t in 0..2 {
             if matches!(end, Some(PlanarEnd::Ridge(pick)) if t != pick) {
                 continue;
             }
+            let corners = match &far {
+                Some((pair, grown)) if *pair == t => grown,
+                _ => &corners,
+            };
             match meet(work, |work| {
-                meet_edge(work, &runs, &spokes, &carried, &corners, t, &*plan)
+                meet_edge(work, &runs, &spokes, &carried, corners, t, &*plan)
             }) {
                 Ok(Some(cand)) => found.push(cand),
                 Ok(None) => {}

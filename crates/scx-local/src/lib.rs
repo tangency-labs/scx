@@ -123,7 +123,7 @@ pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     ChordEnds, DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, chord_ends,
     delete_cut_flat, delete_faces, delete_faces_within, delete_picks_alone, delete_picks_and_ends,
-    name_ends_left, one_band_alone, stands_in_reach, wall_range,
+    flats_close_up, name_ends_left, one_band_alone, stands_in_reach, wall_range,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
