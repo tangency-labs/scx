@@ -1200,6 +1200,27 @@ fn a_pair_without_a_single_piece_gets_no_bound() {
     }
 }
 
+/// One pair of cells takes no unit, and a stop that is set is heard all the same.
+#[test]
+fn a_single_pair_of_cells_hears_the_stop() {
+    let sheet = |z: f64| {
+        let knots = || KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let at = vec![[0., 0., z], [0., 1., z], [1., 0., z], [1., 1., z]];
+        NurbsSurface::new(knots(), knots(), Net::new(2, 2, at).unwrap(), None).unwrap()
+    };
+    let (a, b) = (sheet(0.), sheet(2e-6));
+    let trim = uv_curve(vec![[0., 0.], [1., 1.]]);
+    let (mut budget, stop) = (Budget::new(0), Stop::new());
+    let mut run = || {
+        let trims = [&trim, &trim];
+        pcurve_pair_bound([&a, &b], trims, (0., 1.), &mut budget, &stop)
+    };
+    assert!(run().is_some_and(|g| (2e-6..2.1e-6).contains(&g)));
+    stop.set();
+    assert!(run().is_none());
+    assert_eq!(budget.used(), 0);
+}
+
 /// Swapping the sides changes no bit, a trim that leaves a cell is measured by the
 /// cells it meets alone, and each further pair of cells is paid for before it is read.
 #[test]
@@ -1228,9 +1249,10 @@ fn a_pair_is_bounded_alike_from_either_side_and_paid_by_the_cells() {
                 run([&a, &b], [&p, &q], units - 1, &Stop::new()),
                 (None, units)
             );
-            let stop = Stop::new();
-            stop.set();
-            assert_eq!(run([&a, &b], [&p, &q], 100, &stop), (None, 0));
         }
+        // Heard on entry, so also where the one pair of cells takes no unit.
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(run([&a, &b], [&p, &q], 100, &stop), (None, 0));
     }
 }

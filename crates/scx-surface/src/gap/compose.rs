@@ -1458,6 +1458,7 @@ pub fn pcurve_pair_bound(
     if !(a.is_finite() && b.is_finite() && a < b) {
         return None;
     }
+    stop.check().ok()?;
     let mut degree = 0;
     for (n, p) in nets.into_iter().zip(trims) {
         let d = match p {
