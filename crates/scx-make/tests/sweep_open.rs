@@ -2167,3 +2167,109 @@ fn a_tilted_chain_leaning_past_its_first_mitre_is_refused() {
         );
     }
 }
+
+/// A bend about Z from (10, 0, 0), and a section in a plane through that place that leans by
+/// `lean` about the way to the axis and by `aside` off it: the plane, and where the axis meets it
+/// with the ways across the axis and along it there, in the plane's coordinates.
+fn leaning_plane(lean: f64, aside: f64) -> (Frame, Point2, [[f64; 2]; 2]) {
+    let n = Vec3::new(aside, fmath::cos(lean), fmath::sin(lean))
+        .normalized()
+        .unwrap();
+    let frame = Frame::new(p3(10.0, 0.0, 0.0), n.as_vec(), Vec3::X).unwrap();
+    let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
+    let n = x.cross(y);
+    let meets = Vec3::new(-10.0, 0.0, 10.0 * n.x / n.z);
+    // on the side the bend carries along the plane's normal
+    let l = n.cross(Vec3::Z).normalized().unwrap().as_vec();
+    let l = if l.x < 0.0 { -l } else { l };
+    let m = n.cross(l);
+    (
+        frame,
+        Point2::new(meets.dot(x), meets.dot(y)),
+        [[l.dot(x), l.dot(y)], [m.dot(x), m.dot(y)]],
+    )
+}
+
+/// A leaning section whose nearest point to a bend's axis is no vertex: a circle with its seam at
+/// several places, drawn either way, or the middle of a straight side. Nearer than the resolution
+/// it would leave a hole round the axis that is thinner than that, and is refused; a little
+/// farther it builds. A whole ring is asked only where the section leans about the way to the
+/// axis: any other is swept as if it stood upright, before the walls see it.
+#[test]
+fn a_leaning_section_nearer_a_bends_axis_than_the_resolution_is_refused() {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Vec2;
+    use scx_num::vector3d::UnitVec3;
+    let arc = |angle| Piece::Arc {
+        centre: Point3::ORIGIN,
+        axis: UnitVec3::Z,
+        start: p3(10.0, 0.0, 0.0),
+        angle,
+    };
+    let shaped = PathFrame::Shaped(Shape::PLAIN);
+    for (lean, aside) in [(0.1, 0.0), (1.2, 0.0), (0.8, -0.4)] {
+        let (frame, axis, [l, m]) = leaning_plane(lean, aside);
+        let at = |h: f64, w: f64| {
+            Point2::new(axis.x + h * l[0] + w * m[0], axis.y + h * l[1] + w * m[1])
+        };
+        for (gap, builds) in [(1e-12, false), (5e-6, false), (2e-5, true)] {
+            let mut closed = Vec::new();
+            for (seam, sense) in [
+                (0.0, Sense::Forward),
+                (FRAC_PI_2, Sense::Forward),
+                (PI, Sense::Reversed),
+                (0.6131, Sense::Forward),
+            ] {
+                let seam = seam + fmath::atan2(l[1], l[0]);
+                closed.push(vec![Segment::Circle {
+                    centre: at(2.0 + gap, 0.0),
+                    radius: 2.0,
+                    seam: Vec2::new(fmath::cos(seam), fmath::sin(seam))
+                        .normalized()
+                        .unwrap(),
+                    sense,
+                }]);
+            }
+            let corners = [at(gap, -1.0), at(2.0, -1.0), at(2.0, 1.5), at(gap, 1.5)];
+            let sides: Vec<_> = (0..4)
+                .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+                .collect();
+            closed.push(sides);
+            for (i, segments) in closed.into_iter().enumerate() {
+                let on = format!("lean {lean} {aside}, {gap:e} off, section {i}");
+                let doc = doc();
+                let mut plain = PlainCx::new();
+                let mut cx = plain.cx(&doc);
+                let chain = Polycurve::new(segments.clone(), doc.resolution()).unwrap();
+                let sheet = sweep_open(&chain, &frame, &path(&[arc(0.8)]), &shaped, &mut cx);
+                let region =
+                    scx_planar::Region::new(segments, Vec::new(), doc.resolution()).unwrap();
+                let solid = scx_make::sweep(&region, &frame, &path(&[arc(TAU)]), &shaped, &mut cx);
+                for (of, made) in [("sheet", sheet), ("ring", solid)] {
+                    let made = made.map(|m| m.body);
+                    let on = format!("{on}, {of}");
+                    // a seam askew to the axis: the section's hull reaches past it
+                    if of == "ring" && aside != 0.0 || builds && i == 3 {
+                        continue;
+                    }
+                    if builds {
+                        let body = made.unwrap_or_else(|e| panic!("{on}: {e:?}"));
+                        if of == "sheet" && i == 0 {
+                            let found = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+                            assert!(found.list.is_empty(), "{on}: {:?}", found.list);
+                        }
+                    } else {
+                        let refused = made.err();
+                        assert!(
+                            matches!(
+                                refused,
+                                Some(MakeError::Refused(Refusal::ShortPiece { piece: 0, .. }))
+                            ) || (i == 3 && refused.is_some()),
+                            "{on}: {refused:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
