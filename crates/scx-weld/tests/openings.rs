@@ -16,7 +16,7 @@ use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
@@ -1519,5 +1519,76 @@ fn a_notch_with_a_spline_wall_cuts_the_joint() {
                 );
             }
         }
+    }
+}
+
+/// An opening over y 30 to 40 with one wall slanted across the plate just outside the web's
+/// side, from x = 44.9 to 44.8, either way round: two joints and a weld of 18 times 90. One
+/// whose wall lies exactly on the web's side: under the web it leaves the plate beside the
+/// line, and the joint is whole; beside the web it takes that plate, and the joint is cut. Either
+/// part first, with the proofs made and with them sampled.
+#[test]
+fn a_slanted_wall_and_a_wall_on_the_line_are_read_in_both_modes() {
+    let web = web();
+    let side = flat(&web, [45.0, 0.0, 10.0], Vec3::X);
+    let gap = &[[30.0, 40.0]][..];
+    for ([a, b], far, slots) in [
+        ([44.9, 44.8], 47.0, gap),
+        ([44.8, 44.9], 47.0, gap),
+        ([45.0, 45.0], 47.0, &[][..]),
+        ([45.0, 45.0], 42.0, gap),
+    ] {
+        let mut r = [[a, 30.0], [far, 30.0], [far, 40.0], [b, 40.0]];
+        if far < a {
+            r.reverse();
+        }
+        let base = cut(
+            &slab([0.0; 3], [100.0, 100.0, 10.0]),
+            &prism(&r, -1.0, 12.0),
+        );
+        let top = flat(&base, [0.0, 0.0, 10.0], Vec3::Z);
+        let want = left(slots);
+        let hand: f64 = want.iter().map(|[a, b]| AREA * (b - a)).sum();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (parts, faces) in [([&web, &base], [side, top]), ([&base, &web], [top, side])] {
+                let name = format!("{a} to {b}, from {far}, {proofs:?}, {faces:?}");
+                let d = Document::default();
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                let joints = joints_found_between(parts, faces, &cx)
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                same_spans(&along_y(&joints), &want, &name);
+                let asked: Vec<BeadJoint> = joints
+                    .iter()
+                    .map(|j| BeadJoint::Faces {
+                        parts: [0, 1],
+                        faces,
+                        legs: Legs::Distances([mm(LEG); 2]),
+                        curve: j.joint.curve.clone(),
+                        interval: j.joint.interval,
+                    })
+                    .collect();
+                let run = BeadRun::whole();
+                let got: f64 = beads(&parts, &asked, Crown::Flat, &run, &mut cx)
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                    .iter()
+                    .map(|w| match w {
+                        Weld::Alone { bead, .. } => volume(&bead.done.body),
+                        Weld::Corners { done, .. } => volume(&done.body),
+                    })
+                    .sum();
+                assert!(
+                    (got - hand).abs() <= 1e-6 * hand,
+                    "{name}: {got}, want {hand}"
+                );
+            }
+        }
+        holds_up(
+            [&web, &base],
+            [side, top],
+            &want,
+            &format!("{a} to {b}, from {far}"),
+        );
     }
 }
