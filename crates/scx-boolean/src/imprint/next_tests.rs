@@ -15,8 +15,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use scx_brep::{Brep, Document, EdgeGeom, EdgeId, EdgeShape, VertexId, VertexRecord};
 use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -24,9 +27,10 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::block;
 
-use super::{Build, Half, Role, next};
+use super::{BooleanError, Build, Close, Half, Role, next};
 use crate::geom::Operands;
 
 /// The arc's radius: far enough that `8 R^3 |c|` clears every `x` the test reaches.
@@ -174,7 +178,14 @@ fn first(len_arc: f64, len_nurbs: f64, c: f64, reversed: bool, nurbs_first: bool
         &|x, r, tied| tied.then(|| b.lens_apart(x, r, None, zone)).flatten(),
         &|x, r| b.crosses_once(x, r, zone),
         &|x, r, n| b.lines_lens(x, r, n),
-    );
+        &Close {
+            pay: &|_, _| Ok(()),
+            step: &|x, out, s| b.step_at(x, out, s),
+            stands: &|_, _, _, _| Ok(None),
+        },
+        &mut Budget::unlimited(),
+    )
+    .unwrap();
     match got {
         Some(1) => Winner::Arc,
         Some(2) => Winner::Nurbs,
@@ -329,6 +340,293 @@ fn how_far_off_two_edges_meet_is_read_from_their_vertex() {
                     "{form} {from} {back}"
                 );
             }
+        }
+    }
+}
+
+/// Two cuts that leave the origin within the zone of each other all along their first half: [`Build::stands`] reads
+/// the side at the far end, the same from either of the two, pays for each look, and a stop and a short grant come
+/// out as themselves.
+#[test]
+fn the_side_of_a_cut_read_at_its_far_end_is_paid_for() {
+    let doc = Document::default();
+    let (a, other) = (unit(doc), unit(doc));
+    let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+    let origin = b
+        .draft
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let zone = doc.resolution().zone().mm();
+    let end = Point3::new(3.0, 0.0, 0.0);
+    let line = Line::through(Point3::new(0.0, 0.0, 0.0), end).unwrap();
+    let line = (Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap());
+    let line = leaving(&mut b, origin, line, end, false);
+    for side in [1.0, -1.0] {
+        // y = 2e-5 (x / 3)^3: under 1e-5 until x = 2.38.
+        let net = [
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, side * 2e-5, 0.0],
+        ];
+        for reversed in [false, true] {
+            let mut net = net.to_vec();
+            if reversed {
+                net.reverse();
+            }
+            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let curve = NurbsCurve::new(knots, net, None).unwrap();
+            let shape = (
+                Curve::Nurbs(std::sync::Arc::new(curve)),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            );
+            let far = Point3::new(3.0, side * 2e-5, 0.0);
+            let cubic = leaving(&mut b, origin, shape, far, reversed);
+            let read = |x: &Half, r: &Half, limit: u64, stop: &Stop| {
+                b.stands(
+                    (&plane, N),
+                    (x, r, true),
+                    zone,
+                    &mut Budget::new(limit),
+                    stop,
+                )
+            };
+            for (x, r, ccw) in [(&cubic, &line, side > 0.0), (&line, &cubic, side < 0.0)] {
+                let stop = Stop::new();
+                let full = read(x, r, 1 << 20, &stop).unwrap();
+                assert_eq!(full, Some(ccw), "{side} {reversed}");
+                let least = (0..1 << 20)
+                    .find(|&limit| read(x, r, limit, &stop).is_ok())
+                    .unwrap();
+                assert!(least >= 13, "{least}: six places of each say nothing");
+                assert!((0..least).all(|limit| matches!(
+                    read(x, r, limit, &stop),
+                    Err(BooleanError::Exhausted { .. })
+                )));
+                assert_eq!(read(x, r, least, &stop).unwrap(), Some(ccw));
+                stop.set();
+                assert!(matches!(
+                    read(x, r, 1 << 20, &stop),
+                    Err(BooleanError::Cancelled)
+                ));
+            }
+        }
+    }
+}
+
+/// [`chosen_from`] `(0, 10)`.
+fn chosen(
+    shapes: &[(Curve, Extent1d, Point3)],
+    cand: &[usize],
+    halt: Option<u32>,
+) -> (Result<Option<usize>, BooleanError>, u32) {
+    let [high, origin] = [10.0, 0.0].map(|y| Point3::new(0.0, y, 0.0));
+    chosen_from([high, origin], shapes, cand, halt)
+}
+
+/// What [`next`] chooses after a line from `high` to `origin` among the cuts `shapes` that leave it in
+/// the plane `z = 0`, `1` the first of them, listed as `cand`, with every reading the kernel's own. The
+/// stop is set at the `halt`-th chord asked for.
+fn chosen_from(
+    [high, origin]: [Point3; 2],
+    shapes: &[(Curve, Extent1d, Point3)],
+    cand: &[usize],
+    halt: Option<u32>,
+) -> (Result<Option<usize>, BooleanError>, u32) {
+    let doc = Document::default();
+    let (a, other) = (unit(doc), unit(doc));
+    let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+    let [at, top] = [origin, high].map(|p| b.draft.add_vertex(VertexRecord::new(p)).unwrap());
+    let down = Curve::Line(Line::through(high, origin).unwrap());
+    let e = edge(&mut b, down, Extent1d::new(0.0, 1.0).unwrap(), [top, at]);
+    let mut halves = vec![b.half(e, Sense::Forward, Role::Cut).unwrap()];
+    for (curve, t, far) in shapes {
+        halves.push(leaving(&mut b, at, (curve.clone(), *t), *far, false));
+    }
+    let zone = doc.resolution().zone().mm();
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let (stop, asked) = (Stop::new(), AtomicU32::new(0));
+    let got = next(
+        &halves,
+        0,
+        cand,
+        N,
+        zone,
+        &|x, out, d, within| {
+            let before = asked.fetch_add(1, Ordering::Relaxed);
+            if halt == Some(before + 1) {
+                stop.set();
+            }
+            b.chord_at(x, out, d, within)
+        },
+        &|_, _| false,
+        &|x, r, tied| tied.then(|| b.lens_apart(x, r, None, zone)).flatten(),
+        &|x, r| b.crosses_once(x, r, zone),
+        &|x, r, n| b.lines_lens(x, r, n),
+        &Close {
+            pay: &|looks, budget| {
+                stop.check()?;
+                Ok(budget.charge(looks)?)
+            },
+            step: &|x, out, s| b.step_at(x, out, s),
+            stands: &|x, r, out, budget| b.stands((&plane, N), (x, r, out), zone, budget, &stop),
+        },
+        &mut Budget::unlimited(),
+    );
+    (got, asked.into_inner())
+}
+
+/// A line from the origin to `(3, 0)`.
+fn flat() -> (Curve, Extent1d, Point3) {
+    let end = Point3::new(3.0, 0.0, 0.0);
+    let line = Line::through(Point3::new(0.0, 0.0, 0.0), end).unwrap();
+    (Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap(), end)
+}
+
+/// The cubic spline over `[0, 1]` with the Bezier points `net` and a break of full multiplicity at each of
+/// `breaks`.
+fn spline(net: &[[f64; 2]], breaks: &[f64]) -> (Curve, Extent1d, Point3) {
+    let mut knots = vec![0.0; 4];
+    knots.extend(breaks.iter().flat_map(|&k| [k; 3]));
+    knots.extend([1.0; 4]);
+    let far = net.last().unwrap();
+    let far = Point3::new(far[0], far[1], 0.0);
+    let net = net.iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), net, None).unwrap();
+    let t = Extent1d::new(0.0, 1.0).unwrap();
+    (Curve::Nurbs(std::sync::Arc::new(curve)), t, far)
+}
+
+/// A spline leaves the origin on one side of a line, goes round the line's far end and comes back along its other
+/// side, without touching it. Its side is the one it leaves on, wherever along its parameter the turn lies:
+/// with the breaks at 0.02, 0.03 and 0.04 every eighth of it is on the way back, where its foot is
+/// inside the line. Both sides of the line, and the candidates listed both ways.
+#[test]
+fn a_cut_that_comes_back_round_the_end_of_another_keeps_the_side_it_left_on() {
+    let net = [
+        [0.0, 0.0],
+        [2.0 / 3.0, 0.0],
+        [4.0 / 3.0, 0.0],
+        [2.0, 5e-6],
+        [7.0 / 3.0, 7.5e-6],
+        [8.0 / 3.0, 0.2],
+        [3.0, 0.2],
+        [10.0 / 3.0, 0.2],
+        [3.0 + 1.0 / 96.0, -0.8],
+        [3.0, -0.8],
+        [2.0, -0.8],
+        [1.0, -0.8],
+        [0.0, -0.8],
+    ];
+    for breaks in [
+        [0.02, 0.03, 0.04],
+        [0.1, 0.11, 0.12],
+        [0.2, 0.5, 0.6],
+        [0.4, 0.6, 0.8],
+    ] {
+        for (side, want) in [(1.0, 2), (-1.0, 1)] {
+            let net = net.map(|[x, y]| [x, side * y]);
+            let shapes = [flat(), spline(&net, &breaks)];
+            for cand in [[1, 2], [2, 1]] {
+                let (got, _) = chosen(&shapes, &cand, None);
+                assert_eq!(got.unwrap(), Some(want), "{breaks:?} {side} {cand:?}");
+            }
+        }
+    }
+}
+
+/// Arriving along a line from `(1, 0)`, a straight cut leaves 1e-4 rad below it and a cubic leaves along it, 5e-6
+/// below, and bends down. The line lies between the two all the way, so it comes first, in either order, though
+/// the cubic alone ties with the way back (the review of PF13680).
+#[test]
+fn a_cut_between_the_way_back_and_one_that_ties_with_it_comes_first() {
+    for side in [1.0, -1.0] {
+        let end = Point3::new(1.0, side * -1e-4, 0.0);
+        let line = Line::through(Point3::new(0.0, 0.0, 0.0), end).unwrap();
+        let t = Extent1d::new(0.0, 1.0).unwrap();
+        let low = side * -5e-6;
+        let net = [
+            [0.0, low],
+            [1.0 / 3.0, low],
+            [2.0 / 3.0, low],
+            [1.0, side * -1.000_005],
+        ];
+        let shapes = [(Curve::Line(line), t, end), spline(&net, &[])];
+        let want = if side > 0.0 { 1 } else { 2 };
+        for cand in [[1, 2], [2, 1]] {
+            let way = [1.0, 0.0].map(|x| Point3::new(x, 0.0, 0.0));
+            let (got, _) = chosen_from(way, &shapes, &cand, None);
+            assert_eq!(got.unwrap(), Some(want), "{side} {cand:?}");
+        }
+    }
+}
+
+/// Two cubics `y = k x^2 + h (x / a)^3` leave one corner along one tangent, the one with `h = 4e-5` above the other
+/// all the way: that one comes first. So it is where the other's knots start at 2^40, where the next parameter is
+/// 0.0005 mm on and the curve there higher than the first cut by more than lies between the two, in either
+/// order, mirrored, and 1e6 mm from the origin.
+#[test]
+fn two_cuts_are_ordered_where_a_step_of_the_parameter_is_long() {
+    let cubic = |from: f64, at: f64, [sx, sy]: [f64; 2], k: f64, a: f64, h: f64| {
+        let net = [
+            [0.0, 0.0],
+            [a / 3.0, 0.0],
+            [2.0 * a / 3.0, k * a * a / 3.0],
+            [a, k * a * a + h],
+        ]
+        .map(|[x, y]| [at + sx * x, at + sy * y, 0.0]);
+        let knots = [[from; 4], [from + 1.0; 4]].concat();
+        let far = Point3::new(net[3][0], net[3][1], 0.0);
+        let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), net.to_vec(), None);
+        let t = Extent1d::new(from, from + 1.0).unwrap();
+        (Curve::Nurbs(std::sync::Arc::new(curve.unwrap())), t, far)
+    };
+    let far = fmath::powi(2.0, 40);
+    let mut wrong = Vec::new();
+    for (k, a) in [(0.1, 2.0), (0.2, 1.3)] {
+        for from in [[0.0, 0.0], [0.0, far], [far, 0.0], [far, far]] {
+            for at in [0.0, 1e6] {
+                for way in [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]] {
+                    let shapes = [
+                        cubic(from[0], at, way, k, 1.0, 4e-5),
+                        cubic(from[1], at, way, k, a, 0.0),
+                    ];
+                    let line = [10.0, 0.0].map(|y| Point3::new(at, at + y, 0.0));
+                    // clockwise from above: the upper of two to the right, the lower of two to the left
+                    let want = if way[0] * way[1] > 0.0 { 1 } else { 2 };
+                    for cand in [[1, 2], [2, 1]] {
+                        let (got, _) = chosen_from(line, &shapes, &cand, None);
+                        if got.unwrap() != Some(want) {
+                            wrong.push((k, from, at, way, cand));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
+/// A stop set while [`next`] reads two cuts that part only past half their length, at any chord it asks for, ends it as
+/// itself.
+#[test]
+fn a_stop_in_the_middle_of_the_order_at_a_corner_ends_it() {
+    // y = 2e-5 (x / 3)^3
+    let shapes = [
+        flat(),
+        spline(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 2e-5]], &[]),
+    ];
+    for cand in [[1, 2], [2, 1]] {
+        let (got, asked) = chosen(&shapes, &cand, None);
+        assert_eq!(got.unwrap(), Some(2), "{cand:?}");
+        assert!(asked > 2, "{asked}");
+        for halt in 1..=asked {
+            let (got, _) = chosen(&shapes, &cand, Some(halt));
+            assert!(
+                matches!(got, Err(BooleanError::Cancelled)),
+                "{cand:?} {halt}: {got:?}"
+            );
         }
     }
 }

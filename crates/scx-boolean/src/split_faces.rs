@@ -805,7 +805,7 @@ pub(crate) fn imprinted(
         }
     }
     let pieces = |f| m.pieces.get(&(Side::A, f)).map_or(&[][..], Vec::as_slice);
-    traced_as_a_plane(body, &m.draft, pieces, &cuts, budget, cx.stop)?;
+    traced_as_it_lies(body, &m.draft, pieces, &cuts, budget, cx.stop)?;
     let any_split = faces
         .iter()
         .any(|f| m.pieces.get(&(Side::A, *f)).is_some_and(|p| p.len() > 1));
@@ -816,17 +816,20 @@ pub(crate) fn imprinted(
     Ok((finish_target(m, cx, budget)?, edges))
 }
 
-/// Refuses a planar face cut by several tools whose pieces were traced through the cuts in an order no
-/// plane has. Where two cuts leave one point within the coincidence of each other and part by little more,
+/// Refuses a face cut by several tools whose pieces were traced through the cuts in an order that no
+/// drawing on it has. Where two cuts leave one point within the coincidence of each other and part by little more,
 /// the order of the two there can be read the wrong way round, and the trace then runs along both sides of a
 /// cut in one piece: the face comes out whole, each cut in it twice.
 ///
 /// By Euler's formula: the corners less the edges, with the traced loops and the outer side of each of the face's own
-/// loops, are twice the parts that hang together, and a wrong order leaves that two short or more. A face
-/// that uses an edge of its own twice has no such outer side and is not asked.
-// perf: a unit for 64 of the cuts, and of the loops and uses of a planar face cut by several tools and of its
-// pieces.
-fn traced_as_a_plane<'a>(
+/// loops, are twice the parts that hang together, and a wrong order leaves that two short or more.
+///
+/// A curved face, and one that uses an edge of its own twice, has no such outer side. There the corners less the
+/// edges, with two for each piece less its loops, are as many after the split as before it, and a wrong order
+/// leaves them two short or more. A face with a pole is not asked: its side of no length is written anew
+/// for each piece that passes there.
+// perf: a unit for 64 of the cuts, and of the loops and uses of a face cut by several tools and of its pieces.
+fn traced_as_it_lies<'a>(
     body: &Brep,
     draft: &Draft,
     pieces: impl Fn(FaceId) -> &'a [FaceId],
@@ -847,16 +850,19 @@ fn traced_as_a_plane<'a>(
             continue;
         };
         let own = body.face(face).ok_or_else(defect)?;
-        if !matches!(own.surface(), Surface::Plane(_)) {
-            continue;
-        }
+        let mut flat = matches!(own.surface(), Surface::Plane(_));
+        let mut pole = false;
         let mut once: BTreeSet<EdgeId> = BTreeSet::new();
-        let mut twice = false;
+        let mut before: BTreeSet<VertexId> = BTreeSet::new();
         for u in own.uses() {
             walk.on(1, budget, stop)?;
-            twice |= !once.insert(u.record().edge);
+            let e = u.record().edge;
+            flat &= once.insert(e);
+            let g = body.edge(e).ok_or_else(defect)?.geometry();
+            pole |= matches!(g.shape, EdgeShape::Collapsed);
+            before.extend(g.ends);
         }
-        if twice {
+        if pole && !flat {
             continue;
         }
         let mut sides = 0;
@@ -864,6 +870,8 @@ fn traced_as_a_plane<'a>(
             walk.on(1, budget, stop)?;
             sides += usize::from(l.uses().len() > 0);
         }
+        let outlines = sides;
+        let count = pieces(face).len();
         let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
         // The corners, and the parts that hang together: one more for a new corner, one less for
         // an edge between two of them.
@@ -892,7 +900,14 @@ fn traced_as_a_plane<'a>(
         }
         // A stop during the count comes out as itself and not as the refusal.
         stop.check()?;
-        if corners + sides + 2 <= edges.len() + 2 * parts {
+        let wrong = if flat {
+            corners + sides + 2 <= edges.len() + 2 * parts
+        } else {
+            // corners - edges + 2 count - loops, against the same of the whole face, each side moved
+            // to where nothing is taken away.
+            corners + 2 * count + once.len() + 2 * outlines < before.len() + 2 + edges.len() + sides
+        };
+        if wrong {
             let tools = [p, q];
             return Err(unsupported(SplitUnsupported::Crossing { tools, face }));
         }
@@ -1314,6 +1329,50 @@ fn shared(
     Ok((out, whole))
 }
 
+/// Whether `c` and `d` end at one point and are both shown to lie within `coin` of each other from there to
+/// their meeting `p` ([`keeps_to`]): all of that is one place with the end, and a mark at `p` would part the
+/// two again with a piece between them thinner than the coincidence. Two splines that leave a point beside
+/// each other are met where they are nearest (#4954).
+// perf: for a meeting of two cuts with an end in common, the place of their middle, and where that is near
+// both, a proof along each.
+fn beside_from_an_end(
+    c: &Cut,
+    d: &Cut,
+    p: Point3,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(of_c), Some(of_d)) = (c.ends, d.ends) else {
+        return Ok(false);
+    };
+    let from =
+        |x: &Cut, high: bool, budget: &mut Budget| -> Result<Option<Extent1d>, BooleanError> {
+            let at = foot_in(x, p, budget, stop)?;
+            let end = if high { x.t.max() } else { x.t.min() };
+            Ok(Extent1d::new(at.min(end), at.max(end)).filter(|t| t.length() > 0.0))
+        };
+    for (i, a) in of_c.into_iter().enumerate() {
+        for (j, b) in of_d.into_iter().enumerate() {
+            if a != b {
+                continue;
+            }
+            pay(1, budget, stop)?;
+            let (Some(tc), Some(td)) = (from(c, i == 1, budget)?, from(d, j == 1, budget)?) else {
+                continue;
+            };
+            let middle = c.curve.point(0.5 * (tc.min() + tc.max()));
+            if on_cut(d, middle, coin, budget, stop)?
+                && keeps_to(c, tc, d, coin, budget, stop)?
+                && keeps_to(d, td, c, coin, budget, stop)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Whether `c` and `d`, found to share a stretch, are that stretch whole: the same ends
 /// (or both a whole turn with none), and each shown to lie within `coin` of the other between its ends
 /// ([`keeps_to`], else [`Curve::proved_near`]). The answer is the same whichever comes first.
@@ -1582,7 +1641,15 @@ fn crossed(
                     }
                 };
                 let at = match meet {
-                    Meet::At(at) => at,
+                    Meet::At(at) => {
+                        let mut kept = Vec::with_capacity(at.len());
+                        for p in at {
+                            if !beside_from_an_end(c, d, p, coin, budget, cx.stop)? {
+                                kept.push(p);
+                            }
+                        }
+                        kept
+                    }
                     Meet::Along | Meet::AlongTo(_) => {
                         if same_stretch(c, d, coin, budget, cx.stop)? {
                             twins.push((i, j));
@@ -2698,7 +2765,7 @@ mod tests {
                     }
                     pieces.as_slice()
                 };
-                traced_as_a_plane(&body, &draft, ask, &cuts, budget, stop)
+                traced_as_it_lies(&body, &draft, ask, &cuts, budget, stop)
             };
             let told = |r: Result<(), BooleanError>| match r {
                 Ok(()) => !wrong,

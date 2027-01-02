@@ -60,7 +60,7 @@ use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::fmath::{atan2, cos};
+use scx_num::fmath::{acos, atan2, cos};
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, round_up};
 use scx_num::units::{Accuracy, Length};
@@ -4493,7 +4493,18 @@ impl Build<'_> {
                                 None
                             }
                         },
-                    ),
+                        &Close {
+                            pay: &|looks, budget| {
+                                stop.check()?;
+                                Ok(budget.charge(looks)?)
+                            },
+                            step: &|x, out, s| self.step_at(x, out, s),
+                            stands: &|x, r, out, budget| {
+                                self.stands((surface, n), (x, r, out), zone, budget, stop)
+                            },
+                        },
+                        budget,
+                    )?,
                     (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
                     (None, None) => None,
                 };
@@ -5120,6 +5131,120 @@ impl Build<'_> {
             }
         }
         Some((p, off(hi)))
+    }
+
+    /// As [`Self::chord_at`], with the point about `s` away read from the speed at the end and not
+    /// searched for: enough where `s` is so short that only the side it stands on counts.
+    fn step_at(&self, h: &Half, out: bool, s: f64) -> Chord {
+        let EdgeShape::Curve { curve, interval } = &self.geometry(h.edge)?.shape else {
+            return None;
+        };
+        let speed = if out { h.out_jet[0] } else { h.back_jet[0] }.length();
+        let dt = s / speed;
+        if !dt.is_finite() || dt > interval.length() * REACH {
+            return None;
+        }
+        let low = out == (h.sense == Sense::Forward);
+        let (a, b) = if low {
+            (interval.min(), interval.min() + dt)
+        } else {
+            (interval.max(), interval.max() - dt)
+        };
+        let p = curve.point(a);
+        Some((p, curve.point(b) - p))
+    }
+
+    /// Whether the cut `x`, leaving a vertex, stands counter-clockwise of the cut `r`, leaving it too (`out`)
+    /// or arriving, about `n`, the normal of `surface` there: read where a point of the one, an eighth, two
+    /// eighths ... of its length from the vertex, first stands more than `zone` off the other, if that is
+    /// proved to be the side on which the two part at the vertex.
+    ///
+    /// The proof: seen along `n`, all the tangents of both, from the vertex to the place read, lie within
+    /// [`FORWARD`] of one direction ([`Curve::tangent_cone`], hulls and no samples), so each is a graph over
+    /// that direction; and the face is seen along `n` with no two of their places over each other
+    /// ([`seen_once`]). Two cuts of one face share no point between their vertices, so the difference of the two
+    /// graphs has no zero and one sign all along. How far the place read on the other is past level, times the
+    /// slope it may have there, and the points' rounding are taken off the difference first, and what is left
+    /// must be more than `zone`. A cut that goes round the end of the other and comes back on its other side is
+    /// no graph, and is not read there. `None` where nothing is proved.
+    // perf: up to 16 places level with a point of the other cut, each a bisection of it; the two hulls only
+    // at a place more than the zone off.
+    fn stands(
+        &self,
+        (surface, n): (&Surface, Vec3),
+        (x, r, out): (&Half, &Half, bool),
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, BooleanError> {
+        if x.edge == r.edge {
+            return Ok(None);
+        }
+        let (Some(gx), Some(gr), Some(n)) = (
+            self.geometry(x.edge),
+            self.geometry(r.edge),
+            n.normalized().map(UnitVec3::as_vec),
+        ) else {
+            return Ok(None);
+        };
+        let (
+            EdgeShape::Curve {
+                curve: cx,
+                interval: tx,
+            },
+            EdgeShape::Curve {
+                curve: cr,
+                interval: tr,
+            },
+        ) = (&gx.shape, &gr.shape)
+        else {
+            return Ok(None);
+        };
+        // Each from the vertex on.
+        let x_side = Leaving::new(cx, *tx, x.sense == Sense::Forward);
+        let r_side = Leaving::new(cr, *tr, out == (r.sense == Sense::Forward));
+        let lens = x.to == if out { r.to } else { r.from };
+        let slope = scx_num::fmath::tan;
+        let size = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+        let start = size(x_side.point(0.0)).max(size(r_side.point(0.0)));
+        for eighths in 1..=if lens { 7_u8 } else { 8 } {
+            let part = f64::from(eighths) / 8.0;
+            for (of, on, ccw) in [(&x_side, &r_side, true), (&r_side, &x_side, false)] {
+                stop.check()?;
+                budget.charge(1)?;
+                let p = of.point(part);
+                let ahead = p - of.point(0.0);
+                let Some(ahead) = (ahead - n * ahead.dot(n)).normalized() else {
+                    continue;
+                };
+                let ahead = ahead.as_vec();
+                let Some(level) = on.level_with(p, ahead, budget, stop)? else {
+                    continue;
+                };
+                let q = on.point(level);
+                let g = (p - q).dot(n.cross(ahead));
+                if g.abs() <= zone {
+                    continue;
+                }
+                let (Some(lean), Some(steep)) = (
+                    of.forward(part, (surface, n, ahead), zone, budget, stop)?,
+                    on.forward(level, (surface, n, ahead), zone, budget, stop)?,
+                ) else {
+                    continue;
+                };
+                // The other is level with `p` a little before `q`: one step of its parameter can be a
+                // long way, as with knots far from zero. Over that way it climbs by no more than its
+                // lean allows, and each point is off by its rounding.
+                let off = crate::guard::coordinate_rounding(start.max(size(p)).max(size(q)));
+                let short = (q - p).dot(ahead).abs() + 2.0 * off;
+                let sure = g.abs() - short * slope(steep) - 2.0 * off * (1.0 + slope(lean));
+                // No place of the other is nearer than this.
+                if sure * cos(steep) > zone {
+                    return Ok(Some((g > 0.0) == ccw));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn geometry(&self, e: EdgeId) -> Option<&EdgeGeom> {
@@ -5997,6 +6122,144 @@ fn pinched_cycles(halves: &[Half], pinches: &BTreeSet<VertexId>) -> Option<Vec<V
 /// lens's side is read there.
 type Middles = Option<(Vec3, Vec3)>;
 
+/// How far the tangents of a cut may turn from one direction for [`Build::stands`] to read it as a graph over
+/// that direction: 60 degrees, so that a side read across it is at least half as far off as it looks.
+const FORWARD: f64 = core::f64::consts::FRAC_PI_3;
+
+/// A cut from one of its ends on, its places told by the part of its parameter range passed since.
+struct Leaving<'a> {
+    curve: &'a Curve,
+    t: Extent1d,
+    /// Whether it starts at the low end.
+    low: bool,
+}
+
+impl<'a> Leaving<'a> {
+    const fn new(curve: &'a Curve, t: Extent1d, low: bool) -> Self {
+        Self { curve, t, low }
+    }
+
+    /// The parameter `part` of the way along.
+    fn at(&self, part: f64) -> f64 {
+        match (self.low, part >= 1.0) {
+            (true, true) => self.t.max(),
+            (false, true) => self.t.min(),
+            (true, false) => self.t.min() + part * self.t.length(),
+            (false, false) => self.t.max() - part * self.t.length(),
+        }
+    }
+
+    fn point(&self, part: f64) -> Point3 {
+        self.curve.point(self.at(part))
+    }
+
+    /// A part of the way at which this cut is past `p` along `ahead`, as little as its parameter tells, before
+    /// the first of its eighths that is past it; `None` where it starts past `p` or no eighth is.
+    fn level_with(
+        &self,
+        p: Point3,
+        ahead: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BooleanError> {
+        let past = |part: f64| (self.point(part) - p).dot(ahead) >= 0.0;
+        budget.charge(1)?;
+        if past(0.0) {
+            return Ok(None);
+        }
+        let mut lo = 0.0;
+        for eighths in 1..=8_u8 {
+            let mut hi = f64::from(eighths) / 8.0;
+            stop.check()?;
+            budget.charge(1)?;
+            if !past(hi) {
+                lo = hi;
+                continue;
+            }
+            for _ in 0..f64::MANTISSA_DIGITS {
+                let mid = 0.5 * (lo + hi);
+                stop.check()?;
+                budget.charge(1)?;
+                if past(mid) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return Ok(Some(hi));
+        }
+        Ok(None)
+    }
+
+    /// The most the tangents of this cut, from its start to `part`, lean from `ahead`, seen along `n`, if that
+    /// is proved under [`FORWARD`] and all of the piece proved to be seen once ([`seen_once`]).
+    fn forward(
+        &self,
+        part: f64,
+        (surface, n, ahead): (&Surface, Vec3, Vec3),
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BooleanError> {
+        let (a, b) = (self.at(0.0), self.at(part));
+        let (a, b) = (a.min(b), a.max(b));
+        let knots = match self.curve {
+            Curve::Nurbs(c) => {
+                let knots = c.knots();
+                knots.partition_point(|&k| k < b) - knots.partition_point(|&k| k <= a)
+            }
+            _ => 0,
+        };
+        stop.check()?;
+        budget.charge(scx_curve::enclosure_units(self.curve).saturating_mul(knots as u64 + 1))?;
+        let Some(cone) = self.curve.tangent_cone(a, b) else {
+            return Ok(None);
+        };
+        let axis = if self.low { cone.axis } else { -cone.axis };
+        // Seen along `n`, a tangent leans from `ahead` by no more than in space: `ahead` is square to `n`.
+        let lean = acos(axis.dot(ahead).clamp(-1.0, 1.0)) + cone.half_angle;
+        if lean.is_nan() || lean >= FORWARD {
+            return Ok(None);
+        }
+        Ok(seen_once(surface, n, self.curve, [a, b], zone).then_some(lean))
+    }
+}
+
+/// Whether `curve` over `[a, b]`, which lies in `surface`, is proved to lie where no two places of the surface
+/// are over each other along `n`, its normal at one of them: all of a plane, the half of a cylinder or a ball
+/// that faces `n`, by the curve's hull. `false` on any other surface.
+fn seen_once(surface: &Surface, n: Vec3, curve: &Curve, [a, b]: [f64; 2], zone: f64) -> bool {
+    let middle = match surface {
+        Surface::Plane(_) => return true,
+        Surface::Cylinder(c) => c.frame().origin(),
+        Surface::Sphere(c) => c.frame().origin(),
+        _ => return false,
+    };
+    let Some((hull, rounding)) = curve.hull_points(a, b) else {
+        return false;
+    };
+    let clear = zone + 2.0 * rounding;
+    let height = |p: &Point3| (*p - middle).dot(n);
+    // The normal points out of the one and into the other of two faces.
+    hull.iter().all(|p| height(p) > clear) || hull.iter().all(|p| height(p) < -clear)
+}
+
+/// Whether the first half-edge, leaving a vertex, stands counter-clockwise of the second, leaving it too or
+/// arriving; `None` where that is not told.
+type TellSide<'a> =
+    dyn Fn(&Half, &Half, bool, &mut Budget) -> Result<Option<bool>, BooleanError> + 'a;
+
+/// What [`next`] asks of two half-edges that leave a vertex close together, where their directions
+/// there do not say on which side of each other they go on.
+struct Close<'a> {
+    /// Pays for so many looks at the two and asks the stop.
+    pay: &'a dyn Fn(u64, &mut Budget) -> Result<(), BooleanError>,
+    /// [`Build::step_at`].
+    step: &'a dyn Fn(&Half, bool, f64) -> Chord,
+    /// [`Build::stands`].
+    stands: &'a TellSide<'a>,
+}
+
 /// The best candidate so far in [`next`]: its index, angle, curvature (if defined), chord
 /// angle (once a tie has asked for it) and slack.
 type Best = (usize, f64, Option<f64>, Option<f64>, f64);
@@ -6037,6 +6300,17 @@ type Best = (usize, f64, Option<f64>, Option<f64>, f64);
 ///
 /// A touch is read from the curvatures only where the two may meet again: not where
 /// `crosses_once` ([`Build::crosses_once`]).
+///
+/// A merge puts the ends of two curves at one vertex up to the zone apart, and a direction can lead
+/// across that offset while the curve turns back before it is there (#4954). The curvatures tell that of
+/// two conics (`lens_touch`). Where one of two cuts is a spline, whose curvature is not to be trusted, the
+/// directions order them only where their points at four zones over the angle stand as the directions
+/// say, and else by the side [`Build::stands`] proves. Two cuts that do not part within half their length are
+/// asked that too, before the chords. Where it proves nothing the directions, or the chords, decide.
+///
+/// # Errors
+///
+/// The budget's and the stop's, from the readings of `close`.
 fn next(
     halves: &[Half],
     h: usize,
@@ -6048,8 +6322,12 @@ fn next(
     lens_apart: &dyn Fn(&Half, &Half, bool) -> Middles,
     crosses_once: &dyn Fn(&Half, &Half) -> bool,
     lines_lens: &dyn Fn(&Half, &Half, Vec3) -> Option<bool>,
-) -> Option<usize> {
-    let at = halves.get(h)?;
+    close: &Close<'_>,
+    budget: &mut Budget,
+) -> Result<Option<usize>, BooleanError> {
+    let Some(at) = halves.get(h) else {
+        return Ok(None);
+    };
     // Whether `x` (leaving here) stands counter-clockwise of the curve `r_edge` (its own
     // point here `r_at`, leaving along `dir`, its far end `r_far`), where the two are a lens
     // parted here by more than the zone across `dir`.
@@ -6108,6 +6386,63 @@ fn next(
         }
         None
     };
+    let cuts = |p: &Half, q: &Half| p.role == Role::Cut && q.role == Role::Cut;
+    // Whether the cut `x` stands counter-clockwise of the cut `r`, where the directions, `turn`
+    // from `r`'s to `x`'s counter-clockwise, do not bear themselves out; `None` where they do, or
+    // where nothing tells.
+    // perf: two points for each two cuts within a right angle of each other, one of them a
+    // spline; only where those contradict the directions, `Build::stands`.
+    let strays = |x: &Half,
+                  (r, out): (&Half, bool),
+                  turn: f64,
+                  budget: &mut Budget|
+     -> Result<Option<bool>, BooleanError> {
+        let slack = x.out_slack + if out { r.out_slack } else { r.back_slack };
+        if !cuts(x, r) || slack == 0.0 || turn == 0.0 || turn.abs() >= core::f64::consts::FRAC_PI_2
+        {
+            return Ok(None);
+        }
+        (close.pay)(1, budget)?;
+        let s = 4.0 * zone / turn.abs();
+        let steps = (close.step)(x, true, s).zip((close.step)(r, out, s));
+        let stood = steps.and_then(|((xe, xc), (re, rc))| {
+            let gap = ((xe + xc) - re).dot(n.cross(rc.normalized()?.as_vec()));
+            (gap.abs() > zone).then_some(gap > 0.0)
+        });
+        if stood == Some(turn > 0.0) {
+            return Ok(None);
+        }
+        (close.stands)(x, r, out, budget)
+    };
+    // The angle from `a` to `b` counter-clockwise, in `(-pi, pi]`.
+    let ccw_turn = |a: Vec3, b: Vec3| {
+        let cw = clockwise(n, a, b)?;
+        Some(if cw >= core::f64::consts::PI {
+            TAU - cw
+        } else {
+            -cw
+        })
+    };
+    // Whether two cuts leave within a right angle of each other, however far their directions are off
+    // (`slack`), so that one has a side of the other to stand on: not two that go opposite ways from a touch,
+    // and not a spline whose direction there is not known, which ties with cuts square to it.
+    let beside = |x: &Half, r: &Half, way: Vec3, slack: f64| {
+        let turn = ccw_turn(way, x.out).filter(|_| cuts(x, r));
+        turn.is_some_and(|a| a.abs() + slack < core::f64::consts::FRAC_PI_2)
+    };
+    // Whether `x`, seen at `xs` where it parts from `b` at `bs`, comes first clockwise from the way back. Two cuts
+    // that tie leave on one side of the way back, and where that runs beside them too, a turn read from it
+    // can go round past it: they are read from each other. Not where the way back runs between them, which
+    // `past`, how far clockwise of `b` the one leaves, tells.
+    let sooner = |x: &Half, b: &Half, past: f64, xs: Vec3, bs: Vec3| {
+        let turn = ccw_turn(bs, xs).filter(|a| a.abs() < core::f64::consts::FRAC_PI_2);
+        let one_side = past.abs() < core::f64::consts::PI;
+        if let Some(turn) = turn.filter(|_| one_side && cuts(x, b)) {
+            return turn > 0.0;
+        }
+        let r = way_back();
+        clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
+    };
     // A direction with slack has no trustworthy curvature either.
     let back_turn = (at.back_slack == 0.0)
         .then(|| turn(n, at.back_jet))
@@ -6115,11 +6450,14 @@ fn next(
     // The candidate, its angle, its curvature (if defined), its chord angle and its slack.
     let mut best: Option<Best> = None;
     for &c in cand {
-        let x = halves.get(c)?;
+        let Some(x) = halves.get(c) else {
+            return Ok(None);
+        };
         if twin(x) {
             continue;
         }
-        let tan = clockwise(n, at.back, x.out).unwrap_or(TAU);
+        let raw = clockwise(n, at.back, x.out).unwrap_or(TAU);
+        let tan = raw;
         let mut chord = None;
         let out_turn = (x.out_slack == 0.0).then(|| turn(n, x.out_jet)).flatten();
         let tie = TIE + at.back_slack + x.out_slack;
@@ -6169,11 +6507,28 @@ fn next(
                     // lie within the zone of each other, and their chords at a common
                     // distance read the side by rounding.
                     None if cut_and_rim(x, at) => 0.0,
-                    None => *chord.insert(chord_of(x)),
+                    None => match beside(x, at, at.back, x.out_slack + at.back_slack)
+                        .then(|| (close.stands)(x, at, false, budget))
+                        .transpose()?
+                        .flatten()
+                    {
+                        Some(true) => TAU,
+                        Some(false) => 0.0,
+                        None => *chord.insert(chord_of(x)),
+                    },
                 },
             }
         } else {
-            tan
+            match strays(
+                x,
+                (at, false),
+                ccw_turn(at.back, x.out).unwrap_or(0.0),
+                budget,
+            )? {
+                Some(true) => TAU,
+                Some(false) => 0.0,
+                None => tan,
+            }
         };
         // A lens with the way back whose directions cross: by where they stand, if proved
         // (by the crevice's mouth, or, for two lines, by where they stand all along it).
@@ -6195,24 +6550,38 @@ fn next(
                 let r = way_back();
                 clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
             });
+        // How far clockwise of the best so far `x` leaves. Two cuts on one side of the way back, one of
+        // them put there by a reading and not by its direction, by their own directions.
+        let past = best.map_or(0.0, |(bi, bt, ..)| {
+            let own = || {
+                let b = halves.get(bi).filter(|b| cuts(x, b))?;
+                let moved = tan != raw || Some(bt) != clockwise(n, at.back, b.out);
+                let one_side = (tan - bt).abs() < core::f64::consts::PI;
+                let own = (moved && one_side).then(|| ccw_turn(b.out, x.out))??;
+                // Two that leave opposite ways, as at a touch, are told apart by the way back.
+                (own.abs() < core::f64::consts::FRAC_PI_2).then_some(-own)
+            };
+            own().unwrap_or(tan - bt)
+        });
         let better = match best {
             _ if closing.is_some() => closing == Some(true),
             None => true,
-            Some((bi, bt, bo, bc, bs))
-                if (tan - bt).abs() < TIE + x.out_slack + bs
-                    || lens_touch(tan - bt, out_turn, bo, zone)
+            Some((bi, _, bo, bc, bs))
+                if past.abs() < TIE + x.out_slack + bs
+                    || lens_touch(past, out_turn, bo, zone)
                         && !halves.get(bi).is_some_and(|b| crosses_once(x, b)) =>
             {
-                let b = halves.get(bi)?;
-                let along = (tan - bt).abs() < TIE + x.out_slack + bs;
+                let Some(b) = halves.get(bi) else {
+                    return Ok(None);
+                };
+                let along = past.abs() < TIE + x.out_slack + bs;
                 // Two candidates bounding a lens proved apart (PF3331): by their middles.
                 // Where the two are read as a touch by their curvatures alone, by where they
                 // part past the zone first, as against the way back above (PF3393).
                 let sides = lens_apart(x, b, true)
                     .or_else(|| (!along).then(|| parted((x, true), (b, true))).flatten());
                 if let Some((xs, bs)) = sides {
-                    let r = way_back();
-                    clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
+                    sooner(x, b, past, xs, bs)
                 } else {
                     match (out_turn, bo) {
                         // A cut and a rim read as a touch by their curvatures alone, the cut
@@ -6225,21 +6594,25 @@ fn next(
                             if !turn_tie(o, bo)
                                 && !along
                                 && cut_and_rim(x, b)
-                                && (tan < bt) == (x.role == Role::Cut) =>
+                                && (past < 0.0) == (x.role == Role::Cut) =>
                         {
-                            tan < bt
+                            past < 0.0
                         }
                         (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
                         _ => {
                             if let Some((xs, bs)) = parted((x, true), (b, true)) {
-                                let r = way_back();
-                                clockwise(n, r, xs).unwrap_or(TAU)
-                                    < clockwise(n, r, bs).unwrap_or(TAU)
+                                sooner(x, b, past, xs, bs)
                             } else if cut_and_rim(x, b) {
                                 // A cut tied with a rim leaving here that nothing above
                                 // parts (PF3844): the cut lies on the rim's left,
                                 // counter-clockwise of it, so first clockwise.
                                 x.role == Role::Cut
+                            } else if let Some(ccw) = beside(x, b, b.out, x.out_slack + b.out_slack)
+                                .then(|| (close.stands)(x, b, true, budget))
+                                .transpose()?
+                                .flatten()
+                            {
+                                ccw
                             } else {
                                 let bc = match bc {
                                     Some(v) => v,
@@ -6254,7 +6627,13 @@ fn next(
                     }
                 }
             }
-            Some((_, bt, _, _, _)) => tan < bt,
+            // Apart by their directions, on one side of the way back: as they go on.
+            Some((bi, ..)) => halves
+                .get(bi)
+                .map(|b| strays(x, (b, true), -past, budget))
+                .transpose()?
+                .flatten()
+                .unwrap_or(past < 0.0),
         };
         // A lens with the best so far, both on one side of the way back, whose directions
         // cross: the one counter-clockwise of the other comes first clockwise, if proved.
@@ -6274,11 +6653,11 @@ fn next(
             best = Some((c, tan, out_turn, chord, x.out_slack));
         }
     }
-    best.map(|(c, _, _, _, _)| c).or_else(|| {
+    Ok(best.map(|(c, _, _, _, _)| c).or_else(|| {
         cand.iter()
             .copied()
             .find(|&c| halves.get(c).is_some_and(twin))
-    })
+    }))
 }
 
 /// The normal at the surface's pole line nearest `p`, where one cone is proved to hold the

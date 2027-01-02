@@ -2367,11 +2367,11 @@ fn cuts_of_planes_that_lean_on_a_rod_still_cross() {
     }
 }
 
-/// Cuts that leave one point of the block's side and are 2.7e-5 apart at the far one: three pieces or a refusal
-/// by name, never the face with a cut missing. The cubics are beside the line y = 0 at their start, and the second
+/// Cuts that leave one point of the block's side and are 2.7e-5 apart at the far one: three pieces,
+/// never the face with a cut missing. The cubics are beside the line y = 0 at their start, and the second
 /// crosses it and comes back to its end.
 #[test]
-fn a_cut_is_never_left_out_without_a_word() {
+fn cuts_that_end_just_apart_part_the_face() {
     let doc = Document::default();
     let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
     let top = face_at(&body, 2, 10.0);
@@ -2384,13 +2384,9 @@ fn a_cut_is_never_left_out_without_a_word() {
                 let cubic = placed_cubic(y, false, back, [0.0; 3]);
                 let flat = leaning_plane(lean, false, back, [0.0; 3]);
                 for tools in [[&cubic, &flat], [&flat, &cubic]] {
-                    match cut(&body, &[top], &tools.map(Tool::Surface)) {
-                        Ok(done) => assert_eq!(piece_areas(&done, top).len(), 3, "{y:?} {lean}"),
-                        Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::Split(
-                            scx_boolean::SplitUnsupported::Crossing { tools, face },
-                        ))) => assert_eq!((tools, face), ([0, 1], top)),
-                        Err(e) => panic!("{y:?} {lean}: {e:?}"),
-                    }
+                    let done = cut(&body, &[top], &tools.map(Tool::Surface))
+                        .unwrap_or_else(|e| panic!("{y:?} {lean}: {e:?}"));
+                    assert_eq!(piece_areas(&done, top).len(), 3, "{y:?} {lean}");
                 }
             }
         }
@@ -2519,6 +2515,318 @@ fn a_hairpin_before_a_sheets_cut_parts_the_face_once() {
                 assert_eq!(edges, [[1, 2]], "{name} {d} {h}");
                 run(|cx| scx_check::contract(&done.body, cx, scx_check::Contacts::Refused))
                     .unwrap_or_else(|e| panic!("{name} {d} {h}: {e:?}"));
+            }
+        }
+    }
+}
+
+// Cuts that leave one point close together.
+
+/// A cut of the height o + a x + k x^2 / 2 + c x^3 at x, with `[o, a, k, c]`.
+type Rise = [f64; 4];
+
+/// How a cut is made: by a plane or the rod round a circle of that start, slope and curvature there (c is 0), or
+/// by an upright spline sheet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Made {
+    Conic,
+    Net,
+}
+
+/// Where the cuts of a fan start and how their tools are turned: over x = 0 to `long`, from the other end where
+/// `far`, mirrored in y = 0 where `flip`, the tools turned over where `back`.
+#[derive(Debug, Clone, Copy)]
+struct Lie {
+    long: f64,
+    far: bool,
+    flip: bool,
+    back: bool,
+}
+
+/// The centre's height over the start, its place along x, and the radius of the circle of `rise`.
+fn round([o, a, k, _]: Rise) -> [f64; 3] {
+    let size = (1.0 + a * a).sqrt();
+    let r = size * size * size / k;
+    [o + r / size, -a * r / size, r]
+}
+
+/// The height of the cut at x = `long`, and the area under it over 0 to there: on a wall, the rod's, whose arcs are
+/// longer than the heights.
+fn risen(rise: Rise, made: Made, long: f64, wall: bool) -> (f64, f64) {
+    let [o, a, k, c] = rise;
+    let at = |x: f64| {
+        if made == Made::Conic && k != 0.0 {
+            let [y, x0, r] = round(rise);
+            let d = x - x0;
+            y - r.signum() * (r * r - d * d).sqrt()
+        } else {
+            o + x * (a + x * (k / 2.0 + x * c))
+        }
+    };
+    let wide = |y: f64| {
+        if wall {
+            10.0 * scx_num::fmath::asin(y / 10.0)
+        } else {
+            y
+        }
+    };
+    let n = 2000;
+    let step = long / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let weight = [if i % 2 == 1 { 4.0 } else { 2.0 }, 1.0][usize::from(i == 0 || i == n)];
+            weight * wide(at(f64::from(i) * step))
+        })
+        .sum();
+    (at(long), sum * step / 3.0)
+}
+
+/// The tool of the cut, from z = -5 to `high`; on a wall, its sheet stands from x = 5 to 15 over y and z.
+fn riser(rise: Rise, made: Made, lie: Lie, wall: bool, high: f64) -> Surface {
+    let [o, a, k, c] = rise;
+    let side = if lie.flip { -1.0 } else { 1.0 };
+    let along = |x: f64| if lie.far { lie.long - x } else { x };
+    let ahead = if lie.far { -1.0 } else { 1.0 };
+    let turn = if lie.back { -1.0 } else { 1.0 };
+    if made == Made::Conic && !wall {
+        if k == 0.0 {
+            return plane(
+                [along(0.0), side * o, 0.0],
+                [-a * ahead * side * turn, turn, 0.0],
+            );
+        }
+        let [y, x, r] = round(rise);
+        let axis = frame([along(x), side * y, 0.0], [0.0, 0.0, turn]);
+        let round = scx_surface::Cylinder::new(axis, Length::from_mm(r.abs()), Sense::Forward);
+        return Surface::Cylinder(round.unwrap());
+    }
+    let (b, q) = (a * lie.long / 3.0, k * lie.long * lie.long / 6.0);
+    let last = o + 3.0 * b + 3.0 * q + c * lie.long * lie.long * lie.long;
+    let mut poles: Vec<[f64; 2]> = [o, o + b, o + 2.0 * b + q, last]
+        .into_iter()
+        .enumerate()
+        .map(|(i, y)| [along(lie.long * i as f64 / 3.0), side * y])
+        .collect();
+    if lie.back {
+        poles.reverse();
+    }
+    let net = poles.into_iter().flat_map(|[x, y]| {
+        if wall {
+            [[5.0, y, x], [15.0, y, x]]
+        } else {
+            [[x, y, -5.0], [x, y, high]]
+        }
+    });
+    let across = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let up = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+    let net = scx_nurbs_surface::Net::new(4, 2, net.collect()).unwrap();
+    Surface::Nurbs(std::sync::Arc::new(
+        scx_nurbs_surface::NurbsSurface::new(across.unwrap(), up.unwrap(), net, None).unwrap(),
+    ))
+}
+
+/// The areas of the pieces that cuts of `rises`, each above the one before it, part the face in: the top of a block
+/// over x = 0 to `long` and y = -5 to 5, or the side of a rod of radius 10 and that height,
+/// whose seam, opposite the cuts, ends the two outer pieces.
+fn fanned(rises: &[(Rise, Made)], long: f64, wall: bool) -> Vec<f64> {
+    let under: Vec<f64> = rises
+        .iter()
+        .map(|&(r, m)| risen(r, m, long, wall).1)
+        .collect();
+    let whole = if wall { 20.0 * PI * long } else { 10.0 * long };
+    let (first, last) = (under[0], under[under.len() - 1]);
+    let mut out: Vec<f64> = under.windows(2).map(|w| w[1] - w[0]).collect();
+    out.extend([whole / 2.0 + first, whole / 2.0 - last]);
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// The face split by the tools of `rises` in `order`, on the body it is of.
+fn fan(rises: &[(Rise, Made)], order: &[usize], lie: Lie, wall: bool) -> (Brep, FaceId, Res) {
+    let doc = Document::default();
+    let (body, face) = if wall {
+        // The seam on the far side of the cuts.
+        let up = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, -Vec3::X).unwrap();
+        let (r, h) = (Length::from_mm(10.0), Length::from_mm(lie.long));
+        let body = cylinder(&up, r, h, &doc).unwrap().body;
+        let face = curved_faces(&body)[0];
+        (body, face)
+    } else {
+        let body = cuboid([0.0, -5.0, 0.0], [lie.long, 5.0, 10.0], doc);
+        let face = face_at(&body, 2, 10.0);
+        (body, face)
+    };
+    let tools: Vec<Surface> = order
+        .iter()
+        .map(|&i| riser(rises[i].0, rises[i].1, lie, wall, 15.0))
+        .collect();
+    let tools: Vec<Tool<'_>> = tools.iter().map(Tool::Surface).collect();
+    let done = cut(&body, &[face], &tools);
+    (body, face, done)
+}
+
+/// Each fan in every order of its tools, from either end, mirrored and with the tools turned over: a piece
+/// between each two cuts and the rest, by their closed-form areas, and the contract holds.
+fn fans(name: &str, rises: &[(Rise, Made)], long: f64, wall: bool) {
+    // A spline sheet's section of a rod is fitted, well within the resolution.
+    let within = if wall { 5e-6 } else { 2e-6 };
+    let want = fanned(rises, long, wall);
+    let orders: &[&[usize]] = match rises.len() {
+        2 => &[&[0, 1], &[1, 0]],
+        _ => &[&[0, 1, 2], &[2, 1, 0], &[1, 2, 0]],
+    };
+    for order in orders {
+        for turned in 0..8 {
+            let [far, flip, back] = [1, 2, 4].map(|bit| turned & bit != 0);
+            let lie = Lie {
+                long,
+                far,
+                flip,
+                back,
+            };
+            let (body, face, done) = fan(rises, order, lie, wall);
+            let done = done.unwrap_or_else(|e| panic!("{name} {order:?} {lie:?}: {e:?}"));
+            covers(&body, &[face], &done);
+            let got = piece_areas(&done, face);
+            assert_eq!(got.len(), want.len(), "{name} {order:?} {lie:?}: {got:?}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g - w).abs() < within * long,
+                    "{name} {order:?} {lie:?}: {g} for {w}"
+                );
+            }
+            run(|cx| scx_check::contract(&done.body, cx, scx_check::Contacts::Refused))
+                .unwrap_or_else(|e| panic!("{name} {order:?} {lie:?}: {e:?}"));
+        }
+    }
+}
+
+/// The cubic of #4954, whose control points stand 3.6e-6, 1.2e-6, 8.9e-6 and 2.66e-5 over y = 0: it leaves its
+/// start towards that line and ends 2.66e-5 from it.
+const TOWARDS: Rise = [3.6e-6, -2.4e-6, 2.0 * 10.1e-6 / 3.0, -1e-7 / 27.0];
+
+/// Two cuts that start 3.6e-6 apart, run towards each other there and end 2.66e-5 apart part the top in three, and
+/// so a rod's side with its seam (#4954).
+#[test]
+fn cuts_from_one_point_that_first_draw_together_part_the_face() {
+    let line = ([0.0; 4], Made::Conic);
+    let net = ([0.0; 4], Made::Net);
+    let towards = (TOWARDS, Made::Net);
+    let want = fanned(&[line, towards], 3.0, false);
+    assert!((want[0] - 3.0 * (3.6 + 1.2 + 8.9 + 26.6) * 1e-6 / 4.0).abs() < 1e-15);
+    fans("plane", &[line, towards], 3.0, false);
+    fans("spline line", &[net, towards], 3.0, false);
+    fans("rod", &[net, towards], 3.0, true);
+}
+
+/// Cuts that leave one point at angles from 1e-7 up, as planes' lines and as splines, where they start at one
+/// place and where they start 9e-6 apart and lean towards each other first: circles and their spline
+/// parabolas that turn back 1e-6 before they meet, and a cubic without curvature at its start.
+#[test]
+fn cuts_from_one_point_part_the_face_at_any_angle() {
+    for made in [Made::Conic, Made::Net] {
+        let flat = ([0.0; 4], made);
+        for (angle, long) in [(1e-7, 300.0), (1e-6, 30.0), (1e-5, 3.0), (1e-3, 3.0)] {
+            fans(
+                "apart",
+                &[flat, ([0.0, angle, 0.0, 0.0], made)],
+                long,
+                false,
+            );
+        }
+        for (angle, long) in [(1e-6, 60.0), (1e-5, 6.0), (1e-3, 3.0)] {
+            let turn: Rise = [9e-6, -angle, angle * angle / (2.0 * 8e-6), 0.0];
+            fans("turning back", &[flat, (turn, made)], long, false);
+        }
+    }
+    let late = 1.5 * 8e-6 / 1e-3;
+    let late: Rise = [9e-6, -1e-3, 0.0, 1e-3 / (3.0 * late * late)];
+    fans(
+        "late",
+        &[([0.0; 4], Made::Conic), (late, Made::Net)],
+        0.5,
+        false,
+    );
+}
+
+/// Three cuts from one point, each starting above the one before and leaning towards it.
+#[test]
+fn three_cuts_from_one_point_part_the_face() {
+    let bent = |o: f64, a: f64| -> Rise { [o, -a, a * a / (1.6 * 4e-6), 0.0] };
+    for (made, wall) in [(Made::Conic, false), (Made::Net, false), (Made::Net, true)] {
+        let of = |r: Rise| (r, made);
+        // As circles, and on the rod, these are refused by name, as tools that share part of a stretch.
+        if made == Made::Net && !wall {
+            let rises = [[0.0; 4], bent(4e-6, 3e-4), bent(8e-6, 6e-4)];
+            fans("bent", &rises.map(of), 3.0, wall);
+        }
+        let rises = [[0.0; 4], [0.0, 1e-5, 0.0, 0.0], [0.0, 3e-5, 0.0, 0.0]];
+        fans("straight", &rises.map(of), 3.0, wall);
+    }
+}
+
+/// The order of cuts from one point is paid for: every shorter grant ends as that, never as another split.
+#[test]
+fn cuts_from_one_point_are_ordered_on_the_budget() {
+    let doc = Document::default();
+    let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
+    let top = face_at(&body, 2, 10.0);
+    let lie = Lie {
+        long: 3.0,
+        far: false,
+        flip: false,
+        back: false,
+    };
+    let line = riser([0.0; 4], Made::Conic, lie, false, 15.0);
+    let towards = riser(TOWARDS, Made::Net, lie, false, 15.0);
+    let under = |limit: u64| {
+        let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let tools = [Tool::Surface(&line), Tool::Surface(&towards)];
+        split_faces(&body, &[top], &tools, &mut cx)
+    };
+    let work = under(Settings::new().budget().limit()).unwrap().report.work;
+    assert_eq!(piece_areas(&under(work).unwrap(), top).len(), 3);
+    let step = usize::try_from(work / 200).unwrap().max(1);
+    for limit in (0..work).step_by(step).chain(work.saturating_sub(40)..work) {
+        let got = under(limit);
+        assert!(
+            matches!(got, Err(BooleanError::Exhausted { .. })),
+            "{limit} of {work}: {got:?}"
+        );
+    }
+}
+
+/// Three cuts up a rod's side from one point that run within 1e-5 of each other for a while, and part where no order
+/// of the three is clear: four pieces, or a refusal by name, never a side with two cuts missing.
+#[test]
+fn cuts_up_a_rod_are_never_left_out_without_a_word() {
+    let rises = [
+        [0.0, -0.0044284, 0.0, 0.0],
+        [8.96147e-6, -0.0045368736, 0.0, 0.0280744690],
+        [9.57888e-6, -0.0045439771, 0.0, 0.0287024293],
+    ]
+    .map(|r| (r, Made::Net));
+    for turned in 0..8 {
+        let [far, flip, back] = [1, 2, 4].map(|bit| turned & bit != 0);
+        let lie = Lie {
+            long: 3.0,
+            far,
+            flip,
+            back,
+        };
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let (_, face, done) = fan(&rises, &order, lie, true);
+            match done {
+                Ok(done) => assert_eq!(piece_areas(&done, face).len(), 4, "{order:?} {lie:?}"),
+                Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::Split(
+                    scx_boolean::SplitUnsupported::Crossing { face: at, .. },
+                ))) => assert_eq!(at, face),
+                Err(BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolsOverlap {
+                    ..
+                }))) => {}
+                Err(e) => panic!("{order:?} {lie:?}: {e:?}"),
             }
         }
     }
