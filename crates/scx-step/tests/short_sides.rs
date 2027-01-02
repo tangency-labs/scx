@@ -254,7 +254,10 @@ fn solid(ex: &Exchange, proofs: Proofs, what: &str) -> Built {
 
 fn size(b: &Brep) -> f64 {
     let (mut work, stop) = (Budget::new(1 << 40), Stop::new());
-    volume(b, RelAccuracy::new(1e-12).unwrap(), &mut work, &stop).unwrap()
+    let all = RelAccuracy::new(1e-12).unwrap();
+    volume(b, all, &mut Scratch::default(), &mut work, &stop)
+        .unwrap()
+        .value
 }
 
 /// Faces, edges and corners.
