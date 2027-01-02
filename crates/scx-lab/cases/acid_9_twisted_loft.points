@@ -44,7 +44,7 @@ point ball_rounds_nurbs
   param wall 1.0
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":4,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_local","node":4,"outcome":"offset_local","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":4,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
   twin scx PF7836 verdict right=analytic
   twin pin PF7836 verdict right=analytic
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
@@ -109,7 +109,7 @@ point bore_ball_rounds_nurbs
   param wall 1.0
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":6,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_local","node":6,"outcome":"offset_local","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":6,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
   twin scx PF7836 verdict right=analytic
   twin pin PF7836 verdict right=analytic
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void

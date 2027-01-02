@@ -683,7 +683,9 @@ mod tests {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
+    use super::super::fold_of_the_rest;
     use super::*;
+    use crate::error::OffsetFacesError;
 
     fn with_cx<R>(allowance: Option<u64>, stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
         let (doc, mut scratch) = (Document::default(), Scratch::new());
@@ -730,6 +732,42 @@ mod tests {
             let net = scx_bodyq::nurbs_twin_of(&b, &[round]).unwrap().body;
             (net, [round, front, top])
         })
+    }
+
+    /// A heal refused after net rounds came off is refused as the fold of a net that stays, and keeps its own
+    /// name where that net came off too or takes the wall. What the heal spent counts: with less than the
+    /// check takes past it, or the stop set, that is the answer.
+    #[test]
+    fn a_refused_heal_is_named_for_a_net_that_folds() {
+        let (b, [round, ..]) = round_on_a_net();
+        let heal = || OffsetError::Local(scx_local::EdgeEditRefusal::NoEdge.into());
+        let run = |wall: f64, off: &[FaceId], (limit, spent): (u64, u64), stop: &Stop| {
+            let asks: Vec<_> = b
+                .faces()
+                .map(|f| (f.id(), Length::from_mm(-wall)))
+                .collect();
+            let off = off.iter().copied().collect();
+            with_cx(Some(limit), stop, |cx| {
+                let e = fold_of_the_rest(&b, &asks, &off, heal(), spent, cx);
+                (e, cx.scratch.charged())
+            })
+        };
+        let (go, all) = (Stop::new(), 1 << 40);
+        let (fold, used) = run(4.0, &[], (all, 0), &go);
+        let OffsetError::Faces(OffsetFacesError::Face { face, .. }) = &fold else {
+            panic!("{fold:?}")
+        };
+        assert!(*face == round && crate::shell::collapses(&fold), "{fold:?}");
+        assert_eq!(run(4.0, &[round], (all, 0), &go).0, heal());
+        assert_eq!(run(1.0, &[], (all, 0), &go).0, heal());
+        assert_eq!(run(4.0, &[], (used + 7, 7), &go).0, fold);
+        for (limit, spent) in [(0, 0), (3, 0), (5, 6), (used + 6, 7)] {
+            let e = run(4.0, &[], (limit, spent), &go).0;
+            assert_eq!(e, OffsetError::Exhausted, "{limit} {spent}");
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        assert_eq!(run(4.0, &[], (all, 0), &stopped).0, OffsetError::Stopped);
     }
 
     #[test]

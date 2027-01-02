@@ -3470,7 +3470,16 @@ fn beside_blends(
     let made = if carried.is_empty() {
         None
     } else {
-        followed(body, own, asks, carried, offsetting, cx)?
+        let off = net_rounds_off(body, &carried, offsetting);
+        let before = cx.scratch.charged();
+        let made = followed(body, own, asks, carried, offsetting, cx);
+        match (made, off) {
+            (Err(e), Some(off)) => {
+                let spent = cx.scratch.charged() - before;
+                return Err(fold_of_the_rest(body, asks, &off, e, spent, cx));
+            }
+            (made, _) => made?,
+        }
     };
     let made = match made {
         Some(made) => made,
@@ -3480,6 +3489,79 @@ fn beside_blends(
         done: Relied::hold_noted(relied, noted, made.done, cx)?,
         ..made
     })
+}
+
+/// The faces of `carried`, for a body offset whole from which linked rounds on nets come off ([`nets::rings`]).
+fn net_rounds_off(
+    body: &Brep,
+    carried: &[Carried],
+    offsetting: Offsetting<'_>,
+) -> Option<BTreeSet<FaceId>> {
+    let net = |c: &Carried| {
+        c.linked
+            && !c.picked
+            && matches!(
+                body.face(c.face).map(scx_brep::Face::surface),
+                Some(Surface::Nurbs(_))
+            )
+    };
+    (matches!(offsetting, Offsetting::Body { .. }) && carried.iter().any(net))
+        .then(|| carried.iter().map(|c| c.face).collect())
+}
+
+/// What an offset refused with `e` is refused as, the rounds `off` taken off it first: a net among the faces
+/// that stay which folds at its distance is named, with the largest wall it takes, since no heal changes
+/// that. The move names it where no round comes off ([`crate::meets::folds_first`]); here the heal refused
+/// before the move. Else `e`: this only names a refusal, nothing is tried again, and an offset that builds
+/// does not pay for it.
+///
+/// `spent` is what the refused offset took of the allowance; the check has the rest, and one it is too
+/// short for, or a stop, is the error.
+fn fold_of_the_rest(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    off: &BTreeSet<FaceId>,
+    e: OffsetError,
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> OffsetError {
+    if !matches!(e, OffsetError::Local(_))
+        || !matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+    {
+        return e;
+    }
+    let mut budget = cx.budget();
+    if budget.charge(spent).is_err() {
+        return OffsetError::Exhausted;
+    }
+    let found = charged(cx, &mut budget, |budget, stop| {
+        let mut rest = Vec::with_capacity(asks.len());
+        for &ask in asks {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+            if !off.contains(&ask.0) {
+                rest.push(ask);
+            }
+        }
+        crate::meets::folds_first(body, &rest, &BTreeMap::new(), budget, stop)
+            .map_err(OffsetError::Faces)
+    });
+    match found {
+        Err(OffsetError::Faces(OffsetFacesError::Stopped)) => OffsetError::Stopped,
+        Err(OffsetError::Faces(OffsetFacesError::Face { cause, .. }))
+            if let Some(halt) = cause.halt() =>
+        {
+            halt
+        }
+        Err(said)
+            if crate::shell::collapses(&said)
+                || matches!(said, OffsetError::Stopped | OffsetError::Exhausted) =>
+        {
+            said
+        }
+        // none folds, or a face's check refuses for a reason of its own
+        Ok(()) | Err(_) => e,
+    }
 }
 
 /// [`extended`] of the rounds `carried`.
@@ -4085,6 +4167,7 @@ fn follow<K>(
 
 mod aside;
 mod behind;
+mod circuit;
 mod corner_turns;
 mod cuts;
 mod divided;
@@ -4283,6 +4366,8 @@ fn rebuild<K>(
     let mut asks_sampled: Vec<bool> = Vec::with_capacity(carried.len());
     // picked rounds whose new radius is under the least their new edge builds at ([`picked`])
     let mut sharp: Vec<FaceId> = Vec::new();
+    // whether the edges at the vertices of `moved`, as it stands, are paid for
+    let mut stars = corner_turns::Stars::default();
     for (i, c) in carried.iter().enumerate() {
         let no_edge = || unsupported(c.face, BlendWhy::NoEdge);
         // Blends between the same two faces left their edges there together: alike, one blend
@@ -4301,7 +4386,17 @@ fn rebuild<K>(
         let size = match (c.route, &c.size) {
             // a law round's law starts at the moved edge's vertex, where it keeps the stations
             (Route::Reblend, AskSize::Law(law)) => {
-                let edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
+                let edges = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+                    left_by(
+                        &was,
+                        &moved,
+                        &changes,
+                        c.supports,
+                        &mut stars,
+                        (budget, stop),
+                    )
+                })?
+                .ok_or_else(no_edge)?;
                 let [e] = edges.as_slice() else {
                     return Err(no_edge());
                 };
@@ -4316,6 +4411,7 @@ fn rebuild<K>(
                     if let Some(cut) = cut {
                         let done = Done::new(moved, changes, report).then(cut);
                         (moved, changes, report) = (done.body, done.changes, done.report);
+                        stars = corner_turns::Stars::default();
                     }
                     for ask in asks {
                         stretched.extend(ask.edges.iter().map(|&e| (e, vec![c.face])));
@@ -4333,7 +4429,17 @@ fn rebuild<K>(
                 AskSize::Law(Arc::new(law.starting_at(from)))
             }
             (Route::RunOn, _) => {
-                let edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
+                let edges = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+                    left_by(
+                        &was,
+                        &moved,
+                        &changes,
+                        c.supports,
+                        &mut stars,
+                        (budget, stop),
+                    )
+                })?
+                .ok_or_else(no_edge)?;
                 let [e] = edges.as_slice() else {
                     return Err(no_edge());
                 };
@@ -4347,7 +4453,17 @@ fn rebuild<K>(
             // moves in place out.
             (Route::Exact(None) | Route::Moved(_) | Route::Stays(_), _) => continue,
         };
-        let mut edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
+        let mut edges = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            left_by(
+                &was,
+                &moved,
+                &changes,
+                c.supports,
+                &mut stars,
+                (budget, stop),
+            )
+        })?
+        .ok_or_else(no_edge)?;
         if !alike {
             let rivals: Vec<FaceId> = carried
                 .iter()
@@ -4383,6 +4499,7 @@ fn rebuild<K>(
             };
             let done = Done::new(moved, changes, report).then(cut);
             (moved, changes, report) = (done.body, done.changes, done.report);
+            stars = corner_turns::Stars::default();
             edges.retain(|&x| x != e);
             edges.extend(pieces);
         }
@@ -5164,13 +5281,19 @@ fn stretches_of<K>(
 /// make them meet at the end that had no blend: that edge stays sharp (row PF8869). `None` where
 /// they meet in several places and an edge's place is not told ([`at_own_end`]): the blend could
 /// go where nobody asked for one, or two blends change places. Of a ring in pieces whose places are not told,
-/// one piece where the blend goes on round it ([`runs_round`]).
+/// one piece where the blend goes on round it ([`circuit::runs_round`]).
+///
+/// # Errors
+///
+/// A stop or a spent budget in that walk.
 fn left_by(
     was: &Stood<'_>,
     moved: &Brep,
     changes: &Changes,
     supports: [FaceId; 2],
-) -> Option<Vec<EdgeId>> {
+    stars: &mut corner_turns::Stars,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Vec<EdgeId>>, OffsetError> {
     let mut told = true;
     let mut edges = made_between(was.body, moved, changes, supports);
     edges.retain(|&e| {
@@ -5192,18 +5315,17 @@ fn left_by(
         !far
     });
     if told {
-        return Some(edges);
+        return Ok(Some(edges));
     }
-    let runs = end_to_end(moved, &edges)?;
-    if runs.len() > 1 {
-        return None;
+    if end_to_end(moved, &edges).is_none_or(|runs| runs.len() > 1) {
+        return Ok(None);
     }
     // One ring the supports' seams cut: asked on one piece, as the edge was picked, the blend goes on round
     // it. Asked on every piece it turns a wall's seam out of its way.
-    if edges.len() > 1 && runs_round(moved, &edges) {
+    if edges.len() > 1 && circuit::runs_round(moved, &edges, stars, (budget, stop))? {
         edges.truncate(1);
     }
-    Some(edges)
+    Ok(Some(edges))
 }
 
 /// Whether edge `e` of `moved`, between the supports of the blend `c`, is at the end of them that
@@ -5378,31 +5500,6 @@ fn square_across(on: &Curve, of: &Curve, t: f64) -> [Option<f64>; 2] {
     }
     let (mid, half) = (fmath::atan2(b, a), fmath::acos(c / most));
     [Some(mid - half), Some(mid + half)]
-}
-
-/// Whether a blend asked on the first of `edges` runs on over all the others and back to it, by the step the
-/// blend's own chain takes over a seam's vertex ([`scx_blend::seam_continuation`]). Not where its chain ends at
-/// one of their vertices, as on a leaning hole's mouth that a bar's seam crosses (issue 2828): there every
-/// piece has to be asked.
-fn runs_round(moved: &Brep, edges: &[EdgeId]) -> bool {
-    let Some(first) = edges.first().and_then(|&e| moved.edge(e)) else {
-        return false;
-    };
-    let (mut at, mut e) = (first.end().id(), first.id());
-    for step in 1..=edges.len() {
-        let Ok(Some(next)) = scx_blend::seam_continuation(moved, e, at) else {
-            return false;
-        };
-        if next == first.id() {
-            return step == edges.len();
-        }
-        let Some(on) = moved.edge(next).filter(|_| edges.contains(&next)) else {
-            return false;
-        };
-        let [a, b] = on.ends();
-        (at, e) = (if a == at { b } else { a }, next);
-    }
-    false
 }
 
 /// `edges` in runs, each run's edges end to end (a seam of a support parts them) with the

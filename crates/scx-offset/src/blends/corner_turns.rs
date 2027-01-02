@@ -85,7 +85,7 @@ impl Stars {
     /// # Errors
     ///
     /// Those of `pay`; nothing is found then.
-    fn read(
+    pub(super) fn read(
         &mut self,
         body: &Brep,
         pay: impl FnMut(usize) -> Result<(), OffsetError>,
