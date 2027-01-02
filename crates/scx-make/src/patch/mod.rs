@@ -653,6 +653,15 @@ pub enum PatchRefusal {
         /// The surface's parameters there.
         uv: [f64; 2],
     },
+    /// The surface through a network's curves runs through itself (#4531) without turning back: one
+    /// part of it is proved to stand out of another on both sides. Every curve is met. Not every such
+    /// surface is found (module docs of `gordon`, "It runs on").
+    SurfaceCrossesItself {
+        /// The surface's parameters about where the two parts meet, one place on each.
+        at: [[f64; 2]; 2],
+        /// By how much at least, in mm.
+        by: f64,
+    },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached. Or a held loft whose curves were brought to
     /// one weight isn't proved within the zone of a curve as it was given: that curve's bound.
@@ -1000,6 +1009,7 @@ impl PatchError {
             | R::StrengthOutOfRange { .. }
             | R::StrengthFolds { .. }
             | R::SurfaceTurnsBack { .. }
+            | R::SurfaceCrossesItself { .. }
             | R::PastTolerance { .. }
             | R::Domain(_)
             | R::CornerDerivative { .. }
@@ -1048,6 +1058,9 @@ impl PatchError {
             Self::Refused(PatchRefusal::StrengthOutOfRange { .. }) => "patch_strength_range",
             Self::Refused(PatchRefusal::StrengthFolds { .. }) => "patch_strength_folds",
             Self::Refused(PatchRefusal::SurfaceTurnsBack { .. }) => "patch_surface_turns_back",
+            Self::Refused(PatchRefusal::SurfaceCrossesItself { .. }) => {
+                "patch_surface_crosses_itself"
+            }
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
