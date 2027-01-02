@@ -130,6 +130,12 @@ fn mul0(a: Ivl, b: Ivl) -> Ivl {
     }
 }
 
+/// `x`, or the whole line where its ends are out of order: no interval, as a remainder given so
+/// makes it, but its ends can pass a test of a range one by one.
+fn in_order(x: Ivl) -> Ivl {
+    if x.lo <= x.hi { x } else { Ivl::whole() }
+}
+
 /// A Taylor model in t on `[-1, 1]` with `N` coefficients, `N <= TM_MAX` (see the
 /// [module](self) for what it encloses). Past [`TM_MAX`] a product is the whole line.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,14 +150,14 @@ pub struct TmN<const N: usize> {
 pub type Tm = TmN<{ TM_DEG + 1 }>;
 
 impl<const N: usize> TmN<N> {
-    /// The constant `x`.
+    /// The constant `x` (the remainder where there is no coefficient, `N = 0`).
     #[must_use]
     pub fn constant(x: Ivl) -> Self {
-        let mut c = [ZERO; N];
-        if let Some(c0) = c.first_mut() {
-            *c0 = x;
-        }
-        Self { c, rem: ZERO }
+        let none = Self {
+            c: [ZERO; N],
+            rem: ZERO,
+        };
+        none.add_ivl(x)
     }
 
     /// Any function at all (the remainder is the whole line).
@@ -252,14 +258,13 @@ impl<const N: usize> TmN<N> {
         }
     }
 
-    /// This plus the number range `x` (on the constant coefficient).
+    /// This plus the number range `x`: on the constant coefficient, or on the remainder where
+    /// there is none (`N = 0`).
     #[must_use]
-    pub fn add_ivl(self, x: Ivl) -> Self {
-        let mut c = self.c;
-        if let Some(c0) = c.first_mut() {
-            *c0 = add0(*c0, x);
-        }
-        Self { c, rem: self.rem }
+    pub fn add_ivl(mut self, x: Ivl) -> Self {
+        let at = self.c.first_mut().unwrap_or(&mut self.rem);
+        *at = add0(*at, x);
+        self
     }
 
     /// The polynomial's range over `[-1, 1]`, bounded term by term.
@@ -479,13 +484,15 @@ impl<const N: usize> TayScalar for TmN<N> {
     fn sqrt_s(self) -> Self {
         self.sqrt_tm()
     }
-    /// The range's arc cosine, a constant (the certificate's rows take none).
+    /// The range's arc cosine, a constant (the certificate's rows take none); the whole line for
+    /// a range out of order.
     fn acos_s(self) -> Self {
-        Self::constant(self.range().acos_s())
+        Self::constant(in_order(self.range()).acos_s())
     }
-    /// The range's sine and cosine, constants (the certificate's rows take none).
+    /// The range's sine and cosine, constants (the certificate's rows take none); the whole line
+    /// for a range out of order.
     fn sin_cos_s(self) -> (Self, Self) {
-        let (s, c) = self.range().sin_cos_s();
+        let (s, c) = in_order(self.range()).sin_cos_s();
         (Self::constant(s), Self::constant(c))
     }
 }
@@ -552,6 +559,44 @@ mod tests {
                 assert!(numbers(below) && below.range().lo >= -r.hi * (1.0 + 1e-14) - 1e-299);
             }
         }
+    }
+
+    /// A model with no coefficient has all it holds in its remainder: a constant, a sum with a
+    /// range, the reciprocal and the root enclose there too, past the largest double as well.
+    #[test]
+    fn a_model_with_no_coefficient_encloses() {
+        let point = TmN::<0>::from_points(&[f64::MAX]);
+        let given = |lo, hi| TmN::<0>::constant(ZERO).with_rem(Ivl::new(lo, hi));
+        let inf = f64::INFINITY;
+        for (m, lo, hi) in [
+            (point, f64::MAX, f64::MAX),
+            (given(1.0, inf), 1.0, inf),
+            (given(1.0, 4.0), 1.0, 4.0),
+            (TmN::constant(Ivl::new(1.0, 4.0)), 1.0, 4.0),
+            (given(0.5, 1.0).add_ivl(Ivl::new(0.5, 3.0)), 1.0, 4.0),
+        ] {
+            let (f, r, s) = (m.range(), m.recip().range(), m.sqrt_tm().range());
+            assert!(f.lo <= lo && f.hi >= hi, "{f:?}");
+            assert!(r.lo <= 1.0 / hi && r.hi >= 1.0 / lo, "{f:?}: {r:?}");
+            assert!(s.lo <= lo.sqrt() && s.hi >= hi.sqrt(), "{f:?}: {s:?}");
+            assert!(r.lo > -1e-299 && s.lo > 0.0, "{f:?}: {r:?} {s:?}");
+        }
+        assert!(contains(TmN::<0>::lift(3.0).range(), 3.0));
+    }
+
+    /// A remainder out of order is no interval: the sine, the cosine and the arc cosine are the
+    /// whole line, though each end alone lies in their domain.
+    #[test]
+    fn trig_of_a_range_out_of_order_is_the_whole_line() {
+        for (lo, hi) in [(1.0, 0.5), (f64::INFINITY, 1e-5)] {
+            let m = Tm::constant(ZERO).with_rem(Ivl::new(lo, hi));
+            let (s, c) = m.sin_cos_s();
+            for x in [s, c, m.acos_s()] {
+                assert_eq!(x.range(), Ivl::whole(), "[{lo}, {hi}]");
+            }
+        }
+        let (s, _) = Tm::constant(Ivl::new(0.5, 1.0)).sin_cos_s();
+        assert!(s.range().lo > 0.4 && s.range().hi < 0.9);
     }
 
     /// Models with coefficients of any size, many with an expansion or a range past the largest

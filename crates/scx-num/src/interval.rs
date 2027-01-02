@@ -211,7 +211,8 @@ impl From<f64> for Ivl {
 }
 
 impl Ivl {
-    /// `sm_Ivl(double a, double b)`.
+    /// `sm_Ivl(double a, double b)`: the ends as given. The caller gives them in order,
+    /// `lo <= hi`; that is neither checked nor put right, and ends out of order enclose nothing.
     #[must_use]
     pub const fn new(lo: f64, hi: f64) -> Self {
         Self { lo, hi }
@@ -223,7 +224,8 @@ impl Ivl {
         Self::new(f64::NEG_INFINITY, f64::INFINITY)
     }
 
-    /// `sm_Checked`: `[a, b]` rounded outward, or the whole line if either is NaN.
+    /// `sm_Checked`: `[a, b]` rounded outward, or the whole line if either is NaN. As for
+    /// [`Self::new`], `a <= b` is the caller's: ends out of order come out so.
     ///
     /// A lower end of `inf` is a result past the largest double, and that end becomes `f64::MAX`;
     /// an upper end of `-inf` becomes `f64::MIN` ([`crate::ring::wide`] does the same). The other
