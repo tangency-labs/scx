@@ -2895,6 +2895,11 @@ fn across_knots(at: &[f64], degree: usize, ends: [usize; 2]) -> Result<KnotVecto
     })
 }
 
+/// The derivative curves of both ends.
+fn derivatives(f: &Fields) -> impl Iterator<Item = &NurbsCurve<4>> {
+    f.iter().flatten().flat_map(|(f, _)| f)
+}
+
 /// `curves` skinned across `at` on the operator's knots `kv`, the derivative curves `fields[e]`
 /// held at end `e` (all made compatible with the curves first).
 fn skin(
@@ -3110,15 +3115,11 @@ fn held_parts(
     // across one curve held nowhere, constant: degree 1 with its two rows the same
     let p = CROSS_DEGREE.min(n - 1 + ov.iter().sum::<usize>()).max(1);
     let q = CROSS_DEGREE.min(m - 1 + ou.iter().sum::<usize>());
-    let fields = |f: &Fields| -> Vec<NurbsCurve<4>> {
-        let held = f.iter().flatten();
-        held.flat_map(|(f, _)| f.iter().cloned()).collect()
-    };
     let ku = knots_beside(
         u_at,
         p,
         ov,
-        us.iter().chain(&fields(&fu)),
+        us.iter().chain(derivatives(&fu)),
         beside,
         budget,
         stop,
@@ -3127,7 +3128,7 @@ fn held_parts(
         v_at,
         q,
         ou,
-        vs.iter().chain(&fields(&fv)),
+        vs.iter().chain(derivatives(&fv)),
         beside,
         budget,
         stop,

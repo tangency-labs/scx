@@ -4,6 +4,7 @@
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::parameter_line::homogeneous_net;
@@ -32,12 +33,19 @@ pub(in crate::patch) struct BesideKnots {
 /// another: that surface is taken where it is proved within [`MOVED`] of the first, or where the
 /// first is refused. So nothing is made twice without such a pair, and a surface that would move
 /// further is the first to the last bit.
+///
+/// perf: with such a pair everything is made and proved twice and the two are compared, 1.4 to 1.9
+/// times the time on the pipe of #4463, all of it on the caller's budget. The second is made
+/// also where the first is refused. An end of the budget, a stop or a defect in either is passed on.
 pub(super) fn on_their_knots<T>(
     budget: &mut Budget,
     stop: &Stop,
     mut make: impl FnMut(&mut BesideKnots, &mut Budget) -> Result<(NurbsSurface<3>, T), PatchError>,
 ) -> Result<(NurbsSurface<3>, T), PatchError> {
-    let ended = |e: &PatchError| matches!(e, PatchError::Exhausted(_) | PatchError::Stopped);
+    let ended = |e: &PatchError| {
+        matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
+            || matches!(e, PatchError::Defect { .. })
+    };
     let mut beside = BesideKnots {
         take: false,
         met: false,
@@ -63,7 +71,8 @@ pub(super) fn on_their_knots<T>(
 ///
 /// Both are written on their common knots, `a = X / w` and `b = Y / z` with the controls `X`, `w`,
 /// `Y`, `z`. For any point `c`, `b - a = (Y - X - c (z - w) - (a - c)(z - w)) / z`, and the sums
-/// over the controls stay within their largest.
+/// over the controls stay within their largest. Rounding leaves each control off by a share of the
+/// largest weight times the coordinates, and the division is by the least.
 pub(super) fn parted(
     a: &NurbsSurface<3>,
     b: &NurbsSurface<3>,
@@ -89,7 +98,8 @@ pub(super) fn parted(
     let c = [x / w, y / w, z / w];
     let about = |&[x, y, z, w]: &H| [x - c[0] * w, y - c[1] * w, z - c[2] * w];
     let long = |p: [f64; 3]| Point3::from_array(p).distance(Point3::ORIGIN);
-    let (mut off, mut reach, mut turn, mut least) = (0.0_f64, 0.0_f64, 0.0_f64, f64::INFINITY);
+    let (mut off, mut reach, mut turn) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
     for (p, q) in a.iter().zip(b) {
         let (wp, wq) = (p[3], q[3]);
         if !(wp > 0.0 && wq > 0.0) {
@@ -100,9 +110,10 @@ pub(super) fn parted(
         reach = reach.max(long([px, py, pz]) / wp);
         turn = turn.max((wq - wp).abs());
         least = least.min(wq);
+        most = most.max(wp).max(wq);
     }
-    let rounding = gamma(64) * (reach + long(c));
-    let bound = (off + reach * turn) / least + rounding;
+    let rounding = gamma(64) * (reach + long(c)) * most;
+    let bound = (off + reach * turn + rounding) / least;
     Ok((a.len() == b.len() && bound.is_finite()).then_some(bound))
 }
 
@@ -239,6 +250,52 @@ mod tests {
         NurbsSurface::new(u, v, net, Some(Net::new(n, 2, weights).unwrap())).unwrap()
     }
 
+    type Ask<'a> = &'a dyn Fn(u32, &mut Budget, &Stop) -> Result<(), PatchError>;
+
+    /// The curves' knots are paid for before they are read, more for more of them, and so are the
+    /// nets of two surfaces that are compared; a spent budget and a stop end it as that.
+    #[test]
+    fn the_knots_and_the_nets_are_paid_for() {
+        let line = |spans: u32| {
+            let inner = (1..spans).map(|i| f64::from(i) / f64::from(spans));
+            let knots = [0.0; 2].into_iter().chain(inner).chain([1.0; 2]);
+            let points = vec![[0.0, 0.0, 0.0, 1.0]; spans as usize + 1];
+            let kv = KnotVector::new(1, knots.collect()).unwrap();
+            NurbsCurve::<4>::new(kv, points, None).unwrap()
+        };
+        let at = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let knots = |spans: u32, budget: &mut Budget, stop: &Stop| {
+            let mut beside = BesideKnots {
+                take: true,
+                met: false,
+            };
+            knots_beside(&at, 3, [0, 0], &[line(spans)], &mut beside, budget, stop).map(|_| ())
+        };
+        let nets = |spans: u32, budget: &mut Budget, stop: &Stop| {
+            let inner: Vec<f64> = (1..spans)
+                .map(|i| f64::from(i) / f64::from(spans))
+                .collect();
+            let s = sheet(&inner, |_, _| [0.0, 1.0]);
+            parted(&s, &s, budget, stop).map(|_| ())
+        };
+        for ask in [&knots as Ask<'_>, &nets] {
+            let cost = |spans: u32| {
+                let mut all = Budget::unlimited();
+                ask(spans, &mut all, &Stop::new()).unwrap();
+                all.used()
+            };
+            let (few, many) = (cost(1000), cost(4000));
+            assert!(few > 0 && many >= 3 * few, "{few}, {many}");
+            assert!(ask(1000, &mut Budget::new(few), &Stop::new()).is_ok());
+            let short = ask(1000, &mut Budget::new(few - 1), &Stop::new());
+            assert!(matches!(short, Err(PatchError::Exhausted(_))), "{short:?}");
+            let stop = Stop::new();
+            stop.set();
+            let stopped = ask(1000, &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(PatchError::Stopped)), "{stopped:?}");
+        }
+    }
+
     fn apart(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Option<f64> {
         parted(a, b, &mut Budget::unlimited(), &Stop::new()).unwrap()
     }
@@ -277,10 +334,19 @@ mod tests {
         }
         let scaled = sheet(&[0.5], |i, j| [wave(i, j)[0], 3.0 * wave(i, j)[1]]);
         assert!(apart(&a, &scaled).unwrap() < 1e-12);
+        // rounding goes with the largest weight over the least
+        let [even, uneven] = [1.0, 1e6].map(|w| {
+            let s = sheet(&[0.5], |i, j| [0.0, if (i, j) == (0, 0) { w } else { 1.0 }]);
+            apart(&s, &s).unwrap()
+        });
+        assert!(
+            uneven > 1e5 * even && uneven < 1e7 * even,
+            "{even:e} {uneven:e}"
+        );
     }
 
     /// The second build is made only where a knot lay beside another, and taken only where it is near
-    /// the first or the first is refused; an end of the budget or a stop is passed on.
+    /// the first or the first is refused; an end of the budget, a stop or a defect is passed on.
     #[test]
     fn the_curves_knots_are_taken_only_where_the_surface_stays() {
         let flat = |z: f64| sheet(&[0.5], move |_, _| [z, 1.0]);
@@ -317,5 +383,7 @@ mod tests {
         let stopped = run(true, Some(0.0), Err(PatchError::Stopped));
         assert!(matches!(stopped, (Err(PatchError::Stopped), 2)));
         assert!(matches!(run(true, None, Err(refused())), (Err(_), 2)));
+        let broken = run(true, Some(0.0), Err(PatchError::Defect { why: "a test" }));
+        assert!(matches!(broken, (Err(PatchError::Defect { .. }), 2)));
     }
 }
