@@ -183132,3 +183132,30 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
 - pin-shape: none.
 - Tests: `foot_past_own_round.rs`.
+
+## PF13680 as built (01-02): a flat side a hair beside a bore with rounded rims (#4374)
+
+- **The case.** A bore whose rims are rounded or chamfered, cut by a block whose flat side stands within a few 1e-6 of the bore. The bore is the
+  waist of its rounds, so a flat a hair inside it meets each round in the two branches of a hyperbola, which leave the rim along each other.
+- **The walk round a face** (`scx_boolean::imprint::next`, `Angles`): a curve tied with the way back is told from the others tied with it by the
+  place where it parts from the way back. Against a curve that is not tied that place now says only on which side of the way back the tied one
+  leaves. It was read as the curve's angle at the corner, 130 degrees in the issue's part, past the rim's own right angle, and the walk took the
+  rim (`imprint_trace`). Where the directions of the two are within a right angle of each other, they count only if two points of the curves bear
+  them out, and else the side `Build::stands` proves (PF14255), for a cut and a rim as well as for two cuts. Where neither tells, the directions decide.
+- **A wall thinner than the resolution only over a strip whose half-width is at most twice the resolution** stays (`mouth::strip_stays`). Opened,
+  its two lines ended in one place and bound no loop. The strip is measured where the wall is thinnest: a wall that leans has a wider one at that
+  end, and is treated as before. On a radius of 5 a wall that stays is short of the resolution by about 4e-11 mm at most.
+- **Tried and dropped** (rim-hair-2). The rule of the directions for every tied curve loses cuts near a ball's pole and beside a tube's seam
+  (`imprint_trace` and `Defect(Trace)`). A seam that runs from a touch to a crossing, no longer shared with the other face, loses or changes eight
+  tests of near touches (`thin_lens`, `rod_under_top`, `shelf_beside_rod` and others).
+- **Measured** in the case lab, Sample, against release 0.14.0. 1,680 cases: two parts, rounds and chamfers, flats from 2e-5 past the bore to 1e-4
+  inside it, three seam places, at the origin, 300 mm away and turned; the cut, the common part, the join, the part out of the block. On planes and
+  cylinders 156 were refused; all 1,680 now have the expected volume and a clean check. 360 more with unlike rims, one rim only, other seam places
+  and a flat leaning by 0.001 rad: 72 were refused, none now.
+- **On spline copies** of the 1,680: 128 were refused with `imprint_trace`. Now 64 of them are right, 32 have the right volume and an undecided
+  check, and 32 are refused as `thinner_than_resolution`. 108 other cases had an undecided check before and keep it.
+- **Left** (row PF13837): a wall or slit thinner than the resolution between spline faces is not opened. A wall that leans, its thick end within
+  about 4e-11 mm of the resolution, is refused, built unclean or kept with a warning, by where the bore's seam lies, as before.
+- sampled: none new. retries: none. splits: none. slow-downs: two points more for two curves within a right angle of each other, just one of them
+  tied with the way back; not measured.
+- Tests: `scx-blend/tests/flat_beside_rounded_bore.rs`, `scx-boolean/tests/thin_at_the_zone.rs`, `imprint/next_tests.rs`.
