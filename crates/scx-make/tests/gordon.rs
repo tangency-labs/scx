@@ -953,6 +953,62 @@ fn a_network_that_turns_back_is_refused() {
     all_within(&faces);
 }
 
+/// A network whose surface runs through itself without turning back is refused by name (#4531): two
+/// pairs of weighted splines close together, the one with a cubic across through their starts, the
+/// other with one through their ends too. Either family may come first. With the same curves 5 mm
+/// apart the sheet stays clear of itself, and builds.
+#[test]
+fn a_network_that_runs_through_itself_is_refused() {
+    type Row = (f64, f64, [f64; 5], [f64; 5]);
+    #[rustfmt::skip]
+    let networks: [(&[f64], [Row; 4]); 2] = [
+        (&[0.0], [
+            (0.0, 3.5, [7.5, 7.0, 6.5, 5.0, 8.0], [1.0, 1.0, 2.0, 0.5, 1.0]),
+            (1.5, 4.5, [10.5, 11.0, 10.5, 9.0, 8.5], [1.0, 2.0, 0.5, 0.5, 2.0]),
+            (9.0, 3.5, [7.0, 8.5, 9.0, 7.0, 9.0], [0.5, 2.0, 2.0, 2.0, 2.0]),
+            (11.5, 3.0, [7.5, 7.0, 5.5, 8.0, 7.0], [1.0; 5]),
+        ]),
+        (&[0.0, 1.0], [
+            (0.0, 3.5, [7.5, 5.5, 8.0, 5.5, 8.5], [1.0, 0.5, 2.0, 2.0, 0.5]),
+            (1.0, 4.5, [7.0, 7.0, 8.5, 8.0, 6.0], [1.0, 1.0, 2.0, 1.0, 0.5]),
+            (8.5, 3.0, [10.0, 11.0, 8.0, 10.0, 10.0], [0.5, 2.0, 1.0, 2.0, 0.5]),
+            (10.5, 4.0, [10.0, 10.0, 8.5, 10.5, 9.0], [2.0, 0.5, 0.5, 1.0, 0.5]),
+        ]),
+    ];
+    for ((across, rows), even) in networks.iter().flat_map(|n| [(n, false), (n, true)]) {
+        let mut height = -5.0;
+        let four = rows.map(|(z, half, x, weights)| {
+            height += 5.0;
+            let z = if even { height } else { z };
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+            let ys = [-1.0, -0.5, 0.0, 0.5, 1.0].map(|k| k * half);
+            let points = x.into_iter().zip(ys).map(|(x, y)| [x, y, z]).collect();
+            let knots = KnotVector::new(3, knots).unwrap();
+            let c = NurbsCurve::new(knots, points, Some(weights.to_vec())).unwrap();
+            PatchSide::new(Curve::Nurbs(Arc::new(c)), Extent1d::new(0.0, 1.0).unwrap())
+        });
+        let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(&four, t)).collect();
+        for (us, vs) in [(&four[..], &vs[..]), (&vs[..], &four[..])] {
+            if even {
+                let (_, faces) = made(us, vs);
+                all_within(&faces);
+                continue;
+            }
+            let flat = gordon_or_flat(us, vs, &mut PlainCx::new().cx(&doc())).map(|m| m.faces.us);
+            let Err(PatchError::Refused(flat)) = flat else {
+                panic!("only a flat one is handed out: {flat:?}");
+            };
+            for why in [refusal(us, vs), flat] {
+                let PatchRefusal::SurfaceCrossesItself { at: [a, b], by } = why else {
+                    panic!("{across:?}: {why:?}");
+                };
+                let apart = (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
+                assert!(by > 2.0 * zone() && apart > 0.05, "{a:?} {b:?} {by}");
+            }
+        }
+    }
+}
+
 /// Three parabolas of half width `a` one over the other bend on a radius of `a^2 / 20`, 0.0005 to
 /// 0.002 mm here, and the sheet through them never turns: its normal leans to one side along y all
 /// over. It is built, either way round and turned in space, and from `a` 0.145 on, where the curves'
