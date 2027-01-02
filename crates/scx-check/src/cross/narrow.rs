@@ -33,9 +33,11 @@
 //! **Bounds kept** (row PF3955). The ends tried (from the face's pcurves) and the bound over
 //! each region tried depend on the face, the surface it is read on and its box, never on the
 //! room: the room only judges a bound. So they are kept ([`Reads`]) for the face's other
-//! pairs, whose rooms differ (each pair's allowance is its own), and a read at any room takes
-//! what an earlier read worked out. Each region tried is charged as when its bound is worked
-//! out, so the ends, the work charged and where a cut falls are those of a fresh read.
+//! pairs over the same box, whose rooms differ (each pair's allowance is its own), and a read at
+//! any room takes what an earlier read worked out. A face is asked over another box beside some
+//! partners (`super::pair_box`), and its bounds over that one are kept apart. Each region tried is
+//! charged as when its bound is worked out, so the ends, the work charged and where a cut falls
+//! are those of a fresh read.
 
 use std::collections::BTreeMap;
 

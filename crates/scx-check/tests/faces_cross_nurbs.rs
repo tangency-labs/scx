@@ -768,3 +768,137 @@ fn a_shared_vertex_holds_only_its_part_of_a_shallow_ruling() {
         }
     }
 }
+
+/// Adds the sheet of `surface` over `[0, far] x [0, 1]` in its uv, `at` its points there: the sides
+/// are straight in space. With `wave` the high side in `u` is a quadratic spline of many spans,
+/// whose control points stand that far either side of `far`; `at` is then affine.
+fn wavy_sheet(
+    d: &mut scx_brep::Draft,
+    surface: Surface,
+    at: impl Fn(f64, f64) -> Point3,
+    far: f64,
+    wave: Option<f64>,
+) -> FaceId {
+    use scx_brep::{EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord, UseGeom};
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    const SPANS: usize = 64;
+    let over = Extent1d::new(0., 1.).unwrap();
+    let corners = [[0., 0.], [far, 0.], [far, 1.], [0., 1.]].map(|[u, v]| Point2::new(u, v));
+    let ends = corners.map(|c| {
+        d.add_vertex(scx_brep::VertexRecord::new(at(c.x, c.y)))
+            .unwrap()
+    });
+    let uses = (0..4).map(|i| {
+        let (p, q) = (corners[i], corners[(i + 1) % 4]);
+        let (from, to) = (at(p.x, p.y), at(q.x, q.y));
+        let (curve, pcurve) = match wave.filter(|_| i == 1) {
+            Some(wave) => {
+                let inner = (0..=SPANS).map(|k| k as f64 / SPANS as f64);
+                let knots: Vec<f64> = [0.; 2].into_iter().chain(inner).chain([1.; 2]).collect();
+                let side: Vec<[f64; 2]> = (0..SPANS + 2)
+                    .map(|k| {
+                        let out = match k {
+                            0 => 0.,
+                            k if k == SPANS + 1 => 0.,
+                            k if k % 2 == 0 => wave,
+                            _ => -wave,
+                        };
+                        [far + out, 0.5 * (knots[k + 1] + knots[k + 2])]
+                    })
+                    .collect();
+                let image = side.iter().map(|&[u, v]| {
+                    let p = at(u, v);
+                    [p.x, p.y, p.z]
+                });
+                let knots = KnotVector::new(2, knots).unwrap();
+                let curve = NurbsCurve::new(knots.clone(), image.collect(), None).unwrap();
+                let pcurve = NurbsCurve::new(knots, side, None).unwrap();
+                (
+                    Curve::Nurbs(Arc::new(curve)),
+                    Curve2::Nurbs(Arc::new(pcurve)),
+                )
+            }
+            None => (
+                Curve::Line(Line::new(from, to - from).unwrap()),
+                Curve2::Line(Line2::new(p, q - p).unwrap()),
+            ),
+        };
+        let shape = EdgeShape::Curve {
+            curve,
+            interval: over,
+        };
+        let edge = d
+            .add_edge(EdgeGeom::new(shape, [ends[i], ends[(i + 1) % 4]]))
+            .unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: pcurve,
+            interval: over,
+        };
+        EdgeUse::new(edge, Sense::Forward, geom)
+    });
+    let contour = LoopRecord::new(uses.collect());
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    d.add_face(FaceRecord::new(surface, [shell, shell], vec![contour]))
+        .unwrap()
+}
+
+/// A net with a spline rim is asked over a tighter box beside a plane than beside a net. What is
+/// kept of it for its other pairs is kept for each box, so its pairs have the same answer whichever
+/// is asked first, and each costs the units it costs alone.
+#[test]
+fn a_wavy_nets_pairs_cost_the_same_in_any_order() {
+    use scx_num::budget::Budget;
+    use scx_num::frame::Frame;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    const WIDE: f64 = 3.;
+    // z = low + twist x y over [0, WIDE] x [0, 1]
+    let twisted = |low: f64, twist: f64| {
+        let at = move |x: f64, y: f64| Point3::new(x, y, low + twist * x * y);
+        let poles = [[0., 0.], [0., 1.], [WIDE, 0.], [WIDE, 1.]].map(|[x, y]| {
+            let p = at(x, y);
+            [p.x, p.y, p.z]
+        });
+        let line = |to: f64| KnotVector::new(1, vec![0., 0., to, to]).unwrap();
+        let net = Net::new(2, 2, poles.to_vec()).unwrap();
+        let net = NurbsSurface::new(line(WIDE), line(1.), net, None).unwrap();
+        (Surface::Nurbs(Arc::new(net)), at)
+    };
+    let mut d = scx_brep::Draft::new();
+    let (surface, at) = twisted(0., 0.);
+    let wavy = wavy_sheet(&mut d, surface, at, 1., Some(0.36));
+    let (surface, at) = twisted(-0.2, 0.5);
+    let net = wavy_sheet(&mut d, surface, at, 2.5, None);
+    let upright = Frame::new(
+        Point3::new(0., 0.5, 0.5),
+        Vec3::new(0., 1., 0.),
+        Vec3::new(1., 0., 0.),
+    )
+    .unwrap();
+    let plane = Surface::Plane(scx_surface::Plane::new(upright));
+    let flat = wavy_sheet(
+        &mut d,
+        plane,
+        |x, y| Point3::new(x, 0.5, 0.5 - y),
+        2.5,
+        None,
+    );
+    let body = finish(d);
+    let face = body.face(wavy).unwrap();
+    let (loose, tight) = (face.uv_box().unwrap(), face.uv_enclosure().unwrap());
+    assert!(loose.x_max() > tight.x_max() + 0.1, "{loose:?} {tight:?}");
+    let asked = |pairs: &[(FaceId, FaceId)]| {
+        let mut budget = Budget::unlimited();
+        let told = scx_check::faces_cross_pairs(&body, pairs, &mut budget, &Stop::new()).unwrap();
+        (told, budget.used())
+    };
+    let (by_plane, by_net) = (pair(wavy, flat), pair(wavy, net));
+    let (told, work) = asked(&[by_plane, by_net]);
+    assert_eq!(told.0.len(), 2, "{told:?}");
+    assert_eq!(asked(&[by_net, by_plane]), (told, work));
+    assert_eq!(asked(&[by_plane]).1 + asked(&[by_net]).1, work);
+}
