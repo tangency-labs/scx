@@ -20,9 +20,10 @@
 //!
 //! Against the pin: the pin takes the first section curve, in its intersector's order, that
 //! both extended neighbours hit; here the pieces are tried nearest the edge's middle first, an
-//! order that does not depend on the intersector's. The pin trims the extended surface to the
-//! new trims' uv box joined with the old box, or keeps the old surface where the new trims fit
-//! it; here the face takes the whole extension (the face itself is the same).
+//! order that does not depend on the intersector's, and two as near are refused. The pin trims
+//! the extended surface to the new trims' uv box joined with the old box, or keeps the old
+//! surface where the new trims fit it; here the face takes the whole extension (the face itself
+//! is the same).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -35,8 +36,8 @@ use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::{ContinueAs, Surface, SurfaceError};
 
 use super::{
-    ExtendRefusal, ExtendUnsupported, Grow, Keep, NEAR, Plan, Runs, box_corner, grow_error,
-    net_view, on_curve, pcurve_box, use_sides,
+    ExtendRefusal, ExtendUnsupported, Grow, Keep, NEAR, Plan, Runs, box_corner, by_nearness,
+    grow_error, net_view, on_curve, pcurve_box, use_sides,
 };
 use crate::error::LocalError;
 use crate::replace::{NewCurve, absent};
@@ -171,20 +172,10 @@ impl Grow<'_, '_> {
                 Vec::new()
             }
         };
-        let mut ordered: Vec<(f64, Curve)> = Vec::with_capacity(pieces.len());
-        for piece in pieces {
-            let inv = piece.curve.invert_within(
-                mid,
-                Some(&piece.span),
-                self.work.budget,
-                self.work.stop,
-            )?;
-            let dist = piece.curve.foot_within(&piece.span, mid, inv).distance;
-            ordered.push((dist, piece.curve));
-        }
-        ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let ordered = by_nearness(pieces, mid, self.work.budget, self.work.stop)?;
+        self.one_nearest(e, &ordered)?;
         // The first piece both neighbours meet (the pin's `uv_curve_hit` on each).
-        'pieces: for (_, piece) in ordered {
+        'pieces: for (_, _, piece) in ordered {
             let on = Keep::On(piece.clone());
             let mut vertices = BTreeMap::new();
             for (v, nb, iso) in &ends {

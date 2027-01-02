@@ -306,10 +306,10 @@ fn an_arc_is_offset_and_its_neighbours_meet_it() {
 }
 
 /// The half circle of radius 5 about (5, 5) on the 10 x 5 box: moved 5 it is the circle of
-/// radius 10, met by the sides at `y = 5 + √(100 - 25) = 5 + 5√3`. Its side x = 0 is
-/// refused: the arc leaves (0, 5) along x = 0, so its end tangent never meets the moved side.
+/// radius 10, met by the sides at `y = 5 + √(100 - 25) = 5 + 5√3`. Its side x = 0 moved 5 is
+/// square to itself at (0, 5), where the arc leaves along it: 5 x 5 more (#4819).
 #[test]
-fn a_half_arch_grows_and_its_side_is_refused() {
+fn a_half_arch_grows_and_so_does_its_side() {
     let b = plate(
         vec![
             line([0.0, 0.0], [10.0, 0.0]),
@@ -329,8 +329,8 @@ fn a_half_arch_grows_and_its_side_is_refused() {
     );
     assert_eq!(counts(&out), (1, 4, 4));
     let side = edge_through(&b, [0.0, 2.5, 0.0]);
-    let e = run(&b, &[side], 5.0, Continuation::Natural).unwrap_err();
-    assert!(matches!(refusal(e), ExtendRefusal::NeverMeets(_)));
+    let wide = natural(&b, side, 5.0);
+    assert!(rel(total_area(&wide), total_area(&b) + 25.0) < 1e-9);
 }
 
 const EL: [[f64; 2]; 6] = [
@@ -587,11 +587,10 @@ fn an_edge_at_an_inner_corner_on_a_cylinder_s_seam_does_not_run_through_the_outl
 }
 
 /// Issue #4016: the L on a cylinder, its bottom cut off along a slanted plane: that edge can't be
-/// read in the surface's own coordinates, so the outline can't be checked. The edge at the inner
-/// corner is refused as not checked, though nothing is in its way; the end of the bar, between two
-/// outer corners, builds as before.
+/// read in the surface's own coordinates, so the outline is told by its pieces' boxes (#4819). The
+/// edge at the inner corner moves out by 1, 8 more, and so does the end of the bar.
 #[test]
-fn an_edge_at_an_inner_corner_of_a_face_that_can_t_be_checked_is_refused() {
+fn an_edge_at_an_inner_corner_of_a_face_read_by_its_boxes_moves_out() {
     use scx_num::frame::Frame;
     use scx_surface::Plane;
     let slanted = Frame::new(
@@ -606,13 +605,7 @@ fn an_edge_at_an_inner_corner_of_a_face_that_can_t_be_checked_is_refused() {
     let el = with_cx(|cx| scx_boolean::trim_by(&rolled(&EL), cut, &[Point3::new(x, y, z)], cx))
         .unwrap()
         .body;
-    let id = el.faces().next().unwrap().id();
-    let inner = edge_through(&el, on_rolled(8.0, 5.0));
-    let got = run(&el, &[inner], 1.0, Continuation::Natural).unwrap_err();
-    let LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Unchecked(f))) = got else {
-        panic!("{got:?}")
-    };
-    assert_eq!(f, id);
+    grows_to(&el, on_rolled(8.0, 5.0), 1.0, total_area(&el) + 8.0);
     let side = edge_through(&el, on_rolled(12.0, 3.0));
     let grown = natural(&el, side, 0.5);
     assert!(total_area(&grown) > total_area(&el) + 2.0);
@@ -666,21 +659,19 @@ fn a_neighbour_that_has_turned_round_by_its_cut_keeps_its_way() {
     grows_to(&b, [8.0, 5.0, 0.0], 5.0, 109.94 + 54.158194307214);
 }
 
-/// Issue #4016: a neighbour in line with the picked edge is followed forward as before, and never
-/// met. One that turns inward by a millionth of a radian is at an inner corner: used up.
+/// Issue #4016: a neighbour in line with the picked edge is at no inner corner: it stays and the
+/// strip, 4 x 1, is square to the edge (#4819). One that turns inward by a millionth of a radian is at an inner corner: used up.
 #[test]
 fn a_neighbour_in_line_with_the_edge_is_at_no_inner_corner() {
-    for (up, inner) in [(0.0, false), (4e-6, true)] {
+    let bar = |up: f64| {
         let mut outline = EL.to_vec();
         outline.insert(3, [8.0, 5.0]);
         outline[4][1] += up;
-        let got = refused(&plate(polygon(&outline), vec![]), [10.0, 5.0, 0.0], 1.0);
-        match got {
-            ExtendRefusal::UsedUp(_) => assert!(inner),
-            ExtendRefusal::NeverMeets(_) => assert!(!inner),
-            other => panic!("{other:?}"),
-        }
-    }
+        plate(polygon(&outline), vec![])
+    };
+    grows_to(&bar(0.0), [10.0, 5.0, 0.0], 1.0, 92.0);
+    let got = refused(&bar(4e-6), [10.0, 5.0, 0.0], 1.0);
+    assert!(matches!(got, ExtendRefusal::UsedUp(_)), "{got:?}");
 }
 
 /// Issue #4016: the L's edge up to the plane y = 6. Moved onto it ([`mate_sheet_edge`]) and by the
