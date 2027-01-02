@@ -10,9 +10,10 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::f64::consts::PI;
+use std::sync::Mutex;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace, WarningKind};
 use scx_brep::{Brep, Document, Face, FaceId};
 use scx_check::{Class, Scope, check};
 use scx_mass::{RelAccuracy, volume};
@@ -677,8 +678,25 @@ fn the_work_is_counted_and_a_stop_is_heard() {
     let apart = op(&pocketed(), &pin(23.0, 0.0), BooleanOp::Union);
     // at this one a way is made between the two hollows
     let way = op(&pocketed(), &deep(15.0), BooleanOp::Union);
-    for (b, wall) in [(apart, 1.5), (way, 1.0)] {
+    // and here it is cut at a slant
+    let slanted = barred(0.0, 0.3);
+    for (b, wall) in [(apart, 1.5), (way, 1.0), (slanted, 2.0)] {
         counted(&b, wall);
+    }
+}
+
+/// Sets the stop at the phase of this number, and counts those come to.
+struct StopAt<'a>(&'a Stop, usize, Mutex<usize>);
+
+impl Trace for StopAt<'_> {
+    fn event(&self, event: Event) {
+        if matches!(event, Event::Phase(_)) {
+            let mut seen = self.2.lock().unwrap();
+            if *seen == self.1 {
+                self.0.set();
+            }
+            *seen += 1;
+        }
     }
 }
 
@@ -703,4 +721,20 @@ fn counted(b: &Brep, wall: f64) {
     let stop = Stop::new();
     stop.set();
     assert!(matches!(run(None, &stop), Err(OffsetError::Stopped)));
+    // and a stop that comes in the middle, at forty of the phases told
+    let stopped = |at: usize| {
+        let (stop, d, mut scratch) = (Stop::new(), Document::default(), Scratch::new());
+        let told = StopAt(&stop, at, Mutex::default());
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &told);
+        let made = shell(b, &front, Length::from_mm(-wall), Join::Extend, &mut cx);
+        drop(cx);
+        (made.map(|d| d.report.work), told.2.into_inner().unwrap())
+    };
+    let (_, phases) = stopped(usize::MAX);
+    for i in 0..40 {
+        let made = stopped(i * phases / 40).0;
+        let named = matches!(&made, Err(e) if e.kind() == scx_num::error::ErrorKind::Cancelled);
+        assert!(named, "phase {} of {phases}: {made:?}", i * phases / 40);
+    }
 }
