@@ -166,8 +166,9 @@ fn halves_within<'a>(
         // A scan cut short reads as a cell not aside, which may pass another way: no answer counts
         // before the stop and the spend are looked at.
         stop.check().map_err(|_| HalvesEnd::Cancelled)?;
-        let spent = own.used() > own.limit();
-        if spent && room < work {
+        let spent = own.charge(0).is_err();
+        // the budget's end, where the room or who pays for it has less than the cells may take
+        if spent && (room < work || budget.charge(0).is_err()) {
             return Err(HalvesEnd::Exhausted);
         }
         if clean && !spent {
@@ -198,9 +199,7 @@ pub(in crate::cross) fn may_part(
     let may = Parted::by([a, b], [&on_a, &on_b], shared, allowed, budget, stop).is_some()
         || Parted::by([b, a], [&on_b, &on_a], shared, allowed, budget, stop).is_some();
     stop.check().map_err(|_| HalvesEnd::Cancelled)?;
-    if budget.used() > budget.limit() {
-        return Err(HalvesEnd::Exhausted);
-    }
+    budget.charge(0).map_err(|_| HalvesEnd::Exhausted)?;
     Ok(may)
 }
 
@@ -1521,6 +1520,83 @@ mod tests {
             assert_eq!(told, Ok(may));
             assert!(spent < 16, "{spent}");
             assert_eq!(ask(spent - 1).0, Err(HalvesEnd::Exhausted));
+            let mut short = Budget::within(1 << 20, spent - 1);
+            let may = may_part(faces, &[edge], zone, &mut short, &Stop::new());
+            assert_eq!(may, Err(HalvesEnd::Exhausted));
+        }
+    }
+
+    /// Where the budget's payer has less than its limit ([`Budget::within`]) the proof ends at the first
+    /// charge past what the payer has, and says so; with just enough it is the proof without a limit.
+    #[test]
+    fn the_proof_ends_where_its_payer_has_no_more() {
+        let across = [
+            [0.0; 3],
+            [4.0, 5.0, -0.8],
+            [10.0, 0.0, 0.0],
+            [14.0, 5.0, -4.8],
+        ];
+        for other in [MIRRORED, across] {
+            let (b, edge) = joined([HALF, other], 0.0);
+            let on = |mut budget: Budget| (answer(&b, edge, &mut budget), budget.charged());
+            let free = on(Budget::unlimited());
+            let work = free.1;
+            for payer in (0..work.min(64)).chain([work / 2, work - 1]) {
+                let got = on(Budget::within(1 << 30, payer));
+                assert_eq!(got.0, Err(HalvesEnd::Exhausted), "{payer} of {work}");
+                // by one refused charge: a payer a unit short of what was charged ends it there too
+                assert!(got.1 > payer, "{payer} of {work}");
+                assert_eq!(
+                    on(Budget::within(1 << 30, got.1 - 1)),
+                    got,
+                    "{payer} of {work}"
+                );
+            }
+            assert_eq!(on(Budget::within(1 << 30, work)), free);
+        }
+    }
+
+    /// A pair that is left open because who pays for the budget has no more is open for that
+    /// ([`Why::Exhausted`]), however much its grant holds: not for a limit of the search's own, past
+    /// which more would not help, nor for what its last question said. With enough to pay from it is
+    /// the pair asked without a limit.
+    #[test]
+    fn a_pair_cut_short_by_its_payer_is_open_for_the_budget() {
+        let chamfer = scx_record::read_text(
+            include_str!("../../../../tests/data/tilted_chamfer.scx.txt"),
+            &Document::default(),
+            scx_record::Limits::default(),
+        );
+        for b in [joined([HALF, MIRRORED], 0.0).0, chamfer.unwrap()] {
+            let pair: Vec<FaceId> = b.faces().map(Face::id).take(2).collect();
+            let run = |mut budget: Budget| {
+                let (touch, stop) = (crate::cross::Touching::Unasked, Stop::new());
+                let pairs = [(pair[0], pair[1])];
+                let f = crate::cross::run_pairs(&b, &pairs, touch, &mut budget, &stop).unwrap();
+                assert!(f.list.is_empty(), "{:?}", f.list);
+                (f.undecided, budget.charged())
+            };
+            let free = run(Budget::unlimited());
+            assert!(free.0.is_empty(), "{:?}", free.0);
+            let work = free.1;
+            for payer in [0, 1, 2, 3, 10, 100, work / 2, work - 1] {
+                // a grant at the most a pair may have, and one below it
+                for limit in [1 << 30, 1 << 20] {
+                    let (open, _) = run(Budget::within(limit, payer));
+                    let spent = |u: &Undecided| {
+                        matches!(
+                            u,
+                            Undecided::FacesCross {
+                                why: Why::Exhausted,
+                                ..
+                            }
+                        )
+                    };
+                    assert!(!open.is_empty(), "{payer} of {work}");
+                    assert!(open.iter().all(spent), "{payer} of {work}: {open:?}");
+                }
+            }
+            assert_eq!(run(Budget::within(1 << 30, work)), free);
         }
     }
 
