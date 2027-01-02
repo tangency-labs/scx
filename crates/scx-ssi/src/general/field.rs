@@ -113,12 +113,19 @@
 //!   is neither proved within the coincidence nor past it joins the touch unproved. A
 //!   square with `g_s` or `g_t` strictly signed is never split by this test (its least point
 //!   is in a neighbour): it is traced as a graph. Anything else is traced as any square.
+//!   `coincident` is the piece's or, where that does not prove `y` within it, the square's own
+//!   ([`FieldRules::margin_at`]): the piece's is by the least gradient over its box, which is 0
+//!   where the box reaches the form's axis (issue #4792).
 //!   The touches of the cells whose boxes lie within the coincidence of each other are one,
 //!   answered at the deepest proved member, else (where `W^k` vanishes at `y`, a collapsed
 //!   corner of the net, so the field cannot decide) at the member whose point's foot on
 //!   the field side is nearest, within half the coincidence; one with neither, whose zeros
 //!   span more than the coincidence (unless a member is wide), that a traced arc enters, or
 //!   whose point lies outside the field side's extent is refused.
+//! - **Loop.** Where `sigma g` is proved below `-exact W^k` at `y`, a loop goes round it, and it is
+//!   traced; one no deeper than the coincidence is a touch in the end ([`super::lens`]). A loop so
+//!   small that the piece's field cannot show it, by its rounding or by the trace's floor
+//!   ([`ROUNDED`], [`SMALL`]), is traced on the field made again about it ([`Critical::Ring`]).
 //! - **Rim touch.** A graph square on the rim whose Hessian is not proved definite, where
 //!   `sigma g` rises strictly inward from a rim side (row PF2531): the field over the square is
 //!   at least its restriction `h` to that side plus the slope's bound times the distance from
@@ -340,16 +347,11 @@ pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, net: &Net, tol: f64) -> O
     let (wide, shift, d) = reached(form, bbox, delta, tol)?;
     let hull = form.local_hull(net, up(4.0 * up(tol + delta) + delta));
     let (l, m) = form.gradient(&wide, hull)?;
-    let margin = (Ivl::from(tol) - Ivl::from(shift) - Ivl::from(delta)).lo;
     // A difference form's size says nothing of the distance from the field side: its margins
     // are the two tori's own ([`super::difference::Difference::margins`]).
     let (drop, coincident) = match form.divided() {
         Some(f) => f.margins(form.spread(&wide, hull), tol, delta),
-        None if margin > 0.0 => (
-            up(l * d),
-            (Ivl::from(m) * Ivl::from(margin)).lo * (1.0 - gamma(2)),
-        ),
-        None => (up(l * d), 0.0),
+        None => (up(l * d), coincidence(m, shift, delta, tol)),
     };
     Some(Bounds {
         drop,
@@ -371,14 +373,24 @@ fn reached(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<(Ex
     (shift <= pre).then(|| (wide, shift, up(pre + shift)))
 }
 
-/// [`Bounds::drop`] of a part of a piece, by the part's box alone.
-fn drop_bound(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<f64> {
-    let (wide, _, d) = reached(form, bbox, delta, tol)?;
+/// [`Bounds::drop`] and [`Bounds::coincident`] of a part of a piece, by the part's box alone.
+fn part_bounds(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<(f64, f64)> {
+    let (wide, shift, d) = reached(form, bbox, delta, tol)?;
     if let Some(f) = form.divided() {
-        return Some(f.margins(form.spread(&wide, None), tol, delta).0);
+        return Some(f.margins(form.spread(&wide, None), tol, delta));
     }
-    let (l, _) = form.gradient(&wide, None)?;
-    Some(up(l * d))
+    let (l, m) = form.gradient(&wide, None)?;
+    Some((up(l * d), coincidence(m, shift, delta, tol)))
+}
+
+/// `m (tol - shift - delta)`, or 0 when the coincidence is no larger than the shifts.
+fn coincidence(m: f64, shift: f64, delta: f64, tol: f64) -> f64 {
+    let margin = (Ivl::from(tol) - Ivl::from(shift) - Ivl::from(delta)).lo;
+    if margin > 0.0 {
+        (Ivl::from(m) * Ivl::from(margin)).lo * (1.0 - gamma(2))
+    } else {
+        0.0
+    }
 }
 
 /// Whether the piece whose net is `net` ([`Net::of`] of its surface over its uv; box `bbox`)
@@ -1037,9 +1049,20 @@ impl Rules for FieldRules<'_> {
     const CRITICAL: bool = true;
     const RIM: bool = true;
 
-    fn critical(&self, cell: &Cell<'_, Self>, q: &Square, bbox: &Extent3d) -> Option<Critical> {
-        let uv = cell.square_uv(q)?;
-        self.critical_test(cell, q, &uv, bbox)
+    fn critical(
+        &self,
+        cell: &Cell<'_, Self>,
+        q: &Square,
+        bbox: &Extent3d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Critical>, Halt<SsiError>> {
+        let Some(uv) = cell.square_uv(q) else {
+            return Ok(None);
+        };
+        self.critical_test(cell, q, &uv, bbox, &mut Meter { budget, stop })
+            .transpose()
+            .map_err(Halt::Rule)
     }
 
     fn exact(&self) -> f64 {
@@ -1206,6 +1229,17 @@ impl Rules for FieldRules<'_> {
         Some(Remade { g, wk, exact })
     }
 }
+
+/// A loop less deep than this many exact bounds of its piece, or whose zeros reach less than
+/// [`SMALL`] tolerances from its least point, is traced on a field made about it
+/// ([`Critical::Ring`]). On the piece's own, loops up to about 300 bounds deep were refused
+/// (issue #4792): beside their zeros the field's slope is within its rounding at every size of
+/// square.
+const ROUNDED: f64 = 1024.0;
+
+/// See [`ROUNDED`]: the squares of a loop not much wider than the tolerance reach the trace's floor
+/// before its slope has one sign over them.
+const SMALL: f64 = 64.0;
 
 /// The squares a piece's trace takes before its floors are tried. A piece the trace answers
 /// is nearly always done by then; one it will refuse may take thousands of times as many.
@@ -1441,12 +1475,46 @@ impl FieldRules<'_> {
         self.partners.iter().all(|p| boxes_apart(bbox, p, self.tol))
             || signed_past(g, wk, self.b.drop)
             || (strict_sign(g).is_some()
-                && drop_bound(self.form, bbox, self.net.delta, self.tol)
-                    .is_some_and(|c| c < self.b.drop && signed_past(g, wk, c)))
+                && part_bounds(self.form, bbox, self.net.delta, self.tol)
+                    .is_some_and(|(c, _)| c < self.b.drop && signed_past(g, wk, c)))
             || self.form.divided().is_some_and(|f| {
                 f.by_other_part(self.form.spread(bbox, None), self.tol, self.net.delta)
             })
             || past_side(self.ns, self.fs, self.fe, self.sector, bbox, self.tol).is_some()
+    }
+
+    /// The margin that puts a point of a square with box `bbox` within the coincidence, and whether
+    /// the field `h` at one of its points, the weight power `w` there, is proved within it: the whole
+    /// piece's or, where that is not enough, the square's own, as [`Self::drops`] reads the other
+    /// margin. The piece's is by the least gradient over its box, and that is 0 where the box
+    /// reaches the form's axis: a quarter of a ring beside a rod that touches it from outside. By
+    /// it alone no touch there was told from a crossing, nor a square beside the touch from either
+    /// (issue #4792).
+    ///
+    /// One unit for the second look, paid before it, by the squares the piece's margin does not
+    /// settle alone.
+    // perf: the gradient over one box, for a critical square whose field at its least point is within
+    // the apart proof's margin and not proved within the piece's.
+    fn margin_at(
+        &self,
+        bbox: &Extent3d,
+        h: Ivl,
+        w: Ivl,
+        meter: &mut Meter<'_>,
+    ) -> Result<(f64, bool), SsiError> {
+        let holds =
+            |c: f64| w.lo > 0.0 && c > 0.0 && (Ivl::from(h.mag()) - Ivl::from(c) * w).hi < 0.0;
+        let piece = self.b.coincident;
+        if holds(piece) {
+            return Ok((piece, true));
+        }
+        if (Ivl::from(h.mig()) - Ivl::from(self.b.drop) * w).lo > 0.0 {
+            return Ok((piece, false));
+        }
+        meter.pay(1)?;
+        let own = part_bounds(self.form, bbox, self.net.delta, self.tol)
+            .map_or(piece, |(_, c)| c.max(piece));
+        Ok((own, holds(own)))
     }
 
     /// Whether the box `b` of the net side holds no point within the tolerance of the field
@@ -1585,7 +1653,8 @@ impl FieldRules<'_> {
         q: &Square,
         uv: &Extent2d,
         bbox: &Extent3d,
-    ) -> Option<Critical> {
+        meter: &mut Meter<'_>,
+    ) -> Option<Result<Critical, SsiError>> {
         let g = &q.g;
         let wk = q.wk.as_ref()?;
         // In a loop's square (`g` convex there, `Critical::Loop`): no contact, only arcs
@@ -1595,10 +1664,13 @@ impl FieldRules<'_> {
             let graph = strict_sign(&g.deriv_u()).is_some() || strict_sign(&g.deriv_v()).is_some();
             return if graph {
                 None
-            } else if signed_past(g, wk, self.b.exact) {
-                Some(Critical::Signed)
+            } else if signed_past(g, wk, self.b.exact) || (q.local && strict_sign(g).is_some()) {
+                // A field made about the loop is read by its own sign: by the exact threshold,
+                // the squares between the two are split until they are graphs, thousands of
+                // them round a loop hardly deeper than it.
+                Some(Ok(Critical::Signed))
             } else {
-                Some(Critical::Loop)
+                Some(Ok(Critical::Loop))
             };
         }
         let (gs, gt) = (g.deriv_u(), g.deriv_v());
@@ -1609,7 +1681,7 @@ impl FieldRules<'_> {
         } else if a.hi < 0.0 && c.hi < 0.0 {
             -1.0
         } else {
-            return self.rim_graph_test(cell, q, uv, bbox, [&gs, &gt, &gss, &gtt]);
+            return self.rim_graph_test(cell, q, uv, bbox, [&gs, &gt, &gss, &gtt], meter);
         };
         let flip = |x: Ivl| {
             if sigma > 0.0 {
@@ -1621,7 +1693,7 @@ impl FieldRules<'_> {
         let (a, b, c) = (flip(a), flip(b), flip(c));
         let det = a * c - b * b;
         if det.lo <= 0.0 {
-            return self.rim_graph_test(cell, q, uv, bbox, [&gs, &gt, &gss, &gtt]);
+            return self.rim_graph_test(cell, q, uv, bbox, [&gs, &gt, &gss, &gtt], meter);
         }
         let lambda = (det / (a + c)).lo;
         if !(lambda > 0.0 && lambda.is_finite()) {
@@ -1687,9 +1759,10 @@ impl FieldRules<'_> {
             Ivl::from(at(wk, y)) - Ivl::from(e)
         };
         let depth = (Ivl::from(h.mag()) / w).hi;
-        let proved = w.lo > 0.0
-            && self.b.coincident > 0.0
-            && (Ivl::from(h.mag()) - Ivl::from(self.b.coincident) * w).hi < 0.0;
+        let (coincident, proved) = match self.margin_at(bbox, h, w, meter) {
+            Ok(m) => m,
+            Err(e) => return Some(Err(e)),
+        };
         let to_uv = |st: [f64; 2]| {
             Point2::new(
                 lerp(uv.x_min(), uv.x_max(), st[0]),
@@ -1716,11 +1789,11 @@ impl FieldRules<'_> {
                 || (*at >= 1.0 && d.hi < 0.0 && sides.get(lo + 1) == Some(&true))
         });
         if r2.hi < 0.0 {
-            return Some(if proved {
+            return Some(Ok(if proved {
                 Critical::Touch(near(None, false, true, past_rim))
             } else {
                 Critical::Clear
-            });
+            }));
         }
         // Every zero in the square lies within `rho` of `y`. With `d = centre - y` split
         // into `d_n`, the part pointing out of the square where `y` is on its side (so
@@ -1790,19 +1863,28 @@ impl FieldRules<'_> {
             // the surfaces run (a band square is not refused as a region of zeros).
             let below = h.hi < -t.hi;
             if below && !graph {
-                return Some(Critical::Loop);
+                // One too small for the piece's own field: split to its size, then made again
+                // about it ([`Critical::Ring`]).
+                let small = -h.lo < ROUNDED * t.hi || reach < SMALL * self.tol;
+                return Some(Ok(if !small || q.local {
+                    Critical::Loop
+                } else if 4.0 * reach < diagonal(bbox) {
+                    Critical::Refine
+                } else {
+                    Critical::Ring
+                }));
             }
-            let outside = (Ivl::from(h.lo) - Ivl::from(self.b.coincident) * w).lo > 0.0;
+            let outside = (Ivl::from(h.lo) - Ivl::from(coincident) * w).lo > 0.0;
             if below || outside || (graph && !(rim_least && proved)) || !reach.is_finite() {
                 return None;
             }
             if 4.0 * reach >= diagonal(bbox) {
-                return Some(Critical::Touch(near(zeros(reach), true, proved, graph)));
+                return Some(Ok(Critical::Touch(near(zeros(reach), true, proved, graph))));
             }
             if !proved {
                 return None;
             }
-            return Some(Critical::Refine);
+            return Some(Ok(Critical::Refine));
         }
         let zeros = zeros(reach);
         // A square whose least point `y` is clamped to a side off the rim, where `sigma g` is
@@ -1820,7 +1902,7 @@ impl FieldRules<'_> {
         } else {
             Claim::Contact
         };
-        Some(match zeros {
+        Some(Ok(match zeros {
             Some(z) if proved => Critical::Touch(Near {
                 claim,
                 ..near(Some(z), false, true, past_rim)
@@ -1832,7 +1914,7 @@ impl FieldRules<'_> {
                 ..near(None, false, true, past_rim)
             }),
             None => Critical::Clear,
-        })
+        }))
     }
 
     /// The critical test of a graph square on the rim whose Hessian is not proved definite
@@ -1861,7 +1943,8 @@ impl FieldRules<'_> {
         uv: &Extent2d,
         bbox: &Extent3d,
         [gs, gt, gss, gtt]: [&Bounded; 4],
-    ) -> Option<Critical> {
+        meter: &mut Meter<'_>,
+    ) -> Option<Result<Critical, SsiError>> {
         let sides = cell.rim_sides(q);
         if !sides.contains(&true) {
             return None;
@@ -1873,7 +1956,7 @@ impl FieldRules<'_> {
             (Some(k), None) => (0_usize, k),
             (None, Some(k)) => (1, k),
             (Some(ks), Some(kt)) => {
-                return self.rim_corner_test(cell, q, uv, bbox, [ks, kt], [gs, gt]);
+                return self.rim_corner_test(cell, q, uv, bbox, [ks, kt], [gs, gt], meter);
             }
             (None, None) => return None,
         };
@@ -1964,9 +2047,10 @@ impl FieldRules<'_> {
                 let err = casteljau_err(wk, wu + wv);
                 Ivl::from(eval(wk, y)) - Ivl::from(err)
             };
-            let proved = w.lo > 0.0
-                && self.b.coincident > 0.0
-                && (Ivl::from(h.mag()) - Ivl::from(self.b.coincident) * w).hi < 0.0;
+            let (coincident, proved) = match self.margin_at(bbox, h, w, meter) {
+                Ok(m) => m,
+                Err(e) => return Some(Err(e)),
+            };
             if !proved {
                 return None;
             }
@@ -2001,7 +2085,7 @@ impl FieldRules<'_> {
             // other surface (an edge of a sweep along a wall, the cusp cut in scx-rig), or
             // the surfaces run a hair apart over the square, and `y` is only their nearest
             // point. Traced as a graph, as before; a lying edge is the caller's.
-            let c = Ivl::from(self.b.coincident) * Ivl::from(wk_hi);
+            let c = Ivl::from(coincident) * Ivl::from(wk_hi);
             let (rho_c, floor_c, _) = strip(c)?;
             if (x - rho_c <= 0.0 && x + rho_c >= 1.0) || ((c - floor_c) / Ivl::from(m)).hi >= 1.0 {
                 return None;
@@ -2049,7 +2133,7 @@ impl FieldRules<'_> {
             // square's scale already (`sqrt(T / lambda)`, `T / m`, `h' / lambda` in space).
             // Wider than half the coincidence, the touch is wide at once, as a definite
             // square's once halving no longer helps.
-            return Some(Critical::Touch(near(2.0 * reach > self.tol)));
+            return Some(Ok(Critical::Touch(near(2.0 * reach > self.tol))));
         }
         None
     }
@@ -2069,7 +2153,8 @@ impl FieldRules<'_> {
         bbox: &Extent3d,
         [ks, kt]: [i8; 2],
         [gs, gt]: [&Bounded; 2],
-    ) -> Option<Critical> {
+        meter: &mut Meter<'_>,
+    ) -> Option<Result<Critical, SsiError>> {
         let g = &q.g;
         let wk = q.wk.as_ref()?;
         let sides = cell.rim_sides(q);
@@ -2098,9 +2183,10 @@ impl FieldRules<'_> {
                 let err = casteljau_err(wk, wu + wv);
                 Ivl::from(wk.f.eval(y[0], y[1])) - Ivl::from(err)
             };
-            let proved = w.lo > 0.0
-                && self.b.coincident > 0.0
-                && (Ivl::from(h.mag()) - Ivl::from(self.b.coincident) * w).hi < 0.0;
+            let (coincident, proved) = match self.margin_at(bbox, h, w, meter) {
+                Ok(m) => m,
+                Err(e) => return Some(Err(e)),
+            };
             if !proved {
                 return None;
             }
@@ -2113,7 +2199,7 @@ impl FieldRules<'_> {
             let room = (t - Ivl::from(h.lo)).hi.max(0.0);
             // Within the coincidence across the whole square along either side: a band, not
             // a touch at the corner (as in [`Self::rim_graph_test`]).
-            let band = Ivl::from(self.b.coincident) * Ivl::from(wk_hi) - Ivl::from(h.lo);
+            let band = Ivl::from(coincident) * Ivl::from(wk_hi) - Ivl::from(h.lo);
             if (band / Ivl::from(ms)).hi >= 1.0 || (band / Ivl::from(mt)).hi >= 1.0 {
                 return None;
             }
@@ -2147,7 +2233,7 @@ impl FieldRules<'_> {
                 rim: true,
             };
             // `(T - h) / m` in space does not narrow as the square halves: wide at once.
-            return Some(Critical::Touch(near(2.0 * reach > self.tol)));
+            return Some(Ok(Critical::Touch(near(2.0 * reach > self.tol))));
         }
         None
     }

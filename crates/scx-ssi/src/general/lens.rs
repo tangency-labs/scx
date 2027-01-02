@@ -954,30 +954,45 @@ fn longer(b: &Extent2d) -> f64 {
 }
 
 /// From `start`, a point of the lens, the stationary point of `s g / W^k` that Newton's method
-/// reaches within `G` and its piece, while the value keeps falling: the lens's deepest point,
-/// where the closed forms answer a touch. `start` when the first step fails. (Without `W^k` the
-/// point lay 2.3e-4 up the wall of a rod leaning by a degree, 5e-6 deep, and was no longer the
-/// place where the other wall's seam touches: PF11532.)
+/// reaches within `G`, each step read on the piece it stands in, while the value keeps falling:
+/// the lens's deepest point, where the closed forms answer a touch. `start` when the first step
+/// fails. (Without `W^k` the point lay 2.3e-4 up the wall of a rod leaning by a degree, 5e-6 deep,
+/// and was no longer the place where the other wall's seam touches: PF11532. Held to the piece of
+/// `start`, a lens over the line between two pieces had its touch up to 2e-3 beside that point, in
+/// another place for each order of the two surfaces: issue #4792.)
 fn deepest(fields: &[Field], start: Point2, s: f64, g_box: &Extent2d) -> Point2 {
-    let Some(f) = fields.iter().find(|f| f.uv.contains_point(start, 0.0)) else {
+    let on = |p: Point2| fields.iter().find(|f| f.uv.contains_point(p, 0.0));
+    let Some(mut f) = on(start) else {
         return start;
     };
     // `[d/du, d/dv, d2/du2, d2/dudv, d2/dv2]` of `g` and of `W^k`.
-    let parts = [&f.g.f, &f.wk.f].map(|h| {
-        let (hu, hv) = (h.deriv_u(), h.deriv_v());
-        let (huu, huv, hvv) = (hu.deriv_u(), hu.deriv_v(), hv.deriv_v());
-        [hu, hv, huu, huv, hvv]
-    });
-    let ratio = |u: f64, v: f64| f.g.f.eval(u, v) / f.wk.f.eval(u, v);
-    let (x0, y0) = (f.uv.x_min(), f.uv.y_min());
-    let (wx, wy) = (f.uv.x_length(), f.uv.y_length());
-    let to_uv = |(a, b): (f64, f64)| Point2::new(x0 + a * wx, y0 + b * wy);
-    let mut at = ((start.x - x0) / wx, (start.y - y0) / wy);
-    let mut low = s * ratio(at.0, at.1);
+    let slopes = |f: &Field| {
+        [&f.g.f, &f.wk.f].map(|h| {
+            let (hu, hv) = (h.deriv_u(), h.deriv_v());
+            let (huu, huv, hvv) = (hu.deriv_u(), hu.deriv_v(), hv.deriv_v());
+            [hu, hv, huu, huv, hvv]
+        })
+    };
+    let ratio = |f: &Field, u: f64, v: f64| f.g.f.eval(u, v) / f.wk.f.eval(u, v);
+    let to_uv = |f: &Field, (a, b): (f64, f64)| {
+        Point2::new(
+            f.uv.x_min() + a * f.uv.x_length(),
+            f.uv.y_min() + b * f.uv.y_length(),
+        )
+    };
+    let local = |f: &Field, p: Point2| {
+        (
+            (p.x - f.uv.x_min()) / f.uv.x_length(),
+            (p.y - f.uv.y_min()) / f.uv.y_length(),
+        )
+    };
+    let mut parts = slopes(f);
+    let mut at = local(f, start);
+    let mut low = s * ratio(f, at.0, at.1);
     for _ in 0..NEWTON {
         let (u, v) = at;
         // Where `g / W^k` is least, `g - r W^k` has no slope, `r` its value there.
-        let r = ratio(u, v);
+        let r = ratio(f, u, v);
         let [g, w] = parts.each_ref().map(|h| h.each_ref().map(|d| d.eval(u, v)));
         let ([p, q, h11, h12, h22], [wu, wv, wuu, wuv, wvv]) = (g, w);
         let (p, q) = (p - r * wu, q - r * wv);
@@ -988,13 +1003,22 @@ fn deepest(fields: &[Field], start: Point2, s: f64, g_box: &Extent2d) -> Point2 
         }
         let next = (u - (h22 * p - h12 * q) / det, v - (h11 * q - h12 * p) / det);
         let inside = (0.0..=1.0).contains(&next.0) && (0.0..=1.0).contains(&next.1);
-        let value = s * ratio(next.0, next.1);
-        if !inside || !g_box.contains_point(to_uv(next), 0.0) || value.is_nan() || value > low {
+        let value = s * ratio(f, next.0, next.1);
+        let to = to_uv(f, next);
+        if !g_box.contains_point(to, 0.0) || value.is_nan() || value > low {
             break;
         }
-        (at, low) = (next, value);
+        if inside {
+            (at, low) = (next, value);
+        } else if let Some(beside) = on(to) {
+            f = beside;
+            (parts, at) = (slopes(f), local(f, to));
+            low = s * ratio(f, at.0, at.1);
+        } else {
+            break;
+        }
     }
-    to_uv(at)
+    to_uv(f, at)
 }
 
 /// The place on `rim` where `s g / W^k` is least: from beside `start`, by Newton's method along the

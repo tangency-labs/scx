@@ -12,6 +12,7 @@ mod bead_tip;
 mod bend_drill;
 mod bent_pipes_drawn;
 mod bent_plate_holes;
+mod bent_tube_and_rod_touch;
 mod blend_closed_rims;
 mod blended_revolve;
 mod block;
