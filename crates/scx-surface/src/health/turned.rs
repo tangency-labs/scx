@@ -4,15 +4,21 @@
 //!
 //! The **family**: `M(u, v) = P + g(u) D(v) + c(u) a`, the axis through the pole `P` along `a`, `D` a
 //! section that runs one way about it, `(c, g)` a profile that leaves the axis at the pole and runs
-//! one way along one direction. Any such surface has a normal away from the pole, on one side all
-//! over: `M_u x M_v = g (g' (D x D') + c' (a x D'))`, whose first part lies along the axis and whose
-//! second across it. `D x D'` is not 0, so `D'` is not, and `(c', g')` is not. `M` meets itself nowhere
-//! but where a whole turn closes, for the profile is a graph and the section takes one turn at most.
+//! one way along one direction in each of its spans, never straight back where two of them meet. It
+//! may come back to the axis at its other end, in a pole there, as the whole tube of a horn torus
+//! does. Any such surface has a normal away from its poles, on one side all over:
+//! `M_u x M_v = g (g' (D x D') + c' (a x D'))`, whose first part lies along the axis and whose second
+//! across it. `D x D'` is not 0, so `D'` is not, and `(c', g')` is not. Where one direction serves the
+//! whole profile, `M` meets itself nowhere but where a whole turn closes, for the profile is a graph
+//! and the section takes one turn at most.
+//! Where each span has its own, the profile may meet itself, and that is not looked for.
 //!
 //! [`turned_from_pole`] reads such an `M` off the net, bounds how far the stored net stands from it, and
-//! proves that the stored surface keeps the normal of `M` farther than the zone from the pole. That is
+//! proves that the stored surface keeps the normal of `M` farther than the zone from the pole. Where
+//! two spans meet, it proves on the stored rows that the surface does not turn over between them
+//! ([`goes_on`]): the normals of `M` from the two sides may be close to opposite there. All that is
 //! a local statement: the stored surface is regular there and turns over nowhere. That it is one
-//! to one, as `M` is, is not proved. A surface of any other make is not proved, however sound it is.
+//! to one is not proved. A surface of any other make is not proved, however sound it is.
 
 use scx_num::certified::gamma;
 use scx_num::consts::ZONE_DEFAULT;
@@ -38,8 +44,8 @@ type Place = [Ivl; 3];
 /// Whether the net `rows`, clamped Bezier spans of degree `p` from the side on and of degree `q`
 /// across, the first `m` rows a point each, stands so near one turned about the axis through its
 /// first two rows (see the module docs), its pole the side's, that its surface has a normal on that
-/// one's side all over farther than [`ZONE_DEFAULT`] from the pole: proved, from enclosures
-/// ([`Ivl`]) of the stored numerators and weights. Within the zone the rows are one point each to
+/// one's side all over farther than [`ZONE_DEFAULT`] from the pole, and from one at its other end:
+/// proved, from enclosures ([`Ivl`]) of the stored numerators and weights. Within the zone the rows are one point each to
 /// [`ROW_SPREAD`] and the rounding of their own coordinates. Neither says that the surface meets
 /// itself nowhere.
 // perf: some thousand interval operations on a net of 3 x 3, on a net with a point-sized interior
@@ -69,21 +75,184 @@ fn proof(rows: &Rows, p: usize, q: usize, m: usize) -> Option<bool> {
         return None;
     }
     let section = Section::of(&net, q)?;
-    // one direction the profile runs along throughout
-    let (first, last) = (net.profile.first()?, net.profile.last()?);
-    let along = [last.c - first.c, last.g - first.g];
+    // one direction the profile runs along throughout, or else each span's own
+    let chord = |s: &[Level]| -> Option<[f64; 2]> {
+        let (first, last) = (s.first()?, s.last()?);
+        Some([last.c - first.c, last.g - first.g])
+    };
+    let whole = chord(&net.profile)?;
+    let end = net.profile.len().checked_sub(p + 1)?;
     for (start, span) in net.profile.windows(p + 1).enumerate().step_by(p) {
-        let points = if start == 0 { m } else { 0 };
-        let error = net.error.get(start..=start + p)?;
-        let room = room(span, error, along, &section, q)?;
-        if !room.iter().skip(points).all(|r| r.normal.lo > r.off.hi) {
+        let low = if start == 0 { m } else { 0 };
+        let high = if start == end { net.far } else { 0 };
+        if low > 0 && high > 0 {
+            // a pole at both its ends: no row's room is asked of it
             return None;
         }
-        if points > 0 && !within_zone(rows.get(..=p)?, &room, m)? {
+        let error = net.error.get(start..=start + p)?;
+        let mut beside = rows.get(start..=start + p)?.to_vec();
+        if high > 0 {
+            beside.reverse();
+        }
+        let points = low.max(high);
+        // `None` where the span does not run along that direction
+        let stands = |along| -> Option<bool> {
+            let mut room = room(span, error, along, &section, q)?;
+            if high > 0 {
+                room.reverse();
+            }
+            Some(
+                room.iter().skip(points).all(|r| r.normal.lo > r.off.hi)
+                    && (points == 0 || within_zone(&beside, &room, points)?),
+            )
+        };
+        // a tube that comes back to its pole runs nowhere as a whole, but for a rounding
+        if stands(whole) != Some(true) && stands(chord(span)?) != Some(true) {
             return None;
         }
     }
+    goes_on(rows, p, q)
+}
+
+/// Whether at no row where two spans along the profile, of degree `p`, meet, the surface runs
+/// straight back over itself: nowhere on it are the normals from the two sides opposite. Each is
+/// nonzero, and on the side of the family's for its own span ([`room`]), which says nothing of one
+/// against the other.
+///
+/// Read off the stored rows, not the family's. With `H = (N, W)` the three rows about the joint, `A`
+/// from the row before and `B` to the row after are `N_2 W_1 - N_1 W_2`, the surface's own
+/// derivatives to either side times something positive, and `T` the one along the row. The normals
+/// `A x T` and `B x T` are both across `T`, so they are opposite only where `(A x T) . (B x T)` is
+/// below 0 and `A . (B x T)` is 0. Along each span of the row one of the two products is shown to
+/// rule that out: the first above 0 throughout, or the second of one sign.
+// perf: some thousand interval operations for each joint and span across, and up to 30 times that
+// where the answer is no.
+fn goes_on(rows: &Rows, p: usize, q: usize) -> Option<bool> {
+    for k in (p..rows.len() - 1).step_by(p) {
+        let about = rows.get(k - 1..=k + 1)?;
+        let origin = from(rows.get(k)?.first()?, [0.0; 3]).map(Ivl::mid);
+        for start in (0..rows.get(k)?.len() - 1).step_by(q) {
+            let three = about
+                .iter()
+                .map(|row| {
+                    let span = row.get(start..=start + q)?;
+                    Some(
+                        (span.iter())
+                            .map(|&(n, w)| {
+                                let [x, y, z] = n.map(Ivl::from);
+                                let [a, b, c] = origin.map(|o| Ivl::from(o) * Ivl::from(w));
+                                [x - a, y - b, z - c, Ivl::from(w)]
+                            })
+                            .collect(),
+                    )
+                })
+                .collect::<Option<Vec<Vec<[Ivl; 4]>>>>()?;
+            if !never_opposite(&three, HALVINGS)? {
+                return Some(false);
+            }
+        }
+    }
     Some(true)
+}
+
+/// How often a piece of a joint's row is halved where neither product is decided on it.
+const HALVINGS: usize = 4;
+
+/// [`goes_on`] on one Bezier piece of the three rows, homogeneous points each.
+fn never_opposite(three: &[Vec<[Ivl; 4]>], halvings: usize) -> Option<bool> {
+    let [before, at, after] = three else {
+        return None;
+    };
+    let q = at.len() - 1;
+    let part = |row: &[[Ivl; 4]], i: usize| -> Option<Vec<Ivl>> {
+        row.iter().map(|h| h.get(i).copied()).collect()
+    };
+    let from_to = |s: &[[Ivl; 4]], t: &[[Ivl; 4]]| -> Option<[Vec<Ivl>; 3]> {
+        let (sw, tw) = (part(s, 3)?, part(t, 3)?);
+        let one = |i| minus(&times(&part(t, i)?, &sw)?, &times(&part(s, i)?, &tw)?);
+        Some([one(0)?, one(1)?, one(2)?])
+    };
+    let (a, b) = (from_to(before, at)?, from_to(at, after)?);
+    let along = |i: usize| {
+        turning(q, |k, l| {
+            let (s, t) = (at.get(k)?, at.get(l)?);
+            Some(*t.get(i)? * s[3] - *s.get(i)? * t[3])
+        })
+    };
+    let t = [along(0)?, along(1)?, along(2)?];
+    let (m, n) = (cross(&a, &t)?, cross(&b, &t)?);
+    let side = dot(&a, &n)?;
+    if dot(&m, &n)?.iter().all(|x| x.lo > 0.0)
+        || side.iter().all(|x| x.lo > 0.0)
+        || side.iter().all(|x| x.hi < 0.0)
+    {
+        return Some(true);
+    }
+    let Some(left) = halvings.checked_sub(1) else {
+        return Some(false);
+    };
+    let halves: Vec<_> = three.iter().map(|row| halved(row)).collect();
+    for half in [0, 1] {
+        let piece = (halves.iter())
+            .map(|h| h.get(half).cloned())
+            .collect::<Option<Vec<_>>>()?;
+        if !never_opposite(&piece, left)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// The two halves of a Bezier curve's points.
+fn halved(points: &[[Ivl; 4]]) -> [Vec<[Ivl; 4]>; 2] {
+    let mut row = points.to_vec();
+    let (mut low, mut high) = (Vec::new(), Vec::new());
+    while let (Some(&first), Some(&last)) = (row.first(), row.last()) {
+        low.push(first);
+        high.push(last);
+        row = (row.iter().zip(row.iter().skip(1)))
+            .map(|(s, t)| {
+                let ([a, b, c, d], [e, f, g, h]) = (*s, *t);
+                [a + e, b + f, c + g, d + h].map(|x| x * Ivl::from(0.5))
+            })
+            .collect();
+    }
+    high.reverse();
+    [low, high]
+}
+
+/// The Bernstein coefficients of a product of two polynomials given by theirs, each finite.
+fn times(a: &[Ivl], b: &[Ivl]) -> Option<Vec<Ivl>> {
+    let (m, n) = (a.len().checked_sub(1)?, b.len().checked_sub(1)?);
+    let (cm, cn, whole) = (choose(m)?, choose(n)?, choose(m + n)?);
+    (0..=m + n)
+        .map(|l| {
+            let mut sum = Ivl::from(0.0);
+            for i in l.saturating_sub(n)..=l.min(m) {
+                sum = sum + *cm.get(i)? * *cn.get(l - i)? * *a.get(i)? * *b.get(l - i)?;
+            }
+            finite(sum / *whole.get(l)?)
+        })
+        .collect()
+}
+
+fn minus(a: &[Ivl], b: &[Ivl]) -> Option<Vec<Ivl>> {
+    a.iter().zip(b).map(|(&x, &y)| finite(x - y)).collect()
+}
+
+fn cross([a, b, c]: &[Vec<Ivl>; 3], [x, y, z]: &[Vec<Ivl>; 3]) -> Option<[Vec<Ivl>; 3]> {
+    Some([
+        minus(&times(b, z)?, &times(c, y)?)?,
+        minus(&times(c, x)?, &times(a, z)?)?,
+        minus(&times(a, y)?, &times(b, x)?)?,
+    ])
+}
+
+fn dot([a, b, c]: &[Vec<Ivl>; 3], [x, y, z]: &[Vec<Ivl>; 3]) -> Option<Vec<Ivl>> {
+    let (s, t, u) = (times(a, x)?, times(b, y)?, times(c, z)?);
+    (s.iter().zip(&t).zip(&u))
+        .map(|((&s, &t), &u)| finite(s + t + u))
+        .collect()
 }
 
 /// The largest of the magnitudes, each of them finite.
@@ -177,6 +346,8 @@ struct Turned {
     error: Vec<Ivl>,
     /// The lesser of the way to the second row and the first section's least radius.
     size: f64,
+    /// How many rows at the other end lie on the axis too, a point each to a rounding: a pole there.
+    far: usize,
 }
 
 impl Turned {
@@ -240,6 +411,15 @@ impl Turned {
         if one_to_a_rounding([section.first()?, section.last()?].into_iter(), size)? {
             spokes.last_mut()?.d = [x0, y0];
         }
+        // the rows of a pole at the other end, which the tube of a whole ring comes back to
+        let mut far = 0;
+        for row in rows.iter().skip(m + 1).rev() {
+            let [x, y, _] = place(row.first()?).map(Ivl::mid);
+            if fmath::hypot(x, y) > ROW_SPREAD * radius || !one_to_a_rounding(row.iter(), size)? {
+                break;
+            }
+            far += 1;
+        }
         let mut profile = Vec::with_capacity(rows.len());
         let mut error = Vec::with_capacity(rows.len());
         for (k, row) in rows.iter().enumerate() {
@@ -248,7 +428,7 @@ impl Turned {
             let level = Level {
                 a: weight(first.1).mid(),
                 c: if k == 0 { 0.0 } else { z },
-                g: if k < m {
+                g: if k < m || k + far >= rows.len() {
                     0.0
                 } else {
                     (x * x0 + y * y0) / (x0 * x0 + y0 * y0)
@@ -268,6 +448,7 @@ impl Turned {
             spokes,
             error,
             size,
+            far,
         })
     }
 }
@@ -501,8 +682,8 @@ fn room(
         .collect()
 }
 
-/// Whether the inequality of the side's span ([`room`]), its first `m` rows on the axis, holds
-/// everywhere farther than [`ZONE_DEFAULT`] from the pole.
+/// Whether the inequality of a side's span ([`room`]), its rows from the side on and the first `m` of
+/// them on the axis, holds everywhere farther than [`ZONE_DEFAULT`] from the pole.
 ///
 /// At `x = t / (1 - t)` row `k` counts `C(p, k) x^k`. The rows left have the higher powers, each with
 /// room of its own, so where the inequality holds at one `x` it does at every greater one. Up to

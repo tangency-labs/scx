@@ -55,7 +55,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Scratch, Warning, WarningKind};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
-    FaceSide, Fin, FinishCause, FitCause, Given, Located, Locus, OnSurface, Origin,
+    FaceSide, Fin, FinOrderError, FinishCause, FitCause, Given, Located, Locus, OnSurface, Origin,
     PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked, UseProof, VertexId, VertexRecord,
     Written, pcurve,
 };
@@ -84,6 +84,8 @@ use scx_surface::{
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
 use crate::places::{FaceOrigin, Made};
 use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
+
+pub use crate::build::joined_touching;
 mod extend;
 mod hollows;
 mod ids;
@@ -595,6 +597,11 @@ pub struct Assembler<'a> {
     /// Each use of a copy's key: the key, the face (its index in `faces`) and the use's sense
     /// about the face's normal.
     copy_uses: Vec<(u64, usize, Sense)>,
+    /// The tolerance the source states of an edge, by the edge's key
+    /// ([`edge_tolerance`](Self::edge_tolerance)).
+    stated: BTreeMap<u64, f64>,
+    /// The joined edges whose fins [`wedges`](Self::wedges) put in the order their faces lie in.
+    as_they_lie: BTreeSet<EdgeId>,
     /// The file's edges read so far by their two vertices, as indices in `edges`.
     by_ends: BTreeMap<[VertexId; 2], Vec<usize>>,
     /// The edges [`Self::runs_whole`] names.
@@ -679,6 +686,8 @@ struct Fit<'a> {
     entities: BTreeMap<EdgeId, u64>,
     /// The pole pieces' meridians ([`Assembler::pole_meridians`]).
     meridians: Vec<Meridian>,
+    /// The tolerances the source states of edges ([`Assembler::edge_tolerance`]).
+    stated: &'a BTreeMap<EdgeId, Length>,
     /// The fitting writer's mode ([`Assembler::under`], row PF2830): under Defer and Sample a
     /// fitted use's bound is the pin's sampled trim gap, deferred (`Owed::PcurveEdgeGap`).
     proofs: Proofs,
@@ -737,6 +746,8 @@ impl<'a> Assembler<'a> {
             by_ends: BTreeMap::new(),
             whole: BTreeSet::new(),
             copy_uses: Vec::new(),
+            stated: BTreeMap::new(),
+            as_they_lie: BTreeSet::new(),
             faces: Vec::new(),
             recognized: Vec::new(),
             spindles: BTreeMap::new(),
@@ -1633,6 +1644,47 @@ impl<'a> Assembler<'a> {
         }
     }
 
+    /// Says that the source states `tolerance` of the edge `key` added before: how far the edge's
+    /// curve, its ends and the trims it gives of it on its faces may lie from each other. A given
+    /// trim is held to it and the face's allowance, a zone, together, where it is more than the
+    /// edge's own gap ([`BoundSpec`]), up to [`MAX_ACCURACY_RATIO`] zones. The trim's gap as found is
+    /// recorded. A curve off a face is judged as before, by the source's one uncertainty. Of two keys
+    /// of one edge the larger counts.
+    pub fn edge_tolerance(&mut self, key: u64, tolerance: Length) {
+        let t = tolerance.mm();
+        let zone = self.resolution().zone().mm();
+        if !(t.is_finite() && t > zone) {
+            return;
+        }
+        // a copy's key is the edge's it copies
+        let Some(edge) = (self.edge_at.get(&key))
+            .and_then(|&(e, _)| self.edges.slot_of(e))
+            .and_then(|i| self.edges.get(i))
+        else {
+            return;
+        };
+        let widest = self.stated.entry(edge.entity).or_insert(t);
+        *widest = widest.max(t).min(MAX_ACCURACY_RATIO * zone);
+    }
+
+    /// The tolerances the source states ([`edge_tolerance`](Self::edge_tolerance)) by the edges made,
+    /// the pieces of one cut included.
+    fn stated_by_edge(&self, budget: &mut Budget, stop: &Stop) -> Result<BTreeMap<EdgeId, Length>> {
+        let mut by_edge = BTreeMap::new();
+        // perf: one look-up an edge, where the source states a tolerance of any.
+        if self.stated.is_empty() {
+            return Ok(by_edge);
+        }
+        (budget.charge(self.edges.len() as u64)).map_err(BuildError::Exhausted)?;
+        for (i, e) in self.edges.iter().enumerate() {
+            crate::geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+            if let Some(&t) = self.stated.get(&e.entity) {
+                by_edge.insert(e.id, Length::from_mm(t));
+            }
+        }
+        Ok(by_edge)
+    }
+
     /// Takes back the shells `gone`, by index, whose every face the caller has left out: a shell
     /// without a face bounds nothing. The faces given keep their shells.
     ///
@@ -1836,6 +1888,7 @@ impl<'a> Assembler<'a> {
         self.pieces();
         let shells = self.shells()?;
         let meridians = core::mem::take(&mut self.meridians);
+        let stated = self.stated_by_edge(budget, cx.stop)?;
         self.write_faces(
             &shells,
             Fit {
@@ -1844,6 +1897,7 @@ impl<'a> Assembler<'a> {
                 held: self.held.clone(),
                 entities: self.edges.iter().map(|e| (e.id, e.entity)).collect(),
                 meridians,
+                stated: &stated,
                 proofs: self.mode,
             },
         )?;
@@ -2720,6 +2774,7 @@ impl<'a> Assembler<'a> {
                     &face.surface,
                     &about,
                     &given,
+                    fit.stated,
                     near,
                     &doc,
                     fit.proofs,
@@ -3570,13 +3625,24 @@ impl<'a> Assembler<'a> {
             if sorted.iter().any(|s| s.len() != 1) {
                 return Err(refuse);
             }
-            // An `EDGE_CURVE` whose two fins are one face's, out and back (a slit inside that
-            // face, PF3202), bounds no wedge of its own: the face is on both sides of it. Each
-            // of its fins then shares a wedge with a fin of the other `EDGE_CURVE`, the opening
-            // one with the closing one.
+            // An `EDGE_CURVE` whose two fins are one face's, out and back, says nothing of the
+            // wedges: a slit inside that face (PF3202) bounds none of its own, the face is on both
+            // sides of it, and a round wall's seam may bound one or none. The way the faces lie tells
+            // ([`Draft::order_fins`]). Where they lie alike, which tells nothing, the `EDGE_CURVE` is
+            // read as a slit: each of its fins then shares a wedge with a fin of the other
+            // `EDGE_CURVE`, the opening one with the closing one. An edge that stands still where its
+            // order is read, or whose records are not ready for one, says neither, and is refused.
             let face_of = |k: usize| sorted.get(k).and_then(|s| s.first()).map(|f| f.face);
             if face_of(0) == face_of(1) || face_of(2) == face_of(3) {
-                sorted.swap(1, 3);
+                let zone = self.doc.resolution().zone().mm();
+                match self.draft.order_fins(eid, zone) {
+                    Ok(()) => {
+                        self.as_they_lie.insert(eid);
+                        continue;
+                    }
+                    Err(FinOrderError::Tied { .. }) => sorted.swap(1, 3),
+                    Err(_) => return Err(refuse),
+                }
             }
             let order: Vec<Fin> = sorted.into_iter().flatten().collect();
             if let Some(adj) = self.draft.adjacency_mut(eid) {
@@ -3726,7 +3792,7 @@ impl<'a> Assembler<'a> {
             self.notes.push(Note::TurnedShell { shell });
         }
         // A joined edge's wedges were ordered by the sides as read ([`Self::wedges`]): with
-        // its shell turned, the order runs the other way.
+        // its shell turned, the order runs the other way. One ordered as its faces lie stays.
         let turned: Vec<FaceId> = self
             .faces
             .iter()
@@ -3735,6 +3801,9 @@ impl<'a> Assembler<'a> {
             .collect();
         for &(_, first) in &self.copies {
             for e in self.edges.iter().filter(|e| e.file && e.entity == first) {
+                if self.as_they_lie.contains(&e.id) {
+                    continue;
+                }
                 if let Some(adj) = draft.adjacency_mut(e.id)
                     && adj.fins.iter().any(|f| turned.contains(&f.face))
                 {
