@@ -18965,7 +18965,7 @@ The pin moves from SolidCraft b30d8bc706 to f449fcde2c, whose `solidcore/` is th
 
 The pin moves from SolidCraft f449fcde2c to 9cfd7e8b9f, whose `solidcore/` is the public mirror at 2f43e548db (tree cf42ac1424). 113 first-parent merges touch `solidcore/` in the range. No kernel code changes here: recordings, counts, ledger, references, tests and notes.
 
-**How sure.** 37 of the 113 merges were run in the case lab in Sample, on scx 0.13.0 (f8248331d6) beside the pin of c46; 431 of those bodies ran again on the new pin, beside scx at a tip of join 1338. The other 76 were only read, by their texts and the names of their files.
+**How sure.** 37 of the 113 merges were run in the case lab in Sample, on scx 0.13.0 (f8248331d6) beside the pin of c46; 431 of those bodies ran again on the new pin, beside scx at a tip of join 1338 (9e9bbeb137, before #4726 was taken out of it). The other 76 were only read, by their texts and the names of their files.
 
 **Rows.** Refused where the pin builds: PF14359 (a domed pin with a hole beside or through it, hollowed), PF14360 (a round that ends where two crossing rods meet, 9 of 12), PF14362 (a lug's foot under a disc's rounded rim, 4 of 6), PF14411 (a small chamfer's edge rounded with the edge where an earlier round runs onto it, 10 of 45). Refused by both as run here: PF14363 (a slanted end moved past a hole, 8 of 8), PF14364 (a chord round at a pipe on a domed post, 2 of 3; the pin asks for the whole run of edges). Built with a finding: PF14361 (a chamfer along a leaning flat on a cone, `SurfaceFlaw` in 20 of 30, all of the two larger sizes; its volumes are right by hand, the pin leaves 0.006 to 1.005 mm3 more). Not there or not tried yet: PF14365 (Surface Extend by a negative distance), PF14366 (a smaller size that fits), PF14367 (STEP), PF14368 (helpers), PF14370 (meshes, drawings, measures, forms, repair, speed). The tests of the range are PF14369.
 
@@ -18977,7 +18977,7 @@ The pin moves from SolidCraft f449fcde2c to 9cfd7e8b9f, whose `solidcore/` is th
 
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 393 pin bodies changed, 39 of their rows go from ported to partial, 707 rows are added, unmapped, 19 functions are gone.
 
-**Form twins.** The census c41j on the join this move stands on, at 9e9bbeb137 and still with the recordings of f449fcde2c, against c40: 3446 calls in both, none lower, 15 better (rounds whose spline twin was invalid and is held now). The 25 that differ and the 295 that are refused read as before. The join had #4726 in it then, which was taken out later, and nine more merges came after it: the census on the final kernel is still to run.
+**Form twins.** The census c42 on this branch's kernel, scx 0.14.0, against c40: 3446 calls in both, none lower, 16 better. In 15 of them a round's spline twin was invalid and is held now; the other is `20390-edge-notches-with-arcs-tangent-to-the-plates-side` #11, refused in c40 and held again (PF14189). The 25 that differ read as before.
 
 **Rows that waited.** PF5774 (two holes of radius 3, 10 apart, grown by 3 until they are one): scx builds it, 7862.467522 by hand and in both kernels, and its test runs again. PF6034 (a capsule with a flat side, hollowed): one shape in three sizes, the same volume in both kernels; its other cases were not run. PF6313 was not run. The lab's point `sphere_box` `face_near_corner` is marked as ahead of the pin, and the pin builds that round now, with scx's volume.
 
