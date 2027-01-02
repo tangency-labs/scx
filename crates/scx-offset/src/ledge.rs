@@ -1254,7 +1254,8 @@ impl Flats {
     }
 
     /// Whether the ledge `l` is a cylinder and the side `f` its flat end, every face beside that a plane or a cylinder that
-    /// stands square to it: the wall behind the side is then the straight prism over it, as far as the body goes.
+    /// stands square to it, and runs off to the side by no more than the resolution over the wall `d`: the wall behind the
+    /// side is then the straight prism over it, as far as the body goes.
     ///
     /// # Errors
     ///
@@ -1262,10 +1263,13 @@ impl Flats {
     fn straight(
         &mut self,
         body: &Brep,
-        [l, f]: [FaceId; 2],
+        ([l, f], d): ([FaceId; 2], f64),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
+        let tol = body.resolution().zone().mm();
+        // Off square by an angle of the sine `s`, a face runs `d` tan to the side, which is at most `d` s / (1 - s²).
+        let straight = |s: f64| s <= EFF_ZERO_RAD && d * s <= tol * (1.0 - s * s);
         if !matches!(body.face(l).map(Face::surface), Some(Surface::Cylinder(_))) {
             return Ok(false);
         }
@@ -1280,9 +1284,9 @@ impl Flats {
                     continue;
                 }
                 let square = match body.face(fin.face).map(Face::surface) {
-                    Some(Surface::Plane(p)) => n.dot(p.frame().z().as_vec()).abs() <= EFF_ZERO_RAD,
+                    Some(Surface::Plane(p)) => straight(n.dot(p.frame().z().as_vec()).abs()),
                     Some(Surface::Cylinder(c)) => {
-                        n.cross(c.frame().z().as_vec()).length() <= EFF_ZERO_RAD
+                        straight(n.cross(c.frame().z().as_vec()).length())
                     }
                     _ => false,
                 };
@@ -1438,7 +1442,7 @@ pub(crate) fn narrow(
                     };
                     let straight = piece.is_none()
                         && turn > 0.0
-                        && flats.straight(body, [l, f], budget, stop)?;
+                        && flats.straight(body, ([l, f], d), budget, stop)?;
                     out.push(Ledge {
                         face: l,
                         beside: [f, o],
@@ -1717,6 +1721,53 @@ mod tests {
         let mut budget = Budget::new(grant);
         let found = narrow(body, open, -1.0, Document::default(), &mut budget, stop);
         (found.map(|l| l.len()), budget.used())
+    }
+
+    /// A bar's end a hair out of square is straight behind for a wall over which its side runs off by no more than the
+    /// resolution, and not for a thicker one; further out of square than two directions may be and count as one, for none.
+    #[test]
+    fn a_bars_end_is_square_as_far_as_its_wall_runs() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        for (lean, walls) in [
+            (0.0, [(5.0, true), (100.0, true)]),
+            (1.6e-6, [(6.2, true), (6.3, false)]),
+            (-1.6e-6, [(6.2, true), (6.3, false)]),
+            (1.8e-6, [(0.5, false), (5.0, false)]),
+        ] {
+            let mut plain = PlainCx::new();
+            let frame = |at, z| scx_num::frame::Frame::new(at, z, Vec3::X).unwrap();
+            let bar = scx_make::cylinder(
+                &frame(Point3::ORIGIN, Vec3::Z),
+                mm(5.0),
+                mm(40.0),
+                &mut plain.cx(&doc),
+            );
+            // the part above a plane that leans by `lean` in y
+            let z = Vec3::new(0.0, scx_num::fmath::sin(lean), scx_num::fmath::cos(lean));
+            let tool = scx_make::cylinder(
+                &frame(Point3::new(0.0, 0.0, 30.0), z),
+                mm(20.0),
+                mm(30.0),
+                &mut plain.cx(&doc),
+            );
+            let body = scx_boolean::boolean(
+                &bar.unwrap().body,
+                &tool.unwrap().body,
+                BooleanOp::Subtract,
+                &mut plain.cx(&doc),
+            );
+            let body = body.unwrap().body;
+            let side = |f: &Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+            let l = body.faces().find(side).unwrap().id();
+            let high = |f: &Face<'_>| !side(f) && f.uses().all(|u| u.start().point().z > 20.0);
+            let f = body.faces().find(high).unwrap().id();
+            for (d, want) in walls {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let got = Flats::default().straight(&body, ([l, f], d), &mut budget, &stop);
+                assert_eq!(got.unwrap(), want, "{lean} {d}");
+            }
+        }
     }
 
     /// A box parted askew is two pieces, each with its middle inside it, and the whole one where the plane passes it by.

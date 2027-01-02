@@ -2339,9 +2339,15 @@ fn over_face(
         return Ok(None);
     }
     let outer = loops.remove(0);
-    let Ok(region) = Region::new(outer, loops, res) else {
+    let heard = || {
+        let work = &mut work_of(budget, cx.stop);
+        pay(work, 1)
+    };
+    let Some(region) = bounded(outer, loops, res, heard)? else {
         return Ok(None);
     };
+    // A wall for each side of the outline, and the two caps: its size once more.
+    pay_outline(x, budget, cx.stop)?;
     let mm = Length::from_mm;
     let span = if frame.z().as_vec().dot(n) > 0.0 {
         Span::new(mm(-t), mm(0.0))
@@ -2358,6 +2364,21 @@ fn over_face(
         ErrorKind::Refused | ErrorKind::Unsupported => Ok(None),
         _ => Err(made_of(e).into()),
     })
+}
+
+/// The region of an outline, `go_on` asked before each part of the look at it, which can take as many as the square of
+/// the sides ([`Region::new_until`]). `None` where it bounds none.
+///
+/// # Errors
+///
+/// `go_on`'s, as a step's.
+fn bounded(
+    outer: Vec<scx_planar::Segment>,
+    holes: Vec<Vec<scx_planar::Segment>>,
+    res: Resolution,
+    go_on: impl FnMut() -> Result<(), OffsetError>,
+) -> Result<Option<Region>, Unsplit> {
+    Ok(Region::new_until(outer, holes, res, go_on)?.ok())
 }
 
 /// [`over_face`], an outline without arcs of an ellipse: the straight prism `t` high over the flat face `x`, on the side
@@ -4047,6 +4068,90 @@ mod tests {
     use crate::between::tests::{Told, long_trim};
     use crate::consumed::extent_from;
     use crate::error::OffsetDefect;
+
+    /// A round plate with `n` slots cut askew, so that the boxes of any two overlap: its outline.
+    fn askew_slots(n: u32) -> (Vec<Segment>, Vec<Vec<Segment>>) {
+        let at = Point2::new;
+        let rim = Segment::circle_seamed_at(at(0.0, 0.0), 5.0, at(5.0, 0.0), Sense::Forward);
+        let slot = |i: u32| {
+            let low = f64::from(2 * i) / f64::from(n) - 1.0;
+            let corner = |x: f64, y: f64| at(x - y, x + y);
+            let ring = [
+                corner(-1.0, low),
+                corner(1.0, low),
+                corner(1.0, low + 0.002),
+                corner(-1.0, low + 0.002),
+            ];
+            (ring.iter().zip(ring.iter().cycle().skip(1)))
+                .map(|(&a, &b)| Segment::line(a, b))
+                .collect()
+        };
+        (vec![rim.unwrap()], (0..n).map(slot).collect())
+    }
+
+    /// The look at an outline takes as many parts as the square of its sides where their boxes overlap. The prism over
+    /// it pays for each, and a grant that ends in them, or a stop, is told as such.
+    #[test]
+    fn a_prism_over_many_slots_is_paid_for_and_hears_a_stop() {
+        let res = Document::default().resolution();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        for n in [4_u32, 16, 64] {
+            let (outer, holes) = askew_slots(n);
+            let mut looks = 0_u64;
+            let counted = bounded(outer.clone(), holes.clone(), res, || {
+                looks += 1;
+                Ok(())
+            });
+            let region = counted.ok().flatten().unwrap();
+            let sides = u64::from(4 * n + 1);
+            assert!(looks > sides, "{n}: {looks}");
+            let mut plain = PlainCx::new();
+            let doc = Document::default();
+            let span = Span::new(mm(-3.0), mm(0.0));
+            let body = extrude(&region, &at, span, &mut plain.cx(&doc)).unwrap();
+            let end = body.body.face(body.faces.end).unwrap();
+            let prism = |budget: &mut Budget, stop: &Stop| {
+                let (settings, mut scratch) = (Settings::new(), Scratch::new());
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                prism_over(end, Vec3::Z, res, 2.0, budget, cx)
+            };
+            let mut all = Budget::unlimited();
+            let made = prism(&mut all, &Stop::new()).unwrap().unwrap();
+            assert_eq!(made.body.faces().count(), 4 * n as usize + 3);
+            // the outline read, looked at and drawn up
+            let whole = all.used();
+            assert_eq!(whole, looks + 2 * sides, "{n}");
+            assert!(prism(&mut Budget::new(whole), &Stop::new()).is_ok());
+            for short in [
+                0,
+                sides,
+                2 * sides + 1,
+                sides + looks / 2,
+                sides + looks - 1,
+                whole - 1,
+            ] {
+                let got = prism(&mut Budget::new(short), &Stop::new()).map(|_| ());
+                assert!(
+                    matches!(got, Err(OffsetError::Exhausted)),
+                    "{n}, {short}: {got:?}"
+                );
+            }
+            // the stop comes among the pairs of sides
+            let stop = Stop::new();
+            let (mut asked, set_at) = (0_u64, sides + (looks - sides) / 2);
+            let got = bounded(outer, holes, res, || {
+                asked += 1;
+                if asked == set_at {
+                    stop.set();
+                }
+                stop.check().map_err(|_| OffsetError::Stopped)
+            });
+            assert!(matches!(got, Err(Unsplit::Step(OffsetError::Stopped))));
+            assert_eq!(asked, set_at);
+            let got = prism(&mut Budget::unlimited(), &stop).map(|_| ());
+            assert!(matches!(got, Err(OffsetError::Stopped)), "{got:?}");
+        }
+    }
 
     fn mm(v: f64) -> Length {
         Length::from_mm(v)
