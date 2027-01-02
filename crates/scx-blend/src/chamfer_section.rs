@@ -1121,7 +1121,8 @@ pub(crate) fn measured<'s>(
         [s0, s1] => scx_surface::blend::sections_exact([s0, s1], [p, p]),
         _ => false,
     };
-    if !(bent && exact && (own - wedge).abs() <= OWN_WEDGE) {
+    let bends_on = bends.iter().any(|x| x.abs() > STRAIGHT);
+    if !(bends_on && exact && (own - wedge).abs() <= OWN_WEDGE) {
         return Ok(Measure::Straight { bent });
     }
     // from here the section is exact: a size it has no chamfer for is read on the straight

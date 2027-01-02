@@ -608,16 +608,99 @@ fn a_conic_chamfer_beside_a_hollow_is_the_same_on_a_flat_spline_wall() {
                 match h.chamfered(&b, faces, proofs) {
                     Ok(got) => {
                         let v = clean(&case, &got, made.faces().len() + 1, proofs);
-                        println!("{case}: {v} {want} {:e}", v - want);
                         assert!((v - want).abs() < 1e-5, "{case}: {v}, {want}");
                     }
                     Err(e) => {
-                        println!("{case}: {e:?}");
                         let short = format!("{e:?}").contains("WallEnds");
                         assert!(short && as_nets.contains(&faces[0]), "{case}: {e:?}");
                     }
                 }
             }
         }
+    }
+}
+
+/// A wall that bulges, and a distance and an angle: each copy has the volume of the bar as made. And
+/// round the top of a bar with round ends, whose walls are straight across every edge of the chain,
+/// however far from the origin: the spline copy of every wall is still one chamfer.
+#[test]
+fn a_conic_chamfer_on_spline_copies_is_the_one_on_the_walls_as_made() {
+    let conic = Section::Conic(Rho::new(0.5).unwrap());
+    let run = |b: &Brep, edges: Vec<scx_brep::EdgeId>, size: Size, proofs: Proofs| {
+        let ask = BlendAsk {
+            edges,
+            section: conic,
+            size,
+        };
+        within(proofs, |cx| blend(b, &[ask], cx).map(|d| d.done.body))
+    };
+    let all = |b: &Brep| -> Vec<FaceId> { b.faces().map(scx_brep::Face::id).collect() };
+    // a half-round bar cut flat: its edges between a flat and a wall curved across them
+    let bar = cylinder([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 30.0, 20.0);
+    let bulged = cut(
+        &bar,
+        &crate::sc::block([-40.0, -1.0, -40.0], [80.0, 22.0, 50.0]),
+    );
+    let at = [(30.0_f64 * 30.0 - 100.0).sqrt(), 10.0, 10.0];
+    let faces = (bulged.edge(edges_at(&bulged, &[at])[0]).unwrap().uses())
+        .map(|u| u.face().id())
+        .collect::<Vec<_>>();
+    let angled = |along, angle: f64| {
+        Size::Chamfer(Chamfer::DistanceAngle {
+            distance: mm(3.0),
+            angle,
+            along,
+        })
+    };
+    for size in [
+        size(By::Chamfer(1.0)),
+        size(By::Chamfer(6.0)),
+        angled(faces[0], 0.4),
+        angled(faces[1], 0.4),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let made = run(&bulged, edges_at(&bulged, &[at]), size.clone(), proofs).unwrap();
+            let want = vol(&made);
+            for which in [vec![faces[0]], vec![faces[1]], all(&bulged)] {
+                let b = nets(&bulged, &which);
+                let case = format!("{size:?} {proofs:?} {which:?}");
+                let got = run(&b, edges_at(&b, &[at]), size.clone(), proofs);
+                let v = clean(
+                    &case,
+                    &got.unwrap_or_else(|e| panic!("{case}: {e:?}")),
+                    5,
+                    proofs,
+                );
+                assert!((v - want).abs() < 1e-5, "{case}: {v}, {want}");
+            }
+        }
+    }
+    for x in [0.0, 731.3, 5000.7] {
+        let (a, b) = ([x, 0.3 * x, 0.0], [x + 40.0, 0.3 * x, 0.0]);
+        let ends = [a, b].map(|c| cylinder(c, [0.0, 0.0, 1.0], 9.0, 20.0));
+        let middle = crate::sc::block([a[0], a[1] - 9.0, 0.0], [40.0, 18.0, 20.0]);
+        let slot = union(&union(&middle, &ends[0]), &ends[1]);
+        let rim = [
+            [a[0] + 20.0, a[1] + 9.0, 20.0],
+            [a[0] + 20.0, a[1] - 9.0, 20.0],
+            [a[0] - 9.0, a[1], 20.0],
+            [b[0] + 9.0, a[1], 20.0],
+        ];
+        let want = run(
+            &slot,
+            edges_at(&slot, &rim),
+            size(By::Chamfer(2.0)),
+            Proofs::Sample,
+        );
+        let want = vol(&want.unwrap());
+        let b = nets(&slot, &all(&slot));
+        let got = run(
+            &b,
+            edges_at(&b, &rim),
+            size(By::Chamfer(2.0)),
+            Proofs::Sample,
+        );
+        let v = vol(&got.unwrap_or_else(|e| panic!("{x}: {e:?}")));
+        assert!((v - want).abs() < 1e-4, "{x}: {v}, {want}");
     }
 }
