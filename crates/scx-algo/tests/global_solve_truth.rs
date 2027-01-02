@@ -186,6 +186,62 @@ fn points_are_sorted_and_a_range_over_them_absorbs_them() {
     );
 }
 
+/// Every order in which three things can be added.
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+/// Where the first parameters tie (equal, or within a millionth), the next one that differs
+/// decides the order, whatever the sign of the parameters and the order added. The same lists
+/// are sorted around `at` and around `-at`.
+#[test]
+fn parameters_below_minus_one_are_sorted_as_those_above() {
+    // each list in its order, as steps from `at`
+    let lists = [
+        [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0]],
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]],
+        [[2e-7, 0.0, 0.0], [0.0, 1.0, 0.0], [1e-7, 2.0, 0.0]],
+        [[0.0, 2e-7, 0.0], [0.0, 0.0, 1.0], [0.0, 1e-7, 2.0]],
+        [[0.0, 2.0, 0.0], [3.0, 1.0, 0.0], [8.0, 0.0, 0.0]],
+    ];
+    for at in [-10.0, -5.5, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 5.5, 10.0] {
+        for key in [SortKey::ByAllParameters, SortKey::ByValueWithParameter] {
+            for list in lists {
+                let sorted: [Sol; 3] = list.map(|p| Solution::point(0.0, p.map(|x| at + x)));
+                for order in ORDERS {
+                    let mut acc = Accumulator::new(SolveOptions::new(Operation::Find, 1e-6));
+                    for i in order {
+                        acc.add_sorted(&sorted[i], key, Join::Overlapping);
+                    }
+                    assert_eq!(acc.solutions(), sorted, "{at} {key:?} {order:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A point goes before a range with the same start, whatever the sign of the start and whichever
+/// is added first. Their values differ, so the range does not take the point in.
+#[test]
+fn a_point_goes_before_a_range_with_its_start_below_minus_one_too() {
+    for at in [-10.0, -2.0, -1.0, -0.5, 0.0, 1.0, 10.0] {
+        let u = Contact::Unclassified;
+        let sorted = [point(1.0, at, u), range(0.0, at, 0.0, at + 0.5, u)];
+        for order in [[0, 1], [1, 0]] {
+            let mut acc = Accumulator::new(SolveOptions::new(Operation::Find, 1e-6));
+            for i in order {
+                acc.add_sorted(&sorted[i], SortKey::ByFirstParameter, Join::Overlapping);
+            }
+            assert_eq!(acc.solutions(), sorted, "{at} {order:?}");
+        }
+    }
+}
+
 /// `n` points at the parameters 0, 2, 4, ...
 fn spaced_points(n: usize) -> Accumulator<Obj> {
     let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
