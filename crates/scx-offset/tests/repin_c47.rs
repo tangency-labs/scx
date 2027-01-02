@@ -142,9 +142,9 @@ fn a_turned_wall_with_a_groove_beside_its_top_moves_in() {
             for _ in 0..80 {
                 let mid = 0.5 * (lo + hi);
                 if moved(mid)[1] < z {
-                    lo = mid
+                    lo = mid;
                 } else {
-                    hi = mid
+                    hi = mid;
                 }
             }
             0.5 * (lo + hi)
