@@ -975,6 +975,7 @@ mod asks;
 mod balls;
 mod band;
 mod beside;
+mod bore;
 mod cone;
 mod conic_at;
 mod corner;
@@ -5666,7 +5667,10 @@ fn pair<'n, 'b: 'n>(
         }
     }
     let branches = if unsettled { Some(before) } else { None };
-    let crossed = pair.crossing(&items, branches, budget, stop)?;
+    // A whole analytic section can be bounded against the planar rim. Never
+    // use a subset left by a shared edge, a lens or an unsettled ask.
+    let whole_section = shared.is_empty() && !unsettled && !coincident && traced.is_empty();
+    let crossed = pair.crossing(&items, branches, whole_section, budget, stop)?;
     // A cap found to cross the wall its own wall touches: scored again without the stretch in
     // the lens the two walls touch over (module `necked`, row PF6397). An ask, settled or not,
     // is not read so.
@@ -5686,7 +5690,7 @@ fn pair<'n, 'b: 'n>(
             Ok(None) => crossed,
             Ok(Some(left)) => {
                 items = left;
-                pair.crossing(&items, None, budget, stop)?
+                pair.crossing(&items, None, false, budget, stop)?
             }
         }
     } else {
@@ -9678,6 +9682,7 @@ impl<'a> Pair<'a> {
         &self,
         items: &[Item<'_>],
         branches: Option<usize>,
+        whole_section: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Outcome, CheckError> {
@@ -9685,7 +9690,7 @@ impl<'a> Pair<'a> {
         let found = if scored.is_empty() {
             Outcome::Clean
         } else {
-            self.verdict(scored, budget, stop)?
+            self.verdict(scored, whole_section, budget, stop)?
         };
         Ok(match found {
             Outcome::Clean if branches.is_some() => Outcome::Open {
@@ -9706,6 +9711,7 @@ impl<'a> Pair<'a> {
     fn verdict(
         &self,
         items: &[Item<'_>],
+        whole_section: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Outcome, CheckError> {
@@ -9716,7 +9722,15 @@ impl<'a> Pair<'a> {
                 why,
             })
         };
-        match self.outside(items, budget) {
+        let clear = self.outside(items, budget).and_then(|outside| {
+            if outside || !whole_section {
+                return Ok(outside);
+            }
+            ruling::scan(budget, stop, |share| {
+                bore::at_rim(self.faces, items, self.allowed, share, stop)
+            })
+        });
+        match clear {
             Ok(true) => return Ok(Outcome::Clean),
             Ok(false) => {}
             Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
@@ -11689,7 +11703,7 @@ mod tests {
                 .map(curve)
                 .chain(edges.iter().map(edge))
                 .collect();
-            pair.crossing(&items, open.then_some(curves.len()), budget, stop)
+            pair.crossing(&items, open.then_some(curves.len()), false, budget, stop)
         }
 
         /// A crossing found on line `k`, `deep` inside.
@@ -11781,7 +11795,7 @@ mod tests {
             ..Item::on(&line, s0, s1)
         }];
         let mut budget = Budget::unlimited();
-        let out = pair.crossing(&items, None, &mut budget, &Stop::new());
+        let out = pair.crossing(&items, None, false, &mut budget, &Stop::new());
         (out.unwrap(), budget.used())
     }
 
