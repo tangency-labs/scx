@@ -52,6 +52,7 @@ use scx_brep::{Brep, Changes, Document, Draft, EdgeId, EdgeShape, FaceId, Vertex
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed, Proofs};
+use scx_num::consts::GAUSS_LEGENDRE_5;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
@@ -85,15 +86,6 @@ const MOST: usize = 513;
 /// How far (a sine) the wall may be read off square to the cap, and the rim's pieces off
 /// tangent to each other.
 const SQUARE: f64 = 1e-7;
-
-/// The five-point Gauss rule on `[-1, 1]`: place and weight.
-const GAUSS: [(f64, f64); 5] = [
-    (0.0, 0.568_888_888_888_888_9),
-    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_47),
-    (0.538_469_310_105_683_1, 0.478_628_670_499_366_47),
-    (-0.906_179_845_938_664, 0.236_926_885_056_189_08),
-    (0.906_179_845_938_664, 0.236_926_885_056_189_08),
-];
 
 /// The caller's budget and stop.
 struct Work<'a> {
@@ -197,7 +189,7 @@ impl Piece {
     /// The length from share `a` to share `b`.
     fn between(&self, a: f64, b: f64) -> f64 {
         let half = 0.5 * (b - a);
-        GAUSS
+        GAUSS_LEGENDRE_5
             .iter()
             .map(|(x, w)| w * self.speed(0.5 * (a + b) + half * x))
             .sum::<f64>()
@@ -396,7 +388,7 @@ impl Near {
     /// The circle that touches at two places `2 h` apart (over `wide`): the middle between them and its radius.
     fn circle(&self, h: f64) -> (f64, f64) {
         let t = |x: f64| poly(&self.turn, x);
-        let nodes = GAUSS.map(|(x, w)| (0.5 * h * (1.0 + x), 0.5 * h * w));
+        let nodes = GAUSS_LEGENDRE_5.map(|(x, w)| (0.5 * h * (1.0 + x), 0.5 * h * w));
         // the chord is square to the middle one of the two normals
         let off = |c: f64| -> f64 {
             let ends = t(c + h) + t(c - h);

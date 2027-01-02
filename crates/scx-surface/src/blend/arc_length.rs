@@ -38,25 +38,11 @@ use core::cmp::Ordering;
 use core::convert::Infallible;
 
 use scx_curve::Curve;
+use scx_num::consts::GAUSS_LEGENDRE_8;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_nurbs::Approach;
-
-/// The 8-point Gauss-Legendre abscissae on `[-1, 1]` (positive half; the pin's `GL_X`).
-const GL_X: [f64; 4] = [
-    0.183_434_642_495_649_8,
-    0.525_532_409_916_329,
-    0.796_666_477_413_626_7,
-    0.960_289_856_497_536_3,
-];
-/// The weights of [`GL_X`] (the pin's `GL_W`).
-const GL_W: [f64; 4] = [
-    0.362_683_783_378_362,
-    0.313_706_645_877_887_3,
-    0.222_381_034_453_374_5,
-    0.101_228_536_290_376_3,
-];
 
 /// Nodes per knot span of a NURBS curve, and over the edge for a curve with no knots (the
 /// pin's `PIECES_PER_SPAN`, `PIECES_NO_KNOTS`).
@@ -224,7 +210,8 @@ impl Source<'_> {
     fn length(&self, a: f64, b: f64) -> Option<f64> {
         let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
         let mut sum = 0.0;
-        for (x, w) in GL_X.iter().zip(GL_W) {
+        // the positive nodes, each with its mirror image
+        for &(x, w) in GAUSS_LEGENDRE_8.iter().skip(4) {
             for t in [mid - half * x, mid + half * x] {
                 // (inside the piece: one side is the other)
                 let (d1, _) = self.derivatives(t, Approach::Above)?;

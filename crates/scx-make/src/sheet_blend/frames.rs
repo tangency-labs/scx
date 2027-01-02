@@ -24,6 +24,7 @@ use std::collections::BTreeSet;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::GAUSS_LEGENDRE_5;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -36,14 +37,6 @@ use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// Pieces of an edge's interval its arc length is summed over.
 const PIECES: usize = 16;
-/// The five-point Gauss-Legendre nodes on `[-1, 1]` and their weights.
-const GAUSS: [(f64, f64); 5] = [
-    (0.0, 0.568_888_888_888_888_9),
-    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
-    (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
-    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
-    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
-];
 /// Bisection steps placing a station within a piece: the piece's interval halved to below
 /// one rounding of it.
 const BISECTIONS: usize = 60;
@@ -919,7 +912,7 @@ fn piece_lengths(curve: &Curve, interval: Extent1d, backwards: bool) -> [f64; PI
 /// The arc length from `a` to `b` (either order), by the five-point Gauss rule.
 fn arc(curve: &Curve, a: f64, b: f64) -> f64 {
     let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-    let sum: f64 = GAUSS
+    let sum: f64 = GAUSS_LEGENDRE_5
         .iter()
         .map(|&(x, w)| w * curve.jet::<1>(m + h * x, Approach::Above).d[0].length())
         .sum();

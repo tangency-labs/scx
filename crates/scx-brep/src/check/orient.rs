@@ -41,6 +41,7 @@ use std::collections::BTreeMap;
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2};
 use scx_num::certified::gamma;
+use scx_num::consts::{GAUSS_LEGENDRE_2, GAUSS_LEGENDRE_4, GAUSS_LEGENDRE_6, GAUSS_LEGENDRE_10};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Hull3d;
 use scx_num::frame::{Frame, Sense};
@@ -59,43 +60,18 @@ use crate::id::{RegionId, ShellId};
 use crate::record::{EdgeShape, FaceRecord, FaceSide, UseGeom};
 use crate::tables::Tables;
 
-type Half = &'static [(f64, f64)];
+/// A Gauss rule of an even number of points on `[-1, 1]`: its nodes, ascending, and weights.
+type Nodes = &'static [(f64, f64)];
 
-/// A Gauss rule, by its half.
+/// A Gauss rule, read by its positive half ([`gauss`]).
 #[derive(Clone, Copy)]
-struct Rule(Half);
-
-/// The 2-point Gauss-Legendre rule on `[-1, 1]`, as its nonnegative node and weight.
-const GAUSS2: Half = &[(0.577_350_269_189_625_8, 1.0)];
-
-/// The 4-point Gauss-Legendre rule on `[-1, 1]`, as its nonnegative nodes and weights (the
-/// rule is symmetric).
-const GAUSS4: Half = &[
-    (0.339_981_043_584_856_26, 0.652_145_154_862_546_1),
-    (0.861_136_311_594_052_6, 0.347_854_845_137_453_86),
-];
-
-/// The 6-point rule, the same way.
-const GAUSS6: Half = &[
-    (0.238_619_186_083_196_9, 0.467_913_934_572_691),
-    (0.661_209_386_466_264_5, 0.360_761_573_048_138_6),
-    (0.932_469_514_203_152_1, 0.171_324_492_379_170_35),
-];
-
-/// The 10-point rule, the same way.
-const GAUSS10: Half = &[
-    (0.148_874_338_981_631_2, 0.295_524_224_714_752_87),
-    (0.433_395_394_129_247_2, 0.269_266_719_309_996_35),
-    (0.679_409_568_299_024_4, 0.219_086_362_515_982_04),
-    (0.865_063_366_688_984_5, 0.149_451_349_150_580_6),
-    (0.973_906_528_517_171_7, 0.066_671_344_308_688_14),
-];
+struct Rule(Nodes);
 
 /// How hard a try is: the pair of rules (the second's value is kept, their difference is its
 /// error) and how finely the integrals are cut.
 #[derive(Clone, Copy)]
 struct Level {
-    rules: [Half; 2],
+    rules: [Nodes; 2],
     /// A multiplier on the pieces of a face's analytic arcs and net groups.
     split: usize,
     /// The most pieces a net's span run is grouped into.
@@ -111,28 +87,28 @@ struct Level {
 /// the cheap one a body of simple faces and a clear volume passes on.
 const LEVELS: [Level; 5] = [
     Level {
-        rules: [GAUSS2, GAUSS4],
+        rules: [&GAUSS_LEGENDRE_2, &GAUSS_LEGENDRE_4],
         split: 1,
         groups: 2,
         curve_parts: 2,
         knots: 0,
     },
     Level {
-        rules: [GAUSS4, GAUSS6],
+        rules: [&GAUSS_LEGENDRE_4, &GAUSS_LEGENDRE_6],
         split: 1,
         groups: 6,
         curve_parts: 8,
         knots: 0,
     },
     Level {
-        rules: [GAUSS6, GAUSS10],
+        rules: [&GAUSS_LEGENDRE_6, &GAUSS_LEGENDRE_10],
         split: 4,
         groups: 6,
         curve_parts: 32,
         knots: 0,
     },
     Level {
-        rules: [GAUSS6, GAUSS10],
+        rules: [&GAUSS_LEGENDRE_6, &GAUSS_LEGENDRE_10],
         split: 16,
         groups: 6,
         curve_parts: 128,
@@ -143,7 +119,7 @@ const LEVELS: [Level; 5] = [
     // the knots inside it too, so no face is read more coarsely than there. perf: only a shell that
     // every level above leaves undecided and with a net that has such knots gets here ([`volume_of`]).
     Level {
-        rules: [GAUSS6, GAUSS10],
+        rules: [&GAUSS_LEGENDRE_6, &GAUSS_LEGENDRE_10],
         split: 16,
         groups: 6,
         curve_parts: 128,
@@ -1592,7 +1568,9 @@ fn edge_panels(curve: &Curve, lo: f64, hi: f64, level: Level) -> Vec<(f64, f64)>
 fn gauss(rule: Rule, a: f64, b: f64, mut g: impl FnMut(f64) -> Option<f64>) -> Option<f64> {
     let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
     let mut sum = 0.0;
-    for &(x, w) in rule.0 {
+    // the rule is symmetric: each positive node with its mirror image
+    let (_, positive) = rule.0.split_at(rule.0.len() / 2);
+    for &(x, w) in positive {
         sum += w * (g(mid - half * x)? + g(mid + half * x)?);
     }
     Some(sum * half)
@@ -2654,7 +2632,7 @@ mod tests {
         let c = Vec3::new(0.5, 20.0, 3.0);
         let mut want = 0.0;
         for w in spans.windows(2) {
-            want += gauss(Rule(GAUSS4), w[0], w[1], |v| {
+            want += gauss(Rule(&GAUSS_LEGENDRE_4), w[0], w[1], |v| {
                 let jet = surface.jet::<1>(Point2::new(0.5, v), [Approach::Above; 2]);
                 let normal = jet.get(1, 0)?.cross(jet.get(0, 1)?);
                 Some((jet.point() - c).dot(normal))

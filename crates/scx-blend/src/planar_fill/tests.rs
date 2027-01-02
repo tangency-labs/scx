@@ -492,8 +492,8 @@ fn the_minimum_variation_fill_takes_the_least_degree_that_passes() {
     }
 }
 
-/// The fill of the step's corner keeps every bit it had before degrees past 6 were tried: a digest
-/// of its nets, taken on the fill of degree 6 alone.
+/// The fill of the step's corner keeps its bits: a digest of its nets. Trying degrees past 6 left
+/// it as it was; the Gauss-Legendre rule of scx-num then moved its control points by at most 2e-15.
 #[test]
 fn the_minimum_variation_fill_of_degree_6_keeps_its_bits() {
     let fill = worked(|w| mvs_fill_g2(&step_corner(), Point3::ORIGIN, APPROX, w)).unwrap();
@@ -501,7 +501,7 @@ fn the_minimum_variation_fill_of_degree_6_keeps_its_bits() {
     let digest = nets.fold(0_u64, |h, x| {
         (h.rotate_left(5) ^ x.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95)
     });
-    assert_eq!(digest, 0xf706_f084_7792_1775, "{digest:#x}");
+    assert_eq!(digest, 0x553c_a86f_dc85_2616, "{digest:#x}");
 }
 
 /// The round the corner is read from does not choose the degree: each of the six starts has the
