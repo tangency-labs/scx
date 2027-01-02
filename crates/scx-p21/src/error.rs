@@ -564,8 +564,10 @@ impl Unwritable {
 pub enum NoPart42Form {
     /// A point or direction of a 2D parameter space whose z is not 0.
     OffParameterPlane,
-    /// A vector whose components have different unit factors, as one read in a parameter
-    /// space with an angle on one axis and a length on the other.
+    /// A vector whose own [`scale`](crate::part42::geom::Vector::scale) differs between the
+    /// components that count, as one read in a parameter space with an angle on one axis and a length
+    /// on the other. A parameter space in two units is no reason by itself: a vector of one scale
+    /// is written there, a slanting one too.
     MixedUnitVector,
     /// A conic in a parameter space whose two numbers are in different units in the file, as an angle
     /// and a length in inches. In millimetres and radians both count as they are.

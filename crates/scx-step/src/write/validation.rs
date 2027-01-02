@@ -9,10 +9,12 @@
 //! `PRODUCT_DEFINITION_SHAPE`, with a `PROPERTY_DEFINITION_REPRESENTATION` to a
 //! `REPRESENTATION` of one `MEASURE_REPRESENTATION_ITEM` (`volume measure`, `surface area
 //! measure`) or one `CARTESIAN_POINT` (`centre point`) for its solids, and of `independent surface
-//! area measure` and `surface centre point` for its sheets. The measures are in cubic and square
-//! millimetres, each a `DERIVED_UNIT` of the context's millimetre (a `VOLUME_UNIT` or
-//! `AREA_UNIT`), as the recommended practice spells them; the centroid is in the context's
-//! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
+//! area measure` and `surface centre point` for its sheets. A caller gives the
+//! figures in millimetres, square and cubic. In the file they are in the length unit it is written in
+//! ([`WriteOptions::length_unit`](super::WriteOptions::length_unit)): each measure in a `DERIVED_UNIT`
+//! of the context's length unit (a `VOLUME_UNIT` or `AREA_UNIT`), as the recommended practice
+//! spells them, and the centroid in that length unit, like every coordinate.
+//! [`crate::validation::read`] reads them back in millimetres.
 //!
 //! The part's box is the two `bounding box corner point`s of one representation, in the same
 //! context (the practice's section 4.11): the tight box of its bodies, by the values their points
