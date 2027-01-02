@@ -44,7 +44,7 @@ use scx_surface::Surface;
 use crate::body::{BodyCells, Seed};
 use crate::brep::Brep;
 use crate::cells::FaceCells;
-use crate::changes::{Changes, LineageError, Log, Operand, Origin, Tracked};
+use crate::changes::{Changes, LineageError, Log, Operand, Origin, Tracked, heard};
 use crate::check;
 use crate::document::Document;
 use crate::error::{Absent, TableFull};
@@ -1109,6 +1109,49 @@ impl Draft {
         let origins = self.log.resolve(origin);
         self.log.derive(entity, origins);
         Ok(())
+    }
+
+    /// Records that the new entities `made` are parts taken off `from`, which may have taken others in by
+    /// merges: each of its origins, its own id among them where the draft started with it, goes to those
+    /// of the parts that `holds` it. What it took in stays with it where `holds` says so of it too, or of
+    /// none of them: no origin is lost, and none is added that `from` did not have.
+    /// [`Draft::derive`] would name every one of them on each part, and leave them all on `from`.
+    ///
+    /// `charge` comes before the work, for the caller to pay for it and poll its stop: a unit for each
+    /// part, for each origin asked of each of them and of `from`, and for each merge that is followed. It
+    /// is asked for 0 units after each 64 looks that are paid for, and before anything is recorded, so that
+    /// a stop is heard there too.
+    ///
+    /// The inner result is [`LineageError::NotCreated`] when one of `made` is not live or the draft started
+    /// with it, and [`LineageError::UnknownOrigin`] when the draft does not hold `from`. Nothing is recorded
+    /// then.
+    ///
+    /// # Errors
+    ///
+    /// What `charge` answers; nothing is recorded then.
+    pub fn derive_parts<I: Tracked, E>(
+        &mut self,
+        from: I,
+        made: &[I],
+        mut holds: impl FnMut(Origin, I) -> bool,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Result<(), LineageError>, E> {
+        if !self.holds(from.into()) {
+            let origin = from.origin();
+            return Ok(Err(LineageError::UnknownOrigin { origin }));
+        }
+        charge(u64::try_from(made.len()).unwrap_or(u64::MAX))?;
+        let parts: Vec<Entity> = made.iter().map(|&i| i.into()).collect();
+        let mut looks = 0;
+        for &entity in &parts {
+            heard(&mut looks, &mut charge)?;
+            if self.log.started_with(entity) || !self.holds(entity) {
+                return Ok(Err(LineageError::NotCreated { entity }));
+            }
+        }
+        let holds = |o: Origin, e: Entity| I::of(e).is_some_and(|i| holds(o, i));
+        self.log.parted(from.into(), &parts, holds, charge)?;
+        Ok(Ok(()))
     }
 
     /// Records that `operand`'s `entity` lies on `onto`, which takes its place.

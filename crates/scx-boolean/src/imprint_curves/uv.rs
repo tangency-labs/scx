@@ -1648,7 +1648,7 @@ const SPANS: usize = 1 << 14;
 /// chart tells its own ([`OnChart::spans_over`](scx_curve::OnChart::spans_over)): it reads its 3-D
 /// curve over the range its parameter's shift is taken back to, rounded outward, which far along the
 /// parameter holds thousands of knots that are one number with an end of `r`, or with a point.
-fn spans_read(c: &Curve2, r: [f64; 2]) -> usize {
+pub(crate) fn spans_read(c: &Curve2, r: [f64; 2]) -> usize {
     match c {
         Curve2::OnChart(o) => o.spans_over(r[0], r[1]),
         _ => 1 + knots_in(c, r).len(),

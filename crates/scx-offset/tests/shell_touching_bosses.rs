@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Shells of a plate with round bosses that touch along an upright line (row `PF12548`, issue #3229).
 //!
-//! The join closes the crevice beside the touch, so the bosses hang together by a neck and their tops
-//! are one face. Inside the walls the bosses stand apart: the hollow has a round of its own in each, and
+//! The join closes the crevice beside the touch, so the bosses hang together by a neck, and their tops
+//! share a short edge at its end (#3608; one face before). Inside the walls the bosses stand apart: the hollow has a round of its own in each, and
 //! each round ends the wall under its boss's top. One top that was left where it was took the hollow
 //! through that lid, and the full check has nothing to say about a boss without a lid. So the volumes are
 //! worked out here by hand, and the lids are counted.
@@ -196,12 +196,12 @@ fn a_bore_or_a_post_in_a_touching_boss_costs_no_lid() {
     }
 }
 
-/// The shared top and both walls moved in one call: both pieces of the top go down.
+/// Both tops and both walls moved in one call: the tops go down as the walls part.
 #[test]
-fn a_shared_top_goes_down_whole_as_its_walls_part() {
+fn both_tops_go_down_as_their_walls_part() {
     let b = part(&[(-8.0, 8.0), (8.0, 8.0)], 0.0);
     let tops = level(&b, TOP);
-    assert_eq!(tops.len(), 1);
+    assert_eq!(tops.len(), 2);
     let round = b
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
