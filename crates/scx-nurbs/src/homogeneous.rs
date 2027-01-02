@@ -61,6 +61,7 @@ fn shift_near_one(x: f64) -> i64 {
 /// at the same parameters, where every weight is one number. `None` where the weights differ or
 /// there are none, where the one is not above 0 and finite, which no curve has, and where there are
 /// not as many products as points: what has no partner would be left out of the distance.
+/// The count of the weights is not compared: one weight alone stands for every point.
 ///
 /// The common weight `w` cancels algebraically, but the products are rounded: a point is the
 /// average, by the basis, of `weighted[i] / w`, so it lies within the largest distance of one of
