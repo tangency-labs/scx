@@ -160,16 +160,20 @@ fn refused(name: &str, b: &Brep, f: &[FaceId], way: Vec3, d: f64) {
 
 /// `b` with the surfaces of the faces that `take` picks given as nets.
 fn on_nets(b: &Brep, take: fn(&Surface) -> bool) -> Brep {
-    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
     let taken = b.faces().filter(|f| take(f.surface()));
-    let faces: Vec<FaceId> = taken.map(scx_brep::Face::id).collect();
+    nets_at(b, &taken.map(scx_brep::Face::id).collect::<Vec<_>>())
+}
+
+/// `b` with the surfaces of `faces` given as nets.
+fn nets_at(b: &Brep, faces: &[FaceId]) -> Brep {
+    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
     let mut d = b.edit();
-    for &f in &faces {
+    for &f in faces {
         let face = b.face(f).unwrap();
         let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
         d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(net));
     }
-    for &f in &faces {
+    for &f in faces {
         d.write_pcurves_fitting(f, &doc, Proofs::Prove, &mut budget, &stop)
             .unwrap();
     }
@@ -285,6 +289,57 @@ fn a_parted_round_goes_with_the_floor_it_lies_before() {
             }
         }
     }
+}
+
+/// The same with either floor, both or none given as a net.
+#[test]
+fn a_floor_on_a_net_has_its_own_round_too() {
+    let z = 10.0;
+    for through in [true, false] {
+        let plain = two_floors([z, z], through);
+        for nets in [&[][..], &[3.0], &[37.0], &[3.0, 37.0]] {
+            let faces: Vec<FaceId> = nets.iter().map(|&x| face_at(&plain, [x, 3.0, z])).collect();
+            let was = nets_at(&plain, &faces);
+            for (x, what) in [(3.0, "left"), (37.0, "right")] {
+                let f = face_at(&was, [x, 3.0, z]);
+                let name = format!("{what}, nets {nets:?}");
+                for d in [0.5, -0.5] {
+                    if through {
+                        let to = if x < 20.0 { [z + d, z] } else { [z, z + d] };
+                        goes(&name, &was, &[f], UP, d, &two_floors(to, true));
+                    } else {
+                        refused(&name, &was, &[f], UP, d);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An island in the groove that stays, nearer than the floor to a part of the line the round lost, wherever along
+/// it: not told whose the round is. An island lower than the floor changes nothing.
+#[test]
+fn an_island_beside_the_lost_line_is_seen_wherever_it_stands() {
+    let with = |z: f64, x: f64, y: [f64; 2]| {
+        let island = block([x, y[0], 0.0], [1.0, y[1] - y[0], 10.0]);
+        union(&groove(z), &island)
+    };
+    for x in [1.0, 4.5, 8.0, 9.7, 13.3, 18.0, 19.5, 23.1, 29.9, 31.0, 36.5] {
+        let was = with(10.0, x, [16.0, 17.0]);
+        let f = face_at(&was, [3.0, 3.0, 10.0]);
+        let island = face_at(&was, [x + 0.5, 16.5, 10.0]);
+        for nets in [&[][..], &[f], &[island], &[f, island]] {
+            let was = nets_at(&was, nets);
+            for d in [0.5, -0.5] {
+                refused(&format!("island at {x}, nets {nets:?}"), &was, &[f], UP, d);
+            }
+        }
+    }
+    // one whose top is under the floor's level is no rival
+    let was = union(&groove(10.0), &block([8.0, 15.2, 0.0], [4.0, 1.8, 9.0]));
+    let to = union(&groove(10.5), &block([8.0, 15.2, 0.0], [4.0, 1.8, 9.0]));
+    let f = face_at(&was, [3.0, 3.0, 10.0]);
+    goes("island below", &was, &[f], UP, 0.5, &to);
 }
 
 /// A piece that has lost the strip at its wall too rests on nothing it could slide along: refused by name. So are two

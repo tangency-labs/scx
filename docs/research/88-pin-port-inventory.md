@@ -182732,7 +182732,8 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   from above along its lowest line, with the material outside it, in the same solid, on one side of that line, no edge of its own on a face at
   that level, no stored blend. Such a piece is put with the other foot rounds and slides along its wall. The direct edit and the
   face offset ask the same reading first, as their own route lifts a face off its neighbours and never saw the piece.
-- **Whose it is.** With another face at the same level left where it is, the piece goes with the nearer one. Where one place is nearer the
+- **Whose it is.** With another face at the same level left where it is, drawn as a plane or as a net, the piece goes with the one that is
+  nearer all along the line it lost. The line is halved until the two distances, which change no faster than the way along it, tell. Where one place is nearer the
   one and another place nearer the other, or both are as near, the move of one is refused (`TouchesBlend`).
 - **Refused by name too.** A piece whose strip at the wall is gone as well, with no other piece of the same round that goes; and faces offset
   by unlike distances with such a piece beside one.

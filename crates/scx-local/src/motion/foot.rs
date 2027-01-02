@@ -167,7 +167,7 @@ pub(super) fn foot(
         resting.extend(across.stay);
         rounds.insert(r);
     }
-    let mut alone = Vec::new();
+    let mut alone = BTreeSet::new();
     for l in loose::loose(&mut at, moved, &near)? {
         let (m, r) = (l.on, l.round);
         let (Surface::Plane(p), Some(out)) = (at.surface(m)?, out_side(at.body, m)?) else {
@@ -184,7 +184,7 @@ pub(super) fn foot(
             asks.walls.extend(across.slid);
             resting.extend(across.stay);
         } else {
-            alone.push(r);
+            alone.insert(r);
         }
     }
     if rounds.is_empty() {
@@ -704,7 +704,7 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
         &mut self,
         r: FaceId,
         rounds: &BTreeSet<FaceId>,
-        alone: &[FaceId],
+        alone: &BTreeSet<FaceId>,
     ) -> Result<bool, LocalError> {
         let Some(over) = self.body.bounding_box() else {
             return Ok(false);
