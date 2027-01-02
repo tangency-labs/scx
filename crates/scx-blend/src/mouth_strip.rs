@@ -152,7 +152,7 @@ fn at_mouth(
             let mut met = (false, None);
             for g in u.edge().fins().map(|x| x.face) {
                 met.0 |= g == f;
-                met.1 = met.1.or(supports.get(&g).copied());
+                met.1 = met.1.or_else(|| supports.get(&g).copied());
             }
             round.push(met);
         }
