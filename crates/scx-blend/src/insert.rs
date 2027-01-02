@@ -1474,6 +1474,15 @@ pub enum InsertError {
         /// The two edges.
         edges: [EdgeId; 2],
     },
+    /// Two rounds of unlike sizes use up a flat and roll past the far edge of a face beside it, and one of them
+    /// is wider than that face by itself. By hand they are one round of the larger size, which is not built
+    /// there (row `PF14577`).
+    FlatPast {
+        /// The flat.
+        face: FaceId,
+        /// The two edges, the larger round's first.
+        edges: [EdgeId; 2],
+    },
     /// Whether the step face at a round's end, a net, stays on the end cap's plane is not decided,
     /// so neither is whether the cap would cover it (row `PF7720`).
     StepFace {
@@ -2468,6 +2477,7 @@ impl InsertError {
             | Self::StepFace { .. }
             | Self::SeamFeet { .. }
             | Self::FlatTouch { .. }
+            | Self::FlatPast { .. }
             | Self::RingBetween { .. }
             | Self::AtPole { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
@@ -2725,6 +2735,7 @@ impl InsertError {
             Self::SeamFeet { .. } => "blend_seam_feet",
             Self::RingBetween { .. } => "blend_ring_between",
             Self::FlatTouch { .. } => "blend_flat_touch",
+            Self::FlatPast { .. } => "blend_flat_past",
             Self::RollRefused { .. } => "blend_roll_refused",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
@@ -3271,6 +3282,10 @@ impl fmt::Display for InsertError {
             Self::RingBetween { .. } => write!(
                 f,
                 "the blend leaves a ring wider than the resolution, and two seams end on it nearer to each other than that (row PF11782)"
+            ),
+            Self::FlatPast { .. } => write!(
+                f,
+                "two rounds of unlike sizes use up the flat between their edges, and one of them is wider than the face beside its own edge: one round of the larger size belongs there, which is not built (row PF14577)"
             ),
             Self::FlatTouch { .. } => write!(
                 f,
@@ -9337,6 +9352,33 @@ fn blend_beside(
             corners,
         ));
     }
+    // two unlike rounds that use up a flat and roll past the far edge of a face beside it (row `PF14577`),
+    // read on the blend's budget whether or not they are one corner
+    if opts.edge_overflow == crate::EdgeOverflow::RollPast {
+        let mut own = cx.budget();
+        let resolution = cx.doc.resolution();
+        let found =
+            crate::flat_corner::over_far_edge(body, asks, opts, resolution, &mut own, cx.stop);
+        let spent = own.used();
+        let found = found.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+        return after_spending(spent, cx, |cx| match found {
+            Some(found) => flat_corner(body, asks, &found, cx, |healed, on, cx| {
+                blend_asked(healed, on, opts, earlier, cx)
+            }),
+            None => blend_flat(body, asks, opts, earlier, cx),
+        });
+    }
+    blend_flat(body, asks, opts, earlier, cx)
+}
+
+/// [`blend_beside`] past its readings of what stands beside the picks.
+fn blend_flat(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
     // `PF3962`), decided from closed forms before anything is read
     if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution())? {
@@ -51430,7 +51472,9 @@ impl scx_brep::Located for InsertError {
                 [arc.loci(), across.loci(), at.loci()].concat()
             }
             Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
-            Self::FlatTouch { face, edges } => [face.loci(), edges.loci()].concat(),
+            Self::FlatTouch { face, edges } | Self::FlatPast { face, edges } => {
+                [face.loci(), edges.loci()].concat()
+            }
             Self::RailsCross { vertex, edges, .. }
             | Self::MixedRounds { vertex, edges, .. }
             | Self::MixedOfFourEdges { vertex, edges, .. } => {
@@ -51677,7 +51721,9 @@ impl InsertError {
             | Self::RailEnd { vertex, .. }
             | Self::MixedSetback { vertex, .. } => vertex.loci(),
             Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
-            Self::FlatTouch { face, edges } => [face.loci(), edges.loci()].concat(),
+            Self::FlatTouch { face, edges } | Self::FlatPast { face, edges } => {
+                [face.loci(), edges.loci()].concat()
+            }
             Self::RailsCross { vertex, edges, .. }
             | Self::MixedRounds { vertex, edges, .. }
             | Self::MixedOfFourEdges { vertex, edges, .. } => {
@@ -55847,6 +55893,10 @@ mod fit_named {
                     edge,
                 },
                 InsertError::FlatTouch {
+                    face,
+                    edges: [edge; 2],
+                },
+                InsertError::FlatPast {
                     face,
                     edges: [edge; 2],
                 },
