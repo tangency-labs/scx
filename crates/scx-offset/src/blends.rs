@@ -3667,7 +3667,7 @@ pub(crate) fn moved_prepared(
 
 /// [`extended`] on the blends `carried`, `prepare` (if any) run before the move. A round behind
 /// one of them that its sharp corner passes comes off first and goes back last ([`behind`]), and so
-/// does a post's foot blend that runs out over one ([`over`]).
+/// does the blend at a post's foot or a hole's mouth that runs out over one ([`over`]).
 fn carried_offset(
     body: &Brep,
     own: &OwnSurfaces,
@@ -3682,9 +3682,9 @@ fn carried_offset(
     let mut last = behind::passed(body, &carried, &asked, open, cx)?;
     let mut foot = None;
     if matches!(offsetting, Offsetting::Faces) {
-        let (feet, reached) = over::feet(body, &carried, &asked, open, cx)?;
-        foot = reached;
-        last.extend(feet);
+        let over = over::feet(body, &carried, &asked, open, cx)?;
+        foot = over.hangs;
+        last.extend(over.blends);
     }
     if last.is_empty() {
         return carried_through(body, own, asks, carried, offsetting, prepare, cx);

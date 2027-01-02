@@ -1212,20 +1212,20 @@ fn take_off(
         && !carried.is_empty()
     {
         let by = cx.metered(&mut budget, |cx| asked(faces, levels, cx))?;
-        let (feet, hangs) = cx.metered(&mut budget, |cx| {
+        let found = cx.metered(&mut budget, |cx| {
             super::over::feet(body, &carried, &by, &BTreeSet::new(), cx)
         })?;
-        if let Some(foot) = feet.first().map(|c| c.face) {
+        if let Some(first) = found.blends.first().map(|c| c.face) {
             // perf: the rounds are read again on the body without the feet, and the feet cost a second
             // removal and a second reblend, as in the face offset.
             let mut over = cx.metered(&mut budget, |cx| {
-                super::Aside::over(body, &OwnSurfaces::new(), feet, hangs, cx)
+                super::Aside::over(body, &OwnSurfaces::new(), found.blends, found.hangs, cx)
             })?;
             over.settle(mark, cx);
             let turn = cx.metered(&mut budget, |cx| {
                 take_off(over.body(), faces, chamfers, stays, None, cx)
             })?;
-            let mut turn = turn.ok_or_else(|| unsupported(foot, BlendWhy::Chain))?;
+            let mut turn = turn.ok_or_else(|| unsupported(first, BlendWhy::Chain))?;
             turn.over = Some(over);
             return Ok(Some(turn));
         }
@@ -1601,10 +1601,10 @@ impl Turn {
     ) -> Result<bool, OffsetError> {
         let mut budget = cx.budget();
         let by = cx.metered(&mut budget, |cx| asked(faces, levels, cx))?;
-        let (_, hangs) = cx.metered(&mut budget, |cx| {
+        let over = cx.metered(&mut budget, |cx| {
             super::over::feet(body, &self.carried, &by, &BTreeSet::new(), cx)
         })?;
-        Ok(hangs.is_some())
+        Ok(over.reached)
     }
 }
 

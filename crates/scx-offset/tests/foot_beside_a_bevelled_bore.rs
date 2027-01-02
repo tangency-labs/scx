@@ -203,6 +203,8 @@ fn a_side_moves_beside_either_strip() {
         (None, Chamfer(0.4)),
         (Round(0.8), Chamfer(0.4)),
         (Chamfer(0.8), Chamfer(0.4)),
+        (None, Round(0.4)),
+        (Round(0.8), Round(0.4)),
     ] {
         let plate = Plate {
             foot,
@@ -216,8 +218,8 @@ fn a_side_moves_beside_either_strip() {
     }
 }
 
-/// A round at the mouth stands inside the corner's box as the chamfer does, and ends on the corner round
-/// as it does.
+/// A round at the mouth stands inside the corner's box as the chamfer does. Where the corner comes to lie
+/// over it, it comes off first and is cut by the corner as it goes back (#4963).
 #[test]
 fn a_side_moves_beside_a_rounded_mouth() {
     let plate = Plate {
@@ -225,8 +227,9 @@ fn a_side_moves_beside_a_rounded_mouth() {
         ..CLOSE
     };
     let b = plate.made();
-    for d in [-0.1022, -0.2, 0.1] {
+    for d in [-0.1022, -0.2, -0.25, -0.3, -0.35, -0.4, -0.45, 0.1] {
         plate.holds(&b, d, Proofs::Sample);
+        plate.push_holds(&b, d, Proofs::Sample);
     }
 }
 
@@ -331,10 +334,16 @@ fn a_side_pushed_directly_beside_a_strip_over_its_corner_round() {
 /// A boss's foot and a hole's mouth over the same corner round.
 #[test]
 fn a_side_pushed_directly_beside_two_strips_over_one_round() {
-    let b = BOTH_OVER_ONE.made();
-    for d in [-0.1, 0.1] {
-        for proofs in BOTH {
-            BOTH_OVER_ONE.push_holds(&b, d, proofs);
+    for mouth in [Strip::Chamfer(0.7), Strip::Round(0.7)] {
+        let plate = Plate {
+            mouth,
+            ..BOTH_OVER_ONE
+        };
+        let b = plate.made();
+        for d in [-0.1, 0.1] {
+            for proofs in BOTH {
+                plate.push_holds(&b, d, proofs);
+            }
         }
     }
 }
