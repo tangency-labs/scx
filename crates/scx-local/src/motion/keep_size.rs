@@ -28,7 +28,7 @@ use scx_bodyq::{
 use scx_brep::op::{Cx, Done, NoChamfer, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Owed, Proofs};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -221,9 +221,9 @@ pub fn kept_their_size(
 }
 
 /// Notes on `done`, a move with `strips`, that the shape of one of them was read at places alone: that reading decided that it
-/// goes along. Nothing under [`Proofs::Sample`], which asks for no proof.
+/// goes along. Nothing under `Proofs::Sample`, which asks for no proof.
 pub fn owe_reading<K>(done: &mut Done<K>, strips: &[KeptStrip], cx: &mut Cx<'_>) {
-    if cx.settings.proofs != Proofs::Sample && strips.iter().any(|s| s.sampled) {
+    if !cx.settings.proofs.samples() && strips.iter().any(|s| s.sampled) {
         let mark = cx.scratch.owed_mark();
         cx.scratch.owe(Owed::StripShapeRead, None);
         done.settle(cx.scratch, mark);
