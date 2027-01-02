@@ -83,6 +83,64 @@ impl Default for Units {
     }
 }
 
+/// A length unit a file can be written in ([`Writer::in_unit`](crate::write::Writer::in_unit)).
+/// Millimetres are what the kernel holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LengthUnit {
+    /// The millimetre: what a file is written in unless asked otherwise.
+    #[default]
+    Millimetre,
+    /// The centimetre.
+    Centimetre,
+    /// The metre.
+    Metre,
+    /// The inch, 25.4 mm.
+    Inch,
+    /// The foot, 304.8 mm.
+    Foot,
+}
+
+impl LengthUnit {
+    /// Every unit, in the order a list shows them.
+    pub const ALL: [Self; 5] = [
+        Self::Millimetre,
+        Self::Centimetre,
+        Self::Metre,
+        Self::Inch,
+        Self::Foot,
+    ];
+
+    /// How many millimetres one of it is.
+    #[must_use]
+    pub const fn mm(self) -> f64 {
+        match self {
+            Self::Millimetre => 1.0,
+            Self::Centimetre => 10.0,
+            Self::Metre => 1000.0,
+            Self::Inch => 25.4,
+            Self::Foot => 304.8,
+        }
+    }
+
+    /// Its symbol: `mm`, `cm`, `m`, `in` or `ft`.
+    #[must_use]
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Millimetre => "mm",
+            Self::Centimetre => "cm",
+            Self::Metre => "m",
+            Self::Inch => "in",
+            Self::Foot => "ft",
+        }
+    }
+
+    /// The unit with this symbol.
+    #[must_use]
+    pub fn from_symbol(symbol: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|u| u.symbol() == symbol)
+    }
+}
+
 /// What a representation context says about one kind of unit.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Unit {

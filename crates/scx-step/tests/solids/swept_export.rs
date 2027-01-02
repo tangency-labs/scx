@@ -790,3 +790,24 @@ fn a_stop_ends_the_trial_of_a_sweep() {
     let got = write_bodies("part", &[Body::new(NAME, &body)], &opts, &mut cx);
     assert!(matches!(got, Err(WriteError::Cancelled)), "{got:?}");
 }
+
+/// A swept face and its depth are in the file's unit: a plate of 10 by 20 by 30 with a hole of
+/// radius 3.
+#[test]
+fn a_sweep_follows_the_unit_of_the_file() {
+    for place in [PLAIN, TURNED] {
+        let mut d = Draft::new(place);
+        let corners = [[0., 0.], [10., 0.], [10., 20.], [0., 20.]];
+        let sides = [0, 1, 2, 3].map(|i| (d.side(corners[i], corners[(i + 1) % 4]), true));
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+        let circle = d.circle([5., 10.], 3.);
+        let hole = d.boundary("BOUNDARY_CURVE", &[(circle, false)]);
+        let area = d.area(&[hole, outer]);
+        let records = place.records() + &d.extruded(EXTRUDED, area, UP, 30.);
+        let (body, sweep) = supplied(&part(Unit::Mm, "#40", &records));
+        let volume = 30. * (200. - 9. * PI);
+        export::in_each_unit(&body, volume, "plate", |o| {
+            o.with_sweep(0, 0, sweep.clone())
+        });
+    }
+}

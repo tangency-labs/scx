@@ -1,6 +1,8 @@
 // Written for solidcorex (docs/research/100-step-pmi.md, slice 20). Apache-2.0.
 //! How a dimension's numbers are shown: the digits of RP 4.1 §5.4 and the unit they count in.
 
+use scx_p21::units::LengthUnit;
+
 use super::losses::trimmed;
 
 /// A unit a number is shown in, other than the millimetre and the radian the records hold.
@@ -25,6 +27,17 @@ impl Unit {
         Self::Foot,
         Self::Degree,
     ];
+
+    /// The length unit `file`; none for the millimetre.
+    pub(crate) const fn of(file: LengthUnit) -> Option<Self> {
+        match file {
+            LengthUnit::Millimetre => None,
+            LengthUnit::Centimetre => Some(Self::Centimetre),
+            LengthUnit::Metre => Some(Self::Metre),
+            LengthUnit::Inch => Some(Self::Inch),
+            LengthUnit::Foot => Some(Self::Foot),
+        }
+    }
 
     /// How many millimetres, or radians, one of it is.
     #[must_use]

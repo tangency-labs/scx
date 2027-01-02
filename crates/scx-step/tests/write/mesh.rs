@@ -16,7 +16,7 @@ use scx_tess::{TessSpec, face_id, tessellate};
 use super::*;
 
 /// The mesh of `body` within `chord`, as body `at` of the first part.
-fn mesh_of(body: &Brep, chord: f64, at: usize) -> Mesh {
+pub(super) fn mesh_of(body: &Brep, chord: f64, at: usize) -> Mesh {
     let spec = TessSpec::new(mm(chord), doc().resolution()).unwrap();
     let m = tessellate(body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
     let faces = m.face_of.into_iter().map(face_id);

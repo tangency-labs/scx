@@ -19,8 +19,8 @@ use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
 use super::error::{AttributeCause, WriteError};
-use super::validation::derived;
-use super::{Omitted, Part, r, refs, s};
+use super::validation::power;
+use super::{Omitted, Part, millimetre, r, refs, s};
 use crate::attributes::{
     self, MAX_ELEMENTS, MAX_EXPONENT, Measure, QUANTITIES, Quantity, Unit, Value, dimension_of,
 };
@@ -418,19 +418,19 @@ pub(super) struct Attributes {
     states: bool,
     /// The representation context.
     ctx: u64,
-    /// The millimetre and the radian of the context.
-    mm: u64,
+    /// The length unit and the radian of the context.
+    length: u64,
     rad: u64,
     /// Each part's numbers, by its index.
     counts: BTreeMap<usize, AttributeCounts>,
 }
 
 impl Attributes {
-    pub(super) const fn new(states: bool, ctx: u64, mm: u64, rad: u64) -> Self {
+    pub(super) const fn new(states: bool, ctx: u64, length: u64, rad: u64) -> Self {
         Self {
             states,
             ctx,
-            mm,
+            length,
             rad,
             counts: BTreeMap::new(),
         }
@@ -588,11 +588,11 @@ impl Attributes {
                 )
             }
             Value::Measure(m) => {
-                let unit = self.unit(w, m)?;
+                let (value, unit) = self.measured(w, m)?;
                 let measure = stated(&m.quantity).map_or("NUMERIC_MEASURE", |k| k.measure);
                 (
                     "MEASURE_REPRESENTATION_ITEM",
-                    vec![Param::typed(measure, Param::Real(m.value)), r(unit)],
+                    vec![Param::typed(measure, Param::Real(value)), r(unit)],
                 )
             }
         };
@@ -600,13 +600,42 @@ impl Attributes {
         w.add_distinct(Instance::simple(kind, p))
     }
 
-    /// The unit of `m`, shared by the file's measures.
-    fn unit(&self, w: &mut Writer, m: &Measure) -> Result<u64, P21Error> {
+    /// The number of `m` in the file and its unit. A length, an area and a volume follow the file's
+    /// length unit. A plain number keeps the millimetre a caller gave it: that is a name there, and is
+    /// read back as one.
+    fn measured(&self, w: &mut Writer, m: &Measure) -> Result<(f64, u64), P21Error> {
+        let plain = in_any_unit(&m.quantity);
+        let value = match &m.unit {
+            _ if plain => m.value,
+            Unit::Millimetre => w.length(m.value),
+            Unit::SquareMillimetre => w.area(m.value),
+            Unit::CubicMillimetre => w.volume(m.value),
+            _ => m.value,
+        };
+        Ok((value, self.unit(w, m, plain)?))
+    }
+
+    /// The unit of `m`, shared by the file's measures; `plain`: as it is named, whatever the file's
+    /// length unit is.
+    fn unit(&self, w: &mut Writer, m: &Measure, plain: bool) -> Result<u64, P21Error> {
+        let length = |w: &mut Writer| {
+            if plain {
+                millimetre(w)
+            } else {
+                Ok(self.length)
+            }
+        };
         let name = match &m.unit {
-            Unit::Millimetre => return Ok(self.mm),
+            Unit::Millimetre => return length(w),
             Unit::Radian => return Ok(self.rad),
-            Unit::SquareMillimetre => return derived(w, "AREA_UNIT", 2.0),
-            Unit::CubicMillimetre => return derived(w, "VOLUME_UNIT", 3.0),
+            Unit::SquareMillimetre => {
+                let length = length(w)?;
+                return power(w, length, "AREA_UNIT", 2.0);
+            }
+            Unit::CubicMillimetre => {
+                let length = length(w)?;
+                return power(w, length, "VOLUME_UNIT", 3.0);
+            }
             Unit::Gram => return si_unit(w, ("MASS_UNIT", None, "GRAM")),
             Unit::Second => return si_unit(w, ("TIME_UNIT", None, "SECOND")),
             Unit::Named(name) => &**name,

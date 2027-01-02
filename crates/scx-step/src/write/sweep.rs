@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use scx_num::budget::Budget;
 
-use super::{Body, Cx, Exchange, Header, Instance, Param, Solid, WriteError, Writer};
+use super::{Body, Cx, Exchange, Header, Instance, LengthUnit, Param, Solid, WriteError, Writer};
 use super::{nets, p42, r, s, topology};
 use crate::{Resolved, SourceSolid, solids};
 use digits::Digits;
@@ -63,7 +63,10 @@ pub(super) fn record(
     let (kind, along, size) = match source.solid {
         Solid::Extruded {
             direction, depth, ..
-        } => ("EXTRUDED_FACE_SOLID", p42::direction(w, direction), depth),
+        } => {
+            let depth = w.length(depth);
+            ("EXTRUDED_FACE_SOLID", p42::direction(w, direction), depth)
+        }
         // Not the angle the source has written: a whole turn from a rounded degree is a hair
         // off, and a reader could take that for a slit.
         Solid::Revolved { axis, angle, .. } => ("REVOLVED_FACE_SOLID", p42::axis1(w, &axis), angle),
@@ -95,7 +98,25 @@ fn trial(
     Ok((ex, id, made.ok_or(SweepCause::Unverified)?))
 }
 
-/// Commit exactly the checked records of `ex`, shifting only their local references: the number of
+/// The `checked` records with their root, which are in millimetres, as they go into `w`: themselves,
+/// or where its lengths are in another unit what `again` makes in that one. Each is then the record
+/// that was checked, with its lengths divided by the unit. `None` where `again` makes none.
+pub(super) fn in_unit_of(
+    w: &Writer,
+    checked: (Exchange, u64),
+    cx: &mut Cx<'_>,
+    again: impl FnOnce(&mut Writer, &mut Cx<'_>, &mut Budget) -> Option<u64>,
+) -> Result<Option<(Exchange, u64)>, WriteError> {
+    if w.length_unit() == LengthUnit::Millimetre {
+        return Ok(Some(checked));
+    }
+    let (mut own, mut work) = (Writer::in_unit(w.length_unit()), cx.budget());
+    let id = again(&mut own, cx, &mut work);
+    super::scan::go_on(&|| cx.stop.is_set())?;
+    Ok(id.map(|id| (Exchange::new(Header::default(), own.finish(None)), id)))
+}
+
+/// Commit exactly the records of `ex`, shifting only their local references: the number of
 /// its `#id` in the output.
 pub(super) fn commit(
     w: &mut Writer,
@@ -141,7 +162,14 @@ pub(super) fn checked(
     if !same() {
         return Ok(Err(SweepCause::Mismatch));
     }
-    commit(w, &ex, id, cx).map(Ok)
+    let from = (&*sweep.exchange, &sweep.context);
+    let again = |own: &mut Writer, cx: &mut Cx<'_>, work: &mut _| {
+        record(own, body.name, sweep.source, from, uncertainty, cx, work).ok()
+    };
+    match in_unit_of(w, (ex, id), cx, again)? {
+        Some((ex, id)) => commit(w, &ex, id, cx).map(Ok),
+        None => Ok(Err(SweepCause::Unverified)),
+    }
 }
 
 #[cfg(test)]

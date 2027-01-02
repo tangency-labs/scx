@@ -61,6 +61,8 @@ mod damaged_faces;
 mod everything;
 #[path = "write/general.rs"]
 mod general;
+#[path = "write/length_unit.rs"]
+mod length_unit;
 #[path = "write/mesh.rs"]
 mod mesh;
 #[path = "write/mesh_links.rs"]
@@ -81,6 +83,8 @@ mod shared_plate;
 mod surfaces;
 #[path = "write/symbols.rs"]
 mod symbols;
+#[path = "x/unit_lengths.rs"]
+mod unit_lengths;
 #[path = "write/weights.rs"]
 mod weights;
 

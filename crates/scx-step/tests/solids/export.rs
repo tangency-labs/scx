@@ -17,7 +17,7 @@ use scx_step::material::{self, Target};
 use scx_step::pmi::{Datum, Item, On, Pmi};
 use scx_step::validation::{self, Quantity};
 use scx_step::write::{
-    Attribute, Child, Drawn, FileNames, Identifier, Ids, Material, Mesh, Omitted, Part,
+    Attribute, Child, Drawn, FileNames, Identifier, Ids, LengthUnit, Material, Mesh, Omitted, Part,
     PrimitiveCause, WriteError, plan, plan_files, write, write_files,
 };
 use scx_surface::Surface;
@@ -728,5 +728,59 @@ fn a_stop_is_heard_while_the_requests_are_gone_through() {
     let missing = WriteOptions::default().with_primitive(0, 7, solid);
     for got in one(&drawn(missing)) {
         assert!(matches!(got, Err(WriteError::Cancelled)), "{got:?}");
+    }
+}
+
+/// A construction in a file in another unit is the same record with its lengths in that unit: the
+/// body it gives has the volume of the one it stands for.
+#[test]
+fn a_construction_follows_the_unit_of_the_file() {
+    for (record, volume) in [
+        ("BLOCK('',#30,10.,20.,30.)", 6000.0),
+        ("RIGHT_CIRCULAR_CYLINDER('',#31,20.,5.)", 500.0 * PI),
+        (
+            "RIGHT_CIRCULAR_CONE('',#31,9.,2.,0.3217505543966422)",
+            117.0 * PI,
+        ),
+        ("SPHERE('',6.,#32)", 288.0 * PI),
+        ("TORUS('',#31,10.,2.)", 80.0 * PI * PI),
+        ("RIGHT_ANGULAR_WEDGE('',#30,10.,20.,30.,4.)", 4200.0),
+    ] {
+        for place in [PLAIN, TURNED] {
+            let (body, solid) = imported(place, record);
+            in_each_unit(&body, volume, record, |o| o.with_primitive(0, 0, solid));
+        }
+    }
+}
+
+/// `body` written in each unit by the construction that `asked` asks for, and read back.
+pub(super) fn in_each_unit(
+    body: &Brep,
+    volume: f64,
+    what: &str,
+    asked: impl Fn(WriteOptions) -> WriteOptions,
+) {
+    for unit in LengthUnit::ALL {
+        let opts = asked(WriteOptions::default().in_unit(unit));
+        let out = run(|cx| write_bodies("part", &[Body::new(NAME, body)], &opts, cx)).unwrap();
+        assert!(out.omitted.is_empty(), "{what}: {:?}", out.omitted);
+        let text = out.into_parts().0.text;
+        let ex = exchange(&text);
+        assert!(
+            !ex.instances()
+                .any(|(_, e)| e.name() == "MANIFOLD_SOLID_BREP")
+        );
+        let got = read(&text);
+        let [b] = &got.built[..] else {
+            panic!("{what} {unit:?}: {:?}", got.unbuilt);
+        };
+        assert_eq!(b.body.faces().count(), body.faces().count(), "{what}");
+        let (m, was) = (measure(&b.body), measure(body));
+        near(m.volume, volume, volume, what);
+        near(m.area, was.area, was.area, what);
+        let off = m.centroid().unwrap().distance(was.centroid().unwrap());
+        near(off, 0.0, 100.0, what);
+        let full = run(|cx| check(&b.body, cx, Scope::Full)).unwrap();
+        assert!(full.list.is_empty(), "{what} {unit:?}: {full:?}");
     }
 }

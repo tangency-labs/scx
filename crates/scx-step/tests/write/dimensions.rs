@@ -11,17 +11,17 @@ use scx_step::pmi::{
 use scx_step::write::{Omitted, plan};
 
 /// A block with a pin beside it, and the pin's side.
-pub(super) fn block_and_pin() -> (Vec<Brep>, On) {
+pub(crate) fn block_and_pin() -> (Vec<Brep>, On) {
     let bodies = vec![block([0.0; 3], [40.0, 30.0, 10.0]), pin(60.0)];
     let side = on(1, Item::Face(cylinders(&bodies[1])[0].1));
     (bodies, side)
 }
 
-pub(super) fn size(size: Size, items: Vec<On>, value: f64) -> Dimension<On> {
+pub(crate) fn size(size: Size, items: Vec<On>, value: f64) -> Dimension<On> {
     Dimension::new(Measured::Size { size, items }, value)
 }
 
-pub(super) fn of(dimensions: Vec<Dimension<On>>) -> Pmi<On> {
+pub(crate) fn of(dimensions: Vec<Dimension<On>>) -> Pmi<On> {
     Pmi {
         dimensions,
         ..Pmi::default()
@@ -41,7 +41,7 @@ fn there_and_back(bodies: &[Brep], pmi: &Pmi<On>) -> (Exchange, Vec<Dimension<Fi
     (ex, got)
 }
 
-pub(super) fn inches(before: u8, after: u8) -> Format {
+pub(crate) fn inches(before: u8, after: u8) -> Format {
     Format {
         unit: Some(Unit::Inch),
         ..Format::new(before, after)

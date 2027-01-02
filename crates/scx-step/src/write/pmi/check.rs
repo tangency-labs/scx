@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use scx_brep::Brep;
 
 use super::super::Body;
+use super::super::LengthUnit;
 use super::super::error::PmiCause;
 use super::super::topology::{Named, writable};
 use super::records::{Check, Held, One};
@@ -18,9 +19,15 @@ use crate::pmi::{
     Target, TargetKind, TargetShape, Tolerance,
 };
 
-/// The records of `pmi`, on the part's `bodies`, that write, and why the others do not. With
-/// `figures` a target must have an area or length its validation property can state.
-pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) -> Held<'p> {
+/// The records of `pmi`, on the part's `bodies`, that write with lengths in `unit`, and why the
+/// others do not. With `figures` a target must have an area or length its validation property can
+/// state.
+pub(crate) fn check<'p>(
+    bodies: &[Body<'_>],
+    pmi: &'p Pmi<On>,
+    unit: LengthUnit,
+    figures: bool,
+) -> Held<'p> {
     let mut out = Held::all(pmi);
     if pmi.is_empty() {
         return out;
@@ -39,6 +46,7 @@ pub(crate) fn check<'p>(bodies: &[Body<'_>], pmi: &'p Pmi<On>, figures: bool) ->
     let of_sizes = pmi.dimensions.iter().filter_map(|d| d.datum.as_deref());
     let mut seen = Seen {
         bodies: bodies.iter().map(|b| (b.body, writable(b.body))).collect(),
+        unit,
         figures,
         records: [
             pmi.datums.len(),
@@ -101,6 +109,8 @@ pub(crate) fn written(bodies: &[(&Brep, Named)], on: &On) -> Check {
 struct Seen<'a, 'p> {
     /// The part's bodies, with their edges and vertices that can have an entity.
     bodies: Vec<(&'a Brep, Named)>,
+    /// The unit of the file's lengths.
+    unit: LengthUnit,
     /// Whether a target's area or length is stated.
     figures: bool,
     /// How many datums, dimensions, tolerances, datum targets, tolerances of the whole part and
@@ -162,7 +172,7 @@ impl<'p> Seen<'_, 'p> {
     }
 
     fn dimension(&mut self, d: &'p Dimension<On>) -> Check {
-        dimensions::check(d)?;
+        dimensions::check(d, self.unit)?;
         if !d.path.is_empty() {
             self.feature(&d.path)?;
         }

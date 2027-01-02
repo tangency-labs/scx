@@ -9,10 +9,12 @@
 //! `PRODUCT_DEFINITION_SHAPE`, with a `PROPERTY_DEFINITION_REPRESENTATION` to a
 //! `REPRESENTATION` of one `MEASURE_REPRESENTATION_ITEM` (`volume measure`, `surface area
 //! measure`) or one `CARTESIAN_POINT` (`centre point`) for its solids, and of `independent surface
-//! area measure` and `surface centre point` for its sheets. The measures are in cubic and square
-//! millimetres, each a `DERIVED_UNIT` of the context's millimetre (a `VOLUME_UNIT` or
-//! `AREA_UNIT`), as the recommended practice spells them; the centroid is in the context's
-//! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
+//! area measure` and `surface centre point` for its sheets. A caller gives the
+//! figures in millimetres, square and cubic. In the file they are in the length unit it is written in
+//! ([`WriteOptions::length_unit`](super::WriteOptions::length_unit)): each measure in a `DERIVED_UNIT`
+//! of the context's length unit (a `VOLUME_UNIT` or `AREA_UNIT`), as the recommended practice
+//! spells them, and the centroid in that length unit, like every coordinate.
+//! [`crate::validation::read`] reads them back in millimetres.
 //!
 //! The part's box is the two `bounding box corner point`s of one representation, in the same
 //! context (the practice's section 4.11): the tight box of its bodies, by the values their points
@@ -380,13 +382,23 @@ fn r(id: u64) -> Param {
     Param::Ref(id)
 }
 
-/// The millimetre to the power `exponent`, as the `kind` (`VOLUME_UNIT`, `AREA_UNIT`) it is,
-/// shared.
+/// The file's length unit to the power `exponent`, as the `kind` (`VOLUME_UNIT`, `AREA_UNIT`) it
+/// is, shared.
 pub(crate) fn derived(w: &mut Writer, kind: &str, exponent: f64) -> Result<u64, P21Error> {
-    let mm = super::millimetre(w)?;
+    let length = super::length_unit(w)?;
+    power(w, length, kind, exponent)
+}
+
+/// The length unit `#length` to the power `exponent`, as the `kind` it is, shared.
+pub(crate) fn power(
+    w: &mut Writer,
+    length: u64,
+    kind: &str,
+    exponent: f64,
+) -> Result<u64, P21Error> {
     let element = w.add(Instance::simple(
         "DERIVED_UNIT_ELEMENT",
-        vec![r(mm), Param::Real(exponent)],
+        vec![r(length), Param::Real(exponent)],
     ))?;
     let mut records = vec![
         Record::new("DERIVED_UNIT", vec![Param::List(vec![r(element)])]),
@@ -433,13 +445,13 @@ fn property(w: &mut Writer, p: &Property<'_>) -> Result<(), P21Error> {
     .map(|_| ())
 }
 
-/// The point named `name` at `c`.
+/// The point named `name` at `c`, in millimetres.
 fn point(w: &mut Writer, name: &str, c: [f64; 3]) -> Result<u64, P21Error> {
     w.add_distinct(Instance::simple(
         "CARTESIAN_POINT",
         vec![
             s(name),
-            Param::List(c.iter().map(|x| Param::Real(*x)).collect()),
+            Param::List(c.map(|x| Param::Real(w.length(x))).to_vec()),
         ],
     ))
 }
@@ -481,7 +493,7 @@ fn measure_item(w: &mut Writer, name: &str, area: f64) -> Result<u64, P21Error> 
         "MEASURE_REPRESENTATION_ITEM",
         vec![
             s(name),
-            Param::typed("AREA_MEASURE", Param::Real(area)),
+            Param::typed("AREA_MEASURE", Param::Real(w.area(area))),
             r(unit),
         ],
     ))
@@ -526,7 +538,7 @@ pub(crate) fn state(
             "MEASURE_REPRESENTATION_ITEM",
             vec![
                 s("volume measure"),
-                Param::typed("VOLUME_MEASURE", Param::Real(volume)),
+                Param::typed("VOLUME_MEASURE", Param::Real(w.volume(volume))),
                 r(unit),
             ],
         ))?;

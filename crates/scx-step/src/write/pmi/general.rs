@@ -91,7 +91,7 @@ impl Out<'_, '_, '_> {
     /// The number `n` as an item named `name`. A count has no unit, and a measure must have one:
     /// a derived unit of dimension none.
     fn count_item(&mut self, n: u8, name: &str) -> R<u64> {
-        let element = self.shared("DERIVED_UNIT_ELEMENT", vec![r(self.at.mm), real(0.0)])?;
+        let element = self.shared("DERIVED_UNIT_ELEMENT", vec![r(self.at.length), real(0.0)])?;
         let unit = self.shared("DERIVED_UNIT", vec![refs(&[element])])?;
         self.add(
             "MEASURE_REPRESENTATION_ITEM",

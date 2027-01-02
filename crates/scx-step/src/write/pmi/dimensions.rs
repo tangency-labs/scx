@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
 
+use super::super::{LengthUnit, converted, metre, millimetre};
 use super::check::fit_class;
 use super::{E, Out, PmiCause, R, WriteError, affected, logical, r, real, refs, s};
 use crate::nets::PmiEntity;
@@ -15,8 +16,9 @@ use crate::pmi::{
     Measured, On, Qualifier, Range, Record, Size, Unit,
 };
 
-/// Whether `d` can be written: it is of one part, and so can its values.
-pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
+/// Whether `d` can be written: it is of one part, and so can its values, in a file whose lengths
+/// are in `file`.
+pub(super) fn check(d: &Dimension<On>, file: LengthUnit) -> Result<(), PmiCause> {
     // Without its placements it would be one of a part's own.
     if d.placements.is_some() {
         return Err(PmiCause::Placements);
@@ -62,7 +64,7 @@ pub(super) fn check(d: &Dimension<On>) -> Result<(), PmiCause> {
         return Err(PmiCause::PathOfAnAngle);
     }
     check_formats(d, angle)?;
-    check_units(d, value)?;
+    check_units(d, value, Unit::of(file).filter(|_| !angle))?;
     let mut seen = BTreeSet::new();
     for m in &d.modifiers {
         // Words that would read back as another modifier or as a qualifier say another thing.
@@ -113,16 +115,17 @@ fn check_formats(d: &Dimension<On>, angle: bool) -> Result<(), PmiCause> {
     Ok(())
 }
 
-/// The unit both deviations are written in where either has a format.
-fn deviation_unit(f: &Formats) -> Option<Unit> {
-    f.upper.or(f.lower)?.unit
+/// The unit both deviations are written in: that of a format of either, or the file's own, `file`.
+fn deviation_unit(f: &Formats, file: Option<Unit>) -> Option<Unit> {
+    f.upper.or(f.lower).map_or(file, |f| f.unit)
 }
 
-/// That the numbers of `d` are still what they say once they are in the units of their formats:
+/// That the numbers of `d` are still what they say once they are in the units of their formats, or
+/// one without a format in the file's own unit `file`:
 /// a number that is not zero is not written as zero or past the largest there is, and of two limits
 /// or deviations the lower reads back below the upper.
-fn check_units(d: &Dimension<On>, value: f64) -> Result<(), PmiCause> {
-    let unit = |f: Option<Format>| f.and_then(|f| f.unit);
+fn check_units(d: &Dimension<On>, value: f64, file: Option<Unit>) -> Result<(), PmiCause> {
+    let unit = |f: Option<Format>| f.map_or(file, |f| f.unit);
     read_back(value, unit(d.formats.value))?;
     if let Some(range) = &d.range {
         let [lower, upper] =
@@ -130,7 +133,7 @@ fn check_units(d: &Dimension<On>, value: f64) -> Result<(), PmiCause> {
         in_order(lower, upper)?;
     }
     if let Some(Limits::Deviations { upper, lower }) = &d.limits {
-        let unit = deviation_unit(&d.formats);
+        let unit = deviation_unit(&d.formats, file);
         in_order(Some((*lower, unit)), Some((*upper, unit)))?;
     }
     Ok(())
@@ -370,7 +373,7 @@ impl Out<'_, '_, '_> {
                         self.measure_item(*upper, angle, "upper limit")?,
                     ]
                 } else {
-                    let unit = deviation_unit(f);
+                    let unit = deviation_unit(f, None);
                     [
                         self.deviation(*lower, angle, unit, f.lower)?,
                         self.deviation(*upper, angle, unit, f.upper)?,
@@ -434,7 +437,8 @@ impl Out<'_, '_, '_> {
         if let Some(f) = format {
             qualifiers.push(self.format(f)?);
         }
-        let (entity, value) = self.in_unit(v, angle, format.and_then(|f| f.unit))?;
+        let file = Unit::of(self.w.length_unit()).filter(|_| !angle);
+        let (entity, value) = self.in_unit(v, angle, format.map_or(file, |f| f.unit))?;
         self.complex(vec![
             P21Record::new(entity, vec![]),
             P21Record::new("MEASURE_REPRESENTATION_ITEM", vec![]),
@@ -453,69 +457,38 @@ impl Out<'_, '_, '_> {
     }
 
     /// The measure entity of `v`, a length or an angle, and its value and unit: in `unit`, or in
-    /// the file's own millimetre or radian.
+    /// millimetres or radians.
     fn in_unit(
         &mut self,
         v: f64,
         angle: bool,
         unit: Option<Unit>,
     ) -> Result<(&'static str, Vec<Param>), WriteError> {
-        let (entity, kind, own) = if angle {
-            (
-                "PLANE_ANGLE_MEASURE_WITH_UNIT",
-                "PLANE_ANGLE_MEASURE",
-                self.at.rad,
-            )
+        let (entity, kind) = if angle {
+            ("PLANE_ANGLE_MEASURE_WITH_UNIT", "PLANE_ANGLE_MEASURE")
         } else {
-            ("LENGTH_MEASURE_WITH_UNIT", "LENGTH_MEASURE", self.at.mm)
+            ("LENGTH_MEASURE_WITH_UNIT", "LENGTH_MEASURE")
         };
         let (v, unit) = match unit {
-            None => (v, own),
-            Some(u) => (u.from_model(v), self.unit(u, entity, kind, own)?),
+            None if angle => (v, self.at.rad),
+            None => (v, millimetre(self.w)?),
+            Some(u) => (u.from_model(v), self.unit(u)?),
         };
         Ok((entity, vec![Param::typed(kind, real(v)), r(unit)]))
     }
 
     /// The entity of `unit`, one for the whole file: an SI unit with its prefix, or one
-    /// converted to `own`, the file's unit of its kind.
-    fn unit(
-        &mut self,
-        unit: Unit,
-        entity: &'static str,
-        kind: &'static str,
-        own: u64,
-    ) -> Result<u64, WriteError> {
-        let word = |w: &str| Param::Enum(w.to_owned());
-        let si = |prefix| {
-            vec![
-                P21Record::new("LENGTH_UNIT", vec![]),
-                P21Record::new("NAMED_UNIT", vec![Param::Derived]),
-                P21Record::new("SI_UNIT", vec![prefix, word("METRE")]),
-            ]
+    /// converted to the millimetre or the radian.
+    fn unit(&mut self, unit: Unit) -> Result<u64, WriteError> {
+        let prefix = |w: &str| Param::Enum(w.to_owned());
+        let (name, kind) = match unit {
+            Unit::Micrometre => return Ok(metre(self.w, prefix("MICRO"))?),
+            Unit::Centimetre => return Ok(metre(self.w, prefix("CENTI"))?),
+            Unit::Metre => return Ok(metre(self.w, Param::Unset)?),
+            Unit::Inch => ("INCH", "LENGTH_UNIT"),
+            Unit::Foot => ("FOOT", "LENGTH_UNIT"),
+            Unit::Degree => ("DEGREE", "PLANE_ANGLE_UNIT"),
         };
-        let (name, exponents, kind_of) = match unit {
-            Unit::Micrometre => return Ok(self.w.add(Instance::complex(si(word("MICRO"))))?),
-            Unit::Centimetre => return Ok(self.w.add(Instance::complex(si(word("CENTI"))))?),
-            Unit::Metre => return Ok(self.w.add(Instance::complex(si(Param::Unset)))?),
-            Unit::Inch => ("INCH", 1.0, "LENGTH_UNIT"),
-            Unit::Foot => ("FOOT", 1.0, "LENGTH_UNIT"),
-            Unit::Degree => ("DEGREE", 0.0, "PLANE_ANGLE_UNIT"),
-        };
-        let mut powers = vec![real(0.0); 7];
-        if let Some(length) = powers.first_mut() {
-            *length = real(exponents);
-        }
-        let powers = self
-            .w
-            .add(Instance::simple("DIMENSIONAL_EXPONENTS", powers))?;
-        let factor = self.w.add(Instance::simple(
-            entity,
-            vec![Param::typed(kind, real(unit.scale())), r(own)],
-        ))?;
-        Ok(self.w.add(Instance::complex(vec![
-            P21Record::new("CONVERSION_BASED_UNIT", vec![s(name), r(factor)]),
-            P21Record::new(kind_of, vec![]),
-            P21Record::new("NAMED_UNIT", vec![r(powers)]),
-        ]))?)
+        Ok(converted(self.w, (name, unit.scale()), kind)?)
     }
 }

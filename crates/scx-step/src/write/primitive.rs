@@ -43,9 +43,9 @@ pub enum PrimitiveCause {
 
 /// The record of a primitive, with what it is placed by in `w`; none for any other solid.
 /// The primitive itself is not a representation item of the shape. Only the enclosing
-/// `CSG_SOLID` carries the body's name and identity. The sizes are in mm and radians.
+/// `CSG_SOLID` carries the body's name and identity. The sizes of `solid` are in mm and radians.
 pub(super) fn record(w: &mut Writer, solid: &Solid) -> Result<Option<Instance>, P21Error> {
-    use Param::Real;
+    let of = |w: &Writer, x: f64| Param::Real(w.length(x));
 
     let (kind, args) = match *solid {
         Solid::Block {
@@ -56,9 +56,9 @@ pub(super) fn record(w: &mut Writer, solid: &Solid) -> Result<Option<Instance>, 
             vec![
                 s(""),
                 r(p42::placement(w, &position)?),
-                Real(x),
-                Real(y),
-                Real(z),
+                of(w, x),
+                of(w, y),
+                of(w, z),
             ],
         ),
         Solid::Wedge {
@@ -70,10 +70,10 @@ pub(super) fn record(w: &mut Writer, solid: &Solid) -> Result<Option<Instance>, 
             vec![
                 s(""),
                 r(p42::placement(w, &position)?),
-                Real(x),
-                Real(y),
-                Real(z),
-                Real(ltx),
+                of(w, x),
+                of(w, y),
+                of(w, z),
+                of(w, ltx),
             ],
         ),
         Solid::Cylinder {
@@ -85,8 +85,8 @@ pub(super) fn record(w: &mut Writer, solid: &Solid) -> Result<Option<Instance>, 
             vec![
                 s(""),
                 r(p42::axis1(w, &position)?),
-                Real(height),
-                Real(radius),
+                of(w, height),
+                of(w, radius),
             ],
         ),
         Solid::Cone {
@@ -99,14 +99,14 @@ pub(super) fn record(w: &mut Writer, solid: &Solid) -> Result<Option<Instance>, 
             vec![
                 s(""),
                 r(p42::axis1(w, &position)?),
-                Real(height),
-                Real(radius),
-                Real(semi_angle),
+                of(w, height),
+                of(w, radius),
+                Param::Real(semi_angle),
             ],
         ),
         Solid::Sphere { radius, centre } => (
             "SPHERE",
-            vec![s(""), Real(radius), r(p42::point(w, centre)?)],
+            vec![s(""), of(w, radius), r(p42::point(w, centre)?)],
         ),
         Solid::Torus {
             position,
@@ -117,8 +117,8 @@ pub(super) fn record(w: &mut Writer, solid: &Solid) -> Result<Option<Instance>, 
             vec![
                 s(""),
                 r(p42::axis1(w, &position)?),
-                Real(major_radius),
-                Real(minor_radius),
+                of(w, major_radius),
+                of(w, minor_radius),
             ],
         ),
         _ => return Ok(None),

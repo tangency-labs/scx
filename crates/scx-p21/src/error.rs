@@ -564,9 +564,14 @@ impl Unwritable {
 pub enum NoPart42Form {
     /// A point or direction of a 2D parameter space whose z is not 0.
     OffParameterPlane,
-    /// A vector whose components have different unit factors, as one read in a parameter
-    /// space with an angle on one axis and a length on the other.
+    /// A vector whose own [`scale`](crate::part42::geom::Vector::scale) differs between the
+    /// components that count, as one read in a parameter space with an angle on one axis and a length
+    /// on the other. A parameter space in two units is no reason by itself: a vector of one scale
+    /// is written there, a slanting one too.
     MixedUnitVector,
+    /// A conic in a parameter space whose two numbers are in different units in the file, as an angle
+    /// and a length in inches. In millimetres and radians both count as they are.
+    MixedUnitConic,
     /// A placement with an axis, in a 2D parameter space.
     AxisInParameterSpace,
     /// A surface curve or a 3D offset curve, in a 2D parameter space.
@@ -583,6 +588,7 @@ impl NoPart42Form {
         match self {
             Self::OffParameterPlane => "off_parameter_plane",
             Self::MixedUnitVector => "mixed_unit_vector",
+            Self::MixedUnitConic => "mixed_unit_conic",
             Self::AxisInParameterSpace => "axis_in_parameter_space",
             Self::SpaceCurveInParameterSpace => "space_curve_in_parameter_space",
             Self::UnreadGeometry => "unread_geometry",
@@ -598,6 +604,9 @@ impl fmt::Display for NoPart42Form {
             }
             Self::MixedUnitVector => {
                 "a vector whose components have different unit factors has no ISO 10303-42 form"
+            }
+            Self::MixedUnitConic => {
+                "a conic in a parameter space whose two numbers have different units has no ISO 10303-42 form"
             }
             Self::AxisInParameterSpace => {
                 "a placement with an axis in a parameter space has no ISO 10303-42 form"
@@ -1058,6 +1067,7 @@ mod tests {
             Unwritable::EmptyComplex,
             Unwritable::Geometry(NoPart42Form::OffParameterPlane),
             Unwritable::Geometry(NoPart42Form::MixedUnitVector),
+            Unwritable::Geometry(NoPart42Form::MixedUnitConic),
             Unwritable::Geometry(NoPart42Form::AxisInParameterSpace),
             Unwritable::Geometry(NoPart42Form::SpaceCurveInParameterSpace),
             Unwritable::Geometry(NoPart42Form::UnreadGeometry),
