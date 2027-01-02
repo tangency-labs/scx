@@ -539,6 +539,7 @@ fn hole(
         mouths: Vec::new(),
         open: leaves,
         beside: None,
+        leans: false,
     }))
 }
 
