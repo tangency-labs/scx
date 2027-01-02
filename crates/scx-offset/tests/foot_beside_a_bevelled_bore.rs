@@ -9,9 +9,11 @@
 use core::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId};
+use scx_local::Motion;
 use scx_num::budget::Stop;
 use scx_num::fmath::{acos, atan2, cos, sin};
+use scx_offset::direct::{move_faces, prepare};
 use scx_offset::{Join, OffsetError, offset_faces};
 
 use crate::sc_b12::{block, chamfer, cut, cylinder, face_at, fillet, mm, sound, union, vol};
@@ -157,8 +159,7 @@ impl Plate {
 
     /// The side of `b`, this plate, moved out by `d`.
     fn moved(&self, b: &Brep, d: f64, proofs: Proofs) -> Result<Brep, OffsetError> {
-        let [l, w, h] = self.size;
-        let side = face_at(b, [l, w / 2.0 - 1.0, h / 2.0]);
+        let side = self.side(b);
         let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
         let settings = Settings::new().with_proofs(proofs);
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -245,32 +246,95 @@ fn a_side_moves_beside_a_chamfered_hole_on_a_spline_copy() {
     }
 }
 
-/// The side pushed directly comes to the same body. (Where a strip runs over the corner round before the
-/// push, as round this plate's boss, the direct move refuses the round's six neighbours.)
+/// The plate of #5028 with a boss and a hole at one corner, the strips of both over its round.
+const BOTH_OVER_ONE: Plate = Plate {
+    corners: [10.0, 6.5],
+    boss: ([47.0, 8.0], 2.0),
+    hole: ([41.5, 3.6], 2.9),
+    foot: Strip::Round(0.9),
+    mouth: Strip::Chamfer(0.7),
+    ..PLAIN
+};
+
+impl Plate {
+    fn side(&self, b: &Brep) -> FaceId {
+        let [l, w, h] = self.size;
+        face_at(b, [l, w / 2.0 - 1.0, h / 2.0])
+    }
+
+    /// The side of `b` pushed out by `d`, by one call and as one step of a drag.
+    fn pushed(&self, b: &Brep, d: f64, proofs: Proofs) -> [Result<Brep, OffsetError>; 2] {
+        let side = self.side(b);
+        let by = Motion::Offset(mm(d));
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        let settings = Settings::new().with_proofs(proofs);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let once = move_faces(b, &[side], by, &mut cx).map(|m| m.body);
+        let drag = prepare(b, &[side], &mut cx).and_then(|p| p.apply(by, &mut cx));
+        [once, drag.map(|m| m.body)]
+    }
+
+    /// Each of [`Self::pushed`] is a sound body of the volume by hand, with as many faces as the plate.
+    fn push_holds(&self, b: &Brep, d: f64, proofs: Proofs) {
+        for (made, how) in self.pushed(b, d, proofs).into_iter().zip(["once", "drag"]) {
+            let what = format!("{self:?} by {d}, {proofs:?}, {how}");
+            let m = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&what, &m);
+            let (got, want) = (vol(&m), self.volume(d));
+            assert!((got - want).abs() < 2e-6, "{what}: {got}, by hand {want}");
+            assert_eq!(m.faces().len(), b.faces().len(), "{what}");
+        }
+    }
+}
+
+/// The side pushed directly beside a strip that stays inside the corner round until the push.
 #[test]
 fn a_side_pushed_directly_beside_a_chamfered_hole() {
-    use scx_local::Motion;
-    use scx_offset::direct::move_faces;
     let plate = Plate {
         foot: Strip::None,
         ..CLOSE
     };
     let b = plate.made();
-    let [l, w, h] = plate.size;
-    let side = face_at(&b, [l, w / 2.0 - 1.0, h / 2.0]);
     for d in [-0.1022, 0.1] {
         for proofs in BOTH {
-            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
-            let settings = Settings::new().with_proofs(proofs);
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let m = move_faces(&b, &[side], Motion::Offset(mm(d)), &mut cx)
-                .unwrap()
-                .body;
-            let what = format!("{d}, {proofs:?}");
-            sound(&what, &m);
-            let (got, want) = (vol(&m), plate.volume(d));
-            assert!((got - want).abs() < 2e-6, "{what}: {got}, by hand {want}");
-            assert_eq!(m.faces().len(), b.faces().len(), "{what}");
+            plate.push_holds(&b, d, proofs);
+        }
+    }
+}
+
+/// #5028: a strip that runs over the corner round before the push comes off first and goes back last, as in
+/// the face offset.
+#[test]
+fn a_side_pushed_directly_beside_a_strip_over_its_corner_round() {
+    use Strip::{Chamfer, None, Round};
+    for (foot, mouth) in [
+        (None, Chamfer(0.4)),
+        (None, Round(0.4)),
+        (Round(0.8), None),
+        (Chamfer(0.8), None),
+        (Round(0.8), Chamfer(0.4)),
+    ] {
+        let plate = Plate {
+            foot,
+            mouth,
+            ..PLAIN
+        };
+        let b = plate.made();
+        for d in [-0.1, 0.1] {
+            for proofs in BOTH {
+                plate.push_holds(&b, d, proofs);
+            }
+        }
+    }
+}
+
+/// A boss's foot and a hole's mouth over the same corner round.
+#[test]
+fn a_side_pushed_directly_beside_two_strips_over_one_round() {
+    let b = BOTH_OVER_ONE.made();
+    for d in [-0.1, 0.1] {
+        for proofs in BOTH {
+            BOTH_OVER_ONE.push_holds(&b, d, proofs);
         }
     }
 }

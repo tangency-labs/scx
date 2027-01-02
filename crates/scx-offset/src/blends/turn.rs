@@ -35,6 +35,9 @@ pub(crate) use stop::a_round_stops;
 /// the caller, so this cannot be reused with a different set of faces.
 #[derive(Debug)]
 pub(crate) struct Turn {
+    /// The feet and mouths that run out over the rounds, off the body before the rest is read and put
+    /// back last ([`super::over`]).
+    over: Option<super::Aside>,
     carried: Vec<Carried>,
     sharp: Done<scx_local::Deleted>,
     corner: Option<mixed::Corner>,
@@ -43,21 +46,36 @@ pub(crate) struct Turn {
 /// Whether the edit leaves a face on its surface.
 pub(crate) type Stays<'a> = &'a mut dyn FnMut(FaceId, &mut Cx<'_>) -> Result<bool, OffsetError>;
 
+/// The distances an edit offsets its flat faces by, where it is such a one: what nets cost to read is on
+/// the budget given.
+pub(crate) type Levels<'a> =
+    &'a mut dyn FnMut(
+        &mut Budget,
+        &mut Cx<'_>,
+    ) -> Result<Option<Vec<(FaceId, Length)>>, OffsetError>;
+
 /// The blends that follow a move of `faces`, taken off, but a cut round ([`super::cuts`]) whose faces
 /// all stay ([`Stays`], asked only of those): it is where it belongs, and what cuts it may be in
 /// the way of taking it off. A net round beside them that is not
 /// among those is refused by name: as an ordinary face it would stay where it is. With geometry
 /// promotion off no net is read as a round, and that plain cut is the answer (row `PF8350`).
 /// A cylinder or torus that would stay is the caller's to ask for ([`left_behind`]).
+///
+/// The blend round a post's foot or a hole's mouth that runs out over one of the rounds comes off before
+/// them, and so does one that a round comes to lie under as `levels` says the faces move: the face offset's
+/// own rule ([`super::over`]).
 pub(crate) fn prepare_turn(
     body: &Brep,
     faces: &[FaceId],
     chamfers: &[FaceId],
     stays: Stays<'_>,
+    levels: Levels<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Turn>, OffsetError> {
     let mut budget = cx.budget();
-    let turn = cx.metered(&mut budget, |cx| take_off(body, faces, chamfers, stays, cx))?;
+    let turn = cx.metered(&mut budget, |cx| {
+        take_off(body, faces, chamfers, stays, Some(levels), cx)
+    })?;
     let carried = turn.as_ref().map_or(&[][..], |t| &t.carried);
     if cx.promotes() {
         cx.metered(&mut budget, |cx| all_read(body, faces, carried, cx))?;
@@ -1136,11 +1154,25 @@ fn may_run_on(
     Ok(false)
 }
 
+/// The `faces` an edit moves, each by its distance: zero where it is no offset of flats.
+fn asked(
+    faces: &[FaceId],
+    levels: Levels<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<BTreeMap<FaceId, Length>, OffsetError> {
+    let mut budget = cx.budget();
+    let by = levels(&mut budget, cx)?;
+    let mut out: BTreeMap<_, _> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
+    out.extend(by.into_iter().flatten());
+    Ok(out)
+}
+
 fn take_off(
     body: &Brep,
     faces: &[FaceId],
     chamfers: &[FaceId],
     stays: Stays<'_>,
+    levels: Option<Levels<'_>>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Turn>, OffsetError> {
     let mark = cx.scratch.owed_mark();
@@ -1176,6 +1208,28 @@ fn take_off(
         }
     }
     carried.retain(|c| !still.contains(&c.face));
+    if let Some(levels) = levels
+        && !carried.is_empty()
+    {
+        let by = cx.metered(&mut budget, |cx| asked(faces, levels, cx))?;
+        let (feet, hangs) = cx.metered(&mut budget, |cx| {
+            super::over::feet(body, &carried, &by, &BTreeSet::new(), cx)
+        })?;
+        if let Some(foot) = feet.first().map(|c| c.face) {
+            // perf: the rounds are read again on the body without the feet, and the feet cost a second
+            // removal and a second reblend, as in the face offset.
+            let mut over = cx.metered(&mut budget, |cx| {
+                super::Aside::over(body, &OwnSurfaces::new(), feet, hangs, cx)
+            })?;
+            over.settle(mark, cx);
+            let turn = cx.metered(&mut budget, |cx| {
+                take_off(over.body(), faces, chamfers, stays, None, cx)
+            })?;
+            let mut turn = turn.ok_or_else(|| unsupported(foot, BlendWhy::Chain))?;
+            turn.over = Some(over);
+            return Ok(Some(turn));
+        }
+    }
     let cut = super::cuts::first_cut(body, &carried);
     for &id in chamfers {
         if faces.contains(&id) || carried.iter().any(|c| c.face == id) {
@@ -1274,6 +1328,7 @@ fn take_off(
     }
     sharp.settle(cx.scratch, mark);
     Ok(Some(Turn {
+        over: None,
         carried,
         sharp,
         corner: None,
@@ -1516,14 +1571,11 @@ impl Turn {
         cx: &mut Cx<'_>,
         step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
-        move_turn(
-            body,
-            &self.carried,
-            self.sharp.clone(),
-            self.corner,
-            cx,
-            step,
-        )
+        let turn = |b: &Brep, cx: &mut Cx<'_>| {
+            let sharp = self.sharp.clone();
+            move_turn(b, &self.carried, sharp, self.corner, cx, step)
+        };
+        beneath(self.over.as_ref(), body, cx, turn)
     }
 
     pub(crate) fn once(
@@ -1532,7 +1584,40 @@ impl Turn {
         cx: &mut Cx<'_>,
         step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
-        move_turn(body, &self.carried, self.sharp, self.corner, cx, step)
+        let turn = |b: &Brep, cx: &mut Cx<'_>| {
+            move_turn(b, &self.carried, self.sharp, self.corner, cx, step)
+        };
+        beneath(self.over.as_ref(), body, cx, turn)
+    }
+
+    /// Whether one of its rounds comes to lie under a foot that none of them ends on yet, as `levels` says
+    /// `faces` of `body` move: such a foot comes off for that move alone.
+    pub(crate) fn comes_under(
+        &self,
+        body: &Brep,
+        faces: &[FaceId],
+        levels: Levels<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, OffsetError> {
+        let mut budget = cx.budget();
+        let by = cx.metered(&mut budget, |cx| asked(faces, levels, cx))?;
+        let (_, hangs) = cx.metered(&mut budget, |cx| {
+            super::over::feet(body, &self.carried, &by, &BTreeSet::new(), cx)
+        })?;
+        Ok(hangs.is_some())
+    }
+}
+
+/// `turn` of `body`, or of what is left of it without the feet `over` its rounds, which go back last.
+fn beneath(
+    over: Option<&super::Aside>,
+    body: &Brep,
+    cx: &mut Cx<'_>,
+    turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
+) -> Result<Done<scx_local::Moved>, OffsetError> {
+    match over {
+        Some(over) => over.back(body, Offsetting::Faces, cx, |b, cx| turn(b, cx).map(Some)),
+        None => turn(body, cx),
     }
 }
 
@@ -1864,7 +1949,7 @@ fn heal_with(
     let mut budget = cx.budget();
     let mut turn = cx
         .metered(&mut budget, |cx| {
-            take_off(body, &caps, &[], &mut |_, _| Ok(false), cx)
+            take_off(body, &caps, &[], &mut |_, _| Ok(false), None, cx)
         })?
         .ok_or_else(lost)?;
     // The rims must be off already. Where a blend stands on one of them
