@@ -608,7 +608,7 @@ fn over_ledges(
             body,
             done,
             (&opened, &ledges),
-            thickness.mm() > 0.0,
+            thickness.mm(),
             &mut budget,
             cx,
             |stay, cx| match crate::by_shell::shell_by_shell(body, stay, thickness, join, cx)? {

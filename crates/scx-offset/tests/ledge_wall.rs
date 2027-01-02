@@ -998,6 +998,61 @@ fn the_hollows_end_over_a_ledge_is_named_for_it() {
     assert_eq!(from, [Origin::Offset(Entity::Face(side))]);
 }
 
+/// A block 40 x 40 x 20 with a bar of radius 5 across its edge y = 0, z = 20, open at its top: the bar's middle is on the
+/// edge, it leans `down` and `side` degrees, and its seam is `turn` round from a level line. Its upper end stands clear of the
+/// top by less than the wall, along the bar.
+fn bar([down, side]: [f64; 2], half: f64, turn: f64, wall: f64, want: f64) -> Case {
+    let (a, b) = (down.to_radians(), side.to_radians());
+    let d = Vec3::new(sin(b), -cos(b) * cos(a), -cos(b) * sin(a));
+    let x = Vec3::new(d.y, -d.x, 0.0).normalized().unwrap().as_vec();
+    let x = x * cos(turn) + d.cross(x) * sin(turn);
+    let at = Frame::new(Point3::new(20.0, 0.0, 20.0) - d * half, d, x).unwrap();
+    let bar = with_cx(Proofs::Prove, |cx| {
+        scx_make::cylinder(&at, mm(5.0), mm(2.0 * half), cx)
+    });
+    let body = op(
+        &block([0.0; 3], [40.0, 40.0, 20.0]),
+        &bar.unwrap().body,
+        BooleanOp::Union,
+    );
+    Case {
+        name: format!("bar {down} {side} half {half} turn {turn} w {wall}"),
+        body,
+        open: vec![[5.0, 30.0, 20.0]],
+        wall,
+        want,
+    }
+}
+
+/// The bars of [`bar`] with the volume of their shells: the part less the block's hollow and the bar's united, and the piece
+/// of the bar's end wall that stands under the opening, 0.1719, 0.6473, 0.1895 and 0.0024. All integrated over the bar's
+/// chords, without a kernel.
+const BARS: [([f64; 2], f64, f64, f64); 4] = [
+    ([20.0, 0.0], 15.0, 2.0, 10_064.212_183),
+    ([20.0, 15.0], 15.0, 2.0, 10_056.608_584),
+    ([20.0, 15.0], 15.0, 1.5, 7_785.603_876),
+    ([15.0, 0.0], 20.0, 1.5, 8_144.394_547),
+];
+
+/// The inset of the bar's upper end runs past the opening, where the end itself stands clear of it. The wall behind the end
+/// is whole all the same (row `PF10439`), wherever the bar's seam is.
+#[test]
+fn the_wall_is_whole_behind_the_end_of_a_bar_that_leans_out_of_the_opening() {
+    let mut wrong = Vec::new();
+    for (lean, half, wall, want) in BARS {
+        for turn in [0.0, 0.6131, FRAC_PI_2, 2.5, PI, 4.0] {
+            let c = bar(lean, half, turn, wall, want);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let (mark, word) = asked(&c, false, proofs);
+                if mark != '=' || word.contains("ThinBesideOpening") {
+                    wrong.push(format!("{mark} {} {proofs:?}: {word} for {want}", c.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
 /// With less work allowed than it takes, the shell says that, and nothing else; with what it tells of its work it is made.
 #[test]
 fn a_short_budget_is_told_as_such() {
@@ -1011,6 +1066,8 @@ fn a_short_budget_is_told_as_such() {
     // the opening is looked for among the cavity's walls
     short_budgets(&rib(1.0 - 1e-5, 1.0, 0.0, 0.0));
     short_budgets(&pocket(1.0 - 1e-5, 1.0));
+    let (lean, half, wall, want) = BARS[0];
+    short_budgets(&bar(lean, half, 0.0, wall, want));
 }
 
 fn short_budgets(c: &Case) {
@@ -1025,7 +1082,7 @@ fn short_budgets(c: &Case) {
         shell(
             &c.body,
             &open,
-            mm(-1.0),
+            mm(-c.wall),
             Join::Extend,
             &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace),
         )

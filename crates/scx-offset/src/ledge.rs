@@ -24,7 +24,10 @@
 //! **How.** Between a flat ledge, side and opening with no curved face at the place, the missing piece is worked out
 //! from the planes and added to the shell by itself ([`Piece`]), as the reference closes its hollow there: the rest of the
 //! part is not built again and its faces, curved or not, do not matter (row `PF14065`). Else the second shell is made and united
-//! with the first (row `PF13047`): nothing in that reads the kind of a surface. Which one is told from the part, before either.
+//! with the first (row `PF13047`): nothing in that reads the kind of a surface. Inwards, where a curved face is at the place and
+//! the side is flat with every face beside it square to it, as the end of a round bar that leans out of the opening, the wall
+//! behind the side is the straight prism over it ([`whole_wall`], row `PF10439`): the side's inset may run past the opening where
+//! the side did not, which the second shell has no faces for. Which one is told from the part, before any of them.
 //!
 //! **Not built**, and refused by the narrowest ledge's name, where the second shell or a union is refused, closes the
 //! opening or lacks the wall as the first does.
@@ -49,11 +52,14 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
+use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 use crate::between::{outward_flat, read as pay};
 use crate::error::{OffsetDefect, OffsetError};
+use crate::features::prism_over;
 use crate::join::counted;
 use crate::planar::folds::composed;
 use crate::shell::Shelled;
@@ -70,12 +76,14 @@ pub(crate) struct Ledge {
     under: Vec<Under>,
     /// What can be lacking under it, where that is between planes alone.
     piece: Option<Piece>,
+    /// Whether the side is flat and every face beside it stands square to it ([`Flats::straight`]).
+    straight: bool,
 }
 
 impl Ledge {
     /// It and its side, where what can be lacking of the wall behind that is between planes alone, and so is told for all of it.
     pub(crate) fn told(&self) -> Option<[FaceId; 2]> {
-        self.piece.as_ref().map(|_| [self.face, self.beside[0]])
+        (self.piece.is_some() || self.straight).then(|| [self.face, self.beside[0]])
     }
 
     /// The shell refused for the ledge.
@@ -1244,6 +1252,44 @@ impl Flats {
         };
         Ok(Some((piece, stands < Curved::Touches)))
     }
+
+    /// Whether the side `f` is flat and every face beside it a plane or a cylinder that stands square to it, as the flat
+    /// end of a round bar: the wall behind it is then the straight prism over it, as far as the body goes.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`], each edge charged before it is looked at; [`OffsetError::Stopped`].
+    fn straight(
+        &mut self,
+        body: &Brep,
+        f: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let (Some(side), Some((_, n))) = (body.face(f), self.of(body, f, budget, stop)?) else {
+            return Ok(false);
+        };
+        for u in side.uses() {
+            pay(budget, 1, stop)?;
+            for fin in u.edge().fins() {
+                pay(budget, 1, stop)?;
+                if fin.face == f {
+                    continue;
+                }
+                let square = match body.face(fin.face).map(Face::surface) {
+                    Some(Surface::Plane(p)) => n.dot(p.frame().z().as_vec()).abs() <= EFF_ZERO_RAD,
+                    Some(Surface::Cylinder(c)) => {
+                        n.cross(c.frame().z().as_vec()).length() <= EFF_ZERO_RAD
+                    }
+                    _ => false,
+                };
+                if !square {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// The ledges of `body` beside the faces `opened` that a wall by `t`, inwards below zero, is too
@@ -1387,12 +1433,15 @@ pub(crate) fn narrow(
                         }
                         None => None,
                     };
+                    let straight =
+                        piece.is_none() && turn > 0.0 && flats.straight(body, f, budget, stop)?;
                     out.push(Ledge {
                         face: l,
                         beside: [f, o],
                         largest,
                         under,
                         piece,
+                        straight,
                     });
                 }
             }
@@ -1415,20 +1464,21 @@ pub(crate) fn walled(
     body: &Brep,
     done: Done<Shelled>,
     (opened, ledges): (&BTreeSet<FaceId>, &[Ledge]),
-    outwards: bool,
+    t: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
     again: impl FnOnce(&[FaceId], &mut Cx<'_>) -> Result<Done<Shelled>, OffsetError>,
 ) -> Result<Done<Shelled>, OffsetError> {
+    let (d, outwards) = (t.abs(), t > 0.0);
     let named = |e: OffsetError| match refusal(ledges) {
         // a search that the budget or the stop ended declines nothing
         Some(refused) if e.declines() && OffsetError::of_spent(e.kind()).is_none() => refused,
         _ => e,
     };
-    let pieces: Option<Vec<&Piece>> = ledges.iter().map(|l| l.piece.as_ref()).collect();
-    let (other, changes, said) = if let Some(pieces) = pieces {
-        let by: Vec<(FaceId, &Piece)> = ledges.iter().map(|l| l.beside[0]).zip(pieces).collect();
-        match lacking([body, &done.body], &by, outwards, budget, cx)?.map_err(named)? {
+    let known = |l: &Ledge| l.piece.is_some() || l.straight;
+    let (other, changes, said) = if ledges.iter().all(known) {
+        let made = lacking([body, &done.body], ledges, (outwards, d), budget, cx)?;
+        match made.map_err(named)? {
             Some((other, from)) => (other, Told::Planes(from), Vec::new()),
             None => return refusal(ledges).map_or(Ok(done), Err),
         }
@@ -1514,16 +1564,26 @@ enum Told {
 /// [`OffsetError::Exhausted`], [`OffsetError::Stopped`]; a defect of the reads.
 fn lacking(
     [body, made]: [&Brep; 2],
-    by: &[(FaceId, &Piece)],
-    outwards: bool,
+    ledges: &[Ledge],
+    (outwards, d): (bool, f64),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Result<Option<(Brep, Sources)>, OffsetError>, OffsetError> {
     let (tol, proofs) = (body.resolution().zone().mm(), cx.settings.proofs);
     let mut parts: Vec<Brep> = Vec::new();
-    for (f, piece) in by {
-        let Some(cells) = piece.lacking([body, made], *f, outwards, proofs, budget, cx.stop)?
-        else {
+    let mut behind: BTreeSet<FaceId> = BTreeSet::new();
+    for ledge in ledges {
+        let f = ledge.beside[0];
+        let Some(piece) = &ledge.piece else {
+            if behind.insert(f) {
+                match whole_wall(body, f, d, budget, cx)? {
+                    Ok(Some(part)) => parts.push(part),
+                    none => return Ok(none.map(|_| None)),
+                }
+            }
+            continue;
+        };
+        let Some(cells) = piece.lacking([body, made], f, outwards, proofs, budget, cx.stop)? else {
             return Ok(Ok(None));
         };
         for cell in cells {
@@ -1546,12 +1606,28 @@ fn lacking(
             Err(e) => return Ok(Err(OffsetError::Boolean(e))),
         }
     };
+    let mut planes: Vec<(Flat, Origin)> = Vec::new();
+    for ledge in ledges {
+        pay(
+            budget,
+            1 + ledge.piece.as_ref().map_or(0, |p| p.planes.len()),
+            cx.stop,
+        )?;
+        planes.extend(ledge.piece.iter().flat_map(|p| p.planes.iter().copied()));
+    }
+    for &f in &behind {
+        let Some(face) = body.face(f) else { continue };
+        if let Some((p, n)) = outward_flat(face, budget, cx.stop)? {
+            planes.push(((p, n), Origin::Face(f)));
+            planes.push(((p - n * d, n), Origin::Offset(Entity::Face(f))));
+        }
+    }
     let mut from = BTreeMap::new();
     for face in whole.faces() {
         let Some((p, n)) = outward_flat(face, budget, cx.stop)? else {
             continue;
         };
-        for ((q, m), origin) in by.iter().flat_map(|(_, piece)| &piece.planes) {
+        for ((q, m), origin) in &planes {
             pay(budget, 1, cx.stop)?;
             if n.cross(*m).length() < SMOOTH && m.dot(p - *q).abs() <= tol {
                 from.insert(face.id(), *origin);
@@ -1560,6 +1636,36 @@ fn lacking(
         }
     }
     Ok(Ok(Some((whole, from))))
+}
+
+/// The whole wall `d` behind the flat side `f` of `body`, every face beside which stands square to it: the straight prism
+/// over the side. `None` where its outline makes none, or some of it is not in the body: another face ends the
+/// wall there. The inner error is one of the Boolean that tells that.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`]; a defect of a step.
+fn whole_wall(
+    body: &Brep,
+    f: FaceId,
+    d: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Result<Option<Brep>, OffsetError>, OffsetError> {
+    let Some(side) = body.face(f) else {
+        return Ok(Ok(None));
+    };
+    let Some((_, n)) = outward_flat(side, budget, cx.stop)? else {
+        return Ok(Ok(None));
+    };
+    let Some(wall) = prism_over(side, n, body.resolution(), d, budget, cx)? else {
+        return Ok(Ok(None));
+    };
+    let past = |cx: &mut Cx<'_>| scx_boolean::boolean(&wall.body, body, BooleanOp::Subtract, cx);
+    Ok(match counted(budget, cx, past, |d| Some(&d.report))? {
+        Ok(past) => Ok(past.body.lumps().next().is_none().then_some(wall.body)),
+        Err(e) => Err(OffsetError::Boolean(e)),
+    })
 }
 
 #[cfg(test)]

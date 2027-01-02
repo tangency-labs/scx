@@ -2360,6 +2360,27 @@ fn over_face(
     })
 }
 
+/// [`over_face`], an outline without arcs of an ellipse: the straight prism `t` high over the flat face `x`, on the side
+/// its normal `n` points away from.
+///
+/// # Errors
+///
+/// A defect, a stop and a spent budget.
+pub(crate) fn prism_over(
+    x: Face<'_>,
+    n: Vec3,
+    res: Resolution,
+    t: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Made<ExtrudeFaces>>, OffsetError> {
+    match over_face((x, false), n, res, t, budget, cx) {
+        Ok(made) => Ok(made),
+        Err(Unsplit::Step(e)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The open faces of the filled body, told by the body's faces that went into each (module docs,
 /// **A side in pieces**).
 struct Sides {
