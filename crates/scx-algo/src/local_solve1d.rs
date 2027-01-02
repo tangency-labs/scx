@@ -688,7 +688,8 @@ impl<C: Converged1d> LocalSolve1d<C> {
     /// (`SolveByBisection`). `f` returns `F`. A midpoint that [converges](Converged1d) or
     /// has `F = 0` ends the search.
     ///
-    /// Where no float is left between the two ends, the end with the smaller `|F|` is the answer.
+    /// Where the proposed point rounds to one of the two ends, the end with the smaller `|F|` is the
+    /// answer, though a float may be left between them that was not read.
     /// Where both are as far from 0, it is their middle with the mean of their values, 0: there
     /// [`Sample::f`] is not `F(t)`, and a jump over 0 by equal amounts reads like a root.
     ///
@@ -743,7 +744,7 @@ impl<C: Converged1d> LocalSolve1d<C> {
             }
             let mid_t = lower_t + frac * (upper_t - lower_t);
 
-            // the floats between the ends are used up
+            // the proposed point rounds to an end: no other would be read from here on
             if mid_t == upper_t || mid_t == lower_t {
                 return Ok(if lower_f.abs() < upper_f.abs() {
                     Sample {
