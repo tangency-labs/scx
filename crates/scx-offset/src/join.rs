@@ -192,24 +192,25 @@ pub fn offset_faces_with(
     } else {
         Ok(scx_local::KeptStrips::default())
     };
+    let kept = kept.map_err(OffsetError::of_step);
     let looked = budget.used();
-    if kept.is_err() {
-        cx.scratch.note_unreported(looked);
+    if looked == 0 {
+        return offset_beside(body, asks, kept?, (join, options), cx);
     }
-    offset_beside(
-        body,
-        asks,
-        (kept.map_err(OffsetError::of_step)?, looked),
-        (join, options),
-        cx,
-    )
+    // The offset has what the look left.
+    let made = kept.and_then(|kept| {
+        cx.metered(&mut budget, |cx| {
+            offset_beside(body, asks, kept, (join, options), cx)
+        })
+    });
+    crate::direct::with_look(made, looked, cx)
 }
 
-/// [`offset_faces_with`], the strips that go along found before for the work `looked`.
+/// [`offset_faces_with`], the strips that go along found before.
 pub(crate) fn offset_beside(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    (kept, looked): (scx_local::KeptStrips, u64),
+    kept: scx_local::KeptStrips,
     (join, options): (Join, MoveOptions),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
@@ -238,10 +239,8 @@ pub(crate) fn offset_beside(
     let done = ends
         .settle(body, make, OffsetError::may_stop, cx)
         .map_err(OffsetError::of_step)?
-        .map_err(|e| e.no_room_for(&kept.strips))
-        .inspect_err(|_| cx.scratch.note_unreported(looked))?;
-    let mut done = something_left(done)?;
-    done.report.extend(Report::empty(looked));
+        .map_err(|e| e.no_room_for(&kept.strips))?;
+    let done = something_left(done)?;
     let done = crate::direct::with_unclear(done, kept.unclear);
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = in_all(crate::blends::no_foot_left(body, done, cx)?, cx)?;

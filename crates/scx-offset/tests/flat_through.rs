@@ -415,10 +415,11 @@ fn no_offset_reports_more_work_than_its_limit() {
                 let d = Document::default();
                 let cx = &mut plain.cx(&d);
                 let made = if entry == "offset" {
-                    offset_faces(b, &asks, Join::Extend, cx).map(|m| m.report.work)
+                    crate::in_plane::offset_faces(b, &asks, Join::Extend, cx).map(|m| m.report.work)
                 } else {
                     let faces = [asks[0].0];
-                    direct::move_faces(b, &faces, Motion::Offset(mm(by)), cx).map(|m| m.report.work)
+                    crate::in_plane::move_faces(b, &faces, Motion::Offset(mm(by)), cx)
+                        .map(|m| m.report.work)
                 };
                 made.map_err(|e| e.kind())
             };
@@ -458,6 +459,7 @@ fn no_offset_reports_more_work_than_its_limit() {
     // floor's own level, 29 for picks that go along and 34 for rounds past the walls, 153, and
     // 66, 21 and 22 for a pocket, 109.
     // An offset looks its picks over first, a unit for each: 1.
+    // Chamfers stay in their planes here, so nothing looks for them.
     // Offset over a bore, the faces of two loops are read for loops that touch or cross: 126 (PF10293).
     // And the gates pay for the steps by which each face's loops are read as a region (PF11531): 64 to
     // 176 units, more for a face with holes.

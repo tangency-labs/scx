@@ -235,6 +235,7 @@ pub fn stored_kept_their_size(
 }
 
 /// Refuses `made` where no edge of one of `strips`, each between two faces, runs along one of its rails, as near as is given.
+/// A strip that is gone with both its faces is not asked.
 fn at_their_places<'a>(
     (body, changes): (&Brep, &Changes),
     strips: impl Iterator<Item = (FaceId, [FaceId; 2], &'a [Rail; 2], f64)>,
@@ -242,6 +243,14 @@ fn at_their_places<'a>(
 ) -> Result<(), LocalError> {
     let goes = changes.faces.kept_index(|n| meter.spend(n))?;
     for (strip, between, rails, near) in strips {
+        // a hole that closes takes its walls and the strip between them: there is no size to keep
+        meter.spend(3)?;
+        if [strip, between[0], between[1]]
+            .iter()
+            .all(|f| goes.of(*f).next().is_none())
+        {
+            continue;
+        }
         let mut on = [false; 2];
         for g in goes.of(strip) {
             for u in body.face(g).into_iter().flat_map(scx_brep::Face::uses) {

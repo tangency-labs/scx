@@ -508,12 +508,7 @@ fn moved_and_said(
     options: MoveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    let MoveOptions {
-        at_plate,
-        past_end,
-        chamfers,
-    } = options;
-    let picked = faces;
+    let chamfers = options.chamfers;
     let mut budget = cx.budget();
     let kept = if chamfers == MovedChamfers::KeepSize && by.goes_anywhere() {
         let asks: Vec<_> = faces.iter().map(|&f| (f, by)).collect();
@@ -529,9 +524,41 @@ fn moved_and_said(
         Ok(kept)
     });
     let looked = budget.used();
-    if kept.is_err() {
-        cx.scratch.note_unreported(looked);
+    if looked == 0 {
+        return made_with(body, faces, by, options, kept?, cx);
     }
+    // The move has what the look left.
+    let made = kept.and_then(|kept| {
+        cx.metered(&mut budget, |cx| {
+            made_with(body, faces, by, options, kept, cx)
+        })
+    });
+    cx.scratch.note_charged(looked);
+    match made {
+        Ok(mut done) => {
+            done.report.work = done.report.work.saturating_add(looked);
+            Ok(done)
+        }
+        Err(e) => {
+            cx.scratch.note_unreported(looked);
+            Err(e)
+        }
+    }
+}
+
+/// [`moved_and_said`] with the strips `kept` beside the faces.
+fn made_with(
+    body: &Brep,
+    picked: &[FaceId],
+    by: Motion,
+    options: MoveOptions,
+    kept: KeptStrips,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    let MoveOptions {
+        at_plate, past_end, ..
+    } = options;
+    let faces = picked;
     let KeptStrips {
         strips,
         way,
@@ -539,7 +566,7 @@ fn moved_and_said(
         flat,
         stored,
         ..
-    } = kept?;
+    } = kept;
     // The strips go along as if they had been picked too.
     let all: Vec<FaceId> = faces
         .iter()
@@ -570,18 +597,23 @@ fn moved_and_said(
             moved_beside(body, (picked, own), flat.as_ref(), (by, at_plate), cx)
         }
     };
+    let before = cx.scratch.charged();
     let made = ends
         .settle(body, make, EndsPassed::open, cx)
         .and_then(core::convert::identity);
-    let mut done = match made {
+    let done = match made {
         Ok(done) => done,
         Err(e) => {
+            let mut budget = cx.budget();
+            budget.record_counted(cx.scratch.charged().saturating_sub(before));
+            let spent = budget.used();
             let e = keep_size::named(body, &strips, e, &mut budget, cx.stop);
-            cx.scratch.note_unreported(budget.used());
+            let spent = budget.used() - spent;
+            cx.scratch.note_charged(spent);
+            cx.scratch.note_unreported(spent);
             return Err(e?);
         }
     };
-    done.report.work = done.report.work.saturating_add(looked);
     let mut done = done.say_used_up(body, picked, || {
         cx.stop.check().map_err(|_| LocalError::Stopped)
     })?;

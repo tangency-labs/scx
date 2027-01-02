@@ -6,11 +6,12 @@
 use core::f64::consts::PI;
 
 use scx_blend::{Chamfer, Size};
-use scx_brep::op::{Cx, NoChamfer, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, NoChamfer, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::{Motion, MoveOptions, MovedChamfers};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::Join;
@@ -885,7 +886,7 @@ fn the_look_is_paid_for_and_stopped() {
     let asks = [(top, Motion::Offset(mm(1.0)))];
     let doc = Document::default();
     let stop = Stop::new();
-    let mut scratch = scx_brep::op::PlainCx::new();
+    let mut scratch = PlainCx::new();
     let used = {
         let cx = scratch.cx_stopping(&doc, &stop);
         let mut budget = scx_num::budget::Budget::unlimited();
@@ -894,7 +895,7 @@ fn the_look_is_paid_for_and_stopped() {
         for less in [1, budget.used() / 2, budget.used() - 1] {
             let mut short = scx_num::budget::Budget::new(budget.used() - less);
             let out = scx_local::kept_strips(&b, &asks, &mut short, &cx).unwrap_err();
-            assert_eq!(out.kind(), scx_num::error::ErrorKind::Exhausted, "{less}");
+            assert_eq!(out.kind(), ErrorKind::Exhausted, "{less}");
         }
         budget.used()
     };
@@ -914,7 +915,53 @@ fn the_look_is_paid_for_and_stopped() {
     let cx = scratch.cx_stopping(&doc, &stop);
     let mut budget = scx_num::budget::Budget::unlimited();
     let out = scx_local::kept_strips(&b, &asks, &mut budget, &cx).unwrap_err();
-    assert_eq!(out.kind(), scx_num::error::ErrorKind::Cancelled);
+    assert_eq!(out.kind(), ErrorKind::Cancelled);
+}
+
+/// The look and the move are on one grant, in each call: what the report says is what was spent, a grant one short of it ends the
+/// move, and so does one that the look alone uses up.
+#[test]
+fn the_look_and_the_move_share_one_grant() {
+    let b = chamfer(&boxed(0.0), &[[20.0, 0.0, 20.0]], 1.5);
+    let top = [face_at(&b, TOP)];
+    let asks = [(top[0], Motion::Offset(mm(1.0)))];
+    let look = with_cx(|cx| {
+        let mut budget = cx.budget();
+        scx_local::kept_strips(&b, &asks, &mut budget, cx).unwrap();
+        budget.used()
+    });
+    for call in CALLS {
+        let run = |grant: u64| {
+            let doc = Document::default();
+            let mut own = PlainCx::with_budget(grant);
+            let cx = &mut own.cx(&doc);
+            let by = Motion::Offset(mm(1.0));
+            let made = match call {
+                "local" => scx_local::move_faces(&b, &top, by, cx)
+                    .map(|m| m.report.work)
+                    .map_err(|e| e.kind()),
+                "direct" => scx_offset::direct::move_faces(&b, &top, by, cx)
+                    .map(|m| m.report.work)
+                    .map_err(|e| e.kind()),
+                _ => scx_offset::offset_faces(&b, &[(top[0], mm(1.0))], Join::Extend, cx)
+                    .map(|m| m.report.work)
+                    .map_err(|e| e.kind()),
+            };
+            (made, own.charged())
+        };
+        let (made, spent) = run(1 << 40);
+        let whole = made.unwrap();
+        assert!(
+            whole > look && spent >= look,
+            "{call}: {whole}, {spent}, {look}"
+        );
+        // (a step may set aside more than it spends)
+        assert_eq!(run(whole + 1000).0, Ok(whole), "{call}");
+        for grant in [1, look / 2, look, look + 1, whole - 1] {
+            let e = run(grant).0.unwrap_err();
+            assert_eq!(e, ErrorKind::Exhausted, "{call}: {grant} of {whole}");
+        }
+    }
 }
 
 /// A pocket that the top passes stays as the post it leaves without the choice, and the strip keeps its size.

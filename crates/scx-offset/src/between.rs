@@ -2389,7 +2389,10 @@ pub(crate) mod tests {
             let doc = Document::default();
             let mut plain = PlainCx::new();
             let join = crate::Join::Extend;
-            let done = crate::offset_faces(&b, &walls, join, &mut plain.cx(&doc)).unwrap();
+            // (the bevels are closed in their planes)
+            let way = scx_local::MovedChamfers::KeepPlane;
+            let cx = &mut plain.cx(&doc);
+            let done = crate::offset_faces_with(&b, &walls, join, way, cx).unwrap();
             let gone = |f: &FaceId| done.changes.faces.kept(*f).is_empty();
             let gone: Vec<FaceId> = b.faces().map(Face::id).filter(gone).collect();
             assert_eq!(gone.len(), teeth as usize);

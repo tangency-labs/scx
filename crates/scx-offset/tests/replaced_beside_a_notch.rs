@@ -108,14 +108,14 @@ fn an_end_that_leaves_the_notchs_lip_in_front_of_it_is_refused() {
                         &body,
                         &format!("{proofs:?} {b} {c}: replaced"),
                     );
-                    // The same edit as a motion.
+                    // The same edit as a motion, the bevel in its plane.
                     let by = Motion::TurnThenShift {
                         point: Point3::new(10.0, 0.0, 0.0),
                         axis: Vec3::Z.normalized().unwrap(),
                         angle: fmath::atan(0.05),
                         shift: Vec3::new(c - 10.0, 0.0, 0.0),
                     };
-                    let made = direct::move_faces(&body, &[end], by, cx);
+                    let made = crate::in_plane::move_faces(&body, &[end], by, cx);
                     // Refused before the flip is asked: the space the end sweeps leaves the lip.
                     let why = made.map(|d| d.body.faces().count()).unwrap_err();
                     let past = matches!(

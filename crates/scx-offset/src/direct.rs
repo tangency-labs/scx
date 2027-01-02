@@ -172,31 +172,64 @@ fn moved(
     let mut budget = cx.budget();
     let along = Along::read(body, faces, by, options, &mut budget, cx);
     let looked = budget.used();
-    if along.is_err() {
-        cx.scratch.note_unreported(looked);
+    if looked == 0 {
+        return moved_along(body, faces, by, options, along?, cx);
     }
-    let mut along = along?;
+    // The move has what the look left.
+    let made = along.and_then(|along| {
+        cx.metered(&mut budget, |cx| {
+            moved_along(body, faces, by, options, along, cx)
+        })
+    });
+    with_look(made, looked, cx)
+}
+
+/// `made` with the work `looked` of the look at the strips, which was done before it.
+pub(crate) fn with_look<K>(
+    made: Result<Done<K>, OffsetError>,
+    looked: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, OffsetError> {
+    cx.scratch.note_charged(looked);
+    match made {
+        Ok(mut done) => {
+            done.report.extend(scx_brep::op::Report::empty(looked));
+            Ok(done)
+        }
+        Err(e) => {
+            cx.scratch.note_unreported(looked);
+            Err(e)
+        }
+    }
+}
+
+/// [`moved`] with the strips that go along.
+fn moved_along(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    options: MoveOptions,
+    mut along: Along,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
     // Where each face goes one distance, the strips too, the move is the offset by these.
     if let Some(kept) = along.offsets.take()
         && let Some(asks) = kept.outs.clone()
     {
         let way = (crate::Join::Extend, options);
-        return crate::join::offset_beside(body, &asks, (kept, looked), way, cx).map(Done::kind);
+        return crate::join::offset_beside(body, &asks, kept, way, cx).map(Done::kind);
     }
     let request = along.request(by);
     let all = along.faces.as_slice();
     let ask = |i| ask(body, all, request, i);
     let mut ends = EndsPassed::read(body, (all.len(), ask), options.past_end, cx)
         .map_err(OffsetError::of_read)?;
-    let mut done = offset_noted(
-        edit_within(body, all, request, &mut ends, cx)
-            .map_err(|e| e.no_room_for(&along.strips))
-            .inspect_err(|_| cx.scratch.note_unreported(looked))?,
+    let done = offset_noted(
+        edit_within(body, all, request, &mut ends, cx).map_err(|e| e.no_room_for(&along.strips))?,
         body,
         faces,
         by,
     );
-    done.report.extend(scx_brep::op::Report::empty(looked));
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = crate::blends::no_foot_left(body, done, cx)?;
     let done = done.say_used_up(body, faces, || {
