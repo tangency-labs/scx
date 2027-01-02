@@ -31,6 +31,10 @@
 //! another range now ([`NetRefusal::RangeChanged`]), and named in the report where it moves the
 //! inside alone ([`WarningKind::EditStretched`]).
 //!
+//! The edit follows the fractions, not the place in space: a face whose surface was turned over along
+//! an axis takes it from the other end. Its range is another one then, and that is told as above,
+//! but for a range that is its own mirror image, `[-1, 1]` say, where nothing tells it.
+//!
 //! The joint net is counted from both nets' knots and paid for before it is built, and is
 //! refused over [`MAX_NET_POINTS`] points ([`NetEditError::NetSize`]).
 //!
@@ -93,13 +97,15 @@ pub fn field_of_moves(
 ///
 /// The edit stretches with the face: a field is read in fractions of the parameter range the face
 /// has now, and one that holds no range of its own ([`OffsetField::range`]) can't tell that it was
-/// another when the edit was made (module docs).
+/// another when the edit was made; nor can any where the surface was turned over along a range that
+/// is its own mirror image (module docs).
 ///
 /// # Errors
 ///
 /// As [`face_net`](super::face_net) for the face; [`NetRefusal::Field`] for a field the net
 /// refuses ([`FieldError::OtherNet`]: a rational net other than the one it was made on;
-/// [`FieldError::Merge`]); [`NetRefusal::Edit`] with [`NetEditError::NetSize`] for a field and a
+/// [`FieldError::Merge`]: a range so far from 0 for its width that the field's knots can't be placed
+/// on it to a tenth of the resolution); [`NetRefusal::Edit`] with [`NetEditError::NetSize`] for a field and a
 /// face that make a net of more than [`MAX_NET_POINTS`] points; [`NetRefusal::RangeChanged`] for a
 /// field that moves a side and holds another range than the face's; [`NetUnsupported::NetChanged`]
 /// for a field that moves a side of a face whose net is not the one it was made on, unless the
@@ -187,7 +193,7 @@ pub fn field_face(
     follow_and_splice(body, face, (net, form), displaced, &picked, cx)
 }
 
-/// Pays a unit for each knot of both nets before they are read, and one for each point of the net
+/// Pays for each knot of both nets and each vector of the field before they are read, and one for each point of the net
 /// `field` and `surface` make together before it is built, and refuses one of more than
 /// [`MAX_NET_POINTS`]. A field on the surface's own net adds none, and a rational surface takes no
 /// other ([`OffsetField::apply`]).
@@ -195,9 +201,16 @@ fn pay(field: &OffsetField, surface: &NurbsSurface<3>, cx: &mut Cx<'_>) -> Resul
     if surface.is_rational() || field.on_net(surface) {
         return Ok(());
     }
-    let knots = [ParamAxis::U, ParamAxis::V].map(|a| surface.knots(a).len() + field.knots(a).len());
-    charge(knots.iter().sum(), cx)?;
-    let [rows, cols] = field.joint_dims(surface).unwrap_or([usize::MAX; 2]);
+    // Each knot is compared over the field's degree, and the longest vector is looked for.
+    let [p, q] = field.degrees();
+    let knots = |a: ParamAxis, p: usize| {
+        let both = surface.knots(a).len() + field.knots(a).len();
+        both.saturating_mul(p + 1)
+    };
+    let vectors = field.vectors().points().len();
+    let read = knots(ParamAxis::U, p).saturating_add(knots(ParamAxis::V, q));
+    charge(read.saturating_add(vectors), cx)?;
+    let [rows, cols] = field.joint_dims(surface).ok_or(FieldError::Merge)?;
     let points = rows.checked_mul(cols).filter(|&n| n <= MAX_NET_POINTS);
     let Some(points) = points else {
         return Err(NetEditError::NetSize { rows, cols }.into());

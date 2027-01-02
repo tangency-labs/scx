@@ -162,7 +162,11 @@ fn a_field_follows_the_surface_after_its_net_changes_upstream() {
         None,
     )
     .unwrap();
-    let alone = field.surface_over([0.0, 1.0], [0.0, 1.0]).unwrap();
+    let alone = {
+        let own = AXES.map(|a| field.knots(a).to_vec());
+        let [u, v] = own;
+        field.surface_on(u, v).unwrap()
+    };
     let out = field.apply(&moved).unwrap();
     for (a, b) in grid() {
         let (u, v) = (2.0 + 5.0 * a, -1.0 + 4.0 * b);
@@ -529,6 +533,8 @@ fn the_size_of_a_net_counts_the_knots_within_rounding_of_an_end() {
 #[test]
 fn another_range_is_told_by_its_width() {
     let on = |v: [f64; 2]| flat(&[0.0, 1.0], &v);
+    // one rounding step at 1e12
+    let h = 1e12_f64.next_up() - 1e12;
     for (was, now, changed) in [
         ([0.0, 1.0], [0.0, 1.5], true),
         ([1e12, 1e12 + 1.0], [1e12, 1e12 + 1.5], true),
@@ -541,6 +547,9 @@ fn another_range_is_told_by_its_width() {
         ([1e4, 10001.0], [1e4, 10001.0 + 1e-9], true),
         ([1e4, 10001.0], [1e4 + 1e-9, 10001.0], true),
         ([3.0, 5.0], [3.0, 5.0 + 1e-12], false),
+        ([1e12, 1e12 + h * 8.0], [1e12, 1e12 + h * 8.0], false),
+        ([1e12, 1e12 + h * 8.0], [1e12, 1e12 + h * 9.0], true),
+        ([1e12, 1e12 + h * 8.0], [1e12, 1e12 + h * 10.0], true),
         ([3.0, 5.0], [3.0, 5.0 + 4e-12], true),
     ] {
         let moves = [((0, 0), [0.0, 0.0, 1.0])];
@@ -549,57 +558,133 @@ fn another_range_is_told_by_its_width() {
     }
 }
 
-/// Two knots are one in units of the range's width, however narrow it is: on ranges from 1 down to
-/// 1e-13 long, a field whose inner knot is at 0.4 on a sheet with its own at 0.41 holds both, and the
-/// sum is `S + D` at every place, `D` being the saved net with the moves for its points.
+/// The displacement `field` holds at the fractions `x`, `y`.
+fn held(field: &OffsetField, x: f64, y: f64) -> [f64; 3] {
+    let [u, v] = AXES.map(|a| field.knots(a).to_vec());
+    at(&field.surface_on(u, v).unwrap(), x, y)
+}
+
+/// The most `field` on `base` is off `S + D`, over 61 by 7 places read in fractions as they are, or
+/// `None` where it is refused as [`FieldError::Merge`]. The net's size is the one told.
+fn off(field: &OffsetField, base: &NurbsSurface<3>) -> Option<f64> {
+    let sum = match field.apply(base) {
+        Ok(sum) => sum,
+        Err(FieldError::Merge) => {
+            assert_eq!(field.joint_dims(base), None);
+            return None;
+        }
+        Err(other) => panic!("{other:?}"),
+    };
+    let dims = [sum.points().nrows(), sum.points().ncols()];
+    assert_eq!(field.joint_dims(base), Some(dims));
+    let ends = AXES.map(|a| [base.knots(a)[0], base.knots(a)[base.knots(a).len() - 1]]);
+    let mut most = 0.0_f64;
+    for i in 0..=60_u32 {
+        for j in 0..=6_u32 {
+            let [u, v] = [(i, 60.0, ends[0]), (j, 6.0, ends[1])]
+                .map(|(i, n, [a, b])| (a + f64::from(i) / n * (b - a)).clamp(a, b));
+            let [x, y] = [(u, ends[0]), (v, ends[1])].map(|(t, [a, b])| (t - a) / (b - a));
+            let (s, d, got) = (at(base, u, v), held(field, x, y), at(&sum, u, v));
+            most = most.max(dist(got, [s[0] + d[0], s[1] + d[1], s[2] + d[2]]));
+        }
+    }
+    Some(most)
+}
+
+/// Knots that differ stay apart on a narrow range: on ranges from 1 down to 1e-13 long, a field whose
+/// inner knot is at 0.4 on a sheet with its own at 0.41 holds both, and moves each place by what it
+/// holds for it.
 #[test]
 fn knots_apart_on_a_narrow_range_stay_apart() {
     for width in [1.0, 1e-6, 1e-10, 1e-12, 1e-13] {
         let on = |inner: f64| flat(&[0.0, inner * width, width], &[0.0, 1.0]);
-        let (saved, now) = (on(0.4), on(0.41));
-        let by = [1.0, 2.0, -3.0];
-        let field = OffsetField::from_moves(&saved, &[((1, 1), by)], Locks::default()).unwrap();
-        let sum = field.apply(&now).unwrap();
-        let dims = [sum.points().nrows(), sum.points().ncols()];
-        assert_eq!(dims, [4, 2], "{width}");
-        assert_eq!(field.joint_dims(&now), Some(dims), "{width}");
-        let mut moves = vec![[0.0; 3]; 6];
-        moves[3] = by;
-        let moved = saved.with_points(Net::new(3, 2, moves).unwrap()).unwrap();
-        let at = |s: &NurbsSurface<3>, u: f64, v: f64| s.point([u, v], ABOVE).unwrap();
-        for i in 0..=50_u32 {
-            for v in [0.0, 0.3, 1.0] {
-                let u = width * (f64::from(i) / 50.0);
-                let (s, d, got) = (at(&now, u, v), at(&moved, u, v), at(&sum, u, v));
-                for k in 0..3 {
-                    assert!((got[k] - s[k] - d[k]).abs() < 1e-12, "{width}: ({u}, {v})");
-                }
-            }
-        }
+        let moves = [((1, 1), [1.0, 2.0, -3.0])];
+        let field = OffsetField::from_moves(&on(0.4), &moves, Locks::default()).unwrap();
+        assert_eq!(field.joint_dims(&on(0.41)), Some([4, 2]), "{width}");
+        assert!(off(&field, &on(0.41)).unwrap() < 1e-12, "{width}");
     }
 }
 
-/// A knot the field and the sheet share is one wherever the range lies: a field made on `[0, 1]` adds
-/// no point to the same net on a range far from 0, where a knot is off by the rounding of its place.
+/// A range made longer or shorter leaves a net its own, though one knot in ten comes out a rounding
+/// off its fraction: no row is added, and each place moves by what was saved. Far from 0 a shared knot
+/// may be held twice; each place moves as saved still, or the edit is refused.
 #[test]
-fn a_shared_knot_is_one_far_from_zero() {
-    let inner: Vec<f64> = (0..=37).map(|k| f64::from(k) / 37.0).collect();
-    let saved = flat(&inner, &[0.0, 1.0]);
-    let moves = [((1, 1), [1.0, 2.0, -3.0])];
-    let field = OffsetField::from_moves(&saved, &moves, Locks::default()).unwrap();
-    for (from, width) in [
-        (1.0, 1e-3),
-        (1e3, 1e-3),
-        (-1e3, 1e-3),
-        (1e4, 1.0),
-        (1e6, 1e-3),
-        (1e9, 1.0),
-    ] {
+fn a_net_on_a_range_made_longer_is_the_same_net() {
+    let inner: Vec<f64> = (0..=41).map(|k| f64::from(k) / 41.0).collect();
+    let on = |from: f64, width: f64| {
         let knots: Vec<f64> = inner.iter().map(|t| from + t * width).collect();
-        let now = flat(&knots, &[0.0, 1.0]);
-        let sum = field.apply(&now).unwrap();
-        let dims = [sum.points().nrows(), sum.points().ncols()];
-        assert_eq!(dims, [38, 2], "{from} {width}");
-        assert_eq!(field.joint_dims(&now), Some(dims), "{from} {width}");
+        flat(&knots, &[0.0, 1.0])
+    };
+    let moves = [((20, 1), [1.0, 2.0, -3.0]), ((21, 0), [0.0, -4.0, 1.0])];
+    let field = OffsetField::from_moves(&on(0.0, 10.0), &moves, Locks::default()).unwrap();
+    for (from, width) in [
+        (0.0, 12.3),
+        (0.0, 7.7),
+        (0.0, 1e-9),
+        (0.0, 1e9),
+        (-3.0, 11.1),
+    ] {
+        let now = on(from, width);
+        assert!(field.on_net(&now), "{from} {width}");
+        assert_eq!(field.joint_dims(&now), Some([42, 2]), "{from} {width}");
+        assert!(off(&field, &now).unwrap() < 1e-9, "{from} {width}");
     }
+    for (from, width, made) in [
+        (1e3, 1e-3, true),
+        (1e4, 1.0, true),
+        (-1e4, 1.0, true),
+        (1e6, 1e-3, false),
+        (1e12, 1.0, false),
+    ] {
+        let by = off(&field, &on(from, width));
+        assert_eq!(by.is_some(), made, "{from} {width}");
+        assert!(by.is_none_or(|by| by < 1e-6), "{from} {width}: {by:?}");
+    }
+}
+
+/// A short span in a long range: a tent at 4 on `[0, 1e12]`, saved and added to a sheet with its knot
+/// at 4.5, stands 1 high at 4 and half as high at 2, at degree 1 and on the same knots held twice and
+/// three times at degree 2 and 3.
+#[test]
+fn a_short_span_in_a_long_range_keeps_its_knots() {
+    for p in 1..=3_usize {
+        let on = |knot: f64| {
+            let k = [vec![0.0; p + 1], vec![knot; p], vec![1e12; p + 1]].concat();
+            let n = 2 * p + 1;
+            let pts = (0..n).flat_map(|i| [0.0, 1.0].map(|y| [i as f64, y, 0.0]));
+            let net = Net::new(n, 2, pts.collect()).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            NurbsSurface::new(KnotVector::new(p, k).unwrap(), v, net, None).unwrap()
+        };
+        let moves = [((p, 0), [0.0, 0.0, 1.0]), ((p, 1), [0.0, 0.0, 1.0])];
+        let field = OffsetField::from_moves(&on(4.0), &moves, Locks::default()).unwrap();
+        let sum = field.apply(&on(4.5)).unwrap();
+        let dims = [sum.points().nrows(), sum.points().ncols()];
+        assert_eq!(field.joint_dims(&on(4.5)), Some(dims));
+        assert!((at(&sum, 4.0, 0.5)[2] - 1.0).abs() < 1e-9, "{p}");
+        let half = [0.5, 0.25, 0.125][p - 1];
+        assert!((at(&sum, 2.0, 0.5)[2] - half).abs() < 1e-9, "{p}");
+    }
+}
+
+/// A rational net is the field's own only where its knots are, to what the displacement takes: the
+/// tent's net with its knot at 4.5 is another one.
+#[test]
+fn a_rational_net_with_another_knot_in_a_long_range_is_another_net() {
+    let on = |knot: f64, by: f64| {
+        let u = KnotVector::new(1, vec![0.0, 0.0, knot, by, by]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = (0..3).flat_map(|i| [0.0, 1.0].map(|y| [f64::from(i), y, 0.0]));
+        let w = Net::new(3, 2, vec![1.0, 1.0, 2.0, 2.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(u, v, Net::new(3, 2, pts.collect()).unwrap(), Some(w)).unwrap()
+    };
+    let moves = [((1, 0), [0.0, 0.0, 1.0])];
+    let field = OffsetField::from_moves(&on(4.0, 1e12), &moves, Locks::default()).unwrap();
+    assert!(field.apply(&on(4.0, 1e12)).is_ok());
+    assert_eq!(
+        field.apply(&on(4.5, 1e12)).unwrap_err(),
+        FieldError::OtherNet
+    );
+    let field = OffsetField::from_moves(&on(0.7, 3.0), &moves, Locks::default()).unwrap();
+    assert!(field.apply(&on(0.7 * 1.23, 3.0 * 1.23)).is_ok());
 }

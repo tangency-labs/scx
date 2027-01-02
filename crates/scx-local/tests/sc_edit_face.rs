@@ -733,9 +733,14 @@ fn a_range_that_changed_far_from_zero_is_not_missed() {
     };
     let (far, near) = (on(1e12, 1e12 + 1.0), on(1e4, 10001.0));
     let step = on(1e4, 10001.0_f64.next_up());
+    // eight rounding steps wide at 1e12, and ten
+    let h = 1e12_f64.next_up() - 1e12;
+    let short = on(1e12, 1e12 + 8.0 * h);
     for (was, now, at, named) in [
         (&far, on(1e12, 1e12 + 1.5), (0, 1), None),
         (&far, on(1e12, 1e12 + 1.5), (1, 1), Some(1)),
+        (&short, on(1e12, 1e12 + 10.0 * h), (0, 1), None),
+        (&short, on(1e12, 1e12 + 10.0 * h), (1, 1), Some(1)),
         (&near, on(1e4, 10001.0 + 1e-9), (0, 1), None),
         (&near, on(1e4, 10001.0 + 1e-9), (1, 1), Some(1)),
         (&near, step.clone(), (0, 1), Some(0)),
@@ -758,6 +763,39 @@ fn a_range_that_changed_far_from_zero_is_not_missed() {
                 said(&now).unwrap_err(),
                 LocalError::Refused(LocalRefusal::Net(NetRefusal::RangeChanged { .. }))
             )),
+        }
+    }
+}
+
+/// Far from 0 the places a range can hold lie apart, and a knot one of them off is another knot. A
+/// flat sheet of degree 2 along `v`, from 1e12 to 1e12 + 1, its inner knot in the middle; the same
+/// plane with the knot up to two steps to either side, as it is and with a knot more along `u`. The
+/// edit saved on the first stands 0.5 high in the middle on each.
+#[test]
+fn a_knot_one_step_off_far_from_zero_moves_no_place_otherwise() {
+    let b = 1e12;
+    let h = 1e12_f64.next_up() - b;
+    let plane = |steps: i32| {
+        let t = 0.5 + f64::from(steps) * h;
+        let v = KnotVector::new(2, vec![b, b, b, b + t, b + 1.0, b + 1.0, b + 1.0]).unwrap();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let pts = [0.0, 20.0]
+            .into_iter()
+            .flat_map(|x| [0.0, 10.0 * t, 10.0 + 10.0 * t, 20.0].map(|y| [x, y, 0.0]));
+        NurbsSurface::new(u, v, Net::new(2, 4, pts.collect()).unwrap(), None).unwrap()
+    };
+    let was = sheet(plane(0));
+    let moves = [((0, 1), [0.0, 0.0, 1.0])];
+    let f = only_face(&was);
+    let field = with_cx(|cx| field_of_moves(&was, f, &moves, Locks::default(), cx).unwrap());
+    for steps in -2..=2 {
+        let now = plane(steps);
+        for now in [now.clone(), now.insert_knot(ParamAxis::U, 0.5, 1).unwrap()] {
+            let now = sheet(now);
+            let r = with_cx(|cx| field_face(&now, only_face(&now), &field, cx).unwrap()).body;
+            let s = nurbs_of(&r, only_face(&r));
+            let p = s.point([0.0, b + 0.5], [Approach::Above; 2]).unwrap();
+            assert!(near(p, [0.0, 10.0, 0.5], 1e-9), "{steps}: {p:?}");
         }
     }
 }
