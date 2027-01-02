@@ -1429,10 +1429,10 @@ pub(crate) fn crevice_ends(
     ff: &FaceFace,
     m: &crate::imprint::Imprint,
     cls: &Classes,
-    edges: &BTreeMap<FaceId, Vec<scx_brep::EdgeId>>,
+    edges: &BTreeMap<FaceId, Vec<EdgeId>>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeSet<scx_brep::EdgeId>, BooleanError> {
+) -> Result<BTreeSet<EdgeId>, BooleanError> {
     let mut ends = BTreeSet::new();
     if ff.crevices.is_empty() {
         return Ok(ends);
