@@ -100,9 +100,12 @@
 //!
 //! **It runs on.** A surface can meet every curve and still turn back on itself between them: that
 //! one is [`PatchRefusal::SurfaceTurnsBack`] (issue #4531), on every way here to a network's
-//! surface. It is no proof of a sound sheet: one that runs through itself without turning back is
-//! returned, as is one that turns exactly on a knot line where it may have a crease. And a smooth
-//! bend that isn't told from a turn within 1/4096 of a patch may be refused too.
+//! surface. One that is proved to run through itself without turning back is
+//! [`PatchRefusal::SurfaceCrossesItself`], on the same ways. Neither is a proof of a sound sheet: the
+//! search for a crossing is by samples ([`NurbsSurface::crosses_itself_anywhere`]), and one it doesn't
+//! find, or finds and can't prove, is returned without a word, as is a surface that turns exactly on a
+//! knot line where it may have a crease. And a smooth bend that isn't told from a turn within 1/4096
+//! of a patch may be refused too.
 //! [`gordon_or_flat`] and [`gordon_across_or_flat`] leave a flat surface to a caller that unfolds
 //! it.
 
@@ -119,7 +122,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate, interpolate_rows};
-use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 use std::sync::Arc;
 
@@ -802,6 +805,7 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
             | PatchRefusal::Neighbour(_)
             | PatchRefusal::StrengthOutOfRange { .. }
             | PatchRefusal::SurfaceTurnsBack { .. }
+            | PatchRefusal::SurfaceCrossesItself { .. }
             | PatchRefusal::PastTolerance { .. }
             | PatchRefusal::Domain(_)
             | PatchRefusal::CornerDerivative { .. }
@@ -1154,9 +1158,9 @@ fn surface_face(
     ))
 }
 
-/// Refuses a surface that turns back on itself ([`surface_turns_back`]): it runs through every curve and
-/// is no sheet a part can have. A flat one is not asked where the caller unfolds it
-/// ([`Turned::FlatKept`]).
+/// Refuses a surface that turns back on itself ([`surface_turns_back`]) or is proved to run through
+/// itself ([`NurbsSurface::crosses_itself_anywhere`]): it runs through every curve and is no sheet a
+/// part can have. A flat one is not asked where the caller unfolds it ([`Turned::FlatKept`]).
 fn runs_on(
     surface: &NurbsSurface<3>,
     turned: Turned,
@@ -1171,8 +1175,23 @@ fn runs_on(
             return Ok(());
         }
     }
-    match surface_turns_back(surface, budget, stop)? {
-        Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
+    if let Some(uv) = surface_turns_back(surface, budget, stop)? {
+        return Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv }));
+    }
+    // perf: 3 to 4 % of the op over whole sets of networks, 30 % at most (#4531): the search's mesh has
+    // up to 512 lines each way, whatever the op took
+    let crossing = surface
+        .crosses_itself_anywhere(zone, budget, stop)
+        .map_err(|e| match e {
+            NurbsSurfaceError::Exhausted(e) => PatchError::Exhausted(e),
+            NurbsSurfaceError::Stopped(_) => PatchError::Stopped,
+            e => PatchError::Surface(e),
+        })?;
+    match crossing {
+        Some(found) => Err(PatchError::Refused(PatchRefusal::SurfaceCrossesItself {
+            at: found.at,
+            by: found.by,
+        })),
         None => Ok(()),
     }
 }
