@@ -3144,7 +3144,7 @@ impl Reading<'_> {
     /// joins are one ([`Reading::short_sides`]). With the uses, each use's key.
     ///
     /// The accuracy the file states takes no side out: it says how far a point may be off (#4849).
-    /// 0.8.0 refused a side no longer than that, as the pin does.
+    /// The pin reads it so too; 0.8.0 refused a side no longer than that.
     ///
     /// # Errors
     ///

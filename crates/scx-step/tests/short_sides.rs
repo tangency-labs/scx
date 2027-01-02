@@ -86,6 +86,8 @@ impl W {
     }
 
     fn direction(&mut self, d: V) -> u64 {
+        let long = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let d = d.map(|c| c / long);
         self.add(format!("DIRECTION('',({:?},{:?},{:?}))", d[0], d[1], d[2]))
     }
 
@@ -408,6 +410,44 @@ fn a_ring_of_thin_sides_wider_than_the_resolution_is_refused() {
     assert!(made.built.is_empty());
     let why = format!("{:?}", made.unbuilt);
     assert!(why.contains("Degenerate"), "{why}");
+}
+
+/// A cube with one corner cut off by `cut` along each edge, the cut face last.
+fn cut_corner(cut: f64) -> (Vec<V>, Vec<Vec<usize>>) {
+    let c = 10.0 - cut;
+    let mut points = Vec::new();
+    for z in [0.0, 10.0] {
+        points.extend([[0.0, 0.0, z], [10.0, 0.0, z], [0.0, 10.0, z]]);
+    }
+    points.push([10.0, 10.0, 0.0]);
+    points.extend([[c, 10.0, 10.0], [10.0, c, 10.0], [10.0, 10.0, c]]);
+    let faces = vec![
+        vec![0, 2, 6, 1],
+        vec![3, 4, 8, 7, 5],
+        vec![0, 1, 4, 3],
+        vec![0, 3, 5, 2],
+        vec![1, 6, 9, 8, 4],
+        vec![6, 2, 5, 7, 9],
+        vec![7, 8, 9],
+    ];
+    (points, faces)
+}
+
+/// A face all of whose sides are under the stated accuracy stays, and one whose sides are all
+/// thinner than the resolution goes: its corners are one.
+#[test]
+fn a_small_face_goes_only_under_the_resolution() {
+    for kind in [Kind::OnPlanes, Kind::Bare] {
+        for (cut, stays) in [(0.05, true), (0.002, true), (1e-5, true), (7e-6, false)] {
+            let (points, faces) = cut_corner(cut);
+            let mut w = W::new(1.0);
+            let item = w.solid(&points, &faces, kind);
+            let what = format!("{kind:?} cut {cut}");
+            let b = solid(&w.file(item, 0.1), Proofs::Prove, &what);
+            let want = if stays { [7, 15, 10] } else { [6, 12, 8] };
+            holds(&b, want, 1000.0 - cut * cut * cut / 6.0, 1e-3, &what);
+        }
+    }
 }
 
 /// Written and read again, the cube is the same.

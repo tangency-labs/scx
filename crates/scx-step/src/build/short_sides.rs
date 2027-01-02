@@ -9,9 +9,8 @@
 //! either, so that faces that met still meet. A face that has no more than two corners then is left
 //! out: the faces either side of it share what is left of it, one side.
 //!
-//! Short sides may follow one another. Their points are one corner only where the box round all of
-//! them is smaller than the resolution from corner to corner; otherwise none of them moves, and the
-//! build refuses the loop by its name ([`BuildError::Degenerate`]), as it does a loop that is still
+//! Short sides may follow one another. Their points are one corner only where no two of them are the
+//! resolution apart; otherwise none of them moves, and the build refuses the loop by its name ([`BuildError::Degenerate`]), as it does a loop that is still
 //! too small with others beside it in its face.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_base::union_find::Sets;
 use scx_brep::{farthest, shortest_edge};
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent3d::Extent3d;
+use scx_num::extent3d::Hull3d;
 use scx_num::vector3d::Point3;
 use scx_p21::{Exchange, Param};
 
@@ -106,16 +105,14 @@ impl Reading<'_> {
         let zone = self.asm.resolution().zone().mm();
         let mut corners = BTreeMap::new();
         for group in groups.groups() {
-            let mut all: Option<Extent3d> = None;
+            let mut points = Vec::new();
             for (k, &id) in group.iter().enumerate() {
                 geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
                 budget.charge(1).map_err(BuildError::Exhausted)?;
-                if let Some(p) = self.point_at(id).and_then(Extent3d::from_point) {
-                    all = Some(all.map_or(p, |b| b.union(p)));
-                }
+                points.extend(self.point_at(id));
             }
             if let Some(&first) = group.first()
-                && all.is_some_and(|b| b.size().length() < zone)
+                && all_within(&points, zone, budget, stop)?
             {
                 corners.extend(group.iter().map(|&id| (id, first)));
             }
@@ -169,6 +166,29 @@ impl Reading<'_> {
         let [x, y, z] = self.reader.point(id).ok()?;
         Some(Point3::new(x, y, z))
     }
+}
+
+/// Whether every two of `points` are less than `reach` apart. Told by the box round them where that
+/// says it, else by each pair, paid for before it is looked at.
+fn all_within(points: &[Point3], reach: f64, budget: &mut Budget, stop: &Stop) -> Result<bool> {
+    let all: Hull3d = points.iter().copied().collect();
+    let Some(size) = all.finish().map(|b| b.size()) else {
+        return Ok(false);
+    };
+    if size.length() < reach {
+        return Ok(true);
+    }
+    if size.x.max(size.y).max(size.z) >= reach {
+        return Ok(false);
+    }
+    for (k, &p) in points.iter().enumerate() {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        budget.charge(k as u64).map_err(BuildError::Exhausted)?;
+        if points.iter().take(k).any(|&q| (p - q).length() >= reach) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// How many corners the polygon of `points` has, two or one, where thin sides of it are out and
