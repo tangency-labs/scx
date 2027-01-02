@@ -1649,7 +1649,7 @@ fn a_chamfer_written_on_any_net_is_one() {
                 let off = |i: usize, j: usize| {
                     if i == 0 || j == 0 || i == n || j == m {
                         0.0
-                    } else if (i + j) % 2 == 0 {
+                    } else if (i + j).is_multiple_of(2) {
                         size
                     } else {
                         -size
