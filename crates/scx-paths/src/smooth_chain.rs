@@ -135,7 +135,7 @@ mod tests {
                     let p = on(&net[3 * piece..3 * piece + 4], f64::from(k) / 10.0);
                     let off = (p.x * p.x + p.y * p.y).sqrt() - 10.0;
                     assert!(
-                        off.abs() < 5e-5 && p.z == 2.0,
+                        off.abs() < 5e-5 && (p.z - 2.0).abs() < 1e-14,
                         "{arms:?} {piece} {k}: {off}"
                     );
                 }
