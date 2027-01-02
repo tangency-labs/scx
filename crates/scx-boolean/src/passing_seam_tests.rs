@@ -92,7 +92,7 @@ impl Cut {
     fn edge(&mut self, to: VertexId) -> EdgeId {
         let [p, q] = [self.at, to].map(|v| self.draft.vertex(v).unwrap().point());
         let curve = Curve::Line(Line::new(p, q - p).unwrap());
-        self.add(curve, p.distance(q), to)
+        self.add(curve, 1.0, to)
     }
 
     /// A half circle from the vertex to `to`, over it or under it, out from the wall.
@@ -185,6 +185,67 @@ fn an_edge_leaves_the_wall_only_where_it_is_proved_off_it() {
         assert!(c.ask(&es).is_some(), "it leaves the wall on its way");
     }
     assert_eq!(c.ask(&[a, b, bow]), None, "nothing runs along the wall");
+}
+
+/// Edges that bow off the wall by about the resolution, a chord between two points of it and a shallow bow up to its
+/// corner: the seam is held while they are within it, and where the bow's distance is not told either way, and let go
+/// past it.
+#[test]
+fn an_edge_not_told_to_leave_the_wall_keeps_the_seam() {
+    let mut c = cut();
+    let along = c.edge(c.top);
+    let [a, b] = c.pieces;
+    for (scale, leaves) in [
+        (0.98, false),
+        (0.999_99, false),
+        (1.0, false),
+        (1.000_01, true),
+        (1.02, true),
+    ] {
+        for side in [1.0, -1.0] {
+            // off the wall's line by `scale` times the resolution in the middle, half its pole's
+            let poles = vec![
+                [2.0, 0.0, 0.5],
+                [2.0 + 2.0 * scale * side * ZONE, 0.0, 0.75],
+                [2.0, 0.0, 1.0],
+            ];
+            let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let bow = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+            let bow = c.add(Curve::Nurbs(std::sync::Arc::new(bow)), 1.0, c.top);
+            let mut edges = vec![bow];
+            // (the chord is rounded at the resolution itself, to either side of it)
+            if scale != 1.0 {
+                let turn = 2.0 * side * fmath::acos(1.0 - scale * ZONE / 2.0);
+                let to = Point3::new(2.0 * fmath::cos(turn), 2.0 * fmath::sin(turn), 0.5);
+                let to = c.draft.add_vertex(VertexRecord::new(to)).unwrap();
+                edges.push(c.edge(to));
+            }
+            for (k, &e) in edges.iter().enumerate() {
+                for es in [[a, b, along, e], [e, along, b, a]] {
+                    assert_eq!(c.ask(&es).is_some(), leaves, "{scale} {side} {k}");
+                }
+            }
+            if scale == 1.0 {
+                let wall = c.draft.face(c.wall).unwrap();
+                let edge = c.draft.edge(bow).unwrap();
+                let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+                    unreachable!()
+                };
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let told = crate::faceface::window_stands(
+                    curve,
+                    *interval,
+                    [0.0; 2],
+                    wall.surface(),
+                    ZONE,
+                    &mut budget,
+                    &stop,
+                );
+                // neither within the resolution nor past it
+                assert!(!matches!(told, Ok(Some(_))), "{told:?}");
+            }
+        }
+    }
 }
 
 /// The edges at the vertex, their fins and the wall's loops and uses are paid for before they are read: any grant under the whole
