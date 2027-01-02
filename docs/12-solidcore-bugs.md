@@ -10641,7 +10641,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: two solutions with the first parameter -2 and the second parameters 1 and 3, added by the first two or by all parameters.
 - Truth: the first parameters are equal, so the second ones decide: 1, then 3, in whatever order they are added.
 - solidcore (58b1877ee3, by reading, not run): `SolutionArray::add_sorted_solution` compares within `(1 + held) * 1e-6`, which is negative below -1. Neither number ties with the other, and the one added last goes first. `GlobalSolve::add_sorted_solution` has the same band.
-- scx: `solution::add_sorted` and `Accumulator::add_sorted`, which the solves use, compare within `(1 + |held|) * 1e-6`.
+- scx: `solution::add_sorted` and `Accumulator::add_sorted`, which the solves use, compare within `(1 + the larger size of the two) * 1e-6`, so the band is also the same whichever of the two is held; solidcore's grows with the held one alone.
 - Row: PF10569. Evidence: `equal_numbers_below_minus_one_tie` in crates/scx-algo/src/solution.rs, `parameters_below_minus_one_are_sorted_as_those_above` in crates/scx-algo/tests/global_solve_truth.rs.
 
 ### `tight-point-ahead-of-its-range-is-lost`
@@ -10653,6 +10653,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (b30d8bc706, by reading, not run): `combine_min_max` splits a stretch only where it is the first of the two. Here the first parameters tie and the point's second one is lower, so the point is first, and the stretch takes it in.
 - scx: two stretches that meet at the point, whichever of the two stands first.
 - Row: PF14341. Evidence: `a_tight_point_near_a_falling_range_s_start_splits_it` in crates/scx-algo/tests/global_solve_truth.rs.
+
+### `crossing-between-two-stretches-is-lost`
+
+**Two curves that run together twice and cross once in between are told to run together only; the crossing is missing.**
+
+- Input: a straight line from (-1, 0) to (9, 0), parameters 0 to 5e-5, and a polyline through (2, 1e-6), (1, 1e-6), (0.8, 1), (4, 2), (4, -2), (1, -1e-6), (0, -1e-6) at the parameters 0, 0.375, 0.4, 0.44, 0.56, 0.625 and 1, met within 1e-5.
+- Truth: two stretches, and a crossing at right angles at (4, 0).
+- solidcore (b30d8bc706, by reading, not run): `merge_split_solutions` holds the second curve to be covered when the least and the greatest parameter of its stretches are its ends. Here the stretches are [0.625, 1] and [0, 0.375], which follow each other on the line. What lies between them is not searched.
+- scx: both stretches and the crossing. The stretches have to cover the second curve without a hole.
+- Row: PF14341. Evidence: `a_crossing_between_two_stretches_that_follow_each_other_is_found` in crates/scx-curve/src/meetings.rs, `ranges_with_a_hole_on_the_second_curve_do_not_cover_it` in crates/scx-curve/src/meetings/seeded.rs.
 
 ### `twisted-flute-on-the-bar-s-wall-refused-one-way-round`
 
