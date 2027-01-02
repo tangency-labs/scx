@@ -51,6 +51,7 @@ mod between_touching_beside;
 mod bevel_split_ends;
 mod blend_end_over_two_faces;
 mod blend_ends;
+mod blend_ends_in_one_plane;
 mod blend_ends_on_cone;
 mod blend_ends_on_flush_post;
 mod blend_under_plate;
