@@ -2451,7 +2451,10 @@ fn oblique_hulls_need_a_strict_gap_over_the_whole_net() {
             (b, 0.0, 1.0),
             FREE,
             allowed * 0.5,
-            |_, pair, _| short_nets(pair.a, pair.b).is_some_and(|n| hulls_part(n, allowed)),
+            |_, pair, _| {
+                let mut work = Budget::new(1);
+                short_nets(pair.a, pair.b, &mut work).is_some_and(|n| hulls_part(n, allowed))
+            },
         )
     };
     for origin in [0.0, 630_000.0] {
@@ -2479,6 +2482,34 @@ fn oblique_hulls_need_a_strict_gap_over_the_whole_net() {
     }
 }
 
+/// The knots of an unclamped spline are all read to tell whether they repeat. A short pair pays for its block
+/// before that, a miss too, and a pair with a long spline on either side is let go by its counts, unpaid.
+#[test]
+fn the_block_is_charged_before_the_knots_are_read() {
+    let unclamped = |n: u32| {
+        let knots = (0..=n + 1).map(|k| f64::from(k) - 1.0).collect();
+        let points = (0..n).map(|k| [f64::from(k), 0.0, 0.0]).collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    };
+    let other = polyline(vec![[0.0, 1.0, 0.0], [3.0, 1.0, 0.0]]);
+    let most = u32::try_from(BLOCK).unwrap() - 2;
+    for (n, grant, paid) in [(most, 1, 1), (most, 0, 0), (most + 1, 1, 0), (4096, 1, 0)] {
+        let a = unclamped(n);
+        let Curve::Nurbs(net) = &a else {
+            unreachable!()
+        };
+        assert!(net.knot_vector().is_periodic());
+        for (x, y) in [(&a, &other), (&other, &a)] {
+            lies((x, 0.0, 1.0), (y, 0.0, 1.0), FREE, 1e-5, |_, pair, _| {
+                let mut work = Budget::new(grant);
+                assert!(short_nets(pair.a, pair.b, &mut work).is_none());
+                assert_eq!(work.used(), paid, "{n} {grant}");
+            });
+        }
+    }
+}
+
 #[test]
 fn a_long_net_and_rational_weights_stay_on_the_general_path() {
     let line =
@@ -2500,7 +2531,11 @@ fn a_long_net_and_rational_weights_stay_on_the_general_path() {
             (other, 0.0, 1.0),
             FREE,
             1e-5,
-            |_, pair, _| assert!(short_nets(pair.a, pair.b).is_none()),
+            |_, pair, _| {
+                let mut work = Budget::new(1);
+                assert!(short_nets(pair.a, pair.b, &mut work).is_none());
+                assert_eq!(work.used(), 0);
+            },
         );
     }
 }

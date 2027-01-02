@@ -3163,22 +3163,31 @@ fn loop_contact(
 
 /// The poles of two short spline pieces, [`BLOCK`] at most in the two nets together, that [`hulls_part`] may
 /// read: on its knot domain a polynomial B-spline lies in the convex hull of all its poles, also where a trim
-/// clips a span. `None` for any other pair.
-fn short_nets<'a>(a: &Bound<'a>, b: &Bound<'a>) -> Option<[&'a [[f64; 3]]; 2]> {
-    let poles = |e: &Bound<'a>| {
-        let Curve::Nurbs(n) = e.curve else {
-            return None;
-        };
+/// clips a span. `None` for any other pair, and where nothing is left of `budget`. Whether the knots repeat is read
+/// from all of them, so the two counts are looked at first, and the block is charged before any knot or pole is read.
+fn short_nets<'a>(
+    a: &Bound<'a>,
+    b: &Bound<'a>,
+    budget: &mut Budget,
+) -> Option<[&'a [[f64; 3]]; 2]> {
+    let net = |e: &Bound<'a>| match e.curve {
+        Curve::Nurbs(n) if !n.is_rational() => Some(n),
+        _ => None,
+    };
+    let (p, q) = (net(a)?, net(b)?);
+    if p.points().len().saturating_add(q.points().len()) > BLOCK || budget.remaining() == 0 {
+        return None;
+    }
+    budget.record(1);
+    let poles = |e: &Bound<'a>, n: &'a scx_nurbs::NurbsCurve<3>| {
         let domain = n.domain();
-        (!n.is_rational()
-            && !n.knot_vector().is_periodic()
+        (!n.knot_vector().is_periodic()
             && e.lo >= domain.min()
             && e.hi <= domain.max()
             && e.lo < e.hi)
             .then(|| n.points())
     };
-    let (p, q) = (poles(a)?, poles(b)?);
-    (p.len().saturating_add(q.len()) <= BLOCK).then_some([p, q])
+    Some([poles(a, p)?, poles(b, q)?])
 }
 
 /// Whether a plane parts the hulls of two nets ([`short_nets`]) by more than `allowed`, oblique rails whose
@@ -3291,14 +3300,10 @@ fn two<'a>(
     }
     if matches!(lies, Lies::Off)
         && !joint.into_iter().flatten().any(|same| same)
-        && let Some(nets) = short_nets(a, b)
-        && budget.remaining() > 0
+        && let Some(nets) = short_nets(a, b, budget)
+        && hulls_part(nets, allowed)
     {
-        // The poles are a block read, a miss too.
-        budget.record(1);
-        if hulls_part(nets, allowed) {
-            return Ok(());
-        }
+        return Ok(());
     }
     let (crossings, open) = pair.search(&(a.whole(), b.whole()), budget);
     let open = match lies {
