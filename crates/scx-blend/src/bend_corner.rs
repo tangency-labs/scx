@@ -76,6 +76,10 @@ const SPANS: usize = 128;
 /// rises again within a small part of one.
 const DEEPER: u32 = 24;
 
+/// The most spans an edge is read at for its length. A bend takes a few dozen past the first [`SPANS`]; an edge
+/// with more is one whose sums do not settle, for a [`rounding`] that is too small for it.
+const MOST_SPANS: usize = 2048;
+
 /// The degree the faces and contact lines are fitted at along the bend.
 const DEGREE: usize = 5;
 
@@ -125,6 +129,8 @@ impl Work<'_> {
 enum Miss {
     /// There is no such place, circle or fit.
     Nothing,
+    /// The length of an edge does not settle within [`MOST_SPANS`].
+    Unread,
     /// The caller's budget or stop ended it, which tells nothing about the rim.
     Halted(Halt),
 }
@@ -138,7 +144,7 @@ impl From<Halt> for Miss {
 impl From<Miss> for CornerError {
     fn from(m: Miss) -> Self {
         match m {
-            Miss::Nothing => Self::Shape,
+            Miss::Nothing | Miss::Unread => Self::Shape,
             Miss::Halted(Halt::Exhausted(x)) => Self::Exhausted(x),
             Miss::Halted(Halt::Stopped) => Self::Stopped,
         }
@@ -154,7 +160,7 @@ fn some<T>(of: Option<T>) -> Result<T, Miss> {
 fn settled<T>(of: Result<T, Miss>) -> Result<Option<T>, Halt> {
     match of {
         Ok(t) => Ok(Some(t)),
-        Err(Miss::Nothing) => Ok(None),
+        Err(Miss::Nothing | Miss::Unread) => Ok(None),
         Err(Miss::Halted(h)) => Err(h),
     }
 }
@@ -181,6 +187,27 @@ struct Piece {
     marks: Vec<(f64, f64)>,
     /// What a place on it costs to read ([`unit`]).
     unit: u64,
+    /// What the length of a span of it may be out by past the rounding of a length, for that of its points
+    /// ([`rounding`]).
+    rounding: f64,
+}
+
+/// What a length along `curve` between `ends` may be out by past a length's own last place: nothing but for a
+/// weighted spline. The speed of one is a sum of its points times factors that cancel, about `degree` in size, so
+/// it is rounded as the points are. An estimate, not a bound. A plain spline's is read about a place beside it
+/// and keeps the spans it has near the origin: with more room a short bend is stepped over.
+fn rounding(curve: &Curve, ends: [Point3; 2]) -> f64 {
+    let Curve::Nurbs(c) = curve else {
+        return 0.0;
+    };
+    if c.weights().is_none() {
+        return 0.0;
+    }
+    let size = ends
+        .iter()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    4.0 * c.degree() as f64 * f64::EPSILON * size
 }
 
 impl Piece {
@@ -206,6 +233,8 @@ impl Piece {
 
     /// The length by share, at share `u`.
     fn speed(&self, u: f64) -> f64 {
+        #[cfg(test)]
+        tests::a_speed_is_read(&self.curve);
         let [d, _] = self.curve.jet::<2>(self.param(u), Approach::Above).d;
         d.length() * self.over.length()
     }
@@ -214,24 +243,43 @@ impl Piece {
         self.marks.last().map_or(0.0, |m| m.1)
     }
 
-    /// Adds the spans from share `a` to share `b`, of length `whole` by one rule, halved until the rule holds.
+    /// Marks the lengths along it, in [`SPANS`] spans and more where it needs them; [`Miss::Unread`] past
+    /// [`MOST_SPANS`].
+    fn measure(&mut self, work: &mut Work<'_>) -> Result<(), Miss> {
+        for k in 0..SPANS {
+            let (a, b) = (k as f64 / SPANS as f64, (k + 1) as f64 / SPANS as f64);
+            self.mark(a, b, None, DEEPER, work)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the spans from share `a` to share `b`, of length `whole` by one rule (read here where it is not
+    /// known), halved until the rule holds to rounding: of the length, and of the numbers a weighted curve is
+    /// stored by. Without the second it did not hold on such a rim a metre from the origin (issue 3868).
     fn mark(
         &mut self,
         a: f64,
         b: f64,
-        whole: f64,
+        whole: Option<f64>,
         deeper: u32,
         work: &mut Work<'_>,
-    ) -> Result<(), Halt> {
+    ) -> Result<(), Miss> {
+        let most = MOST_SPANS;
+        #[cfg(test)]
+        let most = tests::spans_allowed(work.stop).unwrap_or(most);
+        if self.marks.len() > most {
+            return Err(Miss::Unread);
+        }
         work.pay(self.unit)?;
+        let whole = whole.unwrap_or_else(|| self.between(a, b));
         let mid = 0.5 * (a + b);
         let (one, two) = (self.between(a, mid), self.between(mid, b));
-        if deeper == 0 || (one + two - whole).abs() <= 1e-14 * whole {
+        if deeper == 0 || (one + two - whole).abs() <= (1e-14 * whole).max(self.rounding) {
             let l = self.length() + one + two;
             self.marks.push((b, l));
         } else {
-            self.mark(a, mid, one, deeper - 1, work)?;
-            self.mark(mid, b, two, deeper - 1, work)?;
+            self.mark(a, mid, Some(one), deeper - 1, work)?;
+            self.mark(mid, b, Some(two), deeper - 1, work)?;
         }
         Ok(())
     }
@@ -570,6 +618,8 @@ fn run_through(
             }
             // it runs forward where it is entered at its start going ahead
             here = (x, start == ahead);
+            #[cfg(test)]
+            tests::an_edge_is_gathered(work.stop);
             if ahead {
                 run.push_back(here);
             } else {
@@ -680,12 +730,15 @@ impl Outline {
     }
 
     /// The edges `asked` holds from `edge` on, either way, while they go on into each other smoothly on one
-    /// flat cap; nothing where the edge is no curve between a flat face and another.
+    /// flat cap; nothing where the edge is no curve between a flat face and another. Where the length of
+    /// one of them does not settle the whole run goes into `unread`, each edge with the cap, and is not gathered
+    /// again from another of its edges. `unread` is for one `asked`.
     fn read(
         body: &Brep,
         asked: &dyn Fn(EdgeId) -> bool,
         edge: EdgeId,
         big: f64,
+        unread: &mut BTreeSet<(EdgeId, FaceId)>,
         work: &mut Work<'_>,
     ) -> Result<Self, Miss> {
         let pair = some(body.edge_face_pair(edge))?;
@@ -698,6 +751,9 @@ impl Outline {
             }
         }
         let (base, wall, out) = some(cap.filter(|(f, w, _)| f != w))?;
+        if unread.contains(&(edge, base)) {
+            return Err(Miss::Unread);
+        }
         // the ball is in the solid where the wall runs down from the rim into it
         let EdgeShape::Curve { curve, interval } = some(body.edge(edge))?.shape() else {
             return Err(Miss::Nothing);
@@ -721,8 +777,9 @@ impl Outline {
         let (run, closed) = run_through(body, asked, base, edge, work)?;
         let mut from = 0.0;
         let mut pieces = Vec::with_capacity(run.len());
-        for (x, forward) in run {
-            let EdgeShape::Curve { curve, interval } = some(body.edge(x))?.shape() else {
+        for &(x, forward) in &run {
+            let ed = some(body.edge(x))?;
+            let EdgeShape::Curve { curve, interval } = ed.shape() else {
                 return Err(Miss::Nothing);
             };
             let pair = some(body.edge_face_pair(x))?;
@@ -736,14 +793,22 @@ impl Outline {
                 from,
                 marks: vec![(0.0, 0.0)],
                 unit: unit(curve),
+                rounding: rounding(curve, [ed.start().point(), ed.end().point()]),
             };
             // compared with its neighbours' below
             if let Curve::Nurbs(c) = curve {
                 work.pass(c.points().len())?;
             }
-            for k in 0..SPANS {
-                let (a, b) = (k as f64 / SPANS as f64, (k + 1) as f64 / SPANS as f64);
-                piece.mark(a, b, piece.between(a, b), DEEPER, work)?;
+            if let Err(miss) = piece.measure(work) {
+                if miss == Miss::Unread {
+                    for (k, &(x, _)) in run.iter().enumerate() {
+                        if k % 64 == 0 {
+                            work.pay(1)?;
+                        }
+                        unread.insert((x, base));
+                    }
+                }
+                return Err(miss);
             }
             from += piece.length();
             pieces.push(piece);
@@ -1108,7 +1173,7 @@ impl Outline {
         work.pass(self.pieces.len())?;
         let (next, from_start) = match other {
             Some(e) if !self.pieces.iter().any(|p| p.edge == e) => {
-                let next = Self::read(body, &|x| x == e, e, big, work)?;
+                let next = Self::read(body, &|x| x == e, e, big, &mut BTreeSet::new(), work)?;
                 let from_start = some(body.edge(e))?.ends()[0] == v;
                 (Arc::new(next), from_start)
             }
@@ -1212,7 +1277,9 @@ impl Scan {
     }
 }
 
-/// The bends as [`bends`] reads them at samples. A rim is taken with all its bends or not at all.
+/// The bends as [`bends`] reads them at samples. A rim is taken with all its bends or not at all. One whose
+/// length is not read ([`MOST_SPANS`]), or that of a rim beside it, gives neither a bend nor a [`Short`], and
+/// ordinary planning decides on it, as it does when proving.
 fn found(body: &Brep, asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Result<Found, Halt> {
     let work = &mut Work { budget, stop };
     let mut out = Found::default();
@@ -1225,6 +1292,7 @@ fn found(body: &Brep, asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Re
         };
         let big = big.mm();
         let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut unread = BTreeSet::new();
         for &edge in &ask.edges {
             scan.next(work)?;
             // the cheap test first: a spline that may bend so
@@ -1247,7 +1315,8 @@ fn found(body: &Brep, asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Re
                 continue;
             };
             let asked = |e: EdgeId| picks.on(e).any(|i| i == index);
-            let Some(outline) = settled(Outline::read(body, &asked, edge, big, work))? else {
+            let Some(outline) = settled(Outline::read(body, &asked, edge, big, &mut unread, work))?
+            else {
                 continue;
             };
             let outline = Arc::new(outline);
@@ -1263,8 +1332,15 @@ fn found(body: &Brep, asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Re
             }
             let near = (tops.as_ref()).is_none_or(|t| beside_a_bend(&outline, big, t));
             let mut ends = [None, None];
+            let mut told = true;
             for (end, start) in ends.iter_mut().zip([true, false]) {
-                *end = settled(outline.beside(body, (asks, picks), big, start, work))?;
+                let beside = outline.beside(body, (asks, picks), big, start, work);
+                told &= beside.as_ref().err() != Some(&Miss::Unread);
+                *end = settled(beside)?;
+            }
+            // how far the round beside it reaches is not known: no corner is laid out next to it
+            if !told {
+                continue;
             }
             let found = match &tops {
                 Some(tops) if !near => settled(
