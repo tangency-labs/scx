@@ -11,16 +11,18 @@ use std::sync::Arc;
 use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, InsertError, KeepError, Size};
 use scx_brep::op::Settings;
 use scx_brep::{Brep, Document};
+use scx_check::{Class, Scope, Undecided};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::b3::{
-    block, close, cut, edge_near, fillet, frame, full_clean, mm, p3, round_ask, shells, union, vol,
-    with_cx,
+    block, close, cut, edge_near, extrude_on, fillet, frame, full_clean, mm, p3, polygon,
+    round_ask, shells, union, vol, with_cx,
 };
 use crate::sc::b5::with_settings;
 
@@ -90,10 +92,26 @@ fn under(r: f64, y: f64) -> f64 {
 }
 
 fn right(b: &Brep, r: f64, want: f64, what: &str) {
+    right_within(b, r, want, 2e-9, what);
+}
+
+fn right_within(b: &Brep, r: f64, want: f64, tol: f64, what: &str) {
     let made = fillet(b, &[p3(2.0, 0.0, 0.0)], r).unwrap_or_else(|e| panic!("{what}: {e}"));
     full_clean(&made, what);
     assert_eq!(shells(&made), 1, "{what}");
-    close(vol(&made), want, 2e-9, what);
+    close(vol(&made), want, tol, what);
+}
+
+/// An upright cone about `(x, y)` whose radius goes from the first of `radii` at `z0` to the other at `z1`.
+fn cone([x, y]: [f64; 2], radii: [f64; 2], [z0, z1]: [f64; 2]) -> Brep {
+    let at = frame(
+        p3(x, y, z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    with_cx(|cx| scx_make::cone(&at, radii.map(mm), mm(z1 - z0), cx))
+        .unwrap()
+        .body
 }
 
 /// The hole of radius 1 at `(30, -3)` and the boss of radius 1 at `(x, y)`.
@@ -408,20 +426,19 @@ fn leaning_volume(r: f64, at: [f64; 2], top: f64, slope: f64) -> f64 {
 /// touch the hole's far side, with 0.1 to either side.
 const OVER_AND_TOUCHING: [f64; 9] = [1.5, 1.9, 2.4, 2.5, 3.4, 3.9, 4.0, 4.1, 6.0];
 
-/// Rounds `b` with each of [`OVER_AND_TOUCHING`]: up to `clear`, where the round does not reach the open
-/// mouth, the volume is `want`; wider, it is refused, by a name and not as a defect or a spent budget.
-fn right_or_refused(b: &Brep, clear: f64, want: impl Fn(f64) -> f64, what: &str) {
+/// Rounds `b` with each of [`OVER_AND_TOUCHING`]: up to `built` it is the volume `want`; wider, it is that or
+/// refused, by a name and not as a defect or a spent budget.
+fn right_or_refused(b: &Brep, built: f64, want: impl Fn(f64) -> f64, what: &str) {
     full_clean(b, what);
     for r in OVER_AND_TOUCHING {
         let what = format!("{what}, round {r}");
         match fillet(b, &[p3(2.0, 0.0, 0.0)], r) {
             Ok(made) => {
-                assert!(r < clear, "{what}: built");
                 full_clean(&made, &what);
                 close(vol(&made), want(r), 1e-7, &what);
             }
             Err(e) => {
-                assert!(r > clear, "{what}: {e}");
+                assert!(r > built, "{what}: {e}");
                 let kind = e.kind();
                 assert!(
                     matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported),
@@ -432,39 +449,147 @@ fn right_or_refused(b: &Brep, clear: f64, want: impl Fn(f64) -> f64, what: &str)
     }
 }
 
-/// A boss that isn't all upright walls between flat ends is not kept beside the hole: tapered in, or
-/// out, or with a bore through its side. Where the fill goes over the hole's mouth the round is refused
-/// by name.
+/// A boss tapered in, or out, across the hole: the hole goes up through the fill beside it. Where fill lies
+/// on the boss, a round over 3.9 at the low one, there is no telling how the boss's walls go on, and the round
+/// is refused by name.
 #[test]
 fn a_leaning_boss_across_a_hole_is_right_or_refused() {
     let holed = cut(&step(), &post([30.0, -3.0], 1.0, [-30.0, 1.0], 0.0));
-    let foot = |[x, y]: [f64; 2]| {
-        frame(
-            p3(x, y, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
-        )
-    };
     for top in [0.5, 5.0] {
         for degrees in [-5.0_f64, 5.0] {
             let a = degrees.to_radians();
             let slope = fmath::sin(a) / fmath::cos(a);
             // the boss beside the hole, on its far side and on its near one
-            for (at, clear) in [
-                ([31.0, -3.0], 2.0),
-                ([30.0, -4.5], 2.0),
-                ([30.0, -1.9], 2.45),
-            ] {
+            for at in [[31.0, -3.0], [30.0, -4.5], [30.0, -1.9]] {
                 let what = format!("walls at {degrees} degrees, {top} high, at {at:?}");
-                let radii = [1.0, 1.0 + top * slope].map(mm);
-                let boss = with_cx(|cx| scx_make::cone(&foot(at), radii, mm(top), cx))
-                    .unwrap()
-                    .body;
+                let boss = cone(at, [1.0, 1.0 + top * slope], [0.0, top]);
                 let volume = |r: f64| leaning_volume(r, at, top, slope);
-                right_or_refused(&union(&holed, &boss), clear, volume, &what);
+                let built = if top < 1.0 { 3.9 } else { 6.0 };
+                right_or_refused(&union(&holed, &boss), built, volume, &what);
             }
         }
     }
+}
+
+/// The rows of issue 3342: the round's edge just touches the hole's far side, beside a boss that leans in, or
+/// out, by 5 degrees from its foot.
+#[test]
+fn a_round_that_touches_a_hole_past_a_leaning_boss_does_not_close_it() {
+    let low = union(
+        &block([0.0, -40.0, -20.0], [60.0, 20.0, 0.0]),
+        &block([0.0, 0.0, -20.0], [60.0, 20.0, 6.0]),
+    );
+    let holed = cut(&low, &post([30.0, -3.0], 2.5, [-30.0, 10.0], 0.0));
+    let slope = fmath::sin(5.0_f64.to_radians()) / fmath::cos(5.0_f64.to_radians());
+    for (slope, rows) in [
+        (-slope, [(5.4, 79182.392), (5.5, 79195.648)]),
+        (slope, [(5.4, 79187.525), (5.5, 79200.778)]),
+    ] {
+        let boss = cone([28.5, -4.0], [1.5, 1.5 + 2.5 * slope], [0.0, 2.5]);
+        let b = union(&holed, &boss);
+        full_clean(&b, "the part");
+        for (r, want) in rows {
+            right_within(&b, r, want, 1e-8, &format!("slope {slope}, round {r}"));
+        }
+    }
+}
+
+/// Leaning bosses of more shapes, bored and not, beside a through and a blind hole: each round is what the
+/// hole and the boss make of a step rounded before them.
+#[test]
+fn a_round_goes_round_leaning_bosses_as_if_it_was_made_first() {
+    let slant = |lean: f64| {
+        let at = frame(
+            p3(30.2, -2.5, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let side = polygon(&[[0.0, 0.0], [2.0, 0.0], [2.0 + lean, 5.0], [lean, 5.0]]);
+        extrude_on(&at, side, vec![], 0.0, 1.1)
+    };
+    // a post that leans by 10 degrees
+    let (s, c) = (
+        fmath::sin(10.0_f64.to_radians()),
+        fmath::cos(10.0_f64.to_radians()),
+    );
+    let at = frame(
+        p3(31.0 - 4.0 * s / c, -3.0, -4.0),
+        Vec3::new(s, 0.0, c),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let long = with_cx(|cx| scx_make::cylinder(&at, mm(1.0), mm(12.0), cx))
+        .unwrap()
+        .body;
+    let long = cut(&long, &block([0.0, -20.0, -10.0], [60.0, 20.0, 0.0]));
+    let leaning = cut(&long, &block([0.0, -20.0, 5.0], [60.0, 20.0, 20.0]));
+    let on = [31.0, -3.0];
+    let bore = |x: f64, floor: f64| Some(post([x, -3.0], 0.2, [floor, 9.0], 20.0));
+    let bosses = [
+        ("a cone", cone(on, [1.0, 0.2], [0.0, 5.0]), None),
+        (
+            "a cone, bored",
+            cone(on, [1.0, 0.8], [0.0, 5.0]),
+            bore(31.4, 0.3),
+        ),
+        (
+            "a cone, bored over the mouth",
+            cone(on, [1.0, 0.8], [0.0, 5.0]),
+            bore(30.5, 0.0),
+        ),
+        (
+            "a post on a cone",
+            union(
+                &cone(on, [1.0, 0.6], [0.0, 0.3]),
+                &post(on, 0.6, [0.3, 5.0], 0.0),
+            ),
+            None,
+        ),
+        ("a slanted block", slant(0.8), None),
+        ("a block slanted off", slant(-0.8), None),
+        ("a leaning post", leaning, None),
+    ];
+    for deep in [30.0, 6.0] {
+        let hole = post([30.0, -3.0], 1.0, [-deep, 10.0], 0.0);
+        for (name, boss, bore) in &bosses {
+            let all = |of: &Brep| {
+                let b = union(&cut(of, &hole), boss);
+                bore.iter().fold(b, |b, q| cut(&b, q))
+            };
+            let b = all(&step());
+            for r in [2.5, 6.0] {
+                let first = all(&fillet(&step(), &[p3(2.0, 0.0, 0.0)], r).unwrap());
+                let what = format!("{name}, a hole {deep} deep, round {r}");
+                right_within(&b, r, vol(&first), 1e-8, &what);
+            }
+        }
+    }
+}
+
+/// A boss that spreads over all of a hole's mouth: a hole through the plate goes up to it, a blind one, which the
+/// fill would shut in, is refused by name.
+#[test]
+fn a_round_under_a_boss_that_spreads_over_the_mouth_opens_a_through_hole_alone() {
+    let slope = fmath::sin(20.0_f64.to_radians()) / fmath::cos(20.0_f64.to_radians());
+    let boss = cone([31.0, -3.0], [1.0, 1.0 + 5.0 * slope], [0.0, 5.0]);
+    let all = |of: &Brep, deep: f64| {
+        let hole = post([30.0, -3.0], 1.0, [-deep, 10.0], 0.0);
+        union(&cut(of, &hole), &boss)
+    };
+    let r = 4.0;
+    let first = fillet(&step(), &[p3(2.0, 0.0, 0.0)], r).unwrap();
+    right_within(
+        &all(&step(), 30.0),
+        r,
+        vol(&all(&first, 30.0)),
+        1e-8,
+        "through",
+    );
+    let e = fillet(&all(&step(), 6.0), &[p3(2.0, 0.0, 0.0)], r).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+    assert!(
+        e.to_string().contains("make the round before the cut"),
+        "{e}"
+    );
 }
 
 /// What a bore of `q` about `y` from `floor` up takes of the boss `top` high and of the fill of the
@@ -633,6 +758,22 @@ fn a_round_does_not_close_a_bore_that_ends_elsewhere() {
     }
 }
 
+/// A blind bore in a low step of the boss, with a higher part of it hanging over the bore: the bore goes up through
+/// the fill over the step, and not into what hangs there.
+#[test]
+fn a_bore_under_a_shelf_of_the_boss_goes_up_through_the_fill_alone() {
+    let b = bossed([31.0, -3.0], 5.0, [0.0, 0.0]);
+    for shelf in [1.4, 3.0] {
+        let slotted = cut(&b, &block([31.3, -5.0, 0.7], [33.0, 0.0, shelf]));
+        let bore = post([31.6, -3.0], 0.12, [0.3, shelf], 0.0);
+        for r in [2.5, 4.0, 6.0] {
+            let whole = fillet(&slotted, &[p3(2.0, 0.0, 0.0)], r).unwrap();
+            let what = format!("a shelf at {shelf}, round {r}");
+            right(&cut(&slotted, &bore), r, vol(&cut(&whole, &bore)), &what);
+        }
+    }
+}
+
 /// Whether `e` says that the fill would close a cut.
 fn sealed(e: &InsertError) -> bool {
     matches!(
@@ -692,6 +833,226 @@ fn a_round_does_not_fill_a_pocket_in_the_side_of_a_boss_across_a_hole() {
                     close(vol(&made), want, 2e-9, &what);
                 }
             }
+        }
+    }
+}
+
+/// A leaning boss lower than the fill over the mouth is refused by name whatever its top is, as with a flat one:
+/// how its walls go on through the fill on it is not told. Where it stands out of the fill, or the fill keeps off
+/// the mouth, the round goes round it. The fill is 0.127 high at the hole's middle at 4, and 0.804 at 6.
+#[test]
+fn a_leaning_boss_under_the_fill_is_refused_by_name_whatever_its_top() {
+    // seen along y: from x 30.2 to 32.2, its top rising from the first height to the other
+    let tilted = |lo: f64, hi: f64| {
+        let at = frame(
+            p3(0.0, -2.5, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        extrude_on(
+            &at,
+            polygon(&[[30.2, 0.0], [32.2, 0.0], [32.2, hi], [30.2, lo]]),
+            vec![],
+            0.0,
+            1.1,
+        )
+    };
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-30.0, 20.0], 0.0));
+    for (lo, hi, buried) in [(0.3, 0.5, true), (0.49, 0.5, true), (1.0, 3.0, false)] {
+        let boss = tilted(lo, hi);
+        for r in [2.5, 4.0, 6.0] {
+            let what = format!("top from {lo} to {hi}, round {r}");
+            let made = fillet(&union(&hole(&step()), &boss), &edge, r);
+            if buried && r > 5.0 {
+                let e = made.map(|b| vol(&b)).expect_err(&what);
+                assert!(sealed(&e), "{what}: {e}");
+            } else {
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&made, &what);
+                let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
+                close(vol(&made), vol(&first), 2e-9, &what);
+            }
+        }
+    }
+}
+
+/// [`full_clean`] of a body with a pointed cone. The full check leaves the cone's face undecided against the two faces
+/// it meets in the round, and does so too where the round is made first. Nothing else may be open.
+fn clean_but_at_a_cone(b: &Brep, what: &str) {
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    let on_cone = |f| (b.face(f)).is_some_and(|f| matches!(f.surface(), Surface::Cone(_)));
+    let known = |u: &Undecided| matches!(*u, Undecided::SsiRefused { a, b, .. } if on_cone(a) || on_cone(b));
+    assert!(
+        found.list.is_empty() && found.undecided.len() <= 2 && found.undecided.iter().all(known),
+        "{what}: {found:?}"
+    );
+    assert_eq!(found.class, Class::Solid, "{what}");
+}
+
+/// Bosses whose walls all start at the foot and meet above it, at a ridge, a corner or a tip over the mouth: they
+/// end there as one with a top does, so a low one is refused by name, and one that stands out of the fill is built.
+#[test]
+fn a_wedge_a_pyramid_and_a_pointed_cone_under_the_fill_are_refused_by_name() {
+    let along_y = frame(
+        p3(0.0, -2.5, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    // seen along y, from x 30.2 to 32.2
+    let wedge = |h: f64, foot: f64| {
+        let mut side = vec![[30.2, 0.0], [32.2, 0.0], [32.2, h]];
+        if foot > 0.0 {
+            side.push([30.2, foot]);
+        }
+        extrude_on(&along_y, polygon(&side), vec![], 0.0, 1.1)
+    };
+    // the roof over x 30.2 to 32.2 with its ridge at x 30.6, sloped off to both of its ends at y -2.5 and -3.6
+    let pyramid = |h: f64| {
+        let roof = polygon(&[[30.2, 0.0], [32.2, 0.0], [30.6, h]]);
+        let roof = extrude_on(&along_y, roof, vec![], 0.0, 1.1);
+        let along_x = frame(
+            p3(30.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        [-2.5_f64, -3.6].iter().fold(roof, |roof, &end| {
+            let out = end + (end + 3.05).signum();
+            // the sloped side goes through the foot's edge and the tip at y -3.05
+            let past = |z: f64| end + (-3.05 - end) * z / h;
+            let off = [
+                [end, 0.0],
+                [past(2.0 * h), 2.0 * h],
+                [out, 2.0 * h],
+                [out, 0.0],
+            ];
+            let off = if out > end {
+                polygon(&[off[0], off[3], off[2], off[1]])
+            } else {
+                polygon(&off)
+            };
+            cut(&roof, &extrude_on(&along_x, off, vec![], 0.0, 3.0))
+        })
+    };
+    let cone = |h: f64| {
+        let at = frame(p3(30.5, -3.0, 0.0), Vec3::Z, Vec3::X);
+        with_cx(|cx| scx_make::cone(&at, [mm(0.8), mm(0.0)], mm(h), cx))
+            .unwrap()
+            .body
+    };
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-30.0, 20.0], 0.0));
+    let cases = [
+        ("a wedge", wedge(0.5, 0.0), wedge(8.0, 0.0)),
+        ("a wedge on a step", wedge(0.5, 0.01), wedge(8.0, 0.01)),
+        ("a pyramid", pyramid(0.3), pyramid(8.0)),
+        ("a pointed cone", cone(0.3), cone(8.0)),
+    ];
+    for (what, low, high) in cases {
+        for (boss, is_low) in [(low, true), (high, false)] {
+            for r in [6.0, 9.0] {
+                let what = format!("{what}, low {is_low}, round {r}");
+                let made = fillet(&union(&hole(&step()), &boss), &edge, r);
+                if is_low {
+                    let e = made.map(|b| vol(&b)).expect_err(&what);
+                    assert!(sealed(&e), "{what}: {e}");
+                } else {
+                    let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                    if what.starts_with("a pointed cone") {
+                        clean_but_at_a_cone(&made, &what);
+                    } else {
+                        full_clean(&made, &what);
+                    }
+                    let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
+                    close(vol(&made), vol(&first), 2e-9, &what);
+                }
+            }
+        }
+    }
+}
+
+/// Low bosses with no corner above the foot, half a rod lying on the plate and a cap of a ball: there is no upper end
+/// of a wall to ask, and the fill lies on them.
+#[test]
+fn a_lying_rod_and_a_cap_under_the_fill_are_refused_by_name() {
+    let under = block([20.0, -20.0, -9.0], [40.0, 20.0, 0.0]);
+    let rod = |from: Point3, along: Vec3, r: f64| {
+        let at = frame(from, along, Vec3::Z);
+        let rod = with_cx(|cx| scx_make::cylinder(&at, mm(r), mm(2.4), cx));
+        cut(&rod.unwrap().body, &under)
+    };
+    let ball = {
+        let at = frame(p3(30.6, -3.0, -0.7), Vec3::Z, Vec3::X);
+        with_cx(|cx| scx_make::sphere(&at, mm(1.0), cx))
+            .unwrap()
+            .body
+    };
+    // the wedge's ridge stands out of the fill, and the half cone in front of it does not
+    let wedge = {
+        let at = frame(
+            p3(30.2, -2.5, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let side = polygon(&[[1.2, 0.0], [3.0, 0.0], [2.2, 8.0]]);
+        extrude_on(&at, side, vec![], 0.0, 1.1)
+    };
+    let low = {
+        let at = frame(p3(30.6, -3.3, 0.0), Vec3::X, Vec3::Z);
+        let cone = with_cx(|cx| scx_make::cone(&at, [mm(0.3), mm(0.25)], mm(1.0), cx));
+        cut(&cone.unwrap().body, &under)
+    };
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-30.0, 20.0], 0.0));
+    for (what, boss) in [
+        (
+            "a rod along the edge",
+            rod(p3(30.2, -3.0, 0.0), Vec3::X, 0.3),
+        ),
+        (
+            "a rod across the edge",
+            rod(p3(30.6, -4.5, 0.0), Vec3::Y, 0.3),
+        ),
+        ("a cap of a ball", cut(&ball, &under)),
+        ("a tall wedge with a low half cone", union(&wedge, &low)),
+    ] {
+        let part = union(&hole(&step()), &boss);
+        full_clean(&part, what);
+        for r in [6.0, 9.0] {
+            let what = format!("{what}, round {r}");
+            let e = fillet(&part, &edge, r).map(|b| vol(&b)).expect_err(&what);
+            assert!(sealed(&e), "{what}: {e}");
+        }
+    }
+}
+
+/// A block that leans far out of the hole's outline: over the mouth it is under the fill of 9 all the way. One whose
+/// top is above the fill does not end there, so the hole goes up beside it as beside one that leans less. The fill
+/// of 9 is 2.78 high at the top's near edge, over the one 2.5 high: that one ends under it and is refused.
+#[test]
+fn a_block_that_leans_out_of_the_mouth_under_the_fill_is_no_low_boss() {
+    let at = frame(
+        p3(30.2, -2.5, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-30.0, 20.0], 0.0));
+    for top in [2.5, 5.0] {
+        let side = polygon(&[[0.0, 0.0], [2.0, 0.0], [5.0, top], [3.0, top]]);
+        let boss = extrude_on(&at, side, vec![], 0.0, 1.1);
+        for r in [4.0, 6.0, 9.0] {
+            let what = format!("top {top}, round {r}");
+            let made = fillet(&union(&hole(&step()), &boss), &edge, r);
+            if top < 9.0 - f64::sqrt(81.0 - 6.5 * 6.5) && r > 8.0 {
+                let e = made.map(|b| vol(&b)).expect_err(&what);
+                assert!(sealed(&e), "{what}: {e}");
+                continue;
+            }
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+            full_clean(&made, &what);
+            let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
+            close(vol(&made), vol(&first), 2e-9, &what);
         }
     }
 }
