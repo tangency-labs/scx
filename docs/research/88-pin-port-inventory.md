@@ -182997,3 +182997,38 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 
 - sampled: as before (`SurfaceHealth`). retries: none. slow-downs: none seen. splits: none. solidcore bugs: none.
 - Tests: `thicken_loose_rim.rs` (`a_rim_with_joints_a_rounding_apart_gets_a_wall_without_tiny_spans`).
+
+## PF14242 as built (01-02): a fill of an inner corner that ends on two flats
+
+- **Was.** The feet of an inner corner's two walls chamfered by 1 and 0.8, the upright rounded by 3: the round ended on the plane of one
+  chamfer alone, without a word, 0.983467 mm³ short of 8396.100133.
+- **Now.** What a fill adds reaches the further of the two flats everywhere, so it ends on both, each carried on up to their common line.
+  - `plan.rs` `fills_to_both`: the edge ends on one flat and a rail crosses a hollow fold onto the other. Both flats face out of the edge's end,
+    and the difference of their heights along the edge, a linear function, has unlike signs at the two rails: the flats' line passes under the
+    fill. Neither flat is square to the edge. The end is then the chain of the two faces, which the cut by both (row `BL16-cove`) builds already.
+  - `geom.rs` `crossed`: a straight fold that stops short of the corner is followed as far as its line needs to reach the fill, and how far off
+    the crossing lies is read across a straight edge.
+  - `foot_wedge.rs`, before the blend: where the larger chamfer was made first, the edge ends on its flat, and a narrow triangle of the other
+    wall is left down to the smaller one's. The wedge beside it is filled, `|a - b|^3 / 6`, as the other order of the chamfers leaves it. No
+    Boolean: the triangle's side edge turns to the other pair of faces and two vertices move; every edge, face and vertex keeps its name.
+    A fill so narrow that the flats' line passes beside it then ends on the lower flat alone, and a wide one on both. Nothing is filled where
+    another face or edge stands in the wedge, or another picked edge ends at it.
+- **The pin's route** (`blend::fill_to_mitre`, #41962): it makes the round on one flat and joins the missing piece on, a prism cut out between the
+  two flats. Here the end is cut by both faces at once. No Boolean is run, and an opening beside the corner needs no rule of its own.
+- **Kept.** Two rules that stood before decide their ends as they did: a level end beside which the part rises (PF12983, D209), so a floor square
+  to the edge that slants only farther on; and an edge that ends where two unlike slopes meet, closed by the squarer one (PF922, PF6955).
+- **Left.**
+  - Still one flat's answer: two flats that both fall away from their walls by half, at heights 3 and 2.5, and a fill of 3; three planes at the corner,
+    the larger chamfer's upper edge chamfered again by 0.3; a wedge with something else in it.
+  - Refused by name (`blend_consumed`): an opening whose mouth lies on the lower flat under a wide fill (5 and 1, round of 4, an opening 0.4 square from
+    1.3 up at 1.5 along). It was built on one flat before. The same opening cut after the round builds.
+  - A level step beside one chamfer, and a chamfer beside a rounded foot, end on the chamfer alone, as with one foot chamfered.
+  - The full check leaves open on some of the narrow fills whether the fill's end crosses the flats' fold, though the two are apart by more than the
+    fill is wide. It does so for the same part cut with the flats up to their common line.
+- **Measured** against the release before it, rounds and chamfers of 0.3 to 3: 21 pairs of flats cut up to their common line, and eight pairs of
+  chamfers in both orders, inside corners and outside ones. Every result that changed is the value by hand, no blend is lost, and the outside
+  corners are the same.
+- sampled: none. retries: none. splits: none. slow-downs: every blend reads the bend of each picked edge once
+  more; at a hollow one's ends the edges there, and four planes and the part's boxes at such a corner; two planes at an end whose rail
+  crosses a hollow fold. Not measured.
+- Tests: `scx-blend/tests/two_flats_at_inner_corner.rs`.
