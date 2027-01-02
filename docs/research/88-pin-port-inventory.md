@@ -183095,6 +183095,7 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 
 **Limits.** Refused by the same name as before (`Sheet(Wall)`), since digits are lost there:
 - a weight, a weighted coordinate or the quotient of two end weights that is no normal number once a side's first weight is 1: weights that part by more than about 1e308. Two rows weighted 1e160, 1, 1e-160 had their end off by 0.0002 before this was asked;
+- the same numbers in the curve as given, and again once it is cut to the rim and before it is scaled: weights 1e-320, 2e-320, 3e-320 are 1, 2, 3 as parts of the first, but the curve given had already lost its digits, and the wall was 0.0014 off it. Like ends (`s, 2s, s`) are refused there too, where they were ruled before, 0.003 off;
 - a product that would pass degree 31;
 - two rows that don't weigh the same at their ends, to 8 roundings, as they are stored in the wall.
 
@@ -183104,4 +183105,4 @@ The points between the ends are kept to the rounding of the product, which no re
 
 - sampled: none. retries: none. splits: none. slow-downs: none known; the product is charged by the square of its side's points, on sheets that were refused before.
 - A test held the old refusal (`a_twisted_rim_of_unequal_end_weights_is_refused`). Its sheet is the saddle of the test beside it, drawn at another speed, and is held to that one's volume now.
-- Tests: `scx-offset/tests/thicken_unlike_weights.rs`, `thicken_round_patch.rs` (a spline rim), `thicken_spline.rs` (the saddle), and two of `level` in `spline_rim.rs`.
+- Tests: `scx-offset/tests/thicken_unlike_weights.rs`, `thicken_round_patch.rs` (a spline rim), `thicken_spline.rs` (the saddle), and those of `level` and `ruled` in `spline_rim.rs`.

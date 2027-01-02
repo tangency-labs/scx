@@ -688,7 +688,9 @@ struct Side {
     bound: Option<Arc<Recorded>>,
 }
 
-/// `curve` over `interval` as a ruled wall's side ([`Side`]).
+/// `curve` over `interval` as a ruled wall's side ([`Side`]); `None` where it has no form, or where a
+/// spline's numbers are not [`normal`]: as given, cut to `interval`, or scaled ([`from_one`]). They are
+/// asked as given too, since scaling writes lost digits out as if they were whole.
 fn side(curve: &Curve, interval: Extent1d) -> Option<Side> {
     let (a, b) = (interval.min(), interval.max());
     let same = |nurbs| {
@@ -707,7 +709,12 @@ fn side(curve: &Curve, interval: Extent1d) -> Option<Side> {
             )
             .ok()?,
         ),
-        Curve::Nurbs(c) => same(from_one(c.trimmed(interval).ok()?.clamped().ok()?)?),
+        Curve::Nurbs(c) => {
+            if !normal(c) {
+                return None;
+            }
+            same(from_one(c.trimmed(interval).ok()?.clamped().ok()?)?)
+        }
         Curve::Ellipse(_) | Curve::Circle(_) => {
             let form = curve.nurbs_form(interval).ok()?;
             Some(Side {
@@ -739,11 +746,16 @@ fn on_own_parameter(
 }
 
 /// `c` with its weights scaled to make the first of them 1: the same curve at every parameter.
-/// `None` where the scaled curve is not [`normal`]: weights that part by more than about `1e308`.
+/// `None` where `c` is not [`normal`], or the scaled curve is not: weights that part by more than about
+/// `1e308`. `c` is asked first: the scaled points are made from its points, not its weighted points, so a
+/// curve of weights near `1e-320` comes out normal and off the curve that was given.
 fn from_one(c: NurbsCurve<3>) -> Option<NurbsCurve<3>> {
     let Some(w) = c.weights() else {
         return Some(c);
     };
+    if !normal(&c) {
+        return None;
+    }
     let first = *w.first()?;
     let w = w.iter().map(|x| x / first).collect();
     let c = NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), Some(w)).ok()?;
@@ -1315,6 +1327,53 @@ mod tests {
                 let over = low.domain();
                 let rim = Curve::Nurbs(Arc::new(low));
                 assert_eq!(rules(&rim, over), stands, "{s:e} {back}");
+            }
+        }
+    }
+
+    /// Two copies of one quadratic row with the weights `s, 2s, 3s`, or `s, 2s, s`, used whole or cut in
+    /// half: a wall on the curve as given, or none where `s` is below the normal numbers, though the
+    /// weights as parts of the first are 1, 2, 3. At 1e-320 the row's own end is 0.00007 off its last
+    /// control point, and a wall on the scaled weights was 0.0014 off the row.
+    #[test]
+    fn weights_all_too_small_have_no_wall() {
+        let row = |s: f64, last: f64, z: f64, top: f64, back: bool| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, top, top, top]).unwrap();
+            let mut points = vec![[1.0, 0.0, z], [1.0, 2.0, z], [10.123456, 2.4, z]];
+            let mut weights = vec![s, 2.0 * s, last * s];
+            if back {
+                points.reverse();
+                weights.reverse();
+            }
+            NurbsCurve::new(knots, points, Some(weights)).unwrap()
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        for (s, stands) in [
+            (1e-100, true),
+            (1e-303, true),
+            (1e-318, false),
+            (1e-320, false),
+        ] {
+            for (last, top, back) in [
+                (3.0, 1.0, false),
+                (3.0, 1.0, true),
+                (1.0, 1.0, false),
+                (1.0, 1.0, true),
+                (3.0, 2.0, false),
+                (3.0, 2.0, true),
+            ] {
+                let case = format!("{s:e} {last} {top} {back}");
+                let [low, high] = [0.0, 1.8].map(|z| row(s, last, z, top, back));
+                for travel in [Sense::Forward, Sense::Reversed] {
+                    let wall = wall_of(&low, &high, travel);
+                    assert_eq!(wall.is_some(), stands, "{case} {travel:?}");
+                    if let Some(wall) = wall {
+                        let off = off_lines(&wall, [&low, &high], travel);
+                        assert!(off < 1e-13, "{case} {travel:?}: {off:e}");
+                    }
+                }
+                let rim = Curve::Nurbs(Arc::new(low));
+                assert_eq!(rules(&rim, over), stands, "{case}");
             }
         }
     }
