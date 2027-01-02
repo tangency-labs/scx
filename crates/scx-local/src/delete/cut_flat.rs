@@ -15,10 +15,17 @@
 //! - deleted faces on both sides of the plane;
 //! - a hollow: the round end of a blind hole. The flat would fill it and not cut anything off.
 //!
-//! Where the faces lie is read at their corners and at a few points inside
-//! ([`FaceRecord::inner_uvs_by`](scx_brep::FaceRecord::inner_uvs_by)); the pin reads the corners and one point. That says which picks
-//! the rule is for. It is no part of the closed body, whose flat lies in a plane proved to hold the
-//! rim and is kept clear of the other faces by the gate every cap passes.
+//! - a kept face that the flat is not shown to clear: the round end of a blind bore that comes up
+//!   from below to the flat, or anything kept in the part that is cut off ([`Cut::clears`]).
+//!
+//! Which picks the rule is for is read at the corners and at a few points inside each face
+//! ([`FaceRecord::inner_uvs_by`](scx_brep::FaceRecord::inner_uvs_by)); the pin reads the corners and
+//! one point. That is no part of the closed body, whose flat lies in a plane proved to hold the rim.
+//!
+//! **Clearance.** The gate every cap passes takes an overlap of a few zones for a touch, as two faces
+//! that end on each other have one. Here the flat is new inside the material, where such an overlap is
+//! a crossing. So once it is built, every other face of the result, of any lump or void, is shown by
+//! enclosures to keep the resolution or more from it. Exactly the resolution stays (D190).
 //!
 //! The pin cuts with a box over the rim, so it refuses where the deleted faces reach more than a
 //! hundredth of the rim past it. Nothing is cut here, so a ball wider than its pin goes too. And it
@@ -27,19 +34,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, EdgeUse, Face, FaceId};
 use scx_curve::CurveError;
 use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::vector3d::Vec3;
+use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 use super::{
-    Bound, DeleteUnsupported, Deleted, Distances, Facing, Rebuild, bound_use, bounds, counted,
-    cycles, delete_facing, face_points, gap_face, nth, pieces, planning, underside,
+    Bound, DeleteUnsupported, Deleted, Distances, Facing, Held, Rebuild, Work, bound_use, bounds,
+    counted, cycles, delete_facing, edges_box, face_points, gap_face, interrupted, misses_boxes,
+    net_apart, nth, pieces, planning, ruled, underside,
 };
-use crate::error::{LocalCause, LocalError, LocalRefusal};
+use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::replace::absent;
+
+/// The share of the resolution that rounding may take off a distance of exactly the resolution.
+const EXACT: f64 = 1.0 / 1024.0;
 
 /// One closed rim some of the picks stand on, and the way from it to them.
 struct Rim {
@@ -56,6 +69,9 @@ struct Rim {
 /// docs). Of several groups of picks that meet nowhere, each is closed by its neighbours where they
 /// close it and cut off flat where they don't.
 ///
+/// It goes on with what is left of the operation's grant since the scratch had `charged` and
+/// `unreported` units ([`Cx::left_since`]), and the report's work is that of both attempts.
+///
 /// For a person's picks, after every other closure: an operation built on a deletion reads its
 /// refusal instead. The result owes [`Owed::PinRetry`], as the pin asks this after its own refusal.
 ///
@@ -67,6 +83,7 @@ pub fn delete_cut_flat(
     body: &Brep,
     faces: &[FaceId],
     refused: LocalError,
+    (charged, unreported): (u64, u64),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     let of_the_gap = match &refused {
@@ -81,9 +98,9 @@ pub fn delete_cut_flat(
     if !of_the_gap {
         return Err(refused);
     }
-    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let mut budget = cx.budget();
-    let found = match counted(&mut budget, cx, |b, stop| rims(body, &gone, b, stop)) {
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
+    let mut budget = (cx.left_since(charged, unreported)).map_err(CurveError::Exhausted)?;
+    let found = match counted(&mut budget, cx, |b, stop| rims(body, faces, b, stop)) {
         Ok(found) => found,
         Err(e) if e.refused() => return Err(refused),
         Err(e) => return Err(e),
@@ -123,19 +140,25 @@ pub fn delete_cut_flat(
     };
     let cut = counted(&mut budget, cx, |b, stop| {
         cut_off(body, &done, &found, b, stop)
-    })?;
+    });
+    let cut = match cut {
+        Err(e) if e.refused() => false,
+        cut => cut?,
+    };
     if !cut {
         cx.scratch.take_owed(mark);
         return Err(refused);
     }
-    // retry: the pin's flat cap after its other heals refused
+    // retry: the pin's flat cap after its other heals refused (RD116)
     cx.scratch.owe(Owed::PinRetry, None);
+    done.report.work = budget.used();
     done.settle(cx.scratch, mark);
     Ok(done)
 }
 
 /// Whether the flat on every one of `rims` looks toward the faces that stood there, so that they were
-/// cut off and no hollow was filled.
+/// cut off and no hollow was filled, and clears every other face of the result ([`Cut::clears`]).
+// perf: each flat reads every face of the result.
 fn cut_off(
     body: &Brep,
     done: &Done<Deleted>,
@@ -151,12 +174,209 @@ fn cut_off(
             .filter_map(|e| done.body.edge(e))
             .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
             .find(|&f| body.face(f).is_none());
-        let out = flat.and_then(|f| underside::outward(&done.body, f));
-        if !out.is_some_and(|(_, n)| n.dot(rim.toward) > 0.0) {
+        let Some(flat) = flat.and_then(|f| done.body.face(f)) else {
+            return Ok(false);
+        };
+        let up = match underside::outward(&done.body, flat.id()) {
+            Some((_, n)) if n.dot(rim.toward) > 0.0 => n,
+            _ => return Ok(false),
+        };
+        if !Cut::new(body, flat, rim, up, budget, stop)?.clears(&done.body, budget, stop)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// A flat of the result with what was cut off on it.
+struct Cut<'a> {
+    flat: Face<'a>,
+    /// Its normal, out of the material.
+    up: Vec3,
+    /// Its sides.
+    sides: Vec<EdgeUse>,
+    /// The deleted faces that stood on it.
+    off: Vec<Face<'a>>,
+}
+
+impl<'a> Cut<'a> {
+    fn new(
+        was: &'a Brep,
+        flat: Face<'a>,
+        rim: &Rim,
+        up: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, LocalError> {
+        let mut sides = Vec::new();
+        for u in flat.uses() {
+            pay(budget, stop, 1)?;
+            sides.push(u.record().clone());
+        }
+        let mut off = Vec::with_capacity(rim.on.len());
+        for &f in &rim.on {
+            pay(budget, stop, 1)?;
+            off.push(was.face(f).ok_or_else(|| absent(f.into()))?);
+        }
+        Ok(Self {
+            flat,
+            up,
+            sides,
+            off,
+        })
+    }
+
+    /// Whether every other face of `body`, the result, is shown to keep the resolution or more from
+    /// the flat and from what was cut off: nothing kept may stand in there either, where no
+    /// material is left round it. Shown where a face
+    ///
+    /// - lies wholly below the flat's plane;
+    /// - or is parted from the flat and the deleted faces by a box, along the flat's own axes or along
+    ///   the line to the face;
+    /// - or lies on a plane, cylinder, sphere or net that misses that box.
+    ///
+    /// The faces at the rim touch it, so they are asked something else ([`Self::meets_at_rim`]).
+    fn clears(&self, body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, LocalError> {
+        let res = body.resolution();
+        let mut work = planning(
+            body,
+            (res, res.xsect().mm()),
+            budget,
+            stop,
+            Distances::Shorter,
+        );
+        let work = &mut work;
+        let (mut beside, mut at_rim) = (BTreeSet::new(), BTreeSet::new());
+        for u in self.flat.uses() {
+            interrupted::pay(work)?;
+            beside.extend(u.edge().fins().map(|fin| fin.face));
+            for e in u.start().edges() {
+                interrupted::pay(work)?;
+                at_rim.extend(e.fins().map(|fin| fin.face));
+            }
+        }
+        beside.remove(&self.flat.id());
+        let [x, y, _] =
+            (self.up.make_unit_ortho_vectors(None)).map_err(|_| LocalDefect::Boundary)?;
+        let held = Held::along([x.as_vec(), y.as_vec(), self.up]);
+        let (flat, whole) = self.boxes(held, work)?;
+        for f in body.faces().filter(|f| f.id() != self.flat.id()) {
+            interrupted::pay_box(work, f.id())?;
+            let own = tight(body, held, f)?;
+            if at_rim.contains(&f.id()) {
+                let alone = beside.len() == 1 && beside.contains(&f.id());
+                if !self.meets_at_rim(f, (held, &own, &flat), alone, work)? {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let need = |h: Held| least(res.zone().mm(), h, &own, &whole);
+            if own.max().z < flat.min().z - need(held) || own.are_disjoint(&whole, need(held)) {
+                continue;
+            }
+            // toward the face, as two round pins stand apart along the line between them
+            let way = held.world(own.mid()) - held.world(whole.mid());
+            let way = (way - self.up * way.dot(self.up)).normalized();
+            if let Some(x) = way.map(|x| x.as_vec()) {
+                let held = Held::along([x, self.up.cross(x), self.up]);
+                interrupted::pay_box(work, f.id())?;
+                let (_, whole) = self.boxes(held, work)?;
+                if tight(body, held, f)?.are_disjoint(&whole, need(held)) {
+                    continue;
+                }
+            }
+            work.held = held;
+            let by = need(held);
+            if !misses_boxes(f.surface(), held, &[whole], by)
+                && !net_apart(work, f.id(), &[whole], by)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether face `f`, which touches the rim, meets the flat nowhere else, `own` and `flat` the two
+    /// boxes in the frame `held`. A cylinder, a cone's nappe and a sphere meet a plane in one curve at
+    /// most, which is the rim where the face is the only one beside it (`alone`). Any other face is
+    /// wholly below the flat, or a plane with all of the flat on one side of it.
+    ///
+    /// Of a face below that is neither plane, cylinder nor cone this does not say how near it comes to
+    /// the flat away from the rim.
+    fn meets_at_rim(
+        &self,
+        f: Face<'_>,
+        (held, own, flat): (Held, &Extent3d, &Extent3d),
+        alone: bool,
+        work: &mut Work<'_, '_>,
+    ) -> Result<bool, LocalError> {
+        let one = matches!(
+            f.surface(),
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+        );
+        let slack = work.res.zone().mm() + held.drift(size(own) + size(flat));
+        if (alone && one) || own.max().z <= flat.max().z + slack {
+            return Ok(true);
+        }
+        let Surface::Plane(p) = f.surface() else {
+            return Ok(false);
+        };
+        let m = p.frame().z().as_vec();
+        let along = (self.up - m * self.up.dot(m)).normalized();
+        let Some(y) = along.map(|y| y.as_vec()) else {
+            return Ok(false);
+        };
+        let held = Held::along([m, y, m.cross(y)]);
+        self.pay(work)?;
+        let flat = edges_box(work.body, held, &self.sides)?;
+        let at = held.point(p.frame().origin()).x;
+        Ok(flat.min().x >= at - slack || flat.max().x <= at + slack)
+    }
+
+    /// The box of the flat in the frame `held`, and that of the flat and what was cut off on it.
+    fn boxes(
+        &self,
+        held: Held,
+        work: &mut Work<'_, '_>,
+    ) -> Result<(Extent3d, Extent3d), LocalError> {
+        self.pay(work)?;
+        // a flat lies in the hull of its sides
+        let flat = edges_box(work.body, held, &self.sides)?;
+        let mut whole = flat;
+        for &f in &self.off {
+            interrupted::pay_face(work, f)?;
+            whole = whole.union(held.face(f, 0.0).ok_or(LocalDefect::NoBox)?);
+        }
+        Ok((flat, whole))
+    }
+
+    /// Pays for one reading of the flat's sides.
+    fn pay(&self, work: &mut Work<'_, '_>) -> Result<(), LocalError> {
+        interrupted::pay_face(work, self.flat)
+    }
+}
+
+/// The box of `f` in the frame `held`, with no zone round it: it is asked how far the face is.
+fn tight(body: &Brep, held: Held, f: Face<'_>) -> Result<Extent3d, LocalError> {
+    let own = held.face(f, 0.0).ok_or(LocalDefect::NoBox)?;
+    if !ruled(f.surface()) {
+        return Ok(own);
+    }
+    let uses: Vec<EdgeUse> = f.uses().map(|u| u.record().clone()).collect();
+    let edges = edges_box(body, held, &uses)?;
+    Ok(edges.intersect(own).unwrap_or(own))
+}
+
+/// What the boxes `a` and `b` of the frame `held` stand apart by at least where what they hold is
+/// `zone` apart: less what rounding may take off, and more by what the boxes are made off.
+fn least(zone: f64, held: Held, a: &Extent3d, b: &Extent3d) -> f64 {
+    zone * (1.0 - EXACT) + held.drift(size(a) + size(b))
+}
+
+/// At least the sum of the magnitudes of any point of `b`, three times over ([`Held::drift`]).
+fn size(b: &Extent3d) -> f64 {
+    let of = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
+    3.0 * (of(b.min()) + of(b.max()))
 }
 
 /// The deletion of `faces` with the rims of `caps` capped and every other closed by its neighbours.
@@ -175,39 +395,69 @@ fn heal(
     .map(|(done, _)| done)
 }
 
-/// The rims of `gone` that a flat may close, and how many groups joined by shared edges `gone` is in;
+/// The rims of `faces` that a flat may close, and how many groups joined by shared edges `faces` are in;
 /// `None` for no such rim.
 fn rims(
     body: &Brep,
-    gone: &BTreeSet<FaceId>,
+    faces: &[FaceId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Vec<Rim>, usize)>, LocalError> {
+    let mut gone = BTreeSet::new();
+    for &f in faces {
+        pay(budget, stop, 1)?;
+        gone.insert(f);
+    }
+    // what the walks below read: each pick's uses with the faces across them, twice, and every use of
+    // the faces beside
+    let mut beside = BTreeSet::new();
+    for &f in &gone {
+        for u in body.face(f).ok_or_else(|| absent(f.into()))?.uses() {
+            pay(budget, stop, 2)?;
+            for fin in u.edge().fins() {
+                pay(budget, stop, 2)?;
+                if !gone.contains(&fin.face) {
+                    beside.insert(fin.face);
+                }
+            }
+        }
+    }
+    for &f in &beside {
+        for u in body.face(f).ok_or_else(|| absent(f.into()))?.uses() {
+            pay(budget, stop, 1 + u.edge().fins().len())?;
+        }
+    }
+    let group = pieces(body, &gone)?;
+    let mut picks: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+    for (&f, &p) in &group {
+        pay(budget, stop, 1)?;
+        picks.entry(p).or_default().push(f);
+    }
     let res = body.resolution();
-    let work = planning(
-        body,
-        (res, res.xsect().mm()),
-        budget,
-        stop,
-        Distances::Shorter,
-    );
-    let group = pieces(body, gone)?;
+    let bounds = {
+        let tol = res.xsect().mm();
+        let work = planning(body, (res, tol), budget, stop, Distances::Shorter);
+        bounds(&work, &gone)?.0
+    };
+    for _ in &bounds {
+        pay(budget, stop, 2)?;
+    }
     let mut by_group: BTreeMap<usize, Vec<Vec<Bound>>> = BTreeMap::new();
-    for c in cycles(&bounds(&work, gone)?.0)? {
-        let g = gap_face(body, gone, *nth(&c, 0)?)?;
+    for c in cycles(&bounds)? {
+        pay(budget, stop, 1)?;
+        let g = gap_face(body, &gone, *nth(&c, 0)?)?;
         let p = *group.get(&g).ok_or_else(|| absent(g.into()))?;
         by_group.entry(p).or_default().push(c);
     }
+    let groups = by_group.len();
     let mut found = Vec::new();
     for (p, cycles) in &by_group {
+        pay(budget, stop, 1)?;
         let [c] = cycles.as_slice() else { continue };
-        let on: Vec<FaceId> = (group.iter())
-            .filter(|(_, q)| *q == p)
-            .map(|(f, _)| *f)
-            .collect();
+        let on = picks.remove(p).unwrap_or_default();
         found.extend(rim(body, c, on, budget, stop)?);
     }
-    Ok((!found.is_empty()).then_some((found, by_group.len())))
+    Ok((!found.is_empty()).then_some((found, groups)))
 }
 
 /// The rim `c` the deleted faces `on` stand on, where a flat may close it (module docs).
@@ -271,7 +521,9 @@ fn heights(
     stop: &Stop,
 ) -> Result<(f64, f64), LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    pay(budget, stop, 1 + face.uses().count())?;
+    for _ in face.uses() {
+        pay(budget, stop, 1)?;
+    }
     face.read_region_within(budget, stop)?;
     let inside = face.record().inner_uvs_by(|units| {
         stop.check().map_err(|_| LocalError::Stopped)?;

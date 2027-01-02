@@ -106,15 +106,18 @@ pub fn delete_faces_past_later_round(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
+    // both attempts are on one grant
+    let since = (cx.scratch.charged(), cx.scratch.unreported());
     // a round's flat end goes with it (row PF9454)
     let picked = faces;
     let (faces, left) = &with_flat_ends_covered(body, faces, cx)?;
     // The last way: cut off flat at the rim. Its refusal is the one it was given.
-    let cut_flat =
-        |refused: LocalError, cx: &mut Cx<'_>| match delete_cut_flat(body, faces, refused, cx) {
-            Ok(done) => Ok(say_ends_gone(done, body, picked, faces)),
-            Err(e) => Err(name_ends_left(body, picked, faces, e, cx)),
-        };
+    let cut_flat = |refused: LocalError, cx: &mut Cx<'_>| match delete_cut_flat(
+        body, faces, refused, since, cx,
+    ) {
+        Ok(done) => Ok(say_ends_gone(done, body, picked, faces)),
+        Err(e) => Err(name_ends_left(body, picked, faces, e, cx)),
+    };
     let refused = match delete_faces(body, faces, cx) {
         Ok(done) => {
             return match ends_stay(left) {
@@ -128,7 +131,8 @@ pub fn delete_faces_past_later_round(
     };
     let del: BTreeSet<FaceId> = faces.iter().copied().collect();
     let tol = cx.doc.resolution().zone().mm();
-    let LaterRounds { patches, rounds } = corner_patches(body, &del, tol, cx)?;
+    let LaterRounds { patches, rounds } =
+        read(cx, |budget, cx| corner_patches(body, &del, tol, budget, cx))?;
     // A free-form patch decides first.
     let Some(&Patch {
         face: patch,
@@ -323,10 +327,9 @@ fn corner_patches(
     body: &Brep,
     del: &BTreeSet<FaceId>,
     tol: f64,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<LaterRounds, LocalError> {
-    let mut step = cx.budget();
-    let budget: &mut Budget = &mut step;
     // each face beside a deleted one, with the edges between them
     let mut found: BTreeMap<(FaceId, FaceId), Vec<EdgeId>> = BTreeMap::new();
     let mut around: BTreeMap<FaceId, Vec<(EdgeId, FaceId)>> = BTreeMap::new();
@@ -488,8 +491,8 @@ fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
 /// pin's `blend::joins` at its `TANGENT`): `Some(true)` smooth, `Some(false)` a crease, `None`
 /// undecided. A stop or a spent budget is an error, no undecided join: which edges are smooth
 /// decides the round's rails and its nearest edge.
-fn join(body: &Brep, e: EdgeId, cx: &Cx<'_>) -> Result<Option<bool>, LocalError> {
-    join_paid(body, e, &mut cx.budget(), cx)
+fn join(body: &Brep, e: EdgeId, cx: &mut Cx<'_>) -> Result<Option<bool>, LocalError> {
+    read(cx, |budget, cx| join_paid(body, e, budget, cx))
 }
 
 /// [`join`] on what is left of `budget`.
@@ -530,15 +533,24 @@ fn back(done: &Done<Deleted>, g: FaceId) -> Option<BTreeSet<FaceId>> {
     Some(faces)
 }
 
+/// Runs `f`, a read on a budget of its own, and notes its work in the scratch: no report carries it,
+/// and a step asked after a refusal goes on with the balance ([`Cx::left_since`]).
+fn read<R>(cx: &mut Cx<'_>, f: impl FnOnce(&mut Budget, &Cx<'_>) -> R) -> R {
+    let mut budget = cx.budget();
+    let read = f(&mut budget, cx);
+    cx.scratch.note_charged(budget.uncounted());
+    read
+}
+
 /// The distance from `p` to edge `e` of `body`; `None` where it is not read. A stop or a spent
 /// budget is an error: an edge not read out is not passed over for one farther off.
 fn distance_to_edge(
     body: &Brep,
     e: EdgeId,
     p: Point3,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Option<f64>, LocalError> {
-    let near = closest_to_point(body, &[], &[e], p, &mut cx.budget(), cx.stop);
+    let near = read(cx, |b, cx| closest_to_point(body, &[], &[e], p, b, cx.stop));
     Ok(answered(near, cx)?.map(|n| n.distance.mm()))
 }
 
@@ -686,7 +698,7 @@ fn through_later_round(
         let (Some(a), Some(b), None) = (each.next(), each.next(), each.next()) else {
             continue;
         };
-        match flat_ends(body, f, [a, b], &mut cx.budget(), cx.stop) {
+        match read(cx, |budget, cx| flat_ends(body, f, [a, b], budget, cx.stop)) {
             Ok(ends) => {
                 for end in ends {
                     flats.entry(f).or_default().push(end.face);
@@ -700,7 +712,9 @@ fn through_later_round(
             Err(_) => return Ok(None),
         }
         // and the flat it stopped square in (row PF9234)
-        match square_ends(body, f, [a, b], &mut cx.budget(), cx.stop) {
+        match read(cx, |budget, cx| {
+            square_ends(body, f, [a, b], budget, cx.stop)
+        }) {
             Ok(ends) => {
                 caps.extend(ends.iter().map(|end| end.at));
                 for face in ends.iter().flat_map(crate::SquareEnd::faces) {
@@ -778,7 +792,7 @@ fn through_later_round(
                 && froms.iter().all(|o| o.iter().any(|g| on.contains(g)))
                 && froms.first() != froms.get(1)
         };
-        let nearest = |only_rails: bool| -> Result<Option<(EdgeId, f64)>, LocalError> {
+        let mut nearest = |only_rails: bool| -> Result<Option<(EdgeId, f64)>, LocalError> {
             let mut best: Option<(EdgeId, f64)> = None;
             for (&e, &j) in &joins {
                 let crease = match j {
@@ -864,7 +878,7 @@ fn through_later_round(
     // before, and the result says so on the round.
     let mut untold: BTreeSet<EdgeId> = BTreeSet::new();
     for &e in ask.edges.iter().filter(|e| !shown.contains(e)) {
-        match ends_by_choice(sb, e, &mut cx.budget(), cx.stop) {
+        match read(cx, |budget, cx| ends_by_choice(sb, e, budget, cx.stop)) {
             Ok(false) => {}
             Ok(true) => {
                 untold.insert(e);
@@ -874,7 +888,7 @@ fn through_later_round(
     }
     let rounded = match blend_step(sb, &[ask], &opts, cx) {
         Ok(b) => {
-            let said = match ends_that_follow(sb, &b, &untold, &mut cx.budget(), cx.stop) {
+            let said = match read(cx, |w, cx| ends_that_follow(sb, &b, &untold, w, cx.stop)) {
                 Ok(said) => said,
                 Err(e) => return passed_up(&e, cx),
             };
@@ -899,7 +913,9 @@ fn through_later_round(
     let all: Vec<FaceId> = done.body.faces().map(scx_brep::Face::id).collect();
     let mut remade: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for &(f, p) in &marks {
-        let near = closest_to_point(&done.body, &all, &[], p, &mut cx.budget(), cx.stop);
+        let near = read(cx, |b, cx| {
+            closest_to_point(&done.body, &all, &[], p, b, cx.stop)
+        });
         let Some(near) = answered(near, cx)? else {
             return Ok(None);
         };

@@ -394,7 +394,7 @@ fn a_spent_budget_and_a_stop_are_no_refusal() {
         let settings = Settings::new().with_budget(limit);
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
-        scx_local::delete_cut_flat(&b, &gone, refused(), &mut cx).map(|_| ())
+        scx_local::delete_cut_flat(&b, &gone, refused(), (0, 0), &mut cx).map(|_| ())
     };
     let free = Stop::new();
     let (mut short, mut enough) = (0, 1);
@@ -416,4 +416,128 @@ fn a_spent_budget_and_a_stop_are_no_refusal() {
     let set = Stop::new();
     set.set();
     assert_eq!(on(u64::MAX, &set), Err(LocalError::Stopped));
+}
+
+/// The pin under a ball of radius 5, less `tool`.
+fn domed_less(tool: &Brep) -> Brep {
+    let whole = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
+    both(&whole, tool, BooleanOp::Subtract)
+}
+
+/// The sphere faces of radius `r`.
+fn balls_of(b: &Brep, r: f64) -> Vec<FaceId> {
+    on(
+        b,
+        |s| matches!(s, Surface::Sphere(s) if (s.radius().mm() - r).abs() < 1e-9),
+    )
+}
+
+/// A bore of radius 1 from below the plate to the round end whose pole is at z `h + 1`, at `x`.
+fn round_bore(x: f64, h: f64) -> Brep {
+    join(
+        &rod(&at(x, 15.0, -1.0, UP, X), 1.0, h + 1.0),
+        &ball(x, 15.0, h, 1.0, UP, X),
+    )
+}
+
+/// The round end of a bore from below, just under the flat and up through it: the resolution between
+/// them is enough, less is refused, and so is a flat that the round end touches or crosses.
+#[test]
+fn a_bore_from_below_keeps_the_resolution_from_the_flat() {
+    for x in [20.0, 22.5] {
+        for h in [12.0, 13.999_98, 13.999_99] {
+            let b = domed_less(&round_bore(x, h));
+            let want = PLATE + 250.0 * PI - PI * (h + 2.0 / 3.0);
+            holds(
+                &b,
+                &balls_of(&b, 5.0),
+                want,
+                10,
+                &format!("bore at {x} to {h}"),
+            );
+        }
+        for h in [13.999_995, 14.0, 14.000_005, 14.000_01, 14.000_02, 14.5] {
+            let b = domed_less(&round_bore(x, h));
+            let why = format!("bore at {x} to {h}");
+            refused(&b, &balls_of(&b, 5.0), &why);
+        }
+    }
+}
+
+/// Both round ends picked: the bore's is a hollow, which a flat would fill.
+#[test]
+fn a_dome_and_the_round_end_of_a_bore_under_it_stay_refused() {
+    for h in [13.999_98, 14.0, 14.000_005, 14.000_01] {
+        let b = domed_less(&round_bore(20.0, h));
+        let (dome, end) = (balls_of(&b, 5.0), balls_of(&b, 1.0));
+        refused(&b, &[dome.clone(), end.clone()].concat(), "dome, then end");
+        refused(&b, &[end, dome].concat(), "end, then dome");
+    }
+}
+
+/// A void of its own under the flat stays where it is clear of it; one that crosses the flat, and one
+/// that lies in what is cut off, are refused.
+#[test]
+fn a_void_clears_the_flat_or_the_dome_stays() {
+    for z in [10.0, 13.999_98] {
+        let b = domed_less(&ball(20.0, 15.0, z, 1.0, UP, X));
+        let want = PLATE + 250.0 * PI - 4.0 * PI / 3.0;
+        holds(&b, &balls_of(&b, 5.0), want, 9, &format!("a void at {z}"));
+    }
+    for z in [14.000_005, 15.0, 16.000_02, 17.0] {
+        let b = domed_less(&ball(20.0, 15.0, z, 1.0, UP, X));
+        refused(&b, &balls_of(&b, 5.0), &format!("a void at {z}"));
+    }
+}
+
+/// What stands beside the pin is no hindrance, however near and high: another pin on the slant, a
+/// tube round the pin, and a block of its own.
+#[test]
+fn what_stands_beside_the_pin_stays() {
+    let domed = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
+    let cut = PLATE + 250.0 * PI;
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let out = 7.01 * s;
+    let post = rod(&at(20.0 + out, 15.0 + out, 5.0, UP, X), 2.0, 20.0);
+    let b = join(&domed, &post);
+    holds(&b, &balls(&b), cut + 80.0 * PI, 10, "a pin on the slant");
+    let tube = both(
+        &rod(&at(20.0, 15.0, 5.0, UP, X), 7.0, 20.0),
+        &rod(&at(20.0, 15.0, 4.0, UP, X), 5.01, 22.0),
+        BooleanOp::Subtract,
+    );
+    let b = join(&domed, &tube);
+    let wall = PI * 20.0 * (49.0 - 5.01 * 5.01);
+    // the plate's top in two pieces, the tube's two walls and its top
+    holds(&b, &balls(&b), cut + wall, 12, "a tube round the pin");
+}
+
+/// One grant for the refused deletion and the cut: the report holds the work of both, which is what the
+/// scratch was charged, that grant builds and one unit less runs out.
+#[test]
+fn both_attempts_are_on_one_grant() {
+    let d = Document::default();
+    let mut two = plate();
+    for x in [9.0, 31.0] {
+        two = join(&two, &rod(&at(x, 15.0, 5.0, UP, X), 5.0, 10.0));
+        two = join(&two, &ball(x, 15.0, 15.0, 5.0, UP, X));
+    }
+    for b in [join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X)), two] {
+        let gone = balls(&b);
+        let on = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let made = delete(&b, &gone, &mut cx).map(|d| d.report.work);
+            (made, scratch.charged())
+        };
+        let (work, charged) = on(u64::MAX);
+        let work = work.unwrap();
+        assert_eq!(work, charged);
+        assert_eq!(on(work).0, Ok(work));
+        for short in [1, work / 2, work - 1] {
+            let e = on(short).0.unwrap_err();
+            assert!(e.spent(), "{short} of {work}: {e:?}");
+        }
+    }
 }
