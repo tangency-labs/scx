@@ -31,7 +31,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Polycurve, Region, Segment};
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 fn p([x, y]: [f64; 2]) -> Point2 {
     Point2::new(x, y)
@@ -676,6 +676,154 @@ fn a_mate_behind_a_square_side_of_a_cylinder_does_not_go_round_the_back() {
         }
         assert!(matches!(refusal(mate(-6.0)), ExtendRefusal::NeverMeets(_)));
     }
+}
+
+/// A piece of a surface 1 rad wide about z, its side at angle 0 mated to a wall that meets it at two
+/// places alike to either side: refused, whichever way the wall faces, mirrored, and turned over.
+/// With the wall's middle 0.01 rad to the side the strip goes, that place is the nearer and the side
+/// goes there; 0.01 rad to the other, it is the farther.
+#[test]
+fn a_mate_as_near_behind_a_side_as_ahead_is_refused() {
+    let ring = Cylinder::new(plain(), mm(10.0), Sense::Forward).unwrap();
+    let cone = Cone::new(plain(), mm(10.0), 0.2, Sense::Forward).unwrap();
+    let ball = Sphere::new(plain(), mm(10.0), Sense::Forward).unwrap();
+    let torus = Torus::new(plain(), mm(10.0), mm(2.0), Sense::Forward).unwrap();
+    let spot = |c: f64, at: f64| Point3::new(c * fmath::cos(at), c * fmath::sin(at), 0.0);
+    let plane = |c: f64, at: f64, way: f64| {
+        let n = (spot(1.0, at) - Point3::ORIGIN) * way;
+        Surface::Plane(Plane::new(Frame::new(spot(c, at), n, Vec3::Z).unwrap()))
+    };
+    let tube = |r: f64, at: f64, way: f64| {
+        let f = Frame::new(spot(10.0, at), Vec3::Z * way, Vec3::X).unwrap();
+        Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap())
+    };
+    type Step<'a> = Box<dyn Fn(Point2) -> Point2 + 'a>;
+    let kinds: [(Surface, Step<'_>); 4] = [
+        (ring.into(), Box::new(|p| ring.from_step(p))),
+        (cone.into(), Box::new(|p| cone.from_step(p))),
+        (ball.into(), Box::new(|p| ball.from_step(p))),
+        (torus.into(), Box::new(|p| torus.from_step(p))),
+    ];
+    for (kind, (s, step)) in kinds.iter().enumerate() {
+        for (mirror, way, over) in [1.0, -1.0].iter().flat_map(|m| {
+            [(1.0, false), (-1.0, false), (1.0, true), (-1.0, true)].map(|(w, o)| (*m, w, o))
+        }) {
+            let (a, b) = if mirror > 0.0 {
+                (0.0, 1.0)
+            } else {
+                (-1.0, 0.0)
+            };
+            let (lo, hi) = (step(Point2::new(a, -0.4)), step(Point2::new(b, 0.4)));
+            let bx = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+            let b = face(s, &Bound::Box(bx), &mut PlainCx::new().cx(&doc()));
+            let b = b.unwrap().body;
+            let at = s.point(step(Point2::new(0.0, 0.0)));
+            let e = edge_through(&b, [at.x, at.y, at.z]);
+            let was = total_area(&b);
+            let b = if over { turned(&b) } else { b };
+            let mate = |to: Surface| with_cx(|cx| mate_sheet_edge(&b, e, &to, cx)).map(|x| x.body);
+            let what = format!("{kind} {mirror} {way} {over}");
+            for to in [-5.0, 0.0, 3.0].map(|c| plane(c, 0.0, way)) {
+                let got = refusal(mate(to));
+                assert!(
+                    matches!(
+                        got,
+                        ExtendRefusal::TwoAsNear(_) | ExtendRefusal::NeverMeets(_)
+                    ),
+                    "{what}: {got:?}"
+                );
+            }
+            if kind > 0 {
+                continue;
+            }
+            // A plane `c` from the axis meets the ring where the cosine is c/10, the tube of radius
+            // 16 about a ruling where it is -.28.
+            let walls: [(f64, &dyn Fn(f64) -> Surface); 3] = [
+                (-0.5, &|at| plane(-5.0, at, way)),
+                (-0.9, &|at| plane(-9.0, at, way)),
+                (-0.28, &|at| tube(16.0, at, way)),
+            ];
+            for (cos, wall) in walls {
+                assert_eq!(
+                    refusal(mate(wall(0.0))),
+                    ExtendRefusal::TwoAsNear(e),
+                    "{what}"
+                );
+                let out = mate(wall(0.01 * mirror)).unwrap();
+                let want = was * (1.0 + fmath::acos(cos) - 0.01);
+                assert!(rel(total_area(&out), want) < 1e-9, "{what} {cos}");
+                clean(&out, &what);
+                let got = refusal(mate(wall(-0.01 * mirror)));
+                assert!(
+                    matches!(got, ExtendRefusal::NeverMeets(_)),
+                    "{what}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// So on a flat sheet, its side mated to a tube about that side, which lies 3 before it and 3 behind:
+/// which of the two it went to hung on the way the tube's axis ran. A little to one side of it the
+/// nearer one is taken.
+#[test]
+fn a_flat_sheet_s_side_between_two_places_as_near_is_refused() {
+    let b = plate(vec![
+        line([0.0, 0.0], [10.0, 0.0]),
+        line([10.0, 0.0], [10.0, 10.0]),
+        line([10.0, 10.0], [0.0, 10.0]),
+        line([0.0, 10.0], [0.0, 0.0]),
+    ]);
+    let over = Extent2d::from_bounds(0.0, 0.0, 10.0, 10.0).unwrap();
+    let net = Surface::from(Plane::new(plain()).to_nurbs(&over).unwrap());
+    let net = face(&net, &Bound::Box(over), &mut PlainCx::new().cx(&doc()));
+    let net = net.unwrap().body;
+    let sheets = [b.clone(), turned(&b), splines(&b), turned(&net), net];
+    for b in &sheets {
+        let e = edge_through(b, [5.0, 10.0, 0.0]);
+        for way in [1.0, -1.0] {
+            let mate = |y: f64| {
+                let f = Frame::new(Point3::new(0.0, y, 0.0), Vec3::X * way, Vec3::Y).unwrap();
+                let to = Surface::Cylinder(Cylinder::new(f, mm(3.0), Sense::Forward).unwrap());
+                with_cx(|cx| mate_sheet_edge(b, e, &to, cx)).map(|x| x.body)
+            };
+            assert_eq!(refusal(mate(10.0)), ExtendRefusal::TwoAsNear(e));
+            for (y, top) in [(10.1, 7.1), (9.9, 12.9)] {
+                assert!((total_area(&mate(y).unwrap()) - 10.0 * top).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+/// A mate round a cylinder under every grant gives its whole answer or says that it ran out; the
+/// work it reports is enough, one less is not; a stop is a stop.
+#[test]
+fn a_short_budget_or_a_stop_in_a_mate_round_a_cylinder_is_said_as_such() {
+    let b = cut_out(&half_drum(), round_post(), on_drum(0.0, 10.0));
+    let e = edge_through(&b, on_drum(5.0, 10.0));
+    let f = Frame::new(Point3::new(0.0, 6.0, 10.0), Vec3::Y, Vec3::X).unwrap();
+    let to = Surface::Plane(Plane::new(f));
+    let run = |limit: u64, stop: &Stop| {
+        let (doc, mut settings, mut scratch) = (doc(), Settings::new(), Scratch::new());
+        settings.budget = limit;
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        mate_sheet_edge(&b, e, &to, &mut cx).map(|x| (total_area(&x.body), x.report.work))
+    };
+    let (whole, work) = run(u64::MAX, &Stop::new()).unwrap();
+    assert_eq!(
+        run(work, &Stop::new()).unwrap().0.to_bits(),
+        whole.to_bits()
+    );
+    for limit in (0..work)
+        .step_by(1 + work as usize / 2000)
+        .chain([work - 1])
+    {
+        let err = run(limit, &Stop::new()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Exhausted, "{limit} of {work}: {err}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(run(u64::MAX, &stop), Err(LocalError::Stopped)));
 }
 
 /// An edge in two on a cylinder, a ring or a ruling, clear of its seam, across it, and from it.

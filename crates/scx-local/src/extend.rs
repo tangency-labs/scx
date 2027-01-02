@@ -138,7 +138,8 @@
 //! boundary edge onto a given surface instead of a distance: the given surface is the wall,
 //! and the edge's new curve is the piece of the face's surface's section with it
 //! (`scx_ssi`, closed forms first, else the general method's certified branches) nearest the
-//! edge's middle; only hits on that piece count. The face may shrink as well as grow: each
+//! edge's middle (two as near are refused, [`ExtendRefusal::TwoAsNear`]); only hits on that
+//! piece count. The face may shrink as well as grow: each
 //! neighbour is first cut back on its own curve where it crosses the surface between its
 //! ends (the nearest crossing to the moved corner), and only then followed forward as above.
 //! A corner already on the surface stays. [`mate_sheet_edges`] moves several edges at once, each
@@ -324,6 +325,10 @@ pub enum ExtendRefusal {
     /// The face's surface does not meet the mating surface within the work box
     /// ([`mate_sheet_edge`]; the pin's `NoMatingCurve`).
     NoSection(EdgeId),
+    /// The face's surface meets the mating surface in two curves as near to the edge's middle as
+    /// each other, within the tolerance, so neither is the one to move the edge onto
+    /// ([`mate_sheet_edge`]).
+    TwoAsNear(EdgeId),
     /// The face's surface is the mating surface.
     OnMating(EdgeId),
     /// A sheet of NURBS faces grown face by face ([`Grow::face_by_face`]): the faces on
@@ -665,7 +670,8 @@ fn grow_sheet(
 /// # Errors
 ///
 /// As [`extend_sheet`], less the distance's; [`ExtendRefusal::NoSection`] where the surfaces
-/// do not meet within the work box, [`ExtendRefusal::OnMating`] where they are one.
+/// do not meet within the work box, [`ExtendRefusal::TwoAsNear`] where they meet in two curves as
+/// near, [`ExtendRefusal::OnMating`] where they are one.
 pub fn mate_sheet_edge(
     sheet: &Brep,
     edge: EdgeId,
@@ -2503,6 +2509,7 @@ impl Grow<'_, '_> {
         let mates = self.mating.is_some();
         let mut best: Option<(f64, Point3)> = None;
         for h in &hits {
+            self.pay(1)?;
             let CurveSurfaceHit::Point { t: th, point, .. } = h else {
                 continue;
             };
@@ -2638,8 +2645,12 @@ impl Grow<'_, '_> {
                 Vec::new()
             }
         };
-        let curve = nearest_piece(pieces, mid, self.work.budget, self.work.stop)?
-            .ok_or(ExtendRefusal::NoSection(e))?;
+        let pieces = by_nearness(pieces, mid, self.work.budget, self.work.stop)?;
+        if two_as_near(&pieces, self.work.tol, self.work.budget, self.work.stop)? {
+            return Err(ExtendRefusal::TwoAsNear(e).into());
+        }
+        let first = pieces.into_iter().next();
+        let (_, _, curve) = first.ok_or(ExtendRefusal::NoSection(e))?;
         Ok(Moved {
             face,
             curve,
@@ -2674,8 +2685,10 @@ impl Grow<'_, '_> {
     }
 
     /// [`Grow::first_hit`] for a mate that `k` did not cross on its way back: nothing where the
-    /// wall is nearer behind `from` than ahead of it. Such a mate trims the face back, and a ring
-    /// followed on would come to it round the back of its cylinder.
+    /// wall, in any of its pieces, is as near behind `from` as ahead of it, within the tolerance,
+    /// or nearer. Such a mate trims the face back, and a ring followed on would come to it round
+    /// the back of its cylinder. Nothing either where the wall's nearest place ahead is not on
+    /// the piece `on`: the strip would run through the wall.
     fn mate_hit(
         &mut self,
         k: &Curve,
@@ -2684,11 +2697,21 @@ impl Grow<'_, '_> {
         wall: &Surface,
         on: Option<&Keep>,
     ) -> Result<Option<Hit>, LocalError> {
-        let Some(hit) = self.first_hit(k, from, out, wall, on)? else {
+        let Some(hit) = self.first_hit(k, from, out, wall, None)? else {
             return Ok(None);
         };
-        let behind = self.first_hit(k, from, -out, wall, on)?;
-        Ok(Some(hit).filter(|h| behind.is_none_or(|b| h.gone < b.gone)))
+        if let Some(behind) = self.first_hit(k, from, -out, wall, None)? {
+            let speed = k.jet::<1>(hit.t, Approach::Above).d[0].length();
+            if (behind.gone - hit.gone) * speed <= self.work.tol {
+                return Ok(None);
+            }
+        }
+        if let Some(c) = on
+            && !c.holds(hit.point, self.work.tol, self.work.budget, self.work.stop)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(hit))
     }
 
     /// The crossing [`Grow::reach`] gives an extension.
@@ -2740,6 +2763,7 @@ impl Grow<'_, '_> {
         let least = tol / vel.length().max(f64::MIN_POSITIVE);
         let mut best: Option<Hit> = None;
         for h in &hits {
+            self.pay(1)?;
             let CurveSurfaceHit::Point { t: th, point, .. } = h else {
                 continue;
             };
@@ -5253,27 +5277,57 @@ pub(crate) fn uv_holds(f: FaceId, read: UvLoops, res: Resolution) -> Result<bool
     }
 }
 
-/// The curve of the section piece nearest `mid` (the picked edge's middle, for a mate):
-/// each piece by its own nearest point over its span, an analytic piece's foot past its span
+/// A piece of a mate's section: how far its own nearest point is from the picked edge's middle,
+/// that point, and the piece's curve.
+type Near = (f64, Point3, Curve);
+
+/// The section's `pieces`, the nearest to `mid` (the picked edge's middle, for a mate) first:
+/// each by its own nearest point over its span, an analytic piece's foot past its span
 /// the nearer end's ([`Curve::foot_within`], row `PF1492`), not its curve's run on past the
-/// piece; the first of equals. `None` for no pieces.
-fn nearest_piece(
+/// piece.
+fn by_nearness(
     pieces: Vec<scx_ssi::analytic::IntersectionCurve>,
     mid: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Curve>, CurveError> {
-    let mut best: Option<(f64, Curve)> = None;
+) -> Result<Vec<Near>, CurveError> {
+    let mut out: Vec<Near> = Vec::with_capacity(pieces.len());
     for piece in pieces {
+        stop.check()?;
+        budget.charge(1)?;
         let inv = piece
             .curve
             .invert_within(mid, Some(&piece.span), budget, stop)?;
-        let dist = piece.curve.foot_within(&piece.span, mid, inv).distance;
-        if best.as_ref().is_none_or(|(d, _)| dist < *d) {
-            best = Some((dist, piece.curve));
+        let foot = piece
+            .curve
+            .foot_within_metered(&piece.span, mid, inv, budget, stop)?;
+        out.push((foot.distance, foot.point, piece.curve));
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(out)
+}
+
+/// Whether another of `pieces` ([`by_nearness`]) is as near as the first, within `tol`, and its
+/// nearest point is not on the first one's curve too, as it is for two arcs of one circle and for
+/// curves that cross there.
+fn two_as_near(
+    pieces: &[Near],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CurveError> {
+    let Some(((least, _, first), rest)) = pieces.split_first() else {
+        return Ok(false);
+    };
+    for (_, at, _) in rest.iter().take_while(|(dist, ..)| dist - least <= tol) {
+        stop.check()?;
+        budget.charge(1)?;
+        let on = first.invert_within(*at, None, budget, stop)?;
+        if on.foot().distance > tol {
+            return Ok(true);
         }
     }
-    Ok(best.map(|(_, c)| c))
+    Ok(false)
 }
 
 impl scx_brep::Located for ExtendRefusal {
@@ -5289,6 +5343,7 @@ impl scx_brep::Located for ExtendRefusal {
             | Self::TooFar(c0)
             | Self::Folds(c0)
             | Self::NoSection(c0)
+            | Self::TwoAsNear(c0)
             | Self::OnMating(c0)
             | Self::Parts(c0)
             | Self::PickAcross(c0)
@@ -5361,13 +5416,21 @@ mod tests {
         let far = piece(Point3::ORIGIN, [10.0, 20.0]);
         let beside = piece(Point3::new(0.0, 1.0, 0.0), [-1.0, 1.0]);
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let got = nearest_piece(
-            vec![far, beside.clone()],
-            Point3::ORIGIN,
-            &mut budget,
-            &stop,
-        );
-        assert_eq!(got.unwrap(), Some(beside.curve));
+        let mut near = |pieces: Vec<_>| {
+            let near = by_nearness(pieces, Point3::ORIGIN, &mut budget, &stop).unwrap();
+            let two = two_as_near(&near, 1e-5, &mut budget, &stop).unwrap();
+            (near.into_iter().next().map(|(.., c)| c), two)
+        };
+        let alone = (Some(beside.curve.clone()), false);
+        assert_eq!(near(vec![far, beside.clone()]), alone);
+        // One as near on the other side: neither, in either order. Two halves of one line are one.
+        let across = piece(Point3::new(0.0, -1.0, 0.0), [-1.0, 1.0]);
+        assert!(near(vec![across.clone(), beside.clone()]).1);
+        assert!(near(vec![beside.clone(), across]).1);
+        let y = Point3::new(0.0, 1.0, 0.0);
+        let halves = vec![piece(y, [-1.0, 0.0]), piece(y, [0.0, 1.0])];
+        assert_eq!(near(halves), alone);
+        assert_eq!(near(vec![]), (None, false));
     }
 
     /// Row `PF6811`, review 1222qS: whether two ends are one place is the same wherever they stand.
