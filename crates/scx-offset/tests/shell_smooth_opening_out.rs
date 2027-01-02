@@ -815,11 +815,7 @@ fn a_foot_cut_into_pieces_ends_its_walls_square_or_is_refused() {
         for &stored in stored {
             let b = post_in_pieces(&v, pieces, stored);
             let name = format!("{part} {stored:?}");
-            if stored == Stored::Nets && pieces == 480 {
-                refused_by_name(&name, &b, at, t);
-            } else {
-                holds(&name, &b, &[at], t, want);
-            }
+            holds(&name, &b, &[at], t, want);
         }
     }
 }

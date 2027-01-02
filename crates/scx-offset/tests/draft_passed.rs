@@ -211,10 +211,11 @@ fn a_draft_stops_exhausted_at_its_budget() {
             "{limit}: {made:?}, {charged}"
         );
     }
+    // (a stage asks for its units before the work, up to 5 at once: the refused ones are told too)
     for limit in 3..56 {
         let (made, charged) = run(limit);
         assert!(
-            matches!(made, Err(OffsetError::Exhausted)) && charged <= limit + 1,
+            matches!(made, Err(OffsetError::Exhausted)) && charged <= limit + 5,
             "{limit}: {made:?}, {charged}"
         );
     }
