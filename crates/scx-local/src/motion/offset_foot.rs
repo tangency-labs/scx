@@ -30,8 +30,8 @@ use crate::runs_on::Meter;
 use crate::s_joint::edge_look;
 
 /// The one translation that offsets the flats `moved` by `d`, where a round beside them may go with them; `None`
-/// where nothing curved is beside them, they go different ways, one is no flat, or the rounds on
-/// outside edges beside a patch of them are all straight ([`foot::all_go`]).
+/// where nothing curved is beside them and no piece of round is `parted` from them ([`foot::parted`]), they go
+/// different ways, one is no flat, or the rounds of a patch of them on outside edges are all straight.
 ///
 /// perf: a unit for each use of a moved face and each fin across it past the second; beside a net the whole body is read;
 /// then the tangency of each edge between a flat and a curved face.
@@ -43,10 +43,11 @@ pub(super) fn one_way(
     body: &Brep,
     moved: &BTreeSet<FaceId>,
     d: Length,
+    parted: bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Vec3>, LocalError> {
-    let mut curved = false;
+    let mut curved = parted;
     for &m in moved {
         for u in body.face(m).ok_or_else(|| absent(m.into()))?.uses() {
             Meter::new(budget, cx.stop).spend(edge_look(u.edge()))?;

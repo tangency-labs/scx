@@ -61,8 +61,9 @@ use scx_brep::{
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    EndsPassed, LeastGap, LocalCause, LocalDefect, LocalError, LocalRefusal, Meter, MoveOptions,
-    MoveRefusal, Offsetting, PastEnd, ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
+    EndsPassed, LeastGap, LocalCause, LocalDefect, LocalError, LocalRefusal, Meter, Motion,
+    MoveOptions, MoveRefusal, Offsetting, PastEnd, ReplaceRefusal, ReplaceUnsupported,
+    touching_loops_hold,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -191,7 +192,27 @@ pub fn offset_faces_with(
         Join::Round => EndsPassed::default(),
     };
     let before = cx.scratch.charged();
-    let make = |cx: &mut Cx<'_>| offset_unsaid(body, asks, join, cx);
+    let make = |cx: &mut Cx<'_>| match join {
+        Join::Extend => {
+            let mut budget = cx.budget();
+            if let Some(done) = cx.metered(&mut budget, |cx| with_parted(body, asks, cx))? {
+                return Ok(done);
+            }
+            // the look is part of the offset's work, made or not
+            let looked = budget.used();
+            match cx.metered(&mut budget, |cx| offset_unsaid(body, asks, join, cx)) {
+                Ok(mut done) => {
+                    done.report = done.report.plus_work(looked);
+                    Ok(done)
+                }
+                Err(e) => {
+                    cx.scratch.note_unreported(looked);
+                    Err(e)
+                }
+            }
+        }
+        Join::Round => offset_unsaid(body, asks, join, cx),
+    };
     let done = ends
         .settle(body, make, OffsetError::may_stop, cx)
         .map_err(OffsetError::of_step)??;
@@ -209,6 +230,39 @@ pub fn offset_faces_with(
     let done = scx_local::say_runs_on(done, body, &goes, cx).map_err(OffsetError::of_read)?;
     // A result that touches itself at one point alone says so, as a Boolean's does (PF9027).
     Ok(done.say_pinched(&[body]))
+}
+
+/// The offset where a cut has parted a piece of the round at a flat's foot from it: the piece goes along, as
+/// in a move ([`scx_local::move_faces_with_parted`]). `None` where there is none.
+///
+/// # Errors
+///
+/// [`MoveRefusal::TouchesBlend`] where the piece can't go along, or the faces go
+/// different distances; those of the move.
+fn with_parted(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let faces: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
+    let Some(&(_, d)) = asks.first() else {
+        return Ok(None);
+    };
+    if asks.iter().all(|a| a.1 == d) {
+        let made = scx_local::move_faces_with_parted(body, &faces, Motion::Offset(d), cx)
+            .map_err(OffsetError::of_step)?;
+        return Ok(made.map(Done::kind));
+    }
+    let before = cx.scratch.charged();
+    let faces = scx_local::parted_rounds(body, &faces, cx).map_err(OffsetError::of_step)?;
+    if faces.is_empty() {
+        return Ok(None);
+    }
+    let looked = cx.scratch.charged().saturating_sub(before);
+    cx.scratch.note_unreported(looked);
+    Err(OffsetError::Local(
+        MoveRefusal::TouchesBlend { faces }.into(),
+    ))
 }
 
 /// The offset's error where the ring's is a stop or a spent budget, at whatever stage and however

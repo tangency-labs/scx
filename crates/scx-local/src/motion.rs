@@ -601,6 +601,77 @@ enum Sweep {
     Alone,
 }
 
+/// The pieces of the rounds at the foot of the flat `faces` that a cut has parted from them, which a move of those
+/// faces leaves behind unless it takes them along: for an operation that gives each face a distance of its own,
+/// so that [`move_faces_with_parted`] can't make it.
+///
+/// The work is in [`Scratch::charged`](scx_brep::op::Scratch::charged); the caller reports it.
+///
+/// # Errors
+///
+/// [`LocalRefusal::NoFace`]; the budget's end and a stop; a surface that can't be read.
+pub fn parted_rounds(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
+    let mut budget = cx.budget();
+    let parted = foot::parted(body, &faces.iter().copied().collect(), &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    if parted.is_err() {
+        cx.scratch.note_unreported(budget.used());
+    }
+    Ok(parted?.into_iter().collect())
+}
+
+/// The move `by` of `faces` where a cut has parted a piece of the round at their foot from one of them: the
+/// piece goes along, as it does in [`move_faces`]. `None` where there is none, or `by` is a turn. For an operation that reads
+/// the rounds beside its faces itself, and would leave that piece behind; where there is none, it reports the look's
+/// work with its own ([`Scratch::charged`](scx_brep::op::Scratch::charged)). The faces used up on the way are
+/// stated in the report and not yet said.
+///
+/// # Errors
+///
+/// As [`move_faces`]; [`MoveRefusal::TouchesBlend`] names a piece that can't go along.
+pub fn move_faces_with_parted(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    let still = match by {
+        Motion::Offset(d) => d.mm() == 0.0,
+        Motion::Translate(t) => t == Vec3::ZERO,
+        Motion::Rotate { .. } | Motion::TurnThenShift { .. } => true,
+    };
+    if still || faces.len() >= body.faces().len() {
+        return Ok(None);
+    }
+    let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
+    if asked.iter().any(|&f| body.face(f).is_none()) {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let parted = foot::parted(body, &asked, &mut budget, cx);
+    let looked = budget.used();
+    cx.scratch.note_charged(looked);
+    if parted.is_err() {
+        cx.scratch.note_unreported(looked);
+    }
+    if parted?.is_empty() {
+        return Ok(None);
+    }
+    let how = (Sweep::Asked, AtPlate::AsBefore);
+    let made = cx.metered(&mut budget, |cx| moved(body, faces, by, how, cx));
+    if made.is_err() {
+        cx.scratch.note_unreported(looked);
+    }
+    Ok(made?.map(|mut done| {
+        done.report.work = done.report.work.saturating_add(looked);
+        done
+    }))
+}
+
 /// The move with its swept space as `sweep` says: `None` only for [`Sweep::Known`].
 /// The faces used up on the way are stated in the report and not yet said. Every public move
 /// comes back through here, so a move that leaves nothing is refused here, read off the body it
@@ -841,7 +912,7 @@ fn moved_by_route(
     let mut budget = cx.budget();
     let way = match (straight, offset) {
         (Some(t), _) => Ok(Some(t)),
-        (None, Some(d)) => offset_foot::one_way(body, &moved, d, &mut budget, cx),
+        (None, Some(d)) => offset_way(body, &moved, d, &mut budget, cx),
         (None, None) => Ok(None),
     };
     let mut made = way.and_then(|way| match way {
@@ -860,6 +931,28 @@ fn moved_by_route(
         cx.scratch.note_unreported(budget.used());
     }
     made
+}
+
+/// The one translation an offset of `moved` by `d` is beside their rounds ([`offset_foot`]).
+///
+/// # Errors
+///
+/// [`MoveRefusal::TouchesBlend`] where it is none and a cut has parted a piece of round from one of them, which
+/// the offset would leave behind; those of the readings.
+fn offset_way(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    d: Length,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec3>, LocalError> {
+    let parted = foot::parted(body, moved, budget, cx)?;
+    let way = offset_foot::one_way(body, moved, d, !parted.is_empty(), budget, cx)?;
+    if way.is_none() && !parted.is_empty() {
+        let faces = parted.into_iter().collect();
+        return Err(MoveRefusal::TouchesBlend { faces }.into());
+    }
+    Ok(way)
 }
 
 /// A move straight on: no tilt, so what is said of a plate has no part in it.
