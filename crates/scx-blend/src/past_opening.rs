@@ -4063,7 +4063,7 @@ fn in_lumps(body: &Brep, f: FaceId, lumps: &BTreeSet<RegionId>) -> bool {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn faces_across(
+fn leans_across(
     body: &Brep,
     f: FaceId,
     run: Vec3,
@@ -4089,27 +4089,16 @@ fn faces_across(
     Ok(most.normalized().map(Vec3::from))
 }
 
-/// The side of the blend face `f` of `body` the air is on, over a box about `mid` that reaches `half` every
-/// way: all that the blend adds there lies on the other. Of a flat face and a cone's; `None` for another. A
-/// round adds nothing past the lines where it touches its faces, and its cylinder doesn't tell where they
-/// are.
-fn air_side(body: &Brep, f: FaceId, (mid, half): (Point3, f64)) -> Option<Support> {
-    if matches!(Quadric::of(body, f)?, Quadric::Cone { tan, .. } if tan == 0.0) {
+/// The side of the flat blend face `f` of `body` the air is on, `reach` every way from `mid`: all that the
+/// blend adds lies on the other. `None` for a face that isn't flat. A round's cylinder doesn't tell where
+/// the round ends on its walls. A cone's side could be told, but it isn't tried.
+fn air_side(body: &Brep, f: FaceId, mid: Point3, reach: f64) -> Option<Support> {
+    if !matches!(Quadric::of(body, f)?, Quadric::Plane { .. }) {
         return None;
     }
-    let corners: [Point3; 8] = core::array::from_fn(|i| {
-        let off = |k: usize| if i & k == 0 { -half } else { half };
-        mid + Vec3::new(off(1), off(2), off(4))
-    });
-    let end = *(body
-        .face(f)?
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .next()?)
-    .edge()
-    .ends()
-    .first()?;
-    support(body, f, body.vertex(end)?.point(), &corners, 4.0 * half).map(Support::turned_over)
+    let mut uses = body.face(f)?.loops().flat_map(scx_brep::Loop::uses);
+    let end = *uses.next()?.edge().ends().first()?;
+    support(body, f, body.vertex(end)?.point(), &[mid], reach).map(Support::turned_over)
 }
 
 /// Clips `tool` along the opening's run at any open end where another blend elsewhere on the part
@@ -4119,11 +4108,12 @@ fn air_side(body: &Brep, f: FaceId, (mid, half): (Point3, f64)) -> Option<Suppor
 /// opening's own `fills`, which end on the faces it comes out through. Measuring `own_lumps` directly handles
 /// the case where `tool` is wholly submerged inside another blend and meets none of its faces.
 ///
-/// A blend of `extra_own` that faces back at the parted edges', as a ceiling's over a window does at the
-/// foot's, stands only on its side of the opening. Where it reaches further than all the others and a blend
-/// that isn't the opening's is there too, as the next wall's foot, the cut past the others' end takes only
-/// what isn't before its face ([`air_side`]). One beside the opening, as at a room's upright corner, stands
-/// before all of it, and the cut goes straight to its end.
+/// A flat blend of `extra_own` that faces back at the parted edges', as a ceiling's over a window does at
+/// the foot's, stands only on its side of the opening. Where it reaches further than all the others and a
+/// blend that isn't the opening's is there too, as the next wall's foot, the cut past the others' end takes
+/// only what isn't before its face ([`air_side`]). One beside the opening, as at a room's upright corner,
+/// stands before all of it, and the cut goes straight to its end. So it does for a blend that isn't flat,
+/// and where no blend of a parted edge is seen to tell the way.
 ///
 /// perf: #4249: only there, a prism, one more and a Boolean for each such face, and one Boolean to leave
 /// what is before them out of `tool`. None of them is on the part.
@@ -4214,7 +4204,7 @@ fn clip_to_blend(
     // the side the blends of the parted edges face, as a foot's faces up
     let mut up = None;
     for &ft in &parted_in_lump {
-        up = faces_across(&taken.body, ft, run, m, cx)?;
+        up = leans_across(&taken.body, ft, run, m, cx)?;
         if up.is_some() {
             break;
         }
@@ -4259,11 +4249,11 @@ fn clip_to_blend(
             let far = if way > 0.0 { hi } else { -lo };
             limit = limit.max(far);
             let back = match up {
-                Some(up) if far > nearer + loose => faces_across(&taken.body, ft, run, m, cx)?
+                Some(up) if far > nearer + loose => leans_across(&taken.body, ft, run, m, cx)?
                     .is_some_and(|w| w.dot(up) < -core::f64::consts::FRAC_1_SQRT_2),
                 _ => false,
             };
-            match air_side(&taken.body, ft, (mid, half)).filter(|_| back) {
+            match air_side(&taken.body, ft, mid, 4.0 * half).filter(|_| back) {
                 Some(side) => facing.push((far, ft, side)),
                 None if far > nearer + loose => nearer = far,
                 None => {}
