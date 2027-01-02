@@ -333,7 +333,38 @@ fn a_second_finish_takes_as_many_units() {
         for d in [new(), edit()] {
             let [cold, warm] = [0, 1].map(|_| within(&WAYS[0], &d, u64::MAX).1);
             assert_eq!(cold, warm, "{}", kind.name());
+            // Nor does what anybody read of a face before.
+            for f in d.faces() {
+                let _read = f.record().is_bounded_region();
+            }
+            let read = within(&WAYS[0], &d, u64::MAX).1;
+            assert_eq!(cold, read, "{} read", kind.name());
         }
+    }
+}
+
+/// A face of a ball clear of both poles: a box of its loop that a read left would answer for the
+/// searches at the poles, and is not asked where somebody pays. Each draft is of a body of its own, as
+/// what a face keeps is shared with its copies.
+#[test]
+fn a_ball_read_before_takes_as_many_units() {
+    let mm = scx_num::units::Length::from_mm;
+    let frame = scx_num::frame::Frame::WORLD;
+    let new = || {
+        let made = scx_testkit::bodies::made::sphere_cap(&frame, mm(1.0), mm(0.6), &doc());
+        written(&made.unwrap().body)
+    };
+    let (cold, warm) = (new(), new());
+    for f in warm.faces() {
+        let _read = f.record().is_bounded_region();
+    }
+    let [(a, first), (b, read)] = [&cold, &warm].map(|d| within(&WAYS[0], d, u64::MAX));
+    same(&a, &b, "a cap");
+    assert_eq!(first, read);
+    for (d, label) in [(new(), "cold"), (warm, "warm")] {
+        let short = within(&WAYS[0], &d, first - 1).0.unwrap_err().cause;
+        assert!(matches!(short, FinishCause::Exhausted(_)), "{label}");
+        assert!(within(&WAYS[0], &d, first).0.is_ok(), "{label}");
     }
 }
 
@@ -360,7 +391,7 @@ fn deleted_slots_are_paid_for() {
     }
 }
 
-/// The loops of a face are gone through to count its uses, and paid for before.
+/// The loops of a face are gone through to count its uses, and paid for before, each a unit at least.
 #[test]
 fn empty_loops_are_paid_for() {
     const LOOPS: usize = 64 * 1024;
@@ -372,7 +403,7 @@ fn empty_loops_are_paid_for() {
     let empty = StructureCause::EmptyLoop { face: f, lp: 1 };
     assert_eq!(cause, FinishCause::Structure(empty));
     let used = units(&d);
-    assert!(used >= LOOPS as u64 / 16, "{used}");
+    assert!(used >= LOOPS as u64, "{used}");
 }
 
 /// A face written back with a copy of its boundary is compared with what it was, every point of the
@@ -431,7 +462,7 @@ fn the_units_grow_with_the_body() {
         println!("{} {small:?} {large:?}", kind.name());
         assert!(large.0 <= small.0 * (ratio + 1), "{}", kind.name());
         if !large.2 {
-            assert!(large.0 <= 12 * large.1, "{}", kind.name());
+            assert!(large.0 <= 50 * large.1, "{}", kind.name());
         }
     }
 }

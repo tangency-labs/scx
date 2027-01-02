@@ -53,6 +53,12 @@ pub enum FinishCause {
     Stopped(Stopped),
 }
 
+impl From<GeometryCause> for FinishCause {
+    fn from(cause: GeometryCause) -> Self {
+        Self::Geometry(cause)
+    }
+}
+
 impl From<Exhausted> for FinishCause {
     fn from(e: Exhausted) -> Self {
         Self::Exhausted(e)
