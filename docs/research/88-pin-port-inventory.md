@@ -182867,6 +182867,25 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - pin-shape: none. sampled: none new. retries: none. slow-downs: none measured.
 - Tests: `bored_barrel.rs`.
 
+## PF12382, slice 2, as built (01-02), issue #2875: a bored egg with a rounded rim is shelled in seconds
+
+- **Was.** An egg (a half ellipse turned) with a hole down its axis and a round of 2 at its rim took 1.27e12 instructions to shell by 1.5 and
+  check in full, 96 % of those up to the end of the shell in one pair of faces: the moved round's net and the moved side's, which touch all along a circle.
+  With rounds of 2.8 at both rims, most of the rest went into the points of a rail nearest to and farthest from the axis.
+- **Now, the pair** (`scx-check`, `cross/round_axis.rs`, with the proof). One net lies inside the cylinder through the shared circle, the other
+  outside. From any common point a way along one parameter leads out of the face within the pair's allowance, and it ends on the shared edge's trim. The distance between trim and
+  edge in it is the certified search's upper bound over the whole edge; no record is read for it. Asked in both modes, before the bands and the search; a pair it does not prove is asked as before.
+- **Now, the rail** (`scx-local`, `round_the_axis`). Its nearest and farthest distances from the axis are bounded from outside by the Bernstein
+  quotients of its pieces (`axis_sq_range`) and from inside by its own points. Where the two are more than the edge's accuracy apart it is searched as before.
+- **Measured** (one program: make, shell, full check; debug assertions on; 1e9 instructions). The proof alone, off and on: a round of 1.6 at one rim
+  392 and 335, 2: 1242 and 108, 2.5: 906 and 112, 2.8 at both rims 1892 and 268. The round of 1.6 had one undecided point without the proof and has none with it. Volumes are the same off and on, and within 1e-8 of integrals
+  over the section. Seven bodies with rounds the proof does not settle or is not asked about (barrel, post, ball and disc, five of them as spline copies) cost at most 0.02 % more.
+- **Left.** Spline copies of the egg, and of a vase with a rounded foot, are refused (`an edge's section is not made`). Rounds of 3.5 and 4.5
+  leave one point undecided in the full check, as before. The proof takes the two bounds over the whole circle, so a rail that waves more than about the allowance falls back to the search.
+- pin-shape: none. sampled: none new. retries: none. slow-downs: a smooth joint of two nets on a circle that the proof does not settle pays for the reading,
+  at most half of the share for such proofs. The egg with a round of 4.5 costs 3 % more instructions, 336 to 347, and 4 % more work told.
+- Tests: `round_axis/tests.rs`, `bored_egg.rs`, `a_wavy_rails_level_range_is_read_by_its_pieces`.
+
 ## PF14078 as built (01-01), issue #4804: a spring's turns are told apart by where its section lies
 
 - **Was.** A section that leans to its path is held clear of itself by `scx_make::sweep::clear` (PF2805). It read a section by its
