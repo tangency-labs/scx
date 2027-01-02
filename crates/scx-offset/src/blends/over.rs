@@ -227,7 +227,8 @@ impl Corner {
     /// circle the foot ends in runs out past it. It is farthest out on the line from the round's axis through
     /// the post's, and there it is past the round where that line leaves between the two sides. Or whether a
     /// side that moved lies under it so, the post itself still on the plate. The mouth of a hole
-    /// is asked of the round alone: a side cuts it as it stands.
+    /// is asked of the round alone: a side cuts it as it stands. And where the round opens the wall of the
+    /// hole as well, the mouth stays on: it does not go back over a bare hole.
     fn reaches(
         &self,
         body: &Brep,
@@ -254,11 +255,12 @@ impl Corner {
         let g = n.dot(m);
         let (p, q) = (to.dot(n), to.dot(m));
         let zone = body.resolution().zone().mm();
-        if p - g * q > 0.0 && q - g * p > 0.0 && far + wide > self.radius + zone {
-            return Ok(true);
-        }
+        let out = |by: f64| p - g * q > 0.0 && q - g * p > 0.0 && far + by > self.radius;
         if feet::is_mouth_shape(body, f, (balance, stop))? {
-            return Ok(false);
+            return Ok(out(wide - zone) && !out(narrow + zone));
+        }
+        if out(wide - zone) {
+            return Ok(true);
         }
         let mut under = self.sides.into_iter().zip(self.moved);
         Ok(under.any(|(n, at)| {

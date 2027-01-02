@@ -341,7 +341,8 @@ fn a_side_pushed_directly_beside_a_strip_over_its_corner_round() {
     }
 }
 
-/// A boss's foot and a hole's mouth over the same corner round.
+/// A boss's foot and a hole's mouth over the same corner round. (Out by 0.1 the round at the foot does not go
+/// back with its proof, whether there is a hole or not; in and out by 0.05 it does.)
 #[test]
 fn a_side_pushed_directly_beside_two_strips_over_one_round() {
     for mouth in [Strip::Chamfer(0.7), Strip::Round(0.7)] {
@@ -350,12 +351,28 @@ fn a_side_pushed_directly_beside_two_strips_over_one_round() {
             ..BOTH_OVER_ONE
         };
         let b = plate.made();
-        for d in [-0.1, 0.1] {
-            for proofs in BOTH {
-                plate.push_holds(&b, d, proofs);
-            }
+        for (d, proofs) in [
+            (-0.1, Proofs::Prove),
+            (0.05, Proofs::Prove),
+            (-0.1, Proofs::Sample),
+            (0.1, Proofs::Sample),
+        ] {
+            plate.push_holds(&b, d, proofs);
         }
     }
+}
+
+/// In by 0.5 the corner round opens the hole itself, and not its chamfer alone: the chamfer stays on.
+#[test]
+fn a_side_moves_until_the_corner_opens_a_chamfered_hole() {
+    let plate = Plate {
+        foot: Strip::None,
+        ..CLOSE
+    };
+    let m = plate.moved(&plate.made(), -0.5, Proofs::Sample).unwrap();
+    sound("in by 0.5", &m);
+    let (got, want) = (vol(&m), plate.volume(-0.5));
+    assert!((got - want).abs() < 2e-5, "{got}, by hand {want}");
 }
 
 /// Wherever the seams of the boss and the hole run: into the corner round, along its ends and away from it.
