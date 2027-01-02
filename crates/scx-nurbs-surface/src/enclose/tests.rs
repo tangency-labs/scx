@@ -1637,6 +1637,56 @@ fn a_value_box_and_an_expansion_share_the_same_middle_bits() {
     }
 }
 
+/// A box the form can't prove the weights positive over is refused again from the memo, with the
+/// weight's enclosure it was refused with, by the piece and by an expansion, and its halves are
+/// enclosed as they are on a surface asked for nothing before. The refusals stay within their cap.
+#[test]
+fn a_box_refused_for_its_weights_is_refused_again_from_the_memo() {
+    let uneven = || {
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = (0..9).map(|i| [f64::from(i / 3), f64::from(i % 3), f64::from(i % 2)]);
+        let weights = [100.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 100.0];
+        let points = Net::new(3, 3, points.collect()).unwrap();
+        NurbsSurface::new(
+            k(),
+            k(),
+            points,
+            Some(Net::new(3, 3, weights.to_vec()).unwrap()),
+        )
+        .unwrap()
+    };
+    let (span, whole) = ([2, 2], [Ivl::new(0.0, 1.0); 2]);
+    let weight = |e: NurbsSurfaceError| {
+        let NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { weight }) = e else {
+            panic!("{e:?}");
+        };
+        [weight.lo, weight.hi].map(f64::to_bits)
+    };
+    let s = uneven();
+    let piece = |s: &NurbsSurface<3>, uv| s.partials_over_piece::<0>(span, uv, About::Middle);
+    let first = weight(piece(&s, whole).unwrap_err());
+    assert_eq!(s.middles().held.lock().unwrap().unproved.len(), 1);
+    assert_eq!(weight(piece(&s, whole).unwrap_err()), first);
+    let other = uneven();
+    let expansion = other.expansion::<0>(span, whole, About::Middle).unwrap();
+    for _ in 0..2 {
+        assert_eq!(weight(expansion.partials_over(whole).unwrap_err()), first);
+        assert_eq!(weight(piece(&other, whole).unwrap_err()), first);
+        assert_eq!(other.middles().held.lock().unwrap().unproved.len(), 1);
+    }
+    let small = [Ivl::new(0.5, 0.5625), Ivl::new(0.5, 0.5625)];
+    assert_eq!(
+        jet_bits(&piece(&s, small).unwrap()),
+        jet_bits(&piece(&uneven(), small).unwrap())
+    );
+    for k in 0..BOXES_CAP + 100 {
+        let wide = [Ivl::new(0.0, 1.0 + k as f64 * 1e-9), whole[1]];
+        assert!(piece(&s, wide).is_err());
+    }
+    let kept = s.middles().held.lock().unwrap().unproved.len();
+    assert!(kept > 0 && kept <= BOXES_CAP, "{kept}");
+}
+
 /// The memo's keys hash one word a field with the small fields packed into one (row PF4169):
 /// keys that differ in any one field, a packed one included, hash apart here, and equal keys
 /// hash alike, so the packing loses none of a key.
