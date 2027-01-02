@@ -1178,8 +1178,16 @@ fn joined_whole(
             .copied()
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
-        let made = joined(&lens.cut.body, own, &rest, offsetting, join, cx)?;
-        lens.inside(body, &made.done, cx)?;
+        let mut made = joined(&lens.cut.body, own, &rest, offsetting, join, cx)?;
+        // the check is on what the cut and the offset left, and told with them
+        let (Report { work: cut, .. }, Report { work, .. }) = (&lens.cut.report, &made.done.report);
+        let before = cut.saturating_add(*work);
+        let mut left = cx.budget();
+        left.record(before);
+        let inside = lens.inside(body, &made.done, &mut left, cx);
+        let read = left.used() - before;
+        inside.inspect_err(|_| cx.scratch.note_unreported(read))?;
+        made.done.report = made.done.report.plus_work(read);
         Ok(made.after(|done| lens.cut.kind().then(done)))
     };
     // on what the look left of the grant, and told with it
