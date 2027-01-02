@@ -79,6 +79,7 @@ use scx_planar::{LoopId, PlanarError, Segment, SegmentRef, touching_pairs};
 use scx_ssi::SsiError;
 use scx_surface::{Procedural, SideMargins, Surface};
 
+use crate::bend_holes::{Look, paid};
 use crate::breakthrough::Read;
 use crate::error::{
     KindWhy, NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -1073,10 +1074,11 @@ fn looked(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
+    let mut look = Look::of(body, cx);
     // A hole through a round that follows the move is filled, the move made without it, and the
     // hole drilled again (the pin's #37621, `crate::bend_holes`).
     if join == Join::Extend
-        && let Some(hole) = crate::bend_holes::filled(body, own, asks, offsetting, budget, cx)?
+        && let Some(hole) = crate::bend_holes::filled(&mut look, own, asks, offsetting, budget, cx)?
     {
         // The drilling goes on with what the move left of the grant.
         let step = |cx: &mut Cx<'_>| joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx);
@@ -1119,12 +1121,12 @@ fn looked(
     }
     // What they read and leave to the routes below is counted with them.
     if budget.used() == 0 {
-        return joined_whole(body, own, asks, offsetting, join, cx);
+        return joined_whole(&mut look, own, asks, offsetting, join, cx);
     }
     let Gated { done, passed } = counted(
         budget,
         cx,
-        |cx| joined_whole(body, own, asks, offsetting, join, cx),
+        |cx| joined_whole(&mut look, own, asks, offsetting, join, cx),
         |g| Some(&g.done.report),
     )??;
     held(&hairs, asks, &done, budget, cx)?;
@@ -1146,21 +1148,31 @@ fn held(
     read.map(drop)
 }
 
-/// [`joined`] in one move: nothing closes on the way that the steps of `crate::between` take out.
+/// [`joined`] in one move: nothing closes on the way that the steps of `crate::between` take out. `look` is
+/// the one at the body, which knows what the looks before read of it.
 fn joined_whole(
-    body: &Brep,
+    look: &mut Look<'_>,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
+    let body = look.body;
+    if join == Join::Round {
+        return crate::round::round(body, asks, offsetting, cx).map(Gated::unpassed);
+    }
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
     // `empty_lens`, `crate::lens`).
-    if join == Join::Extend
-        && let Some(lens) = crate::lens::empty(body, asks, cx)?
-    {
+    let mut budget = cx.budget();
+    let found = crate::lens::empty(body, asks, &mut budget, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
+    let looked = budget.used();
+    let step = |cx: &mut Cx<'_>| {
+        let Some(lens) = found else {
+            return extended_or_standing(look, own, asks, offsetting, cx);
+        };
         let rest: Vec<(FaceId, Length)> = asks
             .iter()
             .copied()
@@ -1168,26 +1180,67 @@ fn joined_whole(
             .collect();
         let made = joined(&lens.cut.body, own, &rest, offsetting, join, cx)?;
         lens.inside(body, &made.done, cx)?;
-        return Ok(made.after(|done| lens.cut.kind().then(done)));
+        Ok(made.after(|done| lens.cut.kind().then(done)))
+    };
+    // on what the look left of the grant, and told with it
+    let mut made = crate::shell::on_the_rest(looked, cx, step)
+        .inspect_err(|_| cx.scratch.note_unreported(looked))?;
+    made.done.report = made.done.report.plus_work(looked);
+    Ok(made)
+}
+
+/// [`Join::Extend`] of `asks` with no lens in the way, a feature that stands over a moved round off first.
+/// A refusal notes what was spent.
+fn extended_or_standing(
+    look: &mut Look<'_>,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let mut budget = cx.budget();
+    let made = extended_whole(look, own, asks, offsetting, &mut budget, cx);
+    made.inspect_err(|_| cx.scratch.note_unreported(budget.used()))
+}
+
+/// [`extended_or_standing`] on `budget`, which a refusal has yet to note. What is read of the body for what
+/// stands on a moved plane is known to the look for its plain holes.
+fn extended_whole(
+    look: &mut Look<'_>,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let body = look.body;
+    // The plain holes are read on nets where no geometry is promoted too.
+    let mut nets = Look::of_nets(body, look.stop());
+    let look = if cx.promotes() { look } else { &mut nets };
+    // A feature standing on a moved plane over a round on it comes off, the plane moves
+    // with its round following, and the feature goes back on, its underside moved with
+    // the plane (the pin's #22810, `crate::standing`).
+    let over = paid(cx, budget, |b| {
+        crate::standing::over_moved_round(look, asks, b)
+    })?;
+    let step = |cx: &mut Cx<'_>| match over {
+        Some((round, on, d)) => {
+            let refuse = || crate::standing::refused(round);
+            let extend = |b: &Brep, cx: &mut Cx<'_>| {
+                crate::blends::extended(b, own, asks, offsetting, cx).map(|g| g.done)
+            };
+            crate::standing::without(body, &on.ok_or_else(refuse)?, d, cx, extend)?
+                .map(Gated::unpassed)
+                .ok_or_else(refuse)
+        }
+        None => extended_or_without_holes(look, own, asks, offsetting, cx),
+    };
+    if budget.used() == 0 {
+        return step(cx);
     }
-    match join {
-        // A feature standing on a moved plane over a round on it comes off, the plane moves
-        // with its round following, and the feature goes back on, its underside moved with
-        // the plane (the pin's #22810, `crate::standing`).
-        Join::Extend => match crate::standing::over_moved_round(body, asks, cx)? {
-            Some((round, on, d)) => {
-                let refuse = || crate::standing::refused(round);
-                let extend = |b: &Brep, cx: &mut Cx<'_>| {
-                    crate::blends::extended(b, own, asks, offsetting, cx).map(|g| g.done)
-                };
-                crate::standing::without(body, &on.ok_or_else(refuse)?, d, cx, extend)?
-                    .map(Gated::unpassed)
-                    .ok_or_else(refuse)
-            }
-            None => extended_or_without_holes(body, own, asks, offsetting, cx),
-        },
-        Join::Round => crate::round::round(body, asks, offsetting, cx).map(Gated::unpassed),
-    }
+    let Gated { done, passed } = counted(budget, cx, step, |g| Some(&g.done.report))??;
+    let done = settled(done, budget)?;
+    Ok(Gated { done, passed })
 }
 
 /// [`crate::blends::extended`]. A move that refuses with a plain hole opening on a moved plane is made
@@ -1195,13 +1248,14 @@ fn joined_whole(
 /// stands (the pin's #24675 retry, `crate::holes`, `Owed::PinRetry`). The retry is handed what the first
 /// left; each of its own drills and cuts still has all of that. A refusal notes what both spent.
 fn extended_or_without_holes(
-    body: &Brep,
+    look: &mut Look<'_>,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     let mut budget = cx.budget();
+    let body = look.body;
     let first = counted(
         &mut budget,
         cx,
@@ -1212,7 +1266,7 @@ fn extended_or_without_holes(
         Ok(Err(first)) => counted(
             &mut budget,
             cx,
-            |cx| crate::holes::without_holes(body, own, asks, offsetting, first, cx),
+            |cx| crate::holes::without_holes(look, own, asks, offsetting, first, cx),
             |d| Some(&d.report),
         )
         .and_then(|made| settled(made?, &mut budget))
