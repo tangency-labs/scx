@@ -621,6 +621,45 @@ fn field<'a>(n: &'a NurbsSurface<3>, pcurve: &'a Curve2, curve: &'a Curve) -> Pc
     }
 }
 
+/// Issue #1855: the mitre of two rounds that match curvature, a quintic edge with a quintic pcurve
+/// on a rational net of degrees 3 and 7, composes at degree 55: the bound holds the gap, along one
+/// cell, across lines and both ways round, with nothing left to the search.
+#[test]
+fn a_quintic_mitre_on_a_net_of_degrees_3_and_7_composes() {
+    let n = net_over((3, 3), (7, 7), true);
+    let uvs = [
+        [
+            [0.1, 0.1],
+            [0.3, 0.2],
+            [0.4, 0.5],
+            [0.6, 0.6],
+            [0.7, 0.8],
+            [0.9, 0.9],
+        ],
+        [
+            [0.5, 0.2],
+            [0.8, 0.5],
+            [1.1, 0.7],
+            [1.3, 1.1],
+            [1.6, 1.3],
+            [1.8, 1.7],
+        ],
+    ];
+    for mut uv in uvs {
+        for _ in 0..2 {
+            let pcurve = uv_curve(uv.to_vec());
+            let [a, b] = [uv[0], uv[5]].map(|q| on(&n, q));
+            let along = |k: u32| a + (b - a) * (f64::from(k) / 5.0);
+            let points = (0..6).map(|k| along(k).to_array()).collect();
+            let knots = [[0.0; 6], [1.0; 6]].concat();
+            let knots = KnotVector::new(5, knots).unwrap();
+            let edge = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            checked(&n, &pcurve, &edge, |q| q);
+            uv.reverse();
+        }
+    }
+}
+
 /// A circle, an ellipse, a line and a spline edge compose over a polynomial pcurve; a parabola or
 /// a hyperbola, and a difference past degree `MOST` do not (they go to the search). A rational
 /// pcurve composes.
@@ -664,15 +703,16 @@ fn only_the_edges_with_a_polynomial_form_compose() {
     ));
     assert!(PcurveOnCells(&field(&n, &rational, &spline)).composes());
 
-    // Degree 8 pcurve on a bicubic: 8 * 6 + 2 is past 40.
+    // On a bicubic under a line: a pcurve of degree 10 makes 10 * 6 + 1, past the limit, one of
+    // degree 9 makes 55.
     let high = uv_curve(
-        (0..9)
+        (0..11)
             .map(|i| [0.3 * f64::from(i), 0.2 * f64::from(i)])
             .collect(),
     );
     assert!(!PcurveOnCells(&field(&n, &high, &spline)).composes());
     let near = uv_curve(
-        (0..7)
+        (0..10)
             .map(|i| [0.3 * f64::from(i), 0.2 * f64::from(i)])
             .collect(),
     );

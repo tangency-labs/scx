@@ -150,6 +150,58 @@ fn a_sheet_ordered_by_an_estimated_lens_owes_its_proof() {
     }
 }
 
+/// The debt of [`a_sheet_ordered_by_an_estimated_lens_owes_its_proof`] stays listed after an edit far from the edge,
+/// which does not ask its order again: under every mode the body is not proved before nor after.
+#[test]
+fn an_estimated_lens_is_owed_after_an_edit_elsewhere() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::cert::{Basis, Proofs, Recorded};
+    use scx_num::units::Accuracy;
+    let s = strip(&[(10.0, 10.0), (10.0 - 3e-3, 7.0), (13.0, 4.0)]);
+    let base = run(&[&block(0.0, 0.0), &s]).unwrap().done.body;
+    let edge = (base.edges().find(|e| e.fins().len() > 2)).unwrap().id();
+    // the block's edge along y = 0, z = 0
+    let far = (base.edges())
+        .find(|e| {
+            let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
+            ends.iter().all(|p| p.y.abs() < 1e-9 && p.z.abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let mut d = base.edit();
+    d.edge_mut(far).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(2e-5)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let doc = Document::default();
+    let after = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let changed = after.edges_since(&base, &after.changed_since(&base).unwrap());
+    assert!(!changed.contains(&edge));
+    let stop = scx_num::budget::Stop::new();
+    for proofs in Proofs::ALL {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut a, mut b, mut c) = (Scratch::new(), Scratch::new(), Scratch::new());
+        let mut cx = Cx::new(&doc, &settings, &mut a, &stop, &NoTrace);
+        let before = scx_check::check(&base, &mut cx, Scope::Feature).unwrap();
+        let mut cx = Cx::new(&doc, &settings, &mut b, &stop, &NoTrace);
+        let edited =
+            scx_check::check_edit(&after, &base, Some(&before), &mut cx, Scope::Feature).unwrap();
+        let mut cx = Cx::new(&doc, &settings, &mut c, &stop, &NoTrace);
+        let since =
+            scx_check::check_since(&after, &base, Some(&before), &[], &mut cx, Scope::Feature)
+                .unwrap();
+        for found in [before, edited, since] {
+            let owed = (scx_brep::Entity::Edge(edge), Owed::LensBends);
+            assert!(
+                found.unchecked.contains(&owed),
+                "{proofs:?}: {:?}",
+                found.unchecked
+            );
+            assert!(!found.is_proved(), "{proofs:?}");
+        }
+    }
+}
+
 #[test]
 fn a_sheet_along_a_block_face_past_its_edge_has_no_proved_order() {
     // The strip y in [5, 10] on block A's top: it and the top leave the edge y = 10 alike.

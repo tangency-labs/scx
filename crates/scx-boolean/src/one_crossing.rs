@@ -66,7 +66,7 @@ pub(crate) fn one_crossing(
             return None;
         };
         if c.tangent
-            || c.off_end.is_some()
+            || c.off_end.contains(&true)
             || *pair.get_or_insert((a, b)) != (a, b)
             || Side::BOTH
                 .into_iter()

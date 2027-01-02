@@ -603,7 +603,7 @@ fn translated_collapsed_side_has_a_bounded_native_preimage_cover() {
         &span,
         uv,
         [c, c, 0.].map(ivl::at),
-        ivl::square(ivl::at(r)),
+        ivl::at(r).square_ulp(),
         // A 4 x 4 grid has four u restrictions to evaluate.
         &mut budget(16_000),
     )

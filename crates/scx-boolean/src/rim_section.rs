@@ -165,6 +165,11 @@ fn fixed(v: Vec3) -> Vec3<Ivl> {
     v.map(Ivl::from)
 }
 
+/// Whether [`follows_rim`] has a closed distance for the wall on `s`.
+pub(crate) fn reads(s: &Surface) -> bool {
+    Wall::of(s).is_some()
+}
+
 /// A wall whose signed distance has a closed form near it.
 enum Wall {
     Plane(Vec3),

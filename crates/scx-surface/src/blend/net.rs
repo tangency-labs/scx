@@ -135,6 +135,7 @@ mod revolve;
 pub mod rim;
 mod run_on;
 mod ser;
+mod side;
 mod smooth;
 mod square;
 mod taylor;
@@ -1801,6 +1802,36 @@ fn section_controls(
 
 // ------------------------------------------------------------------- the series solve
 
+/// The direction of a cylinder's normal at the foot. The u partial
+/// is a positive multiple of c Y - s X, and the v partial is Z, with
+/// the cylinder sense included. Cancel the positive speed before
+/// normalising, retaining the actual rounded frame in the cross.
+struct CylinderSeries {
+    c: Ser,
+    s: Ser,
+    a: Vec3<Ivl>,
+    b: Vec3<Ivl>,
+    nn: Ser,
+}
+
+fn cylinder_series(k: &crate::Cylinder, home: Home, u: Ser) -> CylinderSeries {
+    let arc = k.arcs();
+    let piece = arc.piece(home.at.x, Approach::Above);
+    let (c, s) = arc.cos_sin(u, piece);
+    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let f = k.axes();
+    let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
+    let (a, b) = (y.cross(z), z.cross(x));
+    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
+    // The arc rotates a fixed pair by a unit pair. Its squared
+    // length is constant. Only the frame errors vary with angle.
+    let nn = Ser::constant(cm.sqr() + sm.sqr())
+        + Ser::constant(a.dot(a) - one) * c * c
+        + Ser::constant(b.dot(b) - one) * s * s
+        + Ser::constant(two * a.dot(b)) * c * s;
+    CylinderSeries { c, s, a, b, nn }
+}
+
 /// Point and signed unit normal on a support, as series at the foot's `u`, `v`.
 /// The box must stay in the home piece, also on a corrected wall.
 fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
@@ -1831,7 +1862,13 @@ fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<S
                 normal.map(|d| Ser::constant(d).to_order(order)),
             ));
         }
-        Surface::Cylinder(k) => k.eval(du, dv, near).to_array(),
+        Surface::Cylinder(k) => {
+            let CylinderSeries { c, s, a, b, nn } = cylinder_series(k, home, u);
+            let p = k.axes().at_in((c, s), Ser::lift(k.radius().mm()), v);
+            let n = a.map(Ser::constant) * c + b.map(Ser::constant) * s;
+            let normal = n * (Ser::lift(sign) / nn.sqrt());
+            return Some((p.to_vec(), normal.map(|d| d.to_order(v.order()))));
+        }
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
@@ -1975,18 +2012,9 @@ fn offset_series(s: &super::Support, home: Home, u: Ser, v: Ser, r: Ser) -> Opti
     if sign * k.sense().sign() >= 0.0 {
         return None;
     }
-    let arc = k.arcs();
-    let piece = arc.piece(home.at.x, Approach::Above);
-    let (c, s) = arc.cos_sin(u, piece);
-    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let CylinderSeries { c, s, a, b, nn } = cylinder_series(k, home, u);
     let f = k.axes();
     let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
-    let (a, b) = (y.cross(z), z.cross(x));
-    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
-    let nn = Ser::constant(cm.sqr() + sm.sqr())
-        + Ser::constant(a.dot(a) - one) * c * c
-        + Ser::constant(b.dot(b) - one) * s * s
-        + Ser::constant(two * a.dot(b)) * c * s;
     let along = Ser::lift(sign) * r / nn.sqrt();
     let radius = Ser::lift(k.radius().mm());
     let axis = |of: Vec3<Ivl>, n: Vec3<Ivl>| {
@@ -5600,8 +5628,21 @@ fn decide(
                     run,
                 },
             };
-            if over
-                && (crease.is_some() || p.depth < MAX_DEPTH || nearer)
+            // Within its allowance, a contact line may still go to the other side of the plane it
+            // leaves (row PF13965): the span is halved there too.
+            let turned = if over || !room || p.depth >= MAX_DEPTH {
+                false
+            } else {
+                match side::dips(blend, layout, &p.lo, &p.hi, memo, how, budget) {
+                    Ok(turned) => turned,
+                    Err(e) if paid => return Err(NetError::Exhausted(e)),
+                    Err(_) => {
+                        out_of_budget = true;
+                        false
+                    }
+                }
+            };
+            if (turned || (over && (crease.is_some() || p.depth < MAX_DEPTH || nearer)))
                 && bisect(
                     blend,
                     layout,
@@ -7589,16 +7630,11 @@ impl BlendNet {
     /// not explain.
     #[must_use]
     pub fn is_far(&self) -> bool {
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in self.net.points().points() {
-            for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                *l = l.min(*x);
-                *h = h.max(*x);
-            }
-        }
-        let extent = lo.iter().zip(&hi).fold(0.0_f64, |m, (l, h)| m.max(h - l));
-        let reach = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
-        extent.is_finite() && extent > 0.0 && reach.is_finite() && reach > FAR_REACH * extent
+        let points = self.net.points().points().iter();
+        Extent3d::hull(points.map(|&p| Point3::from(p))).is_some_and(|b| {
+            let (extent, reach) = (b.max_length(), b.max_dimension());
+            extent.is_finite() && extent > 0.0 && reach > FAR_REACH * extent
+        })
     }
 
     /// An interval holding the equal-area weight of its Gⁿ section (the pin's thumbweight)

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use scx_brep::Document;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
@@ -188,6 +189,7 @@ fn reading<R>(ex: &Exchange, f: impl FnOnce(&mut Reading<'_>) -> R) -> R {
         joins: Joins::default(),
         poly_sides: BTreeMap::new(),
         next_side: 0,
+        by_0_8: None,
     })
 }
 
@@ -244,6 +246,17 @@ fn a_search_charges_for_edges_and_control_points() {
         let read = pieces as u64 * (25_600 - 6_400) / 64;
         assert!(long >= short + read, "{pieces}: {short} {long} {read}");
     }
+}
+
+/// A point that is no number, or a distance that is none, lies nowhere beside a spline's box.
+#[test]
+fn a_point_that_is_no_number_lies_in_no_box() {
+    let held = Extent3d::hull([Point3::ORIGIN, Point3::new(4.0, 2.0, 1.0)]).unwrap();
+    let on = Lie::Within(held);
+    assert!(on.holds(Point3::new(4.0 + 0.5 * ZONE, 1.0, 1.0), ZONE));
+    assert!(!on.holds(Point3::new(4.0 + 2.0 * ZONE, 1.0, 1.0), ZONE));
+    assert!(!on.holds(Point3::new(f64::NAN, 1.0, 1.0), ZONE));
+    assert!(!on.holds(Point3::new(1.0, 1.0, 1.0), f64::NAN));
 }
 
 /// Where the points of a spline can lie is read once, on units for all its control points, which

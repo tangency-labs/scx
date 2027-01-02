@@ -76,7 +76,7 @@
 //!   points lie within it of points of the box kept.
 //! - A net with no period runs on past its domain on its end pieces, where no control point
 //!   bounds it. A face box that pokes past is charged how far its points there lie from the
-//!   domain's end (`run_on`), added to `g`. Along a direction with a period the points past
+//!   domain's end ([`strayed`]), added to `g`. Along a direction with a period the points past
 //!   the cut are the net's own on another copy, and nothing is charged.
 //!
 //! - The plane face's own points are off the plane through its frame's origin square to its `Z`
@@ -98,7 +98,7 @@ use scx_num::predicates::dot_sign;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::hull::Hulls;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
-use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane};
+use scx_surface::rim_plane::{hulls_in_domain, past_boxes, past_hulls, rim_plane, strayed};
 use scx_surface::{Plane, Surface, one_period};
 
 /// How a net stands on the plane along its rim: the rows from the rim that lie in it.
@@ -230,20 +230,13 @@ impl<'a> NetRead<'a> {
 
     /// The gap `g` of the module docs whole, rounded up: how far a point of the face may lie from
     /// the net's points over its domain, what the box runs past an end with no period
-    /// (`run_on`) included. `None` where the face is not read as a net, or that is not enclosed.
+    /// ([`strayed`]) included. `None` where the face is not read as a net, or that is not enclosed.
     pub(crate) fn strayed(&self) -> Option<f64> {
         let Surface::Nurbs(net) = self.net else {
             return None;
         };
         strayed(net, self.gap, &self.uv)
     }
-}
-
-/// `gap` and what `uv` runs past the end of `net` ([`run_on`]), rounded up; `None` where that is
-/// no bound.
-pub(crate) fn strayed(net: &NurbsSurface<3>, gap: f64, uv: &Extent2d) -> Option<f64> {
-    let gap = (Ivl::from(gap) + run_on(net, uv)?).hi;
-    (gap.is_finite() && gap >= 0.0).then_some(gap)
 }
 
 /// Whether `plane` (a face's, its box `plane_uv`) and the net face `read`, standing on each other as `contact` along a rim of
@@ -568,47 +561,6 @@ fn side(
     } else {
         Tangent::NoProof
     }
-}
-
-/// How far a point of `net` over `uv` may lie from the net's points over the part of `uv` on
-/// its domain: 0 where the box is on the domain, or past it only along a direction with a
-/// period (the points there are the net's on another copy). Past an end with no period the
-/// end pieces run on; a point there is reached from the nearest one on the domain along `u`,
-/// then along `v`, each step at most the box's width past the end times the most of that
-/// partial over it. `None` where the box misses the domain or a partial is not enclosed.
-fn run_on(net: &NurbsSurface<3>, uv: &Extent2d) -> Option<Ivl> {
-    let d = net.domain();
-    let read = |axis: ParamAxis, e: Extent1d, d: Extent1d| {
-        // on some copy: the whole domain holds every one
-        if net.period(axis).is_some() {
-            Some((d, d))
-        } else {
-            e.intersect(d).map(|on| (e, on))
-        }
-    };
-    let (u, u_on) = read(ParamAxis::U, uv.x_interval(), d.x_interval())?;
-    let (v, v_on) = read(ParamAxis::V, uv.y_interval(), d.y_interval())?;
-    let ivl = |e: Extent1d| Ivl::new(e.min(), e.max());
-    let mut gap = Ivl::from(0.0);
-    for (axis, e, on) in [(ParamAxis::U, u, u_on), (ParamAxis::V, v, v_on)] {
-        let mut most = Ivl::from(0.0);
-        for (from, to) in [(e.min(), on.min()), (on.max(), e.max())] {
-            if from >= to {
-                continue;
-            }
-            let past = Ivl::new(from, to);
-            let (b, along) = match axis {
-                ParamAxis::U => ([past, ivl(v)], (1, 0)),
-                ParamAxis::V => ([ivl(u_on), past], (0, 1)),
-            };
-            let jet = net.partials_over_continued::<1>(b, 0, About::Middle).ok()?;
-            let s = jet.get(along.0, along.1)?;
-            let step = (Ivl::from(to) - Ivl::from(from)) * Vec3::new(s[0], s[1], s[2]).norm();
-            most = Ivl::from(most.hi.max(step.hi));
-        }
-        gap = gap + most;
-    }
-    Some(gap)
 }
 
 /// How far from the plane the net may stand over the strip `x <= rho` next to its rim, where

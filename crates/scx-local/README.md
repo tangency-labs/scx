@@ -42,12 +42,52 @@ edge. With `Stop` the boss adds 500/√3 mm³ to the plate and covers 100/√3 m
 that disappears is named by `FaceUsedUp`.
 
 `Stop` clips a rectangular boss inside a rectangular plate. The hinge can run parallel to a
-side: then the boss may stand alone or beside one other rectangular boss or through hole,
-square or round, that doesn't touch it. The hinge can also run askew to the sides. Such a tilt
+side. In that case the plate can carry up to two separate neighbours, at most one of them
+another rectangular boss. The others are round or rectangular through holes. None may touch
+the tilted boss. The hinge can also run askew to the sides. Such a tilt
 can take a corner off the foot, or, of a boss that stands alone, one whole side; a wall reduced
 to a point on the plate is used up. If the whole top ends up below the plate's face, a boss of
 any section goes and its hole in the plate closes. Everything else is refused with
 `MoveUnsupported::StopAtPlate`, never cut in.
+
+## Moving a face past the end of a face beside it
+
+Lower a wall's top, push a pocket's wall or widen a post, and the face beside the moved one may
+end before the move does: at a fold where the roof rises, at a step, at a ridge. `PastEnd`
+says what happens there.
+
+- `PastEnd::Stop`: the move reaches as far as the plane beside it does. Stock past the end
+  stays, or a gap does where the move adds, and `StoppedAtEnd` names it. This is what the
+  plain functions do, and what a new feature starts with.
+- `PastEnd::CutThrough`: the moved face goes on to the next face past the fold, no further.
+  Where that isn't built it is refused with `MoveRefusal::PastFold`, never stopped in silence.
+  `Stop` is refused in the same way where it isn't built: round two faces, as for two moved
+  faces side by side. The message names the other choices.
+- `PastEnd::AsBefore`: for a move saved before there was a choice. It gives what 0.8.0 gave,
+  which cuts through for some bodies and stops for others, and it says nothing. Never offer it.
+
+`move_faces_with` here, and `offset_faces_with`, `direct::move_faces_with` and
+`direct::replace_faces_with` in [scx-offset](../scx-offset/README.md), take the choice. Save it
+with the feature. **A replay of a feature that was saved without one must pass `AsBefore`:**
+the plain functions stop.
+
+`move_reach` answers before the move, without making it: for each such place, the neighbour
+that ends, the face past it, how far the moved face goes until then, and the faces that would
+have to go along for nothing to stay, each with its distance where one distance does it. If
+`MoveReach::undecided` names a face, it could not tell there, and an empty list is no promise.
+
+A hole in the moved face, or a boss on it, is no exception. Lower a plate past the ledge of a
+counterbore or past a pocket's floor, and the stock under it stays as a step; raise it past a
+boss's top, and a gap stays over that. `AsBefore` and `CutThrough` take the floor or top along.
+
+An end is looked for beside flat faces that move level with themselves. A round face, one that
+turns, or a curved neighbour is settled only where nothing can end on the way, or where a
+chamfered or rounded rim is passed whole. Elsewhere the move is made as before there was a choice,
+`EndNotDecided` warns at the moved face, and `Report::unread` lists the faces beside it.
+
+The choice is not the `Stop flush` that an application may offer for a face pushed out past
+its neighbour. There the pushed face goes where it is pushed under `Stop` too, and
+its lip stays and is named.
 
 ## Main entry points
 
@@ -55,6 +95,7 @@ any section goes and its hole in the plate closes. Everything else is refused wi
 - `blend::identify` and `blend::remove`: existing fillets.
 - `draft_faces`, `untrim`, `extend_sheet`, `dome::dome`.
 - `move_face_cvs`, `move_face_net`, `face_net`, `rebuild_face`.
+- `move_reach`: what a move goes past the end of, before it is made.
 - `local_events`: what a move would do to the topology, before anything is built.
 - `split_edge`, `make_edge_in_face`, `subdivide_face`, `project_and_trim`.
 - `LocalError`: one error type for the whole crate.

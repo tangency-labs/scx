@@ -39,6 +39,7 @@
 //! sphere's meridian does, its height still).
 
 use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
@@ -76,21 +77,6 @@ struct Piece {
 /// The scalar spline of `values` on the form's knots.
 fn scalar(form: &NurbsCurve<3>, values: Vec<[f64; 1]>) -> Option<NurbsCurve<1>> {
     NurbsCurve::new(form.knot_vector().clone(), values, None).ok()
-}
-
-/// `c` over `[a, b]` inside its domain.
-fn restrict<const D: usize>(c: &NurbsCurve<D>, a: f64, b: f64) -> Option<NurbsCurve<D>> {
-    let dom = c.domain();
-    let c = if a > dom.min() {
-        c.split(a).ok()?.1
-    } else {
-        c.clone()
-    };
-    if b < dom.max() {
-        Some(c.split(b).ok()?.0)
-    } else {
-        Some(c)
-    }
 }
 
 /// The senses of `d` over a piece: `up` if every coefficient is past `e` above zero, `down`
@@ -245,18 +231,19 @@ impl<'a> Meridian<'a> {
         {
             return None;
         }
-        let dh = restrict(&self.dh, a, b)?;
-        let dr = restrict(&self.dr, a, b)?;
+        let over = Extent1d::new(a, b)?;
+        let dh = self.dh.trimmed(over).ok()?;
+        let dr = self.dr.trimmed(over).ok()?;
         let mono = senses(&dh, self.eh, H_UP, H_DOWN, [false; 2])
             | senses(&dr, self.er, R_UP, R_DOWN, [pole(a), pole(b)]);
-        let form = restrict(self.form, a, b)?;
+        let form = self.form.trimmed(over).ok()?;
         let ao = self.axis.dot(self.origin - Point3::ORIGIN);
         let mut h = [f64::INFINITY, f64::NEG_INFINITY];
         for c in form.points() {
             let y = self.axis.dot(Vec3::new(c[0], c[1], c[2])) - ao;
             h = [h[0].min(y), h[1].max(y)];
         }
-        let p = restrict(&self.p, a, b)?;
+        let p = self.p.trimmed(over).ok()?;
         let mut r2 = [f64::INFINITY, f64::NEG_INFINITY];
         match &self.w2 {
             None => {
@@ -265,7 +252,7 @@ impl<'a> Meridian<'a> {
                 }
             }
             Some(w2) => {
-                let w2 = restrict(w2, a, b)?;
+                let w2 = w2.trimmed(over).ok()?;
                 if w2.points().len() != p.points().len() {
                     return None;
                 }

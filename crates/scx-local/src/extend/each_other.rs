@@ -45,6 +45,7 @@ use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_stitch::{Want, gather, sew_within};
@@ -738,28 +739,11 @@ fn connected_faces(body: &Brep) -> Vec<Vec<FaceId>> {
 /// The diagonal of the box of faces `faces`' vertices (the pin's `taken(..).size()`), 1 for
 /// none or a point.
 fn size_of(body: &Brep, faces: &[FaceId]) -> f64 {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for &f in faces {
-        let Some(face) = body.face(f) else { continue };
-        for lp in face.loops() {
-            for u in lp.uses() {
-                let p = u.start().point();
-                for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
-                    if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                        *l = l.min(c);
-                        *h = h.max(c);
-                    }
-                }
-            }
-        }
-    }
-    let d = lo
-        .iter()
-        .zip(hi)
-        .map(|(l, h)| (h - l) * (h - l))
-        .sum::<f64>()
-        .sqrt();
+    let corners = (faces.iter().filter_map(|&f| body.face(f)))
+        .flat_map(scx_brep::Face::loops)
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| u.start().point());
+    let d = Extent3d::hull(corners).map_or(0.0, |b| b.size().length());
     if d.is_finite() && d > 0.0 { d } else { 1.0 }
 }
 
@@ -1078,14 +1062,8 @@ fn line_edges(body: &Brep, edges: impl Iterator<Item = EdgeId>) -> Vec<(Point3, 
 /// Whether the segment `p`-`q` lies on one of `segments`: both its ends within `tol` of it (a
 /// segment is the hull of its ends).
 fn lies_on((p, q): (Point3, Point3), segments: &[(Point3, Point3)], tol: f64) -> bool {
-    segments
-        .iter()
-        .any(|(a, b)| to_segment(p, *a, *b) <= tol && to_segment(q, *a, *b) <= tol)
-}
-
-/// The distance from `p` to the segment `a`-`b`.
-fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
+    let on = |x: Point3, a: Point3, b: Point3| scx_num::line::distance_to_segment(x, a, b) <= tol;
+    segments.iter().any(|&(a, b)| on(p, a, b) && on(q, a, b))
 }
 
 /// The pin's `closes_corner`: refuses `out` (with `changes` over `sheet`) unless it closes the

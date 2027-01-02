@@ -83,7 +83,7 @@ fn runs_inside(path: &[Point2], regions: &[Region], margin: f64) -> bool {
     let clear = |q: Point2| {
         edges
             .iter()
-            .map(|&(a, b)| to_segment(q, a, b))
+            .map(|&(a, b)| scx_num::line::distance_to_segment_2d(q, a, b))
             .fold(f64::INFINITY, f64::min)
     };
     if let [q] = path[..] {
@@ -213,11 +213,6 @@ fn in_loop(corners: &[Point2], q: Point2) -> bool {
         .count()
         % 2
         == 1
-}
-
-/// How far `q` lies from the segment from `a` to `b`.
-fn to_segment(q: Point2, a: Point2, b: Point2) -> f64 {
-    q.distance(scx_num::line::nearest_on_segment_2d(q, a, b).0)
 }
 
 #[cfg(test)]

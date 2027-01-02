@@ -371,14 +371,8 @@ fn proved(
             let (rp, hp, vp) = meridian(o, z, p);
             let (rq, hq, vq) = meridian(o, z, q);
             // the segment's nearest distance to the axis, square to it
-            let w = vq - vp;
-            let ww = w.dot(w);
-            let near = if ww > 0.0 {
-                let s = (-vp.dot(w) / ww).clamp(0.0, 1.0);
-                (vp + w * s).length()
-            } else {
-                rp
-            };
+            let near =
+                scx_num::line::distance_to_segment(Point3::ORIGIN, vp.to_point(), vq.to_point());
             let past = if closed {
                 0.0
             } else {

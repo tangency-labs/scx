@@ -29,6 +29,7 @@
 //!    past the pin's largest tolerance (1 mm) is built and recorded, not refused: the body
 //!    carries it as the entity's accuracy, and the import check names an entity that
 //!    accuracy swallows.
+//!    Before that, a seam past the zone off its one surface is laid on it (module `laid`).
 //! 3. **Faces.** Loops are given relative to the surface's natural normal and written by
 //!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
 //!    closed forms do not give is the certified uv line of a B-spline face's net where its
@@ -51,7 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Scratch};
+use scx_brep::op::{Cx, Scratch, Warning, WarningKind};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
     FaceSide, Fin, FinishCause, FitCause, Given, Located, Locus, OnSurface, Origin,
@@ -86,6 +87,7 @@ use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
 mod hollows;
 mod ids;
+mod laid;
 mod onto_seam;
 mod passes;
 mod pieces;
@@ -627,6 +629,8 @@ pub struct Assembler<'a> {
     kept_on_one: Vec<BuildError>,
     /// The edges of a solid kept with a wide gap ([`Assembled::kept_wide`]).
     kept_wide: Vec<BuildError>,
+    /// [`Self::size`] before the first seam was laid on its wall.
+    drawn: Option<f64>,
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
@@ -756,6 +760,7 @@ impl<'a> Assembler<'a> {
             kept_past: None,
             kept_on_one: Vec::new(),
             kept_wide: Vec::new(),
+            drawn: None,
             split: Vec::new(),
             body: None,
         }
@@ -839,6 +844,11 @@ impl<'a> Assembler<'a> {
         self.read_since_0_8 = true;
     }
 
+    /// Whether it was said so.
+    pub(crate) const fn is_read_since_0_8(&self) -> bool {
+        self.read_since_0_8
+    }
+
     /// Whether a face of the body is a spline's or a procedural surface's (where
     /// [`Self::under`] Defer and Sample leaves an edge's gap to the fit, row PF5824). It asks the
     /// kinds of the faces alone. Whether a gap was left so is [`Assembled::left_to_fit`], which only
@@ -851,8 +861,12 @@ impl<'a> Assembler<'a> {
     }
 
     /// The body's size: the diagonal of the box of its edges (and of the whole body's
-    /// vertices, [`Self::within_body`]); `None` with no edge.
+    /// vertices, [`Self::within_body`]); `None` with no edge. As the file draws them: a seam laid on
+    /// its wall ([`Self::lay_seams`]) does not make the body larger, nor the gaps it may have wider.
     fn size(&self) -> Option<f64> {
+        if self.drawn.is_some() {
+            return self.drawn;
+        }
         self.edges
             .iter()
             .filter_map(edge_in_box)
@@ -1816,6 +1830,7 @@ impl<'a> Assembler<'a> {
         // its seams and gaps are read on it.
         self.settle_lunes();
         self.seams(budget, cx.stop)?;
+        self.lay_seams(budget, cx.stop)?;
         self.gaps(budget, cx.stop)?;
         self.pole_meridians(budget, cx.stop)?;
         self.pieces();
@@ -4187,11 +4202,44 @@ fn restarted(n: &NurbsCurve<3>, t: f64, gap: f64) -> Option<NurbsCurve<3>> {
     b.joined(&a, gap).ok()
 }
 
+/// Notes each hollow a stitch kept on the wall it lies in ([`Note::HollowOnWall`]), by the source's
+/// faces. The warnings are read at a unit each, and the faces, where there is such a hollow, at a
+/// unit each.
+fn on_walls(said: &[Warning], parts: &mut Assembled, stop: &Stop, work: &mut Budget) -> Result<()> {
+    let mut pay = |n: usize| {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        work.charge(n as u64).map_err(BuildError::Exhausted)
+    };
+    pay(said.len())?;
+    let on: Vec<[FaceId; 2]> = said
+        .iter()
+        .filter_map(|w| match (w.entity, w.kind) {
+            (Entity::Face(own), WarningKind::HollowOnWall { wall }) => Some([own, wall]),
+            _ => None,
+        })
+        .collect();
+    if on.is_empty() {
+        return Ok(());
+    }
+    pay(parts.faces.len())?;
+    let of: BTreeMap<FaceId, u64> = parts.faces.iter().map(|&(e, f)| (f, e)).collect();
+    parts
+        .notes
+        .extend(on.iter().map(|[own, wall]| Note::HollowOnWall {
+            face: of.get(own).copied(),
+            wall: of.get(wall).copied(),
+        }));
+    Ok(())
+}
+
 /// A body [`Assembler::finish`]ed face by face (with `join`), sewn by [`sew_within`] at `join`:
 /// vertices and edges of different faces within it are one, each join certified, and a solid's
 /// result is oriented by the certified volume sign (74 §68). The sewn body's faces are the
 /// sheets' faces, kept under their keys or derived from them; each source edge and vertex is
 /// listed with every entity of the sewn body that stands for one of its copies ([`through`]).
+///
+/// A solid's hollow that touches the wall it lies in stays as the file has it
+/// ([`Want::AsSaved`]), noted [`Note::HollowOnWall`].
 ///
 /// The stitch runs on a fresh budget of `cx`'s limit ([`sew_on`] for a build's own).
 ///
@@ -4223,7 +4271,7 @@ pub fn sew_on(
     work: &mut Budget,
 ) -> Result<(Brep, Assembled, StitchReport)> {
     let want = match kind {
-        SolidOrSheet::Solid => Want::Solid,
+        SolidOrSheet::Solid => Want::AsSaved,
         SolidOrSheet::Sheet => Want::Sheets,
     };
     let sewn = cx
@@ -4250,6 +4298,7 @@ pub fn sew_on(
             sheet_face.get(&from).map(|&e| (e, id))
         })
         .collect();
+    on_walls(&sewn.done.report.warnings, &mut parts, cx.stop, work)?;
     crate::places::pay_followed(&sewn.done.changes.faces, &parts.origins, cx.stop, work)?;
     parts.origins = crate::places::followed(&sewn.done.changes.faces, &parts.origins);
     (parts.origins).retain(|o| sewn.done.body.face(o.face).is_some());

@@ -24,7 +24,9 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_offset::{Join, OffsetError, Thicken, draft_faces, offset_faces, thicken};
+use scx_offset::{
+    Join, OffsetError, PastEnd, Thicken, draft_faces, offset_faces, offset_faces_with, thicken,
+};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{LawRound, Measure, Section};
 use scx_surface::{Plane, Surface};
@@ -353,8 +355,43 @@ fn creased_volume(slope: f64, lower: [f64; 2], upper: [f64; 2], out: [f64; 2]) -
     simpson(section, &[0.0, S.min(corner), S.max(corner), END])
 }
 
+/// What `wall` of [`creased`], moved out by `d`, leaves or puts on where it goes past the crease, over the volume with the
+/// creases kept. It stops on the planes of the end faces it was between, so past the crease it is as high as those run on.
+/// Out, it puts on that height in place of the one there. In, it takes what the two heights share.
+fn past_the_crease(slope: f64, lower: [f64; 2], upper: [f64; 2], (wall, d): (usize, f64)) -> f64 {
+    let second = d * hypot(1.0, slope);
+    let corner = S + if wall == 0 { -d } else { second } / slope;
+    if (corner - S) * (if wall == 0 { 1.0 } else { -1.0 }) <= 0.0 {
+        return 0.0;
+    }
+    let deep = |x: f64| {
+        let line = slope * (x - S);
+        (if wall == 0 { d + line } else { second - line }).abs()
+    };
+    let high = |k: usize, x: f64| {
+        let run_on = |[a, b]: [f64; 2]| if k == 0 { [a, a] } else { [b, b] };
+        [
+            height(0.0, run_on(lower), x),
+            height(40.0, run_on(upper), x),
+        ]
+    };
+    let section = |x: f64| {
+        let (own, there) = (high(wall, x), high(1 - wall, x));
+        let tall = |h: [f64; 2]| h[1] - h[0];
+        let shared = [own[0].max(there[0]), own[1].min(there[1])];
+        deep(x)
+            * if d > 0.0 {
+                tall(own) - tall(there)
+            } else {
+                tall(there) - tall(shared)
+            }
+    };
+    simpson(section, &[S.min(corner), S.max(corner)])
+}
+
 /// Each wall of a corner moved out and in, at an inside and an outside corner, under an upper
-/// face that dips or peaks there and over a flat or a creased lower one: the creases stay.
+/// face that dips or peaks there and over a flat or a creased lower one: the creases stay in a saved feature. A new
+/// move stops on the planes of the end faces it was between ([`past_the_crease`]).
 #[test]
 fn a_crease_at_a_corner_stays_when_a_wall_beside_it_moves() {
     let flat = [0.0, 0.0];
@@ -378,13 +415,25 @@ fn a_crease_at_a_corner_stays_when_a_wall_beside_it_moves() {
                     // edges: inside and outside edges by turns at the corner
                     let by_turns = slope < 0.0 && (upper[1] > upper[0] || lower[1] < lower[0]);
                     let ask = if by_turns { Table::open } else { Table::case };
+                    let name = format!("slope {slope}, {lower:?} {upper:?}, wall {wall} by {d}");
+                    let kept = creased_volume(slope, lower, upper, out);
+                    let faces = Some(b.faces().count());
+                    let past = past_the_crease(slope, lower, upper, (wall, d));
+                    let made = |choice: PastEnd| {
+                        let asks = [(face(&b, on), mm(d))];
+                        with_cx(|cx| offset_faces_with(&b, &asks, Join::Extend, choice, cx))
+                            .map(|d| d.body)
+                            .map_err(|e| format!("{e:?}").chars().take(300).collect())
+                    };
                     ask(
                         &mut table,
-                        &format!("slope {slope}, {lower:?} {upper:?}, wall {wall} by {d}"),
-                        &moved(&b, &[face(&b, on)], d),
-                        creased_volume(slope, lower, upper, out),
-                        Some(b.faces().count()),
+                        &format!("saved, {name}"),
+                        &made(PastEnd::AsBefore),
+                        kept,
+                        faces,
                     );
+                    let faces = faces.filter(|_| past == 0.0);
+                    ask(&mut table, &name, &made(PastEnd::Stop), kept + past, faces);
                 }
             }
         }

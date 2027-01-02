@@ -24,7 +24,6 @@ use scx_num::certified::{gamma, unit_error};
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::jet::Jet2;
-use scx_num::jet::square;
 use scx_num::ring::Ring;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::general::Implicit;
@@ -139,7 +138,7 @@ fn form_pad(q: &Axial, form: &Implicit, x: [Ivl; 3], h: Ivl) -> Option<f64> {
 /// of the cube.
 fn second_order(over: Jet2, mid: Jet2, dt: Ivl) -> Ivl {
     let plain = mean_value(over, mid, dt);
-    let taylor = mid.f + mid.d1 * dt + over.d2 * square(dt) * Ivl::from(0.5);
+    let taylor = mid.f + mid.d1 * dt + over.d2 * dt.square() * Ivl::from(0.5);
     let (lo, hi) = (plain.lo.max(taylor.lo), plain.hi.min(taylor.hi));
     if lo <= hi { Ivl::new(lo, hi) } else { plain }
 }

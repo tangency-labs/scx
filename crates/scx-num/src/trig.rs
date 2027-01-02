@@ -170,15 +170,10 @@ impl Ranged for Ivl {
     fn gap(_right: Self, _left: Self, high: f64, low: f64) -> Self {
         Ivl::from(high) - Ivl::from(low)
     }
+    /// [`Ivl::square`].
+    #[inline]
     fn sqr(self) -> Self {
-        if self.lo >= 0.0 {
-            self * self
-        } else if self.hi <= 0.0 {
-            (-self) * (-self)
-        } else {
-            let m = Ivl::from(cmax(-self.lo, self.hi));
-            Ivl::new(0.0, (m * m).hi)
-        }
+        self.square()
     }
 }
 
@@ -540,6 +535,7 @@ mod tests {
         assert_eq!(Ivl::new(-3.0, -2.0).sqr(), Ivl::new(2.0, 3.0).sqr());
         let s = Ivl::new(-2.0, 3.0).sqr();
         assert!(s.lo == 0.0 && s.hi >= 9.0 && s.hi < 9.0 + 1e-14);
+        assert_eq!(Ivl::new(0.0, 3.0).sqr(), s);
         let mut r = Rng::new(9);
         for _ in 0..2000 {
             let a = r.next_signed_unit() * 5.0;

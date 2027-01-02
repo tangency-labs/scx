@@ -17,7 +17,6 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
 
 /// The volume the pin's railed loft shells to, from an independent integration of its
 /// walls' definitions (88 `PF2947`).
@@ -34,7 +33,6 @@ fn shell() -> Brep {
 
 #[test]
 fn the_pins_railed_loft_shell_measures_its_truth() {
-    // perf: about 10 s
     let b = shell();
     let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
     let m = mass(
@@ -45,8 +43,9 @@ fn the_pins_railed_loft_shell_measures_its_truth() {
         &Stop::new(),
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
-    // The offset faces are read by the stuck-face last attempt, recorded as ever.
-    assert_eq!(m.owed, Some(Owed::ScxRetry));
+    // The spans past the knot are read with their own rounding at once (PF12303): no face is given
+    // up and integrated again.
+    assert_eq!(m.owed, None);
     // The truth's own digits are the last term: half a unit of its last place.
     let off = (m.volume - TRUTH).abs();
     assert!(

@@ -32,10 +32,11 @@ use scx_brep::{
     Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FaceSide, FinishCause, GeometryCause, UseGeom,
 };
 use scx_check::{
-    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, Why, check, contract,
+    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, Why, check, check_edit,
+    check_feature, check_since, contract,
 };
 use scx_num::budget::Stop;
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Owed, Proofs, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -226,7 +227,7 @@ fn roots() -> [f64; 2] {
 }
 
 /// The bumped NURBS for planar `face`, tilting it at `edge` toward the point `toward`.
-fn bumped(body: &Brep, face: FaceId, edge: EdgeId, toward: Point3) -> Surface {
+fn bumped(body: &Brep, face: FaceId, edge: EdgeId, toward: Point3, k: f64) -> Surface {
     let f = body.face(face).unwrap();
     let s = f.surface().clone();
     let bx = f.uv_box().unwrap();
@@ -277,7 +278,7 @@ fn bumped(body: &Brep, face: FaceId, edge: EdgeId, toward: Point3) -> Surface {
     };
     let mid = curve.point(0.5 * (interval.min() + interval.max()));
     let into = toward - mid;
-    let c = -into.dot(normal).signum() * K * across;
+    let c = -into.dot(normal).signum() * k * across;
     let (nu, nv) = (6usize, 4usize);
     let (du, dv) = if along_u { (5, 3) } else { (3, 5) };
     let (nu, nv) = if along_u { (nu, nv) } else { (nv, nu) };
@@ -322,12 +323,17 @@ fn centre(body: &Brep, face: FaceId) -> Point3 {
 
 /// `body` with the faces of `edge`'s first two fins bumped toward each other.
 fn swapped(body: &Brep, edge: EdgeId) -> Brep {
+    swapped_by(body, edge, K)
+}
+
+/// [`swapped`] with the tilt's scale `k`.
+fn swapped_by(body: &Brep, edge: EdgeId, k: f64) -> Brep {
     let e = body.edge(edge).unwrap();
     let faces: Vec<FaceId> = e.fins().map(|f| f.face).take(2).collect();
     let (fa, fb) = (faces[0], faces[1]);
     assert_ne!(fa, fb);
-    let sa = bumped(body, fa, edge, centre(body, fb));
-    let sb = bumped(body, fb, edge, centre(body, fa));
+    let sa = bumped(body, fa, edge, centre(body, fb), k);
+    let sb = bumped(body, fb, edge, centre(body, fa), k);
     let mut d = body.clone().into_draft();
     d.face_mut(fa).unwrap().surface = sa;
     d.face_mut(fb).unwrap().surface = sb;
@@ -384,6 +390,383 @@ fn a_block_whose_faces_cross_mid_edge_is_found() {
 /// four-fin edge pass through each other along it are in order at the middle (finish
 /// accepts them, as the contract did before `CF2c`) and are refused now, while every valid
 /// touching body is still proved; `check` brackets the place.
+/// An edit that leaves an edge alone does not ask its radial order: a swap there is the check's of the body before.
+/// The edge still owes its order where the check does not prove, so that it is not proved for not being looked at,
+/// and `check_feature` and `Scope::Full` ask it. An edit of the edge asks it again.
+#[test]
+fn an_edge_the_edit_left_alone_is_owed_and_not_asked() {
+    use scx_brep::Entity;
+    let body = kind(Kind::Block, 0, 1);
+    let edge = body.edges().next().unwrap().id();
+    // past each other at the one point a check that does not prove reads, and not at the middle
+    let k = 130.0;
+    assert!(k * g(0.456).abs() > 1.1 && k * g(0.5).abs() < 0.9);
+    let base = swapped_by(&body, edge, k);
+    let ends = base.edge(edge).unwrap().ends();
+    let away = (base.edges())
+        .find(|e| e.ends().iter().all(|v| !ends.contains(v)))
+        .unwrap()
+        .id();
+    let widened = |e: EdgeId| {
+        let mut d = base.edit();
+        d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(2e-5)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        finish(d)
+    };
+    let with = |b: &Brep, proofs: Proofs, f: &dyn Fn(&mut Cx<'_>) -> Findings| {
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new().with_proofs(proofs);
+        let (stop, mut scratch) = (Stop::new(), Scratch::default());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    };
+    let owing = |f: &Findings| -> Vec<Entity> {
+        let of = |x: &&(Entity, Owed)| x.1 == Owed::RadialOrderAtPoint;
+        f.unchecked.iter().filter(of).map(|x| x.0).collect()
+    };
+    let every: Vec<Entity> = base.edges().map(|e| Entity::Edge(e.id())).collect();
+    for (b, asked) in [(widened(away), false), (widened(edge), true)] {
+        let listed = b.edges_since(&base, &b.changed_since(&base).unwrap());
+        assert_eq!(listed.contains(&edge), asked);
+        for proofs in Proofs::ALL {
+            let plain = with(&b, proofs, &|cx| check(&b, cx, Scope::Feature).unwrap());
+            let edited = with(&b, proofs, &|cx| {
+                check_edit(&b, &base, None, cx, Scope::Feature).unwrap()
+            });
+            let since = with(&b, proofs, &|cx| {
+                check_since(&b, &base, None, &[], cx, Scope::Feature).unwrap()
+            });
+            let feature = with(&b, proofs, &|cx| check_feature(&b, &base, &[], cx).unwrap());
+            // the check of the whole finds the swap, so an edge that is asked shows it
+            assert_eq!(order_findings(&plain).len(), 1, "{proofs:?}");
+            assert_eq!(
+                order_findings(&feature),
+                order_findings(&plain),
+                "{proofs:?}"
+            );
+            for scoped in [&edited, &since] {
+                let expected = if asked {
+                    order_findings(&plain)
+                } else {
+                    vec![]
+                };
+                assert_eq!(order_findings(scoped), expected, "{proofs:?} {asked}");
+                if proofs.proves() {
+                    // one entry for the orders of `base` that were not handed over, and no edge
+                    assert!(owing(scoped).is_empty());
+                    assert!(not_given(scoped), "{:?}", scoped.unchecked);
+                } else {
+                    assert_eq!(owing(scoped), every, "{proofs:?}");
+                }
+                assert!(!scoped.is_proved(), "{proofs:?}");
+            }
+        }
+    }
+}
+
+/// `b` checked as an edit of `base`, proving, by both checks of an edit, which say the same of the radial orders.
+fn proving_edit(b: &Brep, base: &Brep, earlier: Option<&Findings>) -> Findings {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let (mut one, mut two) = (Scratch::default(), Scratch::default());
+    let mut cx = Cx::new(&doc, &settings, &mut one, &stop, &NoTrace);
+    assert!(cx.proves());
+    let edited = check_edit(b, base, earlier, &mut cx, Scope::Feature).unwrap();
+    let mut cx = Cx::new(&doc, &settings, &mut two, &stop, &NoTrace);
+    let since = check_since(b, base, earlier, &[], &mut cx, Scope::Feature).unwrap();
+    assert_eq!(orders_owed(&edited), orders_owed(&since));
+    // the one that asks pairs of faces owes those of an earlier result that asked none
+    let pairs = (since.unchecked.iter()).any(|x| x.1 == Owed::CrossPairs);
+    assert_eq!(since.is_proved(), edited.is_proved() && !pairs);
+    assert!(!pairs || earlier.is_some());
+    edited
+}
+
+/// Whether one entry, at a region, says that the earlier result was not handed over.
+fn not_given(f: &Findings) -> bool {
+    let of = |x: &&(scx_brep::Entity, Owed)| x.1 == Owed::BaseOrdersNotGiven;
+    let listed: Vec<_> = f.unchecked.iter().filter(of).collect();
+    matches!(listed[..], [(scx_brep::Entity::Region(_), _)])
+}
+
+/// The entities listed as owing a radial order.
+fn orders_owed(f: &Findings) -> Vec<scx_brep::Entity> {
+    let of = |x: &&(scx_brep::Entity, Owed)| x.1 == Owed::RadialOrderAtPoint;
+    f.unchecked.iter().filter(of).map(|x| x.0).collect()
+}
+
+/// `b` with `edge`'s record widened to `mm`.
+fn recorded(b: &Brep, edge: EdgeId, mm: f64) -> Brep {
+    let mut d = b.edit();
+    d.edge_mut(edge).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    finish(d)
+}
+
+/// An edge of `b` that shares no vertex with `edge`.
+fn away_from(b: &Brep, edge: EdgeId) -> EdgeId {
+    let ends = b.edge(edge).unwrap().ends();
+    let clear = |e: &scx_brep::Edge<'_>| e.ends().iter().all(|v| !ends.contains(v));
+    b.edges().find(clear).unwrap().id()
+}
+
+/// Two faces that come together at one point of their edge and part again: the check cannot decide their order, and
+/// the body owes nothing else. After an edit elsewhere it is not asked again, and the result is not proved: with the
+/// earlier result that edge alone is owed, without it the body's one entry says that it was not handed over. The same
+/// holds over a second edit, and where the earlier result is one that does not prove. An edit of the edge asks it.
+#[test]
+fn an_undecided_order_is_owed_after_an_edit_elsewhere() {
+    use scx_brep::Entity;
+    let body = kind(Kind::Block, 0, 1);
+    let edge = body.edges().next().unwrap().id();
+    let most = (1..10_000).map(|i| g(f64::from(i) * A / 1e4).abs());
+    let base = swapped_by(&body, edge, 1.0 / most.fold(0.0, f64::max));
+    let before = found(&base, Scope::Feature);
+    let open = order_undecided(&before);
+    assert!(
+        matches!(open[..], [Undecided::RadialOrder { edge: e, .. }] if e == edge),
+        "{open:?}"
+    );
+    assert_eq!(before.undecided.len(), 1, "{:?}", before.undecided);
+    assert!(before.list.is_empty() && before.unchecked.is_empty());
+
+    let away = away_from(&base, edge);
+    let after = recorded(&base, away, 2e-5);
+    let with = proving_edit(&after, &base, Some(&before));
+    assert!(with.is_clean(), "{:?} {:?}", with.list, with.undecided);
+    assert_eq!(
+        with.unchecked,
+        [(Entity::Edge(edge), Owed::RadialOrderAtPoint)]
+    );
+    assert!(!with.is_proved());
+    let without = proving_edit(&after, &base, None);
+    assert!(without.is_clean());
+    assert!(
+        matches!(without.unchecked[..], [(Entity::Region(r), Owed::BaseOrdersNotGiven)]
+            if after.region(r).unwrap().is_outside()),
+        "{:?}",
+        without.unchecked
+    );
+    assert!(!without.is_proved());
+
+    // handed on to a second edit, each keeps what it owes
+    let again = recorded(&after, away, 3e-5);
+    for earlier in [&with, &without] {
+        let next = proving_edit(&again, &after, Some(earlier));
+        assert_eq!(next.unchecked, earlier.unchecked);
+    }
+    // an edit of the edge itself asks it again
+    let asked = proving_edit(&recorded(&after, edge, 2e-5), &after, Some(&with));
+    assert_eq!(order_undecided(&asked).len(), 1);
+    assert!(orders_owed(&asked).is_empty(), "{:?}", asked.unchecked);
+}
+
+/// What a check that asks less than [`Scope::Feature`] found can't say that nothing is open, so handed in as the
+/// earlier result it is as none, on a body with an undecided order and on one with nothing open: a check of one part,
+/// and one under [`Scope::Import`] or [`Scope::Stitched`], whose own edits hand on the same. One under
+/// [`Scope::Feature`] or [`Scope::Full`] counts, [`scx_check::check_proved`] as [`scx_check::check`].
+#[test]
+fn the_result_of_a_check_that_asks_less_hands_over_no_orders() {
+    let sound = kind(Kind::Block, 0, 1);
+    let edge = sound.edges().next().unwrap().id();
+    let most = (1..10_000).map(|i| g(f64::from(i) * A / 1e4).abs());
+    let open = swapped_by(&sound, edge, 1.0 / most.fold(0.0, f64::max));
+    for base in [&sound, &open] {
+        let after = recorded(base, away_from(base, edge), 2e-5);
+        let doc = Document::with_resolution(base.resolution());
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let part = |f: &dyn Fn(&mut Cx<'_>) -> Findings| {
+            let mut scratch = Scratch::default();
+            f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+        };
+        let whole = |scope| {
+            [
+                part(&|cx| check(base, cx, scope).unwrap()),
+                part(&|cx| scx_check::check_proved(base, &[], cx, scope).unwrap()),
+                part(&|cx| {
+                    let first = check(base, cx, Scope::Feature).unwrap();
+                    check_edit(base, base, Some(&first), cx, scope).unwrap()
+                }),
+            ]
+        };
+        for earlier in [Scope::Feature, Scope::Full].into_iter().flat_map(whole) {
+            let edited = proving_edit(&after, base, Some(&earlier));
+            assert!(!not_given(&edited), "{:?}", edited.unchecked);
+            assert_eq!(edited.is_proved(), std::ptr::eq(base, &raw const sound));
+        }
+        let less = [Scope::Import, Scope::Stitched].into_iter().flat_map(whole);
+        for earlier in less.chain([
+            part(&|cx| scx_check::gaps(base, cx, Scope::Full).unwrap()),
+            part(&|cx| scx_check::edge_gaps(base, &[], cx).unwrap()),
+            part(&|cx| scx_check::shapes(base, &[], cx).unwrap()),
+            part(&|cx| scx_check::faces_cross(base, cx).unwrap()),
+            part(&|cx| scx_check::loops_cross(base, cx).unwrap()),
+            part(&|cx| scx_check::vertex_clearance(base, cx).unwrap()),
+        ]) {
+            let edited = proving_edit(&after, base, Some(&earlier));
+            assert!(not_given(&edited), "{:?}", edited.unchecked);
+            assert!(!edited.is_proved());
+        }
+    }
+}
+
+/// A body with nothing left open is proved after an edit once its own result is handed in, and is not without it.
+/// A result that does not prove leaves every edge the edit left alone owed, and an order found wrong stays owed too.
+#[test]
+fn a_proved_body_is_proved_after_an_edit_with_its_earlier_result() {
+    use scx_brep::Entity;
+    let base = kind(Kind::Block, 0, 1);
+    let edge = base.edges().next().unwrap().id();
+    let away = away_from(&base, edge);
+    let after = recorded(&base, away, 2e-5);
+    let before = found(&base, Scope::Full);
+    assert!(before.is_proved());
+    let with = proving_edit(&after, &base, Some(&before));
+    assert!(with.is_proved(), "{with:?}");
+    let without = proving_edit(&after, &base, None);
+    assert!(without.is_clean() && !without.is_proved());
+    assert!(not_given(&without) && orders_owed(&without).is_empty());
+    // and on to a second edit
+    let again = recorded(&after, away, 3e-5);
+    assert!(proving_edit(&again, &after, Some(&with)).is_proved());
+
+    let doc = Document::with_resolution(base.resolution());
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (stop, mut scratch) = (Stop::new(), Scratch::default());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let sampled = check(&base, &mut cx, Scope::Feature).unwrap();
+    let changed = after.edges_since(&base, &after.changed_since(&base).unwrap());
+    let alone: Vec<Entity> = (after.edges().map(scx_brep::Edge::id))
+        .filter(|e| !changed.contains(e))
+        .map(Entity::Edge)
+        .collect();
+    let from_sampled = proving_edit(&after, &base, Some(&sampled));
+    assert_eq!(orders_owed(&from_sampled), alone);
+    assert!(!from_sampled.is_proved());
+
+    let wrong = swapped(&base, edge);
+    let earlier = found(&wrong, Scope::Feature);
+    assert_eq!(order_findings(&earlier).len(), 1);
+    let edited = proving_edit(&recorded(&wrong, away, 2e-5), &wrong, Some(&earlier));
+    assert_eq!(orders_owed(&edited), [Entity::Edge(edge)]);
+    assert!(!edited.is_proved());
+}
+
+/// Two sheets that touch along the line `x = 0`, `y` from 0 to 10, each of two faces that end there: a plate and a
+/// spline wall `z = x^2 / 100`, 20 wide to each side. With `gap`, the plate has a square hole that far beside the line.
+fn wall_on_a_plate(gap: Option<f64>) -> (Brep, EdgeId) {
+    use scx_brep::{EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_nurbs::NurbsCurve;
+    use scx_surface::Plane;
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let at = |d: &mut Draft, x: f64, y: f64, z: f64| {
+        let p = Point3::new(x, y, z);
+        (d.add_vertex(VertexRecord::new(p)).unwrap(), p)
+    };
+    let edge = |d: &mut Draft, curve: Curve, [lo, hi]: [f64; 2], ends| {
+        let interval = Extent1d::new(lo, hi).unwrap();
+        let shape = EdgeShape::Curve { curve, interval };
+        d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+    };
+    let line = |d: &mut Draft, a: (_, Point3), b: (_, Point3)| {
+        let curve = Curve::Line(Line::new(a.1, b.1 - a.1).unwrap());
+        edge(d, curve, [0.0, 1.0], [a.0, b.0])
+    };
+    let knots = || KnotVector::new(2, vec![-20.0, -20.0, -20.0, 20.0, 20.0, 20.0]).unwrap();
+    let rim = |y: f64| [[-20.0, y, 4.0], [0.0, y, -4.0], [20.0, y, 4.0]];
+    let across = |y: f64| {
+        let curve = NurbsCurve::<3>::new(knots(), rim(y).to_vec(), None).unwrap();
+        Curve::Nurbs(Arc::new(curve))
+    };
+    let poles = [0, 1, 2].map(|i| [rim(0.0)[i], rim(10.0)[i]]).concat();
+    let long = KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap();
+    let wall = NurbsSurface::new(knots(), long, Net::new(3, 2, poles).unwrap(), None).unwrap();
+    let wall = Surface::Nurbs(Arc::new(wall));
+    let flat = Surface::Plane(Plane::new(Frame::WORLD));
+
+    let (low, high) = (at(&mut d, 0.0, 0.0, 0.0), at(&mut d, 0.0, 10.0, 0.0));
+    let own = line(&mut d, low, high);
+    // each face's loop counter-clockwise from above
+    let round = |right: bool, [from, side, back]: [EdgeId; 3], [fore, aft]: [Sense; 2]| {
+        let (along, against) = (Sense::Forward, Sense::Reversed);
+        if right {
+            vec![(from, fore), (side, along), (back, aft), (own, against)]
+        } else {
+            vec![(own, along), (back, aft), (side, against), (from, fore)]
+        }
+    };
+    let mut faces = Vec::new();
+    for right in [true, false] {
+        let x = if right { 20.0 } else { -20.0 };
+        let (along, against) = (Sense::Forward, Sense::Reversed);
+        let far = [0.0, 10.0].map(|y| at(&mut d, x, y, 0.0));
+        let of = [
+            line(&mut d, low, far[0]),
+            line(&mut d, far[0], far[1]),
+            line(&mut d, far[1], high),
+        ];
+        // from the line out at `y = 0` and back at 10, or the other way round
+        let senses = if right { [along; 2] } else { [against; 2] };
+        let mut loops = vec![round(right, of, senses)];
+        if let (Some(gap), true) = (gap, right) {
+            let ring = [[gap, 4.0], [gap, 6.0], [gap + 2.0, 6.0], [gap + 2.0, 4.0]];
+            let ring = ring.map(|[x, y]| at(&mut d, x, y, 0.0));
+            let side = |i: usize| (ring[i], ring[(i + 1) % 4]);
+            let sides = [0, 1, 2, 3].map(side);
+            loops.push(sides.map(|(a, b)| (line(&mut d, a, b), along)).to_vec());
+        }
+        faces.push((flat.clone(), loops));
+        let up = [0.0, 10.0].map(|y| at(&mut d, x, y, 4.0));
+        let span = if right { [0.0, 20.0] } else { [-20.0, 0.0] };
+        let ends = |a: (_, Point3), b: (_, Point3)| if right { [a.0, b.0] } else { [b.0, a.0] };
+        let of = [
+            edge(&mut d, across(0.0), span, ends(low, up[0])),
+            line(&mut d, up[0], up[1]),
+            edge(&mut d, across(10.0), span, ends(high, up[1])),
+        ];
+        // both of these run towards `+x`
+        faces.push((wall.clone(), vec![round(right, of, [along, against])]));
+    }
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    // counter-clockwise about the line: the plate's two halves, then the wall's from the far side back
+    for k in [0, 2, 3, 1] {
+        let (on, loops) = &faces[k];
+        let loops = d.exact_loops(on, loops, &doc).unwrap();
+        d.add_face(FaceRecord::new(on.clone(), [shell, shell], loops))
+            .unwrap();
+    }
+    (finish(d), own)
+}
+
+/// The order of faces that leave an edge tangent to each other is read as far out as their next boundary. So a hole
+/// made close beside such an edge, or closed there, is an edit of its order, though the edge is as it was: the scoped
+/// checks ask it again, and say of it what the whole check does.
+#[test]
+fn a_hole_beside_a_tangent_edge_asks_its_order_again() {
+    let (open, edge) = wall_on_a_plate(None);
+    let (near, same) = wall_on_a_plate(Some(1e-4));
+    assert_eq!(edge, same);
+    assert_eq!(open.edge(edge).unwrap().fins().len(), 4);
+    let told = |b: &Brep| order_undecided(&found(b, Scope::Feature)).len();
+    assert_eq!((told(&open), told(&near)), (0, 1));
+    for (b, base) in [(&near, &open), (&open, &near)] {
+        let listed = b.edges_since(base, &b.changed_since(base).unwrap());
+        assert!(!listed.contains(&edge));
+        let whole = found(b, Scope::Feature);
+        let edited = proving_edit(b, base, Some(&found(base, Scope::Feature)));
+        assert_eq!(order_undecided(&edited), order_undecided(&whole));
+        assert_eq!(order_findings(&edited), order_findings(&whole));
+        assert_eq!(orders_owed(&edited), []);
+    }
+}
+
 #[test]
 fn contract_refuses_a_radial_edge_that_swaps_along_it() {
     let b = kind(Kind::Touching, 0, 1);

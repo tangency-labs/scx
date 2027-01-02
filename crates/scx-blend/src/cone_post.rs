@@ -29,6 +29,7 @@ use scx_stitch::{StitchError, Want};
 use scx_surface::blend::{Blend, Section, Side, Size, Support};
 use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, fit_pcurve};
 
+use crate::balance::on_balance;
 use crate::groove_net::{Contact, RimNet, Rolling, Track, Wall};
 use crate::insert::use_bound;
 use crate::past_opening::faces_of;
@@ -619,16 +620,17 @@ impl Pin {
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Imprinted, InsertError> {
-        let before = budget.used();
-        let cut = cx
-            .metered(budget, |cx| imprint_curves(body, on, cuts, cx))
-            .map_err(|e| match e {
-                BooleanError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
-                BooleanError::Cancelled => InsertError::Stopped,
-                _ => self.refused(),
-            })?;
-        budget.charge(cut.done.report.work.saturating_sub(budget.used() - before))?;
-        Ok(cut)
+        on_balance(
+            budget,
+            cx,
+            |cx| imprint_curves(body, on, cuts, cx),
+            |r| r.as_ref().map_or(0, |cut| cut.done.report.work),
+        )?
+        .map_err(|e| match e {
+            BooleanError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
+            BooleanError::Cancelled => InsertError::Stopped,
+            _ => self.refused(),
+        })
     }
 
     /// The shaft rail runs all round or from the rim back to it. In either
@@ -738,18 +740,18 @@ impl Pin {
             .body
             .without_faces(&gone, cx.doc)
             .map_err(|_| bad())?;
-        let before = budget.used();
-        let done = cx
-            .metered(budget, |cx| {
-                scx_stitch::stitch(&[&open, &sheet], Want::Solid, cx)
-            })
-            .map_err(|e| match e {
-                StitchError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
-                StitchError::Cancelled => InsertError::Stopped,
-                _ => bad(),
-            })?
-            .done;
-        budget.charge(done.report.work.saturating_sub(budget.used() - before))?;
+        let done = on_balance(
+            budget,
+            cx,
+            |cx| scx_stitch::stitch(&[&open, &sheet], Want::Solid, cx),
+            |r| r.as_ref().map_or(0, |made| made.done.report.work),
+        )?
+        .map_err(|e| match e {
+            StitchError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
+            StitchError::Cancelled => InsertError::Stopped,
+            _ => bad(),
+        })?
+        .done;
         let mut stitched = done.changes;
         let mut made = Vec::new();
         let mut origins = BTreeMap::new();
@@ -800,7 +802,7 @@ impl Pin {
         // what the imprint said of the post's faces stands, on the faces they are now
         let told = carried(&imprint.report.warnings, None, &stitched, &out);
         let changes = imprint.changes.then(stitched, &out, |o| o);
-        crate::room::room(&out, &changes, &made, &[], budget, cx)?;
+        crate::room::room(&out, &made, &[], budget, cx)?;
         let mut warnings = settle(&mut out, cx.scratch, mark);
         warnings.extend(told);
         warnings.extend(done.report.warnings);

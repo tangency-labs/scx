@@ -1345,14 +1345,18 @@ fn a_sector_is_mitred_where_its_arc_ends_mitres_reach_across_the_apex() {
 /// twice, its lead's and its arc's, so no cut by a tool can be made on it (it ended in the
 /// Boolean's `Defect(Seeds)`; the pin builds these short). Cut where its runs meet the run is
 /// whole (PF11426): the segment grown by `w` less the segment shrunk by it, as in
-/// [`a_circular_segment_is_cut_where_its_runs_meet`]. A bar reaching the arc's axis, 3, is refused
-/// `TightArc` at the arc, decided before any sweep, with the arc's radius and the bar's reach.
+/// [`a_circular_segment_is_cut_where_its_runs_meet`]. A bar reaching the arc's axis, 3, is the swept
+/// points and the corners' outer wedges: with `t` the tangent of 15 degrees, 300 degrees of the disc of
+/// radius 6, `9 t` at either corner, and over the chord `1.5 + 3 t` to each side, `1.5 sqrt 3 + 3` from
+/// the axis.
 #[test]
 fn a_bar_round_a_circular_segment_is_whole_where_its_lead_reaches_past_the_far_end() {
+    let t = 2.0 - 3.0_f64.sqrt();
+    let to_the_axis = 30.0 * PI + 18.0 * t + (1.5 * 3.0_f64.sqrt() + 3.0) * (1.5 + 3.0 * t);
     for (deg, w, right) in [
-        (330.0, 2.5, Some(94.148_505_365_5)),
-        (300.0, 2.8, Some(104.567_871_71)),
-        (300.0, 3.0, None),
+        (330.0, 2.5, 94.148_505_365_5),
+        (300.0, 2.8, 104.567_871_71),
+        (300.0, 3.0, to_the_axis),
     ] {
         let (radius, phi): (f64, f64) = (3.0, f64::to_radians(deg));
         let start = p3(radius, 0.0, 0.0);
@@ -1368,27 +1372,16 @@ fn a_bar_round_a_circular_segment_is_whole_where_its_lead_reaches_past_the_far_e
         ];
         let frame = Frame::new(start, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
         let bar = polygon(&[[0.0, -w], [1.0, -w], [1.0, w], [0.0, w]]);
-        match sweep(
+        let made = sweep(
             &region(&[bar]),
             &frame,
             &path(&pieces),
             &PLAIN,
             &mut PlainCx::new().cx(&doc()),
-        ) {
-            Ok(m) if right.is_some() => {
-                assert_volume(&m.body, right.unwrap(), "circular segment");
-                assert_full(&m.body, "circular segment");
-            }
-            Err(MakeError::Refused(Refusal::TightArc {
-                piece: 0,
-                radius: r,
-                reach,
-            })) if right.is_none() => {
-                assert!((r - radius).abs() <= 1e-12, "{deg} {w}: {r}");
-                assert!((reach - w).abs() <= 1e-12, "{deg} {w}: {reach}");
-            }
-            other => panic!("{deg} {w}: {:?}", other.map(|_| ())),
-        }
+        )
+        .unwrap();
+        assert_volume(&made.body, right, "circular segment");
+        assert_full(&made.body, "circular segment");
     }
 }
 
@@ -1432,18 +1425,50 @@ fn long_arc(
     (pieces, frame.unwrap())
 }
 
+/// What the bar 8 wide past the corner of [`a_bar_round_a_long_arc_is_cut_at_its_corners`] shares with the
+/// start of the arc, `gap` round from the corner. Seen from the axis at an angle `t` from the corner,
+/// the bar ends at `8 / sin t`. It begins at `22 / cos t`, the ring's near side being 22, or, where the
+/// line turns in, before the ring does at 30. So the area is half the integral of
+/// `min(far^2, 64 / sin^2 t) - near^2`, `near` the greater of the two beginnings.
+fn shared_with_start(gap: f64, inwards: bool) -> f64 {
+    let (w, far) = if inwards {
+        (8.0_f64, 38.0_f64)
+    } else {
+        (8.0, 30.0)
+    };
+    // from where the bar ends within the ring, and to where it leaves it
+    let switch = fmath::asin(w / far).max(gap);
+    let to = if inwards {
+        fmath::asin(w / 30.0)
+    } else {
+        fmath::atan(w / 22.0)
+    };
+    if to <= gap {
+        return 0.0;
+    }
+    let near = if inwards {
+        900.0 * (to - gap)
+    } else {
+        484.0 * (fmath::tan(to) - fmath::tan(gap))
+    };
+    let beyond =
+        far * far * (switch - gap) + w * w * (1.0 / fmath::tan(switch) - 1.0 / fmath::tan(to));
+    (beyond - near) / 2.0
+}
+
 /// A bar 8 wide and 2 high on the outer side of the corners between an arc of radius 30 and a line
 /// square to it, before the arc, after it or both. The volume by hand, `w` the width: the arc's part of
 /// the ring from 22 to 30 (from 30 to 38 where the lines turn in), `w l` for each line and `w^2`
 /// for each corner, the square outside it. The lead past a corner is 8.8 long and seen from the arc's
 /// axis under 21.8 degrees (16.4), so it passes the middle of the gap between the arc's ends from
-/// 316 degrees on (327), and reaches the arc's other end from 338 (344), where the sweep is refused.
+/// 316 degrees on (327), and reaches the arc's other end from 338 (344): what it shares with the
+/// arc there counts once ([`shared_with_start`]).
 ///
 /// With a line at both ends of 335 degrees the two bars, each from 22 out and 8 wide, run through
 /// each other in the gap, which counts once: what each has beyond the gap's middle, `h` round from it, is
 /// the triangle with the legs `w - 22 tan h` and `w / tan h - 22`.
 #[test]
-fn a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused() {
+fn a_bar_round_a_long_arc_is_cut_at_its_corners() {
     let (radius, w) = (30.0_f64, 8.0);
     let bar = polygon(&[[0.0, -1.0], [w, -1.0], [w, 1.0], [0.0, 1.0]]);
     for (inwards, l) in [(false, 20.0), (true, 8.0)] {
@@ -1464,14 +1489,6 @@ fn a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused() {
                     &PLAIN,
                     &mut PlainCx::new().cx(&doc()),
                 );
-                if deg > 340.0 {
-                    let refused = made.map(|_| ());
-                    assert!(
-                        matches!(refused, Err(MakeError::Refused(Refusal::TightArc { .. }))),
-                        "{what}: {refused:?}"
-                    );
-                    continue;
-                }
                 let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 let far = if inwards { radius + w } else { radius - w };
                 let ring = (far * far - radius * radius).abs() * phi / 2.0;
@@ -1479,6 +1496,8 @@ fn a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused() {
                 let half_gap = fmath::tan((TAU - phi) / 2.0);
                 let shared = if both && deg == 335.0 {
                     (w - 22.0 * half_gap) * (w / half_gap - 22.0)
+                } else if deg > 340.0 {
+                    shared_with_start(TAU - phi, inwards)
                 } else {
                     0.0
                 };
@@ -1511,10 +1530,9 @@ fn divided(pieces: &[Piece], cuts: &[f64]) -> Vec<Piece> {
     out
 }
 
-/// The arc of 335 degrees of [`a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused`] given as two
+/// The arc of 335 degrees of [`a_bar_round_a_long_arc_is_cut_at_its_corners`] given as two
 /// and as three arcs of one circle, divided near its start, in the middle and near its end: the same
-/// body as in one piece, the volume by hand as there. At 345 degrees with one line it is refused
-/// as in one piece, naming the part beside the corner.
+/// body as in one piece, the volume by hand as there. At 345 degrees with one line too.
 #[test]
 fn a_bar_round_a_long_arc_in_parts_is_cut_as_round_one_arc() {
     let (radius, w) = (30.0_f64, 8.0);
@@ -1567,54 +1585,15 @@ fn a_bar_round_a_long_arc_in_parts_is_cut_as_round_one_arc() {
                 }
                 let phi = f64::to_radians(345.0);
                 let (pieces, frame) = long_arc((radius, phi), (l, FRAC_PI_2), lines, inwards);
-                let refused = |cuts: &[f64]| match swept(&divided(&pieces, cuts), &frame) {
-                    Err(MakeError::Refused(Refusal::TightArc {
-                        piece,
-                        radius,
-                        reach,
-                    })) => Ok((piece, [radius, reach])),
-                    other => Err(format!("{:?}", other.map(|_| ()))),
-                };
-                let (_, whole) = refused(&[]).unwrap();
-                let beside = if lines[1] { cuts.len() } else { 1 };
-                let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
-                match refused(cuts) {
-                    Ok((piece, at))
-                        if piece == beside && near(at[0], whole[0]) && near(at[1], whole[1]) => {}
-                    other => wrong.push(format!("345 degrees, {what}: {other:?}")),
-                }
+                let made = swept(&divided(&pieces, cuts), &frame).unwrap();
+                let ring = (far * far - radius * radius).abs() * phi / 2.0;
+                let want = 2.0 * (ring + w * l + w * w - shared_with_start(TAU - phi, inwards));
+                assert_volume(&made.body, want, &what);
+                assert_full(&made.body, &what);
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// The bar of [`a_bar_round_a_long_arc_in_parts_is_cut_as_round_one_arc`] round 336 degrees with one line
-/// that turns off by 120 degrees: the lead past the corner reaches beyond the arc's far end, so it is
-/// refused in one piece, and in two as well. Divided at a tenth of its length from the end without the
-/// line, the arc was swept here while a lead asked only the part beside the corner.
-#[test]
-fn a_lead_past_the_far_end_of_an_arc_in_parts_is_refused_as_in_one() {
-    let bar = polygon(&[[0.0, -1.0], [8.0, -1.0], [8.0, 1.0], [0.0, 1.0]]);
-    let (phi, turn) = (f64::to_radians(336.0), f64::to_radians(120.0));
-    for (lines, cut) in [([false, true], 33.6), ([true, false], 302.4)] {
-        let (pieces, frame) = long_arc((30.0, phi), (20.0, turn), lines, false);
-        for cuts in [&[][..], &[cut]] {
-            let e = sweep(
-                &region(core::slice::from_ref(&bar)),
-                &frame,
-                &path(&divided(&pieces, cuts)),
-                &PLAIN,
-                &mut PlainCx::new().cx(&doc()),
-            )
-            .map(|_| ())
-            .unwrap_err();
-            assert!(
-                matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-                "lines {lines:?}, cut at {cuts:?}: {e:?}"
-            );
-        }
-    }
 }
 
 /// Two arcs that touch, of 1 radian and of a half turn, the second's centre 9e-6 nearer their joint, with a
@@ -1748,7 +1727,7 @@ fn a_wall_taken_whole_round_an_arc_is_taken_from_its_parts() {
     }
 }
 
-/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused`] with a hole from 2 to 6
+/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners`] with a hole from 2 to 6
 /// across and 1 high, a line out after the arc. A strip `a` from the path is `a` longer on either
 /// side of the corner, so the hole takes the ring from 24 to 28, `4 l`, and `6^2 - 2^2`.
 #[test]
@@ -1775,7 +1754,7 @@ fn a_holed_bar_round_a_long_arc_is_cut_at_its_corner() {
     }
 }
 
-/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused`] where the line out of the
+/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners`] where the line out of the
 /// arc climbs 1e-7 a unit, too little to move a point of the bar by the zone (38 x 1e-7), and where it
 /// is flat, both ways along the path: one volume, by hand as there.
 #[test]
@@ -1835,8 +1814,8 @@ fn a_bar_round_a_long_arc_is_whole_where_the_line_out_of_it_climbs_a_hair() {
 /// PF3571: the circular segment of 300 degrees (radius 3) with a holed bar, `[-w, w]` 1 high
 /// less the hole `[-w / 2, w / 5]` from 0.3 to 0.7 up. At `w = 2.5` each hole's wall is cut where
 /// its runs meet too, and the body is the plain bar's less the hole's own swept set, 0.4 high
-/// (PF11426). At 3 the bar reaches the arc's axis: refused by name rather than built short (the
-/// pin's 94.267501, where the swept points and the corners' outer wedges hold 98.810433).
+/// (PF11426). At 3 the bar reaches the arc's axis, and the swept points and the corners' outer
+/// wedges hold 98.810433 (the pin's 94.267501 is short).
 #[test]
 fn a_holed_bar_round_a_circular_segment_is_whole_where_its_arc_comes_back() {
     let (radius, phi): (f64, f64) = (3.0, f64::to_radians(300.0));
@@ -1852,7 +1831,7 @@ fn a_holed_bar_round_a_circular_segment_is_whole_where_its_arc_comes_back() {
         line(end, start),
     ];
     let frame = Frame::new(start, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
-    for (w, right) in [(2.5, Some(82.013_201_131_4)), (3.0, None)] {
+    for (w, right) in [(2.5, 82.013_201_131_4), (3.0, 98.810_433)] {
         let bar = polygon(&[[0.0, -w], [1.0, -w], [1.0, w], [0.0, w]]);
         let hole = polygon(&[
             [0.3, -0.5 * w],
@@ -1860,27 +1839,17 @@ fn a_holed_bar_round_a_circular_segment_is_whole_where_its_arc_comes_back() {
             [0.7, 0.2 * w],
             [0.7, -0.5 * w],
         ]);
-        match sweep(
+        let made = sweep(
             &region(&[bar, hole]),
             &frame,
             &path(&pieces),
             &PLAIN,
             &mut PlainCx::new().cx(&doc()),
-        ) {
-            Ok(m) if right.is_some() => {
-                assert_volume(&m.body, right.unwrap(), "holed segment");
-                assert_full(&m.body, "holed segment");
-            }
-            Err(MakeError::Refused(Refusal::TightArc {
-                piece: 0,
-                radius: r,
-                reach,
-            })) if right.is_none() => {
-                assert!((r - radius).abs() <= 1e-12, "{r}");
-                assert!((reach - w).abs() <= 1e-12, "{reach}");
-            }
-            other => panic!("{:?}", other.map(|_| ())),
-        }
+        )
+        .unwrap();
+        let got = measure_to(&made.body, 1e-9).unwrap().volume;
+        assert!((got - right).abs() < 1e-6, "{w}: {got} for {right}");
+        assert_full(&made.body, "holed segment");
     }
 }
 
@@ -8732,32 +8701,15 @@ fn a_holed_bar_round_an_l_of_lines_is_mitred() {
 /// is refused from the corner after the split (the restated path, given as such); started
 /// inside piece `k` of `round`, the refusal is of the same kind and names the same pieces
 /// (either half names the split piece), the same corners (each by the piece it starts) and
-/// the same points of the path: `TightArc` (a sector at 296 degrees, both ways),
-/// `MeetsItself` (a holed bar round the pentagram), from the middle and a third of the way
-/// along every piece. (A holed bar round an L of lines was the `MitresMeet` case here; it is
+/// the same points of the path: `MeetsItself` (a holed bar round the pentagram), from the middle
+/// and a third of the way along every piece. (A holed bar round an L of lines was the `MitresMeet` case here; it is
 /// built since PF4361, [`a_holed_bar_round_an_l_of_lines_is_mitred`]. The cases still refused
 /// `MitresMeet` in the sr3 census, bars to one side round the D on legs 1, have two lines whose
 /// mitres meet, and the refusal names the first met from the start, so no one piece.) Before, the restated path's
-/// numbers came back as they were:
-/// the sector at 296 degrees under the bar `[-4.5, 1.8]`, started in the middle of its arc,
-/// was refused `TightArc` naming piece 2, the line from the origin, where the arc's halves
-/// are pieces 0 and 3.
+/// numbers came back as they were.
 #[test]
 fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
     let bar = |a: f64, b: f64| polygon(&[[a, 0.0], [b, 0.0], [b, 1.0], [a, 1.0]]);
-    let (radius, phi) = (5.0_f64, f64::to_radians(296.0));
-    let start = p3(radius, 0.0, 0.0);
-    let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
-    let sector = vec![
-        line(Point3::ORIGIN, start),
-        Piece::Arc {
-            centre: Point3::ORIGIN,
-            axis: unit(0.0, -1.0, 0.0),
-            start,
-            angle: phi,
-        },
-        line(end, Point3::ORIGIN),
-    ];
     let star: Vec<Piece> = (0..5)
         .map(|k| {
             let at = |j: usize| {
@@ -8768,23 +8720,11 @@ fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
         })
         .collect();
     let hole = |a: f64, b: f64| polygon(&[[a, 0.25], [a, 0.75], [b, 0.75], [b, 0.25]]);
-    let cases: Vec<RefusalCase> = vec![
-        (
-            "sector 296, bar [-4.5, 1.8]",
-            sector.clone(),
-            vec![bar(-4.5, 1.8)],
-        ),
-        (
-            "sector 296 reversed, bar [-1.8, 4.5]",
-            reversed(&sector),
-            vec![bar(-1.8, 4.5)],
-        ),
-        (
-            "pentagram, holed bar",
-            star,
-            vec![bar(-1.0, 1.0), hole(-0.5, 0.5)],
-        ),
-    ];
+    let cases: Vec<RefusalCase> = vec![(
+        "pentagram, holed bar",
+        star,
+        vec![bar(-1.0, 1.0), hole(-0.5, 0.5)],
+    )];
     for (name, round, loops) in cases {
         let n = round.len();
         for k in 0..n {
@@ -8824,6 +8764,50 @@ fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
                 for (g, w) in gpts.iter().zip(&wpts) {
                     assert!(g.distance(*w) <= 1e-9, "{what}: fraction at {g:?} vs {w:?}");
                 }
+            }
+        }
+    }
+}
+
+/// The sector of 296 degrees (radius 5) under a bar that reaches 4.5 towards its axis and 1.8 out, 1
+/// high, started inside each of its pieces, both ways round. Each lead past the arc comes back into the
+/// arc's sweep, which was refused `TightArc`; what they share counts once. The volume is the area of
+/// the union of the swept bands and the corner squares, integrated line by line.
+#[test]
+fn a_sector_whose_leads_come_back_is_whole_from_every_start() {
+    let bar = |a: f64, b: f64| polygon(&[[a, 0.0], [b, 0.0], [b, 1.0], [a, 1.0]]);
+    let (radius, phi) = (5.0_f64, f64::to_radians(296.0));
+    let start = p3(radius, 0.0, 0.0);
+    let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+    let sector = vec![
+        line(Point3::ORIGIN, start),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, -1.0, 0.0),
+            start,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ];
+    for (round, bar) in [
+        (reversed(&sector), bar(-1.8, 4.5)),
+        (sector, bar(-4.5, 1.8)),
+    ] {
+        for k in 0..round.len() {
+            for f in [0.5, 1.0 / 3.0] {
+                let what = format!("inside piece {k} at {f:.3}");
+                let given = started_inside(&round, k, f);
+                let made = sweep(
+                    &region(core::slice::from_ref(&bar)),
+                    &at_start(&given),
+                    &path(&given),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let got = measure_to(&made.body, 1e-9).unwrap().volume;
+                assert!((got - 140.588).abs() < 1e-3, "{what}: {got}");
+                assert_full(&made.body, &what);
             }
         }
     }

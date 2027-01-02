@@ -28,7 +28,8 @@ use crate::sketch_geom::Circle;
 const CONCENTRIC: f64 = 1e-12;
 /// The least sweep an arc cut anew keeps (the pin's).
 const LEAST_SWEEP: f64 = 1e-9;
-/// The sine of the turn under which two end tangents run on as one line (the pin's).
+/// The sine of the turn under which two end tangents run on as one line (the pin's), or straight
+/// back on each other.
 const RUNS_ON: f64 = 1e-12;
 /// How many units in the last place of the sizes they are made of two carriers may stand apart
 /// and still touch (the pin's).
@@ -343,7 +344,8 @@ impl OpenCorner {
 
 /// Closes the corner between a segment that ends at `into` and one that starts at `out`, both
 /// moved `d` to their right, where the walls open out: `into.along x out.along` has the sign of
-/// `d`. A round corner is an arc of radius `|d|` about `out.at`.
+/// `d`. A round corner is an arc of radius `|d|` about `out.at`, and turns the way `d` says: where the
+/// walls run straight back on each other, half a turn past their end, positive for `d >= 0`.
 #[must_use]
 pub fn opening_corner(into: CornerEnd, out: CornerEnd, d: f64, closed: Opening) -> OpenCorner {
     let end = into.at + right(*into.along) * d;
@@ -354,7 +356,7 @@ pub fn opening_corner(into: CornerEnd, out: CornerEnd, d: f64, closed: Opening) 
             centre: out.at,
             radius: d.abs(),
             start: (end - out.at).angle(),
-            sweep: fmath::atan2(turn, into.along.dot(*out.along)),
+            sweep: round_sweep(turn, into.along.dot(*out.along), d),
         }]),
         Opening::Tangent if turn.abs() < RUNS_ON => {
             CornerPieces::One([Seg2::Line { a: end, b: start }])
@@ -372,5 +374,23 @@ pub fn opening_corner(into: CornerEnd, out: CornerEnd, d: f64, closed: Opening) 
         end,
         start,
         closed_by,
+    }
+}
+
+/// The sweep of the arc that closes a corner of end tangents with the cross product `turn` and the
+/// dot product `dot`, moved by `d`. Between tangents straight back on each other -pi and pi are the
+/// two ways round, and the sign of `turn` is a rounding's or a zero's: there the way is `d`'s, the
+/// one past the walls' end. A `turn` with the sign of `d` is never changed by that, however wide
+/// [`RUNS_ON`] is.
+fn round_sweep(turn: f64, dot: f64, d: f64) -> f64 {
+    let sweep = fmath::atan2(turn, dot);
+    if dot >= 0.0 || turn.abs() >= RUNS_ON {
+        sweep
+    } else if d < 0.0 && sweep > 0.0 {
+        sweep - TAU
+    } else if d >= 0.0 && sweep < 0.0 {
+        sweep + TAU
+    } else {
+        sweep
     }
 }

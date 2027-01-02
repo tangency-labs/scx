@@ -46,6 +46,7 @@ use crate::net::{OffsetNetError, certified_offset_net};
 
 mod image;
 
+use image::image_on;
 pub(crate) use image::{Fitted, Why, also_holds, image};
 
 /// Whether a face on `s` is offset onto a net (module docs): a NURBS surface, or a
@@ -205,6 +206,19 @@ impl Place {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Fitted>, OffsetError> {
+        let on = Surface::Nurbs(Arc::clone(net));
+        self.image_on((net, &on), interval, aim, budget, stop)
+    }
+
+    /// [`Self::image`] on `surface`, whose exact form in the same uv `net` is.
+    fn image_on(
+        &self,
+        (net, surface): (&Arc<NurbsSurface<3>>, &Surface),
+        interval: Extent1d,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Fitted>, OffsetError> {
         let pcurve = match self {
             Self::Iso(iso) => {
                 let exact = iso.image(net, interval);
@@ -212,7 +226,7 @@ impl Place {
             }
             Self::Pcurve(p) => p,
         };
-        match image(net, pcurve, interval, aim, budget, stop) {
+        match image_on((net, surface), pcurve, interval, aim, budget, stop) {
             Ok(fit) => Ok(Some(fit)),
             Err(Why::Spent(e)) => Err(e),
             Err(_) => Ok(None),
@@ -247,10 +261,32 @@ const REACH: f64 = 1e-9;
 /// the edge's pcurve on it.
 pub(crate) type Kept<'a> = (&'a Surface, Curve2);
 
+/// Whether the two are one surface: equal analytic ones, or one net held twice.
+fn same(a: &Surface, b: &Surface) -> bool {
+    match (a, b) {
+        (Surface::Nurbs(a), Surface::Nurbs(b)) => Arc::ptr_eq(a, b),
+        _ => a.is_analytic() && a == b,
+    }
+}
+
+/// The control points a comparison of `pcurve` with another reads, at least one.
+fn points_of(pcurve: &Curve2) -> u64 {
+    let points = match pcurve {
+        Curve2::Nurbs(n) => n.points().len(),
+        Curve2::OnChart(on) => match on.curve() {
+            Curve::Nurbs(n) => n.points().len(),
+            _ => 1,
+        },
+        _ => 1,
+    };
+    points as u64
+}
+
 /// The image over `over` of an edge between faces that keep their parameters: that of its first use on that
-/// face's net, or its exact net ([`Place::image`]) within `aim`, proved within `zone` on the surface of every
-/// other use ([`also_holds`]): two nets are each only within their own fits of one surface. `None` where it has
-/// none, or where two uses part by more.
+/// face's net, or its exact net ([`Place::image`]) within `aim` of the surface itself, proved within `zone` on
+/// the surface of every other use ([`also_holds`]): two nets are each only within their own fits of one surface.
+/// A use on the same pcurve and the same surface as the first is the one proved already. `None` where it
+/// has none, or where two uses part by more.
 ///
 /// # Errors
 ///
@@ -286,10 +322,20 @@ pub(crate) fn kept_image(
     let Some(place) = Place::of(&geom) else {
         return Ok(None);
     };
-    let Some(mut made) = place.image(&net, over, aim, budget, stop)? else {
+    let Some(mut made) = place.image_on((&net, surface), over, aim, budget, stop)? else {
         return Ok(None);
     };
+    let proved = made.bound.as_ref().map(|b| b.acc.length().mm());
+    let (first, along) = (surface, pcurve);
     for (surface, pcurve) in others {
+        if same(first, surface) && proved.is_some_and(|b| b <= zone) {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            let paid = budget.charge(points_of(pcurve));
+            paid.map_err(|_| OffsetError::Exhausted)?;
+            if pcurve == along {
+                continue;
+            }
+        }
         let on = (*surface, pcurve, &made.curve);
         let Some(held) = also_holds(made.bound.as_ref(), on, over, zone, budget, stop)? else {
             return Ok(None);
@@ -962,5 +1008,48 @@ mod tests {
             holds(&own, u64::MAX, &stop),
             Err(OffsetError::Stopped)
         ));
+    }
+
+    /// Two uses on one pcurve of one torus cost one proof and the comparison, and give the one's image and
+    /// bound; a use elsewhere on the torus has none, whichever comes first.
+    #[test]
+    fn a_use_on_the_same_torus_is_proved_once() {
+        let frame = Frame::new(Point3::new(3.0, -2.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+        let (major, minor) = (Length::from_mm(10.0), Length::from_mm(3.0));
+        let torus = scx_surface::Torus::new(frame, major, minor, Sense::Forward).unwrap();
+        let surface = Surface::Torus(torus);
+        let bent = |y: f64| {
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            let points = vec![[0.05, 0.05], [0.1, y], [0.15, 0.1], [0.2, 0.2]];
+            let knots = KnotVector::new(3, knots).unwrap();
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let (own, other) = (bent(0.15), bent(0.05));
+        let made = |uses: &[&Curve2], grant: u64, stop: &Stop| {
+            let kept: Vec<Kept<'_>> = uses.iter().map(|&p| (&surface, p.clone())).collect();
+            let mut budget = Budget::new(grant);
+            let made = kept_image(&kept, over, (1e-6, 1e-5), (&mut budget, stop));
+            made.map(|m| (m, budget.used()))
+        };
+        let clear = Stop::new();
+        let (one, alone) = made(&[&own], u64::MAX, &clear).unwrap();
+        let (two, both) = made(&[&own, &own], u64::MAX, &clear).unwrap();
+        let (one, two) = (one.unwrap(), two.unwrap());
+        assert_eq!(both, alone + 4);
+        assert_eq!(one.curve, two.curve);
+        let bound = |f: &Fitted| f.bound.as_ref().unwrap().acc.length().mm();
+        assert!(bound(&one) > 0.0 && bound(&one) <= 1e-6);
+        assert_eq!(bound(&one).to_bits(), bound(&two).to_bits());
+        for uses in [[&own, &other], [&other, &own]] {
+            assert!(made(&uses, u64::MAX, &clear).unwrap().0.is_none());
+        }
+        assert!(made(&[&own, &own], both, &clear).is_ok());
+        let short = made(&[&own, &own], both - 1, &clear);
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = made(&[&own, &own], u64::MAX, &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
     }
 }

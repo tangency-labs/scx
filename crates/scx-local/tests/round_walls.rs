@@ -358,7 +358,8 @@ fn a_dome_turned_about_its_centre_keeps_its_volume() {
         },
         2.0 / 3.0 * PI * 125.0,
     );
-    assert!(d.report.work <= 2, "{}", d.report.work);
+    // Two for the move, six to read that the dome passes no end.
+    assert!(d.report.work <= 8, "{}", d.report.work);
 }
 
 /// The body's geometry, record by record: each vertex's point, each edge's shape and each
@@ -403,7 +404,8 @@ fn whole_balls_and_rings_moved_rigidly_are_the_moved_bodies() {
         ] {
             let d = moved(body, &[face], by, want);
             // Everything is carried: no intersection, and the geometry is the map's.
-            assert_eq!(d.report.work, 0);
+            // One unit looks at the pick.
+            assert_eq!(d.report.work, 1);
             assert_eq!(geometry(&d.body), geometry(&transformed(body, &map)));
         }
     }

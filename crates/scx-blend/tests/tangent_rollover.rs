@@ -1425,9 +1425,11 @@ fn curved_wall_truth(w: f64, chain: bool, r: f64) -> f64 {
 /// toward both ends (past `|z - 5| > 3.87`), each end its own roll-on piece over the same
 /// seam. Sound, its volume the independent truth [`curved_wall_truth`] and the pin's (pin
 /// probe, blend-roll6: 1750.253148983871). A ball of 1 never rolls (pin 1743.495345179157).
-/// At 1.5 the ball rolls over only the last 0.4 at each end: the pin refuses it ("Unable to
-/// Process Rollover", between sizes it builds, as docs/12
-/// `partial-roll-over-refused-between-built-sizes`) and so does scx, as a rail crossing.
+/// At 1.5 the ball rolls over only the last 0.4 at each end, so that the end face cuts the
+/// section where it starts to: the pin refuses it ("Unable to Process Rollover", between sizes
+/// it builds, as docs/12 `partial-roll-over-refused-between-built-sizes`). Its volume is the
+/// integral of [`curved_wall_truth`] with the balls over a point found from the spine's nearest
+/// one, as a scan of equal steps finds none beside the wall at these sizes (#2724).
 #[test]
 fn a_round_past_a_strip_narrowing_at_both_ends_rolls_on_at_both() {
     let rim = curved_wall_step(4.0, false);
@@ -1445,7 +1447,17 @@ fn a_round_past_a_strip_narrowing_at_both_ends_rolls_on_at_both() {
             "r {r}: {v} vs the pin's {pin}"
         );
     }
-    assert!(run_all(&rim, foot_edges(&rim, 4.0), 1.5).is_err());
+    for (r, truth) in [
+        (1.42, 1_745.790_343_150),
+        (1.5, 1_746.318_339_335),
+        (1.6, 1_747.019_014_673),
+    ] {
+        let got =
+            run_all(&rim, foot_edges(&rim, 4.0), r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound(&got.done.body);
+        let v = vol(&got.done.body);
+        assert!((v - truth).abs() <= 1e-7, "r {r}: {v} vs truth {truth}");
+    }
 }
 
 /// Row `PF1157`'s test gap, a chain rolling part way: [`curved_wall_step`] with the wall a

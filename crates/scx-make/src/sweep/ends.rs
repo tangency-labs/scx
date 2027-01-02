@@ -27,12 +27,13 @@
 
 use core::ops::Range;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean_with};
+use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Changes, FaceId, Origin, VertexId};
 use scx_num::budget::{Budget, Stop as Stopping, Stopped};
 use scx_num::certified::gamma;
+use scx_num::extent2d::Hull2d;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
@@ -45,7 +46,7 @@ use super::walls::{self, SweepFaces};
 use super::within::{Within, part};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
-use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::error::{Defect, MakeError, Refusal, Unsupported, of_boolean};
 use crate::frames::{Path, Piece, Stop, frames};
 use crate::revolve::Wall;
 
@@ -196,10 +197,7 @@ fn halves(
         MergeFaces::AcrossOperandEdges,
         cx,
     )
-    .map_err(|e| match e {
-        BooleanError::Cancelled => MakeError::Stopped(Stopped),
-        e => MakeError::Unsupported(Unsupported::EndsJoin(e)),
-    })?;
+    .map_err(|e| of_boolean(e, Unsupported::EndsJoin))?;
     let mut budget = cx.budget();
     let mut asks = Asks::new(&mut budget);
     let union = (&joined.body, &joined.changes);
@@ -336,11 +334,10 @@ pub(super) fn ends_share_area(
 /// The box of the profile's outer loop: lines by their ends, arcs and circles by their whole
 /// circle's box (a box that holds the profile is all the plane test needs).
 fn extent(profile: &Region) -> Option<(Point2, Point2)> {
-    let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
-    let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut hull = Hull2d::EMPTY;
     let mut add = |p: Point2, r: f64| {
-        lo = Point2::new(lo.x.min(p.x - r), lo.y.min(p.y - r));
-        hi = Point2::new(hi.x.max(p.x + r), hi.y.max(p.y + r));
+        hull.add(p - Vec2::new(r, r));
+        hull.add(p + Vec2::new(r, r));
     };
     for g in profile.outer().segments() {
         match *g {
@@ -353,7 +350,7 @@ fn extent(profile: &Region) -> Option<(Point2, Point2)> {
             _ => return None,
         }
     }
-    (lo.x <= hi.x && lo.y <= hi.y).then_some((lo, hi))
+    hull.finish().map(|b| (b.min(), b.max()))
 }
 
 /// The roles of the united body's faces: the head's (operand 0) and the tail's (operand 1)

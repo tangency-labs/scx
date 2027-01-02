@@ -5,12 +5,13 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
+use scx_local::PastEnd;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces, offset_faces_with};
 
 use crate::wall_shows_past_a_fold::{Folds, Move, Way, body, by_hand};
 
@@ -61,10 +62,13 @@ fn face(given: &Brep, pocket: bool, out: Vec3, far: f64) -> FaceId {
     one
 }
 
-/// The volume after the move and its corners; `None` where it is refused as a change of the faces.
+/// The volume after the move and its corners; `None` where it is refused as a change of the faces. The moved face runs on with the
+/// next roof, as before there was a choice: to stop at the end of the one beside it leaves a lip over that.
 #[track_caller]
 fn offset(given: &Brep, asks: &[(FaceId, Length)], proofs: Proofs) -> Option<(f64, Vec<Vec3>)> {
-    let made = match run(proofs, |cx| offset_faces(given, asks, Join::Extend, cx)) {
+    let asked =
+        |cx: &mut Cx<'_>| offset_faces_with(given, asks, Join::Extend, PastEnd::AsBefore, cx);
+    let made = match run(proofs, asked) {
         Ok(made) => made.body,
         Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => return None,
         Err(e) => panic!("{e:?}"),

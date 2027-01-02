@@ -39,7 +39,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::one_to_one::Halted;
 use scx_surface::{Carried, CarryError, NotCarried, Plane, Surface, SurfaceKind, carry_across};
 
-use crate::boolean::{Meet, NoItems, meet, same_document};
+use crate::boolean::{Meet, NoItems, meet, on_rest, same_document};
 use crate::build::{Built, build};
 use crate::cells::{Faces, Labels, Membership, Rule};
 use crate::classify::Class;
@@ -47,6 +47,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::geom::{Operands, Side, pay};
 use crate::given::Incidences;
 use crate::interference::query;
+use crate::touching::Apart;
 use crate::{iso_tool, quadric, section};
 
 /// What a body is cut by.
@@ -218,17 +219,85 @@ const fn defect() -> BooleanError {
 pub fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
     solid(body.faces())?;
     same_document(body, Operand::from_raw(0), cx)?;
+    let other = match *tool {
+        Tool::Sheet { sheet, .. } => Some(sheet),
+        Tool::Surface(_) => None,
+    };
+    let (found, spent) = cx.own_budget(|budget, cx| {
+        let found = crate::touching::look(body, Operand::from_raw(0), other, budget, cx.stop)?;
+        Ok::<_, BooleanError>((found, budget.used()))
+    })?;
+    let found = found.filter(Apart::touches);
+    let Some(found) = found.as_ref().filter(|f| f.takes(body)) else {
+        let made = on_rest(spent, cx, BooleanError::of_limit, |cx| {
+            one_way(body, tool, Alone::Yes, cx)
+        });
+        return match made {
+            Ok(mut sides) => {
+                sides.done.report.work = sides.done.report.work.saturating_add(spent);
+                Ok(sides)
+            }
+            Err(e) => Err(found.as_ref().map_or(e, |f| f.named(e))),
+        };
+    };
+    // Solids that touch, each by itself ([`crate::touching`]).
+    let (done, told) = crate::touching::each(body, found, spent, cx, |part, cx| {
+        let Sides {
+            done,
+            front,
+            back,
+            clear,
+        } = one_way(part, tool, Alone::No, cx)?;
+        Ok((done, [front, back, clear]))
+    })?;
+    let mut lists = [Vec::new(), Vec::new(), Vec::new()];
+    for (moved, sides) in told {
+        for (list, side) in lists.iter_mut().zip(sides) {
+            list.extend(side.iter().map(|r| moved.get(r).copied().unwrap_or(*r)));
+        }
+    }
+    let [mut front, mut back, mut clear] = lists;
+    if front.is_empty() && back.is_empty() {
+        cx.scratch.note_unreported(done.report.work);
+        return Err(refused(SplitRefusal::DoesNotDivide));
+    }
+    for list in [&mut front, &mut back, &mut clear] {
+        list.sort_unstable();
+    }
+    Ok(Sides {
+        done,
+        front,
+        back,
+        clear,
+    })
+}
+
+/// Whether the body asked of is all there is to divide: one of several that the sheet does not reach
+/// is clear of it, and no refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Alone {
+    Yes,
+    No,
+}
+
+/// [`split`] of `body` taken whole.
+fn one_way(
+    body: &Brep,
+    tool: &Tool<'_>,
+    alone: Alone,
+    cx: &mut Cx<'_>,
+) -> Result<Sides, BooleanError> {
     match *tool {
         Tool::Surface(Surface::Plane(plane)) => by_plane(body, plane, cx),
         Tool::Surface(by) if quadric::takes(by) => by_quadric(body, by, cx),
         Tool::Surface(by @ Surface::Torus(t)) if t.pole().is_some() => by_horn(body, by, cx),
-        Tool::Surface(by) if iso_tool::takes(by) => by_surface_sheet(body, by, cx),
+        Tool::Surface(by) if iso_tool::takes(by) => by_surface_sheet(body, by, alone, cx),
         Tool::Surface(other) => Err(BooleanError::Unsupported(BooleanUnsupported::Split(
             SplitUnsupported::Surface(SurfaceKind::of(other)),
         ))),
         Tool::Sheet { sheet, facing } => {
             same_document(sheet, Operand::from_raw(1), cx)?;
-            by_sheet(body, sheet, facing, cx)
+            by_sheet(body, sheet, facing, alone, cx)
         }
     }
 }
@@ -286,7 +355,7 @@ pub fn split_carried(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides
             // A side carried on is out of the box, so each round adds one or is the last.
             if !ends.iter().zip(found).any(|(had, now)| now && !had) {
                 let built = sheet_walls(body, &sheet, met, budget, cx)?;
-                let sides = sheet_sides(built, &sheet, facing, budget, cx.stop)?;
+                let sides = sheet_sides(built, &sheet, facing, Alone::Yes, budget, cx.stop)?;
                 match carried {
                     Some(c) => c.owed.into_iter().for_each(|o| cx.scratch.owe(o, None)),
                     None => iso_tool::owed(by)
@@ -533,9 +602,14 @@ fn by_horn(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, BooleanE
 /// ([`iso_tool::sheet`]), its one face naming the sides, so its front is the side the
 /// surface's normal points to. A tool that ends inside the body does not divide it, as the
 /// pin's sheet on the tool's domain does not (`O/split.rs:423`).
-fn by_surface_sheet(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
+fn by_surface_sheet(
+    body: &Brep,
+    by: &Surface,
+    alone: Alone,
+    cx: &mut Cx<'_>,
+) -> Result<Sides, BooleanError> {
     let (sheet, facing) = iso_tool::sheet(by, *cx.doc)?.ok_or_else(defect)?;
-    let sides = by_sheet(body, &sheet, facing, cx)?;
+    let sides = by_sheet(body, &sheet, facing, alone, cx)?;
     // A fitted procedural tool divides within its net's bound of it (PF1455).
     if let Some(owed) = iso_tool::owed(by) {
         cx.scratch.owe(owed, None);
@@ -662,6 +736,7 @@ fn by_sheet(
     body: &Brep,
     sheet: &Brep,
     facing: FaceId,
+    alone: Alone,
     cx: &mut Cx<'_>,
 ) -> Result<Sides, BooleanError> {
     if sheet.faces().len() == 0 || sheet.regions().any(Region::is_solid) {
@@ -670,7 +745,7 @@ fn by_sheet(
     if sheet.face(facing).is_none() {
         return Err(refused(SplitRefusal::NoFace(facing)));
     }
-    cx.own_budget(|budget, cx| by_sheet_on(body, sheet, facing, budget, cx))
+    cx.own_budget(|budget, cx| by_sheet_on(body, sheet, facing, alone, budget, cx))
 }
 
 /// [`by_sheet`] on `budget`, past its checks of the sheet.
@@ -678,12 +753,13 @@ fn by_sheet_on(
     body: &Brep,
     sheet: &Brep,
     facing: FaceId,
+    alone: Alone,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Sides, BooleanError> {
     let met = sheet_met(body, sheet, budget, cx)?;
     let built = sheet_walls(body, sheet, met, budget, cx)?;
-    sheet_sides(built, sheet, facing, budget, cx.stop)
+    sheet_sides(built, sheet, facing, alone, budget, cx.stop)
 }
 
 /// Where the body and `sheet` meet, and which pieces of the sheet are in the material.
@@ -719,6 +795,7 @@ fn sheet_sides(
     built: Built,
     sheet: &Brep,
     facing: FaceId,
+    alone: Alone,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sides, BooleanError> {
@@ -767,7 +844,7 @@ fn sheet_sides(
             None => clear.push(r.id()),
         }
     }
-    if front.is_empty() && back.is_empty() {
+    if alone == Alone::Yes && front.is_empty() && back.is_empty() {
         return Err(refused(SplitRefusal::DoesNotDivide));
     }
     Ok(Sides {

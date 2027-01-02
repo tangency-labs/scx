@@ -143,6 +143,7 @@ fn imprinted_on(
         ff.lying
             .retain(|l| l.side != Side::B || l.along.is_some() || kept.contains(&l.edge));
     }
+    crate::shared_cuts::shared_cuts(ops, &mut found.points, &mut ff, budget, cx.stop)?;
     let m = stage5(
         ops,
         &found,

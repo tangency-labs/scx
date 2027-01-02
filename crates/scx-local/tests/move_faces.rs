@@ -9,7 +9,7 @@
 use crate::common;
 
 use core::f64::consts::PI;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, PlainCx};
 
 use common::{class, doc, mm, plain, with_cx, with_nurbs_image};
 use scx_boolean::{BooleanOp, boolean};
@@ -750,7 +750,8 @@ fn every_face_moved_rigidly_is_the_moved_body() {
         ),
     ] {
         let d = moved(&m.body, &all, by, want);
-        assert_eq!(d.report.work, 0);
+        // A unit for each pick, to look whether an end is passed.
+        assert_eq!(d.report.work, all.len() as u64);
         let mut draft = m.body.edit();
         draft.transform(&map, &doc()).unwrap();
         let (moved_body, _) = draft.finish(&doc()).unwrap();
@@ -772,7 +773,8 @@ fn a_box_top_and_side_translated_together_carry_their_edge() {
     let mut all = vec![m.faces.top, m.faces.bottom];
     all.extend(m.faces.sides);
     let d = moved(&m.body, &all, t(2.0, -1.0, 3.0), 1000.0);
-    assert_eq!(d.report.work, 0);
+    // A unit for each pick, to look whether an end is passed.
+    assert_eq!(d.report.work, 6);
 }
 
 #[test]
@@ -789,7 +791,8 @@ fn nothing_moved_is_no_change() {
         },
     ] {
         let done = mv(&m.body, &[m.faces.top], by).unwrap();
-        assert_eq!(done.report.work, 0);
+        // The pick is looked at.
+        assert_eq!(done.report.work, 1);
         assert_eq!(scx_record::encode(&done.body).unwrap(), before);
     }
 }
@@ -1242,7 +1245,14 @@ fn through_bores_moved_out_through_a_side_open_on_both_lids() {
                 scx_record::encode(&reversed.body).unwrap()
             );
         }
-        assert!(done.report.is_clean());
+        // Out through the side the bore passes the end of both lids, which is not decided beforehand.
+        let warnings = &done.report.warnings;
+        assert!(
+            warnings
+                .iter()
+                .all(|w| w.kind == WarningKind::EndNotDecided),
+            "{warnings:?}"
+        );
         let body = &done.body;
         assert_eq!(body.faces().len(), count);
         let full = with_cx(|cx| scx_check::check(body, cx, scx_check::Scope::Full).unwrap());
@@ -1785,6 +1795,10 @@ fn a_short_seam_follows_both_ends_of_an_oblique_cylinder() {
 fn the_parallel_ends_use_the_replacement_budget() {
     use scx_base::error::ErrorKind;
     use scx_local::{LocalCause, MoveUnsupported};
+    // As before there was a choice past an end: nothing is read first.
+    let move_faces = |b: &Brep, ids: &[FaceId], by: Motion, cx: &mut Cx<'_>| {
+        scx_local::move_faces_with(b, ids, by, scx_local::PastEnd::AsBefore, cx)
+    };
     let check = |b: &Brep, ids: [FaceId; 2], work: u64, initial: f64| {
         let d = doc();
         let point = Point3::new(5., 5., 5.);

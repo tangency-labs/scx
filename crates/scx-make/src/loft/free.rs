@@ -716,10 +716,8 @@ impl Free {
         for k in 0..CHORDS {
             let (t0, t1) = (k as f64 / CHORDS as f64, (k + 1) as f64 / CHORDS as f64);
             let b = self.point(t1);
-            let d = b - a;
-            let f = ((q - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
-            let f = if f.is_finite() { f } else { 0.0 };
-            let gap = (q - (a + d * f)).length();
+            let (near, f) = scx_num::line::nearest_on_segment_2d(q, a, b);
+            let gap = q.distance(near);
             if gap < best.0 {
                 best = (gap, t0 + (t1 - t0) * f);
             }

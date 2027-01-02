@@ -30,6 +30,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{Cylinder, Plane};
 
@@ -320,18 +321,17 @@ fn net_rim(n: &NurbsCurve<3>, interval: Extent1d, round: &Round) -> Option<Rim> 
         }
         let (&first, &last) = (points.first()?, points.last()?);
         // Angles from the middle of the two ends, the short way.
-        let short = |t: f64| (t + PI).rem_euclid(TAU) - PI;
-        let mid = first + 0.5 * short(last - first);
+        let mid = first + 0.5 * wrap_angle(last - first);
         let from = ends.map_or(first, |e| e.1);
-        let base = from - short(first - mid);
+        let base = from - wrap_angle(first - mid);
         for t in points {
-            let t = short(t - mid);
+            let t = wrap_angle(t - mid);
             if t.abs() >= 0.5 * PI {
                 return None;
             }
             (low, high) = (low.min(base + t), high.max(base + t));
         }
-        ends = Some((ends.map_or(from, |e| e.0), base + short(last - mid)));
+        ends = Some((ends.map_or(from, |e| e.0), base + wrap_angle(last - mid)));
     }
     let (from, to) = ends?;
     Some(Rim {
@@ -754,7 +754,7 @@ fn held(
         let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
         let (from, long, off) = match curve {
             _ if straight(curve) && [p, q].iter().all(|&p| on_wall(z.cross(p - o).length())) => {
-                let on = (angle(q) - angle(p) + PI).rem_euclid(TAU) - PI;
+                let on = wrap_angle(angle(q) - angle(p));
                 (if on < 0. { q } else { p }, on.abs(), 0.)
             }
             Curve::Circle(k)

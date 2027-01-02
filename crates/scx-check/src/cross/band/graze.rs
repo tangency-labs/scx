@@ -64,7 +64,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use super::tube::{g_of, lifts, use_ends, uv_box};
+use super::tube::{Lifts, each_lift, g_of, use_ends, uv_box};
+use super::walk::BLOCK;
 use super::{
     image_at, image_tangent, may_step, over_cuts, reach_of, sided, tangent_over, upper_norm,
     variation,
@@ -599,9 +600,21 @@ fn alone(
         b.are_disjoint(&h, 0.0) || g.hi < gq.lo || g.lo > gq.hi
     };
     // Every copy of `b` a whole number of periods away that comes near is off, and `b` itself unless
-    // it is `own`.
-    let clear = |b: Extent2d, own: bool| {
-        Some((own || off(b)) && lifts(b, h, periods)?.into_iter().all(|(b, _)| off(b)))
+    // it is `own`. The moves of a box over many periods are paid, a unit a block.
+    let mut moves = 0_u64;
+    let mut clear = |b: Extent2d, own: bool, pay: &mut Pay<'_>| {
+        if !own && !off(b) {
+            return Some(false);
+        }
+        let mut go = || {
+            moves += 1;
+            !moves.is_multiple_of(BLOCK) || pay.take(1).is_some()
+        };
+        match each_lift(b, h, periods, &mut go, |b, _| off(*b)) {
+            Lifts::All => Some(true),
+            Lifts::Failed => Some(false),
+            Lifts::Ended | Lifts::Refused => None,
+        }
     };
     let mut todo: Vec<(&Curve2, f64, f64, bool)> = vec![
         (pcurve, j.span.0, over.0, false),
@@ -609,18 +622,21 @@ fn alone(
         (pcurve, over.1, j.span.1, false),
     ];
     for l in side.face.loops() {
-        pay.take(u64::try_from(l.uses().len()).ok()?)?;
-        let ends: Vec<_> = l.uses().map(use_ends).collect();
+        let mut ends = Vec::new();
+        for u in l.uses() {
+            pay.take(1)?;
+            ends.push(use_ends(u));
+        }
         for (k, [_, end]) in ends.iter().enumerate() {
             let [start, _] = *ends.get((k + 1) % ends.len())?;
-            if !clear(uv_box(*end)?.union(uv_box(start)?), false)? {
+            if !clear(uv_box(*end)?.union(uv_box(start)?), false, pay)? {
                 return Some(false);
             }
         }
         for u in l.uses() {
             match u.geom() {
                 UseGeom::Point(p) => {
-                    if !clear(Extent2d::from_point(*p)?, false)? {
+                    if !clear(Extent2d::from_point(*p)?, false, pay)? {
                         return Some(false);
                     }
                 }
@@ -638,7 +654,7 @@ fn alone(
             return Some(false);
         }
         pay.take(1)?;
-        if clear(uv_box(c.enclose_over(x, y))?, own)? {
+        if clear(uv_box(c.enclose_over(x, y))?, own, pay)? {
             continue;
         }
         let m = x.midpoint(y);

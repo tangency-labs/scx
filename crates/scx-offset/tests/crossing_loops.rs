@@ -24,6 +24,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
@@ -31,6 +32,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{acos, cos, powi, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -1015,16 +1017,7 @@ fn a_tab_set_in_from_its_walls_side_opens_with_the_floor_turned_over() {
 /// sides, up to which the walls behind their fronts stand, `(t - 0.25) 20 (2.6 - t)`. The body is `385 + 12 + 192 - 110 = 479`.
 #[test]
 fn a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over() {
-    let main = block([0.25, -4.0, 0.0], [2.75, 28.0, 5.0]);
-    let lip = block([0.0, 0.0, 0.0], [0.25, 20.0, 2.4]);
-    let fin1 = block([0.0, -4.0, 0.0], [3.0, 4.0, 8.0]);
-    let fin2 = block([0.0, 20.0, 0.0], [3.0, 4.0, 8.0]);
-    let b = op(
-        &op(&op(&main, &lip, BooleanOp::Union), &fin1, BooleanOp::Union),
-        &fin2,
-        BooleanOp::Union,
-    );
-    let open = plane_face(&b, [0.25, 10.0, 4.0], [-1.0, 0.0, 0.0]);
+    let (b, open) = lipped();
     for t in [0.5, 0.4, 0.3] {
         let cavity = (3.0 - 2.0 * t) * (28.0 - 2.0 * t) * (5.0 - 2.0 * t)
             + 2.0 * (3.0 - 2.0 * t) * (4.0 - 2.0 * t) * 3.0
@@ -1044,5 +1037,90 @@ fn a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over() {
             "lip {t}"
         );
         near(&format!("lip {t}"), vol(&s.body), want, 1e-9).unwrap();
+    }
+}
+
+/// The block of [`a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over`], and its face that
+/// is open.
+fn lipped() -> (Brep, FaceId) {
+    let main = block([0.25, -4.0, 0.0], [2.75, 28.0, 5.0]);
+    let lip = block([0.0, 0.0, 0.0], [0.25, 20.0, 2.4]);
+    let fin1 = block([0.0, -4.0, 0.0], [3.0, 4.0, 8.0]);
+    let fin2 = block([0.0, 20.0, 0.0], [3.0, 4.0, 8.0]);
+    let b = op(
+        &op(&op(&main, &lip, BooleanOp::Union), &fin1, BooleanOp::Union),
+        &fin2,
+        BooleanOp::Union,
+    );
+    let open = plane_face(&b, [0.25, 10.0, 4.0], [-1.0, 0.0, 0.0]);
+    (b, open)
+}
+
+/// The lip's top turned over, asked of the offset as the shell makes it, before its loops are
+/// checked. Whether the region the loop winds round is the cavity's floor is asked of the body, and a
+/// budget too small for that was read as "no cavity": the answer was that no face has to be rebuilt.
+/// Every budget now gives what an ample one does, or says that it ran out.
+#[test]
+fn a_budget_too_small_to_find_the_cavitys_floor_says_so() {
+    let (b, open) = lipped();
+    let t = 0.4;
+    let (mut with, mut alongs) = (Vec::new(), BTreeMap::new());
+    for f in b.faces().filter(|f| f.id() != open) {
+        let Surface::Plane(s) = f.surface() else {
+            panic!("{:?}", f.surface());
+        };
+        let fr = s.frame();
+        let (z, (_, out)) = (
+            fr.z().as_vec(),
+            scx_local::outward_normal(&b, f.id()).unwrap(),
+        );
+        let moved = Frame::new(fr.origin() - out * t, z, fr.x().as_vec()).unwrap();
+        with.push((f.id(), Surface::Plane(Plane::new(moved))));
+        alongs.insert(f.id(), -t * out.dot(z));
+    }
+    let open = BTreeSet::from([open]);
+    let offset = with_cx(|cx| {
+        scx_local::replace_faces_opened(
+            &b,
+            &with,
+            (BTreeMap::new(), BTreeMap::new()),
+            (BTreeMap::new(), Vec::new(), BTreeMap::new(), alongs),
+            BTreeMap::new(),
+            scx_local::Offsetting::Body {
+                open: &open,
+                inset: true,
+            },
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let top = plane_face(&b, [0.1, 10.0, 2.4], [0.0, 0.0, 1.0]);
+    for asked in [
+        BTreeSet::from([top]),
+        with.iter().map(|&(f, _)| f).collect::<BTreeSet<_>>(),
+    ] {
+        let resolved = |cx: &mut Cx<'_>| {
+            let cavity = scx_local::Cavity {
+                original: &b,
+                open: &open,
+                wall: t,
+            };
+            scx_local::resolve_plane_loops_crossing_themselves(&offset, &asked, cavity, cx)
+                .map(|made| made.map(|d| scx_record::write_text(&d.body).unwrap()))
+        };
+        let full = with_cx(resolved).unwrap();
+        assert!(full.is_some(), "{} faces asked", asked.len());
+        let mut limit = 0_u64;
+        loop {
+            match resolved(&mut PlainCx::with_budget(limit).cx(&Document::default())) {
+                Ok(made) => {
+                    assert!(made == full, "{} faces, budget {limit}", asked.len());
+                    break;
+                }
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+            }
+            limit += limit / 16 + 1;
+        }
     }
 }

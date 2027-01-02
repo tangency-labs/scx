@@ -210,6 +210,11 @@ pub fn pieces(c: &NurbsCurve<2>) -> Option<Vec<Piece>> {
 
 /// The Bezier `c` restricted to `[t0, t1]` of its own `[0, 1]`, as its own `[0, 1]`; `None`
 /// for no points or a parameter not finite.
+///
+/// Cut at `t0` first. [`scx_nurbs::bezier::part`] cuts at `t1` first, which rounds differently,
+/// and [`fit_offset`] would take other knots: inside a piece of the profile the second derivative
+/// of its Hermite pieces jumps by rounding alone, and the refit raises the knots where it jumps
+/// most ([`fit_shared_knots`]).
 #[must_use]
 pub fn restrict(c: &[P2], t0: f64, t1: f64) -> Option<Vec<P2>> {
     let (_, right) = split(c, t0).ok()?;

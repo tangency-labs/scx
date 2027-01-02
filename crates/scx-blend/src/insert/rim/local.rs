@@ -8,13 +8,14 @@ use super::{
     BTreeMap, BTreeSet, BlendAsk, BlendOptions, Blended, Brep, Curve, Cx, EdgeId, EdgeShape,
     FaceId, InsertError, Length, Origin, Rim, Section, Size, Surface, one,
 };
+use crate::flat::{Halt, pay_boundary, pay_wall};
 use scx_brep::{
-    FaceSide, VertexId,
-    op::{Done, Report},
+    Changes, Entity, FaceSide, RegionId, VertexId,
+    op::{Done, Report, Warning, WarningKind, carried},
 };
 use scx_make::{Span, extrude};
 use scx_num::{
-    budget::Budget,
+    budget::{Budget, Stop},
     extent1d::Extent1d,
     frame::{Frame, Sense},
     vector2d::Point2,
@@ -31,15 +32,81 @@ struct Corner {
     // A neighbouring face closes between a unique pair of runs.
     neighbours: BTreeMap<[EdgeId; 2], FaceId>,
     rays: [Vec3; 2],
+    // whether the ball lies outside the rim's rounds, and whether they are hollow. The wedge of hollow
+    // rounds is the corner with material and void changed over.
     inner: bool,
+    hollow: bool,
 }
 
 fn pair(a: EdgeId, b: EdgeId) -> [EdgeId; 2] {
     [a.min(b), a.max(b)]
 }
 
-fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
+/// How a corner is told from the rest of the part.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Read {
+    /// The rule before the ball's: along the world's axes, square to the last bit. It keeps the corners
+    /// it took.
+    AsBefore,
+    /// Along the corner's own directions, so that a turned part is read as it was before the turn.
+    Turned,
+}
+
+impl Read {
+    /// The sine up to which directions are taken as square or parallel. Where the tangent points land on
+    /// their runs is asked again of the corner made ([`landing`]).
+    const fn square(self) -> f64 {
+        match self {
+            Self::AsBefore => 64. * f64::EPSILON,
+            Self::Turned => super::ball::SQUARE,
+        }
+    }
+}
+
+/// What reading a corner is paid from, and why it stopped where the budget or the caller ended it: no plan
+/// is made then, and [`Self::halted`] is the call's answer.
+pub(super) struct Payer<'a> {
+    pub(super) budget: &'a mut Budget,
+    pub(super) stop: &'a Stop,
+    pub(super) halted: Option<Halt>,
+}
+
+impl Payer<'_> {
+    /// Pays for one look at `f` by [`apart`]: its boundary, and a net's poles.
+    fn pay(&mut self, f: scx_brep::Face<'_>) -> Option<()> {
+        let paid = match f.surface() {
+            Surface::Nurbs(_) => pay_wall(f, self.budget, self.stop),
+            _ => pay_boundary(f, self.budget, self.stop),
+        };
+        paid.map_err(|h| self.halted = Some(h)).ok()
+    }
+}
+
+/// Whether the face `f` is proved more than `zone` from the corner whose points `hull` holds, by a plane
+/// square to one of the corner's directions: up, along its two walls, square to them, or between them.
+fn apart(f: scx_brep::Face<'_>, hull: &[Point3], up: Vec3, [x, w]: [Vec3; 2], zone: f64) -> bool {
+    [up, x, w, up.cross(x), up.cross(w), x + w]
+        .iter()
+        .any(|&d| {
+            let d = d * (1. / d.length());
+            let far = hull.iter().map(|&p| (p - Point3::ORIGIN).dot(d));
+            let (lo, hi) = far.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
+                (a.min(t), b.max(t))
+            });
+            scx_bodyq::face_range_along(f, d).is_ok_and(|r| r.lo > hi + zone || r.hi < lo - zone)
+        })
+}
+
+fn read(
+    b: &Brep,
+    line: EdgeId,
+    rims: &[Rim],
+    radius: f64,
+    rule: Read,
+    payer: &mut Payer<'_>,
+) -> Option<Corner> {
     let zone = b.resolution().zone().mm();
+    let square = rule.square();
     let sides = super::across(b, line)?;
     if sides.len() != 2
         || !sides.iter().all(|id| {
@@ -87,9 +154,7 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
             return None;
         };
         let n = plane.frame().z().as_vec();
-        if axis.cross(n).length() > 64. * f64::EPSILON
-            || (plane.frame().origin() - end).dot(n).abs() > zone
-        {
+        if axis.cross(n).length() > square || (plane.frame().origin() - end).dot(n).abs() > zone {
             return None;
         }
     }
@@ -125,7 +190,7 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
                 g.start().point() - g.end().point()
             };
             let dir = ray.normalized()?.as_vec();
-            if dir.dot(axis).abs() > 64. * f64::EPSILON {
+            if dir.dot(axis).abs() > square {
                 return None;
             }
             if v == a {
@@ -152,7 +217,7 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
             let Surface::Plane(floor) = face.surface() else {
                 return None;
             };
-            if axis.cross(floor.frame().z().as_vec()).length() > 64. * f64::EPSILON {
+            if axis.cross(floor.frame().z().as_vec()).length() > square {
                 return None;
             }
         }
@@ -160,11 +225,16 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
             return None;
         }
     }
-    let inner = match scx_bodyq::convex_mid(b, line, 1e-6).ok()? {
+    let concave = match scx_bodyq::convex_mid(b, line, 1e-6).ok()? {
         scx_bodyq::Convexity::Convex => false,
         scx_bodyq::Convexity::Concave => true,
         _ => return None,
     };
+    let hollow = rims.first()?.hollow;
+    if rims.iter().any(|r| r.hollow != hollow) {
+        return None;
+    }
+    let inner = concave != hollow;
     let mut rays: [Vec3; 2] = directions.try_into().ok()?;
     let sin = rays[0].cross(rays[1]).dot(axis);
     if sin.abs() < 1e-6 {
@@ -179,6 +249,7 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
     // tangent points and the sharp corner. Enclose both ends and all
     // the tangent points before committing to the local construction.
     let mut bounds = scx_num::extent3d::Extent3d::spanning(ends[0], ends[1])?;
+    let mut hull = ends.to_vec();
     for (&id, &v) in &runs {
         let length = b
             .edge(id)?
@@ -203,6 +274,7 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
         let other = one(b.edge(id)?.ends().into_iter().filter(|w| *w != v))?;
         let tangent = origin + (b.vertex(other)?.point() - origin) * (travel / length);
         bounds = bounds.union(scx_num::extent3d::Extent3d::spanning(origin, tangent)?);
+        hull.extend([origin, tangent]);
     }
     for f in b.faces_meeting(bounds.expanded(zone)?) {
         if !neighbours.values().any(|id| *id == f.id())
@@ -222,6 +294,12 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
                     continue;
                 }
             }
+            if rule == Read::Turned {
+                payer.pay(f)?;
+                if apart(f, &hull, axis, rays, zone) {
+                    continue;
+                }
+            }
             return None;
         }
     }
@@ -232,6 +310,7 @@ fn read(b: &Brep, line: EdgeId, rims: &[Rim], radius: f64) -> Option<Corner> {
         neighbours,
         rays,
         inner,
+        hollow,
     })
 }
 
@@ -294,7 +373,7 @@ fn sew(
     patch: &Brep,
     made: &mut [super::super::MadeFace],
     cx: &Cx<'_>,
-) -> Option<(Brep, scx_brep::Changes)> {
+) -> Option<(Brep, Changes, Sewn)> {
     let mut d = b.edit();
     let mut vertices = BTreeMap::new();
     let mut runs = BTreeMap::new();
@@ -431,20 +510,87 @@ fn sew(
     for &id in &c.chain {
         d.remove_edge(id)?;
     }
+    let mut placed = BTreeMap::new();
     for m in made {
-        let f = patch.face(m.face)?;
+        let from = m.face;
+        let f = patch.face(from)?;
         let mut r = f.record().clone();
         r.sides = shell?;
-        if f.shell(FaceSide::Front).region().is_solid() {
+        if f.shell(FaceSide::Front).region().is_solid() != c.hollow {
             r.sides.reverse();
         }
         for u in r.loops.iter_mut().flat_map(|lp| &mut lp.uses) {
             u.edge = *edges.get(&u.edge)?;
         }
         m.face = d.add_face(r).ok()?;
+        placed.insert(from, m.face);
         d.derive(m.face, Origin::Edge(m.edge)).ok()?;
     }
-    d.finish(cx.doc).ok()
+    let (body, changes) = d.finish(cx.doc).ok()?;
+    let sewn = Sewn {
+        faces: placed,
+        edges,
+        vertices,
+    };
+    Some((body, changes, sewn))
+}
+
+/// Where the wedge's entities are in the body it was sewn into.
+struct Sewn {
+    faces: BTreeMap<FaceId, FaceId>,
+    edges: BTreeMap<EdgeId, EdgeId>,
+    vertices: BTreeMap<VertexId, VertexId>,
+}
+
+impl Sewn {
+    /// `n` on what its entity became. The wedge's own walls are not sewn in: a note on one of
+    /// them, or on an edge of theirs, is the whole body's.
+    fn note(&self, n: Warning) -> Warning {
+        let entity = match n.entity {
+            Entity::Face(f) => self.faces.get(&f).copied().map(Entity::Face),
+            Entity::Edge(e) => self.edges.get(&e).copied().map(Entity::Edge),
+            Entity::Vertex(v) => self.vertices.get(&v).copied().map(Entity::Vertex),
+            Entity::Region(_) | Entity::Shell(_) => None,
+        };
+        Warning {
+            entity: entity.unwrap_or(Entity::Region(RegionId::OUTSIDE)),
+            kind: n.kind,
+        }
+    }
+}
+
+/// The proofs one roll of the wedge still owes (a sampled one, or one put off): they are carried
+/// into the result's report. `None` where it says anything else, a pick left out or a body not as
+/// asked, which the splice is not made for.
+fn owed<K>(r: &Report<K>) -> Option<Vec<Warning>> {
+    let proof = |w: &Warning| {
+        matches!(
+            w.kind,
+            WarningKind::Sampled { .. }
+                | WarningKind::Decided { .. }
+                | WarningKind::Deferred { .. }
+        )
+    };
+    let only = r.skipped.is_empty() && r.raised.is_empty() && r.warnings.iter().all(proof);
+    only.then(|| r.warnings.clone())
+}
+
+/// `notes` after the next roll. [`carried`] drops one whose entity is gone: a proof still owed is
+/// kept, on the whole body.
+pub(super) fn followed(notes: &[Warning], changes: &Changes, out: &Brep) -> Vec<Warning> {
+    notes
+        .iter()
+        .flat_map(|n| {
+            let now = carried(std::slice::from_ref(n), None, changes, out);
+            if !now.is_empty() {
+                return now;
+            }
+            vec![Warning {
+                entity: Entity::Region(RegionId::OUTSIDE),
+                kind: n.kind,
+            }]
+        })
+        .collect()
 }
 
 fn roll(
@@ -454,16 +600,39 @@ fn roll(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Blended, InsertError> {
+    counted(budget, cx, |cx| super::super::ordinary(b, asks, opts, cx))
+}
+
+/// Runs `f` on what `budget` has left and charges all the work the blend it makes reports.
+pub(super) fn counted<T: Reported>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<T, InsertError>,
+) -> Result<T, InsertError> {
     let before = budget.used();
-    let result = cx.metered(budget, |cx| super::super::ordinary(b, asks, opts, cx))?;
-    let extra = result
-        .done
-        .report
-        .work
-        .saturating_sub(budget.used() - before);
+    let result = cx.metered(budget, f)?;
+    let extra = result.work().saturating_sub(budget.used() - before);
     budget.charge(extra)?;
     cx.scratch.note_charged(extra);
     Ok(result)
+}
+
+/// What [`counted`] runs: a blend, or none where the way to it was not taken.
+pub(super) trait Reported {
+    /// The work its report states.
+    fn work(&self) -> u64;
+}
+
+impl Reported for Blended {
+    fn work(&self) -> u64 {
+        self.done.report.work
+    }
+}
+
+impl Reported for Option<Blended> {
+    fn work(&self) -> u64 {
+        self.as_ref().map_or(0, Reported::work)
+    }
 }
 
 pub(super) struct Plan {
@@ -476,7 +645,14 @@ pub(super) struct Plan {
 /// Narrow the recognition request only after proving that we can
 /// splice at every boundary of this corner. No unrelated rim or
 /// inside loop needs to be a round for that splice.
-pub(super) fn plan(b: &Brep, direct: &[EdgeId], rims: &mut [Rim], ask: &BlendAsk) -> Option<Plan> {
+pub(super) fn plan(
+    b: &Brep,
+    direct: &[EdgeId],
+    rims: &mut [Rim],
+    ask: &BlendAsk,
+    rule: Read,
+    payer: &mut Payer<'_>,
+) -> Option<Plan> {
     let primary = rims.first()?;
     let cap = primary.cap;
     let Size::Radius(radius) = &ask.size else {
@@ -493,7 +669,7 @@ pub(super) fn plan(b: &Brep, direct: &[EdgeId], rims: &mut [Rim], ask: &BlendAsk
     if !(r.is_finite() && r > b.resolution().zone().mm()) {
         return None;
     }
-    let c = read(b, line, rims, r)?;
+    let c = read(b, line, rims, r, rule, payer)?;
     // A second rim can be interrupted beyond the selected pair.
     // Keep both full proofs in that case, so a partially rounded
     // end still goes through the ordinary construction.
@@ -557,7 +733,10 @@ pub(super) fn over(
         cx,
         budget,
     )?;
-    if !first.done.report.is_clean() || first.corners.iter().any(crate::MadeCorner::is_filled) {
+    let Some(notes) = owed(&first.done.report) else {
+        return Err(lost());
+    };
+    if first.corners.iter().any(crate::MadeCorner::is_filled) {
         return Err(lost());
     }
     let [wall] = first.made.as_slice() else {
@@ -606,9 +785,14 @@ pub(super) fn over(
         });
     }
     let last = roll(support, &asks, opts, cx, budget)?;
-    if !last.done.report.is_clean() || last.corners.iter().any(crate::MadeCorner::is_filled) {
+    let Some(more) = owed(&last.done.report) else {
+        return Err(lost());
+    };
+    if last.corners.iter().any(crate::MadeCorner::is_filled) {
         return Err(lost());
     }
+    let mut notes = followed(&notes, &last.done.changes, &last.done.body);
+    notes.extend(more);
     let Some(id) = one(last.done.changes.faces.kept(wall.face).into_iter()) else {
         return Err(lost());
     };
@@ -625,10 +809,14 @@ pub(super) fn over(
         return Err(lost());
     }
     cx.stop.check()?;
-    let Some((body, changes)) = sew(b, &c, &last.done.body, &mut made, cx) else {
+    let Some((body, changes, sewn)) = sew(b, &c, &last.done.body, &mut made, cx) else {
         return Err(lost());
     };
     cx.stop.check()?;
-    let done = Done::new(body, changes, Report::empty(budget.used()));
+    let mut report = Report::empty(budget.used());
+    report.warnings = notes.into_iter().map(|n| sewn.note(n)).collect();
+    report.warnings.sort();
+    report.warnings.dedup();
+    let done = Done::new(body, changes, report);
     Ok(Blended::new(done, made, Vec::new()))
 }

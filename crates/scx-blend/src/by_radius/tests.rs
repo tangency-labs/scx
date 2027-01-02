@@ -387,6 +387,59 @@ fn a_refusal_of_a_lead_in_names_the_circle_touched() {
     }
 }
 
+/// The size that stays on a wall, and the larger one that builds too, are told as the circle asked and not
+/// as its ball.
+#[test]
+fn the_size_beside_an_opening_is_told_as_asked() {
+    use scx_surface::blend::{Fullness, LeadIn, SmoothOrder};
+
+    let edge = EdgeId::from_raw(1);
+    let asks = [BlendAsk {
+        edges: vec![edge],
+        size: Size::Touches(Length::from_mm(2.0)),
+        section: Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::LeadIn(LeadIn::new(1.0).unwrap()),
+        },
+    }];
+    let read = crate::touching::read(&asks, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap();
+    let Size::Radius(ball) = read.asks[0].size else {
+        panic!("another size");
+    };
+    let (half, wall) = (ball.mm() / 2.0, FaceId::from_raw(2));
+    let InsertError::BesideOpening {
+        why: crate::BesideWhy::WallEnds { fits },
+        ..
+    } = read.refused(InsertError::BesideOpening {
+        edge,
+        wall,
+        why: crate::BesideWhy::WallEnds {
+            fits: Length::from_mm(half),
+        },
+    })
+    else {
+        panic!("another refusal");
+    };
+    assert!((fits.mm() - 1.0).abs() < 1e-12, "{fits:?}");
+    let InsertError::TooLarge {
+        site: Some(site), ..
+    } = read.refused(InsertError::TooLarge {
+        edge,
+        fits: half,
+        site: Some(crate::FitSite {
+            face: wall,
+            at: None,
+            from: Some(ball.mm()),
+        }),
+    })
+    else {
+        panic!("another refusal");
+    };
+    assert!((site.from.unwrap() - 2.0).abs() < 1e-12, "{site:?}");
+}
+
 /// Among unlike asks a round that rolls past its edge's end names the circle by its own ask's ratio,
 /// an edge asked by its radius keeps its size, and an edge of no ask, whose ratio can't be told,
 /// names no size: not 0.

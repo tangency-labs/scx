@@ -5,13 +5,18 @@
 use super::{Basis, Owed};
 
 /// The words of a set of kinds: one bit a kind, by its place in [`Owed::ALL`].
-const WORDS: usize = 4;
+/// A limit in memory, not in the file: a record holds a kind's number ([`Owed::record_code`], up to
+/// 65535), never this set, so raising it changes no saved body.
+const WORDS: usize = 6;
 const _: () = assert!(Owed::ALL.len() <= WORDS * 64, "a kind has no bit in Debts");
 
 /// The proofs a record owes, each with how it is owed: a skipped proof ([`Basis::Deferred`]),
 /// a debt ([`Basis::Sampled`]) or a sampled decision ([`Basis::Decided`]). One kind owed two
 /// ways is listed once, the later of these three. A set: the order the debts were joined in
 /// is not kept.
+///
+/// It has room for 384 kinds of [`Owed`]; a table with more does not build until that is raised.
+/// That is a limit in memory, not in the file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Debts {
     /// Low bits of each kind's two: 1 Deferred, 2 Sampled, 3 Decided, 0 not owed.
@@ -204,11 +209,11 @@ mod tests {
         assert!(Basis::Measured.debts().is_empty());
     }
 
-    /// What a record costs: a set is eight words, so an accuracy record is ten.
+    /// What a record costs: a set is twelve words, so an accuracy record is fourteen.
     #[test]
-    fn a_record_is_ten_words() {
-        assert_eq!(size_of::<Debts>(), 64);
-        assert_eq!(size_of::<Basis>(), 72);
-        assert_eq!(size_of::<super::super::Recorded>(), 80);
+    fn a_record_is_fourteen_words() {
+        assert_eq!(size_of::<Debts>(), 96);
+        assert_eq!(size_of::<Basis>(), 104);
+        assert_eq!(size_of::<super::super::Recorded>(), 112);
     }
 }

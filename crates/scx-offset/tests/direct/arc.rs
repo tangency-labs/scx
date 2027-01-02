@@ -4,6 +4,8 @@
 use super::*;
 use scx_blend::Chamfer;
 use scx_brep::op::{Proofs, Settings};
+use scx_local::{LocalError, LocalRefusal, MoveRefusal};
+use scx_offset::PastEnd;
 
 const R: f64 = 2.;
 const SIDE: f64 = 20.;
@@ -208,13 +210,17 @@ fn a_bevel_passes_a_post_only_where_it_stands_clear() {
         let (back, _) = go(&there, face, stroke(to, 1., 1.), cx);
         assert!((valid(&back, cx) - left(1., 1.) - over).abs() < 1e-6);
     }
-    // Up to the round the post stays whole and stands out over the bevel.
+    // Up to the round the post stays whole and stands out over the bevel, which goes on under it on the plane of the top:
+    // that is where it stops, and where the next face takes over too.
     let near = post(1.25, 1., cx);
     let id = bevel(&near, out(1.));
     for to in [1.5, 2.] {
-        let (there, _) = go(&near, id, stroke(1., to, 1.), cx);
-        let v = valid(&there, cx);
-        assert!((v - left(to, 1.) - over).abs() < 1e-6, "{to}: {v}");
+        let by = Motion::Offset(mm(stroke(1., to, 1.)));
+        for past in [PastEnd::AsBefore, PastEnd::CutThrough, PastEnd::Stop] {
+            let made = direct::move_faces_with(&near, &[id], by, past, cx).unwrap();
+            let v = valid(&made.body, cx);
+            assert!((v - left(to, 1.) - over).abs() < 1e-6, "{past:?} {to}: {v}");
+        }
     }
     let refused = |b: &Brep, d: f64, cx: &mut Cx<'_>| {
         let id = bevel(b, out(1.));
@@ -244,9 +250,27 @@ fn a_bevel_passes_a_post_only_where_it_stands_clear() {
     // One that stands in the bevel, which comes back to x = 1.5 at the top, stands in it still by
     // its first 0.25: with that prism under it, the union of the two (PF9058, refused before).
     let near = post(1.25, 2.5, cx);
-    let (there, _) = go(&near, bevel(&near, out(1.)), stroke(2.5, 1.5, 1.), cx);
+    // So it is for a saved feature, and where the bevel cuts through to the post's front. To stop on the plane of the top, which
+    // ends at the post, would leave a groove before the post; that isn't built, and the refusal names the other choice.
+    let id = bevel(&near, out(1.));
+    let by = Motion::Offset(mm(stroke(2.5, 1.5, 1.)));
     let under = 0.5 * 0.25 * 0.25 * 4.;
-    assert!((valid(&there, cx) - left(1.5, 1.) - over - under).abs() < 1e-6);
+    for past in [PastEnd::AsBefore, PastEnd::CutThrough] {
+        let made = direct::move_faces_with(&near, &[id], by, past, cx).unwrap();
+        let v = valid(&made.body, cx);
+        assert!(
+            (v - left(1.5, 1.) - over - under).abs() < 1e-6,
+            "{past:?}: {v}"
+        );
+    }
+    let e = direct::move_faces_with(&near, &[id], by, PastEnd::Stop, cx).unwrap_err();
+    let named = matches!(
+        &e,
+        scx_offset::OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+            MoveRefusal::PastFold { face, way: PastEnd::Stop, .. }
+        ))) if *face == id
+    );
+    assert!(named && e.to_string().contains("cut through"), "{e}");
 }
 
 /// A tab on the round stands outside it, yet behind the planes of the block's faces. Past the

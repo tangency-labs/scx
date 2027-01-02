@@ -37,6 +37,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::invert::Inversion;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -51,9 +52,7 @@ mod edge_on;
 use crate::clip::Omissions;
 use crate::error::HlrError;
 use crate::outline::{Faces, net_owed};
-use crate::project::{
-    Drawn, Lens, NoImage, Piece, chorded, finer, flush, hull, meet, point_segment, segment_gap,
-};
+use crate::project::{Drawn, Lens, NoImage, Piece, chorded, finer, flush, hull, meet, segment_gap};
 use crate::scene::Scene;
 use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body_omitting, rims};
 use crate::tolerance::{ROUNDING, Tolerances};
@@ -577,10 +576,10 @@ fn coincide(a: &Piece, b: &Piece, pad: f64) -> bool {
     else {
         return false;
     };
-    point_segment(a0, b0, b1) <= pad
-        && point_segment(a1, b0, b1) <= pad
-        && point_segment(b0, a0, a1) <= pad
-        && point_segment(b1, a0, a1) <= pad
+    distance_to_segment_2d(a0, b0, b1) <= pad
+        && distance_to_segment_2d(a1, b0, b1) <= pad
+        && distance_to_segment_2d(b0, a0, a1) <= pad
+        && distance_to_segment_2d(b1, a0, a1) <= pad
 }
 
 /// More crossings than this between two curves are collapsed to the outermost when the

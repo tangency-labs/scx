@@ -5,12 +5,13 @@
 use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend, blend_with};
 use scx_brep::{
     Brep, Document, EdgeId,
-    op::{PlainCx, Scratch},
+    op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind},
 };
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::{
     budget::{Budget, Stop},
+    cert::Proofs,
     frame::Frame,
     units::Length,
     vector2d::Point2,
@@ -568,4 +569,96 @@ fn a_local_corner_preserves_the_other_loops_of_a_perforated_cap() {
     let sharp = round(&b, vec![edge(&b, a, p(0., 0., 20.))], 4.);
     check(&result, &round(&sharp, outer(&sharp), 2.));
     assert_eq!(result.changed_since(&rim).unwrap().faces.len(), 8);
+}
+
+/// A corner by `r`, picked with its arcs, with the proofs taken by samples. The roll on the
+/// corner cut out owes some then: they are told of the result, and it is the body the proved
+/// call builds.
+fn sampled_as_proved(case: &str, rim: &Brep, picks: &[EdgeId], r: f64) {
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..Default::default()
+    };
+    let d = Document::default();
+    let run = |proofs| {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        blend_with(rim, &[ask(picks.to_vec(), r)], &opts, &mut cx)
+            .unwrap_or_else(|e| panic!("{case} by {r}, {proofs:?}: {e:?}"))
+            .done
+    };
+    let proved = run(Proofs::Prove);
+    assert!(
+        proved.report.is_clean(),
+        "{case} by {r}: {:?}",
+        proved.report
+    );
+    let sampled = run(Proofs::Sample);
+    check(&sampled.body, &proved.body);
+    let said = &sampled.report;
+    assert!(!said.warnings.is_empty(), "{case} by {r}");
+    assert!(
+        said.skipped.is_empty()
+            && said.raised.is_empty()
+            && said.warnings.iter().all(|w| matches!(
+                w.kind,
+                WarningKind::Decided { .. } | WarningKind::Sampled { .. }
+            )),
+        "{case} by {r}: {said:?}"
+    );
+}
+
+#[test]
+fn a_corner_builds_alike_with_proofs_taken_by_samples() {
+    let p = Point3::new;
+    let d = Document::default();
+    let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let mitred = |b: &Brep, edges, r| {
+        let opts = BlendOptions {
+            turn: TurnChoice::Mitre,
+            ..Default::default()
+        };
+        blend_with(b, &[ask(edges, r)], &opts, &mut PlainCx::new().cx(&d))
+            .unwrap()
+            .done
+            .body
+    };
+    // outside corners, larger than the rim's round
+    let rim = mitred(&cube, top(&cube), 2.);
+    let picks = [
+        edge(&rim, p(0., 0., 0.), p(0., 0., 18.)),
+        edge(&rim, p(0., 0., 18.), p(2., 2., 20.)),
+    ];
+    for r in [3., 8.] {
+        sampled_as_proved("a cube's corner", &rim, &picks, r);
+    }
+    // an inside corner of a channel, and an outside one, on one rim and between two
+    let b = channel();
+    let upper = mitred(&b, top(&b), 2.);
+    let low = |b: &Brep| {
+        b.edges()
+            .filter(|e| e.start().point().z.abs() < 1e-6 && e.end().point().z.abs() < 1e-6)
+            .map(scx_brep::Edge::id)
+            .collect::<Vec<_>>()
+    };
+    let both = mitred(&upper, low(&upper), 1.);
+    for (case, at, s, least) in [("inside", 24., -1., 2.), ("outside", 0., 1., 3.)] {
+        let q = |o: f64, z| p(at + s * o, at + s * o, z);
+        let one = [
+            edge(&upper, q(0., 0.), q(0., 18.)),
+            edge(&upper, q(0., 18.), q(2., 20.)),
+        ];
+        let two = [
+            edge(&both, q(0., 1.), q(0., 18.)),
+            edge(&both, q(0., 18.), q(2., 20.)),
+            edge(&both, q(0., 1.), q(1., 0.)),
+        ];
+        for r in [least, 6.] {
+            sampled_as_proved(&format!("{case}, one rim"), &upper, &one, r);
+            sampled_as_proved(&format!("{case}, two rims"), &both, &two, r);
+        }
+    }
 }

@@ -72,11 +72,7 @@ fn max_clearance(loops: &[Vec<Point2>]) -> f64 {
         }
         sides
             .iter()
-            .map(|(a, b)| {
-                let ab = *b - *a;
-                let t = ((p - *a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
-                p.distance(*a + ab * t)
-            })
+            .map(|&(a, b)| scx_num::line::distance_to_segment_2d(p, a, b))
             .fold(f64::INFINITY, f64::min)
     };
     let size = hi - lo;

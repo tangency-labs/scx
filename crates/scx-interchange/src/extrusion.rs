@@ -231,6 +231,46 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_in_map_coordinates_meshes_as_it_does_at_the_origin() {
+        // Written 5500 km out and placed back to the origin; every number here is exact.
+        let (east, north) = (450_000_000.0, 5_500_000_000.0);
+        let square = |from: f64, to: f64| -> Vec<[f64; 2]> {
+            [[from, from], [to, from], [to, to], [from, to]]
+                .map(|[x, y]| [east + x, north + y])
+                .to_vec()
+        };
+        let turned = |mut ring: Vec<[f64; 2]>| {
+            ring.reverse();
+            ring
+        };
+        let frame = Placement {
+            origin: Point3::new(-east, -north, 0.0),
+            ..Placement::default()
+        };
+        let (plate, hole) = (square(0.0, 200.0), square(95.0, 105.0));
+        let cases = [
+            (plate.clone(), vec![hole.clone()], 39_900.0),
+            (plate, vec![turned(hole.clone())], 39_900.0),
+            (hole.clone(), vec![], 100.0),
+            (turned(hole), vec![], 100.0),
+        ];
+        for (profile, holes, area) in &cases {
+            let extrusion = ProfileExtrusion {
+                profile,
+                holes,
+                analytic_rings: &[],
+                depth_mm: 8.0,
+                direction: Vec3::Z,
+                placement: &frame,
+            };
+            let mesh = extrusion.to_mesh().unwrap();
+            assert!(mesh.is_closed(), "{profile:?} less {holes:?}");
+            assert!((mesh.volume_mm3() - area * 8.0).abs() < 1e-6);
+            assert_eq!(extrusion.volume_mm3(), Ok(area * 8.0));
+        }
+    }
+
+    #[test]
     fn a_sweep_with_no_direction_is_refused() {
         let frame = Placement::default();
         let flat = ProfileExtrusion {

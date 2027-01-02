@@ -24,7 +24,7 @@
 //! | `FlatFace::{moved, mirrored, bound}` | the same |
 //! | `develop_face`, `flat_edge`, `straight`, `closed` | [`develop_face`] and private helpers; the chart's `segment` is `iso_segment` here, its `point_bound` [`FaceChart::point_bound`] |
 //! | `develop_certified_face` | [`develop_certified_face`], refusing with [`WalkRefusal`] |
-//! | `same_image` and `reversed_edge`, `end_samples`, `over_disc`, `arcs_agree`, `arc_against_line`, `control_samples`, `compare`, `dist_to_segment`, `same_knots`, `against_line` | [`same_image`] and private helpers of the same names; `is_line` is a match |
+//! | `same_image` and `reversed_edge`, `end_samples`, `over_disc`, `arcs_agree`, `arc_against_line`, `control_samples`, `compare`, `dist_to_segment`, `same_knots`, `against_line` | [`same_image`] and private helpers of the same names; `is_line` is a match, `dist_to_segment` is `scx_num::line::nearest_on_segment_2d` |
 //! | `flip`, `flip_vec`, `grow`, `control_growth`, `grow_vector`, `mirror_seg`, `mirror_curve`, `flat_ends`, `clamped` | private helpers; `flat_ends` is [`FlatEdge::ends`], `clamped` is [`KnotVector::is_clamped`](scx_nurbs::KnotVector::is_clamped) |
 //! | `spiral::develop_cone_edge` (a cone's non-iso pcurve as Hermite spans) | `straight_spans` for a straight pcurve on a cylinder or a cone, in closed form over the arcs angle (PF1873); any other pcurve through `spline_edge` |
 //! | `no_image`, `apart` (`SolidError` builders) | [`FaceRefusal::NoExactImage`], [`FaceRefusal::ImagesApart`] |
@@ -1517,18 +1517,6 @@ fn compare(
     Ok(())
 }
 
-/// The distance of `q` from the segment `[a, b]`, and the segment's point nearest it.
-fn dist_to_segment(q: Point2, a: Point2, b: Point2) -> (f64, Point2) {
-    let d = b - a;
-    let l2 = d.dot(d);
-    if l2.is_nan() || l2 <= 0.0 {
-        return ((q - a).length(), a);
-    }
-    let s = ((q - a).dot(d) / l2).clamp(0.0, 1.0);
-    let foot = a + d * s;
-    ((q - foot).length(), foot)
-}
-
 /// Two curves lie on one knot vector (to the bit), with as many controls and, rational, equal
 /// positive weights.
 fn same_knots(a: &NurbsCurve<2>, b: &NurbsCurve<2>) -> Result<(), FaceRefusal> {
@@ -1567,7 +1555,8 @@ fn against_line(
     let ([a, b], [ea, eb]) = line.ends()?;
     let line_bound = ea.max(eb);
     for (q, own) in control_samples(c)? {
-        let (gap, foot) = dist_to_segment(q, a, b);
+        let (foot, _) = scx_num::line::nearest_on_segment_2d(q, a, b);
+        let gap = q.distance(foot);
         // The projection's five roundings, the foot's two and the distance's two.
         let allowed =
             own + line_bound + uc.at(q) + ul.at(foot) + gamma(9) * (l1(q) + 2.0 * (l1(a) + l1(b)));

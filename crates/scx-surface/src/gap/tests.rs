@@ -3500,9 +3500,8 @@ mod self_chart {
         );
     }
 
-    /// A torus bound composes forms of degree `4p`, which the composed forms' size caps: a
-    /// curve of degree 11 is never bounded however it is halved, so the Bezier search is not
-    /// chosen for it (the field search decides it), while degree 10 is.
+    /// A torus bound composes forms of degree `4p`, which is capped: the Bezier search is not
+    /// chosen for a curve of degree 11 (the field search decides it), while degree 10 is.
     #[test]
     fn a_torus_edge_too_high_a_degree_to_bound_is_left_to_the_field_search() {
         use scx_nurbs::{KnotVector, NurbsCurve};

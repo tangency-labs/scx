@@ -583,9 +583,20 @@ impl PointPath {
     /// [`PathCause::BadPoint`] for a point not finite (the length test would drop the lines
     /// beside it and leave a shorter path), [`PathCause::SplineNotFinite`].
     pub fn segs(&self) -> Result<Vec<PathSeg>, PathCause> {
+        Ok(self.numbered_segs()?.0)
+    }
+
+    /// [`PointPath::segs`], and for each segment the number of the piece of path it is of, counted
+    /// as [`PointPath::pieces`] counts them for the exact sweep (each line of a polyline, each piece
+    /// held exactly and each segment), a drawn spline as one however many spans it is made of.
+    pub(crate) fn numbered_segs(&self) -> Result<(Vec<PathSeg>, Vec<usize>), PathCause> {
         let mut out: Vec<PathSeg> = Vec::new();
+        let mut numbers: Vec<usize> = Vec::new();
         for piece in &self.pieces {
+            let next = numbers.last().map_or(0, |n| n + 1);
             if let Some(spans) = piece.spans()? {
+                let one = matches!(piece, PathPiece::Spline { .. });
+                numbers.extend((0..spans.len()).map(|i| if one { next } else { next + i }));
                 out.extend(spans);
                 continue;
             }
@@ -600,8 +611,9 @@ impl PointPath {
                 [a, b] if a.distance(*b) > MIN_LINE => Some(PathSeg::Line { a: *a, b: *b }),
                 _ => None,
             }));
+            numbers.extend(next..next + (out.len() - numbers.len()));
         }
-        Ok(out)
+        Ok((out, numbers))
     }
 }
 

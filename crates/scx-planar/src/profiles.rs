@@ -1021,14 +1021,7 @@ fn nearest_on(
         if piece.is_some_and(|q| q != pc) {
             continue;
         }
-        let d = v - u;
-        let len2 = d.dot(d);
-        let t = if len2 > 0.0 {
-            ((p - u).dot(d) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let q = u + d * t;
+        let (q, t) = scx_num::line::nearest_on_segment_2d(p, u, v);
         let gap = dist(p, q);
         if gap <= zone && best.is_none_or(|(g, ..)| gap < g) {
             best = Some((gap, pc, seg, s0 + t * (s1 - s0)));
@@ -1308,7 +1301,9 @@ fn split(p: [Point2; 4], t: f64) -> ([Point2; 4], [Point2; 4]) {
     ([p0, a, d, f], [f, e, c, p3])
 }
 
-/// The Bézier `p` between parameters `lo` and `hi`.
+/// The Bézier `p` between parameters `lo` and `hi`. Not `scx_nurbs::bezier::part`: by [`lerp`] a
+/// coordinate that two neighbours share stays as it is to the bit, so what is drawn square to an
+/// axis is cut square to it.
 fn cubic_part(p: [Point2; 4], lo: f64, hi: f64) -> [Point2; 4] {
     let head = if hi < 1.0 { split(p, hi).0 } else { p };
     if lo <= 0.0 || hi <= 0.0 {

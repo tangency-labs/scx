@@ -37,6 +37,7 @@ use scx_nurbs::Approach;
 
 use scx_surface::blend::Section;
 
+use crate::balance::{nested, swept};
 use crate::corner::{Cap, solve3_rows};
 use crate::flat::Halt;
 use crate::insert::{InsertError, MadeFace};
@@ -283,22 +284,30 @@ fn outward(t: [usize; 3], inner: usize, corners: &[Point3]) -> Option<[usize; 3]
 pub(crate) fn join(
     pieces: &[Piece],
     made: (Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>),
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
     let (mut body, mut changes, mut faces, mut corners) = made;
     for piece in pieces {
         cx.stop.check()?;
+        // a stop and a spent budget as themselves
+        let failed = |kind, cx: &Cx<'_>| {
+            if crate::carry_on::stops(kind) {
+                crate::carry_on::stopped(kind, cx)
+            } else {
+                InsertError::Corner {
+                    vertex: piece.vertex,
+                    kind: piece.kind,
+                }
+            }
+        };
         let rings: Vec<[usize; 3]> = piece.rings.iter().map(|(r, _)| *r).collect();
-        let tool =
-            scx_make::polyhedron(&piece.corners, &rings, cx).map_err(|_| InsertError::Corner {
-                vertex: piece.vertex,
-                kind: piece.kind,
-            })?;
-        let done =
-            boolean(&body, &tool.body, BooleanOp::Union, cx).map_err(|_| InsertError::Corner {
-                vertex: piece.vertex,
-                kind: piece.kind,
-            })?;
+        let tool = swept(budget, cx, |cx| {
+            scx_make::polyhedron(&piece.corners, &rings, cx).map_err(|e| failed(e.kind(), cx))
+        })?;
+        let done = nested(budget, cx, |cx| {
+            boolean(&body, &tool.body, BooleanOp::Union, cx).map_err(|e| failed(e.kind(), cx))
+        })?;
         // the made faces carried through the union
         let mut next: Vec<MadeFace> = Vec::with_capacity(faces.len());
         for m in &faces {

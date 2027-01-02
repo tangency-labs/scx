@@ -414,7 +414,9 @@ pub(super) fn recut(
         |cx| match request {
             Request::Motion(by) => {
                 let picks = with.iter().map(|(i, _)| *i).collect::<Vec<_>>();
-                scx_local::move_faces(&base.body, &picks, by, cx).map_err(OffsetError::Local)
+                // A step of the move, which has its own word on the ends it passes.
+                scx_local::move_faces_with(&base.body, &picks, by, scx_local::PastEnd::AsBefore, cx)
+                    .map_err(OffsetError::Local)
             }
             Request::Supports(_) => scx_local::replace_faces(&base.body, &with, cx)
                 .map(Done::kind)

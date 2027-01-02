@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: the analytic curves as plain data (research 63 §3).
 
-**Layer:** 2 · **Path:** `scx_curve` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 680 (680 with a doc comment)
+**Layer:** 2 · **Path:** `scx_curve` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 681 (681 with a doc comment)
 
 ### Entry-point functions
 
@@ -52,6 +52,7 @@
 | `scx_curve::cubic_chord_bound` | `fn cubic_chord_bound([a, c, d, b]: [Point3; 4]) -> f64` | [cubic.rs](../../crates/scx-curve/src/cubic.rs) | A bound on the distance of the whole cubic Bézier curve through `points` from the finite segment between its ends: the larger distance of its two inner control points from that segment (the convex hull property). |
 | `scx_curve::cubic_pieces` | `fn cubic_pieces(points: [Point3; 4], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<CubicPiece>>` | [cubic.rs](../../crates/scx-curve/src/cubic.rs) | The cubic Bézier curve through `points` on `[0, 1]` as pieces the model can keep, in order from its start (the pin's `cubic_pieces`, #16190): the whole curve unless `cubic_standing` refuses it. |
 | `scx_curve::cubic_standing` | `fn cubic_standing(points: [Point3; 4], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<CubicStanding>` | [cubic.rs](../../crates/scx-curve/src/cubic.rs) | What the cubic Bézier curve through `points` on `[0, 1]` stands as: its chord where `cubic_chord_bound` is at most the zone of `res`, else `CubicStanding::Curve` or `CubicStanding::Refused` as `check_cubic` passes or fails it (the pin's `classify_cubic`). |
+| `scx_curve::curve_radius_tol` | `fn curve_radius_tol(c: &NurbsCurve<3>) -> f64` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | Test 14's radius tolerance for the whole curve `c`, its size as the test measures it: `bounded_radius_tol`. It walks the control points and is not paid for. |
 | `scx_curve::datum::beside` | `fn beside(c: &Curve, over: Extent1d, p: Point3, nearest: f64, tol: &Tolerances) -> Result<Option<Beside>>` | [datum.rs](../../crates/scx-curve/src/datum.rs) | How the line or the circle `c` is over `over` runs beside `p`, taken whole: past the ends of the piece over `over`, which lies `nearest` from `p`. |
 | `scx_curve::datum::circle_of` | `fn circle_of(c: &Curve) -> Result<CircleDatum>` | [datum.rs](../../crates/scx-curve/src/datum.rs) | The circle of a curve: a circle is its circle, exact (its frame's origin, its axis turned by its sense, and its radius). |
 | `scx_curve::datum::line_of` | `fn line_of(c: &Curve, over: Extent1d, tol: &Tolerances) -> Result<Line>` | [datum.rs](../../crates/scx-curve/src/datum.rs) | The line of a curve over `over`, certified within the linear tolerance by `Curve::line_within`, the one line test of a curve. |
@@ -845,6 +846,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_curve::cubic_chord_bound` | `cubic_chord_bound` | [cubic.rs](../../crates/scx-curve/src/cubic.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::cubic_pieces` | `cubic_pieces` | [cubic.rs](../../crates/scx-curve/src/cubic.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::cubic_standing` | `cubic_standing` | [cubic.rs](../../crates/scx-curve/src/cubic.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
+| `scx_curve::curve_radius_tol` | `curve_radius_tol` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::enclosure_units` | `enclosure_units` | [property.rs](../../crates/scx-curve/src/property.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::exact_zero_leg` | `exact_zero_leg` | [curve.rs](../../crates/scx-curve/src/curve.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::fair_hermite` | `fair_hermite` | [blend.rs](../../crates/scx-curve/src/blend.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |

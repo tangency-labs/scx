@@ -23,10 +23,10 @@ use scx_surface::blend::Section;
 
 use crate::sc::{block, cut, cylinder, edge_at, frame, mm, sound, union, vol, with_cx};
 
-const TOP: [f64; 3] = [0.0, 10.0, 20.0];
-const BOTTOM: [f64; 3] = [0.0, 10.0, 0.0];
+pub const TOP: [f64; 3] = [0.0, 10.0, 20.0];
+pub const BOTTOM: [f64; 3] = [0.0, 10.0, 0.0];
 
-fn rounded(b: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs) -> Result<Brep, String> {
+pub fn rounded(b: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs) -> Result<Brep, String> {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -43,7 +43,7 @@ fn rounded(b: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs) -> Result<Brep,
 
 /// The post at `x`, its seam at `seam` degrees from x, with a boss of radius `b` on it whose foot is
 /// rounded `f`.
-fn post(x: f64, seam: f64, [b, f]: [f64; 2]) -> Brep {
+pub fn post(x: f64, seam: f64, [b, f]: [f64; 2]) -> Brep {
     let (s, c) = fmath::sin_cos(seam.to_radians());
     let at = frame([x, 0.0, 0.0], [0.0, 0.0, 1.0], [c, s, 0.0]);
     let bare = with_cx(|cx| {
@@ -58,7 +58,7 @@ fn post(x: f64, seam: f64, [b, f]: [f64; 2]) -> Brep {
 }
 
 /// The boss, the round, and what one rim's round takes off.
-const CASES: [([f64; 2], f64, f64); 4] = [
+pub const CASES: [([f64; 2], f64, f64); 4] = [
     ([5.8, 4.0], 1.7, 36.640_037),
     ([5.8, 4.0], 2.0, 50.087_093),
     ([5.8, 4.0], 2.3, 65.429_684),

@@ -267,3 +267,24 @@ fn a_leaning_round_beyond_changes_nothing() {
         }
     }
 }
+
+/// Leaning 1e4, one search for a foot on the side takes some 160,000 units. The marches past the two
+/// end faces ask for the same few points, each searched for once: the round took 1,364,150 units when
+/// each time it was asked for was paid.
+#[test]
+fn a_leaning_side_is_searched_once_for_each_point() {
+    let body = leaning(&block(1.0), 1.0, 1e4).unwrap();
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(true);
+    let doc = Document::default();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![edge_at(&body, p(0.0, 0.0, 5.0))],
+        size: Size::Radius(mm(1.9)),
+        section: Section::Circle,
+    };
+    let work = blend(&body, &[ask], &mut cx).unwrap().done.report.work;
+    assert!(work < 600_000, "{work}");
+}

@@ -211,9 +211,7 @@ fn chamfers_go_on_past_a_groove_beside_the_slot() {
     go_on(SIZE);
 }
 
-/// The same with one distance along the part's faces and a shorter one down the slot's. Not beside a groove
-/// through the whole part that ends inside the chamfers: a thin wedge still stays on its far side there, a
-/// fault of its own that 0.5.0 has too.
+/// The same with one distance along the part's faces and a shorter one down the slot's (issue #3553).
 #[test]
 fn chamfers_of_two_distances_go_on_past_a_groove_too() {
     go_on([5.5, 3.5]);
@@ -226,10 +224,6 @@ fn go_on(size: [f64; 2]) {
         let made = chamfered(&plain, s, size, Proofs::Prove).unwrap();
         let cut = op(&plain, &made, BooleanOp::Subtract);
         for (what, boxes) in cuts() {
-            let through = ["end groove,", "top groove,"];
-            if size[0] != size[1] && through.iter().any(|t| what.starts_with(t)) {
-                continue;
-            }
             let part = boxes.iter().fold(plain.clone(), |p, b| {
                 op(&p, &block(at(s, *b)), BooleanOp::Subtract)
             });

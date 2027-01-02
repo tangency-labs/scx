@@ -56,11 +56,13 @@
 //!   decided before any sweep and named by a `CornerNotMitred` warning
 //!   ([`Section::mitre_misses_inner_circle`], PF3722). The route is decided before any run
 //!   is swept from the lead's part past the plane alone (past the plane square to it at the
-//!   joint and within the section's reach across it): where that meets the run's own other
-//!   pieces' sweep (a line's band on its own side of its two ends' planes, or an arc's
-//!   annulus sectors), every run of the sweep but
-//!   one swept by sides is cut by the plain boxes (main's answer, as it was, with no mitre
-//!   cut and so no warning), or refused `TightArc` where the hit is a turning arc's own. But
+//!   joint and within the section's reach across it), and from what the lead keeps up to the
+//!   mitre: where either meets the run's own sweep (a line's band on its own side of its two
+//!   ends' planes, or an arc's annulus sectors, its own arc's included), or where the
+//!   mitre's cut, kept to its own piece, leaves a part of the lead, the lead is swept alone
+//!   and cut by its cutter alone, and the run, ending square at that corner, by the mitre.
+//!   Only an arc of more than a half turn that turns out of the corner's plane is refused
+//!   `TightArc` there. And
 //!   where a run's two leads lie side by side past corners whose mitre is undefined, each
 //!   lead is swept alone, a part of its own cut by its cutter alone, and the run ends square
 //!   at both corners (PF3440, PF3954: the arc's two leads of the 295 degree sector cross in
@@ -154,6 +156,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Exhausted, Stop as Halt, Stopped};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -176,7 +179,7 @@ use super::walls::{self, CornerFaces, Profile, SweepFaces, crossing, reach};
 use super::within::{Within, part as part_of};
 use crate::Made;
 use crate::block::block;
-use crate::error::{Defect, MakeError, Refusal, Unsupported, region_union};
+use crate::error::{Defect, MakeError, Refusal, Unsupported, of_boolean, region_union};
 use crate::extrude::{Span, extrude};
 use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, corner_turn, frames};
 use crate::revolve::Wall;
@@ -1214,16 +1217,12 @@ fn apart_on_own_axes(a: &Box8, b: &Box8, zone: f64) -> bool {
         })
 }
 
-/// The box of `points`: its span on `x`, `y` and `z`.
+/// The box of `points`: its span on `x`, `y` and `z`, all of each axis where a point is not finite
+/// (never apart from another).
 fn bounds(points: &[Point3]) -> [[f64; 2]; 3] {
-    let mut b = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
-    for p in points {
-        for (span, v) in b.iter_mut().zip([p.x, p.y, p.z]) {
-            span[0] = span[0].min(v);
-            span[1] = span[1].max(v);
-        }
-    }
-    b
+    Extent3d::hull(points.iter().copied()).map_or([[f64::NEG_INFINITY, f64::INFINITY]; 3], |b| {
+        [b.x_interval(), b.y_interval(), b.z_interval()].map(|x| [x.min(), x.max()])
+    })
 }
 
 /// Whether the closed path of lines with corners at `at`, arriving and leaving each on the
@@ -1760,8 +1759,7 @@ impl Section<'_> {
     /// coming back near its own joint, the circular segment of 330 degrees with a section
     /// reaching to half a unit of the axis), the run's sweep holds those points twice, its
     /// lead's and its arc's, one body overlapping itself, which no cut by a tool can be made
-    /// on: [`FarEnd::Crosses`], the arc's radius at the joint and the section's reach towards
-    /// its axis, for the caller's `TightArc` (decided here, before any sweep).
+    /// on: the cutter is kept whole, for the lead is then swept alone ([`routed`]).
     ///
     /// # Errors
     ///
@@ -1913,11 +1911,7 @@ impl Section<'_> {
             .max(self.reach(m.at - dir * lead, -side));
         self.halted()?;
         if back - lift > self.zone {
-            let across = off - axis.as_vec() * off.dot(axis.as_vec());
-            let radius = across.length();
-            let reach = self.reach(m.at, -across / radius);
-            self.halted()?;
-            return Ok(FarEnd::Crosses { radius, reach });
+            return Ok(FarEnd::Whole);
         }
         let short = clipped(&c.cut, a, b, lift);
         if short.len() < 3 {
@@ -1938,9 +1932,6 @@ enum FarEnd {
     /// The cutter is kept short of the arc's far end: on the joint's side of the plane
     /// `a v + b n <= lift` in the cutter's `(v, n)` coordinates.
     Short { a: f64, b: f64, lift: f64 },
-    /// The lead itself reaches past the arc's far end into the arc's own sweep: the arc's
-    /// `radius` at the joint and the section's `reach` towards its axis (`TightArc`).
-    Crosses { radius: f64, reach: f64 },
 }
 
 /// A lead's cutter ([`Section::lead_cutter`]): in `frame` (`z` the corner's axis), the outline
@@ -3425,10 +3416,7 @@ fn whole_path(
 }
 
 fn joined(e: BooleanError) -> MakeError {
-    match e {
-        BooleanError::Cancelled => MakeError::Stopped(Stopped),
-        e => MakeError::Unsupported(Unsupported::CornerJoin(e)),
-    }
+    of_boolean(e, Unsupported::CornerJoin)
 }
 
 /// The plain sweep of `profile`, placed in `plane`, along `path`, a path [`takes`] takes
@@ -3573,9 +3561,9 @@ pub(crate) fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<Fa
     changes.faces.from_operand(operand, g).next()
 }
 
-/// The pieces, not yet cut at their corners (`meet`), of each run whose two leads are swept
+/// The pieces, not yet cut at their corners (`meet`), of each run a lead of which is swept
 /// alone (PF3954) and whose lines' mitres meet inside the section once the run ends square
-/// at both its cut corners ([`walls::mitres_meet`] on the run's own pieces, placed as the run
+/// at that corner ([`walls::mitres_meet`] on the run's own pieces, placed as the run
 /// carries the section): the walls would refuse such a run `MitresMeet`, so its lines are
 /// cut at their corners too (PF3073's route, PF3982: the sector's radii past 295 degrees,
 /// the mitre at the apex on the gap side reaching past their far ends).
@@ -3585,6 +3573,7 @@ pub(crate) fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<Fa
 /// A [`Defect`] when a station does not place or a corner has no bisector.
 fn square_meets(
     profile: &Region,
+    path: &Path,
     planned: &[Planned],
     prepared: &[Routed],
     meet: &[bool],
@@ -3592,14 +3581,31 @@ fn square_meets(
 ) -> Result<Vec<usize>, MakeError> {
     let mut out = Vec::new();
     for (p, r) in planned.iter().zip(prepared) {
-        let alone = r.leads_past.len() == 2 && r.leads_past.iter().all(|c| c.alone);
-        if !alone || p.given.len() < 2 {
+        let alone = r.alone(p).map(|a| a.is_some());
+        if alone == [false; 2] || p.given.len() < 2 {
             continue;
         }
+        // a run with one lead swept alone has the other still
+        let leads = [
+            p.start.cut.is_some() && !alone[0],
+            p.end.cut.is_some() && !alone[1],
+        ];
         let (a0, px, _) = p.start.at;
-        let frame = Frame::new(a0, p.start.tangent.as_vec(), px)
-            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-        let lines = walls::mitres_meet(profile, &frame, &p.core, res.zone().mm())?;
+        let frame = if leads[0] {
+            r.frame
+        } else {
+            Frame::new(a0, p.start.tangent.as_vec(), px)
+                .ok_or(MakeError::Defect(Defect::PlaneFrame))?
+        };
+        let led;
+        let route = if leads == [false; 2] {
+            &p.core
+        } else {
+            led = p.route(path, leads, res)?;
+            &led
+        };
+        let lines = walls::mitres_meet(profile, &frame, route, res.zone().mm())?;
+        let lines = lines.get(usize::from(leads[0])..).unwrap_or(&[]);
         for (k, &meets) in lines.iter().enumerate() {
             if let (true, Some(&i)) = (meets, p.pieces.get(k))
                 && !meet.get(i).copied().unwrap_or(false)
@@ -6073,6 +6079,19 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_num::budget::Budget;
+
+    /// A corner past every number leaves the box as wide as each axis, so no pair is passed as apart by it.
+    #[test]
+    fn a_corner_that_is_not_finite_is_apart_from_nothing() {
+        let far = Point3::new(f64::INFINITY, 1.0, 2.0);
+        for [lo, hi] in bounds(&[Point3::ORIGIN, far]) {
+            assert!(lo <= 0.0 && hi >= 2.0, "{lo} {hi}");
+        }
+        assert_eq!(
+            bounds(&[Point3::new(3.0, 1.0, 2.0), Point3::ORIGIN]),
+            [[0.0, 3.0], [0.0, 1.0], [0.0, 2.0]]
+        );
+    }
 
     /// The run that leaves a corner is found by asking one run, however many the path has: open paths,
     /// closed ones cut where they start, and closed ones whose last run goes on through the start.

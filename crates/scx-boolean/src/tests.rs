@@ -48,6 +48,7 @@ mod own_edge;
 mod own_net;
 mod rim_along_wall;
 mod rim_fold;
+mod rounded_period;
 mod runs_beside;
 mod sampled_span;
 pub(crate) mod seam_on_rim;

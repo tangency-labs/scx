@@ -67,7 +67,10 @@ use scx_brep::{
     Brep, EdgeId, Entity, FaceId, Origin, Origins,
     op::{Closure, Cx, Done},
 };
-use scx_local::{Goes, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
+use scx_local::{
+    EndsPassed, Goes, LocalRefusal, Motion, MoveOptions, MoveRefusal, Moved, PastEnd,
+    ReplaceRefusal,
+};
 use scx_num::{
     expansion::{Expansion, difference3, dot3, vec3},
     math::Affine,
@@ -121,9 +124,12 @@ mod window;
 /// exhaustion are reported to the caller.
 ///
 /// A face used up on the way, and an end asked for that is not reached, is said once for each
-/// event (`FaceUsedUp`, `EndedShort`, row `PF7500`). A face that a flat one went past and left
+/// event (`FaceUsedUp`, `EndedShort`, row `PF7500`). A flat face that goes past the end of one beside it stops there, and
+/// `StoppedAtEnd` names what stays ([`PastEnd::Stop`]). **To make a saved feature again that was made before there was a
+/// choice, call [`move_faces_with`] with [`PastEnd::AsBefore`]:** this function may give it another shape. A face that a flat one went past and left
 /// where it was is said too (`LeftStanding`, row `PF8520`), and so is one whose end it ran on past
-/// (`EndRunsOn`, row `PF10599`). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// (`EndRunsOn`, row `PF10599`), and a part of a face that went at once (`PartOfFaceGone`, row
+/// `PF13033`). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so. A point at which the body
 /// now touches itself alone is said last (`Pinched`, row `PF11185`).
 pub fn move_faces(
@@ -132,21 +138,43 @@ pub fn move_faces(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    move_faces_with(body, faces, by, PastEnd::Stop, cx)
+}
+
+/// [`move_faces`], a flat face that goes past the end of one beside it reaching there as far as the
+/// [`PastEnd`] of `options` says; its choice at a plate has no say here. A feature saves the choice with it; one saved before there was a choice is [`PastEnd::AsBefore`].
+///
+/// # Errors
+///
+/// As [`move_faces`], and [`MoveRefusal::PastFold`] where the cut through past an end
+/// ([`PastEnd::CutThrough`]) is not made.
+pub fn move_faces_with(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    options: impl Into<MoveOptions>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    let options = options.into();
     scx_local::with_sheet_filled(body, cx, OffsetError::Local, |body, cx| {
-        moved(body, faces, by, cx)
+        moved(body, faces, by, options, cx)
     })
 }
 
-/// [`move_faces`] of a body that says where its material is.
+/// [`move_faces_with`] of a body that says where its material is.
 fn moved(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
+    options: MoveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let request = Request::Motion(by);
+    let ask = |i| ask(body, faces, request, i);
+    let mut ends = EndsPassed::read(body, (faces.len(), ask), options.past_end, cx)
+        .map_err(OffsetError::of_read)?;
     let done = offset_noted(
-        edit(body, faces, request, &mut Vec::new(), cx)?,
+        edit_within(body, faces, request, &mut ends, cx)?,
         body,
         faces,
         by,
@@ -156,7 +184,7 @@ fn moved(
     let done = done.say_used_up(body, faces, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
-    said(done, body, faces, request, cx)
+    said(done, body, (faces, request), ends, cx)
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -199,6 +227,10 @@ pub fn delete_faces(
 /// replacement surface must agree with the corner rebuilt on the
 /// selected supports.
 ///
+/// A flat face that goes past the end of one beside it stops there ([`PastEnd::Stop`]). To make a saved
+/// feature again that was made before there was a choice, call [`replace_faces_with`] with
+/// [`PastEnd::AsBefore`].
+///
 /// A face that passes a second stop is refused on the operation's budget (row PF11267). The reading for
 /// `EndRunsOn` has a grant of its own, 20,000 units, which is outside the work reported; where it ends
 /// early `EndRunsOnUnread` says so.
@@ -211,15 +243,33 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    replace_faces_with(body, with, PastEnd::Stop, cx)
+}
+
+/// [`replace_faces`], a flat face that goes past the end of one beside it reaching there as far as the
+/// [`PastEnd`] of `options` says ([`move_faces_with`]).
+///
+/// # Errors
+///
+/// As [`move_faces_with`]. Repeated picks are rejected.
+pub fn replace_faces_with(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    options: impl Into<MoveOptions>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
     let ids: Vec<_> = with.iter().map(|(id, _)| *id).collect();
     let request = Request::Supports(with);
+    let ask = |i| ask(body, &ids, request, i);
+    let mut ends = EndsPassed::read(body, (ids.len(), ask), options.into().past_end, cx)
+        .map_err(OffsetError::of_read)?;
     let done =
-        crate::shells_meet::apart(body, edit(body, &ids, request, &mut Vec::new(), cx)?, cx)?;
+        crate::shells_meet::apart(body, edit_within(body, &ids, request, &mut ends, cx)?, cx)?;
     let done = crate::blends::no_foot_left(body, done, cx)?;
     let done = done.say_used_up(body, &ids, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
-    said(done, body, &ids, request, cx)
+    said(done, body, (&ids, request), ends, cx)
 }
 
 /// The faces `first` of `faces` edited by `request`, and then the others on what that makes
@@ -306,6 +356,42 @@ pub(crate) fn flats_out(
     edit(body, &ids, Request::Supports(&with), &mut Vec::new(), cx).map(Some)
 }
 
+/// The edit of `faces` by `request`, stopped at `ends` where it goes past any.
+fn edit_within(
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    ends: &mut EndsPassed,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    let make = |cx: &mut Cx<'_>| edit(body, faces, request, &mut Vec::new(), cx);
+    ends.settle(body, make, OffsetError::may_stop, cx)
+        .map_err(OffsetError::of_step)?
+}
+
+/// The face at `i` of `faces`, and where `request` takes it.
+fn ask(body: &Brep, faces: &[FaceId], request: Request<'_>, i: usize) -> Option<(FaceId, Goes)> {
+    match request {
+        Request::Motion(by) => {
+            let f = *faces.get(i)?;
+            let goes = |f| Goes::of(f, by);
+            Some((f, body.face(f).map_or(Goes::Somewhere, goes)))
+        }
+        Request::Supports(with) => with.get(i).map(|(f, to)| (*f, Goes::Onto(to.clone()))),
+    }
+}
+
+/// Where `request` takes each of `faces`.
+fn asked(body: &Brep, faces: &[FaceId], request: Request<'_>) -> Vec<(FaceId, Goes)> {
+    let n = match request {
+        Request::Motion(_) => faces.len(),
+        Request::Supports(with) => with.len(),
+    };
+    (0..n)
+        .filter_map(|i| ask(body, faces, request, i))
+        .collect()
+}
+
 /// `done`, the edit of `faces` by `request`, with the faces they went past and left standing
 /// said ([`scx_local::say_left_standing`]), those whose end they ran on past
 /// ([`scx_local::say_runs_on`]), and each point at which the body touches itself alone and `body`
@@ -313,19 +399,15 @@ pub(crate) fn flats_out(
 fn said(
     done: Done<Moved>,
     body: &Brep,
-    faces: &[FaceId],
-    request: Request<'_>,
+    (faces, request): (&[FaceId], Request<'_>),
+    ends: EndsPassed,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    let goes = |id: FaceId| match request {
-        Request::Motion(by) => body.face(id).map(|f| Goes::of(f, by)),
-        Request::Supports(with) => {
-            let to = with.iter().find(|w| w.0 == id);
-            to.map(|w| Goes::Onto(w.1.clone()))
-        }
-    };
-    let asks: Vec<_> = faces.iter().filter_map(|&f| Some((f, goes(f)?))).collect();
+    let asks = asked(body, faces, request);
+    // What stays has one word, and that a face was left standing goes first.
     let done = scx_local::say_left_standing(done, body, &asks, cx);
+    let done = ends.said(done);
+    let done = scx_local::say_part_gone(done, body, &asks, cx).map_err(OffsetError::of_read)?;
     let done = scx_local::say_runs_on(done, body, &asks, cx).map_err(OffsetError::of_read)?;
     Ok(done.say_pinched(&[body]))
 }
@@ -1583,32 +1665,61 @@ impl Prepared<'_> {
     /// As for [`move_faces`], a refusal [`prepare`] left to the motion among them. A failure
     /// leaves this preparation usable.
     pub fn apply(&self, by: Motion, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError> {
+        self.apply_with(by, PastEnd::Stop, cx)
+    }
+
+    /// [`Prepared::apply`], a flat face that goes past the end of one beside it reaching there as far as the
+    /// [`PastEnd`] of `options` says ([`move_faces_with`]). With chamfers named, or a mixed corner, that isn't read: the move
+    /// is made as [`PastEnd::AsBefore`] makes it, and the report names the faces as unread.
+    ///
+    /// # Errors
+    ///
+    /// As [`move_faces_with`].
+    pub fn apply_with(
+        &self,
+        by: Motion,
+        options: impl Into<MoveOptions>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<Moved>, OffsetError> {
+        let past = options.into().past_end;
         if cx.stop.is_set() {
             return Err(OffsetError::Stopped);
         }
         if self.body.resolution() != cx.doc.resolution() {
             return Err(OffsetError::OtherDocument);
         }
-        evaluate(cx, |cx| {
-            let mut noted = Vec::new();
-            let Some(aside) = &self.aside else {
-                return self.moved(self.body, by, &mut noted, cx);
-            };
-            let out = aside.back(self.body, scx_local::Offsetting::Faces, cx, |b, cx| {
-                self.moved(b, by, &mut noted, cx).map(Some)
-            })?;
-            aside.hold(noted, &mut Vec::new(), out, cx)
-        })
-        .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
-        .and_then(|done| crate::blends::no_foot_left(self.body, done, cx))
-        .and_then(|done| {
-            let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
-            let done = offset_noted(done, self.body, &self.faces, by);
-            let done = done.say_used_up(self.body, &picked, || {
-                cx.stop.check().map_err(|_| OffsetError::Stopped)
-            })?;
-            said(done, self.body, &picked, Request::Motion(by), cx)
-        })
+        let ask = |i| ask(self.body, &self.faces, Request::Motion(by), i);
+        let mut ends = EndsPassed::read(self.body, (self.faces.len(), ask), past, cx)
+            .map_err(OffsetError::of_read)?;
+        // The blends and corners made again go with the faces, and are set aside for the move.
+        if !self.chamfers.is_empty() || !self.corner.is_empty() {
+            ends = ends.or_not_read();
+        }
+        let make = |cx: &mut Cx<'_>| {
+            evaluate(cx, |cx| {
+                let mut noted = Vec::new();
+                let Some(aside) = &self.aside else {
+                    return self.moved(self.body, by, &mut noted, cx);
+                };
+                let out = aside.back(self.body, scx_local::Offsetting::Faces, cx, |b, cx| {
+                    self.moved(b, by, &mut noted, cx).map(Some)
+                })?;
+                aside.hold(noted, &mut Vec::new(), out, cx)
+            })
+        };
+        ends.settle(self.body, make, OffsetError::may_stop, cx)
+            .map_err(OffsetError::of_step)?
+            .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
+            .and_then(|done| crate::blends::no_foot_left(self.body, done, cx))
+            .and_then(|done| {
+                let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
+                let done = offset_noted(done, self.body, &self.faces, by);
+                let done = done.say_used_up(self.body, &picked, || {
+                    cx.stop.check().map_err(|_| OffsetError::Stopped)
+                })?;
+                let request = Request::Motion(by);
+                said(done, self.body, (&picked, request), ends, cx)
+            })
     }
 
     /// The move of `body`, the prepared one without the blends that came off first, what its walls

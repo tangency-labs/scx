@@ -294,6 +294,33 @@ fn a_plate_s_corner_arc_alone_past_its_thickness_builds_trimmed_at_its_bottom() 
     );
 }
 
+/// Each corner arc of the 1.1 plate rounded 1.09 alone, on the top and on the bottom, takes the same.
+/// The wall goes on over a smooth edge into a flat side at either end of the arc, which is no end face
+/// that cuts the round there (#2724).
+#[test]
+fn each_corner_arc_of_a_plate_alone_takes_the_same() {
+    let (h, r) = (1.1, 1.09);
+    let (plate, _) = rounded_plate(h);
+    let before = vol(&plate);
+    let (area, moment) = round_section(r, h);
+    let want = std::f64::consts::FRAC_PI_2 * (8.0 * area - moment);
+    for z in [0.0, h] {
+        let arcs = edges_where(&plate, |p| {
+            (p.z - z).abs() < 1e-9 && p.x.abs() >= 22.0 - 1e-9 && p.y.abs() >= 12.0 - 1e-9
+        });
+        assert_eq!(arcs.len(), 4);
+        for arc in arcs {
+            let made = with_cx(|cx| blend(&plate, &[round(vec![arc], r)], cx))
+                .unwrap_or_else(|e| panic!("{arc:?} at {z}: {e:?}"));
+            let took = before - vol(&made.done.body);
+            assert!(
+                (took - want).abs() <= 1e-9,
+                "{arc:?} at {z}: took {took}, want {want}"
+            );
+        }
+    }
+}
+
 /// The double-exponential (tanh-sinh) rule for `f` over `[a, b]`: exact to rounding for
 /// the integrands below, whose square-root ends it absorbs.
 fn tanh_sinh(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {

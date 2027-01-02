@@ -768,8 +768,8 @@ impl Seg {
     fn nearest(&self, p: Vec2) -> f64 {
         match *self {
             Self::Line { a, b } => {
-                let d = b - a;
-                ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0)
+                let [p, a, b] = [p, a, b].map(Vec2::to_point);
+                scx_num::line::nearest_on_segment_2d(p, a, b).1
             }
             Self::Arc { c, from, sweep, .. } => {
                 let q = p - c;

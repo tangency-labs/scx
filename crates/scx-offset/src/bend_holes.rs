@@ -56,6 +56,7 @@ use scx_make::{Made, MakeError, Span, Turn};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::expansion::{Expansion, difference3, dot3, vec3};
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -836,19 +837,8 @@ fn straight(body: &Brep, start: FaceId, along: Vec3, rd: Reads<'_>) -> Option<Ho
     // the material is outside: a step from the first wall out of it goes into the section
     let (p, n) = outward(body.face(start)?, |e| !ruling(e))?;
     let into = Point2::new(n.dot(frame.x().as_vec()), n.dot(frame.y().as_vec()));
-    let boxed = sides.iter().fold(
-        [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ],
-        |[x0, y0, x1, y1], (s, _)| {
-            let q = s.start();
-            [x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y)]
-        },
-    );
-    let half = 0.5 * fmath::hypot(boxed[2] - boxed[0], boxed[3] - boxed[1]).max(tol)
+    let boxed = Extent2d::hull(sides.iter().map(|(s, _)| s.start()))?;
+    let half = 0.5 * boxed.size().length().max(tol)
         + sides
             .iter()
             .filter_map(|(_, f)| match surface_of(body, *f.first()?, rd)? {

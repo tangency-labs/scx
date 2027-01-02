@@ -143,6 +143,7 @@ pub(crate) fn own(
         bodies_of: None,
         proofs,
         marks: Vec::new(),
+        on_wall: None,
     };
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
         b.vertices(budget, stop)?;

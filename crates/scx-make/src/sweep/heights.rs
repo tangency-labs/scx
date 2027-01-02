@@ -8,7 +8,7 @@
 //! edge each run one way, and [`Heights::holds`] says at which `e` all of a cell's heights are filled.
 
 use scx_num::fmath;
-use scx_num::vector2d::Vec2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{Region, Segment};
 
 use crate::error::MakeError;
@@ -235,6 +235,66 @@ impl Edge<'_> {
     }
 }
 
+/// A spline or a held conic seen from its start, its distance along x and its height along y; `None` for
+/// any other segment.
+fn in_place(seg: &Segment, across: Vec2, up: Vec2) -> Option<Segment> {
+    let seen = |p: &Point2, from: &Point2| {
+        let on = *p - *from;
+        Point2::new(on.dot(across), on.dot(up))
+    };
+    match seg {
+        Segment::Cubic { start, c1, c2, end } => {
+            let at = |p| seen(p, start);
+            Some(Segment::cubic(at(start), at(c1), at(c2), at(end)))
+        }
+        Segment::Bezier(b) => {
+            let from = b.controls().first()?;
+            let at: Vec<_> = b.controls().iter().map(|p| seen(p, from)).collect();
+            Segment::bezier(&at)
+        }
+        // one that bows by a hair is level at a slant too
+        Segment::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        } => {
+            let at = |p| seen(p, start);
+            Segment::rational(at(start), at(apex), at(end), *weight)
+        }
+        _ => None,
+    }
+}
+
+/// How the distance or the height runs along a part of a segment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Up,
+    Down,
+    /// It stays the same: it changes by no more than [`LEVEL`] of the part's length, and by no more than
+    /// the slack.
+    Level,
+    /// Not told.
+    Open,
+}
+
+/// The change along a part, of its length, that is none. An ordinary turn is cut much shorter than where
+/// it is this flat, and so stays where it is. Parts that are level add up to no more than this of their
+/// own length together, so an edge that takes them in strays from one way by no more than that.
+const LEVEL: f64 = 1e-9;
+
+impl Way {
+    /// How the two parts together run; `None` where they turn between them, or one is not told. Level
+    /// goes with either.
+    fn with(self, next: Self) -> Option<Self> {
+        match (self, next) {
+            (Self::Open, _) | (_, Self::Open) => None,
+            (Self::Level, w) | (w, Self::Level) => Some(w),
+            (a, b) => (a == b).then_some(a),
+        }
+    }
+}
+
 /// `seg` cut where its distance or its height turns back. What cannot be told apart from a turn is
 /// shorter than a hundredth of `zone`.
 fn one_way<'a>(
@@ -245,13 +305,25 @@ fn one_way<'a>(
     out: &mut Vec<Edge<'a>>,
     pay: Pay<'_>,
 ) -> Result<(), MakeError> {
+    // a spline by its distance and height: enclosed one after the other and then put together, a
+    // straight side at a slant has a height that changes both ways, however little it is cut to
+    pay(match seg {
+        Segment::Bezier(b) => b.controls().len(),
+        Segment::Cubic { .. } => 4,
+        Segment::Conic { .. } => 3,
+        _ => 0,
+    })?;
     let points = seg.points();
     let place = |s: f64| {
         let p = points.point(s);
         Vec2::new(p.x * across.x + p.y * across.y, p.x * up.x + p.y * up.y)
     };
-    // the sign a combination of two enclosed numbers has throughout, 0 for none
-    let sign = |v: [[f64; 2]; 2], by: Vec2| {
+    let turned = in_place(seg, across, up);
+    let (read, across, up) = turned.as_ref().map_or((seg, across, up), |t| {
+        (t, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0))
+    });
+    // between what a combination of two enclosed numbers stays
+    let within = |v: [[f64; 2]; 2], by: Vec2| {
         let term = |[lo, hi]: [f64; 2], k: f64| {
             if k < 0.0 {
                 [hi * k, lo * k]
@@ -260,21 +332,33 @@ fn one_way<'a>(
             }
         };
         let ([a, b], [c, d]) = (term(v[0], by.x), term(v[1], by.y));
-        i8::from(a + c > 0.0) - i8::from(b + d < 0.0)
+        [a + c, b + d]
     };
     // cut in two until each part runs one way, in order along the segment
-    let mut parts: Vec<([f64; 2], [i8; 2])> = Vec::new();
+    let mut parts: Vec<([f64; 2], [Way; 2])> = Vec::new();
     let mut left = vec![[0.0, 1.0]];
     while let Some([a, b]) = left.pop() {
         pay(1)?;
         let ways = if matches!(seg, Segment::Line { .. }) {
-            [1, 1]
+            [Way::Up; 2]
         } else {
-            let (p, v) = seg.enclose_over(a, b);
-            let v = [[v.x.lo, v.x.hi], [v.y.lo, v.y.hi]];
-            let ways = [sign(v, across), sign(v, up)];
+            let (p, v) = read.enclose_over(a, b);
             let size = fmath::hypot(p.x.hi - p.x.lo, p.y.hi - p.y.lo);
-            if ways.contains(&0) && size > zone * 1e-2 && b - a > 1e-12 {
+            let p = [[p.x.lo, p.x.hi], [p.y.lo, p.y.hi]];
+            let v = [[v.x.lo, v.x.hi], [v.y.lo, v.y.hi]];
+            let ways = [across, up].map(|by| {
+                let ([from, to], [low, high]) = (within(p, by), within(v, by));
+                if to - from <= (size * LEVEL).min(zone * 1e-3) {
+                    Way::Level
+                } else if low > 0.0 {
+                    Way::Up
+                } else if high < 0.0 {
+                    Way::Down
+                } else {
+                    Way::Open
+                }
+            });
+            if ways.contains(&Way::Open) && size > zone * 1e-2 && b - a > 1e-12 {
                 let mid = 0.5 * (a + b);
                 left.push([mid, b]);
                 left.push([a, mid]);
@@ -282,9 +366,12 @@ fn one_way<'a>(
             }
             ways
         };
-        match parts.last_mut() {
-            Some((on, w)) if *w == ways && !ways.contains(&0) => on[1] = b,
-            _ => parts.push(([a, b], ways)),
+        if let Some((on, w)) = parts.last_mut()
+            && let (Some(x), Some(y)) = (w[0].with(ways[0]), w[1].with(ways[1]))
+        {
+            (on[1], *w) = (b, [x, y]);
+        } else {
+            parts.push(([a, b], ways));
         }
     }
     for ([a, b], _) in parts {
@@ -312,7 +399,6 @@ mod tests {
     use super::*;
     use scx_num::frame::Sense;
     use scx_num::units::Resolution;
-    use scx_num::vector2d::Point2;
 
     fn filled(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, d: f64) -> Vec<Vec<[Limit; 2]>> {
         let r = Region::new(outer, holes, Resolution::default()).unwrap();
@@ -328,6 +414,116 @@ mod tests {
         (0..p.len())
             .map(|i| Segment::line(at(i), at(i + 1)))
             .collect()
+    }
+
+    /// How many parts `seg` is cut into that are longer than 1e-6, and how many were asked for.
+    fn parts(seg: &Segment, turn: f64) -> (usize, usize) {
+        let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+        let (across, up) = (Vec2::new(cos, sin), Vec2::new(-sin, cos));
+        let (mut out, mut asked) = (Vec::new(), 0);
+        let mut pay = |n: usize| {
+            asked += n;
+            assert!(asked < 10_000, "{seg:?} turned by {turn}");
+            Ok(())
+        };
+        one_way(seg, across, up, 1e-5, &mut out, &mut pay).unwrap();
+        let long = |e: &&Edge<'_>| (e.ends[1] - e.ends[0]).length() > 1e-6;
+        (out.iter().filter(long).count(), asked)
+    }
+
+    /// Sides drawn as splines, by how they stand to the path. A straight one of degree 4 is one part, level,
+    /// upright or at a slant, also where it bows by 5e-9, and where its points fall back along it: there
+    /// its distance grows at `4 (8 (1 - t)^3 - 12 t (1 - t)^2 + 21 t^2 (1 - t) + t^3)`, never under 4.
+    /// One of degree 9 that is `3 t^9` high leaves the level so late that its first stretch can't be told
+    /// from level, and never falls: one part. One that bows by 1e-6 turns once: two.
+    #[test]
+    fn a_side_drawn_as_a_spline_is_cut_where_it_turns() {
+        let side = |turn: f64, at: &[(f64, f64)]| {
+            let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+            let at = at
+                .iter()
+                .map(|&(x, y)| Point2::new(100.0 + x * cos - y * sin, 40.0 + x * sin + y * cos));
+            Segment::bezier(&at.collect::<Vec<_>>()).unwrap()
+        };
+        let bowed = |by: f64| [(0.0, 0.0), (1.0, 0.0), (4.0, by), (11.0, 0.0), (12.0, 0.0)];
+        let folded = [(0.0, 0.0), (8.0, 0.0), (4.0, 0.0), (11.0, 0.0), (12.0, 0.0)];
+        let late: Vec<_> = (0..10_u8)
+            .map(|k| (f64::from(k) * 12.0 / 9.0, if k == 9 { 3.0 } else { 0.0 }))
+            .collect();
+        let quarter = core::f64::consts::FRAC_PI_2;
+        for turn in [0.0, 0.3, core::f64::consts::FRAC_PI_4, 2.0] {
+            for (at, name) in [
+                (&bowed(0.0)[..], "straight"),
+                (&bowed(5e-9)[..], "bowed a little"),
+                (&folded[..], "folded"),
+                (&late[..], "late"),
+            ] {
+                assert_eq!(parts(&side(turn, at), turn).0, 1, "{name}, {turn}");
+            }
+            for at in [bowed(0.0), folded] {
+                assert_eq!(parts(&side(turn, &at), 0.0).0, 1, "slanted, {turn}");
+                let upright = parts(&side(turn, &at), turn - quarter);
+                assert_eq!(upright.0, 1, "upright, {turn}");
+            }
+            assert_eq!(parts(&side(turn, &bowed(1e-6)), turn).0, 2, "turns, {turn}");
+        }
+    }
+
+    /// A conic whose middle point is 1e-14 off its chord is one part however it stands, as is the same
+    /// side run backwards.
+    #[test]
+    fn a_straight_conic_is_one_part() {
+        for weight in [0.5, 0.999, 2.0] {
+            for turn in [0.3, 0.7, 1.1, 2.0, 2.9] {
+                let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+                let at = |x: f64, y: f64| Point2::new(31.0 + x * cos - y * sin, x * sin + y * cos);
+                let (a, m, b) = (at(0.0, 0.0), at(3.7, 1e-14), at(12.0, 0.0));
+                for (a, b) in [(a, b), (b, a)] {
+                    let side = Segment::rational(a, m, b, weight).unwrap();
+                    for stand in [turn, 0.0, turn - core::f64::consts::FRAC_PI_2] {
+                        let (n, asked) = parts(&side, stand);
+                        assert_eq!(n, 1, "{weight}, {turn}, {stand}");
+                        assert!(asked < 100, "{weight}, {turn}, {stand}: {asked}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// What is asked for is asked before it is done: every grant that is short stops there, and a side
+    /// of many points costs in proportion.
+    #[test]
+    fn reading_a_side_is_paid_for() {
+        let asked_for = |degree: u8, grant: usize| {
+            let n = f64::from(degree);
+            let at: Vec<_> = (0..=degree)
+                .map(|k| Point2::new(f64::from(k) * 12.0 / n, 5.0))
+                .collect();
+            let (mut out, mut asked) = (Vec::new(), 0);
+            let mut pay = |n: usize| {
+                asked += n;
+                if asked > grant {
+                    return Err(MakeError::Stopped(scx_num::budget::Stopped));
+                }
+                Ok(())
+            };
+            let side = Segment::bezier(&at).unwrap();
+            let (x, y) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+            let done = one_way(&side, x, y, 1e-5, &mut out, &mut pay).is_ok();
+            (done, asked)
+        };
+        for degree in [4, 8] {
+            // its points, and each part that is read
+            let (_, whole) = asked_for(degree, usize::MAX);
+            assert!(
+                (usize::from(degree) + 2..40).contains(&whole),
+                "{degree}: {whole}"
+            );
+            assert_eq!(asked_for(degree, whole), (true, whole));
+            for short in 0..whole {
+                assert!(!asked_for(degree, short).0, "{degree}, {short}");
+            }
+        }
     }
 
     /// A step: the lower half is filled to 6, the upper to 12. A hole: its own heights are filled on

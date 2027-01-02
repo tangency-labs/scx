@@ -59,14 +59,8 @@ fn dot(a: &V, b: &V) -> Ivl {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// `x` squared, never below zero.
-fn sq(x: Ivl) -> Ivl {
-    let m = Ivl::new(x.mig(), x.mag());
-    m * m
-}
-
 fn norm2(a: &V) -> Ivl {
-    sq(a[0]) + sq(a[1]) + sq(a[2])
+    a[0].square() + a[1].square() + a[2].square()
 }
 
 /// `a` less its part along the unit-ish `w` (`w` divided by its squared length).
@@ -78,7 +72,7 @@ fn perp(a: &V, w: &V) -> V {
 /// The range of `|q + t a|` over `t` in `[t0, t1]`.
 fn along(q: &V, a: &V, t: [f64; 2]) -> Option<Ivl> {
     let (aa, qa, qq) = (norm2(a), dot(q, a), norm2(q));
-    let at = |t: f64| aa * sq(Ivl::from(t)) + Ivl::from(2.0 * t) * qa + qq;
+    let at = |t: f64| aa * Ivl::from(t).square() + Ivl::from(2.0 * t) * qa + qq;
     let range = at(t[0]).hull(at(t[1]));
     if aa.lo <= 0.0 {
         // a direction that may vanish (a spine along the axis, up to rounding): `|q + t a|`
@@ -97,7 +91,7 @@ fn along(q: &V, a: &V, t: [f64; 2]) -> Option<Ivl> {
     // the vertex `-qa / aa`, where it may lie in the span: its value bounds the least
     let tv = Ivl::from(0.0) - qa / aa;
     let range = if tv.hi >= t[0] && tv.lo <= t[1] {
-        range.hull(qq - sq(qa) / aa)
+        range.hull(qq - qa.square() / aa)
     } else {
         range
     };
@@ -162,7 +156,7 @@ fn circle_clear(c: Point3, n: Vec3, rc: f64, s: &Surface, need: f64) -> bool {
         }
         Surface::Sphere(sp) => {
             let q = diff(c, sp.frame().origin());
-            let d2 = norm2(&q) + sq(rc);
+            let d2 = norm2(&q) + rc.square();
             let swing = Ivl::from(2.0) * rc * norm2(&perp(&q, &nn)).sqrt();
             let lo = (d2 - swing).lo.max(0.0);
             let d = Ivl::new(lo, (d2 + swing).hi).sqrt();
@@ -176,7 +170,7 @@ fn circle_clear(c: Point3, n: Vec3, rc: f64, s: &Surface, need: f64) -> bool {
             let wn = norm2(&w).sqrt();
             let nl = norm2(&nn).sqrt();
             let along_w = dot(&nn, &w) / (wn * nl);
-            let k2 = Ivl::from(1.0) - sq(along_w);
+            let k2 = Ivl::from(1.0) - along_w.square();
             let k2 = Ivl::new(k2.lo.max(0.0), k2.hi.min(1.0));
             let inner = rc * (Ivl::from(1.0) - k2).sqrt();
             let off_axis = norm2(&perp(&diff(c, f.origin()), &w)).sqrt();

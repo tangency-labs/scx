@@ -988,6 +988,7 @@ impl Setback {
         let ahead = [0.5 * (along - aside), 0.5 * (along + aside)];
         let corner = Vec2::new(ahead[0] * cos, -ahead[0] * sin);
         let long = end.length();
+        // (by `long` and not by `scx_num::line`: the triangle's other parts are made of it too)
         let foot = if long > 0.0 {
             end * (corner.dot(end) / (long * long)).clamp(0.0, 1.0)
         } else {

@@ -344,6 +344,19 @@ pub enum BooleanUnsupported {
         /// The wire edge.
         edge: EdgeId,
     },
+    /// Two pieces of one operand, solids or whole sheets, touch and share nothing there, and the boxes
+    /// of both meet the other operand's. Such an operand is taken a piece at a time; not yet in a cut,
+    /// an intersection or a split where a piece stands in a hollow of another, nor in a union with
+    /// sheets.
+    TouchingPieces {
+        /// The operand.
+        operand: Operand,
+        /// A face of each piece, not always the ones that touch.
+        faces: [FaceId; 2],
+        /// The internal error the operation ended in with the operand taken whole, which may have
+        /// another reason; `None` where a piece could not be put into the space it stands in.
+        cause: Option<BooleanDefect>,
+    },
     /// A face of a horn torus that the other operand cuts: its pole is one vertex with a
     /// collapsed edge at each end of the face's `v` range (two lobes meeting), and the cut
     /// face's trace keeps one collapsed edge per vertex. The trace would need the vertex's
@@ -665,6 +678,7 @@ impl BooleanError {
                 | BooleanUnsupported::HornPole { operand, .. }
                 | BooleanUnsupported::PoleBetweenFaces { operand, .. }
                 | BooleanUnsupported::WireTurns { operand, .. }
+                | BooleanUnsupported::TouchingPieces { operand, .. }
                 | BooleanUnsupported::PoleEdgeAlong { operand, .. }
                 | BooleanUnsupported::LoopSense { operand, .. }
                 | BooleanUnsupported::PlanarEdge { operand, .. },
@@ -768,6 +782,9 @@ impl BooleanError {
                 | BooleanUnsupported::WireTurns { operand, edge }
                 | BooleanUnsupported::PoleEdgeAlong { operand, edge, .. } => {
                     vec![(*operand, (*edge).into())]
+                }
+                BooleanUnsupported::TouchingPieces { operand, faces, .. } => {
+                    faces.iter().map(|f| (*operand, (*f).into())).collect()
                 }
                 BooleanUnsupported::PoleBetweenFaces { operand, vertex } => {
                     vec![(*operand, (*vertex).into())]
@@ -894,6 +911,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
             Self::Unsupported(BooleanUnsupported::PoleBetweenFaces { .. }) => "pole_between_faces",
             Self::Unsupported(BooleanUnsupported::WireTurns { .. }) => "wire_turns",
+            Self::Unsupported(BooleanUnsupported::TouchingPieces { .. }) => "touching_pieces",
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { .. }) => "pole_edge_along",
             Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
             Self::Exhausted { .. } => "exhausted",
@@ -962,6 +980,15 @@ impl BooleanError {
     /// The budget's exhaustion.
     pub(crate) const fn of_budget(e: Exhausted) -> Self {
         Self::Exhausted { limit: e.limit }
+    }
+
+    /// The error of a step on a part of an operation's budget, as the operation's: what runs out of
+    /// the part ran out of `limit`.
+    pub(crate) const fn of_limit(self, limit: u64) -> Self {
+        match self {
+            Self::Exhausted { .. } => Self::Exhausted { limit },
+            other => other,
+        }
     }
 }
 
@@ -1264,6 +1291,21 @@ impl fmt::Display for BooleanError {
                 "{operand}: {edge}: a wire that goes more than once round its closed curve is cut \
                  at a place it passes more than once"
             ),
+            Self::Unsupported(BooleanUnsupported::TouchingPieces {
+                operand,
+                faces: [a, b],
+                cause,
+            }) => {
+                write!(
+                    f,
+                    "{operand}: the piece with {a} and the piece with {b} touch without sharing \
+                     anything, and they cannot be worked on one at a time here"
+                )?;
+                match cause {
+                    Some(cause) => write!(f, " ({})", Self::Defect(cause)),
+                    None => Ok(()),
+                }
+            }
             Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
                 f,
                 "{operand}: {face}: a horn torus's face cut across its pole is not built yet"
@@ -1492,7 +1534,8 @@ impl scx_brep::Located for BooleanUnsupported {
             Self::Split(c0) => c0.loci(),
             Self::Interference(c0) => c0.loci(),
             Self::TouchUnshared { on, .. } => on.iter().flat_map(scx_brep::Located::loci).collect(),
-            Self::TouchSpread { faces }
+            Self::TouchingPieces { faces, .. }
+            | Self::TouchSpread { faces }
             | Self::TouchDepth { faces, .. }
             | Self::SectionBesidePole { faces }
             | Self::LoopNotClosed { faces }

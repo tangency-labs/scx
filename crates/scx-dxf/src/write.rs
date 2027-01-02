@@ -31,7 +31,7 @@ use core::fmt;
 
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::line::nearest_on_segment_2d;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{
@@ -666,7 +666,7 @@ fn point_dist(a: Point2, b: Point2) -> f64 {
 /// The distance from `p` to the segment `a`-`b`.
 fn dist_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let [p, a, b] = [p, a, b].map(Point2::from_array);
-    p.distance(nearest_on_segment_2d(p, a, b).0)
+    distance_to_segment_2d(p, a, b)
 }
 
 /// Whether `aim / 2` is coarse enough for coordinates of `scale` to be evaluated to it: it

@@ -30,6 +30,13 @@ pub enum Want {
     /// closes off with it is made material as for [`Want::Solid`], and each set of sheets that
     /// closes on its own, whatever else is left open.
     Closed,
+    /// As [`Want::Solid`], for a body that a file has as a solid and whose regions have to be made
+    /// from its faces: a saved one's again (`scx-import-sc`'s heal), and one whose faces an import
+    /// sews (`scx-step`'s, and `scx-cadir`'s through it; issue 3746). A hollow that touches the wall
+    /// it lies in, within the contact tolerance, is refused otherwise; here it is kept as the file has it, with a
+    /// [`HollowOnWall`](scx_brep::op::WarningKind::HollowOnWall) warning: a file that opened
+    /// goes on opening. No operation asks for this.
+    AsSaved,
 }
 
 /// A stitch has no items to skip: it finishes whole or fails. An edge it leaves open is

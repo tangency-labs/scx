@@ -216,6 +216,21 @@ fn over_the_ledge(r: f64, name: &str, d: f64) -> Option<f64> {
     }
 }
 
+/// What the front takes, drawn in by `d` under the plane of a chamfer: a prism up to the chamfer's end, and from there the
+/// wedge before the wall that turns in, both up to that plane. It rises from `low` at the front by `rise`.
+fn under_the_chamfer(kind: Kind, d: f64, turn: f64) -> f64 {
+    let (back, down) = match kind {
+        Kind::Equal(c) => (c, c),
+        Kind::Uneven(back, down) => (back, down),
+        Kind::Round(r) => (r, r),
+    };
+    let (low, rise) = (HIGH - down, down / back);
+    // The integrals of low + rise y, and of that times y, from 0 to d.
+    let level = low * d + rise * d * d / 2.0;
+    let wedge = low * d * d / 2.0 + rise * d * d * d / 3.0;
+    LONG * level + wedge / fmath::tan(turn)
+}
+
 /// A face moved, each of the plate's: the edge the blend is on grows, shrinks or shifts with it.
 #[test]
 fn a_blend_that_stopped_follows_each_face_moved() {
@@ -271,6 +286,17 @@ fn a_blend_that_stopped_follows_each_face_moved() {
                                 .ok_or_else(|| format!("{:?}", c.list))?;
                         } else {
                             against(&got, &want, cx)?;
+                        }
+                        // The front drawn in under the wall that turns in goes past the chamfer's end. It stops on the chamfer's
+                        // plane there, which bounds what stays over it.
+                        let past = name == "front" && d < 0.0 && turn > 0.0;
+                        if let (true, true, EndStyle::Square) = (stays, past, ends) {
+                            let v = vol(&b) - under_the_chamfer(kind, -d, turn);
+                            let off = vol(&got) - v;
+                            (off.abs() < 1e-7 && kept.len() == 2)
+                                .then_some(())
+                                .ok_or_else(|| format!("{off} off {v}, the blend is {kept:?}"))?;
+                            return Ok(());
                         }
                         let one = kept.len() == 1;
                         one.then_some(())

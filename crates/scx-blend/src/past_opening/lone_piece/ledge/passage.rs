@@ -340,11 +340,7 @@ impl Side {
             return Ok(false);
         };
         let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
-        let run = b - a;
-        Ok(ends.iter().all(|p| {
-            let t = ((*p - a).dot(run) / run.dot(run)).clamp(0.0, 1.0);
-            p.distance(a + run * t) + own < thin
-        }))
+        Ok((ends.iter()).all(|&p| scx_num::line::distance_to_segment(p, a, b) + own < thin))
     }
 }
 

@@ -21,8 +21,8 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    Left, SolidFault, StitchError, StitchRefusal, Stitched, Want, gather, sew, stitch,
-    stitch_within,
+    Left, NestingPending, SolidFault, StitchError, StitchRefusal, StitchUnsupported, Stitched,
+    Want, gather, sew, stitch, stitch_within,
 };
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
@@ -294,7 +294,16 @@ fn a_box_inside_another_flush_with_two_of_its_sides_is_no_cavity() {
     assert_eq!(got.report.left.len(), 4, "{:?}", got.report.left);
     assert_eq!(regions(&got.done.body), (0, 0));
     let refused = stitched(&refs(&sheets), Want::Solid, Proofs::Prove).unwrap_err();
-    assert!(crossing(&refused).is_some(), "{refused}");
+    // it touches the wall it lies in (issue #3746), and the face named is one of its own
+    let StitchError::Unsupported(StitchUnsupported::Nesting {
+        operand,
+        why: NestingPending::Touching,
+        ..
+    }) = &refused
+    else {
+        panic!("{refused}");
+    };
+    assert!(operand.index() >= 6, "{refused}");
     assert_eq!(got.report.flush.as_deref(), Some(&refused));
 }
 

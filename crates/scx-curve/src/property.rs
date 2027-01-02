@@ -54,6 +54,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ};
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::Approach;
 
 use crate::Curve;
@@ -385,7 +386,16 @@ impl Num for f64 {
             return (f64::NAN, false);
         }
         let a = <f64 as Trig>::atan2(y, x);
-        (if ccw && a < 0.0 { a + TAU } else { a }, false)
+        let a = if ccw {
+            if a < 0.0 { a + TAU } else { a }
+        } else if y == 0.0 {
+            wrap_angle(a)
+        } else {
+            // Only the cut itself is brought to pi. Just past it the angle may round to -pi, and
+            // that stays: the enclosure of such a point has no pi in it.
+            a
+        };
+        (a, false)
     }
 }
 
@@ -917,7 +927,8 @@ impl Search<'_> {
                 }
                 continue;
             };
-            if (t - guess).abs() <= EFF_ZERO {
+            // (a short piece's guesses are nearer than that to one another)
+            if (t - guess).abs() <= EFF_ZERO * (b - a).min(1.0) {
                 serendipities += 1;
             }
             found.push(t);
@@ -1082,7 +1093,21 @@ impl Curve {
         for w in cuts.windows(2) {
             let [a, b] = *w else { continue };
             charge(budget, stop)?;
-            let ends = s.sampled_piece(a, b, &mut out);
+            // A spline's piece is read as a curve of its own, from its start: far from the
+            // parameter 0 a short one holds few floats or none to read it at.
+            // perf: a copy of the piece's own points, beside some fifty readings of it
+            let ends = match self.piece_from(a, b) {
+                Some(piece) => {
+                    let from = out.len();
+                    let s = Search { curve: &piece, ..s };
+                    let ends = s.sampled_piece(0.0, b - a, &mut out);
+                    for t in out.iter_mut().skip(from) {
+                        *t = (a + *t).min(b);
+                    }
+                    ends
+                }
+                None => s.sampled_piece(a, b, &mut out),
+            };
             // row PF4333: `F` changing sign across the break between two pieces (a curvature
             // that jumps at a knot where the curve is only tangent-continuous) crosses zero
             // at the break; the guesses of either piece read only their own side, so the

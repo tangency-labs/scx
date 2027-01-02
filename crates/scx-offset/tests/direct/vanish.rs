@@ -5118,7 +5118,14 @@ fn a_floor_goes_on_from_the_resolution_past_a_shelfs_far_end() {
     let depth = 0.5 + 3.5 * 5. / 13. + zone;
     let mut offset = |b: &Brep, face: FaceId, by: f64, want: f64| {
         let asks = [(face, mm(-by))];
-        let r = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx).unwrap();
+        let r = scx_offset::offset_faces_with(
+            b,
+            &asks,
+            scx_offset::Join::Extend,
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         assert!((valid(&r.body, cx) - want).abs() < 1e-7, "{by}");
         (r.body.clone(), r.changes.faces.kept(face)[0])
     };
@@ -5126,6 +5133,31 @@ fn a_floor_goes_on_from_the_resolution_past_a_shelfs_far_end() {
     for on in [zone, 2e-4, 0.015] {
         offset(&first, next, on, whole - 100. * (depth + on));
     }
+    // To stop at the shelf's end isn't built for some of these: the spaces swept come to a defect there, and the refusal by
+    // name holds it.
+    let mut held = 0;
+    for (on, face, by) in [
+        (&b, floor, depth),
+        (&first, next, zone),
+        (&first, next, 2e-4),
+        (&first, next, 0.015),
+    ] {
+        let asks = [(face, mm(-by))];
+        let Err(e) = scx_offset::offset_faces(on, &asks, scx_offset::Join::Extend, cx) else {
+            continue;
+        };
+        let scx_offset::OffsetError::Local(scx_local::LocalError::Refused(
+            scx_local::LocalRefusal::Move(scx_local::MoveRefusal::PastFold { cause, .. }),
+        )) = &e
+        else {
+            panic!("{by}: {e:?}");
+        };
+        if let Some(cause) = cause {
+            held += 1;
+            assert!(e.to_string().contains(&format!(" ({cause})")), "{by}: {e}");
+        }
+    }
+    assert!(held > 0);
 }
 
 /// Steps of one to a few times the resolution beside the two tips of a shelf, on and back. Each was
@@ -5412,13 +5444,27 @@ fn a_floor_stops_on_either_side_of_where_the_sweep_cannot_be_read() {
         far + 1.05e-5,
         far + 1e-3,
     ] {
-        let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(-d)), cx).unwrap();
+        let made = direct::move_faces_with(
+            &b,
+            &[floor],
+            Motion::Offset(mm(-d)),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         let off = valid(&made.body, cx) - volume(d, 0.);
         assert!(off.abs() < 1e-7 * 3600., "{d}: {off:e}");
         let [on] = made.changes.faces.kept(floor)[..] else {
             panic!("{d}: the floor is one face")
         };
-        let made = direct::move_faces(&made.body, &[on], Motion::Offset(mm(-0.09)), cx).unwrap();
+        let made = direct::move_faces_with(
+            &made.body,
+            &[on],
+            Motion::Offset(mm(-0.09)),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         let off = valid(&made.body, cx) - volume(d + 0.09, 0.);
         assert!(off.abs() < 1e-7 * 3600., "{d} and on: {off:e}");
     }
@@ -5427,7 +5473,14 @@ fn a_floor_stops_on_either_side_of_where_the_sweep_cannot_be_read() {
     for d in [moved - 1.25e-5, moved + 1.25e-5, moved + 1., far] {
         for picks in [[floor, right], [right, floor]] {
             let asks = picks.map(|f| (f, mm(-d)));
-            let made = scx_offset::offset_faces(&b, &asks, scx_offset::Join::Extend, cx).unwrap();
+            let made = scx_offset::offset_faces_with(
+                &b,
+                &asks,
+                scx_offset::Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap();
             let off = valid(&made.body, cx) - volume(d, d);
             assert!(off.abs() < 1e-7 * 3600., "{d}: {off:e}");
         }

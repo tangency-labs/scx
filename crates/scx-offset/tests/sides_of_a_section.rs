@@ -7,13 +7,13 @@
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, PastEnd};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError, direct, offset_faces, offset_faces_with};
 
 const HIGH: f64 = 11.0;
 
@@ -114,17 +114,38 @@ fn placed(body: &Brep, pose: Pose) -> Brep {
 /// The body made, and each side said to run on past another.
 type Moved = Result<(Brep, Vec<(FaceId, FaceId)>), LocalError>;
 
-/// The sides `picks` moved out by `by`, by both operations, in either order, in both modes, with flat
-/// faces and with their NURBS images.
-fn moved(ring: &[[f64; 2]], picks: &[usize], by: f64, each: impl Fn(&str, &[FaceId], Moved)) {
-    posed(ring, picks, by, AS_DRAWN, each);
+/// Holds `made` to be a sound prism over `ring`.
+fn has(what: &str, made: &Brep, ring: &[[f64; 2]]) {
+    let check = with_cx(Proofs::Prove, |cx| {
+        scx_check::check(made, cx, Scope::Full).unwrap()
+    });
+    let solid = check.is_clean() && check.class == Class::Solid;
+    assert!(solid, "{what}: {check:?}");
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    let to = RelAccuracy::new(1e-11).unwrap();
+    let has = volume(made, to, &mut scratch, &mut budget, &Stop::new()).unwrap();
+    let off = has.value - HIGH * area(ring);
+    assert!(off.abs() < 1e-7, "{what}: {}", has.value);
+    assert_eq!(made.faces().len(), ring.len() + 2, "{what}");
 }
 
+/// The sides `picks` moved out by `by`, by both operations, in either order, in both modes, with flat
+/// faces and with their NURBS images, in `pose`.
 fn posed(
     ring: &[[f64; 2]],
     picks: &[usize],
     by: f64,
     pose: Pose,
+    each: impl Fn(&str, &[FaceId], Moved),
+) {
+    posed_past(ring, picks, by, (pose, PastEnd::default()), each);
+}
+
+fn posed_past(
+    ring: &[[f64; 2]],
+    picks: &[usize],
+    by: f64,
+    (pose, past): (Pose, PastEnd),
     each: impl Fn(&str, &[FaceId], Moved),
 ) {
     let (flat, sides) = prism(ring);
@@ -146,11 +167,11 @@ fn posed(
             for direct in [false, true] {
                 let made = with_cx(proofs, |cx| {
                     if direct {
-                        direct::move_faces(body, &ids, Motion::Offset(by), cx)
+                        direct::move_faces_with(body, &ids, Motion::Offset(by), past, cx)
                             .map(|d| (d.body, d.report.warnings))
                     } else {
                         let asks: Vec<_> = ids.iter().map(|&i| (i, by)).collect();
-                        offset_faces(body, &asks, Join::Extend, cx)
+                        offset_faces_with(body, &asks, Join::Extend, past, cx)
                             .map(|d| (d.body, d.report.warnings))
                     }
                 });
@@ -192,7 +213,19 @@ fn builds_posed(
     want: &[[f64; 2]],
     past: &[(usize, usize)],
 ) {
-    posed(ring, picks, by, pose, |what, sides, made| {
+    builds_past(ring, picks, by, (pose, PastEnd::default()), want, past);
+}
+
+fn builds_past(
+    ring: &[[f64; 2]],
+    picks: &[usize],
+    by: f64,
+    how: (Pose, PastEnd),
+    want: &[[f64; 2]],
+    past: &[(usize, usize)],
+) {
+    let pose = how.0;
+    posed_past(ring, picks, by, how, |what, sides, made| {
         let (made, mut said) = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
         let check = with_cx(Proofs::Prove, |cx| {
             scx_check::check(&made, cx, Scope::Full).unwrap()
@@ -220,7 +253,8 @@ fn builds_posed(
 
 /// Both risers out by 5.9. The lower one comes to stand 0.9 past the side x = 20, level with its tread, and
 /// the upper one runs down the slant, past the corner where the lower riser stood. Neither has gone past two faces. The
-/// upper one is said to run on past the slant.
+/// upper one is said to run on past the slant. So for a feature saved before a move stopped at the end; a new one ends
+/// level with the upper tread, over the slant.
 #[test]
 fn two_risers_each_past_one_face_are_built() {
     let want = [
@@ -233,7 +267,22 @@ fn two_risers_each_past_one_face_are_built() {
         [15.9, 13.],
         [0., 13.],
     ];
-    builds(&STAIR, &[3, 6], 5.9, &want, &[(6, 4)]);
+    let before = (AS_DRAWN, PastEnd::AsBefore);
+    builds_past(&STAIR, &[3, 6], 5.9, before, &want, &[(6, 4)]);
+    let stopped = [
+        [0., 0.],
+        [20., 0.],
+        [20., 5.],
+        [20.9, 5.],
+        [20.9, 5.05],
+        [13., 9.],
+        [15.9, 9.],
+        [15.9, 13.],
+        [0., 13.],
+    ];
+    posed(&STAIR, &[3, 6], 5.9, AS_DRAWN, |what, _, made| {
+        has(what, &made.unwrap().0, &stopped);
+    });
 }
 
 /// The lower tread up by 6 and the upper riser out by 6 meet in a plain step. The riser, the slant and the tread
@@ -252,11 +301,27 @@ fn a_tread_and_a_riser_that_meet_are_built() {
 }
 
 /// The top of an arm pushed down by 9, below the floor of the slot beside it, by itself and with the arm's outer side. It goes
-/// past the chamfer at the slot's foot and past the floor: refused, with the two named (D188).
+/// past the chamfer at the slot's foot and past the floor: refused, with the two named (D188), for a feature saved before a
+/// move stopped at the end. A new one ends on the plane of the slot's wall. With the side beside it in the same move that is not
+/// built: refused by name.
 #[test]
-fn an_arm_pushed_below_the_floor_beside_it_is_refused() {
+fn an_arm_pushed_below_the_floor_beside_it_ends_on_the_walls_plane() {
     for picks in [&[2][..], &[2, 1]] {
-        moved(&SLOT, picks, -9., |what, sides, made| {
+        let mut want = vec![[13.9, 3.], [15.5, 7.], [14.5, 6.], [8., 5.5], [6.5, 12.]];
+        want.extend([[0., 12.], [0., 0.]]);
+        want.extend([[24., 0.], [24., 3.]]);
+        posed(&SLOT, picks, -9., AS_DRAWN, |what, sides, made| {
+            if picks.len() > 1 {
+                let e = made.map(|_| ()).unwrap_err();
+                let named = matches!(e, LocalError::Refused(LocalRefusal::Move(MoveRefusal::PastFold { face, .. }))
+                    if face == sides[2]);
+                assert!(named, "{what}: {e:?}");
+                return;
+            }
+            has(what, &made.unwrap().0, &want);
+        });
+        let before = (AS_DRAWN, PastEnd::AsBefore);
+        posed_past(&SLOT, picks, -9., before, |what, sides, made| {
             let Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { faces }))) =
                 made
             else {
@@ -502,7 +567,14 @@ fn a_post_taken_in_is_not_gone_round() {
     let tread = level(5.);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let made = with_cx(proofs, |cx| {
-            offset_faces(&body, &[(tread, mm(6.))], Join::Extend, cx).unwrap()
+            offset_faces_with(
+                &body,
+                &[(tread, mm(6.))],
+                Join::Extend,
+                PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap()
         });
         let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
         let to = RelAccuracy::new(1e-9).unwrap();

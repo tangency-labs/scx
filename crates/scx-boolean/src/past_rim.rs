@@ -28,7 +28,7 @@ use crate::returning::rims_clear;
 const BLOCK: usize = 64;
 
 /// A span of an edge: the face, the parameters, and whether only sampled ([`Span::ranged`]).
-type Lain = (FaceId, Extent1d, bool);
+pub(crate) type Lain = (FaceId, Extent1d, bool);
 
 /// The contacts and spans of stage 2 by the edge they are of: read once, for the ends of spans that
 /// need them.
@@ -112,6 +112,13 @@ impl Places {
             }
         }
         Ok(false)
+    }
+
+    /// The faces `side`'s edge is recorded to lie on somewhere, and the contacts inside it, by their
+    /// place among stage 2's.
+    pub(crate) fn of_edge(&self, on: (Side, EdgeId)) -> (&[Lain], &[(f64, usize)]) {
+        let spans = self.spans.get(&on).map_or(&[][..], Vec::as_slice);
+        (spans, self.contacts.get(&on).map_or(&[][..], Vec::as_slice))
     }
 
     /// The touch the edge of `s`, along `curve` over `interval`, comes to on `face` past the end of `s`
@@ -392,30 +399,92 @@ pub(crate) fn stays_in(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
+    let about = about_rim(
+        ops,
+        (side, face),
+        (curve, [end, t]),
+        (g, t2),
+        [reach, within],
+        scanned,
+        budget,
+        stop,
+    )?;
+    let Some(About { d, e, near }) = about else {
+        return Ok(false);
+    };
+    let p = curve.point(end);
+
+    let apart = (square(cross(d, e)) * Ivl::from(4.0)).lo;
+    let turned = apart >= (square(d) * square(e)).hi;
+    // `foot` is the caller's, within `reach` of `p`; asked again, as the bound rests on it
+    let starts = chord(foot, p).hi <= round_up(reach);
+    let past = chord(curve.point(t), p).lo > round_up(2.0 * near);
+    Ok(turned && starts && past)
+}
+
+/// The way of an edge from a crossing of a face's rim to a touch inside the face, where that rim alone
+/// bounds the face about it ([`about_rim`]).
+pub(crate) struct About {
+    /// The edge's derivative over the way.
+    d: Vec3<Ivl>,
+    /// The rim's, over its piece about the crossing.
+    e: Vec3<Ivl>,
+    /// How far from the edge a point of the rim is that is the edge's foot on the face, and what the
+    /// ends of a closed rim stand apart there.
+    near: f64,
+}
+
+impl About {
+    /// Whether the edge and the rim's piece are proved at an angle: they cross once, and the rim parts
+    /// the ball about the way in two, one of them the face's.
+    pub(crate) fn crosses(&self) -> bool {
+        square(cross(self.d, self.e)).lo > 0.0
+    }
+}
+
+/// What bounds `face` about the way of an edge along `curve` from its parameter `end`, by the boundary
+/// edge `g` at `t2`, to `t`: the ball about the point at `end` that holds the way, wider by the
+/// coincidence, holds no other boundary edge of the face, seams aside, and no vertex but that of a closed
+/// `g`, and of `g` only the piece about `t2`. `None` where that is not proved.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
+#[expect(clippy::too_many_arguments, reason = "one place of one edge")]
+pub(crate) fn about_rim(
+    ops: Operands<'_>,
+    (side, face): (Side, Face<'_>),
+    (curve, [end, t]): (&Curve, [f64; 2]),
+    (g, t2): (Edge<'_>, f64),
+    [reach, within]: [f64; 2],
+    scanned: &mut Scanned,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<About>, BooleanError> {
     let EdgeShape::Curve {
         curve: rim,
         interval,
     } = g.shape()
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(way) = Extent1d::new(end.min(t), end.max(t)) else {
-        return Ok(false);
+        return Ok(None);
     };
     scanned.pass(g.fins().len(), budget)?;
     if g.fins().filter(|f| f.face == face.id()).count() != 1 {
-        return Ok(false);
+        return Ok(None);
     }
     let p = curve.point(end);
     let near = round_up(reach + within);
     let cut = cells(curve, [way.min(), way.max()]);
     let Some(d) = slope(curve, cut, budget, stop)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let long = (length(d) * (Ivl::from(way.max()) - Ivl::from(way.min()))).hi;
     let ball = round_up(long + near);
     if !ball.is_finite() {
-        return Ok(false);
+        return Ok(None);
     }
     if !rims_clear(
         ops,
@@ -426,7 +495,7 @@ pub(crate) fn stays_in(
         budget,
         stop,
     )? {
-        return Ok(false);
+        return Ok(None);
     }
 
     // of `g`: an open one's vertices, then all but the pieces about `t2`
@@ -435,18 +504,18 @@ pub(crate) fn stays_in(
     let closed = v0 == v1;
     for v in [v0, v1] {
         let Some(v) = ops.of(side).vertex(v) else {
-            return Ok(false);
+            return Ok(None);
         };
         let own = recorded(v.accuracy()).map_or(0.0, |a| a.length().mm());
         let aside = chord(v.point(), p).lo > round_up(ball + own);
         // a closed edge goes on over its vertex, which is a place of it where its record is no wider
         if !(aside || closed && own <= near) {
-            return Ok(false);
+            return Ok(None);
         }
     }
     let (lo, hi) = (interval.min(), interval.max());
     let Some(whole) = slope(rim, cells(rim, [lo, hi]), budget, stop)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let half = 2.0 * (clear + near) / length(whole).hi;
     let (from, to) = (t2 - half, t2 + half);
@@ -456,7 +525,7 @@ pub(crate) fn stays_in(
     let mut jump = 0.0;
     if closed && (from < lo || hi < to) {
         if to - from >= hi - lo {
-            return Ok(false);
+            return Ok(None);
         }
         jump = chord(rim.point(lo), rim.point(hi)).hi;
         let (piece, open) = if from < lo {
@@ -472,29 +541,18 @@ pub(crate) fn stays_in(
             continue;
         };
         if !apart(p, rim, [rest.min(), rest.max()], clear, budget, stop)? {
-            return Ok(false);
+            return Ok(None);
         }
     }
     if pieces.iter().any(|[a, b]| a >= b) {
-        return Ok(false);
+        return Ok(None);
     }
     let about = pieces.into_iter().flat_map(|x| cells(rim, x));
     let Some(e) = slope(rim, about, budget, stop)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let near = round_up(near + jump);
-
-    let across = Vec3::new(
-        d.y * e.z - d.z * e.y,
-        d.z * e.x - d.x * e.z,
-        d.x * e.y - d.y * e.x,
-    );
-    let apart = (square(across) * Ivl::from(4.0)).lo;
-    let turned = apart >= (square(d) * square(e)).hi;
-    // `foot` is the caller's, within `reach` of `p`; asked again, as the bound rests on it
-    let starts = chord(foot, p).hi <= round_up(reach);
-    let past = chord(curve.point(t), p).lo > round_up(2.0 * near);
-    Ok(turned && starts && past)
+    Ok(Some(About { d, e, near }))
 }
 
 /// The distance between two points.
@@ -510,11 +568,19 @@ fn minus(a: Point3<Ivl>, b: Point3<Ivl>) -> Vec3<Ivl> {
     Vec3::new(a.x - b.x, a.y - b.y, a.z - b.z)
 }
 
-fn square(v: Vec3<Ivl>) -> Ivl {
+fn cross(d: Vec3<Ivl>, e: Vec3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(
+        d.y * e.z - d.z * e.y,
+        d.z * e.x - d.x * e.z,
+        d.x * e.y - d.y * e.x,
+    )
+}
+
+pub(crate) fn square(v: Vec3<Ivl>) -> Ivl {
     v.x.square() + v.y.square() + v.z.square()
 }
 
-fn length(v: Vec3<Ivl>) -> Ivl {
+pub(crate) fn length(v: Vec3<Ivl>) -> Ivl {
     square(v).sqrt()
 }
 

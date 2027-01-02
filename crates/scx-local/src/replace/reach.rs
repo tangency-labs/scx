@@ -34,6 +34,10 @@
 //! wall that stays is run on so, and only where a straight edge of it ends on the joint
 //! ([`Work::runs_into`]): that edge takes the far meeting ([`super::same_sense`]), any other the near one.
 //!
+//! The other way round, a flat chart that ran smoothly into a round that stays and moves in by `d` meets it
+//! again `sqrt(d (2 r - d))` past their edge, the half chord of the round at that depth. It is sized
+//! by the same length as above, which is no less ([`Work::reach_into_round`], issue 3968).
+//!
 //! **Certified shift.** Where the new surface beside an edge is a plane, cylinder, cone or
 //! sphere, its move is bounded over the whole edge in interval arithmetic (`bound`, the
 //! pin's `edge_interval_maximum` with `plane_distance` and `quadric_distance_piece`), and at
@@ -280,6 +284,50 @@ impl Work<'_, '_> {
         Ok(if far.is_finite() { far } else { 0.0 })
     }
 
+    /// How far past the edge on `curve`, over `run`, a wall that lay on `was` there and moves to `now` goes on to
+    /// meet the `round` it ran smoothly into, which stays (module docs, **A smooth joint**): 0 where the two
+    /// did not touch there or the round is flat.
+    ///
+    /// perf: three feet at each of [`MARGIN_STATIONS`] and one stations of an edge of a moved flat net with a
+    /// face that stays.
+    fn reach_into_round(
+        &mut self,
+        [was, round, now]: [&Surface; 3],
+        curve: &scx_curve::Curve,
+        (lo, hi): (f64, f64),
+    ) -> Result<f64, LocalError> {
+        let mut on = [was, round, now].map(|surface| On {
+            surface,
+            near: None,
+        });
+        let mut far = 0.0_f64;
+        for i in 0..=MARGIN_STATIONS {
+            let t = lo + (hi - lo) * f64::from(i) / f64::from(MARGIN_STATIONS);
+            let p = curve.point(t);
+            let along = curve.jet::<1>(t, Approach::Above).d[0];
+            let (Some((_, a)), Some((_, b))) = (
+                self.foot_normal(&mut on[0], p)?,
+                self.foot_normal(&mut on[1], p)?,
+            ) else {
+                return Ok(0.0);
+            };
+            if a.cross(b).length() > super::SQUARE {
+                return Ok(0.0);
+            }
+            let Some((q, n)) = self.foot_normal(&mut on[2], p)? else {
+                continue;
+            };
+            let bend = on[1]
+                .near
+                .and_then(|uv| round.normal_curvature(uv, SIDES, a.cross(along)));
+            if let Some(bend) = bend.filter(|b| b.along != 0.0) {
+                let off = (p - q).dot(n).abs();
+                far = far.max((off * (2.0 / bend.along.abs() + off)).sqrt());
+            }
+        }
+        Ok(if far.is_finite() { far } else { 0.0 })
+    }
+
     /// How the kept net `n` and the surfaces of `two` meet at the vertex `p` (the pin's
     /// `corner` arms for a kept net): two planes ([`net::corner_with_net`]), a plane and a
     /// cylinder, cone or sphere ([`net::plane_quadric_and_net_meet`]), two of those
@@ -502,6 +550,11 @@ impl Work<'_, '_> {
                 if self.runs_into(f, edge.ends(), g)? {
                     let was = body.face(g).ok_or_else(|| absent(g.into()))?.surface();
                     let r = self.reach_past_joint([&own, was, &new], curve, (lo, hi))?;
+                    found.reach = found.reach.max(r);
+                }
+                // `f` moved, a flat chart (nothing else given anew is continued), beside a round that stays
+                if self.new.contains_key(&f) && !self.rides(f) && !self.new.contains_key(&g) {
+                    let r = self.reach_into_round([face.surface(), &new, &own], curve, (lo, hi))?;
                     found.reach = found.reach.max(r);
                 }
                 if let Some(r) = certified {

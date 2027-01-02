@@ -377,7 +377,8 @@ fn a_bar_is_swept_almost_to_the_bend_s_centre() {
 }
 
 /// The path's plane is looked for in two passes over its points, which are paid for before: 800
-/// cubics along one line, which lie in none, cost no more units than there are pieces and sides.
+/// cubics along one line, which lie in none, cost no more units than there are pieces and sides, after
+/// the two for each side and two for the loop that reading the profile's numbers takes.
 #[test]
 fn the_look_for_the_path_s_plane_is_paid() {
     let spans: Vec<[[f64; 2]; 4]> = (0..800)
@@ -407,7 +408,7 @@ fn the_look_for_the_path_s_plane_is_paid() {
             "{limit}: {}",
             short(&r.map(|_| "built"))
         );
-        assert!(budget.used() <= 805, "{budget:?}");
+        assert!(budget.used() <= 10 + 805, "{budget:?}");
     }
 }
 

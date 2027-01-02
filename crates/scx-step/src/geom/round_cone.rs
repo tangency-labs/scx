@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! A face on a cone that is its cylinder within the accuracy read as that cylinder (the pin's
-//! `topology::swept::round_cone` and `support_bound`, #33979): a writer that rounds an
+//! A face on a cone that is its cylinder within the resolution read as that cylinder (the pin's
+//! `topology::swept::round_cone` and `support_bound`, #33979, which take the file's own accuracy
+//! for the limit and so read a shallow cone of a coarse file as a cylinder, #4145): a writer that rounds an
 //! axis-aligned face writes a semi-angle a rounding error from zero (3.49e-14 rad in a
 //! leadscrew file, 6.9e-13 in SolidCraft's own export), a cone whose apex lies 1e14 mm away.
 //!
@@ -248,11 +249,14 @@ mod tests {
         }
     }
 
-    /// `s` as a face bounded by `bound` reads it, at the pin's default tolerance (1e-3 mm).
+    /// `s` as a face bounded by `bound` reads it in a file accurate to 1e-3 mm (the pin's default
+    /// tolerance): as its cylinder within 1e-5 all the same.
     fn read(s: &geom::Surface, bound: &FaceBound<'_>) -> Surface {
         let mut budget = Budget::unlimited();
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            kind: crate::geom::KIND,
+            rims: Vec::new(),
             hull: None,
             budget: &mut budget,
             stop: &Stop::new(),
@@ -307,27 +311,27 @@ mod tests {
         // 0.3 rad over 1 mm is 0.31 mm, far past the accuracy: the cone.
         let s = read(&cone(5.0, 0.3), &grid(5.0, 0.3, (0.0, TAU), (0.0, 1.0)));
         assert!(matches!(s, Surface::Cone(_)), "{s:?}");
-        // At the accuracy's edge: a taper of half the accuracy over the face's 10 mm reads as
-        // the cylinder, twice it is kept.
+        // At the edge: a taper of half of 1e-5 over the face's 10 mm reads as the cylinder,
+        // twice it is kept, and so is one of half of what the file is accurate to (#4145).
         let bound = points(vec![
             Point3::new(5.0, 0.0, 0.0),
             Point3::new(5.0, 0.0, 10.0),
         ]);
-        for (a, want) in [(0.5e-4, true), (2e-4, false)] {
+        for (a, want) in [(0.5e-6, true), (2e-6, false), (0.5e-4, false)] {
             let s = read(&cone(5.0, a), &bound);
             assert_eq!(is_cylinder(&s, 5.0), want, "{a}: {s:?}");
         }
     }
 
     /// The deviation is measured from the cone's circle at its datum, the pin's: a cone
-    /// written at z 0 over a face at z 100..101 is 0.0101 mm from that circle at tan a 1e-4,
-    /// past the accuracy, and kept, though its own taper over the face is 1e-4 (PF5836-1).
+    /// written at z 0 over a face at z 100..101 is 1.01e-4 mm from that circle at tan a 1e-6,
+    /// past 1e-5, and kept, though its own taper over the face is 1e-6 (PF5836-1).
     #[test]
     fn a_cone_is_measured_from_its_written_datum() {
-        let a = fmath::atan(1e-4);
+        let a = fmath::atan(1e-6);
         let bound = points(vec![
-            Point3::new(5.01, 0.0, 100.0),
-            Point3::new(5.0101, 0.0, 101.0),
+            Point3::new(5.0001, 0.0, 100.0),
+            Point3::new(5.000_101, 0.0, 101.0),
         ]);
         let s = read(&cone(5.0, a), &bound);
         assert!(matches!(s, Surface::Cone(_)), "{s:?}");
@@ -394,15 +398,17 @@ mod tests {
     /// The pin's `an_offset_cone_is_its_cylinder_only_once_composed`: an offset of a cone is
     /// read as its cylinder only once the offset has composed, at the written datum, where the
     /// pin's offset puts the radius `r + d / cos a` (scx's offset cone moves its origin; its
-    /// radius at the datum is the pin's in real arithmetic, here within 1e-12). At tan a 0.15
-    /// the composed cone's own taper over the heights +-0.01 is 0.0015, past the accuracy:
-    /// kept. t2's case (zzGP): an offset of 100 on radius 5 at tan a 0.06 over the composed
-    /// rims at +-0.01 is 0.0006 from its cylinder at the datum, and reads as it.
+    /// radius at the datum is the pin's in real arithmetic, here within 1e-12). At tan a 0.0015
+    /// the composed cone's own taper over the heights +-0.01 is 1.5e-5, past 1e-5: kept. t2's
+    /// case (zzGP): an offset of 100 on radius 5 at tan a 0.0006 over the composed rims at
+    /// +-0.01 is 6e-6 from its cylinder at the datum, and reads as it.
     #[test]
     fn an_offset_cone_is_its_cylinder_only_once_composed() {
-        for (r, tan, want_cylinder) in
-            [(1.0, 0.01_f64, true), (1.0, 0.15, false), (5.0, 0.06, true)]
-        {
+        for (r, tan, want_cylinder) in [
+            (1.0, 1e-4_f64, true),
+            (1.0, 0.0015, false),
+            (5.0, 6e-4, true),
+        ] {
             let a = fmath::atan(tan);
             let composed = r + 100.0 / fmath::cos(a);
             let bound = points(vec![
@@ -444,12 +450,12 @@ mod tests {
 
     /// The pin's `a_cone_is_kept_when_its_boundary_curve_rises_past_its_samples`: the reading
     /// takes each bound curve's height range, not only its samples. An oblique circle rises
-    /// 0.3 / sqrt 2 above the origin, 0.00212 over the taper of 0.01, past the accuracy, while
+    /// 0.3 / sqrt 2 above the origin, 2.12e-5 at the taper of 1e-4, past 1e-5, while
     /// the samples at heights +-0.01 alone read the cylinder. The line through the same samples
     /// is exact at its ends, and the cone reads as the cylinder.
     #[test]
     fn a_cone_is_kept_when_its_boundary_curve_rises_past_its_samples() {
-        let a = fmath::atan(0.01);
+        let a = fmath::atan(1e-4);
         let samples = vec![Point3::new(5.0, 0.0, 0.01), Point3::new(5.0, 0.0, -0.01)];
         let half = core::f64::consts::FRAC_1_SQRT_2;
         let oblique = Curve::Circle(
@@ -487,14 +493,14 @@ mod tests {
     /// The face is read as its cylinder only where its winding loops pair into bands (zzGP):
     /// the ordinary band of two rims run opposite ways, a band with a window, the split
     /// shaft's half wall (one loop winding nothing), and two bands of four rims read as the
-    /// cylinder; a bare cap's one rim, t2's window in a cap (radius 5, tan a 1e-4, the rim at
+    /// cylinder; a bare cap's one rim, t2's window in a cap (radius 5, tan a 1e-6, the rim at
     /// z 0 and a window z -1..-2 over angles 0..0.5, winding nothing: the cap still reaches
-    /// the apex at z -50000, 5 mm off the cylinder), two rims run the same way, rims that
+    /// the apex at z -5000000, 5 mm off the cylinder), two rims run the same way, rims that
     /// overlap along the axis, a loop winding twice, a turn not resolved and a missing curve
     /// keep the cone.
     #[test]
     fn a_cone_face_reads_as_a_cylinder_only_where_its_rims_pair_into_bands() {
-        let tan = 1e-4;
+        let tan = 1e-6;
         let s = cone(5.0, fmath::atan(tan));
         let whole = Extent1d::new(0.0, TAU).unwrap();
         let wedge = Extent1d::new(0.0, 0.5).unwrap();

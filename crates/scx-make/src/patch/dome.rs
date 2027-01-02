@@ -24,8 +24,10 @@
 //! points, twice as dense along the loop as those fitted. The caller proves the edges' gaps.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::ordered_solve::Band;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -281,15 +283,10 @@ fn sample(counts: &[usize], point: &LoopPointFn<'_>) -> Result<Vec<Point3>, Patc
 
 /// The least and greatest coordinates of `points`.
 fn extent(points: impl Iterator<Item = [f64; 2]>) -> [[f64; 2]; 2] {
-    points.fold(
-        [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]],
-        |[lo, hi], q| {
-            [
-                [lo[0].min(q[0]), lo[1].min(q[1])],
-                [hi[0].max(q[0]), hi[1].max(q[1])],
-            ]
-        },
-    )
+    Extent2d::hull(points.map(Point2::from))
+        .map_or([[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]], |b| {
+            [b.min().to_array(), b.max().to_array()]
+        })
 }
 
 /// The plane the dome stands on, its axes along the loop's smallest box, and that box.

@@ -146,7 +146,7 @@ fn curves(sides: &[&Given]) -> Vec<BoundaryCurve> {
         .map(|g| BoundaryCurve {
             source: CurveSource::Side(g.side.clone()),
             order: EndOrder::G0,
-            strength: 1.0,
+            strength: None,
         })
         .collect()
 }
@@ -411,7 +411,7 @@ fn a_refitted_sheet_joins_the_pipe_it_was_held_on() {
             edge,
         },
         order: EndOrder::G1,
-        strength: 1.0,
+        strength: None,
     };
     let above = line(p(6.0, 0.0, 35.0), p(0.0, 6.0, 35.0));
     let top = curves(&[&above]).remove(0);

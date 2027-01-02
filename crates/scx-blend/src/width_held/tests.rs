@@ -59,7 +59,8 @@ fn the_look_for_a_width_is_paid_and_told_on_every_way_out() {
             "{grant} of {all}"
         );
         assert!(charged > grant && charged <= all, "{charged} for {grant}");
-        assert_eq!(unreported, before + charged);
+        // the blend was made on another scratch, so this one has none of it; what it has is not told twice
+        assert_eq!(unreported, before);
     }
     let (got, charged, unreported) = look(u64::MAX, true);
     assert!(matches!(got, Err(InsertError::Stopped)));

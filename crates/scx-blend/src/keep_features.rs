@@ -232,10 +232,12 @@ use crate::{BlendAsk, Blended, Chamfer, InsertError, MadeFace, Size, TraceError}
 
 mod alone;
 mod at_end;
+mod near;
 mod pocket;
 mod rolled;
 
 use alone::Alone;
+use near::{Met, Near};
 
 /// How many entities one unit of work reads, a unit being about a microsecond.
 const READ_PER_UNIT: u32 = 16;
@@ -467,13 +469,34 @@ pub enum KeepError {
     Make(MakeError),
     /// A Boolean did not finish.
     Boolean(BooleanError),
-    /// A boss's column reaches the face of a round that does not roll on its face (pin
-    /// #22144): the column would put back what that round takes. Or a through cut's prism,
+    /// What a boss's column puts back under it ends on the face of a round that does not roll on the
+    /// boss's face (pin #22144): the column would put back what that round takes. Or a through cut's prism,
     /// from its exit to the fills it opens, reaches the fill of a round that does not roll on
     /// its support (rows PF5094, PF5607): the prism would take that fill too.
     OtherRound {
         /// That round's face, in the blend of the body without the features.
         face: FaceId,
+    },
+    /// What a boss's column puts back under it holds stock that the rounds which roll on the boss's face, asked
+    /// alone, would leave (scx issues 4102, 4326). So another round of the call takes it, by itself or at a
+    /// corner with them, but the boss's stock comes to no face of one, and which it is is not told.
+    OneOfRounds {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The edges picked in the call that do not roll on it, in the body asked, least first: candidates, of
+        /// which one is enough. Where it is one edge, that is the one.
+        edges: Vec<scx_brep::EdgeId>,
+    },
+    /// Whether what a boss's column puts back holds stock that a round which does not roll on the boss's face
+    /// takes is not told: the comparison with the part rounded without those failed.
+    RoundsNotTold {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The edges picked in the call that do not roll on it, in the body asked, least first. None of them is
+        /// known to be in the way.
+        edges: Vec<scx_brep::EdgeId>,
+        /// What failed: the rounds on the boss's face asked alone, or the Boolean with the part they leave.
+        why: Box<InsertError>,
     },
     /// A cut on a curved face, or one whose rim is not made of segments, lies whole in the band of
     /// a concave asked edge (ruled 12-05): the round's fill would seal its mouth, leaving a
@@ -588,6 +611,46 @@ pub enum KeepError {
 }
 
 impl KeepError {
+    /// The refusal of another blend of the same call that this one carries: whoever gives the asks, the edges or
+    /// the sizes of a refusal other names does the same with it.
+    pub(crate) fn carried(&mut self) -> Option<&mut InsertError> {
+        match self {
+            Self::RoundsNotTold { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Each picked edge this names read by `to`; those that may be in the way least first and once each.
+    pub(crate) fn edges_as(&mut self, to: &dyn Fn(scx_brep::EdgeId) -> scx_brep::EdgeId) {
+        match self {
+            Self::OneOfRounds { edges, .. } | Self::RoundsNotTold { edges, .. } => {
+                for e in edges.iter_mut() {
+                    *e = to(*e);
+                }
+                edges.sort();
+                edges.dedup();
+            }
+            Self::SealedCut { edge, .. } | Self::Planes { edge } | Self::GapUnder { edge, .. } => {
+                *edge = to(*edge);
+            }
+            Self::Delete(..)
+            | Self::Mouth(..)
+            | Self::Make(..)
+            | Self::Boolean(..)
+            | Self::OtherRound { .. }
+            | Self::Unbounded { .. }
+            | Self::BoreNotCarried { .. }
+            | Self::SidesDoNotClose { .. }
+            | Self::SidesNotTold { .. }
+            | Self::MouthNotTold { .. }
+            | Self::Beside { .. }
+            | Self::SupportTaken { .. }
+            | Self::StandsInCut { .. }
+            | Self::Others(..)
+            | Self::Loose => {}
+        }
+    }
+
     /// What kind of failure.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -596,10 +659,12 @@ impl KeepError {
             Self::SidesDoNotClose { why: Some(e), .. } => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
+            Self::RoundsNotTold { why, .. } => why.kind(),
+            Self::MouthNotTold { why, .. } => why.kind(),
             Self::OtherRound { .. }
+            | Self::OneOfRounds { .. }
             | Self::BoreNotCarried { .. }
             | Self::SidesNotTold { .. }
-            | Self::MouthNotTold { .. }
             | Self::Planes { .. }
             | Self::Beside { .. }
             | Self::GapUnder { .. }
@@ -625,6 +690,17 @@ impl core::fmt::Display for KeepError {
                 f,
                 "a boss's column or a through cut's prism reaches a round that does not roll on \
                  its face"
+            ),
+            Self::OneOfRounds { edges, .. } => write!(
+                f,
+                "what goes back under a boss is taken by another round of the same call, one that does \
+                 not roll on the boss's face: {} picked edges may be the one",
+                edges.len()
+            ),
+            Self::RoundsNotTold { why, .. } => write!(
+                f,
+                "whether another round of the same call takes what goes back under a boss is not \
+                 told: {why}"
             ),
             Self::SealedCut { cut, .. } => write!(
                 f,
@@ -2705,14 +2781,8 @@ impl Band {
                     w - axis * w.dot(axis)
                 };
                 let (a, b) = (off(p), off(q));
-                let d = b - a;
-                let len2 = d.dot(d);
-                let t = if len2 > 0.0 {
-                    (-a.dot(d) / len2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let near = (a + d * t).length();
+                let near =
+                    scx_num::line::distance_to_segment(Point3::ORIGIN, a.to_point(), b.to_point());
                 if let Some(span) = reach.0.first_mut() {
                     grow(span, near, a.length().max(b.length()));
                 }
@@ -7247,7 +7317,9 @@ fn opened_void(
         let on: Vec<FaceId> = on.iter().flat_map(|&m| to.faces.kept(m)).collect();
         let far = scx_local::Motion::Offset(Length::from_mm(out));
         let next = step(since, cx, |cx| {
-            scx_local::move_faces(moved.as_ref().unwrap_or(&void.body), &on, far, cx)
+            // A step of the blend's own, no move that a user asked for.
+            let how = scx_local::PastEnd::AsBefore;
+            scx_local::move_faces_with(moved.as_ref().unwrap_or(&void.body), &on, far, how, cx)
         })
         .map_err(|e| refuse(KeepError::Mouth(e)))?;
         spent += next.report.work;
@@ -7467,8 +7539,12 @@ fn open_beside(
     let (rise, end) = (low, fill.max(0.0) + past);
     let run = |from: &Brep, ends: &[FaceId], by: f64, cx: &mut Cx<'_>| {
         let far = scx_local::Motion::Offset(Length::from_mm(by));
-        step(since, cx, |cx| scx_local::move_faces(from, ends, far, cx))
-            .map_err(|e| refuse(KeepError::Mouth(e)))
+        // A step of the blend's own, no move that a user asked for.
+        let how = scx_local::PastEnd::AsBefore;
+        step(since, cx, |cx| {
+            scx_local::move_faces_with(from, ends, far, how, cx)
+        })
+        .map_err(|e| refuse(KeepError::Mouth(e)))
     };
     let first = run(&cut, &on, rise, cx)?;
     let low = op(since, &first.body, body, BooleanOp::Subtract, cx)
@@ -8381,16 +8457,16 @@ fn kept_in_steps(
         at = step.body;
     }
     // the bosses: each with the column under its footprint
-    let reaching = |m: &MadeFace, support: FaceId| {
-        body.edge(m.edge)
+    let reaching = |edge: scx_brep::EdgeId, support: FaceId| {
+        body.edge(edge)
             .is_some_and(|e| e.fins().any(|f| f.face == support))
-            || (kept.ending.get(&support)).is_some_and(|on| on.contains(&m.edge))
+            || (kept.ending.get(&support)).is_some_and(|on| on.contains(&edge))
     };
     // the bosses alone, by the body's own ids: the body less the body without its features
     let mut stood: Option<Brep> = None;
     let mut unbossed: Option<Brep> = None;
-    // the round before any boss is put back, once one is
-    let mut rounded: Option<Brep> = None;
+    // the round before any boss is put back, once one is, with its made faces and corners
+    let mut rounded: Option<(Brep, Vec<MadeFace>, Vec<crate::MadeCorner>)> = None;
     for (support, alone) in &standing {
         // the fill runs round the boss, whatever edge it is of: it only adds. A round that takes away beside it
         // may take what the boss stands on
@@ -8458,6 +8534,10 @@ fn kept_in_steps(
             body: boss,
             changes: own,
         };
+        let first = match rounded {
+            None => Some(copied((&made, &shaped), since, cx)?),
+            Some(_) => None,
+        };
         changes = reading(since, cx, |budget, cx| {
             joined(
                 (changes, &mut made, &mut shaped),
@@ -8468,13 +8548,15 @@ fn kept_in_steps(
             )
         })?;
         let before = core::mem::replace(&mut at, step.body);
-        rounded.get_or_insert(before);
+        if let Some((made, shaped)) = first {
+            rounded = Some((before, made, shaped));
+        }
     }
     for f in &kept.features {
         let Some(Column {
             frame,
             segs,
-            footbox,
+            footbox: _,
             walls,
             over,
             slopes,
@@ -8496,7 +8578,7 @@ fn kept_in_steps(
                 .fold(0.0, f64::max)
         };
         let mut sheet = scx_num::extent3d::Hull3d::EMPTY;
-        for m in made.iter().filter(|m| reaching(m, f.support)) {
+        for m in made.iter().filter(|m| reaching(m.edge, f.support)) {
             if let Some(b) = at.face(m.face).and_then(scx_brep::Face::bounding_box) {
                 sheet.add_extent(b);
             }
@@ -8533,39 +8615,6 @@ fn kept_in_steps(
                 Some(boss)
             }
         };
-        // the column's box, and the rounds that do not roll on the support kept clear of it
-        let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
-        let rect_at = |[x0, y0, x1, y1]: [f64; 4], h: f64| {
-            [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[a, b]| o + x * a + y * b + up * h)
-        };
-        let column_box = match over {
-            _ if sloped.is_some() => sloped.as_ref().and_then(|c| c.body.bounding_box()),
-            None => Extent3d::hull(
-                footbox
-                    .corners()
-                    .into_iter()
-                    .flat_map(|c| [c - up * depth, c + up * height]),
-            ),
-            Some(r) => Extent3d::hull(
-                footbox
-                    .corners()
-                    .into_iter()
-                    .map(|c| c - up * depth)
-                    .chain(rect_at(*r, 0.0))
-                    .chain(rect_at(*r, height)),
-            ),
-        };
-        if let Some(cb) = column_box
-            && let Some(other) = made.iter().filter(|m| !reaching(m, f.support)).find(|m| {
-                at.face(m.face)
-                    .and_then(scx_brep::Face::bounding_box)
-                    .is_some_and(|b| !b.are_disjoint(&cb, 0.0))
-            })
-        {
-            return Err(refuse(f.support)(KeepError::OtherRound {
-                face: other.face,
-            }));
-        }
         let mut plugs = None;
         let (mut column, cap) = if let Some(c) = sloped {
             plugs = c.plugs;
@@ -8686,27 +8735,124 @@ fn kept_in_steps(
         // down, that piece is not joined to the boss, and goes (row PF9565). Told by the solids the
         // round leaves of the tool, not by the faces that show once it is united: two that only
         // touch along a line or in a point may show as one face.
+        // The cells keep every wall, so a place thinner than the resolution is not refused here, as it
+        // would be of a Boolean asked for it.
         // perf: SD442: the cells of the round and the tool for each boss, about one Boolean; where
         // there are several, one Boolean more to part the tool. The whole blend, before and after, in
         // instructions under Sample (Prove): the user's cone r 8 153M to 220M (222M to 362M), and where
         // there are two, r 15.4, 381M to 1778M (965M to 4257M); an upright post r 8 131M to 190M
-        let round = rounded.as_ref().unwrap_or(&at);
-        let (places, _) = noted(since, cx, |cx| places_of(round, &tool.body, cx), |r| r.1)
-            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        if places > 1 {
+        let (round, rounds, turned) = match &rounded {
+            Some((b, m, c)) => (b, m, c),
+            None => (&at, &made, &shaped),
+        };
+        let near = reading(since, cx, |budget, cx| {
+            let mut walk = Walk::new(budget, cx.stop);
+            let rolls = |e| reaching(e, f.support);
+            Near::of(body, asks, (rounds, turned), rolls, &mut walk)
+        })?;
+        let cells = noted(
+            since,
+            cx,
+            |cx| merge(&[&tool.body, round], cx)?.cells(cx),
+            |c| c.done.report.work,
+        )
+        .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        let left = |r: scx_brep::RegionId| cells.regions.get(&r) == Some(&Membership::A);
+        let (places, met) = reading(since, cx, |budget, cx| {
+            let mut walk = Walk::new(budget, cx.stop);
+            let (of, c) = (&cells.done.body, &cells.done.changes);
+            let met = near.met(of, c, left, (o, up), &mut walk)?;
+            walk.steps(cells.regions.len())?;
+            Ok((cells.regions.keys().filter(|r| left(**r)).count(), met))
+        })?;
+        // what such a round takes under the boss is not the boss's: a piece of its own, it goes with
+        // those above, as the rim of a short bar's other end (issue #4102). Only where the boss's
+        // own piece holds some of it is the round in the way: it would be filled there (`near`).
+        // perf: #4102: where the column comes to such a round, refused before: a Boolean to part the
+        // tool, and one more where there are several pieces. Where it comes to a face of the part
+        // below the support, and another round is asked: a Boolean to part it, the support's own
+        // rounds once more, and a Boolean with those
+        if places > 1 || met != Met::default() {
             let past = op(since, &tool.body, round, BooleanOp::Subtract, cx)
                 .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-            let foot = rim_of(body, f.support, walls);
-            let mut held = reading(since, cx, |budget, cx| {
-                at_rim(body, &foot, &past.body, f.support, budget, cx)
-            })?;
-            held.joined.extend(above(&past.body, o, up));
             let apart = reading(since, cx, |budget, cx| {
-                held.apart(&past.body, &mut Walk::new(budget, cx.stop))
+                let mut walk = Walk::new(budget, cx.stop);
+                for _ in body
+                    .face(f.support)
+                    .into_iter()
+                    .flat_map(scx_brep::Face::uses)
+                {
+                    walk.steps(1 + walls.len())?;
+                }
+                let foot = rim_of(body, f.support, walls);
+                let mut held = at_rim(body, &foot, &past.body, f.support, budget, cx)?;
+                // read for what stands above the support, and again where pieces are taken out
+                let mut walk = Walk::new(budget, cx.stop);
+                for _ in past.body.faces().flat_map(scx_brep::Face::uses) {
+                    walk.steps(2)?;
+                }
+                held.joined.extend(above(&past.body, o, up));
+                held.apart(&past.body, &mut walk)
+            })?
+            .ok_or_else(not_told)?;
+            let met = reading(since, cx, |budget, cx| {
+                let mut walk = Walk::new(budget, cx.stop);
+                walk.steps(apart.len())?;
+                let gone: BTreeSet<_> = apart.iter().copied().collect();
+                let kept = |r| !gone.contains(&r);
+                near.met(&past.body, &past.changes, kept, (o, up), &mut walk)
             })?;
-            let apart = apart.ok_or_else(not_told)?;
-            if !apart.is_empty() {
-                let piece = less_solids(since, &past.body, &apart, cx)?.ok_or_else(not_told)?;
+            if let Some(face) = met.other {
+                return Err(refuse(f.support)(KeepError::OtherRound { face }));
+            }
+            let piece = if apart.is_empty() {
+                None
+            } else {
+                Some(less_solids(since, &past.body, &apart, cx)?.ok_or_else(not_told)?)
+            };
+            if met.part {
+                let ((own, places), among) = reading(since, cx, |budget, cx| {
+                    let mut walk = Walk::new(budget, cx.stop);
+                    let own = near.own_asks(asks, &mut walk)?;
+                    Ok((own, near.among(f.support, &mut walk)?))
+                })?;
+                let alone = match noted(
+                    since,
+                    cx,
+                    |cx| step_within(&deleted.body, &own, opts, cx),
+                    |b| b.done.report.work,
+                ) {
+                    Ok(alone) => alone,
+                    // an end whose place was not told is no word on the boss: it stays the pick's own
+                    Err(why) if why.end_unread() => {
+                        let picks = own.first().map_or(&[][..], |a| &a.edges);
+                        return Err(why.end_on_part_of(picks));
+                    }
+                    Err(why) => {
+                        let why = crate::insert::asks_as_given(why, &places);
+                        return Err(among.not_told(why));
+                    }
+                };
+                let held = piece.as_ref().unwrap_or(&past.body);
+                let shared = match op(since, held, &alone.done.body, BooleanOp::Intersect, cx) {
+                    Ok(shared) => shared,
+                    Err(e) => return Err(among.not_told(refuse(f.support)(KeepError::Boolean(e)))),
+                };
+                let filled = reading(since, cx, |budget, cx| {
+                    let mut walk = Walk::new(budget, cx.stop);
+                    for r in shared.body.regions() {
+                        walk.step()?;
+                        if r.is_solid() {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })?;
+                if filled {
+                    return Err(among.taken());
+                }
+            }
+            if let Some(piece) = piece {
                 let changes = reading(since, cx, |budget, cx| {
                     let walk = &mut Walk::new(budget, cx.stop);
                     let parted = tool_is_new(past.changes, walk)?;
@@ -8727,6 +8873,10 @@ fn kept_in_steps(
                 return Err(refuse(f.support)(s.open(f.support, None)));
             }
         }
+        let first = match rounded {
+            None => Some(copied((&made, &shaped), since, cx)?),
+            Some(_) => None,
+        };
         changes = reading(since, cx, |budget, cx| {
             joined(
                 (changes, &mut made, &mut shaped),
@@ -8737,7 +8887,9 @@ fn kept_in_steps(
             )
         })?;
         let before = core::mem::replace(&mut at, step.body);
-        rounded.get_or_insert(before);
+        if let Some((made, shaped)) = first {
+            rounded = Some((before, made, shaped));
+        }
     }
     // the cuts with a boss across their mouth: each open beside its boss, then the boss
     // perf: scx issue 2834: up to seven Booleans and two moves for each such pair, where the round went
@@ -8762,7 +8914,7 @@ fn kept_in_steps(
             let mut fills = Vec::new();
             for m in &made {
                 walk.steps(1 + body.edge(m.edge).map_or(0, |e| e.fins().count()))?;
-                if reaching(m, f.support) {
+                if reaching(m.edge, f.support) {
                     fills.push(m.face);
                 }
             }
@@ -9176,6 +9328,22 @@ fn not_clear(boxes: &[Option<Extent3d>], rounds: &[(FaceId, Option<Extent3d>)]) 
     rounds.iter().find(|(_, b)| !clear(b)).map(|(f, _)| *f)
 }
 
+/// The faces and corners a blend `made`, copied for the bosses still to be put back, each paid for before.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn copied(
+    (made, corners): (&[MadeFace], &[crate::MadeCorner]),
+    since: u64,
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<MadeFace>, Vec<crate::MadeCorner>), InsertError> {
+    reading(since, cx, |budget, cx| {
+        Walk::new(budget, cx.stop).steps(made.len() + corners.len())?;
+        Ok((made.to_vec(), corners.to_vec()))
+    })
+}
+
 /// The faces of a Boolean's result that came from its tool's `faces`.
 fn from_tool(c: &Changes, faces: &[FaceId]) -> Vec<FaceId> {
     let named = |o: &Origin| matches!(*o, Origin::Operand(op, Entity::Face(f)) if op.raw() == 1 && faces.contains(&f));
@@ -9437,19 +9605,6 @@ fn boss_and_under(
         op(since, &grown.body, carried, BooleanOp::Intersect, cx).map_err(KeepError::Boolean)?;
     let work = grown.report.work + met.report.work;
     Ok((met.body, [grown.changes, met.changes], work))
-}
-
-/// How many solids `round` leaves of `tool`, and the work of telling. Two that touch along a line or
-/// in a point are two. The cells keep every wall, so a place thinner than the resolution is not
-/// refused here, as it would be of a Boolean asked for it.
-///
-/// # Errors
-///
-/// As [`merge`].
-fn places_of(round: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<(usize, u64), BooleanError> {
-    let cells = merge(&[round, tool], cx)?.cells(cx)?;
-    let left = cells.regions.values().filter(|m| **m == Membership::B);
-    Ok((left.count(), cells.done.report.work))
 }
 
 /// The edges between the body's face `support` and `walls`: the foot of a boss, or a mouth of a cut.
@@ -10534,6 +10689,9 @@ impl scx_brep::Located for KeepError {
             Self::Make(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
             Self::OtherRound { face } | Self::Beside { face } => face.loci(),
+            Self::OneOfRounds { support, edges } | Self::RoundsNotTold { support, edges, .. } => {
+                [support.loci(), edges.loci()].concat()
+            }
             Self::StandsInCut { support, face } => [support.loci(), face.loci()].concat(),
             Self::Others(_) | Self::Loose => Vec::new(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
@@ -10568,6 +10726,26 @@ impl scx_brep::Located for KeepError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// A mouth that is not told keeps the kind of the plane Boolean's cause: only pieces that do not
+    /// close are a defect.
+    #[test]
+    fn a_mouth_not_told_has_the_kind_of_its_cause() {
+        let [support, other] = [1, 2].map(FaceId::from_raw);
+        for (why, kind) in [
+            (RegionBooleanError::Undecided, ErrorKind::Unsupported),
+            (RegionBooleanError::GeneralCurve, ErrorKind::Unsupported),
+            (RegionBooleanError::Pinched, ErrorKind::Unsupported),
+            (RegionBooleanError::Defect, ErrorKind::Defect),
+        ] {
+            let cause = KeepError::MouthNotTold {
+                support,
+                other,
+                why,
+            };
+            assert_eq!(cause.kind(), kind, "{why:?}");
+        }
+    }
 
     /// #2064: an edge of the mouth runs on the cylinder, between the two heights.
     /// Its whole arc has to clear both end rulings, even when both vertices do.
@@ -12603,6 +12781,178 @@ mod tests {
         let (one, four) = (post(50), post(200));
         assert!(four >= 3 * one && four <= 5 * one, "{one} {four}");
         assert!(paid((&bridge, flat)) > 0);
+    }
+
+    /// What a boss's own piece lies against: 600 and 2400 round faces and as many corners are read, and as many
+    /// entries of what a Boolean made against those. All is paid for before it is read, the work grows with their
+    /// number, and a stop or a spent budget ends it as that. A face of another round is told as that whatever the
+    /// order, one of the support's own is passed over, one of the part counts where it goes below the support,
+    /// and none counts of a solid that is not kept.
+    #[test]
+    fn what_a_boss_s_piece_lies_against_is_paid_for_and_stopped() {
+        use alone::tests::at_every_unit;
+        use scx_brep::Origins;
+        let doc = scx_brep::Document::default();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let body = scx_testkit::bodies::made::block(&at, [4.0; 3].map(Length::from_mm), &doc);
+        let body = body.unwrap().body;
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let edges: Vec<_> = body.edges().collect();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let ask = BlendAsk {
+            edges: vec![edges[0].id()],
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let one = crate::blend(&body, &[ask], &mut plain.cx(&doc)).unwrap();
+        let one = one.made.first().unwrap();
+        let of = |n: usize| {
+            let made: Vec<_> = (0..n)
+                .map(|i| MadeFace {
+                    face: faces[i % 6],
+                    edge: edges[i % 12].id(),
+                    ..one.clone()
+                })
+                .collect();
+            let turned: Vec<_> = (0..n)
+                .map(|i| {
+                    let v = edges[i % 12].start().id();
+                    let shape = crate::CornerShape::Mitre;
+                    crate::MadeCorner::new(&body, v, shape, vec![faces[i % 6]]).unwrap()
+                })
+                .collect();
+            (made, turned)
+        };
+        let mut work = Vec::new();
+        for n in [600, 2400] {
+            let (made, turned) = of(n);
+            let stop = Stop::new();
+            let asks = [BlendAsk {
+                edges: (0..n).map(|i| edges[i % 12].id()).collect(),
+                size: Size::Radius(Length::from_mm(1.0)),
+                section: scx_surface::blend::Section::Circle,
+            }];
+            let near = |w: &mut Walk<'_>| Near::of(&body, &asks, (&made, &turned), |_| false, w);
+            let read = at_every_unit(&|w| near(w).map(|_| ()));
+            let all = near(&mut Walk::new(&mut Budget::unlimited(), &stop)).unwrap();
+            assert_eq!(all.others.len(), 6);
+            let rolls = Near::of(
+                &body,
+                &asks,
+                (&made, &turned),
+                |_| true,
+                &mut Walk::new(&mut Budget::unlimited(), &stop),
+            );
+            assert!(rolls.unwrap().others.is_empty());
+
+            let from = |f: FaceId| {
+                let of = Origin::Operand(scx_brep::Operand::from_raw(1), Entity::Face(f));
+                Origins::new(vec![of])
+            };
+            // faces of the part: none that a blend made
+            let part = |i: usize| FaceId::from_raw(u32::try_from(9000 + i).unwrap());
+            let mut c = Changes::default();
+            c.faces.created = (0..n).map(|i| (faces[i % 6], from(part(i)))).collect();
+            let at = |z: f64| (Point3::new(0.0, 0.0, z), Vec3::Z);
+            let met = |c: &Changes, kept: bool, z: f64, w: &mut Walk<'_>| {
+                all.met(&body, c, |_| kept, at(z), w)
+            };
+            // every face lies above the plane, so each is read to the end
+            let sought = at_every_unit(&|w| met(&c, true, -9.0, w).map(|_| ()));
+            work.push((read, sought));
+            let told = |c: &Changes, kept: bool, z: f64| {
+                met(c, kept, z, &mut Walk::new(&mut Budget::unlimited(), &stop)).unwrap()
+            };
+            assert_eq!(told(&c, true, -9.0), Met::default());
+            assert!(told(&c, true, 9.0).part);
+            assert_eq!(told(&c, false, 9.0), Met::default());
+            let least = faces[2].min(faces[3]);
+            for two in [[2, 3], [3, 2]] {
+                let mut c = c.clone();
+                c.faces
+                    .created
+                    .extend(two.map(|i: usize| (faces[0], from(faces[i]))));
+                assert_eq!(told(&c, true, -9.0).other, Some(least));
+                assert_eq!(told(&c, false, -9.0), Met::default());
+            }
+        }
+        for (one, four) in [(work[0].0, work[1].0), (work[0].1, work[1].1)] {
+            assert!(one >= 600 / u64::from(READ_PER_UNIT), "{one}");
+            assert!(four > 2 * one && four <= 4 * one + 4, "{one} {four}");
+        }
+    }
+
+    /// Where a boss's piece is not compared with the part blended by the support's own rounds alone, the refusal
+    /// carries what failed and has its kind, and names the other picked edges, least first and once each, as not
+    /// told; a stop stays a stop. An edge that only a made face has, as the arc a round is wrapped round, is none
+    /// of them, and the asks that are left keep their places.
+    #[test]
+    fn a_boss_s_piece_not_compared_says_what_failed() {
+        let doc = scx_brep::Document::default();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let body = scx_testkit::bodies::made::block(&at, [4.0; 3].map(Length::from_mm), &doc);
+        let body = body.unwrap().body;
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let edges: Vec<_> = body.edges().map(scx_brep::Edge::id).collect();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let ask = BlendAsk {
+            edges: vec![edges[0]],
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let one = crate::blend(&body, &[ask], &mut plain.cx(&doc)).unwrap();
+        let one = one.made.first().unwrap();
+        // one face is of an edge the body does not have, one of an edge that was not picked
+        let none = scx_brep::EdgeId::from_raw(7000);
+        assert!(body.edge(none).is_none());
+        let made =
+            [(0, edges[0]), (1, edges[7]), (2, none), (3, edges[5])].map(|(f, edge)| MadeFace {
+                face: faces[f],
+                edge,
+                ..one.clone()
+            });
+        let pick = |of: &[usize]| BlendAsk {
+            edges: of.iter().map(|&e| edges[e]).collect(),
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let asks = [pick(&[7]), pick(&[3, 0, 7])];
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let mut walk = Walk::new(&mut budget, &stop);
+        let rolls = |e| e == edges[0];
+        let near = Near::of(&body, &asks, (&made, &[]), rolls, &mut walk).unwrap();
+        let (own, places) = near.own_asks(&asks, &mut walk).unwrap();
+        assert_eq!((own, places), (vec![pick(&[0])], vec![1]));
+        let mut others = vec![edges[3], edges[7]];
+        others.sort();
+
+        let failed = InsertError::Kept {
+            face: faces[5],
+            cause: KeepError::SidesDoNotClose {
+                support: faces[5],
+                sides: Vec::new(),
+                why: None,
+            },
+        };
+        let told = near.among(faces[5], &mut walk).unwrap();
+        let told = told.not_told(failed.clone());
+        assert_eq!(told.kind(), failed.kind());
+        let want = KeepError::RoundsNotTold {
+            support: faces[5],
+            edges: others.clone(),
+            why: Box::new(failed),
+        };
+        let face = faces[5];
+        assert_eq!(told, InsertError::Kept { face, cause: want });
+        let told = near.among(face, &mut walk).unwrap();
+        assert_eq!(told.not_told(InsertError::Stopped), InsertError::Stopped);
+        let cause = KeepError::OneOfRounds {
+            support: face,
+            edges: others,
+        };
+        let told = near.among(face, &mut walk).unwrap().taken();
+        assert_eq!(told, InsertError::Kept { face, cause });
     }
 
     /// The rims of a boss's other holes: a slab with a block of 200 sides on it has none, the rim there being

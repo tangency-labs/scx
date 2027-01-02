@@ -23,6 +23,7 @@
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{Region, SeamRoom, Turned, or_left, seam_room, turn_back, turn_seam};
 use scx_brep::{Brep, Changes, Face, FaceId};
+use scx_local::LocalError;
 use scx_surface::Surface;
 
 /// A body with its wrapping faces' seams turned clear of their loops.
@@ -82,20 +83,26 @@ pub(crate) fn clear_features(body: &Brep, cx: &Cx<'_>) -> Option<Cleared> {
 /// beside a placed sphere (`seams_clear_of_loops`); `None` where no sphere is placed. The placed
 /// spheres are not put back (the pin's too: put back, the poles would be on the rim again);
 /// the other faces kept turn back as after [`clear_features`].
-pub(crate) fn poles_placed(body: &Brep, cx: &Cx<'_>) -> Option<Cleared> {
-    let (placed, changes, faces) = scx_local::poles_off_rims(body, cx)?;
+///
+/// # Errors
+///
+/// As [`scx_local::poles_off_rims`].
+pub(crate) fn poles_placed(body: &Brep, cx: &Cx<'_>) -> Result<Option<Cleared>, LocalError> {
+    let Some((placed, changes, faces)) = scx_local::poles_off_rims(body, cx)? else {
+        return Ok(None);
+    };
     let Some(more) = clear_skipping(&placed, &Region::Features, &faces, cx) else {
-        return Some(Cleared {
+        return Ok(Some(Cleared {
             body: placed,
             changes,
             turned: Vec::new(),
-        });
+        }));
     };
-    Some(Cleared {
+    Ok(Some(Cleared {
         changes: changes.then(more.changes, &more.body, |o| o),
         body: more.body,
         turned: more.turned,
-    })
+    }))
 }
 
 fn clear_of(body: &Brep, region: &Region, cx: &Cx<'_>) -> Option<Cleared> {

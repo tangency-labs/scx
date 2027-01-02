@@ -2,6 +2,9 @@
 //! What goes along with a moved flat face, and what stands, on bodies with rounds (rows PF8500 and PF8810);
 //! a pin that would come loose (row PF8788); a face raised level with a bored boss (row PF8790). The volumes
 //! are by hand, from the sections' areas.
+//!
+//! These hold what a saved move does past an end ([`scx_local::PastEnd::AsBefore`]): what a hole holds goes along. By default it stays
+//! (Brett's D211 and D212, `stops_at_an_end.rs`).
 #![allow(clippy::unwrap_used)]
 
 use std::f64::consts::PI;

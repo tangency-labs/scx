@@ -415,7 +415,7 @@ impl<'a> Flats<'a> {
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<(Self, Vec<Piece>), BetweenError> {
-        let before = budget.used();
+        let before = budget.uncounted();
         let flats = Self::read(body, sides, walls, asked, budget, cx.stop);
         let flats = flats.map_err(|e| match (e, shared) {
             (BetweenError::Wall { .. } | BetweenError::NoBall, Some(edge)) => {
@@ -424,7 +424,7 @@ impl<'a> Flats<'a> {
             (e, _) => e,
         })?;
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         let (_, _, size) = asked;
         match flats.pieces(size, budget, cx) {
             Ok(pieces) => Ok((flats, pieces)),
@@ -442,7 +442,7 @@ impl<'a> Flats<'a> {
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Vec<Net>, BetweenError> {
-        let before = budget.used();
+        let before = budget.uncounted();
         let mut work = Work {
             budget,
             stop: cx.stop,
@@ -461,7 +461,7 @@ impl<'a> Flats<'a> {
             out.push(Net { face, own, plane });
         }
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         Ok(out)
     }
 
@@ -474,10 +474,10 @@ impl<'a> Flats<'a> {
         cx: &mut Cx<'_>,
     ) -> Result<Filled, BetweenError> {
         // told by the shape alone, for all stretches at once: neither is tried after the other
-        let before = budget.used();
+        let before = budget.uncounted();
         let sections = self.sections(pieces, budget, cx.stop);
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         match sections? {
             Some(sections) => self.own(size, pieces, &sections, budget, cx),
             None => self.run_on(size, pieces, budget, cx),
@@ -577,10 +577,10 @@ impl<'a> Flats<'a> {
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Vec<Piece>, Option<BetweenError>> {
-        let before = budget.used();
+        let before = budget.uncounted();
         let found = self.found(self.wedge.contact(r), budget, cx.stop);
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         let pieces = found?;
         for piece in &pieces {
             if !self.clears(r, piece, budget, cx)? {
@@ -976,10 +976,10 @@ impl<'a> Flats<'a> {
             allowance: LEAST_ZONES * zone,
             width: zone,
         };
-        let before = budget.used();
+        let before = budget.uncounted();
         let near = faces_contact(of.0, of.1, self.body, others, aim, budget, cx.stop);
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         let near = near.map_err(|e| BetweenError::clearance(&e, first))?;
         let clear = near.gap.exceeds(LEAST_ZONES * zone) == Some(true);
         let at = |f: &&FaceId| {
@@ -1010,10 +1010,10 @@ impl<'a> Flats<'a> {
         let [a, b] = self.sides;
         let first = a.first().copied().ok_or(BetweenError::NoFaces)?;
         let aim = Aim::Width(self.zone());
-        let before = budget.used();
+        let before = budget.uncounted();
         let near = faces_contact(self.body, a, self.body, b, aim, budget, cx.stop);
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         let near = near.map_err(|e| BetweenError::clearance(&e, first))?;
         let far = |rims: &BTreeMap<FaceId, Vec<Rim>>| {
             let all = rims.values().flatten().map(|r| r.over[1]);
@@ -1078,14 +1078,14 @@ impl<'a> Flats<'a> {
                 .all(|side| e.fins().any(|x| side.contains(&x.face)))
         };
         let mut edges: Vec<EdgeId> = Vec::new();
-        let before = budget.used();
+        let before = budget.uncounted();
         let all = Work {
             budget,
             stop: cx.stop,
         }
         .edges(&sharp)?;
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         for e in all.into_iter().filter_map(|e| sharp.edge(e)) {
             work_paid(budget, cx, 1)?;
             if meets(&e) {
@@ -1106,14 +1106,14 @@ impl<'a> Flats<'a> {
             })
             .map_err(BetweenError::round)?;
         let rounds: Vec<FaceId> = made.iter().map(crate::MadeFace::face).collect();
-        let before = budget.used();
+        let before = budget.uncounted();
         let mut work = Work {
             budget,
             stop: cx.stop,
         };
         let mut changes = then(deleted.changes, done.changes, &done.body, &mut work)?;
         cx.scratch
-            .note_charged(budget.used().saturating_sub(before));
+            .note_charged(budget.uncounted().saturating_sub(before));
         let made: BTreeSet<FaceId> = rounds.iter().copied().collect();
         for (f, from) in &mut changes.faces.created {
             work_paid(budget, cx, 1)?;

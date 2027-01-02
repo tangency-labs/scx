@@ -22,11 +22,13 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::Stopped;
 use scx_num::units::Resolution;
 
 use crate::body::{BodyCells, Seed};
 use crate::check::Sets;
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
+use crate::paying::Purse;
 use crate::record::{FaceRecord, FaceSide, ShellRecord};
 use crate::table::Id;
 use crate::tables::Tables;
@@ -84,6 +86,8 @@ struct Base {
     adj_was: Vec<EdgeId>,
     /// Base shells written, as the base had them.
     shells_was: Vec<(ShellId, ShellRecord)>,
+    /// The lone vertices of `shells_was`, counted as each was kept.
+    lone_was: usize,
     /// Base vertices written.
     vertices: Vec<VertexId>,
     /// Base vertices removed.
@@ -154,6 +158,7 @@ impl Touched {
             ends_was: Vec::new(),
             adj_was: Vec::new(),
             shells_was: Vec::new(),
+            lone_was: 0,
             vertices: Vec::new(),
             removed_vertices: Vec::new(),
             faces: Vec::new(),
@@ -265,6 +270,7 @@ impl Touched {
         }
         if let Some(rec) = t.shells.get(id) {
             b.edges.extend(rec.wires.iter().copied());
+            b.lone_was += rec.lone_vertices.len();
             b.shells_was.push((id, rec.clone()));
         }
     }
@@ -279,6 +285,34 @@ impl Touched {
     }
 
     // What `finish` runs.
+
+    /// What one pass over the edit goes through: the records it wrote, made and removed, and every
+    /// edge's ends where it wrote or removed a vertex or an edge ([`Touched::star`] may read them all).
+    /// Of lengths kept: nothing is gone through for it.
+    pub(crate) fn reads(&self, t: &Tables) -> usize {
+        let Some(b) = self.0.as_deref() else {
+            return t.faces.slots() + t.edges.slots();
+        };
+        let new = |slots: usize, start: usize| slots.saturating_sub(start);
+        let listed = b.faces.len()
+            + b.faces_was.len()
+            + b.edges.len()
+            + b.ends_was.len()
+            + b.adj_was.len()
+            + b.shells_was.len()
+            // A written shell's wires are in `edges` too, its lone vertices nowhere else.
+            + b.lone_was
+            + b.vertices.len()
+            + b.removed_vertices.len()
+            + new(t.faces.slots(), b.start.faces)
+            + new(t.edges.slots(), b.start.edges)
+            + new(t.vertices.slots(), b.start.vertices)
+            + new(t.shells.slots(), b.start.shells);
+        if listed == 0 {
+            return 0;
+        }
+        listed + t.edges.slots()
+    }
 
     /// The structure instances to run.
     pub(crate) fn plan(&self, t: &Tables) -> Plan {
@@ -408,12 +442,20 @@ impl Touched {
     /// the changed pieces as they are now are joined among themselves, every part meets
     /// them and the shell is one piece. Where that does not show, the answer is `false`,
     /// never a refusal.
-    pub(crate) fn shells_unchanged(&self, t: &Tables) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// Of the stop of `purse`, which has paid for the pass.
+    pub(crate) fn shells_unchanged(
+        &self,
+        t: &Tables,
+        purse: &mut Purse<'_>,
+    ) -> Result<bool, Stopped> {
         let Some(b) = self.0.as_deref() else {
-            return false;
+            return Ok(false);
         };
         if b.wire_touched {
-            return false;
+            return Ok(false);
         }
         let new_faces = range::<FaceId>(b.start.faces, t.faces.slots());
         let new_shells = range::<ShellId>(b.start.shells, t.shells.slots());
@@ -426,6 +468,7 @@ impl Touched {
         // The faces whose pieces may have changed.
         let mut faces: Vec<FaceId> = Vec::new();
         for (id, was) in &b.faces_was {
+            purse.look()?;
             match t.faces.get(*id) {
                 Some(now) if Arc::ptr_eq(now, was) || same_pieces(now, was) => {}
                 _ => faces.push(*id),
@@ -433,6 +476,7 @@ impl Touched {
         }
         faces.extend(new_faces.filter(|&f| t.faces.get(f).is_some()));
         for &(e, ends) in &b.ends_was {
+            purse.look()?;
             match t.edges.get(e) {
                 Some(g) if g.ends == ends => {}
                 _ => {
@@ -444,6 +488,7 @@ impl Touched {
         }
         let mut shells: Vec<ShellId> = Vec::new();
         for (id, was) in &b.shells_was {
+            purse.look()?;
             match t.shells.get(*id) {
                 Some(now) if now.wires == was.wires && now.lone_vertices == was.lone_vertices => {}
                 _ => shells.push(*id),
@@ -451,7 +496,7 @@ impl Touched {
         }
         shells.extend(new_shells.filter(|&s| t.shells.get(s).is_some()));
         if faces.is_empty() && shells.is_empty() {
-            return true;
+            return Ok(true);
         }
         let faces = sorted(faces);
         let shells = sorted(shells);
@@ -489,6 +534,7 @@ impl Touched {
         };
         let ends_now = |e: EdgeId| t.edges.get(e).map(|g| g.ends);
         for &f in &faces {
+            purse.look()?;
             if let Some(rec) = t.faces.get(f) {
                 let vs = starts(rec, &ends_now);
                 for side in FaceSide::BOTH {
@@ -512,6 +558,7 @@ impl Touched {
             }
         }
         for &s in &shells {
+            purse.look()?;
             if let Some(rec) = t.shells.get(s) {
                 for &e in &rec.wires {
                     if let Some(g) = t.edges.get(e) {
@@ -561,11 +608,11 @@ impl Touched {
             for &(_, p) in mine.iter().take_while(|&&(x, _)| x == s) {
                 let r = sets.root(p);
                 if *root.get_or_insert(r) != r {
-                    return false;
+                    return Ok(false);
                 }
             }
             let Some(root) = root else {
-                return false;
+                return Ok(false);
             };
             let lo = was.partition_point(|&(x, _)| x < s);
             let hubs = was.get(lo..).unwrap_or(&[]);
@@ -576,16 +623,16 @@ impl Touched {
                 let i = now.partition_point(|&(x, y, _)| (x, y) < (s, v));
                 match now.get(i) {
                     Some(&(x, y, p)) if (x, y) == (s, v) && sets.root(p) == root => {}
-                    _ => return false,
+                    _ => return Ok(false),
                 }
             }
             // A base shell that only gained pieces: whether they meet the rest does not
             // show here.
             if !any && s.slot() < b.start.shells {
-                return false;
+                return Ok(false);
             }
         }
-        true
+        Ok(true)
     }
 
     /// The geometry instances to run: the edges whose geometry or end vertices the draft

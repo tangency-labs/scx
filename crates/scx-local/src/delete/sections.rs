@@ -37,6 +37,7 @@ use std::collections::BTreeSet;
 use scx_base::union_find;
 use scx_brep::{Brep, FaceId};
 use scx_num::extent3d::Extent3d;
+use scx_num::line::nearest_on_segments;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -210,31 +211,17 @@ fn apart(a: &Kind, b: &Kind, ball: (Point3, f64), tol: f64) -> bool {
 }
 
 /// A lower bound on the distance between segments `p` and `q`: the width of the slab
-/// square to the line between their nearest points (found as Ericson, *Real-Time Collision
-/// Detection* 5.1.9) that parts them. Read from the four ends, it never exceeds the true
-/// distance, however the nearest points round.
-fn apart_by([p0, p1]: [Point3; 2], [q0, q1]: [Point3; 2]) -> f64 {
-    let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
-    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
-    let c = d1.dot(r);
-    let b = d1.dot(d2);
-    if a <= 0.0 || e <= 0.0 {
+/// square to the line between their nearest points ([`nearest_on_segments`]) that parts them.
+/// Read from the four ends, it exceeds the true distance by no more than those readings round
+/// (some 1e-16 of the coordinates, far under the caller's margin), however the nearest points
+/// round. It is 0, which parts nothing, where a segment has no length: a part of an axis has one.
+fn apart_by(p: [Point3; 2], q: [Point3; 2]) -> f64 {
+    let ([p0, p1], [q0, q1]) = (p, q);
+    let (d1, d2) = (p1 - p0, q1 - q0);
+    if d1.dot(d1) <= 0.0 || d2.dot(d2) <= 0.0 {
         return 0.0;
     }
-    let den = a * e - b * b;
-    let mut s = if den > 0.0 {
-        ((b * f - c * e) / den).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let mut t = (b * s + f) / e;
-    if t < 0.0 {
-        t = 0.0;
-        s = (-c / a).clamp(0.0, 1.0);
-    } else if t > 1.0 {
-        t = 1.0;
-        s = ((b - c) / a).clamp(0.0, 1.0);
-    }
+    let [s, t] = nearest_on_segments(p, q);
     let Some((_, n)) = ((p0 + d1 * s) - (q0 + d2 * t)).length_and_unit() else {
         return 0.0;
     };

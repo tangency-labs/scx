@@ -697,7 +697,14 @@ fn tags_that_name_nothing() {
             let e = dec(&x).unwrap_err();
             assert_eq!(
                 (e.at, &e.cause, e.kind()),
-                (at, &ReadCause::BadTag { record, found }, ErrorKind::Refused)
+                (
+                    at,
+                    &ReadCause::BadTag {
+                        record,
+                        found: found.into()
+                    },
+                    ErrorKind::Refused
+                )
             );
         }
     }

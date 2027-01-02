@@ -275,6 +275,8 @@ impl Extent2d {
     }
 
     /// The smallest extent covering `points`, `None` for none (a [`Hull2d`] fold).
+    ///
+    /// A returned extent doesn't show that every point was finite: a NaN hides behind another point.
     #[must_use]
     pub fn hull<I: IntoIterator<Item = Point2>>(points: I) -> Option<Self> {
         points.into_iter().collect::<Hull2d>().finish()

@@ -18,7 +18,7 @@
 
 use scx_num::fmath;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 
 use super::super::spine::Spine;
@@ -276,13 +276,7 @@ fn most_of([a, b, c]: [f64; 3]) -> f64 {
 
 /// The least length of a point between the two ends of `x`.
 fn nearest_origin([x, y]: [Vec3; 2]) -> f64 {
-    let d = y - x;
-    let s = (-x.dot(d) / d.dot(d)).clamp(0.0, 1.0);
-    let within = if s.is_finite() {
-        (x + d * s).length()
-    } else {
-        x.length()
-    };
+    let within = scx_num::line::distance_to_segment(Point3::ORIGIN, x.to_point(), y.to_point());
     within.min(x.length()).min(y.length())
 }
 

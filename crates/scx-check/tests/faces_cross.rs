@@ -73,6 +73,13 @@ fn crosses(f: &Findings) -> Vec<&Finding> {
 /// The poking cavity: the body, the outer +x face, and the void's four faces at the poking
 /// edge with their depths' truths (in id order).
 pub(crate) fn poking(delta: f64) -> (Brep, FaceId, Vec<(FaceId, f64)>) {
+    let made = poking_by(delta);
+    assert_eq!(made.2.len(), 4);
+    made
+}
+
+/// The same with the void's edge `delta` past the wall, or short of it, where no face is listed.
+fn poking_by(delta: f64) -> (Brep, FaceId, Vec<(FaceId, f64)>) {
     let mut d = generate(Kind::Cavity, 0, 1).unwrap().draft;
     let points: Vec<(VertexId, Point3)> = d.vertices().map(|v| (v.id(), v.point())).collect();
     let lo = points.iter().fold([f64::INFINITY; 3], |m, (_, p)| {
@@ -162,7 +169,6 @@ pub(crate) fn poking(delta: f64) -> (Brep, FaceId, Vec<(FaceId, f64)>) {
             (f.id(), if side { delta * SQRT_2 } else { delta / SQRT_2 })
         })
         .collect();
-    assert_eq!(near.len(), 4);
     (b, wall, near)
 }
 
@@ -631,7 +637,7 @@ fn an_edit_that_makes_faces_cross_is_caught_since_its_base() {
     let doc = Document::with_resolution(b.resolution());
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let since = scx_check::check_since(&b, &base, &[], &mut cx, Scope::Feature).unwrap();
+    let since = scx_check::check_since(&b, &base, None, &[], &mut cx, Scope::Feature).unwrap();
     assert_eq!(crosses(&since), full_cross);
     for &(n, _) in &near {
         assert!(
@@ -655,7 +661,7 @@ fn an_edit_that_makes_faces_cross_is_caught_since_its_base() {
     assert!(asked.len() < scx_check::pairs_since(&b, &nothing()).len());
 
     assert!(scx_check::pairs_since(&b, &b).is_empty());
-    let same = scx_check::check_since(&b, &b, &[], &mut cx, Scope::Feature).unwrap();
+    let same = scx_check::check_since(&b, &b, None, &[], &mut cx, Scope::Feature).unwrap();
     assert!(crosses(&same).is_empty());
     assert_eq!(same.list, found(&b, Scope::Feature).list);
 }
@@ -670,7 +676,7 @@ fn since(b: &Brep, base: &Brep, cross: &[CrossProof]) -> Findings {
     let doc = Document::with_resolution(b.resolution());
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::check_since(b, base, cross, &mut cx, Scope::Feature).unwrap()
+    scx_check::check_since(b, base, None, cross, &mut cx, Scope::Feature).unwrap()
 }
 
 /// PF2597 (research 101): a proof whose body is not the one checked proves nothing. A proof
@@ -976,5 +982,248 @@ fn two_walls_that_cross_beside_a_loose_vertex_are_still_found() {
             lower > allowed && lower <= deep * (1.0 + 1e-6) && upper >= deep * (1.0 - 1e-6),
             "{deep:e}: {lower:e} to {upper:e}"
         );
+    }
+}
+
+/// `b` checked as an edit of `base` by `check_edit`, or with its pairs of faces by `check_since`.
+pub(crate) fn edited(
+    b: &Brep,
+    base: &Brep,
+    earlier: Option<&Findings>,
+    pairs: Option<&[CrossProof]>,
+    proofs: Proofs,
+) -> Findings {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, stop) = (Settings::new().with_proofs(proofs), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match pairs {
+        Some(cross) => scx_check::check_since(b, base, earlier, cross, &mut cx, Scope::Feature),
+        None => scx_check::check_edit(b, base, earlier, &mut cx, Scope::Feature),
+    }
+    .unwrap()
+}
+
+/// The pairs of faces a check says cross, found now or before.
+fn crossing(f: &Findings) -> BTreeSet<(FaceId, FaceId)> {
+    let all = f.list.iter().chain(&f.carried);
+    all.filter_map(|x| match *x {
+        Finding::FacesCross { a, b, .. } => Some(pair(a, b)),
+        _ => None,
+    })
+    .collect()
+}
+
+/// `b` with another record on `edge`.
+pub(crate) fn touched(b: &Brep, edge: EdgeId, mm: f64) -> Brep {
+    let mut d = b.edit();
+    d.edge_mut(edge).unwrap().accuracy = recorded(mm);
+    finish(d)
+}
+
+/// The edge of `face` that no face of `but` has.
+fn edge_of(b: &Brep, face: FaceId, but: &[FaceId]) -> EdgeId {
+    b.edges()
+        .find(|e| e.fins().any(|f| f.face == face) && !e.fins().any(|f| but.contains(&f.face)))
+        .unwrap()
+        .id()
+}
+
+/// A body whose faces cross is proved by no chain of checks of its edits, whatever the first one asked, and whether
+/// or not one between asked its pairs of faces. Where the first one told the crossings, every later one tells them.
+#[test]
+fn no_chain_of_checks_proves_a_body_whose_faces_cross() {
+    let (b, wall, near) = poking(10.0 * ACC);
+    let known: BTreeSet<_> = near.iter().map(|&(f, _)| pair(wall, f)).collect();
+    let away = b.faces().map(|f| f.id()).find(|f| {
+        let bx = b.face(*f).unwrap().bounding_box().unwrap();
+        bx.max().x < 0.1
+    });
+    // an edit of a face that crosses nothing
+    let other = touched(&b, edge_of(&b, away.unwrap(), &[wall]), 2.0 * ACC);
+    let first = |proofs: Proofs, scope: Scope| {
+        run(
+            &b,
+            &Settings::new().with_proofs(proofs),
+            &Stop::new(),
+            scope,
+        )
+        .unwrap()
+    };
+    for (proofs, scope, tells) in [
+        (Proofs::Prove, Scope::Full, true),
+        (Proofs::Prove, Scope::Feature, false),
+        (Proofs::Prove, Scope::Import, false),
+        (Proofs::Sample, Scope::Full, true),
+        (Proofs::Sample, Scope::Feature, false),
+    ] {
+        let told = first(proofs, scope);
+        assert_eq!(crossing(&told) == known, tells, "{proofs:?} {scope:?}");
+        for now in [&b, &other] {
+            let name = format!("{proofs:?} {scope:?} {}", std::ptr::eq(now, &raw const b));
+            let narrow = edited(now, &b, Some(&told), None, Proofs::Prove);
+            let twice = edited(now, now, Some(&narrow), None, Proofs::Prove);
+            for (earlier, base) in [(&told, &b), (&narrow, now), (&twice, now)] {
+                let since = edited(now, base, Some(earlier), Some(&[]), Proofs::Prove);
+                assert!(!since.is_proved(), "{name}");
+                let again = edited(now, now, Some(&since), Some(&[]), Proofs::Prove);
+                assert!(!again.is_proved(), "{name}");
+                let edit = edited(now, now, Some(&since), None, Proofs::Prove);
+                assert!(!edit.is_proved(), "{name}");
+                if tells {
+                    for f in [&since, &again, &edit] {
+                        assert_eq!(crossing(f), known, "{name}");
+                    }
+                }
+            }
+            if tells {
+                assert_eq!(crossing(&narrow), known, "{name}");
+                assert!(!narrow.is_proved(), "{name}");
+            }
+        }
+    }
+    for pairs in [None, Some(&[][..])] {
+        assert!(!edited(&b, &b, None, pairs, Proofs::Prove).is_proved());
+    }
+}
+
+/// The pairs of faces a check leaves undecided.
+fn open_pairs(f: &Findings) -> Vec<&Undecided> {
+    let of = |u: &&Undecided| {
+        matches!(
+            u,
+            Undecided::FacesCross { .. }
+                | Undecided::ShellsTouch { .. }
+                | Undecided::SsiRefused { .. }
+                | Undecided::FacesTangent { .. }
+        )
+    };
+    f.undecided.iter().filter(of).collect()
+}
+
+/// Whether one of those ran out of its budget.
+fn ran_short(f: &Findings) -> bool {
+    open_pairs(f).iter().any(|u| u.ran_short())
+}
+
+/// A first check whose pairs of faces ran short hands that on: no grant gives a chain that proves the body.
+#[test]
+fn a_pair_search_that_ran_short_is_handed_on() {
+    let (b, wall, near) = poking(10.0 * ACC);
+    let known: BTreeSet<_> = near.iter().map(|&(f, _)| pair(wall, f)).collect();
+    let free = found(&b, Scope::Full);
+    assert_eq!(crossing(&free), known);
+    let (mut short, step) = (0, (free.spent.work / 400).max(1));
+    for grant in (0..=free.spent.work).step_by(usize::try_from(step).unwrap()) {
+        let settings = Settings::new().with_budget(grant);
+        let Ok(told) = run(&b, &settings, &Stop::new(), Scope::Full) else {
+            continue;
+        };
+        assert!(!told.is_proved(), "{grant}");
+        let narrow = edited(&b, &b, Some(&told), None, Proofs::Prove);
+        let since = edited(&b, &b, Some(&narrow), Some(&[]), Proofs::Prove);
+        for f in [&narrow, &since] {
+            assert!(!f.is_proved(), "{grant}");
+            assert_eq!(crossing(f), crossing(&told), "{grant}");
+            assert_eq!(open_pairs(f), open_pairs(&told), "{grant}");
+            let is_short =
+                |u: &Undecided| matches!(u, Undecided::RadialOrder { .. }) && u.ran_short();
+            let order = told.undecided.iter().any(is_short);
+            assert!(f.ran_short() || !(order || ran_short(&told)), "{grant}");
+        }
+        short += usize::from(ran_short(&told));
+    }
+    assert!(short > 0);
+}
+
+/// An edit that moves the crossing faces apart takes the crossings away: a check of the pairs of faces finds none and
+/// proves the body as the whole check does, and one that asks no pair says that they are unasked, and hands it on.
+#[test]
+fn a_crossing_whose_face_is_edited_is_not_told_again() {
+    let (was, wall, near) = poking(10.0 * ACC);
+    let (now, _, _) = poking_by(-0.5);
+    let moved = scx_check::faces_since(&now, &was);
+    assert!(!moved.contains(&wall) && near.iter().all(|(f, _)| moved.contains(f)));
+    let whole = found(&now, Scope::Full);
+    assert!(whole.is_proved(), "{whole:?}");
+    let told = found(&was, Scope::Full);
+    let since = edited(&now, &was, Some(&told), Some(&[]), Proofs::Prove);
+    assert!(since.is_proved(), "{since:?}");
+
+    let narrow = edited(&now, &was, Some(&told), None, Proofs::Prove);
+    assert!(narrow.is_clean() && !narrow.is_proved(), "{narrow:?}");
+    let owed: BTreeSet<_> = (narrow.unchecked.iter())
+        .filter(|x| x.1 == scx_num::cert::Owed::CrossPairs)
+        .map(|x| x.0)
+        .collect();
+    assert!(owed.contains(&scx_brep::Entity::Face(wall)), "{owed:?}");
+    for pairs in [None, Some(&[][..])] {
+        let next = edited(&now, &now, Some(&narrow), pairs, Proofs::Prove);
+        assert!(next.is_clean() && !next.is_proved(), "{next:?}");
+    }
+}
+
+/// On a body with no fault the chain is proved as long as every pair of faces was asked: an edit whose check asks none
+/// leaves those of the faces it touched unasked, and a later check says so.
+#[test]
+fn the_pairs_of_faces_an_edit_left_unasked_are_owed_later() {
+    let (b, wall, _) = poking_by(-0.5);
+    let edge = edge_of(&b, wall, &[]);
+    let (one, told) = (touched(&b, edge, 2.0 * ACC), found(&b, Scope::Full));
+    assert!(told.is_proved());
+    let same = edited(&b, &b, Some(&told), None, Proofs::Prove);
+    assert!(edited(&b, &b, Some(&same), Some(&[]), Proofs::Prove).is_proved());
+    let asked = edited(&one, &b, Some(&told), Some(&[]), Proofs::Prove);
+    assert!(asked.is_proved(), "{asked:?}");
+    assert!(edited(&one, &one, Some(&asked), Some(&[]), Proofs::Prove).is_proved());
+
+    let unasked = edited(&one, &b, Some(&told), None, Proofs::Prove);
+    // it is proved for what that check asks
+    assert!(unasked.is_proved(), "{unasked:?}");
+    let later = edited(&one, &one, Some(&unasked), Some(&[]), Proofs::Prove);
+    assert!(later.is_clean() && !later.is_proved(), "{later:?}");
+    let owes = |f: FaceId| {
+        let at = (scx_brep::Entity::Face(f), scx_num::cert::Owed::CrossPairs);
+        later.unchecked.contains(&at)
+    };
+    assert!(owes(wall), "{:?}", later.unchecked);
+}
+
+/// A proof that a pair is as an operand's check passed it stands only on that check's result. Where it found a
+/// crossing, did not ask the pairs of faces, or was not handed in, the pair is asked. It is so too where the edit
+/// touched every edge, and nothing else of the body before is left to owe.
+#[test]
+fn an_inherited_pair_is_asked_where_the_base_had_a_crossing() {
+    let (b, wall, near) = poking(10.0 * ACC);
+    let known: BTreeSet<_> = near.iter().map(|&(f, _)| pair(wall, f)).collect();
+    let now = touched(&b, edge_of(&b, wall, &[]), 2.0 * ACC);
+    assert!(scx_check::faces_since(&now, &b).contains(&wall));
+    let all = known.iter().map(|&p| (p, CrossWhy::Inherited));
+    let proofs = [CrossProof::new(&now, all)];
+    let told = found(&b, Scope::Full);
+    let since = edited(&now, &b, Some(&told), Some(&proofs), Proofs::Prove);
+    assert_eq!(crossing(&since), known);
+    // nobody has said that the operand's pairs are clear, so the four are asked and found here too
+    let without = edited(&now, &b, None, Some(&proofs), Proofs::Prove);
+    assert_eq!(crossing(&without), known);
+    assert!(!without.is_proved());
+
+    let mut d = b.edit();
+    for e in b.edges() {
+        d.edge_mut(e.id()).unwrap().accuracy = recorded(2.0 * ACC);
+    }
+    let now = finish(d);
+    assert_eq!(scx_check::faces_since(&now, &b).len(), b.faces().count());
+    let all = known.iter().map(|&p| (p, CrossWhy::Inherited));
+    let proofs = [CrossProof::new(&now, all)];
+    let scopes = [Scope::Import, Scope::Feature, Scope::Full];
+    let told = scopes.map(|scope| found(&b, scope));
+    for earlier in std::iter::once(None).chain(told.iter().map(Some)) {
+        let first = edited(&now, &b, earlier, Some(&proofs), Proofs::Prove);
+        let next = edited(&now, &now, Some(&first), Some(&[]), Proofs::Prove);
+        for f in [&first, &next] {
+            assert_eq!(crossing(f), known, "{:?}", earlier.map(|f| &f.list));
+            assert!(!f.is_proved());
+        }
     }
 }

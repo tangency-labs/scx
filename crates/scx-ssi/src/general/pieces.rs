@@ -186,6 +186,11 @@ pub(crate) struct CellStore {
     /// same move gives the same bits. With each, how far it stands
     /// off its exact place ([`Local::asked`](super::local)).
     pub(super) moved: BTreeMap<SideId, Option<super::local::Asked>>,
+    /// Each NURBS surface's box over an extent ([`Surface::box_over`]), by the surface's place and
+    /// the extent's bits, `None` where it has none (issue #1855: every ask of a round's strip
+    /// against a piece of its neighbour boxed the whole strip again). It depends on the surface
+    /// and the extent alone, so the bits are those made afresh.
+    pub(super) boxes: BTreeMap<(usize, [u64; 4]), Option<Extent3d>>,
     /// How far each surface can be moved exactly ([`Room`]), by its place; `None` for a kind that
     /// is not moved.
     pub(super) rooms: BTreeMap<usize, Option<Room>>,
@@ -1785,6 +1790,21 @@ pub(super) fn kept_onto_knots(
         .knotted
         .entry(key)
         .or_insert_with(|| onto_knots(s, extent, acc))
+}
+
+/// `s`'s box over `extent` ([`Surface::box_over`]), a NURBS surface's kept in `store`.
+pub(super) fn kept_box(
+    store: Option<&mut CellStore>,
+    s: &Surface,
+    extent: &Extent2d,
+) -> Option<Extent3d> {
+    let (Some(store), Surface::Nurbs(_)) = (store, s) else {
+        return s.box_over(*extent);
+    };
+    let key = (std::ptr::from_ref(s).addr(), extent_bits(extent));
+    *(store.boxes)
+        .entry(key)
+        .or_insert_with(|| s.box_over(*extent))
 }
 
 /// `extent` with each end of a NURBS side moved in onto a knot line that lies inside it

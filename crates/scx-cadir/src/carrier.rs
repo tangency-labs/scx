@@ -25,9 +25,10 @@ use scx_p21::part42::geom::{Curve as G, Surface as GS};
 use scx_step::BuildError;
 
 use crate::cause::{Cause, PlacementFault};
+use crate::geometry::{NurbsCurve, NurbsSurface};
 use crate::index::Index;
 use crate::key::Kind;
-use crate::{CurveCarrier, Frame, Model, Placement, SurfaceCarrier};
+use crate::{CurveCarrier, Frame, Model, Pcurve, Placement, SurfaceCarrier};
 
 /// 64 ε, the pin's `SIMILARITY` bound on a placement's squareness and scale.
 const SIMILARITY: f64 = 64.0 * f64::EPSILON;
@@ -369,6 +370,8 @@ enum Slot<T> {
 struct Placed<T> {
     /// The carrier at the end of its chain of placements, shared by all on the chain.
     base: T,
+    /// That carrier's place in the model.
+    end: usize,
     /// The carrier this one places, by its place in the model, and how; `None` for one not placed.
     place: Option<(usize, Rigid)>,
     /// The carrier where it is, made the first time it is asked for itself.
@@ -376,9 +379,10 @@ struct Placed<T> {
 }
 
 impl<T> Placed<T> {
-    const fn given(base: T) -> Self {
+    const fn given(base: T, end: usize) -> Self {
         Self {
             base,
+            end,
             place: None,
             own: None,
         }
@@ -388,6 +392,7 @@ impl<T> Placed<T> {
     fn moved(self, before: usize, by: Rigid) -> Self {
         Self {
             base: self.base,
+            end: self.end,
             place: Some((before, by)),
             own: None,
         }
@@ -500,7 +505,194 @@ fn reopen<T>(slots: &mut [Slot<T>], chain: &[(usize, Result<Rigid, Cause>)]) {
     }
 }
 
+/// Pays for the curve net `n` before anything of it is gone through: its points, and the knots, their
+/// multiplicities and the weights beside them.
+fn pay_curve(n: &NurbsCurve, room: &mut Room<'_>) -> Result<(), Cause> {
+    let beside = 2 * n.knots.len() + n.weights.as_ref().map_or(0, Vec::len);
+    let points = POINT_UNITS.saturating_mul(n.points.len() as u64);
+    room.charge(points.saturating_add(beside as u64))
+}
+
+/// Pays for a pcurve whose points are written multiplied by their weights before it is copied; any other
+/// is as it was, not charged.
+pub(crate) fn pay_pcurve(p: &Pcurve, room: &mut Room<'_>) -> Result<(), Cause> {
+    let Pcurve::NurbsWeighted(n) = p else {
+        return Ok(());
+    };
+    let beside = n.knots.len() + n.weights.as_ref().map_or(0, Vec::len);
+    let points = POINT_UNITS.saturating_mul(n.points.len() as u64);
+    room.charge(points.saturating_add(beside as u64))
+}
+
+/// As [`pay_curve`], for a surface; its rows before they are counted, for nothing says that there is a
+/// point in each.
+fn pay_surface(n: &NurbsSurface, room: &mut Room<'_>) -> Result<(), Cause> {
+    let weights = n.weights.as_deref().unwrap_or_default();
+    room.charge((n.points.len() + weights.len()) as u64)?;
+    let weights: usize = weights.iter().map(Vec::len).sum();
+    let points: usize = n.points.iter().map(Vec::len).sum();
+    let beside = 2 * (n.u_knots.len() + n.v_knots.len()) + weights;
+    let points = POINT_UNITS.saturating_mul(points as u64);
+    room.charge(points.saturating_add(beside as u64))
+}
+
+/// `points` in millimetres, each divided by its weight where `weights` are given, one for each: one
+/// rounding a coordinate for the division and one for the unit. `done` counts the points and the
+/// calls, and the stop is asked for after each [`BLOCK`] of them.
+fn in_mm(
+    points: &[[f64; 3]],
+    weights: Option<&[f64]>,
+    mm: f64,
+    done: &mut usize,
+    room: &Room<'_>,
+) -> Result<Vec<[f64; 3]>, Cause> {
+    let mut count = || {
+        *done += 1;
+        if done.is_multiple_of(BLOCK) {
+            room.go_on()
+        } else {
+            Ok(())
+        }
+    };
+    count()?;
+    let mut out = Vec::with_capacity(points.len());
+    let mut w = weights.unwrap_or_default().iter();
+    for &p in points {
+        count()?;
+        out.push(match w.next() {
+            Some(w) => scaled(p.map(|x| x / w), mm),
+            None => scaled(p, mm),
+        });
+    }
+    Ok(out)
+}
+
+/// The curve net `n` in millimetres, its points divided by `by` where given; `None` where a number of
+/// it is not finite.
+fn nurbs_curve(
+    n: &NurbsCurve,
+    by: Option<&[f64]>,
+    mm: f64,
+    room: &Room<'_>,
+) -> Result<Option<geom::Curve>, Cause> {
+    if !(finite(&n.knots)
+        && n.points.iter().all(|p| finite(p))
+        && n.weights.as_deref().is_none_or(finite))
+    {
+        return Ok(None);
+    }
+    // The full knot vector, each knot once: the STEP conversion repeats each by its
+    // multiplicity, so this is the same vector, not regrouped.
+    Ok(Some(G::BSpline(Box::new(geom::BSplineCurve {
+        degree: n.degree as usize,
+        points: in_mm(&n.points, by, mm, &mut 0, room)?,
+        weights: n.weights.clone(),
+        knots: n.knots.clone(),
+        multiplicities: vec![1; n.knots.len()],
+        form: geom::CurveForm::Unspecified,
+        closed: geom::Logical::Unknown,
+        self_intersect: geom::Logical::Unknown,
+        knot_spec: geom::KnotSpec::Unspecified,
+    }))))
+}
+
+/// As [`nurbs_curve`], for a surface.
+fn nurbs_surface(
+    n: &NurbsSurface,
+    by: Option<&[Vec<f64>]>,
+    mm: f64,
+    room: &Room<'_>,
+) -> Result<Option<geom::Surface>, Cause> {
+    if !(finite(&n.u_knots)
+        && finite(&n.v_knots)
+        && n.points.iter().flatten().all(|p| finite(p))
+        && (n.weights.as_ref()).is_none_or(|w| w.iter().all(|r| finite(r))))
+    {
+        return Ok(None);
+    }
+    let mut done = 0;
+    let mut points = Vec::with_capacity(n.points.len());
+    for (i, row) in n.points.iter().enumerate() {
+        let by = by.and_then(|w| w.get(i)).map(Vec::as_slice);
+        points.push(in_mm(row, by, mm, &mut done, room)?);
+    }
+    Ok(Some(GS::BSpline(Box::new(geom::BSplineSurface {
+        u_degree: n.u_degree as usize,
+        v_degree: n.v_degree as usize,
+        points,
+        weights: n.weights.clone(),
+        u_knots: n.u_knots.clone(),
+        u_multiplicities: vec![1; n.u_knots.len()],
+        v_knots: n.v_knots.clone(),
+        v_multiplicities: vec![1; n.v_knots.len()],
+        form: geom::SurfaceForm::Unspecified,
+        u_closed: geom::Logical::Unknown,
+        v_closed: geom::Logical::Unknown,
+        self_intersect: geom::Logical::Unknown,
+        knot_spec: geom::KnotSpec::Unspecified,
+    }))))
+}
+
+/// Whether `w` can be divided by: every weight finite and above 0.
+pub(crate) fn divides(w: &[f64]) -> bool {
+    w.iter().all(|w| w.is_finite() && *w > 0.0)
+}
+
+/// The curve net `n` of the curve `id`, paid for, its points multiplied by their weights.
+fn weighted_curve(
+    n: &NurbsCurve,
+    id: &str,
+    mm: f64,
+    room: &mut Room<'_>,
+) -> Result<Option<geom::Curve>, Cause> {
+    pay_curve(n, room)?;
+    match &n.weights {
+        Some(w) if w.len() == n.points.len() && divides(w) => nurbs_curve(n, Some(w), mm, room),
+        _ => Err(Cause::Weights {
+            kind: Kind::Curve,
+            id: id.to_owned(),
+        }),
+    }
+}
+
+/// As [`weighted_curve`], for a surface.
+fn weighted_surface(
+    n: &NurbsSurface,
+    id: &str,
+    mm: f64,
+    room: &mut Room<'_>,
+) -> Result<Option<geom::Surface>, Cause> {
+    pay_surface(n, room)?;
+    let fits = |w: &Vec<Vec<f64>>| {
+        w.len() == n.points.len()
+            && (w.iter().zip(&n.points)).all(|(w, p)| w.len() == p.len() && divides(w))
+    };
+    match &n.weights {
+        Some(w) if fits(w) => nurbs_surface(n, Some(w), mm, room),
+        _ => Err(Cause::Weights {
+            kind: Kind::Surface,
+            id: id.to_owned(),
+        }),
+    }
+}
+
 impl<'m> Carriers<'m> {
+    /// The carrier at the end of the chain of placements of the curve at `i`, which has been resolved.
+    pub(crate) fn curve_end(&self, i: usize) -> Option<&'m CurveCarrier> {
+        match slot(&self.curves, i) {
+            Slot::Done(Ok(c)) => self.model.curves.get(c.end).map(|c| &c.carrier),
+            _ => None,
+        }
+    }
+
+    /// As [`Self::curve_end`], for a surface.
+    pub(crate) fn surface_end(&self, i: usize) -> Option<&'m SurfaceCarrier> {
+        match slot(&self.surfaces, i) {
+            Slot::Done(Ok(s)) => self.model.surfaces.get(s.end).map(|s| &s.carrier),
+            _ => None,
+        }
+    }
+
     pub(crate) fn new(model: &'m Model, mm: f64) -> Self {
         Self {
             model,
@@ -580,7 +772,13 @@ impl<'m> Carriers<'m> {
                     Err(e) => break Err(e),
                 }
             } else {
-                let r = self.base_curve(at).map(Placed::given);
+                let r = self.base_curve(at, room).map(|c| Placed::given(c, at));
+                if let Err(e) = &r
+                    && interrupted(e)
+                {
+                    reopen(&mut self.curves, &chain);
+                    return r;
+                }
                 set(&mut self.curves, at, Slot::Done(r.clone()));
                 break r;
             }
@@ -598,7 +796,7 @@ impl<'m> Carriers<'m> {
     }
 
     /// A curve that is not placed.
-    fn base_curve(&self, i: usize) -> Result<Made, Cause> {
+    fn base_curve(&self, i: usize, room: &mut Room<'_>) -> Result<Made, Cause> {
         let mm = self.mm;
         let Some(c) = self.model.curves.get(i) else {
             return Err(Cause::Missing {
@@ -657,38 +855,17 @@ impl<'m> Carriers<'m> {
                     semi_imag_axis: minor * mm,
                 }
             }
-            CurveCarrier::Nurbs(n) => {
-                ok(finite(&n.knots)
-                    && n.points.iter().all(|p| finite(p))
-                    && n.weights.as_deref().is_none_or(finite))?;
-                // The full knot vector, each knot once: the STEP conversion repeats each by its
-                // multiplicity, so this is the same vector, not regrouped.
-                G::BSpline(Box::new(geom::BSplineCurve {
-                    degree: n.degree as usize,
-                    points: n.points.iter().map(|&p| scaled(p, mm)).collect(),
-                    weights: n.weights.clone(),
-                    knots: n.knots.clone(),
-                    multiplicities: vec![1; n.knots.len()],
-                    form: geom::CurveForm::Unspecified,
-                    closed: geom::Logical::Unknown,
-                    self_intersect: geom::Logical::Unknown,
-                    knot_spec: geom::KnotSpec::Unspecified,
-                }))
+            CurveCarrier::Nurbs(n) => nurbs_curve(n, None, mm, room)?.ok_or_else(bad)?,
+            CurveCarrier::NurbsWeighted(n) => {
+                weighted_curve(n, &c.id, mm, room)?.ok_or_else(bad)?
             }
-            CurveCarrier::NurbsWeighted(_) => {
-                return Err(Cause::Unsupported {
-                    kind: Kind::Curve,
-                    id: c.id.clone(),
-                    name: "NURBS curve of weighted points".to_owned(),
-                });
+            // The net is the curve; the reader says that its form was left out.
+            CurveCarrier::Form(f) if f.weighted => {
+                weighted_curve(&f.net, &c.id, mm, room)?.ok_or_else(bad)?
             }
-            // As for a surface with a definition: its net would do, but not in silence.
-            CurveCarrier::Form(_) => {
-                return Err(Cause::Unsupported {
-                    kind: Kind::Curve,
-                    id: c.id.clone(),
-                    name: "NURBS form of a line, circle or ellipse".to_owned(),
-                });
+            CurveCarrier::Form(f) => {
+                pay_curve(&f.net, room)?;
+                nurbs_curve(&f.net, None, mm, room)?.ok_or_else(bad)?
             }
             CurveCarrier::Polyline { points } => {
                 ok(points.iter().all(|p| finite(p)))?;
@@ -797,7 +974,7 @@ impl<'m> Carriers<'m> {
                     Err(e) => break Err(e),
                 }
             } else {
-                let r = self.base_surface(ids, at, room).map(Placed::given);
+                let r = (self.base_surface(ids, at, room)).map(|s| Placed::given(s, at));
                 if let Err(e) = &r
                     && interrupted(e)
                 {
@@ -885,32 +1062,17 @@ impl<'m> Carriers<'m> {
                     minor_radius: minor * mm,
                 }
             }
-            SurfaceCarrier::Nurbs(n) => {
-                ok(finite(&n.u_knots)
-                    && finite(&n.v_knots)
-                    && n.points.iter().flatten().all(|p| finite(p))
-                    && n.weights
-                        .as_ref()
-                        .is_none_or(|w| w.iter().all(|r| finite(r))))?;
-                GS::BSpline(Box::new(geom::BSplineSurface {
-                    u_degree: n.u_degree as usize,
-                    v_degree: n.v_degree as usize,
-                    points: n
-                        .points
-                        .iter()
-                        .map(|row| row.iter().map(|&p| scaled(p, mm)).collect())
-                        .collect(),
-                    weights: n.weights.clone(),
-                    u_knots: n.u_knots.clone(),
-                    u_multiplicities: vec![1; n.u_knots.len()],
-                    v_knots: n.v_knots.clone(),
-                    v_multiplicities: vec![1; n.v_knots.len()],
-                    form: geom::SurfaceForm::Unspecified,
-                    u_closed: geom::Logical::Unknown,
-                    v_closed: geom::Logical::Unknown,
-                    self_intersect: geom::Logical::Unknown,
-                    knot_spec: geom::KnotSpec::Unspecified,
-                }))
+            SurfaceCarrier::Nurbs(n) => nurbs_surface(n, None, mm, room)?.ok_or_else(bad)?,
+            SurfaceCarrier::NurbsWeighted(n) => {
+                weighted_surface(n, &s.id, mm, room)?.ok_or_else(bad)?
+            }
+            // The net is where the face is; the reader says that its definition was left out.
+            SurfaceCarrier::Defined(d) if d.weighted => {
+                weighted_surface(&d.net, &s.id, mm, room)?.ok_or_else(bad)?
+            }
+            SurfaceCarrier::Defined(d) => {
+                pay_surface(&d.net, room)?;
+                nurbs_surface(&d.net, None, mm, room)?.ok_or_else(bad)?
             }
             SurfaceCarrier::Extrusion { profile, vector: v } => {
                 ok(finite(v))?;
@@ -938,22 +1100,6 @@ impl<'m> Carriers<'m> {
                     kind: Kind::Surface,
                     id: s.id.clone(),
                     name: kind.clone(),
-                });
-            }
-            SurfaceCarrier::NurbsWeighted(_) => {
-                return Err(Cause::Unsupported {
-                    kind: Kind::Surface,
-                    id: s.id.clone(),
-                    name: "NURBS surface of weighted points".to_owned(),
-                });
-            }
-            // Its net would build the face, but nothing here can say yet that the definition
-            // was left out (PF10819), so it is refused by its kind and not lost in silence.
-            SurfaceCarrier::Defined(d) => {
-                return Err(Cause::Unsupported {
-                    kind: Kind::Surface,
-                    id: s.id.clone(),
-                    name: d.definition.kind().to_owned(),
                 });
             }
             // As for curves: `surface` resolves a placed carrier first.
@@ -1476,5 +1622,125 @@ mod tests {
             assert_eq!(on(least + beside), Ok(()));
             assert_eq!(on(least + beside - 1), Err(ErrorKind::Exhausted));
         }
+    }
+
+    /// A net that is read for a definition, a form or its weighted points is paid for before it is
+    /// gone through, once, and the stop is heard while it is copied. What was not finished is made anew.
+    #[test]
+    fn a_net_is_paid_for_before_it_is_copied() {
+        use crate::definition::{
+            Against, BallPatch, Claim, ClaimBasis, CurveForm, Defined, SurfaceDefinition,
+        };
+        const MANY: usize = 2 * BLOCK;
+        let curve = NurbsCurve {
+            degree: 1,
+            knots: vec![0.0; 7],
+            points: vec![[1.0; 3]; MANY],
+            weights: Some(vec![1.0; MANY]),
+            periodic: false,
+        };
+        let surface = NurbsSurface {
+            u_degree: 1,
+            v_degree: 1,
+            u_knots: vec![0.0; 3],
+            v_knots: vec![0.0; 4],
+            points: vec![vec![[1.0; 3]; MANY / 4]; 4],
+            weights: Some(vec![vec![1.0; MANY / 4]; 4]),
+            u_periodic: false,
+            v_periodic: false,
+        };
+        let form = |weighted| {
+            CurveCarrier::Form(Box::new(CurveForm {
+                exact: String::new(),
+                net: curve.clone(),
+                weighted,
+                within: None,
+            }))
+        };
+        let defined = |weighted| {
+            SurfaceCarrier::Defined(Box::new(Defined {
+                net: surface.clone(),
+                weighted,
+                definition: SurfaceDefinition::BallPatch(BallPatch {
+                    centre: [0.0; 3],
+                    radius: 1.0,
+                }),
+                source: None,
+                placement: None,
+                map: None,
+                claim: Claim {
+                    bound: None,
+                    basis: ClaimBasis::Estimated,
+                    against: Against::Definition,
+                    aim: None,
+                },
+            }))
+        };
+        let mut model = chained();
+        model.curves.truncate(1);
+        model.surfaces.truncate(1);
+        // Each point, its weight, and each knot with its multiplicity; a surface's rows, twice, too.
+        let all = (POINT_UNITS + 1) * MANY as u64 + 2 * 7;
+        for i in 0..6 {
+            match i {
+                0 => model.curves[0].carrier = form(false),
+                1 => model.curves[0].carrier = form(true),
+                2 => model.curves[0].carrier = CurveCarrier::NurbsWeighted(curve.clone()),
+                3 => model.surfaces[0].carrier = defined(false),
+                4 => model.surfaces[0].carrier = defined(true),
+                _ => model.surfaces[0].carrier = SurfaceCarrier::NurbsWeighted(surface.clone()),
+            }
+            // A surface's payment is two: its rows, then the rest.
+            let (grant, paid) = if i < 3 { (all, 1) } else { (all + 8, 2) };
+            let ids = Index::new(&model);
+            let mut carriers = Carriers::new(&model, 1.0);
+            let mut on = |limit: u64, at: usize| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let mut room = Room {
+                    budget: &mut budget,
+                    stop: &stop,
+                };
+                ask(at);
+                let made = if i < 3 {
+                    carriers.curve(&ids, 0, &mut room).map(|_| ())
+                } else {
+                    carriers.surface(&ids, 0, &mut room).map(|_| ())
+                };
+                (made.map_err(|e| e.kind()), ask(usize::MAX), budget.used())
+            };
+            let never = usize::MAX;
+            assert_eq!(on(grant - 1, never).0, Err(ErrorKind::Exhausted), "{i}");
+            for at in [1, paid + 1, paid + 2] {
+                let (made, asked, _) = on(grant, at);
+                assert_eq!((made, asked), (Err(ErrorKind::Cancelled), at), "{i}");
+            }
+            assert_eq!(on(grant, never), (Ok(()), paid + 2, grant), "{i}");
+            assert_eq!(on(0, never), (Ok(()), 0, 0), "{i}");
+        }
+    }
+    /// A pcurve whose points are written multiplied by their weights is paid for, points, knots and
+    /// weights; one whose are not is free, as it was.
+    #[test]
+    fn a_weighted_pcurve_is_paid_for() {
+        let n = crate::NurbsPcurve {
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 2.0, 2.0],
+            points: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            weights: Some(vec![1.0; 3]),
+        };
+        let paid = |p: &Pcurve, limit: u64| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut room = Room {
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let paid = pay_pcurve(p, &mut room).map_err(|e| e.kind());
+            (paid, budget.used())
+        };
+        let all = 3 * POINT_UNITS + 5 + 3;
+        let weighted = Pcurve::NurbsWeighted(n.clone());
+        assert_eq!(paid(&weighted, all), (Ok(()), all));
+        assert_eq!(paid(&weighted, all - 1).0, Err(ErrorKind::Exhausted));
+        assert_eq!(paid(&Pcurve::Nurbs(n), 0), (Ok(()), 0));
     }
 }

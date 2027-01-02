@@ -167,6 +167,8 @@ fn a_closed_patch_keeps_its_flag_and_its_points() {
     let ex = file(&wall(".T."), 4);
     let mut rec = Recognize {
         accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+        kind: crate::geom::KIND,
+        rims: Vec::new(),
         hull: None,
         budget: &mut Budget::unlimited(),
         stop: &Stop::new(),

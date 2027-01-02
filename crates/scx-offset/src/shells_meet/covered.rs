@@ -481,8 +481,8 @@ pub(super) fn places(
         };
         cuts.extend(crossing([a, b], r, reach));
         for p in r {
-            let t = ((p - a).dot(u) / u.dot(u)).clamp(0., 1.);
-            if (a + u * t).distance(p) <= reach {
+            let (near, t) = scx_num::line::nearest_on_segment(p, a, b);
+            if near.distance(p) <= reach {
                 cuts.push(t);
             }
         }
@@ -525,9 +525,7 @@ fn within(
             // a bent one is clear of all of `s`
             if let Curve::Line(_) = side.curve {
                 let [a, b] = side.over.map(|t| side.curve.point(t));
-                let (u, l) = (b - a, (b - a).dot(b - a));
-                let t = if l > 0. { (p - a).dot(u) / l } else { 0. };
-                if (a + u * t.clamp(0., 1.)).distance(p) <= reach {
+                if scx_num::line::distance_to_segment(p, a, b) <= reach {
                     return Ok(false);
                 }
             }

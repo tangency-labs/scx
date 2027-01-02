@@ -2383,6 +2383,58 @@ fn a_corner_just_before_a_long_edges_end_is_cut_and_not_rounded() {
     }
 }
 
+/// The same corner where the edge has a knot of its own on the crease, as a crossing traced up to it
+/// has: a knot that near an end is no cut, so it does not stand for the corner (PF12647).
+#[test]
+fn a_corner_before_an_edges_end_is_cut_though_the_edge_has_a_knot_there() {
+    let (stop, places) = (Stop::new(), [(|p| p) as fn(Point3) -> Point3, tilted]);
+    for to in places {
+        for (d, turned) in [1e-8, 7e-7, 3e-6, 1e-5, 4e-5, 1e-4, 1e-2]
+            .into_iter()
+            .flat_map(|d| [false, true].map(|turned| (d, turned)))
+        {
+            let at = format!("{:?} {d:e} {turned}", to(Point3::new(0.0, 0.0, 0.0)));
+            let face = Surface::Nurbs(Arc::new(creased_plane_at([60.0, 60.0], [30.0, 300.0], to)));
+            let (line, corner) = edge_over_the_crease(d, turned, to);
+            let knots = KnotVector::new(1, vec![0.0, 0.0, corner, 48.0, 48.0]).unwrap();
+            let points = [0.0, corner, 48.0].map(|t| {
+                let p = line.point(t);
+                [p.x, p.y, p.z]
+            });
+            let edge = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+            ));
+            let fit = spline_pcurve(
+                &edge,
+                &face,
+                span(0.0, 48.0),
+                PcurveAim::within(5e-6),
+                res(1e-9),
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            assert!(fit.bound <= 5e-6, "{at}: {}", fit.bound);
+            for s in &fit.spans {
+                let p = |f: f64| {
+                    fit.curve()
+                        .point(s.span.min() + f * (s.span.max() - s.span.min()))
+                };
+                let (a, m, b) = (p(0.0), p(0.5), p(1.0));
+                let (whole, half) = (b - a, m - a);
+                let off = (whole.x * half.y - whole.y * half.x).abs();
+                assert!(off <= 1e-3 * whole.dot(whole), "{at}: {off:e}");
+            }
+            let cut = |s: &SpanBound| (s.span.max() - corner).abs() < 1e-9;
+            assert!(
+                d < 5e-6 || fit.spans.iter().any(cut),
+                "{at}: {:?}",
+                fit.spans
+            );
+        }
+    }
+}
+
 /// The turn at a crease by an edge's end is read inside the edge (PF9122), however near the end is,
 /// and only there: none is read where no end stands apart from the crease. Read near the least
 /// distance, off the axes and far from the origin, a turn is told from a crease the uv runs

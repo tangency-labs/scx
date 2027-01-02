@@ -1530,7 +1530,7 @@ impl Work<'_, '_> {
             sides: around.sides,
             p,
             q,
-            curve: Some((curve, run, taken)),
+            curve: Some((curve, run, taken.map(|t| *t))),
             stop: None,
         }))
     }

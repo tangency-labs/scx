@@ -62,7 +62,10 @@
 //!   the bevel filled is asked instead, for all the end goes past besides ([`no_second_stop`]).
 mod gone_round;
 mod over_holes;
+mod past_fold;
 mod stands_over;
+
+pub use past_fold::{Along, AlongBy, EndPassed, EndsPassed, MoveReach, move_reach};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -255,10 +258,20 @@ pub(crate) fn no_second_stop<K>(
     Ok(with_warnings(made, round))
 }
 
-/// `made` with those of `new` that it does not say yet.
+/// `made` with those of `new` that it does not say yet. That a face stopped at an end and what stays past it is on a face
+/// (`StoppedAtEnd`) also says that it ran on past that one, so `EndRunsOn` does not say it again.
 fn with_warnings<K>(mut made: Done<K>, mut new: Vec<Warning>) -> Done<K> {
     let known: BTreeSet<Warning> = made.report.warnings.iter().copied().collect();
-    new.retain(|w| !known.contains(w));
+    let stopped = |w: &Warning| match w.kind {
+        WarningKind::StoppedAtEnd { past, .. } => Some((w.entity, past)),
+        _ => None,
+    };
+    let stopped: BTreeSet<_> = known.iter().filter_map(stopped).collect();
+    let again = |w: &Warning| match w.kind {
+        WarningKind::EndRunsOn { beside } => stopped.contains(&(w.entity, beside)),
+        _ => false,
+    };
+    new.retain(|w| !known.contains(w) && !again(w));
     if !new.is_empty() {
         made.report.warnings.extend(new);
         made.report.warnings.sort();
@@ -398,7 +411,7 @@ fn two_ways(a: &[Vec3], b: &[Vec3], meter: &mut Meter<'_>) -> Result<bool, Local
 }
 
 fn say_within<K>(
-    mut made: Done<K>,
+    made: Done<K>,
     body: &Brep,
     asks: &[(FaceId, Goes)],
     grant: u64,
@@ -427,12 +440,8 @@ fn say_within<K>(
                 .into_iter()
                 .map(|at| warn(at, WarningKind::EndRunsOnUnread)),
         );
-    let before = made.report.warnings.len();
-    made.report.warnings.extend(new);
-    if made.report.warnings.len() > before {
-        made.report.warnings.sort();
-    }
-    Ok(made)
+    let new = new.collect();
+    Ok(with_warnings(made, new))
 }
 
 /// Puts in `said` each moved face with each face it ran on past, and in `unread` one of which that could not

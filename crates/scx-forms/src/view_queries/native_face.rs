@@ -93,20 +93,6 @@ mod ivl {
         (out.lo <= out.hi).then_some(out)
     }
 
-    /// The square, its lower end kept at zero across the origin.
-    pub(super) fn square(x: Ivl) -> Ivl {
-        if !x.is_finite() {
-            return Ivl::whole();
-        }
-        let low = if x.lo <= 0.0 && x.hi >= 0.0 {
-            0.0
-        } else {
-            x.lo.abs().min(x.hi.abs())
-        };
-        let high = x.lo.abs().max(x.hi.abs());
-        Ivl::new((low * low).next_down().max(0.0), (high * high).next_up())
-    }
-
     /// The positive square root of a non-negative finite interval, else the whole line.
     pub(super) fn sqrt(x: Ivl) -> Ivl {
         if !x.is_finite() || x.lo < 0.0 {

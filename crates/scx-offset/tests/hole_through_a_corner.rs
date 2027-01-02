@@ -301,7 +301,9 @@ fn a_stop_ends_the_look_at_a_cut_corner() {
 
 /// What the look at the hole, the filling, the move and the drilling take is all said, once, and every
 /// grant short of it ends the move. While the look is read nothing is spent past the grant; after it no more
-/// past it than the same move of the plate without a hole spends, whose own steps can overrun a little.
+/// past it than the same move of the plate without a hole spends, whose own steps can overrun a little,
+/// and what more one charge takes: the round made again pays for the list of the draft's edges, emptied
+/// places too, before it reads them, 21 units without a hole, 34 and 41 with one, and ends there (row PF13345).
 #[test]
 fn a_short_grant_ends_the_look_at_a_cut_corner() {
     let doc = Document::default();
@@ -332,8 +334,15 @@ fn a_short_grant_ends_the_look_at_a_cut_corner() {
     };
     let [_, most] = read(&plain, 0, "no hole");
     // up to and with the grant that the look takes whole, the filling not begun
-    for (at, q, look) in [([36.0, 4.0], 3.0, 20), ([30.0, 4.0], 4.5, 31)] {
+    for (at, q, look, list) in [
+        ([36.0, 4.0], 3.0, 20, 34 - 21),
+        ([30.0, 4.0], 4.5, 31, 41 - 21),
+    ] {
         let past = read(&cut(&plain, &bore(at, q, -5.0)), look, &format!("{q}"));
-        assert!(past[0] == 0 && past[1] <= most, "{q}: {past:?}, {most}");
+        assert!(
+            // whether the side stops at an end is read first: it pays for the edges of a face at once, 5 units at most
+            past[0] <= 4 && past[1] <= most + list,
+            "{q}: {past:?}, {most} and {list}"
+        );
     }
 }

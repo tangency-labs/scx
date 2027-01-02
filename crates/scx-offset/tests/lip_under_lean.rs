@@ -284,20 +284,11 @@ fn near(a: f64, b: f64, what: &str) {
     );
 }
 
-/// Under an upright opening the lip is kept, the wall beside it is whole up to the lip's top, and nothing is said.
-/// Under a leaning one the shell is refused by the name of what is too narrow: never made thin.
+/// The lip is kept, the wall beside it is whole up to the lip's top, and nothing is said, under a leaning opening as under an
+/// upright one.
 fn kept(p: Lip, t: f64, way: Way) {
     let name = format!("{p:?} wall {t} {way:?}");
     let m = made(p, t, way);
-    if p.s != 0.0 {
-        // the lip and the end blocks' sides are all narrower than the wall, and the shell with them is not built
-        assert!(
-            matches!(m, Err(OffsetError::FaceCloses { largest, .. }) if largest.mm() <= LIP * p.k),
-            "{name}: {:?}",
-            m.map(|m| m.volume)
-        );
-        return;
-    }
     let m = m.unwrap_or_else(|e| panic!("{name}: {e:?}"));
     near(m.volume, p.whole(t), &name);
     assert!(m.thin.is_empty(), "{name}: {:?}", m.thin);
@@ -308,7 +299,7 @@ fn kept(p: Lip, t: f64, way: Way) {
 }
 
 /// Every lean at which the wall's inset misses the opening, none and the other way too, has the
-/// lip kept and the wall beside it whole up to the lip's top, or is refused, on planes and on nets, up to the very lean at
+/// lip kept and the wall beside it whole up to the lip's top, on planes and on nets, up to the very lean at
 /// which the two meet at the cavity's far end. From there on the wall ends on the opening, whole, and
 /// nothing is said, or the shell is refused by the lip's name.
 #[test]
@@ -333,8 +324,9 @@ fn a_wall_that_misses_the_opening_is_whole_up_to_the_lip_or_refused() {
                     Err(OffsetError::FaceCloses { largest, .. }) if !closes && s > limit => {
                         near(largest.mm(), LIP / (1.0 + s), &name);
                     }
-                    Err(OffsetError::FaceCloses { largest, .. }) if s < limit => {
-                        assert!(largest.mm() <= LIP, "{name}: {largest:?}");
+                    Ok(m) if s < limit => {
+                        near(m.volume, lip(s).whole(t), &name);
+                        assert!(m.thin.is_empty(), "{name}: {:?}", m.thin);
                     }
                     other => panic!("{name}: {:?}", other.map(|m| m.volume)),
                 }
@@ -444,8 +436,7 @@ fn a_part_ten_times_the_size_has_the_same_answers() {
     }
 }
 
-/// An opening that leans out far over a thin lip: the lip's top, moved in, still faces the right way,
-/// and the shell is refused all the same.
+/// An opening that leans out far over a thin lip: the lip's top, moved in, still faces the right way.
 #[test]
 fn a_wall_under_an_opening_leaning_out_is_never_thin() {
     for t in [0.3, 0.4] {
@@ -475,8 +466,8 @@ fn a_wall_a_hair_either_side_of_the_lips_width_is_never_thin() {
 
 /// A rounded or chamfered outer edge of the lip: a wall thinner than the lip is built, and
 /// one thicker is refused, as it was. The chamfer is not moved in with a wall that thick, so where the
-/// opening leans the wall square to it may be thinner than asked: that is said, or the shell is refused by the
-/// lip's name (row `PF13047`).
+/// opening leans the wall square to it would be thinner than asked at its top edge: the three-cornered piece that is
+/// lacking there is made whole (row `PF14065`).
 #[test]
 fn a_lip_with_its_edge_taken_off_is_whole_or_refused() {
     for rim in [Rim::Round(0.1), Rim::Round(0.2), Rim::Bevel(0.1)] {
@@ -492,19 +483,12 @@ fn a_lip_with_its_edge_taken_off_is_whole_or_refused() {
                 Rim::Bevel(c) => (LIP - c) * core::f64::consts::SQRT_2 / (1.0 + s),
                 _ => f64::INFINITY,
             };
-            let m = match m {
-                Err(OffsetError::FaceCloses { .. }) if square < 0.2 => continue,
-                m => m.unwrap_or_else(|e| panic!("{name}: {e:?}")),
-            };
-            near(m.volume, p.whole(0.2), &name);
-            match m.thin.as_slice() {
-                [] => assert!(square >= 0.2 - 1e-5, "{name}"),
-                [[Some(a), Some(b)]] => {
-                    near(*a, square, &name);
-                    near(*b, square, &name);
-                }
-                _ => panic!("{name}: {:?}", m.thin),
-            }
+            let m = m.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            // what the wall square to the chamfer is short by, and the way the opening's line runs off from there
+            let short = (0.2 - square).max(0.0);
+            let piece = 0.5 * short * short * (1.0 + s) / (1.0 - s);
+            near(m.volume, p.whole(0.2) + 20.4 * piece, &name);
+            assert!(m.thin.is_empty(), "{name}: {:?}", m.thin);
         }
     }
 }

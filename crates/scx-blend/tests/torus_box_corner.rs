@@ -1144,8 +1144,8 @@ fn a_creased_round_s_face_left_open_is_owed_after_an_edit_elsewhere() {
         let [whole, edit, since] = with_proofs(proofs, |cx| {
             [
                 scx_check::check(&edited, cx, Scope::Feature).unwrap(),
-                scx_check::check_edit(&edited, &base, cx, Scope::Feature).unwrap(),
-                scx_check::check_since(&edited, &base, &[], cx, Scope::Feature).unwrap(),
+                scx_check::check_edit(&edited, &base, None, cx, Scope::Feature).unwrap(),
+                scx_check::check_since(&edited, &base, None, &[], cx, Scope::Feature).unwrap(),
             ]
         });
         let left = open(&whole);

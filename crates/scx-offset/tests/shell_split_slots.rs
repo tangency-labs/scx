@@ -203,3 +203,35 @@ fn the_look_for_a_stub_is_paid_for() {
     let e = shell(&b, &open, Length::from_mm(-2.0), Join::Extend, cx).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 }
+
+/// A boss under the block, away from the slots, changes nothing beside them, wherever the planes of its sides run: a
+/// corner that comes out is stopped by a wall it goes by, not by one far off on the same face.
+#[test]
+fn a_boss_away_from_the_slots_changes_no_answer() {
+    let pair = [
+        ([4.0, 21.5], [11.5, 8.5], 67.0, [12.0, 21.0]),
+        ([4.0, 27.5], [16.0, 6.5], 89.0, [10.0, 15.0]),
+    ];
+    // 4 high, 10 x 8 outside and 6.6 x 4.6 inside
+    let want = 12_518.279_283 + 4.0 * (10.0 * 8.0 - 6.6 * 4.6);
+    for y in [4.0, 11.0, 15.0, 19.0, 23.0, 30.0] {
+        let v = with_cx(|cx| {
+            let (body, _) = block_less(&pair, cx);
+            let on = Frame::new(Point3::new(30.0, y, -4.0), Vec3::Z, Vec3::X).unwrap();
+            let boss = scx_make::block(&on, [10.0, 8.0, 6.0].map(Length::from_mm), cx).unwrap();
+            let body = boolean(&body, &boss.body, BooleanOp::Union, cx)
+                .unwrap()
+                .body;
+            let top = |f: &scx_brep::Face<'_>| {
+                scx_local::flat_face(*f, 1e-6)
+                    .is_some_and(|(o, n)| n.dot(Vec3::Z) > 1.0 - 1e-9 && (o.z - 20.0).abs() < 1e-6)
+            };
+            let open: Vec<FaceId> = body.faces().filter(top).map(scx_brep::Face::id).collect();
+            let made = shell(&body, &open, Length::from_mm(-1.7), Join::Extend, cx).unwrap();
+            let checked = scx_check::check(&made.body, cx, Scope::Full).unwrap();
+            assert!(checked.is_clean() && checked.class == Class::Solid);
+            vol(&made.body)
+        });
+        assert!((v - want).abs() < 1e-5, "{y}: {v}, wanted {want}");
+    }
+}

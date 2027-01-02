@@ -309,9 +309,14 @@ impl Rolled {
                 (Some([_, a]), Some([_, b])) => a.distance(*b) / angle + size,
                 _ => size,
             };
-            f * angle > (24.0 * tol / radius).sqrt().sqrt().max(LEAST)
+            wide_turn(f * angle, tol, radius)
         })
     }
+}
+
+/// Whether a step around a circle needs another wire (see `LEAST`).
+pub(super) fn wide_turn(angle: f64, tol: f64, radius: f64) -> bool {
+    angle > (24.0 * tol / radius).sqrt().sqrt().max(LEAST)
 }
 
 /// The angle (radians) between the unit vectors `a` and `b`.
