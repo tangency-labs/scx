@@ -1924,6 +1924,8 @@ fn a_span_one_float_wide_is_not_judged_by_its_neighbour() {
             .regular(5e-6, &mut Budget::new(1_000_000), &Stop::new())
             .unwrap_err();
         assert!(matches!(e, RevolvedError::Undecided { .. }), "{e:?}");
+        // the budget isn't spent, and a larger one doesn't help
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
         // the straight run is regular, its end at the knot included
         let (start, end) = if d < 0.0 { (b, to) } else { (from, b) };
         let at = |k: u32| start + (end - start) * f64::from(k) / 64.0;

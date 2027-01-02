@@ -134,8 +134,8 @@ impl OffsetSurfaceError {
 
 impl OffsetSurfaceError {
     /// The stop, or the caller's budget spent, as the operation's own error. `None` for a refusal of the offset
-    /// itself: a fit past its aim and a check past its own halvings are such, though their kind is
-    /// [`ErrorKind::Exhausted`] too.
+    /// itself: a fit past its aim and a check past its own halvings are such, though the first's kind may
+    /// be [`ErrorKind::Exhausted`] too.
     pub(crate) const fn halt(&self) -> Option<OffsetError> {
         match self {
             Self::Surface(SurfaceOffsetError::Definition(e)) => halt_of_definition(e),

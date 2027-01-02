@@ -781,8 +781,9 @@ fn refused_by_name(name: &str, b: &Brep, at: [f64; 3], t: f64) {
 }
 
 /// The foot of a hollow post and of a leaning one open, both its edges cut into pieces, 480 of them each as straight as a line to the
-/// resolution: both walls end square, by hand, also where the edges are ellipses that are circles to the resolution. With them stored
-/// as nets the slab has no side to stand on: refused by name, never built slanting (1404.647 for 1367.874, clean by the full check).
+/// resolution: both walls end square, by hand, also where the edges are ellipses that are circles to the resolution, or are stored
+/// as nets. 480 pieces stored as nets leave the slab no side to stand on: refused by name, never built slanting (1404.647 for
+/// 1367.874, clean by the full check).
 #[test]
 fn a_foot_cut_into_pieces_ends_its_walls_square_or_is_refused() {
     let mut lean = POST;
@@ -814,7 +815,7 @@ fn a_foot_cut_into_pieces_ends_its_walls_square_or_is_refused() {
         for &stored in stored {
             let b = post_in_pieces(&v, pieces, stored);
             let name = format!("{part} {stored:?}");
-            if matches!(stored, Stored::Nets | Stored::GeneralNets) {
+            if stored == Stored::Nets && pieces == 480 {
                 refused_by_name(&name, &b, at, t);
             } else {
                 holds(&name, &b, &[at], t, want);

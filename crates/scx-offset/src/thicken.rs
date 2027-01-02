@@ -108,8 +108,8 @@ use crate::error::{
     Part, SheetWhy,
 };
 use crate::join::{Join, gate, gate_except};
-use crate::sheets::{certified_image, fitted_on as sheets_fitted_on, rail_image};
-use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
+use crate::sheets::{carried, certified_image, fitted_on as sheets_fitted_on, is_bent, rail_image};
+use crate::spline_rim::{self, Image, Kept, Place, WallEdges, is_spline, kept_image};
 use crate::stations::{
     Far, Parting, breaks_and_middles, moved_breaks, near_tangent_meet, parting, sampled_record,
     station_meet,
@@ -1067,6 +1067,9 @@ struct Ended {
     rounding: f64,
 }
 
+/// A use of an edge the offset bends, with its pcurve on the moved face ([`Layer::given`]).
+type BentUse = (EdgeId, Sense, scx_curve::Curve2);
+
 /// One layer of the solid: the sheet's records moved to a height along the up side.
 struct Layer {
     faces: BTreeMap<FaceId, Surface>,
@@ -1081,6 +1084,9 @@ struct Layer {
     /// The recorded gap of each edge whose image on its spline face's net is fitted, for its
     /// use there (the pcurve is the source's).
     bounds: BTreeMap<EdgeId, Arc<Recorded>>,
+    /// The uses on each face of the edges a cone's or torus's offset bends ([`is_bent`]), each with
+    /// its pcurve on the moved face; their gap is in `bounds`.
+    given: BTreeMap<FaceId, Vec<BentUse>>,
     /// The record of each crease image traced and taken by the pin's sampled span test
     /// ([`traced_meet`]), for its edge.
     records: BTreeMap<EdgeId, Arc<Recorded>>,
@@ -1857,7 +1863,8 @@ impl Read {
                 (EdgeShape::Curve { curve, .. }, [one]) => {
                     let affine = || {
                         body.face(one.face)
-                            .is_some_and(|f| moves_affine(f.surface()))
+                            .map(scx_brep::Face::surface)
+                            .is_some_and(|s| moves_affine(s) || is_bent(s, curve))
                     };
                     if image.is_none()
                         && !matches!(curve, Curve::Line(_) | Curve::Circle(_))
@@ -2732,7 +2739,8 @@ impl Read {
             // offset's affine map (`certified_image`), at the rim's own parameter, so the
             // normals sweep a plane where they and the rim lie in one, else the surface ruled
             // between the rim and its image (rows `PF1466`, `PF2760`).
-            _ if moves_affine(&surface) => {
+            // So is a rim on a cone or torus, by the fit of its image (`is_bent`).
+            _ if moves_affine(&surface) || is_bent(&surface, curve) => {
                 let at = ts.iter().copied().zip(ups);
                 match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
                     Some(p) => Ok(Wall::On(Surface::Plane(p))),
@@ -2774,6 +2782,8 @@ impl Read {
         let mut exact = BTreeMap::new();
         let mut deferred = Vec::new();
         let mut routes = BTreeMap::new();
+        // the uv map of each face moved in closed form, for the edges its offset bends
+        let mut maps = BTreeMap::new();
         let ended = self.tangent_ended(body)?;
         let mut collapsed: Vec<(FaceId, OffsetSurfaceError)> = Vec::new();
         for &f in &self.faces {
@@ -2912,6 +2922,9 @@ impl Read {
                     }));
                 }
             };
+            if made.route == crate::surface::Route::Closed {
+                maps.insert(f, made.map);
+            }
             // A revolution's offset is already its fitted net (`Route::Revolved`).
             let (surface, fit) = if h != 0.0
                 && is_spline(face.surface())
@@ -2987,6 +3000,7 @@ impl Read {
             };
         let mut edges = BTreeMap::new();
         let mut bounds = BTreeMap::new();
+        let mut given: BTreeMap<FaceId, Vec<BentUse>> = BTreeMap::new();
         let mut records = BTreeMap::new();
         let mut refit = Vec::new();
         for (&id, &kind) in &self.kinds {
@@ -3118,6 +3132,41 @@ impl Read {
                     };
                     if let Some(b) = held {
                         bounds.insert(id, b);
+                    }
+                    if end_at(&points, a, id).is_none() || end_at(&points, b, id).is_none() {
+                        refit.push(id);
+                    }
+                    EdgeShape::Curve {
+                        curve: image.curve,
+                        interval: *interval,
+                    }
+                }
+                // A hole's rim on a cone or torus, whose offset bends it: fitted from its pcurve
+                // on the moved surface, as `offset_sheets` fits it, and held for every other use.
+                (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval })
+                    if body.face(f).is_some_and(|k| is_bent(k.surface(), curve)) =>
+                {
+                    let refused = || sheet(SheetWhy::Edge { edge: id });
+                    let mut on: Vec<Kept<'_>> = Vec::new();
+                    let mut uses = Vec::new();
+                    for u in e.uses() {
+                        let g = u.face().id();
+                        let (Some(s), Some(map), UseGeom::Pcurve { curve: own, .. }) =
+                            (faces.get(&g), maps.get(&g), u.geom())
+                        else {
+                            return Err(refused());
+                        };
+                        let moved = carried(map, own, budget)
+                            .map_err(|_| OffsetError::Exhausted)?
+                            .ok_or_else(refused)?;
+                        on.push((s, moved.clone()));
+                        uses.push((g, (id, u.sense(), moved)));
+                    }
+                    let image = kept_image(&on, *interval, (aim, zone), (budget, stop))?
+                        .ok_or_else(refused)?;
+                    bounds.extend(image.bound.map(|b| (id, b)));
+                    for (g, used) in uses {
+                        given.entry(g).or_default().push(used);
                     }
                     if end_at(&points, a, id).is_none() || end_at(&points, b, id).is_none() {
                         refit.push(id);
@@ -3360,6 +3409,7 @@ impl Read {
             apart,
             rounding,
             bounds,
+            given,
             records,
             deferred,
             collapse: Box::new(collapse),
@@ -4752,6 +4802,7 @@ impl Layer {
             apart: BTreeMap::new(),
             rounding: BTreeMap::new(),
             bounds: BTreeMap::new(),
+            given: BTreeMap::new(),
             records: BTreeMap::new(),
             deferred: Vec::new(),
             collapse: Box::default(),
@@ -4821,6 +4872,7 @@ impl Layer {
             // The face of a rim edge that ends apart from its neighbour's takes the short edge
             // between the two in its loop.
             let face = body.face(f).ok_or_else(defect)?;
+            let given = self.given_on(f, |e, sense| Some((e, sense)));
             if face
                 .loops()
                 .flat_map(scx_brep::Loop::uses)
@@ -4832,7 +4884,7 @@ impl Layer {
                     .fitted_loops(
                         surface,
                         &loops,
-                        &[],
+                        &given,
                         cx.doc,
                         cx.settings.proofs,
                         budget,
@@ -4849,11 +4901,35 @@ impl Layer {
             // A traced crease image has no exact pcurve: it is fitted (a use with an exact
             // one does no fitting work).
             let fitted = draft
-                .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
+                .write_pcurves_fitting_given(f, &given, cx.doc, cx.settings.proofs, budget, cx.stop)
                 .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
             held_fits(&fitted, |e| e)?;
         }
         Ok(parted)
+    }
+
+    /// The pcurves the face `f` of the sheet has on this layer already ([`Layer::given`]), its edges
+    /// and senses named by `id`.
+    fn given_on(
+        &self,
+        f: FaceId,
+        id: impl Fn(EdgeId, Sense) -> Option<(EdgeId, Sense)>,
+    ) -> Vec<Given> {
+        let uses = self.given.get(&f).into_iter().flatten();
+        uses.filter_map(|(e, sense, pcurve)| {
+            let Some(EdgeShape::Curve { interval, .. }) = self.edges.get(e) else {
+                return None;
+            };
+            let (edge, sense) = id(*e, *sense)?;
+            Some(Given {
+                edge,
+                sense,
+                pcurve: pcurve.clone(),
+                interval: *interval,
+                bound: self.bounds.get(e).cloned(),
+            })
+        })
+        .collect()
     }
 
     /// Writes the farther point of the parted end at `v` ([`Layer::apart`]) and the short edge from
@@ -5307,17 +5383,19 @@ fn build(
                 budget,
             )?
         } else {
-            let loops = parted_loops(face, &parted, |e, sense| {
+            let named = |e, sense| {
                 let (e, sense) = gone.use_of(e, sense)?;
                 Some((ne.get(&e).copied()?, sense))
-            })?;
+            };
+            let loops = parted_loops(face, &parted, named)?;
+            let given = new.given_on(f, named);
             // A traced crease image has no exact pcurve: it is fitted (a use with an exact
             // one does no fitting work, and is written as `exact_loops` writes it).
             let (records, fitted) = draft
                 .fitted_loops(
                     &surface,
                     &loops,
-                    &[],
+                    &given,
                     cx.doc,
                     cx.settings.proofs,
                     budget,

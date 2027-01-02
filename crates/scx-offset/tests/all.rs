@@ -110,6 +110,7 @@ mod hole_grown_over_seam;
 mod hole_through_a_corner;
 mod holed_block_reblend;
 mod holed_plate;
+mod holed_wall_sheets;
 mod hollow_corner;
 mod issue_walls;
 mod kept_contact;
