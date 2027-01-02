@@ -29,17 +29,17 @@ use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
-use crate::edges::{joined_ends, met_seams};
+use crate::edges::{Apart, joined_ends, keep_open, met_seams};
 use crate::error::{StitchDefect, StitchError, StitchRefusal};
 use crate::points::{Group, Item, chained_own, identify_own};
-use crate::report::{Identified, Joined, Left};
+use crate::report::{Identified, Joined, Left, OneSided};
 use crate::stitch::{Build, Index, Seam, group_of, sheet_items, short_ends};
 
 /// Work charged per edge read.
 const UNIT: u64 = 1;
 
 /// The polygon a common edge's length is read on: the pin's `edge_length(.., 10)`.
-const SEGMENTS: u32 = 10;
+pub(crate) const SEGMENTS: u32 = 10;
 
 /// The pieces a squeezed curve's farthest point from its vertex is enclosed over.
 const PIECES: u32 = 16;
@@ -64,6 +64,9 @@ pub(crate) struct Own {
     raised: Vec<Raise>,
     /// The marks of sampled join tests that joined no pair, placed on the body.
     pub(crate) marks: Vec<Mark>,
+    /// Whether a joint was left open that would close a one-sided ring: the sheet then has
+    /// vertices within coincidence of each other.
+    pub(crate) parted: bool,
 }
 
 /// Sheet `s` (operand `operand`) after its own pass, or `None` when no two of its vertices
@@ -81,6 +84,7 @@ pub(crate) fn own(
     s: &Brep,
     operand: Operand,
     (gap, seams): (Option<f64>, Option<&[Seam]>),
+    one_sided: OneSided,
     zone: f64,
     doc: Document,
     proofs: Proofs,
@@ -90,7 +94,7 @@ pub(crate) fn own(
     let at = Operand::from_raw(0);
     let items = sheet_items(s, at, gap, zone);
     let sheets = [s];
-    let met = match seams {
+    let mut met = match seams {
         Some(seams) => {
             let start = [0, items.len()];
             let ix = Index {
@@ -105,21 +109,66 @@ pub(crate) fn own(
         }
         None => None,
     };
-    let ends = met.as_deref().map(joined_ends);
+    let mut apart = Apart::default();
+    loop {
+        let more = own_pass(
+            s,
+            operand,
+            (&items, met.as_deref()),
+            (gap, one_sided, &apart),
+            zone,
+            doc,
+            proofs,
+            budget,
+            stop,
+        )?;
+        match more {
+            Pass::Made(own) => return Ok(own.map(|own| *own)),
+            Pass::Again(more) => {
+                if let Some(met) = &mut met {
+                    keep_open(met, &more);
+                }
+                apart.add(more);
+            }
+        }
+    }
+}
+
+/// What one pass over a sheet gives.
+enum Pass {
+    Made(Option<Box<Own>>),
+    /// It met a joint to leave open, and is to be made again with these apart.
+    Again(Apart),
+}
+
+/// [`own`]'s pass, with `apart` kept apart.
+fn own_pass(
+    s: &Brep,
+    operand: Operand,
+    (items, met): (&[Item], Option<&[crate::edges::Met]>),
+    (gap, one_sided, apart): (Option<f64>, OneSided, &Apart),
+    zone: f64,
+    doc: Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Pass, StitchError> {
+    let sheets = [s];
+    let ends = met.map(joined_ends);
     let of = |i: usize, j: usize| {
         ends.as_ref().is_none_or(|ends| {
-            ends.binary_search(&(i.min(j), i.max(j))).is_ok() || short_ends(&sheets, &items, i, j)
-        })
+            ends.binary_search(&(i.min(j), i.max(j))).is_ok() || short_ends(&sheets, items, i, j)
+        }) && apart.merges(i, j)
     };
-    let groups = identify_own(&items, of, budget, stop).map_err(|e| named(e, operand))?;
-    if groups.is_empty() {
-        return Ok(None);
+    let groups = identify_own(items, of, budget, stop).map_err(|e| named(e, operand))?;
+    if groups.is_empty() && apart.is_empty() {
+        return Ok(Pass::Made(None));
     }
-    let squeezed = short(s, &items, &groups, budget).map_err(|e| named(e, operand))?;
-    chained_own(&items, &groups).map_err(|e| named(e, operand))?;
+    let squeezed = short(s, items, &groups, budget).map_err(|e| named(e, operand))?;
+    chained_own(items, &groups).map_err(|e| named(e, operand))?;
     let start = [0, items.len()];
     let ix = Index {
-        items: &items,
+        items,
         start: &start,
         group_of: group_of(items.len(), &groups),
     };
@@ -132,17 +181,21 @@ pub(crate) fn own(
         group_at: vec![None; groups.len()],
         edge_at: vec![BTreeMap::new()],
         edge_name: BTreeMap::new(),
+        cut_edges: BTreeMap::new(),
         face_name: BTreeMap::new(),
         region_at: BTreeMap::new(),
         given_rims: Vec::new(),
         gap,
-        seams: met.as_deref(),
+        seams: met,
         own: true,
         ask_bodies: None,
         bodies: None,
         bodies_of: None,
         proofs,
         marks: Vec::new(),
+        one_sided,
+        apart: apart.clone(),
+        one_sided_sets: Vec::new(),
         on_wall: None,
     };
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
@@ -150,6 +203,9 @@ pub(crate) fn own(
         let (mut warnings, mut raised, mut identified) = b.accuracy(zone, budget, stop)?;
         squeeze(b, s, &squeezed, zone, budget, &mut warnings, &mut raised)?;
         let mut edges = b.edges(zone, doc, budget, stop, &mut warnings, &mut raised)?;
+        if !edges.again.is_empty() {
+            return Ok((warnings, raised, identified, edges));
+        }
         // A join whose two edges bounded one face at one place of its surface (a sheet cut
         // open and sewn back along the cut) is a slit, not a seam: the face runs on across it.
         let ends: Vec<VertexId> = edges
@@ -176,12 +232,15 @@ pub(crate) fn own(
     };
     let (warnings, raised, identified, edges) =
         run(&mut b, budget).map_err(|e| named(e, operand))?;
+    if !edges.again.is_empty() {
+        return Ok(Pass::Again(edges.again));
+    }
     let (body, changes) = b
         .draft
         .finish(&doc)
         .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))
         .map_err(|e| named(e, operand))?;
-    Ok(Some(Own {
+    Ok(Pass::Made(Some(Box::new(Own {
         body,
         changes,
         identified,
@@ -190,7 +249,8 @@ pub(crate) fn own(
         warnings,
         raised,
         marks: b.marks,
-    }))
+        parted: !apart.is_empty(),
+    }))))
 }
 
 /// Of `ends`, the vertices no edge of `draft` ends at and no shell holds alone, in id order.
@@ -288,7 +348,7 @@ fn short(
 
 /// The length of the polygon through `SEGMENTS + 1` equally spaced points of `curve` over
 /// `interval` (the pin's `ApproximateLength`): a lower bound on its length.
-fn polygon(curve: &Curve, interval: Extent1d) -> f64 {
+pub(crate) fn polygon(curve: &Curve, interval: Extent1d) -> f64 {
     let (a, b) = (interval.min(), interval.max());
     let n = f64::from(SEGMENTS);
     let at = |k: u32| curve.point(a + (b - a) * (f64::from(k) / n));
@@ -403,7 +463,13 @@ fn squeeze(
 impl Own {
     /// What the pass did, in the result's ids through the stitch's build `b` (sheet `i`'s
     /// vertices and edges), onto the stitch's report: an edge the stitch has since cut or
-    /// merged is no longer named.
+    /// merged is no longer named, and of a joint left open each two pieces that are open and still
+    /// beside each other are.
+    ///
+    /// # Errors
+    ///
+    /// [`StitchError::Exhausted`] when `budget` runs out over the joints left open, and
+    /// [`StitchError::Cancelled`] when `stop` is set.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn carry(
         &self,
@@ -414,6 +480,7 @@ impl Own {
         left: &mut Vec<Left>,
         warnings: &mut Vec<Warning>,
         raised: &mut Vec<Raise>,
+        (zone, budget, stop): (f64, &mut Budget, &Stop),
     ) -> Result<(), StitchError> {
         let k = i as usize;
         let operand = Operand::from_raw(i);
@@ -448,6 +515,11 @@ impl Own {
                         partners.sort_unstable();
                         left.push(Left::Ambiguous { edge: e, partners });
                     }
+                }
+                Left::OneSided { edge: e, with } => {
+                    let named = b.still_beside(k, [*e, *with], zone, budget, stop)?;
+                    let named = named.into_iter();
+                    left.extend(named.map(|[edge, with]| Left::OneSided { edge, with }));
                 }
                 Left::Undecided {
                     edge: e,

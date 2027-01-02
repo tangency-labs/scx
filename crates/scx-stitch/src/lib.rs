@@ -29,6 +29,8 @@
 //! A result left as sheets has each connected set of its faces turned to face one way, as
 //! the pin's stitch orients what it sews (row `PF3566`), and sheets that run on smoothly into
 //! each other across an edge of three or more face as the first given (row `PF7242`).
+//! Where the joins would close a one-sided ring, a band with half a turn in it, a caller may ask
+//! for the joint to stay open or for the ring to be named ([`OneSided`], issue 4480).
 //! Everything is deterministic: the same sheets give the same bits, and the merged points
 //! and kept curves do not depend on the sheets' order.
 
@@ -60,7 +62,9 @@ pub use merge::{
 };
 pub use preview::{RebasePreview, rebase_preview};
 pub use rebase::{PastResolution, RebaseReport, Rebased, rebase};
-pub use report::{Identified, Joined, Left, NoItems, Split, StitchReport, Stitched, Want};
+pub use report::{
+    Identified, Joined, Left, NoItems, OneSided, Split, StitchReport, Stitched, Want, Wanted,
+};
 pub use single::{Sewn, gather, open_edges, sew, sew_within};
 pub use stitch::{Seam, ends_off, stitch, stitch_along, stitch_within};
 pub use touch::{Touching, join_touching};
