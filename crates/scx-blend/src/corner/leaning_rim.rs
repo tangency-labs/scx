@@ -189,6 +189,7 @@ pub(crate) fn leaning_rim(
         doubt: None,
         in_turn: false,
         used_up,
+        limits: Vec::new(),
     }))
 }
 

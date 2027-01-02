@@ -21592,7 +21592,9 @@ fn saddle_ahead(
             .map(|s| s.is_some())
             .or_else(|e| match e {
                 // nor corners no order of the passes meets (row PF10347); any other error is said
-                InsertError::MixedOrder { .. } | InsertError::ViaSetback { .. } => Ok(false),
+                InsertError::MixedOrder { .. } | InsertError::ViaSetback { .. }
+                // (nor a strip no pass builds: the refusal that stands has its own size)
+                | InsertError::TooLarge { .. } => Ok(false),
                 e => Err(e),
             }),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
@@ -21887,7 +21889,7 @@ fn saddle_passes(
             if !edges.is_empty() {
                 out.push(BlendAsk {
                     edges,
-                    size: a.size.clone(),
+                    size: saddle.sized(a),
                     section: a.section,
                 });
                 places.push(i);

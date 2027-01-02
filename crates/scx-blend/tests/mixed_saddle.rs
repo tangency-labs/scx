@@ -14,7 +14,9 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, Size, blend, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, EdgeOverflow, InsertError, Size, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -1358,4 +1360,288 @@ fn the_placed_blend_stops_at_its_shared_trim() {
             }
         }
     }
+}
+
+/// What rounding by `r` takes of a long straight edge, each mm of it, and how far the centre of
+/// that section lies from the edge's corner.
+fn cut_section(r: f64) -> (f64, f64) {
+    let c = r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    (r * r * (1.0 - PI / 4.0), c)
+}
+
+/// What is left of a square-cornered plate of `area` and height `t`: each of `turns` is an upright
+/// rounded by its radius (an inside one negative), and the top edges, `straight` mm in all between the
+/// uprights' rounds, are rounded by `r`, `rims` times (the top alone, or the bottom too).
+fn plate_left(area: f64, t: f64, turns: &[f64], straight: f64, r: f64, rims: f64) -> f64 {
+    let (a, c) = cut_section(r);
+    let uprights: f64 = turns
+        .iter()
+        .map(|b| b.signum() * b * b * (1.0 - PI / 4.0) * t)
+        .sum();
+    // Pappus: the section's centre turns a quarter about the upright's axis
+    let round: f64 = turns.iter().map(|b| a * (PI / 2.0) * (b - c).abs()).sum();
+    area * t - uprights - rims * (a * straight + round)
+}
+
+/// The three asks at the corner `(26, 18)` of a `26 x 18 x t` plate: the upright `big`, the tops `r`.
+fn corner_asks(b: &Brep, t: f64, big: f64, r: f64) -> [BlendAsk; 3] {
+    [
+        ask(edge_at(b, p(26.0, 18.0, 0.5 * t)), big),
+        ask(edge_at(b, p(13.0, 18.0, t)), r),
+        ask(edge_at(b, p(26.0, 9.0, t)), r),
+    ]
+}
+
+/// Row `PF14138` (scx#4851): an upright rounded `R` and the two top edges that meet there rounded by
+/// exactly the plate's thickness, in one call. The top rounds ran straight on and were cut off by the
+/// upright's, 1.17 mm3 too much at 3 and 2, and nothing said so. They turn about its axis, as just
+/// below the thickness, in every order of the picks, and so they do a hair under it and over.
+#[test]
+fn a_corner_rounded_by_its_plates_thickness_turns_about_the_upright() {
+    for (t, big) in [(2.0, 3.0), (2.0, 4.0), (3.0, 5.0)] {
+        let b = boxed([0.0, 0.0, 0.0], [26.0, 18.0, t]);
+        for off in [-1e-4, -3e-5, -9e-6, -1e-6, 0.0, 1e-6, 9e-6] {
+            let r = t + off;
+            let name = format!("{t} thick, {big} and {r}");
+            let [up, x, y] = corner_asks(&b, t, big, r);
+            let out = blended(&b, &[up, x, y], &name);
+            assert_clean(&out, &name);
+            // within a resolution of the thickness it is the thickness that is built
+            let built = if off.abs() < 1e-5 { t } else { r };
+            let want = plate_left(468.0, t, &[big], 44.0 - 2.0 * big, built, 1.0);
+            let got = vol(&out);
+            assert!((got - want).abs() < 2e-5, "{name}: {got} vs {want}");
+            let strip = if off.abs() < 1e-5 { 0 } else { 3 };
+            assert_eq!(out.faces().count(), 7 + strip, "{name}");
+        }
+        let [up, x, y] = corner_asks(&b, t, big, t);
+        let want = plate_left(468.0, t, &[big], 44.0 - 2.0 * big, t, 1.0);
+        for asks in [[x.clone(), up.clone(), y.clone()], [y, x, up]] {
+            let got = vol(&blended(&b, &asks, "another order"));
+            assert!((got - want).abs() < 2e-5, "{got} vs {want}");
+        }
+    }
+}
+
+/// Row `PF14138`: the whole outline of a plate at its thickness, its top and bottom edges together at
+/// half of it, and the inside corner of an L, whose rounds turn on the far side of the axis.
+#[test]
+fn a_plates_outline_and_an_inside_corner_turn_at_the_thickness() {
+    let b = boxed([0.0, 0.0, 0.0], [26.0, 18.0, 2.0]);
+    let uprights = [
+        p(0.0, 0.0, 1.0),
+        p(26.0, 0.0, 1.0),
+        p(26.0, 18.0, 1.0),
+        p(0.0, 18.0, 1.0),
+    ];
+    let rim = |z: f64| {
+        [
+            p(13.0, 0.0, z),
+            p(26.0, 9.0, z),
+            p(13.0, 18.0, z),
+            p(0.0, 9.0, z),
+        ]
+    };
+    for (r, levels) in [(2.0, &[2.0][..]), (1.0, &[2.0, 0.0][..])] {
+        let name = format!("outline at {r}");
+        let mut asks: Vec<BlendAsk> = uprights.iter().map(|&q| ask(edge_at(&b, q), 3.0)).collect();
+        for &z in levels {
+            asks.extend(rim(z).iter().map(|&q| ask(edge_at(&b, q), r)));
+        }
+        let out = blended(&b, &asks, &name);
+        assert_clean(&out, &name);
+        let rims = if levels.len() == 2 { 2.0 } else { 1.0 };
+        let want = plate_left(468.0, 2.0, &[3.0; 4], 88.0 - 24.0, r, rims);
+        let got = vol(&out);
+        assert!((got - want).abs() < 4e-5, "{name}: {got} vs {want}");
+    }
+    let ell = prism(
+        &[
+            [0.0, 0.0],
+            [26.0, 0.0],
+            [26.0, 10.0],
+            [12.0, 10.0],
+            [12.0, 18.0],
+            [0.0, 18.0],
+        ],
+        0.0,
+        2.0,
+    );
+    let asks = [
+        ask(edge_at(&ell, p(12.0, 10.0, 1.0)), 3.0),
+        ask(edge_at(&ell, p(19.0, 10.0, 2.0)), 2.0),
+        ask(edge_at(&ell, p(12.0, 14.0, 2.0)), 2.0),
+    ];
+    let out = blended(&ell, &asks, "inside corner");
+    assert_clean(&out, "inside corner");
+    let want = plate_left(356.0, 2.0, &[-3.0], 22.0 - 6.0, 2.0, 1.0);
+    let got = vol(&out);
+    assert!((got - want).abs() < 2e-5, "inside corner: {got} vs {want}");
+}
+
+/// Row `PF14138`: what has no body at the thickness is refused naming a radius that builds. The
+/// upright's round is tighter than the top rounds, whose patch then has no wall to end on; and a
+/// strip of one resolution, which may not go and which no pass builds.
+#[test]
+fn a_corner_with_no_body_at_the_thickness_names_a_radius_that_builds() {
+    let b = boxed([0.0, 0.0, 0.0], [26.0, 18.0, 2.0]);
+    for (big, r) in [
+        (1.5, 2.0),
+        (1.5, 2.0 + 1e-6),
+        (1.5, 2.0 - 1e-6),
+        (1.5, 2.0 - 1.5e-5),
+        (3.0, 2.0 - 1e-5),
+        (3.0, 2.0 - 1.5e-5),
+    ] {
+        let name = format!("{big} and {r}");
+        let refused = with_cx(|cx| blend(&b, &corner_asks(&b, 2.0, big, r), cx)).err();
+        let Some(InsertError::TooLarge { fits, .. }) = refused else {
+            panic!("{name}: {refused:?}");
+        };
+        assert!(fits < r && fits > 1.999, "{name}: {fits}");
+        let out = built(&b, &corner_asks(&b, 2.0, big, fits), &name);
+        assert_clean(&out, &name);
+    }
+}
+
+/// [`blend`] under `proofs`.
+fn blend_under(
+    b: &Brep,
+    asks: &[BlendAsk],
+    proofs: scx_num::cert::Proofs,
+) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(b, asks, &mut cx).map(|o| o.done.body)
+}
+
+/// `b` moved by each of `maps` in turn, its edges under their names.
+fn placed(b: &Brep, maps: &[scx_num::math::Affine]) -> Brep {
+    let doc = Document::default();
+    let mut draft = b.edit();
+    for map in maps {
+        draft.transform(map, &doc).unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// Row `PF14138`: a plate along the axes builds the same at the origin, 10 m and 1 km off. A
+/// hair inside one resolution of the thickness, under it and over, the thickness is built, where
+/// the top rounds ran straight on once more: only the upright's own ends are measured, and they differ
+/// in `z` alone. Turned far off, where the coordinates' rounding hides the last of that hair, the
+/// call is refused or right.
+#[test]
+fn a_plate_far_off_turns_its_corner_as_at_the_origin() {
+    use scx_num::cert::Proofs;
+    use scx_num::math::Affine;
+    let want = plate_left(468.0, 2.0, &[3.0], 38.0, 2.0, 1.0);
+    let hair = 1e-5 - 1e-12;
+    let near = boxed([0.0, 0.0, 0.0], [26.0, 18.0, 2.0]);
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.51).unwrap();
+    let mut wrong = Vec::new();
+    for x in [0.0, 1e4, 1e6] {
+        let there = boxed([x, 0.0, 0.0], [x + 26.0, 18.0, 2.0]);
+        let off = Affine::translation(Vec3::new(x, 0.5 * x, -x));
+        let turned = placed(&near, &[turn, off]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for off in [-hair, 0.0, hair] {
+                let asks = |b: &Brep, at: f64| {
+                    [
+                        ask(edge_at(b, p(at + 26.0, 18.0, 1.0)), 3.0),
+                        ask(edge_at(b, p(at + 13.0, 18.0, 2.0)), 2.0 + off),
+                        ask(edge_at(b, p(at + 26.0, 9.0, 2.0)), 2.0 + off),
+                    ]
+                };
+                let [up, a, c] = asks(&there, x);
+                let back = [c.clone(), a.clone(), up.clone()];
+                for (what, got, sure) in [
+                    ("as picked", blend_under(&there, &[up, a, c], proofs), true),
+                    ("another order", blend_under(&there, &back, proofs), true),
+                    (
+                        "turned",
+                        blend_under(&turned, &asks(&near, 0.0), proofs),
+                        x == 0.0,
+                    ),
+                ] {
+                    let right = match &got {
+                        Ok(b) => (vol(b) - want).abs() < 2e-5,
+                        Err(_) => !sure,
+                    };
+                    if !right {
+                        let got = got.map(|b| vol(&b));
+                        wrong.push(format!(
+                            "{what}, {x}, {off}, {proofs:?}: {got:?}, not {want}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF14138`: at the thickness the turn's rail runs along the wall's far edge, and the side of it
+/// a foot falls on is rounding. Turned about an oblique axis, or mirrored, a plate's corner and the
+/// inside corner of an L were refused at some angles and built at others.
+#[test]
+fn a_turned_or_mirrored_plate_turns_its_corner_at_the_thickness() {
+    use scx_num::cert::Proofs;
+    use scx_num::math::Affine;
+    let plate = boxed([0.0, 0.0, 0.0], [26.0, 18.0, 2.0]);
+    let ell = prism(
+        &[
+            [0.0, 0.0],
+            [26.0, 0.0],
+            [26.0, 10.0],
+            [12.0, 10.0],
+            [12.0, 18.0],
+            [0.0, 18.0],
+        ],
+        0.0,
+        2.0,
+    );
+    let inside = [
+        ask(edge_at(&ell, p(12.0, 10.0, 1.0)), 3.0),
+        ask(edge_at(&ell, p(19.0, 10.0, 2.0)), 2.0),
+        ask(edge_at(&ell, p(12.0, 14.0, 2.0)), 2.0),
+    ];
+    let bodies = [
+        (
+            "plate",
+            corner_asks(&plate, 2.0, 3.0, 2.0),
+            plate,
+            plate_left(468.0, 2.0, &[3.0], 38.0, 2.0, 1.0),
+        ),
+        (
+            "L",
+            inside,
+            ell,
+            plate_left(356.0, 2.0, &[-3.0], 16.0, 2.0, 1.0),
+        ),
+    ];
+    let turned = |axis: Vec3, by: f64| Affine::rotation(Point3::ORIGIN, axis, by).unwrap();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::X).unwrap();
+    let places = [
+        vec![mirror],
+        vec![turned(Vec3::new(1.0, 2.0, 3.0), 3.49)],
+        vec![turned(Vec3::new(3.0, -1.0, 0.4), 3.49)],
+        vec![mirror, turned(Vec3::new(0.2, 1.0, -2.0), 1.34)],
+    ];
+    let mut wrong = Vec::new();
+    for (what, asks, body, want) in &bodies {
+        for (k, maps) in places.iter().enumerate() {
+            let b = placed(body, maps);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = blend_under(&b, asks, proofs).map(|b| vol(&b));
+                if !got.as_ref().is_ok_and(|v| (v - want).abs() < 2e-5) {
+                    wrong.push(format!(
+                        "{what}, place {k}, {proofs:?}: {got:?}, not {want}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

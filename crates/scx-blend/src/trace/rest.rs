@@ -37,7 +37,10 @@
 //! edge's middle) is read here; one elsewhere along the rail is not.
 //!
 //! Read for a straight edge and its rail on a plane, against the plane's other edges, within
-//! the model's zone; a circular rail on a circular edge is not read.
+//! the model's zone. A circular rail on a circular edge is read on a cylinder alone, for the turn
+//! about a plate's square upright at the plate's thickness (row `PF14138`, [`inward_round`]): where
+//! the wall ends at the height of the foot at the arc's middle, to within rounding, the feet are held
+//! on the wall, as on a plane taken whole. Only on an open arc.
 //!
 //! Only on a plane: the crease trim that then ends the round does not build it on a NURBS
 //! face (`blend_unrolled`), where the insert makes the rail and the edge one instead
@@ -48,14 +51,14 @@
 
 use scx_brep::EdgeShape;
 use scx_curve::circle_gap::conic_range;
-use scx_curve::{Curve, CurveError, Inversion};
+use scx_curve::{Circle, Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::tol::zone_reach_3d;
 use scx_num::units::Length;
-use scx_num::vector2d::Vec2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{NEAR, Surface, SurfaceError};
@@ -107,6 +110,29 @@ pub(super) fn rests(
         return Ok(rest);
     };
     let Some((_, d)) = line_of(curve, interval, tracer.tol) else {
+        let ends = tracer.edge.ends(body)?;
+        if let Curve::Circle(arc) = curve
+            && ends[0] != ends[1]
+        {
+            // a unit for each support, the first of its wall's uses with it
+            budget.charge(2)?;
+            // a ball as large as the arc turns in place: its rail on the other face is one point
+            let axis = arc.frame().z().as_vec();
+            let off = |p: Point3| (p - arc.frame().origin()).cross(axis).length();
+            let turns = feet.iter().all(|&p| off(p) > zone);
+            for (k, (face, foot)) in tracer.faces.iter().zip(feet).enumerate() {
+                if let (true, Some(f), Some(false), Some(slot)) = (
+                    turns,
+                    body.face(*face),
+                    tracer.past.get(k),
+                    rest.inward.get_mut(k),
+                ) {
+                    let wall = (f.surface(), f.uses());
+                    *slot =
+                        inward_round(body, wall, arc, [middle.p, foot], tracer.tol, budget, stop)?;
+                }
+            }
+        }
         return Ok(rest);
     };
     let [from, to] = [ta, tb].map(|t| (curve.point(t) - middle.p).dot(d));
@@ -484,6 +510,83 @@ fn inward(f: &scx_brep::Face<'_>, foot: Point3, over: Vec3, slack: f64) -> Vec2 
     Vec2::new(-a * by, -b * by)
 }
 
+/// The uses [`inward_round`] reads for one unit and one look at the stop.
+const USES: usize = 16;
+
+/// Row `PF14138`: [`inward`] on a cylinder wall about the arc's own axis, for the turn of a plate's
+/// corner at a square upright rounded by the plate's thickness: the rail runs along the wall's far
+/// edge, and the side of it a foot falls on is rounding, which read as an exit cut the rail off short
+/// of its end. `at` is the arc's middle and the rail's foot there. Nothing unless every edge of the
+/// wall lies at the arc's height, at the foot's or runs straight from one to the other, each to within
+/// rounding. Where the other support is a plane along the arc, as a square plate's top is, the rail
+/// keeps the foot's height, so no part of it is farther from the far edge than that. Another support
+/// may carry the rail away from that height between its ends, and the wall's edges do not tell so. The
+/// step, a twentieth of `tol` at most, moves only the place a foot's side is asked at, never the rail.
+///
+/// The wall's `uses` are paid for [`USES`] at a time before they are read, the first of them by the
+/// caller's unit for the support.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn inward_round<'a>(
+    body: &scx_brep::Brep,
+    (wall, uses): (&Surface, impl Iterator<Item = scx_brep::Use<'a>>),
+    arc: &Circle,
+    at: [Point3; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec2, TraceError> {
+    let Surface::Cylinder(wall) = wall else {
+        return Ok(Vec2::default());
+    };
+    let (o, axis) = (wall.frame().origin(), wall.frame().z().as_vec());
+    let height = |p: Point3| (p - o).dot(axis);
+    let [near, far] = at.map(height);
+    let size = at.iter().fold(largest(o), |m: f64, p| m.max(largest(*p))) + wall.radius().mm();
+    let rounding = gamma(64) * size;
+    let by = 8.0 * rounding;
+    // a circle's points leave its height by its radius times its lean
+    let level = |c: &Circle| {
+        let lean = c.frame().z().as_vec().cross(axis).length() * c.radius().mm();
+        (lean <= rounding).then(|| height(c.frame().origin()))
+    };
+    let on = |h: f64, to: f64| (h - to).abs() <= rounding;
+    if !(by < 0.05 * tol && level(arc).is_some_and(|h| on(h, near))) {
+        return Ok(Vec2::default());
+    }
+    let bounds = |x: scx_brep::EdgeId| {
+        let Some(e) = body.edge(x) else {
+            return false;
+        };
+        match e.shape() {
+            EdgeShape::Curve { curve, .. } => match curve {
+                Curve::Circle(c) => level(c).is_some_and(|h| on(h, near) || on(h, far)),
+                Curve::Line(_) => [e.start(), e.end()]
+                    .map(|v| height(v.point()))
+                    .iter()
+                    .all(|&h| on(h, near) || on(h, far)),
+                _ => false,
+            },
+            EdgeShape::Collapsed => false,
+        }
+    };
+    for (k, u) in uses.enumerate() {
+        if k % USES == 0 {
+            budget.charge(u64::from(k > 0))?;
+            stop.check()?;
+        }
+        if !bounds(u.record().edge) {
+            return Ok(Vec2::default());
+        }
+    }
+    // the height runs down the axis on a cylinder of the other sense (an inside corner, a
+    // mirrored plate)
+    let [a, b] = [0.0, 1.0].map(|v| height(wall.point(Point2::new(0.0, v))));
+    Ok(Vec2::new(0.0, by.copysign((near - far) * (b - a))))
+}
+
 /// Row `PF6353`: the side of face `face` past each vertex of the edge, along its end faces:
 /// the face's other edge there and those running on smoothly from it
 /// ([`crate::runout::side_chain`]) while the faces across them meet smoothly too. The end
@@ -778,6 +881,7 @@ mod tests {
     use scx_curve::Circle;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
+    use scx_testkit::bodies::made;
 
     use super::*;
 
@@ -828,6 +932,105 @@ mod tests {
             assert_eq!(told(curve, over, 10.0 + 1e-9, low + 1e-9), Some(false));
         }
     }
+
+    /// A 26 x 18 x 2 plate with its upright at (26, 18) rounded by 3, the round's lower arc cut into
+    /// `n` equal pieces: the body, the round's face and its upper arc.
+    fn rounded_plate(n: u32) -> (scx_brep::Brep, scx_brep::FaceId, Circle) {
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        let doc = scx_brep::Document::default();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let size = [26.0, 18.0, 2.0].map(Length::from_mm);
+        let plate = made::block(&at, size, &doc).unwrap().body;
+        let corner = Point3::new(26.0, 18.0, 1.0);
+        let upright = plate
+            .edges()
+            .find(|e| (e.start().point().midpoint(e.end().point()) - corner).length() < 1e-9)
+            .unwrap()
+            .id();
+        let ask = crate::BlendAsk {
+            edges: vec![upright],
+            size: crate::Size::Radius(Length::from_mm(3.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = crate::blend(&plate, &[ask], &mut cx).unwrap().done.body;
+        let arc_at = |z: f64| {
+            body.edges()
+                .find_map(|e| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        interval,
+                    } if (c.frame().origin().z - z).abs() < 1e-9 => Some((e.id(), *c, *interval)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (lower, _, over) = arc_at(0.0);
+        let upper = arc_at(2.0).1;
+        let cuts: Vec<f64> = (1..n)
+            .map(|k| over.evaluate(f64::from(k) / f64::from(n)))
+            .collect();
+        let mut draft = body.edit();
+        draft.split_edge_at(lower, &cuts).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        (body, wall, upper)
+    }
+
+    /// Row `PF14138`: the walk over a wall's uses is paid for as it goes. With the far arc in 1, 32
+    /// and 512 pieces every use is read and the step is the same; the units grow with the uses, a
+    /// grant one short is spent before the block it does not cover is read, and a stop set within a
+    /// block is heard before the next.
+    #[test]
+    fn a_walls_uses_are_paid_for_as_they_are_read() {
+        for (pieces, count, units) in [(1, 4, 0), (32, 35, 2), (512, 515, 32)] {
+            let (body, wall, arc) = rounded_plate(pieces);
+            let f = body.face(wall).unwrap();
+            assert_eq!(f.uses().count(), count);
+            let middle = Point3::new(23.0, 15.0, 2.0) + Vec3::new(1.0, 1.0, 0.0) * (4.5_f64.sqrt());
+            let at = [middle, middle - Vec3::Z * 2.0];
+            let tol = body.resolution().approx().mm();
+            // the walk with `grant`, the stop set as use `set` is taken: its answer, the units used and
+            // the uses taken
+            let walk = |grant: u64, set: Option<usize>| {
+                let (mut budget, stop, mut taken) = (Budget::new(grant), Stop::new(), 0);
+                let uses = f.uses().inspect(|_| {
+                    if set == Some(taken) {
+                        stop.set();
+                    }
+                    taken += 1;
+                });
+                let wall = (f.surface(), uses);
+                let step = inward_round(&body, wall, &arc, at, tol, &mut budget, &stop);
+                (step, budget.used(), taken)
+            };
+            let (step, used, taken) = walk(units, None);
+            let step = step.unwrap();
+            assert!(step.x == 0.0 && step.y != 0.0, "{pieces}: {step:?}");
+            assert_eq!((used, taken), (units, count), "{pieces}");
+            assert!(matches!(
+                walk(units, Some(0)),
+                (Err(TraceError::Stopped), _, 1)
+            ));
+            if units > 0 {
+                let (short, _, taken) = walk(units - 1, None);
+                assert!(matches!(short, Err(TraceError::Exhausted(_))), "{short:?}");
+                // the use that opens the block is taken from the list, and not read
+                assert_eq!(taken, USES * usize::try_from(units).unwrap() + 1);
+                let second = walk(units, Some(USES + 4));
+                assert!(
+                    matches!(second, (Err(TraceError::Stopped), 2, 33)),
+                    "{second:?}"
+                );
+            }
+        }
+    }
+
     fn arc_about(c: Point3, x: Vec3, r: f64) -> Curve {
         let frame = Frame::new(c, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
         Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
