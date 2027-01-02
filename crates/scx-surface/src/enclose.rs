@@ -2767,10 +2767,46 @@ fn nurbs(n: &NurbsSurface<3>, uv: Extent2d, cuts: u32) -> Option<Extent3d> {
         return Some(h);
     }
     let forms = || -> Option<Extent3d> {
+        let span = |(u0, u1, su), (v0, v1, sv)| {
+            patch(n, [su, sv], [Ivl::new(u0, u1), Ivl::new(v0, v1)], cuts)
+        };
         let mut out: Option<Extent3d> = None;
-        for &(u0, u1, su) in &us {
-            for &(v0, v1, sv) in &vs {
-                let b = patch(n, [su, sv], [Ivl::new(u0, u1), Ivl::new(v0, v1)], cuts)?;
+        // perf: on long runs try the ends and the quarter stations first.
+        // This only orders the work. The hull of all active controls, or
+        // a separate enclosure of each remaining patch, is still required.
+        let count = us.len().saturating_mul(vs.len());
+        let covers = |b: Extent3d, h: Extent3d| {
+            b.contains_point(h.min(), 0.0) && b.contains_point(h.max(), 0.0)
+        };
+        let mut first = None;
+        if let Some(h) = hull.filter(|_| count >= 8) {
+            let order = [0, count - 1, count / 2, count / 4, count * 3 / 4];
+            for i in order {
+                let b = span(*us.get(i / vs.len())?, *vs.get(i % vs.len())?)?;
+                let joined = out.map_or(b, |o| o.union(b));
+                if covers(joined, h) {
+                    return Some(h);
+                }
+                out = Some(joined);
+            }
+            first = Some(order);
+        }
+        for (i, &u) in us.iter().enumerate() {
+            for (j, &v) in vs.iter().enumerate() {
+                if let (Some(order), Some(b)) = (&first, out) {
+                    if order.contains(&(i * vs.len() + j)) {
+                        continue;
+                    }
+                    // A control hull inside the box already proved cannot
+                    // enlarge it. A failed bound still takes the form.
+                    if let Some(piece) = Extent2d::from_bounds(u.0, v.0, u.1, v.1)
+                        && let Some(local) = control_hull(n, piece)
+                        && covers(b, local)
+                    {
+                        continue;
+                    }
+                }
+                let b = span(u, v)?;
                 out = Some(out.map_or(b, |o| o.union(b)));
             }
         }
@@ -4868,6 +4904,38 @@ mod tests {
         assert_eq!(hull(0.25, 0.25), (0.0, 2.0));
         assert_eq!(hull(0.0, 0.25), (0.0, 2.0));
         assert_eq!(hull(0.25, 0.75), (0.0, 4.0));
+    }
+
+    // A peak on neither end nor a quarter station. The whole-net hull
+    // sees it, but a box of just those pieces would drop it. Also cover a
+    // clipped span, the transposed chart, and continuation outside the net.
+    #[test]
+    fn a_long_strips_box_keeps_an_isolated_peak() {
+        use scx_nurbs_surface::Net;
+        let mut k = vec![0.0];
+        k.extend((0..=16).map(f64::from));
+        k.push(16.0);
+        let ku = KnotVector::new(1, k).unwrap();
+        let kv = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let points = (0..=16)
+            .flat_map(|i| {
+                let z = if i == 7 { 8. } else { 0. };
+                [[f64::from(i), 0., z], [f64::from(i), 1., z]]
+            })
+            .collect();
+        let p = Net::new(17, 2, points).unwrap();
+        let w = Net::new(17, 2, [0.75, 1.0].repeat(17)).unwrap();
+        for weights in [None, Some(w)] {
+            let n = NurbsSurface::new(ku.clone(), kv.clone(), p.clone(), weights).unwrap();
+            for a in [0., 0.25, -0.5] {
+                for (s, region) in [(&n, uv(a, 0., 16., 1.)), (&n.swapped(), uv(0., a, 1., 16.))] {
+                    let b = nurbs(s, region, BISECT).unwrap();
+                    for point in [[a, 0., 0.], [7., 1., 8.], [16., 0., 0.]] {
+                        assert!(b.contains_point(Point3::from_array(point), 0.), "{b:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// A net of 10 x 10 patches (z = sin u sin v sampled into a bicubic's control points):
