@@ -13,12 +13,13 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -323,5 +324,71 @@ fn a_rim_beside_a_rounded_upright_is_not_followed_round_it() {
         let (_, got) = rounded_within(&body, [along_x, along_y].concat(), r, 80_000);
         let truth = beside_an_upright(big, r);
         assert!((got - truth).abs() < 1e-7, "{big}, {r}: {got}, not {truth}");
+    }
+}
+
+/// On less than it takes the blend ends as a spent budget, never as a refusal or another body: on a
+/// few shares of the work, and one unit short of the least grant that is enough. A stop ends it as one.
+#[test]
+fn a_rims_foot_back_on_less_than_it_takes_ends_in_the_budget() {
+    let (body, ring) = part(HOLE, 90.0);
+    let doc = Document::default();
+    for (section, size) in [
+        (
+            Section::Chord,
+            Size::Chamfer(Chamfer::Equal(Length::from_mm(2.3))),
+        ),
+        (Section::Circle, Size::Radius(Length::from_mm(2.3))),
+    ] {
+        let asks = [BlendAsk {
+            edges: ring.clone(),
+            size,
+            section,
+        }];
+        let within = |limit: u64, stopped: bool| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend(&body, &asks, cx).map(|b| b.done.body);
+            (
+                made.map(|b| moved(HOLE.of, &body, &b).to_bits()),
+                scratch.charged(),
+            )
+        };
+        let most = 1 << 32;
+        let (whole, work) = within(most, false);
+        let whole = whole.unwrap();
+        let enough = |limit: u64| match within(limit, false).0 {
+            Ok(v) => {
+                assert_eq!(v, whole, "{section:?}, on {limit}");
+                true
+            }
+            Err(e) => {
+                assert_eq!(
+                    e.kind(),
+                    ErrorKind::Exhausted,
+                    "{section:?}, on {limit}: {e:?}"
+                );
+                false
+            }
+        };
+        for share in [work / 7, work / 3, work / 2, 2 * work / 3, work] {
+            enough(share);
+        }
+        let (mut short, mut full) = (1, most);
+        while full - short > 1 {
+            let mid = short + (full - short) / 2;
+            if enough(mid) {
+                full = mid;
+            } else {
+                short = mid;
+            }
+        }
+        assert!(enough(full) && !enough(full - 1), "{full} of {work}");
+        let e = within(most, true).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{section:?}: {e:?}");
     }
 }
