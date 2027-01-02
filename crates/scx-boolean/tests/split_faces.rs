@@ -2443,3 +2443,77 @@ fn sheets_from_a_hole_to_the_side_part_the_face_together() {
         same(&piece_areas(&done, top), &[0.25 * whole, 0.75 * whole]);
     }
 }
+
+/// A spline cut from the side on that is y = 0 from x = `d` on, with a flat sheet's cut of that line from `d`. Before
+/// it the spline stays within 1e-5 of the sheet's start, level or out by 5.8e-6 and back: the block's top and a rod's
+/// side are parted once, in either order, by one edge of both. Where it runs out by 2.9e-4 there, to one side
+/// and back to the other in less than 1e-5 of x, it is not the sheet's cut: what lies between is too thin to
+/// keep, so the two pieces by hand or a refusal by name, and no other count.
+#[test]
+fn a_hairpin_before_a_sheets_cut_parts_the_face_once() {
+    let doc = Document::default();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+    let n = [0.0, -1.0, 0.0];
+    let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
+    let top = (face_at(&body, 2, 10.0), body, [15.0, 15.0]);
+    let on_x = |turn: f64| {
+        let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
+        let f = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::new(0.0, s, c)).unwrap();
+        let b = cylinder(&f, Length::from_mm(10.0), Length::from_mm(3.0), &doc);
+        let b = b.unwrap().body;
+        // From the seam to the line, and the rest of the rod's side.
+        (
+            curved_faces(&b)[0],
+            b,
+            [30.0 * turn, 60.0 * PI - 30.0 * turn],
+        )
+    };
+    for (name, (face, body, areas)) in [
+        ("top", top),
+        ("rod", on_x(PI / 2.0)),
+        ("seam", on_x(0.6131)),
+    ] {
+        for (d, h) in [
+            (5e-6, 0.0),
+            (9e-6, 0.0),
+            (5e-6, 2e-5),
+            (5e-6, 0.001),
+            (9e-6, 0.001),
+        ] {
+            let xy = [[0.0, 0.0], [d / 3.0, h], [2.0 * d / 3.0, -h], [d, 0.0]];
+            let xy = xy.into_iter().chain([[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+            let net = xy.flat_map(|[x, y]| [[x, y, 9.0], [x, y, 11.0]]);
+            let net = scx_nurbs_surface::Net::new(7, 2, net.collect()).unwrap();
+            let along = scx_nurbs::KnotVector::new(3, knots.clone()).unwrap();
+            let up = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let bent = scx_nurbs_surface::NurbsSurface::new(along, up, net, None).unwrap();
+            let bent = Surface::Nurbs(std::sync::Arc::new(bent));
+            let side = [
+                [d, 0.0, 9.0],
+                [3.0, 0.0, 9.0],
+                [3.0, 0.0, 11.0],
+                [d, 0.0, 11.0],
+            ];
+            let (strip, sf) = sheet(&[(&side, n)], doc);
+            let flat = Tool::Sheet {
+                sheet: &strip,
+                facing: sf[0],
+            };
+            for tools in [[Tool::Surface(&bent), flat], [flat, Tool::Surface(&bent)]] {
+                let told = cut(&body, &[face], &tools);
+                if let (true, Err(BooleanError::Unsupported(_) | BooleanError::Refused(_))) =
+                    (h > 1e-4, &told)
+                {
+                    continue;
+                }
+                let done = told.unwrap_or_else(|e| panic!("{name} {d} {h}: {e:?}"));
+                covers(&body, &[face], &done);
+                same(&piece_areas(&done, face), &areas);
+                let edges: Vec<Vec<u32>> = made(&done).into_iter().map(|(_, t)| t).collect();
+                assert_eq!(edges, [[1, 2]], "{name} {d} {h}");
+                run(|cx| scx_check::contract(&done.body, cx, scx_check::Contacts::Refused))
+                    .unwrap_or_else(|e| panic!("{name} {d} {h}: {e:?}"));
+            }
+        }
+    }
+}

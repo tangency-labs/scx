@@ -91,7 +91,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{FaceFace, Section, Stated, face_face_sampled};
 use crate::geom::{Operands, Side, face_foot, pay};
 use crate::given::Given;
-use crate::imprint::{Dangling, Imprint, draft_defect, imprint as stage5};
+use crate::imprint::{Dangling, draft_defect, imprint as stage5};
 use crate::imprint_curves::{place, segment, touch};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
@@ -804,7 +804,8 @@ pub(crate) fn imprinted(
             }
         }
     }
-    traced_as_a_plane(body, &m, &cuts, budget, cx.stop)?;
+    let pieces = |f| m.pieces.get(&(Side::A, f)).map_or(&[][..], Vec::as_slice);
+    traced_as_a_plane(body, &m.draft, pieces, &cuts, budget, cx.stop)?;
     let any_split = faces
         .iter()
         .any(|f| m.pieces.get(&(Side::A, *f)).is_some_and(|p| p.len() > 1));
@@ -823,19 +824,22 @@ pub(crate) fn imprinted(
 /// By Euler's formula: the corners less the edges, with the traced loops and the outer side of each of the face's own
 /// loops, are twice the parts that hang together, and a wrong order leaves that two short or more. A face
 /// that uses an edge of its own twice has no such outer side and is not asked.
-// perf: on planar faces cut by several tools, a unit for 64 uses of the face and its pieces.
-fn traced_as_a_plane(
+// perf: a unit for 64 of the cuts, and of the loops and uses of a planar face cut by several tools and of its
+// pieces.
+fn traced_as_a_plane<'a>(
     body: &Brep,
-    m: &Imprint,
+    draft: &Draft,
+    pieces: impl Fn(FaceId) -> &'a [FaceId],
     cuts: &[Cut],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     let mut by_face: BTreeMap<FaceId, BTreeSet<usize>> = BTreeMap::new();
+    let mut walk = Walk::default();
     for c in cuts {
+        walk.on(1, budget, stop)?;
         by_face.entry(c.face).or_default().insert(c.tool);
     }
-    let mut walk = Walk::default();
     for (&face, tools) in &by_face {
         stop.check()?;
         let mut tools = tools.iter();
@@ -855,23 +859,40 @@ fn traced_as_a_plane(
         if twice {
             continue;
         }
-        let mut sides = own.loops().filter(|l| l.uses().len() > 0).count();
+        let mut sides = 0;
+        for l in own.loops() {
+            walk.on(1, budget, stop)?;
+            sides += usize::from(l.uses().len() > 0);
+        }
         let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
-        let mut parts = union_find::Sets::<VertexId>::default();
-        for &piece in m.pieces.get(&(Side::A, face)).into_iter().flatten() {
-            for l in m.draft.face(piece).ok_or_else(defect)?.loops() {
+        // The corners, and the parts that hang together: one more for a new corner, one less for
+        // an edge between two of them.
+        let mut joined = union_find::Sets::<VertexId>::default();
+        let (mut corners, mut parts) = (0, 0);
+        for &piece in pieces(face) {
+            walk.on(1, budget, stop)?;
+            for l in draft.face(piece).ok_or_else(defect)?.loops() {
+                walk.on(1, budget, stop)?;
                 sides += usize::from(l.uses().len() > 0);
                 for u in l.uses() {
                     walk.on(1, budget, stop)?;
                     let e = u.record().edge;
-                    let [a, b] = m.draft.edge(e).ok_or_else(defect)?.geometry().ends;
+                    let [a, b] = draft.edge(e).ok_or_else(defect)?.geometry().ends;
                     edges.insert(e);
-                    parts.join(a, b);
+                    for v in [a, b] {
+                        if !joined.contains(v) {
+                            joined.add(v);
+                            corners += 1;
+                            parts += 1;
+                        }
+                    }
+                    parts -= usize::from(joined.join(a, b));
                 }
             }
         }
-        let corners = parts.keys().count();
-        if corners + sides + 2 <= edges.len() + 2 * parts.groups().len() {
+        // A stop during the count comes out as itself and not as the refusal.
+        stop.check()?;
+        if corners + sides + 2 <= edges.len() + 2 * parts {
             let tools = [p, q];
             return Err(unsupported(SplitUnsupported::Crossing { tools, face }));
         }
@@ -1235,8 +1256,28 @@ fn keeps_to(
     Ok(false)
 }
 
-/// The stretches of `x` between its ends and the places of `y`'s ends on it that are longer than
-/// `coin` and shown to lie within it of `y` ([`keeps_to`]), and whether they are all of `x`.
+/// Whether all of `x` over `over` is shown to lie within `coin` of one place of the cut `y`, the one
+/// nearest `m`. It tells a stretch of a rounding's length, whose ends have one place on `y` and no path
+/// along it. `false` proves nothing.
+fn near_place(
+    x: &Cut,
+    over: Extent1d,
+    y: &Cut,
+    m: Point3,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let place = y.curve.point(foot_in(y, m, budget, stop)?);
+    (x.curve.near_segment(&over, [place; 2], coin, budget, stop))
+        .map(|d| d.is_some())
+        .map_err(|e| of_curve(&e))
+}
+
+/// The stretches of `x` between its ends and the places of `y`'s ends on it that are shown to lie
+/// within `coin` of `y` ([`keeps_to`]), and whether they are all of `x`. One whose start, middle and end
+/// are within `coin` of each other is too small to be a stretch and is not listed, but it is shown near
+/// `y` as the others are, or `x` is not all beside `y`: between three places a curve can go anywhere.
 fn shared(
     x: &Cut,
     y: &Cut,
@@ -1258,14 +1299,15 @@ fn shared(
             continue;
         };
         let [p, m, q] = [a, 0.5 * (a + b), b].map(|t| x.curve.point(t));
-        if p.distance(m).max(p.distance(q)) <= coin {
-            continue;
-        }
+        let small = p.distance(m).max(p.distance(q)) <= coin;
         // The middle first: it tells most stretches that leave.
-        if on_cut(y, m, coin, budget, stop)? && keeps_to(x, over, y, coin, budget, stop)? {
-            out.push(over);
-        } else {
+        let near = on_cut(y, m, coin, budget, stop)?
+            && ((small && near_place(x, over, y, m, coin, budget, stop)?)
+                || keeps_to(x, over, y, coin, budget, stop)?);
+        if !near {
             whole = false;
+        } else if !small {
+            out.push(over);
         }
     }
     whole &= !out.is_empty();
@@ -1300,9 +1342,10 @@ fn same_stretch(
         }
     }
     if c.ends.is_none() {
-        return Ok(shared(c, d, coin, budget, stop)?.1);
+        return Ok(shared(c, d, coin, budget, stop)?.1 && shared(d, c, coin, budget, stop)?.1);
     }
-    if keeps_to(c, c.t, d, coin, budget, stop)? {
+    // Both ways: one beside a part of the other leaves the rest of it unread.
+    if keeps_to(c, c.t, d, coin, budget, stop)? && keeps_to(d, d.t, c, coin, budget, stop)? {
         return Ok(true);
     }
     let balls = [c.t.min(), c.t.max()].map(|t| (c.curve.point(t), coin));
@@ -1433,7 +1476,9 @@ fn crossed(
 ) -> Result<(Vec<Cut>, Option<Owed>), BooleanError> {
     let mut owed = None;
     let mut by_face: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
+    let mut walk = Walk::default();
     for (k, c) in cuts.iter().enumerate() {
+        walk.on(1, budget, cx.stop)?;
         by_face.entry(c.face).or_default().push(k);
     }
     // Each cut's points inside it, by index into `points`.
@@ -1509,20 +1554,24 @@ fn crossed(
                     None => {
                         match closed(held, c, d, frame.as_ref(), points, coin, budget, cx.stop)? {
                             Some(m) => m,
-                            None => match planar_meets(c, i, d, j, frame.as_ref(), budget, cx)? {
-                                Some(m) => m,
-                                None => space_meets(c, d, coin, budget, cx.stop)?
-                                    .map(|(m, o)| {
-                                        owed = owed.or(o);
-                                        m
-                                    })
-                                    .ok_or_else(|| {
-                                        unsupported(SplitUnsupported::Crossing {
+                            None => {
+                                if let Some(m) =
+                                    planar_meets(c, i, d, j, frame.as_ref(), budget, cx)?
+                                {
+                                    m
+                                } else {
+                                    let met = space_meets(c, d, coin, budget, cx.stop)?;
+                                    let Some((m, o)) = met else {
+                                        cx.stop.check()?;
+                                        return Err(unsupported(SplitUnsupported::Crossing {
                                             tools: pair,
                                             face,
-                                        })
-                                    })?,
-                            },
+                                        }));
+                                    };
+                                    owed = owed.or(o);
+                                    m
+                                }
+                            }
                         }
                     }
                 };
@@ -2182,6 +2231,7 @@ fn compact(points: Vec<Point>, mut cuts: Vec<Cut>) -> (Vec<Point>, Vec<Cut>) {
 #[cfg(test)]
 mod tests {
     use scx_brep::Document;
+    use scx_num::frame::Sense;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
@@ -2296,7 +2346,7 @@ mod tests {
             let x = Vec3::new(scx_num::fmath::cos(from), 0.0, -scx_num::fmath::sin(from));
             let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, x).unwrap();
             let radius = Length::from_mm(2.0);
-            let circle = scx_curve::Circle::new(frame, radius, scx_num::frame::Sense::Forward);
+            let circle = scx_curve::Circle::new(frame, radius, Sense::Forward);
             let arc = Curve::Circle(circle.unwrap());
             let t = span(from, from + core::f64::consts::PI);
             let [p, q] = [t.min(), t.max()].map(|t| arc.point(t));
@@ -2538,14 +2588,9 @@ mod tests {
         }
         let radius = Length::from_mm(5.0);
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-        let round = scx_curve::Circle::new(frame, radius, scx_num::frame::Sense::Forward).unwrap();
+        let round = scx_curve::Circle::new(frame, radius, Sense::Forward).unwrap();
         let round = Curve::Circle(round);
-        let oval = scx_curve::Ellipse::new(
-            frame,
-            radius,
-            Length::from_mm(3.0),
-            scx_num::frame::Sense::Forward,
-        );
+        let oval = scx_curve::Ellipse::new(frame, radius, Length::from_mm(3.0), Sense::Forward);
         let oval = Curve::Ellipse(oval.unwrap());
         for c in [round, oval] {
             for from in [-3.0, 0.0, 0.5, 5.0] {
@@ -2571,6 +2616,173 @@ mod tests {
             stop.set();
             let stopped = read(&near, &y, &mut Budget::unlimited(), &stop);
             assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+        }
+    }
+
+    /// The pieces of a square parted by `n` cuts from one point of its side to one of the other, in a draft: each
+    /// between its neighbours, or the two beside the first cut and the one beyond the second traced as one,
+    /// along both sides of the two.
+    fn parted(n: usize, wrong: bool, doc: Document) -> (Draft, Vec<FaceId>) {
+        use scx_brep::{EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
+        let mut draft = Draft::new();
+        let shell = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE));
+        let shell = shell.unwrap();
+        // Round from the left: the point there, the two corners above, the right, the two below.
+        let at = [[0, 1], [0, 2], [2, 2], [2, 1], [2, 0], [0, 0]];
+        let at = at.map(|[x, y]: [i32; 2]| Point3::new(x.into(), y.into(), 0.0));
+        let v = at.map(|p| draft.add_vertex(VertexRecord::new(p)).unwrap());
+        let mut edge = |a: usize, b: usize| {
+            let curve = Curve::Line(scx_curve::Line::new(at[a], at[b] - at[a]).unwrap());
+            let interval = span(0.0, 1.0);
+            let shape = EdgeShape::Curve { curve, interval };
+            draft.add_edge(EdgeGeom::new(shape, [v[a], v[b]])).unwrap()
+        };
+        let rim: Vec<EdgeId> = (0..6).map(|a| edge(a, (a + 1) % 6)).collect();
+        let cuts: Vec<EdgeId> = (0..n).map(|_| edge(0, 3)).collect();
+        let on = |es: &[EdgeId]| es.iter().map(|&e| (e, Sense::Forward)).collect::<Vec<_>>();
+        let (above, below) = (on(&rim[..3]), on(&rim[3..]));
+        let back = |k: usize| vec![(cuts[k], Sense::Reversed)];
+        let mut loops = if wrong {
+            // Over the top to the right, back on the first, and again below the second.
+            let under = rim[3..].iter().rev().map(|&e| (e, Sense::Reversed));
+            vec![[above, back(0), under.collect(), back(1)].concat()]
+        } else {
+            let first = [above, back(0)].concat();
+            vec![first, [on(&cuts[n - 1..]), below].concat()]
+        };
+        for k in usize::from(wrong)..n - 1 {
+            loops.push([on(&cuts[k..=k]), back(k + 1)].concat());
+        }
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let surface = Surface::Plane(scx_surface::Plane::new(frame));
+        let faces = loops.into_iter().map(|l| {
+            let l = draft.exact_loops(&surface, &[l], &doc).unwrap();
+            let face = FaceRecord::new(surface.clone(), [shell, shell], l);
+            draft.add_face(face).unwrap()
+        });
+        let faces = faces.collect();
+        (draft, faces)
+    }
+
+    /// The pieces of a square parted by 2 and by 100 cuts pass, and two cuts traced in the wrong order are refused by
+    /// name. A unit for 64 of the cuts, the square's loop and sides, and the pieces, their loops and sides; each
+    /// smaller grant is `Exhausted`. A stop is `Cancelled`, set before or as the pieces are asked for, with the
+    /// count still to come: it never comes out as the refusal, nor is it missed on a small face.
+    #[test]
+    fn a_stop_during_the_count_of_the_pieces_is_not_a_refusal() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let body = scx_testkit::bodies::made::block(&frame, [Length::from_mm(3.0); 3], &doc);
+        let body = body.unwrap().body;
+        let face = body.faces().next().unwrap().id();
+        for (n, wrong, units) in [
+            (2_u32, false, (5 * 2 + 13) / 64),
+            (2, true, (5 * 2 + 7) / 64),
+            (100, false, (5 * 100 + 13) / 64),
+            (100, true, (5 * 100 + 7) / 64),
+        ] {
+            let (draft, pieces) = parted(n as usize, wrong, doc);
+            let line = scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap();
+            let of = |tool| a_cut(tool, face, Curve::Line(line), span(0.0, 1.0), [0, 1]);
+            let cuts: Vec<Cut> = (0..n as usize).map(|k| of(k % 2)).collect();
+            let read = |budget: &mut Budget, stop: &Stop, late: bool| {
+                let ask = |_| {
+                    if late {
+                        stop.set();
+                    }
+                    pieces.as_slice()
+                };
+                traced_as_a_plane(&body, &draft, ask, &cuts, budget, stop)
+            };
+            let told = |r: Result<(), BooleanError>| match r {
+                Ok(()) => !wrong,
+                Err(BooleanError::Unsupported(BooleanUnsupported::Split(
+                    SplitUnsupported::Crossing { tools, face: f },
+                ))) => wrong && tools == [0, 1] && f == face,
+                Err(_) => false,
+            };
+            let mut used = Budget::unlimited();
+            assert!(told(read(&mut used, &Stop::new(), false)), "{n} {wrong}");
+            assert_eq!(used.used(), units, "{n} {wrong}");
+            assert!(told(read(&mut Budget::new(units), &Stop::new(), false)));
+            for limit in 0..units {
+                let short = read(&mut Budget::new(limit), &Stop::new(), false);
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { .. })),
+                    "{limit}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            for (stop, late) in [(set, false), (Stop::new(), true)] {
+                let stopped = read(&mut Budget::unlimited(), &stop, late);
+                assert!(
+                    matches!(stopped, Err(BooleanError::Cancelled)),
+                    "{n} {wrong}"
+                );
+            }
+        }
+    }
+
+    /// The cut that runs from the origin out by 2.9e-4 to one side and the other and is back on the x axis at `d`,
+    /// then along it to 3: its start, the middle of the way to `d` and `d` are within 1e-5.
+    fn hairpin(d: f64) -> Curve {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let out = [[0.0, 0.0], [d / 3.0, 0.001], [2.0 * d / 3.0, -0.001]];
+        let on = [[d, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]];
+        let net = out.into_iter().chain(on).map(|[x, y]| [x, y, 0.0]);
+        let knots = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, net.collect(), None).unwrap(),
+        ))
+    }
+
+    /// A stretch whose start, middle and end are beside each other can leave them between: the cut out by 2.9e-4 and back
+    /// before the other cut's start is beside that from there on and not whole, and the two are not one
+    /// cut, whichever comes first and runs which way. A level one that starts as far before is whole.
+    /// What is charged is the least that does, and a stop is heard.
+    #[test]
+    fn a_hairpin_before_the_others_start_is_not_beside_it() {
+        let face = FaceId::from_raw(0);
+        let go = Stop::new();
+        for d in [5e-6, 9e-6] {
+            let bent = a_cut(0, face, hairpin(d), span(0.0, 2.0), [0, 1]);
+            let (from, to) = (Point3::new(d, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0));
+            let line = |a: Point3, b: Point3| Curve::Line(scx_curve::Line::new(a, b - a).unwrap());
+            let start = Point3::ORIGIN;
+            let level = a_cut(0, face, line(start, to), span(0.0, 1.0), [0, 1]);
+            for (curve, ends) in [(line(from, to), [0, 1]), (line(to, from), [1, 0])] {
+                let y = a_cut(1, face, curve, span(0.0, 1.0), ends);
+                let read =
+                    |x: &Cut, budget: &mut Budget, stop: &Stop| shared(x, &y, 1e-5, budget, stop);
+                let (along, whole) = read(&bent, &mut Budget::unlimited(), &go).unwrap();
+                assert!(!whole && along.len() == 1, "{d}: {along:?}");
+                assert!((along[0].min() - 1.0).abs() < 1e-3, "{along:?}");
+                let (along, whole) = read(&level, &mut Budget::unlimited(), &go).unwrap();
+                assert!(whole && along.len() == 1, "{d}: {along:?}");
+                for (a, b) in [(&bent, &y), (&y, &bent)] {
+                    let one = same_stretch(a, b, 1e-5, &mut Budget::unlimited(), &go);
+                    assert!(!one.unwrap(), "{d}");
+                }
+                assert!(same_stretch(&level, &y, 1e-5, &mut Budget::unlimited(), &go).unwrap());
+                for x in [&bent, &level] {
+                    let mut used = Budget::unlimited();
+                    let want = read(x, &mut used, &go).unwrap();
+                    let least = read(x, &mut Budget::new(used.used()), &go).unwrap();
+                    assert_eq!(least, want);
+                    for limit in 0..used.used() {
+                        let short = read(x, &mut Budget::new(limit), &go);
+                        assert!(
+                            matches!(short, Err(BooleanError::Exhausted { .. })),
+                            "{limit}"
+                        );
+                    }
+                    let stop = Stop::new();
+                    stop.set();
+                    let stopped = read(x, &mut Budget::unlimited(), &stop);
+                    assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+                }
+            }
         }
     }
 
@@ -2629,7 +2841,7 @@ mod tests {
             scx_curve::Circle::new(
                 Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
                 Length::from_mm(5.0),
-                scx_num::frame::Sense::Forward,
+                Sense::Forward,
             )
             .unwrap(),
         );
