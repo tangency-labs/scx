@@ -1496,23 +1496,25 @@ impl<'a> Work<'a, '_> {
         let mut sure = true;
         let mut proved = way.is_some();
         let (mut sections, mut all) = (Vec::new(), Vec::new());
-        // three places first: where two of them find no virtual edge there is no pair, and a net's every miss is dear
-        let mut none = 0;
+        // three places first: where one of them finds no virtual edge there is no pair, and a net's every miss is dear
         for k in 1..=3 {
-            if let Some(p) = places.get(places.len() * k / 4) {
-                let met = self.meet(&own.surface, &other.surface, p.at)?;
-                none += usize::from(met.is_none());
-            }
-            if none == 2 {
+            if let Some(p) = places.get(places.len() * k / 4)
+                && self.meet(&own.surface, &other.surface, p.at)?.is_none()
+            {
                 return Ok(None);
             }
         }
+        // from the greater part of the run there must be one: from some of it alone, that is no answer
+        let most = 0.5 * places.iter().map(|p| p.weight).sum::<f64>();
         let mut before: Option<Met> = None;
         let mut missed = 0.0;
         for &place in places {
             let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
                 // no virtual edge is found from here: there is none, unless other places find one
                 missed += place.weight;
+                if missed > most {
+                    return Ok(None);
+                }
                 sure = false;
                 before = None;
                 continue;
@@ -1596,10 +1598,6 @@ impl<'a> Work<'a, '_> {
                 sections.push((Place { wander, ..place }, along, d));
                 all.push((d, place.weight));
             }
-        }
-        // from the greater part of the run there is no virtual edge: no pair. From some of it, that is no answer
-        if missed > all.iter().map(|x| x.1).sum::<f64>() {
-            return Ok(None);
         }
         sure = sure && high - low <= same(low);
         Ok(median(all).map(|back| Setback {

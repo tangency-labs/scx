@@ -1771,13 +1771,20 @@ fn sampled(got: &StripShape) -> Option<bool> {
 #[test]
 fn a_read_answer_says_so_and_a_proved_one_misses_no_bulge() {
     for d in [0.3, 1.5, 5.0] {
-        let equal = format!("{d:.4} {d:.4}");
+        // the waved top is carried on with its bend, so a setback on it is off by some 1e-4 of itself
+        let is_one = |got: &StripShape| match got {
+            StripShape::Chamfer(c) => c
+                .sides
+                .iter()
+                .all(|s| (s.setback.mm() - d).abs() <= 1e-3 * d),
+            _ => false,
+        };
         let b = bevelled(d, d);
         let strip = face_at(&b, [20.0, 0.5 * d, 20.0 - 0.5 * d]);
         let waved = waved_top(&b, d);
         for (b, read_only) in [(&b, false), (&waved, true)] {
             let got = read(b, strip);
-            assert_eq!(short(&got), equal, "{read_only}");
+            assert!(is_one(&got), "{d}, {read_only}: {got:?}");
             assert_eq!(sampled(&got), Some(read_only), "{d}");
             let along = clamped(2, &[]);
             for (from, missed) in [(0.27, true), (0.40, false)] {
@@ -1785,12 +1792,11 @@ fn a_read_answer_says_so_and_a_proved_one_misses_no_bulge() {
                 let bulge = |i: usize, j: usize| if (i, j) == (1, 4) { 0.3 * d } else { 0.0 };
                 let b = strip_on_net(b, strip, d, [&along, &clamped(3, &inner)], bulge);
                 let got = read(&b, strip);
-                let want = if missed && read_only {
-                    equal.as_str()
+                if missed && read_only {
+                    assert!(is_one(&got), "{d}, {from}: {got:?}");
                 } else {
-                    "other"
-                };
-                assert_eq!(short(&got), want, "{d}, {from}, {read_only}");
+                    assert_eq!(short(&got), "other", "{d}, {from}, {read_only}");
+                }
                 assert_eq!(sampled(&got).unwrap_or(true), true, "{d}, {from}");
             }
         }
