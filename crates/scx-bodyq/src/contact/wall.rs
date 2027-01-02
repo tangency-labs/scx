@@ -37,14 +37,15 @@
 //! `h` is `h0 + a cos u + b sin u`. The least of `D` or of `-D` is proved by a best-first split of `u`: on an arc of
 //! half width `w`, the second-order expansion at its middle less `T w^3 / 6`, `T` bounding the third derivative, and
 //! the value there less the circle's radius times `w` (1-Lipschitz), which is what closes it where `rho` comes to 0.
-//! With `F = rho^2`, `|F'''/2g + 3 F' F''/4g^3 + 3 F'^3/8g^5|` for the least `g` of `rho` on the arc bounds `rho'''`.
+//! With `F = rho^2`, `rho''' = F'''/2 rho - 3 F' F''/4 rho^3 + 3 F'^3/8 rho^5`, so for the least `g` of `rho` on the arc
+//! `|F'''|/2g + 3 |F'| |F''|/4g^3 + 3 |F'|^3/8g^5` bounds it, each derivative of `F` by its greatest over the turn.
 //! For axes that agree but for a hair, all the waves are a hair too, and the first arcs close it.
 
 use core::f64::consts::PI;
 use std::collections::BinaryHeap;
 
 use scx_brep::{Edge, EdgeShape, Face, UvSide};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -54,7 +55,7 @@ use scx_surface::Surface;
 
 use super::tube::{ARCS_A_UNIT, Arc, Circle, Spine, Tube};
 use super::{ROUND, proved_gap};
-use crate::error::BodyqError;
+use crate::error::{BodyqDefect, BodyqError};
 
 /// The arcs a split starts from.
 const START: usize = 16;
@@ -269,8 +270,38 @@ impl<'a> Flat<'a> {
         Ok((!rims.is_empty()).then_some(Self { face, rims, off }))
     }
 
-    /// `D` at the plane's point on the axis of `w`, where that is proved outside the face.
-    fn axis_side(&self, w: &Wall) -> Option<f64> {
+    /// `D` at the plane's point on the axis of `w`, where that is proved outside the face. The face's region and each
+    /// step of the look for the side are paid for first: they grow with the face's edges.
+    ///
+    /// # Errors
+    /// The budget's and the stop's, and the region's where it cannot be read.
+    fn axis_side(
+        &self,
+        w: &Wall,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BodyqError> {
+        let Some((over, d)) = self.axis_cell(w) else {
+            return Ok(None);
+        };
+        let face = self.face;
+        face.read_region_within(budget, stop).map_err(|e| match e {
+            CurveError::Exhausted(x) => BodyqError::of_budget(x),
+            CurveError::Stopped => BodyqError::Cancelled,
+            _ => BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }),
+        })?;
+        let side = face.side_of_cell_by(over, |units| -> Result<(), BodyqError> {
+            budget.charge(units)?;
+            #[cfg(test)]
+            tests::sets_the_stop(stop, budget.used());
+            Ok(stop.check()?)
+        })?;
+        Ok((side == Some(UvSide::Outside)).then_some(d))
+    }
+
+    /// The cell of the plane that holds its point on the axis of `w`, and the most `D` is there; `None` where the
+    /// plane runs along the axis.
+    fn axis_cell(&self, w: &Wall) -> Option<(Extent2d, f64)> {
         let Surface::Plane(s) = self.face.surface() else {
             return None;
         };
@@ -287,7 +318,7 @@ impl<'a> Flat<'a> {
         let (u, v) = (d.dot(at.x().as_vec()), d.dot(at.y().as_vec()));
         let over = Extent2d::from_bounds(u - pad, v - pad, u + pad, v + pad)?;
         // (a point this near the face's edge is not told outside it, so the pad is all `D` may be off by)
-        (self.face.side_of_cell(over) == Some(UvSide::Outside)).then(|| w.side(p) + pad)
+        Some((over, w.side(p) + pad))
     }
 }
 
@@ -379,7 +410,7 @@ pub(super) fn flat_to_wall(
     let Some(c) = least.and_then(|c| c.less(flat.off)) else {
         return Ok(None);
     };
-    if sign > 0.0 && !flat.axis_side(w).is_some_and(|d| d <= c.gap) {
+    if sign > 0.0 && !flat.axis_side(w, budget, stop)?.is_some_and(|d| d <= c.gap) {
         return Ok(None);
     }
     Ok(Some(c))
@@ -419,6 +450,12 @@ pub(super) fn wall_to_wall(
 
 /// The least of `sign D` of `w` over `rims`, less the rounding. One whose bound about a point of it is past the
 /// least found is not split.
+///
+/// Gathering pays a unit for each block of [`ARCS_A_UNIT`] rims. The sort pays for its comparisons at the same rate,
+/// and the walk a unit for each block after the first: a face of few rims has both in the gathering's unit.
+///
+/// # Errors
+/// The budget's and the stop's.
 fn least_of_rims(
     rims: &[Rim],
     w: &Wall,
@@ -436,9 +473,17 @@ fn least_of_rims(
         scale = scale.max(rim.scale());
         order.push((rim.about(w, sign), rim));
     }
+    let levels = u64::from(order.len().checked_ilog2().unwrap_or(0)) + 1;
+    budget.charge(order.len() as u64 * levels / ARCS_A_UNIT)?;
+    stop.check()?;
     order.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    stop.check()?;
     let mut least = None::<Close>;
-    for (about, rim) in order {
+    for (i, (about, rim)) in order.into_iter().enumerate() {
+        if i > 0 && (i as u64).is_multiple_of(ARCS_A_UNIT) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
         if least.is_some_and(|l| about >= l.gap) {
             break;
         }
@@ -615,6 +660,24 @@ mod tests {
     use super::*;
     use core::f64::consts::{FRAC_PI_2, TAU};
     use scx_base::hash::Rng;
+    use scx_brep::Document;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::{Hole, plate};
+    use std::sync::Mutex;
+
+    /// A stop, by its address, and the units past which a look for a cell's side sets it.
+    static STOP_AT: Mutex<Option<(usize, u64)>> = Mutex::new(None);
+
+    fn key(stop: &Stop) -> usize {
+        core::ptr::from_ref(stop).addr()
+    }
+
+    pub(super) fn sets_the_stop(stop: &Stop, used: u64) {
+        let at = *STOP_AT.lock().unwrap();
+        if at.is_some_and(|(of, at)| of == key(stop) && used >= at) {
+            stop.set();
+        }
+    }
 
     fn frame(o: [f64; 3], z: Vec3) -> Frame {
         let x = if z.x.abs() < 0.9 * z.length() {
@@ -863,5 +926,83 @@ mod tests {
         let cut = least_side(&c, &w, 1.0, &mut unspent, &stop);
         assert!(matches!(cut, Err(BodyqError::Cancelled)), "{cut:?}");
         assert_eq!(unspent.used(), 0);
+    }
+
+    /// A plate with a row of holes, a thin rod in the middle one: whether the rod's axis misses the plate's face is
+    /// asked of every loop, and all of that is paid for and stopped within, after the rims are.
+    #[test]
+    fn the_side_of_the_axis_is_paid_for_and_stopped_within() {
+        let holes = 129_u32;
+        let middle = f64::from(4 * (holes / 2) + 2);
+        // (square: along a strip's long sides the bound of a straight edge falls by more than its distance)
+        let sides = [f64::from(4 * holes); 2];
+        let row = (0..holes).map(|i| Hole {
+            centre: [f64::from(4 * i + 2), middle],
+            radius: 1.0,
+        });
+        let row: Vec<Hole> = row.collect();
+        let body = plate(
+            &Frame::WORLD,
+            sides,
+            Length::from_mm(2.0),
+            &row,
+            &Document::default(),
+        );
+        let body = body.unwrap().body;
+        let face = |f: &Face<'_>| f.uses().count() > 100;
+        let face = body.faces().find(face).unwrap();
+        let rod = wall([middle, middle, 0.0], Vec3::Z, 0.25, 0.0, [-5.0, 5.0]);
+        let ask = |limit: u64, at: u64| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            *STOP_AT.lock().unwrap() = Some((key(&stop), at));
+            let got = Flat::of(face, &mut budget, &stop)
+                .and_then(|f| flat_to_wall(&f.unwrap(), &rod, &mut budget, &stop));
+            *STOP_AT.lock().unwrap() = None;
+            (got.map(|c| c.map(|c| c.gap)), budget.used())
+        };
+        let (got, whole) = ask(u64::MAX, u64::MAX);
+        let gap = got.unwrap().unwrap();
+        assert!((gap - 0.75).abs() < 1e-9, "{gap}");
+        // what the face's rims take, and its region
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let flat = Flat::of(face, &mut budget, &stop).unwrap().unwrap();
+        least_of_rims(&flat.rims, &rod, 1.0, &mut budget, &stop).unwrap();
+        let rims = budget.used();
+        face.read_region_within(&mut budget, &stop).unwrap();
+        let before = budget.used();
+        assert!(whole > before + u64::from(holes), "{before} of {whole}");
+        assert_eq!(ask(whole, u64::MAX).0, Ok(Some(gap)));
+        for limit in [rims, before, before + (whole - before) / 2, whole - 1] {
+            let (got, _) = ask(limit, u64::MAX);
+            assert_eq!(got, Err(BodyqError::Exhausted { limit }), "of {whole}");
+        }
+        for at in [before + 1, before + (whole - before) / 2] {
+            let (got, used) = ask(u64::MAX, at);
+            assert_eq!(got, Err(BodyqError::Cancelled), "{at} of {whole}");
+            assert!(at <= used && used < whole, "{used} at {at} of {whole}");
+        }
+    }
+
+    /// Many straight edges, none told apart by its reach: the gathering, the sort and the walk each pay.
+    #[test]
+    fn many_straight_rims_are_paid_for_at_each_pass() {
+        let w = wall([0.0; 3], Vec3::Z, 5.0, 0.0, [-20.0, 20.0]);
+        let line = |x: f64| Rim::Line([-10.0, 10.0].map(|z| Point3::new(x, 0.0, z)));
+        let ask = |n: usize, limit: u64| {
+            let rims = vec![line(7.0); n];
+            let mut budget = Budget::new(limit);
+            let got = least_of_rims(&rims, &w, 1.0, &mut budget, &Stop::new());
+            (got.map(|c| c.map(|c| c.gap)), budget.used())
+        };
+        assert_eq!(ask(4, 1).1, 1);
+        // 16 blocks to gather, 1000 entries of 10 levels to sort, 15 blocks more to walk
+        let whole = 16 + 10_000 / 64 + 15;
+        let (got, used) = ask(1000, whole);
+        assert!((got.unwrap().unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(used, whole);
+        for limit in [15, 16, 16 + 10_000 / 64, whole - 1] {
+            let (got, _) = ask(1000, limit);
+            assert_eq!(got, Err(BodyqError::Exhausted { limit }));
+        }
     }
 }
