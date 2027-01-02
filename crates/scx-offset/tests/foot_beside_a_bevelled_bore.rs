@@ -4,7 +4,7 @@
 //! on the moved side. The mouth's strip lies inside the corner though its box does not, and where the side
 //! comes in, the round made again runs over it. All volumes are worked out by hand, slice by slice.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
 

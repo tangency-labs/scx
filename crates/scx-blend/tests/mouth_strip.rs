@@ -46,6 +46,15 @@ fn with<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
+fn extrude(on: &Frame, segs: Vec<Segment>, z: [f64; 2]) -> Brep {
+    with(Proofs::Prove, |cx| {
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        scx_make::extrude(&region, on, Span::new(mm(z[0]), mm(z[1])), cx)
+            .unwrap()
+            .body
+    })
+}
+
 /// Where a body stands, and where its hole's seam is.
 #[derive(Clone, Copy)]
 struct At(Frame, f64);
@@ -67,21 +76,12 @@ impl At {
         self.0.origin() + self.0.x() * x + self.0.y() * y + self.0.z() * z
     }
 
-    fn extrude(self, on: &Frame, segs: Vec<Segment>, z: [f64; 2]) -> Brep {
-        with(Proofs::Prove, |cx| {
-            let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
-            scx_make::extrude(&region, on, Span::new(mm(z[0]), mm(z[1])), cx)
-                .unwrap()
-                .body
-        })
-    }
-
     /// The square bar from `lo` to `hi`, both ways.
     fn bar(self, lo: f64, hi: f64, z: [f64; 2]) -> Brep {
         let p = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(|[x, y]| Point2::new(x, y));
         let sides = [[p[0], p[1]], [p[1], p[2]], [p[2], p[3]], [p[3], p[0]]];
         let segs = sides.map(|[a, b]| Segment::line(a, b)).to_vec();
-        self.extrude(&self.0, segs, z)
+        extrude(&self.0, segs, z)
     }
 
     /// The round bar of radius `r` where the hole is.
@@ -90,7 +90,7 @@ impl At {
         let x = self.0.x() * cos(self.1) + self.0.y() * sin(self.1);
         let on = Frame::new(self.point([c, c, 0.0]), self.0.z().as_vec(), x).unwrap();
         let circle = Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward);
-        self.extrude(&on, vec![circle], z)
+        extrude(&on, vec![circle], z)
     }
 
     /// The edge of `b` with `p` in its middle or on its circle.
