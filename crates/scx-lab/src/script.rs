@@ -33,7 +33,8 @@
 //!   joined, each checked by itself ([`crate::moved`], PF9590);
 //! - `push(shape, faces, d)` and `offset_faces(shape, faces, d)`, the faces `face(primitive, name)`
 //!   names, or an array of them, moved `d` along their outward normals (into the material where
-//!   negative) by the direct move or the face offset ([`crate::push`], PF7643);
+//!   negative) by the direct move or the face offset ([`crate::push`], PF7643); a round or chamfer
+//!   beside a named face is not asked with it, unless nothing else is left of that face (PF14414);
 //! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
 //!   the frame's `+y` into an open sheet; `trim(sheet, tool, [[x, y, z], ...])`, the regions of
 //!   `sheet` nearest the points, cut where the sheet `tool` crosses it; `split(body, tool,
