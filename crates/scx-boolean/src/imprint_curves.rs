@@ -10,11 +10,12 @@
 //! face, and each kept piece is a [`Section`] of stage 5 over merged points naming the face's
 //! vertices and edges, so the imprint is the one [`imprint`](crate::imprint) writes: the
 //! face's edges cut, each piece a new edge with its exact pcurve, the face traced into its
-//! regions. Nothing is classified; the body's volume and outward sense are unchanged.
+//! regions. Nothing is classified; the body's volume and outward sense are unchanged. Each new
+//! edge and vertex names the curves it comes from ([`Imprinted::edges`], [`Imprinted::vertices`]).
 
 use core::f64::consts::TAU;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Outcome};
 use scx_brep::{Brep, Changes, Draft, EdgeId, FaceId, VertexId};
@@ -92,6 +93,17 @@ pub struct CutRegion {
     pub inside: Point3,
 }
 
+/// What a vertex the curves made lies on. A curve is named by its place in the list given to
+/// [`imprint_curves`], as [`CutRefusal`] names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CutVertex {
+    /// The curves that end or are cut there, never none: two where two curves cross, and the
+    /// one curve at the start of a closed one.
+    pub curves: BTreeSet<usize>,
+    /// The edges of the body given, the face's sides, that the vertex cuts. None inside the face.
+    pub sides: BTreeSet<EdgeId>,
+}
+
 /// The imprinted body and the regions the curves bound.
 #[derive(Debug, Clone)]
 pub struct Imprinted {
@@ -99,6 +111,15 @@ pub struct Imprinted {
     pub done: Done<NoItems>,
     /// The regions the face became, ascending by face; one for a face the curves only slit.
     pub regions: Vec<CutRegion>,
+    /// The curves each edge they made lies along, each named by its place in the list given to
+    /// [`imprint_curves`], from 0. The edge's own curve is the curve given, over a stretch of that
+    /// curve's own parameter. The pieces of a side that a curve cuts come from that side alone
+    /// ([`Changes`]) and aren't here.
+    pub edges: BTreeMap<EdgeId, BTreeSet<usize>>,
+    /// What each vertex the curves made lies on, each curve named by its place in the list given
+    /// to [`imprint_curves`], from 0. A vertex of the body given that a curve ends at isn't new and
+    /// isn't here.
+    pub vertices: BTreeMap<VertexId, CutVertex>,
 }
 
 impl Outcome for Imprinted {
@@ -427,7 +448,7 @@ fn pinched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for u in view.uses() {
         stop.check()?;
         budget.charge(1).map_err(BooleanError::of_budget)?;
@@ -483,7 +504,7 @@ fn clipped_lines(view: scx_brep::Face<'_>, curves: &[Cut]) -> Vec<Cut> {
 pub(crate) fn imprint_kept(
     body: &Brep,
     face: FaceId,
-    (points, feet): (Vec<Point>, std::collections::BTreeSet<(Side, EdgeId)>),
+    (points, feet): (Vec<Point>, BTreeSet<(Side, EdgeId)>),
     kept: &[Piece],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
@@ -519,8 +540,8 @@ pub(crate) fn imprint_kept(
         spans: Vec::new(),
         apart: Vec::new(),
         touched: crate::contact::Touched::default(),
-        feet: std::collections::BTreeSet::new(),
-        ranged: std::collections::BTreeSet::new(),
+        feet: BTreeSet::new(),
+        ranged: BTreeSet::new(),
         readings: crate::reading::Readings::default(),
         tangent: Vec::new(),
         pinch: None,
@@ -529,6 +550,17 @@ pub(crate) fn imprint_kept(
         shortened: Vec::new(),
         shut: Vec::new(),
     };
+    let sides: Vec<Vec<EdgeId>> = (found.points.iter())
+        .map(|p| {
+            p.on[0]
+                .iter()
+                .filter_map(|o| match o {
+                    On::Edge { edge, .. } => Some(*edge),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
     let ff = FaceFace {
         sections: kept
             .iter()
@@ -560,7 +592,10 @@ pub(crate) fn imprint_kept(
         cx.stop,
     )?;
     let ids = m.pieces.get(&(Side::A, face)).cloned().unwrap_or_default();
+    // Each kept piece's edge and each point's vertex, in the order they were handed in.
+    let (sections, at) = (m.sections.clone(), m.points.clone());
     let done = finish_target(m, cx, budget)?;
+    let (edges, vertices) = names(body, &done.body, kept, &sections, at.iter().zip(&sides));
     let mut regions = Vec::with_capacity(ids.len());
     for id in ids {
         let f = done
@@ -579,7 +614,45 @@ pub(crate) fn imprint_kept(
         });
     }
     regions.sort_by_key(|r| r.face);
-    Ok(Imprinted { done, regions })
+    Ok(Imprinted {
+        done,
+        regions,
+        edges,
+        vertices,
+    })
+}
+
+/// The curves each new edge of `out` lies along, and what each new vertex lies on
+/// ([`Imprinted::edges`], [`Imprinted::vertices`]): read off the build, `sections` the edge of each
+/// piece of `kept` and `at` each point's vertex with the sides it is on. A piece or a point the build
+/// left out has none.
+fn names<'a>(
+    body: &Brep,
+    out: &Brep,
+    kept: &[Piece],
+    sections: &[EdgeId],
+    at: impl Iterator<Item = (&'a VertexId, &'a Vec<EdgeId>)>,
+) -> (
+    BTreeMap<EdgeId, BTreeSet<usize>>,
+    BTreeMap<VertexId, CutVertex>,
+) {
+    let mut edges: BTreeMap<EdgeId, BTreeSet<usize>> = BTreeMap::new();
+    let mut vertices: BTreeMap<VertexId, CutVertex> = BTreeMap::new();
+    for (k, e) in kept.iter().zip(sections) {
+        let Some(edge) = out.edge(*e) else { continue };
+        edges.entry(*e).or_default().insert(k.cut);
+        for v in edge.ends() {
+            if body.vertex(v).is_none() {
+                vertices.entry(v).or_default().curves.insert(k.cut);
+            }
+        }
+    }
+    for (v, sides) in at {
+        if let Some(named) = vertices.get_mut(v) {
+            named.sides.extend(sides.iter().copied());
+        }
+    }
+    (edges, vertices)
 }
 
 /// Each two circles (by index, ascending) that touch inside the face's box, and the touch,
@@ -983,7 +1056,7 @@ fn merged(
     frame: &Frame,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<Point>, std::collections::BTreeSet<(Side, EdgeId)>), BooleanError> {
+) -> Result<(Vec<Point>, BTreeSet<(Side, EdgeId)>), BooleanError> {
     let mut edges: Vec<scx_brep::Edge<'_>> = Vec::new();
     for lp in view.loops() {
         for u in lp.uses() {
@@ -999,7 +1072,7 @@ fn merged(
     verts.dedup();
     let ops = Operands { a: body, b: body };
     let mut out = Vec::with_capacity(pts.len());
-    let mut feet = std::collections::BTreeSet::new();
+    let mut feet = BTreeSet::new();
     for &p in pts {
         let at = place(frame, p);
         if let Some((v, vp)) = nearest_vertex(ops, &verts, at, &mut || one_more(budget, stop))? {
