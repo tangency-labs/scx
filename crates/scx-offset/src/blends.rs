@@ -262,13 +262,13 @@ fn found_each(
             near.extend(u.edge().fins().map(|f| f.face));
         }
     }
+    // The one balance of the reading of flat ends, picked rounds and chains, and of the walks over them.
+    let mut balance = cx.budget();
     // A round whose flat end goes straight on from an asked face is made again on the plane that
     // face takes it to (row PF9454): it meets the face at that end's corner alone.
-    let ending = flat_end::leaning(body, &asked, cx)?;
+    let ending = flat_end::leaning(body, &asked, &mut balance, cx)?;
     near.extend(ending.iter().copied());
     let mut out: Vec<Carried> = Vec::new();
-    // The one balance of the reading of picked rounds and chains, and of the walks over them.
-    let mut balance = cx.budget();
     // Which openings are flat, each read once however many rounds roll on it.
     let mut flats: BTreeMap<FaceId, bool> = BTreeMap::new();
     // The rounds of chains, carried together.
@@ -2481,7 +2481,7 @@ fn analytic(
                 why: NotAFillet::NotTangent { edge } | NotAFillet::TangencyUndecided { edge },
             }) if !picked
                 && !asked.contains_key(&f)
-                && nearly_round(body, f, radius, &across, cx)? =>
+                && nearly_round(body, f, radius, &across, &mut balance, cx)? =>
             {
                 return Err(unsupported(f, BlendWhy::NotTangent { edge }));
             }
@@ -2806,12 +2806,18 @@ fn ball(
 /// the resolution from where the ball touches. Such a face is no ordinary one: moved as one, it
 /// keeps its place while its support leaves it, and the body comes out wrong without a word.
 ///
-/// **Cost.** Only a face whose tangency was just refused is read: one tangency proof per rail.
+/// **Cost.** Only a face whose tangency was just refused is read: one tangency proof per rail, and the
+/// look at how the two faces stand, on `balance`.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and a stop: neither says that a rail is not tangent.
 fn nearly_round(
     body: &Brep,
     f: FaceId,
     radius: Length,
     across: &BTreeSet<FaceId>,
+    balance: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
     if across.len() != 2 {
@@ -2831,15 +2837,21 @@ fn nearly_round(
         if !e.fins().any(|n| across.contains(&n.face)) {
             continue;
         }
-        match scx_bodyq::tangent_all_along(body, e.id(), most, &mut cx.budget(), cx.stop) {
-            Ok(scx_bodyq::Tangency::Tangent { .. }) => {}
-            Err(BodyqError::Cancelled) => {
-                return Err(OffsetError::Local(LocalError::Stopped));
-            }
-            _ => return Ok(false),
+        let tangent = charged(
+            cx,
+            balance,
+            |budget, stop| match scx_bodyq::tangent_all_along(body, e.id(), most, budget, stop) {
+                Ok(found) => Ok(matches!(found, scx_bodyq::Tangency::Tangent { .. })),
+                Err(BodyqError::Cancelled) => Err(OffsetError::Local(LocalError::Stopped)),
+                Err(BodyqError::Exhausted { .. }) => Err(OffsetError::Exhausted),
+                Err(_) => Ok(false),
+            },
+        )?;
+        if !tangent {
+            return Ok(false);
         }
     }
-    Ok(cuts::meet(body, f, across, cx)? != Meet::Parallel)
+    Ok(cx.metered(balance, |cx| cuts::meet(body, f, across, cx))? != Meet::Parallel)
 }
 
 /// The pin's `at_an_angle`: a round's normals at its two rails, within its 2 degree tangency
@@ -3747,10 +3759,11 @@ fn carried_through(
         _ => true,
     });
     // a flat end goes with its round, whatever it was asked with it (row PF9454)
-    let gone = flat_end::with(body, &carried, cx)?;
+    let mut ends = cx.budget();
+    let gone = flat_end::with(body, &carried, &mut ends, cx)?;
     if matches!(offsetting, Offsetting::Faces) {
         let picked: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-        flat_end::include(body, &carried, &picked, &mut Vec::new(), cx)?;
+        flat_end::include(body, &carried, &picked, &mut Vec::new(), &mut ends, cx)?;
     }
     let mut rest: Vec<(FaceId, Length)> = asks
         .iter()
@@ -3814,7 +3827,9 @@ fn carried_through(
     if declined {
         return Ok(None);
     }
-    done.map(Gated::unpassed).map(Some)
+    let mut done = done?;
+    done.report = done.report.plus_work(ends.used());
+    Ok(Some(Gated::unpassed(done)))
 }
 
 /// Refuses, on the body `removed` with the blends `carried` off, a face of `asks` that passes whole the
@@ -4016,10 +4031,12 @@ fn follow<K>(
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
-    let gone = flat_end::with(body, carried, cx)?;
+    let mut ends = cx.budget();
+    let gone = flat_end::with(body, carried, &mut ends, cx)?;
     let removed = scx_local::delete_picks_alone(body, &gone, cx).map_err(OffsetError::Local)?;
     let laid = (&[][..], offsetting, MixedPatch::Current);
     let mut done = rebuild(body, own, carried, removed.kind(), laid, cx, step)?;
+    done.report = done.report.plus_work(ends.used());
     done.settle(cx.scratch, mark);
     Ok(done)
 }
@@ -4166,17 +4183,16 @@ fn rebuild<K>(
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let mut budget = cx.budget();
-    let gone = flat_end::with(body, carried, cx)?;
+    let gone = flat_end::with(body, carried, &mut budget, cx)?;
     // how each round's end was made, read before anything moves (row PF9454)
     let shown: Vec<Option<flat_end::Shown>> = carried
         .iter()
-        .map(|c| flat_end::shown(body, &removed, c, carried, cx))
+        .map(|c| flat_end::shown(body, &removed, c, carried, &mut budget, cx))
         .collect::<Result<_, _>>()?;
-    let spent = budget.used();
     let styles = cx.metered(&mut budget, |cx| {
         flat_end::Styles::read(body, &removed, carried, cx)
     })?;
-    let mut styling = budget.used() - spent;
+    let mut styling = budget.used();
     // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
     // between them are not shown to be the round put back (Owed::FilletRibs; the pin's
     // identify_fillet::test_for_fillet_surface_u_or_v).
@@ -4430,7 +4446,12 @@ fn rebuild<K>(
         if let Some((f, why)) = parted {
             return Err(unsupported(f, why));
         }
-        let ends = flat_end::Ends::of(&moved, &blend_asks, whose, (carried, &shown), cx)?;
+        let spent = budget.used();
+        let shown = (carried, shown.as_slice());
+        let ends = flat_end::Ends::of(&moved, &blend_asks, whose, shown, &mut budget, cx);
+        cx.scratch.note_charged(budget.used() - spent);
+        styling += budget.used() - spent;
+        let ends = ends?;
         let spent = budget.used();
         let (style, end_at) = cx.metered(&mut budget, |cx| {
             styles.again(&moved, &blend_asks, whose, cx)
@@ -4513,7 +4534,9 @@ fn rebuild<K>(
         }
         let mut out = Done::new(moved, changes, report).then(done.kind());
         // first, so that a flat end stands as its own in the check of the cuts
-        flat_end::name(body, carried, &new, &mut out, cx)?;
+        let spent = budget.used();
+        flat_end::name(body, carried, &new, &mut out, &mut budget, cx)?;
+        styling += budget.used() - spent;
         let ends = tallied(cx, &mut budget, &mut styling, |budget, stop| {
             flat_end::name_square(body, carried, &new, &mut out, (budget, stop))
         })?;
@@ -4522,11 +4545,11 @@ fn rebuild<K>(
             cuts::held(body, carried, &new, built, (&mut *budget, stop))?;
             hanging::refused(body, carried, &new, built, (budget, stop))
         })?;
-        out.report.extend(scx_brep::op::Report::empty(styling));
         restore(body, carried, (&new, &ends), &mut out);
         out.report.warnings.extend(unasked);
         out
     };
+    out.report = out.report.plus_work(styling);
     out.settle(cx.scratch, mark);
     // A picked round whose new radius is under the resolution, or under the least its new
     // edge builds at, is gone, its edge sharp ([`picked`]).
@@ -6046,6 +6069,133 @@ mod pf9762 {
     fn with_stop<R>(stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
         let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
         f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace))
+    }
+
+    /// Whether a face is a round to the resolution is read on the caller's balance: what the read takes
+    /// is enough. On any less the budget is spent, which doesn't say that the face is no round, and
+    /// neither does a stop.
+    #[test]
+    fn a_rail_left_unread_for_want_of_budget_is_no_answer() {
+        let body = rounded(
+            &block([0.0; 3], [40.0, 30.0, 20.0]),
+            &[([20.0, 0.0, 20.0], 3.0)],
+        );
+        let round = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let rails = round
+            .uses()
+            .filter(|u| rules(round.surface(), u.edge().shape()));
+        let across: BTreeSet<FaceId> = rails
+            .flat_map(|u| u.edge().fins().map(|n| n.face))
+            .filter(|&f| f != round.id())
+            .collect();
+        let read = |grant: u64, stop: &Stop| {
+            let mut balance = Budget::new(grant);
+            let r = Length::from_mm(3.0);
+            let made = with_stop(stop, |cx| {
+                let made = nearly_round(&body, round.id(), r, &across, &mut balance, cx);
+                // what it took is noted, for the budget of whoever asks
+                assert_eq!(cx.scratch.charged(), balance.used());
+                made
+            });
+            (made, balance.used())
+        };
+        let go = Stop::new();
+        let (made, cost) = read(u64::MAX, &go);
+        assert_eq!(made, Ok(true));
+        assert_eq!(read(cost, &go), (Ok(true), cost));
+        for grant in 0..cost {
+            let short = read(grant, &go).0;
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
+        }
+        let halt = Stop::new();
+        halt.set();
+        let halted = read(cost, &halt).0.map_err(|e| e.kind());
+        assert_eq!(halted, Err(ErrorKind::Cancelled));
+    }
+
+    /// The flat and the square ends of a round are read on the caller's budget and noted: what the read takes
+    /// is enough, and on any less, or at a stop, no end is said to be none.
+    #[test]
+    fn the_ends_of_a_round_are_read_on_the_callers_budget() {
+        // the part goes on past the end of its front's upper edge, and the round stops square there
+        let whole = block([-20.0, -5.0, 0.0], [60.0, 35.0, 20.0]);
+        let doc = Document::default();
+        let off = |b: &Brep, tool: &Brep| {
+            let made = boolean(b, tool, BooleanOp::Subtract, &mut PlainCx::new().cx(&doc));
+            made.unwrap().body
+        };
+        let sharp = off(&whole, &block([0.0, -6.0, -1.0], [41.0, 6.0, 22.0]));
+        // the side runs on from the front at a slant
+        let (at, along) = (Point3::new(0.0, 0.0, -1.0), Vec3::new(-10.0, -1.0, 0.0));
+        let at = Frame::new(at, Vec3::Z, along).unwrap();
+        let size = [30.0, 20.0, 22.0].map(Length::from_mm);
+        let side = scx_make::block(&at, size, &mut PlainCx::new().cx(&doc));
+        let sharp = off(&sharp, &side.unwrap().body);
+        let edge = sharp.edges().find(|e| {
+            let mid = e.middle().unwrap();
+            (mid - Point3::new(20.0, 0.0, 20.0)).length() < 1e-9
+        });
+        let ask = BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: AskSize::Radius(Length::from_mm(3.0)),
+            section: Section::Circle,
+        };
+        let options = scx_blend::BlendOptions {
+            ends: scx_blend::EndStyle::Square,
+            ..scx_blend::BlendOptions::default()
+        };
+        let made = scx_blend::blend_with(&sharp, &[ask], &options, &mut PlainCx::new().cx(&doc));
+        let body = made.unwrap().done.body;
+        let round = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let rails = round
+            .uses()
+            .filter(|u| rules(round.surface(), u.edge().shape()));
+        let supports: Vec<FaceId> = rails
+            .flat_map(|u| u.edge().fins().map(|n| n.face))
+            .filter(|&f| f != round.id())
+            .collect();
+        let c = Carried {
+            face: round.id(),
+            supports: supports.try_into().unwrap(),
+            size: AskSize::Radius(Length::from_mm(3.0)),
+            section: Section::Circle,
+            route: Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        };
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        for (square, count) in [(false, 0), (true, 1)] {
+            let read = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let made = with_stop(stop, |cx| {
+                    let made = if square {
+                        flat_end::square(&body, &c, &mut budget, cx).map(|e| e.len())
+                    } else {
+                        flat_end::of(&body, &c, &mut budget, cx).map(|e| e.len())
+                    };
+                    assert_eq!(cx.scratch.charged(), budget.used());
+                    made
+                });
+                (made, budget.used())
+            };
+            let (made, cost) = read(u64::MAX, &go);
+            assert_eq!(made, Ok(count));
+            assert!(cost > 0, "square {square}");
+            assert_eq!(read(cost, &go), (Ok(count), cost));
+            for grant in 0..cost {
+                let short = read(grant, &go).0;
+                assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
+            }
+            assert_eq!(read(cost, &halt).0, Err(OffsetError::Stopped));
+        }
     }
 
     /// An opening held as a net is read for its plane once, however many rounds roll on it, and from

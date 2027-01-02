@@ -1155,12 +1155,20 @@ fn joined_whole(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
+    if join == Join::Round {
+        return crate::round::round(body, asks, offsetting, cx).map(Gated::unpassed);
+    }
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
     // `empty_lens`, `crate::lens`).
-    if join == Join::Extend
-        && let Some(lens) = crate::lens::empty(body, asks, cx)?
-    {
+    let mut budget = cx.budget();
+    let found = crate::lens::empty(body, asks, &mut budget, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
+    let looked = budget.used();
+    let step = |cx: &mut Cx<'_>| {
+        let Some(lens) = found else {
+            return extended_or_standing(body, own, asks, offsetting, cx);
+        };
         let rest: Vec<(FaceId, Length)> = asks
             .iter()
             .copied()
@@ -1168,25 +1176,37 @@ fn joined_whole(
             .collect();
         let made = joined(&lens.cut.body, own, &rest, offsetting, join, cx)?;
         lens.inside(body, &made.done, cx)?;
-        return Ok(made.after(|done| lens.cut.kind().then(done)));
-    }
-    match join {
-        // A feature standing on a moved plane over a round on it comes off, the plane moves
-        // with its round following, and the feature goes back on, its underside moved with
-        // the plane (the pin's #22810, `crate::standing`).
-        Join::Extend => match crate::standing::over_moved_round(body, asks, cx)? {
-            Some((round, on, d)) => {
-                let refuse = || crate::standing::refused(round);
-                let extend = |b: &Brep, cx: &mut Cx<'_>| {
-                    crate::blends::extended(b, own, asks, offsetting, cx).map(|g| g.done)
-                };
-                crate::standing::without(body, &on.ok_or_else(refuse)?, d, cx, extend)?
-                    .map(Gated::unpassed)
-                    .ok_or_else(refuse)
-            }
-            None => extended_or_without_holes(body, own, asks, offsetting, cx),
-        },
-        Join::Round => crate::round::round(body, asks, offsetting, cx).map(Gated::unpassed),
+        Ok(made.after(|done| lens.cut.kind().then(done)))
+    };
+    // on what the look left of the grant, and told with it
+    let mut made = crate::shell::on_the_rest(looked, cx, step)
+        .inspect_err(|_| cx.scratch.note_unreported(looked))?;
+    made.done.report = made.done.report.plus_work(looked);
+    Ok(made)
+}
+
+/// [`Join::Extend`] of `asks` with no lens in the way, a feature that stands over a moved round off first.
+fn extended_or_standing(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    // A feature standing on a moved plane over a round on it comes off, the plane moves
+    // with its round following, and the feature goes back on, its underside moved with
+    // the plane (the pin's #22810, `crate::standing`).
+    match crate::standing::over_moved_round(body, asks, cx)? {
+        Some((round, on, d)) => {
+            let refuse = || crate::standing::refused(round);
+            let extend = |b: &Brep, cx: &mut Cx<'_>| {
+                crate::blends::extended(b, own, asks, offsetting, cx).map(|g| g.done)
+            };
+            crate::standing::without(body, &on.ok_or_else(refuse)?, d, cx, extend)?
+                .map(Gated::unpassed)
+                .ok_or_else(refuse)
+        }
+        None => extended_or_without_holes(body, own, asks, offsetting, cx),
     }
 }
 

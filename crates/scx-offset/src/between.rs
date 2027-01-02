@@ -2307,8 +2307,10 @@ pub(crate) mod tests {
             let doc = Document::default();
             let mut plain = PlainCx::new();
             let mut cx = plain.cx(&doc);
-            assert!(crate::lens::empty(&b, &asks, &mut cx).unwrap().is_none());
-            (budget.used(), cx.scratch.unreported(), b.vertices().len())
+            let mut look = Budget::unlimited();
+            let lens = crate::lens::empty(&b, &asks, &mut look, &mut cx);
+            assert!(lens.unwrap().is_none());
+            (budget.used(), look.used(), b.vertices().len())
         };
         for left in [5e-6, 1e-5] {
             let more = [4, 32].map(|teeth| {

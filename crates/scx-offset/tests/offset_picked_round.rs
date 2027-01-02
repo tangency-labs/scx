@@ -23,11 +23,12 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -367,6 +368,24 @@ fn a_picked_fillet_moved_by_its_radius_leaves_the_edge_sharp() {
             "d {d}: {warnings:?}"
         );
     }
+}
+
+/// The work that move says is the least limit that makes it, the readings of the round's ends with it.
+#[test]
+fn a_picked_fillet_goes_on_the_work_it_says() {
+    let b = l_prism_with_a_concave_fillet();
+    let asks = [(the_fillet(&b, 10.0), Length::from_mm(-10.0))];
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let mut own = PlainCx::with_budget(grant);
+        let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx(&doc));
+        // counted only: nothing is made of the report here
+        made.map(|Done { body, report, .. }| (vol(&body).to_bits(), report.work))
+            .map_err(|e| e.kind())
+    };
+    let (whole, work) = run(u64::MAX).unwrap();
+    assert_eq!(run(work), Ok((whole, work)));
+    assert_eq!(run(work - 1), Err(ErrorKind::Exhausted));
 }
 
 /// The pin's `l_prism_with_a_pad_on_its_top_round`: [`l_prism_with_a_concave_fillet`] with
