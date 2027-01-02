@@ -13,6 +13,9 @@
 //! - a piece of a seam that runs along the way is the cut itself;
 //! - at a pole on the way, within the resolution, the way turns from the one meridian to the other.
 //!
+//! A surface with no closed form stays one face: an offset fits its net anew for each piece, and the two
+//! nets no longer meet in one edge.
+//!
 //! A way not proved clear of every other edge of the face is not cut, and the face stays one there.
 
 use core::f64::consts::{PI, TAU};
@@ -111,6 +114,9 @@ pub(super) fn cut(
     // now and not with the result's other nets: a piece of a net is not always written as the whole is
     if promotes {
         crate::analytics::add_to(draft, f, doc, proofs, budget, stop)?;
+    }
+    if !draft.face(f).ok_or_else(defect)?.surface().is_analytic() {
+        return Ok((cuts, None));
     }
     pay(draft.edge_slots() / BLOCK + 1, budget, stop)?;
     let whole = draft.clone();

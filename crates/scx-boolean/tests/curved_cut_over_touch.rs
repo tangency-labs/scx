@@ -506,6 +506,27 @@ fn a_spline_surface_leaves_a_face_on_each_boss() {
     all_right(&body, &cuts, R);
 }
 
+/// A ring as a spline surface, which is none of the closed forms, leaves one face over both bosses, as it
+/// did: offset with its neighbours, each half of it would take a net of its own.
+#[test]
+fn a_free_spline_surface_leaves_one_face_over_both_bosses() {
+    let (f, doc) = (&places()[0], Document::default());
+    let at = on(f, [0.0, 0.0, 44.0], Vec3::X, -Vec3::Z);
+    let [major, minor] = [30.0, 10.0].map(Length::from_mm);
+    let ring = made::torus(&at, major, minor, &doc).unwrap().body;
+    let ring = scx_bodyq::nurbs_twin(&ring, &[]).unwrap().body;
+    let made = boolean(
+        &part(f, &TWO, 1.0),
+        &ring,
+        SUB,
+        &mut PlainCx::new().cx(&doc),
+    );
+    let got = areas(&made.unwrap().body, |x| {
+        matches!(x.surface(), Surface::Nurbs(_))
+    });
+    assert_eq!(got.len(), 1);
+}
+
 /// Four bosses in a ring, each touching the next two, under the dome: four faces. Three in a row: three.
 #[test]
 fn a_dome_over_more_bosses_leaves_a_face_on_each() {
