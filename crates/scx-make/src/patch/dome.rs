@@ -32,7 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::matched::{LoopFrame, MAX_LOOP_POINTS, check_projectable, inside, loop_frame};
+use super::matched::{LoopFrame, MAX_LOOP_POINTS, check_projectable, inside, sided_frame};
 use super::{PatchError, PatchRefusal, PatchUnsupported, defect};
 
 /// The highest order of contact with the loop's plane a dome is made for.
@@ -312,13 +312,14 @@ struct Plan {
 impl Plan {
     fn new(points: &[Point3]) -> Result<Self, PatchError> {
         let every_other: Vec<Point3> = points.iter().step_by(2).copied().collect();
+        let between: Vec<Point3> = points.iter().skip(1).step_by(2).copied().collect();
         let LoopFrame {
             o,
             x,
             y,
             n,
             counter_clockwise,
-        } = loop_frame(&every_other)?;
+        } = sided_frame(&every_other, &between)?;
         let flat: Vec<[f64; 2]> = points
             .iter()
             .map(|p| [(*p - o).dot(x), (*p - o).dot(y)])

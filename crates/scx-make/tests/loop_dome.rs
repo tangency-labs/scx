@@ -10,6 +10,7 @@
 
 use core::f64::consts::PI;
 
+use scx_curve::Line;
 use scx_make::{LoopDome, PatchError, dome_loop};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, cos, sin};
@@ -386,21 +387,22 @@ fn a_dome_moves_and_scales_with_its_loop() {
 type Placed = (Point3, Vec3, Vec3);
 
 /// The dome of crown 0.5 over the polygon `corners` on `plane`, given from its line `start`, the
-/// other way round where `back`. A line has the same points either way round, as an edge has.
+/// other way round where `back`. Each line is stored once, from its first corner, and read from its
+/// other end where the loop runs back, as a body's edges are: the corner two lines share then comes
+/// out of either, and the two readings may differ in the last bit.
 fn given(corners: &[[f64; 2]], plane: Placed, start: usize, back: bool) -> LoopDome {
     let m = corners.len();
     let (o, x, y) = plane;
-    let at = |k: usize| {
-        let k = (if back { start + 2 * m - k } else { start + k }) % m;
-        o + x * corners[k][0] + y * corners[k][1]
-    };
+    let at = |k: usize| o + x * corners[k % m][0] + y * corners[k % m][1];
+    let lines: Vec<Line> = (0..m)
+        .map(|k| Line::new(at(k), at(k + 1) - at(k)).unwrap())
+        .collect();
     let point = |k: usize, t: f64| {
-        let (a, b, t) = if back {
-            (at(k + 1), at(k), 1.0 - t)
+        Some(if back {
+            lines[(start + 2 * m - 1 - k) % m].point(1.0 - t)
         } else {
-            (at(k), at(k + 1), t)
-        };
-        Some(if t < 1.0 { a + (b - a) * t } else { b })
+            lines[(start + k) % m].point(t)
+        })
     };
     placed(m, &point, 1e-4, 0.5, 1).unwrap()
 }
@@ -503,6 +505,52 @@ fn a_rectangle_has_one_dome_on_either_side_of_where_the_tie_ends() {
         }
     }
     assert!(wrong.is_empty(), "{} of 192: {wrong:#?}", wrong.len());
+}
+
+/// The tilts on either side of where the tie ends, found for each place: the two neighbouring ones
+/// between which the side changes for the loop given from its first line. From every line and both
+/// ways round the side is the same at each, though the corners' readings differ by rounding.
+/// The first is the tilt and place at which the loop run back rose to the other side.
+#[test]
+fn a_rectangle_keeps_its_side_at_the_last_tilt_that_counts_as_equal() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    let middle = [[2.9, 2.45]];
+    let height = |ox: f64, e: f64, start: usize, back: bool| {
+        let n = Vec3::new(1.0, -1.0 - e, 0.0).normalized().unwrap();
+        let n = n.as_vec();
+        let plane = (Point3::new(ox, -1.3, 2.9), Vec3::Z, n.cross(Vec3::Z));
+        heights(&given(&corners, plane, start, back), plane, n, &middle)[0]
+    };
+    let mut tilts = vec![(-66.3, 1.000_001_303_985_698e-9)];
+    for ox in [-66.3, 3.7, 41.3, 812.9, -4.1e5, 9e6] {
+        let (mut near, mut off) = (0.0, 1e-8);
+        assert!(height(ox, near, 0, false) > 0.0 && height(ox, off, 0, false) < 0.0);
+        loop {
+            let e = 0.5 * (near + off);
+            if e <= near || e >= off {
+                break;
+            }
+            if height(ox, e, 0, false) > 0.0 {
+                near = e;
+            } else {
+                off = e;
+            }
+        }
+        tilts.extend([(ox, near), (ox, off)]);
+    }
+    let mut wrong = Vec::new();
+    for (ox, e) in tilts {
+        let first = height(ox, e, 0, false);
+        for (start, back) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+            let got = height(ox, e, start, back);
+            if (got - first).abs() > 1e-5 {
+                wrong.push(format!(
+                    "{ox} {e:e} from {start}, back {back}: {got}, not {first}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
 /// A triangle with no obtuse angle has three boxes of one size. On the level plane the same one is

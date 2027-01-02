@@ -327,15 +327,14 @@ fn a_crown_out_of_range_or_on_more_than_a_loop_is_refused() {
 }
 
 /// The polygon `corners` on the plane through `o` with normal `n` and first axis `x`, as a sheet
-/// whose loop starts at corner `start`, facing along `n` or `down` against it, crowned by 0.5:
-/// the dome's area, and how far it stands off the plane along `n` where it is highest.
-fn crowned_on(
+/// whose loop starts at corner `start`, facing along `n` or `down` against it, its edges then
+/// drawn from their other ends.
+fn flat_on(
     (o, n, x): (Point3, Vec3, Vec3),
     corners: &[[f64; 2]],
     start: usize,
     down: bool,
-    proofs: Proofs,
-) -> (f64, f64) {
+) -> Brep {
     let m = corners.len();
     let d = Document::default();
     // Facing down, the frame's second axis is turned over, and the corners run the other way.
@@ -347,12 +346,25 @@ fn crowned_on(
     let frame = Frame::new(o, n * side, x).unwrap();
     let region = Region::new(polygon(&outline), Vec::new(), d.resolution()).unwrap();
     let plane = Surface::Plane(Plane::new(frame));
+    with_cx(|cx| scx_make::face(&plane, &Bound::Region(region), cx))
+        .unwrap()
+        .body
+}
+
+/// That sheet crowned by 0.5: the dome's area, and how far it stands off the plane along `n` where
+/// it is highest.
+fn crowned_on(
+    (o, n, x): (Point3, Vec3, Vec3),
+    corners: &[[f64; 2]],
+    start: usize,
+    down: bool,
+    proofs: Proofs,
+) -> (f64, f64) {
+    let sheet = flat_on((o, n, x), corners, start, down);
+    let d = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-    let sheet = scx_make::face(&plane, &Bound::Region(region), &mut cx)
-        .unwrap()
-        .body;
     let made = crown_sheet(&sheet, 0.5, Continuity::G1, &mut cx).unwrap();
     assert_eq!(made.holes[0].fill, Fill::Dome);
     let class = scx_check::check(&made.done.body, &mut cx, Scope::Import)
@@ -407,4 +419,71 @@ fn a_crowned_sheet_rises_on_one_side_of_a_plane_at_45_degrees() {
         "{area} {top}, {} of 32: {wrong:#?}",
         wrong.len()
     );
+}
+
+/// Issue #4935: the same sheet turned over keeps its edges and runs them from their other ends, so
+/// each corner is read from the other of its two edges, which may differ in the last bit. On a plane
+/// at 45 degrees but for the last tilt that still counts as 45, and the first that does not, the
+/// crown rises to one side all the same. Where the edges themselves are drawn from their other ends
+/// every point on them is rounded anew, so those are asked a hair off that tilt on either side.
+#[test]
+fn a_sheet_turned_over_keeps_its_crowns_side_where_the_tie_ends() {
+    let corners = [[-17.1, -21.3], [22.9, -21.3], [22.9, 26.2], [-17.1, 26.2]];
+    let plane = |ox: f64, e: f64| {
+        let n = Vec3::new(1.0, 0.0, -1.0 - e).normalized().unwrap();
+        (Point3::new(ox, -1.3, 2.9), n.as_vec(), Vec3::Y)
+    };
+    let rises = |sheet: &Brep, (o, n, _): (Point3, Vec3, Vec3)| {
+        let made = with_cx(|cx| crown_sheet(sheet, 0.5, Continuity::G1, cx)).unwrap();
+        assert_eq!(made.holes[0].fill, Fill::Dome);
+        grid(&made.done.body)
+            .into_iter()
+            .map(|p| (p - o).dot(n))
+            .sum::<f64>()
+            > 0.0
+    };
+    let d = Document::default();
+    let mut wrong = Vec::new();
+    for ox in [-66.3, 3.7, 812.9] {
+        let up = |e: f64| {
+            let on = plane(ox, e);
+            rises(&flat_on(on, &corners, 0, false), on)
+        };
+        let (mut near, mut off) = (0.0, 1e-8);
+        assert!(up(near) && !up(off), "{ox}");
+        loop {
+            let e = 0.5 * (near + off);
+            if e <= near || e >= off {
+                break;
+            }
+            if up(e) {
+                near = e;
+            } else {
+                off = e;
+            }
+        }
+        for (e, side) in [(near, true), (off, false)] {
+            let on = plane(ox, e);
+            for start in 0..4 {
+                let sheet = flat_on(on, &corners, start, false);
+                let mut draft = sheet.clone().edit();
+                draft.reverse_sheet(&d).unwrap();
+                let (over, _) = draft.finish(&d).unwrap();
+                for (name, body) in [("as made", &sheet), ("turned over", &over)] {
+                    if rises(body, on) != side {
+                        wrong.push(format!("{ox} {e:e} from {start}, {name}"));
+                    }
+                }
+            }
+        }
+        for (e, side) in [(near - 1e-14, true), (off + 1e-14, false)] {
+            let on = plane(ox, e);
+            for start in 0..4 {
+                if rises(&flat_on(on, &corners, start, true), on) != side {
+                    wrong.push(format!("{ox} {e:e} from {start}, drawn back"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }

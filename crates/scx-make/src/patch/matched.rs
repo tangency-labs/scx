@@ -510,23 +510,48 @@ fn even_sum(parts: impl Iterator<Item = Vec3>) -> Vec3 {
     Vec3::new(x, y, z)
 }
 
+/// Twice the area the loop of points `fit` encloses, along its normal, and the points' centroid.
+/// No bit of either hangs on the point the loop starts with or the way round it runs, but for
+/// the area's sign.
+fn enclosed(fit: &[Point3]) -> (Point3, Vec3) {
+    let m = fit.len();
+    let sum = even_sum(fit.iter().map(|p| p.to_vec()));
+    let o = Point3::new(0.0, 0.0, 0.0) + sum * (1.0 / m.max(1) as f64);
+    let at = |k: usize| fit.get(k % m.max(1)).copied().unwrap_or(o);
+    let area = even_sum((0..m).map(|k| (at(k) - o).cross(at(k + 1) - o)));
+    (o, area)
+}
+
 /// The pin's `loop_frame` of the loop of points `fit`, the same bits from whichever of the points
 /// the loop starts and whichever way round it runs: the pin adds up in the loop's order, so there
 /// rounding still decides where the normal's parts are 1e-9 apart, at the edge of what counts as
 /// equal ([`Vec3::canonical_axis_direction`]).
-pub(super) fn loop_frame(fit: &[Point3]) -> Result<LoopFrame, PatchError> {
+fn loop_frame(fit: &[Point3]) -> Result<LoopFrame, PatchError> {
+    sided_frame(fit, fit)
+}
+
+/// [`loop_frame`] of the stations `fit`, its normal on the side the stations `between` them give.
+/// `fit` holds each side's first point and not its last, so at a joint its point comes from the
+/// other side when the loop runs the other way, and may differ in the last bit; `between` holds no
+/// joint, and a side read from its other end has the same points there.
+pub(super) fn sided_frame(fit: &[Point3], between: &[Point3]) -> Result<LoopFrame, PatchError> {
     let m = fit.len();
     if m < 3 {
         return Err(unsupported_shape());
     }
-    let sum = even_sum(fit.iter().map(|p| p.to_vec()));
-    let o = Point3::new(0.0, 0.0, 0.0) + sum * (1.0 / m as f64);
-    let at = |k: usize| fit.get(k % m).copied().unwrap_or(o);
-    let area = even_sum((0..m).map(|k| (at(k) - o).cross(at(k + 1) - o)));
+    let (o, area) = enclosed(fit);
     let normal = area.normalized().ok_or_else(unsupported_shape)?.as_vec();
     // On a plane at 45 degrees two parts are of one size: the first decides, not rounding, which
     // follows the point the loop starts with. (Adding nothing makes a zero of either sign one.)
-    let n = normal.canonical_axis_direction() + Vec3::new(0.0, 0.0, 0.0);
+    let side = enclosed(between)
+        .1
+        .normalized()
+        .map_or(normal, scx_num::math::UnitVec3::as_vec);
+    let n = if side.canonical_axis_direction().dot(normal) < 0.0 {
+        -normal
+    } else {
+        normal
+    } + Vec3::new(0.0, 0.0, 0.0);
     let counter_clockwise = n.dot(normal) > 0.0;
     let flat = |p: &Point3| {
         let d = *p - o;
@@ -1203,7 +1228,12 @@ fn fit_round(
         .map(|(s, _)| s.point)
         .collect();
     let points: Vec<Point3> = all.iter().map(|(s, _)| s.point).collect();
-    let frame = loop_frame(&fitted)?;
+    let between: Vec<Point3> = all
+        .iter()
+        .filter(|(_, f)| !*f)
+        .map(|(s, _)| s.point)
+        .collect();
+    let frame = sided_frame(&fitted, &between)?;
     // Through points the pin fills by its general fill, whose domain is turned (module docs).
     let frame = if spec.points.is_empty() {
         frame
