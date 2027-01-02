@@ -8,7 +8,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
-use scx_num::units::{Length, Resolution};
+use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_planar::{
     Region, RegionBooleanError, RegionOp, RegionPiece, Segment, Sense, Which, boolean_chorded,
@@ -145,7 +145,9 @@ fn the_order_of_the_outlines_changes_nothing() {
                     let (s, t) = (p.sources.as_ref().unwrap(), q.sources.as_ref().unwrap());
                     for (x, y) in s.outer.iter().zip(&t.outer) {
                         let mut y = y.clone();
-                        y.iter_mut().for_each(|s| s.operand = other(s.operand));
+                        for s in &mut y {
+                            s.operand = other(s.operand);
+                        }
                         y.sort();
                         assert_eq!(*x, y);
                     }

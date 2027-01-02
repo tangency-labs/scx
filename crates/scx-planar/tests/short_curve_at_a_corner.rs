@@ -233,3 +233,58 @@ fn measuring_the_corner_is_paid_for() {
     let e = ask(&mut Budget::unlimited(), &stop).unwrap_err();
     assert_eq!(e, RegionBooleanError::Stopped);
 }
+
+/// The horn between the parabola `y = low x²` and `y = open x + high x²` from its tip at the
+/// origin, where they make an angle of about `open`, to `x = 4`, each one cubic.
+fn horn(low: f64, open: f64, high: f64, res: Resolution) -> Region {
+    let parabola = |s: f64, k: f64| {
+        let of = [
+            (0.0, 0.0),
+            (4.0 / 3.0, 4.0 * s / 3.0),
+            (8.0 / 3.0, (8.0 * s + 16.0 * k) / 3.0),
+            (4.0, 4.0 * s + 16.0 * k),
+        ];
+        let [p, q, r, e] = of.map(|(x, y)| Point2::new(x, y));
+        Segment::cubic(p, q, r, e)
+    };
+    let (below, above) = (parabola(0.0, low), parabola(open, high));
+    let segs = vec![
+        below,
+        Segment::line(below.end(), above.end()),
+        above.reversed(),
+    ];
+    Region::new(segs, vec![], res).unwrap()
+}
+
+/// Two long curves that part slowly from a sharp tip, cut across near the tip and far from it:
+/// every corner of the answer lies on one of the curves, and the area is the closed form.
+#[test]
+fn a_horn_is_cut_on_its_curves() {
+    let res = Resolution::DEFAULT;
+    for open in [0.01, 0.05, 0.3] {
+        for (low, high) in [(0.1, 0.1), (0.1, 0.2), (-0.1, 0.1), (0.4, 0.4)] {
+            let horn = horn(low, open, high, res);
+            for cut in [0.01, 0.1, 0.3, 1.0, 3.0] {
+                let p = [(-1.0, -9.0), (cut, -9.0), (cut, 9.0), (-1.0, 9.0)];
+                let p = p.map(|(x, y)| Point2::new(x, y));
+                let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+                let panel = Region::new(sides.collect(), vec![], res).unwrap();
+                let what = format!("{low}, {high} open {open} cut at {cut}");
+                let got = run((&horn, &panel), RegionOp::Intersect, res)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let area: f64 = got.iter().map(|p| p.region.area()).sum();
+                let want = cut * cut * (open / 2.0 + (high - low) * cut / 3.0);
+                assert!(
+                    (area - want).abs() <= 2e-5 * cut,
+                    "{what}: {area} not {want}"
+                );
+                for s in got.iter().flat_map(|p| p.region.outer().segments()) {
+                    let p = s.start();
+                    let off =
+                        [(0.0, low), (open, high)].map(|(s, k)| (p.y - p.x * (s + k * p.x)).abs());
+                    assert!(off[0].min(off[1]) <= 2e-5, "{what}: a corner at {p:?}");
+                }
+            }
+        }
+    }
+}

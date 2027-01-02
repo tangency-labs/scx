@@ -37,6 +37,7 @@ use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -366,8 +367,8 @@ fn arrange_boolean(
 
 /// Whether `b` goes before `a` in an operation that treats them alike: the larger one goes
 /// first, as the union of two discs on one centre is the larger, or in a common part the
-/// smaller. Where their areas are the same number, the one with the lesser corners does, both
-/// sets sorted; where those are the same too, either may, as no corner can move.
+/// smaller. Where their areas are the same number, the one with the lesser corners and middles of
+/// its segments does, both sets sorted; where those are the same too, the caller's order stays.
 ///
 /// A unit for each segment and a look at the stop, before any is read.
 fn goes_second(
@@ -396,7 +397,11 @@ fn goes_second(
         let mut of: Vec<Point2> = rs
             .iter()
             .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
-            .flat_map(|l| l.segments().iter().map(Segment::start))
+            .flat_map(|l| {
+                l.segments()
+                    .iter()
+                    .flat_map(|s| [s.start(), s.point_at(0.5)])
+            })
             .collect();
         of.sort_by(by_place);
         of
@@ -404,8 +409,9 @@ fn goes_second(
     let (ca, cb) = (corners(a), corners(b));
     let first = ca.iter().zip(&cb).map(|(p, q)| by_place(p, q));
     Ok(first
-        .reduce(core::cmp::Ordering::then)
-        .is_some_and(core::cmp::Ordering::is_gt))
+        .fold(core::cmp::Ordering::Equal, core::cmp::Ordering::then)
+        .then(ca.len().cmp(&cb.len()))
+        .is_gt())
 }
 
 /// The order of two points by `x`, then `y`, the two zeros alike.
@@ -1270,8 +1276,9 @@ fn spaced(seg: &Segment, cuts: Vec<Cut>, zone: f64) -> Vec<Cut> {
 /// A segment of a loop as the chorded outline draws it: a curve by its chords, a line in the
 /// pieces [`read_lines`] gives it, or as it is.
 enum Drawn {
-    /// The chords of a curve, between consecutive cuts.
-    Chords(Vec<Cut>),
+    /// The chords of a curve, between consecutive cuts, and how far at most dropped cuts
+    /// ([`Drawn::drop_inner`]) have moved them from the chords first cut.
+    Chords(Vec<Cut>, f64),
     /// A line through the other operand's points.
     Pieces(Vec<Cut>),
     /// The segment itself.
@@ -1282,7 +1289,7 @@ impl Drawn {
     /// The `k`th piece counted from the segment's start, or from its end when `back`.
     fn piece(&self, k: usize, back: bool) -> Option<Segment> {
         match self {
-            Self::Chords(cuts) | Self::Pieces(cuts) => {
+            Self::Chords(cuts, _) | Self::Pieces(cuts) => {
                 let (near, far) = (nth(cuts, k, back)?, nth(cuts, k + 1, back)?);
                 Some(Segment::line(near, far))
             }
@@ -1293,19 +1300,32 @@ impl Drawn {
     /// The first vertex inside a curve from its start, or from its end when `back`.
     fn inner(&self, back: bool) -> Option<Point2> {
         match self {
-            Self::Chords(cuts) if cuts.len() > 2 => nth(cuts, 1, back),
+            Self::Chords(cuts, _) if cuts.len() > 2 => nth(cuts, 1, back),
             _ => None,
         }
     }
 
-    /// Without the vertex [`Drawn::inner`] gives.
-    fn drop_inner(&mut self, back: bool) {
-        if let Self::Chords(cuts) = self
-            && cuts.len() > 2
-        {
-            let k = if back { cuts.len() - 2 } else { 1 };
-            cuts.remove(k);
+    /// Drops the vertex [`Drawn::inner`] gives, if the chords stay within `zone` of the ones
+    /// first cut; whether it did.
+    ///
+    /// The two chords at the vertex become one, which is as far from them as the vertex is from
+    /// it, and no further: the sum of those distances bounds the whole move of the curve's
+    /// chords, whichever end they were dropped at.
+    fn drop_inner(&mut self, back: bool, zone: f64) -> bool {
+        let Self::Chords(cuts, moved) = self else {
+            return false;
+        };
+        let ends = (nth(cuts, 0, back), nth(cuts, 1, back), nth(cuts, 2, back));
+        let (Some(from), Some(p), Some(to)) = ends else {
+            return false;
+        };
+        let after = *moved + distance_to_segment_2d(p, from, to);
+        if after > zone {
+            return false;
         }
+        *moved = after;
+        cuts.remove(if back { cuts.len() - 2 } else { 1 });
+        true
     }
 }
 
@@ -1330,7 +1350,10 @@ fn nth(cuts: &[Cut], k: usize, back: bool) -> Option<Point2> {
 /// same round, so the loop run the other way is drawn alike.
 ///
 /// Two units and a look at the stop for each vertex measured, before it is: it is measured
-/// against two pieces at most. A vertex measured is dropped or is the last of its side.
+/// against two pieces at most. Each round but the last of a joint drops a vertex.
+///
+/// A curve's chords move by no more than the resolution in all ([`Drawn::drop_inner`]). Where
+/// that is not enough the vertex stays, and the chorded outline is read as it is.
 fn clear_corners(
     drawn: &mut [Drawn],
     zone: f64,
@@ -1353,14 +1376,15 @@ fn clear_corners(
             };
             let drop_before = near(x.inner(true), y, false)?;
             let drop_after = near(y.inner(false), x, true)?;
-            if !drop_before && !drop_after {
-                break;
-            }
+            let mut dropped = false;
             if drop_before && let Some(x) = drawn.get_mut(before) {
-                x.drop_inner(true);
+                dropped |= x.drop_inner(true, zone);
             }
             if drop_after && let Some(y) = drawn.get_mut(after) {
-                y.drop_inner(false);
+                dropped |= y.drop_inner(false, zone);
+            }
+            if !dropped {
+                break;
             }
         }
     }
@@ -1416,7 +1440,7 @@ fn chorded_region(
                 _ if chorded(seg) => {
                     let beside = rec.beside.get(source);
                     let cuts = chord_cuts(seg, chords(seg), other, beside, res);
-                    Drawn::Chords(ends_moved(cuts))
+                    Drawn::Chords(ends_moved(cuts), 0.0)
                 }
                 _ => Drawn::Whole(*seg),
             });
@@ -1431,7 +1455,7 @@ fn chorded_region(
                     let to = cuts.iter().skip(1);
                     out.extend(cuts.iter().zip(to).map(|(a, b)| Segment::line(a.1, b.1)));
                 }
-                Drawn::Chords(cuts) => {
+                Drawn::Chords(cuts, _) => {
                     for (&(s0, from), &(s1, to)) in cuts.iter().zip(cuts.iter().skip(1)) {
                         out.push(Segment::line(from, to));
                         rec.origins.push(Origin::Chord {
@@ -4202,6 +4226,39 @@ mod tests {
     use super::*;
     use crate::PastError;
     use crate::cell_grid::CellGridError;
+
+    /// Vertices are dropped from either end while the chords move by the zone at most in all, and
+    /// the two ends of a curve always stay.
+    #[test]
+    fn dropped_chord_ends_move_the_chords_by_the_zone_at_most() {
+        let of = |ys: &[f64]| {
+            let n = ys.len() - 1;
+            let cut = |(i, &y): (usize, &f64)| {
+                let t = i as f64 / n as f64;
+                (t, Point2::new(8.0 * t, y))
+            };
+            Drawn::Chords(ys.iter().enumerate().map(cut).collect(), 0.0)
+        };
+        let left = |d: &Drawn| match d {
+            Drawn::Chords(cuts, _) => cuts.len(),
+            _ => 0,
+        };
+        // 0.5 off the chord that replaces it, which is the zone itself
+        let mut d = of(&[0.0, 0.5, 0.0]);
+        assert!(d.drop_inner(false, 0.5));
+        assert!(!d.drop_inner(false, 0.5), "its two ends stay");
+        assert_eq!(left(&d), 2);
+        let mut d = of(&[0.0, 0.5, 0.0]);
+        assert!(!d.drop_inner(true, 0.499));
+        assert_eq!(left(&d), 3);
+        // one drop at each end would fit alone, both do not
+        for back in [false, true] {
+            let mut d = of(&[0.0, 0.3, 0.0, 0.3, 0.0]);
+            assert!(d.drop_inner(back, 0.5));
+            assert!(!d.drop_inner(!back, 0.5));
+            assert_eq!(left(&d), 4);
+        }
+    }
 
     /// Every cause has the kind written here, and the errors of this crate that hold one keep it.
     /// The match names every cause, so a new one has to be placed.
