@@ -28,7 +28,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 
 fn frame(o: [f64; 3]) -> Frame {
     Frame::new(
@@ -531,35 +531,41 @@ fn a_line_that_stops_a_hair_short_of_a_spline_edge_ends_on_it() {
 /// the line hangs (#4492).
 #[test]
 fn a_spent_budget_is_not_read_as_an_end_that_hangs() {
-    let doc = Document::default();
     for (name, body, face) in bowed_tops() {
-        let cuts = to_the_bow(1.0, 0.01, 9e-7, false);
-        let under = |limit: u64| {
-            let settings = Settings::new().with_budget(limit);
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            imprint_curves(&body, face, &cuts, &mut cx).map(|r| r.regions.len())
-        };
-        // the least that is enough
-        let (mut less, mut enough) = (0, 1 << 24);
-        assert_eq!(under(enough), Ok(2), "{name}");
-        while enough - less > 1 {
-            let mid = less.midpoint(enough);
-            *(if under(mid).is_ok() {
-                &mut enough
-            } else {
-                &mut less
-            }) = mid;
-        }
-        let near = enough.saturating_sub(300)..enough;
-        for limit in (0..64).map(|i| i * enough / 64).chain(near) {
-            let got = under(limit);
-            assert!(
-                matches!(got, Err(BooleanError::Exhausted { .. })),
-                "{name}, {limit} of {enough}: {got:?}"
-            );
-        }
+        assert_spent(name, &body, face, &to_the_bow(1.0, 0.01, 9e-7, false), 2);
     }
+}
+
+/// `cuts` part `face` in `regions` with enough of a budget, and with any less the answer is the spent budget.
+/// The least that is enough.
+fn assert_spent(name: &str, body: &Brep, face: FaceId, cuts: &[Cut], regions: usize) -> u64 {
+    let doc = Document::default();
+    let under = |limit: u64| {
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        imprint_curves(body, face, cuts, &mut cx).map(|r| r.regions.len())
+    };
+    // the least that is enough
+    let (mut less, mut enough) = (0, 1 << 24);
+    assert_eq!(under(enough), Ok(regions), "{name}");
+    while enough - less > 1 {
+        let mid = less.midpoint(enough);
+        *(if under(mid).is_ok() {
+            &mut enough
+        } else {
+            &mut less
+        }) = mid;
+    }
+    let near = enough.saturating_sub(300)..enough;
+    for limit in (0..64).map(|i| i * enough / 64).chain(near) {
+        let got = under(limit);
+        assert!(
+            matches!(got, Err(BooleanError::Exhausted { .. })),
+            "{name}, {limit} of {enough}: {got:?}"
+        );
+    }
+    enough
 }
 
 /// How far a [`bowed_tops`] edge bows: `k` in `y = 5 + k x (10 - x)`.
@@ -876,6 +882,200 @@ fn touching_circles_are_traced_at_their_touch() {
             }
         }
     }
+}
+
+/// A whole circle or ellipse from `from` round to it again, about `c` in the plane across `n`, its zero along `x`,
+/// with the half axes `r`, run through the one way or the other.
+fn whole_turn(c: [f64; 3], [n, x]: [[f64; 3]; 2], r: [f64; 2], from: f64, way: Sense) -> Cut {
+    let f = Frame::new(
+        Point3::from_array(c),
+        Vec3::from_array(n),
+        Vec3::from_array(x),
+    )
+    .unwrap();
+    let [a, b] = r.map(Length::from_mm);
+    let curve = if r[0] == r[1] {
+        Curve::Circle(Circle::new(f, a, way).unwrap())
+    } else {
+        Curve::Ellipse(Ellipse::new(f, a, b, way).unwrap())
+    };
+    Cut::over(curve, Extent1d::new(from, from + TAU).unwrap())
+}
+
+/// A whole circle or ellipse that another curve crosses is cut there wherever it starts, whichever way it
+/// runs and whichever of the two comes first, on a plane and on a ball as on their spline copies (#4791). On the
+/// copies its pcurve is fitted over the one turn from its own start, and the piece across that start left it:
+/// refused as `Pcurve`, unless the other curve crossed it right there.
+#[test]
+fn a_whole_turn_on_a_spline_face_is_cut_wherever_it_starts() {
+    let doc = Document::default();
+    let size = [10.0, 10.0, 1.0].map(Length::from_mm);
+    let plate = block(&frame([0.0; 3]), size, &doc).unwrap();
+    let (big, small) = (60.0_f64, 10.0_f64);
+    let ball = sphere(&frame([0.0; 3]), Length::from_mm(big), &doc).unwrap();
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let across = |a: [f64; 3], b: [f64; 3]| {
+        let l = Line::through(Point3::from_array(a), Point3::from_array(b)).unwrap();
+        Cut::over(Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap())
+    };
+    let lens = 8.0 * PI / 3.0 - 2.0 * 3.0_f64.sqrt();
+    let out = (big * big - small * small).sqrt();
+    let (half, whole) = (PI * big * (big - out), 4.0 * PI * big * big);
+    let (top, round) = (
+        (&plate.body, plate.faces.top),
+        (&ball.body, ball.faces.face),
+    );
+    for (from, way) in [0.0, 0.3, 1.0, PI, 4.0]
+        .into_iter()
+        .flat_map(|from| [(from, Sense::Forward), (from, Sense::Reversed)])
+    {
+        let flat = |at: f64, r| whole_turn([at, 5.0, 1.0], [z, x], r, from, way);
+        let cases = [
+            (
+                "a line over a circle",
+                top,
+                [
+                    flat(5.0, [2.0; 2]),
+                    across([0.0, 5.0, 1.0], [10.0, 5.0, 1.0]),
+                ],
+                [2.0 * PI, 2.0 * PI, 50.0 - 2.0 * PI, 50.0 - 2.0 * PI],
+            ),
+            (
+                "a circle over a circle",
+                top,
+                [flat(4.0, [2.0; 2]), flat(6.0, [2.0; 2])],
+                [
+                    lens,
+                    4.0 * PI - lens,
+                    4.0 * PI - lens,
+                    100.0 - 8.0 * PI + lens,
+                ],
+            ),
+            (
+                "a line over an ellipse",
+                top,
+                [
+                    flat(5.0, [3.0, 2.0]),
+                    across([5.0, 0.0, 1.0], [5.0, 10.0, 1.0]),
+                ],
+                [3.0 * PI, 3.0 * PI, 50.0 - 3.0 * PI, 50.0 - 3.0 * PI],
+            ),
+            (
+                "the equator over a circle",
+                round,
+                [
+                    whole_turn(
+                        [-out, 0.0, 0.0],
+                        [[-1.0, 0.0, 0.0], z],
+                        [small; 2],
+                        from,
+                        way,
+                    ),
+                    whole_turn([0.0; 3], [z, x], [big; 2], 0.0, Sense::Forward),
+                ],
+                [half, half, 0.5 * whole - half, 0.5 * whole - half],
+            ),
+        ];
+        for (name, (body, face), mut cuts, mut want) in cases {
+            want.sort_by(f64::total_cmp);
+            let all: f64 = want.iter().sum();
+            assert!((all - area(body, face)).abs() < 1e-9 * all, "{name}: {all}");
+            let copy = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+            for (kind, body) in [("as made", body), ("as a spline", &copy)] {
+                // an ellipse on a plane has no exact pcurve and is unsupported there
+                if name == "a line over an ellipse" && kind == "as made" {
+                    continue;
+                }
+                for order in ["first", "second"] {
+                    let name = format!("{name}, {kind}, from {from}, {way:?}, {order}");
+                    let r = run(body, face, &cuts).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    assert_areas(&r, &want);
+                    assert_eq!(r.done.body.faces().len(), body.faces().len() + 3, "{name}");
+                    let mut scratch = Scratch::new();
+                    let (settings, stop) = (Settings::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let full = scx_check::check(&r.done.body, &mut cx, scx_check::Scope::Full);
+                    let full = full.unwrap();
+                    assert!(full.is_clean(), "{name}: {full:?}");
+                    cuts.reverse();
+                }
+            }
+        }
+    }
+}
+
+/// A whole turn on a closed spline face that starts at the seam, a hair to either side of it or a quarter on, whichever
+/// way it runs (#4791): the equator of a ball with a small circle over it, and a circle round a post with a line up its
+/// wall. The turn meets the seam, which is at `+x`, as well as the other curve.
+#[test]
+fn a_whole_turn_that_starts_at_a_seam_is_cut_as_on_the_analytic_face() {
+    let doc = Document::default();
+    let (r, small, high) = (60.0_f64, 10.0_f64, 50.0_f64);
+    let mm = Length::from_mm;
+    let ball = sphere(&frame([0.0; 3]), mm(r), &doc).unwrap();
+    let post = cylinder(&frame([0.0; 3]), mm(r), mm(high), &doc).unwrap();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let out = (r * r - small * small).sqrt();
+    let (half, whole) = (PI * r * (r - out), 4.0 * PI * r * r);
+    let up = Line::through(Point3::new(0.0, r, 0.0), Point3::new(0.0, r, high)).unwrap();
+    let up = Cut::over(Curve::Line(up), Extent1d::new(0.0, 1.0).unwrap());
+    for (from, way) in [0.0, 1e-10, -1e-10, 1e-6, -1e-6, 0.5 * PI]
+        .into_iter()
+        .flat_map(|from| [(from, Sense::Forward), (from, Sense::Reversed)])
+    {
+        let round = |at: f64| whole_turn([0.0, 0.0, at], [z, x], [r; 2], from, way);
+        let cap = whole_turn([0.0, out, 0.0], [y, z], [small; 2], 0.7, Sense::Forward);
+        let cases = [
+            (
+                "over the equator",
+                (&ball.body, ball.faces.face),
+                [round(0.0), cap],
+                vec![half, half, 0.5 * whole - half, 0.5 * whole - half],
+            ),
+            (
+                "up the post",
+                (&post.body, post.faces.wall),
+                [round(20.0), up.clone()],
+                [20.0, 30.0, 60.0, 90.0].map(|h| 0.5 * PI * r * h).to_vec(),
+            ),
+        ];
+        for (name, (body, face), mut cuts, want) in cases {
+            let copy = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+            for (kind, body) in [("as made", body), ("as a spline", &copy)] {
+                for order in ["first", "second"] {
+                    let name = format!("{name}, {kind}, from {from}, {way:?}, {order}");
+                    let r = run(body, face, &cuts).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    assert_areas(&r, &want);
+                    let (mut scratch, settings, stop) =
+                        (Scratch::new(), Settings::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let full = scx_check::check(&r.done.body, &mut cx, scx_check::Scope::Full);
+                    let full = full.unwrap();
+                    assert!(full.is_clean(), "{name}: {full:?}");
+                    cuts.reverse();
+                }
+            }
+        }
+    }
+}
+
+/// The turn read again from its first meet is paid for as the first reading is: with any less than the whole takes,
+/// the answer is the spent budget. One that starts at the meet is read once and takes less.
+#[test]
+fn a_turn_read_again_is_paid_for() {
+    let (cube, top) = cube();
+    let body = scx_bodyq::nurbs_twin(&cube, &[]).unwrap().body;
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let least = |from: f64| {
+        let l = Line::through(Point3::new(0.0, 0.5, 1.0), Point3::new(1.0, 0.5, 1.0)).unwrap();
+        let cuts = [
+            whole_turn([0.5, 0.5, 1.0], [z, x], [0.2; 2], from, Sense::Forward),
+            Cut::over(Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap()),
+        ];
+        assert_spent(&format!("from {from}"), &body, top, &cuts, 4)
+    };
+    let (once, twice) = (least(0.0), least(0.3));
+    assert!(once < twice, "{once} {twice}");
 }
 
 // A NURBS patch split by curves on it (PF105, the pin's `split_face_by_curves` on a B-spline
