@@ -41,10 +41,10 @@ const LINE: NurbsSurfaceError = NurbsSurfaceError::Defect {
     why: "a line of a valid surface is not a valid curve",
 };
 
-/// The edited lines do not share a knot vector or a shape.
-/// The most control points [`NurbsSurface::split_paid`] cuts between two askings, but for a longer line.
+/// [`NurbsSurface::split_paid`] cuts up to this many control points between two askings, or one whole line, whichever is larger.
 const SPLIT_BLOCK: usize = 1024;
 
+/// The edited lines do not share a knot vector or a shape.
 pub(crate) const PIECES: NurbsSurfaceError = NurbsSurfaceError::Defect {
     why: "the edited lines do not form one net",
 };
@@ -198,8 +198,8 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// [`NurbsSurface::split`], bit for bit, paid as it goes: the lines are cut in blocks, and `pay`
     /// is asked for a block's control points before any of them is read, then for none before the
-    /// pieces are put together. What it answers ends the split and is returned. A block is one line at
-    /// least, and no more lines than [`SPLIT_BLOCK`] points hold.
+    /// pieces are put together. What it answers ends the split and is returned. A block is up
+    /// to 1,024 points or one whole line, whichever is larger.
     ///
     /// # Errors
     ///
