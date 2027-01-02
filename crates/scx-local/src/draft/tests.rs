@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! The enclosed carriers of a drafted face's corner.
+//! The enclosed carriers of a drafted face's corner, a stop in the picks' proof, and the limit a
+//! spent budget names.
 
 use super::*;
+use scx_brep::op::PlainCx;
 use scx_surface::{Cone, Cylinder, Sphere};
 
 fn frame(origin: Point3) -> Frame {
@@ -52,4 +54,74 @@ fn a_rounds_carrier_is_its_axial_form_enclosed() {
     assert!(Carrier::of(&ball).is_none());
     let form = Implicit::of(&ball).unwrap().axial().unwrap();
     assert!(Round::of(&form).is_none());
+}
+
+/// A stop set while the picks are read ends the proof whether the cube's top meets a side at a
+/// crease: [`LocalError::Stopped`], not the top's refusal. Nothing before that proof asks the stop
+/// on a body of planes, so the sides alone, which need no proof, are read past it.
+#[test]
+fn a_stop_in_the_proof_of_the_picks_is_a_stop() {
+    let doc = scx_brep::Document::default();
+    let size = [10.0; 3].map(Length::from_mm);
+    let cube = scx_make::block(&frame(Point3::ORIGIN), size, &mut PlainCx::new().cx(&doc)).unwrap();
+    let draft = Pull {
+        normal: Vec3::Z,
+        origin: Point3::ORIGIN,
+        dir: Vec3::Z,
+        angle: DraftAngle::FromPull(0.1),
+        tol: cube.body.resolution().xsect().mm(),
+    };
+    let stop = Stop::new();
+    stop.set();
+    let read = |faces: &[FaceId]| {
+        picked(&cube.body, faces, &draft, &mut Budget::unlimited(), &stop)
+            .map(|(kept, _)| kept.len())
+    };
+    let mut faces = cube.faces.sides.to_vec();
+    assert_eq!(read(&faces), Ok(4));
+    faces.push(cube.faces.top);
+    assert_eq!(read(&faces), Err(LocalError::Stopped));
+}
+
+/// What a step says of its share is said of the limit given, in each cause that has one; any other
+/// error stays as it is.
+#[test]
+fn every_cause_with_a_limit_names_the_one_given() {
+    let (edge, face) = (scx_brep::EdgeId::from_raw(3), FaceId::from_raw(4));
+    let all = |limit: u64| -> Vec<LocalError> {
+        let x = Exhausted { limit };
+        let why = Short::Exhausted(x);
+        let reached = scx_surface::Bracket::new(0.0, 1.0).unwrap();
+        let fit = ProceduralError::Fit(ApproximateError::Exhausted(x));
+        vec![
+            LocalError::Boolean(BooleanError::Exhausted { limit }),
+            LocalDefect::Query(BodyqError::Exhausted { limit }).into(),
+            LocalDefect::Tangency(BodyqError::Exhausted { limit }).into(),
+            LocalDefect::Corner(BodyqError::Exhausted { limit }).into(),
+            LocalDefect::Curve(CurveError::Exhausted(x)).into(),
+            LocalDefect::Surface(SurfaceError::Exhausted(x)).into(),
+            LocalDefect::Make(MakeError::Defect(Defect::Curve(CurveError::Exhausted(x)))).into(),
+            LocalDefect::Make(MakeError::Defect(Defect::Surface(SurfaceError::Exhausted(
+                x,
+            ))))
+            .into(),
+            LocalDefect::Pcurves(PcurveWriteError::Fit {
+                edge,
+                cause: FitCause::Exhausted(x),
+            })
+            .into(),
+            LocalDefect::Pcurves(PcurveWriteError::Gap {
+                edge,
+                cause: GapError::Undecided { reached, why },
+            })
+            .into(),
+            DraftUnsupported::WallNet { face, cause: fit }.into(),
+        ]
+    };
+    for (short, want) in all(8).into_iter().zip(all(20)) {
+        assert_ne!(short, want);
+        assert_eq!(of_limit(short, 20), want);
+    }
+    let fold = LocalError::from(DraftRefusal::WallFolds { face });
+    assert_eq!(of_limit(fold.clone(), 20), fold);
 }
