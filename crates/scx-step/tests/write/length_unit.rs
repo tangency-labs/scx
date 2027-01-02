@@ -11,7 +11,7 @@ use scx_step::write::{FileNames, LengthUnit, PmiCause, Scan, write_files};
 use super::pmi::dimensions::{block_and_pin, inches, of as dimensioned, size};
 use super::pmi::drawn;
 use super::same_file::differences;
-use super::unit_lengths::{only, powers};
+use super::unit_lengths::{lines, powers};
 use super::*;
 
 /// One unit in millimetres, its symbol and how its `LENGTH_UNIT` is written but for the numbers
@@ -219,8 +219,7 @@ fn an_assembly_with_every_record_says_the_same_in_each_unit() {
         // Every number of the file followed the unit, or is none of a length.
         let found = powers(&first, &ex, size);
         if unit == LengthUnit::Inch {
-            assert_eq!(only(&found, 2), ["MEASURE_REPRESENTATION_ITEM 1"; 0]);
-            assert_eq!(only(&found, 1), ["AXIS"; 0]);
+            assert_eq!(lines(&found), [""; 0]);
         }
     }
 }
@@ -243,7 +242,10 @@ fn every_file_of_a_split_assembly_is_in_the_unit() {
         },
     ];
     let names = FileNames::of_parts("assembly.stp", &parts);
-    let opts = WriteOptions::default().in_unit(LengthUnit::Inch);
+    // The validation figures of a placement are of points of their own.
+    let opts = WriteOptions::default()
+        .in_unit(LengthUnit::Inch)
+        .without_validation();
     let files = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
     let whole = files.structure.into_parts().0.text;
     let own = files
@@ -288,7 +290,7 @@ fn drawings_meshes_and_scans_follow_the_unit() {
         let ex = file(unit);
         let found = powers(&first, &ex, size);
         if unit == LengthUnit::Inch {
-            assert_eq!(only(&found, 1), ["CURVE"; 0]);
+            assert_eq!(lines(&found), [""; 0]);
         }
         let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
         let corners = &imp.meshes[0].mesh.as_ref().unwrap().positions;
@@ -297,15 +299,13 @@ fn drawings_meshes_and_scans_follow_the_unit() {
         let own = body.vertices().map(|v| v.point().x);
         close(far, own.fold(0.0, f64::max), 1e-12);
         let (read, views) = drawn::back(&ex);
+        let (_, want) = drawn::back(&first);
         assert_eq!(read.callouts.len(), drawn.callouts.len());
-        assert_eq!(views.views.len(), drawn.views.len());
-        let camera = &views.views[0].at;
-        close(camera.distance, drawn.views[0].at.distance, 1e-12);
-        close(
-            camera.window.size[0],
-            drawn.views[0].at.window.size[0],
-            1e-12,
-        );
+        assert_eq!(views.views.len(), want.views.len());
+        for (got, want) in views.views.iter().zip(&want.views) {
+            close(got.at.distance, want.at.distance, 1e-12);
+            close(got.at.window.size[0], want.at.window.size[0], 1e-12);
+        }
     }
 }
 

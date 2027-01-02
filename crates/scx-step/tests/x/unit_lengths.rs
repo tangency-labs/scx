@@ -77,10 +77,11 @@ pub fn powers(mm: &Exchange, file: &Exchange, size: f64) -> BTreeMap<String, BTr
     found
 }
 
-/// The places whose numbers are smaller by the power `k`, and by no other.
-pub fn only(found: &BTreeMap<String, BTreeSet<i32>>, k: i32) -> Vec<&str> {
-    let of = found
-        .iter()
-        .filter(|(_, powers)| **powers == BTreeSet::from([k]));
-    of.map(|(at, _)| at.as_str()).collect()
+/// What [`powers`] found, a line a place.
+pub fn lines(found: &BTreeMap<String, BTreeSet<i32>>) -> Vec<String> {
+    let of = found.iter().map(|(at, powers)| {
+        let all: Vec<String> = powers.iter().map(ToString::to_string).collect();
+        format!("{at}: {}", all.join(" "))
+    });
+    of.collect()
 }

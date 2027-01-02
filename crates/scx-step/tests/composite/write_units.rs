@@ -8,7 +8,7 @@ use scx_step::write::{LengthUnit, WriteOptions};
 
 use super::write::{all_match, four, near, parts, sheets, strict, written};
 use super::write_instructions::three;
-use crate::unit_lengths::{only, powers};
+use crate::unit_lengths::{lines, powers};
 
 /// Four plies with their thickness, sheets, basis and instructions: in each unit they read back as
 /// in millimetres, and what the file states of their areas is what is measured.
@@ -46,7 +46,7 @@ fn a_laminate_says_the_same_in_each_unit() {
         assert!(a.iter().zip(&b).all(|(a, b)| near(*a, *b)), "{a:?} {b:?}");
         let found = powers(&first, &ex, unit.mm());
         if unit == LengthUnit::Inch {
-            assert_eq!(only(&found, 1), ["THICKNESS"; 0]);
+            assert_eq!(lines(&found), [""; 0]);
         }
     }
 }

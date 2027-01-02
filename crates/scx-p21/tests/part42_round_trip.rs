@@ -147,8 +147,15 @@ fn in_each_unit(
                     .for_each(|p| numbers(p, into));
             }
             assert_eq!(x.len(), y.len());
+            if b.name() == "DIRECTION" {
+                // Ratios: a parameter space's are read by its unit.
+                for d in [&mut x, &mut y] {
+                    let long = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    d.iter_mut().for_each(|v| *v /= long);
+                }
+            }
             for (x, y) in x.iter().zip(&y) {
-                let near = (x - y).abs() <= 1e-14 * y.abs() + f64::MIN_POSITIVE;
+                let near = (x - y).abs() <= 1e-14 * y.abs().max(f64::from(b.name() == "DIRECTION"));
                 assert!(near, "{unit:?}: {x} {y} in {b:?}");
             }
         }
