@@ -2451,7 +2451,7 @@ fn oblique_hulls_need_a_strict_gap_over_the_whole_net() {
             (b, 0.0, 1.0),
             FREE,
             allowed * 0.5,
-            |_, pair, _| hulls_part(pair.a, pair.b, allowed),
+            |_, pair, _| short_nets(pair.a, pair.b).is_some_and(|n| hulls_part(n, allowed)),
         )
     };
     for origin in [0.0, 630_000.0] {
@@ -2500,7 +2500,7 @@ fn a_long_net_and_rational_weights_stay_on_the_general_path() {
             (other, 0.0, 1.0),
             FREE,
             1e-5,
-            |_, pair, _| assert!(!hulls_part(pair.a, pair.b, pair.allowed)),
+            |_, pair, _| assert!(short_nets(pair.a, pair.b).is_none()),
         );
     }
 }

@@ -132,8 +132,8 @@
 //! [`Proofs::Sample`](scx_num::cert::Proofs::Sample) and what a body owes is listed whole.
 //!
 //! **Budget** (74 R6): each face in order gets an equal share of what is left, and each of its
-//! pairs an equal share of that; one unit per piece enclosed, and one per [`BLOCK`] spans of the
-//! face's edges. A pair asked after an edit has no smaller share than with every pair asked. A pair that spends its share is [`Why::Exhausted`]; one that reaches a limit
+//! pairs an equal share of that; one unit per piece enclosed, one per [`BLOCK`] spans of the
+//! face's edges, and one for the poles of two short splines ([`hulls_part`]). A pair asked after an edit has no smaller share than with every pair asked. A pair that spends its share is [`Why::Exhausted`]; one that reaches a limit
 //! of its own, [`PIECES`] pieces for each half turn of the longer edge's tangent or [`CUTS`]
 //! halvings of an edge against itself, is [`Why::Ceiling`]. Each pair has at most one undecided
 //! entry, its first; a share spent after that is told apart from it ([`Found::short`]).
@@ -3161,16 +3161,11 @@ fn loop_contact(
     }
 }
 
-/// A separating plane for short spline pieces, including oblique rails whose
-/// world boxes overlap. The chord only suggests the normal. On its knot
-/// domain a polynomial B-spline lies in the convex hull of all its poles,
-/// including when a trim clips a span. Enclose both projections relative to
-/// the same pole to keep the gap tight far from the origin.
-///
-/// Part of the whole-piece enclosure: at most one block of controls across
-/// both pieces. No span walk, subdivision or additional grant on a miss.
-fn hulls_part(a: &Bound<'_>, b: &Bound<'_>, allowed: f64) -> bool {
-    fn poles<'a>(e: &Bound<'a>) -> Option<&'a [[f64; 3]]> {
+/// The poles of two short spline pieces, [`BLOCK`] at most in the two nets together, that [`hulls_part`] may
+/// read: on its knot domain a polynomial B-spline lies in the convex hull of all its poles, also where a trim
+/// clips a span. `None` for any other pair.
+fn short_nets<'a>(a: &Bound<'a>, b: &Bound<'a>) -> Option<[&'a [[f64; 3]]; 2]> {
+    let poles = |e: &Bound<'a>| {
         let Curve::Nurbs(n) = e.curve else {
             return None;
         };
@@ -3181,13 +3176,15 @@ fn hulls_part(a: &Bound<'_>, b: &Bound<'_>, allowed: f64) -> bool {
             && e.hi <= domain.max()
             && e.lo < e.hi)
             .then(|| n.points())
-    }
-    let (Some(p), Some(q)) = (poles(a), poles(b)) else {
-        return false;
     };
-    if p.len().saturating_add(q.len()) > BLOCK {
-        return false;
-    }
+    let (p, q) = (poles(a)?, poles(b)?);
+    (p.len().saturating_add(q.len()) <= BLOCK).then_some([p, q])
+}
+
+/// Whether a plane parts the hulls of two nets ([`short_nets`]) by more than `allowed`, oblique rails whose
+/// world boxes overlap included. The chord of `p` only suggests the normal. Both projections are enclosed relative
+/// to the same pole, which keeps the gap tight far from the origin. `false` proves nothing.
+fn hulls_part([p, q]: [&[[f64; 3]]; 2], allowed: f64) -> bool {
     let (Some(&o), Some(&end), Some(&other)) = (p.first(), p.last(), q.first()) else {
         return false;
     };
@@ -3294,9 +3291,14 @@ fn two<'a>(
     }
     if matches!(lies, Lies::Off)
         && !joint.into_iter().flatten().any(|same| same)
-        && hulls_part(a, b, allowed)
+        && let Some(nets) = short_nets(a, b)
+        && budget.remaining() > 0
     {
-        return Ok(());
+        // The poles are a block read, a miss too.
+        budget.record(1);
+        if hulls_part(nets, allowed) {
+            return Ok(());
+        }
     }
     let (crossings, open) = pair.search(&(a.whole(), b.whole()), budget);
     let open = match lies {
