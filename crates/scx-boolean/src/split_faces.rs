@@ -71,7 +71,7 @@ use std::sync::Arc;
 
 use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
+use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, VertexId};
 use scx_curve::circle_gap::{circle_on_arc, conic_terms, distance_range, same_circle};
 use scx_curve::{Curve, Curve2, Meeting, enclosure_units};
 use scx_num::budget::{Budget, Stop};
@@ -91,7 +91,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{FaceFace, Section, Stated, face_face_sampled};
 use crate::geom::{Operands, Side, face_foot, pay};
 use crate::given::Given;
-use crate::imprint::{Dangling, draft_defect, imprint as stage5};
+use crate::imprint::{Dangling, Imprint, draft_defect, imprint as stage5};
 use crate::imprint_curves::{place, segment, touch};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
@@ -804,6 +804,7 @@ pub(crate) fn imprinted(
             }
         }
     }
+    traced_as_a_plane(body, &m, &cuts, budget, cx.stop)?;
     let any_split = faces
         .iter()
         .any(|f| m.pieces.get(&(Side::A, *f)).is_some_and(|p| p.len() > 1));
@@ -812,6 +813,70 @@ pub(crate) fn imprinted(
     }
     let edges = m.sections.clone();
     Ok((finish_target(m, cx, budget)?, edges))
+}
+
+/// Refuses a planar face cut by several tools whose pieces were traced through the cuts in an order no
+/// plane has. Where two cuts leave one point within the coincidence of each other and part by little more,
+/// the order of the two there can be read the wrong way round, and the trace then runs along both sides of a
+/// cut in one piece: the face comes out whole, each cut in it twice.
+///
+/// By Euler's formula: the corners less the edges, with the traced loops and the outer side of each of the face's own
+/// loops, are twice the parts that hang together, and a wrong order leaves that two short or more. A face
+/// that uses an edge of its own twice has no such outer side and is not asked.
+// perf: on planar faces cut by several tools, a unit for 64 uses of the face and its pieces.
+fn traced_as_a_plane(
+    body: &Brep,
+    m: &Imprint,
+    cuts: &[Cut],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let mut by_face: BTreeMap<FaceId, BTreeSet<usize>> = BTreeMap::new();
+    for c in cuts {
+        by_face.entry(c.face).or_default().insert(c.tool);
+    }
+    let mut walk = Walk::default();
+    for (&face, tools) in &by_face {
+        stop.check()?;
+        let mut tools = tools.iter();
+        let (Some(&p), Some(&q)) = (tools.next(), tools.next()) else {
+            continue;
+        };
+        let own = body.face(face).ok_or_else(defect)?;
+        if !matches!(own.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        let mut once: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut twice = false;
+        for u in own.uses() {
+            walk.on(1, budget, stop)?;
+            twice |= !once.insert(u.record().edge);
+        }
+        if twice {
+            continue;
+        }
+        let mut sides = own.loops().filter(|l| l.uses().len() > 0).count();
+        let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut parts = union_find::Sets::<VertexId>::default();
+        for &piece in m.pieces.get(&(Side::A, face)).into_iter().flatten() {
+            for l in m.draft.face(piece).ok_or_else(defect)?.loops() {
+                sides += usize::from(l.uses().len() > 0);
+                for u in l.uses() {
+                    walk.on(1, budget, stop)?;
+                    let e = u.record().edge;
+                    let [a, b] = m.draft.edge(e).ok_or_else(defect)?.geometry().ends;
+                    edges.insert(e);
+                    parts.join(a, b);
+                }
+            }
+        }
+        let corners = parts.keys().count();
+        if corners + sides + 2 <= edges.len() + 2 * parts.groups().len() {
+            let tools = [p, q];
+            return Err(unsupported(SplitUnsupported::Crossing { tools, face }));
+        }
+    }
+    Ok(())
 }
 
 fn operand(tool: usize) -> Operand {

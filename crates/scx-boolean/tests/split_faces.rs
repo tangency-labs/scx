@@ -2366,3 +2366,33 @@ fn cuts_of_planes_that_lean_on_a_rod_still_cross() {
         }
     }
 }
+
+/// Cuts that leave one point of the block's side and are 2.7e-5 apart at the far one: three pieces or a refusal
+/// by name, never the face with a cut missing. The cubics are beside the line y = 0 at their start, and the second
+/// crosses it and comes back to its end.
+#[test]
+fn a_cut_is_never_left_out_without_a_word() {
+    let doc = Document::default();
+    let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
+    let top = face_at(&body, 2, 10.0);
+    for y in [
+        [3.6e-6, 1.2e-6, 8.9e-6, 2.66e-5],
+        [-1.6e-4, -1.7e-4, 1.3e-5, 0.0],
+    ] {
+        for lean in [0.01, 1e9] {
+            for back in [false, true] {
+                let cubic = placed_cubic(y, false, back, [0.0; 3]);
+                let flat = leaning_plane(lean, false, back, [0.0; 3]);
+                for tools in [[&cubic, &flat], [&flat, &cubic]] {
+                    match cut(&body, &[top], &tools.map(Tool::Surface)) {
+                        Ok(done) => assert_eq!(piece_areas(&done, top).len(), 3, "{y:?} {lean}"),
+                        Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::Split(
+                            scx_boolean::SplitUnsupported::Crossing { tools, face },
+                        ))) => assert_eq!((tools, face), ([0, 1], top)),
+                        Err(e) => panic!("{y:?} {lean}: {e:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
