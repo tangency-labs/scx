@@ -285,7 +285,7 @@ impl Ring {
             .curve(&self.curve, self.over.min(), self.over.max())?;
         for (e, (curve, over)) in self.seam {
             let prior = taken_before(plan, e, &curve);
-            if let Some(grown) = spoke_growth(work.body, work.held, e, &curve, over, prior)? {
+            if let Some(grown) = spoke_growth(work, e, &curve, over, prior)? {
                 patch = patch.union(grown);
             }
             plan.spokes.insert(e, (curve, over));

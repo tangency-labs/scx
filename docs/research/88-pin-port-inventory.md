@@ -183354,3 +183354,15 @@ A round at a wall's foot, wider than the floor between the wall and a slot besid
 - **Beside lofts.** A tapered box of 60 x 40 x 20 leaning in by 1.3 degrees, its foot chamfered by 2, builds at a wall of 3.2 under Prove too
   (PF12647 refused it): 16,853.944818, by an integral without a kernel 16,853.944843, the full check clean. 1, 1.2, 1.4 and 1.5 degrees stay refused there.
 - Tests: `shell_square_loft.rs`, `drafted_foot_chamfer.rs`, `margin.rs` (`like_walls_of_a_loft_get_one_margin`).
+
+## Issue #4787, first part, as built (2027-01-01): an edge's end that stays adds nothing to a ring closure's box
+
+- **Before:** a round all round a chamfered foot is deleted as a ring. Its spokes, the corner edges between the chamfer's pieces, gain
+  a little at their lower ends. Their upper ends stay, but read back a rounding past the old parameter, and `spoke_growth` took that
+  for a gain: the heal's box reached up the whole chamfer. Beside uprights that lean in, whose boxes reach down past their feet, the
+  deletion was refused (`MeetsOtherFaces`), and with it the shell of a wall as thick as the round or thicker.
+- **Now:** `spoke_growth` reads the gain by `growth`, which leaves out a part within the tolerance. One rule for both.
+- **Who else changes:** every closure that reads a spoke's gain so (rings, `foot`, `interrupted`, `lens`, `mouths`, `rebuild`): a box can
+  only get smaller, by an end that gains no more than the tolerance.
+- **Still refused:** a wall thinner than the round on such a plate (`Kind`), and some thicker ones on other tapered blocks.
+- Tests: scx-offset `drafted_foot_chamfer.rs`, against an integral of a program apart. sampled, retries, slow-downs: none new.

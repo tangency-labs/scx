@@ -251,7 +251,7 @@ fn closed(
     }
     for (id, (curve, ivl)) in &trimmed {
         let prior = super::taken_before(plan, *id, curve);
-        if let Some(part) = super::spoke_growth(body, work.held, *id, curve, *ivl, prior)? {
+        if let Some(part) = super::spoke_growth(work, *id, curve, *ivl, prior)? {
             patch = patch.union(part);
         }
     }
