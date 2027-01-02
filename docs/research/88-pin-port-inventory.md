@@ -183608,9 +183608,12 @@ read a radius of 0.0003 where the rulings' ends bend with 0.25.
   by 2, cove 6.5). 0.13.0 told that the slant cuts the section where the support changes (#2724) and refused the round by name.
 - **Now** (`crease_sheet.rs`). The sheet of both supports was right, and refused for two reasons. `end_holding` asked whether a cut lies over an end
   face, not whether it lies on its plane: the wall's bottom, 25 under the cut, was taken for the slant. And `within_trim` took a net cut short for
-  another surface where its weights round another way, as they can on a net read backwards; the distance of the two nets is bounded now.
+  another surface where its weights round another way, as they can on a net read backwards; the distance of the two nets is bounded now, and paid for. Of end faces on
+  one plane the one that made the cut is asked first; held is a cut whose middle and quarter points are on the plane within the approximation.
 - **Measured**: coves of 5, 6.5 and 12, nine radii from 0.5 to 4, the wall as it stands and turned by half a turn, against an integral
   worked out outside the kernel: see the test. By 2 at the cove of 6.5 the round takes 23.604337342.
+- **Plain faces only.** With the wall's faces given as nets some of these rounds are built a little wrong without a word, as before this change
+  (PF14493).
 - **Left, refused by name.** One row of the 27, the cove of 12 by 2: `sheet_of` gives up on it, most likely where the run is divided into its
   pieces; not looked into further. The cove drawn as two faces that meet where the slant begins. And the slant's own edges rounded by 2, which end on
   the upright side above: that end face has to grow downwards, which the sheet does for concave chains only.

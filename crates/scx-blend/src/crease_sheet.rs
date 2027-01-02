@@ -99,7 +99,7 @@ use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurfaceError, ParamAxis};
 use scx_stitch::Want;
 use scx_surface::blend::{Blend, NetFit};
 use scx_surface::extend_by_margin;
@@ -791,11 +791,13 @@ impl CreaseSheet {
     }
 
     /// The flat end face of `body` that holds the edge `shape`, a cut of the sheet by the plane of
-    /// one: two end faces may lie on one plane. Read between the cut's ends, which lie on the
-    /// face's own edges. `None` where no one of them holds it.
+    /// one: two end faces may lie on one plane, so `by`, whose plane made the cut, is asked first. Held is a
+    /// cut whose middle and quarter points lie on the face's plane within the approximation and not outside its
+    /// outline; its ends lie on the face's own edges. `None` where no one of them holds it.
     fn end_holding(
         &self,
         body: &Brep,
+        by: FaceId,
         shape: &EdgeShape,
         budget: &mut Budget,
         cx: &Cx<'_>,
@@ -805,7 +807,8 @@ impl CreaseSheet {
         };
         let at = [0.25, 0.5, 0.75].map(|k| curve.point(interval.min() + k * interval.length()));
         let approx = cx.doc.resolution().approx();
-        for g in self.flat_ends() {
+        let first = self.flat_ends().filter(|&g| g == by).take(1);
+        for g in first.chain(self.flat_ends().filter(|&g| g != by)) {
             let Some(f) = body.face(g) else {
                 continue;
             };
@@ -914,7 +917,7 @@ impl CreaseSheet {
                     }
                     if matches!(lies, Lies::Past(_)) && self.run_on && self.bend == Bend::Convex {
                         // an end face held out of the walls holds its cut of a convex chain
-                        if let Some(g) = self.end_holding(body, e.shape(), budget, cx)? {
+                        if let Some(g) = self.end_holding(body, g, e.shape(), budget, cx)? {
                             lies = Lies::On(vec![g]);
                         }
                     }
@@ -2002,7 +2005,7 @@ fn trimmed_in(
     if made.is_empty() {
         return Ok(None);
     }
-    let Some((done, gap)) = within_trim(done, &made, cx)? else {
+    let Some((done, gap)) = within_trim(done, &made, budget, cx)? else {
         return Ok(None);
     };
     // a wall taken whole ends the sheet at the row that may stand still: a sheet that turns back
@@ -2216,6 +2219,7 @@ fn rails_joined(
 fn within_trim(
     body: Brep,
     made: &[MadeFace],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Brep, f64)>, InsertError> {
     let mut over = Vec::new();
@@ -2232,6 +2236,7 @@ fn within_trim(
             continue;
         };
         let have = b.net().domain().y_interval();
+        crate::flat::pay_boundary(face, budget, cx.stop)?;
         let Some(v) = face
             .uv_enclosure()
             .and_then(|e| e.y_interval().intersect(have))
@@ -2241,14 +2246,24 @@ fn within_trim(
         if v.min() == have.min() && v.max() == have.max() {
             continue;
         }
+        // the net cut, held against the whole, and both once more below
+        let size = b.net().points().points().len() as u64;
+        crate::flat::pay(size.saturating_mul(5), budget, cx.stop)?;
         let Ok(s) = b.over_v(v) else {
             return Ok(None);
         };
         // a net read backwards is cut from its other end: its weights may round another way, and then
         // it is no slice bit for bit, but as near one as this bound says
         let (whole, part) = (b.net(), s.net());
-        let moved = (whole.slice_gap(part).map(|(_, gap)| gap))
-            .or_else(|| whole.apart_over(part, part.domain()));
+        let moved = match whole.slice_gap(part) {
+            Some((_, gap)) => Some(gap),
+            None => match whole.apart_over_paid(part, part.domain(), budget, cx.stop) {
+                Ok(gap) => gap,
+                Err(NurbsSurfaceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
+                Err(NurbsSurfaceError::Stopped(_)) => return Err(InsertError::Stopped),
+                Err(_) => None,
+            },
+        };
         let Some(moved) = moved else {
             return Ok(None);
         };

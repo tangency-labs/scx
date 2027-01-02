@@ -9,11 +9,14 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
-use scx_blend::{InsertError, RollWhy};
-use scx_brep::Brep;
+use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_surface::blend::Section;
 
-use crate::sc::{arc, common, edges_at, extrude_in, frame, polygon, round, sound, vol};
+use crate::sc::{arc, common, edges_at, extrude_in, frame, mm, polygon, round, sound, vol};
 
 /// Where the cove goes over into the upright front at y = 20.5.
 const TOP: f64 = 32.5;
@@ -140,4 +143,36 @@ fn a_round_past_a_cove_rolls_on_the_face_past_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The round of 2 past the cove of 6.5 holds a net read backwards to its distance from the whole: that is paid for
+/// with the rest. The report's work is all that was charged, a grant well past it gives the same work, and one short
+/// of it, by one or by any more, is exhausted.
+#[test]
+fn a_round_past_a_cove_is_paid_for_to_the_last_step() {
+    let b = wall(6.5, false);
+    let edges = edges_at(&b, &[30.9, 15.0].map(|z| [15.0, front(6.5, z), z]));
+    let doc = Document::default();
+    let run = |grant: u64| {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let mut own = PlainCx::with_budget(grant);
+        let made = blend(&b, &[ask], &mut own.cx(&doc));
+        let told = made.map(|d| d.done.report.work).map_err(|e| e.kind());
+        (told, own.charged())
+    };
+    let (told, work) = run(1 << 40);
+    assert_eq!(told, Ok(work));
+    // steps of the blend are granted a share of what is left, so its own work alone is not enough
+    assert_eq!(run(10_000_000), (Ok(work), work));
+    let last = (1..=400).step_by(7).map(|k| work - k);
+    for grant in (0..work)
+        .step_by(usize::try_from(work / 30).unwrap())
+        .chain(last)
+    {
+        assert_eq!(run(grant).0, Err(ErrorKind::Exhausted), "{grant} of {work}");
+    }
 }

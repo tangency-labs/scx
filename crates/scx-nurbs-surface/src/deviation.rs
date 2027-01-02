@@ -72,6 +72,7 @@
 //! | `QueryFailure::BoundOverflows` | [`NurbsSurfaceError::Deviation`] over `BoundOverflows` |
 
 use scx_algo::bernstein::binomial;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{UNIT, gamma};
 use scx_num::eft::{two_prod, two_sum};
 use scx_nurbs::deviation::{DeviationError, norm_up};
@@ -122,6 +123,38 @@ impl<const D: usize> NurbsSurface<D> {
     ///
     /// As [`NurbsSurface::distance`].
     pub fn distance_within(&self, other: &Self, want: f64) -> Result<f64> {
+        self.distance_by(other, want, &mut |_| Ok(()))
+    }
+
+    /// [`NurbsSurface::distance`] within `budget`: a unit for each control point and knot of both, and for each
+    /// coefficient of the product form of every cell of their common spans, paid before the cell is read; `stop` is
+    /// asked as often.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsSurface::distance`]; [`NurbsSurfaceError::Exhausted`] and [`NurbsSurfaceError::Stopped`].
+    pub fn distance_paid(&self, other: &Self, budget: &mut Budget, stop: &Stop) -> Result<f64> {
+        self.distance_by(other, f64::INFINITY, &mut |n| {
+            stop.check().map_err(NurbsSurfaceError::Stopped)?;
+            budget
+                .charge(n as u64)
+                .map_err(NurbsSurfaceError::Exhausted)
+        })
+    }
+
+    /// How much there is of it to read: its control points and its knots.
+    pub(crate) fn stored(&self) -> usize {
+        let knots = |a| self.knots(a).len();
+        self.points().points().len() + knots(ParamAxis::U) + knots(ParamAxis::V)
+    }
+
+    fn distance_by(
+        &self,
+        other: &Self,
+        want: f64,
+        pay: &mut dyn FnMut(usize) -> Result<()>,
+    ) -> Result<f64> {
+        pay(self.stored() + other.stored())?;
         for axis in [ParamAxis::U, ParamAxis::V] {
             let (a, b) = (
                 self.knot_vector(axis).ends(),
@@ -138,7 +171,7 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
         if (self.is_rational() || other.is_rational())
-            && let Some(bound) = cross_gap(self, other, want)?
+            && let Some(bound) = cross_gap(self, other, want, pay)?
         {
             return Ok(bound);
         }
@@ -278,6 +311,7 @@ fn cross_gap<const D: usize>(
     a: &NurbsSurface<D>,
     b: &NurbsSurface<D>,
     want: f64,
+    pay: &mut dyn FnMut(usize) -> Result<()>,
 ) -> Result<Option<f64>> {
     let (qu, qv) = (
         a.degree(ParamAxis::U).max(b.degree(ParamAxis::U)),
@@ -314,6 +348,7 @@ fn cross_gap<const D: usize>(
     let mut splits = RATIONAL_SPLITS;
     for us in common_spans(sa.u, sb.u) {
         for vs in common_spans(sa.v, sb.v) {
+            pay((2 * qu + 1) * (2 * qv + 1))?;
             let zero = [0.0; 1];
             let (xa, xb) = (
                 sa.patch([0.0; D], us, vs, degrees)?,

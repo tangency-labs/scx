@@ -682,3 +682,44 @@ fn knots_further_apart_than_the_floating_range_are_refused() {
         assert!((11_999.999..6e4).contains(&d), "{d}");
     }
 }
+
+/// The distance is paid for cell by cell: the exact grant gives the distance, one short is exhausted, and a stop set between
+/// two cells ends it there.
+#[test]
+fn a_distance_is_paid_for_and_stopped_between_cells() {
+    let (a, b) = (quarter(), cubic_refit(12));
+    let (mut budget, clear) = (Budget::unlimited(), Stop::new());
+    let far = a.distance_paid(&b, &mut budget, &clear).unwrap();
+    assert_eq!(far, a.distance(&b).unwrap());
+    let work = budget.used();
+    assert_eq!(a.distance_paid(&b, &mut Budget::new(work), &clear), Ok(far));
+    for grant in [0, 1, work / 2, work - 1] {
+        let short = a.distance_paid(&b, &mut Budget::new(grant), &clear);
+        assert!(
+            matches!(short, Err(NurbsSurfaceError::Exhausted(_))),
+            "{grant} of {work}"
+        );
+    }
+    let walk = |at: usize| {
+        let (stop, mut asked) = (Stop::new(), 0);
+        let told = a.distance_by(&b, f64::INFINITY, &mut |_| {
+            asked += 1;
+            if asked == at {
+                stop.set();
+            }
+            stop.check().map_err(NurbsSurfaceError::Stopped)
+        });
+        (told, asked)
+    };
+    let (told, whole) = walk(usize::MAX);
+    assert_eq!(told, Ok(far));
+    assert!(whole > 12, "{whole}");
+    for at in [1, 2, whole / 2, whole] {
+        let (told, asked) = walk(at);
+        assert!(
+            matches!(told, Err(NurbsSurfaceError::Stopped(_))),
+            "{at} of {whole}"
+        );
+        assert_eq!(asked, at);
+    }
+}
