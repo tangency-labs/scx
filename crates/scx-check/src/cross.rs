@@ -3666,19 +3666,6 @@ fn proved_whole<'n, 'b: 'n>(
             return Err(Ended::Answered);
         }
     }
-    // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
-    // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
-    // strips and bands where a shared edge's pcurve runs across the net's box (no side band
-    // is proved there), else at the first ask they leave. Where a cell is left undecided the
-    // pair is asked as before, with what the proof left of its grant.
-    // perf: SD250 (PF2576): the cells' proof once on each plane x NURBS pair sharing an edge
-    // that runs across the box or reaches an ask, in place of the crease's trace where it
-    // decides. PF6926: a net x net pair, one of them flat, is tried where the edge runs across
-    // the box. At the first ask only where the other is curved (PF7834: the ask the bands of a
-    // cone's net and its cap's leave ran to the pair's limit): two flat nets' bands decide them
-    // for less (a block's twin took twice its work with both). Reading a net's heights costs a
-    // product a control point, once a face.
-    let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
     // A cylinder and a ruled spline strip, as a chamfer read from a file is, decided whole
     // (`ruling::linear`, #3349): before the bands and the search, which take a second on a pair.
     if !check_contact
@@ -3749,6 +3736,19 @@ fn proved_whole<'n, 'b: 'n>(
     }
     let aside =
         shared.is_empty() || a.surface().exact_net().is_none() || b.surface().exact_net().is_none();
+    // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
+    // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
+    // strips and bands where a shared edge's pcurve runs across the net's box (no side band
+    // is proved there), else at the first ask they leave. Where a cell is left undecided the
+    // pair is asked as before, with what the proof left of its grant.
+    // perf: SD250 (PF2576): the cells' proof once on each plane x NURBS pair sharing an edge
+    // that runs across the box or reaches an ask, in place of the crease's trace where it
+    // decides. PF6926: a net x net pair, one of them flat, is tried where the edge runs across
+    // the box. At the first ask only where the other is curved (PF7834: the ask the bands of a
+    // cone's net and its cap's leave ran to the pair's limit): two flat nets' bands decide them
+    // for less (a block's twin took twice its work with both). Reading a net's heights costs a
+    // product a control point, once a face.
+    let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
     let mut creased = !plane(a)
         && !plane(b)
         && (shared.is_empty() || !band::crease::flat_beside_curved(faces, allowed, spans));
@@ -7781,9 +7781,6 @@ impl<'a> Pair<'a> {
         self.search(items, self.allowed, budget, stop)
     }
 
-    /// Whether the shells touch (module doc): each of `points` scored alone (one unit each),
-    /// then the search over `items`, every score lifted by [`Self::offset`]. A point whose
-    /// bracket holds the threshold leaves the pair open when nothing else touches.
     /// The hold of a touch item that is a line or an ellipse tangent at a shared vertex to a
     /// circle bounding one plane face (row `PF2062`): the item within the circle's plane, its
     /// foot of the vertex within the vertex's radius `r_v` ([`kept`]), tangent to the circle
@@ -7986,6 +7983,9 @@ impl<'a> Pair<'a> {
         Ok(None)
     }
 
+    /// Whether the shells touch (module doc): each of `points` scored alone (one unit each),
+    /// then the search over `items`, every score lifted by [`Self::offset`]. A point whose
+    /// bracket holds the threshold leaves the pair open when nothing else touches.
     fn touch(
         &self,
         items: &[Item<'_>],

@@ -58,7 +58,6 @@ impl ClosedForm {
             eb,
             ..
         } = meeting;
-        let same_net = question.same_net;
         // The closed-form intersection: one unit (already charged and asked for a tied fold).
         if proved_one.is_none() && budget.charge(1).is_err() {
             out.undecided.push(meeting.open(Why::Exhausted));
@@ -89,7 +88,7 @@ impl ClosedForm {
             Some(x.clone())
         } else if asks_closed_forms(a.surface(), b.surface()) {
             on_own_surfaces(meeting, question, budget, stop, out)?
-        } else if same_net || a.surface() == b.surface() {
+        } else if a.surface() == b.surface() {
             // One surface in one parameterization (module doc, "One NURBS surface"): the faces
             // share every point of both their uv boxes, and nothing else is asked.
             Some(Intersection::Coincident(one_surface_overlap(
