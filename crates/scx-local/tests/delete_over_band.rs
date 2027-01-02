@@ -16,11 +16,12 @@ use crate::common::{doc, mm, with_cx};
 use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Changes, Face, FaceId};
+use scx_brep::{Brep, Changes, EdgeShape, Face, FaceId};
 use scx_check::Scope;
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, delete_as_step, delete_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -473,19 +474,6 @@ fn a_step_leaves_the_band_to_be_read_on_the_finished_body() {
 #[test]
 fn a_plate_too_long_to_read_in_its_plane_is_still_read() {
     let far = -2.4e9;
-    let solid = |outline: &[[f64; 2]], [lo, hi]: [f64; 2]| {
-        let n = outline.len();
-        let at = |z: f64| outline.iter().map(move |p| Point3::new(p[0], p[1], z));
-        let points: Vec<Point3> = at(lo).chain(at(hi)).collect();
-        let mut loops = vec![(0..n).rev().collect(), (n..2 * n).collect::<Vec<_>>()];
-        loops.extend((0..n).map(|i| {
-            let j = (i + 1) % n;
-            vec![i, j, n + j, n + i]
-        }));
-        with_cx(|cx| scx_make::polyhedron(&points, &loops, cx))
-            .unwrap()
-            .body
-    };
     let post = [
         [-20.0, 1.0],
         [-9.0, 1.0],
@@ -501,8 +489,8 @@ fn a_plate_too_long_to_read_in_its_plane_is_still_read() {
             [0.0, 20.0],
             [far, 20.0],
         ];
-        let plate = solid(&plate, [0.0, 10.0]);
-        let b = both(&plate, &solid(&post, [9.0, 20.0]), BooleanOp::Union);
+        let plate = prism(&plate, [0.0, 10.0]);
+        let b = both(&plate, &prism(&post, [9.0, 20.0]), BooleanOp::Union);
         let off = |p: Point3| (p.y - p.x - 10.0).abs() < 1e-6;
         let chamfer: Vec<FaceId> = (b.faces())
             .filter(|f| f.uses().all(|u| off(u.start().point())))
@@ -557,4 +545,196 @@ fn a_short_grant_or_a_stop_ends_a_corner_that_hangs_over() {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let e = delete_faces(&b, gone, &mut cx).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
+}
+
+/// A prism over `outline`, built face by face, so that an outline that touches itself stays as it is.
+fn prism(outline: &[[f64; 2]], [lo, hi]: [f64; 2]) -> Brep {
+    let n = outline.len();
+    let at = |z: f64| outline.iter().map(move |p| Point3::new(p[0], p[1], z));
+    let points: Vec<Point3> = at(lo).chain(at(hi)).collect();
+    let mut loops = vec![(0..n).rev().collect(), (n..2 * n).collect::<Vec<_>>()];
+    loops.extend((0..n).map(|i| {
+        let j = (i + 1) % n;
+        vec![i, j, n + j, n + i]
+    }));
+    with_cx(|cx| scx_make::polyhedron(&points, &loops, cx))
+        .unwrap()
+        .body
+}
+
+/// How many of the plate's four arcs on its top, 10 up, run unbroken past the post's sharp corner, where
+/// each has its middle.
+fn whole_arcs(b: &Brep, at: &Frame) -> usize {
+    let corners = [[0.0, 0.0], [X, 0.0], [X, Y], [0.0, Y]];
+    let corners = corners.map(|[x, y]| at.to_world(Point3::new(x, y, 10.0)));
+    let past = |e: &scx_brep::Edge<'_>| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let middle = curve.point(interval.mid());
+        corners.iter().any(|c| c.distance(middle) < 1e-3)
+    };
+    b.edges().filter(past).count()
+}
+
+/// A corner that comes to stand on the band's arc: the arc's middle is the corner by hand. The wedge gives
+/// the arc a vertex there, so that the body says that they touch; all four cut the band's top in four. The
+/// plain closure leaves the arc whole, and a step that ends so is refused. Within the resolution of the arc,
+/// on either side, the answer is that of the corner on it.
+#[test]
+fn a_corner_on_the_bands_arc_gets_a_vertex_there() {
+    for at in [here(), turned()] {
+        for clear in [0.0, 1e-9, -1e-9, 1e-6, -1e-6, 9.999e-6] {
+            let r = 2.0 + SQRT_2 - clear / (SQRT_2 - 1.0);
+            let plate = slab(1.0, r, [0.0, 10.0], &at);
+            let b = both(&plate, &slab(0.0, R, [9.0, Z], &at), BooleanOp::Union);
+            let up = rounds(&b, Z, &at);
+            assert_eq!(up.len(), 4);
+            let back: Vec<FaceId> = up.iter().rev().copied().collect();
+            for (gone, cut) in [(&up[..1], 0), (&up[3..], 0), (&up[..], 3), (&back[..], 3)] {
+                let why = format!("{clear} of {}", gone.len());
+                let want = vol(&b) + gone.len() as f64 * CORNER * 10.0;
+                holds(&b, gone, want, cut, &why);
+                let made = del(&b, gone).unwrap();
+                let whole = (whole_arcs(&b, &at), whole_arcs(&made, &at));
+                assert_eq!(whole, (4, 4 - gone.len()), "{why}");
+                let (step, left) = with_cx(|cx| delete_as_step(&b, gone, cx)).unwrap();
+                let told = with_cx(|cx| left.hold(&step.body, &Changes::default(), cx));
+                let past = |e: &LocalError| {
+                    matches!(
+                        e,
+                        LocalError::Refused(LocalRefusal::Delete(
+                            DeleteRefusal::PastOutline { .. }
+                        ))
+                    )
+                };
+                assert!(told.as_ref().is_err_and(past), "{why}: {told:?}");
+            }
+        }
+    }
+}
+
+/// The same proved as sampled, and paid for: any less than the whole grant is told as spent, by the deletion
+/// that makes the vertex and by the reading a step owes.
+#[test]
+fn a_corner_on_the_arc_is_read_on_the_grant_in_both_modes() {
+    let at = here();
+    let plate = slab(1.0, 2.0 + SQRT_2, [0.0, 10.0], &at);
+    let b = both(&plate, &slab(0.0, R, [9.0, Z], &at), BooleanOp::Union);
+    let gone = &rounds(&b, Z, &at)[..1];
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        let run = |limit: u64, act: &dyn Fn(&mut Cx<'_>) -> Result<Brep, LocalError>| {
+            let (doc, stop) = (doc(), Stop::new());
+            let mut scratch = Scratch::new();
+            let mut budget = Budget::new(limit);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = cx.metered(&mut budget, |cx| act(cx));
+            (out, budget.used())
+        };
+        let (step, left) = with_cx(|cx| delete_as_step(&b, gone, cx)).unwrap();
+        let hold = |cx: &mut Cx<'_>| {
+            left.hold(&step.body, &Changes::default(), cx)
+                .map(|()| b.clone())
+        };
+        let (made, full) = run(u64::MAX, &|cx| delete_faces(&b, gone, cx).map(|d| d.body));
+        let (made, want) = (made.unwrap(), vol(&b) + CORNER * 10.0);
+        assert!((vol(&made) - want).abs() < 1e-9 * want, "{proofs:?}");
+        assert_eq!(whole_arcs(&made, &at), 3, "{proofs:?}");
+        for limit in (0..full).step_by(7).chain([full - 1]) {
+            let short = run(limit, &|cx| delete_faces(&b, gone, cx).map(|d| d.body));
+            let e = short.0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {full}: {e}");
+        }
+        let (told, full) = run(u64::MAX, &hold);
+        assert_eq!(told.unwrap_err().kind(), ErrorKind::Refused);
+        for limit in 0..full {
+            let e = run(limit, &hold).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {full}: {e}");
+        }
+    }
+}
+
+/// Two bevels side by side whose corner comes to stand on the arc have no wedge each: refused, in either
+/// order. A resolution inside the arc they are built.
+#[test]
+fn two_bevels_to_a_corner_on_the_arc_are_refused() {
+    let at = here();
+    let (x, y) = (50.0, 34.0);
+    let outline = [
+        [0.0, 6.0],
+        [2.0, 2.0],
+        [6.0, 0.0],
+        [x, 0.0],
+        [x, y],
+        [0.0, y],
+    ];
+    let post = poly(&outline, [9.0, Z], &at);
+    for (clear, fits) in [(1e-5, true), (1e-6, false), (0.0, false), (-1e-4, false)] {
+        let r = 2.0 + SQRT_2 - clear / (SQRT_2 - 1.0);
+        let b = both(&slab(1.0, r, [0.0, 10.0], &at), &post, BooleanOp::Union);
+        let slanted = |f: &Face<'_>| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let n = p.frame().z();
+            n.x.abs().min(n.y.abs()) > 0.1
+        };
+        let mut bevels: Vec<FaceId> = b.faces().filter(slanted).map(Face::id).collect();
+        assert_eq!(bevels.len(), 2);
+        for _ in 0..2 {
+            if fits {
+                holds(&b, &bevels, vol(&b) + 120.0, 0, "bevels");
+            } else {
+                past_outline(&b, &bevels, &[10.0], &at, "bevels");
+            }
+            bevels.reverse();
+        }
+    }
+}
+
+/// A flat that touched itself before, an arm's tip on the bar below it with no vertex on the bar, is not
+/// laid to a deletion that leaves the tip alone. One more tip run down to the bar is.
+#[test]
+fn a_touch_the_body_came_with_is_not_laid_to_the_deletion() {
+    let first = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 20.0],
+    ];
+    let second = [[12.5, 20.0], [14.5, 12.0], [15.5, 12.0], [17.5, 20.0]];
+    let rest = [
+        [20.0, 20.0],
+        [25.0, 10.0],
+        [30.0, 20.0],
+        [30.0, 26.0],
+        [26.0, 30.0],
+        [24.0, 30.0],
+        [27.9, 25.0],
+        [20.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let b = prism(&[&first[..], &second, &rest].concat(), [0.0, 10.0]);
+    let between = |on: &dyn Fn(Point3) -> bool| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| f.uses().all(|u| on(u.start().point())))
+            .map(Face::id)
+            .collect()
+    };
+    let bevel = between(&|p| (p.x + p.y - 56.0).abs() < 1e-9);
+    let tip = between(&|p| (p.y - 12.0).abs() < 1e-9);
+    assert_eq!((bevel.len(), tip.len()), (1, 1));
+    let step = |gone: &[FaceId]| {
+        with_cx(|cx| {
+            let (done, left) = delete_as_step(&b, gone, cx)?;
+            left.hold(&done.body, &Changes::default(), cx)
+        })
+    };
+    let made = del(&b, &bevel).unwrap();
+    assert!((vol(&made) - vol(&b) - 80.0).abs() < 1e-6);
+    step(&bevel).unwrap();
+    past_outline(&b, &tip, &[0.0, 10.0], &here(), "tip");
+    assert_eq!(step(&tip).unwrap_err().kind(), ErrorKind::Refused);
 }

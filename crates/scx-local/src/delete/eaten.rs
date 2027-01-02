@@ -23,13 +23,14 @@ use scx_num::budget::Exhausted;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Drawn, PlanarError, Region};
 use scx_surface::Surface;
 
 use super::{Bound, Held, Ins, LoopEdit, Plan, edges_box, exact, growth, nth, pay};
 use crate::error::{LocalDefect, LocalError};
-use crate::loops::{flat_net, paid_region_loops, plane_frame};
+use crate::loops::{flat_net, paid_region_loops, plane_frame, plane_point};
 use crate::replace::{Work, absent};
 
 /// What a flat face's loops are shown to be ([`bounds_region`]).
@@ -40,12 +41,30 @@ pub(super) enum Bounds {
     /// Two of them cross, or come within the resolution of each other, or one lies outside
     /// another.
     Crossed,
-    /// A loop passes a point twice, and no more is wrong: where the input's own loop did, no change is
-    /// to blame.
+    /// They touch at a point, or one of them passes a point twice, and no more is wrong
+    /// ([`loops_cross`] says whether the change is to blame).
     Pinched,
     /// Not decided: the face is no flat one, an edge is of a kind the reading does not take, or
     /// the plane's own check does not settle it.
     Unread,
+}
+
+/// A point where a flat face's loops touch ([`Bounds::Pinched`]).
+#[derive(Clone, Copy, Debug)]
+struct Touch {
+    /// In the plane's own frame ([`FlatRead::frame`]).
+    at: Point2,
+    /// How often the loops pass it.
+    times: usize,
+}
+
+/// A flat face as [`flat_read`] reads it.
+struct FlatRead {
+    bounds: Bounds,
+    /// The plane's, `None` where the face was not read.
+    frame: Option<Frame>,
+    /// Where the loops touch; none unless they are [`Bounds::Pinched`].
+    touches: Vec<Touch>,
 }
 
 /// What the loops of face `f` of `made`, a plane's or a flat net's, are shown to bound: its edges are
@@ -64,28 +83,59 @@ pub(super) fn bounds_region(
     made: &Brep,
     f: FaceId,
 ) -> Result<Bounds, LocalError> {
+    flat_read(work, made, f).map(|read| read.bounds)
+}
+
+/// [`bounds_region`], with the points where the loops touch.
+fn flat_read(work: &mut Work<'_, '_>, made: &Brep, f: FaceId) -> Result<FlatRead, LocalError> {
+    let unread = FlatRead {
+        bounds: Bounds::Unread,
+        frame: None,
+        touches: Vec::new(),
+    };
     let tol = made.resolution().xsect().mm();
     let Some(face) = made.face(f) else {
-        return Ok(Bounds::Unread);
+        return Ok(unread);
     };
     let read = paid_region_loops(face, tol, &mut |units| pay(work, units))?;
     let frame = plane_frame(face).copied();
     let frame = frame.or_else(|| flat_net(face.surface(), tol));
     let (Some(mut loops), Some(frame)) = (read.filter(|l| !l.is_empty()), frame) else {
-        return Ok(Bounds::Unread);
+        return Ok(unread);
     };
     // perf: the region finds its contacts in one call that has no stop of its own
     for lp in &loops {
         pay(work, lp.len())?;
     }
     let outer = loops.remove(0);
-    judged(work, || {
+    let mut touches = Vec::new();
+    let bounds = judged(work, || {
         let drawn = Region::drawn(outer, loops, made.resolution())?;
         drawn
             .region()
             .stands_in(core::slice::from_ref(&frame), 0.0)?;
+        touches = touched(&drawn);
         Ok(drawn)
+    })?;
+    Ok(FlatRead {
+        bounds,
+        frame: Some(frame),
+        touches,
     })
+}
+
+/// The points where the loops of `drawn` touch, each loop's two segments there one pass of it.
+fn touched(drawn: &Drawn) -> Vec<Touch> {
+    let region = drawn.region();
+    let own = region.pinches().iter().enumerate().map(|(k, &at)| Touch {
+        at,
+        times: region.pinch_rays(k).len() / 2,
+    });
+    let lobes = drawn.joints().iter().map(|j| Touch {
+        at: j.at,
+        times: j.rays.len() / 2,
+    });
+    own.chain(lobes).collect()
 }
 
 /// What `region` says of the loops it was made of, the stop asked before it is taken: one set while
@@ -178,21 +228,31 @@ pub(super) fn runs_past(
     (made, changes): (&Brep, &Changes),
     near: &BTreeSet<FaceId>,
 ) -> Result<Option<FaceId>, LocalError> {
+    let given = work.body;
     let mut kept = None;
     for &n in near {
         pay(work, 1)?;
-        if made.face(n).is_some() {
-            if loops_cross(work, made, n)? {
-                return Ok(Some(n));
+        let mut stands = vec![n];
+        if made.face(n).is_none() {
+            // the one it was merged into
+            if kept.is_none() {
+                kept = Some(changes.faces.kept_index(|k| pay(work, k))?);
             }
-            continue;
+            stands = kept.iter().flat_map(|k| k.of(n)).collect();
         }
-        // the one it was merged into
-        if kept.is_none() {
-            kept = Some(changes.faces.kept_index(|k| pay(work, k))?);
-        }
-        for f in kept.iter().flat_map(|k| k.of(n)) {
-            if loops_cross(work, made, f)? {
+        for f in stands {
+            let was = |work: &mut Work<'_, '_>| {
+                let kept = changes.faces.kept_index(|k| pay(work, k))?;
+                let mut from = Vec::new();
+                for g in given.faces() {
+                    pay(work, 1)?;
+                    if kept.of(g.id()).any(|to| to == f) {
+                        from.push((given, g.id()));
+                    }
+                }
+                Ok(from)
+            };
+            if loops_cross(work, made, f, was)? {
                 return Ok(Some(n));
             }
         }
@@ -200,24 +260,31 @@ pub(super) fn runs_past(
     Ok(None)
 }
 
-/// Whether the loops of the flat face `f` of `made` are shown to cross, to touch or to lie outside one
-/// another.
+/// Whether the loops of the flat face `f` of `made` are shown to cross, to lie outside one another, or to
+/// touch where nothing held them together before.
 ///
-/// The plane's own reading ([`bounds_region`]) settles lines, arcs and most splines. What it does not
-/// take, a spline with a span shorter than the resolution or a place more than 1e9 out, and a loop that
-/// passes a point twice, which the input's may have done, are asked of the full check's search over the
-/// edges in space. That proves a crossing where it finds one; none found is no proof that there is none,
-/// and the body stands as it does where nobody asked.
+/// The plane's own reading ([`bounds_region`]) settles lines, arcs and most splines. Loops that touch at
+/// a point and are right otherwise are no crossing where the body has one vertex there that they all
+/// pass, or where a face `f` was made of, asked of `was` with its body, had loops that touch there
+/// already ([`touch_made`]).
+///
+/// What the plane's reading does not take, a spline with a span shorter than the resolution or a place
+/// more than 1e9 out, is asked of the full check's search over the edges in space. That proves a crossing
+/// where it finds one; none found is no proof that there is none, and the body stands as it does where
+/// nobody asked.
 // perf: PF13934: the pairs of a flat's edges whose boxes meet, only where the plane's reading is open.
-pub(super) fn loops_cross(
+pub(super) fn loops_cross<'b>(
     work: &mut Work<'_, '_>,
     made: &Brep,
     f: FaceId,
+    was: impl FnOnce(&mut Work<'_, '_>) -> Result<Vec<(&'b Brep, FaceId)>, LocalError>,
 ) -> Result<bool, LocalError> {
-    match bounds_region(work, made, f)? {
+    let read = flat_read(work, made, f)?;
+    match read.bounds {
         Bounds::Region => return Ok(false),
         Bounds::Crossed => return Ok(true),
-        Bounds::Pinched | Bounds::Unread => {}
+        Bounds::Pinched => return touch_made(work, (made, f), &read, was),
+        Bounds::Unread => {}
     }
     let Some(face) = made.face(f) else {
         return Ok(false);
@@ -233,6 +300,111 @@ pub(super) fn loops_cross(
                 .map_err(told)?
                 .is_some(),
     )
+}
+
+/// Whether the loops of `f` of `made`, `read` as [`Bounds::Pinched`], touch at a point that is no vertex
+/// of theirs and where the faces `was` tells of did not touch as often. A corner that comes to stand on
+/// an arc is such a point: nothing in the body says that the arc passes it.
+///
+/// The places are compared in the plane of `f`, so that a flat moved along its normal meanwhile is still
+/// known by its own touch. A face of before that is not read had none.
+// perf: PF13934: both faces' vertices sorted, only where loops touch.
+fn touch_made<'b>(
+    work: &mut Work<'_, '_>,
+    (made, f): (&Brep, FaceId),
+    read: &FlatRead,
+    was: impl FnOnce(&mut Work<'_, '_>) -> Result<Vec<(&'b Brep, FaceId)>, LocalError>,
+) -> Result<bool, LocalError> {
+    let Some(frame) = read.frame else {
+        return Ok(true);
+    };
+    let loose = no_vertex(work, (made, f), &frame, &read.touches)?;
+    if loose.is_empty() {
+        return Ok(false);
+    }
+    let mut before = Vec::new();
+    for (body, g) in was(work)? {
+        let read = flat_read(work, body, g)?;
+        let Some(own) = read.frame else { continue };
+        for t in no_vertex(work, (body, g), &own, &read.touches)? {
+            pay(work, 1)?;
+            let at = plane_point(&frame, own.to_world(Point3::new(t.at.x, t.at.y, 0.0)));
+            before.push((at, t.times));
+        }
+    }
+    let zone = work.res.zone().mm();
+    let before = Places::new(before);
+    for t in loose {
+        let mut known = false;
+        before.near(work, t.at, zone, |&times| known |= times >= t.times)?;
+        if !known {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Those of `touches` of the flat face `f` of `body` where its loops do not all pass one vertex.
+fn no_vertex(
+    work: &mut Work<'_, '_>,
+    (body, f): (&Brep, FaceId),
+    frame: &Frame,
+    touches: &[Touch],
+) -> Result<Vec<Touch>, LocalError> {
+    let Some(face) = body.face(f).filter(|_| !touches.is_empty()) else {
+        return Ok(touches.to_vec());
+    };
+    let mut starts = Vec::new();
+    for u in face.uses() {
+        pay(work, 1)?;
+        let v = u.start();
+        starts.push((plane_point(frame, v.point()), v.id()));
+    }
+    let (starts, zone) = (Places::new(starts), work.res.zone().mm());
+    let mut loose = Vec::new();
+    for &t in touches {
+        let (mut one, mut alike, mut passes) = (None, true, 0);
+        starts.near(work, t.at, zone, |&v| {
+            alike &= *one.get_or_insert(v) == v;
+            passes += 1;
+        })?;
+        if !alike || passes < t.times {
+            loose.push(t);
+        }
+    }
+    Ok(loose)
+}
+
+/// Points of a plane, each with what stands there, in order along x.
+struct Places<T>(Vec<(Point2, T)>);
+
+impl<T> Places<T> {
+    fn new(mut all: Vec<(Point2, T)>) -> Self {
+        all.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        Self(all)
+    }
+
+    /// Tells `each` of those within `zone` of `at`; a unit for the search and one for every place passed.
+    fn near(
+        &self,
+        work: &mut Work<'_, '_>,
+        at: Point2,
+        zone: f64,
+        mut each: impl FnMut(&T),
+    ) -> Result<(), LocalError> {
+        pay(work, 1)?;
+        let from = self.0.partition_point(|(p, _)| p.x < at.x - zone);
+        for (p, what) in self.0.iter().skip(from) {
+            if p.x > at.x + zone {
+                break;
+            }
+            pay(work, 1)?;
+            if p.distance(at) <= zone {
+                each(what);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Marks every flat face an edit of `plan` changes near another edge of it ([`Plan::near`]), for

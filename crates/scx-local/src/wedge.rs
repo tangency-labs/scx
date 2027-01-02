@@ -412,8 +412,8 @@ fn confirmed(
 /// pin's planar heal that this one stands behind asks, or a flat net (a spline copy of one).
 ///
 /// The wedge is read off `body` and added to or taken from `at`: `body` itself, or what other wedges of
-/// it left, which still has the walls by their ids (a split keeps the id on one piece). The report counts what was read of `body`; where there is no report, that work is in the
-/// scratch.
+/// it left, which still has the walls by their ids (a split keeps the id on one piece). The report counts
+/// what was read of `body`; where there is no report, that work is in the scratch.
 ///
 /// # Errors
 ///

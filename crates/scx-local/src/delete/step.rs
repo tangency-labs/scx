@@ -24,7 +24,15 @@ use crate::replace::Work;
 #[derive(Clone, Debug, Default)]
 #[must_use = "a flat whose loops cross is told by nobody else: ask `hold` on the finished body"]
 pub struct LeftFlats {
-    /// Each by the id it had on the body given and the one it has on the body made.
+    steps: Vec<Left>,
+}
+
+/// The flats one deletion left unread.
+#[derive(Clone, Debug)]
+struct Left {
+    /// The body it was given: where loops touched there already, it is not to blame.
+    given: Brep,
+    /// Each by the id it had on that body and the one it has on the body made.
     flats: Vec<(FaceId, FaceId)>,
 }
 
@@ -48,7 +56,29 @@ pub fn delete_as_step(
     let flats = beside(body, &done, &mut looking(body, &mut budget, cx));
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
-    Ok((done, LeftFlats { flats: flats? }))
+    let left = Left {
+        given: body.clone(),
+        flats: flats?,
+    };
+    Ok((done, LeftFlats { steps: vec![left] }))
+}
+
+/// The first of the flats beside the faces `done` took off `body` whose loops cross on the body made, by
+/// the id it had: what wedges leave is read as another closure is.
+pub(super) fn left_past(
+    body: &Brep,
+    done: &Done<Deleted>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<FaceId>, LocalError> {
+    let mut budget = cx.budget();
+    let past = beside(body, done, &mut looking(body, &mut budget, cx)).and_then(|flats| {
+        let given = body.clone();
+        let left = Left { given, flats };
+        let same = Changes::default();
+        LeftFlats { steps: vec![left] }.past(&same, &mut looking(&done.body, &mut budget, cx))
+    });
+    cx.scratch.note_charged(budget.used());
+    past
 }
 
 /// [`delete_picks_alone`](crate::delete_picks_alone) for an edit that goes on with the body and whose
@@ -135,14 +165,19 @@ impl LeftFlats {
         cx.scratch.note_charged(budget.used());
         let kept = kept?;
         let now = |(was, then)| kept.of(then).map(move |f| (was, f));
-        self.flats = self.flats.into_iter().flat_map(now).collect();
+        for step in &mut self.steps {
+            step.flats = std::mem::take(&mut step.flats)
+                .into_iter()
+                .flat_map(now)
+                .collect();
+        }
         Ok(self)
     }
 
     /// The flats by their ids on the body given to the deletion, for a caller whose changes run from that
     /// one.
     pub fn from_start(mut self) -> Self {
-        for (was, then) in &mut self.flats {
+        for (was, then) in self.steps.iter_mut().flat_map(|s| &mut s.flats) {
             *then = *was;
         }
         self
@@ -150,7 +185,7 @@ impl LeftFlats {
 
     /// These flats and those of a later step, both by their ids on the later step's body.
     pub fn and(mut self, later: Self) -> Self {
-        self.flats.extend(later.flats);
+        self.steps.extend(later.steps);
         self
     }
 
@@ -180,7 +215,11 @@ impl LeftFlats {
     ) -> Result<Option<FaceId>, LocalError> {
         let (made, tol) = (work.body, work.tol);
         let kept = changes.faces.kept_index(|n| pay(work, n))?;
-        for &(was, then) in &self.flats {
+        let all = self
+            .steps
+            .iter()
+            .flat_map(|s| s.flats.iter().map(move |f| (s, f)));
+        for (step, &(was, then)) in all {
             pay(work, 1)?;
             for f in kept.of(then) {
                 let Some(face) = made.face(f) else { continue };
@@ -188,7 +227,18 @@ impl LeftFlats {
                     pay(work, net.points().points().len())?;
                 }
                 let flat = plane_frame(face).is_some() || flat_net(face.surface(), tol).is_some();
-                if flat && loops_cross(work, made, f)? {
+                // the flats of that deletion's own body that `f` was made of
+                let given = |work: &mut Work<'_, '_>| {
+                    let mut from = BTreeSet::new();
+                    for &(was, then) in &step.flats {
+                        pay(work, 1)?;
+                        if kept.of(then).any(|to| to == f) {
+                            from.insert(was);
+                        }
+                    }
+                    Ok(from.into_iter().map(|g| (&step.given, g)).collect())
+                };
+                if flat && loops_cross(work, made, f, given)? {
                     return Ok(Some(was));
                 }
             }

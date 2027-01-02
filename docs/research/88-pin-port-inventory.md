@@ -182733,8 +182733,15 @@ band's rounded ones. The closure never read the band's top again, so its loops c
 - **Now.** `eaten::near_outlines` runs once after every plan, whatever closures made it. It marks a flat whose
   change comes within the resolution of another edge of that flat, by boxes in the flat's own plane. The two edges
   beside a change are not held to it. A marked flat's loops are read once the body is made (`eaten::loops_cross`).
-- **Where the plane's reading is open** (a place more than 1e9 out, a spline span shorter than the resolution, a
-  point passed twice), the full check's search over the edges in space is asked. It proves a crossing where it
+- **Loops that touch** (2027-01-02). A corner that comes to stand on the flat's outline crosses nothing, and the
+  arc it stands on runs past it with no vertex: the body does not say that they touch, and the full check finds
+  nothing. The plane's reading does, and tells the point. It is let pass where the body has one vertex there
+  for every pass of the loops, or where the same flat of the body given touched itself there already without one
+  (compared in the flat's plane). Any other touch counts as a crossing. What the wedges leave is read the same
+  way: the Boolean gives the arc its vertex. Two bevels side by side have no wedge each, and are refused, also
+  within the resolution of the arc.
+- **Where the plane's reading is open** (a place more than 1e9 out, a spline span shorter than the resolution),
+  the full check's search over the edges in space is asked. It proves a crossing where it
   finds one. None found is no proof, and the body then stands unsaid, as before this row.
 - **Where they cross**, each picked face goes through solidcore's `heal_by_wedge`, already here for a closure
   through another face: a Boolean with the corner's solid, which leaves a small flat underside. solidcore comes to
@@ -182753,7 +182760,9 @@ band's rounded ones. The closure never read the band's top again, so its loops c
   corner's own region is refused by the closure before (`PatchIntersectsFace`). It stands as a guard, with a unit test.
 - **Measured** on 251 deletions (posts with bands, chamfers, wedge ends, flats on round posts; spline copies, turned
   bodies), against the same build without the reading: 76 wrong bodies are right by hand volume with a clean full
-  check, 10 are refused by name, and all 164 right ones stay. The plane's reading was open twice, and the
+  check, 10 are refused by name, and all 164 right ones stay at the sizes
+  measured. Close to contact a right body may have other faces than before: a corner nearer to the arc than the
+  resolution gets its vertex there, and four of them cut the top in four. The plane's reading was open twice, and the
   search in space proved the crossing both times.
 - slow-downs: deleting one round 0.19 to 0.30 ms, four 0.31 to 0.47 ms; on a plate with 400 holes 4.8 to 5.3 ms. A
   corner that hangs over costs a Boolean each, 6 ms, where a wrong body came before. Shells that drop the

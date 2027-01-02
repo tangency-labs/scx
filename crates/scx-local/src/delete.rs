@@ -167,6 +167,7 @@ mod cut_edges;
 mod eaten;
 use eaten::{Bounds, bounds_region, eats_flat, near_outlines, runs_past};
 mod step;
+use step::left_past;
 pub use step::{LeftFlats, delete_as_step, delete_before_gate, delete_faces_before_gate};
 mod end_panels;
 use end_panels::EndPanels;
@@ -1078,6 +1079,7 @@ fn closed_facing(
                     && matches!(e, LocalError::Refused(_))
                     && let Some(w) =
                         crate::wedge::heal_by_wedge(body, body, face, flipped, tol, cx)?
+                    && (flats == Flats::Left || left_past(body, &w.done, cx)?.is_none())
                 {
                     return Ok((w.done, false));
                 }
@@ -1093,12 +1095,14 @@ fn closed_facing(
             });
         }
         // The closed corner leaves a flat it stands on: each face between two walls closes by its
-        // wedge, which hangs over the flat's edge there.
+        // wedge, which hangs over the flat's edge there. Where its corner only comes up to that edge, the
+        // body made may still have loops that touch, so it is read as well.
         Err(e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::PastOutline { .. }))) => {
             let extend = rebuild == Rebuild::Extend && loops.iter().all(|l| l.1 == Rebuild::Extend);
             if extend
                 && (reach.is_empty() || !strict)
                 && let Some(done) = wedged_in_turn(body, &gone, tol, cx)?
+                && left_past(body, &done, cx)?.is_none()
             {
                 return Ok((done, false));
             }
@@ -1143,12 +1147,18 @@ fn wedged_in_turn(
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Deleted>>, LocalError> {
-    let apart: BTreeSet<usize> = pieces(body, gone)?.into_values().collect();
-    if apart.len() != gone.len() {
+    let mut budget = cx.budget();
+    let mut looks = 0;
+    let apart = pieces_by(body, gone, &mut |n| {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        looks += n;
+        Ok(budget.charge(n).map_err(CurveError::Exhausted)?)
+    });
+    cx.scratch.note_charged(looks);
+    if apart?.into_values().collect::<BTreeSet<_>>().len() != gone.len() {
         return Ok(None);
     }
     let flipped = |f| out_reversed(body, f);
-    let mut budget = cx.budget();
     let mut made: Option<Done<Deleted>> = None;
     // the wedges taken away, and those added
     let mut solids: [Vec<crate::wedge::Prism>; 2] = [Vec::new(), Vec::new()];
@@ -1163,11 +1173,13 @@ fn wedged_in_turn(
         };
         let [cut, added] = &mut solids;
         let (own, other) = if add { (added, cut) } else { (cut, added) };
-        let looks = other.len() as u64;
-        cx.scratch.note_charged(looks);
-        budget.charge(looks).map_err(CurveError::Exhausted)?;
-        if other.iter().any(|o| !o.apart(&solid, tol)) {
-            return Ok(None);
+        for o in other.iter() {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            cx.scratch.note_charged(1);
+            budget.charge(1).map_err(CurveError::Exhausted)?;
+            if !o.apart(&solid, tol) {
+                return Ok(None);
+            }
         }
         own.push(solid);
         made = Some(match made {
@@ -4875,9 +4887,19 @@ fn cycles(bounds: &[Bound]) -> Result<Vec<Vec<Bound>>, LocalError> {
 /// The deleted faces in pieces joined by shared edges, each face's piece number (pieces by
 /// their lowest face).
 fn pieces(body: &Brep, gone: &BTreeSet<FaceId>) -> Result<BTreeMap<FaceId, usize>, LocalError> {
+    pieces_by(body, gone, &mut |_| Ok(()))
+}
+
+/// [`pieces`], `charge` asked for a unit before each face and each use is read.
+fn pieces_by(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    charge: &mut impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<BTreeMap<FaceId, usize>, LocalError> {
     let mut piece: BTreeMap<FaceId, usize> = BTreeMap::new();
     let mut next = 0;
     for &start in gone {
+        charge(1)?;
         if piece.contains_key(&start) {
             continue;
         }
@@ -4886,6 +4908,7 @@ fn pieces(body: &Brep, gone: &BTreeSet<FaceId>) -> Result<BTreeMap<FaceId, usize
         while let Some(f) = stack.pop() {
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
             for u in face.uses() {
+                charge(1)?;
                 let e = u.record().edge;
                 let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
                 for fin in edge.fins() {
