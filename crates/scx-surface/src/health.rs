@@ -1090,5 +1090,8 @@ mod tests;
 
 use turned::turned_from_pole;
 
-pub use base::{crease, creased_at, flat_corner_params, flat_corners, partials_flat};
+pub use base::{
+    CreasePlace, crease, creased_at, flat_corner_params, flat_corners, partials_flat,
+    sharpest_crease,
+};
 pub use procedural::{crossings_beside, procedural_health};

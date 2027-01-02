@@ -11,15 +11,16 @@
 use core::f64::consts::PI;
 
 use crate::common::{doc, mm, plain, with_cx};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, Mm, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, NetRefusal, NetUnsupported, face_net, field_face,
-    field_of_moves,
+    field_of_moves, move_face_cvs,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -924,4 +925,270 @@ fn locked_points_and_stray_moves_are_refused() {
             .unwrap()
             .is_zero()
     );
+}
+
+/// The flat plate from (0, 0) to (10, 10), a cubic of 4 by 4 control points.
+fn flat_plate() -> NurbsSurface<3> {
+    let third = |k: usize| 10.0 * f64::from(u32::try_from(k).unwrap()) / 3.0;
+    let pts = (0..16).map(|k| [third(k / 4), third(k % 4), 0.0]).collect();
+    let knots = || KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+    NurbsSurface::new(knots(), knots(), Net::new(4, 4, pts).unwrap(), None).unwrap()
+}
+
+/// `b` edited by `field` on face `f`, on a context that proves or samples.
+fn taken(
+    b: &Brep,
+    f: FaceId,
+    field: &OffsetField,
+    proofs: Proofs,
+) -> Result<scx_brep::op::Done<scx_local::NetMoved>, LocalError> {
+    let (d, settings) = (doc(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    field_face(
+        b,
+        f,
+        field,
+        &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace),
+    )
+}
+
+/// Whether `r` is the refusal of face `f` as folding over itself.
+fn folds<T>(r: &Result<T, LocalError>, f: FaceId) -> bool {
+    matches!(r, Err(LocalError::Refused(LocalRefusal::Net(NetRefusal::FaceFolds { face }))) if *face == f)
+}
+
+/// Issue 4981: the free side's control point (0, 1) of the plate moved by `d` along x. At `v = 1/3`,
+/// where that point weighs most (4/9), `x = 10 u + 4/9 d (1 - u)^3`, which runs back from `u = 0`
+/// where `d > 7.5`: past it the plate folds over itself and is refused, under it and the other way
+/// it is built, of area `100 - 2.5 d`. A plate beside it on the side `y = 10`, which stays, changes
+/// nothing; nor does a fault the other plate has.
+#[test]
+fn a_sheet_that_would_fold_is_refused_and_one_that_does_not_is_built() {
+    let plate = sheet(flat_plate());
+    let beside = |fold: f64| {
+        let mut cvs = flat_plate().points().points().to_vec();
+        for p in &mut cvs {
+            p[1] += 10.0;
+        }
+        cvs[14][0] += fold;
+        sheet(
+            flat_plate()
+                .with_points(Net::new(4, 4, cvs).unwrap())
+                .unwrap(),
+        )
+    };
+    let pair = |fold: f64| {
+        let want = scx_stitch::Want::Sheets;
+        let made = with_cx(|cx| scx_stitch::stitch(&[&plate, &beside(fold)], want, cx).unwrap());
+        made.done.body
+    };
+    // the other plate's far side x = 10 folds over the plate itself
+    let (one, two, faulty) = (plate.clone(), pair(0.0), pair(-40.0));
+    for b in [&one, &two, &faulty] {
+        let f = face_from(b, [0.0, 0.0, 0.0]);
+        for (by, folded) in [
+            (-40.0, false),
+            (-8.0, false),
+            (7.4, false),
+            (8.0, true),
+            (40.0, true),
+        ] {
+            let moves = [((0, 1), [by, 0.0, 0.0])];
+            let field = with_cx(|cx| field_of_moves(b, f, &moves, Locks::default(), cx).unwrap());
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let r = taken(b, f, &field, proofs);
+                assert_eq!(folds(&r, f), folded, "{by} {proofs:?}: {r:?}");
+                if folded {
+                    continue;
+                }
+                let r = r.unwrap();
+                let got = crate::common::one_area(&r.body, f);
+                assert!((got - (100.0 - 2.5 * by)).abs() < 1e-6, "{by}: {got}");
+                assert!(r.report.warnings.is_empty(), "{:?}", r.report.warnings);
+            }
+            let to = [by, 10.0 / 3.0, 0.0];
+            let r = with_cx(|cx| move_face_cvs(b, f, &[((0, 1), to)], cx));
+            assert_eq!(folds(&r, f), folded, "{by}: {r:?}");
+        }
+    }
+}
+
+/// An inner point moved by `d` along x folds the plate past 22.5 one way and past 7.5 the other
+/// (`x = 10 u + 4/9 d 3 u (1 - u)^2` at `v = 1/3`, whose rate is `10 + 4/3 d (1 - u) (1 - 3 u)`: least
+/// at `u = 2/3` and at `u = 0`). A plane face and its spline copy answer alike.
+#[test]
+fn an_inner_move_that_folds_a_sheet_is_refused_on_a_plane_and_on_its_spline_copy() {
+    let spline = sheet(flat_plate());
+    let moves = |d: f64| [((1, 1), [d, 0.0, 0.0])];
+    let p = scx_num::vector2d::Point2::new;
+    let corners = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)];
+    let segs = (0..4)
+        .map(|k| scx_planar::Segment::line(corners[k], corners[(k + 1) % 4]))
+        .collect();
+    let region = scx_planar::Region::new(segs, vec![], doc().resolution()).unwrap();
+    let plane = with_cx(|cx| scx_make::sheet(&[region], &plain(), cx).unwrap()).body;
+    for (d, folded) in [
+        (-9.0, true),
+        (-7.0, false),
+        (22.0, false),
+        (26.0, true),
+        (60.0, true),
+    ] {
+        let on = only_face(&spline);
+        let field =
+            with_cx(|cx| field_of_moves(&spline, on, &moves(d), Locks::default(), cx).unwrap());
+        for b in [&spline, &plane] {
+            let f = only_face(b);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let r = taken(b, f, &field, proofs);
+                assert_eq!(folds(&r, f), folded, "{d} {proofs:?}: {r:?}");
+                if let Ok(r) = r {
+                    full(&r.body, Class::Sheet);
+                }
+            }
+        }
+    }
+}
+
+/// Issue 4981: a field of degree 1 with a knot in the middle raises the plate's middle to a tent of
+/// height `h`. Beside the middle the two halves climb by `h / 5` and fall by it, one along x and one
+/// along y, so the normals across the crease part by `acos(1 / (1 + 2 (h / 5)^2))`. The sheet
+/// carries a warning with that angle and the place (5, 5, h). A block 10 high whose top is raised
+/// so, by `25 h` of volume, is a solid, and is not told. Under one degree nothing is said; the same crease left as it was
+/// by a later edit is not told again, one made sharper is, and one taken back leaves nothing.
+#[test]
+fn a_sheet_that_an_edit_creases_says_where_and_how_sharply() {
+    let tent = |h: f64| {
+        let mut by = [[0.0; 3]; 9];
+        by[4] = [0.0, 0.0, h];
+        let k = || vec![0.0, 0.0, 0.5, 1.0, 1.0];
+        OffsetField::new([1, 1], [k(), k()], [3, 3], &by).unwrap()
+    };
+    let said = |r: &scx_brep::op::Done<scx_local::NetMoved>, f: FaceId| {
+        let mut all = r.report.warnings.iter().filter_map(|w| match w.kind {
+            WarningKind::FaceCreased { at, angle } => {
+                assert_eq!(w.entity, scx_brep::Entity::Face(f));
+                Some((at.map(Mm::mm), angle.rad()))
+            }
+            _ => None,
+        });
+        let first = all.next();
+        assert!(all.next().is_none(), "one a face");
+        first
+    };
+    let block = with_cx(|cx| scx_make::block(&plain(), [mm(10.0); 3], cx).unwrap());
+    let plate = sheet(flat_plate());
+    let (f, top) = (only_face(&plate), block.faces.top);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for h in [-1.0, 0.5, 1.0, 4.0] {
+            let r = taken(&plate, f, &tent(h), proofs).unwrap();
+            let (at, angle) = said(&r, f).unwrap();
+            let want = scx_num::vector3d::acos(1.0 / (1.0 + 0.08 * h * h));
+            assert!((angle - want).abs() < 1e-9, "{h}: {angle} {want}");
+            assert!(near(at, [5.0, 5.0, h], 1e-9), "{at:?}");
+            // as it was, sharper, and taken back
+            let again = taken(&r.body, f, &tent(0.0), proofs).unwrap();
+            assert_eq!(said(&again, f), None, "{h}");
+            let more = taken(&r.body, f, &tent(h), proofs).unwrap();
+            assert!(said(&more, f).unwrap().1 > angle, "{h}");
+            let back = taken(&r.body, f, &tent(-h), proofs).unwrap();
+            assert_eq!(said(&back, f), None, "{h}");
+            let solid = taken(&block.body, top, &tent(h), proofs).unwrap();
+            assert_eq!(said(&solid, top), None, "{h}");
+            assert!((vol(&solid.body) - (1000.0 + 25.0 * h)).abs() < 1e-6);
+        }
+        let small = taken(&plate, f, &tent(0.01), proofs).unwrap();
+        assert_eq!(said(&small, f), None);
+    }
+}
+
+/// The sheet 1 wide along y, linear both ways over the inner knots `knots`, its section climbing by
+/// `slopes` degrees over successive runs of 1 along x.
+fn strip(knots: &[f64], slopes: &[f64]) -> Brep {
+    let mut pts = vec![[0.0; 3], [0.0, 1.0, 0.0]];
+    let mut z = 0.0;
+    for (x, a) in (1_u32..).zip(slopes) {
+        z += scx_num::fmath::tan(a.to_radians());
+        pts.extend([0.0, 1.0].map(|y| [f64::from(x), y, z]));
+    }
+    let along = [&[0.0; 2], knots, &[1.0; 2]].concat();
+    let along = KnotVector::new(1, along).unwrap();
+    let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(slopes.len() + 1, 2, pts).unwrap();
+    sheet(NurbsSurface::new(along, across, net, None).unwrap())
+}
+
+/// Two knots 5e-10 of the range apart, their lines 1 mm apart on the sheet, are two to an edit: a
+/// crease of 20 degrees it makes on the second, beside an old one of 30 on the first, is told with
+/// its own angle and place; an old one of 30 on the second, that the edit leaves as sharp, is not,
+/// though the first is flat.
+#[test]
+fn a_crease_an_edit_makes_beside_an_old_one_is_told_and_the_old_one_is_not() {
+    let pair = [0.5, 0.5 + 5e-10];
+    let tan = |a: f64| scx_num::fmath::tan(a.to_radians());
+    let said = |b: &Brep, to: [f64; 2]| {
+        let moves = [0.0, 1.0].map(|y| ((3, usize::from(y > 0.5)), [to[0], y, to[1]]));
+        let r = with_cx(|cx| move_face_cvs(b, only_face(b), &moves, cx).unwrap());
+        let all: Vec<_> = r
+            .report
+            .warnings
+            .iter()
+            .filter_map(|w| match w.kind {
+                WarningKind::FaceCreased { at, angle } => Some((at.map(Mm::mm), angle.rad())),
+                _ => None,
+            })
+            .collect();
+        all
+    };
+    let first = strip(&pair, &[0.0, 30.0, 30.0]);
+    let made = said(&first, [3.0, tan(30.0) + tan(50.0)]);
+    assert_eq!(made.len(), 1, "{made:?}");
+    let (at, angle) = made[0];
+    assert!((angle - 20.0_f64.to_radians()).abs() < 1e-9, "{angle}");
+    assert!(near(at, [2.0, 0.0, tan(30.0)], 1e-9), "{at:?}");
+    let second = strip(&pair, &[0.0, 0.0, 30.0]);
+    assert_eq!(said(&second, [3.5, 1.5 * tan(30.0)]), []);
+}
+
+/// The check of a sheet is paid: with the units it takes the edit is made, with one fewer it ends
+/// as out of work, a fold included, and a stop set before ends it as stopped.
+#[test]
+fn the_check_of_a_sheet_is_paid_and_stopped() {
+    let b = sheet(flat_plate());
+    let f = only_face(&b);
+    let run = |by: f64, grant: u64, halt: bool| {
+        let (d, settings) = (doc(), Settings::new().with_budget(grant));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if halt {
+            stop.set();
+        }
+        let to = [by, 10.0 / 3.0, 0.0];
+        move_face_cvs(
+            &b,
+            f,
+            &[((0, 1), to)],
+            &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace),
+        )
+        .map(drop)
+    };
+    for by in [5.0, 40.0] {
+        let whole = run(by, u64::MAX, false);
+        assert_eq!(folds(&whole, f), by > 7.5);
+        let out = |r: &Result<(), LocalError>| {
+            r.as_ref().is_err_and(|e| e.kind() == ErrorKind::Exhausted)
+        };
+        let (mut short, mut enough) = (0_u64, 1_u64 << 40);
+        assert!(out(&run(by, short, false)) && !out(&run(by, enough, false)));
+        while enough - short > 1 {
+            let mid = short + (enough - short) / 2;
+            if out(&run(by, mid, false)) {
+                short = mid;
+            } else {
+                enough = mid;
+            }
+        }
+        assert!(enough > 1, "{enough}");
+        assert_eq!(folds(&run(by, enough, false), f), by > 7.5);
+        assert!(matches!(run(by, u64::MAX, true), Err(LocalError::Stopped)));
+    }
 }

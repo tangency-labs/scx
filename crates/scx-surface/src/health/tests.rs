@@ -2,6 +2,7 @@
 //! Truth tests of [`nurbs_health`]: each flagged net is built so the flaw is a fact of the
 //! surface, checked here from the surface itself, and each healthy one is shown free of it.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -11,9 +12,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use crate::{Surface, Torus};
+use crate::{Short, Surface, Torus};
 
-use super::{Flaw, NET_TOL, internal_pole_of, line_folds, net_turns_back, nurbs_health};
+use super::{
+    CreasePlace, Flaw, NET_TOL, internal_pole_of, line_folds, net_turns_back, nurbs_health,
+    sharpest_crease,
+};
 
 fn clamped(degree: usize, interior: &[f64]) -> KnotVector {
     let mut k = vec![0.0; degree + 1];
@@ -857,6 +861,187 @@ fn crease_across_a_knot_is_flagged_and_herringbone_is_not() {
     assert!(nurbs_health(&straight).is_healthy());
 }
 
+/// The plate of 41 by 41 control points, linear both ways over knots 1/40 apart, the one at
+/// `(i, j)` raised by `h`.
+fn raised(i: usize, j: usize, h: f64) -> NurbsSurface<3> {
+    let inner: Vec<f64> = (1..40).map(|k| f64::from(k) / 40.0).collect();
+    surface(clamped(1, &inner), clamped(1, &inner), |a, b| {
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (a as f64, b as f64);
+        [x, y, if (a, b) == (i, j) { h } else { 0.0 }]
+    })
+}
+
+/// A crease that one point of a large net makes lies between the lines test 4 reads and is found at
+/// the point. The slopes on the two sides are 1 and -1 along one direction, 1 (or -1) along the
+/// other: normals `(-1, -1, 1)` and `(1, -1, 1)`, of cosine 1/3. Each knot looked through and each
+/// place is paid before it is read, so the grant that is just enough gives the same answer and one
+/// fewer ends it.
+#[test]
+fn the_sharpest_crease_is_found_at_the_point_that_makes_it_and_paid_for() {
+    let flat = raised(0, 0, 0.0);
+    let find = |was: &NurbsSurface<3>, now: &NurbsSurface<3>, grant: u64| {
+        let mut budget = Budget::new(grant);
+        let found = sharpest_crease(was, now, &mut budget, &Stop::new());
+        (found, budget.used())
+    };
+    for (i, j) in [(7, 9), (20, 31), (39, 1)] {
+        let s = raised(i, j, 1.0);
+        let (found, used) = find(&flat, &s, u64::MAX);
+        let CreasePlace { at, angle, .. } = found.unwrap().unwrap();
+        #[allow(clippy::cast_precision_loss)]
+        let want = Point3::new(i as f64, j as f64, 1.0);
+        assert!(at.distance(want) < 1e-12, "{at:?}");
+        assert!(
+            (angle - scx_num::vector3d::acos(1.0 / 3.0)).abs() < 1e-12,
+            "{angle}"
+        );
+        // 43 knots along and 43 across, each way, and 39 creases each way read at 41 places
+        assert!(used >= 2 * (2 * 43 + 39 * 41), "{used}");
+        assert_eq!(find(&flat, &s, used).0.unwrap(), found_again(&s, &flat));
+        assert!(matches!(
+            find(&flat, &s, used - 1).0,
+            Err(Short::Exhausted(_))
+        ));
+        assert_eq!(find(&s, &s, u64::MAX).0, Ok(None));
+        let stop = Stop::new();
+        stop.set();
+        let halted = sharpest_crease(&flat, &s, &mut Budget::unlimited(), &stop);
+        assert_eq!(halted, Err(Short::Stopped));
+    }
+}
+
+/// A ridge of two equal peaks, one at each end of the plate: the nearer to the origin is named
+/// whichever way the plate's directions run. A crease as sharp as an old one, elsewhere on the same
+/// knot line, is told.
+#[test]
+fn the_crease_named_does_not_depend_on_the_directions_or_on_an_old_one_beside_it() {
+    let inner: Vec<f64> = (1..10).map(|k| f64::from(k) / 10.0).collect();
+    let plate = |peaks: &[(usize, usize)], back: bool| {
+        surface(clamped(1, &inner), clamped(1, &inner), |i, j| {
+            let (i, j) = if back { (10 - i, 10 - j) } else { (i, j) };
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64, j as f64);
+            [x, y, if peaks.contains(&(i, j)) { 1.0 } else { 0.0 }]
+        })
+    };
+    for back in [false, true] {
+        let flat = plate(&[], back);
+        let two = plate(&[(5, 2), (5, 8)], back);
+        let at = |was| found_again(&two, was).unwrap().at;
+        assert!(at(&flat).distance(Point3::new(5.0, 2.0, 1.0)) < 1e-12);
+        let one = plate(&[(5, 2)], back);
+        assert!(at(&one).distance(Point3::new(5.0, 8.0, 1.0)) < 1e-12);
+    }
+}
+
+/// A strip 1 wide along y, linear both ways over the inner knots `knots`, its section climbing by
+/// `slopes` (radians) over successive runs of 1 along x; run from its other end with `back`.
+fn strip(knots: &[f64], slopes: &[f64], back: bool) -> NurbsSurface<3> {
+    let mut at = vec![[0.0, 0.0]];
+    for (x, a) in (1_u32..).zip(slopes) {
+        let z = at.last().unwrap()[1] + scx_num::fmath::tan(*a);
+        at.push([f64::from(x), z]);
+    }
+    let knots = if back {
+        at.reverse();
+        knots.iter().rev().map(|k| 1.0 - k).collect()
+    } else {
+        knots.to_vec()
+    };
+    surface(clamped(1, &knots), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let y = j as f64;
+        [at[i][0], y, at[i][1]]
+    })
+}
+
+/// Two knots 5e-10 of the range apart whose lines lie 1 mm apart on the sheet are two: a crease of 20
+/// degrees made on the second beside an old one of 30 on the first is told, with its own angle and
+/// place, and an old one of 30 on the second is not told again for the first being flat. Nor are they
+/// one where only the edited surface has the second knot: the old surface is smooth there.
+#[test]
+fn a_crease_is_held_against_the_old_one_on_its_own_knot_alone() {
+    let pair = [0.5, 0.5 + 5e-10];
+    let [flat, up, steep] = [0.0_f64, 30.0, 50.0].map(f64::to_radians);
+    let was = strip(&pair, &[flat, up, up], false);
+    let now = strip(&pair, &[flat, up, steep], false);
+    for old in [&was, &strip(&pair[..1], &[flat, up], false)] {
+        let made = found_again(&now, old).unwrap();
+        assert!(
+            (made.angle - 20.0_f64.to_radians()).abs() < 1e-9,
+            "{made:?}"
+        );
+        assert!(
+            made.at
+                .distance(Point3::new(2.0, 0.0, scx_num::fmath::tan(up)))
+                < 1e-9
+        );
+    }
+    let second = strip(&pair, &[flat, flat, up], false);
+    for s in [&was, &now, &second] {
+        assert_eq!(found_again(s, s), None);
+    }
+}
+
+/// Turns within a rounding of each other, each a little sharper than the last: the place named is the
+/// first of those as sharp as the sharpest, whichever way the sheet runs, and never one that is only
+/// as sharp as its neighbour.
+#[test]
+fn of_turns_that_climb_by_less_than_a_rounding_the_same_one_is_named_both_ways() {
+    let knots = [0.25, 0.5, 0.75];
+    let slopes = [0.0, 0.1, 0.2 + 0.75e-9, 0.3 + 2.25e-9];
+    for back in [false, true] {
+        let flat = strip(&knots, &[0.0; 4], back);
+        let made = found_again(&strip(&knots, &slopes, back), &flat).unwrap();
+        assert!((made.at.x - 2.0).abs() < 1e-12, "{back}: {made:?}");
+        assert!(made.at.y.abs() < 1e-12, "{back}: {made:?}");
+    }
+}
+
+/// A turn under one degree is none (test 4 reads none), so 0.9 degrees made 1.1 is told; 5 made 5.9
+/// is not, and 5 made 6.1 is.
+#[test]
+fn an_old_turn_under_one_degree_counts_as_none() {
+    let bent = |by: f64| strip(&[0.5], &[0.0, by.to_radians()], false);
+    for (old, new, told) in [(0.9, 1.1, true), (5.0, 5.9, false), (5.0, 6.1, true)] {
+        let found = found_again(&bent(new), &bent(old));
+        assert_eq!(found.is_some(), told, "{old} {new}: {found:?}");
+    }
+}
+
+/// A ridge 1 high over two rows of patches, the second row climbing by `c` along it: normals
+/// `(-1, -c, 1)` and `(1, -c, 1)`, of cosine `c^2 / (2 + c^2)`, so 90 degrees on the level and
+/// `acos(1/3)` at `c = 1`. Laid level, the second row is sharper from where it begins, though the
+/// first is as sharp there already from its own side.
+#[test]
+fn a_ridge_made_sharper_beside_one_as_sharp_is_told_from_where_it_begins() {
+    let ridge = |c: f64| {
+        surface(clamped(1, &[0.5]), clamped(1, &[0.5]), |i, j| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64, j as f64);
+            let z = if i == 1 { 1.0 } else { 0.0 };
+            [x, y, z + if j == 2 { c } else { 0.0 }]
+        })
+    };
+    // made to climb, the ridge is no sharper: what is told is the bend across it where the climb
+    // begins, between `(-1, 0, 1)` and `(-1, -1, 1)`
+    let bend = found_again(&ridge(1.0), &ridge(0.0)).unwrap();
+    assert_eq!(bend.axis, ParamAxis::V);
+    assert!((bend.angle - scx_num::vector3d::acos(2.0 / 6.0_f64.sqrt())).abs() < 1e-12);
+    let made = found_again(&ridge(0.0), &ridge(1.0)).unwrap();
+    assert!((made.angle - core::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    assert!(
+        made.at.distance(Point3::new(1.0, 1.0, 1.0)) < 1e-12,
+        "{made:?}"
+    );
+}
+
+/// The sharpest crease of `now` against `was` on no limit.
+fn found_again(now: &NurbsSurface<3>, was: &NurbsSurface<3>) -> Option<CreasePlace> {
+    sharpest_crease(was, now, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
 #[test]
 fn nearly_singular_side_is_flagged_and_a_pole_is_not() {
     // the side u = 0 is 1e-6 long: within the approximation tolerance (half the default
@@ -1029,7 +1214,6 @@ fn sides_parting_slowly_from_a_shared_corner_do_not_overlap_but_coinciding_ones_
 fn sides_meeting_at_both_ends_and_parting_between_do_not_overlap_but_coinciding_ones_do() {
     use scx_curve::Curve;
     use scx_curve::proximity::Overlap;
-    use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     let knots = [
         0.0,

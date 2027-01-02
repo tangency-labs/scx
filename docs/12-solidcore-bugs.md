@@ -11521,3 +11521,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin b30d8bc706, the application's fixes on, run): 40157.116360, called valid. Three sides of the band, its rounded corner among them, run up from 11.5 to the post's top at 20. Pin ad0b97bd24 refused it. With the band's corners sharp, or rounded by 3, both pins are right.
 - scx: refused, `PastOutline`, the band's top named. Until #4654 it gave a body whose top of the band has loops that cross, and said nothing.
 - Row: PF13934. Evidence: scx-local `tests/delete_over_band.rs`.
+
+### `control-point-edit-folds-a-sheet`
+
+- Input: a flat plate from (0, 0) to (10, 10), a cubic spline sheet of 4 by 4 control points; its control point (0, 1) moved by 40 along x.
+- Truth: the plate folds over itself. At v = 1/3 the edit makes `x = 10 u + 160/9 (1 - u)^3`, which runs back from u = 0. It does so for every move past 7.5.
+- solidcore (pin b30d8bc706, read, not run): `surface_cvs::stays_solid` judges only a body that was a closed solid, so a sheet is returned unchecked.
+- scx: refused as `NetRefusal::FaceFolds`. Until #4981 it built the folded sheet without a word.
+- Row: PF14225. Evidence: scx-local `tests/sc_edit_face.rs`.

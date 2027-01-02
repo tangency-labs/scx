@@ -1,5 +1,5 @@
 A control-net edit (rows PF5257 and PF6870, `scx_local::move_face_cvs` and the rest, `cvs/rest.rs`, in
-every mode) asks the check of its result whether a face it moved passes through another; where a
+every mode) asks the check of its result, a solid or a sheet, whether a face it moved passes through another or folds over itself; where a
 question about a moved face, or whether a planar face's loops bounded a region before, is not settled,
 the body stands and owes the question here.
 

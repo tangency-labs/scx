@@ -183251,3 +183251,26 @@ band's rounded ones. The closure never read the band's top again, so its loops c
 - sampled: none. retries: none. splits: none. slow-downs: none known; the product is charged by the square of its side's points, on sheets that were refused before.
 - A test held the old refusal (`a_twisted_rim_of_unequal_end_weights_is_refused`). Its sheet is the saddle of the test beside it, drawn at another speed, and is held to that one's volume now.
 - Tests: `scx-offset/tests/thicken_unlike_weights.rs`, `thicken_round_patch.rs` (a spline rim), `thicken_spline.rs` (the saddle), and those of `level` and `ruled` in `spline_rim.rs`.
+
+## PF14225 as built (2027-01-02), issue #4981: a control-point edit of a sheet is checked, and a crease is told
+
+- **Cause.** `cvs/rest.rs` asked the check of an edit's result only where the body held a solid, as the pin's `stays_solid` does. A sheet came back unasked.
+  A crease was passed over, as one of the pin's `KINKS`.
+- **Cure.** `stays_sound` asks the same questions of every body and refuses by the same names (`FaceFolds`, `FacesCross`, `EdgeCrossed`, `Unsound`). It serves
+  `field_face`, `move_face_cvs`, `move_face_net`, `rebuild_face` and `edit_faces`, which share the splice, and the fairing of a face, which calls `move_face_cvs`.
+  A body that had a fault before is not judged, as before, but for a fold on a face that had none itself: that is refused, on a solid too.
+- **Crease.** `WarningKind::FaceCreased { at, angle }`, one for each face of an open body the edit creased, at the sharpest place read. A solid is not told: a cylinder's exact net
+  has a full knot at each quarter turn, and 14 of 18 single points of its wall, moved out by a tenth, crease it there. Nor is a refit, creased only at degree 1, which is asked for. It is said where the
+  two normals part by more than one degree, and by more than one degree over what the face had at that place before, where a turn under one degree counts as none
+  (0.9 made 1.1 is told). A knot is the old one only as the same number: an edit keeps the old knots bit for bit, so one close beside an old one is the edit's own.
+  Of places within 1e-9 radians of the sharpest the least by x, y, z is named, whichever way the net runs. `scx_surface::sharpest_crease` reads
+  each full knot at the Greville abscissa of every control point across it; the surface check's own test reads five lines of a large net and can pass
+  between them. It is a reading, not a proof: no warning is no assurance.
+- **Left.** An edit that turns two faces of a sheet against each other along their shared edge is not told, nor one that creases a
+  closed face at its seam. A single face that passes through itself is
+  refused where the check finds it; that was not tried.
+- pin-shape: none. sampled: a question the check leaves open on a sheet is owed as on a solid (`EditPairs`). retries: none. slow-downs: an edit of a sheet now pays
+  for the check of its result, and for a second one, of the body before, where there is a fault; a limit that just sufficed for a sheet can run short.
+- **Measured.** 2,160 moves of one control point on four sheets, each against the full check of a sheet made from the moved net: 1,959 built, none with a finding; 201 refused,
+  each with one. On 60 of the built ones the check leaves open whether the face folds: they owe `EditPairs`.
+- Tests: scx-local `sc_edit_face.rs` (five), scx-surface `health/tests.rs` (six).

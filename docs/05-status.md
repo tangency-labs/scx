@@ -1115,7 +1115,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the crossing search of `scx_check::faces_cross` settled on every pair of the edited body with a face the edit touched, after which the edit is proved to have added no crossing.
 - Pin method: `solidcore::topology::brep::local_operation::refuse_unsound` (`solidcore-offset/src/topology/brep/local_operation.rs:3063`)
-- Sites: 7: `scx-blend/src/groove_tip/host.rs (option_f)`, `scx-local/src/cvs/rest.rs (loops_hold)`, `scx-local/src/cvs/rest.rs (stays_solid)`, `scx-local/src/engulfed.rs (owed)`, `scx-offset/src/join.rs (owe_open)`, `scx-offset/src/shells_meet.rs (stand_clear)`, `scx-offset/src/shells_meet.rs (parted)`
+- Sites: 7: `scx-blend/src/groove_tip/host.rs (option_f)`, `scx-local/src/cvs/rest.rs (loops_hold)`, `scx-local/src/cvs/rest.rs (stays_sound)`, `scx-local/src/engulfed.rs (owed)`, `scx-offset/src/join.rs (owe_open)`, `scx-offset/src/shells_meet.rs (stand_clear)`, `scx-offset/src/shells_meet.rs (parted)`
 - Cases: none
 
 ### `WedgeKept`
