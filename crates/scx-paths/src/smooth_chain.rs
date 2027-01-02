@@ -120,11 +120,11 @@ mod tests {
     fn a_circle_s_points_and_tangents_give_the_circle() {
         let turn = |i: u32| sin_cos(f64::from(i) * core::f64::consts::FRAC_PI_4);
         let points: Vec<Point3> = (0..=8)
-            .map(|i| turn(i))
+            .map(turn)
             .map(|(s, c)| Point3::new(10.0 * c, 10.0 * s, 2.0))
             .collect();
         let ways: Vec<Vec3> = (0..=8)
-            .map(|i| turn(i))
+            .map(turn)
             .map(|(s, c)| Vec3::new(-7.0 * s, 7.0 * c, 0.0))
             .collect();
         for arms in ARMS {
