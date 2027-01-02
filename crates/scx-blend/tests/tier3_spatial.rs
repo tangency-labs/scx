@@ -15,10 +15,10 @@ use scx_algo::spatial::{
 };
 use scx_blend::tier3::gear1::point_to_segment_distance;
 use scx_blend::tier3::{
-    Gear1Flag, Gear1Verdict, PlanVerdict, UnreadFact, UnreadReason, build_tier3_scene, check_gear1,
-    diagnose_tier3,
+    FootprintRange, Gear1Flag, Gear1Verdict, PlanVerdict, UndecidedReason, UnreadFact,
+    UnreadReason, build_tier3_scene, check_gear1, diagnose_tier3,
 };
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size};
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, InsertError, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -32,7 +32,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, LawRound, LeadIn, Measure, Section, SmoothOrder};
 
 fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -59,6 +59,15 @@ fn double_turn() -> Affine {
     r2 * r1
 }
 
+struct SkippingExecutor;
+impl Executor for SkippingExecutor {
+    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+        for i in 1..n {
+            f(i);
+        }
+    }
+}
+
 fn edge_near(body: &Brep, target: Point3, tol: f64) -> EdgeId {
     let mut best: Option<(EdgeId, f64)> = None;
     for e in body.edges() {
@@ -71,7 +80,7 @@ fn edge_near(body: &Brep, target: Point3, tol: f64) -> EdgeId {
             best = Some((e.id(), d));
         }
     }
-    best.expect("expected edge near target point").0
+    best.unwrap().0
 }
 
 fn point_to_triangle_distance(p: Point3, a: Point3, b: Point3, c: Point3) -> f64 {
@@ -122,8 +131,8 @@ fn point_to_triangle_distance(p: Point3, a: Point3, b: Point3, c: Point3) -> f64
 fn polygon_extrude(pts: &[Point2], height: f64) -> Brep {
     let segs: Vec<Segment> = (0..pts.len())
         .map(|i| Segment::Line {
-            start: pts[i],
-            end: pts[(i + 1) % pts.len()],
+            start: *pts.get(i).unwrap(),
+            end: *pts.get((i + 1) % pts.len()).unwrap(),
         })
         .collect();
     let reg = Region::new(segs, Vec::new(), Document::default().resolution()).unwrap();
@@ -231,7 +240,7 @@ fn certified_nurbs_hull_proxy_bounds_enclose_surface() {
     let nurbs_fids: Vec<_> = body
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert!(
         !nurbs_fids.is_empty(),
@@ -843,14 +852,6 @@ fn review_pt7_pt8_pt9_executor_budget_and_unread_facts() {
     );
 
     // Point 7: Executor skipping items must fail explicitly inside diagnose_tier3 (not return 0 candidates).
-    struct SkippingExecutor;
-    impl Executor for SkippingExecutor {
-        fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
-            for i in 1..n {
-                f(i);
-            }
-        }
-    }
     let narrow = under(Proofs::Prove, |cx| {
         block(
             &Frame::WORLD,
@@ -1493,7 +1494,7 @@ fn review_pass2_pt4_spline_copy_narrowing_strip_normal_plane() {
         .body
     });
     // Rewrite every planar face of the narrowing strip as its NURBS image.
-    let face_ids: Vec<_> = plain.faces().map(|f| f.id()).collect();
+    let face_ids: Vec<_> = plain.faces().map(scx_brep::Face::id).collect();
     let mut spline_body = plain;
     for fid in face_ids {
         spline_body = crate::plan::as_nurbs(&spline_body, fid);
@@ -2747,6 +2748,834 @@ fn review_pass5_pt2_curved_arc_outward_leaning_end_catches_shaft() {
                     diag.refined
                 );
             }
+        }
+    }
+}
+
+/// Pass-6 Review Point 1: In-face (geodesic) edge curvature check.
+/// - Cylinder `R = 3, H = 20`, top rim: `r = 3.9` and `r = 4.0` MUST flag `TightEdgeCurvature`
+///   and NOT return `Clear` or `ProvedClear`; `r = 3.0` (exact dome) stays allowed (`Clear`).
+/// - Blind hole floor edge `R = 3`, `r = 4.0`: MUST flag `TightEdgeCurvature`.
+/// - Plate corner `R = 3` picked alone, `r = 4.0`: MUST flag `TightEdgeCurvature`.
+#[test]
+fn review_pass6_pt1_in_face_edge_curvature_cylinder_hole_and_corner() {
+    let rot = double_turn();
+
+    // 1. Cylinder R=3, H=20, whole top rim.
+    let cyl = under(Proofs::Prove, |cx| {
+        cylinder(
+            &Frame::WORLD,
+            Length::from_mm(3.0),
+            Length::from_mm(20.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let cyl_turned = transform_body(&cyl, &rot);
+    for (label, b, xform) in [("axis", &cyl, None), ("turned", &cyl_turned, Some(&rot))] {
+        let top_rim: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                if let EdgeShape::Curve { curve, interval } = e.shape() {
+                    let p = curve.point(interval.mid());
+                    let local_p = xform.map_or(p, |xf| xf.inverse().unwrap().apply(p));
+                    (local_p.z - 20.0).abs() < 0.2
+                } else {
+                    false
+                }
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert!(!top_rim.is_empty());
+
+        // Exact dome r = 3.0 stays Clear.
+        let dome_asks = vec![BlendAsk {
+            edges: top_rim.clone(),
+            size: Size::Radius(Length::from_mm(3.0)),
+            section: Section::Circle,
+        }];
+        let dome_diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(b, &dome_asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            dome_diag.gear1.is_clear(),
+            "cyl/{label}: dome r=3.0 on R=3 cylinder must stay Clear, got {:?}",
+            dome_diag.gear1
+        );
+
+        // r = 3.9 and r = 4.0 must flag TightEdgeCurvature and NOT return ProvedClear.
+        for r in [3.9, 4.0] {
+            let asks = vec![BlendAsk {
+                edges: top_rim.clone(),
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            }];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let diag =
+                    under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+                assert!(
+                    !diag.gear1.is_clear(),
+                    "cyl/{label}/r={r}/{proofs:?}: must not clear Gear 1"
+                );
+                assert!(
+                    diag.gear1
+                        .flags()
+                        .iter()
+                        .any(|f| matches!(f, Gear1Flag::TightEdgeCurvature { .. })),
+                    "cyl/{label}/r={r}/{proofs:?}: expected TightEdgeCurvature flag, got {:?}",
+                    diag.gear1.flags()
+                );
+                assert_ne!(
+                    diag.refined.verdict,
+                    PlanVerdict::ProvedClear,
+                    "cyl/{label}/r={r}/{proofs:?}: must not return ProvedClear"
+                );
+            }
+        }
+    }
+
+    // 2. Blind hole floor edge R=3, r=4.0.
+    let blind_hole = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(40.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let hole_f = Frame::from_axes(Point3::new(20.0, 20.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let hole = cylinder(&hole_f, Length::from_mm(3.0), Length::from_mm(15.0), cx)
+            .unwrap()
+            .body;
+        boolean(&base, &hole, BooleanOp::Subtract, cx).unwrap().body
+    });
+    let bh_turned = transform_body(&blind_hole, &rot);
+    for (label, b, xform) in [
+        ("axis", &blind_hole, None),
+        ("turned", &bh_turned, Some(&rot)),
+    ] {
+        let floor_edges: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                if let EdgeShape::Curve { curve, interval } = e.shape() {
+                    let p = curve.point(interval.mid());
+                    let lp = xform.map_or(p, |xf| xf.inverse().unwrap().apply(p));
+                    (lp.z - 10.0).abs() < 0.2
+                        && ((lp.x - 20.0).hypot(lp.y - 20.0) - 3.0).abs() < 0.2
+                } else {
+                    false
+                }
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert!(!floor_edges.is_empty());
+        let asks = vec![BlendAsk {
+            edges: floor_edges,
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            !diag.gear1.is_clear() && diag.refined.verdict != PlanVerdict::ProvedClear,
+            "blind_hole/{label}: R=3 floor r=4 must not be Clear/ProvedClear, got {:?}",
+            diag.refined
+        );
+        assert!(
+            diag.gear1
+                .flags()
+                .iter()
+                .any(|f| matches!(f, Gear1Flag::TightEdgeCurvature { .. }))
+        );
+    }
+
+    // 3. Plate corner R=3 picked alone, r=4.0.
+    let corner_plate = under(Proofs::Prove, |cx| {
+        let segs = vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(37.0, 0.0)),
+            Segment::Arc {
+                centre: Point2::new(37.0, 3.0),
+                start: Point2::new(37.0, 0.0),
+                end: Point2::new(40.0, 3.0),
+                sense: Sense::Forward,
+            },
+            Segment::line(Point2::new(40.0, 3.0), Point2::new(40.0, 30.0)),
+            Segment::line(Point2::new(40.0, 30.0), Point2::new(0.0, 30.0)),
+            Segment::line(Point2::new(0.0, 30.0), Point2::new(0.0, 0.0)),
+        ];
+        let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(12.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let cp_turned = transform_body(&corner_plate, &rot);
+    let c45 = 3.0 * (PI / 4.0).cos();
+    let corner_mid = Point3::new(37.0 + c45, 3.0 - c45, 12.0);
+    for (label, b, pt) in [
+        ("axis", &corner_plate, corner_mid),
+        ("turned", &cp_turned, rot.apply(corner_mid)),
+    ] {
+        let edge = edge_near(b, pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            !diag.gear1.is_clear() && diag.refined.verdict != PlanVerdict::ProvedClear,
+            "corner/{label}: lone R=3 corner r=4 must not be Clear/ProvedClear, got {:?}",
+            diag.refined
+        );
+        assert!(
+            diag.gear1
+                .flags()
+                .iter()
+                .any(|f| matches!(f, Gear1Flag::TightEdgeCurvature { .. }))
+        );
+    }
+}
+
+/// Pass-6 Review Point 2: Tube `R_outer = 10, R_bore = 8, H = 10`, each rim split into two
+/// half-circles, all 4 top edges rounded with `r = 1.5` (`3` on a `2`-wide wall). Bore seams
+/// rotated `0°`, `45°`, and `90°` relative to outer seams MUST all detect colliding ribs (never
+/// dropping collisions due to midpoint direction comparison).
+#[test]
+fn review_pass6_pt2_seam_rotated_tube_colliding_ribs() {
+    for deg in [0.0_f64, 45.0, 90.0] {
+        let ang = deg.to_radians();
+        let tube = under(Proofs::Prove, |cx| {
+            let outer = vec![
+                Segment::Arc {
+                    centre: Point2::ORIGIN,
+                    start: Point2::new(10.0, 0.0),
+                    end: Point2::new(-10.0, 0.0),
+                    sense: Sense::Forward,
+                },
+                Segment::Arc {
+                    centre: Point2::ORIGIN,
+                    start: Point2::new(-10.0, 0.0),
+                    end: Point2::new(10.0, 0.0),
+                    sense: Sense::Forward,
+                },
+            ];
+            let p0 = Point2::new(8.0 * ang.cos(), 8.0 * ang.sin());
+            let p1 = Point2::new(-8.0 * ang.cos(), -8.0 * ang.sin());
+            let bore = vec![
+                Segment::Arc {
+                    centre: Point2::ORIGIN,
+                    start: p0,
+                    end: p1,
+                    sense: Sense::Reversed,
+                },
+                Segment::Arc {
+                    centre: Point2::ORIGIN,
+                    start: p1,
+                    end: p0,
+                    sense: Sense::Reversed,
+                },
+            ];
+            let reg = Region::new(outer, vec![bore], cx.doc.resolution()).unwrap();
+            extrude(
+                &reg,
+                &Frame::WORLD,
+                Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+
+        let top_edges: Vec<EdgeId> = tube
+            .edges()
+            .filter(|e| {
+                if let EdgeShape::Curve { curve, interval } = e.shape() {
+                    (curve.point(interval.mid()).z - 10.0).abs() < 0.2
+                } else {
+                    false
+                }
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(
+            top_edges.len(),
+            4,
+            "deg={deg}: expected 4 top half-circle edges"
+        );
+
+        let asks = vec![BlendAsk {
+            edges: top_edges,
+            size: Size::Radius(Length::from_mm(1.5)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(&tube, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(!diag.gear1.is_clear(), "deg={deg}: must escalate");
+        assert_eq!(
+            diag.refined.verdict,
+            PlanVerdict::EventsFound,
+            "deg={deg}: expected EventsFound, got {:?}",
+            diag.refined
+        );
+        assert!(
+            !diag.refined.colliding_ribs.is_empty(),
+            "deg={deg}: expected colliding_ribs across 2-wide tube wall, got {:?}",
+            diag.refined
+        );
+        assert!(
+            diag.refined.smooth_slivers.is_empty(),
+            "deg={deg}: must not emit spurious smooth_slivers, got {:?}",
+            diag.refined.smooth_slivers
+        );
+    }
+}
+
+/// Pass-6 Review Point 5: Non-analytic curved NURBS support faces must NEVER be proved
+/// curvature-fold-free from 5 sample stations (`UnprovedSupportFold` -> `Undecided`), while
+/// provably planar NURBS copies of flat faces stay `Clear`.
+#[test]
+fn review_pass6_pt5_curved_nurbs_support_not_proved_clear() {
+    // Curved NURBS support (nurbs_twin of cylinder R=10, H=20, top edge r=2).
+    let cyl = under(Proofs::Prove, |cx| {
+        cylinder(
+            &Frame::WORLD,
+            Length::from_mm(10.0),
+            Length::from_mm(20.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let nurbs_cyl = scx_bodyq::nurbs_twin(&cyl, &[]).unwrap().body;
+    let top_rim: Vec<EdgeId> = nurbs_cyl
+        .edges()
+        .filter(|e| {
+            if let EdgeShape::Curve { curve, interval } = e.shape() {
+                (curve.point(interval.mid()).z - 20.0).abs() < 0.2
+            } else {
+                false
+            }
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(!top_rim.is_empty());
+    let asks = vec![BlendAsk {
+        edges: top_rim,
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&nurbs_cyl, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag.gear1.is_clear(),
+        "curved NURBS support must not claim Gear1Verdict::Clear from 5 samples"
+    );
+    assert!(
+        diag.gear1
+            .flags()
+            .iter()
+            .any(|f| matches!(f, Gear1Flag::UnprovedSupportFold { .. })),
+        "expected UnprovedSupportFold flag on curved NURBS support, got {:?}",
+        diag.gear1.flags()
+    );
+    assert_ne!(diag.refined.verdict, PlanVerdict::ProvedClear);
+    assert!(
+        diag.refined
+            .undecided
+            .iter()
+            .any(|u| u.reason == UndecidedReason::UnprovedSupportFold)
+    );
+
+    // Provably planar NURBS copy of a plain block stays Clear!
+    let plain_box = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let nurbs_box = scx_bodyq::nurbs_twin(&plain_box, &[]).unwrap().body;
+    let e_box = edge_near(&nurbs_box, Point3::new(15.0, 0.0, 20.0), 0.2);
+    let box_asks = vec![BlendAsk {
+        edges: vec![e_box],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let box_diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&nurbs_box, &box_asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        box_diag.gear1.is_clear(),
+        "planar NURBS block should still prove fold-free and Clear, got {:?}",
+        box_diag.gear1
+    );
+}
+
+/// Pass-6 Review Point 6: Rounded-corner plate `100 x 60 x 10` (`R = 10`) escalated by a nearby
+/// hole MUST NOT emit false `smooth_slivers` on the 8 smooth rounded-corner neighbors.
+#[test]
+fn review_pass6_pt6_rounded_corner_plate_no_false_slivers_when_escalated() {
+    let outer = vec![
+        Segment::line(Point2::new(10.0, 0.0), Point2::new(90.0, 0.0)),
+        Segment::Arc {
+            centre: Point2::new(90.0, 10.0),
+            start: Point2::new(90.0, 0.0),
+            end: Point2::new(100.0, 10.0),
+            sense: Sense::Forward,
+        },
+        Segment::line(Point2::new(100.0, 10.0), Point2::new(100.0, 50.0)),
+        Segment::Arc {
+            centre: Point2::new(90.0, 50.0),
+            start: Point2::new(100.0, 50.0),
+            end: Point2::new(90.0, 60.0),
+            sense: Sense::Forward,
+        },
+        Segment::line(Point2::new(90.0, 60.0), Point2::new(10.0, 60.0)),
+        Segment::Arc {
+            centre: Point2::new(10.0, 50.0),
+            start: Point2::new(10.0, 60.0),
+            end: Point2::new(0.0, 50.0),
+            sense: Sense::Forward,
+        },
+        Segment::line(Point2::new(0.0, 50.0), Point2::new(0.0, 10.0)),
+        Segment::Arc {
+            centre: Point2::new(10.0, 10.0),
+            start: Point2::new(0.0, 10.0),
+            end: Point2::new(10.0, 0.0),
+            sense: Sense::Forward,
+        },
+    ];
+    let plate_with_close_hole = under(Proofs::Prove, |cx| {
+        // Hole at (50, 3) radius 1.5 -> within r=4 of front top edge y=0, forcing escalation.
+        let holes = vec![vec![Segment::circle(
+            Point2::new(50.0, 3.0),
+            1.5,
+            Sense::Reversed,
+        )]];
+        let reg = Region::new(outer, holes, cx.doc.resolution()).unwrap();
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let c45 = 10.0 * (PI / 4.0).cos();
+    let rim_mids = [
+        Point3::new(50.0, 0.0, 10.0),
+        Point3::new(90.0 + c45, 10.0 - c45, 10.0),
+        Point3::new(100.0, 30.0, 10.0),
+        Point3::new(90.0 + c45, 50.0 + c45, 10.0),
+        Point3::new(50.0, 60.0, 10.0),
+        Point3::new(10.0 - c45, 50.0 + c45, 10.0),
+        Point3::new(0.0, 30.0, 10.0),
+        Point3::new(10.0 - c45, 10.0 - c45, 10.0),
+    ];
+    let picked: Vec<EdgeId> = rim_mids
+        .iter()
+        .map(|&p| edge_near(&plate_with_close_hole, p, 0.2))
+        .collect();
+    let asks = vec![BlendAsk {
+        edges: picked,
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&plate_with_close_hole, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(!diag.gear1.is_clear());
+    assert!(
+        diag.refined.smooth_slivers.is_empty(),
+        "rounded-corner plate must not emit false smooth_slivers on corner neighbors, got {:?}",
+        diag.refined.smooth_slivers
+    );
+}
+
+/// Pass-6 Review Point 7: Tapered wall `5` high at one end and `10` at the other, `r = 5`.
+/// Must NOT be reported as a fully collapsed face (`max_remaining_width == 0`) when `5 mm`
+/// remain at the tall end.
+#[test]
+fn review_pass6_pt7_tapered_wall_collapsed_at_one_end_only() {
+    let wall = under(Proofs::Prove, |cx| {
+        let segs = vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)),
+            Segment::line(Point2::new(100.0, 0.0), Point2::new(100.0, 10.0)),
+            Segment::line(Point2::new(100.0, 10.0), Point2::new(0.0, 5.0)),
+            Segment::line(Point2::new(0.0, 5.0), Point2::new(0.0, 0.0)),
+        ];
+        let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+        let f = Frame::from_axes(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        extrude(
+            &reg,
+            &f,
+            Span::new(Length::from_mm(0.0), Length::from_mm(30.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    // Top sloping edge on front face (y=0, x=50, z=7.5 in the extruded frame).
+    let edge = edge_near(&wall, Point3::new(50.0, 0.0, -7.5), 16.0);
+    // Find exact sloping edge spanning height 5 -> 10 on one side face.
+    let sloping = wall
+        .edges()
+        .find(|e| {
+            if let EdgeShape::Curve { curve, interval } = e.shape() {
+                let p0 = curve.point(interval.min());
+                let p1 = curve.point(interval.max());
+                let dz = (p1.z - p0.z).abs();
+                let dx = (p1.x - p0.x).abs();
+                dx > 90.0 && (dz - 5.0).abs() < 0.2
+            } else {
+                false
+            }
+        })
+        .map_or(edge, scx_brep::Edge::id);
+
+    let asks = vec![BlendAsk {
+        edges: vec![sloping],
+        size: Size::Radius(Length::from_mm(5.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&wall, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        diag.refined.collapsed_faces.is_empty(),
+        "wall 5 high at one end and 10 at the other must not emit CollapsedFaceEvent, got {:?}",
+        diag.refined.collapsed_faces
+    );
+}
+
+/// Pass-6 Review Point 8: Variable-radius `EdgeLaw` (`1 -> 8` along `100 mm`) with a blind shaft
+/// at `x = 3..5, y = 2..3, z <= 8` (`2 mm` under top; local `r <= 1.35`). Local evaluation must
+/// NOT report confirmed obstructions from global `r_eff_max = 8` (and proves the shaft clear!).
+#[test]
+fn review_pass6_pt8_variable_radius_local_evaluation() {
+    let body_axis = under(Proofs::Prove, |cx| {
+        let plate = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(100.0),
+                Length::from_mm(30.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let sf = Frame::from_axes(Point3::new(3.0, 2.0, -2.0), Vec3::X, Vec3::Z).unwrap();
+        let shaft = block(
+            &sf,
+            [
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&plate, &shaft, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let rot = double_turn();
+    let body_turned = transform_body(&body_axis, &rot);
+
+    for (label, b, xform) in [
+        ("axis", &body_axis, None),
+        ("turned", &body_turned, Some(&rot)),
+    ] {
+        let mid_pt = xform.map_or(Point3::new(50.0, 0.0, 10.0), |xf| {
+            xf.apply(Point3::new(50.0, 0.0, 10.0))
+        });
+        let edge = edge_near(b, mid_pt, 0.2);
+        let p_small = xform.map_or(Point3::new(0.0, 0.0, 10.0), |xf| {
+            xf.apply(Point3::new(0.0, 0.0, 10.0))
+        });
+        let [v0, v1] = b.edge(edge).unwrap().ends();
+        let from_v = if b.vertex(v0).unwrap().point().distance(p_small)
+            <= b.vertex(v1).unwrap().point().distance(p_small)
+        {
+            v0
+        } else {
+            v1
+        };
+        let law = EdgeLaw::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &[Length::from_mm(1.0), Length::from_mm(8.0)],
+            from_v,
+        )
+        .unwrap();
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::law(law),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let diag = under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+            assert!(
+                diag.refined.foreign_obstructions.is_empty(),
+                "{label}/{proofs:?}: variable-R 1->8 must NOT confirm obstruction on shaft at x=3..5, got {:?}",
+                diag.refined.foreign_obstructions
+            );
+            assert_eq!(
+                diag.refined.verdict,
+                PlanVerdict::ProvedClear,
+                "{label}/{proofs:?}: local de Casteljau re-clip should prove shaft clear, got {:?}",
+                diag.refined
+            );
+        }
+    }
+}
+
+/// Pass-6 Review Point 9 + `CodeRabbit` `footprint.rs:45, 133, 169, 175`:
+/// - Very sharp `2.29°` wedge (`0.04 rad`, `r = 1`, true setback `~50 mm`) with a slot at `30 mm`
+///   must NOT be capped at `20 mm` or return `Clear`/`ProvedClear`.
+/// - `LeadIn` flare applies to `Size::Touches` only (not `Size::Radius`).
+/// - `Measure::ChordWidth` `EdgeLaw` converts chord width to ball radius.
+#[test]
+fn review_pass6_pt9_sharp_wedge_and_footprint_laws() {
+    // 1. Footprint unit checks for sharp angle, LeadIn gating, and ChordWidth EdgeLaw.
+    let theta = 2.29_f64.to_radians(); // ~0.04 rad -> setback ~ 1 / tan(0.02) ~ 50.0 mm
+    let dummy_box = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(10.0),
+                Length::from_mm(10.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let dummy_edge = dummy_box.edges().next().unwrap().id();
+    let dummy_v = dummy_box.edge(dummy_edge).unwrap().ends()[0];
+
+    let sharp_ask = BlendAsk {
+        edges: vec![dummy_edge],
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Circle,
+    };
+    let sharp_fp = FootprintRange::from_ask(&sharp_ask, theta);
+    assert!(
+        sharp_fp.setback_reach > 49.0 && sharp_fp.setback_reach < 51.0,
+        "expected ~50 mm setback at 2.29°, got {}",
+        sharp_fp.setback_reach
+    );
+
+    let lead_section = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::LeadIn(LeadIn::USUAL),
+    };
+    let rad_lead = FootprintRange::from_ask(
+        &BlendAsk {
+            edges: vec![dummy_edge],
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: lead_section,
+        },
+        0.5 * PI,
+    );
+    assert!(
+        (rad_lead.flare_factor - 1.0).abs() < 1.0e-12 && (rad_lead.r_eff_max - 2.0).abs() < 1.0e-12,
+        "Size::Radius must not apply LeadIn flare, got {rad_lead:?}"
+    );
+    let touch_lead = FootprintRange::from_ask(
+        &BlendAsk {
+            edges: vec![dummy_edge],
+            size: Size::Touches(Length::from_mm(2.0)),
+            section: lead_section,
+        },
+        0.5 * PI,
+    );
+    assert!(
+        touch_lead.flare_factor > 1.5 && touch_lead.r_eff_max > 3.0,
+        "Size::Touches must apply LeadIn flare, got {touch_lead:?}"
+    );
+
+    let chord_law = EdgeLaw::new(
+        Measure::ChordWidth,
+        LawRound::CrossSection,
+        &[Length::from_mm(4.0), Length::from_mm(4.0)],
+        dummy_v,
+    )
+    .unwrap();
+    let chord_fp = FootprintRange::from_ask(
+        &BlendAsk {
+            edges: vec![dummy_edge],
+            size: Size::law(chord_law),
+            section: Section::Circle,
+        },
+        0.5 * PI,
+    );
+    let expected_r = 0.5 * 4.0 / (0.25 * PI).cos(); // 2 * sqrt(2) ~ 2.8284
+    assert!(
+        (chord_fp.r_eff_max - expected_r).abs() < 1.0e-9,
+        "Measure::ChordWidth EdgeLaw must convert to radius {expected_r}, got {}",
+        chord_fp.r_eff_max
+    );
+
+    // 2. Geometric 2.29° wedge (`tan(theta) = 0.04`) with a slot at x = 30..35: r = 1 has setback ~50
+    //    so it reaches right across the slot at 30 mm (must escalate and NOT return ProvedClear!).
+    let wedge_with_slot = under(Proofs::Prove, |cx| {
+        let len = 80.0;
+        let h_far = len * theta.tan(); // ~3.2 mm at x = 80
+        let segs = vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(len, 0.0)),
+            Segment::line(Point2::new(len, 0.0), Point2::new(len, h_far)),
+            Segment::line(Point2::new(len, h_far), Point2::new(0.0, 0.0)),
+        ];
+        let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+        let wedge = extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(40.0)),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let sf = Frame::from_axes(Point3::new(30.0, -2.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let slot = block(
+            &sf,
+            [
+                Length::from_mm(5.0),
+                Length::from_mm(10.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&wedge, &slot, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let sharp_edge = edge_near(&wedge_with_slot, Point3::new(0.0, 0.0, 20.0), 0.2);
+    let asks = vec![BlendAsk {
+        edges: vec![sharp_edge],
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&wedge_with_slot, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag.gear1.is_clear() && diag.refined.verdict != PlanVerdict::ProvedClear,
+        "2.29° sharp wedge with slot at 30 mm (setback ~50 mm) must not return Clear/ProvedClear, got {:?}",
+        diag.refined
+    );
+}
+
+/// Pass-6 Review Point 10: Bare `R = 120` arc plate (no shaft) must remain `Clear` / `ProvedClear`
+/// across arbitrary 3D rotations and translations (never degrading to `Undecided` when turned).
+#[test]
+fn review_pass6_pt10_bare_r120_arc_plate_rotation_invariant() {
+    let a40 = 40.0_f64.to_radians();
+    let p_arc_end = Point2::new(120.0 * a40.cos(), 120.0 * a40.sin());
+    let plain_arc = under(Proofs::Prove, |cx| {
+        let segs = vec![
+            Segment::Arc {
+                centre: Point2::ORIGIN,
+                start: Point2::new(120.0, 0.0),
+                end: p_arc_end,
+                sense: Sense::Forward,
+            },
+            Segment::line(p_arc_end, Point2::ORIGIN),
+            Segment::line(Point2::ORIGIN, Point2::new(0.0, -60.0)),
+            Segment::line(Point2::new(0.0, -60.0), Point2::new(100.0, -60.0)),
+            Segment::line(Point2::new(100.0, -60.0), Point2::new(120.0, 0.0)),
+        ];
+        let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let a20 = 20.0_f64.to_radians();
+    let arc_mid = Point3::new(120.0 * a20.cos(), 120.0 * a20.sin(), 10.0);
+
+    let turns = [
+        ("identity", Affine::IDENTITY),
+        ("double_turn", double_turn()),
+        (
+            "tilted_45_30",
+            Affine::rotation(Point3::new(3.0, 7.0, 11.0), Vec3::new(0.8, 0.6, 0.0), 0.785).unwrap()
+                * Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.523).unwrap(),
+        ),
+        (
+            "steep_90_60",
+            Affine::rotation(
+                Point3::new(-10.0, 20.0, -5.0),
+                Vec3::new(0.3, 0.5, 0.8),
+                1.37,
+            )
+            .unwrap(),
+        ),
+    ];
+
+    for (label, xf) in turns {
+        let body = transform_body(&plain_arc, &xf);
+        let edge = edge_near(&body, xf.apply(arc_mid), 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(6.0)),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let diag = under(proofs, |cx| {
+                diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            assert!(
+                diag.gear1.is_clear(),
+                "{label}/{proofs:?}: bare R=120 plate must clear Gear 1 in every pose, got {:?}",
+                diag.gear1
+            );
+            assert_eq!(
+                diag.refined.verdict,
+                PlanVerdict::ProvedClear,
+                "{label}/{proofs:?}: bare R=120 plate must return ProvedClear in every pose"
+            );
         }
     }
 }

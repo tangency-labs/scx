@@ -10,7 +10,7 @@ use core::f64::consts::PI;
 
 use scx_brep::FaceId;
 use scx_num::fmath;
-use scx_surface::blend::{Fullness, Section};
+use scx_surface::blend::{Fullness, Measure, Section};
 
 use crate::{BlendAsk, Chamfer, EdgeLaw, Size};
 
@@ -21,8 +21,8 @@ pub struct FootprintRange {
     pub base_min: f64,
     /// Maximum base rolling radius (or chamfer setback) along the edge.
     pub base_max: f64,
-    /// Section rail reach multiplier (`1.0` for rolling-sphere sections including circular,
-    /// `EqualArea`, `Unimodal`, and `MiddleRadius`; `1.0 + 0.91 * L` for `Fullness::LeadIn(L)`).
+    /// Section rail reach multiplier (`1.0` for rolling-sphere sections and `Size::Radius`;
+    /// `1.0 + 0.91 * L` for `Size::Touches` with `Fullness::LeadIn(L)`).
     pub flare_factor: f64,
     /// Minimum effective footprint radius `base_min * flare_factor`.
     pub r_eff_min: f64,
@@ -40,7 +40,7 @@ impl FootprintRange {
     #[must_use]
     pub fn from_ask(ask: &BlendAsk, dihedral_rad: f64) -> Self {
         let (base_min, base_max) = base_radius_range(&ask.size, dihedral_rad);
-        let flare_factor = section_flare_factor(ask.section, dihedral_rad);
+        let flare_factor = section_flare_factor_for(&ask.size, ask.section, dihedral_rad);
         let r_eff_min = (base_min * flare_factor).max(0.0);
         let r_eff_max = (base_max * flare_factor).max(r_eff_min);
         let setback_reach = if let Size::Chamfer(ch) = ask.size {
@@ -96,20 +96,47 @@ impl FootprintRange {
     pub fn evaluate_at(ask: &BlendAsk, tau: f64, dihedral_rad: f64) -> f64 {
         let t = tau.clamp(0.0, 1.0);
         let base = base_radius_at(&ask.size, t, dihedral_rad);
-        let flare = section_flare_factor(ask.section, dihedral_rad);
+        let flare = section_flare_factor_for(&ask.size, ask.section, dihedral_rad);
         (base * flare).max(0.0)
+    }
+
+    /// Proved upper bound on `R_eff(tau, dihedral_rad)` over the sub-interval `[tau_lo, tau_hi]`
+    /// in `[0, 1]`, using exact de Casteljau Bernstein subdivision for [`Size::Law`].
+    #[must_use]
+    pub(crate) fn evaluate_max_over(
+        ask: &BlendAsk,
+        tau_lo: f64,
+        tau_hi: f64,
+        dihedral_rad: f64,
+    ) -> f64 {
+        let a = tau_lo.min(tau_hi).clamp(0.0, 1.0);
+        let b = tau_lo.max(tau_hi).clamp(0.0, 1.0);
+        let flare = section_flare_factor_for(&ask.size, ask.section, dihedral_rad);
+        let base_max = match &ask.size {
+            Size::Law(law) => law_max_over(law, a, b, dihedral_rad),
+            other => base_radius_range(other, dihedral_rad).1,
+        };
+        (base_max * flare).max(0.0)
+    }
+
+    /// Whether this footprint comes from a non-constant variable-radius law.
+    #[must_use]
+    pub(crate) fn is_variable(&self) -> bool {
+        (self.r_eff_max - self.r_eff_min).abs() > 1.0e-9 * self.r_eff_max.max(1.0)
     }
 }
 
-/// Exact SCX rail-reach multiplier for [`Section`] (`D8`).
+/// Exact SCX rail-reach multiplier for [`Size`] and [`Section`] (`D8`).
 ///
-/// In `scx_surface::blend::section`, [`Fullness::EqualArea`], [`Fullness::Unimodal`],
-/// [`Fullness::MiddleRadius`], and [`Fullness::Saved`] lie on the rolling sphere of radius `r`
-/// (`1.0x` rail footprint), whereas [`Fullness::LeadIn`] flares both rails outward by the exact
-/// closed-form factor `1.0 + 0.91 * L` (matching `scx_surface::blend::section::lead_in::reach`,
-/// e.g. `1.91x` at `LeadIn::USUAL`).
+/// Matches [`crate::Size::at_wedge`]: [`Fullness::LeadIn`] flares the ball radius via
+/// `LeadIn::ball` (`1.0 + 0.91 * L`) only when the ask is [`Size::Touches`]; [`Size::Radius`]
+/// already names the ball directly (`1.0x`), as do [`Fullness::EqualArea`], [`Fullness::Unimodal`],
+/// [`Fullness::MiddleRadius`], and [`Fullness::Saved`].
 #[must_use]
-pub fn section_flare_factor(section: Section, _dihedral_rad: f64) -> f64 {
+pub fn section_flare_factor_for(size: &Size, section: Section, _dihedral_rad: f64) -> f64 {
+    if !matches!(size, Size::Touches(_)) {
+        return 1.0;
+    }
     match section {
         Section::Smooth {
             fullness: Fullness::LeadIn(lead_in),
@@ -120,7 +147,7 @@ pub fn section_flare_factor(section: Section, _dihedral_rad: f64) -> f64 {
 }
 
 /// Convert a rolling-ball radius `r` and interior dihedral angle `dihedral_rad` into the
-/// approximate setback distance along each support face from the sharp edge:
+/// exact wedge setback distance along each support face from the sharp edge:
 /// `s = r / tan(theta / 2)`.
 #[must_use]
 pub fn setback_for_radius(r: f64, dihedral_rad: f64) -> f64 {
@@ -128,12 +155,12 @@ pub fn setback_for_radius(r: f64, dihedral_rad: f64) -> f64 {
     if (dihedral_rad - 0.5 * PI).abs() <= 1.0e-12 {
         return r_pos;
     }
-    let half = (0.5 * dihedral_rad).clamp(0.05, 0.5 * PI - 0.05);
-    let t = fmath::tan(half).abs().max(0.05);
-    (r_pos / t).min(r_pos * 20.0)
+    let half = (0.5 * dihedral_rad).clamp(1.0e-6, 0.5 * PI - 1.0e-9);
+    let t = fmath::tan(half).abs().max(1.0e-9);
+    r_pos / t
 }
 
-/// Base radius range `(min, max)` (before `Section::Smooth` flare) for `size`.
+/// Base radius range `(min, max)` (before `Size::Touches` `LeadIn` flare) for `size`.
 #[must_use]
 pub fn base_radius_range(size: &Size, dihedral_rad: f64) -> (f64, f64) {
     match size {
@@ -160,19 +187,29 @@ pub fn base_radius_at(size: &Size, tau: f64, dihedral_rad: f64) -> f64 {
         Size::Radius(r) | Size::Touches(r) => r.mm().max(0.0),
         Size::ChordWidth(w) => chord_width_to_radius(w.mm().max(0.0), dihedral_rad),
         Size::Chamfer(_) => size.scale().mm().max(0.0),
-        Size::Law(law) => evaluate_edge_law(law, tau),
+        Size::Law(law) => {
+            let v = evaluate_edge_law(law, tau);
+            match law.measure() {
+                Measure::Radius => v,
+                Measure::ChordWidth => chord_width_to_radius(v, dihedral_rad),
+            }
+        }
     }
 }
 
 fn chord_width_to_radius(width: f64, dihedral_rad: f64) -> f64 {
-    let half = (0.5 * dihedral_rad).clamp(0.05, 0.5 * PI - 0.05);
-    let c = fmath::cos(half).abs().max(0.05);
+    let half = (0.5 * dihedral_rad).clamp(1.0e-6, 0.5 * PI - 1.0e-6);
+    let c = fmath::cos(half).abs().max(1.0e-9);
     0.5 * width / c
 }
 
-fn law_radius_range(law: &EdgeLaw, _dihedral_rad: f64) -> (f64, f64) {
+fn law_radius_range(law: &EdgeLaw, dihedral_rad: f64) -> (f64, f64) {
+    let convert = |v: f64| match law.measure() {
+        Measure::Radius => v.max(0.0),
+        Measure::ChordWidth => chord_width_to_radius(v.max(0.0), dihedral_rad),
+    };
     if let Some(c) = law.constant() {
-        let v = c.max(0.0);
+        let v = convert(c);
         return (v, v);
     }
     let mut lo = f64::INFINITY;
@@ -181,13 +218,14 @@ fn law_radius_range(law: &EdgeLaw, _dihedral_rad: f64) -> (f64, f64) {
     for j in 0..pieces {
         for &v in law.values(j) {
             if v.is_finite() {
-                lo = lo.min(v.max(0.0));
-                hi = hi.max(v.max(0.0));
+                let r = convert(v);
+                lo = lo.min(r);
+                hi = hi.max(r);
             }
         }
     }
     if !lo.is_finite() {
-        let fallback = law.largest().max(0.0);
+        let fallback = convert(law.largest());
         return (fallback, fallback);
     }
     (lo, hi.max(lo))
@@ -245,6 +283,120 @@ fn eval_bernstein(vals: &[f64], u: f64) -> f64 {
         }
     }
     buf.first().copied().unwrap_or(0.0)
+}
+
+fn law_max_over(law: &EdgeLaw, tau_lo: f64, tau_hi: f64, dihedral_rad: f64) -> f64 {
+    let convert = |v: f64| match law.measure() {
+        Measure::Radius => v.max(0.0),
+        Measure::ChordWidth => chord_width_to_radius(v.max(0.0), dihedral_rad),
+    };
+    if let Some(c) = law.constant() {
+        return convert(c);
+    }
+    let pieces = law.pieces();
+    if pieces == 0 {
+        return convert(law.largest());
+    }
+    let breaks = law.breaks();
+    let mut hi = 0.0_f64;
+    let mut hit_any = false;
+    for j in 0..pieces {
+        let b0 = breaks.get(j).copied().unwrap_or(0.0);
+        let b1 = breaks.get(j + 1).copied().unwrap_or(1.0);
+        if b1 < tau_lo - 1.0e-12 || b0 > tau_hi + 1.0e-12 {
+            continue;
+        }
+        let span = b1 - b0;
+        let (u0, u1) = if span > 1.0e-12 {
+            (
+                ((tau_lo - b0) / span).clamp(0.0, 1.0),
+                ((tau_hi - b0) / span).clamp(0.0, 1.0),
+            )
+        } else {
+            (0.0, 1.0)
+        };
+        let sub_max = bernstein_subinterval_max(law.values(j), u0.min(u1), u0.max(u1));
+        if sub_max.is_finite() {
+            hi = hi.max(convert(sub_max));
+            hit_any = true;
+        }
+    }
+    if hit_any { hi } else { convert(law.largest()) }
+}
+
+/// Proved convex-hull upper bound on a Bernstein polynomial `vals` over `[u0, u1] ⊆ [0, 1]`
+/// via exact de Casteljau subdivision.
+fn bernstein_subinterval_max(vals: &[f64], u0: f64, u1: f64) -> f64 {
+    let n = vals.len();
+    if n == 0 {
+        return 0.0;
+    }
+    if n > 4 {
+        return vals
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(0.0_f64, f64::max);
+    }
+    let mut coeffs = [0.0_f64; 4];
+    for (dst, &src) in coeffs.iter_mut().take(n).zip(vals.iter().take(n)) {
+        *dst = src;
+    }
+    // Split off [u0, 1] first, then keep [0, (u1 - u0) / (1 - u0)] of the right half.
+    if u0 > 1.0e-12 {
+        let (_, right) = de_casteljau_split(&coeffs, n, u0);
+        coeffs = right;
+        let rem = 1.0 - u0;
+        let rel_u1 = if rem > 1.0e-12 {
+            ((u1 - u0) / rem).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if rel_u1 < 1.0 - 1.0e-12 {
+            let (left, _) = de_casteljau_split(&coeffs, n, rel_u1);
+            coeffs = left;
+        }
+    } else if u1 < 1.0 - 1.0e-12 {
+        let (left, _) = de_casteljau_split(&coeffs, n, u1);
+        coeffs = left;
+    }
+    coeffs
+        .iter()
+        .take(n)
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0.0_f64, f64::max)
+}
+
+fn de_casteljau_split(coeffs: &[f64; 4], n: usize, t: f64) -> ([f64; 4], [f64; 4]) {
+    let mut work = *coeffs;
+    let mut left = [0.0_f64; 4];
+    let mut right = [0.0_f64; 4];
+    if let (Some(dst), Some(v)) = (left.first_mut(), work.first().copied()) {
+        *dst = v;
+    }
+    if n > 0
+        && let (Some(dst), Some(v)) = (right.get_mut(n - 1), work.get(n - 1).copied())
+    {
+        *dst = v;
+    }
+    let om = 1.0 - t;
+    for r in 1..n {
+        for i in 0..(n - r) {
+            let a = work.get(i).copied().unwrap_or(0.0);
+            let b = work.get(i + 1).copied().unwrap_or(0.0);
+            if let Some(dst) = work.get_mut(i) {
+                *dst = om * a + t * b;
+            }
+        }
+        if let (Some(dst), Some(v)) = (left.get_mut(r), work.first().copied()) {
+            *dst = v;
+        }
+        if let (Some(dst), Some(v)) = (right.get_mut(n - 1 - r), work.get(n - 1 - r).copied()) {
+            *dst = v;
+        }
+    }
+    (left, right)
 }
 
 /// Compute the maximum face setback of a [`Chamfer`] without requiring face ordering.

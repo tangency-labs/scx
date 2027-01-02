@@ -4,9 +4,8 @@
 //! Runs the deterministic, device-independent spatial discovery pipeline without mutating
 //! the body or changing default [`crate::blend_with`] routing:
 //!
-//! 1. **Gear 1 ([`gear1`]):** Microsecond `BoxTree` + boundary-margin + curvature pre-check
-//!    with [`scx_brep::op::Scratch::memo`] caching. Clean mechanical edges answer
-//!    [`Gear1Verdict::Clear`] immediately.
+//! 1. **Gear 1 ([`gear1`]):** Microsecond `BoxTree` + boundary-margin + curvature pre-check.
+//!    Clean mechanical edges answer [`Gear1Verdict::Clear`] immediately.
 //! 2. **Flat `SoA` Snapshot ([`snapshot`]):** Builds a narrow-band `#[repr(C)]`
 //!    [`scx_algo::spatial::SpatialBandSnapshot`] with mathematically certified NURBS Bézier
 //!    control-net convex-hull bounds and per-loop budget/cancellation checks.
@@ -42,7 +41,7 @@ pub use refine::{
     SwallowtailEvent, UndecidedEvent, UndecidedReason, UnreadFact, UnsolvedCliffEvent,
     UnsolvedCliffReason, refine_candidates,
 };
-pub use snapshot::{Tier3Scene, build_tier3_scene};
+pub use snapshot::{SmoothStep, Tier3Scene, build_tier3_scene};
 
 /// Full diagnostic trace of one read-only Tier-3 spatial search pass.
 #[derive(Debug, Clone)]
@@ -79,7 +78,7 @@ pub fn diagnose_tier3(
     }
     let mut budget = cx.budget();
     let res = (|| {
-        let (gear1, _) = gear1::check_gear1_cached(body, asks, cx.scratch, &mut budget, cx.stop)?;
+        let gear1 = check_gear1(body, asks, &mut budget, cx.stop)?;
         let (edges, flags) = match &gear1 {
             Gear1Verdict::Clear => {
                 return Ok(Tier3Diagnosis {

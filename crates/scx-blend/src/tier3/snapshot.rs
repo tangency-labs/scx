@@ -53,6 +53,17 @@ pub enum SiteEntity {
     Edge(EdgeId),
 }
 
+/// One directed BFS hop across a smooth ($G^1$) seam from `from_face` to `to_face`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmoothStep {
+    /// Parent face already reached in this smooth support group.
+    pub from_face: FaceId,
+    /// Unselected smooth ($G^1$) seam edge crossed to reach `to_face`.
+    pub seam_edge: EdgeId,
+    /// Continuation face entered across `seam_edge`.
+    pub to_face: FaceId,
+}
+
 /// One smooth support group: a primary support face plus all smooth ($G^1$) continuation
 /// faces reachable from it without crossing a sharp edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,9 +74,9 @@ pub struct SmoothGroup {
     pub blend_edge: EdgeId,
     /// Primary support face directly incident to `blend_edge`.
     pub primary_face: FaceId,
-    /// Ordered chain of smooth ($G^1$) continuation faces discovered via BFS, together with
-    /// the smooth seam edge crossed to reach each continuation face.
-    pub continuations: Vec<(FaceId, EdgeId)>,
+    /// Ordered BFS hops across smooth ($G^1$) continuation seams, preserving each hop's parent
+    /// face so branching smooth regions keep exact per-branch remaining reach.
+    pub continuations: Vec<SmoothStep>,
     /// Unselected sharp boundary edges bounding this support group (Mode B hold-line candidates).
     pub sharp_boundaries: Vec<(EdgeId, FaceId)>,
 }
@@ -167,6 +178,8 @@ pub fn build_tier3_scene(
 
     for info in selected_edges {
         stop.check().map_err(|_| InsertError::Stopped)?;
+        let blend_ends = body.edge(info.edge).map(scx_brep::Edge::ends);
+        let blend_edge_is_closed = blend_ends.is_some_and(|[v0, v1]| v0 == v1);
         for &primary_face in &info.faces {
             let group_id = u32::try_from(smooth_groups.len()).unwrap_or(u32::MAX - 1);
             let mut visited: BTreeSet<FaceId> = BTreeSet::new();
@@ -174,14 +187,9 @@ pub fn build_tier3_scene(
             let mut queue: VecDeque<FaceId> = VecDeque::new();
             queue.push_back(primary_face);
 
-            let mut continuations: Vec<(FaceId, EdgeId)> = Vec::new();
+            let mut continuations: Vec<SmoothStep> = Vec::new();
             let mut sharp_boundaries: Vec<(EdgeId, FaceId)> = Vec::new();
             let mut seen_sharp: BTreeSet<EdgeId> = BTreeSet::new();
-
-            let blend_edge_is_closed = body.edge(info.edge).is_some_and(|ev| {
-                let [v0, v1] = ev.ends();
-                v0 == v1
-            });
 
             while let Some(cur_face) = queue.pop_front() {
                 stop.check().map_err(|_| InsertError::Stopped)?;
@@ -218,8 +226,26 @@ pub fn build_tier3_scene(
                         continue;
                     }
                     if is_smooth_seam(body, be, SMOOTH_G1_ANGLE_RAD) {
+                        // A smooth seam sharing an end vertex with an open picked edge (e.g. the
+                        // vertical tangent seam between a plate side face and a rounded corner
+                        // cylinder) runs *along* the blend chain rather than across the support
+                        // width; do not treat it as a lateral sliver continuation.
+                        let shares_blend_end = !blend_edge_is_closed
+                            && blend_ends.is_some_and(|[bv0, bv1]| {
+                                body.edge(be).is_some_and(|bev| {
+                                    let [e0, e1] = bev.ends();
+                                    e0 == bv0 || e0 == bv1 || e1 == bv0 || e1 == bv1
+                                })
+                            });
+                        if shares_blend_end {
+                            continue;
+                        }
                         if visited.insert(other_face) {
-                            continuations.push((other_face, be));
+                            continuations.push(SmoothStep {
+                                from_face: cur_face,
+                                seam_edge: be,
+                                to_face: other_face,
+                            });
                             continuation_faces
                                 .entry(other_face)
                                 .or_insert((group_id, *info));

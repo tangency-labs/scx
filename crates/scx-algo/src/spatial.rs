@@ -474,6 +474,27 @@ mod tests {
         assert!(matches!(err, SpatialError::Stopped(_)));
     }
 
+    struct SkippingExecutor;
+    impl crate::executor::Executor for SkippingExecutor {
+        fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+            for i in 1..n {
+                f(i);
+            }
+        }
+    }
+
+    struct StopAfterRunExecutor<'a> {
+        stop: &'a Stop,
+    }
+    impl crate::executor::Executor for StopAfterRunExecutor<'_> {
+        fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+            for i in 0..n {
+                f(i);
+            }
+            self.stop.set();
+        }
+    }
+
     #[test]
     fn parallel_wavefront_oracle_matches_cpu_bit_for_bit() {
         let (p0, m0) = plane_site(
@@ -537,14 +558,6 @@ mod tests {
 
         // An executor that skips even a single item must fail explicitly rather than silently
         // dropping the wavefront level's candidates.
-        struct SkippingExecutor;
-        impl crate::executor::Executor for SkippingExecutor {
-            fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
-                for i in 1..n {
-                    f(i);
-                }
-            }
-        }
         let broken = ExecutorSpatialOracle::new(&SkippingExecutor);
         let mut b_broken = Budget::new(1_000_000);
         let err = broken.query_candidates(&snapshot, &query, &mut b_broken, &Stop::new());
@@ -611,11 +624,9 @@ mod tests {
             max_frontier_cells: 65_536,
         };
         let mut b_full = Budget::new(50_000_000);
-        let full_t0 = std::time::Instant::now();
         let full_res = CpuSpatialOracle
             .query_candidates(&snapshot, &query, &mut b_full, &Stop::new())
             .unwrap();
-        let full_dt = full_t0.elapsed();
         let full_work = b_full.used();
         assert!(!full_res.is_empty());
         assert!(
@@ -626,20 +637,191 @@ mod tests {
         for denom in [100_u64, 10, 2] {
             let sub_limit = (full_work / denom).max(16);
             let mut b_sub = Budget::new(sub_limit);
-            let t0 = std::time::Instant::now();
             let err =
                 CpuSpatialOracle.query_candidates(&snapshot, &query, &mut b_sub, &Stop::new());
-            let dt = t0.elapsed();
             assert!(
                 matches!(err, Err(SpatialError::Exhausted(_))),
                 "expected Exhausted at 1/{denom} budget, got {err:?}"
             );
+            assert!(
+                b_sub.used() <= sub_limit + 8,
+                "1/{denom} budget overspent: used {} > limit {sub_limit}",
+                b_sub.used()
+            );
             if denom == 100 {
                 assert!(
-                    dt < full_dt / 2 || dt.as_millis() <= 2,
-                    "1/100 budget did not terminate early: tiny={dt:?} vs full={full_dt:?}"
+                    b_sub.used() < full_work / 20,
+                    "1/100 budget did not terminate early: used {} vs full {full_work}",
+                    b_sub.used()
                 );
             }
         }
+    }
+
+    #[test]
+    fn snapshot_validation_rejects_bad_band_boxes_and_f32_rounding_is_conservative() {
+        let mut snap = SpatialBandSnapshot {
+            root_min: [0.0, 0.0, 0.0],
+            root_size: 10.0,
+            max_r_eff: 1.0,
+            nodes: Vec::new(),
+            tris: Vec::new(),
+            primitives: Vec::new(),
+            sites: Vec::new(),
+            active_band_boxes: vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+        };
+        assert!(snap.is_well_formed());
+        snap.active_band_boxes = vec![[f32::NAN, 0.0, 0.0, 1.0, 1.0, 1.0]];
+        assert!(!snap.is_well_formed());
+        snap.active_band_boxes = vec![[2.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
+        assert!(!snap.is_well_formed());
+        snap.active_band_boxes = vec![[0.0, 0.0, 0.0, f32::INFINITY, 1.0, 1.0]];
+        assert!(!snap.is_well_formed());
+
+        // Finite overflow past f32::MAX / -f32::MAX must still round in the conservative direction.
+        let down = f64_to_f32_down(1.0e40);
+        assert_eq!(down, f32::MAX);
+        assert!(f64::from(down) <= 1.0e40);
+        let up = f64_to_f32_up(-1.0e40);
+        assert_eq!(up, f32::MIN);
+        assert!(f64::from(up) >= -1.0e40);
+
+        // Stop must be observed even on a snapshot with fewer than 2 sites.
+        snap.active_band_boxes = vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
+        let stop = Stop::new();
+        stop.set();
+        let mut budget = Budget::new(100);
+        let err = CpuSpatialOracle.query_candidates(
+            &snap,
+            &OracleQuery {
+                max_depth: 4,
+                min_cell_size: 1.0,
+                active_band_margin: 0.5,
+                max_frontier_cells: 64,
+            },
+            &mut budget,
+            &stop,
+        );
+        assert!(matches!(err, Err(SpatialError::Stopped(_))));
+    }
+
+    #[test]
+    fn oracle_exact_budget_depth21_seed_box_and_partial_work() {
+        // 1. Depth-21 Morton bounds stay within the unit root, and depth 22 is rejected.
+        let key21 = OctreeCellKey::from_coords(2_097_151, 0, 0, 21);
+        let b21 = key21.bounds([0.0, 0.0, 0.0], 1.0).unwrap();
+        assert!(b21.min().x >= 0.0 && b21.max().x <= 1.0 + 1.0e-15);
+        assert!(
+            OctreeCellKey::new(0, 22)
+                .bounds([0.0, 0.0, 0.0], 1.0)
+                .is_none()
+        );
+
+        // 2. Exact-budget completion on a 16-site root-only query succeeds (no off-by-one).
+        let mut primitives = Vec::with_capacity(16);
+        let mut sites = Vec::with_capacity(16);
+        for i in 0..16u32 {
+            let (p, m) = plane_site(
+                i,
+                100 + i,
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                SiteRole::PrimarySupport,
+                0.5,
+                i,
+            );
+            primitives.push(p);
+            sites.push(m);
+        }
+        let snap = SpatialBandSnapshot {
+            root_min: [-1.0, -1.0, -1.0],
+            root_size: 2.0,
+            max_r_eff: 0.5,
+            nodes: Vec::new(),
+            tris: Vec::new(),
+            primitives,
+            sites,
+            active_band_boxes: vec![[-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]],
+        };
+        let query = OracleQuery {
+            max_depth: 0,
+            min_cell_size: 2.0,
+            active_band_margin: 0.5,
+            max_frontier_cells: 64,
+        };
+        let mut b_full = Budget::new(100_000);
+        let pairs_full = CpuSpatialOracle
+            .query_candidates(&snap, &query, &mut b_full, &Stop::new())
+            .unwrap();
+        assert_eq!(pairs_full.len(), 120);
+        let exact_cost = b_full.used();
+        let mut b_exact = Budget::new(exact_cost);
+        let pairs_exact = CpuSpatialOracle
+            .query_candidates(&snap, &query, &mut b_exact, &Stop::new())
+            .unwrap();
+        assert_eq!(pairs_exact, pairs_full);
+        assert_eq!(b_exact.used(), exact_cost);
+
+        // 3. Partial wavefront work is accounted when an executor stops after running a level.
+        let stop = Stop::new();
+        let stopper = StopAfterRunExecutor { stop: &stop };
+        let mut b_stop = Budget::new(100_000);
+        let err = ExecutorSpatialOracle::new(&stopper)
+            .query_candidates(&snap, &query, &mut b_stop, &stop)
+            .unwrap_err();
+        assert!(matches!(err, SpatialError::Stopped(_)));
+        assert!(
+            b_stop.used() > 0,
+            "partial wavefront work must be charged on Stopped"
+        );
+
+        // 4. Large-coordinate f32 seed box must still enclose both f64 corners of the cell.
+        let (pa, ma) = plane_site(
+            0,
+            10,
+            [100_000_000.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            SiteRole::PrimarySupport,
+            0.5,
+            0,
+        );
+        let (pb, mb) = plane_site(
+            1,
+            11,
+            [100_000_001.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            SiteRole::ForeignObstacle,
+            0.0,
+            1,
+        );
+        let far_snap = SpatialBandSnapshot {
+            root_min: [100_000_000.0, 0.0, 0.0],
+            root_size: 2.0,
+            max_r_eff: 0.5,
+            nodes: Vec::new(),
+            tris: Vec::new(),
+            primitives: vec![pa, pb],
+            sites: vec![ma, mb],
+            active_band_boxes: vec![[
+                f64_to_f32_down(100_000_000.0),
+                0.0,
+                0.0,
+                f64_to_f32_up(100_000_002.0),
+                2.0,
+                2.0,
+            ]],
+        };
+        let mut b_far = Budget::new(10_000);
+        let far_pairs = CpuSpatialOracle
+            .query_candidates(&far_snap, &query, &mut b_far, &Stop::new())
+            .unwrap();
+        assert_eq!(far_pairs.len(), 1);
+        let seed = far_pairs.first().copied().unwrap();
+        let lo_x = f64::from(seed.box_center[0]) - f64::from(seed.half_extent);
+        let hi_x = f64::from(seed.box_center[0]) + f64::from(seed.half_extent);
+        assert!(
+            lo_x <= 100_000_000.0 && hi_x >= 100_000_002.0,
+            "seed x bounds [{lo_x}, {hi_x}] failed to enclose [100000000, 100000002]"
+        );
     }
 }

@@ -210,10 +210,10 @@ impl CpuSpatialOracle {
         if !snapshot.is_well_formed() {
             return Err(SpatialError::InvalidSnapshot);
         }
+        stop.check()?;
         if snapshot.sites.len() < 2 {
             return Ok(Vec::new());
         }
-        stop.check()?;
 
         let max_depth = query.max_depth.min(16);
         let min_cell = query.min_cell_size.max(0.0);
@@ -267,11 +267,21 @@ impl CpuSpatialOracle {
                     remaining_before,
                 )
             }) else {
+                let partial = level_spent.load(Ordering::Relaxed);
+                if partial > 0 && budget.charge(partial.min(remaining_before)).is_err() {
+                    // Partial work settled; preserve primary cancellation / executor error below.
+                }
                 stop.check()?;
                 return Err(SpatialError::ExecutorIncomplete);
             };
 
-            stop.check()?;
+            if let Err(stopped) = stop.check() {
+                let partial = level_spent.load(Ordering::Relaxed);
+                if partial > 0 && budget.charge(partial.min(remaining_before)).is_err() {
+                    // Partial work settled; preserve primary Stopped error below.
+                }
+                return Err(SpatialError::Stopped(stopped));
+            }
 
             let mut level_work: u64 = 0;
             let mut hit_budget = false;
@@ -359,9 +369,10 @@ fn record_work(work: &mut u64, pending: &mut u64, spent: &AtomicU64, limit: u64)
     *work = work.saturating_add(1);
     *pending = pending.saturating_add(1);
     if *pending >= 8 {
-        let prev = spent.fetch_add(*pending, Ordering::Relaxed);
+        let batch = *pending;
+        let prev = spent.fetch_add(batch, Ordering::Relaxed);
         *pending = 0;
-        return prev >= limit;
+        return prev.saturating_add(batch) > limit;
     }
     false
 }
@@ -369,11 +380,12 @@ fn record_work(work: &mut u64, pending: &mut u64, spent: &AtomicU64, limit: u64)
 #[inline]
 fn flush_work(pending: &mut u64, spent: &AtomicU64, limit: u64) -> bool {
     if *pending > 0 {
-        let prev = spent.fetch_add(*pending, Ordering::Relaxed);
+        let batch = *pending;
+        let prev = spent.fetch_add(batch, Ordering::Relaxed);
         *pending = 0;
-        return prev >= limit;
+        return prev.saturating_add(batch) > limit;
     }
-    spent.load(Ordering::Relaxed) >= limit
+    spent.load(Ordering::Relaxed) > limit
 }
 
 fn evaluate_cell(
@@ -483,17 +495,20 @@ fn evaluate_cell(
     let mut pairs: Vec<CandidateSitePair> = Vec::new();
     let lo = cell.min();
     let hi = cell.max();
-    let center = [
-        f64_to_f32_down(0.5 * (lo.x + hi.x)),
-        f64_to_f32_down(0.5 * (lo.y + hi.y)),
-        f64_to_f32_down(0.5 * (lo.z + hi.z)),
-    ];
-    let half_ext = f64_to_f32_up(
-        0.5 * (hi.x - lo.x)
-            .abs()
-            .max((hi.y - lo.y).abs())
-            .max((hi.z - lo.z).abs()),
-    );
+    let cx = f64_to_f32_down(0.5 * (lo.x + hi.x));
+    let cy = f64_to_f32_down(0.5 * (lo.y + hi.y));
+    let cz = f64_to_f32_down(0.5 * (lo.z + hi.z));
+    let center = [cx, cy, cz];
+    let dx = (hi.x - f64::from(cx))
+        .abs()
+        .max((f64::from(cx) - lo.x).abs());
+    let dy = (hi.y - f64::from(cy))
+        .abs()
+        .max((f64::from(cy) - lo.y).abs());
+    let dz = (hi.z - f64::from(cz))
+        .abs()
+        .max((f64::from(cz) - lo.z).abs());
+    let half_ext = f64_to_f32_up(dx.max(dy).max(dz));
 
     for (i_idx, &sa) in active_sites.iter().enumerate() {
         let Some(ma) = snapshot.sites.get(usize::try_from(sa).unwrap_or(n_sites)) else {

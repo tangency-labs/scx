@@ -182,6 +182,32 @@ pub enum Gear1Flag {
         /// Non-incident foreign face overlapping the band box.
         foreign_face: FaceId,
     },
+    /// The picked edge itself curves inward on a support face tighter than the face setback
+    /// (`face_setback * k_in_face > 1`, e.g. rounding a `R = 3` circle with `r = 4`).
+    TightEdgeCurvature {
+        /// Selected blend edge.
+        edge: EdgeId,
+        /// Support face in which the edge curves inward.
+        face: FaceId,
+        /// Maximum in-face inward curvature `kappa_in_face` along the edge.
+        edge_in_face_curvature: f64,
+        /// Requested contact setback on `face`.
+        face_setback: f64,
+    },
+    /// A curved non-analytic support face (e.g. `Surface::Nurbs` or `Surface::Procedural`)
+    /// could not be proved curvature-fold-free across the whole edge from finite samples.
+    UnprovedSupportFold {
+        /// Selected blend edge.
+        edge: EdgeId,
+        /// Support face whose whole-edge fold freedom was not proved.
+        face: FaceId,
+    },
+    /// One or both ends of the edge lean outward along a curved/grazing end without a proved
+    /// finite run-on bound.
+    UnboundedEndExtension {
+        /// Selected blend edge.
+        edge: EdgeId,
+    },
     /// A required geometric fact (dihedral, convexity, curve, or bounding box) could not be read;
     /// Gear 1 escalates rather than coercing an unread value.
     UnreadGeometry {
@@ -237,130 +263,8 @@ pub fn check_gear1(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Gear1Verdict, InsertError> {
-    let (verdict, _) = check_gear1_with_isolation(body, asks, None, budget, stop)?;
+    let (verdict, _) = check_gear1_with_isolation(body, asks, budget, stop)?;
     Ok(verdict)
-}
-
-/// Run the fast Gear-1 pre-check using [`scx_brep::op::Scratch::memo`] to cache per-edge
-/// dihedral/convexity and smoothness summaries across repeated calls on the same immutable body,
-/// charging `budget` and checking `stop` in every loop.
-///
-/// # Errors
-///
-/// Returns [`InsertError::Exhausted`] if `budget` runs out or [`InsertError::Stopped`] if
-/// `stop` is triggered during inspection.
-pub(crate) fn check_gear1_cached(
-    body: &Brep,
-    asks: &[BlendAsk],
-    scratch: &mut scx_brep::op::Scratch,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(Gear1Verdict, bool), InsertError> {
-    let fp = body_fingerprint(body);
-    check_gear1_with_isolation(body, asks, Some((fp, scratch)), budget, stop)
-}
-
-/// Compact O(1) fingerprint of an immutable `Brep` for per-edge `Scratch::memo` lookups.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BodyFingerprint {
-    faces: usize,
-    edges: usize,
-    vertices: usize,
-    res_bits: u64,
-    bbox_bits: [u64; 6],
-}
-
-/// Per-edge cache key stored in [`scx_brep::op::Scratch::memo`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct EdgeMemoKey {
-    body: BodyFingerprint,
-    edge: EdgeId,
-    faces: [FaceId; 2],
-}
-
-impl scx_brep::op::Weigh for EdgeMemoKey {
-    fn heap_bytes(&self) -> usize {
-        0
-    }
-}
-
-/// Cached per-edge dihedral angle, convexity, and smooth-seam classification.
-#[derive(Debug, Clone, Copy)]
-struct EdgeMemoVal {
-    dihedral_and_convexity: Option<(f64, bool)>,
-    is_smooth: bool,
-}
-
-impl scx_brep::op::Weigh for EdgeMemoVal {
-    fn heap_bytes(&self) -> usize {
-        0
-    }
-}
-
-fn body_fingerprint(body: &Brep) -> BodyFingerprint {
-    let bbox_bits = body.bounding_box().map_or([0_u64; 6], |b| {
-        let lo = b.min();
-        let hi = b.max();
-        [
-            lo.x.to_bits(),
-            lo.y.to_bits(),
-            lo.z.to_bits(),
-            hi.x.to_bits(),
-            hi.y.to_bits(),
-            hi.z.to_bits(),
-        ]
-    });
-    BodyFingerprint {
-        faces: body.faces().count(),
-        edges: body.edges().count(),
-        vertices: body.vertices().count(),
-        res_bits: body.resolution().zone().mm().to_bits(),
-        bbox_bits,
-    }
-}
-
-fn lookup_edge_memo(
-    body: &Brep,
-    edge: EdgeId,
-    faces: [FaceId; 2],
-    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
-) -> EdgeMemoVal {
-    if let Some((fp, scratch)) = memo.as_mut() {
-        let key_data = EdgeMemoKey {
-            body: *fp,
-            edge,
-            faces,
-        };
-        let hash_key = u64::from(edge.raw()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-            ^ (u64::from(faces[0].raw()) << 32)
-            ^ u64::from(faces[1].raw())
-            ^ fp.bbox_bits[0].rotate_left(13)
-            ^ fp.bbox_bits[5].rotate_left(29)
-            ^ (fp.faces as u64).rotate_left(7);
-        match scratch.memo::<EdgeMemoKey, EdgeMemoVal>(hash_key, key_data) {
-            scx_brep::op::Memo::Hit(hit) => {
-                if let Ok(val) = hit.charge(|_| Ok::<(), ()>(())) {
-                    return val;
-                }
-            }
-            scx_brep::op::Memo::Miss(miss) => {
-                let dihedral_and_convexity = edge_dihedral_and_convexity(body, edge, faces);
-                let is_smooth = is_smooth_seam(body, edge, SMOOTH_G1_ANGLE_RAD);
-                let val = EdgeMemoVal {
-                    dihedral_and_convexity,
-                    is_smooth,
-                };
-                miss.keep(scratch, val, 1);
-                return val;
-            }
-        }
-    }
-    let dihedral_and_convexity = edge_dihedral_and_convexity(body, edge, faces);
-    let is_smooth = is_smooth_seam(body, edge, SMOOTH_G1_ANGLE_RAD);
-    EdgeMemoVal {
-        dihedral_and_convexity,
-        is_smooth,
-    }
 }
 
 /// Core Gear-1 pre-check returning `(verdict, aabb_isolated)`.
@@ -371,7 +275,6 @@ fn lookup_edge_memo(
 fn check_gear1_with_isolation(
     body: &Brep,
     asks: &[BlendAsk],
-    mut memo: Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Gear1Verdict, bool), InsertError> {
@@ -380,7 +283,7 @@ fn check_gear1_with_isolation(
 
     let res = body.resolution().zone().mm();
     let mut flags: Vec<Gear1Flag> = Vec::new();
-    let edges = collect_selected_edges_with_memo(body, asks, &mut memo, &mut flags, budget, stop)?;
+    let edges = collect_selected_edges_with_flags(body, asks, &mut flags, budget, stop)?;
     if edges.is_empty() {
         return if flags.is_empty() {
             Ok((Gear1Verdict::Clear, false))
@@ -478,12 +381,18 @@ fn check_gear1_with_isolation(
                 face_id,
                 end_verts,
                 &selected_set,
-                &mut memo,
                 res,
                 &mut flags,
                 budget,
                 stop,
             )?;
+        }
+
+        // Unconditionally flag any edge whose end leans outward without a proved finite bound
+        // so Gear 1 never returns Clear (even if no foreign face meets the bounded query box).
+        if info.end_extension.is_unbounded() {
+            aabb_isolated = false;
+            flags.push(Gear1Flag::UnboundedEndExtension { edge: info.edge });
         }
 
         // 2b. Lightweight BoxTree check against non-incident foreign faces using proved lower bounds
@@ -511,7 +420,10 @@ fn check_gear1_with_isolation(
                     // edge with a support face: a slit mouth or undercut face can start outside
                     // `reach` on the support face and plunge under the blend rail inside `reach`.
                     aabb_isolated = false;
-                    let Some(min_d) = extended_edge_to_face_lower_bound(body, info, fid) else {
+                    let Some(min_d) = super::refine::obstacle_clearance_bounds_extended_budgeted(
+                        body, *info, fid, budget, stop,
+                    )?
+                    .map(|b| b.lower_bound) else {
                         flags.push(Gear1Flag::UnreadGeometry {
                             edge: info.edge,
                             reason: UnreadReason::MissingBounds,
@@ -587,15 +499,13 @@ pub fn collect_selected_edges(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<SelectedEdgeInfo>, InsertError> {
-    let mut none = None;
     let mut flags = Vec::new();
-    collect_selected_edges_with_memo(body, asks, &mut none, &mut flags, budget, stop)
+    collect_selected_edges_with_flags(body, asks, &mut flags, budget, stop)
 }
 
-fn collect_selected_edges_with_memo(
+fn collect_selected_edges_with_flags(
     body: &Brep,
     asks: &[BlendAsk],
-    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
     flags: &mut Vec<Gear1Flag>,
     budget: &mut Budget,
     stop: &Stop,
@@ -603,7 +513,10 @@ fn collect_selected_edges_with_memo(
     let mut all_selected: BTreeSet<EdgeId> = BTreeSet::new();
     for ask in asks {
         stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         for &edge in &ask.edges {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
             all_selected.insert(edge);
         }
     }
@@ -644,8 +557,8 @@ fn collect_selected_edges_with_memo(
             } else {
                 [pair[1], pair[0]]
             };
-            let em = lookup_edge_memo(body, edge, faces, memo);
-            let Some((dihedral_rad, is_convex)) = em.dihedral_and_convexity else {
+            let Some((dihedral_rad, is_convex)) = edge_dihedral_and_convexity(body, edge, faces)
+            else {
                 flags.push(Gear1Flag::UnreadGeometry {
                     edge,
                     reason: UnreadReason::UnreadDihedralOrConvexity,
@@ -689,7 +602,6 @@ fn check_support_boundary_and_curvature(
     face_id: FaceId,
     end_verts: [VertexId; 2],
     selected_set: &BTreeSet<EdgeId>,
-    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
     res: f64,
     flags: &mut Vec<Gear1Flag>,
     budget: &mut Budget,
@@ -722,9 +634,11 @@ fn check_support_boundary_and_curvature(
 
     let face_reach = info.footprint.setback_for_face(face_id, info.faces);
 
-    // Sample interior stations along the edge for curvature and UV rail-containment checks.
+    // Sample interior stations along the edge for support curvature, in-face edge curvature, and
+    // UV rail-containment checks.
     let samples = [0.1, 0.25, 0.5, 0.75, 0.9];
     let mut min_curvature_radius = f64::INFINITY;
+    let mut max_in_face_edge_curvature = 0.0_f64;
     let mut rail_outside_uv = false;
     let mut readable_stations = 0_usize;
 
@@ -739,7 +653,7 @@ fn check_support_boundary_and_curvature(
         let Some(n_out) = face_outward_normal(body, face_id, uv) else {
             continue;
         };
-        let jet = curve.jet::<1>(t, Approach::Above);
+        let jet = curve.jet::<2>(t, Approach::Above);
         let tang = jet.d[0];
         let t_len = tang.length();
         if t_len <= 1.0e-12 {
@@ -749,7 +663,34 @@ fn check_support_boundary_and_curvature(
         let t_unit = Vec3::new(tang.x / t_len, tang.y / t_len, tang.z / t_len);
         let into = into_face_direction(face, info.edge, t, n_out, t_unit);
 
-        // Curvature check (swallowtail risk when surface bends toward the rolling ball).
+        // In-face (geodesic) curvature of the picked edge itself toward `into`.
+        // Catches rounds larger than the circular/curved edge they run along (e.g. `r = 4` on
+        // an `R = 3` cylinder rim, blind hole floor, or lone plate corner) while keeping `r == R`
+        // domes allowed.
+        let k_in_face = match curve {
+            Curve::Line(_) => 0.0,
+            Curve::Circle(circ) => {
+                let r = circ.radius().mm();
+                if r.is_finite() && r > 1.0e-12 {
+                    ((circ.frame().origin() - p) * (1.0 / (r * r))).dot(into)
+                } else {
+                    0.0
+                }
+            }
+            _ => {
+                let v2 = t_len * t_len;
+                if v2 > 1.0e-24 {
+                    jet.d[1].dot(into) / v2
+                } else {
+                    0.0
+                }
+            }
+        };
+        if k_in_face.is_finite() && k_in_face > max_in_face_edge_curvature {
+            max_in_face_edge_curvature = k_in_face;
+        }
+
+        // Support surface normal curvature check (swallowtail risk when surface bends toward ball).
         if let Some(bend) = face.surface().normal_curvature(uv, ABOVE, into) {
             let k_mag = bend.largest.abs();
             if k_mag > 1.0e-9 {
@@ -777,13 +718,33 @@ fn check_support_boundary_and_curvature(
         });
     }
 
-    // Curvature fold check: if `1 - R_eff * kappa <= 0.05`, flag swallowtail risk.
+    // In-face edge curvature check: strictly `face_reach * k_in_face > 1 + 1e-6` flags swallowtail
+    // / self-crossing risk while leaving exact `r == R` domes allowed.
+    if max_in_face_edge_curvature.is_finite()
+        && face_reach * max_in_face_edge_curvature > 1.0 + 1.0e-6
+    {
+        flags.push(Gear1Flag::TightEdgeCurvature {
+            edge: info.edge,
+            face: face_id,
+            edge_in_face_curvature: max_in_face_edge_curvature,
+            face_setback: face_reach,
+        });
+    }
+
+    // Support curvature fold check: if `1 - R_eff * kappa <= 0.05` at any sample, flag concrete
+    // swallowtail risk; otherwise verify whole-edge fold freedom analytically (planar/analytic
+    // surfaces and provably planar NURBS), escalating curved non-analytic supports conservatively.
     if min_curvature_radius.is_finite() && info.footprint.r_eff_max >= 0.95 * min_curvature_radius {
         flags.push(Gear1Flag::CurvatureFold {
             edge: info.edge,
             face: face_id,
             min_curvature_radius,
             requested_r: info.footprint.r_eff_max,
+        });
+    } else if !support_fold_proved_clear(body, face, info, curve, res) {
+        flags.push(Gear1Flag::UnprovedSupportFold {
+            edge: info.edge,
+            face: face_id,
         });
     }
 
@@ -820,7 +781,7 @@ fn check_support_boundary_and_curvature(
             if shares_end_edge_encroaches(
                 body, info.edge, be, end_verts, face_reach, res, budget, stop,
             )? {
-                let is_smooth = lookup_edge_is_smooth(body, be, memo);
+                let is_smooth = is_smooth_seam(body, be, SMOOTH_G1_ANGLE_RAD);
                 flags.push(Gear1Flag::BoundaryOverflow {
                     edge: info.edge,
                     face: face_id,
@@ -872,7 +833,7 @@ fn check_support_boundary_and_curvature(
         // D190: strictly `< res` collapses; rail-outside-UV fallback is handled after the loop
         // only when no boundary edge itself is within `res`.
         if remaining < res {
-            let is_smooth = lookup_edge_is_smooth(body, be, memo);
+            let is_smooth = is_smooth_seam(body, be, SMOOTH_G1_ANGLE_RAD);
             flags.push(Gear1Flag::BoundaryOverflow {
                 edge: info.edge,
                 face: face_id,
@@ -903,7 +864,7 @@ fn check_support_boundary_and_curvature(
             };
             let remaining = dist_lb - face_reach;
             if remaining < res {
-                let is_smooth = lookup_edge_is_smooth(body, incident_edge, memo);
+                let is_smooth = is_smooth_seam(body, incident_edge, SMOOTH_G1_ANGLE_RAD);
                 flags.push(Gear1Flag::BoundaryOverflow {
                     edge: info.edge,
                     face: face_id,
@@ -925,7 +886,7 @@ fn check_support_boundary_and_curvature(
         let is_smooth = if be == info.edge {
             false
         } else {
-            lookup_edge_is_smooth(body, be, memo)
+            is_smooth_seam(body, be, SMOOTH_G1_ANGLE_RAD)
         };
         flags.push(Gear1Flag::BoundaryOverflow {
             edge: info.edge,
@@ -939,20 +900,120 @@ fn check_support_boundary_and_curvature(
     Ok(())
 }
 
-fn lookup_edge_is_smooth(
+/// Whole-edge analytic curvature-fold freedom proof for a support face.
+///
+/// Analytic surfaces (`Plane`, `Sphere`, `Cylinder`, `Cone`, `Torus`) and provably planar
+/// `Surface::Nurbs` patches are proved fold-free across the entire face/edge without relying on
+/// finite sample stations. Curved `Surface::Nurbs` and `Surface::Procedural` supports return
+/// `false` so Gear 1 escalates conservatively instead of claiming `Clear` from 5 samples.
+fn support_fold_proved_clear(
     body: &Brep,
-    be: EdgeId,
-    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
+    face: scx_brep::Face<'_>,
+    info: &SelectedEdgeInfo,
+    edge_curve: &Curve,
+    res: f64,
 ) -> bool {
-    if let Some(pair) = body.edge_face_pair(be) {
-        let ordered = if pair[0] <= pair[1] {
-            pair
-        } else {
-            [pair[1], pair[0]]
+    let r_req = info.footprint.r_eff_max;
+    let ball_side_sign = if info.is_convex { -1.0 } else { 1.0 };
+    let surf_sign = surface_normal_to_outward_sign(body, face.id());
+
+    let is_coaxial_circle = |origin: Point3, axis: Vec3, scale: f64| -> bool {
+        let Curve::Circle(circ) = edge_curve else {
+            return false;
         };
-        lookup_edge_memo(body, be, ordered, memo).is_smooth
-    } else {
-        is_smooth_seam(body, be, SMOOTH_G1_ANGLE_RAD)
+        let c_ax = circ.frame().z().as_vec();
+        if c_ax.dot(axis).abs() < 1.0 - 1.0e-9 {
+            return false;
+        }
+        let v = circ.frame().origin() - origin;
+        let perp = (v - axis * v.dot(axis)).length();
+        perp <= 1.0e-6 * scale.max(1.0)
+    };
+
+    match face.surface() {
+        Surface::Plane(_) => true,
+        Surface::Sphere(sp) => {
+            let r = sp.radius().mm();
+            let uv0 = Point2::new(0.0, 0.0);
+            let rad = sp.point(uv0) - sp.frame().origin();
+            let n_out = sp.normal(uv0).as_vec() * surf_sign;
+            let bends_toward_ball = ball_side_sign * n_out.dot(rad) < 0.0;
+            !bends_toward_ball || r_req < 0.95 * r
+        }
+        Surface::Cylinder(cy) => {
+            let r = cy.radius().mm();
+            let f = cy.frame();
+            let ax = f.z().as_vec();
+            let uv0 = Point2::new(0.0, 0.0);
+            let v = cy.point(uv0) - f.origin();
+            let rad = v - ax * v.dot(ax);
+            let n_out = cy.normal(uv0).as_vec() * surf_sign;
+            let bends_toward_ball = ball_side_sign * n_out.dot(rad) < 0.0;
+            !bends_toward_ball || r_req < 0.95 * r || is_coaxial_circle(f.origin(), ax, r)
+        }
+        Surface::Cone(co) => {
+            let f = co.frame();
+            let ax = f.z().as_vec();
+            let cos_half = fmath::cos(co.half_angle().abs()).max(1.0e-9);
+            let Some(uvb) = face.uv_box() else {
+                return false;
+            };
+            let v_lo = uvb.min().y;
+            let v_hi = uvb.max().y;
+            let rad_at = |v: f64| -> f64 {
+                let dv = co.point(Point2::new(0.0, v)) - f.origin();
+                (dv - ax * dv.dot(ax)).length()
+            };
+            let r_lo = rad_at(v_lo);
+            let r_hi = rad_at(v_hi);
+            let r_mid = rad_at(0.5 * (v_lo + v_hi));
+            // Check whether cone bends away from the ball using an interior non-apex point.
+            let v_test = if r_mid > 1.0e-9 {
+                0.5 * (v_lo + v_hi)
+            } else if r_lo > r_hi {
+                v_lo
+            } else {
+                v_hi
+            };
+            let uv_test = Point2::new(0.0, v_test);
+            let Some(n_surf) = co.normal(uv_test) else {
+                return false;
+            };
+            let dv = co.point(uv_test) - f.origin();
+            let rad = dv - ax * dv.dot(ax);
+            let n_out = n_surf.as_vec() * surf_sign;
+            let bends_toward_ball = ball_side_sign * n_out.dot(rad) < 0.0;
+            if !bends_toward_ball || is_coaxial_circle(f.origin(), ax, r_lo.max(r_hi)) {
+                return true;
+            }
+            // Linear cone radius can only dip below min(r_lo, r_hi) if the apex lies inside [v_lo, v_hi].
+            let slope = co.slope_along_z();
+            let apex_inside = if slope.abs() > 1.0e-12 {
+                let h_apex = -co.radius().mm() / slope;
+                let h_lo = (co.point(Point2::new(0.0, v_lo)) - f.origin()).dot(ax);
+                let h_hi = (co.point(Point2::new(0.0, v_hi)) - f.origin()).dot(ax);
+                h_apex >= h_lo.min(h_hi) - res && h_apex <= h_lo.max(h_hi) + res
+            } else {
+                false
+            };
+            let r_min = if apex_inside { 0.0 } else { r_lo.min(r_hi) };
+            r_req < 0.95 * (r_min / cos_half)
+        }
+        Surface::Torus(to) => {
+            let major = to.major().mm();
+            let minor = to.minor().mm();
+            if major <= minor + 1.0e-9 {
+                return false;
+            }
+            let min_r_global = minor.min(major - minor);
+            if r_req < 0.95 * min_r_global {
+                return true;
+            }
+            let f = to.frame();
+            is_coaxial_circle(f.origin(), f.z().as_vec(), major) && r_req < 0.95 * minor
+        }
+        Surface::Nurbs(n) => n.is_planar(res),
+        Surface::Procedural(_) | _ => false,
     }
 }
 
@@ -991,7 +1052,7 @@ pub fn edge_dihedral_and_convexity(
         .and_then(|uv| face_outward_normal(body, faces[1], uv))?;
 
     let dot = n0.dot(n1).clamp(-1.0, 1.0);
-    let dihedral = (PI - fmath::acos(dot)).clamp(0.01, PI - 0.01);
+    let dihedral = (PI - fmath::acos(dot)).clamp(1.0e-5, PI - 1.0e-5);
     dihedral.is_finite().then_some((dihedral, is_convex))
 }
 
@@ -1289,6 +1350,24 @@ pub fn edge_to_edge_lower_bound(body: &Brep, a: EdgeId, b: EdgeId) -> Option<f64
                     lb = lb.max(circ_lb);
                 }
             }
+            (Curve::Circle(cca), Curve::Line(lb_line)) => {
+                let b0 = lb_line.point(ib.min());
+                let b1 = lb_line.point(ib.max());
+                if let Some(arc_lb) =
+                    circle_arc_to_segment_lower_bound(cca, ia.min(), ia.max(), b0, b1)
+                {
+                    lb = lb.max(arc_lb);
+                }
+            }
+            (Curve::Line(la_line), Curve::Circle(ccb)) => {
+                let a0 = la_line.point(ia.min());
+                let a1 = la_line.point(ia.max());
+                if let Some(arc_lb) =
+                    circle_arc_to_segment_lower_bound(ccb, ib.min(), ib.max(), a0, a1)
+                {
+                    lb = lb.max(arc_lb);
+                }
+            }
             (Curve::Circle(cca), other) => {
                 if let Some(circ_lb) = curve_to_circle_lower_bound(other, ib.min(), ib.max(), cca) {
                     lb = lb.max(circ_lb);
@@ -1315,6 +1394,102 @@ fn point_to_circle_distance(p: Point3, c: &scx_curve::Circle) -> f64 {
     let d_ax = v.dot(n);
     let r_p = (v - n * d_ax).length();
     fmath::hypot(d_ax, (r_p - r).abs())
+}
+
+/// Exact O(1), rotation- and translation-invariant 3D Euclidean distance from point `p` to the
+/// finite circular arc `c([t0, t1])`.
+#[must_use]
+pub(crate) fn point_to_circle_arc_distance(
+    p: Point3,
+    c: &scx_curve::Circle,
+    t0: f64,
+    t1: f64,
+) -> f64 {
+    let r = c.radius().mm();
+    let span = t1 - t0;
+    let tau = 2.0 * PI;
+    if !r.is_finite() || r <= 1.0e-12 || span >= tau - 1.0e-12 {
+        return point_to_circle_distance(p, c);
+    }
+    let o = c.frame().origin();
+    let u_x = (c.point(0.0) - o) * (1.0 / r);
+    let u_y = (c.point(0.5 * PI) - o) * (1.0 / r);
+    let v = p - o;
+    let vx = v.dot(u_x);
+    let vy = v.dot(u_y);
+    if fmath::hypot(vx, vy) <= 1.0e-15 {
+        return point_to_circle_distance(p, c);
+    }
+    let phi = fmath::atan2(vy, vx);
+    let rel = (phi - t0).rem_euclid(tau);
+    if rel <= span + 1.0e-12 {
+        point_to_circle_distance(p, c)
+    } else {
+        p.distance(c.point(t0)).min(p.distance(c.point(t1)))
+    }
+}
+
+/// Proved, rotation- and translation-invariant lower bound on the minimum 3D Euclidean distance
+/// between the finite circular arc `circ([t0, t1])` and the 3D segment `[s0, s1]`, via
+/// best-first 1-Lipschitz branch-and-bound using the exact arc half-chord `2 R sin(dt / 4)`.
+#[must_use]
+pub(crate) fn circle_arc_to_segment_lower_bound(
+    circ: &scx_curve::Circle,
+    t0: f64,
+    t1: f64,
+    s0: Point3,
+    s1: Point3,
+) -> Option<f64> {
+    let r = circ.radius().mm();
+    if !t0.is_finite() || !t1.is_finite() || t1 < t0 || !r.is_finite() || r <= 0.0 {
+        return None;
+    }
+    let eval = |a: f64, b: f64| -> Option<(f64, f64)> {
+        let mid_t = 0.5 * (a + b);
+        let mid_p = circ.point(mid_t);
+        let ub = point_to_segment_distance(mid_p, s0, s1);
+        let dt = (b - a).abs();
+        let half_rad = if dt >= 2.0 * PI {
+            2.0 * r
+        } else {
+            2.0 * r * fmath::sin(0.25 * dt)
+        };
+        let lb = (ub - half_rad).max(0.0);
+        (lb.is_finite() && ub.is_finite()).then_some((lb, ub))
+    };
+    let (init_lb, init_ub) = eval(t0, t1)?;
+    let mut best_ub = init_ub
+        .min(point_to_segment_distance(circ.point(t0), s0, s1))
+        .min(point_to_segment_distance(circ.point(t1), s0, s1));
+    let mut nodes: Vec<(f64, f64, f64)> = Vec::with_capacity(96);
+    nodes.push((init_lb, t0, t1));
+    for _ in 0..96 {
+        let Some((min_idx, &(cur_lb, a, b))) = nodes
+            .iter()
+            .enumerate()
+            .min_by(|(_, x), (_, y)| x.0.total_cmp(&y.0))
+        else {
+            break;
+        };
+        if best_ub - cur_lb <= 1.0e-5 || (b - a).abs() <= 1.0e-12 {
+            return Some(cur_lb);
+        }
+        nodes.swap_remove(min_idx);
+        let m = 0.5 * (a + b);
+        for (sa, sb) in [(a, m), (m, b)] {
+            let Some((lb, ub)) = eval(sa, sb) else {
+                return Some(cur_lb);
+            };
+            if ub < best_ub {
+                best_ub = ub;
+            }
+            if lb < best_ub {
+                nodes.push((lb, sa, sb));
+            }
+        }
+    }
+    let final_lb = nodes.iter().map(|n| n.0).fold(best_ub, f64::min).max(0.0);
+    final_lb.is_finite().then_some(final_lb)
 }
 
 /// Proved, rotation- and translation-invariant lower bound on the minimum 3D Euclidean distance
@@ -1409,13 +1584,18 @@ fn circle_to_circle_lower_bound(ca: &scx_curve::Circle, cb: &scx_curve::Circle) 
     let mut lb = (d_centers - ra - rb)
         .max((ra - rb).abs() - d_centers)
         .max(0.0);
-    if na.dot(nb).abs() >= 1.0 - 1.0e-12 {
-        // Parallel circle planes: orthogonal axial and in-plane radial separation.
+    let dot = na.dot(nb).abs().min(1.0);
+    if dot >= 1.0 - 1.0e-12 {
+        // Parallel (or near-parallel) circle planes: orthogonal axial and in-plane radial
+        // separation, minus certified tilt error `rb * sin(theta)` so slight normal tilt never
+        // overestimates the lower bound.
         let v = ob - oa;
         let d_ax = v.dot(na);
         let d_rad_o = (v - na * d_ax).length();
         let d_rad_lb = (d_rad_o - ra - rb).max((ra - rb).abs() - d_rad_o).max(0.0);
-        lb = lb.max(fmath::hypot(d_ax, d_rad_lb));
+        let tilt_err = rb * (1.0 - dot * dot).max(0.0).sqrt()
+            + 64.0 * f64::EPSILON * (ra + rb + d_centers).max(1.0);
+        lb = lb.max((fmath::hypot(d_ax, d_rad_lb) - tilt_err).max(0.0));
     }
     lb.is_finite().then_some(lb)
 }
@@ -1440,7 +1620,7 @@ pub fn edge_to_box_lower_bound(body: &Brep, edge: EdgeId, fbox: &Extent3d) -> Op
     let mut lb = extent3d_to_extent3d_distance(&ev.bounding_box()?, fbox);
     if let EdgeShape::Curve {
         curve: Curve::Circle(c),
-        ..
+        interval,
     } = ev.shape()
     {
         let lo = fbox.min();
@@ -1451,7 +1631,9 @@ pub fn edge_to_box_lower_bound(body: &Brep, edge: EdgeId, fbox: &Extent3d) -> Op
             0.5 * (lo.z + hi.z),
         );
         let half_diag = 0.5 * (hi - lo).length();
-        let circ_lb = (point_to_circle_distance(center, c) - half_diag).max(0.0);
+        let circ_lb = (point_to_circle_arc_distance(center, c, interval.min(), interval.max())
+            - half_diag)
+            .max(0.0);
         if circ_lb.is_finite() {
             lb = lb.max(circ_lb);
         }
@@ -1470,10 +1652,15 @@ pub fn point_to_edge_lower_bound(body: &Brep, edge: EdgeId, p: Point3) -> Option
     let mut lb = point_to_box_distance(p, &b);
     if let EdgeShape::Curve {
         curve: Curve::Circle(c),
-        ..
+        interval,
     } = ev.shape()
     {
-        lb = lb.max(point_to_circle_distance(p, c));
+        lb = lb.max(point_to_circle_arc_distance(
+            p,
+            c,
+            interval.min(),
+            interval.max(),
+        ));
     }
     Some(lb)
 }
@@ -1819,6 +2006,12 @@ pub fn segment_to_segment_distance(a0: Point3, a1: Point3, b0: Point3, b1: Point
     let a = u.dot(u);
     let b = u.dot(v);
     let c = v.dot(v);
+    if a <= 1.0e-30 {
+        return point_to_segment_distance(a0, b0, b1);
+    }
+    if c <= 1.0e-30 {
+        return point_to_segment_distance(b0, a0, a1);
+    }
     let d = u.dot(w);
     let e = v.dot(w);
     let denom = a * c - b * b;
@@ -1827,7 +2020,7 @@ pub fn segment_to_segment_distance(a0: Point3, a1: Point3, b0: Point3, b1: Point
     let mut tc;
     let mut t_denom = denom;
 
-    if denom <= 1.0e-18 {
+    if denom <= 1.0e-12 * a * c {
         s_denom = 1.0;
         tc = e;
         t_denom = c;
@@ -2302,6 +2495,9 @@ fn compute_single_end_extension(
         }
     }
 
+    let res = body.resolution().zone().mm().max(1.0e-5);
+    let line_tol = res.min(1.0e-7);
+
     // Check only the O(vertex degree) support-face boundary edges incident to `v_id`.
     for (be_id, s_idx) in support_inc_edges {
         stop.check().map_err(|_| InsertError::Stopped)?;
@@ -2338,7 +2534,12 @@ fn compute_single_end_extension(
         };
         let w_s = footprint.setback_for_face(support_face, faces);
 
-        if matches!(b_curve, Curve::Line(_)) {
+        let is_straight_line = match b_curve {
+            Curve::Line(_) => true,
+            Curve::Nurbs(nc) => nc.is_line(line_tol),
+            _ => false,
+        };
+        if is_straight_line {
             if out_comp > 1.0e-9 {
                 if in_comp > 1.0e-6 {
                     let linear_ext = w_s * (out_comp / in_comp);
@@ -2383,42 +2584,44 @@ fn compute_single_end_extension(
         let ef_box_ext = ef
             .bounding_box()
             .map_or(0.0, |b| box_projection_past(&b, vp, out_t));
-        if let Surface::Plane(pl) = ef.surface() {
-            let uv_ef = pl.invert(vp, None).foot().at;
-            if let Some(n_end) = face_outward_normal(body, ef_id, uv_ef) {
-                let denom = n_end.dot(out_t);
-                if denom > 1.0e-6 {
-                    let mut plane_ext = 0.0_f64;
-                    for &vc in &wedge_corners {
-                        let ext_k = -vc.dot(n_end) / denom;
-                        if ext_k.is_finite() && ext_k > 0.0 {
-                            plane_ext = plane_ext.max(ext_k);
-                        }
+        let flat_end_normal = match ef.surface() {
+            Surface::Plane(pl) => {
+                let uv_ef = pl.invert(vp, None).foot().at;
+                face_outward_normal(body, ef_id, uv_ef)
+            }
+            Surface::Nurbs(n) if n.is_planar(res) => ef.uv_box().and_then(|uvb| {
+                let mid_uv = Point2::new(
+                    0.5 * (uvb.min().x + uvb.max().x),
+                    0.5 * (uvb.min().y + uvb.max().y),
+                );
+                face_outward_normal(body, ef_id, mid_uv)
+            }),
+            _ => None,
+        };
+        if let Some(n_end) = flat_end_normal {
+            let denom = n_end.dot(out_t);
+            if denom > 1.0e-6 {
+                let mut plane_ext = 0.0_f64;
+                for &vc in &wedge_corners {
+                    let ext_k = -vc.dot(n_end) / denom;
+                    if ext_k.is_finite() && ext_k > 0.0 {
+                        plane_ext = plane_ext.max(ext_k);
                     }
-                    run_on = run_on.max(plane_ext);
-                    if let Curve::Circle(circ) = edge_curve
-                        && (plane_ext > 0.0 || run_on > 0.0)
-                    {
-                        let (theta_ext, circ_unbounded) = circle_plane_angular_run_on(
-                            circ,
-                            t_at,
-                            dt_sign,
-                            vp,
-                            n_end,
-                            &wedge_corners,
-                        );
-                        circle_angle_run_on = circle_angle_run_on.max(theta_ext);
-                        run_on = run_on.max(theta_ext * circ.radius().mm());
-                        if circ_unbounded {
-                            unbounded = true;
-                        }
+                }
+                run_on = run_on.max(plane_ext);
+                if let Curve::Circle(circ) = edge_curve
+                    && (plane_ext > 0.0 || run_on > 0.0)
+                {
+                    let (theta_ext, circ_unbounded) =
+                        circle_plane_angular_run_on(circ, t_at, dt_sign, vp, n_end, &wedge_corners);
+                    circle_angle_run_on = circle_angle_run_on.max(theta_ext);
+                    run_on = run_on.max(theta_ext * circ.radius().mm());
+                    if circ_unbounded {
+                        unbounded = true;
                     }
-                    if end_faces.len() == 1 {
-                        single_end_plane = Some((vp, n_end));
-                    }
-                } else if ef_box_ext > 1.0e-9 {
-                    unbounded = true;
-                    run_on = run_on.max(ef_box_ext);
+                }
+                if end_faces.len() == 1 {
+                    single_end_plane = Some((vp, n_end));
                 }
             } else if ef_box_ext > 1.0e-9 {
                 unbounded = true;
@@ -2436,6 +2639,7 @@ fn compute_single_end_extension(
     if run_on > 0.0 {
         match edge_curve {
             Curve::Line(_) => {}
+            Curve::Nurbs(nc) if nc.is_line(line_tol) => {}
             Curve::Circle(circ) => {
                 let r = circ.radius().mm();
                 if r.is_finite() && r > 1.0e-12 {
@@ -2572,7 +2776,12 @@ pub fn circle_arc_to_edge_lower_bound(
         Point3::new(enc.x.hi, enc.y.hi, enc.z.hi),
     )?;
     let mut lb = if let Some((b0, b1)) = line_segment_of(eb) {
-        segment_to_box_distance(b0, b1, &arc_box)
+        let box_lb = segment_to_box_distance(b0, b1, &arc_box);
+        if let Some(arc_lb) = circle_arc_to_segment_lower_bound(circ, ext_min, ext_max, b0, b1) {
+            box_lb.max(arc_lb)
+        } else {
+            box_lb
+        }
     } else {
         extent3d_to_extent3d_distance(&arc_box, &eb.bounding_box()?)
     };
@@ -2587,6 +2796,7 @@ pub fn circle_arc_to_edge_lower_bound(
                     lb = lb.max(circ_lb);
                 }
             }
+            Curve::Line(_) => {}
             other => {
                 if let Some(circ_lb) =
                     curve_to_circle_lower_bound(other, b_ivl.min(), b_ivl.max(), circ)

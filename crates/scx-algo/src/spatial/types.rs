@@ -389,11 +389,20 @@ impl OctreeCellKey {
     }
 
     /// Compute the `Extent3d` world bounds of this cell inside a cubic root domain.
+    ///
+    /// Returns `None` if `self.level > 21` (exceeding 63-bit Morton coordinates), if any decoded
+    /// coordinate is `>= 2^level`, or if `root_size` is not strictly positive and finite.
     #[must_use]
     pub fn bounds(&self, root_min: [f64; 3], root_size: f64) -> Option<Extent3d> {
+        if self.level > 21 || !root_size.is_finite() || root_size <= 0.0 {
+            return None;
+        }
         let [ix, iy, iz] = self.coords();
-        let shift = self.level.min(20);
-        let denom = f64::from(1u32 << shift);
+        let grid = 1u32 << self.level;
+        if ix >= grid || iy >= grid || iz >= grid {
+            return None;
+        }
+        let denom = f64::from(grid);
         let step = root_size / denom;
         let lo = Point3::new(
             root_min[0] + f64::from(ix) * step,
@@ -568,6 +577,11 @@ impl SpatialBandSnapshot {
                 return false;
             }
         }
+        for b in &self.active_band_boxes {
+            if !b.iter().all(|v| v.is_finite()) || b[0] > b[3] || b[1] > b[4] || b[2] > b[5] {
+                return false;
+            }
+        }
         true
     }
 }
@@ -613,7 +627,9 @@ const fn compact1by2(code: u64) -> u32 {
 pub fn f64_to_f32_down(v: f64) -> f32 {
     #[allow(clippy::cast_possible_truncation)]
     let f = v as f32;
-    if f64::from(f) > v && f.is_finite() {
+    if f == f32::INFINITY && v.is_finite() {
+        f32::MAX
+    } else if f64::from(f) > v && f.is_finite() {
         f.next_down()
     } else {
         f
@@ -625,7 +641,9 @@ pub fn f64_to_f32_down(v: f64) -> f32 {
 pub fn f64_to_f32_up(v: f64) -> f32 {
     #[allow(clippy::cast_possible_truncation)]
     let f = v as f32;
-    if f64::from(f) < v && f.is_finite() {
+    if f == f32::NEG_INFINITY && v.is_finite() {
+        f32::MIN
+    } else if f64::from(f) < v && f.is_finite() {
         f.next_up()
     } else {
         f
