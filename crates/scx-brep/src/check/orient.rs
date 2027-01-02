@@ -299,6 +299,15 @@ impl<'a, 'p, const PAID: bool> Meter<'a, 'p, PAID> {
         }
     }
 
+    /// The point of `curve` at `t`, paid for first.
+    #[inline]
+    fn point(&mut self, curve: &Curve2, t: f64) -> Option<Point2> {
+        self.points(stores(curve), 1)?;
+        #[cfg(test)]
+        tests::evaluate();
+        Some(curve.point(t))
+    }
+
     /// Whether `what` of `rec` is still to be paid for; never where nobody pays.
     fn first(&mut self, rec: &FaceRecord, what: Found) -> bool {
         PAID && self.found.insert((core::ptr::from_ref(rec).addr(), what))
@@ -1793,6 +1802,7 @@ fn plane_flux<const PAID: bool>(
     m: &mut Meter<'_, '_, PAID>,
 ) -> Option<Estimate> {
     m.face(face)?;
+    m.points(false, 1)?;
     let jet = face
         .surface
         .jet::<1>(Point2::new(0.0, 0.0), [Approach::Above; 2]);
@@ -2094,7 +2104,7 @@ fn panels<const PAID: bool>(
         let [x, y] = *w else { continue };
         match (curve, net) {
             (Curve2::Line(_), Some(s)) => {
-                let (p, q) = (curve.point(x), curve.point(y));
+                let (p, q) = (m.point(curve, x)?, m.point(curve, y)?);
                 let dv = q.y - p.y;
                 let (low, high) = (p.y.min(q.y), p.y.max(q.y));
                 let on_line = |heights: Vec<f64>| {
@@ -2208,10 +2218,10 @@ fn revolved_flux<const PAID: bool>(
     for lp in &face.loops {
         // Any one `theta` serves as the reference of a loop: the constant drops from a
         // closed integral of `dphi`.
-        let theta0 = rev.theta(lp.uses.first().map(|u| match &u.geom {
-            UseGeom::Pcurve { curve, interval } => curve.point(interval.min()).x,
+        let theta0 = rev.theta(match &lp.uses.first()?.geom {
+            UseGeom::Pcurve { curve, interval } => m.point(curve, interval.min())?.x,
             UseGeom::Point(p) => p.x,
-        })?);
+        });
         for u in &lp.uses {
             let UseGeom::Pcurve { curve, interval } = &u.geom else {
                 continue;
@@ -2220,10 +2230,9 @@ fn revolved_flux<const PAID: bool>(
                 Sense::Forward => 1.0,
                 Sense::Reversed => -1.0,
             };
-            m.reads(|| READS_A_POINT)?;
             let (lo, hi) = (interval.min(), interval.max());
             if let Curve2::Line(_) = curve {
-                let (p, q) = (curve.point(lo), curve.point(hi));
+                let (p, q) = (m.point(curve, lo)?, m.point(curve, hi)?);
                 if p.y == q.y {
                     continue;
                 }
@@ -2307,10 +2316,10 @@ fn curved_flux<const PAID: bool>(
     for lp in &face.loops {
         // Any one `u` serves as the reference of a loop: the constant drops from a closed
         // integral of `dv`.
-        let uref = lp.uses.first().map(|u| match &u.geom {
-            UseGeom::Pcurve { curve, interval } => curve.point(interval.min()).x,
+        let uref = match &lp.uses.first()?.geom {
+            UseGeom::Pcurve { curve, interval } => m.point(curve, interval.min())?.x,
             UseGeom::Point(p) => p.x,
-        })?;
+        };
         for u in &lp.uses {
             let UseGeom::Pcurve { curve, interval } = &u.geom else {
                 continue;
@@ -2708,6 +2717,103 @@ mod tests {
         d.add_face(FaceRecord::new(cap, [inner, outer], loops))
             .unwrap();
         (d.finish(&doc).unwrap().0, inner)
+    }
+
+    /// The threads that had a point of a pcurve by [`Meter::point`], once for each.
+    static EVALUATED: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(vec![]);
+
+    /// Notes one point.
+    pub(super) fn evaluate() {
+        EVALUATED.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// How many points this thread has had.
+    fn evaluated() -> usize {
+        let me = std::thread::current().id();
+        EVALUATED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| **t == me)
+            .count()
+    }
+
+    /// The point a loop's integral starts from and the ends of a line are paid for before they are found:
+    /// with what is paid for the loops and knots alone, no more points are had than the rest of its last
+    /// unit holds, and none of a curve with stored poles.
+    #[test]
+    fn a_loops_first_points_are_paid_for_before_they_are_found() {
+        use crate::id::EdgeId;
+        use crate::record::{EdgeUse, LoopRecord};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::NurbsSurface;
+        use std::sync::Arc;
+
+        let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let corners = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let net = scx_nurbs_surface::Net::new(2, 2, corners).unwrap();
+        let net = NurbsSurface::new(flat(), flat(), net, None).unwrap();
+        let ball = scx_surface::Sphere::new(
+            Frame::WORLD,
+            scx_num::units::Length::from_mm(1.0),
+            Sense::Forward,
+        );
+        let spline = NurbsCurve::new(flat(), vec![[0.5, 0.25], [0.5, 0.75]], None).unwrap();
+        let line = scx_curve::Line2::new(
+            Point2::new(0.5, 0.25),
+            scx_num::vector2d::Vec2::new(0.0, 0.5),
+        );
+        let level = LEVELS[0];
+        let n = 2053_usize;
+        // The points had and the units used where `limit` is all there is.
+        let run = |surface: &Surface, curve: &Curve2, limit: u64| {
+            let one = || {
+                let geom = UseGeom::Pcurve {
+                    curve: curve.clone(),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                LoopRecord::new(vec![EdgeUse::new(
+                    EdgeId::from_raw(0),
+                    Sense::Forward,
+                    geom,
+                )])
+            };
+            let sides = [ShellId::from_raw(0); 2];
+            let rec = FaceRecord::new(surface.clone(), sides, (0..n).map(|_| one()).collect());
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut purse = Purse::new(&mut budget, &stop);
+            let mut m = Meter::<true>::new(&mut purse);
+            let before = evaluated();
+            if let Some(turned) = surface.turned() {
+                let _ = revolved_flux(&rec, turned, Vec3::ZERO, level, &mut m);
+            } else {
+                let rule = Rule(level.rules[0]);
+                let _ = super::curved_flux(&rec, Vec3::ZERO, rule, level, &mut m);
+            }
+            assert!(matches!(m.settled(), Err(FinishCause::Exhausted(_))));
+            evaluated() - before
+        };
+        let (net, ball) = (
+            Surface::Nurbs(Arc::new(net)),
+            Surface::Sphere(ball.unwrap()),
+        );
+        let (spline, line) = (Curve2::Nurbs(Arc::new(spline)), Curve2::Line(line.unwrap()));
+        // (the loops and uses once and eight knots; the loops and uses twice)
+        for (surface, entries) in [(&net, 2 * n + 1 + 8), (&ball, 2 * (2 * n + 1))] {
+            let whole = entries.div_ceil(READ_PER_UNIT);
+            let grant = whole as u64;
+            assert_eq!(run(surface, &spline, grant - 1), 0);
+            assert_eq!(run(surface, &spline, grant), 0);
+            assert_eq!(run(surface, &spline, grant + 1), 1);
+            let rest = whole * READ_PER_UNIT - entries;
+            assert_eq!(run(surface, &line, grant - 1), 0);
+            assert_eq!(run(surface, &line, grant), rest / READS_A_POINT);
+        }
     }
 
     /// The loops of a face are paid for before the uses in them are counted, at each visit, and a stop
