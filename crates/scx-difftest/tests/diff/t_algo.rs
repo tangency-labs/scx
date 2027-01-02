@@ -275,20 +275,19 @@ fn quartic_used(c: &[f64; 5], tol: f64) -> &[f64] {
 
 /// `solve_quadratic`'s documented closed form (Graphics Gems I; the module docs of
 /// `scx_algo::polynomial`): with `c = [C, B, A]`, no roots when `|A|` and `|B|` are below
-/// `tol`; `-C / B` when only `|A|` is; `0` and `-B / A` (or `0` alone when `|B|` is below
-/// `tol`) when `|C|` is; else, with `p = B / 2A`, `q = C / A` and `d = p^2 - q`, the one
-/// grazing root `-p` when `|d|` is below `tol` (or `d` is negative and `|d|` below
-/// `EFF_ZERO_SQRT`), none when `d` is negative, and `sqrt(d) - p`, `-sqrt(d) - p` otherwise.
-/// Each step is one IEEE operation, so the roots are exact to the bit. (The pin's
-/// quadratic is this same form, which the comparison with it checked.)
+/// `tol` or exactly zero; `-C / B` when only `|A|` is; `0` and `-B / A` (or `0` alone when
+/// `|B|` is below `tol`) when `|C|` is; else, with `p = B / 2A`, `q = C / A` and `d = p^2 -
+/// q`, the one grazing root `-p` when `|d|` is below `tol` (or `d` is negative and `|d|`
+/// below `EFF_ZERO_SQRT`), none when `d` is negative, and `sqrt(d) - p`, `-sqrt(d) - p`
+/// otherwise. Each step is one IEEE operation, so the roots are exact to the bit. (The pin's
+/// quadratic is this same form, which the comparison with it checked, but for an `A` or `B`
+/// of exactly zero at a `tol` of zero or NaN: there the pin divides by it,
+/// bug:quadratic-without-a-square-answers-nan.)
 pub(crate) fn quadratic_closed_form(c: &[f64; 3], tol: f64) -> Vec<f64> {
     let [c0, c1, c2] = *c;
-    if c2.abs() < tol {
-        return if c1.abs() < tol {
-            vec![]
-        } else {
-            vec![-c0 / c1]
-        };
+    let none = |v: f64| v.abs() < tol || v == 0.0;
+    if none(c2) {
+        return if none(c1) { vec![] } else { vec![-c0 / c1] };
     }
     if c0.abs() < tol {
         return if c1.abs() < tol {
