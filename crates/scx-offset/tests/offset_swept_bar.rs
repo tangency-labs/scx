@@ -1,10 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! PF1050: offsets beside procedural faces. A rectangle 8 x 5 swept 30 along z, scaled to 1.5
-//! at its end: its four walls are planes, held as procedural sweeps along the path, whose
-//! nets are fits. The shell reads each on its net (`read_nets`, the pin's
-//! `replace_implicit_offsets` taking every B-spline base, solidcore#1476) and owes
-//! `Owed::FitNetRead`; the cavity is the frustum of the walls moved in by the thickness along
-//! their normals.
+//! at its end. The cavity is the frustum of the walls moved in by the thickness along their
+//! normals.
+//!
+//! - Drawn with lines, its four walls are planes and the shell is exact.
+//! - Drawn with cubics that bend by 1e-7 mm, they are procedural sweeps along the path, whose
+//!   nets are fits. The shell reads each on its net (`read_nets`, the pin's
+//!   `replace_implicit_offsets` taking every B-spline base, solidcore#1476) and owes
+//!   `Owed::FitNetRead`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -21,7 +24,7 @@ use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
@@ -32,8 +35,8 @@ fn mm(v: f64) -> Length {
 }
 
 /// The rectangle 8 x 5 about the z axis, its x at `seam` from the world's, swept 30 along z
-/// with `shape`.
-fn bar(seam: f64, shape: Shape) -> Brep {
+/// with `shape`. Each side is a line, or a cubic that bends out by about `bow`.
+fn bar(seam: f64, bow: f64, shape: Shape) -> Brep {
     let doc = Document::default();
     let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
     let pieces = [Piece::Line {
@@ -46,7 +49,16 @@ fn bar(seam: f64, shape: Shape) -> Brep {
     let q = |x: f64, y: f64| Point2::new(c * x + s * y, -s * x + c * y);
     let pts = [q(-4.0, -2.5), q(4.0, -2.5), q(4.0, 2.5), q(-4.0, 2.5)];
     let outer = (0..4)
-        .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % 4]);
+            if bow == 0.0 {
+                return Segment::line(a, b);
+            }
+            let (way, long) = (b - a, a.distance(b));
+            let along = way * (1.0 / 3.0);
+            let out = Vec2::new(way.y, -way.x) * (bow * 4.0 / 3.0 / long);
+            Segment::cubic(a, a + along + out, b - along + out, b)
+        })
         .collect();
     let region = Region::new(outer, vec![], doc.resolution()).unwrap();
     let plane = Frame::new(
@@ -102,22 +114,15 @@ fn cavity(t: f64, z0: f64) -> f64 {
     (z1 - z0) / 6.0 * (a(z0) + 4.0 * a(0.5 * (z0 + z1)) + a(z1))
 }
 
-#[test]
-fn a_tapered_swept_bar_shells_on_its_walls_nets() {
+/// The bar with its sides bent by `bow`, hollowed to 0.5 with its start open and closed, its seam
+/// square to the world's axes and turned.
+fn shelled(bow: f64, look: impl Fn(&Brep, &Brep, f64, f64)) {
     for seam in [0.0, 0.6131] {
-        let b = bar(
-            seam,
-            Shape {
-                end_scale: 1.5,
-                ..Shape::PLAIN
-            },
-        );
-        assert!(
-            b.faces()
-                .any(|f| matches!(f.surface(), Surface::Procedural(_)))
-        );
-        let solid = 1900.0;
-        assert!((vol(&b) - solid).abs() < 1e-9 * solid, "{}", vol(&b));
+        let shape = Shape {
+            end_scale: 1.5,
+            ..Shape::PLAIN
+        };
+        let b = bar(seam, bow, shape);
         let doc = Document::default();
         for (open, z0) in [(vec![start_cap(&b)], 0.0), (vec![], 0.5)] {
             let done = shell(
@@ -128,25 +133,51 @@ fn a_tapered_swept_bar_shells_on_its_walls_nets() {
                 &mut PlainCx::new().cx(&doc),
             )
             .unwrap();
-            let want = solid - cavity(0.5, z0);
-            let got = vol(&done.body);
-            // The walls' nets are fits within the approximation tolerance of the planes: the
-            // volume is within that times the walls' area (under 2000, the outer walls' 975
-            // and the cavity's), plus 1e-9 relative.
-            let bound = 1e-9 * want + doc.resolution().approx().mm() * 2000.0;
-            assert!(
-                (got - want).abs() <= bound,
-                "seam {seam} open {}: {got} vs {want}",
-                open.len()
-            );
-            // The walls stay on their fitted nets: their edges owe the proof.
-            assert!(
-                done.body.edges().any(|e| {
-                    e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::FitNetRead)
-                }),
-                "seam {seam} open {}: no edge owes FitNetRead",
-                open.len()
-            );
+            look(&b, &done.body, 1900.0, 1900.0 - cavity(0.5, z0));
         }
     }
+}
+
+fn procedural(b: &Brep) -> usize {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .count()
+}
+
+fn owes_a_net(b: &Brep) -> bool {
+    b.edges()
+        .any(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::FitNetRead))
+}
+
+#[test]
+fn a_tapered_swept_bar_shells_on_its_flat_walls() {
+    shelled(0.0, |bar, hollow, solid, want| {
+        assert_eq!((procedural(bar), procedural(hollow)), (0, 0));
+        assert!((vol(bar) - solid).abs() < 1e-9 * solid, "{}", vol(bar));
+        assert!(
+            (vol(hollow) - want).abs() <= 1e-9 * want,
+            "{} vs {want}",
+            vol(hollow)
+        );
+        assert!(!owes_a_net(hollow));
+    });
+}
+
+#[test]
+fn a_tapered_swept_bar_shells_on_its_walls_nets() {
+    shelled(1e-7, |bar, hollow, solid, want| {
+        assert_eq!(procedural(bar), 4);
+        // The bend adds at most its depth over the walls' 975.
+        let bent = 1e-7 * 1000.0;
+        assert!((vol(bar) - solid).abs() < 1e-9 * solid + bent);
+        // The walls' nets are fits within the approximation tolerance of the walls: the volume
+        // is within that times the walls' area (under 2000, the outer walls' 975 and the
+        // cavity's), plus 1e-9 relative.
+        let approx = Document::default().resolution().approx().mm();
+        let bound = 1e-9 * want + approx * 2000.0 + 2.0 * bent;
+        let got = vol(hollow);
+        assert!((got - want).abs() <= bound, "{got} vs {want}");
+        // The walls stay on their fitted nets: their edges owe the proof.
+        assert!(owes_a_net(hollow), "no edge owes FitNetRead");
+    });
 }
