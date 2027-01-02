@@ -110,6 +110,7 @@ mod hole_through_a_corner;
 mod holed_block_reblend;
 mod holed_plate;
 mod hollow_corner;
+mod inside_corner;
 mod issue_walls;
 mod kept_contact;
 mod leaned_sector;
