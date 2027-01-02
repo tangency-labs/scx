@@ -478,7 +478,9 @@ fn a_piece_s_own_error_is_kept_by_its_quarters() {
         e_w: 0.0,
     };
     let mut splits = RATIONAL_SPLITS;
-    let d = piece_bound(&piece, 1e-9, 0, &mut splits).unwrap().unwrap();
+    let d = piece_bound(&piece, 1e-9, 0, &mut splits, &mut |_| Ok(()))
+        .unwrap()
+        .unwrap();
     assert!(d >= 1e-8, "{d}");
     assert!(splits < RATIONAL_SPLITS, "it was quartered");
 }
@@ -626,7 +628,7 @@ fn a_quarter_without_a_bound_leaves_its_piece_s() {
     };
     let own = piece.hull_bound().unwrap().unwrap();
     let mut splits = RATIONAL_SPLITS;
-    let got = piece_bound(&piece, 0.0, 0, &mut splits).unwrap();
+    let got = piece_bound(&piece, 0.0, 0, &mut splits, &mut |_| Ok(())).unwrap();
     assert_eq!(got, Some(own));
     assert!(splits < RATIONAL_SPLITS, "it was quartered");
 }
@@ -680,5 +682,153 @@ fn knots_further_apart_than_the_floating_range_are_refused() {
         // the length just inside the range: the bound holds the gap
         let d = near[i].distance(&near[j]).unwrap();
         assert!((11_999.999..6e4).contains(&d), "{d}");
+    }
+}
+
+/// The distance is paid for cell by cell: the exact grant gives the distance, one short is exhausted, and a stop set between
+/// two cells ends it there.
+#[test]
+fn a_distance_is_paid_for_and_stopped_between_cells() {
+    let (a, b) = (quarter(), cubic_refit(12));
+    let (mut budget, clear) = (Budget::unlimited(), Stop::new());
+    let far = a.distance_paid(&b, &mut budget, &clear).unwrap();
+    assert_eq!(far, a.distance(&b).unwrap());
+    let work = budget.used();
+    assert_eq!(a.distance_paid(&b, &mut Budget::new(work), &clear), Ok(far));
+    for grant in [0, 1, work / 2, work - 1] {
+        let short = a.distance_paid(&b, &mut Budget::new(grant), &clear);
+        assert!(
+            matches!(short, Err(NurbsSurfaceError::Exhausted(_))),
+            "{grant} of {work}"
+        );
+    }
+    let walk = |at: usize| {
+        let (stop, mut asked) = (Stop::new(), 0);
+        let told = a.distance_by(&b, f64::INFINITY, &mut |_| {
+            asked += 1;
+            if asked == at {
+                stop.set();
+            }
+            stop.check().map_err(NurbsSurfaceError::Stopped)
+        });
+        (told, asked)
+    };
+    let (told, whole) = walk(usize::MAX);
+    assert_eq!(told, Ok(far));
+    assert!(whole > 12, "{whole}");
+    for at in [1, 2, whole / 2, whole] {
+        let (told, asked) = walk(at);
+        assert!(
+            matches!(told, Err(NurbsSurfaceError::Stopped(_))),
+            "{at} of {whole}"
+        );
+        assert_eq!(asked, at);
+    }
+}
+
+/// The unit square over itself, `nu` by `nv` uniform spans of degree one, with the weights given at its first and
+/// last corner and one elsewhere; no weights, polynomial.
+fn square(nu: usize, nv: usize, corners: Option<[f64; 2]>) -> S {
+    let knots = |n: usize| KnotVector::new(1, clamped_uniform(n + 1, 1)).unwrap();
+    let at = |i: usize, n: usize| i as f64 / n as f64;
+    let points = (0..=nu).flat_map(|i| (0..=nv).map(move |j| [at(i, nu), at(j, nv), 0.0]));
+    let points = Net::new(nu + 1, nv + 1, points.collect()).unwrap();
+    let weights = corners.map(|[first, last]| {
+        let mut w = vec![1.0; (nu + 1) * (nv + 1)];
+        w[0] = first;
+        *w.last_mut().unwrap() = last;
+        Net::new(nu + 1, nv + 1, w).unwrap()
+    });
+    NurbsSurface::new(knots(nu), knots(nv), points, weights).unwrap()
+}
+
+/// Two nets whose knots differ both ways have as many common cells as the product of their spans: each is paid for
+/// before it is read, on every pass, and the stop is asked there. The work is counted by hand for each route.
+#[test]
+fn every_cell_of_two_nets_with_other_knots_both_ways_is_paid_for() {
+    let clear = Stop::new();
+    for m in [16_usize, 64] {
+        let cells = (m * m) as u64;
+        // both nets' points, and their knots
+        let input = (2 * 2 * (m + 1) + 2 * (m + 3 + 4)) as u64;
+        for (corners, cost) in [
+            // four points a patch
+            (None, 4 * cells),
+            // the product form: nine coefficients
+            (Some([2.0, 1.0]), 9 * cells),
+            // the product form has no bound at the last corner, quartered four times over; then points and weights
+            (Some([1.0, 1e-17]), 9 * cells + 4 * 4 * 9 + 2 * 4 * cells),
+            // no exact scaling of the weights (half the last is subnormal), so points and weights at once; the nets
+            // are about one apart, and one over that weight is still finite
+            (Some([2.0, 4e-308]), 2 * 4 * cells),
+        ] {
+            let (a, b) = (square(m, 1, corners), square(1, m, corners));
+            let mut budget = Budget::unlimited();
+            let far = a.distance_paid(&b, &mut budget, &clear).unwrap();
+            let work = budget.used();
+            assert_eq!(work, input + cost, "{m} {corners:?}");
+            assert_eq!(a.distance(&b), Ok(far));
+            if corners.is_none() {
+                assert!(far < 1e-12, "{far}");
+            }
+            assert_eq!(a.distance_paid(&b, &mut Budget::new(work), &clear), Ok(far));
+            for grant in [input, input + 1, input + cost / 2, work - 1] {
+                let short = a.distance_paid(&b, &mut Budget::new(grant), &clear);
+                assert!(
+                    matches!(short, Err(NurbsSurfaceError::Exhausted(_))),
+                    "{grant} of {work}, {corners:?}"
+                );
+            }
+            let walk = |at: usize| {
+                let (stop, mut asked) = (Stop::new(), 0);
+                let told = a.distance_by(&b, f64::INFINITY, &mut |_| {
+                    asked += 1;
+                    if asked == at {
+                        stop.set();
+                    }
+                    stop.check().map_err(NurbsSurfaceError::Stopped)
+                });
+                (told, asked)
+            };
+            let (told, whole) = walk(usize::MAX);
+            assert_eq!(told, Ok(far));
+            assert!(whole > m * m, "{whole}");
+            for at in [1, 4, whole / 2, whole - 1, whole] {
+                let (told, asked) = walk(at);
+                assert!(
+                    matches!(told, Err(NurbsSurfaceError::Stopped(_))),
+                    "{at} of {whole}, {corners:?}"
+                );
+                assert_eq!(asked, at);
+            }
+        }
+    }
+}
+
+/// Nets with one knot vector across are compared line by line: the input's payment is all, and the stop is asked
+/// before each line.
+#[test]
+fn a_distance_by_lines_asks_the_stop_before_each() {
+    for (a, b) in [
+        (square(4, 3, None), square(8, 3, None)),
+        (square(3, 4, None), square(3, 8, None)),
+    ] {
+        let mut budget = Budget::unlimited();
+        let far = a.distance_paid(&b, &mut budget, &Stop::new()).unwrap();
+        assert!(far < 1e-12, "{far}");
+        // 5 by 4 and 9 by 4 points, 7 + 6 and 11 + 6 knots
+        assert_eq!(budget.used(), 20 + 36 + 13 + 17);
+        for at in 1..=5 {
+            let (stop, mut asked) = (Stop::new(), 0);
+            let told = a.distance_by(&b, f64::INFINITY, &mut |_| {
+                asked += 1;
+                if asked == at {
+                    stop.set();
+                }
+                stop.check().map_err(NurbsSurfaceError::Stopped)
+            });
+            assert!(matches!(told, Err(NurbsSurfaceError::Stopped(_))), "{at}");
+            assert_eq!(asked, at);
+        }
     }
 }

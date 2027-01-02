@@ -72,6 +72,7 @@
 //! | `QueryFailure::BoundOverflows` | [`NurbsSurfaceError::Deviation`] over `BoundOverflows` |
 
 use scx_algo::bernstein::binomial;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{UNIT, gamma};
 use scx_num::eft::{two_prod, two_sum};
 use scx_nurbs::deviation::{DeviationError, norm_up};
@@ -116,12 +117,47 @@ impl<const D: usize> NurbsSurface<D> {
     /// `want`, the bound the caller needs, as far as [`RATIONAL_DEPTH`] and [`RATIONAL_SPLITS`]
     /// allow (module docs; the pin's `certified_rational_distance`). The bound returned is the
     /// one reached, sound whether or not it is within `want`; an infinite `want` refines
-    /// nothing. Two polynomial surfaces are bounded as [`NurbsSurface::distance`] bounds them.
+    /// only a patch that has no bound as it is. Two polynomial surfaces are bounded as [`NurbsSurface::distance`] bounds them.
     ///
     /// # Errors
     ///
     /// As [`NurbsSurface::distance`].
     pub fn distance_within(&self, other: &Self, want: f64) -> Result<f64> {
+        self.distance_by(other, want, &mut |_| Ok(()))
+    }
+
+    /// [`NurbsSurface::distance`] within `budget`: a unit for each control point and knot of both, and for every cell
+    /// of their common spans, before it is read, one for each coefficient compared there: of the product form, or of
+    /// the patch raised to the larger degrees, once more for the weights where the product form is not to be had.
+    /// A patch of the product form that has to be quartered pays for its quarters likewise.
+    /// Surfaces compared line by line (one knot vector across) have no more spans than knots on a line: the first
+    /// payment is for them too. `stop` is asked at each payment and before each line.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsSurface::distance`]; [`NurbsSurfaceError::Exhausted`] and [`NurbsSurfaceError::Stopped`].
+    pub fn distance_paid(&self, other: &Self, budget: &mut Budget, stop: &Stop) -> Result<f64> {
+        self.distance_by(other, f64::INFINITY, &mut |n| {
+            stop.check().map_err(NurbsSurfaceError::Stopped)?;
+            budget
+                .charge(n as u64)
+                .map_err(NurbsSurfaceError::Exhausted)
+        })
+    }
+
+    /// How much there is of it to read: its control points and its knots.
+    pub(crate) fn stored(&self) -> usize {
+        let knots = |a| self.knots(a).len();
+        self.points().points().len() + knots(ParamAxis::U) + knots(ParamAxis::V)
+    }
+
+    fn distance_by(
+        &self,
+        other: &Self,
+        want: f64,
+        pay: &mut dyn FnMut(usize) -> Result<()>,
+    ) -> Result<f64> {
+        pay(self.stored() + other.stored())?;
         for axis in [ParamAxis::U, ParamAxis::V] {
             let (a, b) = (
                 self.knot_vector(axis).ends(),
@@ -137,20 +173,24 @@ impl<const D: usize> NurbsSurface<D> {
                 });
             }
         }
+        let cells = CommonCells::of(self, other);
         if (self.is_rational() || other.is_rational())
-            && let Some(bound) = cross_gap(self, other, want)?
+            && let Some(bound) = cross_gap(self, other, &cells, want, pay)?
         {
             return Ok(bound);
         }
         for axis in [ParamAxis::U, ParamAxis::V] {
             if self.knot_vector(axis.opposite()) == other.knot_vector(axis.opposite()) {
-                return self.distance_along(other, axis);
+                let (from, to) = self.knot_vector(axis).ends();
+                return self.lines_bound(other, axis, [from, to], &mut || pay(0));
             }
         }
         if !(self.is_rational() || other.is_rational()) {
             return patch_gap(
                 Side::of(self, self.points()),
                 Side::of(other, other.points()),
+                &cells,
+                pay,
             );
         }
         let numerators = |s: &Self| s.weighted_points().unwrap_or_else(|| s.points()).clone();
@@ -159,9 +199,9 @@ impl<const D: usize> NurbsSurface<D> {
                 .map_or_else(|| s.points().map(|_| [1.0]), |w| w.map(|&x| [x]))
         };
         let (pa, pb) = (numerators(self), numerators(other));
-        let dp = patch_gap(Side::of(self, &pa), Side::of(other, &pb))?;
+        let dp = patch_gap(Side::of(self, &pa), Side::of(other, &pb), &cells, pay)?;
         let (wa, wb) = (weights(self), weights(other));
-        let dw = patch_gap(Side::of(self, &wa), Side::of(other, &wb))?;
+        let dw = patch_gap(Side::of(self, &wa), Side::of(other, &wb), &cells, pay)?;
         self.rational_bound(other, dp, dw).ok_or_else(overflow)
     }
 }
@@ -277,7 +317,9 @@ fn largest<const E: usize>(nets: &[&Net<[f64; E]>]) -> f64 {
 fn cross_gap<const D: usize>(
     a: &NurbsSurface<D>,
     b: &NurbsSurface<D>,
+    cells: &CommonCells,
     want: f64,
+    pay: &mut dyn FnMut(usize) -> Result<()>,
 ) -> Result<Option<f64>> {
     let (qu, qv) = (
         a.degree(ParamAxis::U).max(b.degree(ParamAxis::U)),
@@ -312,8 +354,9 @@ fn cross_gap<const D: usize>(
     let rows = qv + 1;
     let mut bound = 0.0_f64;
     let mut splits = RATIONAL_SPLITS;
-    for us in common_spans(sa.u, sb.u) {
-        for vs in common_spans(sa.v, sb.v) {
+    for &us in &cells.u {
+        for &vs in &cells.v {
+            pay((2 * qu + 1) * (2 * qv + 1))?;
             let zero = [0.0; 1];
             let (xa, xb) = (
                 sa.patch([0.0; D], us, vs, degrees)?,
@@ -384,7 +427,7 @@ fn cross_gap<const D: usize>(
                     piece.w.push([den]);
                 }
             }
-            let Some(here) = piece_bound(&piece, want, 0, &mut splits)? else {
+            let Some(here) = piece_bound(&piece, want, 0, &mut splits, pay)? else {
                 return Ok(None);
             };
             bound = bound.max(here);
@@ -513,23 +556,28 @@ fn halved<const E: usize>(
 
 /// The bound of one piece ([`Piece::hull_bound`]) or, where that is above `want` (or there is
 /// none) and the caps allow, the smaller of it and the largest of its quarters' (the pin's
-/// `piece_bound`). Where the piece has a bound and a quarter has none, the piece's stands.
+/// `piece_bound`). The quarters' coefficients are paid for before they are made. Where the piece has a bound and a quarter has none, the piece's stands.
 fn piece_bound<const D: usize>(
     piece: &Piece<D>,
     want: f64,
     depth: usize,
     splits: &mut usize,
+    pay: &mut dyn FnMut(usize) -> Result<()>,
 ) -> Result<Option<f64>> {
     let here = piece.hull_bound()?;
     if here.is_some_and(|b| b <= want) || depth >= RATIONAL_DEPTH || *splits == 0 {
         return Ok(here);
     }
+    pay(4 * piece.n.len())?;
     *splits -= 1;
     let mut worst = 0.0_f64;
     for quarter in piece.quarters() {
-        match piece_bound(&quarter, want, depth + 1, splits) {
+        match piece_bound(&quarter, want, depth + 1, splits, pay) {
             Ok(Some(b)) => worst = worst.max(b),
             Ok(None) => return Ok(here),
+            Err(e @ (NurbsSurfaceError::Exhausted(_) | NurbsSurfaceError::Stopped(_))) => {
+                return Err(e);
+            }
             Err(e) => return here.map(Some).ok_or(e),
         }
     }
@@ -707,9 +755,31 @@ fn common_spans(a: &KnotVector, b: &KnotVector) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// The cells two surfaces on one domain have in common: their common spans each way.
+struct CommonCells {
+    u: Vec<[f64; 2]>,
+    v: Vec<[f64; 2]>,
+}
+
+impl CommonCells {
+    fn of<const D: usize>(a: &NurbsSurface<D>, b: &NurbsSurface<D>) -> Self {
+        let along = |axis| common_spans(a.knot_vector(axis), b.knot_vector(axis));
+        Self {
+            u: along(ParamAxis::U),
+            v: along(ParamAxis::V),
+        }
+    }
+}
+
 /// The polynomial patch form of the module docs for two nets of `E` coordinates on one
-/// domain.
-fn patch_gap<const E: usize>(a: Side<'_, E>, b: Side<'_, E>) -> Result<f64> {
+/// domain, over the `cells` they have in common: each is paid for before its patches are made, a unit for each
+/// control point compared.
+fn patch_gap<const E: usize>(
+    a: Side<'_, E>,
+    b: Side<'_, E>,
+    cells: &CommonCells,
+    pay: &mut dyn FnMut(usize) -> Result<()>,
+) -> Result<f64> {
     let origin = *a
         .net
         .points()
@@ -729,8 +799,9 @@ fn patch_gap<const E: usize>(a: Side<'_, E>, b: Side<'_, E>) -> Result<f64> {
     let err = (E as f64).sqrt().ceil() * (a.error(degrees, size) + b.error(degrees, size));
     let mut gap = 0.0_f64;
     let mut diff = [0.0_f64; E];
-    for us in common_spans(a.u, b.u) {
-        for vs in common_spans(a.v, b.v) {
+    for &us in &cells.u {
+        for &vs in &cells.v {
+            pay((degrees.0 + 1) * (degrees.1 + 1))?;
             let pa = a.patch(origin, us, vs, degrees)?;
             let pb = b.patch(origin, us, vs, degrees)?;
             if pa.len() != pb.len() {
