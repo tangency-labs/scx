@@ -10,6 +10,9 @@
 //! were made:
 //! - the face meets one of the plan's end faces, and every edge between the two is convex, or every one
 //!   is smooth (a rounded mouth);
+//! - it lies at a mouth in the end face ([`at_mouth`]): on a loop of it that no support of the blend is on,
+//!   or where a side bites into the mouth, between two stretches of one support. The flat beyond a rounded
+//!   top edge meets the round as a rounded mouth's strip does, but stands between the blend's two supports;
 //! - it has edges to faces that do not meet that end face, and all of these are convex too; where it starts
 //!   smoothly they may be smooth as well. So the walls behind it turn away from the blend. A pocket's
 //!   wall, which meets the floor in a concave edge or a round, is no strip. Its edges to faces that do
@@ -38,7 +41,7 @@ use crate::{InsertError, Plan};
 /// (module docs). What cannot be read is no strip.
 ///
 /// perf: only where a blend's end meets a face that is not its own: a unit for each edge at the plan's
-/// corners, round those faces and round the faces beside them, and a convexity proof for each of the
+/// corners, round those faces, their end face and the faces beside them, and a convexity proof for each of the
 /// edges round those faces that it needs.
 ///
 /// # Errors
@@ -93,6 +96,9 @@ fn strip(
     if at.any(|&(_, g)| g != end) {
         return Ok(false);
     }
+    if !at_mouth(body, f, (end, supports), budget, stop)? {
+        return Ok(false);
+    }
     let mut smooth = None;
     for &(e, _) in rims.iter().filter(|r| r.1 == end) {
         let Some(bend) = bend(body, e, budget, stop)? else {
@@ -127,6 +133,45 @@ fn strip(
         }
     }
     Ok(behind)
+}
+
+/// Whether `f` is at a mouth in the face `end` wherever it meets it: going round `end` from there, the first
+/// of `supports` is the same one either way, or there is none.
+fn at_mouth(
+    body: &Brep,
+    f: FaceId,
+    (end, supports): (FaceId, &BTreeSet<FaceId>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    for lp in body.face(end).into_iter().flat_map(scx_brep::Face::loops) {
+        // for each use in turn whether `f` is across it, and the support that is
+        let mut round = Vec::new();
+        for u in lp.uses() {
+            spend(budget, stop)?;
+            let mut met = (false, None);
+            for g in u.edge().fins().map(|x| x.face) {
+                met.0 |= g == f;
+                met.1 = met.1.or(supports.get(&g).copied());
+            }
+            round.push(met);
+        }
+        let Some(first) = round.iter().position(|m| m.1.is_some()) else {
+            continue;
+        };
+        let (mut last, mut between) = (None, false);
+        let turned = round.iter().skip(first).chain(round.iter().take(first + 1));
+        for &(at_f, support) in turned {
+            between |= at_f;
+            if support.is_some() {
+                if between && last != support {
+                    return Ok(false);
+                }
+                (last, between) = (support, false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The edges of `f` shared with another face, each with that face.
@@ -179,6 +224,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::{Region, Segment};
     use scx_surface::Surface;
     use scx_surface::blend::Section;
 
@@ -289,6 +335,36 @@ mod tests {
             let upper = *round(&plain).last().unwrap();
             assert!(!strip_alone(&plain, &[upper]));
         }
+    }
+
+    /// The flat beyond a bevelled top edge meets the bevel, the blend's end face, in a convex edge, and all
+    /// its other edges are convex: it is no strip, for it stands between the blend's two sides.
+    #[test]
+    fn the_flat_beyond_a_bevelled_top_edge_is_no_strip() {
+        use scx_num::vector2d::Point2;
+        let (doc, mut cx) = (Document::default(), PlainCx::new());
+        // x and height: 30 x 10, the top edge at x = 30 cut off by 2
+        let p = [
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 8.0],
+            [28.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let p = p.map(|[x, z]| Point2::new(x, z));
+        let next = p.iter().cycle().skip(1);
+        let sides = p.iter().zip(next).map(|(a, b)| Segment::line(*a, *b));
+        let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let on = Frame::new(Point3::new(0.0, 30.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+        let span = scx_make::Span::new(mm(0.0), mm(30.0));
+        let b = scx_make::extrude(&region, &on, span, &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        let flat = b.faces().find(|f| {
+            let over = f.bounding_box().unwrap();
+            (over.mid().z - 10.0).abs() < 1e-3
+        });
+        assert!(!strip_alone(&b, &[flat.unwrap().id()]));
     }
 
     /// A grant of what it costs is enough, every smaller one is spent, and a stop is heard.
