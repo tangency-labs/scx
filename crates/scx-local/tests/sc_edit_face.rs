@@ -517,20 +517,29 @@ fn the_net_of_both_is_paid_for_before_it_is_built() {
 
 /// A range far from 0 is known to have changed as well as one at it: the free side of the panel moved
 /// on `v` from 1e12 to 1e12 + 1 is refused on 1e12 to 1e12 + 1.5, and a move of the inside is named.
+/// So it is on 10000 to 10001 with an end 1e-9 off; one rounding step off, it is made, and nothing
+/// is said.
 #[test]
 fn a_range_that_changed_far_from_zero_is_not_missed() {
-    let on = |wide: f64| {
+    let on = |b: f64, e: f64| {
         let low = panel_surface(20.0);
-        let b = 1e12;
-        let v = KnotVector::new(2, vec![b, b, b, b + wide, b + wide, b + wide]).unwrap();
+        let v = KnotVector::new(2, vec![b, b, b, e, e, e]).unwrap();
         let u = low.knot_vector(ParamAxis::U).clone();
         sheet(NurbsSurface::new(u, v, low.points().clone(), None).unwrap())
     };
-    let (was, now) = (on(1.0), on(1.5));
-    for (at, named) in [((0, 1), None), ((1, 1), Some(1))] {
+    let (far, near) = (on(1e12, 1e12 + 1.0), on(1e4, 10001.0));
+    let step = on(1e4, 10001.0_f64.next_up());
+    for (was, now, at, named) in [
+        (&far, on(1e12, 1e12 + 1.5), (0, 1), None),
+        (&far, on(1e12, 1e12 + 1.5), (1, 1), Some(1)),
+        (&near, on(1e4, 10001.0 + 1e-9), (0, 1), None),
+        (&near, on(1e4, 10001.0 + 1e-9), (1, 1), Some(1)),
+        (&near, step.clone(), (0, 1), Some(0)),
+        (&near, step, (1, 1), Some(0)),
+    ] {
         let moves = [(at, [1.0, 2.0, -3.0])];
-        let face = only_face(&was);
-        let field = with_cx(|cx| field_of_moves(&was, face, &moves, Locks::default(), cx).unwrap());
+        let face = only_face(was);
+        let field = with_cx(|cx| field_of_moves(was, face, &moves, Locks::default(), cx).unwrap());
         let said = |b: &Brep| {
             let done = with_cx(|cx| field_face(b, only_face(b), &field, cx));
             done.map(|d| {
@@ -538,7 +547,7 @@ fn a_range_that_changed_far_from_zero_is_not_missed() {
                 kinds.filter(|k| *k == WarningKind::EditStretched).count()
             })
         };
-        assert_eq!(said(&was).unwrap(), 0);
+        assert_eq!(said(was).unwrap(), 0);
         match named {
             Some(n) => assert_eq!(said(&now).unwrap(), n),
             None => assert!(matches!(

@@ -458,14 +458,16 @@ impl OffsetField {
 
     /// Whether the field is known to be made on another parameter box than `base` has: an end
     /// farther off than [`KNOT_TOL`] of the box's width along that axis, the narrower of the two,
-    /// wherever the box lies. `false` for a field that holds no box, whatever `base`'s is.
+    /// and two rounding steps of the largest end, wherever the box lies. `false` for a field that
+    /// holds no box, whatever `base`'s is.
     #[must_use]
     pub fn range_changed(&self, base: &NurbsSurface<3>) -> bool {
         let (Some(was), Some(now)) = (self.range, range_of(base)) else {
             return false;
         };
         was.iter().zip(&now).any(|(&[a, b], &[c, d])| {
-            let tol = KNOT_TOL * (b - a).min(d - c);
+            let far = [a, b, c, d].iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+            let tol = KNOT_TOL * (b - a).min(d - c) + 2.0 * (far.next_up() - far);
             (a - c).abs() > tol || (b - d).abs() > tol
         })
     }

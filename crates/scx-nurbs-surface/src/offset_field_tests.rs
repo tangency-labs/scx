@@ -524,7 +524,8 @@ fn the_size_of_a_net_counts_the_knots_within_rounding_of_an_end() {
     }
 }
 
-/// Another range is told in units of its width, wherever it lies and however narrow it is.
+/// Another range is told in units of its width, wherever it lies and however narrow it is, and an
+/// end that is off by its rounding alone is no other range.
 #[test]
 fn another_range_is_told_by_its_width() {
     let on = |v: [f64; 2]| flat(&[0.0, 1.0], &v);
@@ -535,6 +536,10 @@ fn another_range_is_told_by_its_width() {
         ([1e12, 1e12 + 1.0], [1e12 + 1.0, 1e12 + 2.0], true),
         ([0.0, 1e-13], [0.0, 1.5e-13], true),
         ([0.0, 1e-13], [0.0, 1e-13], false),
+        ([1e4, 10001.0], [1e4, 10001.0_f64.next_up()], false),
+        ([1e4, 10001.0], [1e4_f64.next_down(), 10001.0], false),
+        ([1e4, 10001.0], [1e4, 10001.0 + 1e-9], true),
+        ([1e4, 10001.0], [1e4 + 1e-9, 10001.0], true),
         ([3.0, 5.0], [3.0, 5.0 + 1e-12], false),
         ([3.0, 5.0], [3.0, 5.0 + 4e-12], true),
     ] {
