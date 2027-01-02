@@ -201,7 +201,9 @@ pub enum BlendRefusal {
     /// A blend between held stations whose numbers cannot hold what is asked at a section, or
     /// beside it: a slope along `v` at a held station, or what an end's order holds, is so small
     /// beside the coordinates that it is rounded away or turned, as with stations 1e-13 apart
-    /// 10,000 from the origin.
+    /// 10,000 from the origin. Also a ring whose slope along `v` comes so near to nothing somewhere
+    /// along its seam that its two sides can't be shown to run on there, as where a section turned
+    /// by half a turn faces the one before.
     Rounded {
         /// The section.
         section: usize,
@@ -558,6 +560,13 @@ const ROUNDED: f64 = 16.0 * f64::EPSILON;
 /// some 2e-12, so a tangent handle of 1e-6 is kept and one of 1e-8 is not.
 const KEPT: f64 = 1e-5;
 
+/// What a bend or a change of bend that an end holds is measured by beside its own size, in parts
+/// of the tangent handle: with [`KEPT`] a slip of 1e-7 of the handle. A straight spline wall asks
+/// for a bend of some 1e-31 of it, which is none. Within that slip a bend can be lost whole, one of
+/// up to 1e-7 over the handle's length: 3e-3 per mm where the handle is 3e-5 long, 3e-7 at 0.3.
+/// Ends 0.05 apart and 10,000 from the origin slip by up to 3e-8 at G3.
+const BENT: f64 = 1e-2;
+
 impl HeldStations<'_> {
     /// Whether this describes `sections` of `count` stations each ([`BlendRefusal::Held`]).
     fn describes(&self, sections: usize, count: usize) -> bool {
@@ -835,9 +844,13 @@ pub fn section_blend_closed(
 /// Within a stretch the stations are even. Round a ring the seam is one of the held stations, and
 /// each section leaves it as it comes back: with one slope and, at an end, one direction, bend
 /// and change of bend as far as its order holds them. Values that differ by rounding are taken
-/// as the first station's. The blend as stored has the slopes asked for at the held stations, and
-/// at every station what its ends' orders hold, to 1e-5 of them: control points are rounded as
-/// their coordinates are, so this is read from them and not taken from the fit.
+/// as the first station's. The blend as stored has, to 1e-5 of each, the slopes asked for at the
+/// held stations and at every station the direction its ends hold. A bend or a change of bend an
+/// end holds it has to 1e-5 of itself and 1e-7 of the tangent handle together, the handle being the
+/// stored first derivative across an end times the run's step: a bend of less than 1e-7 over the
+/// handle's length can be lost. Round a ring the slopes on the two sides of the seam are one to
+/// 1e-5 all along it. Control points are rounded as their coordinates are, so all this is read from
+/// them and not taken from the fit.
 ///
 /// # Errors
 ///
@@ -1093,7 +1106,9 @@ struct Shape {
 
 /// Whether the blend with the rows `net` has what is asked of it, read from its control points:
 /// [`BlendRefusal::Rounded`] where a slope along `v` at a held station, in any row, or a derivative
-/// that an end holds at any station, lies past [`KEPT`] from the one asked for.
+/// that an end holds at any station, lies past [`KEPT`] from the one asked for, a bend or a change
+/// of bend past that and [`BENT`]; and round a ring where the slopes on the two sides of the seam
+/// can't be shown to be one ([`runs_on`]).
 fn held_is_stored(
     along: HeldStations<'_>,
     conditions: &[usize],
@@ -1202,9 +1217,12 @@ fn held_is_stored(
                     .point(t, Approach::Below)
                     .map_err(BlendError::Curves)?;
                 let want = scale(want, each);
-                // nothing asked for is measured against how the end leaves
                 let own = norm(want);
-                let room = if own > 0.0 { own } else { norm(first) * step };
+                let room = if k == 0 {
+                    own
+                } else {
+                    own + BENT * (norm(first) * step)
+                };
                 if !kept(scale(got, size), want, room) {
                     return Err(rounded(section));
                 }

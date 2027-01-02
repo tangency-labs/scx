@@ -586,12 +586,11 @@ fn a_gap_past_the_zone_is_stated_closely() {
     ));
 }
 
-/// The wall over a slot in one spline edge, its quarter arcs and lines held exactly with a knot
-/// between each two: the same blend as to the slot's four edges.
-#[test]
-fn a_slot_in_one_spline_edge_is_followed_too() {
+/// The wall over `slot(2 x, r)` from `z[0]` to `z[1]`, moved by `by` along x, in one spline edge
+/// round: its quarter arcs and lines are held exactly with a knot between each two. Half way up it
+/// is drawn towards `belly` times the outline; at 1 it is upright.
+fn spline_wall(x: f64, r: f64, z: [f64; 2], belly: f64, by: f64) -> Brep {
     let w = std::f64::consts::FRAC_1_SQRT_2;
-    let (x, r) = (4.0, 3.0);
     // control points and weights, from the middle of the lower line round
     let round = [
         ([0.0, -r], 1.0),
@@ -619,20 +618,25 @@ fn a_slot_in_one_spline_edge_is_followed_too() {
         knots.extend([at; 2]);
     }
     knots.push(at);
-    let mut net = Vec::new();
-    let mut weights = Vec::new();
-    for z in [15.0, 25.0] {
-        net.extend(round.iter().map(|(p, _)| [p[0], p[1], z]));
+    let (mut net, mut weights) = (Vec::new(), Vec::new());
+    for (z, f) in [(z[0], 1.0), (0.5 * (z[0] + z[1]), belly), (z[1], 1.0)] {
+        net.extend(round.iter().map(|(p, _)| [p[0] * f + by, p[1] * f, z]));
         weights.extend(round.iter().map(|&(_, w)| w));
     }
     let wall = NurbsSurface::new(
-        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
         KnotVector::new(2, knots).unwrap(),
-        Net::new(2, round.len(), net).unwrap(),
-        Some(Net::new(2, round.len(), weights).unwrap()),
+        Net::new(3, round.len(), net).unwrap(),
+        Some(Net::new(3, round.len(), weights).unwrap()),
     )
     .unwrap();
-    let wall = with_cx(|cx| nurbs_sheet(wall, None, cx)).unwrap().body;
+    with_cx(|cx| nurbs_sheet(wall, None, cx)).unwrap().body
+}
+
+/// The same blend to a slot in one spline edge as to the slot's four edges.
+#[test]
+fn a_slot_in_one_spline_edge_is_followed_too() {
+    let wall = spline_wall(4.0, 3.0, [15.0, 25.0], 1.0, 0.0);
     let low = circle(8.0).prism(0.0, 10.0);
     let (rl, rh) = (ring(&low, 10.0), ring(&wall, 15.0));
     assert_eq!(rh.len(), 1);
@@ -722,4 +726,40 @@ fn curvature_jumps_where_a_line_runs_into_an_arc() {
         matches!(e, SheetBlendError::Surface(SurfaceError::Stopped)),
         "{e:?}"
     );
+}
+
+/// Ends held to the bend of spline walls: an upright one's is none but for its rounding, 1e-31 of
+/// the tangent handle, and the sheet is the one between the same walls of planes and cylinders. A
+/// bellied one's is held as well, both also 10,000 from the origin and 0.05 apart.
+#[test]
+fn a_slot_between_spline_walls_holds_their_bend() {
+    let sheet = |out: &Between| measured(&out.faces[0].blend.made.as_ref().unwrap().body, false);
+    for order in [EndOrder::G2, EndOrder::G3] {
+        for (gap, by) in [(5.0, 0.0), (0.05, 10_000.0)] {
+            for belly in [1.0, 1.1] {
+                let low = spline_wall(2.0, 5.0, [0.0, 10.0], belly, by);
+                let high = spline_wall(4.0, 3.0, [10.0 + gap, 25.0], belly, by);
+                let (rl, rh) = (ring(&low, 10.0), ring(&high, 10.0 + gap));
+                let out = blend(
+                    &side(&low, &rl, order, None),
+                    &side(&high, &rh, order, None),
+                )
+                .unwrap();
+                assert!(out.gap.upper() <= zone(), "{order:?} {gap} {belly}");
+                if belly == 1.0 && by == 0.0 {
+                    let low = open_at(&slot(4.0, 5.0).prism(0.0, 10.0), 10.0);
+                    let high = open_at(&slot(8.0, 3.0).prism(10.0 + gap, 10.0), 10.0 + gap);
+                    let (rl, rh) = (ring(&low, 10.0), ring(&high, 10.0 + gap));
+                    let start = |z| Some(Point3::new(0.0, if z > 10.0 { -3.0 } else { -5.0 }, z));
+                    let same = blend(
+                        &side(&low, &rl, order, start(10.0)),
+                        &side(&high, &rh, order, start(10.0 + gap)),
+                    )
+                    .unwrap();
+                    let (got, want) = (sheet(&out), sheet(&same));
+                    assert!((got - want).abs() < 1e-4 * want, "{got} against {want}");
+                }
+            }
+        }
+    }
 }

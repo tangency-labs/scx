@@ -1141,24 +1141,28 @@ fn add(a: Arr, b: Arr) -> Arr {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
+/// [`squares`] `gap` apart and `by` from the origin, `bend` times their bend and its change.
+fn bent_squares(bend: f64, gap: f64, by: f64, order: EndOrder) -> Result<Blended, BlendError> {
+    let [low, high] = squares();
+    let bent = |s: Vec<SectionFrame>, z: f64| {
+        s.into_iter()
+            .map(|f| SectionFrame {
+                p: Point3::new(f.p.x, f.p.y, z),
+                bend: f.bend * bend,
+                bend_change: f.bend_change * bend,
+                ..f
+            })
+            .collect::<Vec<_>>()
+    };
+    let sections = [bent(low, 0.0), bent(high, gap)];
+    square_ring(sections, order, [by, 0.0, 0.0], QUARTERS, false)
+}
+
 /// A bend that an end holds is asked for by itself, however little it turns the blend over its
 /// first handle: between sections 4e-5 apart 10,000 from the origin one of 0.05 was stored as none.
 #[test]
 fn a_bend_lost_in_rounding_is_refused() {
-    let make = |gap: f64, by: f64| {
-        let [low, high] = squares();
-        let bent = |s: Vec<SectionFrame>, z: f64| {
-            s.into_iter()
-                .map(|f| SectionFrame {
-                    p: Point3::new(f.p.x, f.p.y, z),
-                    bend: f.bend * 0.05,
-                    ..f
-                })
-                .collect::<Vec<_>>()
-        };
-        let sections = [bent(low, 0.0), bent(high, gap)];
-        square_ring(sections, EndOrder::G2, [by, 0.0, 0.0], QUARTERS, false)
-    };
+    let make = |gap: f64, by: f64| bent_squares(0.05, gap, by, EndOrder::G2);
     for gap in [4e-5, 1e-4] {
         let got = refusal(make(gap, 10_000.0));
         assert!(matches!(got, BlendRefusal::Rounded { .. }), "{gap}");
@@ -1174,4 +1178,23 @@ fn a_bend_lost_in_rounding_is_refused() {
             assert!((bend - 0.05).abs() < 1e-6, "{gap} {by} {v}: {bend}");
         }
     }
+}
+
+/// A bend that is only the rounding of a straight wall asks for nothing a stored number could keep:
+/// such ends build, near the origin and far from it. So does one that turns the blend by less than
+/// 1e-7 over its tangent handle, though it is lost; one some twenty times that is refused.
+#[test]
+fn a_bend_that_is_only_rounding_is_none() {
+    for order in [EndOrder::G2, EndOrder::G3] {
+        for bend in [0.0, 1e-31, 1e-14, -1e-14] {
+            for (gap, by) in [(5.0, 0.0), (0.05, 0.0), (5.0, 10_000.0), (0.05, 10_000.0)] {
+                let got = bent_squares(bend, gap, by, order);
+                assert!(got.is_ok(), "{order:?} {bend} {gap} {by}: {got:?}");
+            }
+        }
+    }
+    // a handle of 3.3e-5
+    let far = |bend: f64| bent_squares(bend, 1e-4, 10_000.0, EndOrder::G2);
+    assert!(far(1e-3).is_ok());
+    assert!(matches!(refusal(far(0.07)), BlendRefusal::Rounded { .. }));
 }
