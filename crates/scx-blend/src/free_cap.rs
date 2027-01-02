@@ -112,7 +112,9 @@ const ALONG: f64 = 1e-9;
 ///
 /// That end face, where its plane closes the end and no cap on it is proved: the round's
 /// rails do not both reach it on their faces, or a face of the body is in its way, or a rail is not
-/// proved to come to that plane first where it ends ([`walked_to`]). The outer error is [`Halt`]:
+/// proved to come to that plane first where it ends ([`walked_to`]). So too the cliff's end face where the
+/// end is on the supports' side edges ([`past_smooth_side`]) and no cap there is proved, as beside a
+/// wall with a draft, whose round is a cone. The outer error is [`Halt`]:
 /// the budget ran out or the call was stopped.
 pub(crate) fn free_cap(
     body: &Brep,
@@ -234,12 +236,13 @@ fn unwalked_cap(
                 _ => Err(on.face),
             });
         }
-        Some(Walls::Sides(on)) => {
+        Some(Walls::Sides(on, cliff)) => {
             let cap = corner::cap_by(body, plan, v, e, corner::Next::One, on);
-            return Ok(Ok(match cap.filter(|cap| sections_straight(body, cap)) {
-                Some(cap) if proved_by(body, e, &cap, true, meter)? => Some((cap, None)),
-                _ => None,
-            }));
+            return Ok(match cap.filter(|cap| sections_straight(body, cap)) {
+                Some(cap) if proved_by(body, e, &cap, true, meter)? => Ok(Some((cap, None))),
+                // never the cut by both end faces: it takes the corner off
+                _ => Err(cliff),
+            });
         }
         Some(Walls::Cut) => return Ok(Ok(None)),
         None => {}
@@ -4102,8 +4105,8 @@ pub(crate) fn stands_off(
 enum Walls {
     /// On one end face's plane ([`end_plane`]).
     Plane(EndPlane),
-    /// On the plane of the supports' side edges ([`past_smooth_side`]).
-    Sides(corner::CapOn),
+    /// On the plane of the supports' side edges, beside that cliff's end face ([`past_smooth_side`]).
+    Sides(corner::CapOn, FaceId),
     /// One edge joins the end faces, and the end is row `BL14h`'s cut by both.
     Cut,
 }
@@ -4139,9 +4142,9 @@ fn walls(
     if straight
         && middle.len() == 1
         && let Some(bend) = corner::bend_of(plan, e)
-        && let Some(on) = past_smooth_side(body, (v, e, bend), supports, ends, net)
+        && let Some((on, cliff)) = past_smooth_side(body, (v, e, bend), supports, ends, net)
     {
-        return Some(Walls::Sides(on));
+        return Some(Walls::Sides(on, cliff));
     }
     let flat = ends.map(planar);
     // a curved round, or one along a curved support (row PF9632): the pin asks nothing of either,
@@ -4194,7 +4197,7 @@ fn walls(
     }
 }
 
-/// The plane of both side edges at the end `v` of the blend of `e` (of bend `bend`), where one
+/// The plane of both side edges, and the cliff's end face, at the end `v` of the blend of `e` (of bend `bend`), where one
 /// support runs on smoothly into a curved wall and the other stops at a cliff's flat end face (row
 /// `PF14202`): the foot of a wall whose upright corner is round, where a chamfer along the floor's side
 /// took the floor off exactly up to that round. `None` for any other end.
@@ -4215,7 +4218,7 @@ fn past_smooth_side(
     supports: [FaceId; 2],
     ends: [FaceId; 2],
     net: bool,
-) -> Option<corner::CapOn> {
+) -> Option<(corner::CapOn, FaceId)> {
     let tol = body.resolution().approx().mm();
     let sides = side_edges(body, v, e, supports)?;
     let mut smooth = [false; 2];
@@ -4250,11 +4253,14 @@ fn past_smooth_side(
     let out = -leaving(body, e, v)?;
     let n = sides[0].1.cross(sides[1].1).normalized()?.as_vec();
     let n = if n.dot(out) < 0.0 { -n } else { n };
-    if n.cross(out).length() <= corner::FLUSH {
-        Some(corner::CapOn::Square)
+    let on = if n.cross(out).length() <= corner::FLUSH {
+        corner::CapOn::Square
+    } else if n.dot(out) > ALONG {
+        corner::CapOn::Tangent(n)
     } else {
-        (n.dot(out) > ALONG).then_some(corner::CapOn::Tangent(n))
-    }
+        return None;
+    };
+    Some((on, cliff))
 }
 
 /// The end plane ([`cliff_and_same`]) of a round along a curved edge or a curved support, `ends` two

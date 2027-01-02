@@ -182722,3 +182722,27 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF14202 as built (2027-01-02): the foot of a wall ends square beside the wall's own round (#4912)
+
+- **Was.** A wall on a block, the wall's upright edge rounded, then the block's side edge chamfered so deep that the floor ends where the round
+  touches the wall's front (at a right angle: a chamfer as large as the round). A chamfer or round of the foot then ended on the side
+  chamfer's plane carried on above the floor, and lost the corner past it: 1.33 mm³ of 11986.08 at 2, 2 and 2, without a word. So it was
+  in 0.11.0, 0.12.0 and 0.13.0; older builds were not tried.
+- **Now** (`free_cap.rs`, `past_smooth_side`). Where one side edge of the end is the smooth seam to a curved wall and the other a cliff down to a
+  flat face, both of them lines, the cap stands in the plane of those two edges: square to the foot at a right angle, leaning with the
+  floor's edge at any other. This is solidcore's end there (`square_end_past_seam`). With a flat wall past a crease of up to 10 degrees the
+  cliff's plane stays (PF963), as in solidcore.
+- **A wall with a draft.** Its round is a cone, and no cap is proved clear of that cone yet. Where the side chamfer comes up to it the foot's blend is
+  refused by name (`blend_end_faces`); 0.13.0 built the short corner. A shallower side chamfer leaves a strip of floor beside the round and builds as
+  before. A proof for the cone is a later change; solidcore builds these.
+- **Measured** against solidcore: wall angles of 40 to 150 degrees, rounds of 2, 3, 6 and an inward one of 10, arcs that leave the front at up to 9.99
+  degrees, a mould's pocket, spline copies, 1e6 mm from the origin. Volumes and face counts are the same, both proof modes.
+- **Left.** With a round of 2, side chamfers of 1.99998, 1.99999, 2.00001 and 2.00002 were refused before and still are. 2.000003 to 2.000007 built the
+  short corner and are now refused by name (`blend_end_faces`): the foot's rail leaves the floor a few millionths of a millimetre before the cap. Solidcore refuses
+  2.000003 and 2.000005 too. A rounded side edge with a chamfered foot keeps the run-on of PF12587.
+- **The jump just past equal.** At 2.0001 the side chamfer cuts into the round's line and the foot ends on that chamfer's plane, as before and as in
+  solidcore: the volume drops by 1.34 mm³ between 2 and 2.0001.
+- sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
+- pin-shape: none.
+- Tests: `foot_past_own_round.rs`.

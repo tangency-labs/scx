@@ -13,7 +13,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::PI;
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EndStyle, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EndStyle, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -22,13 +22,15 @@ use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::frame::Frame;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_taper::{Corner, Taper};
 
 const BOTH_MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
@@ -62,17 +64,17 @@ impl Step {
     }
 
     fn cot(&self) -> f64 {
-        1.0 / self.angle.to_radians().tan()
+        1.0 / fmath::tan(self.angle.to_radians())
     }
 
     /// How far from the corner the round's line lies on the front.
     fn touch(&self) -> f64 {
-        self.r / (0.5 * self.angle.to_radians()).tan()
+        self.r / fmath::tan(0.5 * self.angle.to_radians())
     }
 
     /// The side's chamfer that takes the floor off up to that line.
     fn up_to_it(&self) -> f64 {
-        self.touch() * self.angle.to_radians().sin()
+        self.touch() * fmath::sin(self.angle.to_radians())
     }
 
     fn at(&self, [x, y, z]: [f64; 3]) -> Point3 {
@@ -162,6 +164,18 @@ fn edge_at(b: &Brep, p: Point3) -> EdgeId {
 }
 
 fn run(b: &Brep, at: Point3, size: f64, kind: Kind, ends: EndStyle, proofs: Proofs) -> Brep {
+    asked(b, at, size, kind, ends, proofs)
+        .unwrap_or_else(|e| panic!("{kind:?} {size} {ends:?} {proofs:?}: {e}"))
+}
+
+fn asked(
+    b: &Brep,
+    at: Point3,
+    size: f64,
+    kind: Kind,
+    ends: EndStyle,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges: vec![edge_at(b, at)],
         size: match kind {
@@ -180,10 +194,7 @@ fn run(b: &Brep, at: Point3, size: f64, kind: Kind, ends: EndStyle, proofs: Proo
     let (doc, stop) = (Document::default(), Stop::new());
     let (settings, mut scratch) = (Settings::new().with_proofs(proofs), Scratch::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    blend_with(b, &[ask], &opts, &mut cx)
-        .unwrap_or_else(|e| panic!("{kind:?} {size} {ends:?} {proofs:?}: {e}"))
-        .done
-        .body
+    blend_with(b, &[ask], &opts, &mut cx).map(|made| made.done.body)
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -299,6 +310,75 @@ fn a_spline_copy_of_the_round_ends_it_the_same() {
                 let case = format!("{angle} {kind:?} {proofs:?}");
                 is(&case, &out, vol(&b) + step.added(kind, 2.0), 12);
             }
+        }
+    }
+}
+
+/// A wall drawn with a draft: its upright round is a cone, and the floor and the wall meet at 90 degrees and
+/// the draft. The arc, of 3, touches the front 2 from the corner and meets the side at an angle. A side
+/// chamfer short of the round leaves the floor a strip beside it, and the foot ends as by a round with no
+/// draft. One that comes up to the round is refused by name: the cap there is not proved clear of the cone,
+/// and the cut by both end faces would take its corner off.
+#[test]
+fn a_drafted_wall_s_foot_is_right_or_refused() {
+    let step = Step::new(90.0, 2.0);
+    let (t, r, p) = (step.r, 3.0_f64, Point2::new);
+    let end = r - (r * r - t * t).sqrt();
+    for draft in [-5.0_f64, -0.5, 0.5, 5.0] {
+        let wall = vec![
+            Segment::arc(p(-t, r), p(-t, 0.0), p(0.0, end), Sense::Forward),
+            Segment::line(p(0.0, end), p(0.0, 20.0)),
+            Segment::line(p(0.0, 20.0), p(-60.0, 20.0)),
+            Segment::line(p(-60.0, 20.0), p(-60.0, 0.0)),
+            Segment::line(p(-60.0, 0.0), p(-t, 0.0)),
+        ];
+        let doc = Document::default();
+        let region = Region::new(wall, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+        let taper = Taper::new(-draft.to_radians(), Corner::Extend);
+        let mut plain = PlainCx::new();
+        let wall = scx_taper::extrude(&region, &step.frame, span, taper, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        // a wall that narrows upward leans away from the floor in front of it
+        let upright = scx_make::extrude(&region, &step.frame, span, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let away = if vol(&wall) < vol(&upright) {
+            1.0
+        } else {
+            -1.0
+        };
+        let wedge = PI / 2.0 + away * draft.to_radians().abs();
+        let floor = [[-60.0, -20.0], [0.0, -20.0], [0.0, 20.0], [-60.0, 20.0]];
+        let b = join(&step.prism(&floor, [-10.0, 0.0]), &wall, BooleanOp::Union);
+        // the far end cut square, as the prism of the truth is
+        let far = [[-80.0, -30.0], [-50.0, -30.0], [-50.0, 30.0], [-80.0, 30.0]];
+        let b = join(&b, &step.prism(&far, [-20.0, 20.0]), BooleanOp::Subtract);
+        let chamfered = |s: f64| {
+            let side = step.at([0.0, -10.0, 0.0]);
+            let (kind, ends) = (Kind::Chamfer, EndStyle::AsBefore);
+            run(&b, side, s, kind, ends, Proofs::Prove)
+        };
+        let (short, equal) = (chamfered(0.5 * t), chamfered(t));
+        for (f, kind, proofs) in [1.0, 2.0]
+            .into_iter()
+            .flat_map(|f| [Kind::Chamfer, Kind::Round].map(|kind| (f, kind)))
+            .flat_map(|(f, kind)| BOTH_MODES.map(|proofs| (f, kind, proofs)))
+        {
+            let case = format!("{draft} {kind:?} {f} {proofs:?}");
+            let section = match kind {
+                Kind::Chamfer => 0.5 * f * f * fmath::sin(wedge),
+                Kind::Round => f * f * (1.0 / fmath::tan(0.5 * wedge) - 0.5 * (PI - wedge)),
+            };
+            let truth = vol(&short) + section * (50.0 - t);
+            let got = run(&short, step.foot(), f, kind, EndStyle::AsBefore, proofs);
+            is(&case, &got, truth, short.faces().count() + 2);
+            let got = asked(&equal, step.foot(), f, kind, EndStyle::AsBefore, proofs);
+            assert!(
+                matches!(got, Err(InsertError::EndFaces { .. })),
+                "{case}: {got:?}"
+            );
         }
     }
 }
