@@ -158,14 +158,14 @@ const FILES: [Known; 12] = [
         kind: SolidOrSheet::Solid,
         faces: 3,
     },
-    // A cube of polygons whose top steps up by 0.002 half way (#36), in a file that states 0.1. 0.8.0
+    // A cube of polygons whose top steps up by 0.002 half way (#40), in a file that states 0.1. 0.8.0
     // refused the loops with a side no longer than that, of the step and the two walls beside it, and
     // gave the sheet of the other five faces.
     Known {
         name: "step_under_the_accuracy",
         text: include_str!("numbers_of_0_8/step_under_the_accuracy.step"),
-        shells: &[&[18, 24, 30, 36, 42, 48, 54, 60]],
-        had: &[18, 24, 30, 42, 48],
+        shells: &[&[19, 26, 33, 40, 47, 54, 61, 68]],
+        had: &[19, 26, 33, 47, 54],
         had_closed: None,
         gone: &[],
         kind: SolidOrSheet::Solid,
@@ -176,8 +176,8 @@ const FILES: [Known; 12] = [
     Known {
         name: "step_thinner_than_the_resolution",
         text: include_str!("numbers_of_0_8/step_thinner_than_the_resolution.step"),
-        shells: &[&[18, 24, 30, 36, 42, 48, 54, 60]],
-        had: &[18, 24, 30, 42, 48],
+        shells: &[&[19, 26, 33, 40, 47, 54, 61, 68]],
+        had: &[19, 26, 33, 47, 54],
         had_closed: None,
         gone: &[],
         kind: SolidOrSheet::Solid,
