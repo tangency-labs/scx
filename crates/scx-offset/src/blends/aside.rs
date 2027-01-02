@@ -90,9 +90,12 @@ impl Aside {
         cx: &mut Cx<'_>,
     ) -> Result<Self, OffsetError> {
         let mark = cx.scratch.owed_mark();
-        let gone = flat_end::with(body, &last, cx)?;
-        let mut sharp = scx_local::delete_picks_alone(body, &gone, cx)
+        let mut ends = cx.budget();
+        let gone = flat_end::with(body, &last, &mut ends, cx)?;
+        let mut sharp = scx_local::delete_before_gate(body, &gone, cx)
             .map_err(|e| hanging(hangs, OffsetError::Local(e)))?;
+        // told with what is made of it
+        sharp.report = sharp.report.plus_work(ends.used());
         sharp.settle(cx.scratch, mark);
         Ok(Self {
             carried: last,
