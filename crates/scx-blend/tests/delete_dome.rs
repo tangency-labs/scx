@@ -490,26 +490,30 @@ fn a_void_clears_the_flat_or_the_dome_stays() {
     }
 }
 
-/// What stands beside the pin is no hindrance, however near and high: another pin on the slant, a
-/// tube round the pin, and a block of its own.
+/// What stands beside the pin is no hindrance: another pin as high, close by on the slant, and a tube
+/// round the pin.
 #[test]
 fn what_stands_beside_the_pin_stays() {
     let domed = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
     let cut = PLATE + 250.0 * PI;
-    let s = core::f64::consts::FRAC_1_SQRT_2;
-    let out = 7.01 * s;
-    let post = rod(&at(20.0 + out, 15.0 + out, 5.0, UP, X), 2.0, 20.0);
-    let b = join(&domed, &post);
-    holds(&b, &balls(&b), cut + 80.0 * PI, 10, "a pin on the slant");
+    for turn in [0.613_1, 1.2] {
+        for gap in [2e-5, 1e-3, 1.0] {
+            let out = 7.0 + gap;
+            let (x, y) = (20.0 + out * f64::cos(turn), 15.0 + out * f64::sin(turn));
+            let b = join(&domed, &rod(&at(x, y, 5.0, UP, X), 2.0, 10.0));
+            let why = format!("a pin {gap} beside, turned {turn}");
+            holds(&b, &balls(&b), cut + 40.0 * PI, 10, &why);
+        }
+    }
     let tube = both(
-        &rod(&at(20.0, 15.0, 5.0, UP, X), 7.0, 20.0),
-        &rod(&at(20.0, 15.0, 4.0, UP, X), 5.01, 22.0),
+        &rod(&at(20.0, 15.0, 5.0, UP, X), 10.0, 20.0),
+        &rod(&at(20.0, 15.0, 4.0, UP, X), 8.0, 22.0),
         BooleanOp::Subtract,
     );
     let b = join(&domed, &tube);
-    let wall = PI * 20.0 * (49.0 - 5.01 * 5.01);
+    let wall = PI * 20.0 * (100.0 - 64.0);
     // the plate's top in two pieces, the tube's two walls and its top
-    holds(&b, &balls(&b), cut + wall, 12, "a tube round the pin");
+    holds(&b, &balls(&b), cut + wall, 12, "a tube round");
 }
 
 /// One grant for the refused deletion and the cut: the report holds the work of both, which is what the

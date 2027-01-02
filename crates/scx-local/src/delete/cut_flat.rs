@@ -345,7 +345,7 @@ impl<'a> Cut<'a> {
         let mut whole = flat;
         for &f in &self.off {
             interrupted::pay_face(work, f)?;
-            whole = whole.union(held.face(f, 0.0).ok_or(LocalDefect::NoBox)?);
+            whole = whole.union(face_box(held, f)?);
         }
         Ok((flat, whole))
     }
@@ -358,13 +358,25 @@ impl<'a> Cut<'a> {
 
 /// The box of `f` in the frame `held`, with no zone round it: it is asked how far the face is.
 fn tight(body: &Brep, held: Held, f: Face<'_>) -> Result<Extent3d, LocalError> {
-    let own = held.face(f, 0.0).ok_or(LocalDefect::NoBox)?;
+    let own = face_box(held, f)?;
     if !ruled(f.surface()) {
         return Ok(own);
     }
     let uses: Vec<EdgeUse> = f.uses().map(|u| u.record().clone()).collect();
     let edges = edges_box(body, held, &uses)?;
     Ok(edges.intersect(own).unwrap_or(own))
+}
+
+/// The box of `f` in the frame `held`, a ball's no wider than the whole ball's: in a turned frame the
+/// box of its part is up to a quarter wider.
+fn face_box(held: Held, f: Face<'_>) -> Result<Extent3d, LocalError> {
+    let own = held.face(f, 0.0).ok_or(LocalDefect::NoBox)?;
+    let Surface::Sphere(s) = f.surface() else {
+        return Ok(own);
+    };
+    let reach = s.radius().mm() + f.accuracy().map_or(0.0, |a| a.length().mm());
+    let whole = (held.hull([s.frame().origin()])).and_then(|c| c.expanded(reach));
+    Ok(whole.and_then(|w| w.intersect(own)).unwrap_or(own))
 }
 
 /// What the boxes `a` and `b` of the frame `held` stand apart by at least where what they hold is
