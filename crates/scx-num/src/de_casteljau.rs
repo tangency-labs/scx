@@ -5,7 +5,7 @@
 //! Lives in `scx-num`, below every crate that cuts a span, so that they can share one
 //! implementation of two allocations while each keeps its own blending formula and
 //! rounding order. [`split_by`] gives both pieces of one cut, [`part_by`] the piece
-//! between two parameters.
+//! between two parameters, and [`point_by`] the one point of a cut, without allocating.
 
 /// Splits a Bézier control polygon (or Bernstein coefficient list) into its
 /// lower and upper pieces by de Casteljau's algorithm, combining adjacent
@@ -93,9 +93,30 @@ pub fn part_by<T: Clone>(
     part
 }
 
+/// The point where [`split_by`] cuts the control polygon (or coefficient list) `row` with the same
+/// `blend`, with the same bits: the last entry of its lower piece. `row` is worked in and holds no
+/// polygon afterwards, so a caller copies its entries to a place of its own, on the stack where
+/// their number has a bound. `None` when `row` is empty.
+///
+/// An end of the curve is not told apart: a blend at 0 or 1 need not give its entry back, as
+/// [`part_by`] says, so a caller that wants the end itself takes it from the polygon.
+#[inline]
+#[must_use]
+pub fn point_by<T>(row: &mut [T], mut blend: impl FnMut(&T, &T) -> T) -> Option<&T> {
+    for left in (2..=row.len()).rev() {
+        let mut cells = row.iter_mut().take(left);
+        let mut a = cells.next()?;
+        for b in cells {
+            *a = blend(a, b);
+            a = b;
+        }
+    }
+    row.first()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{part_by, split_by};
+    use super::{part_by, point_by, split_by};
     use crate::interval::Ivl;
 
     /// Naive reference implementation allocating a fresh vector per level.
@@ -113,6 +134,23 @@ mod tests {
         }
         right.reverse();
         [left, right]
+    }
+
+    /// The point alone is the cut's, to the bit, for any count of entries and past the ends too.
+    #[test]
+    fn a_point_has_the_bits_of_the_cut() {
+        let control = [1.2, -2.1, 3.8e3, -0.3, 7.1e-5, 1e16, -1.0, 0.1, 0.7, -5.5];
+        for count in 1..=control.len() {
+            for t in [0.0, 1e-9, 0.1, 1.0 / 3.0, 0.5, 0.9, 1.0, -0.7, 1.3] {
+                let blend = |a: &f64, b: &f64| a + t * (b - a);
+                let [lower, _] = split_by(&control[..count], blend);
+                let mut row = control;
+                let point = point_by(&mut row[..count], blend).copied();
+                let bits = |x: Option<f64>| x.map(f64::to_bits);
+                assert_eq!(bits(point), bits(lower.last().copied()), "{count} at {t}");
+            }
+        }
+        assert_eq!(point_by(&mut [], |a: &f64, _| *a), None);
     }
 
     #[test]

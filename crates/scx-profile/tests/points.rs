@@ -151,6 +151,38 @@ fn a_part_up_to_the_end_keeps_the_end() {
     assert_eq!(Seg2::Cubic { p0, p1, p2, p3 }.point(1.0), Some(p3));
 }
 
+/// The point at `t` is where the part up to `t` ends, to the bit, for every degree, past the ends
+/// too.
+#[test]
+fn a_point_is_the_end_of_the_part_up_to_it() {
+    let c = [
+        p(1.2, 0.0),
+        p(-2.1, 1.2),
+        p(-3.8, -2.1),
+        p(-0.3, -3.8),
+        p(1e12, 0.7),
+        p(0.1, 1e-9),
+        p(5.5, -7.3),
+        p(2.2, 0.3),
+        p(-9.1, 4.4),
+        p(0.6, 0.9),
+    ];
+    let bits = |q: Point2| [q.x.to_bits(), q.y.to_bits()];
+    for n in 2..=c.len() {
+        let mut curves = vec![Seg2::Bezier(Bezier::new(&c[..n]).unwrap())];
+        if let [p0, p1, p2, p3] = c[..n] {
+            curves.push(Seg2::Cubic { p0, p1, p2, p3 });
+        }
+        for curve in curves {
+            for t in [0.0, -0.0, 1e-9, 0.1, 1.0 / 3.0, 0.5, 0.9, 1.0, -0.7, 1.3] {
+                let end = *sub_bezier(&c[..n], 0.0, t).last().unwrap();
+                assert_eq!(curve.point(t).map(bits), Some(bits(end)), "{n} at {t}");
+            }
+            assert_eq!(curve.point(f64::NAN), None);
+        }
+    }
+}
+
 /// A moved end is where it was put, and the other end stays; an arc keeps its circle and turns
 /// the least way.
 #[test]
