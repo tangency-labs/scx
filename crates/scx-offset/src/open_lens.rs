@@ -64,8 +64,8 @@ use scx_num::units::Accuracy;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::Answer;
 use scx_ssi::analytic::Intersection;
+use scx_ssi::{Answer, SsiError};
 use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
@@ -463,6 +463,11 @@ fn misses_step(
             budget,
             stop,
         );
+        // the intersector can take what is left whole and no more, which the next charge alone
+        // would tell
+        if matches!(answer, Err(SsiError::Budget(_))) && budget.remaining() == 0 {
+            return Err(OffsetError::Exhausted);
+        }
         let Some(answer) = answered(answer, budget, stop)? else {
             return Ok(None);
         };
@@ -1141,6 +1146,37 @@ mod tests {
                 );
             }
             assert_eq!(made(u64::MAX, &set).0, Err(OffsetError::Stopped), "{what}");
+        }
+    }
+
+    /// A rod bent as a ring is asked of the intersector, which takes what is left of a small grant
+    /// whole and no more: that is a spent budget too, never a body with no lens.
+    #[test]
+    fn a_grant_the_intersector_takes_whole_is_spent() {
+        use scx_brep::op::PlainCx;
+        let doc = scx_brep::Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mm = Length::from_mm;
+        // the ring's axis along the round's: it stands upright where it leaves the box, its seams
+        // away from the round
+        let middle = Point3::new(16.5, 30.0, 11.0);
+        let ring = Frame::new(middle, Vec3::X, Vec3::Y).unwrap();
+        let ring = scx_make::torus(&ring, mm(30.0), mm(4.3), &mut cx).unwrap();
+        let (body, open) = with_boss(&ring.body, &mut cx);
+        let free = Stop::new();
+        let made = |grant: u64| {
+            let mut left = Budget::new(grant);
+            let got = lenses(&body, &open, mm(-1.1), &mut left, &free);
+            (got.map(|l| l.len()), left.used())
+        };
+        let (got, cost) = made(u64::MAX);
+        assert_eq!(got, Ok(1));
+        assert_eq!(made(cost), (Ok(1), cost));
+        let tenths = (0..10).map(|k| cost * k / 10);
+        for grant in tenths.chain([1, 2, cost - 1]) {
+            let short = made(grant).0;
+            assert_eq!(short, Err(OffsetError::Exhausted), "{grant} of {cost}");
         }
     }
 
