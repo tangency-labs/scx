@@ -183132,3 +183132,11 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
 - pin-shape: none.
 - Tests: `foot_past_own_round.rs`.
+
+## PF14218 as built (01-02): the distance from a rational curve (#4939)
+
+- `curve_contact` boxed the probe and each listed edge by interval arithmetic only. Over a long range the interval of a rational curve's weight sum reaches 0, and the
+  contact was refused (`NotFinite`). Both now fall back to the box of the control points, as the halves of a piece did already.
+- The spans read for that box are charged, and the stop asked, before they are read.
+- sampled: none. retries: none. slow-downs: none known.
+- Tests: `scx-bodyq` `curve_contact.rs`.
