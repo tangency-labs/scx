@@ -790,7 +790,6 @@ fn counted(b: &Brep, wall: f64) {
         let settings = Settings::new().with_proofs(Proofs::Sample);
         let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &told);
         let made = shell(b, &front, Length::from_mm(-wall), Join::Extend, &mut cx);
-        drop(cx);
         (made.map(|d| d.report.work), told.2.into_inner().unwrap())
     };
     let (_, phases) = stopped(usize::MAX);
