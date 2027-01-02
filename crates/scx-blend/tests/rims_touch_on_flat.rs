@@ -591,3 +591,99 @@ fn a_foot_nearly_as_wide_as_its_rim_shares_a_vertex() {
         }
     }
 }
+
+/// The plate of half axes 20 and 12 with a round boss near its narrow end, both edges chamfered by
+/// 1 mm. The foot's circle touches the rim's curve at two places, `high` either side of the long axis,
+/// and the two part by `hump` between: by little more than the 4e-5 within which two rails touch, so
+/// that one run about either touch may be taken for both. The two blends share one vertex at each,
+/// with the seams on the axis between them, at a touch and away from both, the rim of one edge or of two,
+/// and the blends asked in either order. The flat is two faces, one of them the strip between.
+#[test]
+fn two_near_touches_with_a_shallow_strip_between_share_two_vertices() {
+    let half = |s: f64| Segment::Ellipse {
+        centre: Point2::new(0.0, 0.0),
+        major: Vec2::new(20.0, 0.0),
+        ratio: 0.6,
+        start: Point2::new(s * 20.0, 0.0),
+        end: Point2::new(-s * 20.0, 0.0),
+        sense: Sense::Forward,
+    };
+    let step = 2.0 * PI / 20_000.0;
+    let perimeter: f64 = (0..20_000)
+        .map(|i| fmath::sin_cos((f64::from(i) + 0.5) * step))
+        .map(|(s, c)| fmath::hypot(20.0 * s, 12.0 * c) * step)
+        .sum();
+    // the boss's axis and radius, by the least distance from the axis to the rim moved in by 1
+    for (hump, x, r, high) in [
+        (
+            4.54e-5,
+            12.779_515_970_885_946,
+            5.220_438_629_114_055,
+            0.584_63,
+        ),
+        (
+            6e-5,
+            12.776_446_516_105_871,
+            5.223_493_483_894_129,
+            0.626_91,
+        ),
+    ] {
+        assert!(f64::abs(18.0 - x - r - hump) < 1e-9, "{hump}");
+        // as in the test of the elliptic rim
+        let want = PI * (240.0 * 10.0 + r * r * 5.0) - (perimeter / 2.0 - PI / 3.0)
+            + ring(false, r, 1.0, 1.0);
+        for joined in [false, true] {
+            let plate = with_cx(|cx| {
+                let region = Region::new(vec![half(1.0), half(-1.0)], vec![], cx.doc.resolution());
+                let span = Span::new(mm(0.0), mm(10.0));
+                let joins = [vec![joined; 2]];
+                extrude_joined(&region.unwrap(), &joins, &Frame::WORLD, span, cx)
+            });
+            let plate = plate.unwrap().body;
+            for seam in [0.0, 3.0, 5.393, 33.0, 180.0, 354.607] {
+                let b = union(&plate, &rod([x, 0.0, 5.0], r, 10.0, seam));
+                let on_rim = |e: &scx_brep::Edge<'_>| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => [0.1, 0.4, 0.8].iter().all(|k| {
+                        let p = curve.point(interval.min() + k * interval.length());
+                        let off = fmath::hypot(p.x / 20.0, p.y / 12.0) - 1.0;
+                        (p.z - 10.0).abs() < 1e-6 && off.abs() < 1e-6
+                    }),
+                    EdgeShape::Collapsed => false,
+                };
+                let top: Vec<EdgeId> = b.edges().filter(on_rim).map(scx_brep::Edge::id).collect();
+                let first = chamfer_ask(top, 1.0);
+                let second = chamfer_ask(rim(&b, [x, 10.0], r), 1.0);
+                let proofs = if seam == 33.0 {
+                    Proofs::Sample
+                } else {
+                    Proofs::default()
+                };
+                for asks in [[first.clone(), second.clone()], [second, first]] {
+                    let case = format!("{hump}, joined {joined}, seam {seam}, {proofs:?}");
+                    let m = blended(&b, &asks, proofs).unwrap();
+                    sound(&case, &m);
+                    let got = vol(&m);
+                    assert!(rel(got, want) < 1e-7, "{case}: {got}, not {want}");
+                    let of = |f: scx_brep::Face<'_>| -> Vec<_> {
+                        f.uses()
+                            .map(|u| (u.start().id(), u.start().point()))
+                            .collect()
+                    };
+                    let faces: Vec<Vec<_>> = flats(&m, 10.0).map(of).collect();
+                    assert_eq!(faces.len(), 2, "{case}");
+                    // the vertices of both faces: one at each touch, on the run about it, which ends
+                    // where the strip is 4e-5 wide
+                    let both = faces[0]
+                        .iter()
+                        .filter(|v| faces[1].iter().any(|w| w.0 == v.0));
+                    let mut at: Vec<f64> = both.map(|v| v.1.y).collect();
+                    at.sort_by(f64::total_cmp);
+                    assert_eq!(at.len(), 2, "{case}: {at:?}");
+                    let near = at[0] < 0.0 && at[1] > 0.0;
+                    let on = at.iter().all(|y| (y.abs() - high).abs() < 0.4);
+                    assert!(near && on, "{case}: {at:?}");
+                }
+            }
+        }
+    }
+}

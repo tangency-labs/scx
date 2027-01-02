@@ -60,6 +60,13 @@
 //! touch of rails that part so slowly that they lie within the reach for a long run, as two
 //! circles of nearly one radius do ([`parts`]).
 //!
+//! Two touches with a shallow stretch between them, a little past the reach, are two meetings. The
+//! halves of a run start at points off it and may take both for one run, whose middle lies in the
+//! stretch. So each run is cut where the rails are found to part past the reach between its nearest
+//! point and its middle ([`run_middle`]), no meeting is put where they lie further apart than the
+//! reach ([`met_about`]), and the places to look at are also read from the slopes of the distance at
+//! the samples ([`dip`]) and from the samples within the reach on no run found ([`search`]).
+//!
 //! **Crossing.** A pair that comes within the reach is judged over its whole overlap, not at
 //! the one meeting ([`crosses`]): the signed offset of one rail across the other, in the
 //! support, at each sample near it, and at the least offset between samples. Rails that touch
@@ -121,6 +128,13 @@ const STEPS: usize = 60;
 /// Bisection steps for the point crossed at, for the last point with a foot, and for each end
 /// of a run within the reach: the bracket halves to 2^-40 of a sample, below rounding.
 const HALVE: usize = 40;
+
+/// How often a run within the reach is cut where the rails part past it ([`run_middle`]).
+const SPLITS: usize = 3;
+
+/// Golden-section steps for the place between two points of a run where the rails lie furthest apart:
+/// the bracket closes to 1e-5 of itself, and the distance, level there, to 1e-10 of its change.
+const HUMP: usize = 24;
 
 /// One rail of a meeting: its chain, face and rail (0 or 1), the parameter on its curve,
 /// and the end (0 or 1) the meeting is at, if it is at one.
@@ -248,6 +262,26 @@ impl<'a> Sampled<'a> {
             over,
             points,
             spacing,
+        }
+    }
+
+    /// Whether the rail's two ends are one point, to `reach`.
+    fn closed(&self, reach: f64) -> bool {
+        let [p, q] = [self.over.min(), self.over.max()].map(|t| self.curve.point(t));
+        (p - q).length() <= reach
+    }
+
+    /// The rail's own parameter for `t`, a closed one's carried over its seam; `None` past an end.
+    fn on(&self, closed: bool, t: f64) -> Option<f64> {
+        let (lo, hi) = (self.over.min(), self.over.max());
+        if !closed {
+            Some(t).filter(|t| (lo..=hi).contains(t))
+        } else if t < lo {
+            Some(t + (hi - lo))
+        } else if t > hi {
+            Some(t - (hi - lo))
+        } else {
+            Some(t)
         }
     }
 }
@@ -1603,7 +1637,9 @@ struct Pay<'p> {
 
 impl Pay<'_> {
     /// The feet of a run read at most, no longer than half a sample ([`run_middle`]).
-    const RUN: usize = 2 * (HALVE + 3);
+    /// With each split of it ([`run_middle`]): a point past the reach looked for, and the end beside
+    /// it halved to; and the few points read where the meeting is put ([`met_about`]).
+    const RUN: usize = 2 * (HALVE + 3) + (SPLITS + 1) * (HUMP + 3) + SPLITS * HALVE + 8;
     /// Those of a run of any length.
     const LONG_RUN: usize = Self::RUN + 4 * SAMPLES;
 
@@ -1654,6 +1690,7 @@ fn centred(
     }
     let again = met_on_run(a, b, met.a.t, [vertex, reach], pay)?;
     Ok(again
+        .met
         .filter(|m| (m.point - met.point).length() > vertex)
         .unwrap_or(met))
 }
@@ -1974,12 +2011,10 @@ fn elsewhere(
     let (close, wide, turned) = closer_first(a, b);
     let places = Places::of(close, wide, reach, pay)?;
     let mut met = None;
-    for i in places.lows {
-        met = met_beside(close, wide, i, [vertex, reach], pay)?;
-        if met.is_some() {
-            break;
-        }
-    }
+    search(close, wide, &places, [vertex, reach], pay, |m, _| {
+        met = Some(m);
+        Ok(true)
+    })?;
     let Some(met) = met else {
         return Ok(Ok(None));
     };
@@ -2006,11 +2041,12 @@ fn closer_first<'s, 'c>(
 }
 
 /// The other meetings of `a` and `b`, which are not proved to meet at `first` only: the rim of an
-/// ellipse and the foot of a boss touch at both ends of the short axis. Two are apart where a
-/// sample between them of the rail sampled closer lies further than `reach` from the other, on
-/// both ways round a closed one.
-// perf: a search per sample near the other rail and one per place, for a pair that meets and is not
-// proved to meet once (#4103)
+/// ellipse and the foot of a boss touch at both ends of the short axis. Two are apart where a point
+/// of the rail sampled closer between them lies further than `reach` from the other, on both ways
+/// round a closed one: one of its samples, or the furthest point found between two of them, as a
+/// stretch past the reach may lie between two samples.
+// perf: a search per place near the other rail, for a pair that meets and is not proved to meet once
+// (#4103), and one between two samples where a place found has no sample past the reach before it
 fn further(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
@@ -2021,26 +2057,121 @@ fn further(
     let (close, wide, turned) = closer_first(a, b);
     let first = first.turned(turned);
     let places = Places::of(close, wide, reach, pay)?;
-    let ends = [close.over.min(), close.over.max()].map(|t| close.curve.point(t));
-    let closed = (ends[0] - ends[1]).length() <= reach;
-    let apart = |s: f64, t: f64| {
+    let closed = close.closed(reach);
+    let (from, to) = (close.over.min(), close.over.max());
+    let off = &places.off;
+    // whether the rails part past the reach between two parameters
+    let part = |lo: f64, hi: f64, pay: &mut Pay<'_>| -> Result<bool, TouchError> {
+        let inside = |i: usize| (lo..=hi).contains(&param(close.over, i));
+        if (off.iter().enumerate()).any(|(i, &d)| d > reach && inside(i)) {
+            return Ok(true);
+        }
+        let mut stops = vec![lo];
+        stops.extend(
+            (0..SAMPLES)
+                .filter(|&i| inside(i))
+                .map(|i| param(close.over, i)),
+        );
+        stops.push(hi);
+        for w in stops.windows(2) {
+            if let &[s, t] = w
+                && s < t
+            {
+                pay.take(HUMP + 3)?;
+                let gap = |t: f64| foot_on(wide, close.curve.point(t), reach).1;
+                if hump(s, t, reach, gap).is_some() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
+    let apart = |s: f64, t: f64, pay: &mut Pay<'_>| -> Result<bool, TouchError> {
         let (lo, hi) = (s.min(t), s.max(t));
-        let off = |inside: bool| {
-            (places.off.iter().enumerate())
-                .any(|(i, &d)| d > reach && (lo..=hi).contains(&param(close.over, i)) == inside)
-        };
-        off(true) && (!closed || off(false))
+        Ok(part(lo, hi, pay)? && (!closed || part(from, lo, pay)? || part(hi, to, pay)?))
     };
     let mut met: Vec<Meeting> = Vec::new();
-    for &i in &places.lows {
-        if let Some(m) = met_beside(close, wide, i, [vertex, reach], pay)?
-            && apart(first.a.t, m.a.t)
-            && met.iter().all(|x| apart(x.a.t, m.a.t))
-        {
-            met.push(m);
+    search(close, wide, &places, [vertex, reach], pay, |m, pay| {
+        for x in core::iter::once(&first).chain(&met) {
+            if !apart(x.a.t, m.a.t, pay)? {
+                return Ok(false);
+            }
+        }
+        met.push(m);
+        Ok(false)
+    })?;
+    Ok(met.into_iter().map(|m| m.turned(turned)).collect())
+}
+
+/// Hands `take` each meeting of `a` and `b` in the brackets of `places`, and in the rest of a run
+/// that was cut ([`Found`]), until it answers that it has enough. A sample of `a` within the reach
+/// that lies on no run so found, nor on that of an end of both, lies on a run of its own, which is
+/// read last: of two touches beside two neighbouring samples only the nearer is at a low.
+fn search(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    places: &Places,
+    [vertex, reach]: [f64; 2],
+    pay: &mut Pay<'_>,
+    mut take: impl FnMut(Meeting, &mut Pay<'_>) -> Result<bool, TouchError>,
+) -> Result<(), TouchError> {
+    // the samples on a run that is known, the ends of both first
+    let mut known = [false; SAMPLES];
+    for (end, shared) in [a.over.min(), a.over.max()].into_iter().zip(places.ends) {
+        if shared {
+            places.cover(a, b, end, reach, &mut known, pay)?;
         }
     }
-    Ok(met.into_iter().map(|m| m.turned(turned)).collect())
+    for &low in &places.lows {
+        let mut next = Some(low);
+        // a rest may hold a further one, as often as a run is cut
+        for _ in 0..=SPLITS {
+            let Some(low) = next else {
+                break;
+            };
+            let found = met_beside(a, b, low, [vertex, reach], pay)?;
+            if let Some(met) = found.met {
+                if take(met, pay)? {
+                    return Ok(());
+                }
+                places.cover(a, b, met.a.t, reach, &mut known, pay)?;
+            }
+            next = found.rest;
+        }
+    }
+    for (i, &d) in places.off.iter().enumerate() {
+        if d > reach || known.get(i) != Some(&false) {
+            continue;
+        }
+        let t = param(a.over, i);
+        places.cover(a, b, t, reach, &mut known, pay)?;
+        if let Some(met) = met_on_run(a, b, t, [vertex, reach], pay)?.met
+            && take(met, pay)?
+        {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Where the cubic over `[0, 1]` with these values and slopes at its two ends has a least value inside:
+/// the stretch about it, from the greatest value inside or an end to the next.
+fn dip([p, q]: [f64; 2], [m, n]: [f64; 2]) -> Option<(f64, f64)> {
+    // its slope is `3 a u^2 + 2 b u + m`
+    let a = 2.0 * (p - q) + m + n;
+    let b = 3.0 * (q - p) - 2.0 * m - n;
+    let root = (b * b - 3.0 * a * m).sqrt();
+    let (least, most) = (-m / (b + root), -(b + root) / (3.0 * a));
+    if !(least > 0.0 && least < 1.0) {
+        return None;
+    }
+    Some(if most > 0.0 && most < least {
+        (most, 1.0)
+    } else if most > least && most < 1.0 {
+        (0.0, most)
+    } else {
+        (0.0, 1.0)
+    })
 }
 
 /// Where rail `a` comes near rail `b`, read off the distance from `a`'s samples to `b` itself and
@@ -2049,8 +2180,13 @@ struct Places {
     /// Each sample's distance to the other rail, infinite where the samples of the two are too far
     /// apart for a meeting.
     off: Vec<f64>,
-    /// The samples no further from the other rail than their neighbours are, the nearest first.
-    lows: Vec<usize>,
+    /// The brackets to look in, by the rail's parameter, the nearest first: the steps either side of
+    /// a sample no further from the other rail than its neighbours are, and the part of each step where
+    /// the distances and their slopes at its two samples have a low between them ([`dip`]). The second
+    /// holds a touch whose two samples lie further off than the one beyond, at another touch.
+    lows: Vec<(f64, f64)>,
+    /// Whether each end of the rail is an end of the other too.
+    ends: [bool; 2],
 }
 
 impl Places {
@@ -2060,6 +2196,10 @@ impl Places {
         reach: f64,
         pay: &mut Pay<'_>,
     ) -> Result<Self, TouchError> {
+        /// The part of a step over which the distance's slope at a sample is read.
+        const PART: f64 = 1.0 / 64.0;
+        /// Less than this is the rounding of a distance, in mm.
+        const LEVEL: f64 = 1e-12;
         let window = a.spacing + b.spacing + reach;
         let near = Near::of(a, b);
         pay.take(near.to.iter().filter(|x| x.0 <= window).count())?;
@@ -2073,15 +2213,95 @@ impl Places {
             })
             .collect();
         let at = |j: Option<usize>| j.and_then(|j| off.get(j)).map_or(f64::INFINITY, |&d| d);
-        let mut lows: Vec<(f64, usize)> = (off.iter().enumerate())
+        // an end of both is their one vertex already
+        let shared = |i: usize| {
+            let end =
+                |p: &Point3, q: Option<&Point3>| q.is_some_and(|q| (*q - *p).length() <= reach);
+            (i == 0 || i == SAMPLES - 1)
+                && (a.points.get(i))
+                    .is_some_and(|p| end(p, b.points.first()) || end(p, b.points.last()))
+        };
+        let mut lows: Vec<(f64, (f64, f64))> = (off.iter().enumerate())
             .filter(|&(i, &d)| {
-                d <= window && d <= at(i.checked_sub(1)) && d <= at(i.checked_add(1))
+                d <= window && d <= at(i.checked_sub(1)) && d <= at(i.checked_add(1)) && !shared(i)
             })
-            .map(|(i, &d)| (d, i))
+            .map(|(i, &d)| (d, bracket(a, i)))
             .collect();
+        let steps: Vec<(usize, f64)> = (off.windows(2).enumerate())
+            .filter_map(|(i, w)| match w {
+                &[c, d] if c.max(d).is_finite() => Some((i, c.min(d))),
+                _ => None,
+            })
+            .collect();
+        pay.take(2 * steps.len())?;
+        for (i, d) in steps {
+            let (lo, hi) = (param(a.over, i), param(a.over, i + 1));
+            let [from, to] = [at(Some(i)), at(Some(i + 1))];
+            let gap = |t: f64| foot_on(b, a.curve.point(t), reach).1;
+            let [up, down] = [lo + (hi - lo) * PART, hi - (hi - lo) * PART].map(gap);
+            let slopes = [up - from, to - down];
+            // level to a rounding
+            if slopes.iter().all(|x| x.abs() <= LEVEL) {
+                continue;
+            }
+            if let Some((u, v)) = dip([from, to], slopes.map(|x| x / PART)) {
+                lows.push((d, (lo + (hi - lo) * u, lo + (hi - lo) * v)));
+            }
+        }
         lows.sort_by(|x, y| x.0.total_cmp(&y.0));
         let lows = lows.into_iter().map(|x| x.1).collect();
-        Ok(Self { off, lows })
+        let ends = [0, SAMPLES - 1].map(shared);
+        Ok(Self { off, lows, ends })
+    }
+
+    /// Marks in `known` the samples of `a` on the run about `t`: those reached from it, each way, with
+    /// no place found between where the rails part past `reach`.
+    // perf: one search per sample of the run, each sample once
+    fn cover(
+        &self,
+        a: &Sampled<'_>,
+        b: &Sampled<'_>,
+        t: f64,
+        reach: f64,
+        known: &mut [bool; SAMPLES],
+        pay: &mut Pay<'_>,
+    ) -> Result<(), TouchError> {
+        let gap = |t: f64| foot_on(b, a.curve.point(t), reach).1;
+        let closed = a.closed(reach);
+        let past = (0..SAMPLES).take_while(|&i| param(a.over, i) < t).count();
+        // the samples in turn, a closed rail's round to where it began
+        let round = |i: usize| closed.then_some(i);
+        let mut up = (past..SAMPLES).chain((0..past).filter_map(round));
+        let mut down = (0..past)
+            .rev()
+            .chain((past..SAMPLES).rev().filter_map(round));
+        let ways: [&mut dyn Iterator<Item = usize>; 2] = [&mut up, &mut down];
+        for way in ways {
+            let mut from = t;
+            for i in way {
+                let (to, d) = (param(a.over, i), self.off.get(i));
+                if d.is_none_or(|&d| d > reach) {
+                    break;
+                }
+                // from the last sample on to the first, and back, the two are one point
+                let across = (to - from).abs() > 0.5 * a.over.length();
+                if !across && to != from {
+                    pay.take(HUMP + 3)?;
+                    if hump(from, to, reach, gap).is_some() {
+                        break;
+                    }
+                }
+                let Some(known) = known.get_mut(i) else {
+                    break;
+                };
+                if *known {
+                    break;
+                }
+                *known = true;
+                from = to;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2108,52 +2328,69 @@ impl Meeting {
     }
 }
 
-/// The meeting of `a` and `b` beside `a`'s sample `i`, if they come within `reach` there
+/// What a run about a nearest point gives ([`met_about`]).
+struct Found {
+    /// The meeting in it, if the rails touch there and not at an end of both.
+    met: Option<Meeting>,
+    /// Where the run first read was cut, as the rails part past the reach within it: the part of it
+    /// beyond, which holds another run.
+    rest: Option<(f64, f64)>,
+    /// Whether both ends of the run were found and the rails lie the same way round at its middle as
+    /// there: a touch, or two with a shallow stretch between, and no overlap. Read over a long run.
+    beside: bool,
+}
+
+/// The meeting of `a` and `b` in the bracket `low` of `a`, if they come within `reach` there
 /// ([`Meeting::one_vertex`]).
 fn met_beside(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
-    i: usize,
+    (lo, hi): (f64, f64),
     [vertex, reach]: [f64; 2],
     pay: &mut Pay<'_>,
-) -> Result<Option<Meeting>, TouchError> {
-    // an end of both is their one vertex already
-    let shared = |p: Point3| {
-        let end = |q: Option<&Point3>| q.is_some_and(|q| (*q - p).length() <= reach);
-        end(b.points.first()) || end(b.points.last())
-    };
-    if (i == 0 || i == SAMPLES - 1) && a.points.get(i).is_some_and(|p| shared(*p)) {
-        return Ok(None);
-    }
+) -> Result<Found, TouchError> {
     pay.take(STEPS + 2)?;
-    let (lo, hi) = bracket(a, i);
-    let (ta, d) = golden(lo, hi, STEPS, |t| foot_on(b, a.curve.point(t), reach).1);
-    if d > reach {
-        return Ok(None);
+    let closed = a.closed(reach);
+    let (ta, d) = golden(lo, hi, STEPS, |t| {
+        a.on(closed, t)
+            .map_or(f64::INFINITY, |t| foot_on(b, a.curve.point(t), reach).1)
+    });
+    match a.on(closed, ta) {
+        Some(ta) if d <= reach => met_on_run(a, b, ta, [vertex, reach], pay),
+        _ => Ok(Found {
+            met: None,
+            rest: None,
+            beside: false,
+        }),
     }
-    met_on_run(a, b, ta, [vertex, reach], pay)
 }
 
 /// The meeting of `a` and `b` about the nearest point of `a`, at `ta`, where the two can be split at
 /// one vertex ([`Meeting::one_vertex`]), over a run of any length ([`met_about`]). Over a long run
-/// they are to be within `vertex` of each other at its middle: the two crossings of a deeper
-/// overlap are looked for within half a sample ([`lens`]), and may lie further apart there.
+/// that overlaps they are to be within `vertex` of each other at its middle: the two crossings of a
+/// deeper overlap are looked for within half a sample ([`lens`]), and may lie further apart there.
+/// How long a run is counts in samples of `a`, so one that does not overlap is held to `reach`, long
+/// or short, and the answer does not depend on which rail is `a`.
 fn met_on_run(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     ta: f64,
     [vertex, reach]: [f64; 2],
     pay: &mut Pay<'_>,
-) -> Result<Option<Meeting>, TouchError> {
+) -> Result<Found, TouchError> {
     let foot = |p: Point3| foot_on(b, p, reach);
     pay.take(Pay::RUN)?;
-    let short = met_about(a, b, ta, foot, reach, false).filter(|m| m.one_vertex(vertex));
-    if short.is_some() {
+    let mut short = met_about(a, b, ta, foot, reach, false);
+    short.met = short.met.filter(|m| m.one_vertex(vertex));
+    if short.met.is_some() {
         return Ok(short);
     }
     pay.take(Pay::LONG_RUN)?;
-    Ok(met_about(a, b, ta, foot, reach, true)
-        .filter(|m| m.one_vertex(vertex) && 2.0 * m.gap <= vertex))
+    let mut long = met_about(a, b, ta, foot, reach, true);
+    let beside = long.beside;
+    long.met = (long.met).filter(|m| m.one_vertex(vertex) && (beside || 2.0 * m.gap <= vertex));
+    long.rest = long.rest.or(short.rest);
+    Ok(long)
 }
 
 /// The nearest point of `b` to `p`, about `b`'s sample nearest it: its parameter and its distance.
@@ -2265,14 +2502,19 @@ fn refine(
         }
     }
     (
-        met_about(a, b, ta, |p| nearest(near, p), reach, false),
+        met_about(a, b, ta, |p| nearest(near, p), reach, false).met,
         true,
     )
 }
 
 /// The meeting of `a` and `b` about the nearest point of `a`, at `ta`, `on_b` giving the parameter
 /// and the distance of the nearest point of `b`. `None` where the two run together there, or meet
-/// at an end of both. `flat` takes a touch over a longer run too ([`run_middle`]).
+/// at an end of both. `flat` takes a touch over a longer run too ([`run_middle`]). The two lie within
+/// `reach` of each other at the meeting: where they do not at the place the run gives, it stays at `ta`.
+///
+/// A run about a seam of `a` at which `b` ends too holds an end of both off its middle, where the
+/// rails part unlike on its two sides. That end is their vertex already, unless the rails cross there
+/// and again in the run: then they lie the other way round at its middle than at its ends.
 fn met_about(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
@@ -2280,7 +2522,9 @@ fn met_about(
     on_b: impl Fn(Point3) -> (f64, f64),
     reach: f64,
     flat: bool,
-) -> Option<Meeting> {
+) -> Found {
+    /// The part of `reach` two rails are to lie past each other to have crossed.
+    const PAST: f64 = 1e-3;
     let gap = |t: f64| on_b(a.curve.point(t)).1;
     // a stretch where the rails run together is not a point: they lie within the reach a
     // quarter sample on from the middle of the run about the nearest point
@@ -2289,8 +2533,17 @@ fn met_about(
         let p = a.curve.point(t);
         b.curve.point(on_b(p).0) - p
     };
-    let to_b: Option<&dyn Fn(f64) -> Vec3> = if flat { Some(&to_b) } else { None };
-    let ta = run_middle(a, ta, step, reach, gap, to_b)?;
+    let long: Option<&dyn Fn(f64) -> Vec3> = if flat { Some(&to_b) } else { None };
+    let (middle, rest) = run_middle(a, ta, step, reach, gap, long);
+    let none = Found {
+        met: None,
+        rest,
+        beside: false,
+    };
+    let Some(Middle { at, run }) = middle else {
+        return none;
+    };
+    let ta = if gap(at) <= reach { at } else { ta };
     let pa = a.curve.point(ta);
     let (tb, _) = on_b(pa);
     let pb = b.curve.point(tb);
@@ -2301,7 +2554,19 @@ fn met_about(
     };
     let (ea, eb) = (end(a, pa), end(b, pb));
     if ea.is_some() && eb.is_some() {
-        return None;
+        return none;
+    }
+    let mut beside = false;
+    if let Some((first, last)) = run {
+        let (lo, hi) = (a.over.min(), a.over.max());
+        let seam = (first < lo || last > hi) && end(b, a.curve.point(lo)).is_some();
+        if flat || seam {
+            let way = a.on(true, first).map_or(Vec3::ZERO, to_b);
+            beside = to_b(ta).dot(way) >= -PAST * reach * way.length();
+        }
+        if seam && beside {
+            return none;
+        }
     }
     let at = |s: &Sampled<'_>, t: f64, end: Option<usize>| RailAt {
         chain: s.chain,
@@ -2310,14 +2575,18 @@ fn met_about(
         t,
         end,
     };
-    Some(Meeting {
-        a: at(a, ta, ea),
-        b: at(b, tb, eb),
-        point: pa + (pb - pa) * 0.5,
-        gap: 0.5 * (pb - pa).length(),
-        proved: false,
-        along: false,
-    })
+    Found {
+        met: Some(Meeting {
+            a: at(a, ta, ea),
+            b: at(b, tb, eb),
+            point: pa + (pb - pa) * 0.5,
+            gap: 0.5 * (pb - pa).length(),
+            proved: false,
+            along: false,
+        }),
+        rest,
+        beside,
+    }
 }
 
 /// The point of `c` over `over` nearest `q`, of every kind of curve ([`Curve::invert_within`]).
@@ -2445,6 +2714,23 @@ enum Side {
     Along,
 }
 
+/// The place a run about a nearest point gives ([`run_middle`]).
+struct Middle {
+    /// The rail's parameter.
+    at: f64,
+    /// The run's two ends where both were found, a closed rail's carried over its seam.
+    run: Option<(f64, f64)>,
+}
+
+/// A point between `s` and `t` where `gap` is more than `reach`: `t` itself, or the furthest found.
+fn hump(s: f64, t: f64, reach: f64, gap: impl Fn(f64) -> f64) -> Option<f64> {
+    if gap(t) > reach {
+        return Some(t);
+    }
+    let (at, least) = golden(s.min(t), s.max(t), HUMP, |u| -gap(u));
+    (-least > reach).then_some(at)
+}
+
 /// The middle of the run about `ta` over which rail `a` lies within `reach` of the other rail
 /// (`gap`): the pin's meeting where the two come within the reach on one short run (its
 /// `curve_contacts` places one solution inside the run; row `PF575`). Rails that touch, or
@@ -2455,6 +2741,12 @@ enum Side {
 /// touch at the seam stays at it. Where the run reaches an end of an open rail (a meeting at
 /// that end), `ta` is kept and the other side alone is judged.
 ///
+/// The ends are looked for from points half a sample off, so a run found may hold two, with a stretch
+/// between them where the rails part past the reach. Where such a place is found between `ta` and the
+/// middle, the run is cut there and the part about `ta` is taken; the part beyond the first cut is
+/// returned too. After [`SPLITS`] cuts `ta` itself is the place. A stretch past the reach on the
+/// far side of the middle is not looked for.
+///
 /// `None` where the rails run together: the run is longer than half a sample (`step` a
 /// quarter of one), each end found by bisection within two quarter samples of `ta`. With `to_b`,
 /// the way from the rail to the other one, a longer run is a touch too where the two part from its
@@ -2462,7 +2754,8 @@ enum Side {
 /// or a straight rail and a flat arc's. Such a run may reach an end of an open rail, or both, and
 /// `ta` is kept then. Two rails side by side over their whole length reach both as well: a strip
 /// between them that is narrower than the reach is no touch.
-// perf: up to 2 x HALVE + 2 more distances to the other rail per meeting found (PF575); with
+// perf: up to 2 x HALVE + 2 more distances to the other rail per meeting found (PF575), HUMP + 3 more
+// where the middle lies off `ta` by more than the reach, and HALVE + HUMP + 3 per cut; with
 // `to_b` up to 2 more per half sample of the rail
 fn run_middle(
     a: &Sampled<'_>,
@@ -2471,27 +2764,28 @@ fn run_middle(
     reach: f64,
     gap: impl Fn(f64) -> f64,
     to_b: Option<&dyn Fn(f64) -> Vec3>,
-) -> Option<f64> {
+) -> (Option<Middle>, Option<(f64, f64)>) {
     let (lo, hi) = (a.over.min(), a.over.max());
-    let closed = (a.curve.point(lo) - a.curve.point(hi)).length() <= reach;
-    // the parameter on the rail, a closed one's carried over its seam
-    let on = |t: f64| {
-        if !closed {
-            Some(t).filter(|t| (lo..=hi).contains(t))
-        } else if t < lo {
-            Some(t + (hi - lo))
-        } else if t > hi {
-            Some(t - (hi - lo))
-        } else {
-            Some(t)
-        }
-    };
+    let closed = a.closed(reach);
+    let on = |t: f64| a.on(closed, t);
     let within = |t: f64| on(t).is_some_and(|u| gap(u) <= reach);
     // how many half samples a run may reach on each side
     let halves = if to_b.is_some() {
         2 * (SAMPLES as u32 - 1)
     } else {
         1
+    };
+    // the run's end between a point within the reach and one past it
+    let edge = |mut inner: f64, mut outer: f64| {
+        for _ in 0..HALVE {
+            let mid = 0.5 * (inner + outer);
+            if within(mid) {
+                inner = mid;
+            } else {
+                outer = mid;
+            }
+        }
+        0.5 * (inner + outer)
     };
     let side = |sign: f64| {
         // the last point found within the reach, and the first one past it
@@ -2515,18 +2809,7 @@ fn run_middle(
                 }
             }
         }
-        let Some(mut outer) = outer else {
-            return Side::Along;
-        };
-        for _ in 0..HALVE {
-            let mid = 0.5 * (inner + outer);
-            if within(mid) {
-                inner = mid;
-            } else {
-                outer = mid;
-            }
-        }
-        Side::End(0.5 * (inner + outer))
+        outer.map_or(Side::Along, |outer| Side::End(edge(inner, outer)))
     };
     let middle = |first: f64, last: f64| {
         let mid = on(0.5 * (first + last))?;
@@ -2539,19 +2822,57 @@ fn run_middle(
     let touch = |first: f64, last: f64| {
         to_b.is_some_and(|to_b| parts(|t| on(t).map(to_b), first, last, reach))
     };
-    match (side(-1.0), side(1.0)) {
+    let kept = |at: f64| Middle { at, run: None };
+    let found = match (side(-1.0), side(1.0)) {
         (Side::Along, _) | (_, Side::Along) => None,
-        (Side::End(first), Side::End(last)) => (last - first < 2.0 * step || touch(first, last))
-            .then(|| middle(first, last))
-            .flatten(),
+        (Side::End(mut first), Side::End(mut last)) => {
+            let far = |t: f64| on(t).map_or(f64::INFINITY, &gap);
+            let point = |t: f64| on(t).map(|t| a.curve.point(t));
+            let mut rest = None;
+            let mut whole = false;
+            for cut in 0..=SPLITS {
+                let mid = 0.5 * (first + last);
+                let beside = (point(mid).zip(point(ta)))
+                    .is_some_and(|(p, q)| (p - q).length() <= reach && far(mid) <= reach);
+                let past = if beside {
+                    None
+                } else {
+                    hump(ta, mid, reach, far)
+                };
+                let Some(past) = past else {
+                    whole = true;
+                    break;
+                };
+                if cut == SPLITS {
+                    break;
+                }
+                if past > ta {
+                    rest = rest.or(Some((past, last)));
+                    last = edge(ta, past);
+                } else {
+                    rest = rest.or(Some((first, past)));
+                    first = edge(ta, past);
+                }
+            }
+            let run = Some((first, last));
+            let met = if !whole {
+                Some(Middle { at: ta, run })
+            } else if last - first < 2.0 * step || touch(first, last) {
+                middle(first, last).map(|at| Middle { at, run })
+            } else {
+                None
+            };
+            return (met, rest);
+        }
         (Side::End(end), Side::Open(open)) | (Side::Open(open), Side::End(end)) => {
-            ((end - ta).abs() < step || touch(end.min(open), end.max(open))).then_some(ta)
+            ((end - ta).abs() < step || touch(end.min(open), end.max(open))).then(|| kept(ta))
         }
         // without `to_b` the whole rail is within half a sample of `ta` on both sides
         (Side::Open(first), Side::Open(last)) => {
-            (to_b.is_none() || touch(first, last)).then_some(ta)
+            (to_b.is_none() || touch(first, last)).then(|| kept(ta))
         }
-    }
+    };
+    (found, None)
 }
 
 /// Whether two rails part from the middle of the run `first..last`, over which they lie within
@@ -2572,7 +2893,7 @@ fn parts(to_b: impl Fn(f64) -> Option<Vec3>, first: f64, last: f64, reach: f64) 
 mod tests {
     use super::{
         Extent1d, FaceId, FaceRail, Meeting, Pay, Point3, RunEdge, Sampled, Stop, Surface,
-        TouchError, Vec3, band_width_bound, further, in_corner_wedge, judge, judge_all, lens,
+        TouchError, Vec3, band_width_bound, dip, further, in_corner_wedge, judge, judge_all, lens,
         misses_line, one_circle, only_touch, rail_in_band, reach_band_clear, runs_along,
         straight_band_clear, whole_crossing,
     };
@@ -2870,6 +3191,160 @@ mod tests {
                     for w in at {
                         let near = got.iter().any(|q| q.distance(w) < 1e-2);
                         assert!(near, "{from} {start}: {got:?}, not {w:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The circle of radius 40 and a slender ellipse inside it that touches it at two places,
+    /// 1.39 mm apart, between which the rails part by 4.54e-5: more than the 4e-5 within which two
+    /// rails touch, so that the halves of a run from either touch may bracket both. Each split lies
+    /// where the two are within that, one at each touch, whichever rail is asked first, wherever
+    /// either starts, and for the curves and their splines. Where both start at one touch, that end is
+    /// their vertex there, and the other touch alone is split.
+    #[test]
+    fn two_touches_with_a_gap_just_past_the_reach_between_are_told_apart() {
+        use core::f64::consts::TAU;
+
+        const VERTEX: f64 = 2e-5;
+        let (big, long, short) = (40.0_f64, 4.0_f64, 0.394_f64);
+        let (l, s) = (long * long, short * short);
+        let c = ((big * big - l) * (l - s) / l).sqrt();
+        // both touches, by their height
+        let high = 0.693_590_251_2;
+        assert!((big - c - short - 4.544_768_552e-5).abs() < 1e-12);
+        let round = |centre: f64, from: f64| {
+            let f = Frame::new(p(centre, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let k = Circle::new(f, Length::from_mm(big), Sense::Forward).unwrap();
+            (Curve::Circle(k), from)
+        };
+        let slim = |from: f64| {
+            let f = Frame::new(p(c, 0.0), Vec3::Z, Vec3::Y).unwrap();
+            let [a, b] = [long, short].map(Length::from_mm);
+            let e = Ellipse::new(f, a, b, Sense::Forward).unwrap();
+            (Curve::Ellipse(e), from)
+        };
+        // the rail itself, and its spline
+        let rails = |(curve, from): (Curve, f64)| {
+            let over = Extent1d::new(from, from + TAU).unwrap();
+            let net = curve.nurbs_over(over).unwrap();
+            let all = net.domain();
+            [
+                rail(curve, from, from + TAU),
+                rail(Curve::Nurbs(std::sync::Arc::new(net)), all.min(), all.max()),
+            ]
+        };
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let homing = Homing::read(&plane);
+        let split = |a: &FaceRail, b: &FaceRail| -> Vec<Point3> {
+            let (s, t) = (Sampled::of([0; 3], a), Sampled::of([1, 0, 0], b));
+            let (budget, stop) = (&mut scx_num::budget::Budget::unlimited(), &Stop::new());
+            let mut pay = Pay { budget, stop };
+            let on = Some((&plane, &homing));
+            let first = judge_all(&s, &t, on, ([VERTEX, REACH], 1e-5), &mut pay);
+            let first = first.unwrap().unwrap();
+            let more = |m: &Meeting| further(&s, &t, m, [VERTEX, REACH], &mut pay).unwrap();
+            let more = first.as_ref().map_or_default(more);
+            let all = first.into_iter().chain(more);
+            all.inspect(|m| {
+                let [x, y] = [(a, m.a.t), (b, m.b.t)].map(|(r, t)| r.curve().point(t));
+                assert!(x.distance(y) <= REACH, "{m:?}");
+                assert!((x.distance(y) - 2.0 * m.gap).abs() < 1e-12, "{m:?}");
+            })
+            .map(|m| m.point)
+            .collect()
+        };
+        // the seams the fault was found with, a round of others, and those at the upper touch
+        let mut seams = vec![(1.0, 0.0)];
+        for i in 0..5 {
+            for j in 0..11 {
+                let (i, j) = (f64::from(i), f64::from(j));
+                seams.push((0.613 + i * 0.041, j * TAU / 31.0 / 11.0));
+            }
+        }
+        let at = (0.017_340_625_313_005_252, -1.396_517_876_898_472);
+        seams.push(at);
+        for (i, j) in seams {
+            for a in rails(round(0.0, i)) {
+                for b in rails(slim(j)) {
+                    for got in [split(&a, &b), split(&b, &a)] {
+                        let want: &[f64] = if (i, j) == at {
+                            &[-high]
+                        } else {
+                            &[high, -high]
+                        };
+                        assert_eq!(got.len(), want.len(), "{i} {j}: {got:?}");
+                        for w in want {
+                            // the run about a touch ends 0.52 from it on the side of the other touch
+                            let near = got.iter().any(|q| (q.y - w).abs() < 0.51);
+                            assert!(near, "{i} {j}: {got:?}, none at {w}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The low of a cubic by its ends: `(u - 0.3)^2`, whose other root is far away; one that falls or
+    /// rises all along has none; and `u (u - 0.6)^2` up to 1, whose greatest inside is at 0.2.
+    #[test]
+    fn a_dip_between_two_samples_is_read_off_their_slopes() {
+        assert_eq!(dip([0.09, 0.49], [-0.6, 1.4]), Some((0.0, 1.0)));
+        assert_eq!(dip([1.0, 2.0], [1.0, 1.0]), None);
+        assert_eq!(dip([2.0, 1.0], [-3.0, -0.5]), None);
+        let (from, to) = dip([0.0, 0.16], [0.36, 0.96]).unwrap();
+        assert!((from - 0.2).abs() < 1e-12 && to == 1.0, "{from} {to}");
+        let (from, to) = dip([0.16, 0.0], [-0.96, -0.36]).unwrap();
+        assert!(from == 0.0 && (to - 0.8).abs() < 1e-12, "{from} {to}");
+    }
+
+    /// The two rails of the test before, a little flatter, so that they part by 3.9e-5 between the two
+    /// touches, less than the 4e-5 within which they touch: one run, and one split in it, whichever
+    /// rail is asked first and wherever either starts. The run is half a sample of the circle long and
+    /// several of a closer sampled ellipse.
+    #[test]
+    fn two_touches_within_the_reach_of_each_other_are_one_run() {
+        use core::f64::consts::TAU;
+
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let homing = Homing::read(&plane);
+        for (big, long) in [(40.0_f64, 4.0_f64), (40.0, 20.0), (10.0, 9.0)] {
+            let l = long * long;
+            let c_of = |b: f64| ((big * big - l) * (l - b * b) / l).sqrt();
+            // the short half axis that parts them by this much
+            let (mut lo, mut hi) = (1e-3 * l / big, l / big);
+            for _ in 0..80 {
+                let b = 0.5 * (lo + hi);
+                if big - c_of(b) - b > 3.9e-5 {
+                    lo = b;
+                } else {
+                    hi = b;
+                }
+            }
+            let f = Frame::new(p(c_of(lo), 0.0), Vec3::Z, Vec3::Y).unwrap();
+            let [x, y] = [long, lo].map(Length::from_mm);
+            let slim = Ellipse::new(f, x, y, Sense::Forward).unwrap();
+            let f = Frame::new(p(0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let round = Circle::new(f, Length::from_mm(big), Sense::Forward).unwrap();
+            for i in 0..7 {
+                for j in 0..7 {
+                    let (i, j) = (0.7 + f64::from(i) * 0.713, 0.3 + f64::from(j) * 0.391);
+                    let a = rail(Curve::Circle(round), i, i + TAU);
+                    let b = rail(Curve::Ellipse(slim), j, j + TAU);
+                    for [a, b] in [[&a, &b], [&b, &a]] {
+                        let (s, t) = (Sampled::of([0; 3], a), Sampled::of([1, 0, 0], b));
+                        let (budget, stop) =
+                            (&mut scx_num::budget::Budget::unlimited(), &Stop::new());
+                        let mut pay = Pay { budget, stop };
+                        let on = Some((&plane, &homing));
+                        let reach = [2e-5, REACH];
+                        let first = judge_all(&s, &t, on, (reach, 1e-5), &mut pay);
+                        let first = first.unwrap().unwrap();
+                        let first = first.unwrap_or_else(|| panic!("{big} {long}: {i} {j}"));
+                        let more = further(&s, &t, &first, reach, &mut pay).unwrap();
+                        assert!(more.is_empty(), "{big} {long}: {i} {j}: {first:?} {more:?}");
+                        assert!(2.0 * first.gap <= REACH, "{big} {long}: {i} {j}: {first:?}");
                     }
                 }
             }
