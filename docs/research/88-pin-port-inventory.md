@@ -182750,3 +182750,26 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   past 1.3 % of a check. splits: none.
 - Tests: `scx-blend/tests/leaning_chamfer_bend.rs` (both edges, both modes, two sizes, mirrored and as splines, against an integral made without a
   kernel); `cross::band` `narrow_cuts_are_searched_after_the_full_ones`.
+
+## PF14082 as built (01-01): a rod whose seam isn't one straight line is drilled
+
+- **Was:** a rod of radius 10 whose seam runs up to z 5, round the wall by 2 rad and up again refused a bore that crosses the line of the
+  seam's foot, at any height ("a section of f0 and f0 ends at no merged point": the walls of the two operands), and one whose mouth crosses
+  the bend off its middle ("the result's draft did not close").
+- **Cause 1** (`faceface.rs`, `seams`): a section is worked in the wall's box of uv, one turn from its least u. Where a seam lay on that
+  side of the box, the section was cut there. The seam's foot lay on it, the rest of the seam elsewhere, so above the bend the cut was at no edge.
+  Now the side is the seam only where the seam edges on it hold every height that a seam edge off it runs over; else the two
+  pieces are joined, as for a seam that lies elsewhere altogether. The seam stays where it is.
+- **Cause 2** (`check/geometry.rs`): the bend bounds the wall's strip on both sides, a turn apart, in one row of uv. The proof that a face covers no
+  place twice moved each of the two outward by a rounding and read the row between them as covered twice (`FaceWraps`). Now
+  the two images of one edge a whole number of turns apart are taken as one for a line, an angle line, an angle wave and a B-spline too, not
+  for a chart's curve alone (`mated`), and an exact chord stays in its row (`Lane::of`). A B-spline only where the whole use lies inside
+  its knots: the bound on the difference of two splines by that of their controls ends there. The rounding allowed is a part of a period, not
+  of the place, so images far round are followed piece by piece as before.
+- **Limits.** A seam that is shifted by under 1e-6 turns (`SEAM_ON_RIM`; seen at 1.5e-6 rad, 1.5e-5 mm on a radius of 10) still refuses a bore across
+  the shifted part (`LooseSection`), as on the base. A seam edge is read at its two ends and its middle: three readings and the ends don't prove that
+  it covers the rim if it leaves and returns between them.
+- **Measured:** 220 Booleans on rods with bends at 5, 20 and 35, by 2 and -2 rad, and on a straight one, the cuts on spline copies too: 47 refused
+  on the base (9a18bf7e7f), none now. 270 cuts round the bend: 151 refused with cause 1 alone cured, none now. All have the volume by hand and a clean full check.
+- pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured. The read of the seams is now charged.
+- Tests: `bent_seam.rs`, `wraps.rs`, `reading_the_seams_is_paid`, `a_stretch_is_held_by_runs_that_meet`, `images_whole_periods_apart_are_mates`, `an_exact_chord_along_a_row_crosses_none`.
