@@ -9,9 +9,11 @@
     clippy::indexing_slicing
 )]
 
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity};
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
+use scx_num::fmath::hypot;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, shell};
@@ -128,6 +130,18 @@ impl Lip {
         ]
     }
 
+    /// The volume where the opening stays closed (all for `k` 1, a top of 5 and no taper): a hollow with a wall behind
+    /// every side, the opening's `t` square to it.
+    fn closed(self, t: f64) -> f64 {
+        let over = self.top - FOOT;
+        // the opening's inset along the cavity's, over the height between the insets of the ledge and the top
+        let along = LIP + self.s * (0.5 * over - t) + t * hypot(self.s, 1.0) - t;
+        // where the cavity ends on the opening's own line, `left` has the stock less the cavity
+        let past = (over - t - (t - LIP) / self.s).max(0.0);
+        let long = 20.0 + 2.0 * t;
+        self.left(t)[1] - long * 0.5 * self.s * past * past + long * over * along
+    }
+
     /// The volume with the lip kept and the wall whole up to its top: what the wall's inset and the opening's line
     /// have between them, from the lip's top moved in to the lip's top, stays solid too. So it does behind the end
     /// blocks' fronts, up to the sides they have beside the opening, over the lip's top.
@@ -191,11 +205,13 @@ const WAYS: [Way; 4] = [
     },
 ];
 
-/// What a shell came to: the body, turned back, its volume for `k` 1, and what is said of a thin wall.
+/// What a shell came to: the body, turned back, its volume for `k` 1, what is said of a thin wall, and whether the
+/// opening is named as left closed.
 struct Made {
     body: Brep,
     volume: f64,
     thin: Vec<[Option<f64>; 2]>,
+    closed: bool,
 }
 
 /// `b` moved by `z` along the bar.
@@ -270,10 +286,16 @@ fn made(p: Lip, t: f64, way: Way) -> Result<Made, OffsetError> {
             _ => None,
         })
         .collect();
+    let shut = WarningKind::PickNotHonoured {
+        why: NotHonoured::ShellSealed,
+    };
+    let closed =
+        (done.report.warnings.iter()).any(|w| w.entity == Entity::Face(open) && w.kind == shut);
     Ok(Made {
         volume: vol(&body) / (p.k * p.k * p.k),
         body,
         thin,
+        closed,
     })
 }
 
@@ -464,10 +486,12 @@ fn a_wall_a_hair_either_side_of_the_lips_width_is_never_thin() {
     }
 }
 
-/// A rounded or chamfered outer edge of the lip: a wall thinner than the lip is built, and
-/// one thicker is refused, as it was. The chamfer is not moved in with a wall that thick, so where the
-/// opening leans the wall square to it would be thinner than asked at its top edge: the three-cornered piece that is
-/// lacking there is made whole (row `PF14065`).
+/// A rounded or chamfered outer edge of the lip: a wall thinner than the lip is built. One thicker uses the lip up. Where
+/// the wall's inset meets the opening in the cavity the wall ends on it, as with a sharp edge; where it doesn't, the
+/// walls close the cavity before it: the opening gets a wall of its own and is named as left closed, or the shell is
+/// refused. The chamfer is not moved in with a wall as thick as
+/// that, so where the opening leans the wall square to it would be thinner than asked at its top edge: the three-cornered
+/// piece that is lacking there is made whole (row `PF14065`).
 #[test]
 fn a_lip_with_its_edge_taken_off_is_whole_or_refused() {
     for rim in [Rim::Round(0.1), Rim::Round(0.2), Rim::Bevel(0.1)] {
@@ -475,7 +499,19 @@ fn a_lip_with_its_edge_taken_off_is_whole_or_refused() {
             let p = Lip { rim, ..lip(s) };
             let name = format!("{p:?}");
             for way in WAYS {
-                assert!(made(p, 0.4, way).is_err(), "{name} {way:?}");
+                match made(p, 0.4, way) {
+                    Ok(m) => {
+                        let meets = s > p.limit(0.4);
+                        let want = if meets { p.left(0.4)[1] } else { p.closed(0.4) };
+                        near(m.volume, want, &format!("{name} {way:?}"));
+                        assert_eq!(m.closed, !meets, "{name} {way:?}");
+                        assert!(m.thin.is_empty(), "{name} {way:?}: {:?}", m.thin);
+                    }
+                    Err(e) => assert!(
+                        matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                        "{name} {way:?}: {e:?}"
+                    ),
+                }
             }
             let m = made(p, 0.2, PLAIN);
             // square to the chamfer from its top edge, 0.1 along the lip's top, to the opening's line

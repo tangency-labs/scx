@@ -50,8 +50,8 @@ const MOST: usize = 6;
 pub(super) struct Through {
     /// Each edge at the corner, and the meet its end goes to.
     pub ends: [Slide; 5],
-    /// The far face, and the corner it gets between those of its two edges.
-    pub far: Option<(FaceId, [Pl; 3])>,
+    /// The far face, and the corner it gets between those of its two edges, its planes as a [`Slide`]'s.
+    pub far: Option<(FaceId, [(Pl, f64); 3])>,
 }
 
 /// What a corner is read as.
@@ -67,7 +67,7 @@ pub(super) enum Corner {
 
 impl Through {
     /// The planes the end of `edge` goes to the meet of.
-    pub(super) fn end(&self, edge: EdgeId) -> Option<[Pl; 3]> {
+    pub(super) fn end(&self, edge: EdgeId) -> Option<[(Pl, f64); 3]> {
         let mut ends = self.ends.iter();
         ends.find(|s| s.edge == edge).map(|s| s.planes)
     }
@@ -387,15 +387,13 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<(Corn
     let path = (!drawn_back || aside >= -tol).then(path).flatten();
     let pl = |i: In| {
         let (n, c) = moved(i);
-        Pl { n, c }
+        (Pl { n, c }, i.h)
     };
-    let slide = |r: Ray, planes: [Pl; 3]| Slide { edge: r.id, planes };
+    let slide = |r: Ray, planes: [(Pl, f64); 3]| Slide { edge: r.id, planes };
     if drawn_back {
         let tip = [pl(w0), pl(w1), pl(n0)];
-        let square = Pl {
-            n: f0.to,
-            c: f0.to.dot(v.point().to_vec()),
-        };
+        let at = f0.to.dot(v.point().to_vec());
+        let square = (Pl { n: f0.to, c: at }, at);
         let on = [pl(n0), pl(far), square];
         let parts = Corner::Parts(Box::new(Through {
             ends: [
