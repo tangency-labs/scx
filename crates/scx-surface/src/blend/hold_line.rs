@@ -44,8 +44,11 @@
 //! (`|C'| << |P'|`), the characteristic plane `(X - C) . C' + r r' = 0` is sensitive to small
 //! perturbations in the contact curve, which can tilt the section noticeably even for a small
 //! radius variation. A section whose plane misses either contact by more than 1e-5 mm is refused
-//! ([`HoldLineError::NoSection`]), however slowly the centre moves. Only where it stands still, to
-//! 1e-11 of the contacts' speed, is there no such plane: the section there is the great arc.
+//! ([`HoldLineError::NoSection`]), however slowly the centre moves. Only a ball that stands still
+//! has no such plane, and there the section is the great arc: its centre and its radius are the same
+//! at every station of the run to the rounding of the coordinates they are made of, and so is what
+//! their rates would add up to over the run. A ball that stops for an instant only, or whose motion
+//! rounding hides in part, is refused there.
 //!
 //! Such a blend is no blend of two tangent supports ([`Blend::two_sided`]): what solves, fits,
 //! offsets or recognises those refuses it, or has no answer for it. Its net is made elsewhere and
@@ -83,9 +86,9 @@ const WITHIN: f64 = 1e-5;
 /// How far apart, as a part of it, the stated least radius and the one read may be: rounding.
 const ROUNDING: f64 = 1e-12;
 
-/// The speed of the ball's centre, as a part of its contacts' speed, up to which it stands still:
-/// what rounding leaves of no speed at all. On an edge of a metre it is 1e-8 mm.
-const STILL: f64 = 1e-11;
+/// The rounding of a ball's centre and radius, as a part of the sizes of the numbers they are made
+/// of: what may be left of no motion at all.
+const AT_REST: f64 = 16.0 * f64::EPSILON;
 
 /// How many parts of the edge's run [`Blend::least_hold_radius`] reads, at their ends.
 const PARTS: u32 = 64;
@@ -489,6 +492,159 @@ fn great_circle_normal(
     }
 }
 
+/// The ball of `kept` and the edge at `t`, before its rolling is asked.
+#[derive(Clone, Copy)]
+struct Ball {
+    kept_uv: Point2,
+    kept_point: Point3,
+    cliff_point: Point3,
+    /// The kept support's unit normal towards the ball.
+    m: Vec3,
+    /// From the kept contact to the edge's.
+    d: Vec3,
+    /// `d` along `m`.
+    rise: f64,
+    effective_r: f64,
+    center: Point3,
+}
+
+impl Ball {
+    /// The one through `cliff_point`, the edge's point at `t`.
+    fn at(kept: &Support, cliff_point: Point3, t: f64) -> Result<Self, HoldLineError> {
+        let no_frame = HoldLineError::NoFrame { t };
+        let kept_uv = kept.rail().point(t);
+        if !(cliff_point.is_finite() && kept_uv.is_finite()) {
+            return Err(no_frame);
+        }
+        let kept_point = kept.surface().point(kept_uv);
+        if !kept_point.is_finite() {
+            return Err(no_frame);
+        }
+        let m = normal(kept, kept_uv).ok_or(no_frame)?;
+        let d = cliff_point - kept_point;
+        let long = d.length();
+        if is_within(long, WITHIN) {
+            return Err(HoldLineError::NoArc { t });
+        }
+        let rise = d.dot(m);
+        if is_within(rise, LEAST_SINE * long) {
+            return Err(HoldLineError::Behind { t });
+        }
+        let effective_r = long * long / (2.0 * rise);
+        let center = kept_point + m * effective_r;
+        if !(effective_r.is_finite() && center.is_finite()) {
+            return Err(HoldLineError::Behind { t });
+        }
+        Ok(Self {
+            kept_uv,
+            kept_point,
+            cliff_point,
+            m,
+            d,
+            rise,
+            effective_r,
+            center,
+        })
+    }
+
+    /// How far, in millimetres, rounding may set apart the centres or radii of two balls that are
+    /// one; never more than two places that should be one may be apart.
+    fn rounding(&self) -> f64 {
+        let sizes = [self.kept_point, self.cliff_point, self.center]
+            .map(|p| (p - Point3::ORIGIN).length())
+            .iter()
+            .sum::<f64>()
+            + self.effective_r;
+        (AT_REST * sizes).min(WITHIN)
+    }
+
+    /// Whether this ball and `other` are one, to rounding.
+    fn is_same(&self, other: &Self) -> bool {
+        let most = self.rounding();
+        is_within((self.center - other.center).length(), most)
+            && is_within((self.effective_r - other.effective_r).abs(), most)
+    }
+}
+
+/// What [`Rest`] has read of the run.
+enum Run {
+    Unread,
+    /// The ball is not the same one at every station, or there is none at one of them.
+    Moves,
+    /// The one ball of every station.
+    Still(Ball),
+}
+
+/// Whether the ball of `kept` and `edge` stands still over the edge's run `span`, for
+/// [`HoldSection::Envelope`]. Read where a station's own rates leave it open, and once only; each of
+/// its places is paid from `budget` and `stop` asked before it is read.
+struct Rest<'a> {
+    kept: &'a Support,
+    edge: &'a Curve,
+    span: [f64; 2],
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    read: Run,
+}
+
+impl<'a> Rest<'a> {
+    const fn new(
+        kept: &'a Support,
+        edge: &'a Curve,
+        span: [f64; 2],
+        budget: &'a mut Budget,
+        stop: &'a Stop,
+    ) -> Self {
+        Self {
+            kept,
+            edge,
+            span,
+            budget,
+            stop,
+            read: Run::Unread,
+        }
+    }
+
+    /// Asks the stop, then pays `work`.
+    fn pay(&mut self, work: u64) -> Result<(), HoldLineError> {
+        self.stop.check().map_err(|_| HoldLineError::Stopped)?;
+        self.budget.charge(work).map_err(HoldLineError::Exhausted)
+    }
+
+    /// Whether `ball`, whose centre and radius change at the rates `c_deriv` and `r_deriv`, is the
+    /// one that stands still.
+    fn holds(&mut self, ball: &Ball, c_deriv: Vec3, r_deriv: f64) -> Result<bool, HoldLineError> {
+        let [lo, hi] = self.span;
+        let most = ball.rounding();
+        if !(is_within(c_deriv.length() * (hi - lo), most)
+            && is_within(r_deriv.abs() * (hi - lo), most))
+        {
+            return Ok(false);
+        }
+        if matches!(self.read, Run::Unread) {
+            self.read = self.over_the_run()?;
+        }
+        Ok(matches!(&self.read, Run::Still(b) if ball.is_same(b)))
+    }
+
+    fn over_the_run(&mut self) -> Result<Run, HoldLineError> {
+        let (kept, edge) = (self.kept, self.edge);
+        let mut first: Option<Ball> = None;
+        for t in places(knots_read(kept, edge, HoldSection::Envelope), self.span) {
+            self.pay(1)?;
+            // a place without a ball is named by the station that is asked there
+            let Ok(ball) = Ball::at(kept, edge.point(t), t) else {
+                return Ok(Run::Moves);
+            };
+            if first.is_some_and(|had| !ball.is_same(&had)) {
+                return Ok(Run::Moves);
+            }
+            first = first.or(Some(ball));
+        }
+        Ok(first.map_or(Run::Moves, Run::Still))
+    }
+}
+
 /// Analytic first-order envelope kinematics and section circle on one side of `t`.
 #[derive(Clone, Copy)]
 struct SideSection {
@@ -499,21 +655,24 @@ struct SideSection {
     section_normal: Vec3,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn side_section(
     kept: &Support,
-    kept_uv: Point2,
-    kept_point: Point3,
-    cliff_point: Point3,
-    m: Vec3,
-    d: Vec3,
-    rise: f64,
-    effective_r: f64,
-    center: Point3,
+    ball: &Ball,
     edge_speed: Vec3,
     side: Approach,
     t: f64,
+    rest: &mut Rest<'_>,
 ) -> Result<SideSection, HoldLineError> {
+    let Ball {
+        kept_uv,
+        kept_point,
+        cliff_point,
+        m,
+        d,
+        rise,
+        effective_r,
+        center,
+    } = *ball;
     let no_frame = HoldLineError::NoFrame { t };
     let uv_d = kept.rail().jet::<1>(t, side).d[0];
     if !uv_d.is_finite() {
@@ -562,11 +721,9 @@ fn side_section(
         return Err(no_frame);
     }
 
-    // The centre's speed against the speeds it is the sum of, whatever the parameter's scale.
     let vc = c_deriv.length();
-    let speeds = edge_speed.length() + k_deriv.length() + effective_r * m_deriv.length();
-    let (section_center, section_radius, section_normal) = if vc <= STILL * speeds {
-        // the ball stands still: every circle through the contacts is on it, and none is marked
+    let (section_center, section_radius, section_normal) = if rest.holds(ball, c_deriv, r_deriv)? {
+        // every circle through the contacts is on the one ball, and none is marked
         let z = great_circle_normal(kept_point, cliff_point, center, effective_r);
         (center, effective_r, z)
     } else {
@@ -654,6 +811,7 @@ fn station(
     span: [f64; 2],
     section: HoldSection,
     t: f64,
+    rest: &mut Rest<'_>,
 ) -> Result<HoldLineEval, HoldLineError> {
     let [lo, hi] = span;
     if !(lo..=hi).contains(&t) {
@@ -661,34 +819,22 @@ fn station(
     }
     let no_frame = HoldLineError::NoFrame { t };
     let cliff_point = edge.point(t);
-    let kept_uv = kept.rail().point(t);
     let other = across.rail().point(t);
-    if !(cliff_point.is_finite() && kept_uv.is_finite() && other.is_finite()) {
-        return Err(no_frame);
-    }
-    let kept_point = kept.surface().point(kept_uv);
-    if !kept_point.is_finite() {
+    if !(cliff_point.is_finite() && other.is_finite()) {
         return Err(no_frame);
     }
     let by = (across.surface().point(other) - cliff_point).length();
     if !is_within(by, WITHIN) {
         return Err(HoldLineError::RailOffEdge { t, by });
     }
-    let m = normal(kept, kept_uv).ok_or(no_frame)?;
-    let d = cliff_point - kept_point;
-    let long = d.length();
-    if is_within(long, WITHIN) {
-        return Err(HoldLineError::NoArc { t });
-    }
-    let rise = d.dot(m);
-    if is_within(rise, LEAST_SINE * long) {
-        return Err(HoldLineError::Behind { t });
-    }
-    let effective_r = long * long / (2.0 * rise);
-    let center = kept_point + m * effective_r;
-    if !(effective_r.is_finite() && center.is_finite()) {
-        return Err(HoldLineError::Behind { t });
-    }
+    let ball = Ball::at(kept, cliff_point, t)?;
+    let Ball {
+        kept_uv,
+        kept_point,
+        effective_r,
+        center,
+        ..
+    } = ball;
     // on each side of `t` the edge has: a corner of it is square to no one plane
     let mut chosen: Option<SideSection> = None;
     for side in [Approach::Below, Approach::Above] {
@@ -709,20 +855,7 @@ fn station(
             return Err(HoldLineError::EdgeInside { t });
         }
         if section == HoldSection::Envelope {
-            let cur = side_section(
-                kept,
-                kept_uv,
-                kept_point,
-                cliff_point,
-                m,
-                d,
-                rise,
-                effective_r,
-                center,
-                speed,
-                side,
-                t,
-            )?;
+            let cur = side_section(kept, &ball, speed, side, t, rest)?;
             if let Some(prev) = chosen {
                 let center_diff = (prev.section_center - cur.section_center).length();
                 let radius_diff = (prev.section_radius - cur.section_radius).abs();
@@ -843,7 +976,8 @@ impl Blend {
     /// `cliff_span`, tangent to `kept_support`, using [`HoldSection::Envelope`]: the least radius
     /// at 65 stations evenly along the run, and at four more on each piece of a part between two
     /// of them that knots of the edge or of the kept rail cut. Each is paid from `budget` and
-    /// `stop` asked before it is read.
+    /// `stop` asked before it is read; where the ball seems to stand still they are read, and paid,
+    /// once more to show that it does.
     ///
     /// # Errors
     ///
@@ -894,33 +1028,14 @@ impl Blend {
         }
         let mut least = f64::INFINITY;
         let mut tracker = ArcSideTracker::default();
-        let mut read = |t: f64| {
-            stop.check().map_err(|_| HoldLineError::Stopped)?;
-            budget.charge(1).map_err(HoldLineError::Exhausted)?;
-            let s = station(sides, cliff_curve, cliff_span, section, t)?;
+        let [kept, _] = sides;
+        let mut rest = Rest::new(kept, cliff_curve, cliff_span, budget, stop);
+        for t in places(knots_read(kept, cliff_curve, section), cliff_span) {
+            rest.pay(1)?;
+            let s = station(sides, cliff_curve, cliff_span, section, t, &mut rest)?;
             HeldArc::of(&s).ok_or(HoldLineError::NoArc { t })?;
             tracker.check(&s, section, t)?;
             least = least.min(s.effective_r);
-            Ok(())
-        };
-        read(lo)?;
-        let knots = knots_read(sides, cliff_curve, section);
-        let mut a = lo;
-        for i in 1..=PARTS {
-            let b = if i == PARTS {
-                hi
-            } else {
-                lo + long * (f64::from(i) / f64::from(PARTS))
-            };
-            for (from, to) in cut(knots, a, b) {
-                if (from, to) != (a, b) {
-                    for part in SAMPLE_V.into_iter().filter(|&p| p > 0.0 && p < 1.0) {
-                        read(between(from, to, part))?;
-                    }
-                }
-                read(to)?;
-            }
-            a = b;
         }
         Ok(Length::from_mm(least))
     }
@@ -953,7 +1068,8 @@ impl Blend {
         self.hold_line.as_deref()
     }
 
-    /// The ball at `t` of a round held on an edge (module docs), to rounding.
+    /// The ball at `t` of a round held on an edge (module docs), to rounding. Where it seems to stand
+    /// still, the whole run's stations are read to show that it does.
     ///
     /// # Errors
     ///
@@ -962,7 +1078,9 @@ impl Blend {
     pub fn hold_line_station(&self, t: f64) -> Result<HoldLineEval, HoldLineError> {
         let h = self.hold_line().ok_or(HoldLineError::NoHoldLine)?;
         let sides = self.held_sides(h.kept_support)?;
-        station(sides, &h.cliff_curve, h.cliff_span, h.section, t)
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let rest = &mut Rest::new(sides[0], &h.cliff_curve, h.cliff_span, budget, stop);
+        station(sides, &h.cliff_curve, h.cliff_span, h.section, t, rest)
     }
 
     /// How far `net` is from this round held on an edge over `along`, for each of the net's spans
@@ -983,6 +1101,11 @@ impl Blend {
         stop: &Stop,
     ) -> Result<Vec<([f64; 2], f64)>, NetError> {
         let refused = NetError::HoldLine;
+        let held = |e| match e {
+            HoldLineError::Stopped => NetError::Stopped,
+            HoldLineError::Exhausted(e) => NetError::Exhausted(e),
+            e => refused(e),
+        };
         let h = self
             .hold_line()
             .ok_or_else(|| refused(HoldLineError::NoHoldLine))?;
@@ -1003,7 +1126,8 @@ impl Blend {
         let mut out: Vec<([f64; 2], f64)> = Vec::new();
         let mut tracker = ArcSideTracker::default();
         let sides = self.held_sides(h.kept_support).map_err(refused)?;
-        let knots = knots_read(sides, &h.cliff_curve, h.section);
+        let knots = knots_read(sides[0], &h.cliff_curve, h.section);
+        let mut rest = Rest::new(sides[0], &h.cliff_curve, h.cliff_span, budget, stop);
         for (a, b) in pieces(net.knots(ParamAxis::U)) {
             let mut most = 0.0_f64;
             let places = cut(knots, a, b).flat_map(|(from, to)| {
@@ -1014,9 +1138,9 @@ impl Blend {
                     .map(move |part| between(from, to, part))
             });
             for t in places {
-                stop.check()?;
-                budget.charge(row).map_err(NetError::Exhausted)?;
-                let s = self.hold_line_station(t).map_err(refused)?;
+                rest.pay(row).map_err(held)?;
+                let s = station(sides, &h.cliff_curve, h.cliff_span, h.section, t, &mut rest)
+                    .map_err(held)?;
                 if s.effective_r < least - WITHIN {
                     return Err(refused(HoldLineError::LeastRadius {
                         stated: least,
@@ -1087,11 +1211,7 @@ fn row_off(
 /// The knots of the edge and of the kept rail, in order: where the section may turn quickly between
 /// two places that are far apart in the run. None for [`HoldSection::GreatCircle`], which is asked
 /// only what versions 41 and 42 of the format asked.
-fn knots_read<'a>(
-    [kept, _]: [&'a Support; 2],
-    edge: &'a Curve,
-    section: HoldSection,
-) -> [&'a [f64]; 2] {
+fn knots_read<'a>(kept: &'a Support, edge: &'a Curve, section: HoldSection) -> [&'a [f64]; 2] {
     if section == HoldSection::GreatCircle {
         return [&[]; 2];
     }
@@ -1105,6 +1225,29 @@ fn knots_read<'a>(
             _ => &[],
         },
     ]
+}
+
+/// The places a hold line is asked at over `span`, in order: the ends of its 64 equal parts, and the
+/// quarters and the end of each piece of a part that `knots` cut.
+fn places(knots: [&[f64]; 2], [lo, hi]: [f64; 2]) -> impl Iterator<Item = f64> + '_ {
+    let end = move |i: u32| {
+        if i == PARTS {
+            hi
+        } else {
+            lo + (hi - lo) * (f64::from(i) / f64::from(PARTS))
+        }
+    };
+    let inner = (1..=PARTS).flat_map(move |i| {
+        let (a, b) = (end(i - 1), end(i));
+        cut(knots, a, b).flat_map(move |(from, to)| {
+            let whole = (from, to) == (a, b);
+            SAMPLE_V
+                .into_iter()
+                .filter(move |&part| part == 1.0 || (part > 0.0 && !whole))
+                .map(move |part| between(from, to, part))
+        })
+    });
+    core::iter::once(lo).chain(inner)
 }
 
 /// The pieces `knots` cut `a` to `b` into, in order: itself where none lies between. Each is found

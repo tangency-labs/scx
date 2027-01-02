@@ -1375,6 +1375,11 @@ fn a_hairpin_between_two_stations_is_held() {
 /// An edge that climbs by 37 degrees over a ball of radius `1 + grow t`, whose centre moves along
 /// the floor by `slow t`.
 fn climbing(slow: f64, grow: f64) -> Case {
+    climbing_sized(1.0, slow, grow)
+}
+
+/// [`climbing`] with the ball, the edge and the centre's way `size` times as large.
+fn climbing_sized(size: f64, slow: f64, grow: f64) -> Case {
     // with `u = 1 + t` and `r = 1 + grow t`: x = slow t, y = 2 r u / (1 + u^2),
     // z = 2 r u^2 / (1 + u^2), as sums of powers of t over the weight 1 + u^2
     let powers = [
@@ -1383,13 +1388,33 @@ fn climbing(slow: f64, grow: f64) -> Case {
         [2.0, 4.0 + 2.0 * grow, 2.0 + 4.0 * grow, 2.0 * grow],
         [2.0, 2.0, 1.0, 0.0],
     ];
-    let bernstein =
-        powers.map(|[a, b, c, d]| [a, a + b / 3.0, a + 2.0 * b / 3.0 + c / 3.0, a + b + c + d]);
-    let weights = bernstein[3];
-    let points: Vec<[f64; 3]> = (0..4)
-        .map(|i| [0, 1, 2].map(|k| bernstein[k][i] / weights[i]))
+    let rail = spline2(
+        1,
+        vec![0.0, 0.0, 1.0, 1.0],
+        vec![[0.0, 0.0], [size * slow, 0.0]],
+    );
+    over_powers(size, &powers.map(|p| p.to_vec()), rail)
+}
+
+/// An edge `[x, y, z] / w` over 0 to 1, each given by its powers of the parameter, with the floor's
+/// contact on `rail`; `size` times as large, the rail as it is.
+fn over_powers(size: f64, powers: &[Vec<f64>; 4], rail: Curve2) -> Case {
+    let n = powers[3].len() - 1;
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    let bernstein = powers.each_ref().map(|p| {
+        (0..=n)
+            .map(|i| {
+                (0..=i)
+                    .map(|k| p[k] * choose(i, k) / choose(n, k))
+                    .sum::<f64>()
+            })
+            .collect::<Vec<_>>()
+    });
+    let weights = &bernstein[3];
+    let points: Vec<[f64; 3]> = (0..=n)
+        .map(|i| [0, 1, 2].map(|k| size * bernstein[k][i] / weights[i]))
         .collect();
-    let knots = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let knots = || KnotVector::new(n, [vec![0.0; n + 1], vec![1.0; n + 1]].concat()).unwrap();
     let wall = points
         .iter()
         .flat_map(|&[x, y, z]| [[x, y, z], [x + 1.0, y, z]])
@@ -1397,18 +1422,14 @@ fn climbing(slow: f64, grow: f64) -> Case {
     let wall = NurbsSurface::new(
         knots(),
         KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-        Net::new(4, 2, wall).unwrap(),
-        Some(Net::new(4, 2, weights.iter().flat_map(|&w| [w, w]).collect()).unwrap()),
+        Net::new(n + 1, 2, wall).unwrap(),
+        Some(Net::new(n + 1, 2, weights.iter().flat_map(|&w| [w, w]).collect()).unwrap()),
     )
     .unwrap();
-    let edge = NurbsCurve::new(knots(), points, Some(weights.to_vec())).unwrap();
+    let edge = NurbsCurve::new(knots(), points, Some(weights.clone())).unwrap();
     Case {
         sides: [
-            Support::new(
-                plane(Point3::ORIGIN, Vec3::X, Vec3::Z),
-                Side::Front,
-                spline2(1, vec![0.0, 0.0, 1.0, 1.0], vec![[0.0, 0.0], [slow, 0.0]]),
-            ),
+            Support::new(plane(Point3::ORIGIN, Vec3::X, Vec3::Z), Side::Front, rail),
             Support::new(
                 Arc::new(Surface::Nurbs(Arc::new(wall))),
                 Side::Front,
@@ -1430,23 +1451,28 @@ fn spline2(degree: usize, knots: Vec<f64>, points: Vec<[f64; 2]>) -> Curve2 {
 /// second. Refused, however slow the centre is. The great arc ends on the edge.
 #[test]
 fn a_section_that_misses_the_edge_is_refused() {
-    for (slow, grow) in [
-        (1e-5, 1e-6),
-        (0.25e-6, 0.12e-6),
-        (0.8e-6, 0.4e-6),
-        (0.25e-8, 0.12e-8),
-        (1e-10, 0.5e-10),
+    for (size, slow, grow) in [
+        (1.0, 1e-5, 1e-6),
+        (1.0, 0.25e-6, 0.12e-6),
+        (1.0, 0.8e-6, 0.4e-6),
+        (1.0, 0.25e-8, 0.12e-8),
+        (1.0, 1e-10, 0.5e-10),
+        // 0.13 mm off, and 500 m where the ball has a radius of 4 km
+        (1.0, 3e-12, 4e-13),
+        (4e6, 3e-12, 4e-13),
+        (1.0, 4.2e-12, 4e-13),
+        (4e6, 4.2e-12, 4e-13),
     ] {
-        let case = climbing(slow, grow);
+        let case = climbing_sized(size, slow, grow);
         let got = case.line_with(0, HoldSection::Envelope);
         assert!(
             matches!(got, Err(HoldLineError::NoSection { .. })),
-            "{slow} {grow}: {got:?}"
+            "{size} {slow} {grow}: {got:?}"
         );
         let great = case.line_with(0, HoldSection::GreatCircle).unwrap();
         let held = attach(case.blend(0), great).unwrap();
         let s = held.hold_line_station(1.0).unwrap();
-        assert!(s.point_at(1.0).unwrap().distance(s.cliff_point) < 1e-12);
+        assert!(s.point_at(1.0).unwrap().distance(s.cliff_point) < 1e-12 * size);
     }
 }
 
@@ -1454,34 +1480,45 @@ fn a_section_that_misses_the_edge_is_refused() {
 /// contact stands still too or runs round it in a seat of its own radius, away from the origin.
 #[test]
 fn a_ball_that_stands_still_has_the_great_arc() {
-    let at = Point3::new(300.0, -400.0, 500.0);
-    let seat = Surface::Sphere(
-        crate::Sphere::new(
-            Frame::new(at, Vec3::Z, Vec3::X).unwrap(),
-            mm(2.0),
+    // a seat of radius `r` about `at`
+    let seated = |r: f64, at: Point3| {
+        let seat = Surface::Sphere(
+            crate::Sphere::new(
+                Frame::new(at, Vec3::Z, Vec3::X).unwrap(),
+                mm(r),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let top = at + Vec3::Z * (0.6 * r);
+        let rim = Circle::new(
+            Frame::new(top, Vec3::Z, Vec3::X).unwrap(),
+            mm(0.8 * r),
             Sense::Forward,
-        )
-        .unwrap(),
-    );
-    let top = at + Vec3::Z * 1.2;
-    let rim = Circle::new(
-        Frame::new(top, Vec3::Z, Vec3::X).unwrap(),
-        mm(1.6),
-        Sense::Forward,
-    );
-    let seated = Case {
-        sides: [
-            Support::new(Arc::new(seat), Side::Back, line2([0.0, 0.35], [0.15, 0.0])),
-            Support::new(
-                plane(top, Vec3::X, Vec3::Z),
-                Side::Front,
-                circle2(Vec2::new(1.0, 0.0), 1.6),
-            ),
-        ],
-        edge: Curve::Circle(rim.unwrap()),
-        span: [0.0, 1.5],
+        );
+        Case {
+            sides: [
+                Support::new(Arc::new(seat), Side::Back, line2([0.0, 0.35], [0.15, 0.0])),
+                Support::new(
+                    plane(top, Vec3::X, Vec3::Z),
+                    Side::Front,
+                    circle2(Vec2::new(1.0, 0.0), 0.8 * r),
+                ),
+            ],
+            edge: Curve::Circle(rim.unwrap()),
+            span: [0.0, 1.5],
+        }
     };
-    for case in [climbing(0.0, 0.0), climbing(1e-14, 0.0), seated] {
+    let far = |b: f64| Point3::new(b, -b, b);
+    let all = [
+        climbing(0.0, 0.0),
+        climbing(1e-14, 0.0),
+        seated(2.0, Point3::new(300.0, -400.0, 500.0)),
+        seated(0.001, far(300.0)),
+        seated(0.02, far(1e4)),
+        seated(2.0, far(1e6)),
+    ];
+    for case in all {
         let [new, old] = [HoldSection::Envelope, HoldSection::GreatCircle]
             .map(|s| attach(case.blend(0), case.line_with(0, s).unwrap()).unwrap());
         for part in [0.0, 0.3, 1.0] {
@@ -1492,6 +1529,45 @@ fn a_ball_that_stands_still_has_the_great_arc() {
             assert!(a.distance(b) < 1e-12);
         }
     }
+
+    // to show it, the stations are read once more: each is paid, and the stop asked
+    let case = climbing(0.0, 0.0);
+    let blend = case.blend(0);
+    let read = |budget: &mut Budget, stop: &Stop| {
+        blend.least_hold_radius(0, &case.edge, case.span, budget, stop)
+    };
+    let mut exact = Budget::new(130);
+    assert!(read(&mut exact, &Stop::new()).is_ok() && exact.used() == 130);
+    for grant in [129, 65, 1] {
+        let got = read(&mut Budget::new(grant), &Stop::new());
+        assert!(matches!(got, Err(HoldLineError::Exhausted(_))), "{got:?}");
+    }
+}
+
+/// A ball that starts from rest, `x = t^2`, does not stand still: its centre has no direction at the
+/// start, so no section is known there. The great arc is.
+#[test]
+fn a_ball_at_rest_for_an_instant_has_no_section_there() {
+    let rail = spline2(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+    );
+    let powers = [
+        vec![0.0, 0.0, 2.0, 2.0, 1.0],
+        vec![2.0, 2.0, 0.0, 0.0, 0.0],
+        vec![2.0, 4.0, 2.0, 0.0, 0.0],
+        vec![2.0, 2.0, 1.0, 0.0, 0.0],
+    ];
+    let case = over_powers(1.0, &powers, rail);
+    assert_eq!(case.why(), HoldLineError::NoSection { t: 0.0 });
+    case.line_with(0, HoldSection::GreatCircle).unwrap();
+    // from a little later on it rolls
+    let later = Case {
+        span: [0.125, 1.0],
+        ..case
+    };
+    later.held(0);
 }
 
 /// Knots of a curve of degree 5 in three pieces, its run `long`, that meet once differentiable.
