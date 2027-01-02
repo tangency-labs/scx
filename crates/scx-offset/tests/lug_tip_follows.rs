@@ -128,12 +128,13 @@ impl Lug {
         T * (self.area(0.0) - strip - segment(r, d) / 2.0 - hole)
     }
 
-    /// Whether the tip is whole where it goes with a side moved `d`: both its rails short of the base,
+    /// Whether the tip is whole where it goes with a side moved `d`: both its rails, `r sin h` ahead of its
+    /// centre, short of the base,
     /// and the bore within it.
     fn has_room(&self, d: f64) -> bool {
         let back = -d / sin(2.0 * self.h);
         d > 0.0
-            || self.l - back * cos(self.h) - self.r * sin(self.h) > 0.0
+            || self.l - back * cos(self.h) + self.r * sin(self.h) > 0.0
                 && (self.bore == 0.0 || back + self.bore < self.r)
     }
 }
@@ -192,7 +193,8 @@ fn fault(lug: &Lug, part: &Brep, up: bool, d: f64, settings: &Settings) -> Optio
     if !(report.is_clean() && report.class == Class::Solid) {
         return Some(format!("{report:?}"));
     }
-    if rel(vol(&b), want) > 1e-9 {
+    // (places are stored to some 1e-14 mm, and the tip's place along the lug takes that over sin 2h)
+    if rel(vol(&b), want) > 1e-9 + 1e-14 / sin(2.0 * lug.h) {
         return Some(format!("{} against {want}", vol(&b)));
     }
     (told != says).then(|| format!("says {told:?}, not {says:?}"))
@@ -289,7 +291,7 @@ fn a_tip_follows_both_sides() {
         let [a, b] = [true, false].map(|up| face_at(&part, lug.side(up)));
         let tip = face_at(&part, lug.point([61.0, 0.0, 4.0]));
         // along the axis by d / sin h
-        let follows = lug.l + d / sin(lug.h) > lug.r * sin(lug.h);
+        let follows = lug.l + d / sin(lug.h) + lug.r * sin(lug.h) > 0.0;
         let (want, says) = if follows {
             (T * lug.area(2.0 * d), Vec::new())
         } else {
@@ -349,6 +351,110 @@ fn a_half_round_tip_stays_where_it_is() {
                 }
                 Err(e) => bad.push(format!("{h} {d}: {e:?}")),
             }
+        }
+    }
+    none(&bad);
+}
+
+/// Small tips, and sides a hair off parallel: the tip is told from a link's half round by what the sides
+/// close up over the lug's length, not by the tip's size. The lengths to go are `d / sin(2 h)`: 286 mm for
+/// 0.1 at 0.01 degrees, 143 for 0.0002 at 0.00004.
+#[test]
+fn a_small_tip_and_a_slight_lean_follow_too() {
+    let mut bad = Vec::new();
+    for mode in [Proofs::Prove, Proofs::Sample] {
+        for (r, lean, moves) in [
+            (0.02, 0.01, [0.1, -0.01, 0.01, -0.019]),
+            (0.0286, 0.01, [0.1, -0.01, 0.01, -0.025]),
+            (0.0287, 0.01, [0.1, -0.01, 0.01, -0.025]),
+            (0.03, 0.01, [0.1, -0.01, 0.01, -0.025]),
+            (0.1, 0.001, [0.01, -0.001, 0.001, -0.05]),
+            (5.0, 0.000_04, [0.0002, -0.00002, -0.5, -1.5]),
+        ] {
+            let lug = Lug::new(r, 56.0, lean, 0.0);
+            let part = lug.drawn();
+            for up in [true, false] {
+                for d in moves {
+                    if let Some(e) = fault(&lug, &part, up, d, &proofs(mode)) {
+                        bad.push(format!(
+                            "{mode:?}, r {r}, {lean} degrees, up {up}, by {d}: {e}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    none(&bad);
+    // the volumes an outside reader worked out for three of them
+    for (r, lean, d, want) in [
+        (0.02, 0.01, 0.1, 273.368_520_011),
+        (0.02, 0.01, -0.01, 9.802_299_530),
+        (5.0, 0.000_04, 0.0002, 16_253.536_874_267),
+    ] {
+        let lug = Lug::new(r, 56.0, lean, 0.0);
+        assert!(
+            rel(lug.follows(d), want) < 1e-8,
+            "{} {want}",
+            lug.follows(d)
+        );
+    }
+}
+
+/// A tip whose centre comes to lie behind the lug's base is whole as long as its rails, `r sin h` ahead of
+/// the centre, are not: 0.22 mm ahead here. A little further in there is no side left, and the side cuts it.
+#[test]
+fn a_tip_is_whole_up_to_its_rails() {
+    let lug = Lug::new(5.0, 12.0, 5.0, 0.0);
+    let part = lug.drawn();
+    let mut bad = Vec::new();
+    for (d, follows) in [
+        (-2.05, true),
+        (-2.129_718_443_413_276, true),
+        (-2.16, true),
+        (-2.175, false),
+        (-2.3, false),
+    ] {
+        assert_eq!(lug.has_room(d), follows, "{d}");
+        bad.extend(fault(&lug, &part, true, d, &Settings::new()).map(|e| format!("{d}: {e}")));
+    }
+    none(&bad);
+    assert!(rel(lug.follows(-2.129_718_443_413_276), 296.739_201_574) < 1e-9);
+}
+
+/// Sides under 1e-6 radians off parallel that still close up by 2e-5 or 5.6e-5 over the lug are no link's:
+/// a side moved in cuts the tip, which has nowhere near the room to follow, and that is told. Moved out,
+/// the tip goes along, kilometres off, or the move is refused by the tip's name; no step is left.
+#[test]
+fn sides_that_close_up_over_a_long_lug_are_not_parallel() {
+    let mut bad = Vec::new();
+    for (l, h) in [(56.0, 5e-7), (100.0, 1e-7), (400.0, 7e-8)] {
+        let lug = Lug {
+            h,
+            ..Lug::new(5.0, l, 0.0, 0.0)
+        };
+        let part = lug.drawn();
+        let side = face_at(&part, lug.side(true));
+        let tip = face_at(&part, [l + 5.0, 0.0, T / 2.0]);
+        // (the lean makes the base 2 l h wider)
+        let whole = T * (10.0 * l + PI * 12.5 + h * l * l);
+        let want = whole - T * (1.5 * l + segment(5.0, 1.5) / 2.0);
+        let says = vec![Warning {
+            entity: Entity::Face(tip),
+            kind: WarningKind::RoundCutBySide { side },
+        }];
+        match moved(&part, &[(side, -1.5)], &Settings::new()) {
+            Ok((b, told)) if rel(vol(&b), want) < 1e-8 && told == says => {}
+            Ok((b, told)) => bad.push(format!("{l} {h} in: {} for {want}, {told:?}", vol(&b))),
+            Err(e) => bad.push(format!("{l} {h} in: {e:?}")),
+        }
+        match moved(&part, &[(side, 1.5)], &Settings::new()) {
+            Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                face,
+                why: BlendWhy::TipCannotFollow { .. },
+            })) if face == tip => {}
+            Ok((b, told)) if rel(vol(&b), lug.follows(1.5)) < 1e-6 && told.is_empty() => {}
+            Ok((b, told)) => bad.push(format!("{l} {h} out: {}, {told:?}", vol(&b))),
+            Err(e) => bad.push(format!("{l} {h} out: {e:?}")),
         }
     }
     none(&bad);

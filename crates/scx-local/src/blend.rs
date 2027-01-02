@@ -19,7 +19,8 @@
 //!    lies on at a rail (left of the rail's use seen from the surface's front), is less than
 //!    half a turn: a round replaces an edge where its supports meet at an angle, and supports
 //!    a half turn apart (a slot's end) or a face wrapping further meet nowhere
-//!    ([`NotAFillet::FullRound`]).
+//!    ([`NotAFillet::FullRound`]). Two flat supports whose angles are that near half a turn apart
+//!    still meet where they close up over their own length ([`crate::flats_close_up`], row `PF9592`).
 //!
 //! Every other edge is *transverse*. A face is a *ball* (a vertex round) when its surface is a
 //! sphere and across every one of its edges it is tangent to a round of its own radius.
@@ -78,7 +79,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Tangency, Turn, tangent_all_along, tangent_as_stored};
 use scx_brep::op::{Cx, Done, StepBudget};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
-use scx_curve::{Circle, Curve, Curve2, Line};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -777,6 +778,52 @@ impl Reader<'_, '_, '_> {
         tangent_of(self.body, memo, e, self.proves, work)
     }
 
+    /// Whether a cylinder of near half a turn, its middle at the section angle `middle`, rounds the
+    /// edge of two flat supports: they close up over their own length ([`crate::flats_close_up`]), on
+    /// the round's side. Told by the planes, as the angle between the rails is no better than the
+    /// rails' places. A unit for each corner read.
+    fn near_half(
+        &mut self,
+        round: &Surface,
+        rails: &[(EdgeId, FaceId, f64, f64)],
+        middle: f64,
+    ) -> Result<bool, LocalError> {
+        let Surface::Cylinder(c) = round else {
+            return Ok(false);
+        };
+        let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+        let to = |angle: f64| x * fmath::cos(angle) + y * fmath::sin(angle);
+        let mut flats: BTreeMap<FaceId, Vec3> = BTreeMap::new();
+        for &(_, g, angle, _) in rails {
+            let Some(Surface::Plane(p)) = self.body.face(g).map(scx_brep::Face::surface) else {
+                return Ok(false);
+            };
+            let z = p.frame().z().as_vec();
+            flats.insert(g, if z.dot(to(angle)) < 0.0 { -z } else { z });
+        }
+        let mut two = flats.iter();
+        let (Some((_, &n1)), Some((_, &n2)), None) = (two.next(), two.next(), two.next()) else {
+            return Ok(false);
+        };
+        if (n1 + n2).dot(to(middle)) <= 0.0 {
+            return Ok(false);
+        }
+        for (&g, &n) in &flats {
+            let along = n.cross(c.frame().z().as_vec());
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for u in self.body.face(g).into_iter().flat_map(scx_brep::Face::uses) {
+                self.cx.stop.check().map_err(|_| LocalError::Stopped)?;
+                self.budget.charge(1).map_err(CurveError::Exhausted)?;
+                let h = (u.start().point() - c.frame().origin()).dot(along);
+                (lo, hi) = (lo.min(h), hi.max(h));
+            }
+            if crate::flats_close_up(n1, n2, hi - lo, self.body.resolution()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// A NURBS face read the pin's way (module `nurbs`): a round of [`RoundKind::Nurbs`],
     /// [`Identified::Sampled`], or [`NotAFillet::NoRails`] where no direction has rails on
     /// both sides.
@@ -930,7 +977,10 @@ impl Reader<'_, '_, '_> {
         } else {
             (a - b).rem_euclid(TAU)
         };
-        if span >= PI - tol {
+        let way = if sign >= 0.0 { 0.5 } else { -0.5 };
+        if span >= PI + tol
+            || (span >= PI - tol && !self.near_half(&surface, &rails, a + way * span)?)
+        {
             return Ok(Local::Not(NotAFillet::FullRound { span }));
         }
         let side = |near_a: bool| -> Vec<(EdgeId, FaceId)> {

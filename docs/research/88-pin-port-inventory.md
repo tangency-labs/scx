@@ -183145,9 +183145,9 @@ said, and refused a side moved out, where a long or thin one followed.
 - `blends::tip`: where the tip would not be whole there (a hole passed or broken into, a post left standing on nothing, no side left of it at the lug's base, the corner of the
   sides not reached), a side moved in cuts the tip and says so (`RoundCutBySide`, one for each side that moved), and one moved out is refused (`BlendWhy::TipCannotFollow`).
   Every cut by the second try of PF8061 is told now.
-- Sides that come less than the resolution nearer over their length (`flats_close_up`) are parallel: the tip is a half round and stays, as before. So are sides within
-  1e-6 radians of parallel at any length, which `blend::identify` reads as half a turn.
-- **Measured** by hand on lugs of 0.01 to 5 degrees each side, r 1, 2 and 5, 12 to 400 long, moves of 0.1 to 5 both ways, with and without a bore, both proof modes.
+- Sides that come less than the resolution nearer over their length (`flats_close_up`) are parallel: the tip is a half round and stays, as before. The reader of rounds took
+  any tip within the resolution over its radius of half a turn for one: 0.0003 radians at r 0.02. `identify` asks the two flat sides' length now.
+- **Measured** by hand on lugs of 0.01 to 5 degrees each side (and 0.00004 at r 5, 0.001 at r 0.1), r 0.02 to 5, 12 to 400 long, moves of 0.1 to 5 both ways, with and without a bore, both proof modes.
 - **Left.** A lug in a closed frame, the corner of its sides past the frame's far wall: the tip can't come off, so a side moved in cuts it and one moved out is refused,
   though the tip would fit. Spline copies answer otherwise still.
 - pin: `offset_faces_or_leave_rounds` (#37343) as PF8061 has it. solidcore cuts the tip up to 2 degrees between the sides, and leaves a step where the side goes out

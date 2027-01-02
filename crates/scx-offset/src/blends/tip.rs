@@ -11,8 +11,8 @@
 //!
 //! Sides that are parallel as far as the lug's length can tell ([`scx_local::flats_close_up`]) meet
 //! nowhere ([`between_parallels`]). Their tip is the half round of a link's end, which blends no edge: it
-//! stays, with nothing said. So is one between sides within 1e-6 radians of parallel, however long, which
-//! the reader of rounds takes for half a turn ([`scx_local::blend::identify`]).
+//! stays, with nothing said. The reader of rounds ([`scx_local::blend::identify`]) asks the same of a
+//! round near half a turn.
 
 use std::collections::BTreeSet;
 
@@ -28,10 +28,10 @@ use crate::error::{OffsetError, TipWhy};
 use crate::extinct::plane_of;
 
 /// Why the rounds that come off and go back did not, where `e` is the refusal of that; `None` of any
-/// other error.
+/// other error. A defect, a stop and a spent grant say nothing of the tip: they stand as they are.
 pub(super) fn off_by(e: &OffsetError) -> Option<TipWhy> {
     match e {
-        _ if e.spent() => None,
+        _ if !e.declines() || e.out_of_work() => None,
         OffsetError::Local(
             LocalError::Refused(LocalRefusal::Delete(_))
             | LocalError::Unsupported(LocalCause::Delete(_)),
@@ -51,6 +51,9 @@ pub(super) fn named(
     e: &OffsetError,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<bool, OffsetError> {
+    if off_by(e).is_none() {
+        return Ok(false);
+    }
     match e {
         OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
             DeleteRefusal::GapDoesNotClose { faces, .. },
@@ -83,8 +86,8 @@ pub(super) fn of(
 }
 
 /// Whether the round `c`, following its two plane sides as `asks` move them, would touch one of them
-/// past where that side ends now. It only says which round a refusal was of.
-fn past_side(
+/// past where that side ends now: the furthest corner it has from the edge the two meet in.
+pub(super) fn past_side(
     body: &Brep,
     asks: &[(FaceId, Length)],
     c: &Carried,
@@ -214,8 +217,69 @@ mod tests {
     use scx_blend::Size;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_check::Why;
     use scx_num::frame::Frame;
     use scx_surface::blend::Section;
+
+    /// What is no refusal of the part: a defect, a stop, a spent grant, however deep.
+    fn no_refusals(face: FaceId) -> [OffsetError; 6] {
+        let undecided = OffsetError::FacesUndecided {
+            a: face,
+            b: face,
+            why: Why::Exhausted,
+        };
+        let spent = Budget::new(0).charge(1).unwrap_err();
+        [
+            OffsetError::Reblend(InsertError::Full),
+            OffsetError::Reblend(InsertError::Exhausted(spent)),
+            OffsetError::Reblend(InsertError::Stopped),
+            OffsetError::Exhausted,
+            OffsetError::Stopped,
+            undecided,
+        ]
+    }
+
+    /// None of them is read as a tip that can't follow, of a lone round either, and after a first try
+    /// that was refused or came out wrong the second's stands, never the first's answer nor the tip's
+    /// refusal. A refusal of the second leaves the first's.
+    #[test]
+    fn a_defect_and_spent_work_stay_what_they_are() {
+        let (doc, mm) = (Document::default(), Length::from_mm);
+        let mut plain = PlainCx::new();
+        let body = scx_make::block(&Frame::WORLD, [mm(3.0); 3], &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let face = body.faces().next().unwrap().id();
+        let c = Carried {
+            face,
+            supports: [face; 2],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+            route: Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        };
+        for e in no_refusals(face) {
+            assert_eq!(off_by(&e), None, "{e:?}");
+            let work = (&mut Budget::unlimited(), &Stop::new());
+            assert!(!named(&body, &[], (&c, 1), &e, work).unwrap(), "{e:?}");
+            for wrong in [None, Some((face, TipWhy::NoRoom))] {
+                let first = Err(OffsetError::NoSolid);
+                let told = super::super::after_second(first, Err(e.clone()), wrong);
+                assert_eq!(told.err(), Some(e.clone()), "{wrong:?}");
+            }
+        }
+        let refused = || OffsetError::NoSolid;
+        let told = |wrong| {
+            super::super::after_second(Err(OffsetError::NoFaces), Err(refused()), wrong).err()
+        };
+        assert_eq!(told(None), Some(OffsetError::NoFaces));
+        assert!(matches!(
+            told(Some((face, TipWhy::NoRoom))),
+            Some(OffsetError::Unsupported(_))
+        ));
+    }
 
     /// Two parallel sides are read whole, a unit a corner: the exact grant tells, one unit less runs out
     /// and a stop is a stop, in either order of the sides.

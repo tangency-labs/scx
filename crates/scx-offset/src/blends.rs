@@ -3508,10 +3508,36 @@ fn followed(
     // left where it was, it is a wrong part with nothing said, so the refusal stands.
     // Only the deletion, run on the body, knows whether the gap a round leaves closes.
     // perf: a second offset, only where the first is refused or loses a hole
-    let first = carried_offset(body, own, asks, carried.clone(), offsetting, None, cx);
     let mut read = feet::Feet::new(body, cx.settings.budget());
     let mut balance = cx.budget();
+    let mut past_base = Vec::new();
+    for c in carried.iter().filter(|c| lone.contains(&c.face)) {
+        if charged(cx, &mut balance, |budget, stop| {
+            tip::past_side(body, asks, c, (budget, stop))
+        })? {
+            past_base.push(c);
+        }
+    }
+    // A tip whose way is past the end of one of its sides has no place to go back to: that is known
+    // before it is tried, however far off it is.
+    let roomless = tip::of(&past_base, &mut read, cx)?;
+    let first = match roomless.first() {
+        Some(&face) => Err(unsupported(
+            face,
+            BlendWhy::TipCannotFollow {
+                why: TipWhy::NoRoom,
+            },
+        )),
+        None => carried_offset(body, own, asks, carried.clone(), offsetting, None, cx),
+    };
     let (staying, kept, wrong) = match &first {
+        Err(_) if !roomless.is_empty() => {
+            if !inward {
+                return first;
+            }
+            let wrong = roomless.first().map(|&face| (face, TipWhy::NoRoom));
+            (roomless, None, wrong)
+        }
         Ok(Some(done)) => {
             let n = openings(&done.done.body);
             let fewer = n < openings(body);
@@ -3587,13 +3613,22 @@ fn followed(
             done.done.report.warnings.extend(sides);
             Ok(Some(done))
         }
-        // a second offset that was stopped or ran out has not said that the first stands
-        Err(e) if e.spent() => Err(e),
-        // nor does a tip gone where it is not whole
-        Ok(_) | Err(_) => match wrong {
-            Some((face, why)) => Err(unsupported(face, BlendWhy::TipCannotFollow { why })),
-            None => first.map_err(|e| cuts::not_off(cut, e)),
-        },
+        second => after_second(first.map_err(|e| cuts::not_off(cut, e)), second, wrong),
+    }
+}
+
+/// What stands where the second offset of [`followed`] is not the answer: the first, unless it left the tip
+/// `wrong` where it is not whole. A second that was stopped, ran out or met a defect has not said that the
+/// first stands: it is the answer itself.
+fn after_second(
+    first: Result<Option<Gated>, OffsetError>,
+    second: Result<Option<Gated>, OffsetError>,
+    wrong: Option<(FaceId, TipWhy)>,
+) -> Result<Option<Gated>, OffsetError> {
+    match (second, wrong) {
+        (Err(e), _) if !e.declines() || e.out_of_work() => Err(e),
+        (_, Some((face, why))) => Err(unsupported(face, BlendWhy::TipCannotFollow { why })),
+        _ => first,
     }
 }
 

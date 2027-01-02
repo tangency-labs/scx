@@ -315,7 +315,7 @@ fn a_side_cuts_a_tip_that_has_no_room_to_follow_at_every_depth() {
         let made = joined(&[[0.0, -base], [x, -y], [x, y], [0.0, base]], &[(l, r)]);
         for d in [0.01, 0.3, 1.5, 4.0, 7.0] {
             let (stays, follows) = lug_volumes(r, l, h, d);
-            let room = l - r * sin(h) - d / sin(2.0 * h) * cos(h) > 0.0;
+            let room = l + r * sin(h) - d / sin(2.0 * h) * cos(h) > 0.0;
             let want = if room { follows } else { stays };
             let on = [x / 2.0, f64::midpoint(base, y), 4.0];
             for (how, part) in [("drawn", &drawn), ("joined", &made)] {
