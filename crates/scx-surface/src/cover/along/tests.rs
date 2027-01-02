@@ -153,6 +153,35 @@ fn a_bend_past_the_trim_under_the_cap_keeps_them_apart() {
     }
 }
 
+/// A flat net that turns back on itself past its end, but only away from the cap: over its far
+/// half `x = u - a u^2 / 2` with `a` from 0 to 0.95, so `x` turns at `u = 1 / 0.95` there. The cap
+/// stands on the near half, where `x = u`, and is no more than that from the net wherever it goes:
+/// it is the fold alone that keeps them apart, and a cap that ends before it is taken.
+#[test]
+fn a_cap_on_a_net_that_folds_beside_it_is_not_taken() {
+    let net = |a: f64| {
+        let row = |x: f64| [0.0, 0.5, 1.0].map(|y| [x, y, 1.0]);
+        let mut points = [row(0.0), row(0.5), row(1.0)].concat();
+        points[8][0] = 1.0 - 0.5 * a;
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(u, v, Net::new(3, 3, points).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    };
+    let cap = |to: f64| {
+        bilinear([
+            [1.0, 0.0, 1.0],
+            [1.0, 0.4, 1.0],
+            [to, 0.0, 1.0],
+            [to, 0.4, 1.0],
+        ])
+    };
+    let whole = uv(0.0, 0.0, 1.0, 1.0);
+    assert!(along(&net(0.0), &cap(1.25), &whole).is_some());
+    assert!(along(&net(0.95), &cap(1.02), &whole).is_some());
+    assert_eq!(along(&net(0.95), &cap(1.25), &whole), None);
+}
+
 /// A net run on over one face and then over the next, the two as wide to a rounding: the second
 /// asks no more of the sides the first widened, and is proved as the first is.
 #[test]

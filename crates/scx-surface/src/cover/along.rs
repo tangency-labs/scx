@@ -28,7 +28,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use super::Growth;
-use super::grow::FEET_MARGIN;
+use super::grow::{Carried, FEET_MARGIN};
 use crate::Surface;
 use crate::error::SurfaceError;
 use crate::patch::Jet1;
@@ -127,7 +127,7 @@ impl Surface {
         let Some(image) = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi) else {
             return Ok(None);
         };
-        let surface = if let Some([(ru, _), (rv, _)]) = self.reach() {
+        let carried = if let Some([(ru, _), (rv, _)]) = self.reach() {
             // a side of the image past the domain's is widened as the pin widens the feet's box, so
             // that one along the old end of the domain adds no span a rounding long; a side in the
             // domain asks for no more of it, as widened it could pass an end an earlier call put at
@@ -153,17 +153,28 @@ impl Surface {
             let Some(to) = Extent2d::from_bounds(wu.min(), wv.min(), wu.max(), wv.max()) else {
                 return Ok(None);
             };
-            match self.grown_over(to) {
-                Ok(Growth::Over { surface, .. }) => surface,
-                // folding, or a continuation the surface does not have
-                Ok(Growth::Folds { .. }) | Err(_) => return Ok(None),
+            match self.carried_over(to) {
+                Ok(carried) => Some(carried),
+                // a continuation the surface does not have
+                Err(_) => return Ok(None),
             }
         } else {
-            self.clone()
+            None
         };
-        Ok(surface
-            .apart_along(other, region, &map, (within, facing), budget, stop)?
-            .map(|apart| ContinuedAlong { surface, apart }))
+        // perf: the distance first, the fold after: two surfaces apart are so at the first point
+        // read, and the proof that the surface does not fold reads all of what it grew by
+        let on = carried.as_ref().map_or(self, |c| &c.surface);
+        let Some(apart) = on.apart_along(other, region, &map, (within, facing), budget, stop)?
+        else {
+            return Ok(None);
+        };
+        let surface = match carried.map(Carried::proved) {
+            None => self.clone(),
+            Some(Ok(Growth::Over { surface, .. })) => surface,
+            // folding
+            Some(Ok(Growth::Folds { .. }) | Err(_)) => return Ok(None),
+        };
+        Ok(Some(ContinuedAlong { surface, apart }))
     }
 
     /// The affine map that takes `other`'s parameters about `at` to this surface's, from the
