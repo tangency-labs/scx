@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, EdgeUse, UseGeom};
 use scx_make::{EndOrder, PatchSide};
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
@@ -262,10 +262,8 @@ fn a_crown_over_three_lines_is_the_planar_sheets() {
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
-/// Two arcs that meet at both ends make a sheet with two collapsed sides; it is crowned too.
-#[test]
-fn a_crown_over_two_arcs_that_meet() {
-    let d = Document::default();
+/// The flat sheet between two arcs that meet at both ends, with two collapsed sides.
+fn lens() -> Brep {
     // Radius 25, 20 apart: each arc rises 5 above the chord from (-15, 0) to (15, 0).
     let arc = |up: f64| {
         let centre = Point3::new(0.0, -20.0 * up, 0.0);
@@ -276,9 +274,116 @@ fn a_crown_over_two_arcs_that_meet() {
             Extent1d::new(-half, half).unwrap(),
         )
     };
-    let flat = scx_make::loft_curves(&[arc(1.0), arc(-1.0)], &mut PlainCx::new().cx(&d))
-        .unwrap()
-        .body;
+    scx_make::loft_curves(
+        &[arc(1.0), arc(-1.0)],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The edges of `b` collapsed to a point.
+fn collapsed(b: &Brep) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// `b` with the one use of its collapsed `edge` cut in the middle into two that follow each
+/// other, one each way, the first against the edge where `against`. The path in uv is the same.
+fn split(b: &Brep, edge: EdgeId, against: bool) -> Brep {
+    use scx_curve::{Curve2, Line2};
+    use scx_num::frame::Sense::{Forward, Reversed};
+    let face = b.faces().next().unwrap();
+    let uses = &face.record().loops[0].uses;
+    let k = uses.iter().position(|u| u.edge == edge).unwrap();
+    let UseGeom::Pcurve { curve, interval } = &uses[k].geom else {
+        unreachable!("a collapsed side runs along the face's border")
+    };
+    let [lo, hi] = [interval.min(), interval.max()].map(|t| curve.point(t));
+    let (from, to) = match uses[k].sense {
+        Forward => (lo, hi),
+        Reversed => (hi, lo),
+    };
+    let middle = from + (to - from) * 0.5;
+    let half = (middle - from).length();
+    let part = |sense, [a, b]: [Point2; 2]| {
+        let line = Line2::new(a, (b - a) * (1.0 / half)).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::Line(line),
+            interval: Extent1d::new(0.0, half).unwrap(),
+        };
+        EdgeUse::new(edge, sense, geom)
+    };
+    let parts = if against {
+        [part(Reversed, [middle, from]), part(Forward, [middle, to])]
+    } else {
+        [part(Forward, [from, middle]), part(Reversed, [to, middle])]
+    };
+    let d = Document::default();
+    let mut draft = b.edit();
+    draft
+        .edit_face(face.id(), |rec| {
+            rec.loops[0].uses.splice(k..=k, parts);
+        })
+        .unwrap();
+    let cut = draft.finish(&d).unwrap().0;
+    let said = scx_check::check(&cut, &mut PlainCx::new().cx(&d), scx_check::Scope::Full).unwrap();
+    assert_eq!(said.class, scx_check::Class::Sheet);
+    assert!(
+        said.list.is_empty() && said.undecided.is_empty(),
+        "{said:?}"
+    );
+    let passes = cut.faces().next().unwrap().record().loops[0].uses.len();
+    assert_eq!(
+        (cut.edges().len(), passes),
+        (b.edges().len(), uses.len() + 1)
+    );
+    cut
+}
+
+/// A collapsed side whose one edge the loop uses twice in a row is no side either: the crown is
+/// the very one of the sheet with the one use. So on each of the four sides, whichever way the
+/// first use runs, in both modes; and between two arcs with either point's side cut, or both.
+#[test]
+fn a_crown_past_a_point_used_twice() {
+    let same = |cut: &Brep, whole: &Brep, share: f64, what: &str| {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let [b, want] = [cut, whole].map(|s| {
+                crown(s, share, Continuity::G1, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            });
+            assert!(collapsed(&b).is_empty(), "{what}");
+            assert_eq!(b.vertices().len(), want.vertices().len(), "{what}");
+            assert_eq!(curves(&b), curves(whole), "{what}");
+            let [f, g] = [&b, &want].map(|s| s.faces().next().unwrap().surface().clone());
+            assert!(f == g, "{what}: another dome");
+        }
+    };
+    for place in 0..4 {
+        let flat = sheet(EQUILATERAL, place % 3, place == 3, place);
+        let [point] = collapsed(&flat)[..] else {
+            unreachable!("one side is a point")
+        };
+        for against in [true, false] {
+            let cut = split(&flat, point, against);
+            same(&cut, &flat, 0.2, &format!("side {place}, {against}"));
+        }
+    }
+    let flat = lens();
+    let [one, other] = collapsed(&flat)[..] else {
+        unreachable!("two sides are points")
+    };
+    let cut = split(&flat, one, true);
+    same(&cut, &flat, 0.5, "the first point");
+    same(&split(&cut, other, false), &flat, 0.5, "both points");
+    same(&split(&flat, other, true), &flat, 0.5, "the second point");
+}
+
+/// Two arcs that meet at both ends make a sheet with two collapsed sides; it is crowned too.
+#[test]
+fn a_crown_over_two_arcs_that_meet() {
+    let flat = lens();
     assert_eq!((flat.edges().len(), curves(&flat).len()), (4, 2));
     let b = crown(&flat, 0.5, Continuity::G1, Proofs::Prove).unwrap();
     assert_eq!((b.edges().len(), b.vertices().len()), (2, 2));
