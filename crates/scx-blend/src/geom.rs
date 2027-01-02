@@ -11573,6 +11573,11 @@ impl Ctx<'_> {
                     Err(CurveError::Stopped) => return Err(GeomError::Stopped),
                     Err(_) => continue,
                 };
+                // a rail end off the edge's line says nothing of its ends (row PF14411): its foot
+                // on the vertex itself was past it or not by rounding, and hid the other rail's
+                if !(foot.distance <= reach) {
+                    continue;
+                }
                 let (_, held) = on_own_turn(curve, interval, q, &foot, reach, budget)?;
                 let past = !held;
                 if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
@@ -11602,7 +11607,8 @@ impl Ctx<'_> {
             // nothing run on past the face (row PF1785, SolidCraft's #851: the top front edge
             // rounded after the arc's top edge, the front rail ending where the arc's round
             // meets the wall)
-            let far = if k == 0 { x.end() } else { x.start() }.point();
+            let far_v = if k == 0 { x.end() } else { x.start() };
+            let far = far_v.point();
             let at_far = p.iter().any(|q| (*q - far).length() <= reach);
             let past = GeomError::PastFace {
                 edge: self.lead(),
@@ -11621,12 +11627,57 @@ impl Ctx<'_> {
                 );
                 match across {
                     Ok(true) => {}
+                    Ok(false) if self.on_rolled_edge(f, x, far_v, &p, reach, budget)? => {}
                     Ok(false) => return Err(past),
                     Err(m) => return Err(fit_missed(m, past)),
                 }
             }
         }
         Ok(())
+    }
+
+    /// Row `PF14411`: whether one of the rail ends `p` is on the edge that end face `f` and a
+    /// support meet in past `far`, the far vertex of `f`'s edge `x`. So it is where the round
+    /// rolled off `x`'s other face, no support of this piece, onto the support across a seam that
+    /// ends at `far`: `x` lies whole inside the round and goes, and the rail ends on the next edge
+    /// of `f`. Where the two edges are one line (an earlier round hardly larger than the bevel it
+    /// runs onto), the rail end is on `x`'s line too.
+    fn on_rolled_edge(
+        &self,
+        f: FaceId,
+        x: scx_brep::Edge<'_>,
+        far: scx_brep::Vertex<'_>,
+        p: &[Point3],
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let supports = self.run.faces();
+        if x.fins().any(|fin| supports.contains(&fin.face)) {
+            return Ok(false);
+        }
+        for y in far.edges() {
+            self.stop.check()?;
+            budget.charge(1)?;
+            let ends_it = y.fins().any(|fin| fin.face == f)
+                && y.fins().any(|fin| supports.contains(&fin.face));
+            let scx_brep::EdgeShape::Curve { curve, interval } = y.shape() else {
+                continue;
+            };
+            if y.id() == x.id() || !ends_it {
+                continue;
+            }
+            for &q in p {
+                match curve.invert_within(q, Some(interval), budget, self.stop) {
+                    Ok(scx_curve::Inversion::Inside(foot)) if foot.distance <= reach => {
+                        return Ok(true);
+                    }
+                    Err(CurveError::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
+                    Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+                    Ok(_) | Err(_) => {}
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// What the model allows between the end face `face` and the round's supports where they

@@ -1505,8 +1505,7 @@ fn onto_ends(
             rail: l.rail(),
             to: Toward::End,
             swing: 0.0,
-            beyond: end_planes(body, run, vertex, &l, budget, stop)?
-                .and_then(|planes| end_reach(body, run, planes, &l, scale)),
+            beyond: end_reach(body, run, vertex, &l, scale, budget, stop)?,
             capped: rims.rolls_to_end(run.at_vertex(body, vertex), vertex),
             cut: end_cut(body, run, vertex, rims),
             owed: l.owed_along(),
@@ -1592,8 +1591,7 @@ fn read_onto_ends(
             rail: l.rail(),
             to: Toward::End,
             swing: 0.0,
-            beyond: end_planes(body, run, vertex, l, budget, stop)?
-                .and_then(|planes| end_reach(body, run, planes, l, scale)),
+            beyond: end_reach(body, run, vertex, l, scale, budget, stop)?,
             capped: rims.rolls_to_end(run.at_vertex(body, vertex), vertex),
             cut: end_cut(body, run, vertex, rims),
             owed: l.owed_along(),
@@ -1929,7 +1927,36 @@ fn faces_round(
     Ok((!cut.is_empty()).then_some(cut))
 }
 
-/// [`end_faces`]' planes; `None` where one is not a plane.
+/// The plane face `f` is all over: its own, or the one a net is proved within the body's tolerance
+/// of ([`crate::flat::whole_wall`]), so a spline copy of a part is read as the part is (row
+/// `PF14411`); `None` for any other face. With it how far the face may stand off it. Beside a chamfer
+/// by setbacks only a face that is a plane as it is counts: with the reach, such a chamfer over a small
+/// bevel is refused on plain faces, and on a spline copy it builds without.
+fn plane_of(
+    body: &Brep,
+    run: &Run,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, f64)>, PlanError> {
+    let tol = body.resolution().approx().mm();
+    let (Some(face), Some(acc)) = (body.face(f), Accuracy::new(Length::from_mm(tol))) else {
+        return Ok(None);
+    };
+    let net = matches!(face.surface(), Surface::Nurbs(_));
+    if net && run.blend().size().from_edge() {
+        return Ok(None);
+    }
+    let off = if net { tol } else { 0.0 };
+    crate::flat::pay_wall(face, budget, stop)?;
+    let wall = crate::flat::whole_wall(face, acc, budget, stop)?;
+    Ok(wall
+        .filter(|s| matches!(s, Surface::Plane(_)))
+        .map(|s| (s, off)))
+}
+
+/// [`end_faces`]' planes, each with how far its face may stand off it; `None` where one is not a
+/// plane ([`plane_of`]).
 fn end_planes(
     body: &Brep,
     run: &Run,
@@ -1937,13 +1964,21 @@ fn end_planes(
     l: &Leave,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Vec<EndPlane>>, PlanError> {
-    let cut = end_faces(body, run, v, l, budget, stop)?;
-    Ok(cut.and_then(|cut| {
-        cut.into_iter()
-            .map(|(f, inward)| EndPlane::of(body.face(f)?.surface(), inward))
-            .collect()
-    }))
+) -> Result<Option<Vec<(EndPlane, f64)>>, PlanError> {
+    let Some(cut) = end_faces(body, run, v, l, budget, stop)? else {
+        return Ok(None);
+    };
+    let mut planes = Vec::with_capacity(cut.len());
+    for (f, inward) in cut {
+        let Some((surface, off)) = plane_of(body, run, f, budget, stop)? else {
+            return Ok(None);
+        };
+        let Some(plane) = EndPlane::of(&surface, inward) else {
+            return Ok(None);
+        };
+        planes.push((plane, off));
+    }
+    Ok(Some(planes))
 }
 
 /// Row `PF4949` (the pin's #29742): the one end face that cuts the round of `run` at its end
@@ -2030,17 +2065,42 @@ fn cut_short(
 fn end_reach(
     body: &Brep,
     run: &Run,
-    planes: Vec<EndPlane>,
+    v: VertexId,
+    l: &Leave,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, Vec3)>, PlanError> {
+    let Some(planes) = end_planes(body, run, v, l, budget, stop)? else {
+        return Ok(None);
+    };
+    let Some(&kept) = run.faces().get(1 - l.rail().min(1)) else {
+        return Ok(None);
+    };
+    let (Some((kept, _)), Some((onto, _))) = (
+        plane_of(body, run, kept, budget, stop)?,
+        plane_of(body, run, l.onto(), budget, stop)?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(reach_on(body, run, &planes, [&kept, &onto], l, scale))
+}
+
+/// [`end_reach`] with the planes read: the piece stands on `walls`.
+fn reach_on(
+    body: &Brep,
+    run: &Run,
+    planes: &[(EndPlane, f64)],
+    walls: [&Surface; 2],
     l: &Leave,
     scale: f64,
 ) -> Option<(f64, Vec3)> {
     let tol = body.resolution().approx().mm();
-    let kept = *run.faces().get(1 - l.rail().min(1))?;
-    let normal = |f: FaceId| match body.face(f)?.surface() {
+    let [kept, onto] = walls.map(|s| match s {
         Surface::Plane(p) => Some(*p.normal(Point2::new(0.0, 0.0))),
         _ => None,
-    };
-    let line = normal(kept)?.cross(normal(l.onto())?);
+    });
+    let line = kept?.cross(onto?);
     let blend = run.blend();
     let [a, b] = l.t();
     let t0 = 0.5 * (a + b);
@@ -2054,12 +2114,12 @@ fn end_reach(
     let d = if d.dot(ahead) < 0.0 { -d } else { d };
     let c0 = station.centre();
     let mut length: f64 = 0.0;
-    for EndPlane { origin: o, out, .. } in planes {
-        let rate = d.dot(out);
+    for (EndPlane { origin: o, out, .. }, off) in planes {
+        let rate = d.dot(*out);
         if rate <= 0.0 {
             return None;
         }
-        length = length.max((scale + tol - (c0 - o).dot(out)) / rate);
+        length = length.max((scale + tol + off - (c0 - *o).dot(*out)) / rate);
     }
     (length > 0.0).then_some((length, d))
 }
@@ -7419,16 +7479,24 @@ fn end_at(
     let side = usize::from(s != v);
     // a link past the chain's end (row PF997) runs on to the march's limit: its End is the
     // end face's
-    let run = (over.iter())
-        .find(|f| f.planned.past_end.is_none_or(|at| at.link != e))
-        .map(|f| f.run);
-    let runs_out = run.is_some_and(|r| {
-        // row PF5695: a rail cut at its partner's led exit ([`Run::led_cut`]) does not run
-        // out there: the roll-on piece past the exit carries it on
-        r.ends().iter().enumerate().any(|(j, rail)| {
-            matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })) && !r.led_cut(1 - j, side)
-        })
-    });
+    let over = (over.iter()).find(|f| f.planned.past_end.is_none_or(|at| at.link != e));
+    let run = over.map(|f| f.run);
+    // row PF14411: nor does a rail that stopped on the surface the other one rolled off, where
+    // the piece past the seam leaves both its faces: the round ends as that piece does
+    let off_both = over
+        .and_then(|f| f.planned.piece_ending(e, v))
+        .is_some_and(|(piece, _)| {
+            (piece.ends().iter())
+                .all(|rail| matches!(rail.get(side), Some(TraceEnd::Boundary { .. })))
+        });
+    let runs_out = !off_both
+        && run.is_some_and(|r| {
+            // row PF5695: a rail cut at its partner's led exit ([`Run::led_cut`]) does not run
+            // out there: the roll-on piece past the exit carries it on
+            r.ends().iter().enumerate().any(|(j, rail)| {
+                matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })) && !r.led_cut(1 - j, side)
+            })
+        });
     if runs_out {
         // a blend that runs on out of the part has no cap where its walls end before it has left
         // (rows BL41, PF8817)
