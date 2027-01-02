@@ -15,12 +15,14 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
 use crate::edges::bodies::Flush;
-use crate::edges::{Edges, Met, joined_ends, match_ends_at_limit, met_seams, set_joined};
+use crate::edges::{
+    Apart, Edges, Met, joined_ends, keep_open, match_ends_at_limit, met_seams, set_joined,
+};
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, draft_defect, too_large};
 use crate::orient::Fill;
 use crate::own::Own;
 use crate::points::{Group, Item, coincidence, identify_pairs, pairs, same_sheet};
-use crate::report::{Identified, NoItems, StitchReport, Stitched, Want};
+use crate::report::{Identified, NoItems, OneSided, StitchReport, Stitched, Want, Wanted};
 use crate::sliver::{slivers, without};
 
 /// Work charged per entity copied or end measured.
@@ -129,8 +131,12 @@ const UNIT: u64 = 1;
 /// - [`StitchError::Exhausted`] when `cx`'s budget runs out, or for [`Want::Solid`] an edge is
 ///   open and a share of it ran out on a test, [`StitchError::Cancelled`]
 ///   when `cx.stop` is set, and [`StitchError::Defect`] for the method's own failure.
-pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError> {
-    stitched(sheets, want, None, cx).map(|(s, _)| s)
+pub fn stitch(
+    sheets: &[&Brep],
+    want: impl Into<Wanted>,
+    cx: &mut Cx<'_>,
+) -> Result<Stitched, StitchError> {
+    stitched(sheets, want.into(), None, cx).map(|(s, _)| s)
 }
 
 /// [`stitch`] within `gap`: every open edge of a sheet and every vertex on one reach at least
@@ -150,11 +156,17 @@ pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched,
 pub fn stitch_within(
     sheets: &[&Brep],
     gap: Length,
-    want: Want,
+    want: impl Into<Wanted>,
     cx: &mut Cx<'_>,
 ) -> Result<Stitched, StitchError> {
     let g = gap.mm();
-    stitched(sheets, want, (g.is_finite() && g > 0.0).then_some(g), cx).map(|(s, _)| s)
+    stitched(
+        sheets,
+        want.into(),
+        (g.is_finite() && g > 0.0).then_some(g),
+        cx,
+    )
+    .map(|(s, _)| s)
 }
 
 /// An edge that two sheets given to [`stitch_along`] both have: the same edge of the body the
@@ -199,11 +211,12 @@ pub fn stitch_along(
     sheets: &[&Brep],
     seams: &[Seam],
     gap: Length,
-    want: Want,
+    want: impl Into<Wanted>,
     cx: &mut Cx<'_>,
 ) -> Result<Stitched, StitchError> {
     let g = gap.mm();
     let gap = (g.is_finite() && g > 0.0).then_some(g);
+    let want = want.into();
     cx.own_budget(|budget, cx| stitched_on(sheets, want, (gap, Some(seams)), budget, cx))
         .map(|(s, _)| s)
 }
@@ -219,7 +232,7 @@ pub(crate) type EdgeNames = BTreeMap<EdgeId, (Operand, EdgeId)>;
 /// the names of the stitched edges.
 pub(crate) fn stitched(
     sheets: &[&Brep],
-    want: Want,
+    want: Wanted,
     gap: Option<f64>,
     cx: &mut Cx<'_>,
 ) -> Result<(Stitched, EdgeNames), StitchError> {
@@ -235,7 +248,7 @@ pub(crate) fn stitched(
 /// the answer where the bodies are refused, and names what refused them ([`StitchReport::flush`]).
 fn stitched_on(
     sheets: &[&Brep],
-    want: Want,
+    want: Wanted,
     along: (Option<f64>, Option<&[Seam]>),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -249,12 +262,11 @@ fn stitched_on(
     drop(cx.scratch.take_owed(mark));
     let known = Bodies::Known(&flush);
     // a file's bodies keep their hollows on a wall here too
-    let each = if want == Want::AsSaved {
-        want
-    } else {
-        Want::Solid
+    let each = match want.want {
+        Want::AsSaved => Want::AsSaved,
+        _ => Want::Solid,
     };
-    let refused = match stitched_by(sheets, each, along, known, budget, cx) {
+    let refused = match stitched_by(sheets, each.into(), along, known, budget, cx) {
         Ok(Made::Stitched(s)) => return Ok(*s),
         Ok(Made::Bodies(..)) => return Err(StitchError::Defect(StitchDefect::Draft)),
         // a budget or a stop says nothing of the bodies, and a failure of ours is told
@@ -294,7 +306,7 @@ enum Made {
 /// One pass of [`stitched_on`].
 fn stitched_by(
     sheets: &[&Brep],
-    want: Want,
+    want: Wanted,
     along: (Option<f64>, Option<&[Seam]>),
     bodies: Bodies<'_>,
     budget: &mut Budget,
@@ -322,7 +334,7 @@ fn stitched_by(
 /// [`Want::Solid`] is asked for.
 fn pass(
     sheets: &[&Brep],
-    want: Want,
+    Wanted { want, one_sided }: Wanted,
     (gap, seams): (Option<f64>, Option<&[Seam]>),
     (bodies, read): (Bodies<'_>, &mut Option<Flush>),
     budget: &mut Budget,
@@ -332,6 +344,11 @@ fn pass(
     let want = if as_saved { Want::Solid } else { want };
     let res = cx.doc.resolution();
     let n = same_document(sheets, cx)?;
+    // A solid has no one-sided set of faces: one is refused, whatever was asked.
+    let one_sided = match want {
+        Want::Solid => OneSided::AsBefore,
+        _ => one_sided,
+    };
     // Whether every sheet is a sheet: only then can the result be oriented. A sheet that came
     // in closed (a union of sheets) has a void region inside and no material: it is one too,
     // read below as the sheet it is.
@@ -438,6 +455,7 @@ fn pass(
                     left: Vec::new(),
                     removed,
                     inside: Vec::new(),
+                    one_sided: Vec::new(),
                     flush: None,
                 },
             },
@@ -507,6 +525,7 @@ fn pass(
             s,
             operand,
             (gap, seams.map(|_| along.as_slice())),
+            one_sided,
             zone,
             *cx.doc,
             cx.settings.proofs,
@@ -566,28 +585,52 @@ fn pass(
     } else if let Some(gap) = gap {
         match_ends_at_limit(sheets, &ix, &mut found, gap, budget, cx.stop)?;
     }
-    let groups = identify_pairs(&items, &found, cx.stop)?;
-    ix.group_of = group_of(items.len(), &groups);
-    let mut b = Build::new(sheets, &ix, &groups, first, cx.settings.proofs);
-    (b.gap, b.seams) = (gap, met.as_deref());
-    b.given_rims = given_rims;
-    b.ask_bodies =
-        (matches!(bodies, Bodies::Ask) && want != Want::Sheets && sheets_only && seams.is_none())
-            .then_some(want);
-    if let Bodies::Known(flush) = bodies {
-        b.bodies_of = Some(flush);
-    }
-    b.on_wall = as_saved.then(Vec::new);
-    b.vertices(budget, cx.stop)?;
-    let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
-    b.copy(budget, cx.stop)?;
-    let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised);
-    *read = b.bodies.take();
-    let edges = edges.map_err(|e| b.of_sheets(e, budget, cx.stop))?;
-    if read.is_some() && want == Want::Solid {
-        return Ok(None);
-    }
-    let mut identified = identified;
+    // Made once, and again only where a joint is to stay open so that no ring closes one-sided.
+    let parted = |i: usize| matches!(sewn_own.get(i), Some(Some(own)) if own.parted);
+    let mut apart = Apart::given(&ix, sheets, &found, parted);
+    let (mut groups, mut ix);
+    let (mut b, edges, mut warnings, mut raised, mut identified) = loop {
+        groups = identify_pairs(&items, &apart.of(&found), cx.stop)?;
+        ix = Index {
+            items: &items,
+            start: &start,
+            group_of: group_of(items.len(), &groups),
+        };
+        let mut b = Build::new(sheets, &ix, &groups, first, cx.settings.proofs);
+        (b.gap, b.seams) = (gap, met.as_deref());
+        b.given_rims.clone_from(&given_rims);
+        b.ask_bodies = (matches!(bodies, Bodies::Ask)
+            && want != Want::Sheets
+            && sheets_only
+            && seams.is_none())
+        .then_some(want);
+        if let Bodies::Known(flush) = bodies {
+            b.bodies_of = Some(flush);
+        }
+        b.on_wall = as_saved.then(Vec::new);
+        b.one_sided = one_sided;
+        b.apart = apart.clone();
+        b.vertices(budget, cx.stop)?;
+        let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
+        b.copy(budget, cx.stop)?;
+        let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised);
+        // Of a stitch made again, the last one's bodies count: a ring that closes one-sided is of
+        // no solid, so with one there are none to tell apart.
+        *read = b.bodies.take();
+        let edges = edges.map_err(|e| b.of_sheets(e, budget, cx.stop))?;
+        if read.is_some() && want == Want::Solid {
+            return Ok(None);
+        }
+        if edges.again.is_empty() {
+            break (b, edges, warnings, raised, identified);
+        }
+        drop(b);
+        if let Some(met) = &mut met {
+            keep_open(met, &edges.again);
+            found = joined_ends(met);
+        }
+        apart.add(edges.again);
+    };
     let mut joined = edges.joined;
     let mut left = edges.left;
     for (i, o) in sewn_own.iter().enumerate() {
@@ -677,10 +720,17 @@ fn pass(
         split,
         joined,
         left,
+        again: Apart::default(),
     };
     let orient = match want {
         Want::Solid => given.is_none(),
-        Want::Closed => sheets_only && edges.left.is_empty() && b.closed(),
+        Want::Closed => {
+            sheets_only
+                && edges.left.is_empty()
+                && b.closed()
+                // (as a solid it would be refused, and it was asked for)
+                && !(one_sided == OneSided::Sew && b.is_one_sided()?)
+        }
         _ => false,
     };
     let (mut body, changes) = if orient {
@@ -723,6 +773,7 @@ fn pass(
                 left: edges.left,
                 removed,
                 inside,
+                one_sided: std::mem::take(&mut b.one_sided_sets),
                 flush: None,
             },
         },
@@ -901,6 +952,12 @@ pub(crate) struct Build<'a> {
     pub(crate) proofs: Proofs,
     /// The marks of sampled join tests that joined no pair: the body owes them.
     pub(crate) marks: Vec<Mark>,
+    /// What is done where the joints would close a one-sided ring.
+    pub(crate) one_sided: OneSided,
+    /// What stays apart so that none closes one ([`OneSided::LeaveOpen`]).
+    pub(crate) apart: Apart,
+    /// The one-sided sets of faces of the result ([`OneSided::Sew`]).
+    pub(crate) one_sided_sets: Vec<Vec<FaceId>>,
     /// Where a hollow that touches the wall it lies in is kept ([`Want::AsSaved`]), a face of each
     /// such hollow and the wall's face it touches; `None` where one is refused.
     pub(crate) on_wall: Option<Vec<[FaceId; 2]>>,
@@ -939,6 +996,9 @@ impl<'a> Build<'a> {
             bodies_of: None,
             proofs,
             marks: Vec::new(),
+            one_sided: OneSided::AsBefore,
+            apart: Apart::default(),
+            one_sided_sets: Vec::new(),
             on_wall: None,
         }
     }

@@ -45,13 +45,15 @@ use crate::error::{
     EdgePending, StitchDefect, StitchError, StitchRefusal, StitchUnsupported, too_large,
 };
 use crate::points::Item;
-use crate::report::{Joined, Left, Split, Want};
+use crate::report::{Joined, Left, OneSided, Split, Want};
 use crate::stitch::{Build, Index, Seam};
 
 pub(crate) mod bodies;
 mod nearer;
+mod one_sided;
 mod wide;
 
+pub(crate) use one_sided::Apart;
 use wide::{Meter, Wide, WideCut, choose};
 
 /// Work charged per box candidate.
@@ -140,6 +142,14 @@ pub(crate) type MetSeams = (Vec<Met>, bool);
 pub(crate) fn set_joined(met: &mut [Met], joins: &[bool]) {
     for (m, &j) in met.iter_mut().zip(joins) {
         m.joins = j;
+    }
+}
+
+/// The seams of `met` whose edges `apart` keeps apart, left open.
+pub(crate) fn keep_open(met: &mut [Met], apart: &Apart) {
+    for m in met {
+        let [a, b] = m.seam.keys();
+        m.joins &= !apart.keeps_open(a, b);
     }
 }
 
@@ -949,6 +959,9 @@ pub(crate) struct Edges {
     pub(crate) split: Vec<Split>,
     pub(crate) joined: Vec<Joined>,
     pub(crate) left: Vec<Left>,
+    /// The joints found that would close a one-sided ring ([`one_sided`]). Where there are any
+    /// nothing was joined, and the stitch is to be made again with them apart.
+    pub(crate) again: Apart,
 }
 
 impl<'a> Build<'a> {
@@ -988,7 +1001,8 @@ impl<'a> Build<'a> {
                 .ok_or(StitchError::Defect(StitchDefect::Draft))?;
             self.edge_name.insert(p.at, (e.operand(), e.id));
         }
-        let (joined, more) = self.join(&edges, &pieces, doc, budget, stop, warnings, raised)?;
+        let (joined, more, again) =
+            self.join(&edges, &pieces, zone, doc, budget, stop, warnings, raised)?;
         // A pair that kept a cut back and that the join left open too is told by the join, and one
         // with both edges closed after all kept back nothing.
         let told: BTreeSet<(EdgeId, Entity)> = more
@@ -1017,6 +1031,7 @@ impl<'a> Build<'a> {
         left.sort_by(|a, b| {
             a.edge().cmp(&b.edge()).then_with(|| match (a, b) {
                 (Left::Undecided { with: x, .. }, Left::Undecided { with: y, .. }) => x.cmp(y),
+                (Left::OneSided { with: x, .. }, Left::OneSided { with: y, .. }) => x.cmp(y),
                 _ => Ordering::Equal,
             })
         });
@@ -1024,6 +1039,7 @@ impl<'a> Build<'a> {
             split,
             joined,
             left,
+            again,
         })
     }
 
@@ -1183,6 +1199,7 @@ impl<'a> Build<'a> {
                 slot.push(v);
             }
         }
+        self.keep_whole(edges, &mut near)?;
         // Half of what is left goes to the cuts, so the joins after them keep a share.
         let each = share(budget, tested.saturating_mul(2));
         let mut cuts: Vec<Vec<Cut>> = edges.iter().map(|_| Vec::new()).collect();
@@ -1290,6 +1307,35 @@ impl<'a> Build<'a> {
             left,
             open,
         })
+    }
+
+    /// Takes out of `near`, the vertices each edge may be cut at, those it is not cut at so that
+    /// a joint left open stays apart ([`one_sided`]).
+    fn keep_whole(
+        &self,
+        edges: &[SheetEdge<'_>],
+        near: &mut [Vec<VertexId>],
+    ) -> Result<(), StitchError> {
+        if self.apart.is_empty() {
+            return Ok(());
+        }
+        let mut items: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+        for (k, at) in self.at.iter().enumerate() {
+            if let Some(v) = at {
+                items.entry(*v).or_default().push(k);
+            }
+        }
+        for (e, vs) in edges.iter().zip(near) {
+            if vs.is_empty() {
+                continue;
+            }
+            let ends = self.end_items(e)?;
+            vs.retain(|v| {
+                let here = items.get(v).map_or(&[][..], Vec::as_slice);
+                !self.apart.keeps_whole((e.sheet, e.id), ends, here)
+            });
+        }
+        Ok(())
     }
 
     /// Whether the point of `e` at `t` is within `by` of a vertex the edge ends at. No cut across a
@@ -1576,12 +1622,13 @@ impl<'a> Build<'a> {
         &mut self,
         edges: &[SheetEdge<'_>],
         pieces: &[Piece],
+        zone: f64,
         doc: Document,
         budget: &mut Budget,
         stop: &Stop,
         warnings: &mut Vec<Warning>,
         raised: &mut Vec<Raise>,
-    ) -> Result<(Vec<Joined>, Vec<Left>), StitchError> {
+    ) -> Result<(Vec<Joined>, Vec<Left>, Apart), StitchError> {
         let edge = |p: &Piece| {
             edges
                 .get(p.edge)
@@ -1622,6 +1669,7 @@ impl<'a> Build<'a> {
             }
             let joins = seams.iter().zip(&pairs).filter(|(m, _)| m.joins);
             owed = Some(joins.map(|(_, &p)| p).collect());
+            tests.retain(|&(i, j, ..)| !self.stays_open(edges, pieces, i, j));
         }
         for (&i, js) in &lead {
             stop.check()?;
@@ -1631,6 +1679,9 @@ impl<'a> Build<'a> {
                     continue;
                 };
                 let (ei, ej) = (edge(pi)?, edge(pj)?);
+                if self.stays_open(edges, pieces, i, j) {
+                    continue;
+                }
                 let allowance = ei.reach.max(ej.reach);
                 let (both, mark) = pair_test(
                     self.proofs,
@@ -1680,13 +1731,24 @@ impl<'a> Build<'a> {
                 self.bodies(&maybe, &tests, &crowds, edges, pieces, zone, budget, stop)?;
             // the lines stay open in this stitch, which such a caller would refuse
             if self.bodies.is_some() && want == Want::Solid {
-                return Ok((Vec::new(), left));
+                return Ok((Vec::new(), left, Apart::default()));
             }
         }
         // The same tests on the same curves decide the same joins as before the vertices were
         // merged ([`Build::seams_joined`]): anything else would leave a sheet half sewn.
         if owed.is_some_and(|o| o != joined_pairs(&tests, &maybe, &crowds)) {
             return Err(StitchError::Defect(StitchDefect::Draft));
+        }
+        if self.one_sided == OneSided::LeaveOpen {
+            let pair =
+                |&(i, j, t, _): &PairTest| matches!(t, Test::Within(_)) && alone(i) && alone(j);
+            let all = (edges, pieces);
+            let open = self.ring_closers(&tests, pair, all, zone, budget, stop)?;
+            if !open.is_empty() {
+                let apart = self.apart_for(&open, &tests, all)?;
+                return Ok((Vec::new(), Vec::new(), apart));
+            }
+            left.extend(self.left_open(edges, pieces));
         }
         let crowded: BTreeSet<usize> = crowds
             .iter()
@@ -1791,7 +1853,18 @@ impl<'a> Build<'a> {
         // a pair the sampled test kept apart, or joined but left: the body owes the decision
         self.marks.extend(matches.into_values());
         joined.sort_by_key(|j| j.edge);
-        Ok((joined, left))
+        Ok((joined, left, Apart::default()))
+    }
+
+    /// Whether the edges of pieces `i` and `j` stay open beside each other ([`one_sided`]).
+    fn stays_open(&self, edges: &[SheetEdge<'_>], pieces: &[Piece], i: usize, j: usize) -> bool {
+        let part = |k: usize| {
+            let p = pieces.get(k)?;
+            let e = edges.get(p.edge)?;
+            Some(((e.sheet, e.id), p.interval))
+        };
+        !self.apart.is_empty()
+            && matches!((part(i), part(j)), (Some(a), Some(b)) if self.apart.parts_open(a, b))
     }
 
     /// The groups of three or more pieces that become one edge (row PF6623): every pair of the
