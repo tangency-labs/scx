@@ -68,6 +68,10 @@ pub enum EndStyle {
     /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
     /// fades in past the shelf's end, over the stations the shelf's plane is still within it, where
     /// [`EndStyle::AsBefore`] has the whole section from the shelf's end on.
+    ///
+    /// Where such a wall steps out above a narrower end, the blend ends on that end's front if the step runs along
+    /// the edge, which is read within an angle of 1e-6 radians. Past that angle it ends farther out, on the lowest
+    /// part's plane: what the blend takes makes a jump there, on purpose. [`EndStyle::AsBefore`] does the same.
     Square,
     /// The blend's section at the end goes straight on along the edge's line, through the piece
     /// of stock it starts in, until that piece ends. It never follows the next edge.

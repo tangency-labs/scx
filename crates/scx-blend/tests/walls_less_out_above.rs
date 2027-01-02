@@ -481,6 +481,61 @@ fn a_wall_that_turns_back_and_then_out_ends_a_stopped_chamfer_on_its_lowest_plan
     assert!((took - 138.262_966).abs() < 1e-6 && clean, "{took}");
 }
 
+/// A step out above a narrower end ends the blend on that end's front where the step runs along the edge, within an
+/// angle of 1e-6, and on the lowest plane where it slants more: a jump of 7/3 between two walls that can hardly be
+/// told apart, on purpose. Here the front stands at 9.5 from the height 1.5 to 2, and the step goes out to 12.5.
+#[test]
+fn a_step_out_within_a_millionth_of_the_edge_s_direction_is_a_narrower_end_s_front() {
+    let block = Block::both(&vec![(0.0, 90.0)]);
+    let level = 128.0 + 129.0 / 16.0;
+    // past the front up to the lowest plane `8 + z`, less what a step of `k` out for 1 up leaves below that plane
+    let low = |k: f64| {
+        let d = 0.5 / (k - 1.0);
+        level + 7.0 / 3.0 - d / 2.0 + d * d / 12.0
+    };
+    // the whole step, out to 3 past the front
+    let whole = |k: f64| {
+        let h = 3.0 / k;
+        level + k * h * h * (1.0 - h / 3.0) + 1.5 * (2.0 - h) * (2.0 - h)
+    };
+    let (stops, all) = ([EndStyle::AsBefore, EndStyle::Square], [EndStyle::RunOn]);
+    for (degrees, styles, want) in [
+        (0.0, &stops[..], 136.062_5),
+        (0.000_056, &stops[..], 136.062_5),
+        (0.000_058, &stops[..], 138.395_833_080),
+        (10.0, &stops[..], 138.343_269_576),
+        (10.0, &all[..], 140.615_467_592),
+    ] {
+        let (s, c) = fmath::sin_cos(f64::to_radians(degrees));
+        let by_hand = match degrees {
+            d if d < 0.000_057 => level,
+            _ if styles == all => whole(c / s),
+            _ => low(c / s),
+        };
+        assert!((by_hand - want).abs() < 1e-8, "{degrees}: {by_hand}");
+        let (front, top) = ([9.5, 2.0], [12.5, 2.0 + 3.0 * s / c]);
+        let ring = [
+            [HALF, 0.0],
+            [9.5, 1.5],
+            front,
+            top,
+            [12.5, TOP],
+            [-HALF, TOP],
+            [-HALF, 0.0],
+        ];
+        let body = block.prism(&ring, HALF, 0.0);
+        for &ends in styles {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let case = format!("{degrees} {ends:?} {proofs:?}");
+                let (took, _, clean) = taken(&block, &body, &one(4.0), ends, proofs)
+                    .unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert!((took - want).abs() < 1e-6, "{case}: {took} for {want}");
+                assert!(clean, "{case}");
+            }
+        }
+    }
+}
+
 /// The same where the middle part is so steep that a blend can lie flush on it, and was cut on its plane: taken too
 /// little, in every style, or refused. The blend ends on the lowest plane, by hand, or on the whole wall where it is
 /// asked to run on.
