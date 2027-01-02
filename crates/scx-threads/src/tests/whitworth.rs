@@ -424,6 +424,21 @@ fn series_and_names() {
     assert!(Thread::from_designation("1/4-26 BSW").is_err());
     assert!(Thread::from_designation("5/32 BSW").is_err());
     assert!(Thread::from_designation("26BA").is_err());
+    // threads per inch after the size, in digits alone
+    assert_eq!(
+        Thread::from_designation("2-4 1/2 BSW")
+            .unwrap()
+            .designation(),
+        "2 BSW"
+    );
+    for bad in [
+        "2-+4 1/2 BSW",
+        "2-4 +1/2 BSW",
+        "2-4 1/+2 BSW",
+        "+2-4 1/2 BSW",
+    ] {
+        assert!(Thread::from_designation(bad).is_err(), "{bad}");
+    }
     assert!(whitworth::find(inches(0.25), 19.0).is_err());
     assert_eq!(
         whitworth::find(inches(0.2188), 28.0).unwrap().designation(),

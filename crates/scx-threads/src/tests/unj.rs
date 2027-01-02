@@ -450,6 +450,10 @@ fn series_and_designations() {
         "4.125-8 UNJ",
         "1/4-20 UNJC-3A",
         "-20 UNJC",
+        "+.25-20 UNJC",
+        "1/4-+20 UNJC",
+        "2-+4.5 UNJC",
+        "2-+4 1/2 UNJC",
     ] {
         assert!(unj::Thread::from_designation(bad).is_err(), "{bad:?}");
     }

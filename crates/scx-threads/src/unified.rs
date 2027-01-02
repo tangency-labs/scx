@@ -23,7 +23,7 @@ use scx_num::fmath;
 
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
 use crate::num::{Decimal, Rounding, inch_decimal_label, inch_fraction_label, py_max};
-use crate::text::single_spaced;
+use crate::text::{single_spaced, whole_number};
 use crate::types::{Inches, Limits, Provenance, Side, checked_in_range};
 
 #[cfg(test)]
@@ -298,15 +298,15 @@ impl Size {
     pub fn parse(text: &str) -> Option<Size> {
         let t = text.trim();
         if let Some(n) = t.strip_prefix('#') {
-            return n.parse::<u8>().ok().and_then(Size::number);
+            return whole_number(n).and_then(Size::number);
         }
         if t.contains('/') {
             let (whole, fraction) = match t.rsplit_once([' ', '-']) {
-                Some((w, f)) => (w.parse::<u32>().ok()?, f),
+                Some((w, f)) => (whole_number::<u32>(w)?, f),
                 None => (0, t),
             };
             let (num, den) = fraction.split_once('/')?;
-            let (num, den) = (num.parse::<u32>().ok()?, den.parse::<u32>().ok()?);
+            let (num, den): (u32, u32) = (whole_number(num)?, whole_number(den)?);
             if den == 0 || num >= den || 16_u32.checked_rem(den) != Some(0) {
                 return None;
             }
@@ -314,6 +314,10 @@ impl Size {
                 .checked_mul(16)?
                 .checked_add(num.checked_mul(16_u32.checked_div(den)?)?)?;
             return Size::sixteenths(k);
+        }
+        // (a decimal's own reader takes a sign too)
+        if !t.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return None;
         }
         let d = Decimal::parse(t)?.quantize(4, Rounding::HalfEven)?;
         if Decimal::parse(t)? != d {
@@ -1187,7 +1191,7 @@ impl fmt::Display for Thread {
 pub(crate) fn parse_tpi(text: &str) -> Option<Tpi> {
     let t = text.trim();
     let half = |w: &str| -> Option<Tpi> {
-        let w: u32 = w.trim().parse().ok()?;
+        let w: u32 = whole_number(w.trim())?;
         Some(Tpi::from_halves(w.checked_mul(2)?.checked_add(1)?))
     };
     if let Some(w) = t.strip_suffix(" 1/2").or_else(|| t.strip_suffix("-1/2")) {
@@ -1196,7 +1200,7 @@ pub(crate) fn parse_tpi(text: &str) -> Option<Tpi> {
     if let Some(w) = t.strip_suffix(".5") {
         return half(w);
     }
-    let w: u32 = t.strip_suffix(".0").unwrap_or(t).parse().ok()?;
+    let w: u32 = whole_number(t.strip_suffix(".0").unwrap_or(t))?;
     (w > 0)
         .then(|| w.checked_mul(2).map(Tpi::from_halves))
         .flatten()

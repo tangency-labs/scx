@@ -58,7 +58,7 @@ use scx_num::units::Length;
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
 use crate::num::{py_round, two_figures};
 use crate::ratio::{Ratio, Tie};
-use crate::text::{single_spaced, up_to_three_digits};
+use crate::text::{single_spaced, up_to_three_digits, whole_number};
 use crate::types::{Inches, KeptAsPrinted, Limits, Provenance, Side, checked_in_range};
 
 #[cfg(test)]
@@ -1496,9 +1496,9 @@ fn parse_eighths(text: &str) -> Option<u16> {
         return None;
     }
     if let Some((w, f)) = t.split_once(' ') {
-        let w: u16 = w.parse().ok()?;
+        let w: u16 = whole_number(w)?;
         let (a, b) = f.split_once('/')?;
-        let (a, b): (u16, u16) = (a.parse().ok()?, b.parse().ok()?);
+        let (a, b): (u16, u16) = (whole_number(a)?, whole_number(b)?);
         if b == 0 || b > 8 || 8u16.checked_rem(b) != Some(0) || a >= b {
             return None;
         }

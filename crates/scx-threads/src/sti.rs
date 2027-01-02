@@ -34,7 +34,7 @@ use scx_num::units::Length;
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
 use crate::metric;
 use crate::num::{hundredths, r4};
-use crate::text::single_spaced;
+use crate::text::{single_spaced, whole_number};
 use crate::types::{Inches, Limits, Provenance, Side, checked_in_range, checked_positive};
 use crate::unified;
 
@@ -544,7 +544,7 @@ impl Thread {
     }
 
     /// The thread a designation names: `1/4-20 STI`, `1-1/8-7 STI` or `1 1/8-7 STI`, `#10-24 STI`,
-    /// `M8x1.25 STI`, `M8 x 1.25 STI`; case and spacing are ignored. The designation must end in `STI`, as every
+    /// `M8x1.25 STI`, `M8 x 1.25 STI`, `M8x1,25 STI`; case and spacing are ignored. The designation must end in `STI`, as every
     /// designation of the sheet and the database does: without it, `M8x1` is the ISO metric fine thread and
     /// `1/4-20` the unified thread, not the tapped hole for their inserts, so a text has one reading only.
     pub fn from_designation(text: &str) -> Result<Thread> {
@@ -556,13 +556,23 @@ impl Thread {
         let body = upper.strip_suffix("STI").ok_or_else(missing)?.trim();
         if let Some(metric) = body.strip_prefix('M') {
             let (d, p) = metric.split_once('X').ok_or_else(missing)?;
-            let d: f64 = d.trim().parse().map_err(|_| missing())?;
-            let p: f64 = p.trim().parse().map_err(|_| missing())?;
-            return find_metric(Length::from_mm(d), Length::from_mm(p)).map_err(|_| missing());
+            let d = metric::parse_hundredths(d).ok_or_else(missing)?;
+            let p = metric::parse_hundredths(p).ok_or_else(missing)?;
+            return Series::ALL
+                .into_iter()
+                .filter(|s| !s.is_inch())
+                .flat_map(Series::threads)
+                .find(|t| match t.size {
+                    Sz::Metric { tenths, hundredths } => {
+                        u32::from(tenths) * 10 == d && u32::from(hundredths) == p
+                    }
+                    Sz::Inch { .. } => false,
+                })
+                .ok_or_else(missing);
         }
         let (size, tpi) = body.rsplit_once('-').ok_or_else(missing)?;
         let size = unified::Size::parse(size).ok_or_else(missing)?;
-        let tpi: u16 = tpi.trim().parse().map_err(|_| missing())?;
+        let tpi: u16 = whole_number(tpi.trim()).ok_or_else(missing)?;
         Series::ALL
             .into_iter()
             .filter(|s| s.is_inch())

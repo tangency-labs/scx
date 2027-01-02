@@ -1739,3 +1739,38 @@ fn dm(x: f64) -> Distance {
 fn di(x: f64) -> Distance {
     Distance::Inch(Inches::new(x))
 }
+
+/// A number in a designation is written in digits: no family reads one with a plus before it, whichever number
+/// of the designation it is. Every designation of the catalogue, a size over an inch in either spelling
+/// (`1 1/8-7 UNC`, `1-1/8-7 UNC`), and sizes that no list has.
+#[test]
+fn a_plus_before_a_number_names_no_thread() {
+    // the space inside a number as a hyphen, where that names a thread too
+    let hyphened = |text: &str| {
+        let b = text.as_bytes();
+        let at = (1..b.len().saturating_sub(1))
+            .find(|&i| b[i] == b' ' && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())?;
+        let other = format!("{}-{}", &text[..at], &text[at + 1..]);
+        catalogue::read(&other).is_ok().then_some(other)
+    };
+    let mut texts: Vec<String> = catalogue::all().iter().map(|t| t.designation()).collect();
+    let other: Vec<String> = texts.iter().filter_map(|t| hyphened(t)).collect();
+    assert!(other.len() > 100, "{}", other.len());
+    texts.extend(other);
+    let unlisted = ["1/4-21 UNS", "1 1/8-7.5 UNS", "1 1/4-6 ACME", "Tr41x7"];
+    texts.extend(unlisted.map(String::from));
+    let mut read = Vec::new();
+    for text in &texts {
+        assert!(catalogue::read(text).is_ok(), "{text}");
+        let b = text.as_bytes();
+        for at in (0..b.len())
+            .filter(|&i| b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_digit()))
+        {
+            let signed = format!("{}+{}", &text[..at], &text[at..]);
+            if catalogue::read(&signed).is_ok() {
+                read.push(signed);
+            }
+        }
+    }
+    assert!(read.is_empty(), "{} read: {read:?}", read.len());
+}

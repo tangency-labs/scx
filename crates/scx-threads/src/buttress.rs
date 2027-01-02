@@ -48,6 +48,7 @@ use scx_num::units::Length;
 
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
 use crate::num::{inch_decimal_label, inch_fraction_label, parse_fraction, r4};
+use crate::text::whole_number;
 use crate::trapezoidal::{self, Pitch};
 use crate::types::{
     Inches, Limits, Provenance, Side, checked_basic_in_order, checked_in_range, checked_positive,
@@ -1190,7 +1191,7 @@ impl Thread {
         }
         if let Some(rest) = upper.strip_prefix('S') {
             let (d, p) = rest.split_once('X').ok_or_else(not_found)?;
-            let d: u16 = d.trim().parse().map_err(|_| not_found())?;
+            let d: u16 = whole_number(d.trim()).ok_or_else(not_found)?;
             let p = parse_mm(p.trim())
                 .and_then(Pitch::from_um)
                 .ok_or_else(not_found)?;

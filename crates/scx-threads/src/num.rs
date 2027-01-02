@@ -56,6 +56,8 @@ use core::fmt;
 
 use scx_num::fmath;
 
+use crate::text::whole_number;
+
 /// The most decimals [`py_round`] takes.
 pub const MAX_PLACES: u32 = 22;
 
@@ -658,11 +660,11 @@ pub fn parse_fraction(text: &str, scale: u32) -> Option<u32> {
     }
     let (num, den) = text.split_once('/')?;
     let (whole, num) = match num.trim().rsplit_once([' ', '-']) {
-        Some((w, n)) => (w.trim().parse::<u32>().ok()?, n),
+        Some((w, n)) => (whole_number::<u32>(w.trim())?, n),
         None => (0, num),
     };
-    let num: u32 = num.trim().parse().ok()?;
-    let den: u32 = den.trim().parse().ok()?;
+    let num: u32 = whole_number(num.trim())?;
+    let den: u32 = whole_number(den.trim())?;
     if den == 0 || num == 0 || num >= den {
         return None;
     }

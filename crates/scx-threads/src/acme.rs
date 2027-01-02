@@ -28,6 +28,7 @@ use core::fmt;
 
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
 use crate::num::{half_even, inch_decimal_label, inch_fraction_label, parse_fraction, py_max, r4};
+use crate::text::whole_number;
 use crate::types::{Inches, KeptLimit, Limits, Side, checked_in_range};
 
 #[cfg(test)]
@@ -748,7 +749,7 @@ impl Thread {
         };
         let (size, tpi) = head.rsplit_once('-').ok_or_else(not_found)?;
         let size = parse_size(size.trim()).ok_or_else(not_found)?;
-        let tpi: u16 = tpi.trim().parse().map_err(|_| not_found())?;
+        let tpi: u16 = whole_number(tpi.trim()).ok_or_else(not_found)?;
         let thread = Thread::new(series, size, tpi).ok_or_else(not_found)?;
         if fitting.is_some_and(|f| thread.fitting_size() != Some(f.as_str())) {
             return Err(not_found());

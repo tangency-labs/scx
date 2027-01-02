@@ -204,6 +204,45 @@ fn series_counts() {
     assert_eq!(counts, vec![23, 21, 8, 19, 20]);
 }
 
+/// A metric designation gives the size and the pitch as they are, in digits with a point or a comma: a number
+/// beside a size, or one written with an exponent, names no thread.
+#[test]
+fn a_metric_size_is_read_as_it_is_written() {
+    for (text, want) in [
+        ("M8x1.25 STI", "M8x1.25 STI"),
+        ("M8.0x1.250 STI", "M8x1.25 STI"),
+        ("M2.2 x .45 sti", "M2.2x0.45 STI"),
+        ("M2,2x0,45 STI", "M2.2x0.45 STI"),
+    ] {
+        assert_eq!(
+            sti::Thread::from_designation(text).map(sti::Thread::designation),
+            Ok(want.to_string()),
+            "{text}"
+        );
+    }
+    for bad in [
+        "M8.0004x1.25 STI",
+        "M7.9996x1.25 STI",
+        "M8x1.2504 STI",
+        "M8.05x1.25 STI",
+        "M1e1x1.5 STI",
+        "M80e-1x1.25 STI",
+        "M8x125e-2 STI",
+        "M8x1.2.5 STI",
+        "M-8x1.25 STI",
+        "MinfxNaN STI",
+        "Mx STI",
+    ] {
+        assert!(
+            matches!(
+                failure(&sti::Thread::from_designation(bad)),
+                Some(ThreadError::NotFound { .. })
+            ),
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn names_and_designations() {
     for s in Series::ALL {
