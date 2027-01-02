@@ -17,6 +17,7 @@ use scx_curve::Curve;
 use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal, move_faces, replace_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -330,6 +331,142 @@ fn the_tops_a_cut_across_a_closed_crevice_made_move_together() {
             up_to_closed(&format!("{what}, {d}"), &made, want);
         }
     }
+}
+
+/// What stands over the plate by how far the cut's faces are moved out.
+type Want<'a> = &'a dyn Fn(f64) -> f64;
+
+/// The integral of `g` from 0 to `to`, by Simpson's rule.
+fn sum(to: f64, g: impl Fn(f64) -> f64) -> f64 {
+    let n = 400_i32;
+    let at = |i: i32| to * f64::from(i) / f64::from(n);
+    let weight = |i: i32| match i {
+        0 => 1.0,
+        i if i == n => 1.0,
+        i if i % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    (0..=n).map(|i| weight(i) * g(at(i))).sum::<f64>() * to / (3.0 * f64::from(n))
+}
+
+/// The integral of `h` over the disc of radius 3 about `(3, 0)`.
+fn over_boss(h: impl Fn(f64, f64) -> f64) -> f64 {
+    sum(3.0, |q| {
+        let at = |k: i32| f64::from(k) * PI / 32.0;
+        let round = (0..64).map(|k| h(3.0 + q * cos(at(k)), q * sin(at(k))));
+        q * round.sum::<f64>() * PI / 32.0
+    })
+}
+
+/// A cut across the two bosses: its name, its tool, how, and what stands over the plate after it.
+type Cut<'a> = (&'a str, Brep, BooleanOp, Want<'a>);
+
+/// Cuts two bosses of radius 3 that touch by each of `cases`, and moves the two faces it leaves together,
+/// out and in, as the one face they were did. One alone is refused, naming the two or the pole they share.
+fn the_two_move_together(cases: &[Cut<'_>]) {
+    let plate = block_on(&up([-10.0, -10.0, -2.0]), [20.0, 20.0, 2.0]);
+    let whole = [-3.0, 3.0].iter().fold(plate, |b, &x| {
+        op(&b, &cyl([x, 0.0, -1.0], 3.0, 6.0), BooleanOp::Union)
+    });
+    for (what, tool, how, high) in cases {
+        let b = op(&whole, tool, *how);
+        let of = |b: &Brep| -> Vec<FaceId> {
+            let cut = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Plane(_) => false,
+                Surface::Cylinder(k) => (k.radius().mm() - 3.0).abs() > 1e-9,
+                _ => true,
+            };
+            b.faces().filter(cut).map(scx_brep::Face::id).collect()
+        };
+        let held = |b: &Brep, d: f64, how: &str| {
+            let (got, want) = (vol(b), 800.0 + high(d));
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{what} {how} {d}: {got}, not {want}"
+            );
+            assert_eq!(of(b).len(), 2, "{what} {how} {d}");
+            // the hole's wall touches both bosses' walls in points of the touch line, where the check can't
+            // tell their crossing
+            checked(&format!("{what} {how} {d}"), b, *what != "a hole");
+        };
+        held(&b, 0.0, "cut");
+        let faces = of(&b);
+        let &[one, other] = &faces[..] else {
+            panic!("{what}: {faces:?}");
+        };
+        for d in [0.1, -0.3] {
+            held(&moved(&b, &faces, Motion::Offset(mm(d))), d, "moved by");
+            held(&offset(&b, &[(one, d), (other, d)]), d, "offset by");
+            let alone = with_cx(|cx| move_faces(&b, &[one], Motion::Offset(mm(d)), cx));
+            let alone = alone.map(|m| m.body).map_err(|e| format!("{e:?}"));
+            let by = [(one, mm(d))];
+            let apart = with_cx(|cx| offset_faces(&b, &by, Join::Extend, cx));
+            let apart = apart.map(|m| m.body).map_err(|e| format!("{e:?}"));
+            for e in [alone.unwrap_err(), apart.unwrap_err()] {
+                let names = |f: &FaceId| e.contains(&format!("{f:?}"));
+                // a pole both faces share is named first, as an edge that shrinks to a point
+                let pole = what.contains("in the gap") && e.contains("Collapsed");
+                let named = pole || faces.iter().all(names);
+                assert!(named, "{what}, one by {d}: {e}");
+            }
+        }
+    }
+}
+
+/// Domes across a closed crevice (#3608), the pole in it or far from it.
+#[test]
+fn the_domes_a_cut_across_a_closed_crevice_made_move_together() {
+    let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(way);
+    let ball = |z: Vec3, x: Vec3| {
+        let at = Frame::new(Point3::new(0.0, 0.0, -46.0), z, x).unwrap();
+        with_cx(|cx| scx_make::sphere(&at, mm(50.0), cx))
+            .unwrap()
+            .body
+    };
+    let domed =
+        |d: f64| 2.0 * over_boss(|x, y| ((50.0 + d) * (50.0 + d) - x * x - y * y).sqrt() - 46.0);
+    let of = |what, tool| -> Cut<'_> { (what, tool, BooleanOp::Intersect, &domed) };
+    the_two_move_together(&[
+        of("a dome, its pole far off", ball(y, z)),
+        of("a dome, its pole in the gap", ball(z, x)),
+        of("a dome, its pole and seam in the gap", ball(z, y)),
+    ]);
+}
+
+/// A crown along the bosses, a groove and a hole between them (#3608).
+#[test]
+fn the_round_walls_a_cut_across_a_closed_crevice_made_move_together() {
+    let rod = |o: [f64; 3], along: [f64; 3], r: f64| {
+        let o = Point3::new(o[0], o[1], o[2]) - way(along) * 20.0;
+        let at = Frame::new(o, way(along), way([0.0, 0.0, 1.0])).unwrap();
+        with_cx(|cx| scx_make::cylinder(&at, mm(r), mm(40.0), cx))
+            .unwrap()
+            .body
+    };
+    let crowned = |d: f64| 2.0 * over_boss(|_, y| ((50.0 + d) * (50.0 + d) - y * y).sqrt() - 46.0);
+    let grooved = |d: f64| 2.0 * over_boss(|_, y| 14.0 - ((10.0 - d) * (10.0 - d) - y * y).sqrt());
+    // the hole is `8 sqrt(r^2 - x^2) sqrt(9 - (3 - x)^2)` over `x` from 0 to `r`, with `x = r sin(s^2)`
+    let drilled = |d: f64| {
+        let r = 1.0 - d;
+        let hole = sum((PI / 2.0).sqrt(), |s| {
+            let x = r * sin(s * s);
+            let high = r * cos(s * s);
+            8.0 * high * high * (6.0 * x - x * x).sqrt() * 2.0 * s
+        });
+        10.0 * disc(3.0) - hole
+    };
+    let (and, sub) = (BooleanOp::Intersect, BooleanOp::Subtract);
+    let (along, across) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let (low, high) = ([0.0, 0.0, -46.0], [0.0, 0.0, 14.0]);
+    the_two_move_together(&[
+        ("a crown", rod(low, along, 50.0), and, &crowned),
+        ("a groove", rod(high, along, 10.0), sub, &grooved),
+        ("a hole", rod([0.0, 0.0, 3.0], across, 1.0), sub, &drilled),
+    ]);
+}
+
+fn way([x, y, z]: [f64; 3]) -> Vec3 {
+    Vec3::new(x, y, z)
 }
 
 /// A rod r 0.1 standing in a blind bore r 0.3, touching its wall: the union closes the
