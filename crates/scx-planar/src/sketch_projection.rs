@@ -2062,6 +2062,8 @@ pub fn sketch_cubic(
     stop: &Stop,
 ) -> Result<NurbsCurve<2>, SketchProjectionError> {
     use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
+    // Returned as it stands, its stored products with it: what dropping one weight would cost
+    // is nobody's here.
     if spline.degree() <= 2 || spline.as_polynomial().is_some() {
         return Ok(spline);
     }

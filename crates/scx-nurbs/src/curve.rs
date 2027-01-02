@@ -37,6 +37,7 @@ use scx_num::interval::{norm3_upper, round_up};
 
 use crate::basis::{FULL, SMALL, check_order, derivs_into, values_into};
 use crate::bezier::{HomogeneousSpan, elevate_into, elevation_matrix};
+use crate::homogeneous::one_weight_gap;
 use crate::point::{Control, Weighted};
 use crate::run_tree::RunTree;
 use crate::span_tree::SpanTree;
@@ -385,23 +386,23 @@ impl<const D: usize> NurbsCurve<D> {
         }
     }
 
-    /// The same curve as a polynomial curve where every weight is one number: the weights then
-    /// cancel (the basis sums to one), so the points are the curve's exactly, on the same
-    /// knots (as `NurbsSurface::as_polynomial`). `None` where the weights differ; a polynomial
-    /// curve is itself.
+    /// The control points as a polynomial curve where every weight is one number, on the same
+    /// knots, with a certified bound of its distance from this curve at the same parameters over
+    /// the domain (as `NurbsSurface::as_polynomial`). `None` where the weights differ; a
+    /// polynomial curve is itself, at 0.
+    ///
+    /// The common weight cancels algebraically, but the curve is made of the stored products
+    /// `w P`, which are rounded ([`NurbsCurve::weighted_points`], [`one_weight_gap`]). The bound
+    /// is of the points and says nothing of the derivatives, unless it is 0: then the two are one
+    /// curve.
     #[must_use]
-    pub fn as_polynomial(&self) -> Option<Cow<'_, Self>> {
-        let Some(weights) = self.weights() else {
-            return Some(Cow::Borrowed(self));
+    pub fn as_polynomial(&self) -> Option<(Cow<'_, Self>, f64)> {
+        let Some(Rational { weights, weighted }) = &self.rational else {
+            return Some((Cow::Borrowed(self), 0.0));
         };
-        let first = weights.first()?;
-        weights.iter().all(|w| w == first).then(|| {
-            Cow::Owned(Self::from_valid_parts(
-                self.knots.clone(),
-                self.points.clone(),
-                None,
-            ))
-        })
+        let gap = one_weight_gap(&self.points, weighted, weights)?;
+        let twin = Self::from_valid_parts(self.knots.clone(), self.points.clone(), None);
+        Some((Cow::Owned(twin), gap))
     }
 
     /// The two control points of a curve that is the straight segment between them at an even
@@ -1718,7 +1719,8 @@ mod tests {
             [7.0, 0.0, 0.0],
         ];
         let rational = NurbsCurve::new(knots.clone(), points.clone(), Some(vec![2.0; 6])).unwrap();
-        let twin = rational.as_polynomial().unwrap();
+        let (twin, gap) = rational.as_polynomial().unwrap();
+        assert_eq!(gap, 0.0);
         assert!(twin.weights().is_none());
         assert_eq!(twin.knots(), rational.knots());
         for k in 0..=64 {
@@ -1738,7 +1740,75 @@ mod tests {
                 .is_none()
         );
         let plain = NurbsCurve::new(knots, points, None).unwrap();
-        assert!(matches!(plain.as_polynomial(), Some(Cow::Borrowed(_))));
+        assert!(matches!(
+            plain.as_polynomial(),
+            Some((Cow::Borrowed(_), 0.0))
+        ));
+    }
+
+    /// The polynomial curve of the points under one weight lies within the gap stated from the
+    /// curve, and at a weight of `2^-1060`, where a product keeps a few bits, far from it. The
+    /// curve is read with its products and weight near one: an evaluation at `2^-1060` rounds too.
+    #[test]
+    fn a_weight_is_dropped_with_the_distance_it_costs() {
+        let knots = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.1, 0.7, -3.3],
+            [1.3, 2.1, 0.4],
+            [3.7, -1.9, 1.1],
+            [4.1, 0.5, 9.9],
+        ];
+        let tiny = |k: i64| scx_num::rational::scale_by_pow2(1.0, -k);
+        for (w, least, most) in [
+            (0.7, 0.0, 1e-14),
+            (3.0, 0.0, 1e-14),
+            (tiny(1040), 1e-11, 1e-10),
+            (tiny(1060), 1e-5, 2e-4),
+            (tiny(1070), 1e-2, 1.0),
+            (0.7 * tiny(-1020), 0.0, 1e-14),
+            (1.1 * tiny(-1020), 0.0, 1e-14),
+        ] {
+            let curve = NurbsCurve::new(knots(), points.clone(), Some(vec![w; 4])).unwrap();
+            let (twin, gap) = curve.as_polynomial().unwrap();
+            let (h, by) = crate::homogeneous_near_one(
+                curve.weighted_points().unwrap(),
+                curve.weights().unwrap(),
+            )
+            .unwrap();
+            let near = NurbsCurve::from_homogeneous(knots(), h, by).unwrap();
+            let off = (0..=64)
+                .map(|k| {
+                    let u = f64::from(k) / 64.0;
+                    let [a, b] = [&near, &*twin].map(|c| c.point(u, Approach::Above).unwrap());
+                    norm3_upper([a[0] - b[0], a[1] - b[1], a[2] - b[2]])
+                })
+                .fold(0.0, f64::max);
+            assert!(least <= off && off <= gap + 1e-14, "{w:e}: {off:e} {gap:e}");
+            assert!(0.0 < gap && gap <= most, "{w:e}: {gap:e}");
+            // at the domain's ends the curve is the product over the weight, and the twin the point:
+            // the exact distance there, times the weight and squared, is under the gap's
+            let exact = scx_num::expansion::Expansion::of;
+            let stored = curve.weighted_points().unwrap();
+            for (q, p) in [(stored[0], points[0]), (stored[3], points[3])] {
+                let square = q.iter().zip(&p).fold(exact(0.0), |s, (&q, &p)| {
+                    let d = exact(q).sub(&exact(w).mul(&exact(p)));
+                    s.add(&d.mul(&d))
+                });
+                let g = exact(gap).mul(&exact(w));
+                assert!(g.mul(&g).sub(&square).sign() >= 0, "{w:e}: {gap:e}");
+            }
+        }
+        // near the greatest weight the points have to be small enough: a product that is not finite
+        // makes no curve
+        let huge = NurbsCurve::new(
+            knots(),
+            points.iter().map(|p| p.map(|x| 2.0 * x)).collect(),
+            Some(vec![tiny(-1020); 4]),
+        );
+        assert!(
+            matches!(huge, Err(NurbsError::PointNotFinite { .. })),
+            "{huge:?}"
+        );
     }
 
     fn close(got: &[f64; 3], want: &[f64; 3], tol: f64) -> bool {
