@@ -8,12 +8,12 @@
 //! the edge turns round the tip.
 //!
 //! **Between two readings.** The search ([`first`]) halves the stretch until the rate is shown above
-//! zero over all of a part, from enclosures of the edge's derivatives and of both feet, and reads a part's
-//! two ends only where [`HALVINGS`] halvings have not shown it. A turn-back that starts and recovers
-//! within such a part, a thousandth of a span, is not found (an eighth at a spine's end with no speed,
-//! [`HALVINGS_AT_A_LEAD`]), and the net then runs on through it. That does not come out silently:
-//! [`refuse_folded`] reads the net that was built as the full check does, and refuses one that check
-//! calls folded.
+//! zero over all of a part, from the edge's derivatives and boxes of both feet, and reads a part's two
+//! ends only where [`HALVINGS`] halvings have not shown it: the last cell is a thousandth of the stretch.
+//! At a spine's end with no speed nothing is enclosed, and the last cell is an eighth
+//! ([`HALVINGS_AT_A_LEAD`]). A foot that runs back and on again within one last cell can be missed, and the
+//! net then runs on through it. [`refuse_folded`] refuses a net that the full check's health test flags
+//! as folded. That test is sampled: it need not flag every reversal missed here.
 
 use scx_brep::EdgeId;
 use scx_curve::Curve;
@@ -147,7 +147,8 @@ fn cross(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
 }
 
 /// A box of support `j`'s parameters that holds its foot between the stations `a` and `b` of `span`:
-/// the rail's own control points over that part, and how far the exact foot may stand from it.
+/// the rail's own control points over that part, and how far the exact foot may stand from it. In floating
+/// point: how the points round is not bounded.
 pub(super) fn foot_box(span: &RailSpan, j: usize, [a, b]: [f64; 2]) -> Option<Extent2d> {
     let [t0, t1] = span.t();
     let at = |t: f64| ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
@@ -165,7 +166,7 @@ pub(super) fn foot_box(span: &RailSpan, j: usize, [a, b]: [f64; 2]) -> Option<Ex
     let [u1, v1, u2, v2] = span.deviation();
     let (du, dv) = if j == 0 { (u1, v1) } else { (u2, v2) };
     let (lo, hi) = (own.min(), own.max());
-    // and the rounding of the points themselves
+    // a little wider, relative to each bound: no proof of the rounding above, which may cancel
     let wide = |d: f64, x: f64| d + 1e-15 * (1.0 + x.abs());
     Extent2d::from_bounds(
         lo.x - wide(du, lo.x),
@@ -299,10 +300,11 @@ pub(super) fn told(
     })
 }
 
-/// Refuses a held chamfer's `face`, its net run on past an end, that the full check would call folded: its
-/// net's control points double back there. Where the strip `turned` back before it was clear of
-/// the end faces, the face ends close to where the foot stands still: its surface may have no flaw at
-/// all, and its rails and cut ribs must be shown to pass the check's tests of an edge's curve.
+/// Refuses a held chamfer's `face`, its net run on past an end, that the full check's health test flags as
+/// folded: its net's control points double back. Where the strip `turned` back before it was clear of the
+/// end faces, its surface may have no flaw at all, and the curves fitted to its rails and cut ribs must be
+/// shown to pass the check's tests of an edge, over the whole knot spans the check reads. This judges what
+/// was built: the exact chamfer may have room where its fit is refused.
 ///
 /// perf: one reading of the net's control points for each held chamfer face run on past an end; the shape
 /// tests of up to four curves only where the strip turns back there.

@@ -301,12 +301,15 @@ fn a_short_grant_or_a_stop_is_told_as_itself() {
 /// The size on the issue's cone whose foot on the flat just reaches the top and no farther: held `d` off
 /// the edge in the flat, `u = tan 9`, `x = 9 + (12 - z) u`, `r = 14 - z / 4`, `y = sqrt(r^2 - x^2)`, the
 /// foot is at the height `z + d y' / (sqrt(1 + u^2) sqrt(1 + u^2 + y'^2))`, `y' = (u x - r / 4) / y`,
-/// and the largest of that is 32.
+/// and the largest of that, from `z` about 33.414, is 32. (The two edges of the flat meet farther up,
+/// at `z` 33.830.)
 const LIMIT: f64 = 2.311_422_049_292_495;
 
 /// Up to a hundred-thousandth of the limit the strip is clear of the top where its foot turns back.
-/// Nearer, its rail on the flat is bent too tightly to be an edge, and past the limit the foot never reaches the
-/// top: both are refused by name, and no body the full check finds fault with comes out.
+/// Nearer, the curve fitted to its rail on the flat is not shown to pass the check's tests of an edge over the
+/// spans it reads, and it is refused by name. The exact rail has room there: at `LIMIT - 1e-5` it still bends
+/// to a radius of about 0.0124 at the top. Past the limit the foot never reaches the top, refused by name
+/// too. No body the full check finds fault with comes out at these sizes.
 #[test]
 fn a_chamfer_near_the_size_that_just_reaches_the_top_is_clean_or_refused_by_name() {
     let clean = [

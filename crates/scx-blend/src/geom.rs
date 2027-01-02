@@ -1502,8 +1502,9 @@ pub enum GeomError {
     },
     /// A chamfer held from the edge turns back on itself just past the edge's end: its foot keeps its
     /// distance from an edge that bends as tightly as that, and runs back (row `PF14361`). Either no
-    /// section gets past the end faces before it does, or the strip ends so near there that its surface
-    /// or an edge of it fails the full check. A smaller chamfer turns back farther on.
+    /// section gets past the end faces before it does, or the strip ends near there and the surface built
+    /// for it, or a curve fitted to an edge of it, is not shown to pass the full check's tests. That
+    /// does not say that no such chamfer exists: the exact one may still have room there.
     TurnsBack {
         /// The traced edge.
         edge: EdgeId,
@@ -6467,7 +6468,7 @@ fn end_planes(
 /// section is a chord past the planes, the net ends half as far past them as the section gets, where that
 /// is more than `tol` farther than where it starts: the end faces cut it short of there all the same, and
 /// the fold, which is no part of the face, stays off it. Where the section gets no farther than that, no net
-/// clear of the fold holds the cut: the strip is planned as one that does not fold. Either way the
+/// is planned to end before the fold: the strip is planned as one that does not fold. Either way the
 /// faces are checked once they are built ([`Planned::turned`]). A section that only turns away from
 /// the planes as its edge bends, no foot running back, ends no net.
 ///
