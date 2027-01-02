@@ -182997,11 +182997,12 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   `field_face`, `move_face_cvs`, `move_face_net`, `rebuild_face` and `edit_faces`, which share the splice, and the fairing of a face, which calls `move_face_cvs`.
   A body that had a fault before is not judged, as before, but for a fold on a face that had none itself: that is refused, on a solid too.
 - **Crease.** `WarningKind::FaceCreased { at, angle }`, one for each face of an open body the edit creased, at the sharpest place read. A solid is not told: a cylinder's exact net
-  has a full knot at each quarter turn, so nearly every point moved there creases it. Nor is a refit, creased only at degree 1, which is asked for. It is said where the
+  has a full knot at each quarter turn, and 14 of 18 single points of its wall, moved out by a tenth, crease it there. Nor is a refit, creased only at degree 1, which is asked for. It is said where the
   two normals part by more than one degree, and by more than one degree over what the face had at that place before. `scx_surface::sharpest_crease` reads
   each full knot at the Greville abscissa of every control point across it; the surface check's own test reads five lines of a large net and can pass
   between them. It is a reading, not a proof: no warning is no assurance.
-- **Left.** An edit that turns two faces of a sheet against each other along their shared edge is not told. A single face that passes through itself is
+- **Left.** An edit that turns two faces of a sheet against each other along their shared edge is not told, nor one that creases a
+  closed face at its seam. A single face that passes through itself is
   refused where the check finds it; that was not tried.
 - pin-shape: none. sampled: a question the check leaves open on a sheet is owed as on a solid (`EditPairs`). retries: none. slow-downs: an edit of a sheet now pays
   for the check of its result, and for a second one, of the body before, where there is a fault; a limit that just sufficed for a sheet can run short.

@@ -302,10 +302,10 @@ pub(super) fn stays_sound(
 
 /// A warning for each face of `edits` that the edit creased, at its sharpest place
 /// ([`sharpest_crease`]), where `body` is open (issue 4981). A crease the face had already is not
-/// told again unless the edit made it sharper.
+/// told again unless the edit made it sharper. The seam of a closed face is not read.
 ///
 /// A solid is not told of one, as the pin allows it a kink: the exact net of a cylinder has a full
-/// knot at each quarter turn, so nearly every point moved there creases it. Nor is a refit, which
+/// knot at each quarter turn, where most points moved on their own crease it. Nor is a refit, which
 /// creases only on a net of degree 1, asked for as such.
 pub(super) fn creases(
     body: &Brep,
