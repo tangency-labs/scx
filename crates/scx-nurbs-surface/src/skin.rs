@@ -1229,9 +1229,10 @@ fn through<const D: usize>(
         }
         Ok(most)
     };
-    // The bound below from its parts. Each part is divided by itself, since a product of two small
-    // numbers can vanish where its quotient by a third doesn't; a quotient that vanishes still is less
-    // than the least number, added back.
+    // The bound below from its parts. Both errors are divided by the lower weight before the weight
+    // error is multiplied by the reach, since a product of two small numbers can vanish where its
+    // quotient by a third doesn't; a quotient that vanishes still is less than the least number,
+    // added back.
     let of = |d_a: f64, d_w: f64, lo: f64| -> Result<f64> {
         let overflows = SkinError::Through(DeviationError::BoundOverflows);
         let mut reach = 0.0_f64;

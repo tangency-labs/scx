@@ -59,7 +59,7 @@ pub fn split_by<T: Clone>(control: &[T], mut blend: impl FnMut(&T, &T) -> T) -> 
 ///   below `from` gives the part the other way round. A caller that wants the range held to the
 ///   curve clamps it.
 /// - **From the curve's end,** a `from` of 1, there is no share left to cut at: the last entry, once
-///   for each, whatever `to` is.
+///   for each, whatever `to` is, also for `[1, 0]`. Reverse `control` for the whole curve backwards.
 /// - **A NaN** is no end: it goes to `blend` as any other parameter.
 ///
 /// Empty when `control` is empty.

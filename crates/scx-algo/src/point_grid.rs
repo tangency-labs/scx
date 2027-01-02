@@ -171,6 +171,10 @@ mod tests {
         assert_eq!(groups(&points, 0.999), [0, 1, 2, 3, 4, 5, 2]);
         assert_eq!(groups(&points, 0.0), [0, 1, 2, 3, 4, 5, 6]);
         assert!(groups(&[], 1.0).is_empty());
+        // a distance of exactly 5, along no axis
+        let apart = [Point3::ORIGIN, Point3::new(3.0, 4.0, 0.0)];
+        assert_eq!(groups(&apart, 5.0), [0, 0]);
+        assert_eq!(groups(&apart, 4.999), [0, 1]);
     }
 
     /// Distances whose squares vanish or overflow are measured all the same, beside a third point

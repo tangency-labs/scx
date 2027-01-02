@@ -242,7 +242,8 @@ pub enum StripRefusal {
     /// A free strip that neither folds nor crosses itself is so near the width at which its rulings
     /// meet, or they turn such a corner, that its far edge turns with a radius below the resolution
     /// whatever its knots, or so near it that it can't be told (try a shorter distance or a smaller
-    /// angle).
+    /// angle). The radius is a reading, not a bound: it can be above the resolution where the far
+    /// edge is only not proved to stay above it.
     BendsTooTightly {
         /// The strip's place in the chain.
         strip: usize,
