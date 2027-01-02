@@ -1353,7 +1353,7 @@ impl Shoot<'_> {
             // a step one of whose stages runs out of the box: an offset's geodesic leaves the
             // surface (refused); one from a point is cut where the state's own direction meets
             // the box's side, or a break before it
-            let (next, out) = loop {
+            let (to, by) = loop {
                 let (next, out, bend) = if let Some((next, bend)) = self.step(s, k1, hh)? {
                     (next, false, bend)
                 } else {
@@ -1373,49 +1373,56 @@ impl Shoot<'_> {
                 if bends > STAGE_BENDS && bends.is_finite() {
                     self.go_on()?;
                     hh *= 0.5;
-                } else if out && !self.stops_at_sides() {
+                    continue;
+                }
+                if out && !self.stops_at_sides() {
                     return Err(leaves());
-                } else {
-                    break (next, out);
                 }
-            };
-            let mut cut_at = self.first_break(s, next, (left / hh).min(1.5))?;
-            if out
-                && let Some(side) = self.side_on_way(s, next)
-                && cut_at.is_none_or(|(f, _, _)| side.0 < f)
-            {
-                cut_at = Some(side);
-            }
-            if let Some((f, axis, at)) = cut_at {
-                // where the step meets the break: Newton's rule on the parameter along the
-                // geodesic, its rate the state's own (du/ds, dv/ds)
-                let mut cut = (f * hh).min(left);
-                let (mut part, _) = self.step(s, k1, cut)?.ok_or_else(leaves)?;
-                for _ in 0..NEWTON_CUTS {
-                    let (Some(x), Some(rate)) = (part.get(axis), part.get(axis + 2)) else {
-                        break;
-                    };
-                    let fix = (at - x) / rate;
-                    if !fix.is_finite() || fix == 0.0 {
-                        break;
+                let mut cut_at = self.first_break(s, next, (left / hh).min(1.5))?;
+                if out
+                    && let Some(side) = self.side_on_way(s, next)
+                    && cut_at.is_none_or(|(f, _, _)| side.0 < f)
+                {
+                    cut_at = Some(side);
+                }
+                if let Some((f, axis, at)) = cut_at {
+                    // where the step meets the break: Newton's rule on the parameter along the
+                    // geodesic, its rate the state's own (du/ds, dv/ds)
+                    let mut cut = (f * hh).min(left);
+                    let (mut part, mut bend) = self.step(s, k1, cut)?.ok_or_else(leaves)?;
+                    for _ in 0..NEWTON_CUTS {
+                        let (Some(x), Some(rate)) = (part.get(axis), part.get(axis + 2)) else {
+                            break;
+                        };
+                        let fix = (at - x) / rate;
+                        if !fix.is_finite() || fix == 0.0 {
+                            break;
+                        }
+                        cut = (cut + fix).max(0.0).min(left);
+                        (part, bend) = self.step(s, k1, cut)?.ok_or_else(leaves)?;
                     }
-                    cut = (cut + fix).max(0.0).min(left);
-                    (part, _) = self.step(s, k1, cut)?.ok_or_else(leaves)?;
+                    // a break past the step's end makes the step longer than the one tried above: where
+                    // that is far too long, a shorter one is tried, in the end one that doesn't reach it
+                    #[allow(clippy::cast_precision_loss)] // at most MAX_STEPS
+                    let bends = bend * steps as f64 * cut;
+                    if bends > STAGE_BENDS && bends.is_finite() {
+                        self.go_on()?;
+                        hh *= 0.5;
+                        continue;
+                    }
+                    if let Some(x) = part.get_mut(axis) {
+                        *x = at;
+                    }
+                    break (self.on_next_piece(part)?, cut);
                 }
-                s = part;
-                if let Some(x) = s.get_mut(axis) {
-                    *x = at;
+                if out {
+                    return Err(leaves());
                 }
-                s = self.on_next_piece(s)?;
-                left -= cut;
-                ran += cut;
-            } else if out {
-                return Err(leaves());
-            } else {
-                s = next;
-                left -= hh;
-                ran += hh;
-            }
+                break (next, hh);
+            };
+            s = to;
+            left -= by;
+            ran += by;
         }
         if left > CUT_MARGIN * h {
             if self.stops_at_sides() && self.leaving(s, left)? {

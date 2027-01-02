@@ -1696,6 +1696,47 @@ fn slowest_at(c: f64, joint: f64, far: [f64; 2], swapped: bool) -> Surface {
     jointed(3, &knots, &xs, false, swapped)
 }
 
+/// A joint just past the slowest place, which the step there reaches though it is half as long again as the
+/// one whose bend was read: two step counts agreed on an end 2.3e-5 off at a tolerance of 1e-5.
+#[test]
+fn a_step_cut_at_a_joint_is_no_longer_than_the_bend_allows() {
+    const SLOWEST: f64 = 0.49;
+    let x = |u: f64| 0.001 * (u - SLOWEST) + 20.0 * (u - SLOWEST).powi(3);
+    let dx = |u: f64| 0.001 + 60.0 * (u - SLOWEST).powi(2);
+    let joint = SLOWEST + 0.001_630_24;
+    let (a, b) = (joint / 3.0, (1.0 - joint) / 3.0);
+    let xs = [
+        x(0.0),
+        x(0.0) + dx(0.0) * a,
+        x(joint) - dx(joint) * a,
+        x(joint),
+        x(joint) + dx(joint) * b,
+        5.0,
+        10.0,
+    ];
+    let knots = [0.0, 0.0, 0.0, 0.0, joint, joint, joint, 1.0, 1.0, 1.0, 1.0];
+    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for swapped in [false, true] {
+        let s = jointed(3, &knots, &xs, false, swapped);
+        let (from, length) = (x(SLOWEST - 0.000_394_773), 0.037_433_6);
+        let at = |x: f64| Point3::new(x, 0.5, 0.0);
+        let g = geodesic_from(
+            &s,
+            &dom,
+            at(from),
+            Vec3::new(1.0, 0.0, 0.0),
+            mm(length),
+            mm(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let (_, ran) = span(&g.curve);
+        let off = g.curve.point(ran).distance(at(from + length));
+        assert!(off <= 1e-6, "swapped {swapped}: off {off:e}");
+    }
+}
+
 /// Issue #5061: geodesics on [`slowest_at`]: each from `x = 0` or to either side of it is as long as
 /// asked, over the slow place and away from it, a joint near or not. The step from there read no bend
 /// and took all the sheet: `LeavesSurface`, or ends that jumped about as the count doubled.
