@@ -147,7 +147,8 @@ fn fits_the_front(short: f64) -> f64 {
 }
 
 /// The balls of 1.25, 1.1 and 1.4 turn back short of the end. They were refused after 267,000 units
-/// each, 8 to 9 s, as a march that stalls. The sizes beside them take 14,900 to 24,700.
+/// each, 8 to 9 s, as a march that stalls. The sizes beside them take 14,900 to 24,700. Whether the ball
+/// comes back onto the front is marched as well since #3416: 1.1 takes 40,283.
 #[test]
 fn a_round_whose_ball_turns_back_is_refused_as_the_sizes_beside_it_are() {
     for (big, short, sizes) in [
@@ -166,7 +167,7 @@ fn a_round_whose_ball_turns_back_is_refused_as_the_sizes_beside_it_are() {
                     (fits - fits_the_front(short)).abs() < 1e-6,
                     "{big} {short} {r} {proofs:?}: {fits}"
                 );
-                assert!(work < 40_000, "{big} {short} {r} {proofs:?}: {work}");
+                assert!(work < 45_000, "{big} {short} {r} {proofs:?}: {work}");
                 size = fits;
             }
         }
@@ -196,7 +197,7 @@ fn a_round_whose_ball_turns_back_past_the_end_builds() {
 }
 
 /// The slope at the other end of the edge, and the whole block mirrored. The ball of 1.1 takes up to
-/// 53,771 units here and in the next test. It took up to 30,001 before a march's steps were also read
+/// 60,515 units here, 53,771 before the way back onto the front was marched too (#3416). It took up to 30,001 before a march's steps were also read
 /// over shorter spans (#2399), and 267,000 as a stall.
 #[test]
 fn a_ball_turns_back_the_same_at_either_end_and_mirrored() {
@@ -209,7 +210,7 @@ fn a_ball_turns_back_the_same_at_either_end_and_mirrored() {
         for r in [1.1, 1.25, 1.4] {
             let (fits, work) = named(body, top, r, Proofs::Prove);
             assert!((fits - fits_the_front(0.8)).abs() < 1e-6, "{r}: {fits}");
-            let most = if r == 1.1 { 60_000 } else { 40_000 };
+            let most = if r == 1.1 { 65_000 } else { 40_000 };
             assert!(work < most, "{r}: {work}");
         }
         let b = rounded(body, vec![top], 1.0, Proofs::Prove).0.unwrap();
@@ -235,7 +236,7 @@ fn a_ball_turns_back_the_same_turned_far_off_and_in_a_hollow() {
         for r in [1.1, 1.25, 1.4] {
             let (fits, work) = named(body, *top, r, Proofs::Prove);
             assert!((fits - fits_the_front(0.8)).abs() < 1e-6, "{r}: {fits}");
-            let most = if r == 1.1 { 60_000 } else { 40_000 };
+            let most = if r == 1.1 { 65_000 } else { 40_000 };
             assert!(work < most, "{r}: {work}");
         }
         let b = rounded(body, vec![*top], 1.0, Proofs::Prove).0.unwrap();

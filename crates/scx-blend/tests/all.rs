@@ -595,6 +595,7 @@ mod rim_blend_tangent_wall;
 mod rim_chamfer_apex;
 mod rim_chamfer_past_wall;
 mod rim_curved_away;
+mod rim_foot_back;
 mod rim_foot_past_corner;
 mod rim_from_a_nets_seam;
 mod rim_full_width;

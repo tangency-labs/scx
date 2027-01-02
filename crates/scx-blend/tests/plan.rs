@@ -575,10 +575,11 @@ fn polygon_s_foot(n: u32) -> (Brep, BlendAsk) {
 /// The plan of a plain polygon is paid in step with its edges (row `PF12088`): what each corner asks of the
 /// plan's chains is looked up, not searched for, so 2,304 edges fit a grant of 10,000,000 many
 /// times over. Every grant held here is the least one. 34 units at each corner ask where the straight rails
-/// run on past it come to the side edge (`runout::run_on`, row `PF13337`).
+/// run on past it come to the side edge (`runout::run_on`, row `PF13337`), and 2 whether a rail leaves its
+/// face over a smooth edge it may come back over (`leaves_unlinked`, #3416).
 #[test]
 fn a_polygon_s_plan_costs_as_much_for_each_edge_however_many() {
-    for (n, least) in [(128, 12_136), (512, 48_424), (2_304, 216_576)] {
+    for (n, least) in [(128, 12_392), (512, 49_448), (2_304, 221_184)] {
         let (body, foot) = polygon_s_foot(n);
         let asks = [foot];
         let of = |grant: u64| {

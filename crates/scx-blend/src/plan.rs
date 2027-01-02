@@ -3360,9 +3360,11 @@ fn back_on(
             }
             return Ok(Backed::Not);
         }
-        // a face an end face meets carries the ball on to the end ([`onto_ends`]); any other has
-        // to give it back before that
-        if to == Toward::End && meets_end_face(body, run, vertex, l.onto(), budget, stop)? {
+        // toward the chain's end the face has to give the ball back before that, one that an end face
+        // meets as well (#3416): where it does not, it carries the ball on to the end ([`onto_ends`]).
+        // A face at the end itself does so at once: the chain runs on into it, as the rim beside a
+        // block's rounded upright, and the ball goes on round it
+        if to == Toward::End && stands_at(body, l.onto(), vertex, budget, stop)? {
             return Ok(Backed::Not);
         }
         match roll_on_chained(
@@ -3447,38 +3449,22 @@ fn leaves_unlinked(
     Ok(false)
 }
 
-/// Whether a face at `v` other than `run`'s own two shares an edge with `face`, or is it.
+/// Whether `face` stands at `v`.
 ///
 /// # Errors
 ///
 /// The budget's (a unit for each edge read, before it is read) and the stop's.
-fn meets_end_face(
+fn stands_at(
     body: &Brep,
-    run: &Run,
-    v: VertexId,
     face: FaceId,
+    v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let mut ends: BTreeSet<FaceId> = BTreeSet::new();
     for e in body.vertex(v).iter().flat_map(|x| x.edges()) {
         stop.check()?;
         budget.charge(1)?;
-        for fin in e.fins() {
-            if !run.faces().contains(&fin.face) {
-                ends.insert(fin.face);
-            }
-        }
-    }
-    for u in body
-        .face(face)
-        .iter()
-        .flat_map(|f| f.loops())
-        .flat_map(scx_brep::Loop::uses)
-    {
-        stop.check()?;
-        budget.charge(1)?;
-        if u.edge().fins().any(|fin| ends.contains(&fin.face)) {
+        if e.fins().any(|fin| fin.face == face) {
             return Ok(true);
         }
     }
@@ -5633,11 +5619,11 @@ fn plan_body(
                     // on over it and back onto its own face (the pin's rollover splits the
                     // rail at each tangent crossing, `ProcessRollOver`)
                     // row PF12924: over a seam onto a net the crossing is read already, and only
-                    // the roll-on past it is left to find
+                    // the roll-on past it is left to find, round a closed chain and toward an open
+                    // one's end (#3416: a corner's round written as a spline)
                     let unlinked = !neighbours
                         && rolled.is_none()
                         && unsettled.is_none()
-                        && chain.is_closed()
                         && !one_closed(&chain)
                         && leaves_unlinked(&mut next_runs, k, ev, &ls, budget, stop)?;
                     let rolled = match rolled {
