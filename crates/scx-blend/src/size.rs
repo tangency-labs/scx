@@ -774,6 +774,49 @@ impl EdgeLaw {
             None => law,
         })
     }
+
+    /// Read-only parameter mapping `([tf, to], arc_length_map)` for `edge` matching [`Self::on`],
+    /// used by Tier-3 spatial diagnosis for local law evaluation and sub-interval bounds.
+    ///
+    /// Returns `None` when the law is placed on other edges, when `edge` belongs to an unplaced
+    /// multi-edge chain (`ask_edge_count > 1`) whose per-edge share cannot be resolved locally,
+    /// when `from` is neither end of an unplaced edge, or when the interval has zero length.
+    #[must_use]
+    pub(crate) fn map_for_edge(
+        &self,
+        edge: EdgeId,
+        curve: &Curve,
+        interval: [f64; 2],
+        ends: [VertexId; 2],
+        ask_edge_count: usize,
+    ) -> Option<([f64; 2], Option<Arc<ArcLengthMap>>)> {
+        let [ta, tb] = interval;
+        let placed = self.place.iter().find(|p| p.edge == edge);
+        let [tf, to] = match (placed, ends) {
+            (Some(p), _) => p.at,
+            (None, _) if !self.place.is_empty() || ask_edge_count > 1 => return None,
+            (None, [a, _]) if a == self.from => [ta, tb],
+            (None, [_, b]) if b == self.from => [tb, ta],
+            (None, _) => return None,
+        };
+        let length = to - tf;
+        if !length.is_finite() || length.abs() <= 1.0e-15 {
+            return None;
+        }
+        let map = match placed.map(|p| &p.along) {
+            Some(Along::Kept(map)) => map.clone(),
+            Some(Along::Own) | None => {
+                let share = [(ta - tf) / length, (tb - tf) / length];
+                if self.reads_length(share) {
+                    let made = ArcLengthMap::for_edge(curve, interval, LAW_RUN_ON);
+                    self.lengthwise(edge, made.map(Arc::new), share).ok()?.map()
+                } else {
+                    None
+                }
+            }
+        };
+        Some(([tf, to], map))
+    }
 }
 
 /// How near a break of a law, in fractions of the law, an edge's end may read as that break

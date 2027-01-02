@@ -3579,3 +3579,644 @@ fn review_pass6_pt10_bare_r120_arc_plate_rotation_invariant() {
         }
     }
 }
+
+/// Pass-8 Item (A): Oblique-cut cylinder bars (`60°` and `45°` plane cuts, variable dihedral
+/// around the elliptical rim) must never return `Clear`/`ProvedClear` on a shaft pierced by the
+/// acute-end blend across ALL three seam placements (`closed`, halves at `x = ±10`, halves at
+/// `y = ±10`), square and turned, both proof modes; and a deeper safe shaft (`z = 41`) must NOT
+/// emit a false foreign obstruction.
+#[test]
+fn review_pass8_pt1_oblique_cut_bar_all_three_seams_and_45deg() {
+    let build_bar_with_seam = |seam_mode: &str, cut_deg: f64, shaft_x: f64, shaft_top_z: f64| {
+        under(Proofs::Prove, |cx| {
+            let cyl = match seam_mode {
+                "closed" => {
+                    cylinder(
+                        &Frame::WORLD,
+                        Length::from_mm(10.0),
+                        Length::from_mm(65.0),
+                        cx,
+                    )
+                    .unwrap()
+                    .body
+                }
+                "halves_x" => {
+                    let segs = vec![
+                        Segment::Arc {
+                            centre: Point2::ORIGIN,
+                            start: Point2::new(10.0, 0.0),
+                            end: Point2::new(-10.0, 0.0),
+                            sense: Sense::Forward,
+                        },
+                        Segment::Arc {
+                            centre: Point2::ORIGIN,
+                            start: Point2::new(-10.0, 0.0),
+                            end: Point2::new(10.0, 0.0),
+                            sense: Sense::Forward,
+                        },
+                    ];
+                    let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+                    extrude(
+                        &reg,
+                        &Frame::WORLD,
+                        Span::new(Length::from_mm(0.0), Length::from_mm(65.0)),
+                        cx,
+                    )
+                    .unwrap()
+                    .body
+                }
+                _ => {
+                    let segs = vec![
+                        Segment::Arc {
+                            centre: Point2::ORIGIN,
+                            start: Point2::new(0.0, 10.0),
+                            end: Point2::new(0.0, -10.0),
+                            sense: Sense::Forward,
+                        },
+                        Segment::Arc {
+                            centre: Point2::ORIGIN,
+                            start: Point2::new(0.0, -10.0),
+                            end: Point2::new(0.0, 10.0),
+                            sense: Sense::Forward,
+                        },
+                    ];
+                    let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+                    extrude(
+                        &reg,
+                        &Frame::WORLD,
+                        Span::new(Length::from_mm(0.0), Length::from_mm(65.0)),
+                        cx,
+                    )
+                    .unwrap()
+                    .body
+                }
+            };
+            // Cut off everything above `z = 30 + x * tan(cut_deg)`.
+            let rad = cut_deg.to_radians();
+            let n_cut = Vec3::new(-rad.sin(), 0.0, rad.cos());
+            let x_cut = Vec3::new(rad.cos(), 0.0, rad.sin());
+            let cut_frame = Frame::new(Point3::new(0.0, 0.0, 30.0), n_cut, x_cut).unwrap();
+            let cutter = block(
+                &Frame::new(
+                    cut_frame.origin() - x_cut * 40.0 - Vec3::Y * 40.0,
+                    n_cut,
+                    x_cut,
+                )
+                .unwrap(),
+                [
+                    Length::from_mm(80.0),
+                    Length::from_mm(80.0),
+                    Length::from_mm(80.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            let bar = boolean(&cyl, &cutter, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+
+            // Blind shaft from below (`z = -1..shaft_top_z`) of radius 0.2 at `(shaft_x, 0)`.
+            let shaft_frame =
+                Frame::new(Point3::new(shaft_x, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+            let shaft = cylinder(
+                &shaft_frame,
+                Length::from_mm(0.2),
+                Length::from_mm(shaft_top_z + 1.0),
+                cx,
+            )
+            .unwrap()
+            .body;
+            boolean(&bar, &shaft, BooleanOp::Subtract, cx).unwrap().body
+        })
+    };
+
+    let rot = double_turn();
+    // 1. 60-deg cut bar with hitting shaft z=42.5 across ALL THREE seam placements.
+    for seam_mode in ["closed", "halves_x", "halves_y"] {
+        let bar_hit = build_bar_with_seam(seam_mode, 60.0, 8.6, 42.5);
+        let bar_hit_turned = transform_body(&bar_hit, &rot);
+        let bar_safe = build_bar_with_seam(seam_mode, 60.0, 8.6, 41.0);
+
+        for (label, body, xf) in [
+            ("axis", &bar_hit, Affine::IDENTITY),
+            ("turned", &bar_hit_turned, rot),
+        ] {
+            // Collect all elliptical top-rim edges (bordering the oblique plane near z = 30 + x*tan(60)).
+            let rim_edges: Vec<_> = body
+                .edges()
+                .filter(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    let p = xf.inverse().unwrap().apply(curve.point(interval.mid()));
+                    let r_xy = (p.x * p.x + p.y * p.y).sqrt();
+                    let z_plane = 30.0 + p.x * 60.0_f64.to_radians().tan();
+                    (r_xy - 10.0).abs() < 0.05 && (p.z - z_plane).abs() < 0.05
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert!(
+                !rim_edges.is_empty(),
+                "{seam_mode}/{label}: found no rim edges"
+            );
+            let asks = vec![BlendAsk {
+                edges: rim_edges,
+                size: Size::Radius(Length::from_mm(2.0)),
+                section: Section::Circle,
+            }];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let diag = under(proofs, |cx| {
+                    diagnose_tier3(body, &asks, &CpuSpatialOracle, cx)
+                })
+                .unwrap();
+                assert!(
+                    !diag.gear1.is_clear() && diag.refined.verdict != PlanVerdict::ProvedClear,
+                    "{seam_mode}/{label}/{proofs:?}: 60-deg bar z=42.5 shaft must NEVER be Clear/ProvedClear, got {:?} / {:?}",
+                    diag.gear1,
+                    diag.refined.verdict
+                );
+                assert!(
+                    !diag.refined.foreign_obstructions.is_empty(),
+                    "{seam_mode}/{label}/{proofs:?}: 60-deg bar z=42.5 shaft should be detected as ForeignObstructionEvent, got {:?}",
+                    diag.refined
+                );
+            }
+        }
+
+        // Safe shaft ending at z=41.0 lies below the round arc -> must NOT confirm a shaft collision!
+        let safe_rim: Vec<_> = bar_safe
+            .edges()
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let p = curve.point(interval.mid());
+                let r_xy = (p.x * p.x + p.y * p.y).sqrt();
+                let z_plane = 30.0 + p.x * 60.0_f64.to_radians().tan();
+                (r_xy - 10.0).abs() < 0.05 && (p.z - z_plane).abs() < 0.05
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let safe_asks = vec![BlendAsk {
+            edges: safe_rim,
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        }];
+        let diag_safe = under(Proofs::Prove, |cx| {
+            diagnose_tier3(&bar_safe, &safe_asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            diag_safe.refined.foreign_obstructions.is_empty(),
+            "{seam_mode}: 60-deg bar safe shaft z=41.0 must NOT report a false shaft collision, got {:?}",
+            diag_safe.refined.foreign_obstructions
+        );
+    }
+
+    // 2. 45-deg cut bar with hitting shaft at x=9.0 up to z=37.8.
+    let bar45 = build_bar_with_seam("closed", 45.0, 9.0, 37.8);
+    let rim45: Vec<_> = bar45
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let p = curve.point(interval.mid());
+            let r_xy = (p.x * p.x + p.y * p.y).sqrt();
+            let z_plane = 30.0 + p.x;
+            (r_xy - 10.0).abs() < 0.05 && (p.z - z_plane).abs() < 0.05
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(!rim45.is_empty());
+    let asks45 = vec![BlendAsk {
+        edges: rim45,
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let diag45 = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&bar45, &asks45, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag45.gear1.is_clear() && diag45.refined.verdict != PlanVerdict::ProvedClear,
+        "45-deg bar z=37.8 shaft must not be Clear/ProvedClear, got {:?} / {:?}",
+        diag45.gear1,
+        diag45.refined.verdict
+    );
+    assert!(
+        !diag45.refined.foreign_obstructions.is_empty(),
+        "45-deg bar z=37.8 shaft should be confirmed as ForeignObstructionEvent, got {:?}",
+        diag45.refined
+    );
+}
+
+/// Pass-8 Item (B): Asymmetric `Chamfer::Distances(4, 12)` on a `120°` wedge must NOT be clipped
+/// by the variable-radius circular re-clip. Shaft `y in [-4.35, -4.15]` up to `z = 22` is detected
+/// (not `ProvedClear`), while lower shaft up to `z = 21` is `ProvedClear`, square and turned, both
+/// proof modes.
+#[test]
+fn review_pass8_pt2_asymmetric_chamfer_120deg_wedge_shafts() {
+    let build_wedge_with_shaft = |shaft_top_z: f64| {
+        under(Proofs::Prove, |cx| {
+            // (y, z) cross-section extruded 40 mm along X:
+            // flat top y = 0..30 at z = 30, 60-deg-from-horizontal slope (120-deg interior angle)
+            // descending toward -y: at y = -15, z = 30 - 15 * tan(60 deg) = 4.019.
+            let y_slope = -15.0_f64;
+            let z_slope = 30.0 - 15.0 * 60.0_f64.to_radians().tan();
+            let pts = [
+                Point2::new(y_slope, 0.0),
+                Point2::new(30.0, 0.0),
+                Point2::new(30.0, 30.0),
+                Point2::new(0.0, 30.0),
+                Point2::new(y_slope, z_slope),
+            ];
+            let segs: Vec<Segment> = pts
+                .iter()
+                .zip(pts.iter().cycle().skip(1))
+                .map(|(&a, &b)| Segment::line(a, b))
+                .collect();
+            let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+            let profile_frame = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+            let wedge = extrude(
+                &reg,
+                &profile_frame,
+                Span::new(Length::from_mm(0.0), Length::from_mm(40.0)),
+                cx,
+            )
+            .unwrap()
+            .body;
+
+            // Blind rectangular shaft from below: x in [10, 30], y in [-4.35, -4.15], z in [-1, shaft_top_z].
+            let shaft_frame = Frame::new(Point3::new(10.0, -4.35, -1.0), Vec3::Z, Vec3::X).unwrap();
+            let shaft = block(
+                &shaft_frame,
+                [
+                    Length::from_mm(20.0),
+                    Length::from_mm(0.20),
+                    Length::from_mm(shaft_top_z + 1.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            boolean(&wedge, &shaft, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        })
+    };
+
+    let rot = double_turn();
+    let hit_body = build_wedge_with_shaft(22.0);
+    let hit_turned = transform_body(&hit_body, &rot);
+    let clear_body = build_wedge_with_shaft(21.0);
+    let clear_turned = transform_body(&clear_body, &rot);
+
+    for (expect_hit, label, body, xf) in [
+        (true, "hit_axis", &hit_body, Affine::IDENTITY),
+        (true, "hit_turned", &hit_turned, rot),
+        (false, "clear_axis", &clear_body, Affine::IDENTITY),
+        (false, "clear_turned", &clear_turned, rot),
+    ] {
+        let edge = edge_near(body, xf.apply(Point3::new(20.0, 0.0, 30.0)), 0.2);
+        let [f0, f1] = body.edge_face_pair(edge).unwrap();
+        let top_face = [f0, f1]
+            .into_iter()
+            .find(|&fid| {
+                let f = body.face(fid).unwrap();
+                let uvb = f.uv_box().unwrap();
+                let mid = f.surface().point(Point2::new(
+                    0.5 * (uvb.min().x + uvb.max().x),
+                    0.5 * (uvb.min().y + uvb.max().y),
+                ));
+                let local = xf.inverse().unwrap().apply(mid);
+                local.y > 5.0 && (local.z - 30.0).abs() < 0.1
+            })
+            .unwrap();
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Chamfer(Chamfer::Distances {
+                first: Length::from_mm(4.0),
+                second: Length::from_mm(12.0),
+                along: top_face,
+            }),
+            section: Section::Chord,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let diag = under(proofs, |cx| {
+                diagnose_tier3(body, &asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            if expect_hit {
+                assert!(
+                    !diag.gear1.is_clear() && diag.refined.verdict == PlanVerdict::EventsFound,
+                    "{label}/{proofs:?}: asymmetric (4,12) chamfer must detect z=22 shaft, got {:?} / {:?}",
+                    diag.gear1,
+                    diag.refined
+                );
+                assert!(
+                    !diag.refined.foreign_obstructions.is_empty(),
+                    "{label}/{proofs:?}: expected ForeignObstructionEvent on z=22 shaft"
+                );
+            } else {
+                assert_eq!(
+                    diag.refined.verdict,
+                    PlanVerdict::ProvedClear,
+                    "{label}/{proofs:?}: lower shaft z=21 must be ProvedClear, got {:?}",
+                    diag.refined
+                );
+            }
+        }
+    }
+}
+
+/// Pass-8 Item (C): Placed variable-radius law (`1..8` placed via `EdgeLaw::placed` so the edge
+/// reads the second half `4.5..8`) on `100 x 40 x 30` box must catch a blind shaft at
+/// `x in [3, 5], y in [2, 3], z <= 29.85` (not `ProvedClear`), while a lower shaft `z <= 27` is
+/// `ProvedClear`, square and turned, both proof modes.
+#[test]
+fn review_pass8_pt3_placed_law_second_half_shafts() {
+    let build_box_with_shaft = |shaft_top_z: f64| {
+        under(Proofs::Prove, |cx| {
+            let b = block(
+                &Frame::WORLD,
+                [
+                    Length::from_mm(100.0),
+                    Length::from_mm(40.0),
+                    Length::from_mm(30.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            let shaft_frame = Frame::new(Point3::new(3.0, 2.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+            let shaft = block(
+                &shaft_frame,
+                [
+                    Length::from_mm(2.0),
+                    Length::from_mm(1.0),
+                    Length::from_mm(shaft_top_z + 1.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            boolean(&b, &shaft, BooleanOp::Subtract, cx).unwrap().body
+        })
+    };
+
+    let rot = double_turn();
+    let hit_body = build_box_with_shaft(29.85);
+    let hit_turned = transform_body(&hit_body, &rot);
+    let clear_body = build_box_with_shaft(27.0);
+    let clear_turned = transform_body(&clear_body, &rot);
+
+    for (expect_hit, label, body, xf) in [
+        (true, "hit_axis", &hit_body, Affine::IDENTITY),
+        (true, "hit_turned", &hit_turned, rot),
+        (false, "clear_axis", &clear_body, Affine::IDENTITY),
+        (false, "clear_turned", &clear_turned, rot),
+    ] {
+        let edge = edge_near(body, xf.apply(Point3::new(50.0, 0.0, 30.0)), 0.2);
+        let ev = body.edge(edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = ev.shape() else {
+            panic!("expected curve");
+        };
+        let p_lo = xf.inverse().unwrap().apply(curve.point(interval.min()));
+        let p_hi = xf.inverse().unwrap().apply(curve.point(interval.max()));
+        let ends = ev.ends();
+        let (v_start, place_at) = if p_lo.x < p_hi.x {
+            let span = interval.max() - interval.min();
+            (ends[0], [interval.min() - span, interval.max()])
+        } else {
+            let span = interval.max() - interval.min();
+            (ends[1], [interval.max() + span, interval.min()])
+        };
+        let law = EdgeLaw::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &[Length::from_mm(1.0), Length::from_mm(8.0)],
+            v_start,
+        )
+        .unwrap()
+        .placed(edge, place_at);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::law(law),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let diag = under(proofs, |cx| {
+                diagnose_tier3(body, &asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            if expect_hit {
+                assert!(
+                    !diag.gear1.is_clear() && diag.refined.verdict == PlanVerdict::EventsFound,
+                    "{label}/{proofs:?}: placed law (4.5..8) must detect z=29.85 shaft, got {:?} / {:?}",
+                    diag.gear1,
+                    diag.refined
+                );
+                assert!(
+                    !diag.refined.foreign_obstructions.is_empty(),
+                    "{label}/{proofs:?}: expected ForeignObstructionEvent on z=29.85 shaft"
+                );
+            } else {
+                assert_eq!(
+                    diag.refined.verdict,
+                    PlanVerdict::ProvedClear,
+                    "{label}/{proofs:?}: lower shaft z=27 must be ProvedClear, got {:?}",
+                    diag.refined
+                );
+            }
+        }
+    }
+}
+
+/// Pass-8 Items (E), (F), (H):
+/// - (E) Near-`pi/2` `Chamfer::DistanceAngle(1, pi/2 - 0.00005)` computes `[1, ~20000]` instead of
+///   falling back to `[1, 1]`, and escalates on a finite block.
+/// - (F) Half-frustum `2 -> 20`, height `100`, generator rounded with `EdgeLaw(1 -> 8)` must NOT
+///   emit a false confirmed `SwallowtailEvent` (local radius stays below local curvature radius).
+/// - (H) `Size::Radius(1) + Section::Chord` uses the exact triangular chord cut (`x + y <= 1` at
+///   `90°`), clearing a blind cavity at inward offsets `(0.6, 0.6)` just like `Chamfer::Equal(1)`.
+#[test]
+fn review_pass8_pt4_distance_angle_frustum_law_and_radius_chord() {
+    // 1. Item (E): DistanceAngle(1, pi/2 - 0.00005) at 90 degrees -> setback ~20000 mm.
+    let box_body = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(100.0),
+                Length::from_mm(40.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let box_edge = edge_near(&box_body, Point3::new(50.0, 0.0, 20.0), 0.2);
+    let faces = box_body.edge_face_pair(box_edge).unwrap();
+    let ordered = if faces[0] <= faces[1] {
+        faces
+    } else {
+        [faces[1], faces[0]]
+    };
+    let da_ask = BlendAsk {
+        edges: vec![box_edge],
+        size: Size::Chamfer(Chamfer::DistanceAngle {
+            distance: Length::from_mm(1.0),
+            angle: std::f64::consts::FRAC_PI_2 - 5.0e-5,
+            along: ordered[0],
+        }),
+        section: Section::Chord,
+    };
+    let fp = FootprintRange::from_ask_for_faces(&da_ask, ordered, std::f64::consts::FRAC_PI_2);
+    assert!(
+        fp.face_setbacks[1] > 19_000.0,
+        "expected ~20000 mm setback for DistanceAngle(1, pi/2 - 5e-5), got {:?}",
+        fp.face_setbacks
+    );
+    let da_diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&box_body, &[da_ask], &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !da_diag.gear1.is_clear(),
+        "DistanceAngle(1, pi/2 - 5e-5) on 40 mm wide block must escalate, got {:?}",
+        da_diag.gear1
+    );
+
+    // 2. Item (F): Half-frustum 2->20, height 100, generator rounded with EdgeLaw 1->8 ->
+    //    local radius stays strictly below local curvature radius -> ZERO false SwallowtailEvent!
+    let half_frustum = under(Proofs::Prove, |cx| {
+        let frust = cone(
+            &Frame::WORLD,
+            [Length::from_mm(2.0), Length::from_mm(20.0)],
+            Length::from_mm(100.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let cutter_frame = Frame::new(Point3::new(-30.0, -30.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+        let cutter = block(
+            &cutter_frame,
+            [
+                Length::from_mm(60.0),
+                Length::from_mm(30.0),
+                Length::from_mm(110.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&frust, &cutter, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let gen_edge = edge_near(&half_frustum, Point3::new(11.0, 0.0, 50.0), 0.5);
+    let gen_ends = half_frustum.edge(gen_edge).unwrap().ends();
+    let v_bottom = if half_frustum.vertex(gen_ends[0]).unwrap().point().z
+        < half_frustum.vertex(gen_ends[1]).unwrap().point().z
+    {
+        gen_ends[0]
+    } else {
+        gen_ends[1]
+    };
+    let frust_law = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::RollingBall,
+        &[Length::from_mm(1.0), Length::from_mm(8.0)],
+        v_bottom,
+    )
+    .unwrap();
+    let frust_asks = vec![BlendAsk {
+        edges: vec![gen_edge],
+        size: Size::law(frust_law),
+        section: Section::Circle,
+    }];
+    let frust_diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&half_frustum, &frust_asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        frust_diag.refined.swallowtails.is_empty(),
+        "half-frustum 2->20 with 1->8 law must NOT emit false SwallowtailEvent, got {:?}",
+        frust_diag.refined.swallowtails
+    );
+
+    // 3. Item (H): Size::Radius(1) + Section::Chord clears a blind cavity at inward offsets
+    //    (0.6, 0.6) (sum 1.2 > 1.0) just like Chamfer::Equal(1) + Section::Chord, while catching
+    //    a cavity reaching (0.35, 0.35) (sum 0.7 < 1.0).
+    let build_chord_pocket = |in_y: f64, in_z: f64| {
+        under(Proofs::Prove, |cx| {
+            let b = block(
+                &Frame::WORLD,
+                [
+                    Length::from_mm(40.0),
+                    Length::from_mm(20.0),
+                    Length::from_mm(10.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            let p_frame = Frame::new(Point3::new(15.0, in_y, -1.0), Vec3::Z, Vec3::X).unwrap();
+            let p = block(
+                &p_frame,
+                [
+                    Length::from_mm(10.0),
+                    Length::from_mm(0.2),
+                    Length::from_mm(10.0 - in_z + 1.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            boolean(&b, &p, BooleanOp::Subtract, cx).unwrap().body
+        })
+    };
+    let clear_pocket = build_chord_pocket(0.6, 0.6);
+    let hit_pocket = build_chord_pocket(0.35, 0.35);
+
+    let clear_edge = edge_near(&clear_pocket, Point3::new(20.0, 0.0, 10.0), 0.2);
+    for size in [
+        Size::Radius(Length::from_mm(1.0)),
+        Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+    ] {
+        let asks = vec![BlendAsk {
+            edges: vec![clear_edge],
+            size,
+            section: Section::Chord,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(&clear_pocket, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert_eq!(
+            diag.refined.verdict,
+            PlanVerdict::ProvedClear,
+            "Section::Chord must clear (0.6, 0.6) blind cavity, got {:?}",
+            diag.refined
+        );
+    }
+
+    let hit_edge = edge_near(&hit_pocket, Point3::new(20.0, 0.0, 10.0), 0.2);
+    let hit_asks = vec![BlendAsk {
+        edges: vec![hit_edge],
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Chord,
+    }];
+    let hit_diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&hit_pocket, &hit_asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        hit_diag.refined.verdict == PlanVerdict::EventsFound
+            && !hit_diag.refined.foreign_obstructions.is_empty(),
+        "Size::Radius(1) + Section::Chord must detect (0.35, 0.35) blind cavity, got {:?}",
+        hit_diag.refined
+    );
+}

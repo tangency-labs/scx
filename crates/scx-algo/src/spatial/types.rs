@@ -533,7 +533,15 @@ impl SpatialBandSnapshot {
         }
         let site_count = self.sites.len();
         for (i, s) in self.sites.iter().enumerate() {
-            if usize::try_from(s.site_id).ok() != Some(i) || s.site_role().is_none() {
+            if usize::try_from(s.site_id).ok() != Some(i)
+                || s.site_role().is_none()
+                || !s.r_eff_min.is_finite()
+                || !s.r_eff_max.is_finite()
+                || !s.chord_margin.is_finite()
+                || s.r_eff_min < 0.0
+                || s.r_eff_max < s.r_eff_min
+                || s.chord_margin < 0.0
+            {
                 return false;
             }
         }
@@ -543,6 +551,9 @@ impl SpatialBandSnapshot {
                 .is_none_or(|id| id >= site_count)
                 || p.analytic_kind().is_none()
                 || p.role().is_none()
+                || !p.a.iter().all(|v| v.is_finite())
+                || !p.b.iter().all(|v| v.is_finite())
+                || !p.c.iter().all(|v| v.is_finite())
             {
                 return false;
             }
@@ -551,6 +562,9 @@ impl SpatialBandSnapshot {
             if usize::try_from(t.site_id)
                 .ok()
                 .is_none_or(|id| id >= site_count)
+                || !t.v0.iter().all(|v| v.is_finite())
+                || !t.v1.iter().all(|v| v.is_finite())
+                || !t.v2.iter().all(|v| v.is_finite())
                 || !t.chord_margin.is_finite()
                 || t.chord_margin < 0.0
             {
@@ -560,6 +574,14 @@ impl SpatialBandSnapshot {
         let node_count = self.nodes.len();
         let tri_count = self.tris.len();
         for n in &self.nodes {
+            if !n.min.iter().all(|v| v.is_finite())
+                || !n.max.iter().all(|v| v.is_finite())
+                || n.min[0] > n.max[0]
+                || n.min[1] > n.max[1]
+                || n.min[2] > n.max[2]
+            {
+                return false;
+            }
             if let Some((first, count)) = n.leaf_range() {
                 let Some(end) = usize::try_from(first)
                     .ok()

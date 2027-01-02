@@ -208,6 +208,19 @@ pub enum Gear1Flag {
         /// Selected blend edge.
         edge: EdgeId,
     },
+    /// The dihedral angle varies along the edge and has no proved whole-edge lower bound.
+    VariableDihedral {
+        /// Selected blend edge.
+        edge: EdgeId,
+    },
+    /// The picked edge is curved and its in-face geodesic curvature could not be proved safe
+    /// over the entire edge length without sampling.
+    UnprovedEdgeCurvature {
+        /// Selected blend edge.
+        edge: EdgeId,
+        /// Support face on which the edge's in-face curvature was not proved bounded.
+        face: FaceId,
+    },
     /// A required geometric fact (dihedral, convexity, curve, or bounding box) could not be read;
     /// Gear 1 escalates rather than coercing an unread value.
     UnreadGeometry {
@@ -374,10 +387,12 @@ fn check_gear1_with_isolation(
         let end_verts = e_view.ends();
 
         // 2a. Support face boundary margin & curvature checks.
+        let ask = asks.get(info.ask_index);
         for &face_id in &info.faces {
             check_support_boundary_and_curvature(
                 body,
                 info,
+                ask,
                 face_id,
                 end_verts,
                 &selected_set,
@@ -557,15 +572,45 @@ fn collect_selected_edges_with_flags(
             } else {
                 [pair[1], pair[0]]
             };
-            let Some((dihedral_rad, is_convex)) = edge_dihedral_and_convexity(body, edge, faces)
-            else {
+            let res_body = body.resolution().zone().mm().max(1.0e-5);
+            let Some(dihedral_info) = dihedral_bounds_for_edge(body, edge, faces, res_body) else {
                 flags.push(Gear1Flag::UnreadGeometry {
                     edge,
                     reason: UnreadReason::UnreadDihedralOrConvexity,
                 });
                 continue;
             };
-            let footprint = FootprintRange::from_ask_for_faces(ask, faces, dihedral_rad);
+            if !dihedral_info.is_proved_bounded {
+                flags.push(Gear1Flag::VariableDihedral { edge });
+            }
+            if matches!(ask.size, crate::Size::Chamfer(_))
+                && (super::footprint::chamfer_setbacks(
+                    &ask.size,
+                    faces,
+                    dihedral_info.dihedral_min,
+                )
+                .is_none()
+                    || super::footprint::chamfer_setbacks(
+                        &ask.size,
+                        faces,
+                        dihedral_info.dihedral_max,
+                    )
+                    .is_none())
+            {
+                flags.push(Gear1Flag::UnreadGeometry {
+                    edge,
+                    reason: UnreadReason::UnreadDihedralOrConvexity,
+                });
+                continue;
+            }
+            let dihedral_rad = dihedral_info.dihedral_mid;
+            let is_convex = dihedral_info.is_convex;
+            let footprint = FootprintRange::from_ask_for_dihedral_range(
+                ask,
+                faces,
+                dihedral_info.dihedral_min,
+                dihedral_info.dihedral_max,
+            );
             let is_chamfer = matches!(ask.size, crate::Size::Chamfer(_));
             let end_extension = compute_edge_end_extension(
                 body,
@@ -599,6 +644,7 @@ fn collect_selected_edges_with_flags(
 fn check_support_boundary_and_curvature(
     body: &Brep,
     info: &SelectedEdgeInfo,
+    ask: Option<&BlendAsk>,
     face_id: FaceId,
     end_verts: [VertexId; 2],
     selected_set: &BTreeSet<EdgeId>,
@@ -633,11 +679,12 @@ fn check_support_boundary_and_curvature(
     };
 
     let face_reach = info.footprint.setback_for_face(face_id, info.faces);
+    let law_map = ask.map(|a| super::footprint::EdgeLawMapping::resolve(body, a, info.edge));
 
     // Sample interior stations along the edge for support curvature, in-face edge curvature, and
     // UV rail-containment checks.
     let samples = [0.1, 0.25, 0.5, 0.75, 0.9];
-    let mut min_curvature_radius = f64::INFINITY;
+    let mut confirmed_fold: Option<(f64, f64)> = None;
     let mut max_in_face_edge_curvature = 0.0_f64;
     let mut rail_outside_uv = false;
     let mut readable_stations = 0_usize;
@@ -690,6 +737,15 @@ fn check_support_boundary_and_curvature(
             max_in_face_edge_curvature = k_in_face;
         }
 
+        // Local effective radius at the same station `t` (never pairing a remote max law radius
+        // with narrow-end curvature to emit a false confirmed CurvatureFold / SwallowtailEvent).
+        let local_r = match (ask, &law_map) {
+            (Some(a), Some(m)) if matches!(a.size, crate::Size::Law(_)) => {
+                m.eval_radius_at(a, t, info.dihedral_rad)
+            }
+            _ => info.footprint.r_eff_max,
+        };
+
         // Support surface normal curvature check (swallowtail risk when surface bends toward ball).
         if let Some(bend) = face.surface().normal_curvature(uv, ABOVE, into) {
             let k_mag = bend.largest.abs();
@@ -698,7 +754,13 @@ fn check_support_boundary_and_curvature(
                 let surface_sign = surface_normal_to_outward_sign(body, face_id);
                 let k_toward_ball = bend.along * surface_sign * ball_side_sign;
                 if k_toward_ball > 1.0e-9 {
-                    min_curvature_radius = min_curvature_radius.min(1.0 / k_toward_ball);
+                    let curv_r = 1.0 / k_toward_ball;
+                    if curv_r.is_finite() && local_r >= 0.95 * curv_r {
+                        let replace = confirmed_fold.is_none_or(|(best_r, _)| curv_r < best_r);
+                        if replace {
+                            confirmed_fold = Some((curv_r, local_r));
+                        }
+                    }
                 }
             }
         }
@@ -719,7 +781,10 @@ fn check_support_boundary_and_curvature(
     }
 
     // In-face edge curvature check: strictly `face_reach * k_in_face > 1 + 1e-6` flags swallowtail
-    // / self-crossing risk while leaving exact `r == R` domes allowed.
+    // / self-crossing risk while leaving exact `r == R` domes allowed. For curved edges without a
+    // proved whole-edge curvature bound (e.g. ellipses with `face_reach * a / b^2 > 1` or general
+    // NURBS), escalate conservatively as `UnprovedEdgeCurvature` rather than clearing from 5
+    // samples.
     if max_in_face_edge_curvature.is_finite()
         && face_reach * max_in_face_edge_curvature > 1.0 + 1.0e-6
     {
@@ -729,17 +794,29 @@ fn check_support_boundary_and_curvature(
             edge_in_face_curvature: max_in_face_edge_curvature,
             face_setback: face_reach,
         });
+    } else if !edge_in_face_curvature_proved_clear(
+        body,
+        face,
+        curve,
+        face_reach,
+        max_in_face_edge_curvature,
+        res,
+    ) {
+        flags.push(Gear1Flag::UnprovedEdgeCurvature {
+            edge: info.edge,
+            face: face_id,
+        });
     }
 
-    // Support curvature fold check: if `1 - R_eff * kappa <= 0.05` at any sample, flag concrete
-    // swallowtail risk; otherwise verify whole-edge fold freedom analytically (planar/analytic
-    // surfaces and provably planar NURBS), escalating curved non-analytic supports conservatively.
-    if min_curvature_radius.is_finite() && info.footprint.r_eff_max >= 0.95 * min_curvature_radius {
+    // Support curvature fold check: only emit concrete `CurvatureFold` when local radius exceeds
+    // 0.95 * local curvature radius at the same station; otherwise verify whole-edge fold freedom
+    // analytically and escalate conservatively as `UnprovedSupportFold`.
+    if let Some((min_curvature_radius, requested_r)) = confirmed_fold {
         flags.push(Gear1Flag::CurvatureFold {
             edge: info.edge,
             face: face_id,
             min_curvature_radius,
-            requested_r: info.footprint.r_eff_max,
+            requested_r,
         });
     } else if !support_fold_proved_clear(body, face, info, curve, res) {
         flags.push(Gear1Flag::UnprovedSupportFold {
@@ -1015,6 +1092,194 @@ fn support_fold_proved_clear(
         Surface::Nurbs(n) => n.is_planar(res),
         Surface::Procedural(_) | _ => false,
     }
+}
+
+/// Certified whole-edge dihedral summary for a selected edge.
+struct EdgeDihedralInfo {
+    dihedral_mid: f64,
+    dihedral_min: f64,
+    dihedral_max: f64,
+    is_convex: bool,
+    is_proved_bounded: bool,
+}
+
+fn plane_normal_of_face(body: &Brep, face: scx_brep::Face<'_>, res: f64) -> Option<Vec3> {
+    match face.surface() {
+        Surface::Plane(pl) => Some(pl.frame().z().as_vec()),
+        Surface::Nurbs(n) if n.is_planar(res) => face.uv_box().and_then(|uvb| {
+            let mid_uv = Point2::new(
+                0.5 * (uvb.min().x + uvb.max().x),
+                0.5 * (uvb.min().y + uvb.max().y),
+            );
+            face_outward_normal(body, face.id(), mid_uv)
+        }),
+        _ => None,
+    }
+}
+
+fn face_is_coaxial_with_circle(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    circ: &scx_curve::Circle,
+    res: f64,
+) -> bool {
+    let c_ax = circ.frame().z().as_vec();
+    let c_o = circ.frame().origin();
+    let axis_matches = |origin: Point3, axis: Vec3, scale: f64| -> bool {
+        if c_ax.dot(axis).abs() < 1.0 - 1.0e-9 {
+            return false;
+        }
+        let v = c_o - origin;
+        let perp = (v - axis * v.dot(axis)).length();
+        perp <= 1.0e-6 * scale.max(1.0)
+    };
+    match face.surface() {
+        Surface::Plane(pl) => pl.frame().z().as_vec().dot(c_ax).abs() >= 1.0 - 1.0e-9,
+        Surface::Nurbs(n) if n.is_planar(res) => plane_normal_of_face(body, face, res)
+            .is_some_and(|np| np.dot(c_ax).abs() >= 1.0 - 1.0e-9),
+        Surface::Cylinder(cy) => axis_matches(
+            cy.frame().origin(),
+            cy.frame().z().as_vec(),
+            cy.radius().mm(),
+        ),
+        Surface::Cone(co) => axis_matches(
+            co.frame().origin(),
+            co.frame().z().as_vec(),
+            co.radius().mm().max(circ.radius().mm()),
+        ),
+        Surface::Torus(to) => axis_matches(
+            to.frame().origin(),
+            to.frame().z().as_vec(),
+            to.major().mm(),
+        ),
+        Surface::Sphere(sp) => {
+            let v = c_o - sp.frame().origin();
+            let perp = (v - c_ax * v.dot(c_ax)).length();
+            perp <= 1.0e-6 * sp.radius().mm().max(1.0)
+        }
+        _ => false,
+    }
+}
+
+/// Whole-edge in-face edge curvature clearance proof (never clearing curved edges from 5 samples).
+fn edge_in_face_curvature_proved_clear(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    curve: &Curve,
+    face_reach: f64,
+    max_sampled_k: f64,
+    res: f64,
+) -> bool {
+    let line_tol = res.min(1.0e-7);
+    match curve {
+        Curve::Line(_) => true,
+        Curve::Nurbs(nc) if nc.is_line(line_tol) => true,
+        Curve::Circle(circ) => {
+            let r = circ.radius().mm();
+            if !r.is_finite() || r <= 1.0e-12 {
+                return false;
+            }
+            if face_reach / r <= 1.0 + 1.0e-6 {
+                return true;
+            }
+            face_is_coaxial_with_circle(body, face, circ, res)
+                && max_sampled_k.is_finite()
+                && face_reach * max_sampled_k <= 1.0 + 1.0e-6
+        }
+        Curve::Ellipse(el) => {
+            let sx = el.semi_x().mm();
+            let sy = el.semi_y().mm();
+            let a = sx.max(sy);
+            let b = sx.min(sy);
+            if !a.is_finite() || !b.is_finite() || b <= 1.0e-12 {
+                return false;
+            }
+            let k_max = a / (b * b);
+            k_max.is_finite() && face_reach * k_max <= 1.0 + 1.0e-6
+        }
+        _ => false,
+    }
+}
+
+/// Compute whole-edge dihedral bounds and certification for `edge` between `faces`.
+///
+/// Exact constant dihedral is certified only for straight lines between planar faces and circles
+/// coaxial with both analytic/planar faces of revolution. Oblique plane-cylinder intersections
+/// receive exact seam-invariant dihedral bounds `[asin(|n_p . a|), pi - asin(|n_p . a|)]`; all
+/// other variable-dihedral edges are marked unproved so Gear 1 escalates conservatively.
+fn dihedral_bounds_for_edge(
+    body: &Brep,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    res: f64,
+) -> Option<EdgeDihedralInfo> {
+    let (dihedral_mid, is_convex) = edge_dihedral_and_convexity(body, edge, faces)?;
+    let e_view = body.edge(edge)?;
+    let EdgeShape::Curve { curve, .. } = e_view.shape() else {
+        return None;
+    };
+    let f0 = body.face(faces[0])?;
+    let f1 = body.face(faces[1])?;
+    let line_tol = res.min(1.0e-7);
+
+    let is_straight = match curve {
+        Curve::Line(_) => true,
+        Curve::Nurbs(nc) => nc.is_line(line_tol),
+        _ => false,
+    };
+    let p0 = plane_normal_of_face(body, f0, res);
+    let p1 = plane_normal_of_face(body, f1, res);
+    if is_straight && p0.is_some() && p1.is_some() {
+        return Some(EdgeDihedralInfo {
+            dihedral_mid,
+            dihedral_min: dihedral_mid,
+            dihedral_max: dihedral_mid,
+            is_convex,
+            is_proved_bounded: true,
+        });
+    }
+    if let Curve::Circle(circ) = curve
+        && face_is_coaxial_with_circle(body, f0, circ, res)
+        && face_is_coaxial_with_circle(body, f1, circ, res)
+    {
+        return Some(EdgeDihedralInfo {
+            dihedral_mid,
+            dihedral_min: dihedral_mid,
+            dihedral_max: dihedral_mid,
+            is_convex,
+            is_proved_bounded: true,
+        });
+    }
+    // Exact seam-invariant dihedral envelope for an oblique plane cutting a cylinder:
+    // n_p . n_c(phi) sweeps [-sin(psi), +sin(psi)] where cos(psi) = |n_p . cyl_axis|, so
+    // theta(phi) = pi - acos(n_p . n_c) lies in [asin(|n_p . cyl_axis|), pi - asin(|n_p . cyl_axis|)].
+    let cyl_plane_dot = match (f0.surface(), f1.surface(), p0, p1) {
+        (Surface::Cylinder(cy), _, _, Some(np)) | (_, Surface::Cylinder(cy), Some(np), _) => {
+            Some(np.dot(cy.frame().z().as_vec()).abs())
+        }
+        _ => None,
+    };
+    if let Some(abs_dot) = cyl_plane_dot
+        && abs_dot.is_finite()
+        && abs_dot > 1.0e-5
+    {
+        let theta_min = fmath::asin(abs_dot.min(1.0)).clamp(1.0e-5, 0.5 * PI);
+        let theta_max = (PI - theta_min).clamp(0.5 * PI, PI - 1.0e-5);
+        return Some(EdgeDihedralInfo {
+            dihedral_mid,
+            dihedral_min: theta_min.min(dihedral_mid),
+            dihedral_max: theta_max.max(dihedral_mid),
+            is_convex,
+            is_proved_bounded: true,
+        });
+    }
+    Some(EdgeDihedralInfo {
+        dihedral_mid,
+        dihedral_min: dihedral_mid,
+        dihedral_max: dihedral_mid,
+        is_convex,
+        is_proved_bounded: false,
+    })
 }
 
 /// Compute the local interior dihedral angle (radians, `0..PI`) and convexity (`true` = convex)

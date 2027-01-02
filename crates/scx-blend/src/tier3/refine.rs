@@ -20,7 +20,6 @@ use scx_surface::Surface;
 use crate::{BlendAsk, InsertError};
 
 use super::{
-    footprint::FootprintRange,
     gear1::{
         Gear1Flag, SMOOTH_G1_ANGLE_RAD, SelectedEdgeInfo, UnreadReason, curve_tangent_unit,
         edge_dihedral_and_convexity, edge_to_edge_lower_bound, estimate_edge_to_edge_distance,
@@ -209,10 +208,12 @@ pub struct ForeignObstructionEvent {
     /// Non-incident foreign obstacle face.
     pub obstacle_face: FaceId,
     /// Verified witness-point Euclidean distance from `blend_edge` (including any outward-leaning
-    /// end run-on extension) to a confirmed point on the trimmed `obstacle_face`. On planar faces
-    /// and analytic cylinders/spheres aligned with a straight edge this equals the global minimum
-    /// clearance; on general curved obstacle faces it is a verified upper-bound witness distance
-    /// strictly below the blend reach.
+    /// end run-on extension) to a confirmed point on the trimmed `obstacle_face`.
+    ///
+    /// This is an upper bound (a witness distance to a found obstruction point): it is never less
+    /// than the true minimum clearance, and may be larger even on flat walls (for example, a curved
+    /// rim beside a flat wall). Callers must not compare it against a size as a certified lower
+    /// bound.
     pub clearance: f64,
 }
 
@@ -246,6 +247,10 @@ pub enum UndecidedReason {
     UnboundedEndExtension,
     /// Inward directions at the closest pair of points between two competing blend edges could not be read.
     UnreadCompetingBlendDirection,
+    /// Dihedral angle varies along the edge without a proved whole-edge lower bound.
+    UnprovedVariableDihedral,
+    /// Curved edge's in-face geodesic curvature was not proved bounded over the whole edge.
+    UnprovedEdgeCurvature,
 }
 
 /// Explicit record of an escalated neighborhood that Tier-3 refinement could neither prove clear
@@ -1062,6 +1067,28 @@ pub fn refine_candidates(
                     plan.undecided.push(ev);
                 }
             }
+            Gear1Flag::VariableDihedral { edge } => {
+                let ev = UndecidedEvent {
+                    blend_edge: edge,
+                    face: None,
+                    boundary_edge: None,
+                    reason: UndecidedReason::UnprovedVariableDihedral,
+                };
+                if !plan.undecided.contains(&ev) {
+                    plan.undecided.push(ev);
+                }
+            }
+            Gear1Flag::UnprovedEdgeCurvature { edge, face } => {
+                let ev = UndecidedEvent {
+                    blend_edge: edge,
+                    face: Some(face),
+                    boundary_edge: None,
+                    reason: UndecidedReason::UnprovedEdgeCurvature,
+                };
+                if !plan.undecided.contains(&ev) {
+                    plan.undecided.push(ev);
+                }
+            }
             _ => {}
         }
     }
@@ -1245,6 +1272,7 @@ fn solve_hold_line_stations_budgeted(
     };
 
     let mut stations = Vec::with_capacity(count);
+    let law_map = super::footprint::EdgeLawMapping::resolve(body, ask, info.edge);
 
     for k in 0..count {
         stop.check().map_err(|_| InsertError::Stopped)?;
@@ -1277,14 +1305,9 @@ fn solve_hold_line_stations_budgeted(
         } else {
             tau
         };
-        let tau_law = if law_is_reversed_on_edge(body, ask, info.edge) {
-            1.0 - tau_blend
-        } else {
-            tau_blend
-        };
 
         let e_pt = blend_curve.point(t_blend);
-        let r_target = FootprintRange::evaluate_at(ask, tau_law, info.dihedral_rad);
+        let r_target = law_map.eval_radius_at(ask, t_blend, info.dihedral_rad);
 
         let Some(uv_edge) = kept_face.uv_on_edge(info.edge, t_blend) else {
             continue;
@@ -2016,7 +2039,7 @@ fn closest_param_on_curve(
             return best_d.is_finite().then_some((best_t, best_d));
         }
     }
-    let steps = 16_u32;
+    let steps = 32_u32;
     let span = hi - lo;
     let mut best_t = lo;
     let mut best_d = f64::INFINITY;
@@ -2028,7 +2051,46 @@ fn closest_param_on_curve(
             best_t = t;
         }
     }
-    best_d.is_finite().then_some((best_t, best_d))
+    // Refine locally with damped Newton steps minimizing 0.5 * |C(t) - q|^2 so elliptical and
+    // spline edges find the exact closest point regardless of seam placement.
+    let mut t = best_t;
+    for _ in 0..8 {
+        let jet = curve.jet::<2>(t, scx_nurbs::Approach::Above);
+        let diff = jet.point - q;
+        let d1 = jet.d[0];
+        let d2 = jet.d[1];
+        let grad = diff.dot(d1);
+        let hess = d1.dot(d1) + diff.dot(d2);
+        let denom = if hess.is_finite() && hess > 1.0e-12 {
+            hess
+        } else {
+            d1.dot(d1)
+        };
+        if !grad.is_finite() || !denom.is_finite() || denom <= 1.0e-20 {
+            break;
+        }
+        let step = -grad / denom;
+        if !step.is_finite() || step.abs() <= 1.0e-12 {
+            break;
+        }
+        let mut alpha = 1.0_f64;
+        let mut improved = false;
+        for _ in 0..6 {
+            let cand = (t + alpha * step).clamp(lo, hi);
+            let cd = curve.point(cand).distance(q);
+            if cd.is_finite() && cd < best_d {
+                best_d = cd;
+                t = cand;
+                improved = true;
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if !improved {
+            break;
+        }
+    }
+    best_d.is_finite().then_some((t, best_d))
 }
 
 /// Find the closest verified witness lying on any boundary edge of `obs` (guaranteed on the
@@ -2339,18 +2401,28 @@ fn obstacle_clearance_bounds_on_curve(
             let d_opt = if let Some(uvb) = uvb_opt {
                 let v_lo = uvb.min().y;
                 let v_hi = uvb.max().y;
-                let coaxial = if let scx_curve::Curve::Circle(circ) = curve
-                    && circ.frame().z().as_vec().dot(ax).abs() >= 1.0 - 1.0e-12
-                {
-                    let v = circ.frame().origin() - o;
-                    let z_c = v.dot(ax);
-                    let d_ax = axis_gap(z_c, z_c, v_lo, v_hi);
-                    let d_rad_o = (v - ax * z_c).length();
-                    let d_rad = ((circ.radius().mm() - r).abs() - d_rad_o)
-                        .max(d_rad_o - circ.radius().mm() - r)
-                        .max(0.0);
-                    let d = scx_num::fmath::hypot(d_ax, d_rad);
-                    d.is_finite().then_some(d)
+                let coaxial = if let scx_curve::Curve::Circle(circ) = curve {
+                    let c_ax = circ.frame().z().as_vec();
+                    let dot = c_ax.dot(ax).abs().min(1.0);
+                    if dot >= 1.0 - 1.0e-12 {
+                        let circ_r = circ.radius().mm();
+                        // Cross-product length computes sin(tilt) without catastrophic cancellation
+                        // near dot == 1; subtract certified axial and radial tilt margins.
+                        let sin_tilt = c_ax.cross(ax).length();
+                        let ax_err = circ_r * sin_tilt + 1.0e-12 * circ_r.max(1.0);
+                        let rad_err = circ_r * (1.0 - dot).max(0.0) + 1.0e-12 * circ_r.max(1.0);
+                        let v = circ.frame().origin() - o;
+                        let z_c = v.dot(ax);
+                        let d_ax = (axis_gap(z_c, z_c, v_lo, v_hi) - ax_err).max(0.0);
+                        let d_rad_o = (v - ax * z_c).length();
+                        let d_rad = (((circ_r - r).abs() - d_rad_o).max(d_rad_o - circ_r - r)
+                            - rad_err)
+                            .max(0.0);
+                        let d = scx_num::fmath::hypot(d_ax, d_rad);
+                        d.is_finite().then_some(d)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -2658,7 +2730,8 @@ fn clip_polygon_half_space(poly: &[Point3], eval: impl Fn(Point3) -> f64) -> Vec
     out
 }
 
-/// Exact cross-section blend wedge & arc/chamfer geometry at parameter `edge_t` along `info.edge`.
+/// Exact cross-section blend wedge & arc/chamfer/chord geometry at parameter `edge_t` along
+/// `info.edge`.
 struct CrossSectionWedge {
     edge_point: Point3,
     edge_tangent: Vec3,
@@ -2670,25 +2743,9 @@ struct CrossSectionWedge {
     ball_center_offset: Vec3,
     radius: f64,
     is_circle: bool,
-    is_chamfer: bool,
+    is_chord: bool,
     chamfer_q0: Vec3,
     chamfer_normal: Vec3,
-}
-
-/// Whether `ask.size` is an [`crate::EdgeLaw`] whose `from()` vertex sits at `interval.max()`
-/// rather than `interval.min()` along `edge` (so normalized law parameter is `1 - tau`).
-fn law_is_reversed_on_edge(body: &Brep, ask: &BlendAsk, edge: EdgeId) -> bool {
-    let crate::Size::Law(law) = &ask.size else {
-        return false;
-    };
-    let (Some(ev), Some(fv)) = (body.edge(edge), body.vertex(law.from())) else {
-        return false;
-    };
-    let EdgeShape::Curve { curve, interval } = ev.shape() else {
-        return false;
-    };
-    let fp = fv.point();
-    fp.distance(curve.point(interval.max())) < fp.distance(curve.point(interval.min()))
 }
 
 fn cross_section_wedge_at(
@@ -2712,17 +2769,6 @@ fn cross_section_wedge_with_radius(
         return None;
     };
     let t_ref = edge_t.clamp(interval.min(), interval.max());
-    let span = interval.max() - interval.min();
-    let raw_tau = if span.abs() > 1.0e-12 {
-        ((t_ref - interval.min()) / span).clamp(0.0, 1.0)
-    } else {
-        0.5
-    };
-    let tau = if law_is_reversed_on_edge(body, ask, info.edge) {
-        1.0 - raw_tau
-    } else {
-        raw_tau
-    };
     let f0 = body.face(info.faces[0])?;
     let f1 = body.face(info.faces[1])?;
     let uv0 = f0.uv_on_edge(info.edge, t_ref)?;
@@ -2772,18 +2818,33 @@ fn cross_section_wedge_with_radius(
         }
     };
 
-    let denom = 1.0 + n0.dot(n1);
+    let dot = n0.dot(n1).clamp(-1.0, 1.0);
+    let denom = 1.0 + dot;
     if !denom.is_finite() || denom <= 1.0e-9 {
         return None;
     }
+    let local_dihedral = (std::f64::consts::PI - scx_num::fmath::acos(dot))
+        .clamp(1.0e-5, std::f64::consts::PI - 1.0e-5);
     let side_sign = if info.is_convex { -1.0 } else { 1.0 };
-    let radius =
-        radius_override.unwrap_or_else(|| FootprintRange::evaluate_at(ask, tau, info.dihedral_rad));
+    let radius = radius_override.unwrap_or_else(|| {
+        let law_map = super::footprint::EdgeLawMapping::resolve(body, ask, info.edge);
+        law_map.eval_radius_at(ask, t_ref, local_dihedral)
+    });
     let ball_center_offset = (n0 + n1) * (side_sign * radius / denom);
     let is_chamfer = matches!(ask.size, crate::Size::Chamfer(_));
-    let is_circle = !is_chamfer && matches!(ask.section, scx_surface::blend::Section::Circle);
-    let chamfer_q0 = into0 * info.footprint.face_setbacks[0];
-    let chamfer_q1 = into1 * info.footprint.face_setbacks[1];
+    let is_chord = is_chamfer || matches!(ask.section, scx_surface::blend::Section::Chord);
+    let is_circle = !is_chord && matches!(ask.section, scx_surface::blend::Section::Circle);
+    let (s0, s1) = if is_chamfer {
+        (
+            info.footprint.face_setbacks[0],
+            info.footprint.face_setbacks[1],
+        )
+    } else {
+        let s = super::footprint::setback_for_radius(radius, local_dihedral);
+        (s, s)
+    };
+    let chamfer_q0 = into0 * s0;
+    let chamfer_q1 = into1 * s1;
     let chord = chamfer_q1 - chamfer_q0;
     let raw_ch_n = chord.cross(t_unit);
     let ch_len = raw_ch_n.length();
@@ -2793,7 +2854,7 @@ fn cross_section_wedge_with_radius(
             raw_ch_n.y / ch_len,
             raw_ch_n.z / ch_len,
         );
-        // Orient chamfer chord normal toward the sharp edge (`0 - chamfer_q0`).
+        // Orient chord normal toward the sharp edge (`0 - chamfer_q0`).
         if (-chamfer_q0).dot(unit) < 0.0 {
             unit = Vec3::new(-unit.x, -unit.y, -unit.z);
         }
@@ -2812,7 +2873,7 @@ fn cross_section_wedge_with_radius(
         ball_center_offset,
         radius,
         is_circle,
-        is_chamfer,
+        is_chord,
         chamfer_q0,
         chamfer_normal,
     })
@@ -2831,7 +2892,7 @@ impl CrossSectionWedge {
         {
             return false;
         }
-        if self.is_chamfer {
+        if self.is_chord {
             if self.chamfer_normal.length() <= 1.0e-12 {
                 return true;
             }
@@ -2916,7 +2977,7 @@ fn planar_wedge_clip_assessment(
     }
     clipped = clip_polygon_half_space(&clipped, |q| wedge.side_sign * (q - p0).dot(wedge.n0) + tol);
     clipped = clip_polygon_half_space(&clipped, |q| wedge.side_sign * (q - p0).dot(wedge.n1) + tol);
-    if wedge.is_chamfer {
+    if wedge.is_chord {
         if wedge.chamfer_normal.length() > 1.0e-12 {
             clipped = clip_polygon_half_space(&clipped, |q| {
                 let v = q - p0;
@@ -2957,38 +3018,75 @@ fn planar_wedge_clip_assessment(
         )
     };
 
-    // For variable-radius `EdgeLaw` asks, tighten the wedge to the exact proved de Casteljau
-    // sub-interval maximum `r_sub_max` over the clipped polygon's longitudinal `[tau_lo, tau_hi]`
-    // span, and verify any candidate witness against the exact local cross-section wedge at its
-    // own `edge_t` so small-radius spans never produce false obstructions from `r_eff_max`.
-    if info.footprint.is_variable() && edge_len > 1.0e-12 {
-        let rev = law_is_reversed_on_edge(body, ask, info.edge);
-        let mut tau_lo = 1.0_f64;
-        let mut tau_hi = 0.0_f64;
+    // For non-constant `Size::Law` asks ONLY (never asymmetric `Size::Chamfer`), tighten the wedge
+    // to the exact proved de Casteljau sub-interval maximum `r_sub_max` over the clipped polygon's
+    // longitudinal `[t_lo, t_hi]` span via `EdgeLawMapping`, and verify any candidate witness
+    // against the exact local cross-section wedge at its own `edge_t`.
+    if matches!(ask.size, crate::Size::Law(_)) && info.footprint.is_variable() && edge_len > 1.0e-12
+    {
+        let law_map = super::footprint::EdgeLawMapping::resolve(body, ask, info.edge);
+        let span = interval.max() - interval.min();
+        let mut t_lo = interval.max();
+        let mut t_hi = interval.min();
         for &q in &clipped {
             let raw_tau = ((q - p0).dot(wedge.edge_tangent) / edge_len).clamp(0.0, 1.0);
-            let tau = if rev { 1.0 - raw_tau } else { raw_tau };
-            tau_lo = tau_lo.min(tau);
-            tau_hi = tau_hi.max(tau);
+            let t_q = interval.min() + raw_tau * span;
+            t_lo = t_lo.min(t_q);
+            t_hi = t_hi.max(t_q);
         }
-        let r_sub_max = FootprintRange::evaluate_max_over(ask, tau_lo, tau_hi, info.dihedral_rad);
-        if let Some(sub_wedge) =
-            cross_section_wedge_with_radius(body, info, ask, t_mid, Some(r_sub_max))
-        {
-            clipped = clip_polygon_half_space(&clipped, |q| {
-                let v = q - p0;
-                let v_perp = v - sub_wedge.edge_tangent * v.dot(sub_wedge.edge_tangent);
-                let rel_c = v_perp - sub_wedge.ball_center_offset;
-                tol - rel_c.dot(sub_wedge.into0)
-            });
-            clipped = clip_polygon_half_space(&clipped, |q| {
-                let v = q - p0;
-                let v_perp = v - sub_wedge.edge_tangent * v.dot(sub_wedge.edge_tangent);
-                let rel_c = v_perp - sub_wedge.ball_center_offset;
-                tol - rel_c.dot(sub_wedge.into1)
-            });
-        }
-        if clipped.is_empty() {
+        let r_sub_max = law_map.max_radius_over(ask, t_lo, t_hi, info.dihedral_rad);
+        let sub_wedge_opt =
+            cross_section_wedge_with_radius(body, info, ask, t_mid, Some(r_sub_max));
+        if let Some(sub_wedge) = sub_wedge_opt {
+            if sub_wedge.is_chord {
+                if sub_wedge.chamfer_normal.length() > 1.0e-12 {
+                    clipped = clip_polygon_half_space(&clipped, |q| {
+                        let v = q - p0;
+                        let v_perp = v - sub_wedge.edge_tangent * v.dot(sub_wedge.edge_tangent);
+                        (v_perp - sub_wedge.chamfer_q0).dot(sub_wedge.chamfer_normal) + tol
+                    });
+                }
+            } else {
+                clipped = clip_polygon_half_space(&clipped, |q| {
+                    let v = q - p0;
+                    let v_perp = v - sub_wedge.edge_tangent * v.dot(sub_wedge.edge_tangent);
+                    let rel_c = v_perp - sub_wedge.ball_center_offset;
+                    tol - rel_c.dot(sub_wedge.into0)
+                });
+                clipped = clip_polygon_half_space(&clipped, |q| {
+                    let v = q - p0;
+                    let v_perp = v - sub_wedge.edge_tangent * v.dot(sub_wedge.edge_tangent);
+                    let rel_c = v_perp - sub_wedge.ball_center_offset;
+                    tol - rel_c.dot(sub_wedge.into1)
+                });
+            }
+            if clipped.is_empty() {
+                return Some(if info.end_extension.is_unbounded() {
+                    ObstacleAssessment::Undecided
+                } else {
+                    ObstacleAssessment::ProvedClear
+                });
+            }
+            // By homothety of the constant-dihedral rolling-ball crescent about the edge,
+            // `Crescent(r(t)) ⊆ Crescent(r_sub_max)` for every `r(t) <= r_sub_max`. If every
+            // vertex of the convex clipped polygon lies strictly inside the convex ball core
+            // `||q_perp - C(r_sub_max)|| < r_sub_max`, then the entire polygon misses
+            // `Crescent(r_sub_max)` and therefore misses `Crescent(r(t))` for all `t in [t_lo, t_hi]`.
+            if sub_wedge.is_circle {
+                let any_in_crescent_max = clipped.iter().any(|&q| {
+                    let v = q - p0;
+                    let v_perp = v - sub_wedge.edge_tangent * v.dot(sub_wedge.edge_tangent);
+                    (v_perp - sub_wedge.ball_center_offset).length() >= sub_wedge.radius - tol
+                });
+                if !any_in_crescent_max {
+                    return Some(if info.end_extension.is_unbounded() {
+                        ObstacleAssessment::Undecided
+                    } else {
+                        ObstacleAssessment::ProvedClear
+                    });
+                }
+            }
+        } else if clipped.is_empty() {
             return Some(if info.end_extension.is_unbounded() {
                 ObstacleAssessment::Undecided
             } else {
@@ -2997,7 +3095,6 @@ fn planar_wedge_clip_assessment(
         }
         let mut any_in_unbounded_ext = false;
         let mut min_trimmed_d = f64::INFINITY;
-        let span = interval.max() - interval.min();
         for &q in &clipped {
             let s_along = (q - p0).dot(wedge.edge_tangent);
             let tau_q = (s_along / edge_len).clamp(0.0, 1.0);
@@ -3140,28 +3237,13 @@ fn assess_obstacle_against_blend(
         });
     }
 
+    let is_var_law = matches!(ask.size, crate::Size::Law(_)) && info.footprint.is_variable();
+    let law_map = super::footprint::EdgeLawMapping::resolve(body, ask, info.edge);
     let local_reach_at = |edge_t: f64| -> f64 {
-        if !info.footprint.is_variable() {
+        if !is_var_law {
             return reach;
         }
-        let Some(ev) = body.edge(info.edge) else {
-            return reach;
-        };
-        let EdgeShape::Curve { interval, .. } = ev.shape() else {
-            return reach;
-        };
-        let span = interval.max() - interval.min();
-        let raw_tau = if span.abs() > 1.0e-12 {
-            ((edge_t - interval.min()) / span).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        let tau = if law_is_reversed_on_edge(body, ask, info.edge) {
-            1.0 - raw_tau
-        } else {
-            raw_tau
-        };
-        let r_loc = FootprintRange::evaluate_at(ask, tau, info.dihedral_rad);
+        let r_loc = law_map.eval_radius_at(ask, edge_t, info.dihedral_rad);
         let s_loc = super::footprint::setback_for_radius(r_loc, info.dihedral_rad);
         r_loc.max(s_loc)
     };
@@ -3178,7 +3260,7 @@ fn assess_obstacle_against_blend(
                     ObstacleAssessment::Confirmed(w.distance)
                 });
             }
-        } else if !info.footprint.is_variable() {
+        } else if !is_var_law {
             return Ok(if info.end_extension.is_unbounded() {
                 ObstacleAssessment::Undecided
             } else {
@@ -3872,4 +3954,65 @@ fn cliff_edge_opposes_blend_span(
     let c_hi = s0.max(s1);
     let overlap = (c_hi.min(len_b) - c_lo.max(0.0)).max(0.0);
     overlap > 1.0e-5 * len_b.max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_curve::{Circle, Curve};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    #[test]
+    fn tilted_circle_cylinder_lower_bound_never_exceeds_witness() {
+        let tilt = 1.0e-6_f64;
+        let c_ax = Vec3::new(0.0, -fmath::sin(tilt), fmath::cos(tilt));
+        let frame_res = Frame::new(Point3::new(0.0, 0.0, -0.005), c_ax, Vec3::X);
+        assert!(frame_res.is_some(), "tilted frame should be valid");
+        let Some(frame) = frame_res else {
+            return;
+        };
+        let circ_res = Circle::new(frame, Length::from_mm(10_000.001), Sense::Forward);
+        assert!(circ_res.is_ok(), "circle should be valid");
+        let Ok(circ) = circ_res else {
+            return;
+        };
+        let curve = Curve::Circle(circ);
+        let ivl_res = Extent1d::new(0.0, 2.0 * std::f64::consts::PI);
+        assert!(ivl_res.is_some(), "extent should be valid");
+        let Some(ivl) = ivl_res else {
+            return;
+        };
+
+        let o = Point3::ORIGIN;
+        let ax = Vec3::Z;
+        let r = 10_000.0_f64;
+        let (v_lo, v_hi) = (0.0_f64, 1.0_f64);
+
+        // Compute the exact same parallel-axis bound formula used in `obstacle_clearance_bounds_on_curve`.
+        let dot = circ.frame().z().as_vec().dot(ax).abs().min(1.0);
+        assert!(dot >= 1.0 - 1.0e-12);
+        let circ_r = circ.radius().mm();
+        let sin_tilt = circ.frame().z().as_vec().cross(ax).length();
+        let ax_err = circ_r * sin_tilt + 1.0e-12 * circ_r.max(1.0);
+        let rad_err = circ_r * (1.0 - dot).max(0.0) + 1.0e-12 * circ_r.max(1.0);
+        let v = circ.frame().origin() - o;
+        let z_c = v.dot(ax);
+        let d_ax = (super::axis_gap(z_c, z_c, v_lo, v_hi) - ax_err).max(0.0);
+        let d_rad_o = (v - ax * z_c).length();
+        let d_rad = (((circ_r - r).abs() - d_rad_o).max(d_rad_o - circ_r - r) - rad_err).max(0.0);
+        let lb = fmath::hypot(d_ax, d_rad);
+
+        // True witness at circle point crossing z = 0 (phi = asin(0.005 / (10000.001 * sin(tilt))) = pi/6):
+        let phi = std::f64::consts::FRAC_PI_6;
+        let p = curve.point(phi);
+        let z_clamped = p.z.clamp(v_lo, v_hi);
+        let witness = fmath::hypot(p.z - z_clamped, (fmath::hypot(p.x, p.y) - r).abs());
+        assert!(
+            lb <= witness + 1.0e-12,
+            "tilted circle-cylinder lower bound {lb} exceeded true witness {witness} (ivl={ivl:?})"
+        );
+    }
 }

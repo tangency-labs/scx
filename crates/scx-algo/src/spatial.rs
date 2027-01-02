@@ -823,5 +823,89 @@ mod tests {
             lo_x <= 100_000_000.0 && hi_x >= 100_000_002.0,
             "seed x bounds [{lo_x}, {hi_x}] failed to enclose [100000000, 100000002]"
         );
+
+        // 5. Non-finite fields in sites, primitives, tris, or nodes must return InvalidSnapshot.
+        let (p0, m0) = plane_site(
+            0,
+            10,
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            SiteRole::PrimarySupport,
+            1.0,
+            0,
+        );
+        let (p1, m1) = plane_site(
+            1,
+            11,
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            SiteRole::PrimarySupport,
+            1.0,
+            1,
+        );
+        let base_snap = SpatialBandSnapshot {
+            root_min: [0.75, 0.75, 0.75],
+            root_size: 0.5,
+            max_r_eff: 1.0,
+            nodes: vec![FlatBvhNode {
+                min: [0.0, 0.0, 0.0],
+                left_or_first: 0,
+                max: [1.0, 1.0, 1.0],
+                count_or_right: BVH_LEAF_MASK | 1,
+            }],
+            tris: vec![FlatProxyTri {
+                v0: [0.0, 0.0, 0.0],
+                site_id: 0,
+                v1: [1.0, 0.0, 0.0],
+                entity_raw: 10,
+                v2: [0.0, 1.0, 0.0],
+                chord_margin: 0.0,
+            }],
+            primitives: vec![p0, p1],
+            sites: vec![m0, m1],
+            active_band_boxes: vec![[0.0, 0.0, 0.0, 2.0, 2.0, 2.0]],
+        };
+        assert!(base_snap.is_well_formed());
+        let mut b_ok = Budget::new(10_000);
+        assert_eq!(
+            CpuSpatialOracle
+                .query_candidates(&base_snap, &query, &mut b_ok, &Stop::new())
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let mut bad_site = base_snap.clone();
+        bad_site.sites.first_mut().unwrap().r_eff_max = f32::NAN;
+        assert!(!bad_site.is_well_formed());
+        let mut b_bad = Budget::new(10_000);
+        assert_eq!(
+            CpuSpatialOracle.query_candidates(&bad_site, &query, &mut b_bad, &Stop::new()),
+            Err(SpatialError::InvalidSnapshot)
+        );
+
+        let mut bad_prim = base_snap.clone();
+        bad_prim.primitives.first_mut().unwrap().a[0] = f32::NAN;
+        assert!(!bad_prim.is_well_formed());
+        assert_eq!(
+            CpuSpatialOracle.query_candidates(&bad_prim, &query, &mut b_bad, &Stop::new()),
+            Err(SpatialError::InvalidSnapshot)
+        );
+
+        let mut bad_tri = base_snap.clone();
+        bad_tri.tris.first_mut().unwrap().v0[0] = f32::INFINITY;
+        assert!(!bad_tri.is_well_formed());
+        assert_eq!(
+            CpuSpatialOracle.query_candidates(&bad_tri, &query, &mut b_bad, &Stop::new()),
+            Err(SpatialError::InvalidSnapshot)
+        );
+
+        let mut bad_node = base_snap;
+        bad_node.nodes.first_mut().unwrap().min[0] = f32::NAN;
+        assert!(!bad_node.is_well_formed());
+        assert_eq!(
+            CpuSpatialOracle.query_candidates(&bad_node, &query, &mut b_bad, &Stop::new()),
+            Err(SpatialError::InvalidSnapshot)
+        );
     }
 }

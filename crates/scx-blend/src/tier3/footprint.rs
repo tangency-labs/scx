@@ -7,12 +7,96 @@
 //! exact Tier-3 refinement.
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
-use scx_brep::FaceId;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_num::fmath;
-use scx_surface::blend::{Fullness, Measure, Section};
+use scx_surface::blend::{ArcLengthMap, Fullness, Measure, Section};
 
 use crate::{BlendAsk, Chamfer, EdgeLaw, Size};
+
+/// Read-only per-edge parameter mapping for [`Size::Law`] matching [`EdgeLaw::on`] placement,
+/// arc-length map, and unplaced multi-edge chain conservatism.
+pub(crate) struct EdgeLawMapping {
+    /// `Some(([tf, to], map))` when this edge has an exact resolved law placement;
+    /// `None` for non-law asks or unresolved unplaced multi-edge chains (falls back conservatively
+    /// to the full law's maximum radius).
+    resolved: Option<([f64; 2], Option<Arc<ArcLengthMap>>)>,
+}
+
+impl EdgeLawMapping {
+    /// Resolve the law parameter mapping on `edge` for `ask`.
+    #[must_use]
+    pub(crate) fn resolve(body: &Brep, ask: &BlendAsk, edge: EdgeId) -> Self {
+        let Size::Law(law) = &ask.size else {
+            return Self { resolved: None };
+        };
+        let Some(ev) = body.edge(edge) else {
+            return Self { resolved: None };
+        };
+        let EdgeShape::Curve { curve, interval } = ev.shape() else {
+            return Self { resolved: None };
+        };
+        let resolved = law.map_for_edge(
+            edge,
+            curve,
+            [interval.min(), interval.max()],
+            ev.ends(),
+            ask.edges.len(),
+        );
+        Self { resolved }
+    }
+
+    /// Map an edge curve parameter `edge_t` into the normalized law fraction in `[0, 1]`.
+    #[must_use]
+    fn fraction_at(&self, edge_t: f64) -> Option<f64> {
+        let ([tf, to], map) = self.resolved.as_ref()?;
+        let u = map.as_ref().map_or(edge_t, |m| m.map(edge_t));
+        let len = to - tf;
+        if !u.is_finite() || !len.is_finite() || len.abs() <= 1.0e-15 {
+            return None;
+        }
+        Some(((u - tf) / len).clamp(0.0, 1.0))
+    }
+
+    /// Evaluate the local effective radius `R_eff(t, dihedral_rad)` at edge curve parameter
+    /// `edge_t`. Falls back conservatively to the full law's maximum radius when the edge belongs
+    /// to an unplaced multi-edge chain whose share cannot be resolved locally.
+    #[must_use]
+    pub(crate) fn eval_radius_at(&self, ask: &BlendAsk, edge_t: f64, dihedral_rad: f64) -> f64 {
+        if let Size::Law(_) = &ask.size {
+            if let Some(frac) = self.fraction_at(edge_t) {
+                FootprintRange::evaluate_at(ask, frac, dihedral_rad)
+            } else {
+                FootprintRange::from_ask(ask, dihedral_rad).r_eff_max
+            }
+        } else {
+            FootprintRange::evaluate_at(ask, 0.5, dihedral_rad)
+        }
+    }
+
+    /// Proved upper bound on `R_eff(t, dihedral_rad)` over edge parameter sub-interval
+    /// `[t_lo, t_hi]` via exact de Casteljau Bernstein subdivision on the mapped law fraction
+    /// interval. Falls back conservatively to the full law's maximum radius when unresolved.
+    #[must_use]
+    pub(crate) fn max_radius_over(
+        &self,
+        ask: &BlendAsk,
+        t_lo: f64,
+        t_hi: f64,
+        dihedral_rad: f64,
+    ) -> f64 {
+        if let Size::Law(_) = &ask.size {
+            if let (Some(fa), Some(fb)) = (self.fraction_at(t_lo), self.fraction_at(t_hi)) {
+                FootprintRange::evaluate_max_over(ask, fa.min(fb), fa.max(fb), dihedral_rad)
+            } else {
+                FootprintRange::from_ask(ask, dihedral_rad).r_eff_max
+            }
+        } else {
+            FootprintRange::from_ask(ask, dihedral_rad).r_eff_max
+        }
+    }
+}
 
 /// Conservative footprint envelope for one asked edge or chain.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,16 +148,64 @@ impl FootprintRange {
     /// `Distances`, `Offsets`, `DistanceAngle`) without dividing by `tan(dihedral / 2)`.
     #[must_use]
     pub fn from_ask_for_faces(ask: &BlendAsk, faces: [FaceId; 2], dihedral_rad: f64) -> Self {
-        let mut range = Self::from_ask(ask, dihedral_rad);
-        if let Some([d0, d1]) = chamfer_setbacks(&ask.size, faces, dihedral_rad) {
-            let lo = d0.min(d1);
-            let hi = d0.max(d1);
-            range.base_min = lo;
-            range.base_max = hi;
-            range.r_eff_min = lo;
-            range.r_eff_max = hi;
-            range.setback_reach = hi;
-            range.face_setbacks = [d0, d1];
+        Self::from_ask_for_dihedral_range(ask, faces, dihedral_rad, dihedral_rad)
+    }
+
+    /// Compute a conservative footprint envelope over a whole-edge dihedral interval
+    /// `[dihedral_min, dihedral_max]` (using `dihedral_min` for worst-case wedge setback
+    /// `r / tan(theta / 2)` and `dihedral_max` for worst-case `ChordWidth` radius
+    /// `w / (2 cos(theta / 2))`).
+    #[must_use]
+    pub(crate) fn from_ask_for_dihedral_range(
+        ask: &BlendAsk,
+        faces: [FaceId; 2],
+        dihedral_min: f64,
+        dihedral_max: f64,
+    ) -> Self {
+        let lo_th = dihedral_min.min(dihedral_max);
+        let hi_th = dihedral_min.max(dihedral_max);
+        let (bmin_lo, bmax_lo) = base_radius_range(&ask.size, lo_th);
+        let (bmin_hi, bmax_hi) = base_radius_range(&ask.size, hi_th);
+        let base_min = bmin_lo.min(bmin_hi);
+        let base_max = bmax_lo.max(bmax_hi);
+        let flare_factor = section_flare_factor_for(&ask.size, ask.section, lo_th);
+        let r_eff_min = (base_min * flare_factor).max(0.0);
+        let r_eff_max = (base_max * flare_factor).max(r_eff_min);
+        let setback_reach = if let Size::Chamfer(ch) = ask.size {
+            let s_lo = chamfer_max_setback(ch, lo_th);
+            let s_hi = chamfer_max_setback(ch, hi_th);
+            match (s_lo, s_hi) {
+                (Some(a), Some(b)) => a.max(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => r_eff_max,
+            }
+        } else {
+            setback_for_radius(r_eff_max, lo_th)
+        };
+        let mut range = Self {
+            base_min,
+            base_max,
+            flare_factor,
+            r_eff_min,
+            r_eff_max,
+            setback_reach,
+            face_setbacks: [setback_reach, setback_reach],
+        };
+        if let Size::Chamfer(_) = ask.size {
+            let c_lo = chamfer_setbacks(&ask.size, faces, lo_th);
+            let c_hi = chamfer_setbacks(&ask.size, faces, hi_th);
+            if let (Some([a0, a1]), Some([b0, b1])) = (c_lo, c_hi) {
+                let d0 = a0.max(b0);
+                let d1 = a1.max(b1);
+                let lo = a0.min(a1).min(b0.min(b1));
+                let hi = d0.max(d1);
+                range.base_min = lo;
+                range.base_max = hi;
+                range.r_eff_min = lo;
+                range.r_eff_max = hi;
+                range.setback_reach = hi;
+                range.face_setbacks = [d0, d1];
+            }
         }
         range
     }
@@ -437,10 +569,14 @@ fn chamfer_pair_in_ask_order(ch: Chamfer, dihedral_rad: f64) -> Option<[f64; 2]>
         } => {
             let d = distance.mm();
             let opp = PI - dihedral_rad - angle;
-            if !d.is_finite() || d <= 1.0e-7 || opp <= 1.0e-4 || angle <= 1.0e-4 {
+            if !d.is_finite() || d <= 1.0e-7 || !opp.is_finite() || opp <= 0.0 || angle <= 0.0 {
                 return None;
             }
-            let other = d * fmath::sin(angle) / fmath::sin(opp);
+            let sin_opp = fmath::sin(opp);
+            if !sin_opp.is_finite() || sin_opp <= 0.0 {
+                return None;
+            }
+            let other = d * fmath::sin(angle) / sin_opp;
             if !other.is_finite() || other <= 1.0e-7 {
                 return None;
             }
