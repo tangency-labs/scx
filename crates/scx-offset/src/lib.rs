@@ -62,6 +62,7 @@ mod parted_bars;
 mod passed;
 mod passes;
 mod past_opening;
+mod pieces;
 mod pinch;
 mod planar;
 mod pockets;

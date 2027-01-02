@@ -656,7 +656,8 @@ pub enum ShellWhy {
     },
     /// The body's faces bound more than one pair of shells and the shell is not taken shell
     /// by shell (`PF4579`): a body already hollow shelled outward or opened at a cavity's
-    /// wall, or several solids.
+    /// wall. So is a body in several pieces where one of them is such a body (`PF11848`,
+    /// `crate::pieces`), or whose pieces share a face.
     Shells,
     /// An inward shell with a feature standing on an open face that crosses onto a face
     /// tangent to it (a boss over a round's tangent edge): the cavity reaching the open face's

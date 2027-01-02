@@ -271,6 +271,12 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// cavity as far as that solid reaches, and every cavity empty (the pin's `shell_by_shell`,
 /// row `PF4579`, `crate::by_shell`).
 ///
+/// A body in several pieces is shelled piece by piece, each with its own picks, and the walls are put
+/// together (row `PF11848`, `crate::pieces`). Outward, walls that meet are one, and none stands in
+/// another piece; a pick that the wall of another piece covers is left out and named
+/// ([`NotHonoured::ShellSealed`]). Inward, a piece proved to have no room stays solid beside one that has: its picks
+/// are named by [`NotHonoured::ShellWallsMeet`], or with none the piece by [`WarningKind::CavityGone`].
+///
 /// Before the faces are offset, the seam of each face that wraps about its axis is turned
 /// clear of its loops, and turned back after on the faces the shell keeps ([`crate::seams`],
 /// research 80 `SE1b`). Where that is refused and a seam's end may be the cause (the rim's
@@ -373,6 +379,10 @@ fn shelled(
     }
     // Before any join: a joined body has not all the faces asked for.
     asked_open(body, open)?;
+    // Each piece of a body in several is hollowed by itself (row `PF11848`). Decided from its regions.
+    if let Some(done) = piece_by_piece(body, open, (thickness, join), cx)? {
+        return Ok(done);
+    }
     let (given, tried, lost) = (body, Tried::new(cx), cx.scratch.unreported());
     // The solid's NURBS faces that are a plane, cone, cylinder or sphere are read as that surface,
     // every id kept, as the thicken's are (row `PF7975`): what is decided from the faces' closed
@@ -562,6 +572,62 @@ fn shelled(
         }
         made => made,
     }
+}
+
+/// The shell of `body`, a solid in several pieces ([`crate::pieces`]); `None` for one of a single piece. A
+/// pick that the wall of a piece beside it covers is left out and named, as [`as_unpicked`] says.
+///
+/// # Errors
+///
+/// Those of the pieces, of the shell without the covered picks, and the budget's and the stop's.
+fn piece_by_piece(
+    body: &Brep,
+    open: &[FaceId],
+    how: (Length, Join),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let made = cx.own_budget(|budget, cx| {
+        let made = crate::pieces::shelled(body, open, how, budget, cx)?;
+        let Some(crate::pieces::Joined { mut done, near }) = made else {
+            return Ok(None);
+        };
+        let mut shut = Vec::new();
+        if near {
+            // the pieces' shells are made of faces so read
+            let plain = plainly(body, budget, cx)?;
+            let body = plain.as_ref().unwrap_or(body);
+            for (face, left) in unopened(body, open, &done, budget, cx)? {
+                let why = match left {
+                    Left::Whole => NotHonoured::ShellSealed,
+                    Left::Unknown => NotHonoured::ShellNotOpened,
+                };
+                let said = Warning {
+                    entity: Entity::Face(face),
+                    kind: WarningKind::PickNotHonoured { why },
+                };
+                match left {
+                    Left::Whole => shut.push(said),
+                    Left::Unknown => done.report.warnings.push(said),
+                }
+            }
+            done.report.warnings.sort();
+        }
+        done.report = Report {
+            work: budget.used(),
+            ..done.report
+        };
+        Ok::<_, OffsetError>(Some((done, shut)))
+    })?;
+    let Some((done, shut)) = made else {
+        return Ok(None);
+    };
+    if shut.is_empty() {
+        return Ok(Some(done));
+    }
+    let Report { work: spent, .. } = done.report;
+    let mut said = Report::empty(spent);
+    said.warnings = shut;
+    as_unpicked(body, open, how, said, spent, cx).map(Some)
 }
 
 /// `done`, the shell of `body` open at `open`, with the whole wall over the ledges beside its openings that
@@ -2300,6 +2366,23 @@ fn analytic(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<ReadRepaired>, Offset
     let read = with_analytics_repaired(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
     cx.scratch.note_unreported(budget.used());
     read.map_err(|e| unread(&e))
+}
+
+/// `body` read as [`analytic`] does, on `budget` and with nothing said of it: for a look alone.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`].
+pub(crate) fn plainly(
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    if !cx.promotes() {
+        return Ok(None);
+    }
+    let read = with_analytics_repaired(body, cx.doc, cx.settings.proofs, budget, cx.stop);
+    Ok(read.map_err(|e| unread(&e))?.map(|(read, _)| read))
 }
 
 /// The error of a reading of a net that stopped.
