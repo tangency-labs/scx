@@ -183600,3 +183600,20 @@ read a radius of 0.0003 where the rulings' ends bend with 0.25.
 - slow-downs: a pair that closed at once pays for the bound: two posts side by side 57 units for 45, a pin square to its bore
   9 to 16 units more, whatever the size of the search.
 - Tests: `contact_lean.rs`; in `wall.rs`, the bound against sampled distances at random, by hand, paid for and stopped.
+
+## PF14244 as built (2027-01-02): a round that ends on a slanted face past a cove (#4948)
+
+- **Was.** A wall leans, goes through a cove and stands upright; its side is upright too and then slants. Rounding the side up to the slant
+  by more than 1.5, the foot leaves the cove for the upright before the slant cuts it. 0.11.0 carried the cove's cylinder on (1.7e-4 mm³ off
+  by 2, cove 6.5). 0.13.0 told that the slant cuts the section where the support changes (#2724) and refused the round by name.
+- **Now** (`crease_sheet.rs`). The sheet of both supports was right, and refused for two reasons. `end_holding` asked whether a cut lies over an end
+  face, not whether it lies on its plane: the wall's bottom, 25 under the cut, was taken for the slant. And `within_trim` took a net cut short for
+  another surface where its weights round another way, as they can on a net read backwards; the distance of the two nets is bounded now.
+- **Measured**: coves of 5, 6.5 and 12, nine radii from 0.5 to 4, the wall as it stands and turned by half a turn, against an integral
+  worked out outside the kernel: see the test. By 2 at the cove of 6.5 the round takes 23.604337342.
+- **Left, refused by name.** One row of the 27, the cove of 12 by 2: `sheet_of` gives up on it, most likely where the run is divided into its
+  pieces; not looked into further. The cove drawn as two faces that meet where the slant begins. And the slant's own edges rounded by 2, which end on
+  the upright side above: that end face has to grow downwards, which the sheet does for concave chains only.
+- solidcore builds both (`a_round_past_a_smooth_edge_of_a_cove_rests_on_the_face_past_the_edge`).
+- sampled: none new. retries: none. slow-downs: none measured.
+- Tests: `scx-blend/tests/round_past_a_cove.rs`.

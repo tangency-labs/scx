@@ -804,6 +804,7 @@ impl CreaseSheet {
             return Ok(None);
         };
         let at = [0.25, 0.5, 0.75].map(|k| curve.point(interval.min() + k * interval.length()));
+        let approx = cx.doc.resolution().approx();
         for g in self.flat_ends() {
             let Some(f) = body.face(g) else {
                 continue;
@@ -814,8 +815,11 @@ impl CreaseSheet {
                 cx.stop.check()?;
                 held = held
                     && match f.surface().invert(p, None, None, budget, cx.stop) {
+                        // on its plane, not only over or under the face
                         Ok(inv) => {
-                            (f.contains_uv(inv.foot().at)).is_some_and(|s| s != UvSide::Outside)
+                            inv.foot().is_on(approx)
+                                && (f.contains_uv(inv.foot().at))
+                                    .is_some_and(|s| s != UvSide::Outside)
                         }
                         Err(e) => no_foot(e).map(|()| false)?,
                     };
@@ -2240,7 +2244,12 @@ fn within_trim(
         let Ok(s) = b.over_v(v) else {
             return Ok(None);
         };
-        let Some((_, moved)) = b.net().slice_gap(s.net()) else {
+        // a net read backwards is cut from its other end: its weights may round another way, and then
+        // it is no slice bit for bit, but as near one as this bound says
+        let (whole, part) = (b.net(), s.net());
+        let moved = (whole.slice_gap(part).map(|(_, gap)| gap))
+            .or_else(|| whole.apart_over(part, part.domain()));
+        let Some(moved) = moved else {
             return Ok(None);
         };
         gap = gap.max(moved);
