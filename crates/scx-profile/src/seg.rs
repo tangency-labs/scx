@@ -910,38 +910,57 @@ impl Loop2 {
 /// point once (the pin's `simple_loops_with_data`; for no data use `()`). Each split leaves
 /// two shorter loops, so the work is bounded by the segment count. Each loop comes with the
 /// data of its segments, in order.
-pub fn simple_loops<K: Clone, T: Clone>(
+// perf: a loop without a repeat is given back as it came. In one with repeats a split moves only
+// the segments' places and references to their keys, and each segment moves once, into its loop.
+pub fn simple_loops<K, T>(
     segs: Vec<(K, Seg2, T)>,
     same: impl Fn(&K, &K) -> bool,
 ) -> Vec<(Loop2, Vec<T>)> {
-    let mut todo = vec![segs];
+    let mut found = first_repeat(&segs, |(key, ..)| key, &same);
+    if found.is_none() {
+        let (segs, data) = segs.into_iter().map(|(_, s, data)| (s, data)).unzip();
+        return vec![(Loop2 { segs }, data)];
+    }
+    let (keys, mut held): (Vec<K>, Vec<Option<(Seg2, T)>>) = segs
+        .into_iter()
+        .map(|(key, s, data)| (key, Some((s, data))))
+        .unzip();
+    let mut todo: Vec<Vec<(usize, &K)>> = vec![keys.iter().enumerate().collect()];
     let mut out = Vec::new();
-    while let Some(segs) = todo.pop() {
-        let repeat = segs.iter().enumerate().find_map(|(i, a)| {
-            segs.iter()
-                .enumerate()
-                .skip(i + 1)
-                .find(|(_, b)| same(&a.0, &b.0))
-                .map(|(j, _)| (i, j))
-        });
+    while let Some(mut ring) = todo.pop() {
+        let repeat = found
+            .take()
+            .or_else(|| first_repeat(&ring, |&(_, key)| key, &same));
         if let Some((i, j)) = repeat {
             // segments i..j close a loop of their own; the rest, from j round to i, another
-            let inner: Vec<(K, Seg2, T)> = segs.get(i..j).map_or_default(<[_]>::to_vec);
-            let rest: Vec<(K, Seg2, T)> = segs
-                .get(j..)
-                .into_iter()
-                .flatten()
-                .chain(segs.get(..i).into_iter().flatten())
-                .cloned()
-                .collect();
+            let inner = ring.drain(i..j).collect();
+            ring.rotate_left(i);
             todo.push(inner);
-            todo.push(rest);
+            todo.push(ring);
         } else {
-            let (segs, data) = segs.into_iter().map(|(_, s, data)| (s, data)).unzip();
+            let (segs, data) = ring
+                .into_iter()
+                .filter_map(|(at, _)| held.get_mut(at)?.take())
+                .unzip();
             out.push((Loop2 { segs }, data));
         }
     }
     out
+}
+
+/// The places of the first entry of `ring` whose `key` comes again, and of where it does.
+fn first_repeat<'a, R, K: 'a>(
+    ring: &'a [R],
+    key: impl Fn(&'a R) -> &'a K,
+    same: impl Fn(&K, &K) -> bool,
+) -> Option<(usize, usize)> {
+    ring.iter().enumerate().find_map(|(i, a)| {
+        ring.iter()
+            .enumerate()
+            .skip(i + 1)
+            .find(|(_, b)| same(key(a), key(b)))
+            .map(|(j, _)| (i, j))
+    })
 }
 
 /// The control points of the polynomial Bézier `pts` over `[s0, s1]` of its parameter, by

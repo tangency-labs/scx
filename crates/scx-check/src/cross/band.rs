@@ -1703,11 +1703,11 @@ impl Finer {
         let room = self.left.min(budget.remaining());
         let mut sub = budget.part(room);
         let got = prove(&mut sub);
-        // The room is at most what is left, so this charge fits.
+        // The room is at most what is left, so this fits the budget's limit.
         let spent = sub.used().min(room);
         budget.record(spent);
         self.left -= spent;
-        self.short |= sub.used() > room;
+        self.short |= sub.charge(0).is_err();
         got
     }
 }
@@ -6853,6 +6853,22 @@ mod tests {
         // Just enough, and one short.
         assert_eq!(go(30, 8, 64, 0), (Some(64), vec![16, 32, 64], false, 30));
         assert_eq!(go(29, 8, 64, 0), (None, vec![16, 32], true, 29));
+    }
+
+    /// A finer proof that ends because who pays for the pair's budget has no more is told as one the
+    /// share ran out on.
+    #[test]
+    fn a_finer_proof_its_payer_cut_short_is_told() {
+        for (payer, units, short) in [(5, 5, false), (5, 6, true), (30, 20, false), (30, 21, true)]
+        {
+            let (mut finer, mut budget) = (Finer::of(20), Budget::within(1_000, payer));
+            let got = finer.prove(&mut budget, |b| {
+                (0..units).try_for_each(|_| b.charge(1).ok())
+            });
+            let case = format!("{units} of 20, {payer} to pay");
+            assert_eq!((got.is_none(), finer.short), (short, short), "{case}");
+            assert_eq!(budget.charged(), units.min(20), "{case}");
+        }
     }
 
     /// The search for a cut whose runs are held (row `PF6275`), each cut's band its levels at
