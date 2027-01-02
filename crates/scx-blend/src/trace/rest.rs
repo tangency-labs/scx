@@ -37,7 +37,9 @@
 //! edge's middle) is read here; one elsewhere along the rail is not.
 //!
 //! Read for a straight edge and its rail on a plane, against the plane's other edges, within
-//! the model's zone; a circular rail on a circular edge is not read.
+//! the model's zone. A circular rail on a circular edge is read on a cylinder alone, and only where
+//! the round takes that wall whole, its far edge at the rail to within rounding (row `PF14138`,
+//! [`inward_round`]): the feet are held on the wall, as on a plane taken whole. Only on an open arc.
 //!
 //! Only on a plane: the crease trim that then ends the round does not build it on a NURBS
 //! face (`blend_unrolled`), where the insert makes the rail and the edge one instead
@@ -48,14 +50,14 @@
 
 use scx_brep::EdgeShape;
 use scx_curve::circle_gap::conic_range;
-use scx_curve::{Curve, CurveError, Inversion};
+use scx_curve::{Circle, Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::tol::zone_reach_3d;
 use scx_num::units::Length;
-use scx_num::vector2d::Vec2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{NEAR, Surface, SurfaceError};
@@ -107,6 +109,26 @@ pub(super) fn rests(
         return Ok(rest);
     };
     let Some((_, d)) = line_of(curve, interval, tracer.tol) else {
+        let ends = tracer.edge.ends(body)?;
+        if let Curve::Circle(arc) = curve
+            && ends[0] != ends[1]
+        {
+            budget.charge(2)?;
+            // a ball as large as the arc turns in place: its rail on the other face is one point
+            let axis = arc.frame().z().as_vec();
+            let off = |p: Point3| (p - arc.frame().origin()).cross(axis).length();
+            let turns = feet.iter().all(|&p| off(p) > zone);
+            for (k, (face, foot)) in tracer.faces.iter().zip(feet).enumerate() {
+                if let (true, Some(f), Some(false), Some(slot)) = (
+                    turns,
+                    body.face(*face),
+                    tracer.past.get(k),
+                    rest.inward.get_mut(k),
+                ) {
+                    *slot = inward_round(body, &f, arc, [middle.p, foot], tracer.tol);
+                }
+            }
+        }
         return Ok(rest);
     };
     let [from, to] = [ta, tb].map(|t| (curve.point(t) - middle.p).dot(d));
@@ -482,6 +504,63 @@ fn inward(f: &scx_brep::Face<'_>, foot: Point3, over: Vec3, slack: f64) -> Vec2 
     let [a, b] = [u.dot(x), u.dot(y)];
     let by = 4.0 * slack + gamma(8) * ((a * from.dot(x)).abs() + (b * from.dot(y)).abs());
     Vec2::new(-a * by, -b * by)
+}
+
+/// Row `PF14138`: [`inward`] on a cylinder wall `f` about the arc's own axis, for the turn of a
+/// plate's corner rounded by the plate's thickness: the rail runs along the wall's far edge, and the
+/// side of it a foot falls on is rounding, which read as an exit cut the rail off short of its end.
+/// `at` is the arc's middle and the rail's foot there. Nothing unless every edge of the wall lies at
+/// the arc's height, at the foot's or runs straight from one to the other, each to within rounding:
+/// then no part of the rail is farther from the far edge than that, and the step, a twentieth of
+/// `tol` at most, decides no more than the rounding does.
+fn inward_round(
+    body: &scx_brep::Brep,
+    f: &scx_brep::Face<'_>,
+    arc: &Circle,
+    at: [Point3; 2],
+    tol: f64,
+) -> Vec2 {
+    let Surface::Cylinder(wall) = f.surface() else {
+        return Vec2::default();
+    };
+    let (o, axis) = (wall.frame().origin(), wall.frame().z().as_vec());
+    let height = |p: Point3| (p - o).dot(axis);
+    let [near, far] = at.map(height);
+    let size = at.iter().fold(largest(o), |m: f64, p| m.max(largest(*p))) + wall.radius().mm();
+    let rounding = gamma(64) * size;
+    let by = 8.0 * rounding;
+    // a circle's points leave its height by its radius times its lean
+    let level = |c: &Circle| {
+        let lean = c.frame().z().as_vec().cross(axis).length() * c.radius().mm();
+        (lean <= rounding).then(|| height(c.frame().origin()))
+    };
+    let on = |h: f64, to: f64| (h - to).abs() <= rounding;
+    let bounded = by < 0.05 * tol
+        && level(arc).is_some_and(|h| on(h, near))
+        && f.uses().all(|u| {
+            let Some(e) = body.edge(u.record().edge) else {
+                return false;
+            };
+            match e.shape() {
+                EdgeShape::Curve { curve, .. } => match curve {
+                    Curve::Circle(c) => level(c).is_some_and(|h| on(h, near) || on(h, far)),
+                    Curve::Line(_) => [e.start(), e.end()]
+                        .map(|v| height(v.point()))
+                        .iter()
+                        .all(|&h| on(h, near) || on(h, far)),
+                    _ => false,
+                },
+                EdgeShape::Collapsed => false,
+            }
+        });
+    if bounded {
+        // the height runs down the axis on a cylinder of the other sense (an inside corner, a
+        // mirrored plate)
+        let [a, b] = [0.0, 1.0].map(|v| height(wall.point(Point2::new(0.0, v))));
+        Vec2::new(0.0, by.copysign((near - far) * (b - a)))
+    } else {
+        Vec2::default()
+    }
 }
 
 /// Row `PF6353`: the side of face `face` past each vertex of the edge, along its end faces:
