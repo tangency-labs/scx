@@ -4147,26 +4147,46 @@ fn carried_mitres(
     turns
 }
 
-/// A round of `rounds` at a vertex of `direct` ([`carried_mitres`]) where `made` reports a fill:
+/// A round of `rounds` at a vertex of `direct` ([`carried_mitres`]) where `made`, the blend's corners, has a fill:
 /// where the blend has no mitre of two nets it fills the corner, also where the mitre is asked, and
 /// the rounds met there without one (row `PF13677`).
 ///
 /// It checks no more than that. A vertex with more than two rounds' ends, or two ends of one round,
 /// is not in `direct`; a patch the blend doesn't report as a fill is not seen; and any fill at the
 /// vertex counts, whatever made it.
+///
+/// **Cost.** A unit each corner, each of `direct` and each of `rounds`, paid before they are read;
+/// nothing where `direct` is empty.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
 fn filled_mitre(
-    made: &scx_blend::Blended,
+    made: &[scx_blend::MadeCorner],
     direct: &[scx_blend::EdgeTurn],
     rounds: &[(EdgeId, FaceId)],
-) -> Option<FaceId> {
-    let filled: BTreeSet<VertexId> = made.fills().iter().map(|c| c.vertex()).collect();
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FaceId>, OffsetError> {
+    if direct.is_empty() {
+        return Ok(None);
+    }
+    let units = made.len() + direct.len() + rounds.len();
+    crate::between::read(budget, units, stop)?;
+    let filled: BTreeSet<VertexId> = made
+        .iter()
+        .filter(|c| c.is_filled())
+        .map(scx_blend::MadeCorner::vertex)
+        .collect();
     let turn = direct
         .iter()
-        .find(|t| t.vertex.is_some_and(|v| filled.contains(&v)))?;
-    rounds
-        .iter()
-        .find(|(edge, _)| *edge == turn.edge)
-        .map(|&(_, face)| face)
+        .find(|t| t.vertex.is_some_and(|v| filled.contains(&v)));
+    Ok(turn.and_then(|turn| {
+        rounds
+            .iter()
+            .find(|(edge, _)| *edge == turn.edge)
+            .map(|&(_, face)| face)
+    }))
 }
 
 /// [`charged`], the work added to `work` as well, which the report tells: once, however `f` ends.
@@ -4526,7 +4546,10 @@ fn rebuild<K>(
             },
             |m| Some(&m.done.report),
         )?;
-        if let Some(face) = filled_mitre(&made, &direct, &rounds) {
+        let filled = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            filled_mitre(&made.corners, &direct, &rounds, budget, stop)
+        })?;
+        if let Some(face) = filled {
             return Err(unsupported(face, BlendWhy::Chain));
         }
         let unasked = ends.said(&moved, &made, cx)?;
@@ -6817,5 +6840,54 @@ mod turned_over_tests {
             ),
             "{named:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod filled_mitre_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// The look is paid before it is made, all of it or nothing, and ends as what ended it. With no mitre
+    /// to look for it is free.
+    #[test]
+    fn the_look_for_a_filled_mitre_is_paid_first() {
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let doc = Document::default();
+        let b = scx_make::block(
+            &f,
+            [1.0; 3].map(Length::from_mm),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let face = b.faces().next().unwrap().id();
+        let rounds: Vec<_> = b.edges().map(|e| (e.id(), face)).collect();
+        let direct = [scx_blend::EdgeTurn::new(
+            rounds[0].0,
+            scx_blend::TurnChoice::Mitre,
+            0,
+        )];
+        let units = (rounds.len() + direct.len()) as u64;
+        let look = |direct: &[scx_blend::EdgeTurn], grant, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let found = filled_mitre(&[], direct, &rounds, &mut budget, stop);
+            (found, budget.used())
+        };
+        let go = Stop::new();
+        assert!(matches!(look(&direct, units, &go), (Ok(None), used) if used == units));
+        let short = look(&direct, units - 1, &go);
+        assert!(matches!(short.0, Err(OffsetError::Exhausted)));
+        assert!(matches!(look(&[], 0, &go), (Ok(None), 0)));
+        go.set();
+        assert!(matches!(
+            look(&direct, units, &go),
+            (Err(OffsetError::Stopped), 0)
+        ));
     }
 }

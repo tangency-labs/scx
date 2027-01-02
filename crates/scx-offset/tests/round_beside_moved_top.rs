@@ -317,3 +317,33 @@ fn a_rim_over_rounded_uprights_keeps_its_radius() {
     );
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// A round cut clean across, exact and as splines, offset under budgets that grow from nothing: each
+/// one too small ends as spent, and the first that does gives the right body. A stop set before the
+/// start ends as a stop.
+#[test]
+fn a_cut_round_out_of_work_or_stopped_says_so() {
+    let exact = block_with(&RIM[..1], ACROSS);
+    let spline = nurbs_twin_of(&exact, &whole(&exact)).unwrap().body;
+    for (name, b) in [("exact", &exact), ("spline", &spline)] {
+        let mut grant = 0_u64;
+        let made = loop {
+            match moved(b, 1.0, true, &Settings::new().with_budget(grant)) {
+                Ok(made) => break made,
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{name} {grant}: {e:?}"),
+            }
+            grant += grant / 2 + 1;
+        };
+        assert!(grant > 0, "{name}");
+        let want = one_round(ACROSS, SIZE[2] + 1.0);
+        let bad = unsound(&made, b.faces().len(), want, false);
+        assert!(bad.is_none(), "{name} {grant}: {bad:?}");
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        stop.set();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let top = face_at(b, [10.0, 15.0, SIZE[2]]);
+        let ended = offset_faces(b, &[(top, mm(1.0))], Join::Extend, cx).map(|m| m.body);
+        assert_eq!(ended.unwrap_err().kind(), ErrorKind::Cancelled, "{name}");
+    }
+}
