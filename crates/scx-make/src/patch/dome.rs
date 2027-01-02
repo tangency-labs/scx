@@ -104,6 +104,10 @@ const OUTSIDE: f64 = 1e-5;
 /// How far the dome may be from `phi`'s power inside the loop, in parts of its height, before a
 /// finer grid is tried.
 const CLOSE: f64 = 1e-4;
+/// How far a dome may be from `phi`'s power inside the loop, in parts of its height, to be this
+/// loop's dome at all. Over a strip 200 times as long as it is wide the finest grid, its cells far
+/// longer than wide, keeps to the loop and yet rises and falls along the strip, by three tenths.
+const ASTRAY: f64 = 0.1;
 /// The cosine of the sharpest turn between two steps along the control net (160 degrees) before
 /// a finer grid is tried: an offset adds to a turn.
 const SHARPEST: f64 = -0.94;
@@ -156,7 +160,8 @@ pub type LoopPointFn<'a> = dyn Fn(usize, f64) -> Option<Point3> + 'a;
 /// [`PatchRefusal::Count`] for no side or too many; [`PatchRefusal::MatchSpec`] for a crown out of
 /// range or a tolerance not positive; [`PatchRefusal::Neighbour`] for a side with a point not
 /// finite; [`PatchUnsupported::NotHeightField`] for a loop that encloses no area or crosses
-/// itself; [`PatchUnsupported::MatchShort`] for a loop no grid follows within `tol`;
+/// itself; [`PatchUnsupported::MatchShort`] for a loop no grid follows within `tol`, or
+/// whose every dome that does is more than a tenth of its height off the shape inside;
 /// [`PatchError::Exhausted`], [`PatchError::Stopped`].
 pub fn dome_loop(
     sides: usize,
@@ -187,8 +192,8 @@ pub fn dome_loop(
     let coarse = LEVELS.len() - 2;
     for (index, &level) in LEVELS.iter().enumerate() {
         let Some(made) = fit(level)? else { continue };
-        off = off.min(made.dome.deviation);
-        let keeps = made.dome.deviation <= tol;
+        off = off.min(made.short());
+        let keeps = made.stands(tol);
         if index < coarse {
             if keeps && !made.folds {
                 if made.miss <= CLOSE {
@@ -201,8 +206,8 @@ pub fn dome_loop(
         if (!keeps || (made.miss > CLOSE && made.miss <= NEARLY * CLOSE))
             && let Some(lighter) = fit(level.lighter())?
         {
-            off = off.min(lighter.dome.deviation);
-            if lighter.dome.deviation <= tol && (!keeps || lighter.miss <= CLOSE) {
+            off = off.min(lighter.short());
+            if lighter.stands(tol) && (!keeps || lighter.miss <= CLOSE) {
                 return Ok(lighter.dome);
             }
         }
@@ -213,8 +218,8 @@ pub fn dome_loop(
     if kept.is_none()
         && let Some(made) = fit(Level::new(32, 1e3).lighter())?
     {
-        off = off.min(made.dome.deviation);
-        if made.dome.deviation <= tol && !made.folds {
+        off = off.min(made.short());
+        if made.stands(tol) && !made.folds {
             kept = Some(made.dome);
         }
     }
@@ -223,6 +228,23 @@ pub fn dome_loop(
         angle: 0.0,
         curvature: 0.0,
     }))
+}
+
+impl Fit {
+    /// Whether it is this loop's dome: on the loop within `tol`, and not [`ASTRAY`] inside.
+    fn stands(&self, tol: f64) -> bool {
+        self.dome.deviation <= tol && self.miss <= ASTRAY
+    }
+
+    /// How far it falls short, for a refusal: off the loop, or off its own shape where that is
+    /// what turns it away.
+    fn short(&self) -> f64 {
+        if self.miss <= ASTRAY {
+            self.dome.deviation
+        } else {
+            self.dome.deviation.max(self.miss * self.dome.height.abs())
+        }
+    }
 }
 
 /// A dome one grid makes.

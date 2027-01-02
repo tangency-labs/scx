@@ -348,6 +348,40 @@ fn a_large_triangle_is_a_dome_at_every_turn() {
     }
 }
 
+/// Over a long strip the dome is level along the middle and `(1 - (2y / w)^2)^2` of its height across
+/// it, but near the ends. The grid has at most 128 cells along, so they get ever longer than wide:
+/// past a point the dome rises and falls along the strip, and it is refused, not handed out.
+#[test]
+fn a_strip_has_a_level_dome_or_none() {
+    for (width, close) in [(10.0, 1e-3), (4.0, 1e-3), (2.0, 2e-3), (1.0, 0.03)] {
+        let sides = polygon(&[[0.0, 0.0], [100.0, 0.0], [100.0, width], [0.0, width]]);
+        let d = dome(&sides, 1e-4, 0.1, 1).unwrap();
+        for i in 0..=20 {
+            let x = 30.0 + 2.0 * f64::from(i);
+            for y in [-0.3, -0.15, 0.0, 0.2, 0.35] {
+                let across = 1.0 - 4.0 * y * y;
+                let off = (over(&d, [x, (0.5 + y) * width]) / d.height - across * across).abs();
+                assert!(
+                    off < close,
+                    "{width} wide: {off:e} of the height off at {x}, {y}"
+                );
+            }
+        }
+    }
+    for width in [0.5, 0.2, 0.1] {
+        let sides = polygon(&[[0.0, 0.0], [100.0, 0.0], [100.0, width], [0.0, width]]);
+        let refused = dome(&sides, 1e-4, 0.1, 1).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                PatchError::Unsupported(scx_make::PatchUnsupported::MatchShort { deviation, .. })
+                    if deviation > 1e-4
+            ),
+            "{width} wide: {refused:?}"
+        );
+    }
+}
+
 /// The dome moves and scales with its loop, and runs of the loop the other way round give the
 /// same dome.
 #[test]
