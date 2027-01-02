@@ -69,6 +69,7 @@ mod ellipsoid;
 mod nested;
 mod no_length;
 mod old;
+mod short_sides;
 mod slivers;
 mod turned;
 #[cfg(test)]
@@ -118,6 +119,9 @@ struct Reading<'a> {
     poly_sides: BTreeMap<[u64; 2], u64>,
     /// The key the next new side takes.
     next_side: u64,
+    /// The shortest `POLY_LOOP` side that is no longer than the body's allowance and still a side
+    /// ([`Reading::short_sides`]). Infinite with none.
+    short_side: f64,
     /// What a face's surface is read once more on, by the limits of 0.8.0
     /// ([`other_by_0_8`], [`on_body_budget`]). `None` where nobody asks for the answer, and once the
     /// body is known to be [read since](Assembler::read_since_0_8).
@@ -1636,6 +1640,7 @@ fn run_under(
             joins: Joins::default(),
             poly_sides: BTreeMap::new(),
             next_side: past_last_entity(ex),
+            short_side: f64::INFINITY,
             by_0_8,
         };
         b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop)?;
@@ -1645,7 +1650,8 @@ fn run_under(
         // edge is long, and the edge would be taken for no edge (PF2030). Another kind it is
         // only within the zone (#4145); 0.8.0 knew the one limit.
         let zone = cx.doc.resolution().zone().mm();
-        let within = feature_reach(b.asm.allowance(), b.shortest_edge(body), zone);
+        let shortest = b.shortest_edge(body).min(b.short_side);
+        let within = feature_reach(b.asm.allowance(), shortest, zone);
         let accuracy = Accuracy::new(Length::from_mm(within)).ok_or(BuildError::Pending {
             entity: body.entity,
             waits: Waits::OtherSurface,
@@ -2413,6 +2419,9 @@ struct Joins {
     /// Whether the faces joined to each loop asked about leave no border, by the loop's place in
     /// the body's ([`slivers::FileFaces`]).
     closed: BTreeMap<usize, bool>,
+    /// The `CARTESIAN_POINT`s at the ends of `POLY_LOOP` sides thinner than the resolution, each
+    /// with the one whose corner it is ([`Reading::short_sides`]).
+    corners: BTreeMap<u64, u64>,
     /// What was joined, in the body's order.
     notes: Vec<Note>,
 }
@@ -2532,6 +2541,9 @@ impl Reading<'_> {
     ///   starts, at a side of the face's B-spline surface that is one point by its control
     ///   points ([`Reading::pole_joints`], [`Note::JoinedAtPole`], PF3204).
     ///
+    /// - The two points of a `POLY_LOOP` side thinner than the resolution ([`Reading::short_sides`],
+    ///   #4849).
+    ///
     /// Nothing else is joined: two vertices at one point that no edge closes on stay two (R3).
     /// An edge whose length the budget leaves unsettled, or whose curve or feet cannot be
     /// read here, is left to the build.
@@ -2599,6 +2611,7 @@ impl Reading<'_> {
         self.no_length(body);
         if !body.source.is_as_in_0_8() {
             self.rounds(&edges, budget, stop)?;
+            self.short_sides(body, budget, stop)?;
         }
         for n in self.joins.notes.clone() {
             self.asm.note(n);
@@ -3127,12 +3140,16 @@ impl Reading<'_> {
     /// written twice in a row once, and a last point that is the first left out (the pin's
     /// `Builder::poly_loop`). Each point is a vertex and each side an edge, shared with every
     /// other loop that has the same two points, as the faces of a `FACETED_BREP` share them;
-    /// a side runs from its point of the lower id. With the uses, each use's key.
+    /// a side runs from its point of the lower id. Points that a side thinner than the resolution
+    /// joins are one ([`Reading::short_sides`]). With the uses, each use's key.
+    ///
+    /// The accuracy the file states takes no side out: it says how far a point may be off (#4849).
+    /// 0.8.0 refused a side no longer than that, as the pin does.
     ///
     /// # Errors
     ///
     /// [`BuildError::Degenerate`] naming the loop for one of fewer than three points or with a
-    /// side no longer than the body's allowance (the pin refuses both); the point reads'.
+    /// side thinner than the resolution that is left; the point reads'.
     fn poly_loop(
         &mut self,
         lid: u64,
@@ -3140,6 +3157,12 @@ impl Reading<'_> {
         rec: &mut geom::Recognize<'_>,
     ) -> Result<KeyedUses> {
         let mut pts = refs(lid, params, 1)?;
+        if !self.joins.corners.is_empty() {
+            self.asm.read_since_0_8();
+            for p in &mut pts {
+                *p = self.joins.corners.get(p).copied().unwrap_or(*p);
+            }
+        }
         pts.dedup();
         if pts.len() > 1 && pts.first() == pts.last() {
             pts.pop();
@@ -3169,8 +3192,14 @@ impl Reading<'_> {
                 e
             } else {
                 let (start, end) = (self.point_vertex(pair[0])?, self.point_vertex(pair[1])?);
-                if (end.point() - start.point()).length() <= self.asm.allowance() {
+                let (from, to) = (start.point(), end.point());
+                let within = (to - from).length() <= self.asm.allowance();
+                let old = self.body.source.is_as_in_0_8();
+                if if old { within } else { self.is_thin(from, to) } {
                     return Err(BuildError::Degenerate { edge: lid });
+                }
+                if within {
+                    self.asm.read_since_0_8();
                 }
                 let line = Line::through(start.point(), end.point()).map_err(|e| {
                     BuildError::Geometry {

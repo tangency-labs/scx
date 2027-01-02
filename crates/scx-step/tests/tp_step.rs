@@ -3085,10 +3085,11 @@ fn poly_loops_with_repeated_points_or_turned_bounds_are_their_polygons() {
     near(vol(&b), 1000.0);
 }
 
-/// A `POLY_LOOP` of fewer than three points, or with a side no longer than the file's
-/// uncertainty, bounds no polygon: the body is refused naming the loop (the pin refuses both).
+/// A `POLY_LOOP` of fewer than three points bounds no polygon: the body is refused naming the loop
+/// (as the pin does). One with a side thinner than the resolution is the polygon without it, the
+/// triangle here, and the side is noted with the loop's name (#4849).
 #[test]
-fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
+fn a_poly_loop_of_two_points_is_refused_and_a_side_of_no_length_left_out() {
     for second in [None, Some([1e-9, 0.0, 0.0])] {
         let mut w = W::default();
         let a = w.pt([0.0; 3]);
@@ -3109,10 +3110,27 @@ fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
         );
         let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
         let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-        let e = try_built(&w.file(&[model])).unwrap_err();
+        let made = try_built(&w.file(&[model]));
+        if second.is_none() {
+            let e = made.unwrap_err();
+            assert!(
+                matches!(e, BuildError::Degenerate { edge } if edge == l),
+                "{e:?}"
+            );
+            continue;
+        }
+        let b = made.unwrap();
+        assert_eq!(
+            (b.body.edges().len(), b.body.vertices().len()),
+            (3, 3),
+            "{:?}",
+            b.notes
+        );
         assert!(
-            matches!(e, BuildError::Degenerate { edge } if edge == l),
-            "{second:?}: {e:?}"
+            matches!(*b.notes, [Note::EdgeCollapsed { edge, vertices }]
+                if edge == l && vertices == [ids[0], ids[3]]),
+            "{:?}",
+            b.notes
         );
     }
 }
