@@ -200,6 +200,7 @@ mod screw;
 mod screw_corner;
 mod screw_cross;
 mod screw_ends;
+mod screw_gap;
 mod screw_meridian;
 mod screw_plane;
 mod screw_touch;
@@ -325,6 +326,12 @@ pub struct IntersectionCurve {
     /// PF8537). It says nothing of a pcurve, which may part from the curve along
     /// the surface.
     pub on_surfaces: Option<Length>,
+    /// How far the curve's points stand at most from the true branch they are on, where the closed
+    /// form proves that apart from a distance to the surfaces alone: every true common point over the
+    /// curve's turn is this near a point of the curve. It grows as the surfaces' angle falls, so it may
+    /// be many times [`on_surfaces`](Self::on_surfaces). Given for a plane's section of a screw-swept
+    /// line; `None` elsewhere, which says nothing.
+    pub to_branch: Option<Length>,
     /// The curve's pcurves where the closed form knows them, in the first and the second
     /// surface's uv (the order the pair was asked in): a plane against a screw-swept line
     /// wall gives both (PF1577). `None` where the closed form gives none: the caller fits one.
@@ -353,7 +360,19 @@ impl IntersectionCurve {
             contact,
             near: Length::ZERO,
             on_surfaces: None,
+            to_branch: None,
             pcurves: [None, None],
+        }
+    }
+
+    /// The curve over `span`, crossing, proved within `off` mm of both surfaces and no more: where
+    /// the true branch runs is not known ([`near`](Self::near)).
+    pub(crate) fn beside(curve: Curve, span: Extent1d, off: f64) -> Self {
+        let off = Length::from_mm(off);
+        Self {
+            near: off,
+            on_surfaces: Some(off),
+            ..Self::new(curve, span, Contact::Transversal)
         }
     }
 }
@@ -1955,6 +1974,8 @@ mod screw_cross_tests;
 mod screw_meridian_tests;
 #[cfg(test)]
 mod screw_plane_tests;
+#[cfg(test)]
+mod screw_rows_tests;
 #[cfg(test)]
 mod screw_touch_tests;
 #[cfg(test)]

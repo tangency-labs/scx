@@ -3122,6 +3122,7 @@ fn straight(p: [f64; 3], q: [f64; 3], contact: Contact) -> IntersectionCurve {
         contact,
         near: mm(0.0),
         on_surfaces: None,
+        to_branch: None,
         pcurves: [None, None],
     }
 }
