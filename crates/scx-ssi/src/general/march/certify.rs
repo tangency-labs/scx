@@ -28,7 +28,8 @@ pub(super) const RESIDUAL: f64 = 1.0;
 pub(super) const DISTANCE: f64 = 4.0;
 
 /// From this many splits, a span keeps the looser bound it has: the Krawczyk test's, or
-/// its distance to a node (module docs), or one looser than the caller's aim.
+/// its distance to a node (module docs), or one looser than the caller's aim. Only a caller's
+/// need ([`March::need`]) splits a span on past it.
 const NODE_DEPTH: u32 = 6;
 
 /// The work [`March::certify`] spends on `spans` spans that each split to [`NODE_DEPTH`],
@@ -43,6 +44,27 @@ pub(super) const fn refine_work(spans: u64) -> u64 {
         .saturating_mul(3 * leaves - 2)
         .saturating_add(NODE_DEPTH as u64 + 2)
 }
+
+/// The splits past [`NODE_DEPTH`] that [`March::certify`] may make on `spans` spans for the
+/// caller's need ([`March::need`]), and the work they cost: a split solves one vertex and
+/// tests two spans, each pass past that depth costs one unit, and the least bound the run can
+/// have reads each vertex once ([`March::least`]). As much again as the splits
+/// to [`NODE_DEPTH`]: at a near-tangent place a few spans of a thousand need them (#1968: 11 of
+/// 1,428). Counted apart from the budget, so a run whose splits do not help keeps the bounds it has.
+pub(super) const fn deep_work(spans: u64) -> (u64, u64) {
+    let splits = spans.saturating_mul(1 << NODE_DEPTH);
+    (
+        splits,
+        splits
+            .saturating_mul(4)
+            .saturating_add(MAX_DEPTH as u64 + 1),
+    )
+}
+
+/// A split past [`NODE_DEPTH`] for the caller's need goes on only while it gains: a span whose
+/// bound is more than this share of its parent's is bounded by what no split shrinks (its
+/// vertices' own errors over the crossing angle), and keeps it.
+const GAIN: f64 = 0.9;
 
 /// No span is split more often than this (the resolution stops it first on any sane
 /// curve).
@@ -1052,6 +1074,9 @@ enum Verdict {
         k: usize,
         axis: usize,
     },
+    /// Split at the middle past [`NODE_DEPTH`] for the caller's need ([`March::need`]), `Proved`
+    /// the bound to keep where the split fails or the run's deeper splits are spent.
+    Deeper(Proved),
     /// Split at the middle; `conceded`, the looser bound to keep should the split fail;
     /// `stuck`, the span lies no nearer a node than its length and the test ran but did not
     /// close: split once more, its halves then keep the bound by the node.
@@ -1077,6 +1102,9 @@ struct Span {
     /// lines), one bit per end and line family ([`Span::snap`]).
     snapped: u8,
     proved: Option<Proved>,
+    /// The bound its parent had where that was split past [`NODE_DEPTH`] for the caller's need
+    /// ([`March::need`]); infinite where it was not.
+    parent: f64,
 }
 
 impl Span {
@@ -1186,12 +1214,15 @@ impl March<'_, '_> {
                 stuck: false,
                 snapped: 0,
                 proved: None,
+                parent: f64::INFINITY,
             };
             vs.len().saturating_sub(1)
         ];
         // The velocities vertices had before `limit` cut them (`Vert::limited`); a cut an
         // earlier `certify` made has no entry here and stays.
         let mut uncut = Vec::new();
+        // The least bound the run can have ([`Self::least`]), once a span asks for it.
+        let mut least: Option<f64> = None;
         for v in &mut vs {
             v.limited = None;
         }
@@ -1228,8 +1259,30 @@ impl March<'_, '_> {
                 // The span reads its end `b` with the tangent it arrives with.
                 let b_in = b.arriving();
                 let at = Hermite::new(a.p, a.t, b.p, b_in.t).point(0.5);
-                match self.span(&a, &b_in, s, &nodes) {
-                    Verdict::Proved(p) => out_s.push(Span {
+                let mut verdict = self.span(&a, &b_in, s, &nodes);
+                let mut parent = f64::INFINITY;
+                if let Verdict::Deeper(p) = verdict {
+                    // The run claims its loosest span's bound, so none needs one under the
+                    // least the test can prove at the run's worst vertex.
+                    // perf: read once a run, and only for one with a span past the need.
+                    let least = match least {
+                        Some(l) => l,
+                        None => *least.insert(self.least(&vs)?),
+                    };
+                    let left = self.deeper.checked_sub(1).filter(|_| p.dist > least);
+                    verdict = if let Some(left) = left {
+                        self.deeper = left;
+                        parent = p.dist;
+                        Verdict::Split {
+                            conceded: Some(p),
+                            stuck: false,
+                        }
+                    } else {
+                        Verdict::Proved(p)
+                    };
+                }
+                match verdict {
+                    Verdict::Proved(p) | Verdict::Deeper(p) => out_s.push(Span {
                         proved: Some(p),
                         ..*s
                     }),
@@ -1587,6 +1640,7 @@ impl March<'_, '_> {
                         let deeper = Span {
                             depth: s.depth + 1,
                             stuck,
+                            parent,
                             ..s.fresh()
                         };
                         // A span on to a stated end is not split: a vertex inside the end's disc
@@ -2383,6 +2437,22 @@ impl March<'_, '_> {
                 stuck: false,
             };
         }
+        // A span away from the nodes that the test proved, but past what the caller needs of the
+        // run, is split on past `NODE_DEPTH` while that gains (#1968): beside a near-tangent
+        // place a few short spans kept a loose bound there, and the whole run was refused for
+        // them. It stops where a split gains nothing, and in `certify` at the least distance the
+        // test can prove over the run and where the run's deeper splits are spent.
+        // perf: only the spans past the need pay it, and only under a caller that states one.
+        if late
+            && k.is_some()
+            && self
+                .need
+                .is_some_and(|need| up(dist + up(gamma(64) * reach)) > need)
+            && dist <= GAIN * s.parent
+            && let Some(p) = conceded
+        {
+            return Verdict::Deeper(p);
+        }
         if late
             && (k.is_some() || direct <= near || (stuck && !retry))
             && let Some(p) = conceded
@@ -2393,6 +2463,23 @@ impl March<'_, '_> {
             conceded,
             stuck: retry,
         }
+    }
+
+    /// The greatest [`point_floor`] over the vertices `vs`: the least distance to the
+    /// intersection the test can prove of a run through them all. 0 where a side has no NURBS
+    /// form or no vertex gives a floor. One unit a vertex.
+    fn least(&mut self, vs: &[Vert]) -> Result<f64, SsiError> {
+        let mut least = 0.0_f64;
+        for v in vs {
+            self.budget.charge(1)?;
+            self.stop.check()?;
+            if let (Some(na), Some(nb)) = (&self.side(0).n, &self.side(1).n)
+                && let Some(d) = point_floor([na, nb], v.uv)
+            {
+                least = least.max(d);
+            }
+        }
+        Ok(least)
     }
 
     /// The sampled arm of `DecisionSite::MarchCert` for the span from `a` to `b` (its cubic
@@ -4560,6 +4647,7 @@ mod tests {
             stuck: false,
             snapped: 0,
             proved: None,
+            parent: f64::INFINITY,
         };
         let mut uncut = Vec::new();
         let cut = m.limit(&mut vs, &[span], false, &mut uncut);
@@ -4610,6 +4698,7 @@ mod tests {
             stuck: false,
             snapped: 0,
             proved: None,
+            parent: f64::INFINITY,
         };
         let mut uncut = Vec::new();
         let cut = m.limit(&mut vs, &[span], false, &mut uncut);
@@ -5224,6 +5313,7 @@ mod tests {
             stuck: false,
             snapped: 0,
             proved: None,
+            parent: f64::INFINITY,
         };
         let len = (v1.p - v0.p).length();
         for (e, conceded) in [(0.6 * len, true), (0.4 * len, false)] {
@@ -5342,6 +5432,7 @@ mod tests {
             stuck: false,
             snapped: 0,
             proved: None,
+            parent: f64::INFINITY,
         };
         let mut cur = s;
         let mut taken = 0;

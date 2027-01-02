@@ -103,19 +103,20 @@ fn a_run_whose_every_point_is_kept_is_proved_within_its_share() {
     let ([ball, rod], pts) = arc(n);
     let [eb, er] = extents(&pts);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let b = through(
+    let (b, _) = through(
         [&ball, &rod],
         [&eb, &er],
         &pts,
         false,
         tol,
         1e-8,
+        Some(1e-5),
         Rule::CERTIFIED,
         &mut budget,
         &stop,
     )
-    .unwrap()
-    .expect("the run is proved within its share");
+    .unwrap();
+    let b = b.expect("the run is proved within its share");
     // More than the old share of two units a point: every point was kept.
     assert!(budget.used() > 2 * n as u64 + 64, "used {}", budget.used());
     let CurveBound::ToIntersection(l) = b.certificate.curve else {

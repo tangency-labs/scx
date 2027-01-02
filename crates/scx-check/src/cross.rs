@@ -7489,7 +7489,13 @@ fn followed_at(
 /// piece and `|g| <= max(|g(a)|, |g(b)|) + (b - a)^2 / 8 sup |g''|`, with `g'' = c'' - s'^2
 /// on''` from both curves' derivative enclosures over the piece (their centres cancel where
 /// the curves run together). A piece left above `tol` is halved, up to [`FOLLOW_SPLITS`]
-/// times; one still above it is a run (adjacent ones joined).
+/// times; one still above it is a run (adjacent ones joined). One with both ends further
+/// than `tol` from their points of `on` is a run at once (#1968): no halving lowers the bound at
+/// either end below that end's gap.
+///
+/// A run says only that the samples leave the distance open there, and no distance is read from
+/// it: [`followed_at`] asks the certified one-sided distance over it whether it passes `tol`.
+/// That answer too is "past `tol`, by at least this much", not the greatest distance.
 ///
 /// On a closed NURBS `on` (`closed`) the feet are unwrapped past its domain's ends
 /// ([`followed_at`]): each interval is cut where its `s` passes an end, and each part moved
@@ -7682,7 +7688,7 @@ impl Follow<'_> {
 
     /// The piece from `(ta, sa)` to `(tb, sb)`, `s` linear over it: cut at `on`'s knots,
     /// bounded (also trying a quadratic correspondence), and halved while its bound is above
-    /// `tol`; what stays above it is a run.
+    /// `tol`; what stays above it is a run, and so at once is a piece with both ends above it.
     ///
     /// The pieces wait on a stack, each with its halving depth, the left one on top, so the
     /// runs are met (and [`join`]ed) in order of `t`. Neither the knot cuts (one per knot of
@@ -7740,7 +7746,18 @@ impl Follow<'_> {
                     continue;
                 }
             }
-            let ends = self.gap(ta, sa).max(self.gap(tb, sb));
+            let (near, far) = (self.gap(ta, sa), self.gap(tb, sb));
+            // Past the allowance at both ends: however often the piece is halved, the parts at
+            // its ends stay runs. With one such end the halving goes on, and finds where along
+            // the piece the run begins, one piece a halving.
+            // perf: over dense curves apart by more than `tol`, one piece a knot span in place of
+            // up to `2^(FOLLOW_SPLITS + 1)`; the certified distance is asked over a run no
+            // longer than the stretch between two points past `tol`.
+            if near > self.tol && far > self.tol {
+                join(runs, ta, tb);
+                continue;
+            }
+            let ends = near.max(far);
             if ends <= self.tol
                 && fitted::bound(self.c, self.on, (ta, sa), (tb, sb)).is_some_and(|u| u <= self.tol)
             {
@@ -12819,6 +12836,64 @@ mod tests {
         let (mut budget, stop) = (Budget::new(2 * SPANS as u64), Stop::new());
         let runs = unbounded(&c, &on, &pairs, false, TOL, &mut budget, &stop);
         assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
+    }
+
+    /// A line followed by a knot-dense copy of it, off to its side by a hundred times the
+    /// allowance at every knot but the nine samples' (#1968): a piece past the
+    /// allowance at both ends is a run at once, one beside a sample is halved only towards its
+    /// good end, so all of it takes three units a knot span, and the line is still found not
+    /// to follow the copy. Halved [`FOLLOW_SPLITS`] times, a piece cost up to 8,191 units and
+    /// came out a run all the same. Off at one knot alone, only the pieces beside it hold a run,
+    /// and that too is found.
+    #[test]
+    fn a_piece_past_the_allowance_at_both_ends_is_a_run_at_once() {
+        const SPANS: usize = 512;
+        const TOL: f64 = 1e-7;
+        let c = dense_line(1);
+        let copy = |off: &dyn Fn(usize) -> bool| {
+            let mut knots = vec![0.0; 2];
+            knots.extend((1..SPANS).map(|i| i as f64 / SPANS as f64));
+            knots.extend([1.0; 2]);
+            let pts = (0..=SPANS)
+                .map(|i| {
+                    let side = if off(i) { 100.0 * TOL } else { 0.0 };
+                    [8.0 * i as f64 / SPANS as f64, side, 0.0]
+                })
+                .collect();
+            let k = KnotVector::new(1, knots).unwrap();
+            Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into())
+        };
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|s| (s, s))
+            .collect();
+        let sampled = |i: usize| i.is_multiple_of(SPANS / (FOLLOW_SAMPLES - 1));
+        let one = SPANS / 2 + 3;
+        // The copy is within the allowance only a hundredth of a knot span from a good knot.
+        let h = 1.0 / SPANS as f64;
+        let step = SPANS / (FOLLOW_SAMPLES - 1);
+        let between: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES - 1)
+            .map(|i| ((i * step) as f64 * h, ((i + 1) * step) as f64 * h))
+            .collect();
+        let beside = vec![((one - 1) as f64 * h, (one + 1) as f64 * h)];
+        for (on, want) in [
+            (copy(&|i| !sampled(i)), between),
+            (copy(&|i| i == one), beside),
+        ] {
+            let (mut budget, stop) = (Budget::new(3 * SPANS as u64), Stop::new());
+            let runs = unbounded(&c, &on, &pairs, false, TOL, &mut budget, &stop).unwrap();
+            assert_eq!(runs.len(), want.len(), "{runs:?}");
+            for (r, w) in runs.iter().zip(&want) {
+                // No more than the stretch past the allowance and one last halving beside it.
+                assert!(
+                    w.0 < r.0 && r.0 <= w.0 + 0.0101 * h && w.1 - 0.0101 * h <= r.1 && r.1 < w.1,
+                    "{r:?} against {w:?}"
+                );
+            }
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let follows = followed(&c, (0.0, 1.0), &on, None, TOL, &mut budget, &stop).unwrap();
+            assert!(follows.is_none(), "{follows:?}");
+        }
     }
 
     /// What of `c` follows none of `rim`.
