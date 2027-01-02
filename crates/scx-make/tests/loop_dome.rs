@@ -370,7 +370,8 @@ fn a_strip_has_a_level_dome_or_none() {
             }
         }
     }
-    for width in [0.5, 0.2, 0.1] {
+    // 0.64 wide, the dome is a tenth off only once it is brought to its height.
+    for width in [0.64, 0.5, 0.2, 0.1] {
         let sides = polygon(&[[0.0, 0.0], [100.0, 0.0], [100.0, width], [0.0, width]]);
         let refused = dome(&sides, 1e-4, 0.1, 1).unwrap_err();
         assert!(
