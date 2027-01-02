@@ -11502,3 +11502,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (b30d8bc706, run): 8420.165333, which is the first flat alone. Its round of 3 there is right, 8396.100133. With both flats cut up to their common line beforehand, it refuses the round and the chamfer (`TooLarge`).
 - scx: the truth in each of these, proved and sampled, Full clean. Until PF14242 it gave one flat's answer for the round too.
 - Row: PF14242. Evidence: scx-blend `tests/two_flats_at_inner_corner.rs`.
+
+### `a-foot-round-cut-off-from-its-plate-refused`
+
+**A plate isn't moved where a slot has cut a piece of the round at an upright's foot off from it.**
+
+- Input: a floor at z = 10 with a wall behind it from y = 20, the foot rounded by 2, a groove from y = 15 to 18.7 along it; the floor moved up or down.
+- Truth: the part drawn with the floor at its new place, by the same steps.
+- solidcore (read in the pin's source, not run on this part): `fillet_cut_free` tells the piece and the face isn't moved with its rounds; its own test of a move in expects a refusal.
+- scx (PF14243): builds it, the volume of the part drawn anew, Full clean. Until #4947 it left the round behind without a word.
+- Row: none. Evidence: scx-offset `tests/loose_foot_piece.rs`.

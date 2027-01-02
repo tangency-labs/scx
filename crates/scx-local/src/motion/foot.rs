@@ -18,6 +18,8 @@
 //!   between two walls, and is met as before. One that runs into a round bent the other way is
 //!   [`super::s_foot`]'s.
 //!
+//! A piece of such a round that a cut has parted from the flat goes along as well ([`loose`]).
+//!
 //! What a round runs into goes along too where it is tangent to it and the map would move it off
 //! its own surface: the ball in a corner, the round of the next edge.
 //!
@@ -31,6 +33,8 @@
 //! Where no one translation does it (walls that lean differently on both sides of the face, a wall
 //! that is a cone or a ball), the round would have to be rolled again, which this crate does not do:
 //! [`MoveRefusal::TouchesBlend`](super::MoveRefusal::TouchesBlend) names it.
+
+mod loose;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -46,7 +50,7 @@ use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Surface, same_surface};
 
 use super::TANGENT_ANGLE;
 use super::unread::pay;
@@ -119,31 +123,16 @@ pub(super) fn foot(
             }
         }
     }
-    if beside.is_empty() {
+    let near = loose::near(body, moved, budget, cx.stop)?;
+    if beside.is_empty() && near.is_empty() {
         return Ok(None);
     }
     // The wall a round rests on may be a net too, beside a moved plane that is none.
     let mut nets: BTreeSet<FaceId> = beside.keys().flat_map(|&(m, r)| [m, r]).collect();
     nets.retain(|&f| net(f));
-    let curved: BTreeSet<FaceId> = beside.keys().map(|k| k.1).filter(|&r| !flat(r)).collect();
-    for r in curved {
-        for u in body.face(r).ok_or_else(|| absent(r.into()))?.uses() {
-            pay(budget, cx.stop)?;
-            let across = fins(&u.edge(), budget, cx.stop)?;
-            nets.extend(across.into_iter().filter(|&f| net(f)));
-        }
-    }
-    // A round about an axis is a torus, which only the reading for rounds writes as one (#3891).
-    let read = if nets.is_empty() {
-        None
-    } else {
-        with_rounds(body, &nets, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(
-            |e| match e {
-                BooleanError::Cancelled => LocalError::Stopped,
-                e => LocalError::Boolean(e),
-            },
-        )?
-    };
+    let mut curved: BTreeSet<FaceId> = beside.keys().map(|k| k.1).filter(|&r| !flat(r)).collect();
+    curved.extend(&near);
+    let read = on_rounds(body, moved, (curved, nets), budget, cx)?;
     let mut at = Reading::new(read.as_ref().unwrap_or(body), budget, cx);
     let zone = body.resolution().zone().mm();
 
@@ -178,8 +167,32 @@ pub(super) fn foot(
         resting.extend(across.stay);
         rounds.insert(r);
     }
+    let mut alone = BTreeSet::new();
+    for l in loose::loose(&mut at, moved, &near)? {
+        let (m, r) = (l.on, l.round);
+        let (Surface::Plane(p), Some(out)) = (at.surface(m)?, out_side(at.body, m)?) else {
+            continue;
+        };
+        let n = p.frame().z().as_vec() * out;
+        if goes(n, t).mag() <= zone {
+            continue;
+        }
+        rounds.insert(r);
+        slides = slides && l.told;
+        if let Some(across) = at.walls(r, m, n, moved)? {
+            slides = slides && across.shown && !across.rolled;
+            asks.walls.extend(across.slid);
+            resting.extend(across.stay);
+        } else {
+            alone.insert(r);
+        }
+    }
     if rounds.is_empty() {
         return Ok(None);
+    }
+    // A piece that has lost its wall too is a round's where the rest of the same round goes.
+    for &r in &alone {
+        slides = slides && at.goes_on(r, &rounds, &alone)?;
     }
     for &m in moved {
         pay(at.budget, cx.stop)?;
@@ -200,6 +213,58 @@ pub(super) fn foot(
         slid: by.zip(still).map(|(by, still)| Slid { still, by }),
         read,
     }))
+}
+
+/// `body` with the nets `nets`, those of `curved` and those beside them read as the surfaces they are, and the nets
+/// among `moved` with them; `None` where there are none, or none is read.
+fn on_rounds(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    (curved, mut nets): (BTreeSet<FaceId>, BTreeSet<FaceId>),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, LocalError> {
+    let net = |f: FaceId| matches!(kind(body, f), Some(Surface::Nurbs(_)));
+    if !curved.is_empty() {
+        nets.extend(moved.iter().copied().filter(|&m| net(m)));
+    }
+    for r in curved {
+        for u in body.face(r).ok_or_else(|| absent(r.into()))?.uses() {
+            pay(budget, cx.stop)?;
+            let across = fins(&u.edge(), budget, cx.stop)?;
+            nets.extend(across.into_iter().filter(|&f| net(f)));
+        }
+    }
+    if nets.is_empty() {
+        return Ok(None);
+    }
+    // A round about an axis is a torus, which only the reading for rounds writes as one (#3891).
+    with_rounds(body, &nets, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| match e {
+        BooleanError::Cancelled => LocalError::Stopped,
+        e => LocalError::Boolean(e),
+    })
+}
+
+/// The pieces of round that a cut has parted from the flats among `moved` ([`loose`]), whether or not they can
+/// go with them.
+///
+/// # Errors
+///
+/// As [`foot`].
+pub(super) fn parted(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<FaceId>, LocalError> {
+    let near = loose::near(body, moved, budget, cx.stop)?;
+    if near.is_empty() {
+        return Ok(near);
+    }
+    let read = on_rounds(body, moved, (near.clone(), BTreeSet::new()), budget, cx)?;
+    let mut at = Reading::new(read.as_ref().unwrap_or(body), budget, cx);
+    let found = loose::loose(&mut at, moved, &near)?;
+    Ok(found.into_iter().map(|l| l.round).collect())
 }
 
 /// Whether each of `rounds`, tangent to one of the flats `moved`, rises from it on its outer side: it stands in
@@ -632,6 +697,26 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
             }
         }
         Ok((across.shown || open).then_some(across))
+    }
+
+    /// Whether `r` lies on the tube of one of `rounds` that is none of `alone`.
+    fn goes_on(
+        &mut self,
+        r: FaceId,
+        rounds: &BTreeSet<FaceId>,
+        alone: &BTreeSet<FaceId>,
+    ) -> Result<bool, LocalError> {
+        let Some(over) = self.body.bounding_box() else {
+            return Ok(false);
+        };
+        for &g in rounds {
+            pay(self.budget, self.cx.stop)?;
+            let res = self.body.resolution();
+            if !alone.contains(&g) && same_surface(self.surface(r)?, self.surface(g)?, &over, res) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Adds to `rounds`, moved by `by`, what they run into. Gives the faces beside them, across an edge or

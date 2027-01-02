@@ -210,8 +210,9 @@ fn closing_the_wall_reports_its_distance_and_work() {
             .unwrap();
             assert!(budget.used() >= 12);
             if asks.len() == 1 {
-                // 42 of the 54 read whether the bore stops at an end, on the edges of the plates beside it.
-                assert_eq!(done.report.work, deleted.report.work + 54);
+                // 42 of the 55 read whether the bore stops at an end, on the edges of the plates beside it; one is
+                // the pick, no flat that a piece of round could be cut off from (#4947).
+                assert_eq!(done.report.work, deleted.report.work + 55);
             }
             let mut events = done
                 .report

@@ -53283,10 +53283,10 @@ solidcore::offset::offset_executive::p2::shell_completed	solidcore-offset	offset
 solidcore::offset::offset_executive::p2::shell_as_it_stands	solidcore-offset	offset/offset_executive/p2.rs	6602	37	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #42618
 solidcore::offset::offset_executive::p2::remove_every_face	solidcore-offset	offset/offset_executive/p2.rs	7217	5	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #39772
 solidcore::offset::offset_faces::slide::slide_with_fillets	solidcore-offset	offset/offset_faces/slide.rs	100	49	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #43159
-solidcore::offset::offset_faces::slide::fillet_cut_free	solidcore-offset	offset/offset_faces/slide.rs	264	27	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #43159
-solidcore::offset::offset_faces::slide::touches_from_above	solidcore-offset	offset/offset_faces/slide.rs	299	29	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #43159
-solidcore::offset::offset_faces::slide::crosses_its_contact	solidcore-offset	offset/offset_faces/slide.rs	339	59	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #43159
-solidcore::offset::offset_faces::slide::on_the_plane	solidcore-offset	offset/offset_faces/slide.rs	405	29	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #43159
+solidcore::offset::offset_faces::slide::fillet_cut_free	solidcore-offset	offset/offset_faces/slide.rs	264	27	offset	partial	scx_local::motion::foot::loose::loose	JUDGED	PI-ledger	PF14243 (#4947): the reading of a round cut off from its plate; where the pin takes no round along scx slides the piece along its wall
+solidcore::offset::offset_faces::slide::touches_from_above	solidcore-offset	offset/offset_faces/slide.rs	299	29	offset	replaced	scx_local::motion::foot::loose::piece	JUDGED	PI-ledger	PF14243 (#4947): read on the tube itself and the region outside it
+solidcore::offset::offset_faces::slide::crosses_its_contact	solidcore-offset	offset/offset_faces/slide.rs	339	59	offset	replaced	scx_local::motion::foot::loose::piece	JUDGED	PI-ledger	PF14243 (#4947): one side of the contact line, read at ends and middles of edges
+solidcore::offset::offset_faces::slide::on_the_plane	solidcore-offset	offset/offset_faces/slide.rs	405	29	offset	replaced	scx_local::motion::foot::loose::piece	JUDGED	PI-ledger	PF14243 (#4947): no edge of the piece on a face at that level
 solidcore::offset::offset_faces::held_setback	solidcore-offset	offset/offset_faces.rs	871	11	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #43220
 solidcore::offset::offset_faces::held_chamfer	solidcore-offset	offset/offset_faces.rs	892	55	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #43070 #43220
 solidcore::offset::offset_faces::chamfers_ending_on	solidcore-offset	offset/offset_faces.rs	956	40	offset	unmapped			PI-ledger	new at pin 1cc827a823 (repin-c44): #43220

@@ -506,7 +506,13 @@ fn no_offset_reports_more_work_than_its_limit() {
         let look = if entry == "move" { 14 } else { 4 };
         // The reading of the ends that the flat goes past (D211).
         let ends = if name == "pocket past a bore" { 31 } else { 52 };
-        (name, entry, work + shelf + look + ends, extra)
+        // The look for a piece of round cut off from the flat (#4947): the pick, each face, and the bore once more.
+        let parted = match name {
+            "slot" => 11,
+            "pocket past a bore" => 14,
+            _ => 13,
+        };
+        (name, entry, work + shelf + look + ends + parted, extra)
     });
     assert_eq!(costs, pinned);
 }

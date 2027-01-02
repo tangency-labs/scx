@@ -998,8 +998,9 @@ fn a_support_pays_for_the_box_it_is_judged_on() {
     let least = uses + b.edges().len() + b.vertices().len();
     let (replace, direct) = (work(Way::Replace), work(Way::Direct));
     // the move alone looks for rounds in an S beside the end: the pick, and each use of it twice (#3771); and for
-    // a short wall on nets there: the pick and each use once more (#3892)
-    let look = 2 + 3 * b.face(end(&b)).unwrap().uses().count();
+    // a short wall on nets there: the pick and each use once more (#3892); and for a piece of round cut off from it:
+    // the pick and each face, none of them curved (#4947)
+    let look = 3 + 3 * b.face(end(&b)).unwrap().uses().count() + b.faces().len();
     assert!(
         replace + look as u64 >= direct + least as u64,
         "{replace} {direct} {least} {look}"

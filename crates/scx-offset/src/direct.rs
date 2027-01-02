@@ -482,6 +482,14 @@ fn edit(
             return Ok(followed(done.kind()));
         }
         let mut budget = cx.budget();
+        // A piece of a foot round that a cut has parted from the face is found by no reading of its outline.
+        if let Request::Motion(by) = request
+            && let Some(done) = cx.metered(&mut budget, |cx| {
+                scx_local::move_faces_with_parted(body, faces, by, cx).map_err(OffsetError::of_step)
+            })?
+        {
+            return Ok(done);
+        }
         let aside = cx.metered(&mut budget, |cx| {
             crate::blends::Aside::off(body, faces, &[], cx)
         })?;
