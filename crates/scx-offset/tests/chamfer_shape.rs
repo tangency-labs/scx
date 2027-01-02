@@ -649,6 +649,78 @@ fn each_piece_of_a_split_strip_says_the_same() {
     assert_eq!((one.strip.len(), one.width), (2, two.width));
 }
 
+/// A strip cut by 1.5 whose two pieces lie on one net says the same whichever piece is asked, and so does its mirror
+/// image: with a bulge on the one piece and a far smaller one, or none, on the other, and with neither. The greater bulge
+/// lies between two of the places that are read, or under one. Beside a top that no motion carries into itself the places
+/// decide, and there too a bulge under one is found from both pieces, the flat one as well, which is read as a plane.
+#[test]
+fn a_bulge_on_one_piece_of_a_split_strip_is_met_from_both() {
+    let along = clamped(2, &[]);
+    let mut wrong = Vec::new();
+    // the knots that hold the bulge, and whether they hold a place, also in the mirror image
+    let windows = [
+        ([0.27, 0.295, 0.32, 0.345, 0.37], false),
+        ([0.355, 0.38, 0.405, 0.43, 0.455], true),
+    ];
+    for (waved, (window, under), part, mirrored) in windows.into_iter().flat_map(|w| {
+        [0.47, 0.5].into_iter().flat_map(move |part| {
+            [(false, false), (false, true), (true, false), (true, true)]
+                .map(|(waved, mirrored)| (waved, w, part, mirrored))
+        })
+    }) {
+        // where the pieces part, as a part of the way from the top
+        let mut inner = window.to_vec();
+        inner.extend([part; 3]);
+        let (mut at, mut less, mut parted) = (4, 10, part);
+        if mirrored {
+            inner = inner.iter().rev().map(|k| 1.0 - k).collect();
+            (at, less, parted) = (11 - at, 11 - less, 1.0 - part);
+        }
+        let across = clamped(3, &inner);
+        let on = |v: f64| [1.5 * (1.0 - v), 20.0 - 1.5 * v];
+        let b = along_x(&[
+            on(0.0),
+            on(parted),
+            on(1.0),
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 20.0],
+        ]);
+        let b = if waved { waved_top(&b, 1.5) } else { b };
+        let pieces = [0.5 * parted, 0.5 * (1.0 + parted)].map(|v| {
+            let [y, z] = on(v);
+            face_at(&b, [20.0, y, z])
+        });
+        for (big, small) in [(0.06, 0.0004), (0.06, 0.0), (0.0, 0.0)] {
+            let off = |i: usize, j: usize| match (i, j) {
+                (1, j) if j == at => big,
+                (1, j) if j == less => small,
+                _ => 0.0,
+            };
+            let b = pieces.iter().fold(b.clone(), |b, &f| {
+                strip_on_net(&b, f, 1.5, [&along, &across], off)
+            });
+            let said = pieces.map(|f| {
+                let got = read(&b, f);
+                (short(&got), sampled(&got))
+            });
+            let name = format!("{waved} {inner:?} {big} {small}: {said:?}");
+            if said[0] != said[1] {
+                wrong.push(format!("by the pick: {name}"));
+            }
+            let (what, marked) = &said[0];
+            if big > 0.0 && (under || !waved) {
+                if what != "other" {
+                    wrong.push(format!("missed: {name}"));
+                }
+            } else if *marked != Some(waved) {
+                wrong.push(format!("lost, or not marked: {name}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
 /// A bar 20 long with the regular or cut section `at`, and what each of its long faces is.
 fn bar(at: &[[f64; 2]]) -> Vec<String> {
     let b = along_x(at);

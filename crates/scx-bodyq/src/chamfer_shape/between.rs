@@ -450,13 +450,14 @@ impl<'a> Work<'a, '_> {
         within: f64,
     ) -> Result<Option<bool>, BodyqError> {
         let mut all = Some(true);
-        let mut seen: Vec<Surface> = Vec::new();
+        let mut seen: Vec<Read> = Vec::new();
         for &face in faces {
             self.pay(1 + seen.len())?;
-            let Read { surface, over, off } = self.surface(face)?;
-            if seen.contains(&surface) {
+            let read = self.surface(face)?;
+            if seen.iter().any(|s| s.says_for(&read)) {
                 continue;
             }
+            let Read { surface, over, off } = read.clone();
             let told = match (&surface, way) {
                 // a plane is cut in lines
                 (Surface::Plane(_), _) => Some(true),
@@ -468,10 +469,15 @@ impl<'a> Work<'a, '_> {
             };
             match told {
                 Some(false) => return Ok(told),
-                Some(true) => {}
-                None => all = None,
+                Some(true) => seen.push(read),
+                None => {
+                    all = None;
+                    // a net's points count where they lie on the face, so another face of it is looked at by itself
+                    if !matches!(read.surface, Surface::Nurbs(_)) {
+                        seen.push(read);
+                    }
+                }
             }
-            seen.push(surface);
         }
         Ok(all)
     }
