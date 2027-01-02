@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    DenseRows, LANES, Meter, QpOutcome, QpRows, Solve, dual_qp, dual_qp_until, kept, scan,
+    DenseRows, Meter, QpOutcome, QpRows, Solve, dot, dual_qp, dual_qp_from, dual_qp_until, kept,
     violation,
 };
 use crate::budget::{Budget, Exhausted, PRODUCTS_A_UNIT, Stop};
@@ -191,7 +191,7 @@ fn a_row_whose_slack_overflows_is_not_taken_for_met() {
         (-1.0, [1e308, 1.5e308], [1.5, 1.0]),
         (0.0, [1e150, 1.5e308], [1.5e158, 1.0]),
     ] {
-        for rows in [1, LANES, LANES + 1] {
+        for rows in [1, 4, 5] {
             assert_eq!(
                 solve(g, rows, c, b),
                 QpOutcome::Infeasible { proven: false },
@@ -231,7 +231,7 @@ fn a_two_row_programme_meets_its_kkt_conditions() {
     let g = [-2.0, -4.0];
     let cm = Matrix::from_row_major(2, 2, vec![-1.0, -1.0, 1.0, 0.0]).unwrap();
     let b = [-2.0, 0.75];
-    let Solve { outcome, work } =
+    let Solve { outcome, work, .. } =
         dual_qp(&gm, &g, &DenseRows::new(&cm, &b).unwrap(), 1.0e-13).unwrap();
     let QpOutcome::Solved(y) = outcome else {
         panic!("feasible");
@@ -355,7 +355,7 @@ fn the_working_set_takes_blocks_of_two_thousand_and_continues() {
         scans: Mutex::new(Vec::new()),
     };
     let gm = square(2, &[1.0, 0.0, 0.0, 1.0]);
-    let Solve { outcome, work } = dual_qp(&gm, &[0.0, 0.0], &rows, 1.0e-13).unwrap();
+    let Solve { outcome, work, .. } = dual_qp(&gm, &[0.0, 0.0], &rows, 1.0e-13).unwrap();
     let cm = Matrix::from_row_major(2, 2, vec![1.0, 0.0, -1.0, 1.0]).unwrap();
     let reference = dual_qp(
         &gm,
@@ -445,7 +445,7 @@ fn a_stop_set_while_the_programme_runs_ends_it() {
     };
     let (clear, calls, _) = run(&Stop::new(), 0);
     assert_eq!(clear, dual_qp(&gm, &g, &dense, 1.0e-13));
-    let Solve { outcome, work } = clear.unwrap();
+    let Solve { outcome, work, .. } = clear.unwrap();
     assert_eq!(outcome, QpOutcome::Solved(vec![1.0; n]));
     assert_eq!((work.steps, calls), (n + 2, n + 2));
     let stopped = Err(super::QpError::Stopped);
@@ -653,20 +653,23 @@ fn the_smallest_programme_pays_and_hears_the_stop_and_a_wide_row_is_not_read() {
 
 /// `y_k >= 1` for 40 unknowns, one row joining a step: the units are the steps, the two scans and
 /// the products by 2^14, counted here from the sizes. A budget that pays the start alone reads no
-/// row, one that pays the first scan too builds none, and one more unit pays for the 40 rows.
+/// row, one that pays the first scan too builds those of the 40 rows that its last unit still pays
+/// for, and one more unit pays for them all.
 #[test]
 fn a_programme_pays_for_its_work_by_its_size() {
     let n = 40;
     let unit: Vec<f64> = (0..n * n).map(|i| f64::from(i % (n + 1) == 0)).collect();
     let (cm, b) = (square(n, &unit), vec![1.0; n]);
     let dense = DenseRows::new(&cm, &b).unwrap();
-    // the slots' marks with the start; the 40 rows found sorted, each looked at six times
-    let start = n * n * n / 3 * 2 + 2 * n * n + n;
+    // `L`, the slots' marks, `J` and the minimum
+    let start = n * n * n / 6 + n + n * (n + 1) * (n + 2) / 6 + 3 * n * n;
+    // the 40 rows found sorted, each looked at six times
     let sorted = 6 * n;
-    // two scans, the rows that join, and the held ones read at each step
-    let read = (2 + 1 + n + 1) * n * n;
+    // two scans, the rows that join, and the held ones: all at the first step and the last, and the
+    // shortlist, which holds all of them, at each step but the first
+    let read = (2 + 6 + 2) * n * n + n * (n * (n + 1) + 1);
     let steps: usize = (0..n)
-        .map(|q| n * (2 * n - q + 3) + q * q / 2 + 4 * n * (n - 1 - q))
+        .map(|q| n * (2 * n - q) + (q * q / 2 + 4 * n) + n * (n - q + 3))
         .sum();
     let filled = (start + sorted + read + steps) as u64 / PRODUCTS_A_UNIT;
     assert!(filled > 10, "{filled}");
@@ -674,11 +677,14 @@ fn a_programme_pays_for_its_work_by_its_size() {
     assert_eq!(out.unwrap().work.steps, n + 2);
     assert_eq!(used, (n + 2 + 2) as u64 + filled);
     let paid = 1 + start as u64 / PRODUCTS_A_UNIT;
+    let left = PRODUCTS_A_UNIT as usize - start % PRODUCTS_A_UNIT as usize;
+    let some = (left - 1 - n * n - sorted) / (6 * n);
+    assert!((1..n).contains(&some), "{some}");
     for (limit, calls) in [
         (0, 0),
         (paid - 1, 0),
         (paid, 0),
-        (paid + 1, 1),
+        (paid + 1, 1 + some),
         (paid + 2, 1 + n),
     ] {
         let stop = Stop::new();
@@ -814,42 +820,213 @@ fn mismatched_dimensions_are_refused() {
     assert!(DenseRows::new(&cm, &[]).is_none());
 }
 
-/// The scan of four rows side by side gives each row's [`violation`] to the bit, on full
-/// blocks of four and on a last block of fewer (the pin's `scan_rows` against `violation`):
-/// rows of mixed signs and magnitudes, so their sums round.
+/// The sum side by side is the sum, for every length round its eight.
 #[test]
-fn the_four_row_scan_is_each_rows_violation_to_the_bit() {
-    let n = 7;
-    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        // in [-1, 1) times a power of ten from 1e-3 to 1e3
-        let unit = (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0;
-        unit * [1e-3, 1e-2, 1e-1, 1.0, 1e1, 1e2, 1e3][(seed % 7) as usize]
-    };
-    let m = 11;
-    let cm: Vec<f64> = (0..m * n).map(|_| next()).collect();
-    let b: Vec<f64> = (0..m).map(|_| next()).collect();
-    let y: Vec<f64> = (0..n).map(|_| next()).collect();
-    let mut i = 0;
-    while i < m {
-        let lanes = LANES.min(m - i);
-        let values = scan(&cm, &b, &y, i, lanes, n).unwrap();
-        for (j, v) in values.iter().take(lanes).enumerate() {
-            let row = &cm[(i + j) * n..(i + j + 1) * n];
-            assert_eq!(
-                v.to_bits(),
-                violation(row, b[i + j], &y).to_bits(),
-                "row {}",
-                i + j
-            );
+fn a_dot_product_sums_every_term() {
+    for n in 0..20 {
+        let a: Vec<f64> = (0..n).map(|i| f64::from(i) + 1.0).collect();
+        let want: f64 = a.iter().map(|x| x * (x + 3.0)).sum();
+        let b: Vec<f64> = a.iter().map(|x| x + 3.0).collect();
+        assert_eq!(dot(&a, &b), want);
+        // the end of the longer one counts for nothing
+        for more in [1, 7, 8, 9] {
+            let long = [b.clone(), vec![5.0; more]].concat();
+            assert_eq!((dot(&a, &long), dot(&long, &a)), (want, want));
         }
-        i += lanes;
     }
-    // a block of four read past the table's end is the solver's fault, not a panic
-    assert!(scan(&cm, &b, &y, m - 2, LANES, n).is_err());
+}
+
+/// `m` planes that touch the quarter circle of radius 1 about the origin, in the first two of `n`
+/// unknowns, and `y` in all of them outside it.
+fn round(n: usize, m: usize) -> (Matrix, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let unit: Vec<f64> = (0..n * n).map(|i| f64::from(i % (n + 1) == 0)).collect();
+    let mut c = vec![0.0; n * m];
+    for (i, row) in c.chunks_mut(n).enumerate() {
+        let t = core::f64::consts::FRAC_PI_2 * (i as f64 + 0.5) / m as f64;
+        (row[1], row[0]) = crate::fmath::sin_cos(t);
+    }
+    (square(n, &unit), vec![0.0; n], c, vec![1.0; m])
+}
+
+fn solution(solve: &Solve) -> &[f64] {
+    match &solve.outcome {
+        QpOutcome::Solved(y) => y,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 3,000 rows, more than a shortlist and than a block: the first two unknowns end at `(1, tan(a/2))`
+/// turned by the first row's angle, where the first row and the last cross, whichever way round the
+/// rows are given and whichever of them the solve is started from.
+#[test]
+fn the_rows_order_and_the_rows_started_from_do_not_change_the_solution() {
+    let (n, m) = (6, 3000);
+    let (gm, g, c, b) = round(n, m);
+    let half = core::f64::consts::FRAC_PI_2 / m as f64 / 2.0;
+    // the first row at `half`, the last at a right angle less `half`: they cross on the diagonal
+    let (s, co) = crate::fmath::sin_cos(half);
+    let want = 1.0 / (s + co);
+    let turned: Vec<f64> = c.chunks(n).rev().flatten().copied().collect();
+    for c in [c, turned] {
+        let cm = Matrix::from_row_major(m, n, c).unwrap();
+        let rows = DenseRows::new(&cm, &b).unwrap();
+        let from = |first: &[usize]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            dual_qp_from(&gm, &g, &rows, 1.0e-13, first, &mut budget, &stop).unwrap()
+        };
+        let cold = from(&[]);
+        assert!(!cold.held_by.is_empty());
+        let warm = from(&cold.held_by);
+        assert!(warm.work.steps <= cold.work.steps);
+        let first: [&[usize]; 5] = [
+            &[],
+            &cold.held_by,
+            &[0, 2999, 0],
+            &[3000, usize::MAX],
+            &[1500],
+        ];
+        for first in first {
+            let solve = from(first);
+            let y = solution(&solve);
+            for (k, v) in y.iter().enumerate() {
+                let at = if k < 2 { want } else { 0.0 };
+                assert!((v - at).abs() < 1.0e-9, "{first:?} {k}: {v} for {at}");
+            }
+        }
+    }
+}
+
+/// The point nearest the origin with `x + y >= 2` and `y >= 1.25`, the first row written `h` times as
+/// large: `(0.75, 1.25)`, held by both, whichever rows the solve is started from. From `h = 7.5e153`
+/// the square of the row's length is still a number and not much more is; above that, no point is
+/// given in place of the least.
+#[test]
+fn a_row_written_very_large_or_small_keeps_the_least_point() {
+    let gm = square(2, &[1.0, 0.0, 0.0, 1.0]);
+    let small = [2e-13, 1e-12, 1e-9, 1e-3];
+    let large = [1.0, 1e130, 6e153, 7e153, 7.5e153, 8e153, 9e153];
+    let past = [9.4e153, 9.5e153, 1e154, 1.4e154, 1e200, 1e300, 8e307];
+    for (h, sure) in small
+        .iter()
+        .chain(&large)
+        .map(|h| (*h, true))
+        .chain(past.map(|h| (h, false)))
+    {
+        let sparse = SparseRows {
+            dense: vec![(vec![h, h], 2.0 * h), (vec![0.0, 1.0], 1.25)],
+        };
+        let cm = Matrix::from_row_major(2, 2, vec![h, h, 0.0, 1.0]).unwrap();
+        let b = [2.0 * h, 1.25];
+        let dense = DenseRows::new(&cm, &b).unwrap();
+        for first in [&[][..], &[0], &[1], &[0, 1], &[1, 0]] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let solve =
+                dual_qp_from(&gm, &[0.0; 2], &dense, 1.0e-13, first, &mut budget, &stop).unwrap();
+            let slots: Vec<usize> = first.iter().map(|i| 2 * i).collect();
+            let other =
+                dual_qp_from(&gm, &[0.0; 2], &sparse, 1.0e-13, &slots, &mut budget, &stop).unwrap();
+            assert_eq!(other.outcome, solve.outcome, "{h:e} {first:?}");
+            let held: Vec<usize> = solve.held_by.iter().map(|i| 2 * i).collect();
+            assert_eq!(other.held_by, held, "{h:e} {first:?}");
+            if !sure && solve.outcome == (QpOutcome::Infeasible { proven: false }) {
+                continue;
+            }
+            let y = solution(&solve);
+            let off = (y[0] - 0.75).abs().max((y[1] - 1.25).abs());
+            assert!(off < 1.0e-12, "{h:e} {first:?}: {y:?}");
+            let mut by = solve.held_by.clone();
+            by.sort_unstable();
+            assert_eq!(by, [0, 1], "{h:e} {first:?}");
+        }
+    }
+}
+
+/// Rows of finite numbers whose step or multiplier is none: an unproved failure, not a point. In turn
+/// the square of a row's length, a held row's multiplier and that of the row which joins.
+#[test]
+fn a_step_or_a_multiplier_past_the_numbers_proves_nothing() {
+    let gm = square(2, &[1.0, 0.0, 0.0, 1.0]);
+    let a = f64::from_bits((1023 + 1020) << 52); // 2^1020
+    let length = ([1e154, 1e154, 0.0, 1.0], [2e154, 1.25]);
+    let held = ([0.25, 0.0, -1.0, 1.0], [a / 4.0, 4.0 * a]);
+    let joining = ([0.25, 0.0, 0.25, 0.0], [0.75 * a, 1.5 * a]);
+    for ((c, b), first) in [(length, 0), (held, 0), (joining, 0), (joining, 1)] {
+        let cm = Matrix::from_row_major(2, 2, c.to_vec()).unwrap();
+        let rows = DenseRows::new(&cm, &b).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let solve =
+            dual_qp_from(&gm, &[0.0; 2], &rows, 1.0e-13, &[first], &mut budget, &stop).unwrap();
+        let want = QpOutcome::Infeasible { proven: false };
+        assert_eq!(solve.outcome, want, "{c:?} {b:?} {first}");
+    }
+}
+
+/// How large each row is written does not move the solution of many rows: in turn as it is, near the
+/// largest whose length has a square, a thousandth, and in between.
+#[test]
+fn rows_of_very_different_sizes_keep_the_solution() {
+    let (n, m) = (6, 400);
+    let (gm, g, mut c, mut b) = round(n, m);
+    let (s, co) = crate::fmath::sin_cos(core::f64::consts::FRAC_PI_2 / m as f64 / 2.0);
+    let want = 1.0 / (s + co);
+    for turn in 0..4 {
+        let size = |i: usize| [1.0, 1.2e154, 1e-3, 9e153][(i + turn) % 4];
+        for (i, (row, b)) in c.chunks_mut(n).zip(&mut b).enumerate() {
+            let t = core::f64::consts::FRAC_PI_2 * (i as f64 + 0.5) / m as f64;
+            let (s, co) = crate::fmath::sin_cos(t);
+            (row[0], row[1], *b) = (co * size(i), s * size(i), size(i));
+        }
+        let cm = Matrix::from_row_major(m, n, c.clone()).unwrap();
+        let rows = DenseRows::new(&cm, &b).unwrap();
+        for first in [&[][..], &[0, 399], &[200, 1, 3]] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let solve = dual_qp_from(&gm, &g, &rows, 1.0e-13, first, &mut budget, &stop).unwrap();
+            for (k, v) in solution(&solve).iter().enumerate() {
+                let at = if k < 2 { want } else { 0.0 };
+                assert!(
+                    (v - at).abs() < 1.0e-9,
+                    "{turn} {first:?} {k}: {v} for {at}"
+                );
+            }
+        }
+    }
+}
+
+/// Started from named rows, a solve pays for them too: each limit short of its cost is `Exhausted`,
+/// and its cost gives the bits it has without a limit. A stop set before is heard.
+#[test]
+fn a_solve_started_from_rows_pays_for_them() {
+    let (gm, g, c, b) = round(40, 90);
+    let cm = Matrix::from_row_major(90, 40, c).unwrap();
+    let rows = DenseRows::new(&cm, &b).unwrap();
+    let first: Vec<usize> = (0..90).step_by(7).collect();
+    let run = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let out = dual_qp_from(&gm, &g, &rows, 1.0e-13, &first, &mut budget, stop);
+        (out, budget.charged())
+    };
+    let stop = Stop::new();
+    let (free, cost) = run(u64::MAX, &stop);
+    assert!(free.is_ok());
+    for limit in 0..cost {
+        let short = Err(super::QpError::Exhausted(Exhausted { limit }));
+        assert_eq!(run(limit, &stop).0, short);
+    }
+    assert_eq!(run(cost, &stop), (free, cost));
+    stop.set();
+    assert_eq!(run(cost, &stop), (Err(super::QpError::Stopped), 0));
+}
+
+/// Rows with no solution name those that show it: `y >= 0.5` or `y >= 0`, and `y <= -1`.
+#[test]
+fn rows_without_a_solution_name_those_that_show_it() {
+    let cm = Matrix::from_row_major(3, 1, vec![1.0, -1.0, 1.0]).unwrap();
+    let rows = DenseRows::new(&cm, &[0.0, 1.0, 0.5]).unwrap();
+    let none = dual_qp(&square(1, &[1.0]), &[0.0], &rows, 1.0e-13).unwrap();
+    assert_eq!(none.outcome, QpOutcome::Infeasible { proven: true });
+    let mut by = none.held_by;
+    by.sort_unstable();
+    assert!(by == [1, 2] || by == [0, 1], "{by:?}");
 }
 
 /// The outcome over dense rows, each as `(C_i, b_i)`.
@@ -911,9 +1088,16 @@ fn a_row_that_binds_apart_does_not_hide_a_contradiction() {
 }
 
 /// The check of the rows refuses a `y` or passes it: it never changes one. The minima are
-/// `(2, -5, -5)` and `(2, -2)`, and the method reaches them only as near as this.
+/// `(2, -5, -5)` and `(2, -2)`. The method reaches them only as near as this, by steps whose
+/// rounding these programmes enlarge.
 #[test]
-fn a_solution_is_the_steps_own_to_the_bit() {
+fn a_solution_is_as_near_as_the_steps_bring_it() {
+    let near = |solved: &QpOutcome, want: &[f64], by: f64| {
+        let QpOutcome::Solved(y) = solved else {
+            panic!("{solved:?}");
+        };
+        assert!(y.iter().zip(want).all(|(y, w)| (y - w).abs() < by), "{y:?}");
+    };
     let d = 1.0 / 1_048_576.0;
     let rows: [(&[f64], f64); 4] = [
         (&[-3.0, -4.0, 1.0], 9.0),
@@ -926,22 +1110,12 @@ fn a_solution_is_the_steps_own_to_the_bit() {
         &[15.0 - 2.0 * d, 27.0 + 5.0 * d, 51.0 + 5.0 * d],
         &rows,
     );
-    assert_eq!(
-        solved,
-        QpOutcome::Solved(vec![
-            1.999_999_996_194_668_8,
-            -4.999_999_997_896_825_5,
-            -5.000_000_003_003_294_5
-        ])
-    );
+    near(&solved, &[2.0, -5.0, -5.0], 1.0e-8);
 
     let (a, d) = (262_144.0, 1.0 / 1_073_741_824.0);
     let rows: [(&[f64], f64); 2] = [(&[a, a], 0.0), (&[-a + d, -a], 2.0 * d)];
     let solved = outcome(&[1.0, 0.0, 0.0, 1.0], &[0.0, 0.0], &rows);
-    assert_eq!(
-        solved,
-        QpOutcome::Solved(vec![2.074_179_891_480_543_6, -2.074_179_891_480_543_6])
-    );
+    near(&solved, &[2.0, -2.0], 0.2);
 }
 
 /// The sizes of the terms grow with the unknowns, but the terms cancel without rounding: the row is

@@ -136,6 +136,21 @@ fn a_budget_ends_the_corner_as_itself() {
     }
 }
 
+/// Corners whose three radii differ are certified at the setbacks grown for them, and come out at
+/// the volumes they had when each step of a programme read all of its rows, which took 80 to 100
+/// seconds each.
+#[test]
+fn corners_of_unequal_radii_keep_their_volumes() {
+    for (radii, want) in [
+        ([1.0, 1.0, 4.0], 6_165.863_684),
+        ([1.0, 2.0, 3.0], 6_200.300_220),
+    ] {
+        let (volume, work) = built(radii, Proofs::Sample);
+        assert!((volume - want).abs() < 2.0e-6, "{radii:?}: {volume}");
+        assert!(work < 1_500_000, "{radii:?}: {work}");
+    }
+}
+
 /// A stop ends the corner as a stop: one set before it, and one set while its programmes run.
 #[test]
 fn a_stop_ends_the_corner_as_itself() {

@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use scx_algo::bernstein::Bernstein2;
 use scx_make::PatchError;
 use scx_num::budget::{Budget, Stop};
@@ -121,14 +123,20 @@ fn the_scan_finds_every_violated_row() {
     let curv = curved(&patches, e);
     let rows = rows_of(&patches, &curv, &[Some(0.3)], &[0.0], &[vec![1.0]]);
     let taken = vec![false; rows.slot_count()];
+    // a fan with a singular direction: two rows to each of its steps
+    let pairs = 2 * (DIRECTIONS + 1);
     for t in [-1.0, -1.0e-3, 0.0, 1.0e-3, 1.0] {
         let mut row = Vec::new();
-        let mut expected = Vec::new();
+        // violated by more than any rounding, and at all
+        let (mut expected, mut violated) = (Vec::new(), BTreeSet::new());
         for slot in 0..rows.slot_count() {
             if let Some(b) = rows.row(slot, &mut row) {
                 let slack = row[0] * t - b;
                 if slack < -1.0e-9 {
                     expected.push(slot);
+                }
+                if slack < 0.0 {
+                    violated.insert(slot);
                 }
             }
         }
@@ -138,27 +146,26 @@ fn the_scan_finds_every_violated_row() {
             .into_iter()
             .map(|(_, s)| s)
             .collect();
-        for slot in &expected {
-            assert!(found.contains(slot), "t {t}: slot {slot} missed");
-        }
+        // one row of each coefficient that has a violated one, and no row that is met
+        let of: BTreeSet<usize> = found.iter().map(|s| s / pairs).collect();
+        assert_eq!(of.len(), found.len(), "t {t}");
+        assert!(expected.iter().all(|s| of.contains(&(s / pairs))), "t {t}");
+        assert!(found.iter().all(|slot| violated.contains(slot)), "t {t}");
     }
 }
 
-/// The rows' coefficients are paid for by their size before they are made: four times the free
-/// unknowns cost about four times as much, and each limit short of the cost ends as out of budget.
+/// The rows' coefficients are paid for by their size before they are made: four times the patch's
+/// heights cost about four times as much, and each limit short of the cost ends as out of budget.
 #[test]
 fn the_rows_pay_for_their_coefficients() {
-    let patches = [bump()];
-    let curv = curved(&patches, Vec3::new(0.0, 0.0, 1.0));
-    let within = |free: usize, limit| {
-        rows_within(
-            &patches,
-            &curv,
-            &[None],
-            &[0.0],
-            &vec![vec![1.0]; free],
-            limit,
-        )
+    let within = |heights: usize, limit| {
+        let mut patch = bump();
+        let z = patch.shares[0].1.clone();
+        patch.shares = (0..heights).map(|h| (h, z.clone())).collect();
+        let patches = [patch];
+        let curv = curved(&patches, Vec3::new(0.0, 0.0, 1.0));
+        let (at, way) = (vec![0.0; heights], vec![1.0; heights]);
+        rows_within(&patches, &curv, &[None], &at, &[way], limit)
     };
     let (few, many) = (within(100, u64::MAX).1, within(400, u64::MAX).1);
     assert!(
@@ -177,40 +184,41 @@ fn the_rows_pay_for_their_coefficients() {
 }
 
 /// The scan pays for a patch's bounds before them and for each row before it is built, so one that
-/// can't pay for a row builds no more.
+/// can't pay for a row builds no more. At this tolerance no bound decides a row that isn't met.
 #[test]
 fn the_scan_pays_for_each_row_before_it_is_built() {
     let patches = [bump()];
     let e = Vec3::new(0.0, 0.0, 1.0);
     let curv = curved(&patches, e);
-    let rows = rows_of(&patches, &curv, &[None], &[0.0], &[vec![1.0]]);
-    let taken = vec![false; rows.slot_count()];
+    let taken = vec![false; 4 * 64 * 2 * DIRECTIONS];
     let scan = |afford: usize| {
-        let (before, mut asked) = (rows.rows_built(), Vec::new());
-        let out = rows.violated_paid(&[0.0], 0.0, &taken, &mut |products| {
+        let rows = rows_of(&patches, &curv, &[None], &[0.0], &[vec![1.0]]);
+        let mut asked = Vec::new();
+        let out = rows.violated_paid(&[0.0], 1.0, &taken, &mut |products| {
             if asked.len() == afford {
                 return Err(QpError::Defect);
             }
             asked.push(products);
             Ok(())
         });
-        (out, asked, rows.rows_built() - before)
+        (out, asked, rows.rows_built())
     };
     let (all, asked, built) = scan(usize::MAX);
-    assert_eq!(all, rows.violated(&[0.0], 0.0, &taken));
+    assert_eq!(all, Ok(Vec::new()));
     assert!(built > 2, "{built}");
-    // three values over one unknown and three weights a slot, then five products a row
-    let slots = rows.slot_count();
-    let bounds = 3 * (slots / (2 * DIRECTIONS) + slots) as u64;
-    // before both, the size of `y` and the row held beside the patches'
-    assert_eq!(asked[..2], [3, bounds]);
-    assert_eq!(asked[2..], vec![5; built]);
-    for afford in [0, 1, 2, 4] {
-        let (out, _, built) = scan(afford);
-        assert_eq!(
-            (out, built),
-            (Err(QpError::Defect), afford.saturating_sub(2))
-        );
+    // the one height and its size, the shares of `l`, `m` and `n` in 4 pieces of 64 coefficients;
+    // then three weights a slot of each coefficient, three values an unknown where its rows are
+    // first asked for, four products a row and one for its slack
+    assert_eq!(asked[..4], [2, 256, 256, 256]);
+    let count = |of: u64| asked.iter().filter(|a| **a == of).count();
+    assert_eq!(count(3 * 2 * DIRECTIONS as u64), 256);
+    assert_eq!((count(4), count(1)), (built, built));
+    assert_eq!(4 + 256 + count(3) + 2 * built, asked.len());
+    for afford in [0, 1, 3, 4, 5, 6, 7, 8, 40, asked.len() - 1] {
+        let (out, paid, built) = scan(afford);
+        assert_eq!(out, Err(QpError::Defect), "{afford}");
+        let rows = paid.iter().filter(|a| **a == 4).count();
+        assert_eq!(built, rows, "{afford}");
     }
 }
 

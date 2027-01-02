@@ -581,7 +581,14 @@ fn fill_bending(
     if let Some(curved) =
         curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
     {
-        return curved_graph(body, hole, &curved, false, &mut Work { budget, stop });
+        return curved_graph(
+            body,
+            hole,
+            &curved,
+            false,
+            &mut Vec::new(),
+            &mut Work { budget, stop },
+        );
     }
     let n = hole.sections.len();
     let mut sides = Vec::with_capacity(2 * n);
@@ -749,12 +756,14 @@ fn hole_rims(hole: &SetbackHole, rims: Vec<Vec<EdgeId>>) -> Result<Vec<Vec<EdgeI
 }
 
 /// The curved graph fill of `hole` at `curved` (`planar_fill/curved/fill.rs`, the pin's
-/// `graph_g1_curved`), its certificate held by more than its rounding where `margin`.
+/// `graph_g1_curved`), its certificate held by more than its rounding where `margin`, its
+/// programme started from the rows `like` ([`curved_fill`]).
 fn curved_graph(
     body: &Brep,
     hole: SetbackHole,
     curved: &CurvedCorner,
     margin: bool,
+    like: &mut Vec<usize>,
     work: &mut Work<'_>,
 ) -> Result<SetbackFill, FillError> {
     let tol = body.resolution().approx().mm();
@@ -778,6 +787,7 @@ fn curved_graph(
             tol,
             margin,
         },
+        like,
         work,
     )?;
     let doc = Document::with_resolution(body.resolution());
@@ -1151,10 +1161,12 @@ fn growth(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
-    let fill_at = |opts: &BlendOptions, margin: bool, budget: &mut Budget| match curved {
+    // the rows that held the fills tried so far ([`curved_fill`])
+    let mut like = Vec::new();
+    let mut fill_at = |opts: &BlendOptions, margin: bool, budget: &mut Budget| match curved {
         Some(c) => {
             let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
-            curved_graph(body, hole, c, margin, &mut Work { budget, stop })
+            curved_graph(body, hole, c, margin, &mut like, &mut Work { budget, stop })
         }
         None => fill_bending(body, plan, asks, corner, opts, bend, budget, stop),
     };
