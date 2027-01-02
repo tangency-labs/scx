@@ -113,6 +113,7 @@ mod chamfer_loft_seam;
 mod chamfer_notched_loop;
 mod chamfer_offsets;
 mod chamfer_on_arc;
+mod chamfer_on_cone_flat;
 mod chamfer_over_end_round;
 mod chamfer_pair_corner;
 mod chamfer_past_arcs;

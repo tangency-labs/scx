@@ -374,6 +374,14 @@ impl EndCut {
             .all(|&plane| [p, q].iter().all(|&x| off(x, plane).lo > w))
     }
 
+    /// How far the chord on the feet `p` and `q` lies past every plane: the least a foot is past any,
+    /// at least. Below zero where a foot is short of one.
+    pub(crate) fn past_by(&self, p: Point3, q: Point3) -> f64 {
+        (self.outs.iter())
+            .flat_map(|&plane| [p, q].map(|x| off(x, plane).lo))
+            .fold(f64::INFINITY, f64::min)
+    }
+
     /// Whether a ball's section, the arc about `centre` between its feet, lies wholly past every
     /// plane (row `PF9238`): it is inside the triangle of its feet and the point their two tangents
     /// meet at. Everything is read relative to the centre and enclosed, so nothing of the arc's

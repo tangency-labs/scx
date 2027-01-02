@@ -1487,7 +1487,7 @@ fn group(
         {
             (run_ahead, wide) = (r, over);
         } else {
-            wide = spans_on(&jr.run, wide, along, end, planned);
+            wide = spans_on(&jr.run, [wide, along], end, planned, tol, budget, stop)?;
         }
     }
     let on = Ctx {
