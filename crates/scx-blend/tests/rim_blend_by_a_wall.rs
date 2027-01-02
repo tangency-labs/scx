@@ -406,11 +406,16 @@ fn a_rim_beside_a_wide_post_is_blended_alike_all_round_it() {
     }
 }
 
-/// What the blends of the small hole's rim on `b` take off: `None` where one is refused.
+/// What the blends of the small hole's rim on `b` take off: `None` where one is refused. Each that is
+/// built is one sound solid.
 fn take_off(b: &Brep, at: [f64; 3], all: &[Blend]) -> Vec<Option<f64>> {
     let rim = [edge_at(b, at)];
     let before = vol(b);
-    let took = |blend: &Blend| blend(b, &rim, 1.0).ok().map(|m| before - vol(&m));
+    let took = |blend: &Blend| {
+        let m = blend(b, &rim, 1.0).ok()?;
+        sound(&format!("the rim through {at:?}"), &m);
+        Some(before - vol(&m))
+    };
     all.iter().map(took).collect()
 }
 
