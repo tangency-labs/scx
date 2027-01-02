@@ -11485,14 +11485,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: scx-blend `tests/bent_end_walls.rs`. Public issues 3610 and 4598.
 - Row: PF13919.
 
-### `bowed-edge-round-sharp-at-roof`
-
-- Input: a front edge bowed and under a sloping roof: x -2..2, `x^2 / 400` < y < 2, z -2..0, cut off above the roof z = -0.25 (y - 0.96); its bowed upper front edge rounded by 1, with or without a ball cut out of the strip first.
-- Truth: 14.398575, the ball of radius 1 on the front and the roof rolled along the edge (integrated by hand).
-- solidcore (pin b30d8bc706, run in the case lab on the same part with its front a sweep): 14.574159 without the ball and 14.569822 with it, valid, the round cut off at the roof in a sharp edge.
-- scx: 14.398575 with and without the ball. Until #4726 the ball gave 14.569824.
-- Row: PF13998. Evidence: scx-blend `tests/bitten_round.rs`.
-
 ### `shell-of-a-bar-with-a-hole-open-at-both-top-pieces-refused`
 
 **A round bar with a hole across its top is not shelled with both pieces of the top open where the hole's moved wall touches the bar's moved side.**

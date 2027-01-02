@@ -419,13 +419,6 @@ pub enum RollWhy {
         /// The end face.
         face: FaceId,
     },
-    /// The ball along `edge` rolls on over a crease that falls away from the face it is off, onto
-    /// the face beyond, and the round that ends there was not built (row `PF13998`): cut off at that
-    /// face it would end in a sharp edge.
-    CreaseAhead {
-        /// The edge asked for.
-        edge: EdgeId,
-    },
     /// An edge the roll trims or checks against is not a line.
     NotLine {
         /// The edge.
@@ -629,7 +622,6 @@ impl RollWhy {
         | Self::WallFoot { edge, .. }
         | Self::PastFoot { edge }
         | Self::NotLine { edge, .. }
-        | Self::CreaseAhead { edge, .. }
         | Self::Short { edge, .. }
         | Self::Rollover { edge, .. }
         | Self::Loose { edge, .. }
@@ -747,11 +739,6 @@ impl fmt::Display for RollWhy {
                  next, and the trim there is not built"
             ),
             Self::NotLine { .. } => write!(f, "the edge is not a line"),
-            Self::CreaseAhead { .. } => write!(
-                f,
-                "the round reaches past a crease of the face beside its edge, and a round that \
-                 runs out on the face beyond that crease could not be built here"
-            ),
             Self::NotStrip { .. } => write!(f, "the face is not a strip along the edge"),
             Self::Crowded { .. } => {
                 write!(f, "the vertex is not a corner of three edges")
@@ -3978,7 +3965,6 @@ impl scx_brep::Located for RollWhy {
                 [face.loci(), onto.map_or_else(Vec::new, |g| g.loci())].concat()
             }
             Self::NotLine { edge }
-            | Self::CreaseAhead { edge }
             | Self::FarEdge { edge }
             | Self::WallFoot { edge }
             | Self::PastFoot { edge }

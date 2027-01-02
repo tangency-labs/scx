@@ -38,34 +38,14 @@
 //!   lies within the resolution of the point the contact is past, not that the two edges are one
 //!   along a stretch or have the material on one side.
 //!
-//! **A bite out of the strip** (row `PF13998`, issue #4726): a ball, a pocket or a groove cut into the
-//! strip before the round puts more creases beside the edge. The round takes the whole bite where
-//! it lies in the corner the ball rounds, so its faces are taken off with the strip and the two
-//! faces it was cut from heal over it ([`bites`]). A bite is what is reached from the strip without
-//! crossing the strip, the wall or the face beyond, with nothing of it beside the wall and no vertex
-//! farther from the edge than twice the flat contact. It may run out on the face that ends the strip,
-//! and may take the crease away at the middle: the crease is then told from its ends on either side. Each of its faces must pass the tests above
-//! as the strip does, and lie under both faces it was cut from: a post on the strip is no bite. One
-//! that reaches past the contact fails them.
-//!
-//! An opening that is no bite, a drill deep into the part or through it, keeps the strip on, and a
-//! groove along the whole of it parts it from the crease, all along or in places. The ball rolls on
-//! over what is left of the crease all the same, which [`cut_a_crease`] finds on the blend that cut
-//! the round off there.
-//!
 //! Any other body, and any section not read, leaves the blend to the body as it is.
 //!
 //! **Sampled** (`Owed::RollSections`, stated on the result by the caller): the ball is read at
 //! the edge's ends and at 63 sections between. A strip on a net is held against each ball at its
 //! nearest boundary point and at a grid of its points.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
-
 use scx_brep::op::Cx;
-use scx_brep::{
-    Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Shell, ShellId, UvSide,
-};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_num::budget::{Budget, Exhausted};
@@ -98,15 +78,6 @@ struct Strip {
     wall: FaceId,
     /// The face across the crease.
     beyond: FaceId,
-    /// The faces of the bites out of the strip, taken off with it (module docs).
-    bites: Vec<FaceId>,
-}
-
-impl Strip {
-    /// The faces taken off: the strip and its bites.
-    fn faces(&self) -> impl Iterator<Item = FaceId> + '_ {
-        core::iter::once(self.face).chain(self.bites.iter().copied())
-    }
 }
 
 /// `body` without the strips the balls of `asks` pass, blended in its place (module docs), and
@@ -148,12 +119,11 @@ pub(crate) fn ahead(
     if !strips.iter().any(|s| curved(body, s.edge)) {
         return Ok(None);
     }
-    let mut taken: Vec<FaceId> = strips.iter().flat_map(Strip::faces).collect();
-    let all = taken.len();
+    let mut taken: Vec<FaceId> = strips.iter().map(|s| s.face).collect();
     taken.sort_unstable();
     taken.dedup();
     // a face other strips are deleted with holds no contact
-    if taken.len() != all
+    if taken.len() != strips.len()
         || strips
             .iter()
             .any(|s| taken.contains(&s.beyond) || taken.contains(&s.wall))
@@ -205,10 +175,12 @@ pub(crate) fn ahead(
         let Some(ask) = moved.iter().find(|a| a.edges.contains(&new)) else {
             return Ok(None);
         };
-        let Some(now) = on.face(s.beyond) else {
+        let (Some(strip), Some(was), Some(now)) =
+            (body.face(s.face), body.face(s.beyond), on.face(s.beyond))
+        else {
             return Ok(None);
         };
-        if !passes((body, s), (on, now, new), ask, budget, cx)? {
+        if !passes((body, strip, was), (on, now, new), ask, budget, cx)? {
             return Ok(None);
         }
     }
@@ -247,310 +219,27 @@ fn beside(
     cx: &Cx<'_>,
 ) -> Result<Vec<Strip>, InsertError> {
     let mut out = Vec::new();
-    for side in candidates(body, e, r, asked, budget, cx)? {
-        let mut told = side.into_iter().filter(|c| c.told);
-        // two faces that may each be the one beyond: no side is told
-        if let (Some(one), None) = (told.next(), told.next()) {
-            out.push(one.strip);
-        }
-    }
-    Ok(out)
-}
-
-/// Whether a round of radius `r` along `e`, `made` from `body` with these `changes`, took a part of a crease it
-/// should have rolled over: one where a face level with a face of `e` meets a face that falls away
-/// in front of the edge, and turns less than half as much as `e` there. The ball rolls on over such a
-/// crease, so a round that took it and is not tangent to the face beyond ends on it in a sharp
-/// edge. For a round whose ball was held to the two faces of `e` continued past their ends
-/// ([`crate::cone_wall`]), which is tangent to nothing beyond them.
-///
-/// The crease is asked where it was, not whether the faces still meet at the edge's middle: a
-/// hole or a groove may have taken it away in any one place. Level is a face of the same shell of
-/// material on the surface of the face of `e`, as the far side of a groove is. Not such a crease:
-/// the rim of an opening in the level face, and one that runs more than 60 degrees off square to
-/// the way from the edge, as where the part ends, and one to a face the ball comes nowhere near
-/// resting on ([`NEAR`]): there the round ends where a flat strip's would, as before a steep drop.
-///
-/// Read at the ends of [`SPANS`] even spans of each edge the round took or cut: a shorter piece taken
-/// between two of them is not seen.
-// perf: for a round off its face only: a few feet on faces and edges at 65 points of each edge cut
-pub(crate) fn cut_a_crease(
-    body: &Brep,
-    (e, r): (EdgeId, f64),
-    (made, changes): (&Brep, &Changes),
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
     let Some(edge) = body.edge(e) else {
-        return Ok(false);
-    };
-    let mut own = edge.fins().map(|f| f.face);
-    let (Some(f), Some(g), None) = (own.next(), own.next(), own.next()) else {
-        return Ok(false);
-    };
-    let zone = body.resolution().zone().mm();
-    let lists = &changes.edges;
-    let count = lists.removed.len() + lists.replaced.len() + lists.split.len();
-    pay(count as u64, budget, cx)?;
-    let cut: BTreeSet<EdgeId> = (lists.removed.iter().copied())
-        .chain(lists.replaced.iter().map(|(x, _)| *x))
-        .chain(lists.split.iter().map(|x| x.from))
-        .filter(|x| *x != e)
-        .collect();
-    // the edges round each level face, those of its openings left out
-    let mut around: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
-    // the faces on the surface of each face beyond
-    let mut rests: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-    for c in cut {
-        pay(1, budget, cx)?;
-        let Some(crease) = body.edge(c) else {
-            continue;
-        };
-        let mut two = crease.fins().map(|x| x.face);
-        let (Some(a), Some(b), None) = (two.next(), two.next(), two.next()) else {
-            continue;
-        };
-        if a == b || [a, b].contains(&f) && [a, b].contains(&g) {
-            continue;
-        }
-        // what is left of it
-        pay(
-            (count + lists.created.len() + lists.merged.len()) as u64,
-            budget,
-            cx,
-        )?;
-        let left = lists.kept(c);
-        let mut gone: Option<Vec<Point3>> = None;
-        for (level, beyond) in [(a, b), (b, a)] {
-            for (face, wall) in [(f, g), (g, f)] {
-                if [level, beyond].contains(&wall) || beyond == face {
-                    continue;
-                }
-                let (Some(top), Some(strip)) = (body.face(level), body.face(face)) else {
-                    continue;
-                };
-                if level != face && material(top) != material(strip) {
-                    continue;
-                }
-                let ring = match around.entry(level) {
-                    Entry::Occupied(known) => known.into_mut(),
-                    Entry::Vacant(new) => {
-                        let mut ring = BTreeSet::new();
-                        for u in top
-                            .loops()
-                            .next()
-                            .into_iter()
-                            .flat_map(scx_brep::Loop::uses)
-                        {
-                            pay(1, budget, cx)?;
-                            ring.insert(u.record().edge);
-                        }
-                        new.insert(ring)
-                    }
-                };
-                if !ring.contains(&c) {
-                    continue;
-                }
-                let gone = match &mut gone {
-                    Some(known) => known,
-                    None => gone.insert(taken_points((body, c), (made, &left), zone, budget, cx)?),
-                };
-                for &q in &*gone {
-                    let of = (face, wall, level, beyond);
-                    if falls_ahead(body, e, of, (q, r), &mut rests, budget, cx)? {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
-/// The shell of `f` on the side of its material.
-fn material(f: Face<'_>) -> Option<ShellId> {
-    let sides = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s));
-    sides
-        .into_iter()
-        .find(|s| s.region().is_solid())
-        .map(Shell::id)
-}
-
-/// The points read on the edge `c` of `body` that are off every edge `left` of it on `made`.
-fn taken_points(
-    (body, c): (&Brep, EdgeId),
-    (made, left): (&Brep, &[EdgeId]),
-    zone: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Vec<Point3>, InsertError> {
-    let mut out = Vec::new();
-    for i in 0..=SPANS {
-        pay(1, budget, cx)?;
-        let Some(q) = along(body, c, f64::from(i) / f64::from(SPANS)) else {
-            continue;
-        };
-        let near = if left.is_empty() {
-            None
-        } else {
-            nearest(made, &[], left, q, budget, cx)?
-        };
-        if near.is_none_or(|(d, _)| d > zone) {
-            out.push(q);
-        }
-    }
-    Ok(out)
-}
-
-/// Whether at the point `q` of their crease the face `beyond` falls away from `level` in front of
-/// the edge `e` between `face` and `wall`, as [`cut_a_crease`] has it. `rests`
-/// keeps what [`alike`] found.
-fn falls_ahead(
-    body: &Brep,
-    e: EdgeId,
-    (face, wall, level, beyond): (FaceId, FaceId, FaceId, FaceId),
-    (q, r): (Point3, f64),
-    rests: &mut BTreeMap<FaceId, Vec<FaceId>>,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
-    let zone = body.resolution().zone().mm();
-    let (Some(strip), Some(edge)) = (body.face(face), body.edge(e)) else {
-        return Ok(false);
-    };
-    let (Some(here), Some(there)) = (
-        outward(body, level, q, budget, cx)?,
-        outward(body, beyond, q, budget, cx)?,
-    ) else {
-        return Ok(false);
-    };
-    if level != face {
-        let (Some((_, at)), Some(n)) = (
-            foot(strip, q, budget, cx)?,
-            outward(body, face, q, budget, cx)?,
-        ) else {
-            return Ok(false);
-        };
-        if (q - at).dot(n).abs() > zone || (here - n).length() > CREASE {
-            return Ok(false);
-        }
-    }
-    let Some((_, p)) = nearest(body, &[], &[e], q, budget, cx)? else {
-        return Ok(false);
-    };
-    // past the edge's end the part ends, and the round with it
-    let ends = edge.ends();
-    let mut ends = ends.iter().filter_map(|v| body.vertex(*v));
-    if ends.any(|v| (v.point() - p).length() <= zone) {
-        return Ok(false);
-    }
-    let (Some(n), Some(side), Some(ahead)) = (
-        outward(body, face, p, budget, cx)?,
-        outward(body, wall, p, budget, cx)?,
-        (q - p).normalized().map(UnitVec3::as_vec),
-    ) else {
-        return Ok(false);
-    };
-    let angle = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).length(), a.dot(b));
-    let fall = there - here;
-    let turned = angle(here, there);
-    if turned <= CREASE || turned >= 0.5 * angle(n, side) || fall.dot(ahead) <= 0.5 * fall.length()
-    {
-        return Ok(false);
-    }
-    // the ball on the wall and on the plane of the face beyond, in the section at `p`
-    let Some(way) = n.cross(side).normalized().map(UnitVec3::as_vec) else {
-        return Ok(false);
-    };
-    let det = side.dot(there.cross(way));
-    let centre = (there.cross(way) * -r + way.cross(side) * (there.dot(q - p) - r)) * (1.0 / det);
-    if !centre.length().is_finite() {
-        return Ok(false);
-    }
-    let on = p + centre + there * r;
-    let rests = match rests.entry(beyond) {
-        Entry::Occupied(known) => known.into_mut(),
-        Entry::Vacant(new) => new.insert(alike(body, beyond, on, budget, cx)?),
-    };
-    let near = nearest(body, rests, &[], on, budget, cx)?;
-    Ok(near.is_some_and(|(d, _)| d <= NEAR * r))
-}
-
-/// `f` and the faces of its shell of material that go on in its surface, as seen near `p`: a groove
-/// cuts one face in two.
-// perf: a foot on each face of the body, once for each face beyond a crease the round took
-fn alike(
-    body: &Brep,
-    f: FaceId,
-    p: Point3,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Vec<FaceId>, InsertError> {
-    let mut out = vec![f];
-    let zone = body.resolution().zone().mm();
-    let (Some(face), Some(n)) = (body.face(f), outward(body, f, p, budget, cx)?) else {
         return Ok(out);
     };
-    let Some((_, at)) = foot(face, p, budget, cx)? else {
+    let [start, end] = edge.ends();
+    let (Some(mid), Some(own)) = (along(body, e, 0.5), turn(body, e, budget, cx)?) else {
         return Ok(out);
     };
-    for other in body.faces() {
-        pay(1, budget, cx)?;
-        if other.id() == f || material(other) != material(face) {
-            continue;
-        }
-        let (Some((_, q)), Some(m)) = (
-            foot(other, p, budget, cx)?,
-            outward(body, other.id(), p, budget, cx)?,
-        ) else {
-            continue;
-        };
-        if (q - at).dot(n).abs() <= zone && (m - n).length() <= CREASE {
-            out.push(other.id());
-        }
+    if start == end {
+        return Ok(out);
     }
-    Ok(out)
-}
-
-/// How far, as a share of its radius, the ball's contact on the plane of a face beyond a crease may be
-/// from the face, or from another on its
-/// surface, for [`cut_a_crease`] to take it that the ball comes to rest there. The flank of a
-/// hole countersunk in the strip ends long before. The face may be curved, or cut up where the
-/// contact is, and a wrong round is worse than a refusal, so it is wide.
-const NEAR: f64 = 0.25;
-
-/// A strip with one face that may be the one beyond it.
-struct Candidate {
-    strip: Strip,
-    /// Whether the crease to that face is seen to cross the section, or is bitten away there, no
-    /// other but those of the bites does, and every opening in the strip is a bite.
-    told: bool,
-}
-
-/// Each side of the open asked edge `e` rounded `r`, with every face that may be beyond its strip.
-fn candidates(
-    body: &Brep,
-    e: EdgeId,
-    r: f64,
-    asked: &[EdgeId],
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Vec<Vec<Candidate>>, InsertError> {
-    let mut out = Vec::new();
-    let Some(Across {
-        mid,
-        own,
-        reach,
-        faces: [f, g],
-    }) = across_edge(body, e, r, budget, cx)?
-    else {
+    // the contact's distance from the edge between two flat faces
+    let reach = r * fmath::tan(0.5 * own.min(core::f64::consts::FRAC_PI_2 * 1.9));
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let &[f, g] = faces.as_slice() else {
         return Ok(out);
     };
     for (face, wall) in [(f, g), (g, f)] {
         let Some(strip) = body.face(face) else {
             continue;
         };
-        if face == wall {
+        if face == wall || strip.loops().len() != 1 {
             continue;
         }
         let around = edges_of(strip, asked.len(), budget, cx)?;
@@ -560,240 +249,36 @@ fn candidates(
         let Some(square) = square_to(strip, e, mid, budget, cx)? else {
             continue;
         };
-        let of = (face, wall);
-        let creases = creases(body, of, &around, (&square, own, reach), budget, cx)?;
-        if creases.is_empty() {
-            continue;
-        }
-        let mut across_them: Vec<FaceId> = creases.iter().map(|(f, _)| *f).collect();
-        across_them.sort_unstable();
-        across_them.dedup();
-        let mut found: Vec<Candidate> = Vec::new();
-        for beyond in across_them {
-            // an opening that is no bite, a deep drill, keeps the strip
-            let Some(bites) = bites(body, (strip, e), (wall, beyond), 2.0 * reach, budget, cx)?
-            else {
+        let mut found = None;
+        for &far in around.iter().filter(|x| **x != e) {
+            let met = square.crossed(body, far, reach, budget, cx)?;
+            if met == Meets::No {
+                continue;
+            }
+            let Some(beyond) = across(body, far, face) else {
                 continue;
             };
+            if beyond == wall {
+                continue;
+            }
+            match turn(body, far, budget, cx)? {
+                Some(t) if t > CREASE && t < 0.5 * own => {}
+                _ => continue,
+            }
             // one that may or may not be passed, or two: which the contact passes is not told here
-            let others: Vec<&(FaceId, Meets)> =
-                creases.iter().filter(|(f, _)| !bites.contains(f)).collect();
-            let told = matches!(others.as_slice(), [(f, Meets::Inside)] if *f == beyond);
-            found.push(Candidate {
-                strip: Strip {
-                    edge: e,
-                    face,
-                    wall,
-                    beyond,
-                    bites,
-                },
-                told,
-            });
-        }
-        out.push(found);
-    }
-    Ok(out)
-}
-
-/// An open edge as a ball along it finds it.
-struct Across {
-    /// Its middle.
-    mid: Point3,
-    /// The turn of its two faces there.
-    own: f64,
-    /// How far from the edge the ball would touch two flat faces.
-    reach: f64,
-    /// Its two faces.
-    faces: [FaceId; 2],
-}
-
-/// The open edge `e` under a ball of radius `r`; `None` where it is closed, collapsed or not
-/// between two faces.
-fn across_edge(
-    body: &Brep,
-    e: EdgeId,
-    r: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<Across>, InsertError> {
-    let Some(edge) = body.edge(e) else {
-        return Ok(None);
-    };
-    let [start, end] = edge.ends();
-    let (Some(mid), Some(own)) = (along(body, e, 0.5), turn(body, e, budget, cx)?) else {
-        return Ok(None);
-    };
-    let mut fins = edge.fins().map(|f| f.face);
-    let (Some(f), Some(g), None) = (fins.next(), fins.next(), fins.next()) else {
-        return Ok(None);
-    };
-    Ok((start != end).then(|| Across {
-        mid,
-        own,
-        reach: r * fmath::tan(0.5 * own.min(core::f64::consts::FRAC_PI_2 * 1.9)),
-        faces: [f, g],
-    }))
-}
-
-/// Each face but `wall` beyond a crease of `face`, one of the edges `around` it, that turns less
-/// than half as much as `own` and may meet the section `square` within `reach`, with where.
-fn creases(
-    body: &Brep,
-    (face, wall): (FaceId, FaceId),
-    around: &[EdgeId],
-    (square, own, reach): (&Square, f64, f64),
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Vec<(FaceId, Meets)>, InsertError> {
-    let mut met: Vec<(EdgeId, FaceId, Meets)> = Vec::new();
-    for &far in around {
-        // (the strip's own edge has the wall across it)
-        if let Some(beyond) = across(body, far, face).filter(|f| *f != wall) {
-            met.push((far, beyond, square.crossed(body, far, reach, budget, cx)?));
-        }
-    }
-    let inside = |m: &&(EdgeId, FaceId, Meets)| m.2 == Meets::Inside;
-    let crossed: BTreeSet<FaceId> = met.iter().filter(inside).map(|m| m.1).collect();
-    // a crease no edge of which is seen to cross may be bitten away at the section: it lies on
-    // either side of it then, and counts once
-    let mut bitten: BTreeMap<FaceId, bool> = BTreeMap::new();
-    for &(_, beyond, _) in &met {
-        if crossed.contains(&beyond) {
-            continue;
-        }
-        if let Entry::Vacant(new) = bitten.entry(beyond) {
-            new.insert(square.bridged(body, &met, beyond, reach, budget, cx)?);
-        }
-    }
-    let mut creases: Vec<(FaceId, Meets)> = Vec::new();
-    for &(far, beyond, at) in &met {
-        let over = bitten.get(&beyond) == Some(&true);
-        let counted = over && creases.iter().any(|(f, _)| *f == beyond);
-        if (over || at != Meets::No) && !counted && folds(body, far, own, budget, cx)? {
-            creases.push((beyond, if over { Meets::Inside } else { at }));
-        }
-    }
-    Ok(creases)
-}
-
-/// Whether the faces of `far` meet at a crease that turns less than half as much as `own`.
-fn folds(
-    body: &Brep,
-    far: EdgeId,
-    own: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
-    Ok(turn(body, far, budget, cx)?.is_some_and(|t| t > CREASE && t < 0.5 * own))
-}
-
-/// The faces of the bites out of `strip` beside the edge `e`, a strip between `wall` and `beyond`: what
-/// is reached from its other neighbours without crossing one of the three, each of its vertices
-/// within `near` of the edge and none of it beside the wall. A bite may run out on a face that
-/// ends the strip, one beside the wall that reaches farther, which stays. `None` where an opening in
-/// the strip is no such bite.
-fn bites(
-    body: &Brep,
-    (strip, e): (Face<'_>, EdgeId),
-    (wall, beyond): (FaceId, FaceId),
-    near: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<Vec<FaceId>>, InsertError> {
-    let held = [strip.id(), wall, beyond];
-    // the faces read, each with its neighbours where it may be a bite's
-    let mut read: BTreeMap<FaceId, Part> = BTreeMap::new();
-    let mut out: BTreeSet<FaceId> = BTreeSet::new();
-    for (i, ring) in strip.loops().enumerate() {
-        for u in ring.uses() {
-            cx.stop.check()?;
-            budget.charge(1)?;
-            for from in u.edge().fins().map(|f| f.face) {
-                if held.contains(&from) || out.contains(&from) {
-                    continue;
-                }
-                let mut seen: BTreeSet<FaceId> = BTreeSet::new();
-                let mut open = vec![from];
-                let mut own = true;
-                while let Some(f) = open.pop() {
-                    cx.stop.check()?;
-                    budget.charge(1)?;
-                    if seen.contains(&f) {
-                        continue;
-                    }
-                    let part = match read.entry(f) {
-                        Entry::Occupied(known) => known.into_mut(),
-                        Entry::Vacant(new) => {
-                            new.insert(part_of(body, f, (e, wall), near, budget, cx)?)
-                        }
-                    };
-                    match part {
-                        Part::Bite(to) => {
-                            budget.charge(to.len() as u64)?;
-                            seen.insert(f);
-                            open.extend(to.iter().filter(|x| !held.contains(x)));
-                        }
-                        Part::End if f != from => {}
-                        _ => {
-                            own = false;
-                            break;
-                        }
-                    }
-                }
-                if own {
-                    out.extend(seen);
-                } else if i > 0 {
-                    return Ok(None);
-                }
+            if met == Meets::Unsure || found.replace(beyond).is_some() {
+                found = None;
+                break;
             }
         }
+        out.extend(found.map(|beyond| Strip {
+            edge: e,
+            face,
+            wall,
+            beyond,
+        }));
     }
-    Ok(Some(out.into_iter().collect()))
-}
-
-/// What a face near a strip may be.
-enum Part {
-    /// A bite's: near the edge and not beside the wall, with the faces it borders.
-    Bite(Vec<FaceId>),
-    /// Beside the wall and reaching farther: it ends the strip, and a bite may run out on it.
-    End,
-    /// Neither.
-    Other,
-}
-
-/// What `f` is to the strips beside `e` and across it from `wall`, `near` as in [`bites`].
-fn part_of(
-    body: &Brep,
-    f: FaceId,
-    (e, wall): (EdgeId, FaceId),
-    near: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Part, InsertError> {
-    let Some(face) = body.face(f) else {
-        return Ok(Part::Other);
-    };
-    let (mut to, mut far, mut beside) = (Vec::new(), false, false);
-    for u in face.uses() {
-        cx.stop.check()?;
-        budget.charge(1)?;
-        for x in u.edge().fins().map(|x| x.face).filter(|x| *x != f) {
-            beside |= x == wall;
-            to.push(x);
-        }
-        if !far {
-            let at = nearest(body, &[], &[e], u.end().point(), budget, cx)?;
-            far = at.is_none_or(|(d, _)| d > near);
-        }
-        // nothing more can be told of it
-        if far && beside {
-            return Ok(Part::End);
-        }
-    }
-    Ok(match (far, beside) {
-        (false, false) => Part::Bite(to),
-        _ => Part::Other,
-    })
+    Ok(out)
 }
 
 /// Where an edge meets a [`Square`] section, as far as lengths tell.
@@ -933,50 +418,6 @@ impl Square {
             }
         }
         Ok(found)
-    }
-
-    /// Whether two edges of `lines` across to `beyond` have their nearest ends on either side of the
-    /// section, and the line between those crosses it in front of the middle within `reach`: a
-    /// crease bitten away there.
-    fn bridged(
-        &self,
-        body: &Brep,
-        lines: &[(EdgeId, FaceId, Meets)],
-        beyond: FaceId,
-        reach: f64,
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<bool, InsertError> {
-        // the nearest end on each side, and its edge
-        let mut near: [Option<(f64, Vec3, EdgeId)>; 2] = [None; 2];
-        for &(e, f, _) in lines {
-            cx.stop.check()?;
-            budget.charge(1)?;
-            let Some(edge) = body.edge(e).filter(|_| f == beyond) else {
-                continue;
-            };
-            // an edge is on the side its middle is on
-            let Some(mid) = along(body, e, 0.5) else {
-                continue;
-            };
-            let side = usize::from((mid - self.mid).dot(self.way) > 0.0);
-            for p in edge.ends().iter().filter_map(|v| body.vertex(*v)) {
-                let from = p.point() - self.mid;
-                let off = from.dot(self.way).abs();
-                if let Some(at) = near.get_mut(side)
-                    && at.is_none_or(|(d, _, _)| off < d)
-                {
-                    *at = Some((off, from, e));
-                }
-            }
-        }
-        let [Some((d0, a, one)), Some((d1, b, other))] = near else {
-            return Ok(false);
-        };
-        let whole = d0 + d1;
-        let share = if whole > 0.0 { d0 / whole } else { 0.0 };
-        let zone = body.resolution().zone().mm();
-        Ok(one != other && self.side(a + (b - a) * share, reach, zone) == Meets::Inside)
     }
 
     /// What the part of the chord between `a` and `b` within `zone` of the section says where the
@@ -1198,9 +639,9 @@ struct Ball {
 }
 
 /// Whether the ball of `ask` along the edge `e` of `on`, the body without the strip, rolls past
-/// the strip `s` of `body` and its bites on the face beyond it, `now` in `on` (module docs).
+/// `strip` of `body` on the face beyond it, `was` there and `now` in `on` (module docs).
 fn passes(
-    (body, s): (&Brep, &Strip),
+    (body, strip, was): (&Brep, Face<'_>, Face<'_>),
     (on, now, e): (&Brep, Face<'_>, EdgeId),
     ask: &BlendAsk,
     budget: &mut Budget,
@@ -1209,25 +650,13 @@ fn passes(
     let (Some(edge), Size::Radius(r)) = (on.edge(e), &ask.size) else {
         return Ok(false);
     };
-    let (Some(strip), Some(was)) = (body.face(s.face), body.face(s.beyond)) else {
-        return Ok(false);
-    };
     let Some(balls) = balls(on, now.id(), edge, ask, budget, cx)? else {
         return Ok(false);
     };
     let Some(kept) = on_old_face((body, was), (on, now, edge), &balls, budget, cx)? else {
         return Ok(false);
     };
-    for f in s.faces() {
-        let Some(face) = body.face(f) else {
-            return Ok(false);
-        };
-        let under = (f != s.face).then_some([strip, was]);
-        if !clears((body, face, under), &balls, kept, r.mm(), budget, cx)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    clears((body, strip), &balls, kept, r.mm(), budget, cx)
 }
 
 /// The balls of `ask` along `edge` of `on`, whose one contact is on the face `beyond`; `None`
@@ -1375,12 +804,8 @@ fn on_old_face(
 /// balls round: short of the contact on the face beyond, and not past the last sections read.
 /// Only the balls `kept` (the first and the last of them) touch that face: past those the round
 /// is trimmed away, and the ball rolls on straight.
-///
-/// `strip` is a face of a bite where `under` names the two faces bitten: then it is read at a grid of
-/// its points whatever its surface is, and lies under both of them, as what is cut out of the
-/// part does and a post on it does not.
 fn clears(
-    (body, strip, under): (&Brep, Face<'_>, Option<[Face<'_>; 2]>),
+    (body, strip): (&Brep, Face<'_>),
     balls: &[Ball],
     kept: (usize, usize),
     r: f64,
@@ -1394,17 +819,13 @@ fn clears(
     let mut points: Vec<Point3> = Vec::new();
     for u in strip.uses() {
         let e = u.record().edge;
-        for i in 0..=SPANS {
-            pay(1, budget, cx)?;
-            points.extend(along(body, e, f64::from(i) / f64::from(SPANS)));
-        }
+        points.extend((0..=SPANS).filter_map(|i| along(body, e, f64::from(i) / f64::from(SPANS))));
     }
-    if !quadric || under.is_some() {
+    if !quadric {
         let Some(within) = strip.uv_box() else {
             return Ok(false);
         };
         for i in 0..GRID * GRID {
-            pay(1, budget, cx)?;
             let share = |k: u32| (f64::from(k) + 0.5) / f64::from(GRID);
             let uv = Point2::new(
                 within.x_min() + share(i % GRID) * (within.x_max() - within.x_min()),
@@ -1415,21 +836,7 @@ fn clears(
             }
         }
     }
-    let zone = body.resolution().zone().mm();
-    for top in under.iter().flatten() {
-        for &q in &points {
-            pay(1, budget, cx)?;
-            let (Some((_, at)), Some(out)) = (
-                foot(*top, q, budget, cx)?,
-                outward(body, top.id(), q, budget, cx)?,
-            ) else {
-                return Ok(false);
-            };
-            if (q - at).dot(out) > zone {
-                return Ok(false);
-            }
-        }
-    }
+    budget.charge(points.len() as u64)?;
     for ball in balls {
         let least = r - ball.bound;
         // (a quadric's least distance inside a face is at its foot, so the read is exact)
@@ -1443,20 +850,13 @@ fn clears(
         if (at - ball.centre).length() < least && side_told(strip, uv).is_none() {
             return Ok(false);
         }
-        if d < least {
+        if d < least || points.iter().any(|q| (*q - ball.centre).length() < least) {
             return Ok(false);
         }
-        for &q in &points {
-            pay(1, budget, cx)?;
-            if (q - ball.centre).length() < least {
-                return Ok(false);
-            }
-        }
     }
+    let zone = body.resolution().zone().mm();
     let (first, last) = kept;
     for &q in &points {
-        // each ball is held against the point
-        pay((last + 1).saturating_sub(first) as u64, budget, cx)?;
         let Some((i, ball)) = balls
             .iter()
             .enumerate()
@@ -1473,10 +873,6 @@ fn clears(
         let to = q - ball.centre;
         // past the contact on the face beyond, seen from the centre
         if across.dot(far.cross(to)) < 0.0 {
-            return Ok(false);
-        }
-        // a bite may reach down behind the contact on the wall too
-        if under.is_some() && across.dot(to.cross(wall)) < 0.0 {
             return Ok(false);
         }
         let (next, end) = if i == first {
@@ -1500,15 +896,6 @@ fn clears(
         }
     }
     Ok(true)
-}
-
-/// Polls the stop and pays `n` steps, before they are taken.
-fn pay(n: u64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
-    cx.stop.check()?;
-    budget.charge(n)?;
-    #[cfg(test)]
-    tests::sets_the_stop(cx.stop);
-    Ok(())
 }
 
 /// The points a strip that is no quadric is read at each way of its parameters.
@@ -1543,8 +930,6 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_planar::{Region, Segment};
-
-    use crate::past_opening::tests::{fail_after, fails_here, steps};
 
     use super::*;
 
@@ -1637,15 +1022,8 @@ mod tests {
             size: Size::Radius(Length::from_mm(r)),
             section: Section::Circle,
         };
-        let s = Strip {
-            edge: e,
-            face: strip,
-            wall,
-            beyond: was,
-            bites: Vec::new(),
-        };
         passes(
-            (&body, &s),
+            (&body, body.face(strip).unwrap(), body.face(was).unwrap()),
             (&on, on.face(now).unwrap(), e),
             &ask,
             &mut Budget::unlimited(),
@@ -2007,207 +1385,26 @@ mod tests {
         }
     }
 
-    /// The kind of step at which a test sets a call's stop: a payment of [`pay`].
-    const STOP: &str = "stop at a strip";
-
-    pub(super) fn sets_the_stop(stop: &scx_num::budget::Stop) {
-        if fails_here(stop, STOP) {
-            stop.set();
-        }
-    }
-
-    /// The test of a strip with `n` pits in it against its balls: a grant short by one or more and
-    /// a stop at the start or on the way come out as themselves, and four times the pits cost no
-    /// more than four times the work.
-    #[test]
-    fn the_balls_past_a_strip_are_paid_and_stop() {
-        let doc = Document::default();
-        let mut plain = PlainCx::new();
-        let mut cx = plain.cx(&doc);
-        let mut works = Vec::new();
-        for n in [1_u32, 4] {
-            let [mut body, on] = roofs(0.0, 1.0, &mut cx);
-            for i in 0..n {
-                let at = Point3::new(1.0 + f64::from(i), 0.3, -0.1);
-                let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
-                let size = [0.5, 0.3, 1.0].map(Length::from_mm);
-                let pit = scx_make::block(&at, size, &mut cx).unwrap().body;
-                body = boolean(&body, &pit, BooleanOp::Subtract, &mut cx)
-                    .unwrap()
-                    .body;
-            }
-            let (e, _) = rim(&body, &cx);
-            let found = beside(&body, e, 1.0, &[e], &mut Budget::unlimited(), &cx).unwrap();
-            let [s] = found.as_slice() else {
-                panic!("{n}: {}", found.len());
-            };
-            assert_eq!(s.bites.len(), 5 * n as usize);
-            let slope = [0.0, 3.0, (0.98 - 3.0) * fmath::tan(LEAN.to_radians())];
-            let (now, wall) = (face(&on, slope, &cx), face(&on, [0.0, 0.0, -2.0], &cx));
-            let between = |e: &Edge<'_>| {
-                let of: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-                of.contains(&now) && of.contains(&wall)
-            };
-            let new = on.edges().find(between).unwrap().id();
-            let ask = BlendAsk {
-                edges: vec![new],
-                size: Size::Radius(Length::from_mm(1.0)),
-                section: Section::Circle,
-            };
-            let settings = scx_brep::op::Settings::new();
-            let read = |grant: u64, after: Option<usize>| {
-                let (mut scratch, stop) =
-                    (scx_brep::op::Scratch::new(), scx_num::budget::Stop::new());
-                let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-                let _stops = after.map(|k| fail_after(&stop, (STOP, k)));
-                let b = &mut Budget::new(grant);
-                let of = (&on, on.face(now).unwrap(), new);
-                let mut got = None;
-                let taken = match after {
-                    Some(_) => {
-                        got = Some(passes((&body, s), of, &ask, b, &cx));
-                        0
-                    }
-                    None => steps(&stop, STOP, || {
-                        got = Some(passes((&body, s), of, &ask, b, &cx));
-                    }),
-                };
-                (got.unwrap(), b.used(), taken)
-            };
-            let (got, used, taken) = read(u64::MAX, None);
-            assert!(got.unwrap(), "{n}");
-            assert!(read(used, None).0.unwrap());
-            for short in (0..used).step_by((used / 40) as usize).chain([used - 1]) {
-                let got = read(short, None).0;
-                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{short}");
-            }
-            // not at the last payment: nothing polls the stop after it
-            for after in (0..taken - 1).step_by(taken / 40).chain([taken - 2]) {
-                let (got, paid, _) = read(u64::MAX, Some(after));
-                assert!(matches!(got, Err(InsertError::Stopped)), "{after}");
-                assert!(paid < used, "{after}: {paid} of {used}");
-            }
-            works.push(used);
-        }
-        let &[one, four] = works.as_slice() else {
-            panic!();
-        };
-        assert!(one < four && four <= 4 * one, "{one} {four}");
-    }
-
-    /// [`cut_a_crease`] on a strip with pits, and a block taken away from the wall on: past the
-    /// crease it took one, short of it none, and a groove that parts the strip from the crease
-    /// changes neither. A short grant and a stop, at the start or on the way, come out as
-    /// themselves, and four times the pits cost no more than four times the work and a half.
-    #[test]
-    fn a_crease_cut_off_is_found_paid_for_and_stops() {
-        let doc = Document::default();
-        let mut plain = PlainCx::new();
-        let mut cx = plain.cx(&doc);
-        let mut less = |b: &Brep, lo: [f64; 3], size: [f64; 3]| {
-            let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
-            let tool = scx_make::block(&at, size.map(Length::from_mm), &mut cx);
-            boolean(b, &tool.unwrap().body, BooleanOp::Subtract, &mut cx).unwrap()
-        };
-        let [plain_strip, _] = roofs(0.0, 1.0, &mut PlainCx::new().cx(&doc));
-        let grooved = less(&plain_strip, [-40.0, 0.7, -0.1], [80.0, 0.1, 1.0]).body;
-        let mut works = Vec::new();
-        for (body, pits) in [(&plain_strip, 1_u32), (&plain_strip, 4), (&grooved, 1)] {
-            let mut body = body.clone();
-            for i in 0..pits {
-                body = less(&body, [1.0 + f64::from(i), 0.3, -0.1], [0.5, 0.3, 1.0]).body;
-            }
-            let (e, _) = rim(&body, &PlainCx::new().cx(&doc));
-            for (wide, want) in [(1.2, true), (0.9, false)] {
-                let done = less(&body, [-40.0, -1.0, -0.2], [80.0, wide + 1.0, 1.0]);
-                let settings = scx_brep::op::Settings::new();
-                let read = |grant: u64, after: Option<usize>| {
-                    let (mut scratch, stop) =
-                        (scx_brep::op::Scratch::new(), scx_num::budget::Stop::new());
-                    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-                    let _stops = after.map(|k| fail_after(&stop, (STOP, k)));
-                    let b = &mut Budget::new(grant);
-                    let of = (&done.body, &done.changes);
-                    let got = cut_a_crease(&body, (e, 1.0), of, b, &cx);
-                    (got, b.used())
-                };
-                let (got, used) = read(u64::MAX, None);
-                assert_eq!(got.unwrap(), want, "{pits} {wide}");
-                assert_eq!(read(used, None).0.unwrap(), want);
-                for short in (0..used)
-                    .step_by((used / 40).max(1) as usize)
-                    .chain([used - 1])
-                {
-                    let got = read(short, None).0;
-                    assert!(matches!(got, Err(InsertError::Exhausted(_))), "{short}");
-                }
-                for after in [0, 1, 10, 50] {
-                    let (got, paid) = read(u64::MAX, Some(after));
-                    assert!(matches!(got, Err(InsertError::Stopped)), "{after}");
-                    assert!(paid < used, "{after}: {paid} of {used}");
-                }
-                if !want {
-                    works.push(used);
-                }
-            }
-        }
-        assert!(2 * works[1] <= 9 * works[0], "{works:?}");
-    }
-
     /// The search for strips pays for what it reads, and a short grant and a stop come out as
-    /// themselves. A pit too deep to be taken with the strip, or a groove along all of it, leaves
-    /// no strip.
+    /// themselves.
     #[test]
     fn the_search_for_strips_is_paid_and_stops() {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let mut cx = plain.cx(&doc);
         let [body, _] = roofs(0.0, 1.0, &mut cx);
-        // a pit in the strip, five faces; one too deep, and one through the part, 5 thick
-        let mut pitted = |depth: f64| {
-            let at = Frame::new(Point3::new(1.0, 0.3, -depth), Vec3::Z, Vec3::X).unwrap();
-            let size = [0.5, 0.3, depth + 1.0].map(Length::from_mm);
-            let pit = scx_make::block(&at, size, &mut cx).unwrap().body;
-            let made = boolean(&body, &pit, BooleanOp::Subtract, &mut cx);
-            made.unwrap().body
-        };
-        let [pit, deep, through] = [0.1, 4.0, 6.0].map(&mut pitted);
-        // a groove along the whole strip, which parts it from the crease
-        let at = Frame::new(Point3::new(-40.0, 0.6, -0.1), Vec3::Z, Vec3::X).unwrap();
-        let size = [80.0, 0.2, 1.0].map(Length::from_mm);
-        let groove = scx_make::block(&at, size, &mut cx).unwrap().body;
-        let groove = boolean(&body, &groove, BooleanOp::Subtract, &mut cx)
-            .unwrap()
-            .body;
-        let cases: [(&Brep, &[usize]); 5] = [
-            (&body, &[0]),
-            (&pit, &[5]),
-            (&deep, &[]),
-            (&through, &[]),
-            (&groove, &[]),
-        ];
-        for (body, bites) in cases {
-            paid_and_stopped(body, bites, &cx);
-        }
-    }
-
-    fn paid_and_stopped(body: &Brep, bites: &[usize], cx: &Cx<'_>) {
-        let doc = Document::default();
-        let (e, _) = rim(body, cx);
+        let (e, _) = rim(&body, &cx);
         let with = |grant: u64, cx: &Cx<'_>| {
             let mut b = Budget::new(grant);
-            let found = beside(body, e, 1.0, &[e], &mut b, cx)?;
-            let with: Vec<usize> = found.iter().map(|s| s.bites.len()).collect();
-            Ok::<_, InsertError>((with, b.used()))
+            beside(&body, e, 1.0, &[e], &mut b, cx).map(|s| (s.len(), b.used()))
         };
-        let (found, used) = with(u64::MAX, cx).unwrap();
-        let want = bites.to_vec();
-        assert_eq!(found, want);
+        let (found, used) = with(u64::MAX, &cx).unwrap();
+        assert_eq!(found, 1);
         // three straight edges besides, two points each
         assert!(used > 6, "{used}");
-        assert_eq!(with(used, cx).unwrap().0, want);
+        assert_eq!(with(used, &cx).unwrap().0, 1);
         for short in 0..used {
-            assert!(matches!(with(short, cx), Err(InsertError::Exhausted(_))));
+            assert!(matches!(with(short, &cx), Err(InsertError::Exhausted(_))));
         }
         let (settings, mut scratch) = (scx_brep::op::Settings::new(), scx_brep::op::Scratch::new());
         let stop = scx_num::budget::Stop::new();
