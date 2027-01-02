@@ -1661,6 +1661,12 @@ fn run_under(
         } else {
             zone
         };
+        // A spline that meets itself both ways is closed both ways (#4953); 0.8.0 left it open.
+        let ends = if body.source.is_as_in_0_8() {
+            geom::Ends::OneWay
+        } else {
+            geom::Ends::EACH
+        };
         let mut hull = b.hull(body, work, cx.stop)?;
         // A sewn body never had the faces left out: the stitch takes out a face that its own
         // edges cover.
@@ -1710,6 +1716,7 @@ fn run_under(
                     accuracy,
                     kind,
                     rims: Vec::new(),
+                    ends,
                     hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
@@ -1736,6 +1743,7 @@ fn run_under(
                     accuracy,
                     kind,
                     rims: Vec::new(),
+                    ends,
                     hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
@@ -1747,6 +1755,7 @@ fn run_under(
                     accuracy,
                     kind,
                     rims: Vec::new(),
+                    ends,
                     hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
@@ -4239,7 +4248,7 @@ type Found = std::result::Result<(Surface, Option<Length>), NotMade>;
 
 /// Whether the limits of 0.8.0 make another surface than `found`, which `under` gave for `rec`. 0.8.0
 /// read a surface as another kind within the file's whole accuracy, and made a side within it of a
-/// point a pole whatever ran round it: then a face may be gone, or its body refused, and the numbers
+/// point a pole whatever ran round it, and closed no spline both ways: then a face may be gone, or its body refused, and the numbers
 /// of the others with it. `true` as well where `work`, which pays for this alone, runs out.
 ///
 /// # Errors
@@ -4252,7 +4261,8 @@ fn other_by_0_8(
     work: &mut Budget,
 ) -> Result<bool> {
     let whole = rec.accuracy.length().mm();
-    if rec.kind >= whole && rec.rims.is_empty() {
+    let ring = rec.ends == geom::Ends::Each { since_0_8: true };
+    if rec.kind >= whole && rec.rims.is_empty() && !ring {
         return Ok(false);
     }
     rec.stop.check().map_err(|_| BuildError::Cancelled)?;
@@ -4260,6 +4270,7 @@ fn other_by_0_8(
         accuracy: rec.accuracy,
         kind: whole,
         rims: Vec::new(),
+        ends: geom::Ends::OneWay,
         hull: rec.hull.as_deref_mut(),
         budget: &mut *work,
         stop: rec.stop,
@@ -4343,6 +4354,7 @@ mod other_by_0_8_tests {
                 accuracy: Accuracy::new(Length::from_mm(0.01)).unwrap(),
                 kind,
                 rims: vec![rim; rims],
+                ends: geom::Ends::EACH,
                 hull: None,
                 budget: &mut first,
                 stop: &stop,

@@ -910,6 +910,7 @@ impl<'m> Reader<'m> {
                 accuracy,
                 kind: cx.doc.resolution().zone().mm(),
                 rims: Vec::new(),
+                ends: carriers::Ends::EACH,
                 hull: None,
                 budget: &mut *budget,
                 stop: cx.stop,

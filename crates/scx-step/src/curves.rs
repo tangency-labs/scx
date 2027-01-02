@@ -402,6 +402,7 @@ impl<'a> Source<'a> {
             accuracy,
             kind: crate::geom::KIND,
             rims: Vec::new(),
+            ends: crate::geom::Ends::EACH,
             hull: None,
             budget,
             stop,

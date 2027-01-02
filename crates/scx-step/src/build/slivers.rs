@@ -889,6 +889,7 @@ impl Reading<'_> {
             accuracy: scx_num::units::Accuracy::ZERO,
             kind: crate::geom::KIND,
             rims: Vec::new(),
+            ends: crate::geom::Ends::EACH,
             hull: None,
             budget,
             stop,

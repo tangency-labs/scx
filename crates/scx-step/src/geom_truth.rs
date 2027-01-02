@@ -73,6 +73,7 @@ fn rec<'a>(budget: &'a mut Budget, stop: &'a Stop) -> Recognize<'a> {
         accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
         kind: crate::geom::KIND,
         rims: Vec::new(),
+        ends: crate::geom::Ends::EACH,
         hull: None,
         budget,
         stop,
