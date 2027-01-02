@@ -19,7 +19,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_curve::Curve;
 use scx_local::{
     Continuation, ExtendRefusal, LocalError, LocalRefusal, Measure, extend_sheet,
-    extend_sheet_to_cut, mate_sheet_edge,
+    extend_sheet_to_cut, mate_sheet_edge, meet_sheet_edges,
 };
 use scx_make::{Bound, Span, extrude_sheet, face, sheet};
 use scx_num::budget::Stop;
@@ -788,6 +788,15 @@ fn a_flat_sheet_s_side_between_two_places_as_near_is_refused() {
                 with_cx(|cx| mate_sheet_edge(b, e, &to, cx)).map(|x| x.body)
             };
             assert_eq!(refusal(mate(10.0)), ExtendRefusal::TwoAsNear(e));
+            // Two sheets to be joined are to take the same of the two: the first, either of them.
+            let f = Frame::new(Point3::new(0.0, 10.0, 0.0), Vec3::X * way, Vec3::Y).unwrap();
+            let to = Surface::Cylinder(Cylinder::new(f, mm(3.0), Sense::Forward).unwrap());
+            let met = with_cx(|cx| meet_sheet_edges(b, &[(e, &to)], cx)).unwrap();
+            let area = total_area(&met.body);
+            assert!(
+                [70.0, 130.0].iter().any(|a| (area - a).abs() < 1e-6),
+                "{area}"
+            );
             for (y, top) in [(10.1, 7.1), (9.9, 12.9)] {
                 assert!((total_area(&mate(y).unwrap()) - 10.0 * top).abs() < 1e-6);
             }

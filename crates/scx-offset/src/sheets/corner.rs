@@ -4,7 +4,7 @@
 //!
 //! Each face is first moved on its own, as [`offset_sheets`](super::offset_sheets) does. Across a
 //! sharp edge the two images of the edge then lie apart. Each is moved, along its own face's offset
-//! surface, onto the other's ([`mate_sheet_edges`]): that is the section of the two offsets, and
+//! surface, onto the other's ([`meet_sheet_edges`]): that is the section of the two offsets, and
 //! the edges beside it run on along their own curves, or are cut back on them, to where they
 //! cross it. The two are then one curve, which the stitch joins as it joins a smooth edge's.
 //!
@@ -32,7 +32,7 @@ use scx_brep::op::{Became, Cx, Done, Event, Raise, Report, Warning};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Located, Locus, Operand};
 use scx_check::{CheckError, Finding};
 use scx_curve::{Curve, Inversion};
-use scx_local::{Extended, LocalError, mate_sheet_edges};
+use scx_local::{Extended, LocalError, meet_sheet_edges};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -243,7 +243,7 @@ pub(super) fn meet(
         let mated = on_balance(
             budget,
             cx,
-            |cx| mate_sheet_edges(before, &asks, cx),
+            |cx| meet_sheet_edges(before, &asks, cx),
             |made| made.as_ref().ok().map(|m| &m.report),
         )?;
         let mated = match mated {

@@ -37,7 +37,7 @@ use scx_surface::{ContinueAs, Surface, SurfaceError};
 
 use super::{
     ExtendRefusal, ExtendUnsupported, Grow, Keep, NEAR, Plan, Runs, box_corner, by_nearness,
-    grow_error, net_view, on_curve, pcurve_box, two_as_near, use_sides,
+    grow_error, net_view, on_curve, pcurve_box, use_sides,
 };
 use crate::error::LocalError;
 use crate::replace::{NewCurve, absent};
@@ -173,9 +173,7 @@ impl Grow<'_, '_> {
             }
         };
         let ordered = by_nearness(pieces, mid, self.work.budget, self.work.stop)?;
-        if two_as_near(&ordered, self.work.tol, self.work.budget, self.work.stop)? {
-            return Err(ExtendRefusal::TwoAsNear(e).into());
-        }
+        self.one_nearest(e, &ordered)?;
         // The first piece both neighbours meet (the pin's `uv_curve_hit` on each).
         'pieces: for (_, _, piece) in ordered {
             let on = Keep::On(piece.clone());

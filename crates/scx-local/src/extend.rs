@@ -706,13 +706,42 @@ pub fn mate_sheet_edges(
     if sheet.resolution() != cx.doc.resolution() {
         return Err(LocalRefusal::OtherDocument.into());
     }
-    cx.own_budget(|budget, cx| mated_edges(sheet, onto, budget, cx))
+    cx.own_budget(|budget, cx| mated_edges(sheet, onto, Ties::Refused, budget, cx))
+}
+
+/// [`mate_sheet_edges`] for two sheets that are each moved onto the other's surface, to be joined
+/// there: where the surfaces meet in two curves as near to an edge, the first of them in their
+/// section's order is taken and not refused, for both sheets are to take the same one. A line that
+/// runs smoothly into an arc is so placed whenever one of the two was moved: the line's new place
+/// cuts the arc's circle as far to one side of the old joint as to the other.
+///
+/// # Errors
+///
+/// As [`mate_sheet_edges`], less [`ExtendRefusal::TwoAsNear`].
+pub fn meet_sheet_edges(
+    sheet: &Brep,
+    onto: &[(EdgeId, &Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Extended>, LocalError> {
+    if sheet.resolution() != cx.doc.resolution() {
+        return Err(LocalRefusal::OtherDocument.into());
+    }
+    cx.own_budget(|budget, cx| mated_edges(sheet, onto, Ties::First, budget, cx))
+}
+
+/// What a mate does where its surface meets a face's in two curves as near to the edge.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ties {
+    Refused,
+    /// The first is taken ([`meet_sheet_edges`]), and only it is looked at for where a corner goes.
+    First,
 }
 
 /// [`mate_sheet_edges`] on `budget`.
 fn mated_edges(
     sheet: &Brep,
     onto: &[(EdgeId, &Surface)],
+    ties: Ties,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
@@ -752,6 +781,7 @@ fn mated_edges(
         Some(mating),
         Measure::AllAlong,
     );
+    x.ties = ties;
     let plan = if on_net {
         let edge = one_pick(&picked)?;
         let &(_, mating) = onto.first().ok_or(ExtendRefusal::NoEdges)?;
@@ -881,6 +911,7 @@ struct Grow<'a, 'b> {
     /// The surface a mate moves each picked edge onto ([`mate_sheet_edges`]); `None` for an
     /// extension.
     mating: Option<BTreeMap<EdgeId, Surface>>,
+    ties: Ties,
     /// The retries taken (a surface grown by a shorter ask, RD4), each with the face it grew:
     /// noted on the operation when it finishes (`Scratch::owe`).
     owed: Vec<Owing>,
@@ -1205,6 +1236,7 @@ impl<'a, 'b> Grow<'a, 'b> {
             whole: None,
             through: BTreeMap::new(),
             mating,
+            ties: Ties::Refused,
             owed: Vec::new(),
             free: BTreeSet::new(),
             along: BTreeSet::new(),
@@ -2646,9 +2678,7 @@ impl Grow<'_, '_> {
             }
         };
         let pieces = by_nearness(pieces, mid, self.work.budget, self.work.stop)?;
-        if two_as_near(&pieces, self.work.tol, self.work.budget, self.work.stop)? {
-            return Err(ExtendRefusal::TwoAsNear(e).into());
-        }
+        self.one_nearest(e, &pieces)?;
         let first = pieces.into_iter().next();
         let (_, _, curve) = first.ok_or(ExtendRefusal::NoSection(e))?;
         Ok(Moved {
@@ -2658,6 +2688,17 @@ impl Grow<'_, '_> {
             turn: None,
             roll: None,
         })
+    }
+
+    /// Refuses picked edge `e` where two of its section's `pieces` are as near ([`two_as_near`]),
+    /// unless the first is to be taken.
+    fn one_nearest(&mut self, e: EdgeId, pieces: &[Near]) -> Result<(), LocalError> {
+        if self.ties == Ties::Refused
+            && two_as_near(pieces, self.work.tol, self.work.budget, self.work.stop)?
+        {
+            return Err(ExtendRefusal::TwoAsNear(e).into());
+        }
+        Ok(())
     }
 
     /// Where `k`, followed from `from` in the direction `out`, first crosses `wall` past
@@ -2688,7 +2729,8 @@ impl Grow<'_, '_> {
     /// wall, in any of its pieces, is as near behind `from` as ahead of it, within the tolerance,
     /// or nearer. Such a mate trims the face back, and a ring followed on would come to it round
     /// the back of its cylinder. Nothing either where the wall's nearest place ahead is not on
-    /// the piece `on`: the strip would run through the wall.
+    /// the piece `on`: the strip would run through the wall. With [`Ties::First`] only the piece
+    /// `on` is looked at.
     fn mate_hit(
         &mut self,
         k: &Curve,
@@ -2697,10 +2739,11 @@ impl Grow<'_, '_> {
         wall: &Surface,
         on: Option<&Keep>,
     ) -> Result<Option<Hit>, LocalError> {
-        let Some(hit) = self.first_hit(k, from, out, wall, None)? else {
+        let seen = on.filter(|_| self.ties == Ties::First);
+        let Some(hit) = self.first_hit(k, from, out, wall, seen)? else {
             return Ok(None);
         };
-        if let Some(behind) = self.first_hit(k, from, -out, wall, None)? {
+        if let Some(behind) = self.first_hit(k, from, -out, wall, seen)? {
             let speed = k.jet::<1>(hit.t, Approach::Above).d[0].length();
             if (behind.gone - hit.gone) * speed <= self.work.tol {
                 return Ok(None);
