@@ -259,6 +259,29 @@ struct Read {
     off: f64,
 }
 
+impl Read {
+    /// Whether what was told of the section on this face holds on `other` too: the same surface, read over as much of it where
+    /// it is a net, and no nearer to its face.
+    fn says_for(&self, other: &Self) -> bool {
+        let (a, b) = (&self.over, &other.over);
+        self.off >= other.off
+            && (!matches!(self.surface, Surface::Nurbs(_))
+                || (a.x_min() <= b.x_min()
+                    && a.y_min() <= b.y_min()
+                    && a.x_max() >= b.x_max()
+                    && a.y_max() >= b.y_max()))
+            && self.surface == other.surface
+    }
+
+    /// Whether a point whose foot on the surface is at `uv` is one beside this face, and not beside another piece of the strip:
+    /// a net may end at the face's own edge, or go on as another piece.
+    fn is_beside(&self, uv: Point2) -> bool {
+        let o = &self.over;
+        !matches!(self.surface, Surface::Nurbs(_))
+            || (o.x_min() < uv.x && uv.x < o.x_max() && o.y_min() < uv.y && uv.y < o.y_max())
+    }
+}
+
 /// What a pair's places say of one setback.
 struct Setback {
     back: f64,
@@ -611,7 +634,11 @@ fn crossing(a: &Side<'_>, b: &Side<'_>, zone: f64) -> bool {
 
 impl<'a> Work<'a, '_> {
     fn shape(&mut self, face: FaceId) -> Result<StripShape, BodyqError> {
-        let strip = self.joined(face)?;
+        let asked = self.joined(face)?;
+        // read in one order, whichever piece is asked
+        self.pay(asked.len())?;
+        let mut strip = asked.clone();
+        strip.sort_unstable();
         let sides = self.beside(&strip)?;
         let mut fits: Vec<(usize, usize, Fit, [Point3; 2])> = Vec::new();
         for (i, a) in sides.iter().enumerate() {
@@ -701,7 +728,7 @@ impl<'a> Work<'a, '_> {
             sides.reverse();
         }
         Ok(StripShape::Chamfer(ChamferShape {
-            strip,
+            strip: asked,
             sides,
             width: Length::from_mm(fit.width),
             sampled,
@@ -1603,7 +1630,8 @@ impl<'a> Work<'a, '_> {
     }
 
     /// Whether the strip's section is a straight line, by what is read: the line between its two edges is on it at the
-    /// places [`ACROSS`], and on a plane one place says it. Then the two ends of one such line, else `None`.
+    /// places [`ACROSS`], and on a plane one place says it. Every piece is asked, as one may be read as a plane and the
+    /// next one on the same net bulge. Then the two ends of one such line, else `None`.
     fn straight(
         &mut self,
         faces: &[FaceId],
@@ -1611,13 +1639,18 @@ impl<'a> Work<'a, '_> {
         b: &Side<'a>,
         fit: &Fit,
     ) -> Result<Option<[Point3; 2]>, BodyqError> {
-        let Some(&face) = faces.first() else {
-            return Ok(None);
-        };
         let within = self.bow(fit.width);
         let mut ends = None;
-        let strip = self.surface(face)?.surface;
-        let across: &[f64] = if matches!(strip, Surface::Plane(_)) {
+        let mut pieces: Vec<Read> = Vec::new();
+        for &face in faces {
+            self.pay(1 + pieces.len())?;
+            let read = self.surface(face)?;
+            if !pieces.iter().any(|p| p.says_for(&read)) {
+                pieces.push(read);
+            }
+        }
+        let plane = |p: &Read| matches!(p.surface, Surface::Plane(_));
+        let across: &[f64] = if pieces.iter().all(plane) {
             &[0.5]
         } else {
             &ACROSS
@@ -1631,10 +1664,18 @@ impl<'a> Work<'a, '_> {
                 ends = ends.or(Some([place.at, q]));
                 for part in across {
                     let mid = place.at + (q - place.at) * *part;
-                    let Some((on, _)) = self.foot(&strip, None, mid)? else {
-                        return Ok(None);
-                    };
-                    if on.distance(mid) > within {
+                    let mut near = false;
+                    for piece in &pieces {
+                        let Some((on, uv)) = self.foot(&piece.surface, None, mid)? else {
+                            return Ok(None);
+                        };
+                        if on.distance(mid) <= within {
+                            near = true;
+                        } else if piece.is_beside(uv) {
+                            return Ok(None);
+                        }
+                    }
+                    if !near {
                         return Ok(None);
                     }
                 }
