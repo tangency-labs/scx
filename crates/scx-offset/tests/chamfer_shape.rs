@@ -1209,10 +1209,13 @@ fn a_short_strip_is_not_told_from_the_lean_of_an_edge() {
     let top = face_at(&b, [1e-4, 0.5 * w, w]);
     assert_eq!(asked(&b, [strip, top])[0], EQUAL_OR_NOT);
     for off in [1.3e-5, -1.3e-5] {
-        let b = curved(&b, between(&b, strip, top), |p, q| {
-            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-            NurbsCurve::new(knots, vec![[p.x, p.y, p.z], [q.x, q.y + off, q.z]], None).unwrap()
-        });
+        let e = between(&b, strip, top);
+        let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+            panic!("a curve");
+        };
+        let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let line = Line::through(p, Point3::new(q.x, q.y + off, q.z)).unwrap();
+        let b = on_curve(&b, e, Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap());
         assert_eq!(asked(&b, [strip, top])[0], "uncertain", "{off:e}");
     }
 }
