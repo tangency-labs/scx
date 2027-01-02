@@ -13,11 +13,13 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -1088,6 +1090,15 @@ fn a_rod_just_over_a_hole_s_rim_is_cut_there() {
         (3.0, 18.0, 1.5e-5, 0.0, PI),
         (3.0, 18.0, 1.5e-5, 5.7e-4, PI),
         (3.0, 18.0, 1.5e-5, 0.6131, 0.6131),
+        // both seams at one of the two crossings themselves
+        (
+            3.0,
+            18.0,
+            1.5e-5,
+            -0.0005773497965078385,
+            -3.138705900760134,
+        ),
+        (3.0, 18.0, 1.5e-5, 0.0005773497965078385, 3.138705900760134),
         // a hole under the rod that just comes out
         (12.0, 3.0, 0.0, 0.5 * PI, 0.0),
         (12.0, 3.0, 5e-6, 0.5 * PI, 0.0),
@@ -1144,6 +1155,152 @@ fn a_rod_just_over_a_hole_s_rim_is_cut_there() {
                     assert!(!is_whole, "{name}");
                 }
                 Err(err) => panic!("{name}: {err:?}"),
+            }
+        }
+    }
+}
+
+/// The same foot found with the seams of the rod and of the hole at either crossing or a hair
+/// beside it, each on its own: one joint as long as the foot less the chord, either part first.
+#[test]
+fn a_seam_at_a_crossing_does_not_hide_the_cut() {
+    let plain = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let ray = |a: f64| Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+    let mut wrong: Vec<String> = Vec::new();
+    for (radius, touch) in [(3.0, 18.0), (12.0, 3.0)] {
+        for e in [1.01e-5, 1.5e-5, 2.01e-5, 1e-4] {
+            let d = if radius < touch { touch - e } else { touch + e };
+            let half = fmath::acos((d * d + 225.0 - radius * radius) / (30.0 * d));
+            let at = [15.0 * fmath::cos(half) - d, 15.0 * fmath::sin(half)];
+            let want = 15.0 * (TAU - 2.0 * half);
+            let posts: Vec<(Brep, String)> = [-1.0, 1.0]
+                .into_iter()
+                .flat_map(|hand| [0.0, 1e-7, -1e-7, 1.1e-5, -1.1e-5].map(|off| (hand, off)))
+                .map(|(hand, off)| {
+                    let seam = ray(hand * half + off / 15.0);
+                    let post = rod([50.0, 50.0, 10.0], Vec3::Z, seam, 15.0, 40.0);
+                    (post, format!("{hand} {off}"))
+                })
+                .collect();
+            for (hand, off) in [-1.0, 1.0]
+                .into_iter()
+                .flat_map(|hand| [0.0, 1.1e-5, -1.1e-5].map(|off| (hand, off)))
+            {
+                let seam = ray(fmath::atan2(hand * at[1], at[0]) + off / radius);
+                let hole = rod([50.0 + d, 50.0, -1.0], Vec3::Z, seam, radius, 12.0);
+                let base = cut(&plain, &hole);
+                let top = flat(&base, [0.0, 0.0, 10.0], Vec3::Z);
+                for (post, name) in &posts {
+                    let wall = round(post, 15.0);
+                    for (parts, faces) in
+                        [([post, &base], [wall, top]), ([&base, post], [top, wall])]
+                    {
+                        let d = Document::default();
+                        let got = joints_found_between(parts, faces, &PlainCx::new().cx(&d));
+                        let right = matches!(&got, Ok(all) if matches!(&all[..], [one]
+                        if one.cut_short.is_some_and(|c| {
+                            (c.length - want).abs() <= 1e-7
+                                && (c.ends, c.gaps) == ([true; 2], [true; 2])
+                        })));
+                        if !right {
+                            wrong.push(format!(
+                                "radius {radius}, {e} over, rod {name}, hole {hand} {off}: {got:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let some: Vec<String> = wrong
+        .iter()
+        .step_by(1 + wrong.len() / 8)
+        .map(|w| w.chars().take(700).collect())
+        .collect();
+    assert!(wrong.is_empty(), "{} wrong: {some:#?}", wrong.len());
+}
+
+/// `body` with each of its edges the spline copy of its curve.
+fn with_spline_rims(body: &Brep) -> Brep {
+    let mut draft = body.edit();
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(curve.nurbs_over(*interval).unwrap())),
+                interval: *interval,
+            };
+        }
+    }
+    let d = Document::default();
+    draft.finish(&d).map_err(|u| u.cause).unwrap().0
+}
+
+/// A slot of 1.6 resolutions across one side of a rod's foot, the rod's seam over its middle,
+/// beside it, at one of its sides and a hair past them: each side is nearer the seam than the
+/// resolution, and the slot is cut out all the same. The bead asked round the whole foot is
+/// refused, as it is wherever else the slot lies. The same for a rod whose rims are splines:
+/// such a rim's parameter does not run on past the seam: there a joint over the seam is two that meet.
+#[test]
+fn a_slot_narrower_than_two_resolutions_over_the_seam_is_found() {
+    let width = 1.6 * ZONE;
+    let plain = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let base = cut(
+        &plain,
+        &slab([55.0, 50.0 - 0.5 * width, -1.0], [15.0, width, 12.0]),
+    );
+    let tops = [&base, &plain].map(|b| flat(b, [0.0, 0.0, 10.0], Vec3::Z));
+    for off in [0.0, 0.3, 0.8, -0.8, 0.9, 1.5, 3.0, 1e5] {
+        let turn = off * ZONE / 10.0;
+        let seam = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let post = rod([50.0, 50.0, 10.0], Vec3::Z, seam, 10.0, 50.0);
+        let wall = round(&post, 10.0);
+        let twin = with_spline_rims(&post);
+        for (post, wall, is_twin) in [(&post, wall, false), (&twin, wall, true)] {
+            for first in [true, false] {
+                let name = format!("seam {off} resolutions off, spline {is_twin}, {first}");
+                let ask = |base: &Brep, top: FaceId| {
+                    let d = Document::default();
+                    let (parts, faces) = if first {
+                        ([post, base], [wall, top])
+                    } else {
+                        ([base, post], [top, wall])
+                    };
+                    joints_found_between(parts, faces, &PlainCx::new().cx(&d))
+                        .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                };
+                let joints = ask(&base, tops[0]);
+                let cuts: Vec<_> = joints
+                    .iter()
+                    .map(|j| j.cut_short.unwrap_or_else(|| panic!("{name}: whole")))
+                    .collect();
+                let long: f64 = cuts.iter().map(|c| c.length).sum();
+                let want = 10.0 * TAU - width;
+                assert!(
+                    (long - want).abs() <= 1e-6,
+                    "{name}: {long}, {want}, {cuts:?}"
+                );
+                if !is_twin {
+                    assert_eq!(cuts.len(), 1, "{name}: {cuts:?}");
+                    assert_eq!(
+                        (cuts[0].ends, cuts[0].gaps),
+                        ([true; 2], [true; 2]),
+                        "{name}"
+                    );
+                }
+                let whole = ask(&plain, tops[1]);
+                assert_eq!(whole.len(), 1, "{name}: {whole:?}");
+                assert!(whole[0].cut_short.is_none(), "{name}");
+                let (parts, faces) = if first {
+                    ([post, &base], [wall, tops[0]])
+                } else {
+                    ([&base, post], [tops[0], wall])
+                };
+                match welded(parts, faces, &whole, Crown::Flat, &BeadRun::whole()) {
+                    Err(BeadsError::Joints(f)) => {
+                        assert_eq!(f[0].error.name(), "joint_off_face", "{name}");
+                    }
+                    other => panic!("{name}: {:?}", other.map(|b| b.len())),
+                }
             }
         }
     }

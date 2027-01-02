@@ -482,7 +482,11 @@ pub fn joints_found_between(
                 curve: curve.clone(),
                 interval,
             };
-            let edge = Cuts::of_own(u.edge(), interval, &own);
+            let ring = curve
+                .point(interval.min())
+                .distance(curve.point(interval.max()))
+                <= tol;
+            let edge = Cuts::of_own(u.edge(), interval, &own, ring);
             let meets = |piece: Extent1d, cuts: &Cuts, budget: &mut Budget| {
                 let cuts = if first { [&edge, cuts] } else { [cuts, &edge] };
                 faces_meet(parts, faces, curve, piece, cuts, budget, cx)

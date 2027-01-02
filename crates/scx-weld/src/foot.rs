@@ -1595,6 +1595,16 @@ impl Joint<'_> {
         let Some(sup) = self.supports.get(i) else {
             return Ok(None);
         };
+        if cuts.past_seam(self.hi) {
+            // a piece over the seam of the closed edge it is asked of, as [`Cuts::pieces`] has it
+            let [left, right] = cuts.sides(sup.body, self.curve, [self.lo, self.hi], budget, cx)?;
+            let on = |left_hand: bool| if left_hand { left } else { right };
+            return Ok(if on(heading > 0.0) {
+                Some(heading)
+            } else {
+                on(heading <= 0.0).then_some(-heading)
+            });
+        }
         let middle = 0.5 * (self.lo + self.hi);
         let next = cuts.at.partition_point(|&t| t <= middle);
         let (below, above) = cuts.at.split_at(next);
@@ -1654,20 +1664,28 @@ impl Joint<'_> {
         for (sup, cuts) in self.supports.iter().zip(cuts) {
             let end = 4.0 * crate::stretch::margin(sup.body);
             let zone = crate::stretch::ONE_CUT * sup.body.resolution().zone().mm();
-            for pair in cuts.at.windows(2) {
-                let &[a, b] = pair else { continue };
+            budget.charge((cuts.at.len() + 2 * within.len()) as u64)?;
+            // on a closed joint the spans are there a round on too, for the piece over its seam,
+            // and the two that meet at the seam are one
+            let mut spans = within.to_vec();
+            if let (true, Some(&first), Some(&last)) = (cuts.ring, within.first(), within.last()) {
+                let round = self.hi - self.lo;
+                if self.is_ring(first) || self.meets_across_seam(within) {
+                    spans.push([last[0], first[1] + round]);
+                }
+                spans.extend(within.iter().map(|s| s.map(|t| t + round)));
+            }
+            for [a, b] in cuts.pieces() {
                 cx.stop.check().map_err(|_| BeadError::Stopped)?;
-                budget.charge(within.len() as u64)?;
+                budget.charge(spans.len() as u64)?;
                 let at_end = !cuts.ring && (a == self.lo || b == self.hi);
                 if at_end && crate::stretch::shorter(self.curve, a, b, end) {
                     continue;
                 }
-                let reached = within
+                let reached = spans
                     .iter()
                     .map(|&[from, to]| [a.max(from), b.min(to)])
-                    .any(|[from, to]| {
-                        to > from && !crate::stretch::shorter(self.curve, from, to, zone)
-                    });
+                    .any(|[from, to]| to > from && !cuts.shorter(self.curve, [from, to], zone));
                 if !reached {
                     continue;
                 }

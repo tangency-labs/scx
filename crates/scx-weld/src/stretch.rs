@@ -165,64 +165,80 @@ pub(crate) fn stretches_on(
         return Ok(none);
     }
     let cuts = cuts_on(body, rims, curve, interval, budget, cx)?;
-    let mut runs: Vec<Stretch> = Vec::new();
-    for pair in cuts.at.windows(2) {
-        let &[a, b] = pair else { continue };
-        cx.stop.check().map_err(|_| BeadError::Stopped)?;
-        budget.charge(1)?;
-        let Some(piece) = Extent1d::new(a, b) else {
+    // over the seam of a closed edge a piece goes on past `hi` where the curve itself does; any
+    // other curve's is asked in two, one on either side of the seam
+    let on = runs_on(curve, interval, ring);
+    let halves = |[a, b]: [f64; 2]| {
+        let round = hi - lo;
+        if a >= hi {
+            vec![[a - round, b - round]]
+        } else if on || b <= hi {
+            vec![[a, b]]
+        } else {
+            vec![[a, hi], [lo, b - round]]
+        }
+    };
+    budget.charge(cuts.at.len() as u64)?;
+    let mut joints: Vec<Extent1d> = Vec::new();
+    for [a, b] in cuts.pieces() {
+        let mut rest = Vec::new();
+        let asked = halves([a, b]);
+        let parts = asked.len();
+        for [a, b] in asked {
+            cx.stop.check().map_err(|_| BeadError::Stopped)?;
+            budget.charge(1)?;
+            let Some(piece) = Extent1d::new(a, b) else {
+                continue;
+            };
+            if meets(piece, &cuts, budget)? {
+                joints.push(piece);
+            } else {
+                rest.push([a, b]);
+            }
+        }
+        if lie == Lie::In {
             continue;
-        };
-        if meets(piece, &cuts, budget)? {
-            match runs.last_mut() {
-                Some(last) if last.interval.max() == a => {
-                    if let Some(longer) = Extent1d::new(last.interval.min(), b) {
-                        last.interval = longer;
+        }
+        if rest.len() == parts {
+            // no half of it is one: looked at as the one piece it is
+            rest = vec![[a, b]];
+        }
+        for [a, b] in rest {
+            let Some(piece) = Extent1d::new(a, b) else {
+                continue;
+            };
+            if cuts.shorter(curve, [a, b], 4.0 * margin) {
+                continue;
+            }
+            for &rim in rims {
+                for part in sampled(body, rim, curve, &cuts, piece, budget, cx)? {
+                    // the run-out of a crossing at a small angle: past the cut the edge leaves
+                    // the face's rim by less than the zone for a while. The rim is an edge of the
+                    // other part, and says itself where it lies on this edge's face
+                    let mut run_out = false;
+                    for (end, cut) in [(part.min(), a), (part.max(), b)] {
+                        run_out = run_out
+                            || (end == cut
+                                && cuts.is_cut(cut)
+                                && cuts.beside_rim(body, curve, [cut, part.mid()], budget, cx)?);
+                    }
+                    if run_out || part == piece {
+                        continue;
+                    }
+                    for [a, b] in halves([part.min(), part.max()]) {
+                        let Some(half) = Extent1d::new(a, b) else {
+                            continue;
+                        };
+                        if meets(half, &cuts, budget)? {
+                            joints.push(half);
+                        }
                     }
                 }
-                _ => runs.push(Stretch {
-                    interval: piece,
-                    ends: [false; 2],
-                }),
-            }
-            continue;
-        }
-        if lie == Lie::In || shorter(curve, a, b, 4.0 * margin) {
-            continue;
-        }
-        for &rim in rims {
-            for part in sampled(body, rim, curve, piece, margin, budget, cx)? {
-                // the run-out of a crossing at a small angle: past the cut the edge leaves the
-                // face's rim by less than the zone for a while. The rim is an edge of the other
-                // part, and says itself where it lies on this edge's face
-                let mut run_out = false;
-                for (end, cut, inner) in [(part.min(), a, a > lo), (part.max(), b, b < hi)] {
-                    run_out = run_out
-                        || (end == cut
-                            && inner
-                            && cuts.beside_rim(body, curve, [cut, part.mid()], budget, cx)?);
-                }
-                if run_out {
-                    continue;
-                }
-                if part != piece && meets(part, &cuts, budget)? {
-                    runs.push(Stretch {
-                        interval: part,
-                        ends: [false; 2],
-                    });
-                }
             }
         }
     }
-    let whole = |s: &Stretch| s.interval == interval;
-    if !runs.iter().any(whole) {
-        join_at_seam(&mut runs, curve, interval, ring);
-        runs.retain(|s| !shorter(curve, s.interval.min(), s.interval.max(), 4.0 * margin));
-    }
-    for s in &mut runs {
-        // past the period's end a stretch ends at a cut, as the one that starts there does
-        s.ends = [s.interval.min() > lo, s.interval.max() != hi];
-    }
+    budget.charge(joints.len() as u64)?;
+    let runs = joined(joints, curve, interval, ring, 4.0 * margin);
     let proved = runs.is_empty() || (lie == Lie::In && cuts.proved);
     Ok(Stretches {
         owed: (!proved).then_some(Owed::JointStretchSampled),
@@ -232,27 +248,64 @@ pub(crate) fn stretches_on(
     })
 }
 
-/// Makes one of the stretches that start and end a closed edge (`ring`) where its curve is
-/// periodic and goes round once over `interval`: from the last one's start to the first
-/// one's end a period on.
-fn join_at_seam(runs: &mut Vec<Stretch>, curve: &Curve, interval: Extent1d, ring: bool) {
+/// Whether `curve` itself goes on past the seam of a closed edge (`ring`) over `interval`: it
+/// is periodic and goes round once.
+fn runs_on(curve: &Curve, interval: Extent1d, ring: bool) -> bool {
     let ParamDomain::Periodic { period, .. } = curve.domain() else {
-        return;
+        return false;
     };
-    let once = (interval.max() - interval.min() - period).abs() <= 1e-12 * (1.0 + period);
-    let (Some(first), Some(last)) = (runs.first().copied(), runs.last().copied()) else {
-        return;
-    };
-    let beside = first.interval.min() == interval.min() && last.interval.max() == interval.max();
-    if !(ring && once && beside && runs.len() > 1) {
-        return;
-    }
-    if let Some(over) = Extent1d::new(last.interval.min(), first.interval.max() + period) {
-        runs.remove(0);
-        if let Some(last) = runs.last_mut() {
-            last.interval = over;
+    ring && (interval.max() - interval.min() - period).abs() <= 1e-12 * (1.0 + period)
+}
+
+/// The stretches the pieces `joints` of an edge over `interval` make, in order: two with
+/// nothing between them are one, over the seam of a closed edge (`ring`) too where its curve
+/// goes on there ([`runs_on`]); all of them together are `interval`. One shorter than `least`
+/// is none, unless it is that.
+fn joined(
+    mut joints: Vec<Extent1d>,
+    curve: &Curve,
+    interval: Extent1d,
+    ring: bool,
+    least: f64,
+) -> Vec<Stretch> {
+    let (lo, hi) = (interval.min(), interval.max());
+    joints.sort_by(|a, b| a.min().total_cmp(&b.min()));
+    let mut runs: Vec<[f64; 2]> = Vec::new();
+    for j in joints {
+        match runs.last_mut() {
+            Some(last) if last[1] == j.min() => last[1] = j.max(),
+            _ => runs.push([j.min(), j.max()]),
         }
     }
+    // the same place a round on
+    let on = |x: f64| if x == lo { hi } else { x + (hi - lo) };
+    if runs_on(curve, interval, ring)
+        && let (Some(&[a, b]), Some(&[_, end])) = (runs.first(), runs.last())
+        && end == on(a)
+    {
+        if runs.len() == 1 {
+            runs = vec![[lo, hi]];
+        } else {
+            runs.remove(0);
+            if let Some(last) = runs.last_mut() {
+                last[1] = on(b);
+            }
+        }
+    }
+    if runs != [[lo, hi]] {
+        runs.retain(|&[a, b]| !shorter(curve, a, b, least));
+    }
+    // where the edge itself ends; on a closed one only where the next stretch goes on there
+    let starts = runs.iter().any(|r| r[0] == lo);
+    let stops = runs.iter().any(|r| r[1] == hi);
+    runs.iter()
+        .filter_map(|&[a, b]| {
+            Some(Stretch {
+                interval: Extent1d::new(a, b)?,
+                ends: [a > lo || (ring && !stops), b != hi || (ring && !starts)],
+            })
+        })
+        .collect()
 }
 
 /// The faces `rims` of `body`.
@@ -357,7 +410,8 @@ struct Rim {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Cuts {
     /// The parameters in order, the edge's own two ends first and last. Two neighbours are
-    /// no nearer than the zone.
+    /// no nearer than the zone; on a closed edge ([`Self::ring`]) a cut may be that near its
+    /// seam, and two are then no nearer than that to each other across it.
     pub at: Vec<f64>,
     /// Whether these are proved to be all of them.
     pub proved: bool,
@@ -369,8 +423,10 @@ pub(crate) struct Cuts {
     far: Vec<f64>,
     /// The trims that meet the edge at a single parameter, each with that.
     points: Vec<Rim>,
-    /// Whether the edge's two ends are one point.
+    /// Whether the edge's two ends are one point, its seam.
     pub ring: bool,
+    /// Whether that seam is itself a cut, not only where the parameter starts anew.
+    seam: bool,
 }
 
 /// A trim beside a curve at one parameter of it, in the surface both lie on ([`beside_at`]).
@@ -637,8 +693,19 @@ impl Pass<'_> {
         // nearer than a millionth of the zone is a touch
         reads.retain(|[_, off]| off.abs() > 1e-6 * self.zone);
         let mut at = Vec::new();
-        for pair in reads.windows(2) {
-            let &[[x, a], [y, b]] = pair else { continue };
+        // a stretch all the way round has none of its places at an end
+        let all = self.interval.max() - self.interval.min();
+        let seam = match (reads.first(), reads.last()) {
+            (Some(&[y, b]), Some(&last)) if self.ring && to - from >= all * (1.0 - 1e-9) => {
+                Some([last, [y + all, b]])
+            }
+            _ => None,
+        };
+        let pairs = reads.windows(2).filter_map(|w| match w {
+            &[x, y] => Some([x, y]),
+            _ => None,
+        });
+        for [[x, a], [y, b]] in pairs.chain(seam) {
             if a * b < 0.0 {
                 let root = sign_change([x, y], a, |x| {
                     Ok(self.read(x, budget, cx)?.map(|[off, _]| off))
@@ -700,13 +767,15 @@ impl Cuts {
             far,
             points: Vec::new(),
             ring: false,
+            seam: false,
         }
     }
 
     /// The cuts of an edge on the faces it is a trim of: none, and `edge` itself along all of
     /// it, for each of its uses in `faces` (its own face and those that runs on onto).
-    /// A trim of the same face beside the edge nearer than the zone is not looked for.
-    pub(crate) fn of_own(edge: Edge<'_>, interval: Extent1d, faces: &[FaceId]) -> Self {
+    /// A trim of the same face beside the edge nearer than the zone is not looked for. `ring`
+    /// says whether the edge is closed.
+    pub(crate) fn of_own(edge: Edge<'_>, interval: Extent1d, faces: &[FaceId], ring: bool) -> Self {
         let over = [interval.min(), interval.max()];
         let rims = edge
             .fins()
@@ -718,7 +787,47 @@ impl Cuts {
                 over,
             })
             .collect();
-        Self::new(over.to_vec(), true, faces.to_vec(), rims)
+        Self {
+            ring,
+            ..Self::new(over.to_vec(), true, faces.to_vec(), rims)
+        }
+    }
+
+    /// The pieces between two cuts, in order. On a closed edge whose seam is no cut the last one
+    /// runs over it to the first cut, its end a round past that.
+    pub(crate) fn pieces(&self) -> Vec<[f64; 2]> {
+        let pair = |w: &[f64]| match w {
+            &[a, b] => Some([a, b]),
+            _ => None,
+        };
+        if let (true, [lo, inner @ .., hi]) = (self.ring && !self.seam, &self.at[..])
+            && let (Some(first), Some(last)) = (inner.first(), inner.last())
+        {
+            let over = [*last, first + (hi - lo)];
+            return inner.windows(2).filter_map(pair).chain([over]).collect();
+        }
+        self.at.windows(2).filter_map(pair).collect()
+    }
+
+    /// Whether `x`, an end of one of the [`Self::pieces`], is a cut and not the edge's own end.
+    fn is_cut(&self, x: f64) -> bool {
+        match &self.at[..] {
+            [_, .., _] if self.ring => self.seam || self.at.len() > 2,
+            [lo, .., hi] => x > *lo && x < *hi,
+            _ => false,
+        }
+    }
+
+    /// Whether `x` lies past the seam, a round on from a place on the edge.
+    pub(crate) fn past_seam(&self, x: f64) -> bool {
+        self.ring && self.at.last().is_some_and(|&hi| x > hi)
+    }
+
+    /// [`shorter`] for a piece that may run over the seam of a closed edge.
+    pub(crate) fn shorter(&self, curve: &Curve, [a, b]: [f64; 2], limit: f64) -> bool {
+        let at = |x: f64| curve.point(self.own(x));
+        let p = at(a);
+        p.distance(at(b)) < limit && p.distance(at(0.5 * (a + b))) < limit
     }
 
     /// Whether the faces lie on the left and on the right of `curve` over `[a, b]`, a piece
@@ -733,7 +842,8 @@ impl Cuts {
     /// a face where that is inside its loops. An opening's side told by a face that cannot
     /// place a point against its loops counts as the face.
     ///
-    /// The two pieces beside the seam of a closed edge are read as the one piece they are.
+    /// The two pieces beside the seam of a closed edge are read as the one piece they are,
+    /// unless the seam is itself a cut.
     ///
     /// # Errors
     ///
@@ -748,7 +858,7 @@ impl Cuts {
         cx: &Cx<'_>,
     ) -> Result<[bool; 2], BeadError> {
         let (mut a, mut b) = (a, b);
-        if let (true, [lo, inner @ .., hi]) = (self.ring, &self.at[..])
+        if let (true, [lo, inner @ .., hi]) = (self.ring && !self.seam, &self.at[..])
             && let (Some(first), Some(last)) = (inner.first(), inner.last())
         {
             // on over the seam to the cut past it
@@ -811,12 +921,22 @@ impl Cuts {
         cx: &Cx<'_>,
     ) -> Result<bool, BeadError> {
         let zone = body.resolution().zone().mm();
+        let cut = self.own(cut);
+        let rounds = match &self.at[..] {
+            [lo, .., hi] if self.ring => vec![0.0, lo - hi, hi - lo],
+            _ => vec![0.0],
+        };
         for rim in self.rims.iter().chain(&self.points) {
             cx.stop.check().map_err(|_| BeadError::Stopped)?;
             budget.charge(1)?;
-            let nearest = cut.max(rim.over[0]).min(rim.over[1]);
+            // the seam of a closed edge has two parameters
+            let meets = rounds.iter().any(|round| {
+                let cut = cut + round;
+                let nearest = cut.max(rim.over[0]).min(rim.over[1]);
+                self.shorter(curve, [nearest, cut], zone)
+            });
             if Some(&rim.face) == self.faces.first()
-                && shorter(curve, nearest, cut, zone)
+                && meets
                 && self.along(rim, body, curve, &[t], budget, cx)?.is_some()
             {
                 return Ok(true);
@@ -1122,16 +1242,28 @@ pub(crate) fn cuts_on(
         }
     }
     budget.charge(at.len() as u64)?;
-    at.retain(|&t| t > lo && t < hi && !shorter(curve, lo, t, one) && !shorter(curve, t, hi, one));
+    let by_end = |t: f64| shorter(curve, lo, t, one) || shorter(curve, t, hi, one);
+    // a crossing at the seam of a closed edge is one, and so is one a hair beside it; at an open
+    // edge's end it is the end's own
+    let seam = ring && at.iter().any(|&t| t <= lo || t >= hi);
+    at.retain(|&t| t > lo && t < hi && ((ring && !seam) || !by_end(t)));
     at.sort_by(f64::total_cmp);
     at.dedup_by(|b, a| shorter(curve, *a, *b, one));
-    at.insert(0, lo);
-    at.push(hi);
-    Ok(Cuts {
+    let mut cuts = Cuts {
         points,
         ring,
-        ..Cuts::new(at, proved, rims.to_vec(), near)
-    })
+        seam,
+        ..Cuts::new(vec![lo, hi], proved, rims.to_vec(), near)
+    };
+    if let (true, [first, .., last]) = (ring && !seam, &at[..])
+        && cuts.shorter(curve, [*last, first + (hi - lo)], one)
+    {
+        at.pop();
+    }
+    at.insert(0, lo);
+    at.push(hi);
+    cuts.at = at;
+    Ok(cuts)
 }
 
 /// [`cuts_on`] in closed form for a line in the plane of a planar `face`, or `None` for
@@ -1186,19 +1318,22 @@ fn line_cuts(
 
 /// The pin's sampled route (the module docs), over one piece: the runs of [`STRETCH_STATIONS`]` + 1`
 /// stations on the face, each end placed by [`STRETCH_HALVINGS`] halvings, then pulled
-/// back towards its run by `margin`.
+/// back towards its run by the [`margin`].
 // perf: 65 classifications and up to 96 more per stretch, as the pin reads them.
 fn sampled(
     body: &Brep,
     face: FaceId,
     curve: &Curve,
+    cuts: &Cuts,
     interval: Extent1d,
-    margin: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<Extent1d>, BeadError> {
+    let margin = margin(body);
+    // the piece may run over the seam of a closed edge
+    let point = |t: f64| curve.point(cuts.own(t));
     let on = |t: f64, budget: &mut Budget| -> Result<bool, BeadError> {
-        face_contains(body, face, curve.point(t), budget, cx.stop).map_err(of_bodyq)
+        face_contains(body, face, point(t), budget, cx.stop).map_err(of_bodyq)
     };
     let mut stations = Vec::new();
     for i in 0..=STRETCH_STATIONS {
@@ -1220,7 +1355,7 @@ fn sampled(
         Ok(inside)
     };
     let inward = |at: f64, toward: f64| -> f64 {
-        let gap = curve.point(at).distance(curve.point(toward));
+        let gap = point(at).distance(point(toward));
         if gap > 2.0 * margin {
             at + (toward - at) * (margin / gap)
         } else {
@@ -1246,7 +1381,7 @@ fn sampled(
                 } else {
                     inward(end(t, last, budget)?, first)
                 };
-                let long = curve.point(lo).distance(curve.point(hi)) > 4.0 * margin;
+                let long = point(lo).distance(point(hi)) > 4.0 * margin;
                 if let (true, Some(interval)) = (hi > lo && long, Extent1d::new(lo, hi)) {
                     runs.push(interval);
                 }
@@ -1451,6 +1586,126 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two circles of radius 15 whose centres lie 1.5e-5 apart stay within the reach of each
+    /// other all the way round and cross a quarter turn either side of the line of centres,
+    /// wherever the seam lies, at a crossing too.
+    #[test]
+    fn two_circles_near_each_other_all_round_cross_twice() {
+        use core::f64::consts::{FRAC_PI_2, PI, TAU};
+        let doc = Document::default();
+        let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let circle = |x: f64, seam: f64| {
+            let (sin, cos) = fmath::sin_cos(seam);
+            let at = Point3::new(x, 0.0, 0.0);
+            let frame = Frame::new(at, Vec3::Z, Vec3::new(cos, sin, 0.0)).unwrap();
+            Curve::Circle(Circle::new(frame, Length::from_mm(15.0), Sense::Forward).unwrap())
+        };
+        let turn = Extent1d::new(0.0, TAU).unwrap();
+        for seam in [
+            0.0,
+            0.6131,
+            FRAC_PI_2,
+            FRAC_PI_2 + 5e-7,
+            -FRAC_PI_2,
+            PI,
+            5.0,
+        ] {
+            let (curve, trim) = (circle(0.0, seam), circle(1.5e-5, 0.3));
+            let pass = Pass {
+                surface: &plane,
+                curve: &curve,
+                interval: turn,
+                ring: true,
+                trim: &trim,
+                over: &turn,
+                zone: 1e-5,
+                reach: 2e-5,
+            };
+            let mut plain = PlainCx::new();
+            let cx = plain.cx(&doc);
+            let (passed, ends) = pass
+                .along([0.0, TAU], &mut Budget::unlimited(), &cx)
+                .unwrap();
+            let name = format!("seam {seam}: {:?} {ends:?}", passed.at);
+            assert!(passed.parts && ends.is_empty(), "{name}");
+            let mut off: Vec<f64> = passed
+                .at
+                .iter()
+                .map(|t| (t + seam + PI).rem_euclid(TAU) - PI)
+                .collect();
+            off.sort_by(f64::total_cmp);
+            assert_eq!(off.len(), 2, "{name}");
+            assert!((off[0] + FRAC_PI_2).abs() <= 2e-6, "{name}");
+            assert!((off[1] - FRAC_PI_2).abs() <= 2e-6, "{name}");
+        }
+    }
+
+    /// The pieces of a closed edge, and the stretches made of them: one runs over the seam
+    /// unless the seam is a cut. Where the curve's parameter does not run on there, a stretch
+    /// over the seam is two that meet. An end at a cut is told as one, at the seam too.
+    #[test]
+    fn a_seam_is_a_cut_only_where_something_crosses_it() {
+        use core::f64::consts::TAU;
+        let cuts = |at: &[f64], seam: bool| Cuts {
+            ring: true,
+            seam,
+            ..Cuts::new(at.to_vec(), true, Vec::new(), Vec::new())
+        };
+        let at = [0.0, 1.0, 5.0, 8.0];
+        assert_eq!(cuts(&at, false).pieces(), [[1.0, 5.0], [5.0, 9.0]]);
+        assert_eq!(
+            cuts(&at, true).pieces(),
+            [[0.0, 1.0], [1.0, 5.0], [5.0, 8.0]]
+        );
+        assert_eq!(cuts(&[0.0, 1.0, 8.0], false).pieces(), [[1.0, 9.0]]);
+        assert_eq!(
+            cuts(&[0.0, 1.0, 8.0], true).pieces(),
+            [[0.0, 1.0], [1.0, 8.0]]
+        );
+        assert_eq!(cuts(&[0.0, 8.0], false).pieces(), [[0.0, 8.0]]);
+
+        let round = Curve::Circle(
+            Circle::new(Frame::WORLD, Length::from_mm(15.0), Sense::Forward).unwrap(),
+        );
+        let once = Extent1d::new(0.0, TAU).unwrap();
+        let spline = Curve::Nurbs(std::sync::Arc::new(round.nurbs_over(once).unwrap()));
+        let of = |curve: &Curve, pieces: &[[f64; 2]]| -> Vec<([f64; 2], [bool; 2])> {
+            let pieces = pieces
+                .iter()
+                .map(|&[a, b]| Extent1d::new(a, b).unwrap())
+                .collect();
+            joined(pieces, curve, once, true, 8e-5)
+                .iter()
+                .map(|s| ([s.interval.min(), s.interval.max()], s.ends))
+                .collect()
+        };
+        let cut = [true, true];
+        for curve in [&round, &spline] {
+            // the seam is a cut with the face on one side of it only, or on neither
+            assert_eq!(of(curve, &[[0.0, 2.0]]), [([0.0, 2.0], cut)]);
+            assert_eq!(of(curve, &[[2.0, TAU]]), [([2.0, TAU], cut)]);
+            assert_eq!(
+                of(curve, &[[3.0, 4.0], [1.0, 2.0]]),
+                [([1.0, 2.0], cut), ([3.0, 4.0], cut)]
+            );
+            // all of it, whatever the pieces
+            let all = [([0.0, TAU], [false; 2])];
+            assert_eq!(of(curve, &[[0.0, 2.0], [2.0, TAU]]), all);
+            assert_eq!(of(curve, &[[0.0, TAU]]), all);
+        }
+        assert_eq!(
+            of(&round, &[[1.0, 2.0], [2.0, 1.0 + TAU]]),
+            [([0.0, TAU], [false; 2])]
+        );
+        // on both sides of a seam something only touches
+        let two = [[0.0, 1.0], [5.0, TAU]];
+        assert_eq!(of(&round, &two), [([5.0, 1.0 + TAU], cut)]);
+        assert_eq!(
+            of(&spline, &two),
+            [([0.0, 1.0], [false, true]), ([5.0, TAU], [true, false])]
+        );
     }
 
     /// A half circle of radius 30 leaning off the plate's plane by 1e-6 (its height is
