@@ -926,11 +926,7 @@ impl Reading<'_> {
         );
         if sampled && debt.is_some() && crosses {
             let aim = Aim::Width(self.zone);
-            // Half of what is left: where that is not enough the sampled bound is still there to read by.
-            let mut half = Budget::new(budget.remaining() / 2);
-            let gap = pcurve_edge_gap(self.wall, pcurve, curve, &interval, aim, &mut half, stop);
-            budget.record(half.used());
-            match gap {
+            match pcurve_edge_gap(self.wall, pcurve, curve, &interval, aim, budget, stop) {
                 Ok(proved) => {
                     let given = rail.gap;
                     rail.gap = Bound::Proved(proved.upper());
@@ -948,6 +944,8 @@ impl Reading<'_> {
                     why: Short::Stopped,
                     ..
                 }) => return Err(self.unread(true)),
+                // A budget that ran out says nothing of the bound: no cut is made on it.
+                Err(_) if budget.charge(0).is_err() => return Err(self.unread(false)),
                 // Not proved: the sampled bound stands, and the cut owes for it.
                 Err(_) => {}
             }
@@ -1835,17 +1833,26 @@ mod tests {
         back: bool,
     ) -> Result<(Option<usize>, Vec<Owed>), SeamError> {
         let (d, face) = walled(corners, sides, shared, back);
+        planned(&d, face, &mut Budget::unlimited())
+    }
+
+    /// What [`plan`] says of this wall on this budget: how many cuts, and what they owe.
+    fn planned(
+        d: &Draft,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<(Option<usize>, Vec<Owed>), SeamError> {
         let res = Document::default().resolution();
-        let seams = seam_edges(&d, face, res.zone().mm()).unwrap();
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let seams = seam_edges(d, face, res.zone().mm()).unwrap();
+        let stop = Stop::new();
         let (a, owed) = plan(
-            &d,
+            d,
             (face, None),
             (&seams, &mut crate::seam::SeamSpeeds::default()),
             None,
             &[],
             res,
-            (&mut budget, &stop, true),
+            (budget, &stop, true),
         )?;
         Ok((a.map(|a| a.pieces.iter().map(|p| p.cuts.len()).sum()), owed))
     }
@@ -2068,32 +2075,61 @@ mod tests {
         assert_eq!(first(vec![]), Ok((None, vec![])));
     }
 
-    /// A window's upper edge recorded 2e-6 off its pcurve, and 0.03 off it half way to each corner: the
-    /// proof finds the record false, and the reading within it does not stand.
-    #[test]
-    fn a_sampled_gap_proved_too_small_places_no_cut() {
+    /// The wall of [`window`] whose window's upper edge is recorded 2e-6 off its pcurve, and is `bump`
+    /// off it half way to each corner. Its curve has `chords` chords from each pole to the next.
+    fn bumped(bump: f64, chords: u32) -> (Draft, FaceId) {
         let corners = [[-0.02, 1.0], [0.02, 1.0], [0.02, 2.0], [-0.02, 2.0]];
         let none = Side::default();
-        let upper = |bump: f64| Side {
-            chords: None,
+        let upper = Side {
+            chords: Some(chords),
             by: vec![[0.01, 2.0 + bump], [0.0, 2.0], [-0.01, 2.0 - bump]],
             sampled: Some(2e-6),
             curve: Some(vec![[0.01, 2.0], [0.0, 2.0], [-0.01, 2.0]]),
         };
-        let with = |u: Side| {
-            window(
-                &corners,
-                &[none.clone(), none.clone(), u, none.clone()],
-                None,
-                false,
-            )
+        walled(
+            &corners,
+            &[none.clone(), none.clone(), upper, none],
+            None,
+            false,
+        )
+    }
+
+    /// A window's upper edge recorded 2e-6 off its pcurve, and 0.03 off it half way to each corner: the
+    /// proof finds the record false, and the reading within it does not stand.
+    #[test]
+    fn a_sampled_gap_proved_too_small_places_no_cut() {
+        let with = |bump: f64| {
+            let (d, face) = bumped(bump, 512);
+            planned(&d, face, &mut Budget::unlimited())
         };
-        assert_eq!(with(upper(0.0)), Ok((Some(2), vec![])));
-        let false_record = with(upper(0.03));
+        assert_eq!(with(0.0), Ok((Some(2), vec![])));
+        let false_record = with(0.03);
         assert!(
             matches!(false_record, Err(SeamError::Undecided { .. })),
             "{false_record:?}"
         );
+    }
+
+    /// The same two windows on every limit up to the whole work: each has the answer it has without a
+    /// limit, or is out of budget. A limit too short for the proof places no cut on the record alone.
+    #[test]
+    fn a_short_limit_places_no_cut_on_an_unproved_gap() {
+        for bump in [0.0, 0.03] {
+            let (d, face) = bumped(bump, 16);
+            let run = |grant: u64| {
+                let mut budget = Budget::new(grant);
+                (planned(&d, face, &mut budget), budget.used())
+            };
+            let (whole, all) = run(u64::MAX);
+            for grant in 0..all {
+                let got = run(grant).0;
+                assert!(
+                    matches!(got, Err(SeamError::Unread { stopped: false, .. })) || got == whole,
+                    "{bump}, {grant} of {all}: {got:?}"
+                );
+            }
+            assert_eq!(run(all), (whole, all), "{bump}");
+        }
     }
 
     /// A wall whose seam is in 64 pieces, whole and with a window across it: the plan asks the stop at
