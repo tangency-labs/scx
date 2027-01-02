@@ -183166,21 +183166,3 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
   `a_line_across_a_short_knot_span_is_inside_between_its_two_crossings`),
   `a_touch_is_read_in_a_few_hundred_pieces_wherever_it_lies`, `two_crossings_in_a_short_knot_span_are_both_cut`,
   `a_span_with_no_float_inside_is_not_answered`.
-
-## PF14419 as built (2027-01-02): a touch at the parameter 0 in `property_zeros`
-
-- **What was wrong.** With a tolerance below the rounding of the points, a curve that touches a plane at its parameter 0 was halved through
-  the floats beside 0 (a circle of radius 2, tolerance 1e-15).
-- **Now.** A piece shorter than half an epsilon of its knot span's largest parameter, over which the curve runs no farther than its coordinates round,
-  is given as `Zero::Near`. Away from 0 the floats are no closer than that, so there it changes nothing but a last halving or two.
-- **Measured, old against new**, work capped at 20,000: 32,400 searches (circles, ellipses, rational arcs, splines with short spans; planes, spheres,
-  cylinders, feet, tangents, radius, speed; tolerances 1e-3 to 1e-17): 27,210 the same, 1,873 end that did not, none the other way
-  round, 427 give the places again within 3e-16 of the size (fewer of them, or one float over), 2,890 end neither before nor now. A few
-  stretches `Along` a span of 2^-300 at tolerance 1e-17 are now `Near`.
-- **Left.** Those that do not end either way: spheres and cylinders far off against their radius, a radius of curvature that is constant, the
-  speed's rate, a rational arc with a weight of 1e30. In the first three the enclosures hold zero over a stretch, not at a place.
-- **`line_test` in `pair/extremes.rs`** was run on a line's end against circles and ellipses, 180 searches down to a tolerance of
-  1e-15: `pair_extremes` asks `pair_extreme` first, and wherever that answered the whole search ended too, in at most 500 units. Below the
-  rounding `pair_extreme` itself gives up or runs out. Nothing is changed there.
-- sampled: none. retries: none. slow-downs: at most two more enclosures for a piece that short.
-- Tests: `a_touch_at_the_parameter_0_is_found_below_the_rounding`, `two_crossings_in_a_short_knot_span_are_two_zeros`.
