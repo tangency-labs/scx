@@ -4571,7 +4571,7 @@ fn gap_box(body: &Brep, held: Held, g: FaceId) -> Result<Extent3d, LocalError> {
     let by = if ruled(face.surface()) {
         Some(zone)
     } else {
-        saddle(face, zone).then_some(2.0 * zone)
+        saddle(face, zone).map(|past| zone + past)
     };
     if let Some(by) = by {
         let uses: Vec<EdgeUse> = face.uses().map(|u| u.record().clone()).collect();
@@ -7308,19 +7308,20 @@ fn ruled(s: &Surface) -> bool {
     }
 }
 
-/// Whether the face lies on the side of a torus's tube that looks at the axis, to within `zone`, as the
-/// round at a hole's mouth or at a post's foot does. There the torus bends two ways at every point, so no
-/// coordinate (in any frame) has an extreme inside a region of it: each is taken on the region's boundary.
-/// A point past that side is no farther than `zone` from the boundary, which the meridian through it
-/// reaches before the bounds of the face's `uv` box do.
-fn saddle(face: scx_brep::Face<'_>, zone: f64) -> bool {
+/// How far past the side of a torus's tube that looks at the axis the face runs, along the tube, where that
+/// is no more than `zone`: nothing for the round at a hole's mouth or at a post's foot but its parameters'
+/// rounding. On that side the torus bends two ways at every point, so no coordinate (in any frame) has an
+/// extreme inside a region of it: each is taken on the region's boundary, and a point past it is no farther
+/// than this from that side.
+fn saddle(face: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
     let (Surface::Torus(t), Some(uv)) = (face.surface(), face.uv_box()) else {
-        return false;
+        return None;
     };
     // `v` in turns, 0 farthest from the axis
     let turns = (0.5 * (uv.y_min() + uv.y_max())).floor();
-    let past = 0.25 - zone / (8.0 * t.minor().mm());
-    t.major() > t.minor() && uv.y_min() - turns > past && uv.y_max() - turns < 1.0 - past
+    let past = (0.25 - (uv.y_min() - turns)).max(uv.y_max() - turns - 0.75);
+    let past = past.max(0.0) * std::f64::consts::TAU * t.minor().mm();
+    (t.major() > t.minor() && past <= zone).then_some(past)
 }
 
 /// The box in `held`'s frame of the edges of `uses`, grown by their uses' recorded bounds:

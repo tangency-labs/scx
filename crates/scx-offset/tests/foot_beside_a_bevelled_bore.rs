@@ -16,7 +16,7 @@ use scx_num::fmath::{acos, atan2, cos, sin};
 use scx_offset::direct::{move_faces, prepare};
 use scx_offset::{Join, OffsetError, offset_faces};
 
-use crate::sc_b12::{block, chamfer, cut, cylinder, face_at, fillet, mm, sound, union, vol};
+use crate::sc_b12::{block, chamfer, cut, face_at, fillet, frame, mm, sound, union, vol, with_cx};
 
 /// A plate `size` with its corner at the origin, the upright edges at `x = size[0]` rounded by
 /// `corners`, a boss up to `top` and a hole right through, each about a point with a radius.
@@ -29,6 +29,8 @@ struct Plate {
     hole: ([f64; 2], f64),
     foot: Strip,
     mouth: Strip,
+    /// Where the seams of the boss and of the hole run, in degrees from +X.
+    seam: f64,
 }
 
 /// What runs round the boss's foot or the hole's mouth, and its size.
@@ -48,6 +50,7 @@ const CLOSE: Plate = Plate {
     hole: ([46.3526, 26.1231], 4.142),
     foot: Strip::Round(0.829),
     mouth: Strip::Chamfer(0.438),
+    seam: 0.0,
 };
 
 /// The plate of #4844.
@@ -59,6 +62,7 @@ const PLAIN: Plate = Plate {
     hole: ([45.5, 26.2], 4.1),
     foot: Strip::Round(0.8),
     mouth: Strip::Chamfer(0.4),
+    seam: 0.0,
 };
 
 fn turn(a: f64) -> f64 {
@@ -126,9 +130,15 @@ impl Plate {
         let mut b = block([0.0; 3], self.size);
         b = fillet(&b, &[[l, 0.0, h / 2.0]], self.corners[0]);
         b = fillet(&b, &[[l, w, h / 2.0]], self.corners[1]);
-        let up = [0.0, 0.0, 1.0];
+        let to = self.seam.to_radians();
+        let post = |[x, y]: [f64; 2], z: f64, r: f64, high: f64| {
+            let on = frame([x, y, z], [0.0, 0.0, 1.0], [cos(to), sin(to), 0.0]);
+            with_cx(|cx| scx_make::cylinder(&on, mm(r), mm(high), cx))
+                .unwrap()
+                .body
+        };
         let ([x, y], r) = self.boss;
-        b = union(&b, &cylinder([x, y, h - 1.0], up, r, self.top - h + 1.0));
+        b = union(&b, &post([x, y], h - 1.0, r, self.top - h + 1.0));
         let blend = |b: Brep, at, s| match s {
             Strip::None => b,
             Strip::Round(f) => fillet(&b, &[at], f),
@@ -136,7 +146,7 @@ impl Plate {
         };
         b = blend(b, [x - r, y, h], self.foot);
         let ([x, y], r) = self.hole;
-        b = cut(&b, &cylinder([x, y, -1.0], up, r, 20.0));
+        b = cut(&b, &post([x, y], -1.0, r, 20.0));
         blend(b, [x - r, y, h], self.mouth)
     }
 
@@ -343,6 +353,28 @@ fn a_side_pushed_directly_beside_two_strips_over_one_round() {
         for d in [-0.1, 0.1] {
             for proofs in BOTH {
                 plate.push_holds(&b, d, proofs);
+            }
+        }
+    }
+}
+
+/// Wherever the seams of the boss and the hole run: into the corner round, along its ends and away from it.
+#[test]
+fn a_side_pushed_directly_beside_strips_wherever_their_seams_are() {
+    for seam in [30.0, 35.1, 70.2, 90.0, 180.0, 318.0] {
+        for (foot, mouth) in [
+            (Strip::Round(0.8), Strip::Round(0.4)),
+            (Strip::Chamfer(0.8), Strip::Chamfer(0.4)),
+        ] {
+            let plate = Plate {
+                foot,
+                mouth,
+                seam,
+                ..PLAIN
+            };
+            let b = plate.made();
+            for d in [-0.1, 0.1] {
+                plate.push_holds(&b, d, Proofs::Sample);
             }
         }
     }
