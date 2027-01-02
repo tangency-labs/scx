@@ -417,7 +417,7 @@ impl NurbsCurve<3> {
                 return Ok(self.is_line(tolerance));
             }
             let own = self.uncut_points(a, b);
-            match own.and_then(|own| cut.get(own)) {
+            match own.and_then(|own| cut.as_ref()?.get(own)) {
                 Some(q) => Ok(on_line(q, tolerance)),
                 None => Ok(self.trimmed(span(a, b)?)?.is_line(tolerance)),
             }
@@ -464,13 +464,17 @@ impl NurbsCurve<3> {
     }
 
     /// The control points as a cut gives them: a rational curve's divided by their weights again.
-    fn points_when_cut(&self) -> Cow<'_, [[f64; 3]]> {
-        match self.weighted_points().zip(self.weights()) {
-            None => Cow::Borrowed(self.points()),
-            Some((weighted, weights)) => (weighted.iter().zip(weights))
-                .map(|(q, &w)| q.map(|x| x / w))
-                .collect(),
-        }
+    /// `None` where one of them is not finite: a cut errs there, so the curve is to be cut.
+    fn points_when_cut(&self) -> Option<Cow<'_, [[f64; 3]]>> {
+        let Some((weighted, weights)) = self.weighted_points().zip(self.weights()) else {
+            return Some(Cow::Borrowed(self.points()));
+        };
+        (weighted.iter().zip(weights))
+            .map(|(q, &w)| {
+                let point = q.map(|x| x / w);
+                point.iter().all(|x| x.is_finite()).then_some(point)
+            })
+            .collect()
     }
 }
 
@@ -566,4 +570,70 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let n = norm(a);
     let u = scale(a, 1.0 / n);
     (n > 0.0 && u.iter().all(|x| x.is_finite())).then_some(u)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{KnotVector, NurbsError};
+
+    /// The points [`NurbsCurve::linear_runs`] reads between two joints are the trimmed curve's to
+    /// the bit, also where a rational curve's stored point differs by a rounding from its numerator
+    /// over its weight, which is what a cut keeps.
+    #[test]
+    fn a_rational_curve_is_read_on_the_points_a_cut_gives() {
+        let joints = (1..6).flat_map(|i| [f64::from(i); 2]);
+        let knots = [0.0; 3].into_iter().chain(joints).chain([6.0; 3]).collect();
+        let knots = KnotVector::new(2, knots).unwrap();
+        let of = |i: usize| (i as f64, 1.0 + i as f64 * 0.37);
+        let (points, weights) = (0..knots.point_count())
+            .map(of)
+            .map(|(x, w)| ([0.1 + x, 0.7 * x, 0.3], w))
+            .unzip();
+        let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let cut = c.points_when_cut().unwrap();
+        assert_ne!(*cut, *c.points(), "no point shows the difference");
+        for a in 0..6_u8 {
+            for b in a + 1..=6 {
+                if b - a == 6 {
+                    continue;
+                }
+                let (a, b) = (f64::from(a), f64::from(b));
+                let want = c.trimmed(span(a, b).unwrap()).unwrap();
+                let own = c.uncut_points(a, b).unwrap();
+                assert_eq!(cut[own], *want.points(), "[{a}, {b}]");
+            }
+        }
+    }
+
+    /// A moved curve's points can be finite where its numerators over its weights are not. A cut
+    /// refuses such a curve, and so do its runs, also where every range ends at full knots. The
+    /// whole curve is not cut, so a curve of one span is read as it is.
+    #[test]
+    fn a_curve_that_no_cut_takes_has_no_runs() {
+        let x = 0.06 * f64::MAX;
+        let moved = |knots: Vec<f64>| {
+            let knots = KnotVector::new(1, knots).unwrap();
+            let points: Vec<[f64; 3]> = (0..knots.point_count())
+                .map(|i| [x, i as f64, 0.0])
+                .collect();
+            let weights = vec![0.1; points.len()];
+            let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+            c.moved([f64::MAX - x, 0.0, 0.0]).unwrap()
+        };
+        let two = moved(vec![0.0, 0.0, 1.0, 2.0, 2.0]);
+        assert!(two.points().iter().flatten().all(|x| x.is_finite()));
+        let refused = NurbsError::PointNotFinite { index: 0 };
+        assert_eq!(two.trimmed(span(0.0, 1.0).unwrap()).unwrap_err(), refused);
+        assert_eq!(two.linear_runs(1e-5).unwrap_err(), refused);
+        let one = moved(vec![0.0, 0.0, 1.0, 1.0]);
+        let range = [0.0, 1.0];
+        assert_eq!(
+            one.linear_runs(1e-5).unwrap(),
+            [LinearRun {
+                range,
+                linear: true
+            }]
+        );
+    }
 }
