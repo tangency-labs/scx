@@ -18,6 +18,7 @@ use scx_brep::{Brep, Document, Face, FaceId};
 use scx_check::{Class, Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -256,8 +257,8 @@ fn a_way_is_the_same_turned_and_as_splines() {
     }
 }
 
-/// The pin's seam on a line where its side leaves the wall, in both orders of the union: the shell turns the seam
-/// away first, and makes the same body. Beside the line by less than a few resolutions the seam may
+/// The pin's seam on a line where its side leaves the wall, in both orders of the union: the way is not made with
+/// the seam there, and the shell's own seam step then gives the same body. Beside the line by less than a few resolutions the seam may
 /// stay, and the shell is then refused by name.
 #[test]
 fn a_seam_on_a_corner_of_the_foot_changes_nothing() {
@@ -297,16 +298,23 @@ fn a_seam_on_a_corner_of_the_foot_changes_nothing() {
 }
 
 /// A post of twice the wall in radius on the corner itself: its moved side touches both moved walls, and its
-/// seam may lie on either corner line.
+/// seam may lie anywhere but on a corner line (at a half and three quarters of a turn), where the shell is
+/// refused by name.
 #[test]
-fn a_post_of_twice_the_wall_on_a_corner_shells_wherever_its_seam_is() {
+fn a_post_of_twice_the_wall_on_a_corner_shells_but_for_a_seam_on_its_lines() {
     let block = boxed([0.0; 3], [50.0, 36.0, 18.0]);
     let quarter = PI / 4.0;
     // the strips one wall deep less three quarter circles of 1.5
     let between = (3.0 * 1.5 + 1.5 * 1.5 - 3.0 * quarter * 2.25) * 4.0;
     let body = 32_400.0 + PI * 9.0 * 12.0 - quarter * 9.0 * 7.0;
     let want = body - 47.0 * 34.5 * 15.0 - PI * 2.25 * 9.0 - between;
-    for turn in [0.0, 0.6131, PI / 2.0, PI, 1.5 * PI] {
+    for (turn, builds) in [
+        (0.0, true),
+        (0.6131, true),
+        (PI / 2.0, true),
+        (PI, false),
+        (1.5 * PI, false),
+    ] {
         for swap in [false, true] {
             let post = round([50.0, 36.0, 11.0], 3.0, 12.0, turn);
             let b = if swap {
@@ -316,7 +324,13 @@ fn a_post_of_twice_the_wall_on_a_corner_shells_wherever_its_seam_is() {
             };
             for proofs in MODES {
                 let what = format!("seam {turn}, swapped {swap}, {proofs:?}");
-                let made = shelled(&b, 1.5, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let made = shelled(&b, 1.5, proofs);
+                if !builds {
+                    let named = matches!(&made, Err(e) if e.kind() == ErrorKind::Refused);
+                    assert!(named, "{what}: {made:?}");
+                    continue;
+                }
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 sound(&made, proofs, &what);
                 let got = vol(&made);
                 assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
@@ -776,7 +790,7 @@ fn counted(b: &Brep, wall: f64) {
     for part in [all / 4, all / 2, all * 3 / 4, all - 1] {
         let short = run(Some(part), &Stop::new());
         assert!(
-            matches!(&short, Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted),
+            matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted),
             "{part} of {all}: {short:?}"
         );
     }
@@ -795,7 +809,7 @@ fn counted(b: &Brep, wall: f64) {
     let (_, phases) = stopped(usize::MAX);
     for i in 0..40 {
         let made = stopped(i * phases / 40).0;
-        let named = matches!(&made, Err(e) if e.kind() == scx_num::error::ErrorKind::Cancelled);
+        let named = matches!(&made, Err(e) if e.kind() == ErrorKind::Cancelled);
         assert!(named, "phase {} of {phases}: {made:?}", i * phases / 40);
     }
 }

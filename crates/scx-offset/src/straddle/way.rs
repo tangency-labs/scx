@@ -70,8 +70,7 @@ pub(super) fn upright(
 
 /// Whether the seam of a round side of `boss` lies within the resolution of a corner line of its foot. Taking such
 /// a boss off grows its side with a second seam along the edge that is there, which the Boolean may not
-/// order: the last digits decide. So a way is not made there, and the seam is turned away before
-/// ([`super::turned_away`]).
+/// order: the last digits decide. So a way is not made there, and the boss is declined by name.
 pub(super) fn seam_on_corner(
     body: &Brep,
     boss: &Boss,

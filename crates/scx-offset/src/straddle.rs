@@ -53,7 +53,7 @@
 //! so that the full wall stands there and nothing more ([`way`]). It is made for a cylinder with both
 //! ends square to its axis and `W` along the axis, over one wall or over the corner of two; `T` may lie at
 //! any other angle that the pin goes through whole beside the way. Where the pin's seam lies on one of the
-//! two lines it is turned away first ([`turned_away`]), and the way is declined where it does not turn.
+//! two lines the way is declined ([`way::seam_on_corner`]).
 //!
 //! **Several bosses** are taken off one after another until what is left can be moved in, then put back in
 //! turn. One whose parts cannot be made is passed over for the next; once one is off, no other order is tried.
@@ -80,7 +80,6 @@ use crate::bosses::{concave_all_along, joined, on_face, within};
 use crate::error::{OffsetDefect, OffsetError};
 use crate::features::{came_of, kept};
 use crate::join::{Join, Offset, counted, offset_faces_opened};
-use crate::seams::{Cleared, clear_features, wraps};
 use crate::shell::{collapses, offset_origins, operands_as};
 use crate::terms::{pay, pay_trims};
 use crate::thin::{outward_plane, thin_pins};
@@ -141,19 +140,7 @@ fn split_off(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let made = bosses(body, budget, cx.stop).and_then(|found| {
-        let Some(turned) = turned_away(body, &found, opened, wall, budget, cx)? else {
-            return taken_apart(body, found, opened, wall, budget, cx);
-        };
-        let found = bosses(&turned.body, budget, cx.stop)?;
-        let made = taken_apart(&turned.body, found, opened, wall, budget, cx)?;
-        Ok(made.map(|made| {
-            let changes = turned.changes().clone();
-            let changes = changes.then(made.changes, &made.body, |o| o);
-            Done::new(made.body, changes, made.report)
-        }))
-    });
-    match made {
+    match taken_apart(body, opened, wall, budget, cx) {
         Err(e) => kept(e),
         made => made,
     }
@@ -176,35 +163,6 @@ fn seam_in_the_way(
     Ok(asked && seam_on_corner(body, boss, budget, stop)?)
 }
 
-/// `body` with its seams turned off the corners of its faces' rims ([`clear_features`]), where the seam of one of its
-/// bosses `found` is in the way; `None` where none is, or it does not turn. A seam of an open face stays, as the body keeps
-/// that face.
-fn turned_away(
-    body: &Brep,
-    found: &[Boss],
-    opened: &BTreeSet<FaceId>,
-    wall: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<Cleared>, OffsetError> {
-    for boss in found {
-        if !upright(body, boss, budget, cx.stop)? {
-            continue;
-        }
-        let through = runs_through_beforehand(body, boss, wall, budget, cx.stop)?;
-        if !seam_in_the_way(body, boss, through, wall, budget, cx.stop)? {
-            continue;
-        }
-        pay(budget, cx.stop, opened.len())?;
-        if opened.iter().any(|&f| body.face(f).is_some_and(wraps)) {
-            return Ok(None);
-        }
-        pay(budget, cx.stop, body.face_slots() + body.edge_slots())?;
-        return Ok(clear_features(body, cx));
-    }
-    Ok(None)
-}
-
 /// What was taken off a body: a boss, or thin pins, which hold nothing.
 struct Level {
     /// What is left.
@@ -219,14 +177,12 @@ struct Level {
 /// put back in turn (module docs, **Several bosses**).
 fn taken_apart(
     body: &Brep,
-    found: Vec<Boss>,
     opened: &BTreeSet<FaceId>,
     wall: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let mut levels: Vec<Level> = Vec::new();
-    let mut found = Some(found);
     let mut made = loop {
         let at = levels.last().map_or(body, |l| &l.rest);
         if !levels.is_empty() {
@@ -240,11 +196,7 @@ fn taken_apart(
                 continue;
             }
         }
-        let found = match found.take() {
-            Some(found) => found,
-            None => bosses(at, budget, cx.stop)?,
-        };
-        let Some(next) = parted(at, found, opened, wall, budget, cx)? else {
+        let Some(next) = parted(at, opened, wall, budget, cx)? else {
             return Ok(None);
         };
         levels.push(next);
@@ -281,16 +233,15 @@ fn taken_apart(
     Ok(Some(made))
 }
 
-/// The first of the bosses `found` of `body` over an edge that can be told apart, taken off.
+/// The first boss of `body` over an edge that can be told apart, taken off.
 fn parted(
     body: &Brep,
-    found: Vec<Boss>,
     opened: &BTreeSet<FaceId>,
     wall: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Level>, OffsetError> {
-    for boss in found {
+    for boss in bosses(body, budget, cx.stop)? {
         let level = match apart(body, boss, opened, wall, budget, cx) {
             Err(e) => kept(e)?,
             Ok(level) => level,
