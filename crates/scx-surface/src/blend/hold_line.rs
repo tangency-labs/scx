@@ -43,20 +43,23 @@
 //! **Sensitivity note:** where the ball's centre hardly moves relative to the edge's speed
 //! (`|C'| << |P'|`), the characteristic plane `(X - C) . C' + r r' = 0` is sensitive to small
 //! perturbations in the contact curve, which can tilt the section noticeably even for a small
-//! radius variation. A section whose plane misses the edge's contact by more than 1e-5 mm is
-//! refused ([`HoldLineError::NoSection`]).
+//! radius variation. A section whose plane misses either contact by more than 1e-5 mm is refused
+//! ([`HoldLineError::NoSection`]), however slowly the centre moves. Only where it stands still, to
+//! 1e-11 of the contacts' speed, is there no such plane: the section there is the great arc.
 //!
 //! Such a blend is no blend of two tangent supports ([`Blend::two_sided`]): what solves, fits,
 //! offsets or recognises those refuses it, or has no answer for it. Its net is made elsewhere and
 //! measured against those arcs at samples on each of its spans ([`BlendNet::from_hold_line`]), and
-//! the stations are asked at 65 places; nothing is proved of either between them.
+//! the stations are asked at 65 places. With [`HoldSection::Envelope`] both also read the spans of
+//! the edge and of the kept rail that end between two of those places. All of these are samples:
+//! nothing is proved between them.
 //!
 //! [`BlendNet::from_hold_line`]: super::BlendNet::from_hold_line
 
 use core::fmt;
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -79,6 +82,10 @@ const WITHIN: f64 = 1e-5;
 
 /// How far apart, as a part of it, the stated least radius and the one read may be: rounding.
 const ROUNDING: f64 = 1e-12;
+
+/// The speed of the ball's centre, as a part of its contacts' speed, up to which it stands still:
+/// what rounding leaves of no speed at all. On an edge of a metre it is 1e-8 mm.
+const STILL: f64 = 1e-11;
 
 /// How many parts of the edge's run [`Blend::least_hold_radius`] reads, at their ends.
 const PARTS: u32 = 64;
@@ -112,9 +119,8 @@ pub struct HoldLine {
     pub cliff_curve: Curve,
     /// The edge's run on `cliff_curve`, the lower parameter first.
     pub cliff_span: [f64; 2],
-    /// The least of the radii read at 65 stations evenly along `cliff_span`
-    /// ([`Blend::least_hold_radius`]), to rounding: above zero. Between them the ball may be
-    /// smaller.
+    /// The least of the radii read along `cliff_span` ([`Blend::least_hold_radius_for`] with
+    /// [`Self::section`]), to rounding: above zero. Between the stations the ball may be smaller.
     pub min_effective_r: Length,
     /// Which section circle on each ball defines the round ([`HoldSection::Envelope`] for new
     /// builds; [`HoldSection::GreatCircle`] for records saved under format versions 41–42).
@@ -228,7 +234,7 @@ pub enum HoldLineError {
         t: f64,
     },
     /// The envelope equation `(X - C) . C' + r r' = 0` yields no real section circle on the ball
-    /// (`|r'(t)| >= |C'(t)|`), or one whose plane misses the edge's contact by more than 1e-5 mm:
+    /// (`|r'(t)| >= |C'(t)|`), or one whose plane misses a contact by more than 1e-5 mm:
     /// where the centre hardly moves, an edge a little off square tilts the plane that far.
     NoSection {
         /// The parameter.
@@ -556,15 +562,11 @@ fn side_section(
         return Err(no_frame);
     }
 
-    // Normalize rates by edge speed `|P'|` so the degeneracy test is invariant to parameter scale.
-    let p_speed = edge_speed.length();
+    // The centre's speed against the speeds it is the sum of, whatever the parameter's scale.
     let vc = c_deriv.length();
-    let vc_rel = vc / p_speed;
-    let r_deriv_rel = r_deriv / p_speed;
-    let (section_center, section_radius, section_normal) = if vc_rel <= LEAST_SINE {
-        if r_deriv_rel.abs() > WITHIN {
-            return Err(HoldLineError::NoSection { t });
-        }
+    let speeds = edge_speed.length() + k_deriv.length() + effective_r * m_deriv.length();
+    let (section_center, section_radius, section_normal) = if vc <= STILL * speeds {
+        // the ball stands still: every circle through the contacts is on it, and none is marked
         let z = great_circle_normal(kept_point, cliff_point, center, effective_r);
         (center, effective_r, z)
     } else {
@@ -580,10 +582,13 @@ fn side_section(
             return Err(HoldLineError::NoSection { t });
         }
         // The plane misses the edge's point by how far the ball is off square, times `|P'| / |C'|`:
-        // far, where the centre hardly moves. Such a circle is not the one the contacts are on.
-        let miss = (cliff_point - section_center).dot(c_hat).abs();
-        if !is_within(miss, WITHIN) {
-            return Err(HoldLineError::NoSection { t });
+        // far, where the centre hardly moves. It misses the kept one by rounding, times the same.
+        // Such a circle is not the one the contacts are on.
+        for contact in [cliff_point, kept_point] {
+            let miss = (contact - section_center).dot(c_hat).abs();
+            if !is_within(miss, WITHIN) {
+                return Err(HoldLineError::NoSection { t });
+            }
         }
         let inv_sr = 1.0 / section_radius;
         let raw_cross =
@@ -836,8 +841,9 @@ impl Blend {
 
     /// What [`HoldLine::min_effective_r`] is for this blend held on `cliff_curve` over
     /// `cliff_span`, tangent to `kept_support`, using [`HoldSection::Envelope`]: the least radius
-    /// at 65 stations evenly along the run, each paid from `budget` and `stop` asked before it is
-    /// read.
+    /// at 65 stations evenly along the run, and at four more on each piece of a part between two
+    /// of them that knots of the edge or of the kept rail cut. Each is paid from `budget` and
+    /// `stop` asked before it is read.
     ///
     /// # Errors
     ///
@@ -860,7 +866,8 @@ impl Blend {
         )
     }
 
-    /// Like [`Self::least_hold_radius`], evaluating stations under an explicit [`HoldSection`].
+    /// Like [`Self::least_hold_radius`], evaluating stations under an explicit [`HoldSection`]. With
+    /// [`HoldSection::GreatCircle`] the 65 stations are all that is read.
     ///
     /// # Errors
     ///
@@ -887,18 +894,33 @@ impl Blend {
         }
         let mut least = f64::INFINITY;
         let mut tracker = ArcSideTracker::default();
-        for i in 0..=PARTS {
+        let mut read = |t: f64| {
             stop.check().map_err(|_| HoldLineError::Stopped)?;
             budget.charge(1).map_err(HoldLineError::Exhausted)?;
-            let t = if i == PARTS {
-                hi
-            } else {
-                lo + long * (f64::from(i) / f64::from(PARTS))
-            };
             let s = station(sides, cliff_curve, cliff_span, section, t)?;
             HeldArc::of(&s).ok_or(HoldLineError::NoArc { t })?;
             tracker.check(&s, section, t)?;
             least = least.min(s.effective_r);
+            Ok(())
+        };
+        read(lo)?;
+        let knots = knots_read(sides, cliff_curve, section);
+        let mut a = lo;
+        for i in 1..=PARTS {
+            let b = if i == PARTS {
+                hi
+            } else {
+                lo + long * (f64::from(i) / f64::from(PARTS))
+            };
+            for (from, to) in cut(knots, a, b) {
+                if (from, to) != (a, b) {
+                    for part in SAMPLE_V.into_iter().filter(|&p| p > 0.0 && p < 1.0) {
+                        read(between(from, to, part))?;
+                    }
+                }
+                read(to)?;
+            }
+            a = b;
         }
         Ok(Length::from_mm(least))
     }
@@ -945,7 +967,8 @@ impl Blend {
 
     /// How far `net` is from this round held on an edge over `along`, for each of the net's spans
     /// along `u`: its ends and the largest distance at samples, which bounds nothing between
-    /// them. Each row of samples is paid from `budget` and `stop` asked before it is read.
+    /// them. With [`HoldSection::Envelope`] a span that knots of the edge or of the kept rail cut
+    /// is sampled on each piece. Each row of samples is paid from `budget` and `stop` asked before it is read.
     ///
     /// # Errors
     ///
@@ -979,10 +1002,18 @@ impl Blend {
         let row = net.knots(ParamAxis::V).len() as u64;
         let mut out: Vec<([f64; 2], f64)> = Vec::new();
         let mut tracker = ArcSideTracker::default();
+        let sides = self.held_sides(h.kept_support).map_err(refused)?;
+        let knots = knots_read(sides, &h.cliff_curve, h.section);
         for (a, b) in pieces(net.knots(ParamAxis::U)) {
             let mut most = 0.0_f64;
-            for part in SAMPLE_V {
-                let t = between(a, b, part);
+            let places = cut(knots, a, b).flat_map(|(from, to)| {
+                SAMPLE_V
+                    .into_iter()
+                    // the end of the piece before
+                    .filter(move |&part| part > 0.0 || from == a)
+                    .map(move |part| between(from, to, part))
+            });
+            for t in places {
                 stop.check()?;
                 budget.charge(row).map_err(NetError::Exhausted)?;
                 let s = self.hold_line_station(t).map_err(refused)?;
@@ -1051,6 +1082,46 @@ fn row_off(
         }
     }
     Ok(most)
+}
+
+/// The knots of the edge and of the kept rail, in order: where the section may turn quickly between
+/// two places that are far apart in the run. None for [`HoldSection::GreatCircle`], which is asked
+/// only what versions 41 and 42 of the format asked.
+fn knots_read<'a>(
+    [kept, _]: [&'a Support; 2],
+    edge: &'a Curve,
+    section: HoldSection,
+) -> [&'a [f64]; 2] {
+    if section == HoldSection::GreatCircle {
+        return [&[]; 2];
+    }
+    [
+        match edge {
+            Curve::Nurbs(n) => n.knots(),
+            _ => &[],
+        },
+        match kept.rail() {
+            Curve2::Nurbs(n) => n.knots(),
+            _ => &[],
+        },
+    ]
+}
+
+/// The pieces `knots` cut `a` to `b` into, in order: itself where none lies between. Each is found
+/// by a search of the knots.
+fn cut(knots: [&[f64]; 2], a: f64, b: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+    let mut at = a;
+    core::iter::from_fn(move || {
+        if at >= b {
+            return None;
+        }
+        let from = at;
+        at = knots
+            .iter()
+            .filter_map(|k| k.get(k.partition_point(|&k| k <= from)).copied())
+            .fold(b, f64::min);
+        Some((from, at))
+    })
 }
 
 /// The pieces of a knot vector, each between two different knots.

@@ -1127,7 +1127,9 @@ impl Document {
   characteristic circle `(X - C) . C' + r r' = 0` on the ball (reducing to the great arc when
   `r' = 0`); under `HoldSection::GreatCircle` (faces saved under format versions 41–42 as
   `blend_hold_line`, preserved when read and rewritten), each section is the ball's great arc
-  between its two contacts. Nothing is proved between the samples, and nothing is said of the
+  between its two contacts. `blend_hold_envelope` is also read on the spans of the edge and of the
+  kept rail that end between two stations or within a span of the net, and its least radius is the
+  least of all the stations. Nothing is proved between the samples, and nothing is said of the
   clearance from the faces that meet at the edge or whether neighbouring balls fold. An older
   header with a kind it did not write is refused. A held blend that is not a face's has no record.
 - A proof that is owed (`scx_num::cert::Owed`) is stored by the fixed number of its kind, in two bytes

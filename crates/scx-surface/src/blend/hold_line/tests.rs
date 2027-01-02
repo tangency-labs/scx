@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_curve::{Circle, Circle2, Curve2, Line, Line2};
+use scx_curve::{Circle, Circle2, Line, Line2};
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::vector2d::Vec2;
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -1372,14 +1372,11 @@ fn a_hairpin_between_two_stations_is_held() {
     }
 }
 
-/// A ball whose centre moves 1e-5 mm while the edge climbs over it by 37 degrees. The edge is no
-/// more than 1e-5 mm off square, yet the section's plane would miss it by 0.16 mm: refused. The
-/// great arc ends on the edge.
-#[test]
-fn a_section_that_misses_the_edge_is_refused() {
-    // with `u = 1 + t` and `r = 1 + 1e-6 t`: x = 1e-5 t, y = 2 r u / (1 + u^2),
+/// An edge that climbs by 37 degrees over a ball of radius `1 + grow t`, whose centre moves along
+/// the floor by `slow t`.
+fn climbing(slow: f64, grow: f64) -> Case {
+    // with `u = 1 + t` and `r = 1 + grow t`: x = slow t, y = 2 r u / (1 + u^2),
     // z = 2 r u^2 / (1 + u^2), as sums of powers of t over the weight 1 + u^2
-    let (slow, grow) = (1e-5, 1e-6);
     let powers = [
         [0.0, 2.0 * slow, 2.0 * slow, slow],
         [2.0, 2.0 + 2.0 * grow, 2.0 * grow, 0.0],
@@ -1405,12 +1402,12 @@ fn a_section_that_misses_the_edge_is_refused() {
     )
     .unwrap();
     let edge = NurbsCurve::new(knots(), points, Some(weights.to_vec())).unwrap();
-    let case = Case {
+    Case {
         sides: [
             Support::new(
                 plane(Point3::ORIGIN, Vec3::X, Vec3::Z),
                 Side::Front,
-                line2([0.0, 0.0], [slow, 0.0]),
+                spline2(1, vec![0.0, 0.0, 1.0, 1.0], vec![[0.0, 0.0], [slow, 0.0]]),
             ),
             Support::new(
                 Arc::new(Surface::Nurbs(Arc::new(wall))),
@@ -1420,14 +1417,206 @@ fn a_section_that_misses_the_edge_is_refused() {
         ],
         edge: Curve::Nurbs(Arc::new(edge)),
         span: [0.0, 1.0],
-    };
-    let got = case.line_with(0, HoldSection::Envelope);
-    assert!(
-        matches!(got, Err(HoldLineError::NoSection { .. })),
-        "{got:?}"
+    }
+}
+
+fn spline2(degree: usize, knots: Vec<f64>, points: Vec<[f64; 2]>) -> Curve2 {
+    let knots = KnotVector::new(degree, knots).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// The edge is no more than 1e-5 mm off square, yet where the centre hardly moves the section's
+/// plane would miss it by far more: by 0.16 mm in the first row, by 0.43 mm at the start of the
+/// second. Refused, however slow the centre is. The great arc ends on the edge.
+#[test]
+fn a_section_that_misses_the_edge_is_refused() {
+    for (slow, grow) in [
+        (1e-5, 1e-6),
+        (0.25e-6, 0.12e-6),
+        (0.8e-6, 0.4e-6),
+        (0.25e-8, 0.12e-8),
+        (1e-10, 0.5e-10),
+    ] {
+        let case = climbing(slow, grow);
+        let got = case.line_with(0, HoldSection::Envelope);
+        assert!(
+            matches!(got, Err(HoldLineError::NoSection { .. })),
+            "{slow} {grow}: {got:?}"
+        );
+        let great = case.line_with(0, HoldSection::GreatCircle).unwrap();
+        let held = attach(case.blend(0), great).unwrap();
+        let s = held.hold_line_station(1.0).unwrap();
+        assert!(s.point_at(1.0).unwrap().distance(s.cliff_point) < 1e-12);
+    }
+}
+
+/// A ball that stands still has no characteristic plane: its section is the great arc, whether its
+/// contact stands still too or runs round it in a seat of its own radius, away from the origin.
+#[test]
+fn a_ball_that_stands_still_has_the_great_arc() {
+    let at = Point3::new(300.0, -400.0, 500.0);
+    let seat = Surface::Sphere(
+        crate::Sphere::new(
+            Frame::new(at, Vec3::Z, Vec3::X).unwrap(),
+            mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap(),
     );
-    let great = case.line_with(0, HoldSection::GreatCircle).unwrap();
-    let held = attach(case.blend(0), great).unwrap();
-    let s = held.hold_line_station(1.0).unwrap();
-    assert!(s.point_at(1.0).unwrap().distance(s.cliff_point) < 1e-12);
+    let top = at + Vec3::Z * 1.2;
+    let rim = Circle::new(
+        Frame::new(top, Vec3::Z, Vec3::X).unwrap(),
+        mm(1.6),
+        Sense::Forward,
+    );
+    let seated = Case {
+        sides: [
+            Support::new(Arc::new(seat), Side::Back, line2([0.0, 0.35], [0.15, 0.0])),
+            Support::new(
+                plane(top, Vec3::X, Vec3::Z),
+                Side::Front,
+                circle2(Vec2::new(1.0, 0.0), 1.6),
+            ),
+        ],
+        edge: Curve::Circle(rim.unwrap()),
+        span: [0.0, 1.5],
+    };
+    for case in [climbing(0.0, 0.0), climbing(1e-14, 0.0), seated] {
+        let [new, old] = [HoldSection::Envelope, HoldSection::GreatCircle]
+            .map(|s| attach(case.blend(0), case.line_with(0, s).unwrap()).unwrap());
+        for part in [0.0, 0.3, 1.0] {
+            let t = part * case.span[1];
+            let [a, b] = [&new, &old].map(|h| h.hold_line_station(t).unwrap());
+            assert!(a.section_center == a.center && a.section_radius == a.effective_r);
+            let [a, b] = [a, b].map(|s| s.point_at(0.5).unwrap());
+            assert!(a.distance(b) < 1e-12);
+        }
+    }
+}
+
+/// Knots of a curve of degree 5 in three pieces, its run `long`, that meet once differentiable.
+fn quick_knots(long: f64, [a, b]: [f64; 2]) -> Vec<f64> {
+    let mut knots = vec![0.0; 6];
+    knots.extend([a; 5]);
+    knots.extend([b; 5]);
+    knots.extend([long; 6]);
+    knots
+}
+
+/// The controls of such a curve: the first coordinate the parameter, the second `side` at the ends
+/// and, on the middle piece, `side` with its two middle controls at `turn`.
+fn quick(long: f64, [a, b]: [f64; 2], side: f64, turn: f64) -> Vec<[f64; 2]> {
+    let mut out = vec![[0.0, side]];
+    for (from, to) in [(0.0, a), (a, b), (b, long)] {
+        out.extend((1..=5).map(|i| {
+            let y = if from == a && (i == 2 || i == 3) {
+                turn
+            } else {
+                side
+            };
+            [from + (to - from) * f64::from(i) / 5.0, y]
+        }));
+    }
+    out
+}
+
+/// The edge at z = 2 over the curve `flat`, on the level plane there.
+fn level_edge(knots: &[f64], flat: &[[f64; 2]]) -> (Curve, Support) {
+    let up = flat.iter().map(|&[x, y]| [x, y, 2.0]).collect();
+    let on = KnotVector::new(5, knots.to_vec()).unwrap();
+    let top = plane(Point3::new(0.0, 0.0, 2.0), Vec3::X, Vec3::Z);
+    (
+        Curve::Nurbs(Arc::new(NurbsCurve::new(on, up, None).unwrap())),
+        Support::new(top, Side::Front, spline2(5, knots.to_vec(), flat.to_vec())),
+    )
+}
+
+/// The arc changes sides and back within a span of the edge that lies between the first two of the
+/// 65 stations. It is seen on the edge's own span, and each of those stations is paid for. The
+/// great arc is asked at the 65 alone, as in the versions that saved it.
+#[test]
+fn a_quick_change_of_side_on_a_span_of_the_edge_is_refused() {
+    let at = [0.004, 0.012];
+    let knots = quick_knots(1.0, at);
+    let case = |turn: f64| {
+        let (edge, across) = level_edge(&knots, &quick(1.0, at, 4e-6, turn));
+        let floor = plane(Point3::ORIGIN, Vec3::X, Vec3::Z);
+        Case {
+            sides: [
+                Support::new(floor, Side::Front, line2([0.0, 0.0], [1.0, 0.0])),
+                across,
+            ],
+            edge,
+            span: [0.0, 1.0],
+        }
+    };
+    let turns = case(-12e-6);
+    assert!(
+        matches!(turns.why(), HoldLineError::NoArc { t } if t > at[0] && t < at[1]),
+        "{:?}",
+        turns.why()
+    );
+    turns.line_with(0, HoldSection::GreatCircle).unwrap();
+
+    // without the turn: three pieces of the first part, four stations on each in place of one
+    let stays = case(4e-6);
+    let paid = |section, grant: u64| {
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        let (edge, span) = (&stays.edge, stays.span);
+        let blend = stays.blend(0);
+        let got = blend.least_hold_radius_for(0, edge, span, section, &mut budget, &stop);
+        (got, budget.used())
+    };
+    let (got, used) = paid(HoldSection::Envelope, 76);
+    assert!(got.is_ok() && used == 76, "{got:?} {used}");
+    let (got, _) = paid(HoldSection::Envelope, 75);
+    assert!(matches!(got, Err(HoldLineError::Exhausted(_))));
+    let (got, used) = paid(HoldSection::GreatCircle, 65);
+    assert!(got.is_ok() && used == 65);
+}
+
+/// A net of one span over an edge that swerves within a short span of its own: the samples of the
+/// net's span alone all lie where the edge is straight. The ball touches the edge at its own top,
+/// so it stays square to it however the edge swerves in the level plane.
+#[test]
+fn a_net_that_misses_a_swerve_of_the_edge_is_refused() {
+    let (at, tilt) = ([0.04, 0.12], 0.3);
+    let (sin, cos) = (fmath::sin(tilt), fmath::cos(tilt));
+    let knots = quick_knots(10.0, at);
+    let case = |by: f64| {
+        let flat = quick(10.0, at, 0.0, by);
+        let (edge, across) = level_edge(&knots, &flat);
+        // the ball under the edge's point, tangent to the floor: both linear in y
+        let rail = flat.iter().map(|&[x, y]| {
+            let r = (2.0 * cos - sin * y) / (1.0 + cos);
+            [x, cos * y + sin * (2.0 - r)]
+        });
+        let floor = plane(Point3::ORIGIN, Vec3::X, Vec3::new(0.0, -sin, cos));
+        Case {
+            sides: [
+                Support::new(
+                    floor,
+                    Side::Front,
+                    spline2(5, knots.clone(), rail.collect()),
+                ),
+                across,
+            ],
+            edge,
+            span: [0.0, 10.0],
+        }
+    };
+    let run = [0.0, 10.0];
+    let straight = case(0.0).held(0);
+    net_of(&straight, run, fitted(&straight, run, 1, None)).unwrap();
+    // either way: the radius grows on one side and shrinks on the other, and the least one read
+    // is that of the swerve
+    for by in [-0.05, 0.05] {
+        let held = case(by).held(0);
+        let got = net_of(&held, run, fitted(&held, run, 1, None));
+        assert!(
+            matches!(got, Err(NetError::HoldLine(HoldLineError::NetOff { at: [t, _], by }))
+                if t > at[0] && t < at[1] && by > 1e-3),
+            "{got:?}"
+        );
+    }
 }
