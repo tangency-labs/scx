@@ -533,6 +533,19 @@ fn a_run_used_up_past_the_walls_fold_leaves_no_fin() {
     pass_folds(&wall, &roof, &moves);
 }
 
+/// The wall's last run and the first two of the roof move by one distance, past each other's folds, while the wall's
+/// first run and the roof's last one stay. That is no filling grown by one wall: what meets past a face here ends on it.
+/// A hair more or less for one of them makes no odds.
+#[test]
+fn a_fold_that_passes_where_three_go_one_distance_leaves_nothing_standing() {
+    let wall = [[-15.0, 8.0], [-2.5, 7.5], [10.0, 8.5]];
+    let roof = [[-20.0, 10.0], [-3.0, 8.5], [-2.0, 10.5], [15.0, 9.0]];
+    for far in [1.0, 1.0 - 1e-9, 1.0 + 1e-9] {
+        let moves: [Move<'_>; 1] = [(&[(1, far)], &[(0, 1.0), (1, 1.0)], [&[], &[]], true)];
+        pass_folds(&wall, &roof, &moves);
+    }
+}
+
 /// The run of the wall that goes up and two of the roof move by three distances, and the wall's fold passes the rising run
 /// of the roof on the way: what meets there moved, all of it.
 #[test]

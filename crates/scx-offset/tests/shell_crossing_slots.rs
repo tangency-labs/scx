@@ -918,22 +918,24 @@ fn beside_a_leaning_side(lean: f64, swap: bool) -> Result<f64, OffsetError> {
 }
 
 /// The strip of wall between a slot's corner and the other slot's leaning side closes first at the floor where the slot
-/// opens upwards, and first at the top where it narrows. The move is not split there: the shell is refused by name.
+/// opens upwards, and the shell is refused by name: the move is not split there. Where it narrows the strip closes first
+/// at the top, and the wall is whole. By hand, from the areas of the block and of the two slots, each grown by the wall,
+/// summed over the height.
 #[test]
-fn a_strip_beside_a_leaning_side_is_refused() {
-    for degrees in [0.1, -0.1] {
-        for swap in [false, true] {
-            let made = beside_a_leaning_side(f64::to_radians(degrees), swap);
-            assert!(
-                matches!(
-                    made,
-                    Err(OffsetError::Unsupported(
-                        OffsetUnsupported::TopologyChanges { .. }
-                    ))
-                ),
-                "{degrees}: {made:?}"
-            );
-        }
+fn a_strip_beside_a_leaning_side_is_whole_or_refused() {
+    for swap in [false, true] {
+        let made = beside_a_leaning_side(f64::to_radians(0.1), swap);
+        assert!(
+            matches!(
+                made,
+                Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges { .. }
+                ))
+            ),
+            "{made:?}"
+        );
+        let v = beside_a_leaning_side(f64::to_radians(-0.1), swap).unwrap();
+        assert!((v - 8_429.518_730_022_7).abs() < 1e-6, "{v}");
     }
 }
 

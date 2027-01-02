@@ -181,10 +181,9 @@ impl Went {
     /// Whether the move is read from the raw offset taken along, whoever ran on: every edge that closed was taken through,
     /// and at the edges that gave way at common corners there are two faces that moved, each time, or one that moved is
     /// used up itself. There the lip one face alone leaves over one that stays ([`Ran::Over`]) is not what was asked, or
-    /// there is no face left to make it: the faces end on one another as they do on the way. Not
-    /// where all that moved go the same distance and both that meet past each edge are among them: as in a shell, two walls
-    /// may well meet past one between them. A face that moved by itself elsewhere in the same move keeps its lip, and so
-    /// does all else there.
+    /// there is no face left to make it: the faces end on one another as they do on the way, by whatever
+    /// distances they go. A face that moved by itself elsewhere in the same move keeps its lip, and so does all else
+    /// there.
     ///
     /// # Errors
     ///
@@ -200,21 +199,18 @@ impl Went {
         }
         read(budget, ins.len(), stop)?;
         let moved = ins.iter().filter(|i| i.d != 0.0);
-        let moved: BTreeMap<Src, f64> = moved.map(|i| (Src::Face(i.id), i.d)).collect();
+        let moved: BTreeSet<Src> = moved.map(|i| Src::Face(i.id)).collect();
         let roots = self.groups(budget, stop)?;
         let mut at: BTreeMap<usize, Place> = BTreeMap::new();
         for (gave, &root) in self.gave.iter().zip(&roots) {
             read(budget, gave.faces.len(), stop)?;
             let place = at.entry(root).or_default();
-            for (&f, &far) in gave.faces.iter().filter_map(|f| moved.get_key_value(f)) {
-                let first = *place.one.get_or_insert((f, far));
-                place.two |= first.0 != f;
-                place.apart |= first.1.total_cmp(&far).is_ne();
+            for &f in gave.faces.iter().filter(|f| moved.contains(f)) {
+                place.two |= *place.one.get_or_insert(f) != f;
             }
-            place.apart |= gave.end_stays;
-            place.two |= gave.whole && gave.faces.first().is_some_and(|f| moved.contains_key(f));
+            place.two |= gave.whole && gave.faces.first().is_some_and(|f| moved.contains(f));
         }
-        Ok(at.values().all(|x| x.two && x.apart))
+        Ok(at.values().all(|x| x.two))
     }
 
     /// For each edge that gave way the first one of those it has a corner in common with, or that have one with such a
@@ -245,12 +241,10 @@ impl Went {
 /// What moved at the edges that gave way at common corners.
 #[derive(Debug, Default)]
 struct Place {
-    /// One that moved, and how far.
-    one: Option<(Src, f64)>,
+    /// One that moved.
+    one: Option<Src>,
     /// Whether there is another, or nothing left of that one.
     two: bool,
-    /// Whether they go different distances, or one of two that meet past an edge stays.
-    apart: bool,
 }
 
 /// An edge that gave way, with the face it closed or to the edge that came in its place.
@@ -978,9 +972,9 @@ impl Net<'_> {
         };
         let ([x, y], [c, d], (u, v)) = (it.sides, it.ends, it.pair);
         let [ux, uy, vx, vy] = it.beside;
-        for (x, y, at, [ux, uy, vx, vy]) in [
-            (x, y, [0, 2], [ux, uy, vx, vy]),
-            (y, x, [1, 3], [uy, ux, vy, vx]),
+        for (x, y, at, with_y, [ux, uy, vx, vy]) in [
+            (x, y, [0, 2], [1, 3], [ux, uy, vx, vy]),
+            (y, x, [1, 3], [0, 2], [uy, ux, vy, vx]),
         ] {
             if self.meet([y, c, d]).is_some() {
                 continue;
@@ -989,23 +983,32 @@ impl Net<'_> {
                 c,
                 d,
                 [u, v],
+                [with_c, with_d],
                 far_x,
                 Beside {
                     to: w, along: run, ..
                 },
-            ) in [(c, d, [u, v], ux.to, vy), (d, c, [v, u], vx.to, uy)]
-            {
-                // An outside edge comes where the corner `w` of `d` on the side `y` is out over `c` then, an
-                // inside one where it is under `c`.
+            ) in [
+                (c, d, [u, v], with_y, ux.to, vy),
+                (d, c, [v, u], [with_y[1], with_y[0]], vx.to, uy),
+            ] {
+                // `c` goes past the edge of `d` and `y` where it cuts that off, as it does `y` at an outside edge, or
+                // covers it, as it does at an inside one: the corner `w` at its end is out over `c` then, or under it.
+                // Else it is `d` that goes past the edge of `c` and `y`. The two may run opposite ways from `x`, as the
+                // edges of a wall do with one that stands on a cap and with one under that cap.
                 let over = get(&self.planes.planes, c, Pl { n: ZERO, c: 0.0 });
                 let (Some(way), Some(&out)) = (self.way(w), round.out.get(&c)) else {
                     return false;
                 };
                 let h = (over.n.dot(way.to) - over.c) * over.n.dot(out).signum();
-                if h.abs() <= self.tol
-                    || !round.may_be(h > 0.0)
-                    || round.fits([x, it.ends[0], it.ends[1]], at, (h > 0.0, run)) != Some(true)
-                {
+                let kind = |i: usize| get(&round.outside, i, false);
+                let (cuts, other) = (kind(with_c), kind(with_d));
+                // The one that comes is of the kind of either.
+                let fits = |new: bool| {
+                    let three = [x, it.ends[0], it.ends[1]];
+                    round.may_be(new) && round.fits(three, at, (new, run)) == Some(true)
+                };
+                if h.abs() <= self.tol || cuts != (h > 0.0) || !(fits(cuts) || fits(other)) {
                     continue;
                 }
                 let three = matches!(edges.beside.get(&w), Some(Some([_, _, Some(_)])));
@@ -1308,19 +1311,18 @@ mod tests {
         beside.push(gave((7, 8), &[4, 3]));
         assert!(!read(&went(beside, &[]), all).unwrap());
         assert!(!read(&went(Vec::new(), &[]), all).unwrap());
-        // both that meet past an edge go, at every edge of the place or at one of them
-        let go = |on: [[u32; 2]; 2], n: usize| {
-            let on = [gave((0, 1), &on[0]), gave((1, 2), &on[1])];
-            let off = |(i, g)| Gave {
-                end_stays: i >= n,
-                ..g
+        // by one distance or by two, and whether or not both that meet past the edge go
+        for (with, end_stays) in [(4, true), (4, false), (2, true), (2, false)] {
+            let first = Gave {
+                end_stays,
+                ..gave((0, 1), &[1, 3])
             };
-            on.into_iter().enumerate().map(off).collect::<Vec<_>>()
-        };
-        // 1 and 4 go the same distance, 1 and 2 don't
-        assert!(!read(&went(go([[1, 3], [4, 3]], 2), &[]), all).unwrap());
-        assert!(read(&went(go([[1, 3], [4, 3]], 1), &[]), all).unwrap());
-        assert!(read(&went(go([[1, 3], [2, 3]], 2), &[]), all).unwrap());
+            let second = Gave {
+                end_stays,
+                ..gave((1, 2), &[with, 3])
+            };
+            assert!(read(&went(vec![first, second], &[]), all).unwrap());
+        }
         // one alone that is used up, and one alone beside one used up that stays
         let used_up = |on: &[u32]| {
             vec![Gave {
