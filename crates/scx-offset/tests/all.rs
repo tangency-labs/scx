@@ -76,7 +76,6 @@ mod ec1_probe;
 mod ec3_matrix;
 mod edges_meet;
 mod edit_checks;
-mod ends_level_with_another;
 mod ends_run_on;
 mod ends_used_up;
 mod error_kinds;
