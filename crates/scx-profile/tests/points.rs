@@ -3,7 +3,7 @@
 //! `cad_geom::sketch::{seg_point_at, seg_with_end_at, seg_hull, segs_reach}`).
 
 use scx_num::vector2d::{Point2, Vec2};
-use scx_profile::{Bezier, Loop2, Seg2};
+use scx_profile::{Bezier, Loop2, Seg2, sub_bezier};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -136,6 +136,51 @@ fn a_loose_segment_has_its_points() {
         p3: p(8.0, 0.0),
     };
     assert_eq!(middle(cubic), p(4.0, 6.0));
+}
+
+/// A part up to an end of the curve ends in the curve's own end, to the bit: by the steps
+/// `a + t (b - a)` the point at 1 of this cubic would be -0.2999999999999998.
+#[test]
+fn a_part_up_to_the_end_keeps_the_end() {
+    let c = [p(1.2, 0.0), p(-2.1, 1.2), p(-3.8, -2.1), p(-0.3, -3.8)];
+    let [p0, p1, p2, p3] = c;
+    for from in [0.0, 0.25, 0.5, 0.75] {
+        assert_eq!(sub_bezier(&c, from, 1.0).last(), Some(&p3), "{from}");
+    }
+    assert_eq!(sub_bezier(&c, 0.0, 1.0), c);
+    assert_eq!(Seg2::Cubic { p0, p1, p2, p3 }.point(1.0), Some(p3));
+}
+
+/// The point at `t` is where the part up to `t` ends, to the bit, for every degree, past the ends
+/// too.
+#[test]
+fn a_point_is_the_end_of_the_part_up_to_it() {
+    let c = [
+        p(1.2, 0.0),
+        p(-2.1, 1.2),
+        p(-3.8, -2.1),
+        p(-0.3, -3.8),
+        p(1e12, 0.7),
+        p(0.1, 1e-9),
+        p(5.5, -7.3),
+        p(2.2, 0.3),
+        p(-9.1, 4.4),
+        p(0.6, 0.9),
+    ];
+    let bits = |q: Point2| [q.x.to_bits(), q.y.to_bits()];
+    for n in 2..=c.len() {
+        let mut curves = vec![Seg2::Bezier(Bezier::new(&c[..n]).unwrap())];
+        if let [p0, p1, p2, p3] = c[..n] {
+            curves.push(Seg2::Cubic { p0, p1, p2, p3 });
+        }
+        for curve in curves {
+            for t in [0.0, -0.0, 1e-9, 0.1, 1.0 / 3.0, 0.5, 0.9, 1.0, -0.7, 1.3] {
+                let end = *sub_bezier(&c[..n], 0.0, t).last().unwrap();
+                assert_eq!(curve.point(t).map(bits), Some(bits(end)), "{n} at {t}");
+            }
+            assert_eq!(curve.point(f64::NAN), None);
+        }
+    }
 }
 
 /// A moved end is where it was put, and the other end stays; an arc keeps its circle and turns
