@@ -80,7 +80,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::{self, End, interpolate_on};
+use scx_nurbs::fit::{End, interpolate_on};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate_rows};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -89,8 +89,8 @@ use scx_surface::{KeptSide, NoSide, Surface};
 
 use super::folds::{Doubled, FOLD_EXTRA_CELLS, FoldCheck, check_folds, doubled, regular, turns};
 use super::gordon::{
-    CROSS_DEGREE, LOFT_NODES, Strand, loft_curves_within, loft_face_of, loft_strands, met_ends,
-    skin_surface,
+    BesideKnots, CROSS_DEGREE, LOFT_NODES, Strand, knots_beside, loft_curves_within, loft_face_of,
+    loft_strands, met_ends, skin_surface,
 };
 use super::{PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect};
 use crate::Made;
@@ -2323,6 +2323,7 @@ pub(super) fn network_holds(
     first: [usize; 2],
     size: f64,
     zone: f64,
+    beside: &mut BesideKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fields, PatchError> {
@@ -2383,7 +2384,8 @@ pub(super) fn network_holds(
             (&[row], [_]) => (vec![row, row], &[0.0, 1.0][..]),
             _ => (rows, u_at),
         };
-        let fix = fit::interpolate(&rows, fix_at, p, &End::Point, &End::Point)
+        let kv = knots_beside(fix_at, p, [0, 0], us, beside, budget, stop)?;
+        let fix = interpolate_on(&kv, &rows, fix_at, &End::Point, &End::Point)
             .map_err(|cause| {
                 PatchError::Fit(SurfaceFitError::Fit {
                     axis: ParamAxis::U,

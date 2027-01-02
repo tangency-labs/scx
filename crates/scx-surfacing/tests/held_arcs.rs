@@ -430,9 +430,9 @@ fn five_lines(half: f64, order: EndOrder, off: f64) -> [Vec<BoundaryCurve>; 2] {
     [u, v.to_vec()]
 }
 
-/// The least span between the knots along the arcs of the surface through `u` and `v`, which is the
-/// pipe carried on, `10 (2 half) 15`, its full check clean.
-fn least_span(half: f64, [u, v]: &[Vec<BoundaryCurve>; 2], what: &str) -> f64 {
+/// The surface through `u` and `v`, which is the pipe carried on, `10 (2 half) 15`, its full check
+/// clean, and the spans between its knots along the arcs.
+fn carried_on(half: f64, [u, v]: &[Vec<BoundaryCurve>; 2], what: &str) -> (Surface, Vec<f64>) {
     let got = clean_area(u, v, what);
     let want = R * 2.0 * half * UP;
     assert!(
@@ -440,7 +440,8 @@ fn least_span(half: f64, [u, v]: &[Vec<BoundaryCurve>; 2], what: &str) -> f64 {
         "{what}: {got}, not {want}"
     );
     let made = boundary_surface(u, v, &mut PlainCx::new().cx(&Document::default())).unwrap();
-    let Surface::Nurbs(n) = made.body.face(made.faces.face).unwrap().surface() else {
+    let surface = made.body.face(made.faces.face).unwrap().surface().clone();
+    let Surface::Nurbs(n) = &surface else {
         panic!("{what}: a spline surface");
     };
     let at: Vec<f64> = n
@@ -448,10 +449,9 @@ fn least_span(half: f64, [u, v]: &[Vec<BoundaryCurve>; 2], what: &str) -> f64 {
         .breakpoints()
         .map(|b| b.0)
         .collect();
-    at.iter()
-        .zip(at.iter().skip(1))
-        .map(|(a, b)| b - a)
-        .fold(f64::INFINITY, f64::min)
+    let spans = at.iter().zip(at.iter().skip(1)).map(|(a, b)| b - a);
+    let spans = spans.collect();
+    (surface, spans)
 }
 
 /// A pipe carried on through five lines has no span a rounding wide: the middle knot across the
@@ -462,22 +462,119 @@ fn a_pipe_carried_on_through_five_lines_has_each_knot_once() {
     for half in [0.35, 1.25, 2.0] {
         for order in [EndOrder::G1, EndOrder::G2] {
             let what = format!("half {half}, {order:?}");
-            let least = least_span(half, &five_lines(half, order, 0.0), &what);
-            assert!(least > 1e-9, "{what}: {least:e}");
+            let (_, spans) = carried_on(half, &five_lines(half, order, 0.0), &what);
+            assert!(spans.iter().all(|s| *s > 1e-9), "{what}: {spans:?}");
         }
     }
 }
 
-/// With one line moved a little the mean of the three places is another knot than the arcs' own,
-/// 1e-8 from it. The surface keeps both and is the same pipe.
+/// With one line moved a little the mean of the three places lies beside the arcs' own knot. Up to
+/// 1e-7 apart the surface has the arcs' knot only (#4463); farther apart it keeps both. It is the
+/// pipe either way, and all these surfaces are within 0.00001 mm of the first. The one distance left
+/// out for the narrowest pipe is [`the_surface_that_would_move_further_keeps_both_knots`].
 #[test]
-fn knots_that_are_two_stay_two_in_a_surface() {
+fn a_knot_beside_the_arcs_own_is_put_on_it() {
     for half in [0.35, 1.25, 2.0] {
         for order in [EndOrder::G1, EndOrder::G2] {
-            let what = format!("half {half}, {order:?}, a line moved");
-            let least = least_span(half, &five_lines(half, order, 1e-8), &what);
-            assert!((least - 1e-8).abs() < 1e-10, "{what}: {least:e}");
+            let mut first: Option<Surface> = None;
+            for off in [1e-14, 1e-12, 1e-10, 1e-8, 9.9e-8, 1.01e-7, 3e-7] {
+                if half == 0.35 && off == 1e-12 {
+                    continue;
+                }
+                let what = format!("half {half}, {order:?}, {off} beside");
+                let (made, spans) = carried_on(half, &five_lines(half, order, off), &what);
+                let both = spans.iter().any(|s| (s - off).abs() < 1e-3 * off + 1e-15);
+                assert_eq!(both, off > 1e-7, "{what}: {spans:?}");
+                let first = first.get_or_insert_with(|| made.clone());
+                for i in 0..=60 {
+                    for j in 0..=20 {
+                        let at = Point2::new(f64::from(i) / 60.0, f64::from(j) / 20.0);
+                        let moved = first.point(at).distance(made.point(at));
+                        assert!(moved < 1e-5, "{what}, {at:?}: {moved:e}");
+                    }
+                }
+            }
         }
+    }
+}
+
+/// Five arcs over the angle `turn` on a pipe, at heights 0, 1/4, 1/2, 3/4 and 1 of it, the fourth
+/// moved by `3 off` of the height, and a line up it at each of `lines`, a cubic in two pieces that
+/// meet in the middle.
+fn five_arcs(turn: f64, lines: &[f64], off: f64) -> [Vec<BoundaryCurve>; 2] {
+    let u = [0.0, 0.25, 0.5, 0.75 + 3.0 * off, 1.0].map(|t| {
+        let ring = Circle::new(frame(t * UP), Length::from_mm(R), Sense::Forward).unwrap();
+        free(Curve::Circle(ring), extent(0.0, turn))
+    });
+    let v = lines.iter().map(|a| {
+        let (y, x) = a.sin_cos();
+        let heights = [0.0, 1.0 / 6.0, 0.5, 5.0 / 6.0, 1.0];
+        let points = heights.map(|t| [R * x, R * y, UP * t]).to_vec();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        free(Curve::Nurbs(Arc::new(c)), extent(0.0, 1.0))
+    });
+    [u.to_vec(), v.collect()]
+}
+
+/// The lines' knot is taken too where the arcs are whole rings and where one line crosses them: the
+/// middle knot across five arcs is the mean of three of their heights, and beside the lines' own
+/// knot it left a thin span, which the full check could not decide on a tube. Up to 1e-7 apart the
+/// surface has the lines' knot only, and it is the pipe, `10 turn 15`.
+#[test]
+fn five_arcs_round_a_pipe_take_the_knot_of_the_lines_up_it() {
+    for (turn, lines) in [(2.0 * PI, &[0.6, 2.7, 4.8][..]), (2.0, &[0.9])] {
+        for off in [4e-15, 1e-14, 1e-13, 1e-9, 9.9e-8, 1.01e-7] {
+            let [u, v] = five_arcs(turn, lines, off);
+            let what = format!("{turn} round, {off} beside");
+            let got = clean_area(&u, &v, &what);
+            let want = turn * R * UP;
+            assert!(
+                (got - want).abs() < 1e-5 * want,
+                "{what}: {got}, not {want}"
+            );
+            let doc = Document::default();
+            let made = boundary_surface(&u, &v, &mut PlainCx::new().cx(&doc)).unwrap();
+            let Surface::Nurbs(n) = made.body.face(made.faces.face).unwrap().surface() else {
+                panic!("{what}: a spline surface");
+            };
+            let up = n.knot_vector(ParamAxis::V).breakpoints();
+            let up: Vec<f64> = up.map(|b| b.0).collect();
+            let both = up.windows(2).any(|w| w[1] - w[0] < 2e-7);
+            assert_eq!(both, off > 1e-7, "{what}: {up:?}");
+        }
+    }
+}
+
+/// A surface that would move by more than 0.00001 mm on the arcs' knot keeps both (#4463): half angle
+/// 0.35, held G2, the knots 1e-12 apart. It would move by 0.0000121 mm. The points are 0.11.0's.
+#[test]
+fn the_surface_that_would_move_further_keeps_both_knots() {
+    let before = [
+        (
+            54,
+            [9.993_875_586_119, -0.349_928_568_148, 9.000_004_746_490],
+        ),
+        (
+            57,
+            [9.998_468_701_136, -0.174_991_122_424, 9.000_012_151_123],
+        ),
+        (
+            63,
+            [9.998_468_700_614, 0.174_991_125_374, 8.999_987_825_824],
+        ),
+        (
+            66,
+            [9.993_875_585_423, 0.349_928_572_082, 8.999_995_222_773],
+        ),
+    ];
+    let [u, v] = five_lines(0.35, EndOrder::G2, 1e-12);
+    let made = boundary_surface(&u, &v, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    let surface = made.body.face(made.faces.face).unwrap().surface();
+    for (i, p) in before {
+        let at = Point2::new(f64::from(i) / 120.0, 0.6);
+        let moved = surface.point(at).distance(Point3::new(p[0], p[1], p[2]));
+        assert!(moved < 1e-9, "{i}: {moved:e}");
     }
 }
 
