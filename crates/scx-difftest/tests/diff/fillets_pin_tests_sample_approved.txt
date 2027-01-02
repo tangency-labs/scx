@@ -14,7 +14,7 @@ pt-020485a2c6639763#0 built - pin=built -
 pt-0205497aba73ea27#0 built - pin=built -
 pt-0245edd76a2deeed#0 refused - pin=refused blend_too_large
 pt-02d8f851d61f0934#0 refused - pin=refused trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
-pt-0306bd48717f6a96#0 built - pin=built - differs=1e-6
+pt-0306bd48717f6a96#0 built - pin=built -
 pt-032bc36c6ca43750#0 built - pin=built -
 pt-034fcdcae814542d#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-03563bbd57602ba1#0 built - pin=built -
@@ -270,7 +270,7 @@ pt-2bd1d470eb839545#0 built sampled pin=built owed=RailBand
 pt-2c10495009889db6#0 built sampled pin=built owed=RibTangentEnd
 pt-2c4d3a792d9f75db#0 refused - pin=refused plan_swept_not_round
 pt-2c52c2afec08ebb1#0 built - pin=built -
-pt-2c58aabc3a03bb86#0 built - pin=built - differs=1e-5
+pt-2c58aabc3a03bb86#0 built - pin=built - differs=1e-6
 pt-2c6324af02f676a4#0 built - pin=built -
 pt-2c67ca2e1cd04406#0 built - pin=refused -
 pt-2ca9edb5577c50ff#0 built - pin=built -
@@ -278,7 +278,7 @@ pt-2cbf1fd638fbb8a0#0 built - pin=built -
 pt-2cc702612cd34d52#0 built - pin=built -
 pt-2d0dc89ba840a626#0 built - pin=built -
 pt-2d5e2dc08a5e49cd#0 built sampled pin=built owed=PinRetry
-pt-2d619fe3a9a5b5b1#0 built - pin=refused -
+pt-2d619fe3a9a5b5b1#0 built - pin=built - differs=1e-6
 pt-2d818dfa62fcdbd4#0 built - pin=built -
 pt-2d9ea6601801ad99#0 built - pin=built -
 pt-2daf0464440856c8#0 built - pin=built -
@@ -488,7 +488,7 @@ pt-4f1eaf9535cc671b#0 built - pin=built -
 pt-4f40478b61f3ce9a#0 built - pin=built -
 pt-4f770267ded9e4ca#0 built - pin=built -
 pt-4fa1cddab12f78d7#0 built - pin=built - differs=1e-3
-pt-4fb114c9a10ba060#0 built - pin=built - differs=1e-5
+pt-4fb114c9a10ba060#0 built - pin=built - differs=1e-6
 pt-4fbe772f0be0d5ca#0 built - pin=built -
 pt-4fc06ad3ae4bab05#0 built - pin=built -
 pt-4fe04cef8586c651#0 built - pin=built -
@@ -1431,7 +1431,7 @@ pt-d35549516be9439c#0 built - pin=built -
 pt-d35a8916bd957438#0 built sampled pin=built owed=RibTrace
 pt-d396c53f7d92b163#0 built - pin=built -
 pt-d3a1be8c33422976#0 built - pin=built -
-pt-d3a6d89a7f2474f8#0 built - pin=refused -
+pt-d3a6d89a7f2474f8#0 built - pin=built - differs=1e-6
 pt-d3b3d23462c1f8bf#0 built - pin=built -
 pt-d3c1470cc92e2006#0 built - pin=built -
 pt-d3d552efd42424e6#0 built - pin=built -
