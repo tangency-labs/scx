@@ -178,6 +178,8 @@ impl<'a> Work<'a, '_> {
         over: &[Rim<'a>],
     ) -> Result<Option<(Motion, f64)>, BodyqError> {
         let mut nets = [None, None];
+        let drawn = [a, b].map(super::drawn);
+        let [a, b] = drawn.each_ref();
         for (net, s) in nets.iter_mut().zip([a, b]) {
             if let Surface::Nurbs(n) = s {
                 self.pay(2 * n.points().points().len())?;
@@ -240,6 +242,50 @@ impl<'a> Work<'a, '_> {
             }
         }
         Ok(best)
+    }
+
+    /// What the edge can do between the places at `s` and `t`, whose points are `ends`, where a translation carries the two
+    /// faces into themselves: the least and the greatest distance from the virtual edge point `v`, how far it may leave the
+    /// face across `normal`, and how far it may go from its second end, all in the section. The control points say each.
+    pub(super) fn carried_along(
+        &mut self,
+        run: &Run<'_>,
+        way: Motion,
+        ([s, t], ends): ([f64; 2], [Point3; 2]),
+        (v, normal): (Point3, Vec3),
+    ) -> Result<Option<[f64; 4]>, BodyqError> {
+        let v = way.flat(v);
+        let [from, to] = ends.map(|p| way.flat(p));
+        let Some((_, out)) = ((from - v) + (to - v)).length_and_unit() else {
+            return Ok(None);
+        };
+        let mut all = [f64::INFINITY, 0.0, 0.0, 0.0];
+        let mut add = |x: Vec3, error: f64| {
+            let d = x - v;
+            all = [
+                all[0].min(d.dot(out.as_vec()) - error),
+                all[1].max(d.length() + error),
+                all[2].max((x - to).dot(normal).abs() + error),
+                all[3].max((x - to).length() + error),
+            ];
+        };
+        add(from, 0.0);
+        add(to, 0.0);
+        if matches!(run.curve, Curve::Line(_)) {
+            return Ok(Some(all));
+        }
+        // the hull of a quarter of the way is some sixteen times as near the curve as that of the whole
+        for k in 0..4 {
+            self.pay(enclosure_units(run.curve) as usize)?;
+            let at = |k: i32| s + (t - s) * (f64::from(k) / 4.0);
+            let Some((points, error)) = run.curve.hull_points(at(k), at(k + 1)) else {
+                return Ok(None);
+            };
+            for x in points {
+                add(way.flat(x), 2.0 * error);
+            }
+        }
+        Ok(Some(all))
     }
 
     /// How far the part of an edge between the places at `s` and `t` may leave the straight way between them in the

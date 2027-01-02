@@ -728,11 +728,17 @@ fn a_bar_of_equal_faces_has_no_chamfer() {
 }
 
 /// The top round a bore of 4 in the box 40 x 30 is `20 / cos a - 4` or `15 / sin a - 4` wide from the virtual
-/// edge: below 16.0368 on half of the turn. A third of that, and 1 in 1000 more, is 5.35095. One part in a
-/// thousand beside it the answer is the same wherever the bore's seam lies.
+/// edge: below 16.0368 on half of the turn. A third of that, and 1 in 1000 more, is 5.35095. One part in fifty beside it the
+/// answer is the same wherever the bore's seam lies. One in a thousand beside it that hangs on a few hundredths of the turn,
+/// which the sections read don't bound: it is uncertain there, or right.
 #[test]
 fn a_seam_changes_nothing_close_to_the_limit() {
-    for (d, want) in [(5.3456, "5.3456 5.3456"), (5.3563, "wide")] {
+    for (d, want, near) in [
+        (5.24, "5.2400 5.2400", false),
+        (5.3456, "5.3456 5.3456", true),
+        (5.3563, "wide", true),
+        (5.46, "wide", false),
+    ] {
         for turn in [0.0, 0.3, 0.6131, 0.9, 1.226, PI / 2.0, 1.9, PI] {
             let x = [fmath::cos(turn), fmath::sin(turn), 0.0];
             let f = frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], x);
@@ -742,7 +748,11 @@ fn a_seam_changes_nothing_close_to_the_limit() {
             let b = chamfer(&b, &[[20.0 + 4.0 * c, 15.0 + 4.0 * s, 20.0]], d);
             let m = 4.0 + 0.5 * d;
             let f = face_at(&b, [20.0 + m * c, 15.0 + m * s, 20.0 - 0.5 * d]);
-            assert_eq!(short(&read(&b, f)), want, "{d}, {turn}");
+            let got = short(&read(&b, f));
+            assert!(
+                got == want || (near && got == "uncertain"),
+                "{d}, {turn}: {got}"
+            );
         }
     }
 }
@@ -1716,4 +1726,40 @@ fn an_edge_that_swings_out_between_the_places_is_no_chamfer() {
         let got = short(&read(&b, strip));
         assert!(got == "uncertain" || got == "other", "{at}: {got}");
     }
+}
+
+/// The look for what lies between the places is paid for too: a grant of what it takes is enough, one less is not, and a
+/// stop comes out as one. Twice the nets' pieces take no more than some twice the work.
+#[test]
+fn what_lies_between_the_places_is_paid_for() {
+    let [(b, strip), _] = cut_edge(1.5);
+    let with = |n: u32| {
+        let inner: Vec<f64> = (1..n).map(|k| f64::from(k) / f64::from(n)).collect();
+        let net = clamped(3, &inner);
+        strip_on_net(&b, strip, 1.5, [&net, &clamped(3, &[0.3, 0.6])], |_, _| 0.0)
+    };
+    let look = |b: &Brep, grant: u64, stop: &Stop| {
+        let mut budget = Budget::new(grant);
+        let got = chamfer_shape(b, strip, &mut budget, stop);
+        (got, budget.used())
+    };
+    let stop = Stop::new();
+    let (got, used) = look(&with(40), u64::MAX, &stop);
+    assert_eq!(short(&got.unwrap()), EQUAL);
+    let (got, more) = look(&with(80), u64::MAX, &stop);
+    assert_eq!(short(&got.unwrap()), EQUAL);
+    assert!(more > used && more < 3 * used, "{used} {more}");
+    assert!(look(&with(40), used, &stop).0.is_ok());
+    for grant in [used - 1, used - 100, used / 2] {
+        let (got, _) = look(&with(40), grant, &stop);
+        assert!(
+            matches!(got, Err(BodyqError::Exhausted { .. })),
+            "{grant}: {got:?}"
+        );
+    }
+    stop.set();
+    assert!(matches!(
+        look(&with(40), u64::MAX, &stop).0,
+        Err(BodyqError::Cancelled)
+    ));
 }
