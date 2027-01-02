@@ -13,18 +13,19 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, EndStyle, InsertError, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EndAt, EndStyle, InsertError, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{self, Region, Span};
 
 use crate::sc::b3::{chamfer_ask, edge_at, round_ask};
-use crate::sc::{common, cut, mm, polygon, sound, union, vol, with_cx};
+use crate::sc::{common, cut, extrude_in, frame, mm, polygon, sound, union, vol, with_cx};
 
 /// The profile `ring` in `y` and `z` along `x`, from `x[0]` to `x[1]`.
 fn along_x(ring: &[[f64; 2]], x: [f64; 2]) -> Brep {
@@ -703,6 +704,74 @@ fn a_short_grant_of_the_held_blend_is_spent_as_such() {
             let got = made.map(|_| ()).unwrap_err();
             assert_eq!(got.kind(), ErrorKind::Exhausted, "{grant} of {all}: {got}");
             assert!(spent <= grant + 100, "{spent} on {grant} of {all}");
+        }
+    }
+}
+
+/// A post with two leaning walls on the back edge's end, every face a spline: with a run-on asked there alone, the
+/// faces are put on their planes, and there no wall of the post ends the blend any more. The slight slope still
+/// holds the corner of the two picks. By hand: both edges rounded on the part without the slope, then the slope's
+/// piece with the back edge rounded, then the post.
+#[test]
+fn nets_put_on_their_planes_are_held_by_the_slope_too() {
+    let beside = Beside::new(1.0, false);
+    let corner = 42.0 + 24.0 * 6.0 / 34.0;
+    // the back edge's height at the post
+    let h = 18.0 - 28.0 * fmath::tan(1.0_f64.to_radians()) * (60.0 - corner) / (66.0 - corner);
+    let level = extrude_in(
+        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        polygon(&[[61.6, 32.0], [99.0, 32.0], [99.0, 42.0], [57.6, 42.0]]),
+        Vec::new(),
+        h - 6.0,
+        h + 6.0,
+    );
+    let upright = extrude_in(
+        &frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        polygon(&[
+            [58.8, h - 6.0],
+            [99.0, h - 6.0],
+            [99.0, h + 6.0],
+            [61.2, h + 6.0],
+        ]),
+        Vec::new(),
+        -42.0,
+        -32.0,
+    );
+    let post = common(&level, &upright);
+    let [_, plain, wall] = &beside.bodies;
+    let old = (EndStyle::AsBefore, Proofs::Sample);
+    let both = blended(plain, &[(beside.top, 1.0), (beside.back, 1.0)], true, old).unwrap();
+    let back = blended(plain, &[(beside.back, 1.0)], true, old).unwrap();
+    let kept = union(&cut(wall, plain), &common(wall, &back));
+    let by_hand = vol(&union(&union(&both, &kept), &post));
+    assert!((by_hand - 65_757.368_930_212).abs() < 1e-6, "{by_hand}");
+
+    let part = union(&union(plain, wall), &post);
+    let nets = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+    let edge = edge_at(&nets, beside.back);
+    let x = |v| nets.vertex(v).unwrap().point().x;
+    let [a, b] = nets.edge(edge).unwrap().ends();
+    let opts = BlendOptions {
+        end_at: vec![EndAt {
+            edge,
+            vertex: if x(a) > x(b) { a } else { b },
+            style: EndStyle::RunOn,
+        }],
+        ..BlendOptions::default()
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for picks in [[beside.top, beside.back], [beside.back, beside.top]] {
+            let edges = picks.iter().map(|p| edge_at(&nets, *p)).collect();
+            let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(&nets, &[round_ask(edges, 1.0)], &opts, &mut cx).unwrap();
+            sound("held on planes", &made.done.body);
+            let left = vol(&made.done.body);
+            assert!(
+                (left - by_hand).abs() < 1e-6,
+                "{proofs:?} {picks:?}: {left}"
+            );
         }
     }
 }
