@@ -759,7 +759,7 @@ pub(crate) fn corner(
 
 /// The Mixed corner's tail on its edges `e` and faces `[L, U]` ([`corner`]), `fitted` the
 /// largest gap of a face's side or a traced edge so far.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn finish(
     body: &Brep,
     all: &mut [Vec<BlendFace>],

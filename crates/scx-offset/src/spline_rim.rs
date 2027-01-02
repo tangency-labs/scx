@@ -771,6 +771,13 @@ pub(crate) enum Ruled<'a> {
     Apex(Point3),
 }
 
+/// Two knots of a rim's two images no further apart than this, as a share of the rim's interval, are
+/// one place: the curves are made from one another, each with its own rounding. That moves a
+/// point of the wall along a rim 100 long, run at even speed, by no more than 1e-10.
+const SAME_PLACE: f64 = 1e-12;
+/// Numbers read for a unit of the budget where a wall's knots are walked.
+const READS_A_UNIT: usize = 32;
+
 /// The wall ruled between `low` and `high`, a rim's images at the rim's parameter over
 /// `interval` (one of them may be the apex its wall closes on), and its loop: the rim along
 /// `travel`, up, back along the high image and down; an apex's side is the collapsed edge
@@ -786,6 +793,9 @@ pub(crate) enum Ruled<'a> {
 /// keeps the front out. Each row's ends weigh one, so the wall is linear in `v` along its up
 /// edges, and all along where one side is an apex: `(1 - v) rim(u) + v apex`. `None` where a side
 /// has no form.
+///
+/// Knots of the two images that are one place are made one ([`SAME_PLACE`]): kept as two, the wall had
+/// spans 1e-14 long, in which the full check read a crease (#2769).
 ///
 /// # Errors
 ///
@@ -828,6 +838,14 @@ pub(crate) fn ruled(
     let (Some(l), Some(h)) = (l, h) else {
         return Ok(None);
     };
+    let (mut l, mut h) = (l, h);
+    // a side that is a proved fit keeps the knots it was proved on
+    if l.bound.is_none() && h.bound.is_none() {
+        let near = SAME_PLACE * (interval.max() - interval.min());
+        scx_nurbs::one_knot_for_one_place(&mut [&mut l.nurbs, &mut h.nurbs], near, &mut |reads| {
+            pay(reads.div_ceil(READS_A_UNIT) as u64, budget, stop)
+        })?;
+    }
     Ok(ruled_between((low, l), (high, h), interval, travel, edges))
 }
 

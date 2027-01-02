@@ -19,9 +19,14 @@
 //! and their order. The build splits each node at the median of its items' centres, on the
 //! axis where the centres spread most, with ties broken by item index. The median is found
 //! by selection, not a full sort: the key is a strict total order, so the halves hold the
-//! same items either way. A half that becomes a leaf is sorted, and so is a half whose union has a zero bound its items hold with both
-//! signs (the one case where the union's bits depend on the order), so the tree is the one a
-//! full sort per node builds, bit for bit.
+//! same items either way. A half that becomes a leaf is sorted. The build makes an inner
+//! node's box as the union of its children's, but where it has a zero bound that its items
+//! hold with both signs (the one case where the union's bits depend on the order): there the
+//! items' boxes are folded in their sorted order. For [`Extent1d`], [`Extent2d`] and
+//! [`Extent3d`] the tests find the tree that a full sort per node builds, bit for bit.
+//!
+//! The boxes are kept in the order of the leaves, so a query reads a leaf's boxes from one
+//! run of memory.
 
 use core::ops::ControlFlow;
 
@@ -31,7 +36,8 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector2d::Axis2;
 use scx_num::vector3d::Axis;
 
-/// An axis-aligned box the tree can hold: [`Extent1d`], [`Extent2d`] or [`Extent3d`].
+/// An axis-aligned box the tree can hold: [`Extent1d`], [`Extent2d`] or [`Extent3d`]. It has
+/// at most three axes, which is checked when a tree's build is compiled.
 pub trait Bounds: Copy {
     /// An axis of the box.
     type Axis: Copy + 'static;
@@ -123,28 +129,42 @@ impl Bounds for Extent3d {
 /// The most items in a leaf.
 const LEAF: usize = 4;
 
+/// The most axes a box may have (checked when a tree's build is compiled).
+const DIMS: usize = 3;
+
 #[derive(Debug, Clone, Copy)]
 struct Node<B> {
     /// The union of the items' boxes.
     bounds: B,
-    /// The items: `order[start..end]`.
+    /// The items: `order[start..end]`, their boxes `boxes[start..end]`.
     start: usize,
     end: usize,
+    /// The first of the two children, which are neighbours; zero (the root, no node's
+    /// child) for a leaf.
+    left: usize,
+}
+
+impl<B> Node<B> {
     /// The two children, or `None` for a leaf.
-    children: Option<(usize, usize)>,
+    #[inline]
+    fn children(&self) -> Option<(usize, usize)> {
+        (self.left != 0).then_some((self.left, self.left + 1))
+    }
 }
 
 /// A static box tree over a slice of boxes. See the module documentation for the contract.
 #[derive(Debug, Clone)]
 pub struct BoxTree<B> {
-    boxes: Vec<B>,
     nodes: Vec<Node<B>>,
-    /// The placed items, grouped by node.
+    /// The items by place: the placed items grouped by node, then the items with a NaN
+    /// bound, ascending, which are tested one by one.
     order: Vec<usize>,
-    /// The items with a NaN bound, tested one by one.
-    unplaced: Vec<usize>,
-    /// Each node's parent and each item's leaf, for [`BoxTree::refit`]; found on the first
-    /// refit, so a tree that is never refitted does not hold them.
+    /// The box of each place: `boxes[p]` is item `order[p]`'s.
+    boxes: Vec<B>,
+    /// The count of placed items.
+    placed: usize,
+    /// Each node's parent and each item's place and leaf, for [`BoxTree::refit`]; found on
+    /// the first refit, so a tree that is never refitted does not hold them.
     links: Option<Links>,
 }
 
@@ -156,8 +176,8 @@ const NONE: usize = usize::MAX;
 struct Links {
     /// Each node's parent, [`NONE`] for the root.
     parent: Vec<usize>,
-    /// Each item's leaf, [`NONE`] for an unplaced item.
-    leaf: Vec<usize>,
+    /// Each item's place and leaf, [`NONE`] for an unplaced item's leaf.
+    item: Vec<(usize, usize)>,
 }
 
 /// The union-find of [`BoxTree::groups`] and the nodes known to lie in one group.
@@ -188,28 +208,30 @@ impl Groups {
 }
 
 impl Links {
-    fn of<B>(nodes: &[Node<B>], order: &[usize], items: usize) -> Self {
+    fn of<B>(nodes: &[Node<B>], order: &[usize]) -> Self {
         let mut parent = vec![NONE; nodes.len()];
-        let mut leaf = vec![NONE; items];
+        let mut item = vec![(NONE, NONE); order.len()];
+        for (p, &i) in order.iter().enumerate() {
+            if let Some(at) = item.get_mut(i) {
+                at.0 = p;
+            }
+        }
         for (k, n) in nodes.iter().enumerate() {
-            match n.children {
-                Some((a, b)) => {
-                    for c in [a, b] {
-                        if let Some(p) = parent.get_mut(c) {
-                            *p = k;
-                        }
+            if let Some((a, b)) = n.children() {
+                for c in [a, b] {
+                    if let Some(p) = parent.get_mut(c) {
+                        *p = k;
                     }
                 }
-                None => {
-                    for &i in order.get(n.start..n.end).unwrap_or(&[]) {
-                        if let Some(l) = leaf.get_mut(i) {
-                            *l = k;
-                        }
+            } else {
+                for &i in order.get(n.start..n.end).unwrap_or(&[]) {
+                    if let Some(at) = item.get_mut(i) {
+                        at.1 = k;
                     }
                 }
             }
         }
-        Self { parent, leaf }
+        Self { parent, item }
     }
 }
 
@@ -219,41 +241,68 @@ fn has_nan<B: Bounds>(b: &B) -> bool {
         .any(|&a| b.lo(a).is_nan() || b.hi(a).is_nan())
 }
 
-/// The union of `items`' boxes, folded in their order, or `None` when there are none.
-fn union_of<B: Bounds>(boxes: &[B], items: &[usize]) -> Option<B> {
-    let mut boxes = items.iter().filter_map(|&i| boxes.get(i));
-    let first = *boxes.next()?;
-    Some(boxes.fold(first, |u, b| u.union(b)))
+/// Some bound of `b` is `-0.0`.
+fn has_negative_zero<B: Bounds>(b: &B) -> bool {
+    let negative_zero = |x: f64| x.to_bits() == (-0.0_f64).to_bits();
+    B::AXES
+        .iter()
+        .any(|&a| negative_zero(b.lo(a)) || negative_zero(b.hi(a)))
 }
 
-/// Some bound of `u`, the union of `items`' boxes, is a zero that an item holds with the
-/// other sign: the one case in which the union's bits depend on the order of the fold.
-fn zero_tie<B: Bounds>(boxes: &[B], items: &[usize], u: &B) -> bool {
-    let differs = |x: f64, y: f64| x == 0.0 && y == 0.0 && x.to_bits() != y.to_bits();
-    B::AXES.iter().any(|&a| {
-        (u.lo(a) == 0.0 || u.hi(a) == 0.0)
-            && items
-                .iter()
-                .filter_map(|&i| boxes.get(i))
-                .any(|b| differs(u.lo(a), b.lo(a)) || differs(u.hi(a), b.hi(a)))
-    })
+/// The union of `boxes`, folded in their order, or `None` when there are none.
+fn union_of<'a, B: Bounds + 'a>(mut boxes: impl Iterator<Item = &'a B>) -> Option<B> {
+    let first = *boxes.next()?;
+    Some(boxes.fold(first, |u, b| u.union(b)))
 }
 
 fn centre<B: Bounds>(b: &B, axis: B::Axis) -> f64 {
     0.5 * (b.lo(axis) + b.hi(axis))
 }
 
-/// The axis, of `0..dims`, on which the values `values(axis)` spread most (max minus min),
-/// the first of the widest.
-fn widest<I: Iterator<Item = f64>>(dims: usize, values: impl Fn(usize) -> I) -> usize {
+/// An item to place: its box's centre, which the build splits by.
+#[derive(Clone, Copy)]
+struct Item {
+    /// The centre on each axis of [`Bounds::AXES`], zero past them.
+    centre: [f64; DIMS],
+    index: usize,
+}
+
+impl Item {
+    fn new<B: Bounds>(index: usize, b: &B) -> Self {
+        const { assert!(B::AXES.len() <= DIMS) };
+        let mut c = [0.0; DIMS];
+        for (slot, &a) in c.iter_mut().zip(B::AXES) {
+            *slot = centre(b, a);
+        }
+        Self { centre: c, index }
+    }
+
+    /// The split key on `axis`: the centre in the order of [`f64::total_cmp`], then the item
+    /// index. The keys of distinct items differ, so their order is a strict total order.
+    #[inline]
+    fn key(&self, axis: usize) -> u128 {
+        let bits = self.centre.get(axis).copied().unwrap_or(0.0).to_bits();
+        // a negative value's bits are all flipped, another's only the sign
+        let flip = ((bits as i64 >> 63) as u64) | (1 << 63);
+        (u128::from(bits ^ flip) << 64) | self.index as u128
+    }
+}
+
+/// The axis, of the first `dims`, on which the centres spread most (max minus min), the
+/// first of the widest.
+fn widest(items: &[Item], dims: usize) -> usize {
+    let mut ends = [(f64::INFINITY, f64::NEG_INFINITY); DIMS];
+    for item in items {
+        for ((lo, hi), &c) in ends.iter_mut().zip(&item.centre) {
+            // The ends `f64::min` and `max` give (a NaN value fails both tests, as they skip
+            // it), but for the sign of a zero end, which cannot change a comparison of spreads.
+            *lo = if c < *lo { c } else { *lo };
+            *hi = if c > *hi { c } else { *hi };
+        }
+    }
     let mut axis = 0;
     let mut spread = f64::NEG_INFINITY;
-    for a in 0..dims {
-        // The ends `f64::min` and `max` give (a NaN value fails both tests, as they skip
-        // it), but for the sign of a zero end, which cannot change a comparison of spreads.
-        let (lo, hi) = values(a).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
-            (if c < lo { c } else { lo }, if c > hi { c } else { hi })
-        });
+    for (a, (lo, hi)) in ends.iter().enumerate().take(dims) {
         if hi - lo > spread {
             spread = hi - lo;
             axis = a;
@@ -262,91 +311,132 @@ fn widest<I: Iterator<Item = f64>>(dims: usize, values: impl Fn(usize) -> I) -> 
     axis
 }
 
-/// The split keys of a build: every item's centre on every axis, computed once, and a
-/// buffer of `(key, item)` pairs that selection reorders, so a comparison reads two
-/// adjacent pairs rather than two boxes.
-struct Keys {
-    /// Item `i`'s centre on axis `a` (the `a`-th of [`Bounds::AXES`]) at `i * dims + a`.
-    centres: Vec<f64>,
-    dims: usize,
-    keyed: Vec<(i64, usize)>,
+/// Moves the items whose key on `axis` is below `pivot` in front of the others.
+fn partition(items: &mut [Item], axis: usize, pivot: u128) {
+    let mut low = 0;
+    for p in 0..items.len() {
+        let below = items.get(p).is_some_and(|t| t.key(axis) < pivot);
+        // swapped either way, so the loop does not branch on the key
+        items.swap(low, p);
+        low += usize::from(below);
+    }
 }
 
-/// `x` as an integer in the order of [`f64::total_cmp`] (the same map that method makes
-/// before it compares), so the split order is a plain integer order: by key, then by item
-/// index, a strict total order.
-fn total_key(x: f64) -> i64 {
-    let bits = x.to_bits() as i64;
-    bits ^ (((bits >> 63) as u64) >> 1) as i64
+/// A build in progress.
+struct Build<'a, B> {
+    /// The box of each item.
+    boxes: &'a [B],
+    /// Some box holds a `-0.0`, so a union's bits may depend on the order of its fold.
+    negative_zero: bool,
+    /// The placed items, a node's in its places but in no order there.
+    items: Vec<Item>,
+    /// The item of each place, set leaf by leaf.
+    order: Vec<usize>,
+    nodes: Vec<Node<B>>,
+    /// A node's keys, reused.
+    keys: Vec<u128>,
 }
 
-impl Keys {
-    fn new<B: Bounds>(boxes: &[B]) -> Self {
-        let dims = B::AXES.len();
-        let mut centres = Vec::with_capacity(boxes.len() * dims);
-        for b in boxes {
-            centres.extend(B::AXES.iter().map(|&a| centre(b, a)));
+impl<B: Bounds> Build<'_, B> {
+    /// Builds the subtree of node `k`, whose items stand in their places, and returns its
+    /// box. `axis` is the one its parent split on, `None` for the root. (`None` is returned
+    /// only for a range that holds no item, which no split makes. The depth is the
+    /// logarithm of the count of items, as each split halves them.)
+    fn subtree(&mut self, k: usize, axis: Option<usize>) -> Option<B> {
+        let &Node { start, end, .. } = self.nodes.get(k)?;
+        let bounds = if end - start <= LEAF {
+            let items = self.order.get(start..end)?;
+            union_of(items.iter().filter_map(|&i| self.boxes.get(i)))?
+        } else {
+            let (mid, split) = self.split(start, end)?;
+            let left = self.nodes.len();
+            for (start, end) in [(start, mid), (mid, end)] {
+                self.nodes.push(Node {
+                    // set by the child's own call
+                    bounds: *self.boxes.first()?,
+                    start,
+                    end,
+                    left: 0,
+                });
+            }
+            self.nodes.get_mut(k)?.left = left;
+            let low = self.subtree(left, Some(split))?;
+            let high = self.subtree(left + 1, Some(split))?;
+            let u = low.union(&high);
+            if self.negative_zero && self.zero_tie(start, end, &u) {
+                self.union_in_order(start, end, axis)?
+            } else {
+                u
+            }
+        };
+        self.nodes.get_mut(k)?.bounds = bounds;
+        Some(bounds)
+    }
+
+    /// Some bound of `u`, the union of the boxes of `start..end`, is a zero that an item
+    /// holds with the other sign: the one case in which the union's bits depend on the order
+    /// of the fold.
+    fn zero_tie(&self, start: usize, end: usize, u: &B) -> bool {
+        let differs = |x: f64, y: f64| x == 0.0 && y == 0.0 && x.to_bits() != y.to_bits();
+        B::AXES.iter().any(|&a| {
+            (u.lo(a) == 0.0 || u.hi(a) == 0.0)
+                && self
+                    .items
+                    .get(start..end)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|t| self.boxes.get(t.index))
+                    .any(|b| differs(u.lo(a), b.lo(a)) || differs(u.hi(a), b.hi(a)))
+        })
+    }
+
+    /// The union of the boxes of `start..end`, folded in the order of the items' keys on
+    /// `axis`, or of their indices without one.
+    fn union_in_order(&mut self, start: usize, end: usize, axis: Option<usize>) -> Option<B> {
+        let items = self.items.get(start..end)?;
+        self.keys.clear();
+        self.keys.extend(
+            items
+                .iter()
+                .map(|t| axis.map_or(t.index as u128, |a| t.key(a))),
+        );
+        self.keys.sort_unstable();
+        // the low half of a key is the item's index
+        let items = self.keys.iter().map(|&key| key as usize);
+        union_of(items.filter_map(|i| self.boxes.get(i)))
+    }
+
+    /// Splits the more than [`LEAF`] items of `start..end` at the median of their keys on
+    /// the axis where the centres spread most: moves the items of the lower half in front,
+    /// and writes the items of a half that is a leaf to `order`, by their keys. Returns the
+    /// first place of the upper half, and the axis. (Where both halves are leaves the items
+    /// need not move, as no split reads them again.)
+    fn split(&mut self, start: usize, end: usize) -> Option<(usize, usize)> {
+        let items = self.items.get_mut(start..end)?;
+        let half = items.len() / 2;
+        let axis = widest(items, B::AXES.len());
+        self.keys.clear();
+        self.keys.extend(items.iter().map(|t| t.key(axis)));
+        if items.len() > 2 * LEAF {
+            let (_, &mut pivot, _) = self.keys.select_nth_unstable(half);
+            partition(items, axis, pivot);
+        } else {
+            // both halves are leaves, so no split reads the items again
+            self.keys.sort_unstable();
         }
-        Self {
-            centres,
-            dims,
-            keyed: Vec::new(),
-        }
-    }
-
-    fn centre(&self, i: usize, axis: usize) -> f64 {
-        self.centres
-            .get(i * self.dims + axis)
-            .copied()
-            .unwrap_or(0.0)
-    }
-
-    /// Fills the buffer with `items` and their keys on `axis`.
-    fn fill(&mut self, items: &[usize], axis: usize) {
-        self.keyed.clear();
-        let centres = &self.centres;
-        let dims = self.dims;
-        self.keyed.extend(items.iter().map(|&i| {
-            (
-                total_key(centres.get(i * dims + axis).copied().unwrap_or(0.0)),
-                i,
-            )
-        }));
-    }
-
-    /// Writes the buffer's items back to `items`.
-    fn write(&self, items: &mut [usize]) {
-        for (slot, &(_, i)) in items.iter_mut().zip(&self.keyed) {
-            *slot = i;
-        }
-    }
-
-    /// Reorders `items` so the first `half` are the smallest on the axis where the centres
-    /// spread most, each half that holds at most `leaf` items sorted; returns the axis.
-    fn select(&mut self, items: &mut [usize], half: usize, leaf: usize) -> usize {
-        let this = &*self;
-        let axis = widest(this.dims, |a| items.iter().map(move |&i| this.centre(i, a)));
-        self.fill(items, axis);
-        // The key is a strict total order, so selection puts the same items in each half
-        // as a full sort.
-        self.keyed.select_nth_unstable(half);
-        let (lo, hi) = self.keyed.split_at_mut(half);
-        for part in [lo, hi] {
-            // A half that will be a leaf is sorted, so its items stand in the order a full
-            // sort gives; a larger half is reordered by its own split.
-            if part.len() <= leaf {
+        // The key is a strict total order, so selection puts the same keys in each half as a
+        // full sort.
+        let (low, high) = self.keys.split_at_mut(half);
+        for (at, part) in [(start, low), (start + half, high)] {
+            if part.len() <= LEAF {
                 part.sort_unstable();
+                for (slot, &key) in self.order.get_mut(at..)?.iter_mut().zip(&*part) {
+                    // the low half of a key is the item's index
+                    *slot = key as usize;
+                }
             }
         }
-        self.write(items);
-        axis
-    }
-
-    /// Sorts `items` by their keys on `axis`.
-    fn sort(&mut self, items: &mut [usize], axis: usize) {
-        self.fill(items, axis);
-        self.keyed.sort_unstable();
-        self.write(items);
+        Some((start + half, axis))
     }
 }
 
@@ -374,42 +464,55 @@ impl<B: Bounds> BoxTree<B> {
     /// The tree over `boxes`; item `i` is `boxes[i]`.
     #[must_use]
     pub fn new(boxes: &[B]) -> Self {
-        Self::build::<false>(boxes)
-    }
-
-    /// The tree over `boxes`, its nodes split by selection, or by a full sort with
-    /// `FULL_SORT`.
-    fn build<const FULL_SORT: bool>(boxes: &[B]) -> Self {
+        let mut items = Vec::with_capacity(boxes.len());
         let mut order = Vec::with_capacity(boxes.len());
         let mut unplaced = Vec::new();
+        let mut negative_zero = false;
         for (i, b) in boxes.iter().enumerate() {
+            negative_zero |= has_negative_zero(b);
             if has_nan(b) {
                 unplaced.push(i);
             } else {
+                items.push(Item::new(i, b));
                 order.push(i);
             }
         }
-        let mut tree = Self {
-            boxes: boxes.to_vec(),
+        let placed = items.len();
+        let mut build = Build {
+            boxes,
+            negative_zero,
             // A node splits only above `LEAF` items, so every leaf but a lone item's holds
             // at least two: at most `n` nodes for `n` items.
-            nodes: Vec::with_capacity(order.len()),
+            nodes: Vec::with_capacity(placed),
+            keys: Vec::new(),
+            items,
             order,
-            unplaced,
-            links: None,
         };
-        let mut keys = Keys::new(boxes);
-        if let Some(root) = tree.node(0, tree.order.len()) {
-            tree.nodes.push(root);
-            let mut stack = vec![0];
-            while let Some(k) = stack.pop() {
-                if let Some(children) = tree.split::<FULL_SORT>(k, &mut keys) {
-                    stack.push(children.1);
-                    stack.push(children.0);
-                }
-            }
+        if let Some(&bounds) = boxes.first()
+            && placed > 0
+        {
+            build.nodes.push(Node {
+                bounds,
+                start: 0,
+                end: placed,
+                left: 0,
+            });
+            build.subtree(0, None);
         }
-        tree
+        let Build {
+            nodes, mut order, ..
+        } = build;
+        order.append(&mut unplaced);
+        // Into one allocation of the known size, which a filtered `collect` does not know.
+        let mut by_place = Vec::with_capacity(boxes.len());
+        by_place.extend(order.iter().filter_map(|&i| boxes.get(i)));
+        Self {
+            nodes,
+            boxes: by_place,
+            order,
+            placed,
+            links: None,
+        }
     }
 
     /// The number of items.
@@ -448,24 +551,23 @@ impl<B: Bounds> BoxTree<B> {
         if has_nan(&b) {
             return false;
         }
-        let Some(slot) = self.boxes.get_mut(item) else {
+        if item >= self.boxes.len() {
             return false;
-        };
-        *slot = b;
-        let links = match &self.links {
-            Some(links) => links,
-            None => self
-                .links
-                .insert(Links::of(&self.nodes, &self.order, self.boxes.len())),
-        };
-        let mut k = links.leaf.get(item).copied().unwrap_or(NONE);
+        }
+        let links = self
+            .links
+            .get_or_insert_with(|| Links::of(&self.nodes, &self.order));
+        let (place, mut k) = links.item.get(item).copied().unwrap_or((NONE, NONE));
+        if let Some(slot) = self.boxes.get_mut(place) {
+            *slot = b;
+        }
         while let Some(n) = self.nodes.get(k) {
-            let bounds = match n.children {
+            let bounds = match n.children() {
                 Some((a, c)) => match (self.nodes.get(a), self.nodes.get(c)) {
                     (Some(x), Some(y)) => Some(x.bounds.union(&y.bounds)),
                     _ => None,
                 },
-                None => union_of(&self.boxes, self.order.get(n.start..n.end).unwrap_or(&[])),
+                None => union_of(self.boxes.get(n.start..n.end).unwrap_or(&[]).iter()),
             };
             if let (Some(bounds), Some(n)) = (bounds, self.nodes.get_mut(k)) {
                 if B::AXES
@@ -481,101 +583,21 @@ impl<B: Bounds> BoxTree<B> {
         true
     }
 
-    /// The items `order[start..end]` as a leaf, or `None` when there are none.
-    fn node(&self, start: usize, end: usize) -> Option<Node<B>> {
-        Some(Node {
-            bounds: union_of(&self.boxes, self.order.get(start..end)?)?,
-            start,
-            end,
-            children: None,
-        })
+    /// The items at the places `start..end`, each with its box.
+    fn at(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &B)> + Clone {
+        let items = self.order.get(start..end).unwrap_or(&[]);
+        let boxes = self.boxes.get(start..end).unwrap_or(&[]);
+        items.iter().copied().zip(boxes)
     }
 
-    /// Splits node `k` if it holds more than [`LEAF`] items; returns its children. The
-    /// halves come from selection over the items' keys; with `FULL_SORT` (the tests'
-    /// reference build) from a full sort of the node by keys computed from the boxes, which
-    /// gives the same tree.
-    fn split<const FULL_SORT: bool>(
-        &mut self,
-        k: usize,
-        keys: &mut Keys,
-    ) -> Option<(usize, usize)> {
-        let Node { start, end, .. } = *self.nodes.get(k)?;
-        if end - start <= LEAF {
-            return None;
-        }
-        let boxes = &self.boxes;
-        let items = self.order.get_mut(start..end)?;
-        let half = (end - start) / 2;
-        let mut axis = 0;
-        if FULL_SORT {
-            // The reference: the spread by `f64::min` and `max`, the keys from the boxes.
-            let mut axis = *B::AXES.first()?;
-            let mut spread = f64::NEG_INFINITY;
-            for &a in B::AXES {
-                let (lo, hi) = items
-                    .iter()
-                    .filter_map(|&i| boxes.get(i))
-                    .map(|b| centre(b, a))
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
-                        (lo.min(c), hi.max(c))
-                    });
-                if hi - lo > spread {
-                    spread = hi - lo;
-                    axis = a;
-                }
-            }
-            let key = |i: usize| boxes.get(i).map_or(0.0, |b| centre(b, axis));
-            items.sort_unstable_by(|p, q| key(*p).total_cmp(&key(*q)).then(p.cmp(q)));
-        } else {
-            axis = keys.select(items, half, LEAF);
-        }
-        let mut halves = [None, None];
-        let (lo, hi) = items.split_at_mut(half);
-        for (part, out) in [lo, hi].into_iter().zip(&mut halves) {
-            let mut bounds = union_of(boxes, part);
-            // The union is the same for any order of the items but for the sign of a zero
-            // bound, when both zeros are bounds (`f64::min` may return either). Then the half
-            // is sorted and its union taken again, in the full sort's order.
-            if !FULL_SORT && part.len() > LEAF && bounds.is_some_and(|u| zero_tie(boxes, part, &u))
-            {
-                keys.sort(part, axis);
-                bounds = union_of(boxes, part);
-            }
-            *out = bounds;
-        }
-        let mid = start + half;
-        let [Some(lb), Some(rb)] = halves else {
-            return None;
-        };
-        let left = Node {
-            bounds: lb,
-            start,
-            end: mid,
-            children: None,
-        };
-        let right = Node {
-            bounds: rb,
-            start: mid,
-            end,
-            children: None,
-        };
-        let l = self.nodes.len();
-        self.nodes.push(left);
-        self.nodes.push(right);
-        if let Some(n) = self.nodes.get_mut(k) {
-            n.children = Some((l, l + 1));
-        }
-        Some((l, l + 1))
+    /// The items of node `n`, each with its box.
+    fn items(&self, n: &Node<B>) -> impl Iterator<Item = (usize, &B)> + Clone {
+        self.at(n.start, n.end)
     }
 
-    fn items(&self, n: &Node<B>) -> &[usize] {
-        self.order.get(n.start..n.end).unwrap_or(&[])
-    }
-
-    /// `a` is not disjoint from item `j`'s box (`a` tested against it).
-    fn met_by(&self, j: usize, a: &B, tol: f64) -> bool {
-        self.boxes.get(j).is_some_and(|b| !a.are_disjoint(b, tol))
+    /// The items with a NaN bound, each with its box.
+    fn unplaced(&self) -> impl Iterator<Item = (usize, &B)> + Clone {
+        self.at(self.placed, self.order.len())
     }
 
     /// The items whose box is not disjoint from `q` within `tol`, ascending.
@@ -646,7 +668,7 @@ impl<B: Bounds> BoxTree<B> {
             if !keep(state, &n.bounds)? {
                 continue;
             }
-            if let Some((a, b)) = n.children {
+            if let Some((a, b)) = n.children() {
                 let reverse = self
                     .nodes
                     .get(a)
@@ -654,16 +676,14 @@ impl<B: Bounds> BoxTree<B> {
                     .is_some_and(|(l, r)| right_first(&l.bounds, &r.bounds));
                 stack.extend(if reverse { [a, b] } else { [b, a] });
             } else {
-                for &i in self.items(n) {
-                    if let Some(bounds) = self.boxes.get(i)
-                        && keep(state, bounds)?
-                    {
+                for (i, bounds) in self.items(n) {
+                    if keep(state, bounds)? {
                         visit(state, i)?;
                     }
                 }
             }
         }
-        self.unplaced.iter().try_for_each(|&i| visit(state, i))
+        self.unplaced().try_for_each(|(i, _)| visit(state, i))
     }
 
     /// The one descent behind every query of a box.
@@ -674,9 +694,12 @@ impl<B: Bounds> BoxTree<B> {
         stack: &mut Vec<usize>,
         mut visit: impl FnMut(usize, &B) -> ControlFlow<T>,
     ) -> ControlFlow<T> {
-        let mut offer = |i: usize| match self.boxes.get(i) {
-            Some(b) if !b.are_disjoint(q, tol) => visit(i, b),
-            _ => ControlFlow::Continue(()),
+        let mut offer = |(i, b): (usize, &B)| {
+            if b.are_disjoint(q, tol) {
+                ControlFlow::Continue(())
+            } else {
+                visit(i, b)
+            }
         };
         let met = |k: usize| self.nodes.get(k).filter(|n| !n.bounds.are_disjoint(q, tol));
         stack.clear();
@@ -684,7 +707,7 @@ impl<B: Bounds> BoxTree<B> {
         // `at` is a node whose box meets the query, the stack the second children still to
         // test: a first child is gone into without passing through it.
         while let Some(n) = at {
-            at = if let Some((a, b)) = n.children {
+            at = if let Some((a, b)) = n.children() {
                 let first = met(a);
                 if first.is_some() {
                     stack.push(b);
@@ -693,7 +716,7 @@ impl<B: Bounds> BoxTree<B> {
                     met(b)
                 }
             } else {
-                self.items(n).iter().try_for_each(|&i| offer(i))?;
+                self.items(n).try_for_each(&mut offer)?;
                 None
             };
             while at.is_none()
@@ -702,7 +725,7 @@ impl<B: Bounds> BoxTree<B> {
                 at = met(k);
             }
         }
-        self.unplaced.iter().try_for_each(|&i| offer(i))
+        self.unplaced().try_for_each(offer)
     }
 
     /// The pairs `(i, j)` of an item of `self` and an item of `other` whose boxes are not
@@ -743,14 +766,11 @@ impl<B: Bounds> BoxTree<B> {
             if na.bounds.are_disjoint(&nb.bounds, tol) {
                 continue;
             }
-            let descend_self = match (na.children, nb.children) {
+            let descend_self = match (na.children(), nb.children()) {
                 (None, None) => {
-                    for &i in self.items(na) {
-                        let Some(bi) = self.boxes.get(i) else {
-                            continue;
-                        };
-                        for &j in other.items(nb) {
-                            if other.met_by(j, bi, tol) {
+                    for (i, a) in self.items(na) {
+                        for (j, b) in other.items(nb) {
+                            if !a.are_disjoint(b, tol) {
                                 go_on()?;
                                 out.push((i, j));
                             }
@@ -764,29 +784,29 @@ impl<B: Bounds> BoxTree<B> {
                 (Some(_), Some(_)) => na.end - na.start >= nb.end - nb.start,
             };
             if descend_self {
-                if let Some((a0, a1)) = na.children {
+                if let Some((a0, a1)) = na.children() {
                     stack.push((a1, kb));
                     stack.push((a0, kb));
                 }
-            } else if let Some((b0, b1)) = nb.children {
+            } else if let Some((b0, b1)) = nb.children() {
                 stack.push((ka, b1));
                 stack.push((ka, b0));
             }
         }
         // Pairs with an unplaced item on either side, one by one.
-        for &i in &self.unplaced {
+        for (i, a) in self.unplaced() {
             go_on()?;
-            if let Some(bi) = self.boxes.get(i) {
-                for j in (0..other.len()).filter(|&j| other.met_by(j, bi, tol)) {
+            for (j, b) in other.at(0, other.len()) {
+                if !a.are_disjoint(b, tol) {
                     go_on()?;
                     out.push((i, j));
                 }
             }
         }
-        for &j in &other.unplaced {
+        for (j, b) in other.unplaced() {
             go_on()?;
-            for &i in &self.order {
-                if self.boxes.get(i).is_some_and(|bi| other.met_by(j, bi, tol)) {
+            for (i, a) in self.at(0, self.placed) {
+                if !a.are_disjoint(b, tol) {
                     go_on()?;
                     out.push((i, j));
                 }
@@ -894,11 +914,11 @@ impl<B: Bounds> BoxTree<B> {
         let mut one = vec![None; self.nodes.len()];
         // a node's children come after it, so their groups are known first
         for (k, n) in self.nodes.iter().enumerate().rev() {
-            let g = if let Some((a, b)) = n.children {
+            let g = if let Some((a, b)) = n.children() {
                 let of = |c: usize| one.get(c).copied().flatten();
                 of(a).filter(|&g| of(b) == Some(g))
             } else {
-                let mut items = self.items(n).iter().map(|&i| group.get(i).copied());
+                let mut items = self.items(n).map(|(i, _)| group.get(i).copied());
                 items
                     .next()
                     .flatten()
@@ -948,15 +968,15 @@ impl<B: Bounds> BoxTree<B> {
                 if na.bounds.are_disjoint(&na.bounds, tol) {
                     continue;
                 }
-                if let Some((a, b)) = na.children {
+                if let Some((a, b)) = na.children() {
                     stack.push((a, b));
                     stack.push((b, b));
                     stack.push((a, a));
                 } else {
-                    let items = self.items(na);
-                    for (p, &i) in items.iter().enumerate() {
-                        for &j in items.get(p + 1..).unwrap_or(&[]) {
-                            self.offer_self_pair(i, j, group, tol, &mut step)?;
+                    let mut items = self.items(na);
+                    while let Some(x) = items.next() {
+                        for y in items.clone() {
+                            offer_self_pair(x, y, group, tol, &mut step)?;
                         }
                     }
                 }
@@ -967,11 +987,11 @@ impl<B: Bounds> BoxTree<B> {
             if na.bounds.are_disjoint(&nb.bounds, tol) && nb.bounds.are_disjoint(&na.bounds, tol) {
                 continue;
             }
-            let descend_a = match (na.children, nb.children) {
+            let descend_a = match (na.children(), nb.children()) {
                 (None, None) => {
-                    for &i in self.items(na) {
-                        for &j in self.items(nb) {
-                            self.offer_self_pair(i, j, group, tol, &mut step)?;
+                    for x in self.items(na) {
+                        for y in self.items(nb) {
+                            offer_self_pair(x, y, group, tol, &mut step)?;
                         }
                     }
                     continue;
@@ -982,23 +1002,21 @@ impl<B: Bounds> BoxTree<B> {
                 (Some(_), Some(_)) => na.end - na.start >= nb.end - nb.start,
             };
             if descend_a {
-                if let Some((a0, a1)) = na.children {
+                if let Some((a0, a1)) = na.children() {
                     stack.push((a1, kb));
                     stack.push((a0, kb));
                 }
-            } else if let Some((b0, b1)) = nb.children {
+            } else if let Some((b0, b1)) = nb.children() {
                 stack.push((ka, b1));
                 stack.push((ka, b0));
             }
         }
         // Pairs with an unplaced item, one by one.
-        for (p, &u) in self.unplaced.iter().enumerate() {
+        let mut unplaced = self.unplaced();
+        while let Some(x) = unplaced.next() {
             step(None)?;
-            for &j in &self.order {
-                self.offer_self_pair(u, j, group, tol, &mut step)?;
-            }
-            for &v in self.unplaced.get(p + 1..).unwrap_or(&[]) {
-                self.offer_self_pair(u, v, group, tol, &mut step)?;
+            for y in self.at(0, self.placed).chain(unplaced.clone()) {
+                offer_self_pair(x, y, group, tol, &mut step)?;
             }
         }
         ControlFlow::Continue(())
@@ -1044,25 +1062,25 @@ impl<B: Bounds> BoxTree<B> {
                 continue;
             }
             if ka == kb {
-                if let Some((a, b)) = na.children {
+                if let Some((a, b)) = na.children() {
                     stack.push((a, b));
                     stack.push((b, b));
                     stack.push((a, a));
                 } else {
-                    let items = self.items(na);
-                    for (p, &i) in items.iter().enumerate() {
-                        for &j in items.get(p + 1..).unwrap_or(&[]) {
-                            self.join_if_met(&mut g, i, j, tol);
+                    let mut items = self.items(na);
+                    while let Some(x) = items.next() {
+                        for y in items.clone() {
+                            join_if_met(&mut g, x, y, tol);
                         }
                     }
                 }
                 continue;
             }
-            let descend_a = match (na.children, nb.children) {
+            let descend_a = match (na.children(), nb.children()) {
                 (None, None) => {
-                    for &i in self.items(na) {
-                        for &j in self.items(nb) {
-                            self.join_if_met(&mut g, i, j, tol);
+                    for x in self.items(na) {
+                        for y in self.items(nb) {
+                            join_if_met(&mut g, x, y, tol);
                         }
                     }
                     continue;
@@ -1072,22 +1090,20 @@ impl<B: Bounds> BoxTree<B> {
                 (Some(_), Some(_)) => na.end - na.start >= nb.end - nb.start,
             };
             if descend_a {
-                if let Some((a0, a1)) = na.children {
+                if let Some((a0, a1)) = na.children() {
                     stack.push((a1, kb));
                     stack.push((a0, kb));
                 }
-            } else if let Some((b0, b1)) = nb.children {
+            } else if let Some((b0, b1)) = nb.children() {
                 stack.push((ka, b1));
                 stack.push((ka, b0));
             }
         }
         // Pairs with an unplaced item, one by one.
-        for (p, &u) in self.unplaced.iter().enumerate() {
-            for &j in &self.order {
-                self.join_if_met(&mut g, u, j, tol);
-            }
-            for &v in self.unplaced.get(p + 1..).unwrap_or(&[]) {
-                self.join_if_met(&mut g, u, v, tol);
+        let mut unplaced = self.unplaced();
+        while let Some(x) = unplaced.next() {
+            for y in self.at(0, self.placed).chain(unplaced.clone()) {
+                join_if_met(&mut g, x, y, tol);
             }
         }
         // A union keeps the smaller root, so each group's root is its first member.
@@ -1127,7 +1143,7 @@ impl<B: Bounds> BoxTree<B> {
         let Some(n) = self.nodes.get(k) else {
             return true;
         };
-        let one = if let Some((a, b)) = n.children {
+        let one = if let Some((a, b)) = n.children() {
             self.joined(a, g)
                 && self.joined(b, g)
                 && self
@@ -1136,9 +1152,8 @@ impl<B: Bounds> BoxTree<B> {
                     .zip(self.nodes.get(b))
                     .is_some_and(|(na, nb)| g.root(self.first(na)) == g.root(self.first(nb)))
         } else {
-            let items = self.items(n);
-            let r = items.first().map(|&i| g.root(i));
-            items.iter().all(|&i| Some(g.root(i)) == r)
+            let r = g.root(self.first(n));
+            self.items(n).all(|(i, _)| g.root(i) == r)
         };
         if one {
             if let Some(slot) = g.one.get_mut(k) {
@@ -1149,38 +1164,41 @@ impl<B: Bounds> BoxTree<B> {
         }
         one
     }
+}
 
-    /// Joins the groups of the distinct items `i` and `j` if the lower's box is not
-    /// disjoint from the higher's ([`BoxTree::self_pairs`]'s test).
-    fn join_if_met(&self, g: &mut Groups, i: usize, j: usize, tol: f64) {
-        let (i, j) = if i < j { (i, j) } else { (j, i) };
-        if self.boxes.get(i).is_some_and(|bi| self.met_by(j, bi, tol)) {
-            g.join(i, j);
-        }
-    }
+/// Whether the boxes of two distinct items are not disjoint, the lower item's tested
+/// against the higher's ([`BoxTree::self_pairs`]'s test); the pair `(lower, higher)` if so.
+fn met<B: Bounds>(x: (usize, &B), y: (usize, &B), tol: f64) -> Option<(usize, usize)> {
+    let ((i, a), (j, b)) = if x.0 < y.0 { (x, y) } else { (y, x) };
+    (!a.are_disjoint(b, tol)).then_some((i, j))
+}
 
-    /// Pushes the distinct items `i` and `j` as `(lower, higher)` if the lower's box is not
-    /// disjoint from the higher's and `group` does not hold both in one, `go_on` asked first.
-    fn offer_self_pair<T>(
-        &self,
-        i: usize,
-        j: usize,
-        group: Option<&[usize]>,
-        tol: f64,
-        step: &mut impl FnMut(Option<(usize, usize)>) -> ControlFlow<T>,
-    ) -> ControlFlow<T> {
-        let (i, j) = if i < j { (i, j) } else { (j, i) };
-        if let Some(g) = group
-            && let (Some(a), Some(b)) = (g.get(i), g.get(j))
-            && a == b
-        {
-            return ControlFlow::Continue(());
-        }
-        if self.boxes.get(i).is_some_and(|bi| self.met_by(j, bi, tol)) {
-            step(Some((i, j)))?;
-        }
-        ControlFlow::Continue(())
+/// Joins the groups of two distinct items if their boxes are not disjoint ([`met`]).
+fn join_if_met<B: Bounds>(g: &mut Groups, x: (usize, &B), y: (usize, &B), tol: f64) {
+    if let Some((i, j)) = met(x, y, tol) {
+        g.join(i, j);
     }
+}
+
+/// Gives `step` the pair of two distinct items if their boxes are not disjoint ([`met`]) and
+/// `group` does not hold both in one.
+fn offer_self_pair<B: Bounds, T>(
+    x: (usize, &B),
+    y: (usize, &B),
+    group: Option<&[usize]>,
+    tol: f64,
+    step: &mut impl FnMut(Option<(usize, usize)>) -> ControlFlow<T>,
+) -> ControlFlow<T> {
+    if let Some(g) = group
+        && let (Some(a), Some(b)) = (g.get(x.0), g.get(y.0))
+        && a == b
+    {
+        return ControlFlow::Continue(());
+    }
+    if let Some(pair) = met(x, y, tol) {
+        step(Some(pair))?;
+    }
+    ControlFlow::Continue(())
 }
 
 #[cfg(test)]
@@ -1265,13 +1283,71 @@ mod tests {
             .collect()
     }
 
+    /// The reference build: every node sorted by keys computed from the boxes, the spread
+    /// taken by `f64::min` and `max`, every node's box folded over its items in that order.
+    fn sorted_build<B: Bounds>(boxes: &[B]) -> BoxTree<B> {
+        let (mut order, unplaced): (Vec<usize>, Vec<usize>) =
+            (0..boxes.len()).partition(|&i| !has_nan(&boxes[i]));
+        let placed = order.len();
+        let node = |order: &[usize], start: usize, end: usize| Node {
+            bounds: union_of(order[start..end].iter().map(|&i| &boxes[i])).unwrap(),
+            start,
+            end,
+            left: 0,
+        };
+        let mut nodes = Vec::new();
+        let mut stack = Vec::new();
+        if placed > 0 {
+            nodes.push(node(&order, 0, placed));
+            stack.push(0);
+        }
+        while let Some(k) = stack.pop() {
+            let Node { start, end, .. } = nodes[k];
+            if end - start <= LEAF {
+                continue;
+            }
+            let items = &mut order[start..end];
+            let mut axis = B::AXES[0];
+            let mut spread = f64::NEG_INFINITY;
+            for &a in B::AXES {
+                let (lo, hi) = items
+                    .iter()
+                    .map(|&i| centre(&boxes[i], a))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+                        (lo.min(c), hi.max(c))
+                    });
+                if hi - lo > spread {
+                    spread = hi - lo;
+                    axis = a;
+                }
+            }
+            let key = |i: usize| centre(&boxes[i], axis);
+            items.sort_unstable_by(|p, q| key(*p).total_cmp(&key(*q)).then(p.cmp(q)));
+            let mid = start + (end - start) / 2;
+            let left = nodes.len();
+            nodes.push(node(&order, start, mid));
+            nodes.push(node(&order, mid, end));
+            nodes[k].left = left;
+            stack.push(left + 1);
+            stack.push(left);
+        }
+        order.extend(unplaced);
+        BoxTree {
+            nodes,
+            boxes: order.iter().map(|&i| boxes[i]).collect(),
+            order,
+            placed,
+            links: None,
+        }
+    }
+
     /// The tree built by selection is the one a full sort per node builds, field by field
     /// and bit for bit: the same nodes in the same order (ranges, children, boxes), the
     /// same item order (so the same leaves), the same unplaced items.
     fn assert_same_tree<B: Bounds>(boxes: &[B], what: &str) {
-        let (a, b) = (BoxTree::new(boxes), BoxTree::build::<true>(boxes));
+        let (a, b) = (BoxTree::new(boxes), sorted_build(boxes));
         assert_eq!(a.order, b.order, "{what}");
-        assert_eq!(a.unplaced, b.unplaced, "{what}");
+        assert_eq!(a.placed, b.placed, "{what}");
         assert_eq!(
             a.boxes.iter().map(bits).collect::<Vec<_>>(),
             b.boxes.iter().map(bits).collect::<Vec<_>>(),
@@ -1280,8 +1356,8 @@ mod tests {
         assert_eq!(a.nodes.len(), b.nodes.len(), "{what}");
         for (k, (x, y)) in a.nodes.iter().zip(&b.nodes).enumerate() {
             assert_eq!(
-                (x.start, x.end, x.children),
-                (y.start, y.end, y.children),
+                (x.start, x.end, x.left),
+                (y.start, y.end, y.left),
                 "{what} node {k}"
             );
             assert_eq!(bits(&x.bounds), bits(&y.bounds), "{what} node {k}");
@@ -1677,7 +1753,7 @@ mod tests {
                 // Every node's box is the union of its items', so none is left too large or
                 // too small by a refit that stopped early.
                 for node in &tree.nodes {
-                    let union = union_of(&tree.boxes, tree.items(node)).unwrap();
+                    let union = union_of(tree.items(node).map(|(_, b)| b)).unwrap();
                     assert_eq!(node.bounds, union, "n {n} round {round}");
                 }
                 let selfp: Vec<_> = brute_pairs(&boxes, &boxes, 0.0)

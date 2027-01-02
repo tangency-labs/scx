@@ -1254,7 +1254,7 @@ const fn axis_index(axis: Axis) -> usize {
 /// Adds the points of the 12 edges (between the projected `corners`) where a rotation about
 /// (`c`, `n`) into the plane of `n` and `x` takes them furthest along the new box's first
 /// two basis vectors: the roots in `(0, 1)` of a quadratic in the edge parameter.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn add_rotated_edge_extrema(
     corners: &[Point3; 8],
     c: Vec3,

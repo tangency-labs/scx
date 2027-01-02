@@ -43,7 +43,8 @@
 //!
 //! **A hollow met** (a pocket's mouth, a step down: the edge met is convex) would be opened by
 //! the blend. The insert asks the plain trim's room check ([`crate::room`]) first, which names
-//! the largest size that fits, and the crease trim only where the check finds room. Any other
+//! the largest size that fits, and the crease trim only where the check finds room. The chamfer at a
+//! hole's mouth is no such hollow ([`crate::mouth_strip`], row PF14096). Any other
 //! end the crease trim refuses is asked after it.
 //!
 //! **A net** (a law, a curvature section, row `PF822`) is met as its exact NURBS form
@@ -81,8 +82,10 @@ use crate::{
 };
 
 /// The most work one edge's crossing with one blend is given: the closed forms take a few
-/// units, a NURBS edge more.
-pub(crate) const WORK: u64 = 2048;
+/// units, a NURBS edge more. A circle that dips 0.002 mm into a round's net takes 27,000 to prove
+/// (row PF14096, a chamfered hole's rim on a spline copy); spent short of that, the end was trimmed as
+/// if the rim were clear.
+pub(crate) const WORK: u64 = 65_536;
 
 pub(crate) enum Fit {
     Clear(Vec<crate::insert::end_panel::Panel>),
@@ -639,10 +642,23 @@ impl<'a> At<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
+        self.meets_for(WORK, curve, interval, own, budget, stop)
+    }
+
+    /// [`Self::meets`] with a share of `most`.
+    fn meets_for(
+        &mut self,
+        most: u64,
+        curve: &Curve,
+        interval: &Extent1d,
+        own: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
         // the pair's own units are the same whatever is left, so its answer is too (row PF13345)
-        let mut share = budget.part(WORK);
+        let mut share = budget.part(most);
         let met = self.meets_within(curve, interval, own, &mut share, stop);
-        budget.charge(share.charged().min(WORK))?;
+        budget.charge(share.charged().min(most))?;
         match met {
             Ok(met) => Ok(met),
             Err(Unsettled::Stopped) => Err(InsertError::Stopped),
@@ -851,7 +867,7 @@ mod tests {
             standoff: None,
             corner: None,
         };
-        let ask = |curve: &Curve, surface: &Surface, units: u64| {
+        let ask_for = |most: u64, curve: &Curve, surface: &Surface, units: u64| {
             let mut at = At {
                 body: &body,
                 edge: body.edges().next().unwrap().id(),
@@ -868,9 +884,11 @@ mod tests {
                 res: Resolution::default(),
             };
             let mut budget = Budget::new(units);
-            let got = at.meets(curve, &over, false, &mut budget, &Stop::new());
+            let got = at.meets_for(most, curve, &over, false, &mut budget, &Stop::new());
             (got, at.undecided, budget.used())
         };
+        let ask =
+            |curve: &Curve, surface: &Surface, units: u64| ask_for(WORK, curve, surface, units);
         let (met, undecided, units) = ask(&line, &round, 1 << 30);
         assert!(met.unwrap() && !undecided && units < WORK, "{units}");
         for short in 0..units {
@@ -880,22 +898,34 @@ mod tests {
                 "{short} of {units}: {got:?}"
             );
         }
-        // The net can now finish the fine search within a pair's share.
-        // In either case the caller must hear about a shorter budget.
-        let (met, undecided, units) = ask(&line, &net, 1 << 30);
-        assert!(met.unwrap());
-        assert_eq!(undecided, units >= WORK);
-        let (got, undecided, _) = ask(&line, &net, units.min(WORK) - 1);
-        assert!(matches!(got, Err(InsertError::Exhausted(_))) && !undecided);
-
-        // A shallower graze needs more subdivision to separate the two roots.
-        // Retain a real touch that uses up the pair's share even on a faster net.
-        let shallow = Line::new(Point3::new(3.0 - 1e-10, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
-            .unwrap()
-            .into();
-        let (met, undecided, units) = ask(&shallow, &net, 1 << 30);
-        assert!(met.unwrap() && undecided && units >= WORK, "{units}");
-        let (got, undecided, _) = ask(&shallow, &net, WORK - 1);
+        // At each depth the line is in the round or its net, the net answers as the round does, within the
+        // pair's share; a shorter budget is told.
+        for d in [0.0, 1e-13, 1e-10, 1e-9, 1e-7, 1e-6, 5e-6, 1e-4] {
+            let line: Curve = Line::new(Point3::new(3.0 - d, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+                .unwrap()
+                .into();
+            let (on_round, _, _) = ask(&line, &round, 1 << 30);
+            let (met, undecided, units) = ask(&line, &net, 1 << 30);
+            assert!(!undecided && units < WORK, "{d}: {units}");
+            assert_eq!(met.unwrap(), on_round.unwrap(), "{d}");
+            let (got, undecided, _) = ask(&line, &net, units - 1);
+            assert!(matches!(got, Err(InsertError::Exhausted(_))) && !undecided);
+        }
+        // At a depth of exactly the resolution, 1e-5, they part: the round is not met, and the net reads one
+        // touch, which is. Both are decided.
+        let at_resolution: Curve =
+            Line::new(Point3::new(3.0 - 1e-5, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+                .unwrap()
+                .into();
+        for (surface, want) in [(&round, false), (&net, true)] {
+            let (met, undecided, units) = ask(&at_resolution, surface, 1 << 30);
+            assert!(!undecided && units < WORK, "{units}");
+            assert_eq!(met.unwrap(), want);
+        }
+        // A share spent before the search is done is no answer: noted, and no more than it is booked.
+        let (got, undecided, units) = ask_for(64, &line, &net, 1 << 30);
+        assert!(undecided && units == 64 && !got.unwrap(), "{units}");
+        let (got, undecided, _) = ask_for(64, &line, &net, 63);
         assert!(matches!(got, Err(InsertError::Exhausted(_))) && !undecided);
     }
 }

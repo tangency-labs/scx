@@ -1386,7 +1386,6 @@ pub(crate) fn passed_by_round(
 /// A spent budget or a stop.
 // perf: two faces' edges read per asked edge, by arithmetic on lines and circles; the convexity
 // only of those nearer than the blend reaches
-#[allow(clippy::too_many_lines)]
 fn far_edge_beside(
     body: &Brep,
     ask: &BlendAsk,
@@ -4720,7 +4719,6 @@ pub(crate) fn outward_at(body: &Brep, f: FaceId, (v, p): (VertexId, Point3)) -> 
 /// # Errors
 ///
 /// A spent budget or a stop.
-#[allow(clippy::too_many_lines)]
 fn setup(
     body: &Brep,
     plan: Option<&Plan>,
@@ -4991,7 +4989,6 @@ fn setup(
 /// [`RollWhy::FarEdge`] naming the rim where the ball is decided along a straight edge and the nets
 /// among its faces and ends are together farther from their planes than the body's resolution;
 /// a spent budget or a stop.
-#[allow(clippy::too_many_lines)]
 fn touch(
     body: &Brep,
     plan: Option<&Plan>,
@@ -5549,7 +5546,6 @@ fn wall_holds(
 /// # Errors
 ///
 /// A spent budget or a stop.
-#[allow(clippy::too_many_lines)]
 fn rolled(
     body: &Brep,
     plan: &Plan,

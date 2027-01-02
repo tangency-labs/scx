@@ -293,7 +293,6 @@ fn thick(th: f64) -> Vec<G> {
 /// The groups of an entity, from its truth. `handle` makes the record carry group 5 and the
 /// xdata-free extras real files have.
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn entity_groups(e: &Expect) -> Vec<G> {
     let mut v: Vec<G> = Vec::new();
     let head = |kind: &str| vec![t(0, kind), t(8, &e.layer)];
@@ -1320,11 +1319,7 @@ fn header_var<'a>(p: &'a [(i32, String)], var: &str, code: i32) -> Option<&'a st
 ///
 /// A string naming what is missing, out of order, duplicated or dangling.
 // A checker of a generated file: it indexes the pairs it has just counted.
-#[allow(
-    clippy::too_many_lines,
-    clippy::missing_panics_doc,
-    clippy::indexing_slicing
-)]
+#[allow(clippy::missing_panics_doc, clippy::indexing_slicing)]
 pub fn check_structure(
     text: &str,
     s: &FileStructure,

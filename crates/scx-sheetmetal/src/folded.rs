@@ -307,7 +307,7 @@ pub fn flat_frame(
 /// cylinder; [`FoldRefusal::Helix`] where a helix's fit does not come within half the
 /// tolerance (its budget or stop among them). A mirrored loop's edges are counted in its
 /// reversed order.
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // one construction, kept whole as the pin's
+#[allow(clippy::too_many_arguments)]
 pub fn fold_face(
     chart: &FaceChart,
     placement: &Rigid2,

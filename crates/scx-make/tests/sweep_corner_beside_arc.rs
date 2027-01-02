@@ -599,6 +599,43 @@ fn a_bar_round_a_small_half_disc_has_one_plan_at_every_height() {
     }
 }
 
+/// A wall 4.093 high inside a half disc of radius 41.52, in three widths (#2714): the widest lost
+/// material at its corners without a word. Whichever piece the path starts at, and whichever way it
+/// runs, what is left open is the piece of a disc of radius `41.52 - width` past the line `width`
+/// inside the diameter.
+#[test]
+fn a_wall_inside_a_half_disc_is_whole_from_either_end_and_either_way_round() {
+    let (big, height) = (41.52, 4.093);
+    for (width, volume) in [(2.0, 1688.8011), (10.0, 7232.2026), (18.668, 10776.5518)] {
+        let r = big - width;
+        let open = r * r * fmath::acos(width / r) - width * (r * r - width * width).sqrt();
+        let want = height * (FRAC_PI_2 * big * big - open);
+        assert!((want - volume).abs() < 5e-5, "{width}: {want}");
+        for turn in [1.0, -1.0] {
+            let c = Go::Corner(turn * FRAC_PI_2);
+            let (line, arc) = (Go::Line(2.0 * big), Go::Arc(big, turn * PI));
+            let wall = if turn > 0.0 {
+                Shape::Bar(0.0, width, height)
+            } else {
+                Shape::Bar(-width, 0.0, height)
+            };
+            for path in [[line, c, arc, c], [arc, c, line, c]] {
+                for proofs in MODES {
+                    let b = built(&path, true, wall, proofs).unwrap();
+                    assert_eq!(b.found, "", "{proofs:?} {path:?} {width}");
+                    assert_eq!(b.repeats, 0, "{proofs:?} {path:?} {width}");
+                    let off = (b.volume - want).abs();
+                    assert!(
+                        off < 1e-8 * want,
+                        "{proofs:?} {path:?} {width}: {} for {want}",
+                        b.volume
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A round profile outside the path that only touches it: the plane is exact there, and the
 /// rounding of its reach, some 1e-15 inside, is no ground to refuse the corner.
 #[test]

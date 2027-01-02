@@ -16,16 +16,21 @@ use core::f64::consts::TAU;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
+use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::{
     Motion, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, block, cone,
     cylinder, sphere, sweep_solid, torus,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::analytic::{Intersection, intersect};
+use scx_surface::{Cylinder, Definition, Generator, Plane, Surface};
 
 fn doc() -> Document {
     Document::default()
@@ -765,4 +770,144 @@ fn a_box_screwed_wholly_inside_a_rod_leaves_the_benchs_volume() {
     )
     .unwrap();
     assert!(report.list.is_empty(), "{:?}", report.list);
+}
+
+/// The straight edges of `body` stated from origins `by` mm back along them: the same edges, as a
+/// file may give them.
+fn stated_from(body: &Brep, by: f64) -> Brep {
+    let back = |e: scx_brep::EdgeId| -> (Line, Extent1d, f64) {
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            interval,
+        } = body.edge(e).unwrap().shape()
+        else {
+            panic!("a box has straight edges")
+        };
+        (*l, *interval, by / l.direction().length())
+    };
+    let moved = |i: Extent1d, v: f64| Extent1d::new(i.min() + v, i.max() + v).unwrap();
+    let mut draft = body.edit();
+    for e in body.edges() {
+        let (l, interval, v) = back(e.id());
+        draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::new(l.origin() - l.direction() * v, l.direction()).unwrap()),
+            interval: moved(interval, v),
+        };
+    }
+    for f in body.faces() {
+        let loops = draft.face_mut(f.id()).unwrap().loops.iter_mut();
+        for u in loops.flat_map(|l| &mut l.uses) {
+            let v = back(u.edge).2;
+            let UseGeom::Pcurve {
+                curve: Curve2::Line(l),
+                interval,
+            } = &u.geom
+            else {
+                panic!("a straight edge has a straight pcurve")
+            };
+            u.geom = UseGeom::Pcurve {
+                interval: moved(*interval, v),
+                curve: Curve2::Line(
+                    Line2::new(l.origin() - l.direction() * v, l.direction()).unwrap(),
+                ),
+            };
+        }
+    }
+    draft.finish(&doc()).unwrap().0
+}
+
+/// How far `p` is from the segment `[a, b]`, level at one height, screwed about `z` at `pitch`:
+/// turned back by `theta` and lowered, least over `theta` near the one its height gives (golden
+/// section, to rounding).
+fn off_screwed(p: Point3, [a, b]: [Point3; 2], pitch: f64) -> f64 {
+    let d = b - a;
+    let gap = |theta: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(theta);
+        let q = Point3::new(
+            p.x * c + p.y * s,
+            p.y * c - p.x * s,
+            p.z - pitch * theta / TAU,
+        );
+        let t = ((q - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+        q.distance(a + d * t)
+    };
+    let own = (p.z - a.z) * TAU / pitch;
+    let (mut lo, mut hi) = (own - 0.01, own + 0.01);
+    let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+    for _ in 0..200 {
+        let (c, d) = (hi - g * (hi - lo), lo + g * (hi - lo));
+        if gap(c) < gap(d) {
+            hi = d;
+        } else {
+            lo = c;
+        }
+    }
+    gap(0.5 * (lo + hi))
+}
+
+/// A box whose edges are stated from origins a kilometre back along them, screwed: the walls of
+/// its level edges, cut by a plane and by a cylinder across the axis, are cut on the exact
+/// helicoids.
+#[test]
+fn the_walls_of_edges_stated_from_far_away_are_cut_where_they_lie() {
+    let (pitch, by) = (4.0, 1e6);
+    let body = stated_from(&boxed([2.5, 3.5], [-0.5, 0.5], [2.0, 3.0]), by);
+    let s = sweep(&body, screw(2.0 * TAU, pitch)).unwrap();
+    let at = Frame::new(Point3::new(0.0, 1.0, 6.0), Vec3::Y, Vec3::X).unwrap();
+    let plane = (
+        Surface::Plane(Plane::new(at)),
+        Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap(),
+    );
+    let at = Frame::new(Point3::new(-10.0, 0.0, -12.775), Vec3::X, Vec3::Y).unwrap();
+    let rod = (
+        Surface::Cylinder(Cylinder::new(at, mm(20.0), Sense::Forward).unwrap()),
+        Extent2d::from_bounds(0.0, 0.0, TAU * 20.0, 20.0).unwrap(),
+    );
+    let off_rod = |p: Point3| (scx_num::fmath::hypot(p.y, p.z + 12.775) - 20.0).abs();
+    let (mut walls, mut cut) = (0, [0; 2]);
+    for f in s.body.faces() {
+        let Surface::Procedural(w) = f.surface() else {
+            continue;
+        };
+        let Definition::Sweep(sw) = w.definition() else {
+            continue;
+        };
+        let (scx_surface::Motion::Screw(m), Generator::Line { origin, direction }) =
+            (sw.motion(), sw.generator())
+        else {
+            continue;
+        };
+        let (range, turn) = (sw.range(), m.turn());
+        if direction.z != 0.0 || range.min() < 0.5 * by {
+            continue;
+        }
+        walls += 1;
+        let ends = [range.min(), range.max()].map(|v| origin + direction * v);
+        let over = Extent2d::from_bounds(turn.min(), range.min(), turn.max(), range.max()).unwrap();
+        for (k, (c, ce)) in [&plane, &rod].into_iter().enumerate() {
+            let a = Accuracy::new(mm(1e-5)).unwrap();
+            let got = intersect(f.surface(), &over, c, ce, [a, a], doc().resolution());
+            let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+                continue;
+            };
+            for x in curves {
+                cut[k] += 1;
+                for i in 0..=64 {
+                    let t = x.span.min() + x.span.length() * f64::from(i) / 64.0;
+                    let p = x.curve.point(t);
+                    let wall = off_screwed(p, ends, pitch);
+                    let other = if k == 0 {
+                        (p.y - 1.0).abs()
+                    } else {
+                        off_rod(p)
+                    };
+                    assert!(
+                        wall < 1e-5 && other < 1e-5,
+                        "{wall:e} off the wall, {other:e} off the cut"
+                    );
+                }
+            }
+        }
+    }
+    assert!(walls > 0 && cut.iter().all(|&n| n > 0), "{walls} {cut:?}");
 }

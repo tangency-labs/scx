@@ -39,7 +39,6 @@ pub const POLE_PATCH_L: f64 = 10.0;
 /// # Errors
 ///
 /// A degree outside `1..=` the B-spline limit, or a part the draft refuses.
-#[allow(clippy::too_many_lines)] // one body, listed part by part
 pub fn pole_patch(n: usize, doc: &Document) -> Result<(Draft, f64)> {
     const L: f64 = POLE_PATCH_L;
     let mut d = Draft::new();

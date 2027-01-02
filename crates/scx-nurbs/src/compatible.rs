@@ -15,7 +15,8 @@
 //!    one weight layout; a rational curve's weights are made compatible by the same
 //!    insertions and elevations in homogeneous coordinates).
 //!
-//! Two knots a hair apart stay two knots. A case that cannot be done exactly is refused with
+//! Two knots a hair apart stay two knots; a caller whose knots are one place rounded apart makes
+//! them one first ([`one_knot_for_one_place`]). A case that cannot be done exactly is refused with
 //! its cause: unclamped curves of different knots ([`NurbsError::Unclamped`]), a knot the
 //! mapping rounds onto its neighbour ([`NurbsError::Multiplicity`]), an elevation past its
 //! rounding bound ([`NurbsError::Unstable`]).
@@ -109,6 +110,113 @@ pub(crate) fn map_domain<const D: usize>(
         curve.points().to_vec(),
         weights,
     )?))
+}
+
+/// Gives the inner knots of different curves that are one place one value.
+///
+/// Curves made from one another have their joints at the same places, each rounded on its own.
+/// [`CompatibleCurves::from_curves`] keeps two knots a rounding apart as two: between them a surface
+/// blended over the curves would have a span of no length, its control points on one another,
+/// where neither it nor its edges have a tangent that can be read.
+///
+/// Knots that follow one another at no more than `near`, in the curves' own parameter, are one
+/// place, whichever order the curves are in. It takes the value of the knot held most often, of
+/// those the least. The knots stay as they are where one curve has two of them, and where one would
+/// move by more than a quarter of a span beside it. A curve whose knots move keeps its control
+/// points, so a place on it moves along by about its speed times the move.
+///
+/// `pay` is asked for each walk before it is made, with the numbers it reads (none to poll only).
+///
+/// # Errors
+///
+/// What `pay` answers.
+pub fn one_knot_for_one_place<const D: usize, E>(
+    family: &mut [&mut NurbsCurve<D>],
+    near: f64,
+    pay: &mut impl FnMut(usize) -> core::result::Result<(), E>,
+) -> core::result::Result<(), E> {
+    struct Inner {
+        at: f64,
+        held: usize,
+        curve: usize,
+        /// The most it may move: a quarter of the shorter span beside it.
+        reach: f64,
+    }
+    let Some((first, rest)) = family.split_first() else {
+        return Ok(());
+    };
+    let mut alike = true;
+    for s in rest {
+        pay(s.knots().len())?;
+        alike &= s.knots() == first.knots();
+    }
+    if alike {
+        return Ok(());
+    }
+    let mut inner: Vec<Inner> = Vec::new();
+    for (curve, s) in family.iter().enumerate() {
+        pay(2 * s.knots().len())?;
+        let breaks: Vec<(f64, usize)> = s.knot_vector().breakpoints().collect();
+        inner.extend(breaks.windows(3).filter_map(|w| match *w {
+            [(a, _), (at, held), (b, _)] => Some(Inner {
+                at,
+                held,
+                curve,
+                reach: 0.25 * (at - a).min(b - at),
+            }),
+            _ => None,
+        }));
+    }
+    // sorted, then walked through
+    pay(2 * inner.len())?;
+    inner.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.curve.cmp(&b.curve)));
+    // for each curve its knots that move, rising: where from and where to
+    let mut moves: Vec<Vec<(f64, f64)>> = vec![Vec::new(); family.len()];
+    // the last place each curve has a knot at
+    let mut seen = vec![None; family.len()];
+    for (place, knots) in inner.chunk_by(|a, b| b.at - a.at <= near).enumerate() {
+        pay(0)?;
+        let most = knots.iter().map(|i| i.held).max().unwrap_or(0);
+        let Some(to) = knots.iter().find(|i| i.held == most).map(|i| i.at) else {
+            continue;
+        };
+        let mut one = true;
+        for i in knots {
+            one &= (i.at - to).abs() <= i.reach;
+            if let Some(last) = seen.get_mut(i.curve) {
+                one &= *last != Some(place);
+                *last = Some(place);
+            }
+        }
+        if !one {
+            continue;
+        }
+        for i in knots.iter().filter(|i| i.at != to) {
+            if let Some(of) = moves.get_mut(i.curve) {
+                of.push((i.at, to));
+            }
+        }
+    }
+    for (s, moves) in family.iter_mut().zip(moves) {
+        if moves.is_empty() {
+            continue;
+        }
+        pay(2 * s.knots().len())?;
+        let mut next = moves.iter().peekable();
+        let mut knots = Vec::with_capacity(s.knots().len());
+        for (t, held) in s.knot_vector().breakpoints() {
+            let to = next.next_if(|m| m.0 == t).map_or(t, |m| m.1);
+            knots.extend(core::iter::repeat_n(to, held));
+        }
+        // the knots keep their order and how often each is held, so this is a curve again
+        let weights = s.weights().map(<[f64]>::to_vec);
+        if let Ok(moved) = KnotVector::new(s.degree(), knots)
+            .and_then(|kv| NurbsCurve::new(kv, s.points().to_vec(), weights))
+        {
+            **s = moved;
+        }
+    }
+    Ok(())
 }
 
 /// The knots strictly inside the domain with the largest multiplicity any curve has, in

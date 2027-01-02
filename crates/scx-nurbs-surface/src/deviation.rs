@@ -274,7 +274,6 @@ fn largest<const E: usize>(nets: &[&Net<[f64; E]>]) -> f64 {
 /// The cross-form bound of two surfaces of which one at least is rational (module docs);
 /// `None` where it cannot be taken (degrees past [`CROSS_MAX_DEGREE`], weights with no exact
 /// scaling, or a patch whose denominator is not proved positive), so the homogeneous bound is taken instead.
-#[allow(clippy::too_many_lines)]
 fn cross_gap<const D: usize>(
     a: &NurbsSurface<D>,
     b: &NurbsSurface<D>,

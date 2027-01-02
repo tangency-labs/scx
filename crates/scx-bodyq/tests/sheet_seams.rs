@@ -1,12 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! `sheet_seams` (research 74 §52): where separate single-face sheets meet and the order of
 //! contact proved along the seam, against constructions whose answers are closed forms.
-#![allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::too_many_lines,
-    clippy::float_cmp
-)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
 
 use std::f64::consts::{FRAC_PI_2, PI};
 

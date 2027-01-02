@@ -974,7 +974,7 @@ fn edge_box(
 /// close, as the same surface to within `tol`: each direction by as many times its own size as
 /// its shortest line of control points spans, end to end, of `reach`. `None` for another surface,
 /// a net closed both ways, or one whose rounding past its ends is not proved within `tol`.
-fn carried_on(body: &Brep, face: FaceId, reach: f64, tol: f64) -> Option<Surface> {
+pub(crate) fn carried_on(body: &Brep, face: FaceId, reach: f64, tol: f64) -> Option<Surface> {
     let Surface::Nurbs(n) = body.face(face)?.surface() else {
         return None;
     };

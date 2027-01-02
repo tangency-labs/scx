@@ -591,8 +591,9 @@ pub fn patch_on_face(
 /// pin's `crown_loop_sheet`, solidcore #34060, #37444). The sheet has to be flat: that is the
 /// caller's to see to, only its one face and one loop are counted. The dome is fitted so that its
 /// highest point comes to `crown` times the loop's size from the loop's plane, along the plane's
-/// normal (its largest component positive), and so that it keeps the loop's plane along the loop
-/// to `contact` (to the third order at most); both are what the fit aims at, not bounds. Where no
+/// normal (its largest component positive; of those within a billionth of the largest, relative,
+/// the first in the order x, y, z), and so that it keeps the loop's plane along the loop to
+/// `contact` (to the third order at most); both are what the fit aims at, not bounds. Where no
 /// dome is found the crowned height field is taken, which meets the loop in position only. The
 /// face is new, on the sheet's own edges, and faces the way the flat one did. A crown of 0 gives
 /// the sheet back as it is.
@@ -991,8 +992,11 @@ fn patch(
         (joined, changes, Vec::new(), Vec::new(), 0)
     };
     if let Host::Flat(sheet) = host {
+        let used = budget.used();
         for &fill in placed.iter().flat_map(|(_, _, p)| &p.faces) {
-            sheet.clear(body, (&result, fill), *cx.doc, &mut budget, cx.stop)?;
+            sheet
+                .clear(body, (&result, fill), *cx.doc, &mut budget, cx.stop)
+                .map_err(|e| at_item(e, last, used))?;
         }
     }
     // The caps' raises come first: they are made before the closing stitch's.

@@ -233,8 +233,7 @@ fn unpinned(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Level>, OffsetError> {
-    let thin = |cx: &mut Cx<'_>| thin_pins(body, opened, Length::from_mm(-wall), cx);
-    let thin = counted(budget, cx, thin, |_| None::<&Report<Offset>>)??;
+    let thin = thin_pins(body, opened, Length::from_mm(-wall), budget, cx)?;
     if thin.is_empty() {
         return Ok(None);
     }

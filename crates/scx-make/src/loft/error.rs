@@ -1133,6 +1133,7 @@ impl LoftError {
 }
 
 impl fmt::Display for LoftError {
+    #[expect(clippy::too_many_lines, reason = "one arm for each message")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(LoftRefusal::TooFewSections { count }) => {

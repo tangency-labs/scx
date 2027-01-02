@@ -249,17 +249,18 @@ fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
     let [alone, pinned] = bodies.each_ref().map(|b| refused(b, 3.0, None));
     assert_eq!(alone, pinned);
     assert_eq!(alone.unwrap_err().0, ErrorKind::Unsupported);
-    // The shell ends where all its steps together pass the budget (row `PF11994`): 654,644 units here.
+    // The shell ends where all its steps together pass the budget (row `PF11994`): it needs about 718,300 units
+    // here and 725,700 with the pin, some 29,000 and 36,000 of them for the pockets and pins read before it.
     for body in &bodies {
         let got = refused(body, 0.5, Some(200_000)).unwrap_err();
         assert_eq!(got, (ErrorKind::Exhausted, "offset_exhausted"));
-        assert_eq!(refused(body, 0.5, Some(700_000)), Ok(()));
+        assert_eq!(refused(body, 0.5, Some(730_000)), Ok(()));
     }
     // the budget of the reading, of a band's local edit and of its Boolean
     for (bodies, w, limit, name) in [
         (&bodies, 0.5, 1_000, "offset_exhausted"),
         (&bodies, 3.0, 400_000, "offset_local"),
-        (&long, 0.5, 225_000, "exhausted"),
+        (&long, 0.5, 365_000, "exhausted"),
     ] {
         for body in bodies {
             let got = refused(body, w, Some(limit)).unwrap_err();

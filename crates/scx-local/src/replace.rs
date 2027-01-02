@@ -132,6 +132,7 @@ impl scx_brep::Located for ReplaceRefusal {
             | Self::LoopsUnchecked { face }
             | Self::TurnedOver { face } => face.loci(),
             Self::ClosesBand { faces } => faces.loci(),
+            Self::GapEndsPart { faces: [a, b] } => [a.loci(), b.loci()].concat(),
             Self::GapDoesNotClose { faces, cause } => [faces.loci(), cause.loci()].concat(),
             Self::SeamPassed { vertex } => vertex.loci(),
             Self::EndsPassed { edge } => edge.loci(),
@@ -164,11 +165,13 @@ mod circle_cut_tests;
 mod closure_tests;
 pub(crate) mod cone_pair;
 mod continued;
+mod crevice_end;
 mod ear;
 mod ends_short;
 mod flip;
 mod grown;
 mod held_line;
+mod in_turn;
 mod joints;
 mod kept;
 pub(crate) mod left_corner;
@@ -181,6 +184,7 @@ mod oval;
 #[cfg(test)]
 mod parted_whole_tests;
 mod past_tangent;
+mod piece_back;
 mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
@@ -375,6 +379,13 @@ pub enum ReplaceRefusal {
     SeamPassed {
         /// The seam's end.
         vertex: VertexId,
+    },
+    /// Two faces in one plane on either side of a gap that a union closed, the tops of two bosses that
+    /// touch, would part: they share the short edge at the gap's end, and one alone would leave a step
+    /// there, which a replacement does not build yet. Moved together they go.
+    GapEndsPart {
+        /// The two faces, the one asked first.
+        faces: [FaceId; 2],
     },
     /// The new ends of an arc passed each other: the stretch of its rim between them is
     /// consumed, as where two notches grow into each other (PF1747, the pin's `Winds`). The
@@ -1886,6 +1897,10 @@ fn replace_core(
 }
 
 /// [`replace_core`] on `budget`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one replacement: the new surfaces, the edges and corners on them, and the faces put back"
+)]
 fn replace_once(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -3424,6 +3439,9 @@ pub(crate) struct Work<'a, 'b> {
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
+    /// The edges written the other way round for it ([`Work::inverted`]), read by
+    /// [`Work::turned_with_the_rest`].
+    pub(crate) inverted_edges: BTreeSet<EdgeId>,
     /// The extension distances a deletion's extended closure tries
     /// ([`crate::delete::Distances`]).
     pub(crate) distances: crate::delete::Distances,
@@ -4163,6 +4181,7 @@ impl<'a, 'b> Work<'a, 'b> {
             passing: false,
             stage: Stage::Final,
             cut: BTreeSet::new(),
+            inverted_edges: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         }
     }
@@ -4837,9 +4856,27 @@ impl Work<'_, '_> {
         for s in &steps {
             curves.insert(s.edge, NewCurve::Given(s.curve()?));
         }
-        let needs_box = changed
-            .iter()
-            .any(|e| !curves.contains_key(e) && !seams.contains(e) && !collapsed.contains(e))
+        // perf: a look at the surfaces of each touched edge's faces, and a section where both are one
+        // plane beside a common wall.
+        let mut crevice_ends: Vec<(EdgeId, crevice_end::CreviceEnd)> = Vec::new();
+        for &e in &touched {
+            if !curves.contains_key(&e) && !collapsed.contains(&e) {
+                match self.crevice_end(e)? {
+                    Some(end) if end.together => crevice_ends.push((e, end)),
+                    Some(end) => {
+                        let [a, b] = end.faces;
+                        let asked = self.new.contains_key(&a);
+                        let faces = if asked { [a, b] } else { [b, a] };
+                        return Err(ReplaceRefusal::GapEndsPart { faces }.into());
+                    }
+                    None => {}
+                }
+            }
+        }
+        let needs_box = !crevice_ends.is_empty()
+            || changed
+                .iter()
+                .any(|e| !curves.contains_key(e) && !seams.contains(e) && !collapsed.contains(e))
             || placing
                 .values()
                 .any(|p| matches!(p, Placing::Hit | Placing::Off(..)));
@@ -4849,6 +4886,11 @@ impl Work<'_, '_> {
             None
         };
         let boxed = |c: &Option<[Point3; 8]>| c.ok_or(LocalError::from(LocalDefect::NoBox));
+        // An edge at a closed crevice's end is the wall's section with the plane of its two faces.
+        for (e, end) in crevice_ends {
+            let c = self.edge_section(e, end.faces[0], end.wall, &boxed(&corners)?)?;
+            curves.insert(e, c);
+        }
         // The traced sections, by pair of faces.
         let mut traced: BTreeMap<[FaceId; 2], NewCurve> = BTreeMap::new();
         for &e in &changed {
@@ -5102,6 +5144,7 @@ impl Work<'_, '_> {
             self.on_own_branch(e, &new)?;
             edges.insert(e, new);
         }
+        self.turned_with_the_rest(&edges)?;
         self.turned_edges_stand(&edges)?;
         self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
@@ -6810,9 +6853,22 @@ impl Work<'_, '_> {
         self.doubted.clear();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
         // a seam laid again on its ball places nothing
-        let round: Vec<scx_brep::Edge<'_>> = vx.edges().filter(|e| !self.lifts(e.id())).collect();
-        for e in &round {
+        // nor does the edge at a closed crevice's end, whose two faces are one plane
+        let mut round: Vec<scx_brep::Edge<'_>> = Vec::new();
+        let mut twins: Vec<FaceId> = Vec::new();
+        for e in vx
+            .edges()
+            .filter(|e| !self.lifts(e.id()))
+            .collect::<Vec<_>>()
+        {
             faces.extend(self.around(e.id())?);
+            match self.crevice_end(e.id())? {
+                Some(end) => twins.push(end.faces[1]),
+                None => round.push(e),
+            }
+        }
+        for f in twins {
+            faces.remove(&f);
         }
         // Two hits as far from the old point as each other (a line cutting a circle either
         // side of its old tangent point) go to the round's side: the one nearer the vertices
@@ -8930,6 +8986,7 @@ impl Work<'_, '_> {
                     && (self.inverted(&faces, [v0, v1])
                         || self.stays_an_edge(e, &faces, [v0, v1])?)
                 {
+                    self.inverted_edges.insert(e);
                     curve = curve.reversed();
                     t0 = self
                         .feet

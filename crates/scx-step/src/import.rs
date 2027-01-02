@@ -258,8 +258,8 @@ pub enum BuildError {
     },
     /// An edge whose vertices are the same point of a curve that does not close, or two
     /// vertices at the same parameter of one: an edge of no length. Also a `POLY_LOOP` of
-    /// fewer than three points or with a side of no length, and a `FACE` whose polygons have no
-    /// area to give it a plane, or next to none.
+    /// fewer than three points or with a side thinner than the document's resolution, and a
+    /// `FACE` whose polygons have no area to give it a plane, or next to none.
     Degenerate {
         /// The `EDGE_CURVE` (or the `POLY_LOOP`, or the `FACE`).
         edge: u64,
@@ -1346,10 +1346,14 @@ pub enum Note {
     /// equal coordinates): it has no length in any document. Such an edge that goes with a face
     /// left out ([`Self::SliverDropped`]) is noted where another face's loop has it at another
     /// corner, or with an orientation that cannot be read: the file is wrong there.
+    ///
+    /// Also a side of a `POLY_LOOP` thinner than the document's resolution, whatever accuracy the
+    /// file states: its two points are one corner, under the lower entity number, in every face.
     EdgeCollapsed {
-        /// The `EDGE_CURVE`.
+        /// The `EDGE_CURVE`, or the first `POLY_LOOP` with the side.
         edge: u64,
-        /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one).
+        /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one), or
+        /// the side's two `CARTESIAN_POINT`s, the lower entity number first.
         vertices: [u64; 2],
     },
     /// With gaps closed: two vertices of a face within the allowance of each other cut a closed curve

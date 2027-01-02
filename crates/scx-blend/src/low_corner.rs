@@ -962,7 +962,6 @@ fn stood<K>(
 ///
 /// The blend of the column refused; [`InsertError::Crease`], or [`InsertError::KeptEdge`] where the
 /// feet are kept, where a step does not finish; the other picks' own refusal.
-#[expect(clippy::too_many_lines, reason = "one construction, step by step")]
 pub(crate) fn build(
     body: &Brep,
     asks: &[BlendAsk],

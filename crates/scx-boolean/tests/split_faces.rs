@@ -32,7 +32,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, Torus};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cone, cylinder};
 
 fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
     let x = if z[2].abs() > 0.5 {
@@ -1706,4 +1706,820 @@ fn sc_a_tool_that_misses_is_an_error() {
         "the top is missed"
     );
     same(&piece_areas(&done, top), &[200.0]);
+}
+
+// Cuts that cross where two sheets of one tool plane meet.
+
+/// The sine and cosine of `deg` degrees.
+fn sin_cos(deg: u32) -> (f64, f64) {
+    let a = f64::from(deg).to_radians();
+    (scx_num::fmath::sin(a), scx_num::fmath::cos(a))
+}
+
+/// The level sheets of `joint`: the plane `z = z0 + lean x` in three strips that meet edge to edge at
+/// y = -`joint` and y = `joint`, each a body of its own.
+fn strips(z0: f64, lean: f64, joint: f64, doc: Document) -> Vec<(Brep, Vec<FaceId>)> {
+    let at = |x: f64, y: f64| [x, y, z0 + lean * x];
+    [(-40.0, -joint), (-joint, joint), (joint, 40.0)]
+        .map(|(a, b)| {
+            let corners = [at(-40.0, a), at(40.0, a), at(40.0, b), at(-40.0, b)];
+            sheet(&[(&corners, [-lean, 0.0, 1.0])], doc)
+        })
+        .into()
+}
+
+/// The areas of `f`'s pieces on each side of the two planes (`o`, `n`), summed: [below both, above
+/// the first, above the second, above both]. A piece with edges on both sides of one is not cut.
+fn quarters(
+    done: &Done<scx_boolean::NoItems>,
+    f: FaceId,
+    planes: [([f64; 3], [f64; 3]); 2],
+) -> [f64; 4] {
+    let mut sums = [0.0; 4];
+    for p in pieces(done, f) {
+        let view = done.body.face(p).unwrap();
+        let mut at = 0;
+        for (i, (o, n)) in planes.into_iter().enumerate() {
+            let (o, n) = (Point3::new(o[0], o[1], o[2]), Vec3::new(n[0], n[1], n[2]));
+            let off: Vec<f64> = view
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .filter_map(|u| {
+                    let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                        return None;
+                    };
+                    Some((curve.clone(), *interval))
+                })
+                .flat_map(|(c, t)| {
+                    (0..=8)
+                        .map(move |k| c.point(t.min() + (t.max() - t.min()) * f64::from(k) / 8.0))
+                })
+                .map(|q| (q - o).dot(n) / n.length())
+                .collect();
+            let (lo, hi) = off
+                .iter()
+                .fold((0.0_f64, 0.0_f64), |(a, b), &d| (a.min(d), b.max(d)));
+            assert!(lo > -1e-6 || hi < 1e-6, "a piece runs from {lo} to {hi}");
+            if hi > -lo {
+                at += 1 << i;
+            }
+        }
+        sums[at] += area(&done.body, p);
+    }
+    sums
+}
+
+/// `f` of `body` cut by the strips of `z = z0 + lean x` meeting at y = +-`joint` and by the plane
+/// (`o`, `n`), the strips first, last, and the plane whole in their place: the same pieces each way, with
+/// the areas `want` in [`quarters`]' order.
+fn crossed_at_joints(
+    (body, f): (&Brep, FaceId),
+    (z0, lean, joint): (f64, f64, f64),
+    (o, n): ([f64; 3], [f64; 3]),
+    want: [f64; 4],
+    doc: Document,
+) {
+    let level = ([0.0, 0.0, z0], [-lean, 0.0, 1.0]);
+    let (whole, through) = (plane(level.0, level.1), plane(o, n));
+    let parts = strips(z0, lean, joint, doc);
+    let sheets = || {
+        parts.iter().map(|(sheet, faces)| Tool::Sheet {
+            sheet,
+            facing: faces[0],
+        })
+    };
+    let first: Vec<_> = sheets().chain([Tool::Surface(&through)]).collect();
+    let last: Vec<_> = [Tool::Surface(&through)]
+        .into_iter()
+        .chain(sheets())
+        .collect();
+    let alone = cut(
+        body,
+        &[f],
+        &[Tool::Surface(&whole), Tool::Surface(&through)],
+    )
+    .unwrap();
+    let count = pieces(&alone, f).len();
+    for (name, done) in [
+        ("whole", alone),
+        ("first", cut(body, &[f], &first).unwrap()),
+        ("last", cut(body, &[f], &last).unwrap()),
+    ] {
+        assert_eq!(pieces(&done, f).len(), count, "{name}, joint {joint}");
+        for (got, want) in quarters(&done, f, [level, (o, n)]).iter().zip(want) {
+            assert!(
+                (got - want).abs() <= 1e-6 * want.max(1.0),
+                "{name}, joint {joint}: {got}, want {want}"
+            );
+        }
+        if body.regions().any(scx_brep::Region::is_solid) {
+            close(volume(&done.body), volume(body));
+            run(|cx| scx_check::contract(&done.body, cx, scx_check::Contacts::Refused))
+                .unwrap_or_else(|e| panic!("{name}, joint {joint}: {e:?}"));
+        }
+    }
+}
+
+/// A rod of radius 10, 20 high, by z = 5 in strips and the plane through its axis and the strips' joint at
+/// (10 cos a, -10 sin a): half the turn on each side, 10 pi long, 5 below and 15 above.
+#[test]
+fn a_rod_crossed_where_level_sheets_meet() {
+    let doc = Document::default();
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0]);
+    let (r, h) = (Length::from_mm(10.0), Length::from_mm(20.0));
+    let body = cylinder(&up, r, h, &doc).unwrap().body;
+    let f = curved_faces(&body)[0];
+    let (low, high) = (50.0 * PI, 150.0 * PI);
+    for k in 1..=80 {
+        let (sin, cos) = sin_cos(k);
+        let n = [10.0 * sin, 10.0 * cos, 0.0];
+        let by = ([0.0; 3], n);
+        crossed_at_joints(
+            (&body, f),
+            (5.0, 0.0, 10.0 * sin),
+            by,
+            [low, high, low, high],
+            doc,
+        );
+    }
+}
+
+/// The same rod by z = 10 + 0.3 x in strips, whose cuts are arcs of an ellipse. Above the axis plane's side
+/// that `n` names, the height below the cut, 10 + 3 cos t, adds up to 100 pi + 60 sin a over the half turn.
+#[test]
+fn a_rod_crossed_where_leaning_sheets_meet() {
+    let doc = Document::default();
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0]);
+    let (r, h) = (Length::from_mm(10.0), Length::from_mm(20.0));
+    let body = cylinder(&up, r, h, &doc).unwrap().body;
+    let f = curved_faces(&body)[0];
+    for k in 1..=80 {
+        let (sin, cos) = sin_cos(k);
+        let by = ([0.0; 3], [sin, cos, 0.0]);
+        let (more, less) = (100.0 * PI + 60.0 * sin, 100.0 * PI - 60.0 * sin);
+        crossed_at_joints(
+            (&body, f),
+            (10.0, 0.3, 10.0 * sin),
+            by,
+            [less, more, more, less],
+            doc,
+        );
+    }
+}
+
+/// The rod with its seam through the joint (10 cos a, -10 sin a), by z = 10 in strips and a plane that
+/// leans up by one half square to that ruling: between the two over half a turn, 0.5 * 2 r^2 = 100.
+#[test]
+fn a_rod_crossed_on_its_seam_where_level_sheets_meet() {
+    let doc = Document::default();
+    for k in 1..=80 {
+        let (sin, cos) = sin_cos(k);
+        let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(cos, -sin, 0.0)).unwrap();
+        let (r, h) = (Length::from_mm(10.0), Length::from_mm(20.0));
+        let body = cylinder(&up, r, h, &doc).unwrap().body;
+        let f = curved_faces(&body)[0];
+        let by = ([0.0, 0.0, 10.0], [-0.5 * sin, -0.5 * cos, 1.0]);
+        let rest = 200.0 * PI - 100.0;
+        crossed_at_joints(
+            (&body, f),
+            (10.0, 0.0, 10.0 * sin),
+            by,
+            [rest, 100.0, 100.0, rest],
+            doc,
+        );
+    }
+}
+
+/// A cone from radius 10 at z = 0 to 4 at z = 12, by z = 6 (radius 7) in strips and a plane through its axis.
+/// Half the turn of a band from radius a to b is pi (a + b) s / 2, s = sqrt 45 its slant height.
+#[test]
+fn a_cone_crossed_where_level_sheets_meet() {
+    let doc = Document::default();
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0]);
+    let [r0, r1, h] = [10.0, 4.0, 12.0].map(Length::from_mm);
+    let body = cone(&up, [r0, r1], h, &doc).unwrap().body;
+    let f = curved_faces(&body)[0];
+    let s = 45.0_f64.sqrt();
+    let (low, high) = (8.5 * PI * s, 5.5 * PI * s);
+    for k in 1..=80 {
+        let (sin, cos) = sin_cos(k);
+        let by = ([0.0; 3], [sin, cos, 0.0]);
+        crossed_at_joints(
+            (&body, f),
+            (6.0, 0.0, 7.0 * sin),
+            by,
+            [low, high, low, high],
+            doc,
+        );
+    }
+}
+
+/// A ball of radius 5 by z = 1.4 (a circle of radius 4.8) in strips and an upright plane through their joint
+/// at a distance d from the centre. The part past both planes, h and d from the centre, is by Gauss and Bonnet
+/// r^2 (2 pi - 2 acos(-h d / (a b))) - r (2 h acos(d / a) + 2 d acos(h / b)), a and b the radii of the circles.
+#[test]
+fn a_ball_crossed_where_level_sheets_meet() {
+    let doc = Document::default();
+    let (body, f) = solid_ball(doc);
+    let (r, h, a) = (5.0_f64, 1.4_f64, 4.8_f64);
+    for k in 1..=80 {
+        let (sin, cos) = sin_cos(k);
+        let (x, y) = (a * cos, -a * sin);
+        let n = [0.6, 0.8, 0.0];
+        let d = n[0] * x + n[1] * y;
+        let b = (r * r - d * d).sqrt();
+        let both = r * r * (2.0 * PI - 2.0 * scx_num::fmath::acos(-h * d / (a * b)))
+            - r * (2.0 * h * scx_num::fmath::acos(d / a) + 2.0 * d * scx_num::fmath::acos(h / b));
+        let cap = |d: f64| 2.0 * PI * r * (r - d);
+        let want = [
+            4.0 * PI * r * r - cap(h) - cap(d) + both,
+            cap(h) - both,
+            cap(d) - both,
+            both,
+        ];
+        crossed_at_joints((&body, f), (h, 0.0, a * sin), ([x, y, h], n), want, doc);
+    }
+}
+
+/// The rod's wall as a spline sheet, by the rod's own tools: the same pieces.
+#[test]
+fn a_spline_rod_crossed_where_level_sheets_meet() {
+    let doc = Document::default();
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0]);
+    let (r, h) = (Length::from_mm(10.0), Length::from_mm(20.0));
+    let rod = cylinder(&up, r, h, &doc).unwrap().body;
+    let view = rod.face(curved_faces(&rod)[0]).unwrap();
+    let Surface::Cylinder(wall) = view.surface() else {
+        panic!("a cylinder")
+    };
+    let net = wall.to_nurbs(&view.uv_box().unwrap()).unwrap();
+    let on = Surface::Nurbs(std::sync::Arc::new(net.clone()));
+    let loops = scx_brep::iso_face::box_loops(&net.domain()).unwrap();
+    let mut budget = Budget::unlimited();
+    let body = scx_brep::iso_face::iso_sheet(&on, &net, loops, true, &mut budget, doc);
+    let body = body.unwrap().0;
+    let f = all_faces(&body)[0];
+    let (low, high) = (50.0 * PI, 150.0 * PI);
+    for k in (2..=80).step_by(6) {
+        let (sin, cos) = sin_cos(k);
+        let by = ([0.0; 3], [sin, cos, 0.0]);
+        let want = [low, high, low, high];
+        crossed_at_joints((&body, f), (5.0, 0.0, 10.0 * sin), by, want, doc);
+    }
+}
+
+// Spline cuts that leave a plane's cut and come back to it.
+
+/// The upright cubic patch over z in -5..15 whose level sections have the poles (`x`, `y`).
+fn upright_cubic(x: [f64; 4], y: [f64; 4]) -> Surface {
+    let along = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let up = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+    let net = x
+        .into_iter()
+        .zip(y)
+        .flat_map(|(x, y)| [[x, y, -5.0], [x, y, 15.0]]);
+    let net = scx_nurbs_surface::Net::new(4, 2, net.collect()).unwrap();
+    Surface::Nurbs(std::sync::Arc::new(
+        scx_nurbs_surface::NurbsSurface::new(along.unwrap(), up.unwrap(), net, None).unwrap(),
+    ))
+}
+
+/// The top, 3 by 10, of a block cut by the upright sheet `tool`, whose cut runs across it from beside y = 0,
+/// and by y = 0 from x = `from` on: pieces of `areas` to `within`, whichever comes first.
+fn beside_a_plane(
+    name: &str,
+    tool: &Surface,
+    from: f64,
+    (areas, within): (&[f64], f64),
+    doc: Document,
+) {
+    let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
+    let top = face_at(&body, 2, 10.0);
+    let side = [
+        [from, 0.0, -5.0],
+        [4.0, 0.0, -5.0],
+        [4.0, 0.0, 15.0],
+        [from, 0.0, 15.0],
+    ];
+    let (strip, sf) = sheet(&[(&side, [0.0, -1.0, 0.0])], doc);
+    let flat = Tool::Sheet {
+        sheet: &strip,
+        facing: sf[0],
+    };
+    for tools in [[Tool::Surface(tool), flat], [flat, Tool::Surface(tool)]] {
+        let done = cut(&body, &[top], &tools).unwrap();
+        covers(&body, &[top], &done);
+        let got = piece_areas(&done, top);
+        assert_eq!(got.len(), areas.len(), "{name} from {from}: {got:?}");
+        for (g, w) in got.iter().zip(want(&mut areas.to_vec())) {
+            assert!((g - w).abs() < within, "{name} from {from}: {got:?}, {w}");
+        }
+        close(volume(&done.body), 300.0);
+        run(|cx| scx_check::contract(&done.body, cx, scx_check::Contacts::Refused))
+            .unwrap_or_else(|e| panic!("{name} from {from}: {e:?}"));
+    }
+}
+
+/// The area between the cubic of the heights `y` over x = 3 t and y = 0 from t = 0 to where it crosses that, as
+/// Newton finds from `t`; the area from there to t = 1, below; and the crossing.
+fn arch(y: [f64; 4], mut t: f64) -> [f64; 3] {
+    let [a, b, c, d] = y;
+    let k = [
+        a,
+        3.0 * (b - a),
+        3.0 * (c - 2.0 * b + a),
+        d - 3.0 * c + 3.0 * b - a,
+    ];
+    for _ in 0..60 {
+        let height = k[0] + t * (k[1] + t * (k[2] + t * k[3]));
+        t -= height / (k[1] + t * (2.0 * k[2] + t * 3.0 * k[3]));
+    }
+    assert!(t > 0.0 && t < 1.0, "{t}");
+    let under = |t: f64| 3.0 * t * (k[0] + t * (k[1] / 2.0 + t * (k[2] / 3.0 + t * k[3] / 4.0)));
+    [under(t), under(t) - under(1.0), t]
+}
+
+/// A spline cut that starts beside a plane's cut, on the block's side, rises and comes down through it: the
+/// crossing parts both, in either sense of the spline, and where the plane's cut starts past the spline's start
+/// too. The second is under 1e-5 off halfway to the crossing and over it before that, and so is the third, which
+/// ends 1.2e-5 below.
+#[test]
+fn a_spline_that_starts_beside_a_plane_s_cut_and_crosses_it_parts_both() {
+    let doc = Document::default();
+    for (name, y, near) in [
+        ("high", [0.9e-5, 1.0, 0.0, -2.0], 0.5),
+        ("low", [0.9e-5, 1.023e-4, 1.956e-4, -2.0], 0.02),
+        ("hair", [0.9e-5, 2e-5, -1.9e-5, -1.2e-5], 0.5),
+    ] {
+        let [above, below, t] = arch(y, near);
+        let [y0, y1, y2, y3] = y;
+        for tool in [
+            upright_cubic([0.0, 1.0, 2.0, 3.0], y),
+            upright_cubic([3.0, 2.0, 1.0, 0.0], [y3, y2, y1, y0]),
+        ] {
+            let whole = [above, below, 15.0 - above, 15.0 - below];
+            beside_a_plane(name, &tool, -1.0, (&whole, 1e-9), doc);
+            let part = [below, 15.0 + above - below, 15.0 - above];
+            beside_a_plane(name, &tool, 1.5 * t, (&part, 1e-9), doc);
+        }
+    }
+}
+
+/// A cut that starts beside a plane's cut, on the block's side, and stays within 1e-5 of it until it has crossed
+/// it shares that stretch with it, one edge, and no piece lies between the two: splines that start level, that
+/// fall and that rise by less than that first, and arcs of a circle about a point straight below their start and
+/// half a unit beside that. One that stays so to its end is the plane's cut.
+#[test]
+fn a_cut_that_runs_along_a_plane_s_until_it_crosses_it_shares_an_edge_with_it() {
+    let doc = Document::default();
+    for (name, y) in [
+        ("level", [0.5e-5, 0.5e-5, 0.5e-5, -2.0]),
+        ("falling", [0.5e-5, 0.0, 0.0, -2.0]),
+        ("rising", [0.5e-5, 1e-4, 1e-4, -2.0]),
+        ("steep", [0.5e-5, -0.5, -1.0, -2.0]),
+    ] {
+        let [_, below, _] = arch(y, 0.02);
+        let [y0, y1, y2, y3] = y;
+        for tool in [
+            upright_cubic([0.0, 1.0, 2.0, 3.0], y),
+            upright_cubic([3.0, 2.0, 1.0, 0.0], [y3, y2, y1, y0]),
+        ] {
+            let areas = [below, 15.0 - below, 15.0];
+            beside_a_plane(name, &tool, -1.0, (&areas, 1e-6), doc);
+        }
+    }
+    // Poles 1.2e-5 off, the cut itself no more than 9e-6: all of it is the plane's.
+    let tool = upright_cubic([0.0, 1.0, 2.0, 3.0], [0.0, 1.2e-5, 1.2e-5, 0.0]);
+    beside_a_plane("bow", &tool, -1.0, (&[15.0, 15.0], 1e-4), doc);
+    for beside in [0.0_f64, 0.5] {
+        let low = 0.5e-5 - (25.0 - beside * beside).sqrt();
+        // Under the circle about (0, `low`) between two places of x.
+        let sector =
+            |x: f64| 0.5 * (x * (25.0 - x * x).sqrt() + 25.0 * scx_num::fmath::asin(x / 5.0));
+        let (from, to) = ((25.0 - low * low).sqrt(), 3.0 + beside);
+        let below = -(low * (to - from) + sector(to) - sector(from));
+        let areas = [below, 15.0 - below, 15.0];
+        let tool = upright(-beside, low, 5.0);
+        beside_a_plane("arc", &tool, -1.0, (&areas, 1e-6), doc);
+    }
+}
+
+// Tools that lean on the face: near the tool is not near its cut.
+
+/// The plane through the top's line y = 0 (z = 10) that leans on the top by `lean`, moved by `to` and turned a
+/// quarter turn about the z axis where `turned`; its normal the other way where `back`.
+fn leaning_plane(lean: f64, turned: bool, back: bool, to: [f64; 3]) -> Surface {
+    let way = if back { -1.0 } else { 1.0 };
+    // Upright from 1e6 on.
+    let (lean, up) = if lean > 1e6 { (1.0, 0.0) } else { (lean, 1.0) };
+    let n = if turned {
+        [-lean, 0.0, up]
+    } else {
+        [0.0, lean, up]
+    };
+    plane([to[0], to[1], to[2] + 10.0], n.map(|x| way * x))
+}
+
+/// `tools` on the top, 3 by 10, of the block, moved by `to` and turned as [`leaning_plane`], in both orders: pieces
+/// of `areas` to `within`.
+fn leaning_on_the_top(
+    name: &str,
+    tools: [&Surface; 2],
+    (turned, to): (bool, [f64; 3]),
+    (areas, within): (&[f64], f64),
+    doc: Document,
+) {
+    let [lo, hi] = if turned {
+        [[-5.0, 0.0, 0.0], [5.0, 3.0, 10.0]]
+    } else {
+        [[0.0, -5.0, 0.0], [3.0, 5.0, 10.0]]
+    };
+    let at = |p: [f64; 3]| [p[0] + to[0], p[1] + to[1], p[2] + to[2]];
+    let body = cuboid(at(lo), at(hi), doc);
+    let top = face_at(&body, 2, 10.0 + to[2]);
+    for [a, b] in [tools, [tools[1], tools[0]]] {
+        let done = cut(&body, &[top], &[Tool::Surface(a), Tool::Surface(b)])
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let got = piece_areas(&done, top);
+        assert_eq!(got.len(), areas.len(), "{name}: {got:?}");
+        for (g, w) in got.iter().zip(want(&mut areas.to_vec())) {
+            assert!((g - w).abs() < within, "{name}: {got:?}, {w}");
+        }
+        run(|cx| scx_check::contract(&done.body, cx, scx_check::Contacts::Refused))
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+}
+
+/// [`upright_cubic`] with x = 3 t and the heights `y`, run back where `back`, turned and moved as [`leaning_plane`].
+fn placed_cubic(y: [f64; 4], turned: bool, back: bool, to: [f64; 3]) -> Surface {
+    let mut net: Vec<[f64; 2]> = [0.0, 1.0, 2.0, 3.0]
+        .into_iter()
+        .zip(y)
+        .map(|(x, y)| if turned { [-y, x] } else { [x, y] })
+        .collect();
+    if back {
+        net.reverse();
+    }
+    let of = |i: usize| -> [f64; 4] { core::array::from_fn(|k| net[k][i] + to[i]) };
+    upright_cubic(of(0), of(1))
+}
+
+/// A cubic that starts along the line y = 0, rises 5.4e-4 from it, crosses it at t = 48/55 and ends 7e-4 below,
+/// against planes through that line that lean on the top so that all of the cubic is within 7e-6 of them: four
+/// pieces, as against the upright plane, in either order, either sense of both, on either axis, here and far off.
+#[test]
+fn a_cut_beside_a_leaning_plane_still_crosses_its_cut() {
+    let doc = Document::default();
+    for (turned, scale, lean) in [(false, 1.0, 0.01), (true, 1.0, 0.01), (true, 100.0, 1e-4)] {
+        let y = [0.0, 0.0, 0.0016 * scale, -0.0007 * scale];
+        let [above, below, t] = arch(y, 0.9);
+        assert!((t - 48.0 / 55.0).abs() < 1e-12);
+        let areas = [above, below, 15.0 - above, 15.0 - below];
+        for to in [[0.0; 3], [1e5, 1e5, 0.0]] {
+            for (back, down) in [(false, false), (true, false), (false, true), (true, true)] {
+                let cubic = placed_cubic(y, turned, back, to);
+                for lean in [lean, 1e9] {
+                    let plane = leaning_plane(lean, turned, down, to);
+                    let name = format!("{turned} {scale} {to:?} {back} {down} {lean}");
+                    leaning_on_the_top(&name, [&cubic, &plane], (turned, to), (&areas, 1e-8), doc);
+                }
+            }
+        }
+    }
+}
+
+/// A cubic that stands 1.013e-5 off the line y = 0 at its two peaks and less at its quarters and its middle is not
+/// that line; one that stands 9.9e-6 off at the most is, and both are one edge. Against planes that lean by
+/// a half and by 0.01, and the upright one.
+#[test]
+fn a_cut_is_a_leaning_plane_s_only_where_its_peaks_are_near_too() {
+    let doc = Document::default();
+    for lean in [0.5, 0.01, 1e9] {
+        for back in [false, true] {
+            // y = 3 p t (1 - t) (1 - 2 t), and each lobe is 9 p / 32.
+            let p = 3.51e-5;
+            let plane = leaning_plane(lean, false, back, [0.0; 3]);
+            let far = placed_cubic([0.0, p, -p, 0.0], false, back, [0.0; 3]);
+            let lobe = 9.0 * p / 32.0;
+            let areas = [lobe, lobe, 15.0 - lobe, 15.0 - lobe];
+            let at = (false, [0.0; 3]);
+            leaning_on_the_top("far", [&far, &plane], at, (&areas, 1e-9), doc);
+            let p = 3.42e-5;
+            let near = placed_cubic([0.0, p, -p, 0.0], false, back, [0.0; 3]);
+            leaning_on_the_top("near", [&near, &plane], at, (&[15.0, 15.0], 1e-4), doc);
+            // Poles 1.2e-5 off, 9e-6 at the most.
+            let bow = placed_cubic([0.0, 1.2e-5, 1.2e-5, 0.0], false, back, [0.0; 3]);
+            leaning_on_the_top("bow", [&bow, &plane], at, (&[15.0, 15.0], 1e-4), doc);
+        }
+    }
+}
+
+/// Curved sheets whose cut is the line y = 0 and that lean on the top there by `lean`: a rod along x, and a spline
+/// sheet with a parabola's section. Their second cut is past the block.
+fn leaning_sheets(lean: f64) -> [Surface; 2] {
+    let r = 10.0 / lean;
+    let size = (1.0 + lean * lean).sqrt();
+    let axis = [0.0, -r * lean / size, 10.0 - r / size];
+    let x = Frame::new(Point3::from(axis), Vec3::X, Vec3::Y).unwrap();
+    let rod = scx_surface::Cylinder::new(x, Length::from_mm(r), Sense::Forward).unwrap();
+    let across = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let along = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+    // z = 10 - lean (y + y^2 / 10) over y = -6 to 6.
+    let z = |s: f64, t: f64| 10.0 - lean * (0.5 * (s + t) + s * t / 10.0);
+    let net = [(-6.0, -6.0), (-6.0, 6.0), (6.0, 6.0)];
+    let net = net.into_iter().flat_map(|(s, t)| {
+        let y = 0.5 * (s + t);
+        [[-1.0, y, z(s, t)], [4.0, y, z(s, t)]]
+    });
+    let net = scx_nurbs_surface::Net::new(3, 2, net.collect()).unwrap();
+    let sheet = scx_nurbs_surface::NurbsSurface::new(across.unwrap(), along.unwrap(), net, None);
+    [
+        Surface::Cylinder(rod),
+        Surface::Nurbs(std::sync::Arc::new(sheet.unwrap())),
+    ]
+}
+
+/// The same cubic against a rod and a spline sheet that lean on the top by 0.01; and the cut of a ball, a circle
+/// of radius 100 that crosses y = 0 at x = 1 and x = 2, against the plane, the rod and the spline sheet.
+#[test]
+fn a_cut_beside_a_leaning_rod_or_sheet_still_crosses_its_cut() {
+    let doc = Document::default();
+    let y = [0.0, 0.0, 0.0016, -0.0007];
+    let [above, below, _] = arch(y, 0.9);
+    let areas = [above, below, 15.0 - above, 15.0 - below];
+    let at = (false, [0.0; 3]);
+    let [rod, sheet] = leaning_sheets(0.01);
+    for (name, tool) in [("rod", &rod), ("sheet", &sheet)] {
+        for back in [false, true] {
+            let cubic = placed_cubic(y, false, back, [0.0; 3]);
+            leaning_on_the_top(name, [&cubic, tool], at, (&areas, 1e-8), doc);
+        }
+    }
+    // The circle about (1.5, h), h^2 = 100^2 - 0.5^2: y = h - sqrt(100^2 - (x - 1.5)^2).
+    let h = (1e4_f64 - 0.25).sqrt();
+    let under =
+        |x: f64| h * x - 0.5 * (x * (1e4 - x * x).sqrt() + 1e4 * scx_num::fmath::asin(x / 100.0));
+    let side = under(1.5) - under(0.5);
+    let lobe = -2.0 * under(0.5);
+    let areas = [side, side, lobe, 15.0 - 2.0 * side, 15.0 - lobe];
+    let round = ball([1.5, h, 10.0], 100.0);
+    let [rod, sheet] = leaning_sheets(0.001);
+    let plane = leaning_plane(0.001, false, false, [0.0; 3]);
+    let upright = leaning_plane(1e9, false, false, [0.0; 3]);
+    for (name, tool) in [
+        ("ball, plane", &plane),
+        ("ball, upright", &upright),
+        ("ball, rod", &rod),
+        ("ball, sheet", &sheet),
+    ] {
+        leaning_on_the_top(name, [&round, tool], at, (&areas, 1e-8), doc);
+    }
+}
+
+/// A finite sheet that leans on the top by 0.01, its cut y = 0 from x = `from` on: the cubic is beside its plane all
+/// along and its cut only from there. Three pieces.
+#[test]
+fn a_leaning_sheet_s_cut_ends_where_the_sheet_does() {
+    let doc = Document::default();
+    let y = [0.0, 0.0, 0.0016, -0.0007];
+    let [above, below, _] = arch(y, 0.9);
+    let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
+    let top = face_at(&body, 2, 10.0);
+    for from in [0.5, 1.0, 2.0] {
+        let side = [
+            [from, 1.0, 9.99],
+            [4.0, 1.0, 9.99],
+            [4.0, -1.0, 10.01],
+            [from, -1.0, 10.01],
+        ];
+        let n = (1.0_f64 + 1e-4).sqrt();
+        let (strip, sf) = sheet(&[(&side, [0.0, -0.01 / n, -1.0 / n])], doc);
+        let flat = Tool::Sheet {
+            sheet: &strip,
+            facing: sf[0],
+        };
+        for back in [false, true] {
+            let cubic = placed_cubic(y, false, back, [0.0; 3]);
+            for tools in [[Tool::Surface(&cubic), flat], [flat, Tool::Surface(&cubic)]] {
+                let done = cut(&body, &[top], &tools).unwrap();
+                covers(&body, &[top], &done);
+                let got = piece_areas(&done, top);
+                let mut areas = [below, 15.0 + above - below, 15.0 - above];
+                assert_eq!(got.len(), 3, "{from}: {got:?}");
+                for (g, w) in got.iter().zip(want(&mut areas)) {
+                    assert!((g - w).abs() < 1e-8, "{from}: {got:?}, {w}");
+                }
+            }
+        }
+    }
+}
+
+/// A rod's side by two planes near its tangent plane, x = 4.999 and x = 4.999 + 2e-6 z: each cut lies within 1e-5
+/// of the other plane, and up to 5e-4 from the other cut, which it crosses at z = 0. Six pieces, one of
+/// them in two by the seam, wherever that is.
+#[test]
+fn cuts_of_planes_that_lean_on_a_rod_still_cross() {
+    let doc = Document::default();
+    let (d, e) = (4.999, 2e-6);
+    let plane = |e: f64| Surface::Plane(Plane::new(frame([d, 0.0, 0.0], [1.0, 0.0, -e])));
+    let [straight, tilted] = [plane(0.0), plane(e)];
+    // Half the angle each cuts off, and the area between the two from z = 0 up or down.
+    let half = |z: f64| scx_num::fmath::acos((d + e * z) / 5.0);
+    let between = |way: f64| {
+        let n = 200;
+        let w = |i: usize| {
+            if i == 0 || i == n {
+                1.0
+            } else {
+                f64::from(2 + 2 * (i as u32 % 2))
+            }
+        };
+        let f = |i: usize| (half(way * 5.0 * i as f64 / n as f64) - half(0.0)).abs();
+        5.0 * (0..=n).map(|i| w(i) * f(i)).sum::<f64>() * 5.0 / n as f64 / 3.0
+    };
+    let (up, down) = (between(1.0), between(-1.0));
+    let inner = 2.0 * 50.0 * half(0.0);
+    let (inner, outer) = (inner - 2.0 * up, 100.0 * PI - inner - 2.0 * down);
+    for seam in [0.0_f64, 0.6131, PI / 2.0, PI] {
+        let x = Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0);
+        let axis = Frame::new(Point3::new(0.0, 0.0, -5.0), Vec3::Z, x).unwrap();
+        let (r, h) = (Length::from_mm(5.0), Length::from_mm(10.0));
+        let body = cylinder(&axis, r, h, &doc).unwrap().body;
+        let side = curved_faces(&body)[0];
+        // The seam parts the piece it runs through, its side's share of it a wall 10 high less half of what
+        // lies within.
+        let mut areas = vec![up, up, down, down];
+        areas.extend(if seam == 0.0 {
+            vec![0.5 * inner, 0.5 * inner, outer]
+        } else {
+            let part = 50.0 * seam - 0.5 * inner - down - up;
+            vec![inner, part, outer - part]
+        });
+        for tools in [[&straight, &tilted], [&tilted, &straight]] {
+            let done = cut(&body, &[side], &tools.map(Tool::Surface)).unwrap();
+            covers(&body, &[side], &done);
+            let got = piece_areas(&done, side);
+            assert_eq!(got.len(), areas.len(), "{seam}: {got:?}");
+            for (g, w) in got.iter().zip(want(&mut areas.clone())) {
+                assert!((g - w).abs() < 1e-7, "{seam}: {got:?}, {w}");
+            }
+        }
+    }
+}
+
+/// Cuts that leave one point of the block's side and are 2.7e-5 apart at the far one: three pieces or a refusal
+/// by name, never the face with a cut missing. The cubics are beside the line y = 0 at their start, and the second
+/// crosses it and comes back to its end.
+#[test]
+fn a_cut_is_never_left_out_without_a_word() {
+    let doc = Document::default();
+    let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
+    let top = face_at(&body, 2, 10.0);
+    for y in [
+        [3.6e-6, 1.2e-6, 8.9e-6, 2.66e-5],
+        [-1.6e-4, -1.7e-4, 1.3e-5, 0.0],
+    ] {
+        for lean in [0.01, 1e9] {
+            for back in [false, true] {
+                let cubic = placed_cubic(y, false, back, [0.0; 3]);
+                let flat = leaning_plane(lean, false, back, [0.0; 3]);
+                for tools in [[&cubic, &flat], [&flat, &cubic]] {
+                    match cut(&body, &[top], &tools.map(Tool::Surface)) {
+                        Ok(done) => assert_eq!(piece_areas(&done, top).len(), 3, "{y:?} {lean}"),
+                        Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::Split(
+                            scx_boolean::SplitUnsupported::Crossing { tools, face },
+                        ))) => assert_eq!((tools, face), ([0, 1], top)),
+                        Err(e) => panic!("{y:?} {lean}: {e:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Sheets of two tools that run from a hole to the plate's side: cuts that join the hole's rim to the outline
+/// bound one piece on both sides until the second is there. One sheet alone parts nothing.
+#[test]
+fn sheets_from_a_hole_to_the_side_part_the_face_together() {
+    let doc = Document::default();
+    let plate = cuboid([-10.0, -10.0, 0.0], [10.0, 10.0, 10.0], doc);
+    let pin = cylinder(
+        &frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        Length::from_mm(12.0),
+        &doc,
+    );
+    let pin = pin.unwrap().body;
+    let b = run(|cx| scx_boolean::boolean(&plate, &pin, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top = face_at(&b, 2, 10.0);
+    let along_x = [
+        [1.0, 0.0, -5.0],
+        [12.0, 0.0, -5.0],
+        [12.0, 0.0, 15.0],
+        [1.0, 0.0, 15.0],
+    ];
+    let along_y = [
+        [0.0, 1.0, -5.0],
+        [0.0, 12.0, -5.0],
+        [0.0, 12.0, 15.0],
+        [0.0, 1.0, 15.0],
+    ];
+    let (x, xf) = sheet(&[(&along_x, [0.0, -1.0, 0.0])], doc);
+    let (y, yf) = sheet(&[(&along_y, [1.0, 0.0, 0.0])], doc);
+    let x = Tool::Sheet {
+        sheet: &x,
+        facing: xf[0],
+    };
+    let y = Tool::Sheet {
+        sheet: &y,
+        facing: yf[0],
+    };
+    let whole = 400.0 - 25.0 * PI;
+    for tools in [[x, y], [y, x]] {
+        let done = cut(&b, &[top], &tools).unwrap();
+        covers(&b, &[top], &done);
+        same(&piece_areas(&done, top), &[0.25 * whole, 0.75 * whole]);
+    }
+}
+
+/// A spline cut from the side on that is y = 0 from x = `d` on, with a flat sheet's cut of that line from `d`. Before
+/// it the spline stays within 1e-5 of the sheet's start, level or out by 5.8e-6 and back: the block's top and a rod's
+/// side are parted once, in either order, by one edge of both. Where it runs out by 2.9e-4 there, to one side
+/// and back to the other in less than 1e-5 of x, it is not the sheet's cut: what lies between is too thin to
+/// keep, so the two pieces by hand or a refusal by name, and no other count. So where it runs out by 9.5e-6,
+/// within 1e-5 of its own start and not of the sheet. Either order gives the same of the two.
+#[test]
+fn a_hairpin_before_a_sheets_cut_parts_the_face_once() {
+    let doc = Document::default();
+    let n = [0.0, -1.0, 0.0];
+    let body = cuboid([0.0, -5.0, 0.0], [3.0, 5.0, 10.0], doc);
+    let top = (face_at(&body, 2, 10.0), body, [15.0, 15.0]);
+    let on_x = |turn: f64| {
+        let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
+        let f = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::new(0.0, s, c)).unwrap();
+        let b = cylinder(&f, Length::from_mm(10.0), Length::from_mm(3.0), &doc);
+        let b = b.unwrap().body;
+        // From the seam to the line, and the rest of the rod's side.
+        (
+            curved_faces(&b)[0],
+            b,
+            [30.0 * turn, 60.0 * PI - 30.0 * turn],
+        )
+    };
+    for (name, (face, body, areas)) in [
+        ("top", top),
+        ("rod", on_x(PI / 2.0)),
+        ("seam", on_x(0.6131)),
+    ] {
+        let there_and_back = |d: f64, h: f64| (d, h, [[d / 3.0, h], [2.0 * d / 3.0, -h]], 2.0);
+        let (d, h) = (9.99e-6, 12.8e-6);
+        for (d, h, [p, q], last) in [
+            there_and_back(5e-6, 0.0),
+            there_and_back(9e-6, 0.0),
+            there_and_back(5e-6, 2e-5),
+            there_and_back(5e-6, 0.001),
+            there_and_back(9e-6, 0.001),
+            (d, h, [[0.005 * d, h], [0.010 * d, h]], 5.0),
+        ] {
+            let xy = [[0.0, 0.0], p, q, [d, 0.0]];
+            let knots = [[0.0; 4].as_slice(), &[1.0; 3], &[last; 4]].concat();
+            let xy = xy.into_iter().chain([[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+            let net = xy.flat_map(|[x, y]| [[x, y, 9.0], [x, y, 11.0]]);
+            let net = scx_nurbs_surface::Net::new(7, 2, net.collect()).unwrap();
+            let along = scx_nurbs::KnotVector::new(3, knots).unwrap();
+            let up = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let bent = scx_nurbs_surface::NurbsSurface::new(along, up, net, None).unwrap();
+            let bent = Surface::Nurbs(std::sync::Arc::new(bent));
+            let side = [
+                [d, 0.0, 9.0],
+                [3.0, 0.0, 9.0],
+                [3.0, 0.0, 11.0],
+                [d, 0.0, 11.0],
+            ];
+            let (strip, sf) = sheet(&[(&side, n)], doc);
+            let flat = Tool::Sheet {
+                sheet: &strip,
+                facing: sf[0],
+            };
+            let bent = Tool::Surface(&bent);
+            let told = [[bent, flat], [flat, bent]].map(|tools| cut(&body, &[face], &tools));
+            assert_eq!(told[0].is_ok(), told[1].is_ok(), "{name} {d} {h}: {told:?}");
+            for told in told {
+                if let (true, Err(BooleanError::Unsupported(_) | BooleanError::Refused(_))) =
+                    (h > 1e-4 || last > 2.0, &told)
+                {
+                    continue;
+                }
+                let done = told.unwrap_or_else(|e| panic!("{name} {d} {h}: {e:?}"));
+                covers(&body, &[face], &done);
+                same(&piece_areas(&done, face), &areas);
+                let edges: Vec<Vec<u32>> = made(&done).into_iter().map(|(_, t)| t).collect();
+                assert_eq!(edges, [[1, 2]], "{name} {d} {h}");
+                run(|cx| scx_check::contract(&done.body, cx, scx_check::Contacts::Refused))
+                    .unwrap_or_else(|e| panic!("{name} {d} {h}: {e:?}"));
+            }
+        }
+    }
 }

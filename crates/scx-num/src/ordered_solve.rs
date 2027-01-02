@@ -352,7 +352,6 @@ impl BlockNormal {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // the pin's one elimination, kept whole
     fn solve(mut self, b: &[f64]) -> Result<Vec<f64>> {
         let n = self.owner.len();
         if self.invalid_shape

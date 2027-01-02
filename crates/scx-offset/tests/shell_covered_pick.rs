@@ -392,7 +392,14 @@ fn a_shell_refused_for_a_covered_pick_is_paid_for_with_the_one_made_after_it() {
     // 24 for each look at whether its rim can be written: its two loops of four, and each edge of one against each of the other.
     // A unit for each face that is asked goes to the look for a round's radius law: 7 and 6 in the
     // refused shell of the first with 8 and 7 in the one made after it, 7 and 6 in the second's.
-    assert_eq!(told, [(1.25, 1570, 2176), (2.25, 1219, 1486)]);
+    // A unit for each of the 8 faces goes to the look for a round at a hole's rim, in each shell: twice in the
+    // first, once in the second (row PF12382).
+    // 30 are for its 18 edges and 12 corners, each looked at once for a split. 36 go to each gate asked, for
+    // the corners of the faces: whether an edge runs back there. Two in the refused shell of the first, one in
+    // the second's.
+    // The look for a hole across a round bar takes a unit for each place of a face, 13 in all, and so does the one
+    // for bores that meet.
+    assert_eq!(told, [(1.25, 1714, 2320), (2.25, 1319, 1586)]);
 }
 
 /// Shells made by a route taken after the faces' offset was refused: the refused work is paid for with them. A pin that the wall

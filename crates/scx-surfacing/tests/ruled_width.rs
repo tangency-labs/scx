@@ -9,8 +9,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::disallowed_methods,
-    clippy::too_many_lines
+    clippy::disallowed_methods
 )]
 
 use scx_boolean::{BooleanOp, boolean};

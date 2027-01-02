@@ -168,3 +168,93 @@ fn a_cylinder_clear_of_the_flank_meets_it_nowhere() {
     let r = intersect(&w, &we, &c, &ce, acc(), res());
     assert!(matches!(r.as_solved(), Some(Intersection::Empty)), "{r:?}");
 }
+
+/// The radius of the cylinder far from the screw's axis.
+const SMALL: f64 = 7.0;
+
+/// The flank `(5 + v, 0, v / 2)`, `v` in `[0, 4]`, screwed about the upright axis at `x = far`
+/// from the turn -0.37 to 0.33 at a pitch of a thousandth: one span of the net, nearly as wide as a
+/// span gets, with the cylinder near its middle.
+fn flank_about(far: f64) -> (Surface, Extent2d) {
+    let turn = Extent1d::new(-0.37, 0.33).unwrap();
+    let axis = Point3::new(far, 0.0, 0.0);
+    let m = Screw::new(axis, Vec3::Z, 1e-3, turn, None, res()).unwrap();
+    let line = Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.5)).unwrap();
+    let sweep = Sweep::new(&Curve::Line(line), Extent1d::new(0.0, 4.0).unwrap(), m).unwrap();
+    let w = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    (w, Extent2d::from_bounds(-0.37, 0.0, 0.33, 4.0).unwrap())
+}
+
+/// The cylinder of radius [`SMALL`] through the origin along `z`, 20 mm either way.
+fn cylinder_along(z: Vec3) -> (Surface, Extent2d) {
+    let z = z * (1.0 / z.length());
+    let f = Frame::new(Point3::ORIGIN - z * 20.0, z, Vec3::Y).unwrap();
+    let c = Cylinder::new(f, Length::from_mm(SMALL), Sense::Forward).unwrap();
+    (
+        Surface::Cylinder(c),
+        Extent2d::from_bounds(0.0, 0.0, TAU * SMALL, 40.0).unwrap(),
+    )
+}
+
+/// The cylinders taken: along the screw's axis, and leaning from it by 31 degrees.
+const ALONG: [Vec3; 2] = [Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.6, 0.0, 1.0)];
+
+/// How far `p` is from the cylinder of [`cylinder_along`]: the length across its axis, worked out
+/// from `p` alone.
+fn off_small(p: Point3, z: Vec3) -> f64 {
+    (p.to_vec().cross(z).length() / z.length() - SMALL).abs()
+}
+
+/// The screw's axis ten metres from the cylinder: cut as ever, each curve as near to the cylinder as
+/// it states, and on the flank, whose point as far from the screw's axis, `5 + v` at the turn 0, is
+/// at the height `v / 2` and the lift of its turn.
+#[test]
+fn a_cylinder_ten_metres_from_the_screws_axis_is_cut() {
+    let far = 1e4;
+    let (w, we) = flank_about(far);
+    for z in ALONG {
+        let (c, ce) = cylinder_along(z);
+        let x = curves(&intersect(&w, &we, &c, &ce, acc(), res()));
+        assert!(!x.is_empty());
+        for k in &x {
+            let near = k.near.mm();
+            assert!(near < 1e-5, "{z:?}: {near} stated");
+            for p in samples(k) {
+                let v = far - 5.0 - fmath::hypot(p.x - far, p.y);
+                let turn = fmath::atan2(-p.y, far - p.x);
+                let flank = (p.z - v / 2.0 - 1e-3 * turn / TAU).abs();
+                assert!(
+                    off_small(p, z) <= near && flank < 1e-5 && (-1e-5..4.00001).contains(&v),
+                    "{z:?}: {} off the cylinder, {near} stated, {flank} off the flank at {v}: {p:?}",
+                    off_small(p, z)
+                );
+            }
+        }
+    }
+}
+
+/// The screw's axis ten kilometres from the cylinder and more: the squares are of lengths of
+/// millions of millimetres there and round by more than the tolerance allows near the cylinder.
+/// Either the pair goes the general way, or its curves lie on the cylinder within the tolerance.
+#[test]
+fn a_cylinder_kilometres_from_the_screws_axis_is_not_cut_beside_it() {
+    for far in [1e7, 1.1e7, 1.3e7, 1.7e7, 2e7, 2.3e7, 3e7] {
+        let (w, we) = flank_about(far);
+        for z in ALONG {
+            let (c, ce) = cylinder_along(z);
+            let r = intersect(&w, &we, &c, &ce, acc(), res());
+            let Some(Intersection::Pieces { curves, .. }) = r.as_solved() else {
+                assert!(r.as_solved().is_none(), "no curve at {far:e}, {z:?}: {r:?}");
+                continue;
+            };
+            for k in curves {
+                let off = samples(k).map(|p| off_small(p, z)).fold(0.0, f64::max);
+                assert!(
+                    off < 1e-5,
+                    "{far:e}, {z:?}: {off:e} off the cylinder, {:?} stated",
+                    k.near
+                );
+            }
+        }
+    }
+}

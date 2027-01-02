@@ -237,8 +237,9 @@ pub(crate) fn split(
             if !may_split(on, v) {
                 continue;
             }
-            let split = scx_local::split_vertex_fans(on, v, cx)
-                .map_err(|cause| InsertError::Fans { vertex: v, cause })?;
+            let split = cx.metered(&mut left, |cx| {
+                scx_local::split_vertex_fans(on, v, cx).map_err(|cause| fans(v, cause, cx))
+            })?;
             if split.made.is_empty() {
                 continue;
             }
@@ -782,6 +783,51 @@ mod tests {
                 assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
                 assert_eq!(read, k + 1);
             }
+        }
+    }
+
+    /// Two blocks of 10 at one corner are split there on the budget the other steps share: each grant short of the
+    /// work noted ran out, by that name, and the work noted holds the split's own.
+    #[test]
+    fn a_split_at_a_corner_ends_where_its_grant_does() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut block = |x: f64| {
+            let at = Frame::new(Point3::new(x, x, x), Vec3::Z, Vec3::X).unwrap();
+            let made = scx_make::block(&at, [Length::from_mm(10.0); 3], &mut *cx);
+            made.unwrap().body
+        };
+        let (a, b) = (block(0.0), block(10.0));
+        let body = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
+        let corner = Point3::new(10.0, 10.0, 10.0);
+        let edge = body
+            .edges()
+            .find(|e| e.start().point() == corner || e.end().point() == corner);
+        let asks = [BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: crate::Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        }];
+        let run = |limit: u64| {
+            let mut own = PlainCx::with_budget(limit);
+            let mut cx = own.cx(&doc);
+            let got = split(&body, &asks, &mut cx).map(|s| s.map(|s| s.body.vertices().len()));
+            (got, cx.scratch.charged())
+        };
+        let (got, work) = run(u64::MAX);
+        assert_eq!(got.unwrap(), Some(16));
+        let at = body.vertices().find(|v| v.point() == corner).unwrap().id();
+        let alone = scx_local::split_vertex_fans(&body, at, &mut PlainCx::new().cx(&doc));
+        let alone = alone.unwrap().done.report.work;
+        assert!(alone > 0 && work > alone, "{work} of which {alone}");
+        assert_eq!(run(work).0.unwrap(), Some(16));
+        for limit in 0..work {
+            let got = run(limit).0;
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{limit} of {work}: {got:?}"
+            );
         }
     }
 

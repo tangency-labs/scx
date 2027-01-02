@@ -4180,6 +4180,10 @@ fn cone_band(c: &scx_surface::Cone, lo: f64, hi: f64) -> (f64, f64) {
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
 /// to the error, the surface evaluated about `near`'s net where there is one and the closure as
 /// it says, the inner integrals' error read by the outer rule as `inner_error` says.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one attempt at the integral: samples, rules and error all read the same pieces"
+)]
 fn attempt(
     face: Face<'_>,
     set: Set,

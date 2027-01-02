@@ -801,7 +801,6 @@ impl<'m> Reader<'m> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn region(
         &mut self,
         b: &'m crate::Body,
@@ -833,7 +832,7 @@ impl<'m> Reader<'m> {
     /// [`Self::region`] on `budget`, which pays for every step of it: the faces decided, every build
     /// and sewing, and the check. Where it runs out or the stop is set, the region ends so
     /// ([`halts`]), and no other way to build it is tried.
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn region_on(
         &mut self,
         b: &'m crate::Body,

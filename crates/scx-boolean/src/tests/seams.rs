@@ -7,17 +7,23 @@
 //! latitude.
 
 use scx_bodyq::nurbs_twin;
-use scx_brep::{Brep, Document, EdgeShape};
-use scx_curve::Curve;
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeShape, FaceRecord, RegionId, ShellRecord, VertexRecord,
+};
+use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Cylinder, Plane, Surface};
 use scx_testkit::bodies::made::{cone, torus};
 
 use super::whole::{INTERSECT, checked};
 use super::{cuboid, pt};
+use crate::error::BooleanError;
 use crate::faceface::seams;
 
 fn ring(doc: Document) -> Brep {
@@ -36,7 +42,107 @@ fn of(body: &Brep, lo: [f64; 2], hi: [f64; 2]) -> [Option<f64>; 2] {
     seams(
         face,
         Extent2d::from_bounds(lo[0], lo[1], hi[0], hi[1]).unwrap(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
     )
+    .unwrap()
+}
+
+/// A rod of radius 1 and height 8 whose straight seam is in `n` edges, bottom to top.
+fn rod_in(n: u32) -> Brep {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let at = |i: u32| Point3::new(1.0, 0.0, 8.0 * f64::from(i) / f64::from(n));
+    let ends: Vec<_> = (0..=n)
+        .map(|i| d.add_vertex(VertexRecord::new(at(i))).unwrap())
+        .collect();
+    let level = |z: f64, up| Frame::new(pt([0.0, 0.0, z]), up, Vec3::X).unwrap();
+    let mut edge = |curve, to: f64, ends| {
+        let interval = Extent1d::new(0.0, to).unwrap();
+        d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+            .unwrap()
+    };
+    let (f, r) = (Sense::Forward, Sense::Reversed);
+    let mut rim = |z, v| {
+        let circle = Circle::new(level(z, Vec3::Z), Length::from_mm(1.0), f).unwrap();
+        edge(Curve::Circle(circle), core::f64::consts::TAU, [v, v])
+    };
+    let foot = rim(0.0, ends[0]);
+    let head = rim(8.0, ends[n as usize]);
+    let seam: Vec<_> = (0..n)
+        .map(|i| {
+            let line = Line::new(at(i), at(i + 1) - at(i)).unwrap();
+            let [a, b] = [i, i + 1].map(|i| ends[i as usize]);
+            edge(Curve::Line(line), 1.0, [a, b])
+        })
+        .collect();
+    let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let solid = d.add_region(true).unwrap();
+    let inner = d.add_shell(ShellRecord::new(solid)).unwrap();
+    let mut around = vec![(foot, f)];
+    around.extend(seam.iter().map(|&e| (e, f)));
+    around.push((head, r));
+    around.extend(seam.iter().rev().map(|&e| (e, r)));
+    let wall = Cylinder::new(level(0.0, Vec3::Z), Length::from_mm(1.0), f).unwrap();
+    let flat = |z, up| Surface::Plane(Plane::new(level(z, up)));
+    for (surface, uses) in [
+        (Surface::Cylinder(wall), around),
+        (flat(0.0, -Vec3::Z), vec![(foot, r)]),
+        (flat(8.0, Vec3::Z), vec![(head, f)]),
+    ] {
+        let loops = d.exact_loops(&surface, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(surface, [outer, inner], loops))
+            .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The read of a wall's seam edges is paid before it is done: the exact grant answers, any less ends
+/// in `Exhausted` and a stop in `Cancelled`; four times the edges cost at most six times the work, and a
+/// box short of a turn none.
+#[test]
+fn reading_the_seams_is_paid() {
+    let read = |body: &Brep, turn: f64, budget: &mut Budget, stop: &Stop| {
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let period = face.surface().domain().u.period().unwrap();
+        let uv = Extent2d::from_bounds(0.0, 0.0, turn * period, 8.0).unwrap();
+        seams(face, uv, budget, stop)
+    };
+    let stopped = Stop::new();
+    stopped.set();
+    let works = [50, 200].map(|n| {
+        let body = rod_in(n);
+        let mut all = Budget::unlimited();
+        assert_eq!(
+            read(&body, 1.0, &mut all, &Stop::new()).unwrap(),
+            [None, None]
+        );
+        let work = all.used();
+        assert!(work >= 8 * u64::from(n), "{n}: {work}");
+        assert!(read(&body, 1.0, &mut Budget::new(work), &Stop::new()).is_ok());
+        for limit in (0..work).step_by(37).chain([work - 1]) {
+            let short = read(&body, 1.0, &mut Budget::new(limit), &Stop::new());
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { limit: l }) if l == limit),
+                "{n}, {limit}: {short:?}"
+            );
+        }
+        let cancelled = read(&body, 1.0, &mut Budget::unlimited(), &stopped);
+        assert!(
+            matches!(cancelled, Err(BooleanError::Cancelled)),
+            "{cancelled:?}"
+        );
+        let mut none = Budget::new(0);
+        assert_eq!(
+            read(&body, 0.75, &mut none, &Stop::new()).unwrap(),
+            [None, None]
+        );
+        work
+    });
+    assert!(works[1] <= 6 * works[0], "{works:?}");
 }
 
 /// Whole, a seam on the rim cuts there; moved half a turn off a seam, that direction keeps
@@ -68,6 +174,21 @@ fn a_torus_with_one_seam_keeps_the_other_period() {
     assert_eq!(of(&half, [0.0, 0.0], [1.0, 1.0]), [Some(1.0), None]);
     assert_eq!(of(&half, [0.75, 0.5], [1.75, 1.5]), [Some(1.0), Some(1.0)]);
     assert_eq!(of(&half, [0.75, 0.0], [1.25, 1.0]), [None, None]);
+}
+
+/// Row PF14082: what one seam holds of a rim, another beside it need not.
+#[test]
+fn a_stretch_is_held_by_runs_that_meet() {
+    use crate::faceface::{held, run_together};
+    let runs = run_together(vec![(2.0, 5.0), (0.0, 2.0), (1.0, 1.5), (7.0, 9.0)], 0.0);
+    assert_eq!(runs, [(0.0, 5.0), (7.0, 9.0)]);
+    assert!(held((0.0, 5.0), &runs, 0.0));
+    assert!(held((7.5, 8.0), &runs, 0.0));
+    assert!(!held((0.0, 6.0), &runs, 0.0));
+    assert!(!held((4.0, 8.0), &runs, 0.0));
+    assert!(!held((5.5, 6.5), &runs, 0.0));
+    assert!(held((0.0, 5.1), &runs, 0.2));
+    assert!(!held((5.0, 7.0), &[], 0.0));
 }
 
 /// Row PF9751: a block 10 x 10 x 4 in two parts, each drilled 1 in radius at (8.9, 5), lapping by less

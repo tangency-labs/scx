@@ -36,6 +36,7 @@
 //! | `OffsetField { degrees, u_knots, v_knots, vectors }` | [`OffsetField`], its parts checked once ([`OffsetField::new`]) |
 //! | ops `surface_cvs::offset_field` (the field from plain parts) | [`OffsetField::new`] |
 //! | `OffsetField::from_moves`, `is_zero`, `on_net`, `apply` | the same names |
+//! | none | [`OffsetField::range`], the parameter box the field was made on ([`OffsetField::with_range`]) |
 //! | `OffsetField::plus` | [`OffsetField::plus`], which takes the locks again, and refuses a held point and one named twice |
 //! | `moved_sides(&Surface, &Surface)` | [`moved_sides`] |
 //! | `SolidError::InvalidInput` with a reason string | [`FieldError`], a typed cause each |
@@ -44,6 +45,7 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_nurbs::{Approach, KnotVector};
 
 use crate::net_edit::Index;
@@ -54,9 +56,18 @@ use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 /// pin's `SIDE_ROUNDING`).
 const SIDE_ROUNDING: f64 = 1e-12;
 
-/// The relative tolerance under which two knots, mapped onto one box, are one knot (the pin's
-/// `KNOT_TOL`).
+/// How far apart, in fractions of the range, a knot of the field's and one of a surface's may be and
+/// still be taken as one (the pin's `KNOT_TOL`), where that leaves the displacement as it is too
+/// ([`FOLLOWS`]).
 const KNOT_TOL: f64 = 1e-12;
+
+/// How far the displacement may be off, in mm, because a knot of the field's lies a little off its
+/// place on a surface's range: a tenth of the resolution.
+const FOLLOWS: f64 = 1e-6;
+
+/// The most that an end of a box may be off for its rounding and the box still be the same, in
+/// fractions of its width.
+const RANGE_TOL: f64 = 1e-9;
 
 /// Why an offset field was refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,8 +102,8 @@ pub enum FieldError {
     /// A rational surface given a field made on another net (its counts, degrees or knots
     /// differ).
     OtherNet,
-    /// The field's knots and the surface's could not be put on one vector: after the
-    /// refinement they differ past the knot tolerance, or the nets differ in size.
+    /// The field's knots and the surface's could not be put on one vector: the field's can't be
+    /// placed on the surface's range closely enough, or can't be told apart there.
     Merge,
     /// The two surfaces of [`moved_sides`] are not on one parameter box.
     Boxes,
@@ -242,6 +253,18 @@ pub struct OffsetField {
     knots: [KnotVector; 2],
     /// The displacement vectors.
     vectors: Net<[f64; 3]>,
+    /// The parameter box of the surface it was made on, `[[u0, u1], [v0, v1]]`, where that is
+    /// known.
+    range: Option<[[f64; 2]; 2]>,
+}
+
+/// The parameter box of `s`, `[[u0, u1], [v0, v1]]`, from its first and last knots.
+fn range_of(s: &NurbsSurface<3>) -> Option<[[f64; 2]; 2]> {
+    let ends = |a: ParamAxis| {
+        let k = s.knots(a);
+        Some([*k.first()?, *k.last()?])
+    };
+    Some([ends(ParamAxis::U)?, ends(ParamAxis::V)?])
 }
 
 /// `knots` mapped from their first and last values onto `[0, 1]`, the ends exactly 0 and 1.
@@ -267,57 +290,64 @@ fn normalised(knots: &[f64]) -> Option<Vec<f64>> {
     )
 }
 
-/// `knots` mapped from `[0, 1]` onto `[a, b]`, the ends exactly `a` and `b`.
-fn mapped(knots: &[f64], [a, b]: [f64; 2]) -> Vec<f64> {
-    knots
+/// How far each of `knots` may lie off its place for a field of degree `p` whose vectors are at most
+/// `longest` long to stay within [`FOLLOWS`], along both axes together.
+///
+/// A knot moved by `d` changes the field by a sum of `d (c_i - c_(i-1)) / (t_(i+p) - t_i)` over the
+/// spans that hold it, each on a basis function of the net with that knot put in once more. Those
+/// functions add up to 1 at most, at most `2 p + 2` knots count at one place, two vectors differ by
+/// `2 longest` at most, and a width of `p` spans at least halves while no knot moves by more than a
+/// quarter of it.
+fn leeway(knots: &[f64], p: usize, longest: f64) -> Vec<f64> {
+    let count = knots.len().saturating_sub(p + 1);
+    let widths: Vec<f64> = knots
         .iter()
-        .map(|&k| {
-            if k <= 0.0 {
-                a
-            } else if k >= 1.0 {
-                b
-            } else {
-                a + k * (b - a)
-            }
+        .zip(knots.iter().skip(p))
+        .map(|(a, b)| b - a)
+        .collect();
+    let share = FOLLOWS / (16.0 * (p as f64 + 1.0) * longest);
+    (0..knots.len())
+        .map(|k| {
+            let held = k.saturating_sub(p).max(1)..(k + 1).min(count);
+            let least = widths.get(held).unwrap_or_default().iter().copied();
+            least.fold(1.0, f64::min) * share.min(0.25)
         })
         .collect()
 }
 
-/// The distinct values of a non-decreasing knot vector with their multiplicities, a value
-/// within `tol` of the one before counted as that one.
-fn multiplicities(knots: &[f64], tol: f64) -> Vec<(f64, usize)> {
+/// The distinct values of a non-decreasing knot vector with their multiplicities.
+fn multiplicities(knots: &[f64]) -> Vec<(f64, usize)> {
     let mut out: Vec<(f64, usize)> = Vec::new();
     for &k in knots {
         match out.last_mut() {
-            Some((value, count)) if (k - *value).abs() <= tol => *count += 1,
+            Some((value, count)) if *value == k => *count += 1,
             _ => out.push((k, 1)),
         }
     }
     out
 }
 
-/// The inner knots `a` lacks to hold every knot of `b` at its multiplicity in `b` (a value
-/// within `tol` of one of `a`'s taken as `a`'s own), each value with how many times.
-fn missing(a: &[f64], b: &[f64], tol: f64) -> Vec<(f64, usize)> {
-    let have = multiplicities(a, tol);
+/// The inner knots `a` lacks to hold every knot of `b` at its multiplicity in `b`, each value with
+/// how many times.
+fn missing(a: &[f64], b: &[f64]) -> Vec<(f64, usize)> {
     let (Some(&first), Some(&last)) = (a.first(), a.last()) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for (value, need) in multiplicities(b, tol) {
-        if (value - first).abs() <= tol || (value - last).abs() <= tol {
-            continue;
-        }
-        let own = have.iter().find(|(v, _)| (v - value).abs() <= tol);
-        let at = own.map_or(value, |&(v, _)| v);
-        let count = own.map_or(0, |&(_, c)| c);
-        let times = need.saturating_sub(count);
-        if times > 0 {
-            out.push((at, times));
-        }
-    }
-    out.sort_by(|x, y| x.0.total_cmp(&y.0));
-    out
+    lacking(&multiplicities(a), &multiplicities(b), [first, last])
+}
+
+/// [`missing`] for knots given by their [`multiplicities`]. At an end, `first` or `last`, nothing is
+/// lacking, however many knots are needed there.
+fn lacking(have: &[(f64, usize)], needed: &[(f64, usize)], ends: [f64; 2]) -> Vec<(f64, usize)> {
+    let inner = needed.iter().filter(|(value, _)| !ends.contains(value));
+    inner
+        .filter_map(|&(value, need)| {
+            let at = have.partition_point(|&(v, _)| v < value);
+            let own = have.get(at).filter(|(v, _)| *v == value);
+            let times = need.saturating_sub(own.map_or(0, |&(_, c)| c));
+            (times > 0).then_some((value, times))
+        })
+        .collect()
 }
 
 /// `s` with each of `knots` inserted along `axis` its number of times.
@@ -384,7 +414,57 @@ impl OffsetField {
         };
         let knots = [vector(degrees[0], ku, nu)?, vector(degrees[1], kv, nv)?];
         let vectors = Net::new(nu, nv, vectors.to_vec()).map_err(|_| FieldError::Shape)?;
-        Ok(Self { knots, vectors })
+        Ok(Self {
+            knots,
+            vectors,
+            range: None,
+        })
+    }
+
+    /// The field with the parameter box of the surface it was made on, `[[u0, u1], [v0, v1]]`,
+    /// which [`Self::new`] can't know: the knots are on `[0, 1]`. [`Self::from_moves`] gives its
+    /// base's. It changes nothing of [`Self::apply`]; it lets a caller tell that the surface has
+    /// another box now ([`Self::range_changed`]).
+    ///
+    /// # Errors
+    ///
+    /// [`FieldError::Shape`] for a box not finite or with no width along an axis.
+    pub fn with_range(self, range: [[f64; 2]; 2]) -> Result<Self, FieldError> {
+        let held = range
+            .iter()
+            .all(|&[a, b]| a.is_finite() && b.is_finite() && a < b);
+        if !held {
+            return Err(FieldError::Shape);
+        }
+        Ok(Self {
+            range: Some(range),
+            ..self
+        })
+    }
+
+    /// The parameter box of the surface the field was made on, where that is known.
+    #[must_use]
+    pub const fn range(&self) -> Option<[[f64; 2]; 2]> {
+        self.range
+    }
+
+    /// Whether the field is known to be made on another parameter box than `base` has: an end
+    /// farther off than [`KNOT_TOL`] of the box's width along that axis, the narrower of the two,
+    /// and two rounding steps of the largest end, but never than 1e-9 of that width: where a rounding
+    /// step is more, any other end is another box. A surface turned over along an axis whose box is
+    /// its own mirror image, `[-1, 1]` say, has the same box, and that can't be told. `false` for a field that
+    /// holds no box, whatever `base`'s is.
+    #[must_use]
+    pub fn range_changed(&self, base: &NurbsSurface<3>) -> bool {
+        let (Some(was), Some(now)) = (self.range, range_of(base)) else {
+            return false;
+        };
+        was.iter().zip(&now).any(|(&[a, b], &[c, d])| {
+            let far = [a, b, c, d].iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+            let width = (b - a).min(d - c);
+            let tol = (KNOT_TOL * width + 2.0 * (far.next_up() - far)).min(RANGE_TOL * width);
+            (a - c).abs() > tol || (b - d).abs() > tol
+        })
     }
 
     /// The field of control points of `base` moved by `moves` (net index, displacement), every
@@ -396,7 +476,9 @@ impl OffsetField {
     ///
     /// [`FieldError::NotFinite`] for a move not finite, [`FieldError::OutsideNet`] for a point
     /// past the net, [`FieldError::Held`] for a point `locks` holds (checked in the order
-    /// given); [`FieldError::Shape`] for knots that span nothing.
+    /// given); [`FieldError::Shape`] for knots that span nothing; [`FieldError::Merge`] where the
+    /// knots in fractions of the range don't say closely enough where `base`'s lie for vectors this
+    /// long ([`Self::on_net`]): the field could not be added to `base` again.
     pub fn from_moves(
         base: &NurbsSurface<3>,
         moves: &[(Index, [f64; 3])],
@@ -427,10 +509,15 @@ impl OffsetField {
                 .ok_or(FieldError::Shape)
         });
         let [ku, kv] = knots;
-        Ok(Self {
+        let field = Self {
             knots: [ku?, kv?],
             vectors,
-        })
+            range: range_of(base),
+        };
+        if !field.on_net(base) {
+            return Err(FieldError::Merge);
+        }
+        Ok(field)
     }
 
     /// The field with the points `weights` names (net index, weight) moved by `by` more, each by
@@ -481,6 +568,7 @@ impl OffsetField {
         Ok(Self {
             knots: self.knots.clone(),
             vectors,
+            range: self.range,
         })
     }
 
@@ -511,23 +599,94 @@ impl OffsetField {
         self.vectors.points().iter().flatten().all(|&x| x == 0.0)
     }
 
-    /// Whether the field is on `base`'s own net: the same degrees, the same counts and the
-    /// same knots, mapped onto `[0, 1]` (within [`KNOT_TOL`]).
+    /// Whether the field is on `base`'s own net: the same degrees, the same counts and the same
+    /// knots, each at its fraction of `base`'s box, as [`Self::apply`] takes knots for the same.
     #[must_use]
     pub fn on_net(&self, base: &NurbsSurface<3>) -> bool {
         let net = base.points();
-        (self.vectors.nrows(), self.vectors.ncols()) == (net.nrows(), net.ncols())
+        let alike = (self.vectors.nrows(), self.vectors.ncols()) == (net.nrows(), net.ncols())
             && AXES.iter().zip(&self.knots).all(|(&a, mine)| {
                 let k = base.knot_vector(a);
-                mine.degree() == k.degree()
-                    && normalised(k.knots()).is_some_and(|theirs| {
-                        theirs.len() == mine.knots().len()
-                            && theirs
-                                .iter()
-                                .zip(mine.knots())
-                                .all(|(x, y)| (x - y).abs() <= KNOT_TOL)
-                    })
+                mine.degree() == k.degree() && mine.knots().len() == k.knots().len()
+            });
+        alike
+            && AXES
+                .iter()
+                .all(|&a| self.knots_on(base, a).is_some_and(|k| k == base.knots(a)))
+    }
+
+    /// The field's knots along `axis` on `base`'s range, in its parameter. A knot's place is its
+    /// fraction of the range, taken exactly; a number stands for it where it lies so close to that
+    /// place that the displacement stays within [`FOLLOWS`] of what it was. A knot of `base`'s that
+    /// does, and is within [`KNOT_TOL`], is the field's knot; else the field's goes to its own place.
+    /// `None` where no number lies that close: far from 0 they are too far apart.
+    ///
+    /// That a knot of `base`'s reads as the same fraction is not enough: on `[-1, 1]` both 0 and 1e-16
+    /// read 0.5. Nor is it that the field was made with that knot: one place counts for a saved knot on
+    /// every net, so that no two of them read it differently.
+    fn knots_on(&self, base: &NurbsSurface<3>, axis: ParamAxis) -> Option<Vec<f64>> {
+        let mine = match axis {
+            ParamAxis::U => &self.knots[0],
+            ParamAxis::V => &self.knots[1],
+        };
+        let (p, mine) = (mine.degree(), mine.knots());
+        let theirs = base.knots(axis);
+        let (a, b) = (*theirs.first()?, *theirs.last()?);
+        if !((b - a).is_finite() && a < b) {
+            return None;
+        }
+        let width = Expansion::difference(b, a);
+        let out: Option<Vec<f64>> = mine
+            .iter()
+            .zip(leeway(mine, p, self.longest(base)))
+            .enumerate()
+            .map(|(i, (&m, most))| {
+                if m <= 0.0 {
+                    return Some(a);
+                }
+                if m >= 1.0 {
+                    return Some(b);
+                }
+                let place = width.mul(&Expansion::of(m)).add(&Expansion::of(a));
+                let off = |k: f64| place.sub(&Expansion::of(k)).quotient(&width).abs();
+                let is = |k: f64| off(k) <= most.min(KNOT_TOL);
+                // On a net of as many knots the one at the same index comes first, so that knots
+                // closer together than the displacement can tell stay as they are.
+                let same = theirs.get(i).filter(|_| theirs.len() == mine.len());
+                if let Some(&k) = same.filter(|&&k| is(k)) {
+                    return Some(k);
+                }
+                let own = place.quotient(&Expansion::of(1.0));
+                let at = theirs.partition_point(|&k| k < own);
+                let near = [Some(at), at.checked_sub(1)].into_iter().flatten();
+                let near = near.filter_map(|i| theirs.get(i).copied());
+                let near = near.min_by(|&x, &y| off(x).total_cmp(&off(y)));
+                if let Some(k) = near.filter(|&k| is(k)) {
+                    return Some(k);
+                }
+                (off(own) <= most).then_some(own)
             })
+            .collect();
+        out.filter(|k| k.is_sorted())
+    }
+
+    /// The most a vector of the field moves a place of `base`, or moves it more beside another, in
+    /// mm: the longest vector's length, and for a rational `base` twice that times the ratio of its
+    /// largest to its smallest weight.
+    fn longest(&self, base: &NurbsSurface<3>) -> f64 {
+        let vectors = self.vectors.points().iter();
+        let longest = vectors
+            .map(|v| v.iter().map(|x| x * x).sum::<f64>())
+            .fold(0.0, f64::max)
+            .sqrt();
+        let Some(w) = base.weights() else {
+            return longest;
+        };
+        let (least, most) = w
+            .points()
+            .iter()
+            .fold((f64::INFINITY, 0.0), |(a, b), &w| (w.min(a), w.max(b)));
+        2.0 * longest * most / least
     }
 
     /// `base`'s control points each moved by the field's vector at its index, the weights
@@ -548,19 +707,20 @@ impl OffsetField {
         Ok(base.with_points(net)?)
     }
 
-    /// The field as a polynomial surface over `u` by `v`: its points the displacements.
-    fn surface_over(&self, u: [f64; 2], v: [f64; 2]) -> Result<NurbsSurface<3>, FieldError> {
-        let [ku, kv] = &self.knots;
-        let ku =
-            KnotVector::new(ku.degree(), mapped(ku.knots(), u)).map_err(|_| FieldError::Shape)?;
-        let kv =
-            KnotVector::new(kv.degree(), mapped(kv.knots(), v)).map_err(|_| FieldError::Shape)?;
+    /// The field as a polynomial surface on the knots `u` and `v`: its points the displacements.
+    fn surface_on(&self, u: Vec<f64>, v: Vec<f64>) -> Result<NurbsSurface<3>, FieldError> {
+        let [p, q] = self.degrees();
+        let ku = KnotVector::new(p, u).map_err(|_| FieldError::Merge)?;
+        let kv = KnotVector::new(q, v).map_err(|_| FieldError::Merge)?;
         Ok(NurbsSurface::new(ku, kv, self.vectors.clone(), None)?)
     }
 
     /// `base` displaced by the field over its own parameter box: `S(u, v) + D(u, v)`, as one
-    /// B-spline surface on the union of both knot vectors (a knot of the field's within the
-    /// knot tolerance of one of `base`'s taken as `base`'s) at the higher of both degrees. A
+    /// B-spline surface on the union of both knot vectors at the higher of both degrees. A knot of the
+    /// field's within 1e-12 of the range of one of `base`'s is taken as `base`'s where that moves no
+    /// displacement by more than a tenth of the resolution; else both stay, so that on a range far
+    /// from 0 one that both share can be held twice, a rounding step apart: a row more, the same
+    /// surface. The field is read in fractions of `base`'s box, whichever way it runs. A
     /// rational `base` takes the field only on the net it was made on ([`Self::on_net`]):
     /// each control point moved by its vector, its weight kept. On `base`'s own net the result
     /// is `base`'s net with each vector added, its knots `base`'s bit for bit.
@@ -571,18 +731,27 @@ impl OffsetField {
     /// for knots that do not merge; [`FieldError::Surface`] for an elevation or insertion the
     /// surface refuses, or a sum not finite.
     pub fn apply(&self, base: &NurbsSurface<3>) -> Result<NurbsSurface<3>, FieldError> {
+        let [_, sum] = self.apply_on_joint_net(base)?;
+        Ok(sum)
+    }
+
+    /// [`Self::apply`] with the surface it is added to on the same net: `[S, S + D]`, `S` being
+    /// `base` itself on the higher of both degrees and the union of both knot vectors (the
+    /// surface `base` is, its net finer), so that the two nets differ by the displacements alone.
+    /// A rational `base`, or one the field is on already, is given back as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apply`].
+    pub fn apply_on_joint_net(
+        &self,
+        base: &NurbsSurface<3>,
+    ) -> Result<[NurbsSurface<3>; 2], FieldError> {
         if base.is_rational() {
-            return self.moved_points(base);
+            return Ok([base.clone(), self.moved_points(base)?]);
         }
-        let ends = |a: ParamAxis| {
-            let k = base.knots(a);
-            match (k.first(), k.last()) {
-                (Some(&lo), Some(&hi)) => Ok([lo, hi]),
-                _ => Err(FieldError::Shape),
-            }
-        };
-        let (bu, bv) = (ends(ParamAxis::U)?, ends(ParamAxis::V)?);
-        let field = self.surface_over(bu, bv)?;
+        let on = |a: ParamAxis| self.knots_on(base, a).ok_or(FieldError::Merge);
+        let field = self.surface_on(on(ParamAxis::U)?, on(ParamAxis::V)?)?;
         // One degree each way, then one knot vector each way: both exact edits.
         let (p, q) = (
             base.degree(ParamAxis::U).max(field.degree(ParamAxis::U)),
@@ -590,16 +759,12 @@ impl OffsetField {
         );
         let mut a = raised(raised(base.clone(), p, ParamAxis::U)?, q, ParamAxis::V)?;
         let mut b = raised(raised(field, p, ParamAxis::U)?, q, ParamAxis::V)?;
-        for (axis, [lo, hi]) in [(ParamAxis::U, bu), (ParamAxis::V, bv)] {
-            let tol = KNOT_TOL * (hi - lo).abs().max(1.0);
-            let into_a = missing(a.knots(axis), b.knots(axis), tol);
-            // The field takes the surface's own values for the knots they share, so both end
-            // on one knot vector, bit for bit.
-            let into_b = missing(b.knots(axis), a.knots(axis), tol);
+        for axis in AXES {
+            let into_a = missing(a.knots(axis), b.knots(axis));
+            let into_b = missing(b.knots(axis), a.knots(axis));
             a = refined(a, &into_a, axis)?;
             b = refined(b, &into_b, axis)?;
-            let (ka, kb) = (a.knots(axis), b.knots(axis));
-            if ka.len() != kb.len() || ka.iter().zip(kb).any(|(x, y)| (x - y).abs() > tol) {
+            if a.knots(axis) != b.knots(axis) {
                 return Err(FieldError::Merge);
             }
         }
@@ -608,7 +773,37 @@ impl OffsetField {
             return Err(FieldError::Merge);
         }
         let sum = na.zip_map(nb, |s, d| [s[0] + d[0], s[1] + d[1], s[2] + d[2]]);
-        Ok(a.with_points(sum)?)
+        let sum = a.with_points(sum)?;
+        Ok([a, sum])
+    }
+
+    /// How many points the net of [`Self::apply`] on a polynomial `base` has, `[rows, columns]`,
+    /// counted from both nets' knots before any is raised or inserted: along each axis the knots
+    /// of either at the higher of both degrees, and those it lacks of the other's. Where the two
+    /// don't come out alike, and [`Self::apply`] refuses them, it is the longer one. `None` past
+    /// the count's range.
+    #[must_use]
+    pub fn joint_dims(&self, base: &NurbsSurface<3>) -> Option<[usize; 2]> {
+        let along = |axis: ParamAxis, mine: &KnotVector| -> Option<usize> {
+            let theirs = base.knot_vector(axis);
+            let ends = [*theirs.knots().first()?, *theirs.knots().last()?];
+            let p = theirs.degree().max(mine.degree());
+            // Every distinct value is held once more for each degree raised.
+            let raised = |knots: &[f64], by: usize| -> Vec<(f64, usize)> {
+                let all = multiplicities(knots).into_iter();
+                all.map(|(value, count)| (value, count + by)).collect()
+            };
+            let a = raised(theirs.knots(), p - theirs.degree());
+            let b = raised(&self.knots_on(base, axis)?, p - mine.degree());
+            let held = |own: &[(f64, usize)], other: &[(f64, usize)]| {
+                let more = lacking(own, other, ends);
+                let mut all = own.iter().chain(&more).map(|&(_, m)| m);
+                all.try_fold(0_usize, usize::checked_add)
+            };
+            held(&a, &b)?.max(held(&b, &a)?).checked_sub(p + 1)
+        };
+        let [u, v] = &self.knots;
+        Some([along(ParamAxis::U, u)?, along(ParamAxis::V, v)?])
     }
 }
 

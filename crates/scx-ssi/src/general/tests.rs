@@ -1226,6 +1226,7 @@ mod survey_ceiling;
 mod tangent;
 mod through_share;
 mod tiny_windows;
+mod touch_past_seam;
 mod tube_top;
 mod walk_end_span;
 mod window_arm;

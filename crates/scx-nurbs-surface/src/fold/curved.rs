@@ -2050,16 +2050,18 @@ impl NurbsSurface<3> {
         };
         let spans = first.as_ref().map_or(search.places.len(), Vec::len);
         let looks = LOOKS * spans * (form_work(self) + product_work(self) + 9);
-        let mut own = Budget::new((MOST_WORK + looks as u64).min(budget.remaining()));
+        // the same limit whatever is left, so the answer is the same too; what the charge past it asked
+        // for was not done
+        let most = MOST_WORK + looks as u64;
+        let mut own = budget.part(most);
         let got = search.run(first, side, &mut own);
-        let spent = budget.charge(own.used());
+        let paid = budget.charge(own.charged().min(most));
         match got {
-            // its own limit, unless the caller's is spent too
-            Err(NurbsSurfaceError::Exhausted(_)) => match spent {
-                Ok(()) if budget.remaining() > 0 => Ok(CurvedFold::Undecided),
-                Ok(()) => got,
-                Err(e) => Err(NurbsSurfaceError::Exhausted(e)),
-            },
+            // its own limit, unless the caller ran out
+            Err(NurbsSurfaceError::Exhausted(_)) => {
+                paid.map_err(NurbsSurfaceError::Exhausted)?;
+                Ok(CurvedFold::Undecided)
+            }
             got => got,
         }
     }
@@ -2725,6 +2727,39 @@ mod tests {
     fn a_ball_rolled_round_a_bend_tighter_than_itself_folds() {
         assert!(matches!(asked(&rolled(1.0)), CurvedFold::Folds(_)));
         assert_eq!(asked(&rolled(0.4)), CurvedFold::NotFound);
+    }
+
+    /// A search that ends at its own limit says so on every budget that holds its work, the one it just
+    /// uses up too. On a smaller one that budget ran out, and the error names its limit.
+    #[test]
+    fn a_search_at_its_own_limit_answers_the_same_on_every_budget_that_holds_it() {
+        // it stands still at one point, where no cut settles it
+        let sheet = lean(1.5, 0.0);
+        let fold = |mut budget: Budget| {
+            let got = sheet.curved_fold(ZONE, &mut |_| TrimSide::Inside, &Stop::new(), &mut budget);
+            (got, budget.charged())
+        };
+        let (got, work) = fold(Budget::unlimited());
+        assert_eq!(got.unwrap(), CurvedFold::Undecided);
+        assert!(work >= MOST_WORK, "{work}");
+        for more in [0, 1, 2, 1_000] {
+            let left = work + more;
+            for budget in [Budget::new(left), Budget::within(1 << 40, left)] {
+                let (got, used) = fold(budget);
+                let same = matches!(got, Ok(CurvedFold::Undecided));
+                assert!(same && used == work, "{left} of {work}: {got:?} {used}");
+            }
+        }
+        for left in [work - 1, work / 2] {
+            for budget in [Budget::new(left), Budget::within(1 << 40, left)] {
+                let limit = budget.limit();
+                let (got, _) = fold(budget);
+                assert!(
+                    matches!(got, Err(NurbsSurfaceError::Exhausted(e)) if e.limit == limit),
+                    "{left} of {work}: {got:?}"
+                );
+            }
+        }
     }
 
     /// A fold cut away by the trims does not count, and a budget that runs out is an error and no

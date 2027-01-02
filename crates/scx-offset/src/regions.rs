@@ -45,6 +45,11 @@
 //! round ends on an open face (its lines would close the cavity across the opening). A
 //! cavity that vanishes here is the wall's refusal, not the body.
 //!
+//! **A round at a hole's rim** (issue 2875, row `PF12382`) faces the axis, and its support line there runs on over it.
+//! It is read where the section is clear of the axis ([`faces_axis`]). Where such a round ran out over a narrow flat
+//! it ends on the face beyond at a crease, and the line of that end is left out ([`Side::Creased`]). A body with
+//! such a round is taken here up front ([`round_at_a_hole`]), whichever faces the wall closes.
+//!
 //! **Erosion** (research 74 §95, `CO17`). The rounded wall's cavity is the body's erosion,
 //! the points at least the wall from its boundary. For a prism whose open faces are all
 //! caps that is the section's erosion between the caps moved in: the section less a band
@@ -71,8 +76,9 @@ use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
-use crate::join::{Join, Offset, plane_loops_reading};
+use crate::join::{Join, Offset, pay_outline, plane_loops_reading};
 use crate::shell::{Outer, Shelled, no_new_contact, solid_boolean as boolean};
+use crate::terms::pay;
 
 mod leaned;
 pub(crate) use leaned::corner_used_up;
@@ -97,6 +103,24 @@ enum Side {
         c: [f64; 2],
         r: f64,
         u: [[f64; 2]; 2],
+    },
+    /// A convex round of a quarter turn or less that ends on a closed face at a crease, at `u[1]` if
+    /// `last` and else at `u[0]`: [`Side::Round`] without the support line of that end.
+    ///
+    /// The line adds nothing. Take a point that keeps the wall `w` from the other faces, the crease
+    /// being on one of them, and lies inside the line of the other end, moved. Were it nearer the round than
+    /// `w`, its nearest point there would not be an end, so it would stand on the normal there, from the round
+    /// up to the centre. The moved line of a round used up (`r <= w`) leaves no such point: every
+    /// normal of a quarter turn runs to that line from outside it. Of one that stays (`r > w`) they
+    /// are the points between the moved arc and the round, which the wedge takes off.
+    ///
+    /// Left in, the line grazes the moved circle right where a thin wall's corner comes to lie, and
+    /// the planar Boolean takes the two for one.
+    Creased {
+        c: [f64; 2],
+        r: f64,
+        u: [[f64; 2]; 2],
+        last: bool,
     },
     /// A convex round of a prism with an end on an open plane its moved circle misses
     /// (research 80 `PF119`, #25614): read as [`Side::Round`] at the end lines not `open`;
@@ -155,6 +179,15 @@ impl Side {
                     open: o,
                 },
             ) => open == o && Self::Round { c, r, u }.same(&Self::Round { c: d, r: s, u: v }, tol),
+            (
+                Self::Creased { c, r, u, last },
+                Self::Creased {
+                    c: d,
+                    r: s,
+                    u: v,
+                    last: l,
+                },
+            ) => last == l && Self::Round { c, r, u }.same(&Self::Round { c: d, r: s, u: v }, tol),
             (Self::Opened { c, r, u }, Self::Opened { c: d, r: s, u: v }) => {
                 Self::Round { c, r, u }.same(&Self::Round { c: d, r: s, u: v }, tol)
             }
@@ -406,12 +439,24 @@ pub(crate) fn by_section(
         }
         return Ok(None);
     };
+    let mut budget = cx.budget();
+    section_moved(body, &reading, d, join, &mut budget, cx)
+}
+
+/// [`by_section`] of a body read as a solid of revolution.
+fn section_moved(
+    body: &Brep,
+    reading: &Reading,
+    d: f64,
+    join: Join,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
     if reading.turn.is_some() {
         return Ok(None);
     }
     let res = body.resolution();
     let tol = res.zone().mm();
-    let mut budget = cx.budget();
     let fr = reading.frame;
     let half = reading.bounds;
     let [_, y0, x1, y1] = half;
@@ -422,7 +467,7 @@ pub(crate) fn by_section(
     };
     let read = match pointed {
         Some(p) => Some((vec![p], Report::empty(0))),
-        None => section_regions(body, &fr, fr.origin(), whole, &mut budget, cx)?,
+        None => section_regions(body, &fr, fr.origin(), whole, budget, cx)?,
     };
     let Some((p, mut report)) = read else {
         return Ok(None);
@@ -435,12 +480,12 @@ pub(crate) fn by_section(
         unpinched(&refs, &[by], RegionOp::Intersect, res, budget, cx.stop)
             .map(|v| v.into_iter().map(|p| p.region).collect::<Vec<_>>())
     };
-    let right = match clipped(&p, &right_box, &mut budget) {
+    let right = match clipped(&p, &right_box, budget) {
         Ok(r) => r,
         Err(e) => return planar_err(e).map_or(Ok(None), Err),
     };
     // The two halves are mirror images: the body is one section turned.
-    let left = match clipped(&p, &left_box, &mut budget) {
+    let left = match clipped(&p, &left_box, budget) {
         Ok(l) => l,
         Err(e) => return planar_err(e).map_or(Ok(None), Err),
     };
@@ -451,7 +496,7 @@ pub(crate) fn by_section(
     else {
         return Ok(None);
     };
-    match certified(&right, &mirrored, res, &mut budget, cx) {
+    match certified(&right, &mirrored, res, budget, cx) {
         Ok(Some(true)) => {}
         Ok(_) => return Ok(None),
         Err(e) => return planar_err(e).map_or(Ok(None), Err),
@@ -462,9 +507,9 @@ pub(crate) fn by_section(
             // the half-plane, so the right half dilated is the offset as well as the whole:
             // tried when the whole is not decided (two halves grown to touch at the axis,
             // research 74 §99).
-            let mut moved = round(&p, d, &right_box, res, &mut budget, cx);
+            let mut moved = round(&p, d, &right_box, res, budget, cx);
             if d > 0.0 && matches!(moved, Err(e) if planar_err(e).is_none()) {
-                moved = round(&right, d, &right_box, res, &mut budget, cx);
+                moved = round(&right, d, &right_box, res, budget, cx);
             }
             match moved {
                 Ok(Some(m)) => m,
@@ -473,10 +518,10 @@ pub(crate) fn by_section(
             }
         }
         Join::Extend => {
-            let Some(sides) = proved_sides(&reading, &right, d, res, &mut budget, cx)? else {
+            let Some(sides) = proved_sides(reading, &right, d, res, budget, cx)? else {
                 return Ok(None);
             };
-            match intersect(&sides, half, Some(d), true, res, &mut budget, cx) {
+            match intersect(&sides, half, Some(d), true, res, budget, cx) {
                 Ok(c) => c,
                 Err(e) => return planar_err(e).map_or(Ok(None), Err),
             }
@@ -508,7 +553,7 @@ pub(crate) fn by_section(
                 Wall::OnAxis | Wall::Buried => continue,
                 w => w.faces(),
             };
-            let from = traced(body, &reading, seg, d, &flat, tol);
+            let from = traced(body, reading, seg, d, &flat, tol);
             for f in ids {
                 origins.push((f, from.clone()));
             }
@@ -517,6 +562,83 @@ pub(crate) fn by_section(
     let (brep, changes) =
         transplant(body, &turned.body, &origins, cx).map_err(OffsetError::Defect)?;
     Ok(Some(Done::new(brep, changes, report.kind())))
+}
+
+/// The cavity of an inward shell with the faces `opened` open, where the body is a solid of revolution
+/// with a round that faces its axis, as the round of a bored hole's rim does (issue 2875, row
+/// `PF12382`); `None` for any other body, and where the section doesn't prove it.
+///
+/// Decided from the faces, before any offset. Which faces the cavity keeps turns on where the walls
+/// come to lie in the section: a narrow flat between the hole and a bulged side closes, a round that
+/// ran out over such a flat ends on the side at a crease and is passed by it, whole or in part, and a
+/// round smaller than the wall is used up. The section has the answer to all of them at once, at every
+/// wall, and a face that closes is simply not in it.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], and the offset's defects.
+pub(crate) fn round_at_a_hole(
+    body: &Brep,
+    opened: &std::collections::BTreeSet<FaceId>,
+    t: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let mut budget = cx.budget();
+    let made = round_at_a_hole_on(body, opened, t, &mut budget, cx);
+    if !matches!(made, Ok(Some(_))) {
+        // in both counts: a caller goes by the larger of them
+        cx.scratch.note_unreported(budget.used());
+        cx.scratch.note_charged(budget.used());
+    }
+    made
+}
+
+/// [`round_at_a_hole`] on `budget`.
+fn round_at_a_hole_on(
+    body: &Brep,
+    opened: &std::collections::BTreeSet<FaceId>,
+    t: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    // perf: a walk over the faces for a torus, or a net turned about an axis, up to the first net
+    // that is not; only a body past it is read. A net is read point by point here and three times after.
+    let tol = body.resolution().zone().mm();
+    let (mut round, mut points) = (false, 0_usize);
+    for f in body.faces() {
+        pay(budget, cx.stop, 1)?;
+        match f.surface() {
+            Surface::Torus(_) => round = true,
+            Surface::Nurbs(n) if cx.promotes() => {
+                let read = 2 * n.points().points().len();
+                pay(budget, cx.stop, read)?;
+                if arc_revolution(f.surface(), tol, true).is_none() {
+                    return Ok(None);
+                }
+                points = points.saturating_add(read);
+                round = true;
+            }
+            Surface::Nurbs(_) => return Ok(None),
+            _ => {}
+        }
+    }
+    if !round {
+        return Ok(None);
+    }
+    pay(budget, cx.stop, points.saturating_mul(3))?;
+    let Some(reading) = revolved(body, opened, t, cx.promotes()) else {
+        return Ok(None);
+    };
+    pay(budget, cx.stop, reading.faces.len() + reading.rounds.len())?;
+    // An opened round or bulged side has rules of its own where the wall uses it up: not taken here.
+    let flat = |side: Side| matches!(side, Side::Line { .. });
+    if (reading.faces.iter()).any(|&(f, side)| opened.contains(&f) && !flat(side)) {
+        return Ok(None);
+    }
+    if !reading.rounds.iter().any(|&(_, round)| faces_axis(round)) {
+        return Ok(None);
+    }
+    section_moved(body, &reading, t, Join::Extend, budget, cx)
 }
 
 /// The arc `f` turns about its chord, where `f` is that whole surface: a lemon, whose two points are
@@ -760,13 +882,14 @@ fn traced(
             r: if inside { r + d } else { r - d },
             inside,
         },
-        Side::Round { c, r, .. } | Side::Tubed { c, r, .. } | Side::Opened { c, r, .. } => {
-            Side::Circle {
-                c,
-                r: r + d,
-                inside: true,
-            }
-        }
+        Side::Round { c, r, .. }
+        | Side::Creased { c, r, .. }
+        | Side::Tubed { c, r, .. }
+        | Side::Opened { c, r, .. } => Side::Circle {
+            c,
+            r: r + d,
+            inside: true,
+        },
     };
     let mut out: Vec<Origin> = reading
         .faces
@@ -927,7 +1050,9 @@ fn sheet_regions(
     let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
     let mut regions = Vec::new();
     for face in cut.faces() {
-        let Some(mut loops) = plane_loops_reading(face, at, x, y, Some(res.zone().mm())) else {
+        pay_outline(face, budget, cx.stop)?;
+        let Some(mut loops) = plane_loops_reading(face, at, x, y, Some(res.zone().mm()), false)
+        else {
             return Ok(None);
         };
         if loops.is_empty() {
@@ -1067,8 +1192,25 @@ fn proved_sides(
     let mut sides = reading.sides.clone();
     for attempt in 0..2 {
         if attempt == 1 {
-            if reading.rounds.is_empty()
-                || reading.rounds.iter().any(|&(_, round)| {
+            // perf: each round is held against the section's segments and, twice, against the sides;
+            // only where the discs alone didn't prove the reading.
+            let segments: usize = p
+                .iter()
+                .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
+                .map(|l| l.segments().len())
+                .sum();
+            let each = 2 * segments + 4 * reading.sides.len();
+            pay(budget, cx.stop, (1 + reading.rounds.len()) * each)?;
+            // Beside a round at a hole's rim a disc that holds the section stays a side as it is, a
+            // barrel's above all: its support lines would graze it where the wall comes to lie, and a
+            // corner made there is off by what the planar Boolean takes for one place.
+            let rim = reading.revolved && reading.rounds.iter().any(|&(_, r)| faces_axis(r));
+            let rounds: Vec<(usize, Side)> = (reading.rounds.iter().copied())
+                .filter(|&(i, _)| !rim || reading.sides.get(i).is_some_and(|s| !holds(s.0, p, tol)))
+                .collect();
+            if rounds.is_empty()
+                || (rim && rounds.iter().any(|&(_, r)| faces_axis(r)) && holds_axis(p, tol))
+                || rounds.iter().any(|&(_, round)| {
                     let Side::Round { r, .. } = round else {
                         return false;
                     };
@@ -1079,9 +1221,13 @@ fn proved_sides(
             {
                 break;
             }
-            for &(i, round) in &reading.rounds {
+            for (i, round) in rounds {
                 if let Some(side) = sides.get_mut(i) {
-                    side.0 = round;
+                    side.0 = if rim {
+                        creased(round, &reading.sides, tol)
+                    } else {
+                        round
+                    };
                 }
             }
         }
@@ -1100,6 +1246,87 @@ fn proved_sides(
         }
     }
     Ok(None)
+}
+
+/// `round`, as [`Side::Creased`] where one of its ends, and that one alone, is a crease with a closed
+/// face and it turns a quarter or less. An end is a crease where sides pass through it and none of them is
+/// smooth with the round there.
+fn creased(round: Side, sides: &[(Side, bool)], tol: f64) -> Side {
+    /// The cosine of the angle from which an end is a crease, about a tenth of a degree.
+    const SMOOTH: f64 = 1.0 - 1.0e-6;
+    let Side::Round { c, r, u } = round else {
+        return round;
+    };
+    if u[0][0] * u[1][0] + u[0][1] * u[1][1] < 0.0 || !open_ends(round, sides, tol).is_empty() {
+        return round;
+    }
+    let crease = u.map(|e| {
+        let q = [c[0] + r * e[0], c[1] + r * e[1]];
+        let mut through = sides
+            .iter()
+            .filter_map(|&(s, _)| match s {
+                Side::Line { p, n } => {
+                    let off = (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1];
+                    (off.abs() <= tol).then_some(n)
+                }
+                Side::Circle { c: d, r: s, inside } if !(d == c && s.to_bits() == r.to_bits()) => {
+                    let v = [q[0] - d[0], q[1] - d[1]];
+                    let l = hypot(v[0], v[1]);
+                    let k = if inside { l } else { -l };
+                    ((l - s).abs() <= tol && l > 0.0).then(|| [v[0] / k, v[1] / k])
+                }
+                _ => None,
+            })
+            .peekable();
+        through.peek().is_some() && through.all(|n| n[0] * e[0] + n[1] * e[1] < SMOOTH)
+    });
+    match crease {
+        [true, false] | [false, true] => Side::Creased {
+            c,
+            r,
+            u,
+            last: crease[1],
+        },
+        _ => round,
+    }
+}
+
+/// Whether the disc `side` holds each corner and the middle of each segment of the section `p`. It
+/// chooses the reading and proves nothing: the certificate does.
+fn holds(side: Side, p: &[Region], tol: f64) -> bool {
+    let Side::Circle { c, r, inside: true } = side else {
+        return false;
+    };
+    p.iter().all(|region| {
+        region.outer().segments().iter().all(|s| {
+            [s.start(), s.point_at(0.5)]
+                .iter()
+                .all(|q| hypot(q.x - c[0], q.y - c[1]) <= r + tol)
+        })
+    })
+}
+
+/// Whether an end of the round `round` of a meridian section points toward the axis, as the round of a
+/// hole's rim does.
+///
+/// Its support line there runs on over the axis. The distances of a section are the solid's where the
+/// nearest place outside lies in the same half-plane. In a section clear of the axis it does: whatever
+/// lies over the axis is farther than the section's own boundary on the way there. In one that holds a
+/// stretch of the axis the line over it would be nearer than anything of the solid's outside is, and
+/// the round isn't read.
+fn faces_axis(round: Side) -> bool {
+    matches!(round, Side::Round { u, .. } if u.iter().any(|e| e[0] < -PARALLEL))
+}
+
+/// Whether the section `p`, clipped to the half-plane, holds a stretch of the axis: it has a corner
+/// there then, where the clip cut it or where it ends.
+fn holds_axis(p: &[Region], tol: f64) -> bool {
+    p.iter().any(|r| {
+        core::iter::once(r.outer())
+            .chain(r.holes())
+            .flat_map(scx_planar::Loop::segments)
+            .any(|s| s.start().x <= tol)
+    })
 }
 
 /// The proved sides with each prism cylinder whose face's two ends lie on one open plane its
@@ -1207,6 +1434,7 @@ fn open_ends(round: Side, sides: &[(Side, bool)], tol: f64) -> Vec<usize> {
                 Side::Line { p, n } => ((q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1]).abs() <= tol,
                 Side::Circle { c, r, .. }
                 | Side::Round { c, r, .. }
+                | Side::Creased { c, r, .. }
                 | Side::Tubed { c, r, .. }
                 | Side::Opened { c, r, .. } => (hypot(q[0] - c[0], q[1] - c[1]) - r).abs() <= tol,
             })
@@ -1500,6 +1728,17 @@ fn intersect(
                     wedges.push((c, r, u));
                 }
             }
+            Side::Creased { c, r, u, last } => {
+                let r = r + s;
+                let [a, b] = u;
+                poly = clip(&poly, c, if last { a } else { b }, r, tol);
+                if poly.len() < 3 {
+                    return Ok(Vec::new());
+                }
+                if r > tol {
+                    wedges.push((c, r, u));
+                }
+            }
             Side::Tubed { c, r, u, open } => {
                 // A round with a tube at each open end: the closed ends' lines clip, the
                 // wedge outside the moved disc is off, and so is the tube's disc of the
@@ -1719,17 +1958,15 @@ fn parallel(v: Vec3, a: Vec3) -> bool {
 
 /// A convex round's reading by its support lines ([`Side::Round`]): the circle about `c` of
 /// radius `r` between the face's two ends in the plane (its vertices there, by `flat`, and
-/// the `pole` for a cap reaching the axis), less than a half turn apart, and in a
-/// meridian plane each end's direction pointing away from the axis or along it, so the
-/// side holds for the section's mirror across the axis too; `None` otherwise. The arc between the ends is the shorter
-/// one; the certificate settles whether that is the face.
+/// the `pole` for a cap reaching the axis), less than a half turn apart; `None` otherwise. The arc
+/// between the ends is the shorter one; the certificate settles whether that is the face.
+/// A round that faces the axis is a side of a section clear of it alone ([`faces_axis`]).
 fn round_side(
     face: Face<'_>,
     c: [f64; 2],
     r: f64,
     flat: &dyn Fn(Point3) -> [f64; 2],
     pole: Option<[f64; 2]>,
-    meridian: bool,
     tol: f64,
 ) -> Option<Side> {
     let mut ends: Vec<[f64; 2]> = Vec::new();
@@ -1752,7 +1989,7 @@ fn round_side(
     let dir = |e: &[f64; 2]| {
         let (dx, dy) = (e[0] - c[0], e[1] - c[1]);
         let l = hypot(dx, dy);
-        ((l - r).abs() <= tol && (!meridian || dx >= -PARALLEL * l)).then(|| [dx / l, dy / l])
+        ((l - r).abs() <= tol).then(|| [dx / l, dy / l])
     };
     let (ua, ub) = (dir(a)?, dir(b)?);
     let turn = atan2(ua[0] * ub[1] - ua[1] * ub[0], ua[0] * ub[0] + ua[1] * ub[1]);
@@ -2005,7 +2242,7 @@ fn revolved(
                 if inside {
                     // A cap reaching the axis ends at the pole on its own side.
                     let pole = [0.0, c[1] + s.radius().mm() * (h - c[1]).signum()];
-                    round = round_side(f, c, s.radius().mm(), &flat, Some(pole), true, tol);
+                    round = round_side(f, c, s.radius().mm(), &flat, Some(pole), tol);
                 }
                 Side::Circle {
                     c,
@@ -2021,7 +2258,7 @@ fn revolved(
                 reach = reach.max(tr.major().mm() + tr.minor().mm());
                 let inside = (rho - c[0]) * n[0] + (h - c[1]) * n[1] > 0.0;
                 if inside {
-                    round = round_side(f, c, tr.minor().mm(), &flat, None, true, tol);
+                    round = round_side(f, c, tr.minor().mm(), &flat, None, tol);
                 }
                 Side::Circle {
                     c,
@@ -2042,7 +2279,7 @@ fn revolved(
                 reach = reach.max(c[0].abs() + arc.radius);
                 let inside = (rho - c[0]) * n[0] + (h - c[1]) * n[1] > 0.0;
                 if inside {
-                    round = round_side(f, c, arc.radius, &flat, None, true, tol);
+                    round = round_side(f, c, arc.radius, &flat, None, tol);
                 }
                 Side::Circle {
                     c,
@@ -2190,7 +2427,7 @@ fn prism_along(
                 reach = reach.max(c0[0].abs().max(c0[1].abs()) + c.radius().mm());
                 let inside = (p[0] - c0[0]) * n[0] + (p[1] - c0[1]) * n[1] > 0.0;
                 if inside {
-                    round = round_side(f, c0, c.radius().mm(), &at, None, false, tol);
+                    round = round_side(f, c0, c.radius().mm(), &at, None, tol);
                     let mut ends: Vec<[f64; 2]> = Vec::new();
                     for q in f
                         .loops()

@@ -645,6 +645,10 @@ enum KeptLeave {
 /// join may be far on: a seam's vertex on the other side of the face, where no ball touches the
 /// surface it rolled onto any more.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one piece of a rail: its start, its march and its two ends read each other"
+)]
 fn march_piece(
     body: &Brep,
     run: &Run,
@@ -1143,6 +1147,7 @@ fn march_piece(
         runs_out: [0, 1].map(|x| at.cut.is_some() && x == at.end),
         extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
         proved: [None, None],
+        carries: None,
         settles: false,
         passes_side: [false; 2],
         unrolled: [None, None],
@@ -1484,6 +1489,7 @@ fn march_piece(
             continued: tracer.continued,
             stalls: [None; 2],
             walls_end: [None; 2],
+            turn_end: [None; 2],
             handed: [false; 2],
             // a roll-on piece is the roll-on's own (its rails the march past the rollover)
             rolls_on: [true; 2],

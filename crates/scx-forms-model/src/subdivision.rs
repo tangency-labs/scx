@@ -102,7 +102,6 @@ pub fn decay_sharpness(sharpness: f64) -> f64 {
 
 // Independently validate the numerical API's topology contract without changing
 // the caller's reduction order. Each local fan is bounded by valence 65.
-#[expect(clippy::too_many_lines, reason = "the pin's one validation pass")]
 fn validate_step_incidence(
     count: usize,
     faces: &[Vec<usize>],
@@ -241,7 +240,6 @@ fn bad_edge(edge: &StepEdge, points: usize, faces: usize) -> bool {
 /// vertex valence of 65; [`CageError::Invalid`] for an incidence that breaks the contract
 /// (faces of 3 to 32 vertices, one or two faces per edge, consistent winding, connected
 /// vertex fans) or a coordinate not finite.
-#[expect(clippy::too_many_lines, reason = "the pin's one stencil pass")]
 pub fn step_points(
     points: &[Point3],
     faces: &[Vec<usize>],

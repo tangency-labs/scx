@@ -13,8 +13,7 @@
     clippy::panic,
     clippy::indexing_slicing,
     clippy::float_cmp,
-    clippy::many_single_char_names,
-    clippy::too_many_lines
+    clippy::many_single_char_names
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
