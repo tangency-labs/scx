@@ -24,9 +24,20 @@
 //! keeps: it is tangent there, and only the two surfaces are held to their places. Where the bound is
 //! more, the ordinary route answers.
 //!
+//! **Inside corners, holes and corners that run out.** Such an outline is no intersection of its sides.
+//! Its sections are the outline's own, moved in ([`outline`]). A corner of the body's own may run out in
+//! its cone's tip, an outside one towards the narrow end and an inside one towards the wide end. Every
+//! other vertex is on a cap or only cuts an edge in two, so the outline read between those tips
+//! ([`height_to_read`]) is the body's all the way but for the corners that run out. The cavity's outside
+//! corners do so too. An inside one of the cavity has the wall more of radius; where that runs out all
+//! the same before the wide end, it would have to come back on the way, which a drafted extrusion doesn't
+//! make, and the ordinary route answers.
+//!
 //! **Reads.** Nothing here reads a trim before it is paid for: a face's side is told from its
 //! surface and a vertex. The section does read them, so they are paid for part by part before it
 //! ([`read_whole`]), the same on a body read before.
+
+mod outline;
 
 use std::collections::BTreeSet;
 
@@ -35,14 +46,15 @@ use scx_brep::op::{Cx, Done, Report, StepBudget};
 use scx_brep::{Brep, Changes, EdgeShape, Face, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_make::Span;
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion as Exact;
 use scx_num::fmath::{atan2, hypot, sin_cos, tan};
-use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_planar::{Loop, Region, Segment};
 use scx_surface::{Plane, Surface};
 
 use super::{
@@ -151,9 +163,9 @@ enum Is {
 struct Wall {
     /// The direction it faces, about the axis.
     faces: f64,
-    /// Its side half way between the caps, a corner's as its circle.
+    /// Its side at the height the body is read at, a corner's as its circle.
     side: Side,
-    /// A corner's reading by its two rails.
+    /// An outside corner's reading by its two rails, where it has them on both caps.
     round: Option<Side>,
     slope: f64,
     is: Is,
@@ -169,8 +181,15 @@ struct Cap {
 
 /// A drafted prism as read ([`leaned`]).
 struct Leaned {
-    /// Its sides half way between the caps, in the order they face round the axis.
+    /// Its sides at the height `at`, in the order they face round the axis; none where they are not
+    /// `ordered`.
     reading: Reading,
+    /// Every corner is an outside one between two flat walls, from cap to cap.
+    ordered: bool,
+    /// An inside corner of the body's own runs out on the way.
+    inside_tip: bool,
+    /// The height the body is read at, where it has all its corners ([`height_to_read`]).
+    at: f64,
     /// How far each side moves out for a unit of height.
     slope: f64,
     /// Each wall's face as it is, with the side made for it.
@@ -186,7 +205,7 @@ struct Leaned {
 /// every other body and wall, where the certificate fails, and where a step refuses (module docs).
 ///
 /// The cavity runs past an open cap by the wall's thickness, and ends the wall inside a closed one.
-/// One that closes before it reaches a cap asked open is not read here.
+/// One that closes before it reaches the end it narrows to is not read here.
 ///
 /// # Errors
 ///
@@ -237,7 +256,7 @@ fn used_up(
     };
     let res = body.resolution();
     let tol = res.zone().mm();
-    let middle = 0.5 * (low.0 + high.0);
+    let middle = read.at;
     let moved = |z: f64| t * hypot(1.0, slope) + slope * (z - middle);
     // The heights the cavity ends at, and those its tool is made to.
     let ends = [
@@ -246,16 +265,18 @@ fn used_up(
     ];
     let lo = if low.1 { low.0 + t } else { ends[0] };
     let hi = if high.1 { high.0 - t } else { ends[1] };
-    let used_up = reading.rounds.iter().any(|(_, round)| {
-        matches!(round, Side::Round { r, .. } if ends.iter().any(|&z| r + moved(z) <= tol))
+    balance.pay(read.walls.len(), cx.stop)?;
+    let used_up = read.walls.iter().any(|(side, _)| {
+        matches!(side, Side::Circle { r, inside: true, .. }
+            if ends.iter().any(|&z| r + moved(z) <= tol))
     });
-    if !used_up || ends[1] - ends[0] < tol {
+    if !(used_up || read.inside_tip) || ends[1] - ends[0] < tol {
         return Ok(None);
     }
     balance.pay(read.walls.len() + read.caps.len(), cx.stop)?;
     let limit = res.approx().mm();
     let off = read.off(t, [(lo, moved(lo)), (hi, moved(hi))], tol);
-    let Some(off) = off.filter(|&off| off <= limit) else {
+    let Some(mut off) = off.filter(|&off| off <= limit) else {
         return Ok(None);
     };
     let fr = reading.frame;
@@ -273,11 +294,32 @@ fn used_up(
     let Some(p) = sheet_regions(&cut, &fr, at, reading.bounds, res, budget, cx)? else {
         return Ok(None);
     };
-    let Some(sides) = proved_sides(reading, &p, t, res, budget, cx)? else {
+    let [section] = p.as_slice() else {
         return Ok(None);
     };
-    // A corner read as its whole circle has no rails to stand on its walls.
-    if !(sides.iter()).all(|(s, _)| matches!(s, Side::Line { .. } | Side::Round { .. })) {
+    // What the outline read stands from the walls' sides, which goes into every bound below.
+    let mut apart = 0.0;
+    outline::pay(budget, outline::size(section), cx.stop)?;
+    let way = if read.ordered && outline::convex(section) {
+        let Some(sides) = proved_sides(reading, &p, t, res, budget, cx)? else {
+            return Ok(None);
+        };
+        // A corner read as its whole circle has no rails to stand on its walls.
+        if !(sides.iter()).all(|(s, _)| matches!(s, Side::Line { .. } | Side::Round { .. })) {
+            return Ok(None);
+        }
+        Way::Sides(sides, reading.bounds)
+    } else {
+        let n = outline::size(section).saturating_mul(read.walls.len());
+        outline::pay(budget, n, cx.stop)?;
+        let Some(off) = read.apart_from(section) else {
+            return Ok(None);
+        };
+        apart = off;
+        Way::Outline(section.clone())
+    };
+    off += apart;
+    if off > limit {
         return Ok(None);
     }
     // Up the way it narrows, so that a corner only ever runs out.
@@ -286,39 +328,54 @@ fn used_up(
     } else {
         (lo, hi, ends[1])
     };
-    let wide = match intersect(
-        &sides,
-        reading.bounds,
-        Some(moved(from)),
-        false,
-        res,
-        budget,
-        cx,
-    ) {
-        Ok(wide) => wide,
-        Err(e) => return declined(planar_err(e)),
+    let Some(least) = way.section(moved(narrow), res, budget, cx)? else {
+        return Ok(None);
+    };
+    let [section] = least.as_slice() else {
+        return Ok(None);
+    };
+    let Some(wide) = way.section(moved(from), res, &mut balance.budget, cx)? else {
+        return Ok(None);
     };
     let [region] = wide.as_slice() else {
         return Ok(None);
     };
-    let wall = Some(moved(narrow));
-    let least = match intersect(&sides, reading.bounds, wall, false, res, budget, cx) {
-        Ok(least) => least,
-        Err(e) => return declined(planar_err(e)),
+    balance.pay(
+        4 * outline::size(region) + 3 * outline::size(section) + 2 * read.walls.len(),
+        cx.stop,
+    )?;
+    let corners = match way {
+        Way::Sides(..) => {
+            let within: Vec<[f64; 2]> = (section.outer().segments().iter())
+                .map(|s| [s.start().x, s.start().y])
+                .collect();
+            read.corners(&within, moved(narrow))
+        }
+        Way::Outline(ref p) => {
+            // An inside corner gone at the wide end would have to come back. Where the cavity has one, which
+            // walls meet is told only while none runs out; without one they stay in their order, and the
+            // corners are those of the two ends and those a wall runs out in.
+            let same = outline::same_walls(region, section);
+            let told = outline::inside_arcs(region) == outline::inside_arcs(p)
+                && (outline::convex(region) || same);
+            let measured = |r: &Region, further: f64| {
+                let joints = told.then(|| outline::joints(r, further, tol)).flatten();
+                joints.map(|[turn, slim]| Corners { turn, slim })
+            };
+            let wide = measured(region, moved(narrow) - moved(from));
+            if same {
+                wide
+            } else {
+                let both = wide.zip(measured(section, 0.0));
+                both.map(|(a, b)| a.least(b).running_out())
+            }
+        }
     };
-    let [least] = least.as_slice() else {
-        return Ok(None);
-    };
-    let within: Vec<[f64; 2]> = (least.outer().segments().iter())
-        .map(|s| [s.start().x, s.start().y])
-        .collect();
-    balance.pay(within.len() + read.walls.len(), cx.stop)?;
-    let corners = read.corners(&within, moved(narrow));
     if !corners.is_some_and(|c| corner_off(off, slope.abs(), c) <= limit) {
         return Ok(None);
     }
     // The taper compares its walls two by two and tells no work of that.
-    let n = region.outer().segments().len();
+    let n = outline::size(region);
     balance.pay(n.saturating_mul(n), cx.stop)?;
     let span = Span::new(Length::from_mm(from), Length::from_mm(to));
     let taper = scx_taper::Taper::new(atan2(slope.abs(), 1.0), scx_planar::Corner::Extend);
@@ -335,7 +392,84 @@ fn used_up(
     }
 }
 
+/// What the cavity's sections are made from, chosen from the outline alone.
+enum Way {
+    /// The sides a convex outline is the intersection of, in the box they are clipped to.
+    Sides(Vec<(Side, bool)>, [f64; 4]),
+    /// Any other, and one with a corner that runs out.
+    Outline(Region),
+}
+
+impl Way {
+    /// The cavity's section where the sides have moved out by `out`; `None` where it is not told.
+    fn section(
+        &self,
+        out: f64,
+        res: Resolution,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Vec<Region>>, OffsetError> {
+        match self {
+            Self::Sides(sides, bounds) => {
+                match intersect(sides, *bounds, Some(out), false, res, budget, cx) {
+                    Ok(section) => Ok(Some(section)),
+                    Err(e) => declined(planar_err(e)),
+                }
+            }
+            Self::Outline(p) => outline::inset(p, -out, res, budget, cx.stop),
+        }
+    }
+}
+
 impl Leaned {
+    /// How far the sides of `p`, the body's section at the height it is read at, stand from the walls'
+    /// at most, each from the one it is nearest to, across the whole outline; `None` for a curve no wall
+    /// has.
+    fn apart_from(&self, p: &Region) -> Option<f64> {
+        let reach = 2.0 * hypot(self.half[0], self.half[1]);
+        let holes = p.holes().iter().flat_map(Loop::segments);
+        let mut most = 0.0_f64;
+        for s in p.outer().segments().iter().chain(holes) {
+            let from = |side: &Side| match (*s, *side) {
+                (Segment::Line { start, end }, Side::Line { p, n }) => {
+                    let (dx, dy) = (end.x - start.x, end.y - start.y);
+                    let l = hypot(dx, dy);
+                    let (along, across) = (dx * n[0] + dy * n[1], dy * n[0] - dx * n[1]);
+                    let off = (start.x - p[0]) * n[0] + (start.y - p[1]) * n[1];
+                    (across > 0.0).then(|| off.abs() + reach * along.abs() / l)
+                }
+                (
+                    Segment::Arc {
+                        centre,
+                        start,
+                        end,
+                        sense,
+                    },
+                    Side::Circle { c, r, inside },
+                ) if inside == matches!(sense, Sense::Forward) => {
+                    let apart = hypot(centre.x - c[0], centre.y - c[1]);
+                    let off = |p: Point2| ((p - centre).length() - r).abs();
+                    Some(apart + off(start).max(off(end)))
+                }
+                (
+                    Segment::Circle {
+                        centre,
+                        radius,
+                        sense,
+                        ..
+                    },
+                    Side::Circle { c, r, inside },
+                ) if inside == matches!(sense, Sense::Forward) => {
+                    Some(hypot(centre.x - c[0], centre.y - c[1]) + (radius - r).abs())
+                }
+                _ => None,
+            };
+            let near = self.walls.iter().filter_map(|(side, _)| from(side));
+            most = most.max(near.min_by(f64::total_cmp)?);
+        }
+        Some(most)
+    }
+
     /// How far what is cut away by the wall `t` stands from each face's own offset at most (module
     /// docs), with what rounding may add: `ends` its two heights, each with how far its sides have moved
     /// out there from half way between the caps. `None` where a face was made as another kind, or an
@@ -362,7 +496,7 @@ impl Leaned {
                         }
                     }
                     (
-                        Side::Circle { c, r, .. },
+                        Side::Circle { c, r, inside },
                         Is::Cone {
                             at,
                             up,
@@ -375,8 +509,10 @@ impl Leaned {
                         let along = (h - from.dot(z)) / up.dot(z);
                         let axis = from + up * along;
                         let apart = hypot(axis.dot(x) - c[0], axis.dot(y) - c[1]);
-                        let made = r + out;
-                        let own = own + grows * along + t * hypot(1.0, grows);
+                        // The material is outside a hole's cone and an inside corner's.
+                        let s = if inside { 1.0 } else { -1.0 };
+                        let made = r + s * out;
+                        let own = own + grows * along + s * t * hypot(1.0, grows);
                         // An axis leaning by `lean` tilts the section by no more than that over its
                         // width.
                         let lean = up.cross(z).length();
@@ -454,6 +590,26 @@ struct Corners {
     /// section is longer than: the sine of half the angle inside any corner is no less, the disc being
     /// between its two walls and no further than that from their meeting.
     slim: f64,
+}
+
+impl Corners {
+    /// The least of both.
+    fn least(self, o: Self) -> Self {
+        Self {
+            turn: self.turn.min(o.turn),
+            slim: self.slim.min(o.slim),
+        }
+    }
+
+    /// The same with the places between where a wall runs out, `self` measured at the cavity's ends. Three walls meet there. Their turns add up to a whole one, so
+    /// some two of them turn by a third of it at most and place it in its section: half the angle inside
+    /// has a sine of a half or more.
+    fn running_out(self) -> Self {
+        Self {
+            slim: self.slim.min(0.5),
+            ..self
+        }
+    }
 }
 
 /// How far a place where flat walls meet may be from the one of their own offsets, each wall and cap
@@ -538,14 +694,13 @@ fn facing(f: Face<'_>, tol: f64) -> Option<(Point3, Vec3, Point3)> {
 }
 
 /// The reading of a drafted prism, or `None`: two caps across one direction, and between them
-/// planes and cones about it that lean the same way, the material inside every cone, every vertex on
-/// a cap, each cone between two planes it is tangent to, and no side open. The slope is the middle
-/// one of the faces', so it does not hang on the order they come in; how far each may be from it is
-/// [`Leaned::off`]'s to say.
+/// planes and cones about it that lean the same way, every vertex on a cap, at the tip of a cone or
+/// between two edges only, and no side open. The slope is the middle one of the faces', so it does not
+/// hang on the order they come in; how far each may be from it is [`Leaned::off`]'s to say.
 ///
 /// # Errors
 ///
-/// The stop's and the budget's: a unit for each slot of a face or vertex, each loop and edge use.
+/// The stop's and the budget's: a unit for each slot of a face, an edge or a vertex, each loop and edge use.
 fn leaned(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -611,30 +766,40 @@ fn leaned(
             (*least, *most) = (least.min(x - r), most.max(x + r));
         }
     };
+    let mut tips: Vec<Point3> = Vec::new();
     balance.slots(body.vertex_slots(), stop)?;
+    balance.slots(body.edge_slots(), stop)?;
     for v in body.vertices() {
         hold(flat(&frame, v.point()), 2.0 * tol);
         let h = height(v.point());
-        if (h - lo.0).abs() > tol && (h - hi.0).abs() > tol {
-            return Ok(None);
+        // Between two edges it only cuts a line in two, as the drafted extrusion leaves them at the height
+        // where another corner runs out.
+        let between = (h - lo.0).abs() > tol && (h - hi.0).abs() > tol;
+        if between && v.edges().take(3).count() != 2 {
+            tips.push(v.point());
         }
     }
+    balance.pay(sides.len().saturating_mul(tips.len() + 1), stop)?;
+    let Some(at) = height_to_read(&sides, &tips, &frame, [lo.0, hi.0], tol) else {
+        return Ok(None);
+    };
     let mut walls = Vec::new();
     for f in sides {
         for l in f.loops() {
             balance.pay(1, stop)?;
             balance.slots(l.uses().len(), stop)?;
         }
-        let Some(wall) = wall_of(f, &frame, [lo.0, hi.0], tol) else {
+        let Some(wall) = wall_of(f, &frame, ([lo.0, hi.0], at), tol) else {
             return Ok(None);
         };
         // Its arcs on the caps run beyond their ends.
         if let Side::Circle { c, r, .. } = wall.side {
-            hold(c, r + 0.5 * wall.slope.abs() * (hi.0 - lo.0) + 2.0 * tol);
+            let far = (at - lo.0).max(hi.0 - at);
+            hold(c, r + wall.slope.abs() * far + 2.0 * tol);
         }
         walls.push(wall);
     }
-    // Convex, so the sides come in the order they face.
+    // The sides of a convex one come in the order they face.
     walls.sort_by(|a, b| a.faces.total_cmp(&b.faces));
     let slopes = walls.iter().map(|w| w.slope);
     let least = slopes.clone().fold(f64::INFINITY, f64::min);
@@ -657,17 +822,26 @@ fn leaned(
     let bounds = [x0 - m, y0 - m, x1 + m, y1 + m];
     let across = hypot(bounds[2] - bounds[0], bounds[3] - bounds[1]);
     let limit = body.resolution().approx().mm();
-    let Some(InOrder {
+    let railed = |w: &Wall| matches!(w.side, Side::Line { .. }) || w.round.is_some();
+    let order = (tips.is_empty() && walls.iter().all(railed))
+        .then(|| in_order(&walls, across, limit, tol))
+        .flatten();
+    let ordered = order.is_some();
+    let InOrder {
         sides,
         rounds,
         made,
-    }) = in_order(&walls, across, limit, tol)
-    else {
-        return Ok(None);
-    };
+    } = order.unwrap_or_else(|| InOrder {
+        sides: Vec::new(),
+        rounds: Vec::new(),
+        made: walls.iter().map(|w| w.side).collect(),
+    });
     Ok(Some(Leaned {
         walls: made.into_iter().zip(walls.iter().map(|w| w.is)).collect(),
         caps,
+        ordered,
+        inside_tip: !tips.is_empty() && walls.iter().any(|w| w.ends_inside([lo.0, hi.0], &frame)),
+        at,
         slope,
         middle,
         half,
@@ -760,12 +934,61 @@ fn flat(frame: &Frame, p: Point3) -> [f64; 2] {
     [p.dot(frame.x().as_vec()), p.dot(frame.y().as_vec())]
 }
 
-/// The wall of the plane or cone face `f` between the caps' heights, or `None` where it is neither
-/// or the material is outside the cone.
-fn wall_of(f: Face<'_>, frame: &Frame, caps: [f64; 2], tol: f64) -> Option<Wall> {
+impl Wall {
+    /// Whether it is an inside corner's and its cone ends in its tip between the heights `caps`.
+    fn ends_inside(&self, [lo, hi]: [f64; 2], frame: &Frame) -> bool {
+        let (Side::Circle { inside: false, .. }, Is::Cone { at, up, r, grows }) =
+            (self.side, self.is)
+        else {
+            return false;
+        };
+        let h = (at - up * (r / grows) - frame.origin()).dot(frame.z().as_vec());
+        grows != 0.0 && h > lo && h < hi
+    }
+}
+
+/// The height between the caps `[lo, hi]` that `sides`, planes and cones about `frame`'s axis, are read
+/// at, half way between the nearest places where one ends: an outside corner that runs out does so
+/// towards the narrow end, an inside one towards the wide end, each in the tip of its cone. `None`
+/// where one of `tips`, the vertices between the caps where more than two edges meet, is no such tip, or an inside corner runs out nearer to
+/// the narrow end than an outside one.
+fn height_to_read(
+    sides: &[Face<'_>],
+    tips: &[Point3],
+    frame: &Frame,
+    [lo, hi]: [f64; 2],
+    tol: f64,
+) -> Option<f64> {
+    let z = frame.z().as_vec();
+    let height = |p: Point3| (p - frame.origin()).dot(z);
+    let (mut lowest, mut highest) = (lo, hi);
+    for &p in tips {
+        // whether what is at the tip stands over it, its cone opening upward
+        let opens_up = sides.iter().find_map(|f| {
+            let Surface::Cone(c) = f.surface() else {
+                return None;
+            };
+            let (up, grows) = (
+                c.frame().z().as_vec() * c.sense().sign(),
+                tan(c.half_angle()),
+            );
+            let tip = c.frame().origin() - up * (c.radius().mm() / grows);
+            ((tip - p).length() <= tol).then(|| up.dot(z) * grows > 0.0)
+        })?;
+        if opens_up {
+            lowest = lowest.max(height(p));
+        } else {
+            highest = highest.min(height(p));
+        }
+    }
+    (highest - lowest > 2.0 * tol).then_some(0.5 * (lowest + highest))
+}
+
+/// The wall of the plane or cone face `f` between the caps' heights, its side at the height `middle`, or
+/// `None` where it is neither.
+fn wall_of(f: Face<'_>, frame: &Frame, (caps, middle): ([f64; 2], f64), tol: f64) -> Option<Wall> {
     let (x, y, z) = (frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec());
     let height = |p: Point3| (p - frame.origin()).dot(z);
-    let middle = 0.5 * (caps[0] + caps[1]);
     let (q, out, near) = facing(f, tol)?;
     let away = [out.dot(x), out.dot(y)];
     let Surface::Cone(c) = f.surface() else {
@@ -793,26 +1016,26 @@ fn wall_of(f: Face<'_>, frame: &Frame, caps: [f64; 2], tol: f64) -> Option<Wall>
     let c0 = flat(frame, at);
     let radius = |h: f64| c.radius().mm() + grows * (h - height(at));
     let p = flat(frame, q);
-    if (p[0] - c0[0]) * away[0] + (p[1] - c0[1]) * away[1] <= 0.0 {
+    let faces_out = (p[0] - c0[0]) * away[0] + (p[1] - c0[1]) * away[1];
+    if faces_out == 0.0 {
         return None;
     }
+    let inside = faces_out > 0.0;
     // its two rulings, by their ends on each cap: the same directions on both
     let r = radius(middle);
-    let [below, above] = caps.map(|cap| ruled(f, cap, (c0, radius(cap)), frame, tol));
-    let (u, above) = (below?, above?);
-    let near = |a: [f64; 2], b: [f64; 2]| hypot(a[0] - b[0], a[1] - b[1]) * r <= tol;
-    if r <= tol || !near(u[0], above[0]) || !near(u[1], above[1]) {
+    if r <= tol {
         return None;
     }
+    let near = |a: [f64; 2], b: [f64; 2]| hypot(a[0] - b[0], a[1] - b[1]) * r <= tol;
+    let u = match caps.map(|cap| ruled(f, cap, (c0, radius(cap)), frame, tol)) {
+        [Some(u), Some(v)] if inside && near(u[0], v[0]) && near(u[1], v[1]) => Some(u),
+        _ => None,
+    };
     Some(Wall {
-        faces: atan2(u[0][1] + u[1][1], u[0][0] + u[1][0]),
-        side: Side::Circle {
-            c: c0,
-            r,
-            inside: true,
-        },
-        round: Some(Side::Round { c: c0, r, u }),
-        slope: grows,
+        faces: u.map_or(0.0, |u| atan2(u[0][1] + u[1][1], u[0][0] + u[1][0])),
+        side: Side::Circle { c: c0, r, inside },
+        round: u.map(|u| Side::Round { c: c0, r, u }),
+        slope: if inside { grows } else { -grows },
         is: Is::Cone {
             at,
             up,
@@ -877,10 +1100,9 @@ mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, UseGeom};
     use scx_curve::Curve2;
-    use scx_num::frame::Sense;
     use scx_num::vector2d::Point2;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_planar::{Corner, Region, Segment};
+    use scx_planar::Corner;
     use scx_taper::{Taper, extrude};
 
     use super::*;
