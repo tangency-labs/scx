@@ -110,6 +110,16 @@ fn chamfered(was: &Brep, edges: Vec<EdgeId>, d: f64) -> (Brep, Vec<FaceId>, [Fac
     let (ends, chamfer): (Vec<_>, Vec<_>) = (cut.faces())
         .filter(|f| was.face(f.id()).is_none())
         .partition(|f| matches!(f.surface(), Surface::Plane(_)));
+    // (a hollow's block may have a side renewed: an end is beside the chamfer)
+    let beside = |f: &scx_brep::Face<'_>| {
+        let mut others = f.uses().flat_map(|u| u.edge().fins());
+        others.any(|x| {
+            chamfer
+                .iter()
+                .any(|c: &scx_brep::Face<'_>| c.id() == x.face)
+        })
+    };
+    let ends: Vec<_> = ends.into_iter().filter(beside).collect();
     let (ends, chamfer) = [ends, chamfer]
         .map(|l| l.iter().map(|f| f.id()).collect::<Vec<FaceId>>())
         .into();
@@ -250,6 +260,24 @@ fn a_slanted_rims_chamfer_is_refused() {
             });
         }
     }
+}
+
+/// The elbow as a hollow in a block of 40: the material lies outside the tubes, and the join filled the
+/// hollow up to the plane of the two ends (54093.096 for 51433.629).
+#[test]
+fn a_hollow_mitres_chamfer_is_refused() {
+    let bend = core::f64::consts::FRAC_PI_2;
+    let tubes = crate::mitre_elbow::elbow(10.0, bend, 0.5, -1.1);
+    let cube = block([0.0, 0.0, -20.0], Vec3::new(0.0, 0.0, 1.0), [40.0; 3]);
+    let hollow = op(&cube, &tubes, BooleanOp::Subtract);
+    let hollow = crate::elbow_halves::cut_joint(hollow, bend);
+    // each tube 20 long from the mitre's middle to the block's side
+    let whole = 64_000.0 - 2.0 * PI * 100.0 * 20.0;
+    let v = volume(&hollow);
+    assert!((v - whole).abs() < 1e-12 * whole, "{v} against {whole}");
+    let outer = crate::elbow_halves::half_at(&hollow, bend, -1.0);
+    let (cut, chamfer, _) = chamfered(&hollow, outer, 0.6);
+    refused(&cut, &chamfer, "a hollow");
 }
 
 /// A bar 12 wide and 8 high across a disc's top, flush with its round side, its two feet blended with a

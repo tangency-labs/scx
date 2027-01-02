@@ -799,6 +799,37 @@ fn what_divides_a_flat_face_joins_it_when_deleted() {
     }
 }
 
+/// #4903: a blind hole wider than the bar it is in, and a round-bottomed recess across a block, divide the top
+/// too.
+#[test]
+fn a_hole_and_a_recess_that_divide_a_flat_face_join_it_when_deleted() {
+    // a bar 10 wide, the hole 12 across and 5 deep: two pieces of its wall, and its floor
+    let bar = block_at([0.0, -5.0, 0.0], [60.0, 10.0, 20.0]);
+    let f = Frame::new(Point3::new(30.0, 0.0, 15.0), Vec3::Z, Vec3::X).unwrap();
+    let drill = scx_make::cylinder(&f, mm(6.0), mm(10.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let holed = combine(&bar, &drill, BooleanOp::Subtract);
+    let mut hole = cylinder_faces(&holed);
+    hole.extend(faces_in(&holed, ext([23.0, -6.0, 15.0], [37.0, 6.0, 15.0])));
+    assert_eq!(hole.len(), 3);
+    joined(&holed, &hole, 12_000.0, 6, "a hole");
+    let block = block_at([0.0; 3], [60.0, 40.0, 20.0]);
+    let f = Frame::new(
+        Point3::new(30.0, -5.0, 22.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::Z,
+    )
+    .unwrap();
+    let round = scx_make::cylinder(&f, mm(6.0), mm(50.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let recessed = combine(&block, &round, BooleanOp::Subtract);
+    let wall = cylinder_faces(&recessed);
+    assert_eq!(wall.len(), 1);
+    joined(&recessed, &wall, 48_000.0, 6, "a recess");
+}
+
 /// #4903: a disc's top turned off but for two segments of 60 degrees, at 90 and at 200 degrees: one of
 /// the two arcs that join them again is 190 degrees long, past half a turn.
 #[test]
