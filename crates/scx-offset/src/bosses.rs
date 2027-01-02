@@ -142,15 +142,26 @@ fn split_off(
         if bosses.is_empty() {
             continue;
         }
-        let made = match apart(body, &by, opened, &bosses, budget, cx) {
-            Err(e) => kept(e)?,
-            Ok(made) => made,
-        };
+        let made = taken(apart(body, &by, opened, &bosses, budget, cx))?;
         if made.is_some() {
             return Ok(made);
         }
     }
     Ok(None)
+}
+
+/// What a split made: `None` too where a step declined ([`OffsetError::declines`]), by a refusal or by faces
+/// it left undecided. The offset's own refusal stands then, and the ways past it are tried.
+///
+/// # Errors
+///
+/// A stop, a spent budget and a defect.
+fn taken<T>(made: Result<Option<T>, OffsetError>) -> Result<Option<T>, OffsetError> {
+    match made {
+        Err(e) if e.declines() => Ok(None),
+        Err(e) => kept(e),
+        made => made,
+    }
 }
 
 /// The faces across the edges of `f`, itself across a seam, each with the edge. Every use and every face
@@ -672,5 +683,22 @@ mod tests {
             assert_eq!(most - more, more - few, "{few}, {more}, {most}");
             assert!(more > few);
         }
+    }
+
+    /// Faces a step left undecided decline the split, as a refusal does. A stop, a spent budget and a defect
+    /// are the answer.
+    #[test]
+    fn faces_left_undecided_decline_the_split() {
+        let of = |e: OffsetError| taken::<()>(Err(e));
+        let undecided = OffsetError::FacesUndecided {
+            a: FaceId::from_raw(1),
+            b: FaceId::from_raw(2),
+            why: scx_check::Why::Exhausted,
+        };
+        assert_eq!(of(undecided), Ok(None));
+        assert_eq!(of(OffsetError::AllOpen), Ok(None));
+        assert_eq!(of(OffsetError::Stopped), Err(OffsetError::Stopped));
+        assert_eq!(of(OffsetError::Exhausted), Err(OffsetError::Exhausted));
+        assert_eq!(taken(Ok(Some(3))), Ok(Some(3)));
     }
 }
