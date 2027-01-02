@@ -5,7 +5,7 @@
 
 **Purpose:** Opt-in WGSL compute shader contract and `std430` storage-buffer packer for SCX spatial broadphase (`D1`, `D10`).
 
-**Layer:** 2 · **Path:** `scx_spatial_gpu` · **Depends on:** [`scx-algo`](scx-algo.md) · **Public items:** 15 (15 with a doc comment)
+**Layer:** 2 · **Path:** `scx_spatial_gpu` · **Depends on:** [`scx-algo`](scx-algo.md) · **Public items:** 16 (16 with a doc comment)
 
 ### Entry-point functions
 
@@ -26,6 +26,7 @@
 | `GpuQueryUniforms::to_le_bytes` | `fn to_le_bytes(&self) -> [u8; 48]` | [lib.rs](../../crates/scx-spatial-gpu/src/lib.rs) | Pack into 48 little-endian bytes matching WGSL `GpuQueryUniforms`. |
 | `GpuQueryUniforms::from_le_bytes` | `const fn from_le_bytes(bytes: [u8; 48]) -> Self` | [lib.rs](../../crates/scx-spatial-gpu/src/lib.rs) | Decode from 48 little-endian bytes produced by `Self::to_le_bytes`. |
 | `scx_spatial_gpu::GpuStorageBuffers` | `struct GpuStorageBuffers` | [lib.rs](../../crates/scx-spatial-gpu/src/lib.rs) | Packed, little-endian `std430` storage buffers ready to upload to a GPU compute pipeline executing `BROADPHASE_WGSL`. |
+| `GpuStorageBuffers::try_pack` | `fn try_pack(snapshot: &SpatialBandSnapshot, active_cells: &[OctreeCellKey], query: &OracleQuery, max_candidates: u32) -> Result<Self, SpatialError>` | [lib.rs](../../crates/scx-spatial-gpu/src/lib.rs) | Validate `snapshot.is_well_formed()` (including finite fields, non-empty BVH when proxy triangles are present, and acyclic BVH child links) and pack into exact `std430` byte buffers with zero `unsafe`. |
 | `GpuStorageBuffers::pack` | `fn pack(snapshot: &SpatialBandSnapshot, active_cells: &[OctreeCellKey], query: &OracleQuery, max_candidates: u32) -> Self` | [lib.rs](../../crates/scx-spatial-gpu/src/lib.rs) | Pack a `SpatialBandSnapshot` and wavefront cell frontier into exact `std430` byte buffers with zero `unsafe`. |
 
 ### Constants, statics and macros

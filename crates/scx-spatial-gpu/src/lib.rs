@@ -29,7 +29,7 @@ use core::mem::{align_of, offset_of, size_of};
 
 use scx_algo::spatial::{
     CandidateSitePair, FlatAnalyticSite, FlatBvhNode, FlatProxyTri, OctreeCellKey, OracleQuery,
-    SiteMeta, SpatialBandSnapshot, f64_to_f32_down, f64_to_f32_up,
+    SiteMeta, SpatialBandSnapshot, SpatialError, f64_to_f32_down, f64_to_f32_up,
 };
 
 /// Complete WGSL `@compute @workgroup_size(64)` shader implementing the Tier-3 level-order
@@ -403,8 +403,34 @@ pub struct GpuStorageBuffers {
 }
 
 impl GpuStorageBuffers {
+    /// Validate `snapshot.is_well_formed()` (including finite fields, non-empty BVH when proxy
+    /// triangles are present, and acyclic BVH child links) and pack into exact `std430` byte
+    /// buffers with zero `unsafe`.
+    ///
+    /// Prefer this entry point before dispatching [`BROADPHASE_WGSL`]: the GPU shader has no work
+    /// budget, so a cyclic BVH could otherwise loop indefinitely.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpatialError::InvalidSnapshot`] if `snapshot.is_well_formed()` is `false`.
+    pub fn try_pack(
+        snapshot: &SpatialBandSnapshot,
+        active_cells: &[OctreeCellKey],
+        query: &OracleQuery,
+        max_candidates: u32,
+    ) -> Result<Self, SpatialError> {
+        if !snapshot.is_well_formed() {
+            return Err(SpatialError::InvalidSnapshot);
+        }
+        Ok(Self::pack(snapshot, active_cells, query, max_candidates))
+    }
+
     /// Pack a [`SpatialBandSnapshot`] and wavefront cell frontier into exact `std430` byte
     /// buffers with zero `unsafe`.
+    ///
+    /// Callers must ensure [`SpatialBandSnapshot::is_well_formed`] holds before uploading to the
+    /// GPU (or call [`Self::try_pack`] to check it automatically), since [`BROADPHASE_WGSL`] relies
+    /// on in-range indices and an acyclic BVH.
     ///
     /// Empty storage buffers (for example `bvh_nodes` and `proxy_tris` on an analytic-only body)
     /// are padded with one zero-initialized element so every binding satisfies WebGPU's non-empty
@@ -1639,5 +1665,25 @@ mod tests {
                 p.morton()
             );
         }
+
+        // `try_pack` accepts the valid snapshot and rejects malformed/cyclic BVHs.
+        assert!(GpuStorageBuffers::try_pack(&snapshot, &leaf_cells, &query, 100_000).is_ok());
+        let mut cyclic = snapshot.clone();
+        cyclic.nodes = vec![super::FlatBvhNode {
+            min: [0.0, 0.0, 0.0],
+            left_or_first: 0,
+            max: [1.0, 1.0, 1.0],
+            count_or_right: 0,
+        }];
+        assert_eq!(
+            GpuStorageBuffers::try_pack(&cyclic, &leaf_cells, &query, 100_000),
+            Err(super::SpatialError::InvalidSnapshot)
+        );
+        let mut no_tree = snapshot;
+        no_tree.nodes.clear();
+        assert_eq!(
+            GpuStorageBuffers::try_pack(&no_tree, &leaf_cells, &query, 100_000),
+            Err(super::SpatialError::InvalidSnapshot)
+        );
     }
 }

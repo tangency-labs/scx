@@ -267,7 +267,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-forms-model`](api/scx-forms-model.md) | 2 | A Forms control cage as plain data (PF2556), on scx-num and scx-algo only, so an application can build, edit and refine a cage without linking scx's NURBS, surface or topology crates: | 110 |
 | [`scx-interchange`](api/scx-interchange.md) | 2 | Geometry services for interchange (IFC) source geometry: placements and profile sweeps (`geometry`, `extrusion`, `sweep`), geometry decoded from a file's numbers (`decode`), ear-clip triangulation (`triangulate`), planar faces recovered from source facets (`faces`, `boundary`) and the triangle mesh they share (`mesh`). | 127 |
 | [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 647 |
-| [`scx-spatial-gpu`](api/scx-spatial-gpu.md) | 2 | Opt-in WGSL compute shader contract and `std430` storage-buffer packer for SCX spatial broadphase (`D1`, `D10`). | 15 |
+| [`scx-spatial-gpu`](api/scx-spatial-gpu.md) | 2 | Opt-in WGSL compute shader contract and `std430` storage-buffer packer for SCX spatial broadphase (`D1`, `D10`). | 16 |
 | [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 654 |
 | [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 1865 |
 | [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 887 |

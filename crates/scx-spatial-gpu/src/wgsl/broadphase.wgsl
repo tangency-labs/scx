@@ -1,6 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 // Tier-3 narrow-band spatial broadphase compute shader (`std430` storage layouts match
 // `scx_algo::spatial::types` `#[repr(C, align(16))]` structs byte-for-byte).
+// Keep traversal logic, margins, and filters in sync with the pure-Rust `f32` mirror in
+// `crates/scx-spatial-gpu/src/lib.rs` (`run_wgsl_f32_mirror` /
+// `wgsl_f32_mirror_is_conservative_superset_of_cpu_oracle`).
 
 struct GpuQueryUniforms {
     root_min_x: f32,
