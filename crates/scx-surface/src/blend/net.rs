@@ -5147,7 +5147,7 @@ impl JointsAt {
     /// the same line names the side beyond the nearer one, not the region's.
     ///
     /// The joints cut for are kept from one region to the next, so a region costs its own cuts:
-    /// each is a walk of one ([`Spend::walk`]) from `spend`.
+    /// each is paid from `spend` by the size of what it cuts ([`Blend::piece_paid`]).
     fn regions(
         &self,
         blend: &Blend,
@@ -5186,13 +5186,15 @@ impl JointsAt {
                 .iter()
                 .filter_map(|&i| self.inside.get(i).map(|j| (j, i < k)));
             let order = start.map(|j| (j, true)).chain(end.map(|j| (j, false)));
-            walk(&mut spend, 1)?;
+            walk(&mut spend, blend.taken_over())?;
             let mut b = blend.clone();
             for (j, above) in order.chain(inside) {
                 walk(&mut spend, 1)?;
                 let low = if above { !j.low_below } else { j.low_below };
-                b = side(&b, j, low).ok_or(NetError::Joint { t: j.t })?;
+                let cut = side(&b, j, low, &mut |n| walk(&mut spend, n))?;
+                b = cut.ok_or(NetError::Joint { t: j.t })?;
             }
+            corrected_read(&b, &mut spend)?;
             let hi = self.inside.get(k).map_or_else(|| along.max(), |j| j.t);
             out.push((b, Extent1d::new(lo, hi).ok_or(NetError::Refused)?));
             lo = hi;
@@ -5238,15 +5240,33 @@ fn with_owed(
 
 /// `j` as a net's parts claim it, its box proved again ([`Blend::rail_joint`], from the box's
 /// middle) and grown to hold the one just proved. A box that holds the proof's is kept as it
-/// is.
-fn joint_proved(blend: &Blend, j: &NetJoint) -> Result<NetJoint, NetError> {
+/// is. The supports' cuts at the line are paid from `spend` by their size ([`Blend::pieces_paid`]).
+fn joint_proved(
+    blend: &Blend,
+    j: &NetJoint,
+    spend: &mut Option<&mut Spend<'_>>,
+) -> Result<NetJoint, NetError> {
     let [a, b, c, d] = j.x.map(Ivl::mid);
     let seed = [Point2::new(a, b), Point2::new(c, d)];
     let no = NetError::Joint { t: j.t };
-    let found = blend
-        .rail_joint(j.line, j.t, seed, 1.0)
-        .map_err(|_| no)?
-        .net;
+    let mut ended = None;
+    let found = blend.rail_joint_on(j.line, j.t, seed, 1.0, None, &mut |b| {
+        let cut = b
+            .pieces_paid(j.line, &mut |n| walk(spend, n))
+            .and_then(|cut| {
+                (cut.iter().flatten()).try_for_each(|b| corrected_read(b, spend))?;
+                Ok(cut)
+            });
+        cut.unwrap_or_else(|e| {
+            ended = Some(e);
+            None
+        })
+    });
+    if let Some(e) = ended {
+        // what ended the cut tells nothing of the joint
+        return Err(e);
+    }
+    let found = found.map_err(|_| no)?.net;
     // the same crossing, from the same side: the two boxes hold a common station
     let meets = |p: Ivl, q: Ivl| p.lo <= q.hi && q.lo <= p.hi;
     let same = found.low_below == j.low_below
@@ -5268,23 +5288,35 @@ fn joint_proved(blend: &Blend, j: &NetJoint) -> Result<NetJoint, NetError> {
 
 /// `b` on the `low` side of `j`'s line ([`Blend::piece`]): `b` itself where its support
 /// already ends at the line on that side (cut there by an earlier joint on the same line's
-/// support), `None` where it lies wholly on the other side.
-fn side(b: &Blend, j: &NetJoint, low: bool) -> Option<Blend> {
-    let Surface::Nurbs(n) = b.supports().get(j.line.support)?.surface() else {
-        return None;
+/// support), `None` where it lies wholly on the other side. `pay` is asked as by
+/// [`Blend::piece_paid`].
+fn side<E>(
+    b: &Blend,
+    j: &NetJoint,
+    low: bool,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Blend>, E> {
+    let Some(Surface::Nurbs(n)) = b
+        .supports()
+        .get(j.line.support)
+        .map(super::Support::surface)
+    else {
+        return Ok(None);
     };
     let d = n.knot_vector(j.line.axis).domain();
     if n.period(j.line.axis).is_some() {
         // it ends nowhere: the line cuts it wherever it lies (row PF7502)
-        return b.piece(j.line, low);
+        return b.piece_paid(j.line, low, pay);
     }
     if j.line.knot >= d.max() {
-        return low.then(|| b.clone());
+        pay(b.taken_over())?;
+        return Ok(low.then(|| b.clone()));
     }
     if j.line.knot <= d.min() {
-        return (!low).then(|| b.clone());
+        pay(b.taken_over())?;
+        return Ok((!low).then(|| b.clone()));
     }
-    b.piece(j.line, low)
+    b.piece_paid(j.line, low, pay)
 }
 
 /// The distance between any two sections of stations across `j`'s line (on either piece
@@ -5975,6 +6007,15 @@ impl<'a> Spend<'a> {
 /// [`Spend::walk`] where there is one to pay from.
 fn walk(spend: &mut Option<&mut Spend<'_>>, n: usize) -> Result<(), NetError> {
     spend.as_deref_mut().map_or(Ok(()), |s| s.walk(n))
+}
+
+/// The corrected nets a net read back is proved on, made and paid before a proof reads them
+/// ([`Blend::corrected_paid`]). A build makes them where a proof first reads one.
+fn corrected_read(b: &Blend, spend: &mut Option<&mut Spend<'_>>) -> Result<(), NetError> {
+    match spend {
+        Some(s) if s.walks => b.corrected_paid(&mut |n| s.walk(n)),
+        _ => Ok(()),
+    }
 }
 
 /// What a span merged by [`collapse_pole_spans`] is decided against: the net's own.
@@ -6868,8 +6909,9 @@ impl BlendNet {
 
     /// [`Self::from_parts`] within `budget`, ended by `stop`: the same net where both suffice, and
     /// none where they do not. It takes one unit for each joint, certificate and station proved
-    /// again, for each span and joint read, for each cut of a support at a joint and each number of
-    /// the spine a walled net's proof or a merge of spans walks, and for each merge tried; a
+    /// again, for each span and joint read, for each control point of a support's net that is cut or
+    /// copied at a joint, for each number of the spine a walled net's proof or a merge of spans
+    /// walks, and for each merge tried; a
     /// revolution net one for each span built again, for each writer tried.
     ///
     /// # Errors
@@ -7105,6 +7147,7 @@ impl BlendNet {
                 .walled_proved(spend)?
                 .ok_or(NetError::Parts(PartsCause::Spans));
         }
+        corrected_read(&self.blend, &mut spend)?;
         let (regions, owed) = match at {
             Some(a) => {
                 let joints = a
@@ -7114,7 +7157,7 @@ impl BlendNet {
                         if let Some(spend) = spend.as_deref_mut() {
                             spend.pay()?;
                         }
-                        joint_proved(&self.blend, j)
+                        joint_proved(&self.blend, j, &mut spend)
                     })
                     .collect::<Result<_, _>>()?;
                 (

@@ -41,6 +41,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_algo::krawczyk::Invert;
@@ -1079,9 +1080,16 @@ pub enum JointContact {
 /// cut nothing is proved on it: the cut is a knot line, whose joint makes its two pieces from the
 /// whole support again. Its knots may round; proofs read `n`'s own formula
 /// ([`NurbsSurface::as_piece_of`]).
-fn between(n: &NurbsSurface<3>, axis: ParamAxis, cuts: &[(f64, bool)]) -> Option<NurbsSurface<3>> {
+///
+/// `pay` is asked for the control points of each net before it is cut or copied ([`Cost`]).
+fn between<'n, E>(
+    n: &'n NurbsSurface<3>,
+    axis: ParamAxis,
+    cuts: &[(f64, bool)],
+    pay: Cost<'_, E>,
+) -> Result<Option<Cow<'n, NurbsSurface<3>>>, E> {
     let Some(&(line, below)) = cuts.last() else {
-        return Some(n.clone());
+        return Ok(Some(Cow::Borrowed(n)));
     };
     let (mut lo, mut hi) = (None, None);
     for &(k, below) in cuts {
@@ -1093,32 +1101,104 @@ fn between(n: &NurbsSurface<3>, axis: ParamAxis, cuts: &[(f64, bool)]) -> Option
             hi = hi.filter(|&h| h > k);
         }
     }
-    let mut piece = if n.period(axis).is_some() && n.knot_vector(axis).is_clamped() {
-        let side = if below {
-            Approach::Below
-        } else {
-            Approach::Above
-        };
-        let turns = n.copy_span(axis, line, side)?.turns;
-        // a rail is a few laps from the net's own copy at most
-        let m = (-1e6..=1e6).contains(&turns).then_some(turns as i32)?;
-        // one copy past the line too, for the line to stand inside the net
-        n.copies_about(axis, m - 1..=m + 1, m)?
-    } else {
-        n.clone()
+    let Some(mut piece) = about(n, axis, cut_on(n, axis, line, below), pay)? else {
+        return Ok(None);
     };
     // an older line outside the copies cuts nothing; the newest one has to cut
     let outside = |piece: &NurbsSurface<3>, k: f64| {
         let d = piece.knot_vector(axis).domain();
         k != line && !(d.min() < k && k < d.max())
     };
-    if let Some(k) = hi.filter(|&k| !outside(&piece, k)) {
-        piece = piece.split(axis, k).ok()?.0;
+    for (cut, below) in [(hi, true), (lo, false)] {
+        let Some(k) = cut.filter(|&k| !outside(&piece, k)) else {
+            continue;
+        };
+        let Ok((lower, upper)) = piece.split_paid(axis, k, pay)? else {
+            return Ok(None);
+        };
+        piece = Cow::Owned(if below { lower } else { upper });
     }
-    if let Some(k) = lo.filter(|&k| !outside(&piece, k)) {
-        piece = piece.split(axis, k).ok()?.1;
+    Ok(Some(piece))
+}
+
+/// What is asked before a walk of so many numbers; its error ends the work.
+type Cost<'a, E> = &'a mut dyn FnMut(usize) -> Result<(), E>;
+
+/// The net a line of a surface is cut on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutOn {
+    /// The surface's own: it doesn't repeat along the line's direction.
+    Itself,
+    /// The copy so many turns from its own, and the one on each side.
+    Copy(i32),
+    /// None: the line is too far off for its copy to be told.
+    Nothing,
+}
+
+/// The net of `n` that stands on the `below` side of `line` along `axis`.
+fn cut_on(n: &NurbsSurface<3>, axis: ParamAxis, line: f64, below: bool) -> CutOn {
+    if n.period(axis).is_none() || !n.knot_vector(axis).is_clamped() {
+        return CutOn::Itself;
     }
-    Some(piece)
+    let side = if below {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    // a rail is a few laps from the net's own copy at most
+    n.copy_span(axis, line, side)
+        .map(|on| on.turns)
+        .filter(|turns| (-1e6..=1e6).contains(turns))
+        .map_or(CutOn::Nothing, |turns| CutOn::Copy(turns as i32))
+}
+
+/// The net `on` of `n`, with one copy past the line too, for the line to stand inside it.
+fn about<'n, E>(
+    n: &'n NurbsSurface<3>,
+    axis: ParamAxis,
+    on: CutOn,
+    pay: Cost<'_, E>,
+) -> Result<Option<Cow<'n, NurbsSurface<3>>>, E> {
+    let m = match on {
+        CutOn::Itself => return Ok(Some(Cow::Borrowed(n))),
+        CutOn::Nothing => return Ok(None),
+        CutOn::Copy(m) => m,
+    };
+    pay(3 * n.points().points().len())?;
+    Ok(n.copies_about(axis, m - 1..=m + 1, m).map(Cow::Owned))
+}
+
+/// [`between`] below `line` and above it, after the `earlier` cuts along `axis`. Where no cut was
+/// made there and both sides of the line are on one copy, the two are the halves of one cut.
+fn beside<E>(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    earlier: &[(f64, bool)],
+    line: f64,
+    pay: Cost<'_, E>,
+) -> Result<Option<[NurbsSurface<3>; 2]>, E> {
+    let on = cut_on(n, axis, line, true);
+    if earlier.is_empty() && on == cut_on(n, axis, line, false) {
+        let Some(whole) = about(n, axis, on, pay)? else {
+            return Ok(None);
+        };
+        return Ok(whole.split_paid(axis, line, pay)?.ok().map(<[_; 2]>::from));
+    }
+    let mut half = |below: bool| {
+        let cuts: Vec<(f64, bool)> = earlier.iter().copied().chain([(line, below)]).collect();
+        Ok(between(n, axis, &cuts, pay)?.map(Cow::into_owned))
+    };
+    let Some(lower) = half(true)? else {
+        return Ok(None);
+    };
+    Ok(half(false)?.map(|upper| [lower, upper]))
+}
+
+/// Whether the surface runs on past an end of its net.
+fn repeats(n: &NurbsSurface<3>) -> bool {
+    [ParamAxis::U, ParamAxis::V]
+        .iter()
+        .any(|&a| n.period(a).is_some())
 }
 
 impl Blend {
@@ -1127,39 +1207,131 @@ impl Blend {
     /// NURBS surface or a knot the split refuses. The piece keeps the supports before the
     /// first cut and the lines cut ([`Blend::turned_back`]).
     pub(super) fn piece(&self, line: KnotLine, below: bool) -> Option<Self> {
+        let free = &mut |_| Ok::<_, core::convert::Infallible>(());
+        let Ok(piece) = self.piece_paid(line, below, free);
+        piece
+    }
+
+    /// [`Blend::piece`] below the line and above it, the support cut once for both where it can be.
+    pub(super) fn pieces(&self, line: KnotLine) -> Option<[Self; 2]> {
+        let free = &mut |_| Ok::<_, core::convert::Infallible>(());
+        let Ok(pieces) = self.pieces_paid(line, free);
+        pieces
+    }
+
+    /// [`Blend::piece`], paid as it goes: `pay` is asked for the control points of each net before it is
+    /// cut or copied, block by block in a cut
+    /// ([`split_paid`](scx_nurbs_surface::NurbsSurface::split_paid)), and for what the piece
+    /// takes over ([`Blend::taken_over`]). What it answers ends the cut.
+    pub(super) fn piece_paid<E>(
+        &self,
+        line: KnotLine,
+        below: bool,
+        pay: Cost<'_, E>,
+    ) -> Result<Option<Self>, E> {
+        pay(self.taken_over())?;
+        let Some((whole, n)) = self.cut_from(line) else {
+            return Ok(None);
+        };
+        let cut = if repeats(whole) {
+            let [along_u, along_v] = self.cuts_before(line);
+            let (mut us, mut vs) = (along_u, along_v);
+            let newest = match line.axis {
+                ParamAxis::U => &mut us,
+                ParamAxis::V => &mut vs,
+            };
+            newest.push((line.knot, below));
+            let Some(along_u) = between(whole, ParamAxis::U, &us, pay)? else {
+                return Ok(None);
+            };
+            // proofs read the whole surface's own formula, not the copied knots'
+            between(&along_u, ParamAxis::V, &vs, pay)?
+                .map(|piece| piece.into_owned().as_piece_of(whole.clone()))
+        } else {
+            let halves = n.split_paid(line.axis, line.knot, pay)?.ok();
+            halves.map(|(lower, upper)| if below { lower } else { upper })
+        };
+        Ok(cut.and_then(|cut| self.on_piece(line, below, cut)))
+    }
+
+    /// [`Blend::pieces`], paid as [`Blend::piece_paid`] is, a net cut for both pieces once.
+    pub(super) fn pieces_paid<E>(
+        &self,
+        line: KnotLine,
+        pay: Cost<'_, E>,
+    ) -> Result<Option<[Self; 2]>, E> {
+        pay(2 * self.taken_over())?;
+        let Some((whole, n)) = self.cut_from(line) else {
+            return Ok(None);
+        };
+        let halves = if repeats(whole) {
+            let [us, vs] = self.cuts_before(line);
+            let halves = match line.axis {
+                ParamAxis::U => {
+                    let Some([a, b]) = beside(whole, ParamAxis::U, &us, line.knot, pay)? else {
+                        return Ok(None);
+                    };
+                    let a = between(&a, ParamAxis::V, &vs, pay)?.map(Cow::into_owned);
+                    let b = between(&b, ParamAxis::V, &vs, pay)?.map(Cow::into_owned);
+                    a.zip(b).map(<[_; 2]>::from)
+                }
+                ParamAxis::V => {
+                    let Some(along_u) = between(whole, ParamAxis::U, &us, pay)? else {
+                        return Ok(None);
+                    };
+                    beside(&along_u, ParamAxis::V, &vs, line.knot, pay)?
+                }
+            };
+            halves.map(|halves| halves.map(|piece| piece.as_piece_of(whole.clone())))
+        } else {
+            let halves = n.split_paid(line.axis, line.knot, pay)?.ok();
+            halves.map(<[_; 2]>::from)
+        };
+        Ok(halves.and_then(|[lower, upper]| {
+            Some([
+                self.on_piece(line, true, lower)?,
+                self.on_piece(line, false, upper)?,
+            ])
+        }))
+    }
+
+    /// How many entries a piece copies from this blend beside the cut net: the spine's joined pieces,
+    /// the faces rolled off and the lines cut before.
+    pub(super) fn taken_over(&self) -> usize {
+        let spine = self.spine().before().len() + self.spine().after().len();
+        let leads: usize = self.supports().iter().map(|s| s.leads().len()).sum();
+        1 + spine + leads + self.uncut.as_ref().map_or(0, |u| u.cuts.len())
+    }
+
+    /// The whole net of `line`'s support and the one this blend has of it, cut or not.
+    fn cut_from(&self, line: KnotLine) -> Option<(&Arc<NurbsSurface<3>>, &NurbsSurface<3>)> {
+        match (
+            self.whole_supports().get(line.support)?.surface(),
+            self.supports().get(line.support)?.surface(),
+        ) {
+            (Surface::Nurbs(whole), Surface::Nurbs(n)) => Some((whole, n)),
+            _ => None,
+        }
+    }
+
+    /// The cuts made before along u and along v of `line`'s support.
+    fn cuts_before(&self, line: KnotLine) -> [Vec<(f64, bool)>; 2] {
+        [ParamAxis::U, ParamAxis::V].map(|axis| {
+            let cuts = self.uncut.iter().flat_map(|u| &u.cuts);
+            cuts.filter(|(l, _)| l.support == line.support && l.axis == axis)
+                .map(|(l, below)| (l.knot, *below))
+                .collect()
+        })
+    }
+
+    /// This blend on `cut`, its piece of `line`'s support `below` the line or above it.
+    fn on_piece(&self, line: KnotLine, below: bool, cut: NurbsSurface<3>) -> Option<Self> {
         #[cfg(test)]
         if line.knot.to_bits() == tests::COUNTED.to_bits() {
             tests::CUTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
         let mut supports = self.supports().clone();
         let s = supports.get_mut(line.support)?;
-        let Surface::Nurbs(n) = s.surface() else {
-            return None;
-        };
-        let whole = self.whole_supports().get(line.support)?.surface();
-        let cut = match whole {
-            Surface::Nurbs(w)
-                if [ParamAxis::U, ParamAxis::V]
-                    .iter()
-                    .any(|&a| w.period(a).is_some()) =>
-            {
-                let earlier = self.uncut.iter().flat_map(|u| &u.cuts);
-                let on = |axis: ParamAxis| -> Vec<(f64, bool)> {
-                    let cuts = earlier.clone().copied().chain([(line, below)]);
-                    cuts.filter(|(l, _)| l.support == line.support && l.axis == axis)
-                        .map(|(l, below)| (l.knot, below))
-                        .collect()
-                };
-                let along_u = between(w, ParamAxis::U, &on(ParamAxis::U))?;
-                let piece = between(&along_u, ParamAxis::V, &on(ParamAxis::V))?;
-                // proofs read the whole surface's own formula, not the copied knots'
-                piece.as_piece_of(w.clone())
-            }
-            _ => {
-                let (lo, hi) = n.split(line.axis, line.knot).ok()?;
-                if below { lo } else { hi }
-            }
-        };
         // row PF5695: the piece keeps each face rolled off that leads the support (a held
         // chamfer's neighbour run on a NURBS round, chain_beside_a_window's slope link on
         // the round: cut at a knot line its foot was read on the round alone again)
@@ -1168,7 +1340,8 @@ impl Blend {
             s.side(),
             s.rail().clone(),
         )
-        .led_only_by(s.leads().to_vec());
+        .led_only_by(s.leads().to_vec())
+        .reading_corrected(self.touches());
         let uncut = match self.uncut.as_deref() {
             Some(u) => {
                 let mut cuts = u.cuts.clone();
@@ -1183,18 +1356,7 @@ impl Blend {
                 cuts: vec![(line, below)],
             },
         };
-        let piece = Self::new(
-            supports,
-            self.spine().clone(),
-            self.size().clone(),
-            self.section(),
-        )
-        .ok()?;
-        Some(Self {
-            uncut: Some(Arc::new(uncut)),
-            creases: self.creases,
-            ..piece
-        })
+        Some(self.with_piece(supports, uncut))
     }
 
     /// The net's break beside a rails' crossing of a support's knot line whose span to the
@@ -1290,6 +1452,20 @@ impl Blend {
         dir: f64,
         end: Option<f64>,
     ) -> Result<RailJoint, RailError> {
+        self.rail_joint_on(line, t, seed, dir, end, &mut |b| b.pieces(line))
+    }
+
+    /// [`Blend::rail_joint_to`] on the pieces `cut` makes of this blend below and above the line
+    /// ([`Blend::pieces`]); [`RailError::KnotLine`] where it makes none.
+    pub(super) fn rail_joint_on(
+        &self,
+        line: KnotLine,
+        t: f64,
+        seed: [Point2; 2],
+        dir: f64,
+        end: Option<f64>,
+        cut: &mut dyn FnMut(&Self) -> Option<[Self; 2]>,
+    ) -> Result<RailJoint, RailError> {
         let refuse = |t: [f64; 2]| RailError::KnotLine { t };
         if line.support > 1 || !line.knot.is_finite() || !t.is_finite() {
             return Err(refuse([t, t]));
@@ -1351,10 +1527,7 @@ impl Blend {
             }
             r.iter().all(|v| v.is_finite()).then_some((r, ov.root))
         };
-        let (below, above) = (
-            self.piece(line, true).ok_or_else(|| refuse(pt))?,
-            self.piece(line, false).ok_or_else(|| refuse(pt))?,
-        );
+        let [below, above] = cut(self).ok_or_else(|| refuse(pt))?;
         let ((mut rb, mut xb), (mut ra, mut xa)) = (
             rates(&below, p_box.t, radius).ok_or_else(|| refuse(pt))?,
             rates(&above, p_box.t, radius).ok_or_else(|| refuse(pt))?,
@@ -1626,10 +1799,7 @@ impl Blend {
         if at4(x0, i) == k {
             return Ok(None);
         }
-        let (below, above) = (
-            self.piece(line, true).ok_or_else(refuse)?,
-            self.piece(line, false).ok_or_else(refuse)?,
-        );
+        let [below, above] = self.pieces(line).ok_or_else(refuse)?;
         let (near, far) = if below_near {
             (below, above)
         } else {

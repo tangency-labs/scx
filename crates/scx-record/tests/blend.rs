@@ -2421,7 +2421,7 @@ fn a_body_ends_on_a_spent_budget_and_on_a_stop() {
     };
     let (body, paid) = decode(u64::MAX, &Stop::new());
     assert_eq!(scx_record::write_text(&body.unwrap()).unwrap(), written);
-    assert!(0 < paid && paid < used, "{paid} of {used}");
+    assert!(0 < paid, "{paid}");
     assert!(decode(paid, &Stop::new()).0.is_ok());
     for limit in [0, paid / 2, paid - 1] {
         let e = decode(limit, &Stop::new()).0.unwrap_err();

@@ -1117,6 +1117,33 @@ impl Blend {
         Ok(blend)
     }
 
+    /// This blend on `supports`, one of them cut to a piece of its own ([`Blend::piece`]): what
+    /// [`Blend::new`] makes of them, its checks and the spine's ends read once for the whole blend,
+    /// and a wall corrected once for all its pieces' other support.
+    fn with_piece(&self, supports: [Support; 2], uncut: Uncut) -> Self {
+        Self {
+            supports,
+            spine: self.spine.clone(),
+            leads: self.leads.clone(),
+            size: self.size.clone(),
+            section: self.section,
+            narrows: [false; 2],
+            opens: Opens::default(),
+            creases: self.creases,
+            uncut: Some(Arc::new(uncut)),
+            hold_line: None,
+        }
+    }
+
+    /// Works out the corrected net ([`corrected::Held`]) of each support that has one to read and has
+    /// not got it yet: `pay` is asked for each of the net's points before it is read, and for those
+    /// after each line put straight, batch by batch. What it answers ends the work.
+    fn corrected_paid<E>(&self, pay: &mut dyn FnMut(usize) -> Result<(), E>) -> Result<(), E> {
+        self.supports
+            .iter()
+            .try_for_each(|s| s.surface.correct(pay))
+    }
+
     /// The blend with every support's leads on the side of their seams the spine's point lies on
     /// over the spine parameters `range` ([`RolledOff::fin`] is set, what it was is not read): the
     /// definition a record of before the side was stored was written under, whose section ran on
