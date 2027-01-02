@@ -434,6 +434,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`bernstein-roots-inexact-and-repeated`](#bernstein-roots-inexact-and-repeated): roots of a Bernstein polynomial lose digits, repeat or come out of order.
 - [`jacobi-short-tangent-by-size`](#jacobi-short-tangent-by-size): eigenvalues of a symmetric matrix of 4 or more rows can be wrong, or NaN, where a tiny entry stands between equal diagonal ones.
 - [`small-point-set-fit-direction`](#small-point-set-fit-direction): the best-fit line and plane of a small set of points can have a wrong direction, with no error.
+- [`far-solution-hides-a-contradiction`](#far-solution-hides-a-contradiction): a quadratic programme with no solution can be reported as solved.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
 - [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
@@ -4205,6 +4206,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore (current pin, run): the normal (1, 0, 0) with a gap of 3.5355339e-7; `Scattered` at a tolerance of 1e-8, `Planar` at 4e-7. It gives the points' scatter matrix, squares of lengths, to an eigen solve that ends when the entries off the diagonal sum to less than 1e-12, here before the first turn. So a small set can be wrong, and need not be: one whose axes are the coordinate axes is right. A loop through the points (`PointSequence`) takes its area and its containment along that normal.
 - scx: right. The matrix is enlarged by a power of two before the solve where its trace is below 1.
 - Evidence: PR #1006; `pin_defects::gu_small_set_plane`, `gu_small_set_line`, `ps_loop` (441, 445 and 254 of 8,162 inputs), each held to what defines the direction; scx-algo `plane_fit_of_a_small_set_finds_its_plane`; research 88, PF10736.
+
+### `far-solution-hides-a-contradiction`
+
+**A quadratic programme whose rows contradict each other can be reported as solved.**
+
+- Input: `G` = (3e-6, 1e-6; 1e-6, 2e-6), `g` = 0, rows `0.6 x + 0.7 y >= 1` and `-0.6 x - 0.7 y >= 0`.
+- Truth: no point meets both rows.
+- solidcore (read in its source, `dual_qp`; not run for this entry): a row counts as met where it misses by no more than its own rounding, which grows with the solution. scx had the same test until PR #4858 and gave a point near 5e15 that misses a row by 1.18. No body is known that this made wrong: a corner fill is certified after its programme.
+- scx: refused. A solution far from 0 is given only where each row misses by at most 1e-6 of its own largest numbers.
+- Evidence: PR #4858; scx-num `rows_that_contradict_have_no_solution_at_a_far_y`.
 
 ### `polynomial-roots-miscounted`
 
