@@ -14,6 +14,7 @@
 //! | `certified_hausdorff` | not here: FT1's row names the same-parameter distance; the Hausdorff bound has no row yet |
 //! | `norm_up` | [`norm_up`], for any dimension (the surfaces' distance in `scx-nurbs-surface` uses it too) |
 //! | none | [`rounding_apart`]: how far apart curves are that differ by rounding alone, each coordinate by its own |
+//! | none | [`distance_by_weight`]: how far apart two rational curves of weights far apart are, one a cut, raised or reweighted copy of the other |
 //! | none | [`heading`]: a curve's direction from differences of its stored points, with a bound of its rounding |
 //! | `InvalidInput` for a rational or 2D curve, a number not finite, knots not clamped | rational curves are bounded (below), any dimension `D`, no clamped-knot requirement (a built [`NurbsCurve`] is finite), [`DeviationError`] for the rest |
 //! | `QueryFailure::BoundOverflows` | [`DeviationError::BoundOverflows`] |
@@ -268,6 +269,182 @@ pub fn distance_by_span<const D: usize>(
     } else {
         polynomial_spans::<D>(&na, &nb, size, &spans)
     }
+}
+
+/// A homogeneous point and its weight.
+type Row<const D: usize> = ([f64; D], f64);
+
+/// The homogeneous points of a curve's span `k`, with their weights (1 for a polynomial curve).
+/// `None` where a weight is no normal number.
+fn rows_of_span<const D: usize>(c: &NurbsCurve<D>, k: usize) -> Option<Vec<Row<D>>> {
+    let over = k.checked_sub(c.degree())?..k + 1;
+    let points = c.weighted_points().unwrap_or_else(|| c.points());
+    let points = points.get(over.clone())?;
+    let weights = match c.weights() {
+        Some(w) => w.get(over)?.to_vec(),
+        None => vec![1.0; points.len()],
+    };
+    let normal = weights.iter().all(|w| w.is_normal());
+    normal.then(|| points.iter().copied().zip(weights).collect())
+}
+
+/// `x a + y b`, of the weight too.
+fn mixed<const D: usize>(x: f64, (a, wa): Row<D>, y: f64, (b, wb): Row<D>) -> Row<D> {
+    let mut out = a;
+    for (p, q) in out.iter_mut().zip(b) {
+        *p = x * *p + y * q;
+    }
+    (out, x * wa + y * wb)
+}
+
+/// The Bezier points over `[s, e]` of the curve piece whose span's `rows` these are, `first` the
+/// index of their first. Both factors of a combination come from their own knot difference, so each is
+/// right to a few roundings of itself, however small.
+fn piece_by_weight<const D: usize>(
+    knots: &[f64],
+    rows: &[Row<D>],
+    first: usize,
+    [s, e]: [f64; 2],
+) -> Option<Vec<Row<D>>> {
+    let p = rows.len().checked_sub(1)?;
+    let mut out = Vec::with_capacity(p + 1);
+    for i in 0..=p {
+        let mut buf = rows.to_vec();
+        for r in 1..=p {
+            let x = if r <= p - i { s } else { e };
+            for t in 0..=p - r {
+                let j = first + r + t;
+                let (lo, hi) = (*knots.get(j)?, *knots.get(j + p + 1 - r)?);
+                let (low, high) = ((hi - x) / (hi - lo), (x - lo) / (hi - lo));
+                let made = mixed(low, *buf.get(t)?, high, *buf.get(t + 1)?);
+                *buf.get_mut(t)? = made;
+            }
+        }
+        out.push(*buf.first()?);
+    }
+    Some(out)
+}
+
+/// The Bezier points of a piece times the linear function that is `from` at its start and `to` at
+/// its end: one degree more.
+fn times_linear<const D: usize>(piece: &[Row<D>], from: f64, to: f64) -> Option<Vec<Row<D>>> {
+    let m = piece.len();
+    let (first, last) = (*piece.first()?, *piece.last()?);
+    (0..=m)
+        .map(|i| {
+            let (x, y) = (
+                from * ((m - i) as f64 / m as f64),
+                to * (i as f64 / m as f64),
+            );
+            let low = piece.get(i).copied().unwrap_or(last);
+            let high = match i.checked_sub(1) {
+                Some(i) => *piece.get(i)?,
+                None => first,
+            };
+            Some(mixed(x, low, y, high))
+        })
+        .collect()
+}
+
+/// A bound `d` with `|a(t) - b(t)| <= d` at every parameter `t` of `a`'s domain, every rounding
+/// included, for two curves whose weights may lie far apart, and where `a`'s may be `b`'s times a
+/// positive function that is linear on each common span. `None` where no bound is found: `b` does not
+/// cover `a`'s domain, or a number leaves the floating range. Curves that differ in their weights by
+/// more than such a function get a true bound, but a wide one.
+///
+/// [`distance`] divides by the least weights of both, and takes its roundings of the largest
+/// coordinate: beside a weight of `1e15` it says nothing. Here the homogeneous points are compared
+/// one by one, each as a part of its own weight. On a common span let `E` and `We` be `b`'s numerator
+/// and weight times a linear function (any positive one: the same curve), raised to the degree of
+/// `a`'s `A` and `Wa`. Then `a - b = (A - E + b (We - Wa)) / Wa`, and as the Bezier functions are
+/// positive, that is at most the largest `(|A_i - E_i| + |b| |We_i - Wa_i|) / Wa_i`.
+///
+/// Every number is a sum of products of positive factors with the stored points, so it is right to
+/// `gamma` of the same sum of the weights times `size`, the largest distance of a control point of the
+/// span from the origin. One unit added to `size` covers what goes below the normal numbers: the
+/// weights are normal.
+///
+/// `pay` is asked for the numbers read before they are: for both curves, and again for each span.
+///
+/// # Errors
+///
+/// What `pay` answers.
+pub fn distance_by_weight<const D: usize, E>(
+    a: &NurbsCurve<D>,
+    b: &NurbsCurve<D>,
+    pay: &mut impl FnMut(usize) -> core::result::Result<(), E>,
+) -> core::result::Result<Option<f64>, E> {
+    let numbers = |c: &NurbsCurve<D>| c.knots().len() + (D + 1) * c.points().len();
+    pay(numbers(a) + numbers(b))?;
+    if a == b {
+        return Ok(Some(0.0));
+    }
+    let (da, db) = (domain(a), domain(b));
+    if db[0] > da[0] || db[1] < da[1] {
+        return Ok(None);
+    }
+    let Ok(spans) = common_spans(a, b, da, da) else {
+        return Ok(None);
+    };
+    let (pa, pb) = (a.degree(), b.degree());
+    let q = pa.max(pb + 1);
+    let cube = |p: usize| (p + 1) * (p + 1) * (p + 1);
+    let mut most = 0.0_f64;
+    for (from, to, ka, kb) in spans {
+        pay((D + 1) * (cube(pa) + cube(pb) + (q + 1) * (q + 1)))?;
+        let Some(bound) = span_by_weight((a, ka), (b, kb), [from, to], q) else {
+            return Ok(None);
+        };
+        most = most.max(bound);
+    }
+    Ok(Some(most))
+}
+
+/// [`distance_by_weight`] on the common span `over`, in the spans `ka` and `kb` of the curves, the
+/// points compared at degree `q`.
+fn span_by_weight<const D: usize>(
+    (a, ka): (&NurbsCurve<D>, usize),
+    (b, kb): (&NurbsCurve<D>, usize),
+    over: [f64; 2],
+    q: usize,
+) -> Option<f64> {
+    let (pa, pb) = (a.degree(), b.degree());
+    let (ra, rb) = (rows_of_span(a, ka)?, rows_of_span(b, kb)?);
+    let mut size = 0.0_f64;
+    for (h, w) in ra.iter().chain(&rb) {
+        size = size.max(norm_up(h)? / w * (1.0 + gamma(FORM_UNITS)));
+    }
+    let mut pieces = piece_by_weight(a.knots(), &ra, ka.checked_sub(pa)?, over)?;
+    let of = piece_by_weight(b.knots(), &rb, kb.checked_sub(pb)?, over)?;
+    let quotient = |x: Option<&Row<D>>, y: Option<&Row<D>>| {
+        let rate = x?.1 / y?.1;
+        rate.is_normal().then_some(rate)
+    };
+    let start = quotient(pieces.first(), of.first())?;
+    let end = quotient(pieces.last(), of.last())?;
+    let mut want = times_linear(&of, start, end)?;
+    while want.len() <= q {
+        want = times_linear(&want, 1.0, 1.0)?;
+    }
+    while pieces.len() <= q {
+        pieces = times_linear(&pieces, 1.0, 1.0)?;
+    }
+    let units = pa.max(pb) * LEVEL_UNITS + (q + 1) * ELEVATION_UNITS;
+    let lost = (norm_factor::<D>() + 2.0) * gamma(units) * (size + 1.0);
+    let mut most = 0.0_f64;
+    for ((x, wx), (y, wy)) in pieces.iter().zip(&want) {
+        let mut gap = *x;
+        for (g, y) in gap.iter_mut().zip(y) {
+            *g -= y;
+        }
+        let gap = norm_up(&gap)? + size * (wx - wy).abs() + lost * (wx + wy);
+        let bound = gap / wx;
+        if !(*wx > 0.0 && bound.is_finite()) {
+            return None;
+        }
+        most = most.max(bound);
+    }
+    Some(most * (1.0 + gamma(2 * units + FORM_UNITS)))
 }
 
 /// [`distance`] over `[from, to]` alone: a bound `d` with `|a(t) - b(t)| <= d` at every

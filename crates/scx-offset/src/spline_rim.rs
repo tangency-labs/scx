@@ -36,6 +36,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::deviation::distance_by_weight;
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::no_width::partial_bounds_continued;
@@ -713,7 +714,9 @@ fn side(curve: &Curve, interval: Extent1d) -> Option<Side> {
             if !normal(c) {
                 return None;
             }
-            same(from_one(c.trimmed(interval).ok()?.clamped().ok()?)?)
+            // with the direct factors: beside a heavy weight the cut a few roundings from a knot
+            // lost its share of the point (2.9 mm at weights 1, 2^52, 1)
+            same(from_one(c.trimmed_direct(interval).ok()?.clamped().ok()?)?)
         }
         Curve::Ellipse(_) | Curve::Circle(_) => {
             let form = curve.nurbs_form(interval).ok()?;
@@ -796,7 +799,7 @@ fn last_weight(c: &NurbsCurve<3>) -> Option<f64> {
 ///
 /// Not made, and the wall refused, where the quotient is no normal number, where the product is not
 /// [`normal`], or where the degree would pass [`MAX_DEGREE`](scx_nurbs::MAX_DEGREE) (both sides of
-/// that degree). The points are kept to the rounding of the product; no bound of it is recorded.
+/// that degree). What the product's rounding moves is bounded in [`ruled`], and not recorded.
 ///
 /// # Errors
 ///
@@ -881,14 +884,18 @@ const READS_A_UNIT: usize = 32;
 /// keeps the front out. The two rows weigh the same at each end ([`level`]), so the wall is linear
 /// in `v` along its up edges, and all along where one side is an apex: `(1 - v) rim(u) + v apex`.
 /// `None` where a side has no form, or its numbers leave the range a wall can be stated in
-/// ([`from_one`], [`level`]).
+/// ([`from_one`], [`level`]), or where a row of the wall is not shown to run `within` the rim it was
+/// made from, at every parameter ([`distance_by_weight`]): the cut, the product, a raised degree and
+/// inserted knots each round, and weights far apart can make much of it. A conic's row is compared
+/// with its form or fit.
 ///
 /// Knots of the two images that are one place are made one ([`SAME_PLACE`]): kept as two, the wall had
 /// spans 1e-14 long, in which the full check read a crease (#2769).
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], from a conic's fit and from [`level`].
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], from a conic's fit, from [`level`] and from
+/// the comparison of the rows.
 pub(crate) fn ruled(
     [low, high]: [Ruled<'_>; 2],
     interval: Extent1d,
@@ -928,6 +935,11 @@ pub(crate) fn ruled(
         return Ok(None);
     };
     let (mut l, mut h) = (l, h);
+    // what the rows have to run on: a spline rim as it was given, before its cut
+    let given = [(low, &l), (high, &h)].map(|(r, side)| match r {
+        Ruled::Rim(Curve::Nurbs(c)) => Arc::clone(c),
+        _ => Arc::new(side.nurbs.clone()),
+    });
     // a side that is a proved fit keeps the knots it was proved on
     if l.bound.is_none() && h.bound.is_none() {
         let near = SAME_PLACE * (interval.max() - interval.min());
@@ -938,28 +950,26 @@ pub(crate) fn ruled(
     let Some([l, h]) = level([l, h], budget, stop)? else {
         return Ok(None);
     };
-    Ok(ruled_between((low, l), (high, h), interval, travel, edges))
+    let Some(rows) = compatible([&l.nurbs, &h.nurbs]) else {
+        return Ok(None);
+    };
+    for (row, given) in rows.iter().zip(&given) {
+        let off = distance_by_weight(row, given, &mut |reads| {
+            pay(reads.div_ceil(READS_A_UNIT) as u64, budget, stop)
+        })?;
+        if off.is_none_or(|off| off > within) {
+            return Ok(None);
+        }
+    }
+    let map = l.map;
+    let sides = [(low, l.bound), (high, h.bound)];
+    Ok(ruled_between(sides, map, rows, interval, travel, edges))
 }
 
-/// The wall and its loop between two sides whose forms run on one parameter ([`ruled`]); `None`
-/// where the two rows as stored do not weigh the same at their ends, or are not [`normal`]: the up
-/// edges' straight, even pcurves rest on it.
-fn ruled_between(
-    (low, l): (Ruled<'_>, Side),
-    (high, h): (Ruled<'_>, Side),
-    interval: Extent1d,
-    travel: Sense,
-    edges: &WallEdges,
-) -> Option<(Surface, LoopRecord)> {
-    let map = l.map;
-    let (low_bound, high_bound) = (l.bound.clone(), h.bound.clone());
-    let forward = travel == Sense::Forward;
-    let (rows, v_low, v_high) = if forward {
-        ([l.nurbs, h.nurbs], 0.0, 1.0)
-    } else {
-        ([h.nurbs, l.nurbs], 1.0, 0.0)
-    };
-    let both = CompatibleCurves::from_curves(&rows).ok()?;
+/// The two sides' splines on one knot vector and one degree; `None` where as stored they do not
+/// weigh the same at their ends, or are not [`normal`].
+fn compatible([low, high]: [&NurbsCurve<3>; 2]) -> Option<[NurbsCurve<3>; 2]> {
+    let both = CompatibleCurves::from_curves(&[low.clone(), high.clone()]).ok()?;
     let (a, b) = (both.curve(0)?, both.curve(1)?);
     if let (Some(x), Some(y)) = (a.weights(), b.weights()) {
         let ends = [(x.first()?, y.first()?), (x.last()?, y.last()?)];
@@ -967,6 +977,26 @@ fn ruled_between(
             return None;
         }
     }
+    Some([a, b])
+}
+
+/// The wall and its loop between two sides, each with the bound of its fit, whose forms run on one
+/// parameter ([`ruled`]) as `rows` ([`compatible`]): the up edges' straight, even pcurves rest on
+/// their weights being alike at the ends.
+fn ruled_between(
+    [(low, low_bound), (high, high_bound)]: [(Ruled<'_>, Option<Arc<Recorded>>); 2],
+    map: FormMap,
+    [l, h]: [NurbsCurve<3>; 2],
+    interval: Extent1d,
+    travel: Sense,
+    edges: &WallEdges,
+) -> Option<(Surface, LoopRecord)> {
+    let forward = travel == Sense::Forward;
+    let (a, b, v_low, v_high) = if forward {
+        (l, h, 0.0, 1.0)
+    } else {
+        (h, l, 1.0, 0.0)
+    };
     let n = a.points().len();
     let points = a
         .points()
@@ -1376,6 +1406,84 @@ mod tests {
                 assert_eq!(rules(&rim, over), stands, "{case}");
             }
         }
+    }
+
+    /// Two copies of one line with a heavy middle point, weighted `s, s/e, s`, whose last knot is `e`
+    /// past the cut: the cut's end takes a share of about `e` of the heavy point, 1.33 to the 1 of its
+    /// own. The factor as 1 less the other lost it, and the wall's end was 2.86 mm off at `e = 2^-52`
+    /// and 0.0007 mm at 1e-12. Cut at its end and, run backwards, at its start.
+    #[test]
+    fn a_cut_a_few_roundings_from_a_knot_keeps_a_heavy_points_share() {
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        for e in [f64::EPSILON, 1e-12] {
+            for s in [1.0, 1e-290] {
+                for back in [false, true] {
+                    let row = |z: f64| {
+                        let knots = vec![0.0, 0.0, 0.25, 1.0 + e, 1.0 + e];
+                        let knots = KnotVector::new(1, knots).unwrap();
+                        let points = vec![[1.0, 0.0, z], [1.0, 2.0, z], [101.0, 2.4, z]];
+                        let weights = Some(vec![s, s / e, s]);
+                        let row = NurbsCurve::new(knots, points, weights).unwrap();
+                        if !back {
+                            return row;
+                        }
+                        // on [-e, 1], the long line first
+                        let row = row.reversed();
+                        let knots = row.knots().iter().map(|k| k + 1.0).collect();
+                        let knots = KnotVector::new(1, knots).unwrap();
+                        let weights = row.weights().map(<[f64]>::to_vec);
+                        NurbsCurve::new(knots, row.points().to_vec(), weights).unwrap()
+                    };
+                    let (low, high) = (row(0.0), row(1.8));
+                    let case = format!("{e:e} {s:e} {back}");
+                    assert!(low.domain().length() > 1.0, "{case}");
+                    let cut = side(&Curve::Nurbs(Arc::new(low.clone())), over).unwrap();
+                    let free = &mut |_| Ok::<_, OffsetError>(());
+                    let off = distance_by_weight(&cut.nurbs, &low, free).unwrap();
+                    assert!(off.unwrap() < 1e-10, "{case}: {off:?}");
+                    for travel in [Sense::Forward, Sense::Reversed] {
+                        let wall = wall_of(&low, &high, travel).unwrap();
+                        let off = off_lines(&wall, [&low, &high], travel);
+                        assert!(off < 1e-10, "{case} {travel:?}: {off:e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two rows of unlike end weights with a heavy point beside a knot close to their end, which the
+    /// product and the raised degree have to round: a wall is on both rows, or is not made.
+    #[test]
+    fn a_wall_that_lost_its_rows_is_not_made() {
+        let (mut made, mut none) = (0, 0);
+        for e in [1e-3, 1e-6, 1e-9, 1e-11, 1e-13, 1e-15] {
+            for heavy in [1.0, 1e3, 1e6, 1e9, 1e12, 1e15] {
+                let row = |degree: usize, z: f64, weights: Option<Vec<f64>>| {
+                    let mut knots = vec![0.0; degree + 1];
+                    knots.push(1.0 - e);
+                    knots.extend(vec![1.0; degree + 1]);
+                    let knots = KnotVector::new(degree, knots).unwrap();
+                    let points = (0..degree + 2).map(|i| [10.0 * i as f64, (i % 2) as f64, z]);
+                    NurbsCurve::new(knots, points.collect(), weights).unwrap()
+                };
+                let low = row(2, 0.0, Some(vec![1.0, heavy, 1.0, 2.0]));
+                for high in [row(2, 5.0, None), row(3, 5.0, None)] {
+                    for (low, high) in [(&low, &high), (&high, &low)] {
+                        for travel in [Sense::Forward, Sense::Reversed] {
+                            let Some(wall) = wall_of(low, high, travel) else {
+                                none += 1;
+                                continue;
+                            };
+                            made += 1;
+                            let off = off_lines(&wall, [low, high], travel);
+                            assert!(off < 1.1e-6, "{e:e} {heavy:e} {travel:?}: {off:e}");
+                        }
+                    }
+                }
+            }
+        }
+        println!("{made} walls, {none} refused");
+        assert!(made > 0 && none > 0, "{made} {none}");
     }
 
     /// Rows of degree 2 and 3 whose weights run evenly in powers from 1 to unlike ends: a wall on

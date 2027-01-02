@@ -856,3 +856,90 @@ fn weights_of_the_least_numbers_do_not_make_two_curves_one() {
     let d = rounding_apart(&one(1.0), &one(f64::MIN_POSITIVE)).unwrap();
     assert!(d.is_some_and(|d| d <= 1e-13), "{d:?}");
 }
+
+/// [`distance_by_weight`], paid by nobody.
+fn by_weight(a: &Curve, b: &Curve) -> Option<f64> {
+    let Ok(d) = distance_by_weight(a, b, &mut |_| Ok::<_, core::convert::Infallible>(()));
+    d
+}
+
+/// A line with a point of weight `1/e` in the middle, cut `e` before its last knot: the direct cut is
+/// the line, and the cut with `1 - alpha` is not, by what is seen at its end. [`distance`] tells
+/// nothing of either.
+#[test]
+fn a_cut_beside_a_heavy_point_is_judged_by_each_weight() {
+    for (e, lost) in [(f64::EPSILON, 2.857), (1e-12, 6.7e-4)] {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 0.25, 1.0 + e, 1.0 + e]).unwrap();
+        let points = vec![[1.0, 0.0, 0.0], [1.0, 2.0, 0.0], [101.0, 2.4, 0.0]];
+        for s in [1.0, 1e-290] {
+            let weights = Some(vec![s, s / e, s]);
+            let c = NurbsCurve::new(knots.clone(), points.clone(), weights).unwrap();
+            let over = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+            let (direct, other) = (c.trimmed_direct(over).unwrap(), c.trimmed(over).unwrap());
+            let seen = |d: &Curve| sampled(d, &c, 64);
+            assert!(seen(&direct) < 1e-11, "{e:e} {s:e}: {}", seen(&direct));
+            let bound = by_weight(&direct, &c).unwrap();
+            assert!(
+                bound >= seen(&direct) && bound < 1e-10,
+                "{e:e} {s:e}: {bound}"
+            );
+            let bound = by_weight(&other, &c).unwrap();
+            assert!(seen(&other) > lost, "{e:e} {s:e}: {}", seen(&other));
+            assert!(
+                bound >= seen(&other) && bound < 1.01 * seen(&other) + 1e-10,
+                "{bound}"
+            );
+        }
+    }
+}
+
+/// A curve and itself reweighted by a linear function, raised and with knots inserted are within
+/// rounding; moved by a step they are that step apart; a curve on a shorter domain has no bound.
+#[test]
+fn a_reweighted_curve_is_the_same_curve() {
+    let plain = spline(&WAVE, 3);
+    let weights = Some(vec![1.0, 30.0, 0.2, 7.0, 1.5, 4.0]);
+    let c = NurbsCurve::new(plain.knot_vector().clone(), WAVE.to_vec(), weights.clone()).unwrap();
+    let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let f = NurbsCurve::new(line, vec![[1.0], [0.25]], None).unwrap();
+    let f = c.reweighted(&f).unwrap();
+    let raised = f.elevate(2).unwrap().insert_knot(0.3, 2).unwrap();
+    for (a, b) in [(&f, &c), (&raised, &c), (&c, &raised), (&c, &c)] {
+        let d = by_weight(a, b).unwrap();
+        assert!(d >= sampled(a, b, 200) && d < 1e-10, "{d}");
+    }
+    let moved = WAVE.map(|[x, y, z]| [x, y, z + 0.01]).to_vec();
+    let moved = NurbsCurve::new(plain.knot_vector().clone(), moved, weights).unwrap();
+    let d = by_weight(&moved, &c).unwrap();
+    assert!((0.01..0.01 + 1e-10).contains(&d), "{d}");
+    let part = c
+        .trimmed_direct(scx_num::extent1d::Extent1d::new(0.2, 0.7).unwrap())
+        .unwrap();
+    assert!(by_weight(&part, &c).unwrap() < 1e-10);
+    assert_eq!(by_weight(&c, &part), None);
+}
+
+/// The numbers are paid before they are read, span by span: an exact grant is enough, one less is
+/// not, and the price grows with the spans.
+#[test]
+fn a_distance_by_weight_is_paid_first() {
+    let of = |n: usize| {
+        let points: Vec<_> = (0..n).map(|i| [i as f64, (i % 3) as f64, 0.0]).collect();
+        let weights = (0..n).map(|i| 1.0 + (i % 2) as f64).collect();
+        let knots = KnotVector::new(3, clamped_uniform(n, 3)).unwrap();
+        NurbsCurve::new(knots, points, Some(weights)).unwrap()
+    };
+    let price = |n: usize, grant: usize| {
+        let (c, mut used) = (of(n), 0);
+        let d = c.insert_knot(0.31, 1).unwrap();
+        let made = distance_by_weight(&d, &c, &mut |x| {
+            used += x;
+            if used > grant { Err(()) } else { Ok(()) }
+        });
+        made.map(|m| (m.unwrap(), used))
+    };
+    let (_, short) = price(20, usize::MAX).unwrap();
+    let (_, long) = price(80, usize::MAX).unwrap();
+    assert!(price(20, short).is_ok() && price(20, short - 1).is_err() && price(20, 0).is_err());
+    assert!(long > 3 * short && long < 6 * short, "{short} {long}");
+}
