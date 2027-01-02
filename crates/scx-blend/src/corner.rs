@@ -1148,6 +1148,10 @@ pub enum EdgeOverflow {
     /// distance on the other (row `PF7858`), named by a
     /// [`NotHonoured::DistanceStopsAtEdge`](scx_brep::op::NotHonoured::DistanceStopsAtEdge)
     /// warning; one of a typed angle keeps the angle, rolled past and named so, or is refused.
+    /// A lone round or chamfer wider than both its faces, one of which ends at a foot and the other at an
+    /// outer edge (a low rail, row `PF14278`), keeps the foot and goes on past the outer edge, up to the wall
+    /// that goes down from it, as if the face ran on; it says both. Under [`EdgeOverflow::RollPast`] a chamfer
+    /// that would leave nothing of such a rail is too large, and the size named leaves some.
     /// The far edge is that boundary over the whole length of the picked edge, in one piece or
     /// split into several; a wall's foot along a part of it is none. Where the foot runs the whole
     /// length at a slant, no one section ends on it: the blend rolls past, named

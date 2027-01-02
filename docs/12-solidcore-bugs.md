@@ -11502,3 +11502,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (b30d8bc706, run): 8420.165333, which is the first flat alone. Its round of 3 there is right, 8396.100133. With both flats cut up to their common line beforehand, it refuses the round and the chamfer (`TooLarge`).
 - scx: the truth in each of these, proved and sampled, Full clean. Until PF14242 it gave one flat's answer for the round too.
 - Row: PF14242. Evidence: scx-blend `tests/two_flats_at_inner_corner.rs`.
+
+### `chamfer-wider-than-a-low-rail-cuts-into-the-floor`
+
+**A chamfer a hair wider than the low rail it is cut from jumps from the rail's foot into the plate under it.**
+- Input: a plate 50 x 50 x 15 with a rail on it, 50 long, 6 wide and 1 high. One top edge of the rail is chamfered by `d`.
+- Truth: the foot is not picked, so it stays (Brett, D134): 37500 + 900 / d from `d` = 6 on: 37650 at 6, 37647.540984 at 6.1, 37628.571429 at 7, 37612.5 at 8.
+- solidcore (b30d8bc706, run): 37650 at 6, as it should be, then 36870 at 6.1, 36600 at 7 and 36275 at 8: the whole triangle, cut under the floor. A spline copy of the rail is cut so at 5 already (37175 for 37675). Asked to cut under the foot it gives 37650 at 6 too, and 36870 at 6.1.
+- What a user sees: a tenth of a millimetre more takes 780 mm3 more, out of a face that was not picked.
+- scx: the truth, on spline copies too, Full clean. Up to 0.14.0 it gave 37520.25 at 6.1 and refused 7.
+- Row: PF14278. Evidence: scx-blend `tests/whole_rail.rs`.

@@ -130,6 +130,14 @@
 //! revolution of its arc; a ball centred on the axis is left to the routed path. The round is
 //! the ball's torus, recorded as the rolled blend between the two faces continued.
 //!
+//! **Used up** (row `PF14278`, scx#4985, beyond the pin, which cuts such a chamfer into the floor). A blend
+//! that passes the far edge of both its faces, one a wall's foot and the other an outer edge, as on a rail no
+//! wider than the blend: the foot is kept and the other face used up ([`foot_and_top`]). The chamfer's place
+//! on that face, or the ball's, then lies past the face's far edge `T`, and the region is `P T X (cut) Q`,
+//! `X` where the cut crosses the wall that goes down from `T`, so that nothing past that wall is cut. That
+//! wall is a plane along the edge, or a plane square to the axis or a cylinder about it; beside any other the
+//! blend rolls past as before.
+//!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a law, offsets,
 //! a NURBS face about an axis, a NURBS rim, an open circular edge other than above, an end vertex of more
 //! than three edges. A lone round that passes a far edge and keeps none says so

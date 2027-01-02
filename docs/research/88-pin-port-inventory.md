@@ -183132,3 +183132,15 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
 - pin-shape: none.
 - Tests: `foot_past_own_round.rs`.
+
+## PF14278 as built (01-02): a blend wider than the whole rail keeps the foot
+
+- scx#4985. A rail 6 wide and 1 high, its top edge chamfered: 37650 at 6, 37520.25 at 6.1, refused from 7 as running into a wall; a round jumped the same way at 18.5. Cause: `outline::chord_past` and `outline::decide` kept a far edge only where one face was passed, and here both are.
+- Now `outline::foot_and_top`: of the two edges passed the foot is kept (D134) and the outer one rolled past. The chamfer runs from its own distance on the face's plane to the foot, the round is the ball that touches that plane and goes through the foot. The region ends on the wall across the used-up face (`on_edge::Topped`), so what stands past it is not cut. A wall lower than the resolution is left out of the region.
+- A round that uses the face up exactly (18.5 here) keeps the foot too; it was taken for one that crosses the far edge.
+- Warnings: `DistanceStopsAtEdge` for a chamfer, as below the width, and `EdgeRolledPast` for both.
+- `EdgeOverflow::RollPast` builds what it did. Where such a chamfer leaves nothing of the rail the refusal is `TooLarge` with a size that builds (`outline::nothing_left`), no longer `IntoMaterial`.
+- Not taken, as before: a far wall that is neither plane, nor about the axis; a far edge at a slant; both far edges feet; several picks; a ring whose round's ball would have its centre past the axis.
+- sampled: none new; a net told neither on nor off its plane is decided at `NetOwnPlane` as before. retries: none. splits: none.
+- slow-downs: two edges' convexity, only for a blend that passes a rim on both faces. pin-shape: none.
+- Tests: `whole_rail.rs`.
