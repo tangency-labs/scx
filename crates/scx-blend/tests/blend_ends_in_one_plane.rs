@@ -13,7 +13,9 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure};
+use scx_local::{
+    DeleteRefusal, DeleteUnsupported, LocalCause, LocalError, LocalRefusal, NoClosure,
+};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -212,14 +214,15 @@ fn cut_at(b: &Brep, p: Point3) -> Brep {
 }
 
 /// One tube cut off at a slant, the high half of its rim chamfered: one side is the slant itself, a plane.
-/// Its seam ends on the low half, under the chamfer's middle and off it.
+/// Its seam ends on the low half in two places, then under the chamfer, whose two faces are refused for the
+/// seam that ends between them.
 #[test]
 fn a_slanted_rims_chamfer_is_refused() {
     let slant = Vec3::new(1.0, 0.0, 1.0);
     let half = block([0.0, 0.0, 80.0], slant, [500.0, 500.0, 300.0]);
     // 80 long on its axis
     let whole = PI * 40.0 * 40.0 * 80.0;
-    for seam in [[1.0, 0.0], [-1.0, 0.0], [-0.6, 0.8]] {
+    for seam in [[1.0, 0.0], [0.6, 0.8], [-1.0, 0.0], [-0.6, 0.8]] {
         let tube = upright(40.0, 200.0, Vec3::new(seam[0], seam[1], 0.0));
         let tube = op(&tube, &half, BooleanOp::Subtract);
         let v = volume(&tube);
@@ -231,7 +234,20 @@ fn a_slanted_rims_chamfer_is_refused() {
         let high = edges(&tube, |p| (p.x + p.z - 80.0).abs() < 1e-6 && p.x < -1e-6);
         for d in [2.5, 6.0] {
             let (cut, chamfer, _) = chamfered(&tube, high.clone(), d);
-            refused(&cut, &chamfer, &format!("{d}, seam at {seam:?}"));
+            let what = format!("{d}, seam at {seam:?}");
+            if seam[0] > 0.0 {
+                refused(&cut, &chamfer, &what);
+                continue;
+            }
+            assert_eq!(chamfer.len(), 2, "{what}");
+            alone(&cut, &chamfer, |got, proofs| {
+                let e = got.map(|b| volume(&b)).expect_err(&what);
+                let at_seam = matches!(
+                    e,
+                    LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::Junction { .. }))
+                );
+                assert!(at_seam, "{what}, {proofs:?}: {e:?}");
+            });
         }
     }
 }
