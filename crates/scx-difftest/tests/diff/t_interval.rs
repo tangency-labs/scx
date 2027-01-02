@@ -9,6 +9,7 @@ use crate::harness::{
     Applies, Bits, Item, Law, List, Out, PinDefect, RecBetter, Tol, Verdict, want,
 };
 use crate::holds;
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 type I = [f64; 2];
@@ -194,24 +195,62 @@ fn larger<A, RX: Bits>() -> RecBetter<A, RX> {
     }
 }
 
-/// `x` has a NaN only where an operand of `c` has one.
-pub fn numbers<A: Debug>(c: &A, x: &Out) -> Result<(), String> {
-    let nan = |i: &Item| matches!(i, Item::F(v) if f64::from_bits(*v).is_nan());
-    if x.bits.iter().any(nan) && !format!("{c:?}").contains("NaN") {
+/// scx's own answers where the record keeps the pin's as a hash only, each with its input as one
+/// hash ([`own`]), sorted.
+const OWN: &str = include_str!("t_interval_own.txt");
+
+/// scx's answer `x` to `c` is the one that was reviewed, to the bit: its hash is in [`OWN`]. And it has a
+/// NaN only where an operand of `c` has one.
+///
+/// After a change that is meant to move these answers, and was checked, the list is made again from the
+/// lines that start with `own ` which the failing tests print under `--no-capture`.
+/// The list first and the record after it: where a judge refuses an answer, the recorder keeps the pin's
+/// in full.
+pub fn own<A: Debug>(c: &A, x: &Out) -> Result<(), String> {
+    static LIST: std::sync::LazyLock<BTreeSet<u64>> = std::sync::LazyLock::new(|| {
+        OWN.lines()
+            .map(|l| u64::from_str_radix(l, 16).unwrap())
+            .collect()
+    });
+    let nan = |v: u64| f64::from_bits(v).is_nan();
+    let given = format!("{c:?}");
+    if !given.contains("NaN") && x.bits.iter().any(|i| matches!(i, Item::F(v) if nan(*v))) {
         return Err("a NaN from operands with none".to_owned());
     }
-    Ok(())
+    let mut words: Vec<u64> = given.bytes().chain(x.text.bytes()).map(u64::from).collect();
+    for i in &x.bits {
+        words.extend(match *i {
+            Item::F(v) if nan(v) => [2, 0],
+            Item::F(v) => [0, v],
+            Item::I(v) => [1, v],
+        });
+    }
+    let hash = scx_base::hash::mix(&words);
+    if LIST.contains(&hash) {
+        return Ok(());
+    }
+    println!("own {hash:016x}");
+    Err("not scx's answer as it was reviewed (t_interval_own.txt)".to_owned())
 }
 
-/// The judge of answers made of many intervals, of which the record keeps the pin's as a hash: no NaN of
-/// scx's own ([`numbers`]). The tests of the operations they are made of, [`larger`]'s, hold the ends.
+/// The judge of answers made of many intervals, of which the record keeps the pin's as a hash: scx's own,
+/// to the bit ([`own`]). The tests of the operations they are made of, [`larger`]'s, hold the ends.
 /// A Taylor model's reciprocal and root there are other expansions than the pin's;
 /// `scx_num::taylor_model`'s tests hold them to the exact values.
 fn larger_many<A: Debug, RX: Bits>() -> PinDefect<A, RX> {
     PinDefect {
         reason: PAST_LARGEST,
         applies: Applies::Disagreeing,
-        check: |c, x| numbers(c, &want(x)),
+        check: |c, x| own(c, &want(x)),
+    }
+}
+
+/// [`larger_many`], where a model's range can be out of order as well, as its operand was.
+fn larger_or_no_interval<A: Debug, RX: Bits>() -> PinDefect<A, RX> {
+    PinDefect {
+        reason: "a result past the largest double has that double as its near end, where the pin has a \
+                 NaN; and trig of a range out of order, which is no interval, is the whole line",
+        ..larger_many()
     }
 }
 
@@ -372,7 +411,7 @@ diff!(
 diff!(
     t_scalar_traits,
     recorded,
-    pin_defect = larger_many,
+    pin_defect = larger_or_no_interval,
     |c: List<I>, r: I, x: f64| {
         use m::ring::{Ring, TayScalar};
         use m::series::GnScalar;

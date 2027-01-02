@@ -20,15 +20,15 @@
 //!
 //! An entry of `C` past the largest double has that double as its near end, where the pin has a NaN
 //! and `contraction`'s norm loses the row (row PF2066, #4802). `kz_operator` and `kz_taylor` judge
-//! each such input by [`operator_past_largest`] and [`taylor_past_largest`]: no NaN, and the norm
-//! that `C`'s own entries give.
+//! each such input by [`operator_past_largest`] and [`taylor_past_largest`]: scx's own answer to the
+//! bit, and the norm that `C`'s own entries give.
 #![allow(clippy::type_complexity)] // the callbacks' types, as the pin writes them
 
 use crate::diff;
 use crate::harness::{Applies, List, Out, PinDefect, RecBetter, Tol, Verdict, want};
 use crate::pin_err::PinError;
 use crate::solvers::{Class, pin_error};
-use crate::t_interval::numbers;
+use crate::t_interval::own;
 #[cfg(scx_pin_recorder)]
 use solidcore::SolidError;
 use std::sync::Mutex;
@@ -344,13 +344,13 @@ const PAST_LARGEST: &str = "an entry of C past the largest double has no bound, 
 type OpArgs = ([f64; 4], [f64; 4], [f64; 4], [f64; 6]);
 type OpOut = (([[XIvl; 2]; 2], f64), [XIvl; 2], [XIvl; 2], [XIvl; 2]);
 
-/// `kz_operator`'s differences: a number in every place, and the norm `C`'s.
+/// `kz_operator`'s differences: scx's own answer to the bit ([`own`]), and the norm `C`'s.
 fn operator_past_largest() -> PinDefect<OpArgs, OpOut> {
     PinDefect {
         reason: PAST_LARGEST,
         applies: Applies::Disagreeing,
         check: |a, x| {
-            numbers(a, &want(x))?;
+            own(a, &want(x))?;
             let (c, q) = x.0;
             if is_norm(&c, q) {
                 Ok(())
@@ -376,7 +376,7 @@ fn taylor_past_largest() -> PinDefect<TaylorArgs, TaylorOut> {
         reason: PAST_LARGEST,
         applies: Applies::Disagreeing,
         check: |a, x| {
-            numbers(a, &want(x))?;
+            own(a, &want(x))?;
             let (cm, q, ci, qi) = x.1;
             if is_norm(&cm, q) && is_norm(&ci, qi) {
                 Ok(())
