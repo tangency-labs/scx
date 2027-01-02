@@ -813,8 +813,8 @@ starts after ordinary requests and is best effort: it can still hold a runner a 
 and never writes it.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-f449fcde2c` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`72c9f02c3e`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-9cfd7e8b9f` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`cf42ac1424`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file
