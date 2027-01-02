@@ -301,6 +301,7 @@ mod sweep;
 mod sweep_along;
 mod sweep_any_curve;
 mod sweep_arc_chains;
+mod sweep_aslant_arc;
 mod sweep_axis_corner;
 mod sweep_back_to_back;
 mod sweep_bridges;

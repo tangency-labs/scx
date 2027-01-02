@@ -578,20 +578,12 @@ impl<'j, 'a> Router<'j, 'a> {
     /// The path the run `p` is swept along, its given pieces with its leads, and the frame its
     /// sweep starts in.
     fn route(&self, p: &Planned) -> Result<(Path, Frame), MakeError> {
-        let (_, px, py) = p.start.at;
         let leads = p.ends().map(|e| e.cut.is_some());
         let route = p.route(self.job.path, leads, self.job.res)?;
         let frame = if p.piece(0) == 0 && p.start.cut.is_none() {
             *self.job.plane
         } else {
-            // a tilted run's frame is its carried section's (kc-make7)
-            let z = if self.job.tilted {
-                px.cross(py)
-            } else {
-                p.start.tangent.as_vec()
-            };
-            let from = p.start.past().start();
-            Frame::new(from, z, px).ok_or(MakeError::Defect(Defect::PlaneFrame))?
+            self.job.carried(&p.start, p.start.past().start())?
         };
         Ok((route, frame))
     }

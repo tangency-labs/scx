@@ -182722,3 +182722,23 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF14310 as built (01-02): a sweep that starts along an arc the profile stands aslant to
+
+- **Was.** A region aslant to the path was swept along lines, and along smooth open paths, but refused (`Placement`) on every path with a corner
+  beside an arc: only a chain was carried tilted there. An open chain and a region along lines stand as they are drawn, and so now does the region.
+- **Now** (`sweep/cornered.rs`). `Cornered::new` takes a tilted region as it took a tilted chain. Each run starts in the section as it is carried
+  there, and so does a lead swept alone (`Cornered::carried`): that one was set square to the path, which made a D 9.6 % too large.
+- **Where it holds** (`Cornered::leans_clear`, decided before anything is swept). Outside a corner a point of the profile goes straight on past the
+  joint from both sides, whatever its lean, and the runs meet on the plane that halves the corner. Inside a corner beside an arc it does not: `d` in
+  and `s` ahead, it goes round the arc at `hypot(r - d, s)` and along the line at `d`. A profile reaching in by more than the zone is refused
+  `CornerCurved` with the corner's number, as is one beside an arc that bends out of the corner's plane. Cut on the square profile's curve such
+  bodies came out up to 4.5 % off without a word. Where the profile reaches past a bend's axis, or outruns a line, a leaning one stays `Placement`: those routes read it as square.
+- **Pipes.** A leaning disc turned about the arc is a spline wall, and the Boolean that cuts it does not always decide. Of 36 rows (a pipe and two rods, the D
+  and an open path, three leans, both modes) 23 build at the volume by hand and 13 are refused by name (`not intersected`), none is wrong. Four of the 23 leave the full
+  check with pairs or loops it does not decide.
+- **Splines.** A path stored as a spline whose spans are lines and arcs is read as those, and builds the same. A free-form path with a corner, or a closed
+  one, stays refused for a leaning profile. Tried: its mitre section slid along the path onto the plane. The D came out 1370.724 for 1372.724; a
+  square bar on the same free-form D is 1578.498 for 1576.958 before this change too.
+- sampled: none new. retries: none. slow-downs: a leaning region's outline is read once more for each corner beside an arc; a square one's is not.
+- Tests: `scx-make/tests/sweep_aslant_arc.rs` (the volumes from the plan alone), `scx-paths/tests/path_sweep.rs` (the D as one spline).

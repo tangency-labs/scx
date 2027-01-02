@@ -134,7 +134,10 @@
 //! (kc-make7, [`walls::tilted`]) is carried rigidly: each run swept tilted from its carried
 //! section, its sections at the joint on the two sides turned through the corner, so each
 //! side's reach across the plane is its own section's ([`meets`]) and the gap is taken on the
-//! arc's side ([`gap`]). A tilted solid's region is still refused [`Refusal::Placement`].
+//! arc's side ([`gap`]). A solid's tilted region is carried the same way where it lies outside
+//! every corner beside an arc (PF14310): there its points go straight on past the joint, and the
+//! runs meet on the plane. One that reaches inside such a corner is refused
+//! [`Unsupported::CornerCurved`], decided before anything is swept ([`Cornered::leans_clear`]).
 //!
 //! The mitre between an arc's run and the next is the Booleans' plane-surface curve, not a
 //! closed form: exactly as exact as the Boolean's intersection curve. What is not checked:
@@ -3714,9 +3717,9 @@ struct Cornered<'a> {
     stations: Vec<Station>,
     /// How far the profile's plane stands off the path's start.
     offset: f64,
-    /// Whether a chain is tilted from the path ([`walls::tilted`]): it is carried rigidly round
-    /// the corners (kc-make7), each run swept tilted, the gaps where its runs part filled on the
-    /// arc's side.
+    /// Whether the profile is tilted from the path ([`walls::tilted`]): it is carried rigidly round
+    /// the corners (kc-make7, PF14310), each run swept tilted, the gaps where a chain's runs part
+    /// filled on the arc's side.
     tilted: bool,
     /// [`Taking::every`].
     every: bool,
@@ -3866,8 +3869,8 @@ impl<'a> Cornered<'a> {
     ///
     /// # Errors
     ///
-    /// [`Refusal::Placement`] for a profile not at the path's start or not square to it (a chain
-    /// may be tilted); a [`Defect`] when a station does not place.
+    /// [`Refusal::Placement`] for a profile not at the path's start, or whose plane holds the path's
+    /// direction there; a [`Defect`] when a station does not place.
     fn new(
         profile: Profile<'a>,
         joins: &'a [Vec<bool>],
@@ -3885,8 +3888,7 @@ impl<'a> Cornered<'a> {
             .ok_or(MakeError::Defect(Defect::Interval))?;
         let offset = plane.origin().distance(first.at);
         let tilt = (plane.z().as_vec() - first.tangent.as_vec()).length();
-        let tilted = matches!(profile, Profile::Chain(_))
-            && walls::tilted(plane.z().as_vec(), first.tangent.as_vec());
+        let tilted = walls::tilted(plane.z().as_vec(), first.tangent.as_vec());
         if !(offset <= zone && (tilt <= G1_TANGENTS || tilted)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
         }
@@ -3931,6 +3933,18 @@ impl<'a> Cornered<'a> {
             .get(i)
             .ok_or(MakeError::Defect(Defect::Interval))?;
         Ok(self.section((st.at, st.turn.apply(self.x), st.turn.apply(self.y))))
+    }
+
+    /// The profile's frame as the path carries it to the run's `end`, moved to `origin`: square to
+    /// the path there, or as tilted from it as the profile is where it is drawn (kc-make7).
+    fn carried(&self, end: &RunEnd, origin: Point3) -> Result<Frame, MakeError> {
+        let (_, x, y) = end.at;
+        let z = if self.tilted {
+            x.cross(y)
+        } else {
+            end.tangent.as_vec()
+        };
+        Frame::new(origin, z, x).ok_or(MakeError::Defect(Defect::PlaneFrame))
     }
 
     /// The piece of the path before piece `i`, round the close of a closed one.
@@ -4002,6 +4016,69 @@ impl<'a> Cornered<'a> {
             self.zone,
             &mut pay,
         )
+    }
+
+    /// Refuses a solid's leaning profile where its runs are not known to meet (PF14310).
+    ///
+    /// Outside a corner each of its points goes straight on past the joint, so along a line and
+    /// along an arc the runs reach the plane that halves the corner as a square profile's do. A
+    /// point inside a corner beside an arc does not: a square one keeps its distance from the path
+    /// on both sides and they meet where that is the same (module `locus`), but one that stands
+    /// ahead of the path by `s` and `d` in from it goes round an arc of radius `r` at
+    /// `hypot(r - d, s)` from its centre, not `r - d`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsupported::CornerCurved`] at a corner beside an arc that the profile reaches inside of,
+    /// or whose arc bends out of the corner's plane; [`Refusal::Placement`] where the path is cut at
+    /// its corners for what the profile reaches past a bend or a line, which is read for a square one
+    /// alone; a spent budget and a stop.
+    fn leans_clear(&self, meet: &[bool], asks: &mut Asks<'_>) -> Result<(), MakeError> {
+        let (true, Profile::Region(_)) = (self.tilted, self.profile) else {
+            return Ok(());
+        };
+        if self.every || meet.contains(&true) || !self.outruns.pieces.is_empty() {
+            let first = self.stations.first();
+            let first = first.ok_or(MakeError::Defect(Defect::Interval))?;
+            return Err(MakeError::Refused(Refusal::Placement {
+                offset: self.offset,
+                tilt: (self.plane.z().as_vec() - first.tangent.as_vec()).length(),
+            }));
+        }
+        let Some(all) = cuts(self.path, self.res, &[], true) else {
+            return Ok(());
+        };
+        let edges = self.outer.len() as u64;
+        crossing::charge(asks, self.pieces.len() as u64 + edges, self.stop)?;
+        let far = walls::farthest(self.outer) + self.offset;
+        for i in 0..self.pieces.len() {
+            let (Some(m), Some(before)) = (all.corner_at(i), self.before(i)) else {
+                continue;
+            };
+            let arcs = [before, i].map(|k| self.pieces.get(k).and_then(|(p, _)| arc_of(p)));
+            if arcs.iter().all(Option::is_none) {
+                continue;
+            }
+            crossing::charge(asks, edges, self.stop)?;
+            let (_, axis, ..) = m.frame()?;
+            let section = self.placed(i)?;
+            // the turn at the corner carries the arriving section onto this one, and its inside along
+            let inside = section.reach(m.at, axis.cross(m.to.as_vec()));
+            section.halted()?;
+            // how far turning the arc's axis onto the corner's moves a point of the arc's sweep
+            // ([`Section::axis_along`])
+            let out_of_plane = arcs.iter().flatten().any(|&(centre, arc, _)| {
+                let arc = arc.as_vec();
+                let chord = arc.cross(axis).length() * (2.0 / (1.0 + arc.dot(axis).abs())).sqrt();
+                chord * (m.at.distance(centre) + far) > self.zone
+            });
+            if inside > self.zone || out_of_plane {
+                return Err(MakeError::Unsupported(Unsupported::CornerCurved {
+                    corner: m.corner,
+                }));
+            }
+        }
+        Ok(())
     }
 
     /// What a run on through the close of a closed path turns by the way round, back at the
@@ -4227,9 +4304,7 @@ impl<'a> Cornered<'a> {
         let entry_led = p.start.cut.filter(|_| alone_in.is_none());
         let exit_led = p.end.cut.filter(|_| alone_out.is_none());
         let frame = if alone_in.is_some() {
-            let (at, x, _) = p.start.at;
-            Frame::new(at, p.start.tangent.as_vec(), x)
-                .ok_or(MakeError::Defect(Defect::PlaneFrame))?
+            self.carried(&p.start, p.start.at.0)?
         } else {
             r.frame
         };
@@ -4475,10 +4550,8 @@ impl<'a> Cornered<'a> {
         c: &LeadCut,
         cx: &mut Cx<'_>,
     ) -> Result<Part, MakeError> {
-        let (piece, (_, x, _)) = (end.past(), end.at);
-        let (origin, to) = (piece.start(), piece.end());
-        let frame =
-            Frame::new(origin, to - origin, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let piece = end.past();
+        let frame = self.carried(end, piece.start())?;
         // named by the piece it leads to, or from, and by where the two meet
         let beside = p.piece(end.own);
         let starts = |i: usize| self.pieces.get(i).map_or(1.0, |p| p.1);
@@ -4966,6 +5039,8 @@ fn swept(
             }
         }
     }
+
+    job.leans_clear(&meet, asks)?;
 
     // how each run is swept and what cuts it, all decided before any is swept
     let way_round = job.way_round()?;
