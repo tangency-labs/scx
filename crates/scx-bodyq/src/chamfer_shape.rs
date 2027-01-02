@@ -1496,6 +1496,17 @@ impl<'a> Work<'a, '_> {
         let mut sure = true;
         let mut proved = way.is_some();
         let (mut sections, mut all) = (Vec::new(), Vec::new());
+        // three places first: where two of them find no virtual edge there is no pair, and a net's every miss is dear
+        let mut none = 0;
+        for k in 1..=3 {
+            if let Some(p) = places.get(places.len() * k / 4) {
+                let met = self.meet(&own.surface, &other.surface, p.at)?;
+                none += usize::from(met.is_none());
+            }
+            if none == 2 {
+                return Ok(None);
+            }
+        }
         let mut before: Option<Met> = None;
         let mut missed = 0.0;
         for &place in places {
