@@ -675,6 +675,7 @@ mod round_past_loft_joint;
 mod round_past_narrowed_end;
 mod round_past_opening;
 mod round_room;
+mod round_runs_onto_bevel;
 mod round_tangency;
 mod round_to_blade_tip;
 mod round_turns_back;

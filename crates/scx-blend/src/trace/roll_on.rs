@@ -715,6 +715,10 @@ fn march_piece(
     // rail on to the next ([`chained`]); read as the rail's end it was a cap at the cut
     // ([`Run::led_cut`]).
     let cut = ending.led_cut(swap, at.end);
+    let on_planes = !cut
+        && at.cut.is_some()
+        && at.beyond.is_some()
+        && matches!(kept_end, Some(TraceEnd::RunsOut { .. }));
     let limit = match at.to {
         Toward::End if past_cap.is_some() => past_cap,
         // the run's rail on the shared face runs on to the join: the ball crosses there whole,
@@ -736,6 +740,13 @@ fn march_piece(
                 && ending.stall(at.end).is_some() =>
         {
             ending.lims.get(at.end).copied()
+        }
+        // row PF14411: on two planes the piece reads its own way to the end faces. Past the
+        // crossing the run's ball stands on the surface it left carried on, and may turn back
+        // there before its kept rail comes to the side edge (a round's ball inside a round
+        // hardly larger): where that rail stopped says nothing of the piece
+        Toward::End if on_planes && let Some((length, _)) = at.beyond => {
+            Some(at.t + if at.end == 1 { length } else { -length })
         }
         // an end one end face cuts (row PF4949): on past the vertex to where the run's kept
         // rail stopped, for the end face to cut both rails
@@ -782,7 +793,7 @@ fn march_piece(
     };
     let free = at.to == Toward::End
         && leave != KeptLeave::Returns
-        && (cut || matches!(kept_end, Some(TraceEnd::Boundary { .. })));
+        && (cut || on_planes || matches!(kept_end, Some(TraceEnd::Boundary { .. })));
     let Some(limit) = limit else {
         return Ok(None);
     };
