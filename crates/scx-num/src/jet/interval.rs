@@ -289,6 +289,15 @@ pub fn vector_bound_lipschitz<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h:
 mod tests {
     use super::*;
 
+    /// `|g|` past the largest double at one end has no finite bound over the piece.
+    #[test]
+    fn a_length_past_the_largest_double_has_no_bound() {
+        let past = Ivl::from(1.0e200) * Ivl::new(1.0e200, 2.0e200);
+        for ends in [(past, Ivl::from(1.0)), (Ivl::from(1.0), past)] {
+            assert_eq!(chord(ends, 0.0, past, 1.0), f64::INFINITY);
+        }
+    }
+
     /// Encloses `x`.
     fn holds(i: Ivl, x: f64) -> bool {
         i.lo <= x && x <= i.hi
