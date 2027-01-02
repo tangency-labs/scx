@@ -1029,7 +1029,13 @@ fn a_budget_that_ends_while_a_network_is_placed_again_is_exhausted() {
         assert_eq!(whole, h < 2.0);
         let cost = cx.charged();
         let enough = gordon(&four, &vs, &mut PlainCx::with_budget(cost).cx(&doc()));
-        assert_eq!(enough.is_ok(), whole);
+        match enough.map(|m| m.faces.us) {
+            Ok(_) => assert!(whole, "{h} {across:?}"),
+            Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { .. })) => {
+                assert!(!whole, "{h} {across:?}");
+            }
+            Err(why) => panic!("{h} {across:?}: {why:?}"),
+        }
         for grant in (1..16).map(|k| cost * k / 16).chain([cost - 1]) {
             let got = gordon(&four, &vs, &mut PlainCx::with_budget(grant).cx(&doc()));
             let got = got.map(|m| m.faces.us);
