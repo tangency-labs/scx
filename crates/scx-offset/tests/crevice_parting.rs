@@ -465,6 +465,46 @@ fn the_round_walls_a_cut_across_a_closed_crevice_made_move_together() {
     ]);
 }
 
+/// Half a log of radius 3 lies over a step of a plate, its round face cut in two over the step's edge. The
+/// walls of the plate and of the step cross under the middle of that cut, and there is no gap: the two halves
+/// are offset as they were.
+#[test]
+fn a_log_cut_over_a_step_is_at_no_crevice() {
+    let low = block_on(&up([-10.0, -10.0, -4.0]), [20.0, 20.0, 2.0]);
+    let high = block_on(&up([-10.0, 0.0, -2.0]), [20.0, 10.0, 2.0]);
+    let at = Frame::new(
+        Point3::new(0.0, -5.0, 0.0),
+        way([0.0, 1.0, 0.0]),
+        way([1.0, 0.0, 0.0]),
+    )
+    .unwrap();
+    let log = with_cx(|cx| scx_make::cylinder(&at, mm(3.0), mm(10.0), cx)).unwrap();
+    let over = block_on(&up([-9.0, -9.0, 0.0]), [18.0, 18.0, 9.0]);
+    let log = op(&log.body, &over, BooleanOp::Intersect);
+    let plate = op(&low, &high, BooleanOp::Union);
+    let whole = op(&plate, &log, BooleanOp::Union);
+    let round = |b: &Brep| -> Vec<FaceId> {
+        let of = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        b.faces().filter(of).map(scx_brep::Face::id).collect()
+    };
+    let over_step = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        way([0.0, 1.0, 0.0]),
+        way([1.0, 0.0, 0.0]),
+    );
+    let plane = Surface::Plane(scx_surface::Plane::new(over_step.unwrap()));
+    let tools = [scx_boolean::Tool::Surface(&plane)];
+    let cut = with_cx(|cx| scx_boolean::split_faces(&whole, &round(&whole), &tools, cx));
+    let b = cut.unwrap().body;
+    let faces = round(&b);
+    assert_eq!(faces.len(), 2);
+    for d in [0.1, -0.1] {
+        let want = 1200.0 + 10.0 * disc(3.0 + d) / 2.0;
+        let by: Vec<_> = faces.iter().map(|&f| (f, d)).collect();
+        exact(&format!("offset by {d}"), &offset(&b, &by), want);
+    }
+}
+
 fn way([x, y, z]: [f64; 3]) -> Vec3 {
     Vec3::new(x, y, z)
 }

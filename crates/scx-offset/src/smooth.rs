@@ -619,7 +619,8 @@ fn held_point(curve: &Curve, t: f64) -> Option<Point3> {
 /// line, and the line's own crossing with the dome is the corner.
 ///
 /// **Cost.** Per end of a carried edge, one point of its moved curve and one foot on each
-/// face's new surface at that vertex; only carried edges are read.
+/// face's new surface at that vertex; only carried edges are read, and where one runs between two pieces
+/// of one face, the edges at its ends.
 pub(crate) fn carried_end_images(
     body: &Brep,
     carried: CarriedEdges<'_>,
@@ -650,13 +651,19 @@ pub(crate) fn carried_end_images(
             if images.contains_key(&v) {
                 continue;
             }
-            if pieces
-                && body
-                    .vertex(v)
-                    .is_some_and(|v| v.edges().any(|e| stays(e, new)))
-            {
-                split.push(v);
-                continue;
+            if pieces && let Some(vx) = body.vertex(v) {
+                let mut held = false;
+                for e in vx.edges() {
+                    // spent or stopped: what comes next says so
+                    if stop.check().is_err() || budget.charge(1).is_err() {
+                        return;
+                    }
+                    held |= stays(e, new);
+                }
+                if held {
+                    split.push(v);
+                    continue;
+                }
             }
             // an end the image does not hold goes to no image: the ordinary meet places it
             let Some(p) = held_point(curve, t) else {

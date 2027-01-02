@@ -121,8 +121,9 @@ impl Work<'_, '_> {
             }
         }
         // Two of them touch beside the edge: from its middle to the one, and on to the other, is no
-        // farther than the resolution. A cut that no gap ends in (a user's, across a boss's top) has
-        // one wall at both its ends, or two that cross.
+        // farther than the resolution. A cut that no gap ends in (a user's, across a boss's top) has one
+        // wall at both its ends, or its middle stands off them, as where a log on a step is cut over the
+        // step's edge.
         let near = |f: FaceId, p: Point3| foot(surface(f)?, p);
         let apart = zone + rounding_of_copies((at[1] - Point3::ORIGIN).length()).mm();
         let mut best: Option<(f64, FaceId)> = None;
@@ -135,7 +136,7 @@ impl Work<'_, '_> {
                 let touch = near(g, on).is_some_and(|q| q.distance(on) <= apart);
                 let same = surface(f) == surface(g);
                 let far = on.distance(at[1]);
-                if touch && !same && best.is_none_or(|(d, _)| far < d) {
+                if touch && !same && far <= 2.0 * apart && best.is_none_or(|(d, _)| far < d) {
                     best = Some((far, f));
                 }
             }
